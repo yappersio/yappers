@@ -31,7 +31,7 @@ const SPACE_ID = "a".repeat(64);
 beforeEach(() => {
   vi.mocked(scopedSetSpaceAvatar).mockReset();
   vi.mocked(scopedClearSpaceAvatar).mockReset();
-  vi.mocked(scopedListSpaces).mockReset().mockResolvedValue({ spaces: [] });
+  vi.mocked(scopedListSpaces).mockReset().mockResolvedValue({ spaces: [], syncing: [] });
 });
 
 describe("encodeScopedSpaceAvatar", () => {

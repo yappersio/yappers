@@ -29,6 +29,10 @@
 // owner deleted it (the owner's own deleted Space is never listed), and a
 // channel summary its topic and how many of its messages show as pinned; a
 // deleted channel is never listed.
+//
+// ADR 0055 plan slice S37f: the Space list also names every Space the
+// account's directory lists that this device is still fetching from the
+// account's other devices or a member, with no name, since none is known yet.
 
 import { invoke } from "@tauri-apps/api/core";
 
@@ -77,8 +81,23 @@ export interface ScopedSpaceSummary {
   archived: boolean;
 }
 
+/** How this device is getting on with a Space it is still fetching. */
+export type ScopedSyncingState = "connecting" | "noPeerReachable";
+
+export const SCOPED_SYNCING_STATES: readonly ScopedSyncingState[] = ["connecting", "noPeerReachable"];
+
+/** A Space the account belongs to that this device holds nothing of yet; it shows no name. */
+export interface ScopedSyncingSpace {
+  spaceId: string;
+  /** When the account's directory recorded the membership, in Unix milliseconds. */
+  sinceMs: number;
+  /** `connecting` while a device or member is being reached; `noPeerReachable` while none is. */
+  state: ScopedSyncingState;
+}
+
 export interface ScopedSpaceListResponse {
   spaces: ScopedSpaceSummary[];
+  syncing: ScopedSyncingSpace[];
 }
 
 export interface ScopedCreateSpaceResponse {
@@ -214,11 +233,21 @@ function parseScopedSpaceSummary(value: unknown): ScopedSpaceSummary {
   };
 }
 
+function parseScopedSyncingSpace(value: unknown): ScopedSyncingSpace {
+  const space = record(value, "Scoped syncing space");
+  exactKeys(space, ["spaceId", "sinceMs", "state"], "Scoped syncing space");
+  assertScopedId(space.spaceId, "Scoped syncing space spaceId");
+  assertSafeCount(space.sinceMs, "Scoped syncing space sinceMs");
+  assertClosedValue(space.state, SCOPED_SYNCING_STATES, "Scoped syncing space state");
+  return { spaceId: space.spaceId, sinceMs: space.sinceMs, state: space.state };
+}
+
 function parseScopedSpaceListResponse(value: unknown): ScopedSpaceListResponse {
   const response = record(value, "Scoped space list response");
-  exactKeys(response, ["spaces"], "Scoped space list response");
+  exactKeys(response, ["spaces", "syncing"], "Scoped space list response");
   const spaces = array(response.spaces, "Scoped space list spaces").map(parseScopedSpaceSummary);
-  return { spaces };
+  const syncing = array(response.syncing, "Scoped space list syncing").map(parseScopedSyncingSpace);
+  return { spaces, syncing };
 }
 
 function parseScopedCreateSpaceResponse(value: unknown): ScopedCreateSpaceResponse {

@@ -36,6 +36,15 @@
 //!    ([`epoch_rotation::history_readers`],
 //!    [`ScopedRoomUseCases::seal_retained_epochs`]).
 //!
+//! 5. **Devices** (ADR 0055 plan slice S37e): for every account whose
+//!    devices the sweep checks -- one whose authority this device newly
+//!    holds with another current manifest, or this device's own account --
+//!    a rotation, with `manage_channels`, when the current epoch reached one
+//!    of its revoked devices, then the keys its active devices lack
+//!    ([`epoch_rotation::reached_revoked_device`],
+//!    [`ScopedRoomUseCases::seal_account_devices`]; see `super::epoch_rotation`'s
+//!    "Devices").
+//!
 //! A channel this device does not read is skipped: it holds no key there and
 //! could state nothing of it in a record. So is a deleted channel, and every
 //! channel of a deleted Space (ADR 0055 plan slice S41c): nothing is ever
@@ -77,9 +86,38 @@
 //! What this device authored itself never triggers a sweep -- its own batch
 //! already did what it could -- and a watcher that falls behind the
 //! broadcast sweeps every channel, since it cannot tell what it missed.
+//!
+//! Each watcher also reads the authority-change broadcast (ADR 0055 plan
+//! slice S37e, `registry::ScopedRoomRuntime::authority_changes`): an account
+//! of the room's members whose devices changed asks for step 5 for that
+//! account alone in every channel, and a watcher that falls behind it checks
+//! every member's devices. A watcher's first sweep, as it starts, checks
+//! this device's own account's devices: a sibling paired while this device
+//! was offline gets its keys too.
+//!
+//! # Who seals a changed account's devices
+//!
+//! Every reader that learns of a changed account could seal its new devices
+//! or rotate away from a revoked one, each authoring its own operations, so
+//! at five hundred members a pairing would cost a channel hundreds of them.
+//! The account's own devices go first: a change of the local account's
+//! devices is swept like any trigger, and a new sibling gets every epoch
+//! from it. Another account's change is two sweeps: a rotation away from a
+//! revoked device of it, by a `manage_channels` holder, as soon as any
+//! trigger's -- a revoked device must stop reading new epochs soon -- and
+//! the keys its devices lack much later ([`OTHER_DEVICES_SWEEP_DELAY`], plus
+//! up to [`OTHER_DEVICES_SWEEP_SPAN_MS`] drawn at random), in a slot of its
+//! own no other trigger brings forward ([`SweepTarget::seal_others`]). Each
+//! authors only what is still missing when it runs: once one sealer's
+//! operations arrive, a device holding a key is sealed nothing more, and a
+//! current epoch no longer reaching a revoked device rotates no more. The
+//! spread keeps the readers that seal before any other's seal arrives few;
+//! see `same_account_tests.rs` for the count at five hundred members. The
+//! rotations of several holders learning of one revocation at once are not
+//! spread.
 
 use std::{
-    collections::{BTreeMap, BTreeSet},
+    collections::{BTreeMap, BTreeSet, btree_map},
     sync::{Arc, PoisonError},
     time::Duration,
 };
@@ -95,7 +133,11 @@ use hub_core::{
 use hub_crypto::{DeviceKeyBundle, EntropySource, OsEntropy};
 use hub_room::{AcceptedRoomAccountAuthority, ScopedSpaceState};
 use hub_store::Store;
-use tokio::{sync::broadcast::error::RecvError, task::JoinSet, time::Instant};
+use tokio::{
+    sync::broadcast::error::RecvError,
+    task::{AbortHandle, JoinSet},
+    time::Instant,
+};
 use tokio_util::sync::CancellationToken;
 
 use crate::HubApp;
@@ -113,6 +155,14 @@ use super::{
 const SWEEP_JITTER_MIN: Duration = Duration::from_secs(1);
 /// How far past [`SWEEP_JITTER_MIN`] the jitter spreads, in milliseconds.
 const SWEEP_JITTER_SPAN_MS: u64 = 4_000;
+/// ADR 0055 plan slice S37e: the least a sweep of another account's devices
+/// waits beyond [`SCOPED_SYNC_ANTI_ENTROPY_INTERVAL`], so the account's own
+/// devices seal first (see the module doc's "Who seals a changed account's
+/// devices").
+const OTHER_DEVICES_SWEEP_DELAY: Duration = Duration::from_secs(30);
+/// How far past [`OTHER_DEVICES_SWEEP_DELAY`] that wait spreads, in
+/// milliseconds.
+const OTHER_DEVICES_SWEEP_SPAN_MS: u64 = 270_000;
 
 /// The channels of one room a sweep visits.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -138,30 +188,58 @@ impl SweptChannels {
     }
 }
 
-/// What one sweep visits: its channels, and the losses whose records it
-/// completes there.
+/// What one sweep visits: its channels, the losses whose records it
+/// completes there, and the accounts whose devices it checks.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct SweepTarget {
     pub(super) channels: SweptChannels,
     /// The revocations that asked for the sweep, or `None` -- every loss --
     /// for a watcher that fell behind the broadcast and cannot tell which.
     pub(super) losses: Option<BTreeSet<RoomOperationId>>,
+    /// ADR 0055 plan slice S37e: the accounts whose devices the sweep checks
+    /// (step 5), or `None` -- every member's -- for a watcher that fell
+    /// behind the authority-change broadcast.
+    pub(super) accounts: Option<BTreeSet<AccountId>>,
+    /// ADR 0055 plan slice S37e: whether step 5 also seals another account's
+    /// devices the keys they lack -- a deferred sweep's work -- or only
+    /// rotates away from its revoked devices, which is urgent (see the
+    /// module doc's "Who seals a changed account's devices"). The local
+    /// account's own devices are sealed either way.
+    pub(super) seal_others: bool,
 }
 
 impl SweepTarget {
-    /// Every channel and loss either of `self` and `other` names.
+    /// Every channel, loss and account either of `self` and `other` names.
     fn union(self, other: Self) -> Self {
-        let losses = match (self.losses, other.losses) {
-            (Some(mut ours), Some(theirs)) => {
-                ours.extend(theirs);
-                Some(ours)
-            }
-            _ => None,
-        };
         Self {
             channels: self.channels.union(other.channels),
-            losses,
+            losses: union_of(self.losses, other.losses),
+            accounts: union_of(self.accounts, other.accounts),
+            seal_others: self.seal_others || other.seal_others,
         }
+    }
+
+    /// ADR 0055 plan slice S37e: the devices of `accounts` in every channel,
+    /// no loss, sealing other accounts' devices when `seal_others`.
+    fn devices_of(accounts: Option<BTreeSet<AccountId>>, seal_others: bool) -> Self {
+        Self {
+            channels: SweptChannels::Every,
+            losses: Some(BTreeSet::new()),
+            accounts,
+            seal_others,
+        }
+    }
+}
+
+/// Everything either of `ours` and `theirs` names, `None` standing for
+/// everything.
+fn union_of<T: Ord>(ours: Option<BTreeSet<T>>, theirs: Option<BTreeSet<T>>) -> Option<BTreeSet<T>> {
+    match (ours, theirs) {
+        (Some(mut ours), Some(theirs)) => {
+            ours.extend(theirs);
+            Some(ours)
+        }
+        _ => None,
     }
 }
 
@@ -222,6 +300,8 @@ pub(super) fn sweep_trigger(admission: &ScopedLiveAdmission) -> Option<(SweepTar
     let target = SweepTarget {
         channels: swept?,
         losses: Some(losses),
+        accounts: Some(BTreeSet::new()),
+        seal_others: true,
     };
     Some((target, floor_ms))
 }
@@ -245,6 +325,19 @@ impl DueSweep {
         }
     }
 
+    /// ADR 0055 plan slice S37e: a sweep of `target`, other accounts'
+    /// devices, due much later (see the module doc's "Who seals a changed
+    /// account's devices").
+    fn deferred(target: SweepTarget) -> Self {
+        let spread = Duration::from_millis(random_below(OTHER_DEVICES_SWEEP_SPAN_MS));
+        let wait = SCOPED_SYNC_ANTI_ENTROPY_INTERVAL + OTHER_DEVICES_SWEEP_DELAY + spread;
+        Self {
+            at: Instant::now() + wait,
+            target,
+            floor_ms: 0,
+        }
+    }
+
     /// This sweep, still due when it was, joined by a later trigger's
     /// `target` and `floor_ms`.
     fn joined(self, target: SweepTarget, floor_ms: u64) -> Self {
@@ -261,19 +354,24 @@ impl DueSweep {
 /// unreachable) falls back to the minimum, as the session runtime's own
 /// jitter does.
 fn sweep_jitter() -> Duration {
+    SWEEP_JITTER_MIN + Duration::from_millis(random_below(SWEEP_JITTER_SPAN_MS))
+}
+
+/// A uniformly random number below `bound`, from OS entropy; zero should
+/// that fail.
+fn random_below(bound: u64) -> u64 {
     let mut bytes = [0_u8; 8];
-    let random = match OsEntropy.fill(&mut bytes) {
-        Ok(()) => u64::from_le_bytes(bytes),
+    match OsEntropy.fill(&mut bytes) {
+        Ok(()) => u64::from_le_bytes(bytes) % bound.max(1),
         Err(_) => 0,
-    };
-    SWEEP_JITTER_MIN + Duration::from_millis(random % SWEEP_JITTER_SPAN_MS)
+    }
 }
 
 /// The session runtime's sweep watchers, one per room (see the module doc's
 /// "The watcher"), ended with the runtime's own cancellation.
 pub(super) struct ScopedSweeps {
     cancel: CancellationToken,
-    watched: BTreeSet<RoomId>,
+    watched: BTreeMap<RoomId, AbortHandle>,
     watchers: JoinSet<()>,
 }
 
@@ -282,29 +380,44 @@ impl ScopedSweeps {
     pub(super) fn new(cancel: CancellationToken) -> Self {
         Self {
             cancel,
-            watched: BTreeSet::new(),
+            watched: BTreeMap::new(),
             watchers: JoinSet::new(),
         }
     }
 
     /// Starts a watcher for each of `room_ids` that has none yet, sweeping
-    /// as `device`. A room keeps its watcher for the runtime's life: a
-    /// sweep in a room this device's account no longer reads anything of
-    /// finds nothing to do.
+    /// as `device`. A room keeps its watcher for the runtime's life, unless
+    /// the account's directory hides it ([`Self::unwatch`]): a sweep in a
+    /// room this device's account no longer reads anything of finds nothing
+    /// to do.
     pub(super) fn watch(
         &mut self,
         app: &Arc<HubApp>,
         device: &Arc<DeviceKeyBundle>,
         room_ids: impl IntoIterator<Item = RoomId>,
     ) {
+        // Watchers `unwatch` ended are reaped here.
+        while self.watchers.try_join_next().is_some() {}
         for room_id in room_ids {
-            if self.watched.insert(room_id) {
-                self.watchers.spawn(watch_room(
+            if let btree_map::Entry::Vacant(entry) = self.watched.entry(room_id) {
+                entry.insert(self.watchers.spawn(watch_room(
                     Arc::clone(app),
                     Arc::clone(device),
                     room_id,
                     self.cancel.clone(),
-                ));
+                )));
+            }
+        }
+    }
+
+    /// ADR 0055 plan slice S37c: ends the watcher of each of `room_ids`, a
+    /// Space the account's directory hides, whatever sweep it had due: this
+    /// device authors nothing there any more. One started again later
+    /// checks the room afresh.
+    pub(super) fn unwatch(&mut self, room_ids: impl IntoIterator<Item = RoomId>) {
+        for room_id in room_ids {
+            if let Some(watcher) = self.watched.remove(&room_id) {
+                watcher.abort();
             }
         }
     }
@@ -326,9 +439,21 @@ async fn watch_room(
     cancel: CancellationToken,
 ) {
     let mut admissions = app.scoped_room_runtime.subscribe_live(room_id);
-    let mut due: Option<DueSweep> = None;
+    // ADR 0055 plan slice S37e: accounts whose devices changed, and first of
+    // all this device's own account's (see the module doc's "The watcher").
+    let mut authority_changes = app.scoped_room_runtime.authority_changes().subscribe();
+    let mut authority_changes_closed = false;
+    let own = app.scoped_rooms().local_account_id().ok();
+    let mut due = own.map(|account_id| {
+        let own_devices = SweepTarget::devices_of(Some(BTreeSet::from([account_id])), true);
+        DueSweep::new(own_devices, 0)
+    });
+    // Other accounts' devices, in a slot of their own (see the module doc's
+    // "Who seals a changed account's devices").
+    let mut deferred: Option<DueSweep> = None;
     loop {
         let wake = due.as_ref().map(|due| due.at);
+        let deferred_wake = deferred.as_ref().map(|deferred| deferred.at);
         tokio::select! {
             biased;
             _ = cancel.cancelled() => return,
@@ -339,15 +464,55 @@ async fn watch_room(
                     run_sweep(&app, &device, room_id, sweep);
                 }
             }
+            () = tokio::time::sleep_until(deferred_wake.unwrap_or_else(Instant::now)),
+                if deferred_wake.is_some() =>
+            {
+                if let Some(sweep) = deferred.take() {
+                    run_sweep(&app, &device, room_id, sweep);
+                }
+            }
+            changed = authority_changes.recv(), if !authority_changes_closed => {
+                match changed {
+                    Ok(account_id) if Some(account_id) == own => {
+                        let accounts = Some(BTreeSet::from([account_id]));
+                        let target = SweepTarget::devices_of(accounts, true);
+                        due = Some(match due.take() {
+                            Some(earlier) => earlier.joined(target, 0),
+                            None => DueSweep::new(target, 0),
+                        });
+                    }
+                    // Plan slice S37e: only the room's members' devices are
+                    // this watcher's to check: a rotation away from a revoked
+                    // one at once, the keys the others lack later.
+                    Ok(account_id) => {
+                        if room_member(&app, room_id, account_id) {
+                            let accounts = Some(BTreeSet::from([account_id]));
+                            (due, deferred) = schedule_devices(due, deferred, accounts);
+                        }
+                    }
+                    // What fell out of the broadcast is unknown, so every
+                    // member's devices are checked.
+                    Err(RecvError::Lagged(_)) => {
+                        (due, deferred) = schedule_devices(due, deferred, None);
+                    }
+                    // The registry keeps the sender for the app's life; a
+                    // closed one only disables this arm, which would
+                    // otherwise be ready on every pass.
+                    Err(RecvError::Closed) => authority_changes_closed = true,
+                }
+            }
             received = admissions.recv() => {
                 let trigger = match received {
                     Ok(admission) => sweep_trigger(&admission),
                     // What fell out of the broadcast is unknown, so every
-                    // channel and every loss is swept.
+                    // channel, every loss and every member's devices are
+                    // swept.
                     Err(RecvError::Lagged(_)) => {
                         let target = SweepTarget {
                             channels: SweptChannels::Every,
                             losses: None,
+                            accounts: None,
+                            seal_others: true,
                         };
                         Some((target, 0))
                     }
@@ -363,6 +528,37 @@ async fn watch_room(
                 }
             }
         }
+    }
+}
+
+/// ADR 0055 plan slice S37e: `due` and `deferred`, a watcher's two sweep
+/// slots, joined by a check of `accounts`' devices (every member's for
+/// `None`): its rotations in the ordinary slot, its seals in the deferred
+/// one (see the module doc's "Who seals a changed account's devices").
+fn schedule_devices(
+    due: Option<DueSweep>,
+    deferred: Option<DueSweep>,
+    accounts: Option<BTreeSet<AccountId>>,
+) -> (Option<DueSweep>, Option<DueSweep>) {
+    let rotations = SweepTarget::devices_of(accounts.clone(), false);
+    let seals = SweepTarget::devices_of(accounts, true);
+    let due = match due {
+        Some(earlier) => earlier.joined(rotations, 0),
+        None => DueSweep::new(rotations, 0),
+    };
+    let deferred = match deferred {
+        Some(earlier) => earlier.joined(seals, 0),
+        None => DueSweep::deferred(seals),
+    };
+    (Some(due), Some(deferred))
+}
+
+/// Whether `account_id` is a current member of `room_id` by this device's
+/// state; a state it cannot read counts it one, so no check is lost.
+fn room_member(app: &Arc<HubApp>, room_id: RoomId, account_id: AccountId) -> bool {
+    match authoring::fetch_state(app, room_id, &[authoring::space_scope(room_id)]) {
+        Ok(state) => state.is_member(account_id),
+        Err(_) => true,
     }
 }
 
@@ -404,10 +600,42 @@ impl ScopedRoomUseCases {
             SweptChannels::Only(channel_ids) => channel_ids.iter().copied().collect(),
         };
         let losses = target.losses.as_ref();
+        // ADR 0055 plan slice S37e: each checked account's authority is
+        // resolved once, for every channel; `None` checks every member's.
+        let devices = match &target.accounts {
+            Some(accounts) => Some(self.device_authorities(room_id, accounts.iter().copied())?),
+            None => None,
+        };
         for channel_id in channel_ids {
-            self.sweep_channel(device, &author, channel_id, losses, now_ms)?;
+            self.sweep_channel(
+                device,
+                &author,
+                channel_id,
+                losses,
+                devices.as_deref(),
+                target.seal_others,
+                now_ms,
+            )?;
         }
         Ok(())
+    }
+
+    /// ADR 0055 plan slice S37e: the authority this device holds for each of
+    /// `accounts`, those it holds none for left out.
+    fn device_authorities(
+        &self,
+        room_id: RoomId,
+        accounts: impl IntoIterator<Item = AccountId>,
+    ) -> Result<Vec<Arc<AcceptedRoomAccountAuthority>>, ScopedRoomError> {
+        let mut authorities = Vec::new();
+        for account_id in accounts {
+            match self.resolve_authority(room_id, account_id) {
+                Ok(authority) => authorities.push(authority),
+                Err(ScopedRoomError::AuthorityUnavailable { .. }) => {}
+                Err(other) => return Err(other),
+            }
+        }
+        Ok(authorities)
     }
 
     /// [`Self::sweep_channels`] for one channel as `author`, this device's
@@ -420,12 +648,19 @@ impl ScopedRoomUseCases {
     /// one fold per channel -- beside the loss fold, which only a sweep a
     /// loss asked for reads, and which holds more than the channel's two
     /// scopes only where a subject of those losses holds a lane.
+    ///
+    /// Step 5 checks the devices of every account in `devices`, or of every
+    /// member for `None` (ADR 0055 plan slice S37e), sealing other accounts'
+    /// only when `seal_others`.
+    #[allow(clippy::too_many_arguments)]
     fn sweep_channel(
         &self,
         device: &DeviceKeyBundle,
         author: &AcceptedRoomAccountAuthority,
         channel_id: RoomChannelId,
         losses: Option<&BTreeSet<RoomOperationId>>,
+        devices: Option<&[Arc<AcceptedRoomAccountAuthority>]>,
+        seal_others: bool,
         now_ms: u64,
     ) -> Result<(), ScopedRoomError> {
         let room_id = author.room_id();
@@ -477,6 +712,79 @@ impl ScopedRoomUseCases {
         }
         let recipients = epoch_rotation::history_readers(&state, channel_id);
         let grants = self.seal_retained_epochs(device, author, &state, channel_id, &recipients)?;
+        if self.commit_seals(device, author, channel_id, grants, now_ms)? {
+            state = authoring::fetch_state(&self.app, room_id, &scopes)?;
+        }
+        let every_member;
+        let accounts = match devices {
+            Some(accounts) => accounts,
+            None => {
+                let members: Vec<AccountId> =
+                    state.members().map(|(account_id, _)| account_id).collect();
+                every_member = self.device_authorities(room_id, members)?;
+                &every_member[..]
+            }
+        };
+        self.sweep_account_devices(
+            device,
+            author,
+            state,
+            channel_id,
+            accounts,
+            seal_others,
+            now_ms,
+        )
+    }
+
+    /// Step 5 (ADR 0055 plan slice S37e) for `channel_id`, from `state`, its
+    /// fold after steps 1 to 4: with `manage_channels`, a rotation when the
+    /// current epoch reached a revoked device of one of `accounts`, then one
+    /// batch of every key their active devices lack there -- for another
+    /// account's devices only when `seal_others`.
+    #[allow(clippy::too_many_arguments)]
+    fn sweep_account_devices(
+        &self,
+        device: &DeviceKeyBundle,
+        author: &AcceptedRoomAccountAuthority,
+        mut state: Arc<ScopedSpaceState>,
+        channel_id: RoomChannelId,
+        accounts: &[Arc<AcceptedRoomAccountAuthority>],
+        seal_others: bool,
+        now_ms: u64,
+    ) -> Result<(), ScopedRoomError> {
+        if accounts.is_empty() {
+            return Ok(());
+        }
+        let room_id = author.room_id();
+        let manages_channels = state
+            .permission_of(author.account_id())
+            .is_some_and(|held| held.contains(RoomPermissions::MANAGE_CHANNELS));
+        let mut holders = epoch_rotation::EpochDeviceHolders::of(&state, channel_id);
+        let revoked = accounts.iter().any(|account| {
+            let devices = epoch_rotation::AccountDevices::of(account);
+            let account_id = account.account_id();
+            epoch_rotation::reached_revoked_device(
+                &state, channel_id, account_id, &devices, &holders,
+            )
+        });
+        if manages_channels && revoked {
+            self.rotate_channel_epoch(device, &state, channel_id, now_ms)?;
+            let scopes = [
+                authoring::space_scope(room_id),
+                authoring::channel_scope(room_id, channel_id),
+            ];
+            state = authoring::fetch_state(&self.app, room_id, &scopes)?;
+            holders = epoch_rotation::EpochDeviceHolders::of(&state, channel_id);
+        }
+        let mut grants = Vec::new();
+        for account in accounts {
+            if !seal_others && account.account_id() != author.account_id() {
+                continue;
+            }
+            grants.extend(
+                self.seal_account_devices(device, author, &state, channel_id, account, &holders)?,
+            );
+        }
         self.commit_seals(device, author, channel_id, grants, now_ms)?;
         Ok(())
     }

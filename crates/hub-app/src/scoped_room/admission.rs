@@ -231,7 +231,41 @@ pub enum ScopedAdmissionRejectReason {
         channel_id: Option<RoomChannelId>,
         error: ScopedSpaceError,
     },
+    /// ADR 0055 plan slice S37d: the operation names a manifest no authority
+    /// of `account_id`, its author, this device held while it waited
+    /// [`SCOPED_STALE_AUTHORITY_ATTEMPTS`] judgements and
+    /// [`SCOPED_STALE_AUTHORITY_WAIT`] (see
+    /// [`registry::StaleAuthorityWait`]): the relay fetches only an
+    /// account's newest authority, and every manifest that authority's
+    /// history held verifies already, so this one would never arrive. Not a
+    /// verdict on the operation: a peer may offer it again once this device
+    /// holds the manifest.
+    StaleAuthorityExpired { account_id: AccountId },
+    /// ADR 0055 plan slice S37d: the room's pending buffer held more than
+    /// [`registry::MAX_PENDING_IMPORT_OPERATIONS`] operations still waiting
+    /// after this call, and this was among the oldest of them, dropped to
+    /// make room. Not a verdict on the operation: a later round asks for it
+    /// again once what it waits on has arrived.
+    PendingBufferFull,
+    /// ADR 0055 plan slice S37d: the operation waits on `missing`, which
+    /// this call dropped for a reason of its own -- its author's manifest
+    /// never arrived, or the pending buffer had no room for it -- so it could
+    /// not be admitted before a peer offers `missing` again. Not a verdict on
+    /// the operation.
+    DependencyDropped { missing: RoomOperationId },
 }
+
+/// ADR 0055 plan slice S37d: how many judgements -- admissions of the room,
+/// and the anti-entropy rounds its author's authority was asked for in -- an
+/// operation waiting on a newer authority of its author sees before it may
+/// be dropped ([`ScopedAdmissionRejectReason::StaleAuthorityExpired`]).
+pub(super) const SCOPED_STALE_AUTHORITY_ATTEMPTS: u32 = 8;
+
+/// ADR 0055 plan slice S37d: how long an operation waits on a newer
+/// authority of its author before it may be dropped: ten anti-entropy
+/// intervals, every session of this device asking its peer each time.
+pub(super) const SCOPED_STALE_AUTHORITY_WAIT: std::time::Duration =
+    std::time::Duration::from_secs(300);
 
 /// One rejected operation.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -320,9 +354,10 @@ impl ScopedArrival {
 
 /// Narrows one [`ScopedAdmissionRejectReason`] down to the S3 reducer's own
 /// [`ScopedRejectReason`], for [`super::ScopedImportReport`]'s source-compatible
-/// return type. `Integrity`, `Signature` and `FoldFailed` are
-/// admission-pipeline stages `import_operations` never distinguished before
-/// S10, so each folds into [`ScopedRejectReason::InvalidPayload`]; a caller
+/// return type. `Integrity`, `Signature`, `FoldFailed` and
+/// `StaleAuthorityExpired` are admission-pipeline stages `import_operations`
+/// never distinguished before S10, so each folds into
+/// [`ScopedRejectReason::InvalidPayload`]; a caller
 /// that needs the precise reason should call
 /// [`ScopedRoomUseCases::admit_batch`] directly.
 pub(super) fn legacy_reject_reason(reason: &ScopedAdmissionRejectReason) -> ScopedRejectReason {
@@ -331,7 +366,12 @@ pub(super) fn legacy_reject_reason(reason: &ScopedAdmissionRejectReason) -> Scop
         ScopedAdmissionRejectReason::Authorization(reason) => *reason,
         ScopedAdmissionRejectReason::Integrity(_)
         | ScopedAdmissionRejectReason::Signature(_)
-        | ScopedAdmissionRejectReason::FoldFailed { .. } => ScopedRejectReason::InvalidPayload,
+        | ScopedAdmissionRejectReason::FoldFailed { .. }
+        | ScopedAdmissionRejectReason::StaleAuthorityExpired { .. }
+        | ScopedAdmissionRejectReason::PendingBufferFull
+        | ScopedAdmissionRejectReason::DependencyDropped { .. } => {
+            ScopedRejectReason::InvalidPayload
+        }
     }
 }
 
@@ -521,7 +561,7 @@ fn set_aside_candidates(
     overflow: Option<(ScopedSpaceError, Vec<SignedRoomScopedOperation>)>,
     staged: &BTreeSet<RoomOperationId>,
     report: &mut ScopedAdmissionReport,
-    dropped: &mut BTreeMap<RoomOperationId, ScopedSpaceError>,
+    dropped: &mut BTreeMap<RoomOperationId, DropCause>,
 ) {
     let Some((error, operations)) = overflow else {
         return;
@@ -549,9 +589,21 @@ fn set_aside_candidates(
                 operation_id,
                 reason: ScopedAdmissionRejectReason::FoldFailed { channel_id, error },
             });
-            dropped.insert(operation_id, error);
+            dropped.insert(operation_id, DropCause::Fold(error));
         }
     }
+}
+
+/// Why one admission call dropped an operation, which decides how
+/// [`drop_dependents`] reports the pending operations waiting on it.
+#[derive(Clone, Copy, Debug)]
+enum DropCause {
+    /// Its group's fold had no room for it ([`set_aside_candidates`]), or it
+    /// waits on one dropped so.
+    Fold(ScopedSpaceError),
+    /// ADR 0055 plan slice S37d: its author's manifest never arrived, or the
+    /// pending buffer had no room for it ([`trim_pending`]).
+    Unresolved,
 }
 
 /// Drops, as [`set_aside_candidates`] drops what has no room, every pending
@@ -563,7 +615,7 @@ fn drop_dependents(
     report: &mut ScopedAdmissionReport,
     pending_operations: &mut Vec<SignedRoomScopedOperation>,
     staged: &BTreeSet<RoomOperationId>,
-    dropped: &mut BTreeMap<RoomOperationId, ScopedSpaceError>,
+    dropped: &mut BTreeMap<RoomOperationId, DropCause>,
 ) {
     if dropped.is_empty() {
         return;
@@ -584,24 +636,30 @@ fn drop_dependents(
             if staged.contains(&pending.operation_id) {
                 continue;
             }
-            let cause = missing
-                .iter()
-                .find_map(|(_, operation_id)| dropped.get(operation_id).copied());
-            if let Some(error) = cause {
-                waiting.push((pending.operation_id, error));
+            let cause = missing.iter().find_map(|(_, operation_id)| {
+                dropped
+                    .get(operation_id)
+                    .map(|cause| (*operation_id, *cause))
+            });
+            if let Some(cause) = cause {
+                waiting.push((pending.operation_id, cause));
             }
         }
         if waiting.is_empty() {
             break;
         }
-        for (operation_id, error) in waiting {
-            dropped.insert(operation_id, error);
-            report.rejected.push(ScopedAdmissionRejection {
-                operation_id,
-                reason: ScopedAdmissionRejectReason::FoldFailed {
+        for (operation_id, (missing, cause)) in waiting {
+            let reason = match cause {
+                DropCause::Fold(error) => ScopedAdmissionRejectReason::FoldFailed {
                     channel_id: channels.get(&operation_id).copied().flatten(),
                     error,
                 },
+                DropCause::Unresolved => ScopedAdmissionRejectReason::DependencyDropped { missing },
+            };
+            dropped.insert(operation_id, cause);
+            report.rejected.push(ScopedAdmissionRejection {
+                operation_id,
+                reason,
             });
         }
         report
@@ -611,7 +669,127 @@ fn drop_dependents(
     pending_operations.retain(|operation| !dropped.contains_key(&operation.unsigned.operation_id));
 }
 
+/// ADR 0055 plan slice S37d: past [`registry::MAX_PENDING_IMPORT_OPERATIONS`]
+/// operations still waiting after this call -- a cold pull of a long chain
+/// fetched newest first, or a peer offering what never resolves -- drops the
+/// oldest of them, each with a typed rejection, rather than failing the
+/// whole call and every later one for the room. `pending_operations` lists
+/// the room's earlier buffer first. A staged one neither counts nor goes: it
+/// waits in the mailbox intake, bounded on its own.
+fn trim_pending(
+    report: &mut ScopedAdmissionReport,
+    pending_operations: &[SignedRoomScopedOperation],
+    staged: &BTreeSet<RoomOperationId>,
+    dropped: &mut BTreeMap<RoomOperationId, DropCause>,
+) {
+    let buffered: Vec<RoomOperationId> = pending_operations
+        .iter()
+        .map(|operation| operation.unsigned.operation_id)
+        .filter(|operation_id| !staged.contains(operation_id))
+        .collect();
+    let excess = buffered
+        .len()
+        .saturating_sub(registry::MAX_PENDING_IMPORT_OPERATIONS);
+    if excess == 0 {
+        return;
+    }
+    for operation_id in buffered.into_iter().take(excess) {
+        dropped.insert(operation_id, DropCause::Unresolved);
+        report.rejected.push(ScopedAdmissionRejection {
+            operation_id,
+            reason: ScopedAdmissionRejectReason::PendingBufferFull,
+        });
+    }
+    report
+        .pending
+        .retain(|pending| !dropped.contains_key(&pending.operation_id));
+}
+
+/// Whether an operation that has waited `wait` on a newer authority of its
+/// author may be dropped at `now` (ADR 0055 plan slice S37d): only once it
+/// saw [`SCOPED_STALE_AUTHORITY_ATTEMPTS`] judgements and
+/// [`SCOPED_STALE_AUTHORITY_WAIT`] passed, so neither a burst of admissions
+/// nor a long quiet spell alone drops it before its author was asked again.
+fn stale_wait_expired(wait: registry::StaleAuthorityWait, now: tokio::time::Instant) -> bool {
+    wait.attempts >= SCOPED_STALE_AUTHORITY_ATTEMPTS
+        && now.saturating_duration_since(wait.since) >= SCOPED_STALE_AUTHORITY_WAIT
+}
+
 impl ScopedRoomUseCases {
+    /// ADR 0055 plan slice S37d: one authority round of `room_id`'s
+    /// operations waiting on a newer authority of their author, which
+    /// `super::sync` runs on every anti-entropy tick of each session before
+    /// asking its peer for those authors' authorities again: each such
+    /// buffered operation counts one more attempt, and one past both bounds
+    /// ([`stale_wait_expired`]) leaves the pending buffer, with every buffered
+    /// operation resting on it in its scope, so a quiet room asks for an
+    /// authority that never shows only so long. Returns every
+    /// author still waited on, the local account's own left out: account
+    /// sync, not a peer, brings its governance. Takes the room lock, like an
+    /// admission, so no admission replaces the buffer in between.
+    pub(super) fn stale_authority_round(
+        &self,
+        room_id: RoomId,
+    ) -> Result<BTreeSet<AccountId>, ScopedRoomError> {
+        let owner = self.room_owner(room_id)?;
+        let _guard = owner.lock().unwrap_or_else(PoisonError::into_inner);
+        let local_account_id = self.local_account_id()?;
+        let now = tokio::time::Instant::now();
+        let runtime = &self.app.scoped_room_runtime;
+        let mut waited_on = BTreeSet::new();
+        let mut expired = Vec::new();
+        runtime.update_pending(room_id, |entries| {
+            if entries.iter().all(|entry| entry.stale.is_none()) {
+                return;
+            }
+            entries.retain_mut(|entry| {
+                let Some(wait) = entry.stale.as_mut() else {
+                    return true;
+                };
+                wait.attempts = wait.attempts.saturating_add(1);
+                let author = entry.operation.unsigned.id_body.author_account_id;
+                if stale_wait_expired(*wait, now) {
+                    tracing::debug!(
+                        room = ?room_id,
+                        operation = ?entry.operation.unsigned.operation_id,
+                        author = ?author,
+                        "scoped admission: dropping an operation whose author's manifest never \
+                         arrived"
+                    );
+                    expired.push(entry.operation.unsigned.operation_id);
+                    return false;
+                }
+                if author != local_account_id {
+                    waited_on.insert(author);
+                }
+                true
+            });
+            // What rests on a dropped operation in its own scope goes with it:
+            // it could be admitted only once that one is offered again.
+            let mut gone: BTreeSet<RoomOperationId> = expired.iter().copied().collect();
+            loop {
+                let before = entries.len();
+                entries.retain(|entry| {
+                    let body = &entry.operation.unsigned.id_body;
+                    let rests_on_gone = body
+                        .previous_operation_id
+                        .iter()
+                        .chain(body.causal_parents.as_slice())
+                        .any(|parent| gone.contains(parent));
+                    if rests_on_gone {
+                        gone.insert(entry.operation.unsigned.operation_id);
+                    }
+                    !rests_on_gone
+                });
+                if entries.len() == before {
+                    break;
+                }
+            }
+        });
+        runtime.note_stale_expired(room_id, expired);
+        Ok(waited_on)
+    }
+
     /// The full S10 inbound admission pipeline, with no known origin
     /// session (see [`Self::admit_batch_from_peer`]'s own doc for why that
     /// matters): every operation this call admits is published with no
@@ -682,6 +860,16 @@ impl ScopedRoomUseCases {
         // key collision, but a byte-identical resend is expected to be the
         // only way that happens in practice.
         let existing_pending = self.app.scoped_room_runtime.peek_pending(room_id);
+        // ADR 0055 plan slice S37d: how long each buffered operation has
+        // waited on a newer authority of its author so far.
+        let previous_waits: BTreeMap<RoomOperationId, registry::StaleAuthorityWait> =
+            existing_pending
+                .iter()
+                .filter_map(|entry| Some((entry.operation.unsigned.operation_id, entry.stale?)))
+                .collect();
+        let mut stale_waits: BTreeMap<RoomOperationId, registry::StaleAuthorityWait> =
+            BTreeMap::new();
+        let now = tokio::time::Instant::now();
         let mut carried_objects: BTreeMap<
             ChannelObjectCommitmentDigest,
             RoomScopedAdmissionObject,
@@ -715,9 +903,6 @@ impl ScopedRoomUseCases {
                 candidates.push(operation);
             }
         }
-        if candidates.len() > registry::MAX_PENDING_IMPORT_OPERATIONS {
-            return Err(ScopedRoomError::PendingBufferOverflow { room_id });
-        }
         // ADR 0055 plan slice M07f: the room's staged mailbox intake, bounded
         // on its own (see the module doc), so it is counted apart from the
         // in-memory buffer above.
@@ -745,6 +930,10 @@ impl ScopedRoomUseCases {
             BTreeMap::new();
         let mut signature_passed: BTreeMap<RoomOperationId, SignedRoomScopedOperation> =
             BTreeMap::new();
+        let mut dropped: BTreeMap<RoomOperationId, DropCause> = BTreeMap::new();
+        // ADR 0055 plan slice S37d: what this call drops because its
+        // author's manifest never arrived, remembered for the room.
+        let mut stale_expired = Vec::new();
 
         // Steps 1-2: integrity and historical signature, independent of
         // every other candidate and of batch order.
@@ -823,8 +1012,49 @@ impl ScopedRoomUseCases {
             match hub_room::verify_scoped_support_signature(&record, &operation, authority) {
                 Ok(_) => {}
                 // ADR 0055 plan slice S37b: the named manifest may belong to
-                // a newer authority of the author's account.
+                // a newer authority of the author's account. Plan slice
+                // S37d: every manifest the author's history held verifies
+                // already (the authority carries them), so one missing now
+                // waits on a newer authority, and a buffered one is dropped
+                // once it waited long and often enough.
                 Err(ScopedSupportSignatureError::MissingManifest { .. }) => {
+                    // Dropped so before, and still unresolved: dropped again
+                    // at once rather than waiting the whole bound over.
+                    let expired_before = self
+                        .app
+                        .scoped_room_runtime
+                        .stale_expired(room_id, operation_id);
+                    let wait = match previous_waits.get(&operation_id) {
+                        Some(wait) => registry::StaleAuthorityWait {
+                            since: wait.since,
+                            attempts: wait.attempts.saturating_add(1),
+                        },
+                        None => registry::StaleAuthorityWait {
+                            since: now,
+                            attempts: 1,
+                        },
+                    };
+                    if !staged.contains(&operation_id)
+                        && (expired_before || stale_wait_expired(wait, now))
+                    {
+                        tracing::debug!(
+                            room = ?room_id,
+                            operation = ?operation_id,
+                            author = ?author_account_id,
+                            "scoped admission: dropping an operation whose author's manifest \
+                             never arrived"
+                        );
+                        report.rejected.push(ScopedAdmissionRejection {
+                            operation_id,
+                            reason: ScopedAdmissionRejectReason::StaleAuthorityExpired {
+                                account_id: author_account_id,
+                            },
+                        });
+                        dropped.insert(operation_id, DropCause::Unresolved);
+                        stale_expired.push(operation_id);
+                        continue;
+                    }
+                    stale_waits.insert(operation_id, wait);
                     report.pending.push(ScopedAdmissionPending {
                         operation_id,
                         reason: ScopedAdmissionPendingReason::StaleAuthorAuthority {
@@ -863,9 +1093,11 @@ impl ScopedRoomUseCases {
                 .or_default()
                 .push(operation);
         }
+        self.app
+            .scoped_room_runtime
+            .note_stale_expired(room_id, stale_expired);
         let mut known_scopes = None;
         let mut newly_admitted = Vec::new();
-        let mut dropped: BTreeMap<RoomOperationId, ScopedSpaceError> = BTreeMap::new();
         let mut space_fold = None;
         if let Some(candidates) = groups.remove(&None) {
             let group =
@@ -928,6 +1160,8 @@ impl ScopedRoomUseCases {
                 &mut dropped,
             );
         }
+        drop_dependents(&mut report, &mut pending_operations, &staged, &mut dropped);
+        trim_pending(&mut report, &pending_operations, &staged, &mut dropped);
         drop_dependents(&mut report, &mut pending_operations, &staged, &mut dropped);
 
         // Step 4a: which channel objects this batch may store -- exactly
@@ -1055,6 +1289,10 @@ impl ScopedRoomUseCases {
             // a batch that turns out to be entirely duplicates or entirely
             // rejected publishes nothing (see the callee's own doc).
             self.publish_admission_invalidations(room_id, &newly_admitted);
+            // ADR 0055 plan slice S37d: the local account's membership
+            // admitted here for the first time records how this device came
+            // to hold the Space.
+            self.record_admitted_membership_origin(room_id, &newly_admitted);
         }
 
         // ADR 0055 plan slice M07f: a staged operation this call settled
@@ -1098,9 +1336,11 @@ impl ScopedRoomUseCases {
                 continue;
             }
             let pending_objects = object_for_operation(&operation, &carried_objects);
+            let stale = stale_waits.get(&operation.unsigned.operation_id).copied();
             pending_entries.push(registry::PendingScopedOperation {
                 operation,
                 objects: pending_objects,
+                stale,
             });
         }
         self.app
@@ -1325,6 +1565,7 @@ impl ScopedRoomUseCases {
         let mut channel_ids: BTreeSet<RoomChannelId> = BTreeSet::new();
         let mut every_channel = false;
         let mut local_account_denied = false;
+        let mut local_membership_founded = false;
         let mut roles_changed = false;
         let mut space_summary_changed = false;
         for operation in newly_admitted {
@@ -1342,6 +1583,16 @@ impl ScopedRoomUseCases {
                     local_account_denied |= action.subject_account_id == local_account_id;
                 }
                 Ok(DecodedRoomScopedControlAction::ObservedUnban(_)) => every_channel = true,
+                // ADR 0055 plan slice S37c: the Space's genesis, or the local
+                // account's own acceptance, arriving here puts the Space on
+                // the local account's list, and its session runtime records
+                // the membership in the account's Space directory.
+                Ok(DecodedRoomScopedControlAction::SpaceCreated(_)) => {
+                    local_membership_founded = true;
+                }
+                Ok(DecodedRoomScopedControlAction::TargetInviteAccepted(action)) => {
+                    local_membership_founded |= action.target_account_id == local_account_id;
+                }
                 // ADR 0055 plan slice S41c: the Space list shows the Space's
                 // name and whether it is deleted, and a deletion takes every
                 // channel with it.
@@ -1361,7 +1612,16 @@ impl ScopedRoomUseCases {
         {
             channel_ids.extend(known);
         }
-        if local_account_denied || roles_changed || space_summary_changed {
+        // ADR 0055 plan slices S37c and S37d: the session runtimes keep the
+        // account's Space directory from this.
+        if local_account_denied || local_membership_founded {
+            self.app.scoped_room_runtime.membership_changes().publish();
+        }
+        if local_account_denied
+            || local_membership_founded
+            || roles_changed
+            || space_summary_changed
+        {
             let _ = self
                 .app
                 .publish_state_invalidation(local_account_id, [StateInvalidationScope::SpaceList]);

@@ -57,6 +57,9 @@ export function spaceHandlers(context) {
         spaces: state.spaces
           .filter((space) => findMember(space, local) !== null)
           .map((space) => spaceSummary(space, local)),
+        // Plan slice S37f: the preview world holds every Space it lists, so
+        // it is fetching none.
+        syncing: [],
       };
     },
     scoped_create_space(args) {

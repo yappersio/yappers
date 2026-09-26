@@ -84,8 +84,13 @@
 //! the scope's own admitted operations. ADR 0055 plan slice S25b2, owner
 //! decision 23: a non-member, non-invitee peer is instead classified
 //! [`ScopedSessionVisibility::Requester`] when the genesis is known and the
-//! Space's own join policy is `APPROVAL` or `OPEN` -- every other case (an
-//! unknown room, or a policy of `INVITE_ONLY`) closes with `UNAUTHORIZED`.
+//! Space's own join policy is `APPROVAL` or `OPEN`. ADR 0055 plan slice S37f:
+//! an account that joined once and is no member any more, which neither
+//! applies to, is [`ScopedSessionVisibility::Removed`] and learns of its
+//! removal once authenticated; plan slice S37d: a device of the local
+//! account itself is a `Member` of a Space this device holds no state of.
+//! Every other case (an unknown room, or an account that never joined under
+//! a policy of `INVITE_ONLY`) closes with `UNAUTHORIZED`.
 //! The initiator applies the same classification to its own account against
 //! its own local state purely for the informational
 //! `EstablishedScopedSession::visibility` it returns (never a gate on
@@ -203,6 +208,14 @@ pub enum ScopedSessionVisibility {
     /// classified this way is never handed any scope or admitted into that
     /// loop at all.
     Requester,
+    /// ADR 0055 plan slice S37f: the peer's account joined the Space once
+    /// and a kick, ban or leave this device admitted ended its membership,
+    /// and neither an invite nor the join policy lets it back in. Once the
+    /// handshake authenticated its device, it is served its own removal and
+    /// what that removal rests on, then closed `UNAUTHORIZED`
+    /// (`super::join::serve_removal_notice`), so a device that was offline
+    /// while its account was removed learns of it from any member.
+    Removed,
 }
 
 /// One established, authority-checked scoped room session. No sync loop or
@@ -373,7 +386,7 @@ pub async fn scoped_session_initiate(
         return Err(abort(&mut send, error).await);
     }
 
-    let visibility = classify_visibility(app, room_id, local_account_id, now_ms)
+    let visibility = classify_visibility(app, room_id, local_account_id, false, now_ms)
         .unwrap_or(ScopedSessionVisibility::Invitee);
 
     Ok(EstablishedScopedSession {
@@ -406,7 +419,15 @@ pub async fn scoped_session_accept(
         };
     let room_id = initiator_hello.room_id;
 
-    let visibility = match classify_visibility(app, room_id, initiator_hello.account_id, now_ms) {
+    // ADR 0055 plan slice S37d: a device of the local account itself.
+    let from_own_device = initiator_hello.account_id == app.scoped_rooms().local_account_id()?;
+    let visibility = match classify_visibility(
+        app,
+        room_id,
+        initiator_hello.account_id,
+        from_own_device,
+        now_ms,
+    ) {
         Ok(visibility) => visibility,
         Err(error) => return Err(abort(&mut send, error).await),
     };
@@ -521,10 +542,25 @@ pub async fn scoped_session_accept(
 
 /// The acceptor's own visibility gate (G12): local-state-only, never the
 /// peer's own claims. See the module doc for the exact rule.
+///
+/// ADR 0055 plan slices S37d and S37f add two cases. A device of the local
+/// account itself (`from_own_device`, only ever set by the acceptor), for a
+/// Space this device holds no state of, or one the account's Space directory
+/// lists live, is a `Member`: it may only bring this device the Space, which
+/// its account belongs to -- a sibling this device learns the Space from
+/// while its directory does not list it yet, or one that holds the
+/// account's rejoin this device has not admitted -- and for a Space the
+/// account left or was removed from it is `Removed`, never an invitee or a
+/// requester. And an account that joined once and is
+/// no member any more, whom neither an invite nor the join policy lets back
+/// in -- a banned one included -- is [`ScopedSessionVisibility::Removed`],
+/// served the removal once its device authenticated; any other account is
+/// refused at once.
 fn classify_visibility(
     app: &Arc<HubApp>,
     room_id: RoomId,
     peer_account_id: AccountId,
+    from_own_device: bool,
     now_ms: u64,
 ) -> Result<ScopedSessionVisibility, ScopedSessionError> {
     let space_scope = authoring::space_scope(room_id);
@@ -532,11 +568,34 @@ fn classify_visibility(
     if state.is_member(peer_account_id) {
         return Ok(ScopedSessionVisibility::Member);
     }
+    let holds_nothing = state.genesis_operation_id().is_none();
+    let listed = || {
+        app.scoped_rooms()
+            .space_directory()
+            .is_ok_and(|directory| super::space_directory::directory_lists(&directory, room_id))
+    };
+    if from_own_device && (holds_nothing || listed()) {
+        return Ok(ScopedSessionVisibility::Member);
+    }
+    if holds_nothing {
+        return Err(ScopedSessionError::Unauthorized);
+    }
+    // Plan slice S37f: read off the fold, so a stranger's handshake costs
+    // this device no walk of the Space's history.
+    let removed = || -> Result<ScopedSessionVisibility, ScopedSessionError> {
+        if state.has_joined(peer_account_id) {
+            Ok(ScopedSessionVisibility::Removed)
+        } else {
+            Err(ScopedSessionError::Unauthorized)
+        }
+    };
     // ADR 0055 plan slice S31b: a banned account may neither join through an
     // invite nor ask to join, so it is refused before either is considered;
-    // a kicked or departed one is simply no member any more.
-    if state.genesis_operation_id().is_none() || state.is_banned(peer_account_id) {
-        return Err(ScopedSessionError::Unauthorized);
+    // a kicked or departed one is simply no member any more. Nor does a
+    // device of the local account join or ask to: this device's own account
+    // left or was removed.
+    if from_own_device || state.is_banned(peer_account_id) {
+        return removed();
     }
     if active_invite_operation(app, room_id, peer_account_id, now_ms)?.is_some() {
         return Ok(ScopedSessionVisibility::Invitee);
@@ -548,7 +607,7 @@ fn classify_visibility(
         RoomScopedJoinPolicy::APPROVAL | RoomScopedJoinPolicy::OPEN => {
             Ok(ScopedSessionVisibility::Requester)
         }
-        _ => Err(ScopedSessionError::Unauthorized),
+        _ => removed(),
     }
 }
 

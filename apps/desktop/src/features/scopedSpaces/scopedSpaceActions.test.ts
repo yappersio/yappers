@@ -219,6 +219,7 @@ describe("createScopedSpaceAction", () => {
           archived: false,
         },
       ],
+      syncing: [],
     });
     const store = createScopedSpaceQueryStore();
 

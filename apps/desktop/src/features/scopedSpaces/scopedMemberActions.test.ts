@@ -99,6 +99,7 @@ describe("redeemScopedLinkAction", () => {
           archived: false,
         },
       ],
+      syncing: [],
     });
     const store = createScopedSpaceQueryStore();
 

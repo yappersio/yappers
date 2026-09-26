@@ -28,28 +28,35 @@
 //! never having warmed it) costs one extra HPKE-open, never data.
 
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, VecDeque},
     sync::{Arc, Mutex, OnceLock, PoisonError},
 };
 
 use hub_core::{
-    ids::{AccountId, ChannelKeyEpochId, RoomId},
+    ids::{AccountId, ChannelKeyEpochId, RoomId, RoomOperationId},
     room_scoped_operation::SignedRoomScopedOperation,
 };
 use hub_crypto::ChannelEpochKey;
 use hub_room::AcceptedRoomAccountAuthority;
 use hub_store::{RoomScopedAdmissionObject, Store};
-use tokio::sync::broadcast;
+use tokio::sync::{broadcast, watch};
 
 use super::{ScopedRoomError, gossip};
 use crate::HubApp;
 
 /// Bounds the combined pending buffer (already-buffered plus newly supplied)
 /// for one room across [`super::ScopedRoomUseCases::import_operations`]
-/// calls. This slice's own scenarios never approach this size; the bound
-/// exists so a caller that never resolves a dependency gets a typed refusal
-/// instead of unbounded in-memory growth.
+/// calls, so a caller that never resolves a dependency cannot grow it
+/// without bound. Past it an admission drops the oldest buffered
+/// operations, each with a typed rejection
+/// (`super::ScopedAdmissionRejectReason::PendingBufferFull`), and never
+/// fails the whole call (ADR 0055 plan slice S37d).
 pub(super) const MAX_PENDING_IMPORT_OPERATIONS: usize = 256;
+
+/// ADR 0055 plan slice S37d: how many operations, per room, an admission
+/// remembers dropping because their author's manifest never arrived
+/// ([`ScopedRoomRuntime::note_stale_expired`]), the oldest forgotten first.
+const MAX_STALE_EXPIRED_PER_ROOM: usize = 1_024;
 
 /// Bounds the combined ciphertext bytes of every pending entry's own
 /// buffered companion objects, for one room (ADR 0055 plan slice S11b1's
@@ -85,6 +92,26 @@ const MAX_PENDING_IMPORT_OBJECT_BYTES: usize = 16 * 1024 * MAX_PENDING_IMPORT_OP
 pub(super) struct PendingScopedOperation {
     pub(super) operation: SignedRoomScopedOperation,
     pub(super) objects: Vec<RoomScopedAdmissionObject>,
+    /// ADR 0055 plan slice S37d: how long and how often the operation has
+    /// waited on a newer authority of its author, while it names a manifest
+    /// no authority this device holds for that account shows (see
+    /// [`StaleAuthorityWait`]); `None` while it waits on anything else.
+    pub(super) stale: Option<StaleAuthorityWait>,
+}
+
+/// ADR 0055 plan slice S37d: one pending operation's wait on a newer
+/// authority of its author -- the authority relay only ever fetches an
+/// account's newest authority, so an operation whose manifest that never
+/// shows must not hold a pending slot, and have its author asked again,
+/// forever. Counted by `super::admission`, which drops the operation once
+/// both bounds pass.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct StaleAuthorityWait {
+    /// When an admission first found the operation waiting so.
+    pub(super) since: tokio::time::Instant,
+    /// The admissions that judged it again since, and the authority rounds
+    /// its author was asked in (`super::sync`'s anti-entropy tick).
+    pub(super) attempts: u32,
 }
 
 fn pending_object_bytes(entries: &[PendingScopedOperation]) -> usize {
@@ -106,6 +133,75 @@ fn pending_object_bytes(entries: &[PendingScopedOperation]) -> usize {
 /// sweeps every channel it holds, since it cannot tell what it missed (see
 /// `super::sweep`'s module doc).
 const SCOPED_ROOM_LIVE_BROADCAST_CAPACITY: usize = 256;
+
+/// Bounds the authority-change broadcast (ADR 0055 plan slice S37e): how
+/// many changed accounts a sweep watcher may fall behind by before it checks
+/// every member's devices instead (see `super::sweep`).
+const SCOPED_AUTHORITY_CHANGE_CAPACITY: usize = 256;
+
+/// ADR 0055 plan slice S37e: every account whose accepted authority this
+/// app newly holds with another current manifest -- a device added or
+/// revoked, or an account learned for the first time -- or, for the local
+/// account, whose governance changed. Each sweep watcher (`super::sweep`)
+/// subscribes, and checks the changed account's devices in every channel of
+/// its room: a key sealed to each active device lacking it, a rotation away
+/// from one revoked.
+pub(super) struct ScopedAuthorityChanges {
+    sender: broadcast::Sender<AccountId>,
+}
+
+impl Default for ScopedAuthorityChanges {
+    fn default() -> Self {
+        Self {
+            sender: broadcast::channel(SCOPED_AUTHORITY_CHANGE_CAPACITY).0,
+        }
+    }
+}
+
+impl ScopedAuthorityChanges {
+    /// Announces that `account_id`'s authority changed. Nobody listening is
+    /// no error: a watcher that starts later checks its room's devices when
+    /// it starts.
+    pub(super) fn publish(&self, account_id: AccountId) {
+        let _ = self.sender.send(account_id);
+    }
+
+    /// Every change announced from now on.
+    pub(super) fn subscribe(&self) -> broadcast::Receiver<AccountId> {
+        self.sender.subscribe()
+    }
+}
+
+/// ADR 0055 plan slices S37c and S37d: a counter every change of the local
+/// account's own membership of a Space moves -- a Space created, joined, left
+/// or taken away, here or admitted from elsewhere -- which each session
+/// runtime watches to keep the account's Space directory. A watch rather
+/// than a broadcast: a runtime needs to know only that something changed
+/// since it last looked, however often.
+pub(super) struct ScopedMembershipChanges {
+    sender: watch::Sender<u64>,
+}
+
+impl Default for ScopedMembershipChanges {
+    fn default() -> Self {
+        Self {
+            sender: watch::channel(0).0,
+        }
+    }
+}
+
+impl ScopedMembershipChanges {
+    /// Announces a change of the local account's membership of some Space.
+    pub(super) fn publish(&self) {
+        self.sender
+            .send_modify(|generation| *generation = generation.wrapping_add(1));
+    }
+
+    /// A receiver that sees every change from now on.
+    pub(super) fn subscribe(&self) -> watch::Receiver<u64> {
+        self.sender.subscribe()
+    }
+}
 
 /// How one live-admitted operation reached this device (ADR 0055 plan slice
 /// M11c), which decides what the room's gossip driver (`super::gossip`) does
@@ -230,6 +326,24 @@ pub(crate) struct ScopedRoomRuntime {
     /// Plan slice S45b (ADR 0055 owner decisions 82 and 83): who is typing
     /// in which text channel, in memory only; see [`Self::typing`].
     typing: super::typing::ScopedTyping,
+    /// ADR 0055 plan slice S37e: see [`Self::authority_changes`].
+    authority_changes: ScopedAuthorityChanges,
+    /// ADR 0055 plan slices S37c and S37d: see [`Self::membership_changes`].
+    membership_changes: ScopedMembershipChanges,
+    /// ADR 0055 plan slice S37f: see [`Self::removal_notices`].
+    removal_notices: super::join::ScopedRemovalNotices,
+    /// ADR 0055 plan slice S37d: per room, the operations an admission
+    /// dropped because their author's manifest never arrived, oldest first;
+    /// see [`Self::note_stale_expired`].
+    stale_expired: Mutex<BTreeMap<RoomId, VecDeque<RoomOperationId>>>,
+    /// ADR 0055 plan slice S37c: the local account's Space directory, folded
+    /// from the account view it was read from; see
+    /// [`super::ScopedRoomUseCases::space_directory`].
+    space_directory: Mutex<Option<super::space_directory::CachedSpaceDirectory>>,
+    /// ADR 0055 plan slice S37f: per Space known only from the directory,
+    /// how the session runtime is getting on with it; see
+    /// [`Self::bootstrap_state`].
+    bootstraps: Mutex<BTreeMap<RoomId, super::ScopedSyncingState>>,
     /// Test-only: how many times arrivals handed each operation to admission
     /// (`super::admission`), what the gossip tests bound per delivered
     /// message.
@@ -295,6 +409,64 @@ impl ScopedRoomRuntime {
     pub(super) fn peek_pending(&self, room_id: RoomId) -> Vec<PendingScopedOperation> {
         let pending = self.pending.lock().unwrap_or_else(PoisonError::into_inner);
         pending.get(&room_id).cloned().unwrap_or_default()
+    }
+
+    /// Runs `update` over the room's pending buffer in place, under its
+    /// lock, with no copy of it (ADR 0055 plan slice S37d); an empty buffer
+    /// left behind removes the room's entry. The companion-object bound of
+    /// [`Self::set_pending`] needs no check: `update` only ever removes or
+    /// changes entries.
+    pub(super) fn update_pending<R>(
+        &self,
+        room_id: RoomId,
+        update: impl FnOnce(&mut Vec<PendingScopedOperation>) -> R,
+    ) -> R {
+        let mut pending = self.pending.lock().unwrap_or_else(PoisonError::into_inner);
+        let entries = pending.entry(room_id).or_default();
+        let result = update(entries);
+        if entries.is_empty() {
+            pending.remove(&room_id);
+        }
+        result
+    }
+
+    /// ADR 0055 plan slice S37d: remembers that an admission dropped each of
+    /// `operation_ids` in `room_id` because its author's manifest never
+    /// arrived, so the same operation offered again while the manifest is
+    /// still unknown is rejected at once rather than waiting the whole
+    /// bound over, which a chase fetching it back would otherwise repeat
+    /// forever. Bounded per room; the oldest is forgotten first.
+    pub(super) fn note_stale_expired(
+        &self,
+        room_id: RoomId,
+        operation_ids: impl IntoIterator<Item = RoomOperationId>,
+    ) {
+        let mut expired = self
+            .stale_expired
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        let remembered = expired.entry(room_id).or_default();
+        for operation_id in operation_ids {
+            if remembered.contains(&operation_id) {
+                continue;
+            }
+            if remembered.len() == MAX_STALE_EXPIRED_PER_ROOM {
+                remembered.pop_front();
+            }
+            remembered.push_back(operation_id);
+        }
+    }
+
+    /// Whether an admission of `room_id` dropped `operation_id` because its
+    /// author's manifest never arrived ([`Self::note_stale_expired`]).
+    pub(super) fn stale_expired(&self, room_id: RoomId, operation_id: RoomOperationId) -> bool {
+        let expired = self
+            .stale_expired
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        expired
+            .get(&room_id)
+            .is_some_and(|remembered| remembered.contains(&operation_id))
     }
 
     /// Replaces the room's pending buffer wholesale with the outcome of one
@@ -429,6 +601,54 @@ impl ScopedRoomRuntime {
     /// Plan slice S45b: this app's typing book (`super::typing`).
     pub(super) const fn typing(&self) -> &super::typing::ScopedTyping {
         &self.typing
+    }
+
+    /// ADR 0055 plan slice S37e: the authority-change broadcast the sweep
+    /// watchers read ([`ScopedAuthorityChanges`]).
+    pub(super) const fn authority_changes(&self) -> &ScopedAuthorityChanges {
+        &self.authority_changes
+    }
+
+    /// ADR 0055 plan slices S37c and S37d: the local account's membership
+    /// counter the session runtimes watch ([`ScopedMembershipChanges`]).
+    pub(super) const fn membership_changes(&self) -> &ScopedMembershipChanges {
+        &self.membership_changes
+    }
+
+    /// ADR 0055 plan slice S37f: the removal notices this app serves
+    /// (`super::join::ScopedRemovalNotices`).
+    pub(super) const fn removal_notices(&self) -> &super::join::ScopedRemovalNotices {
+        &self.removal_notices
+    }
+
+    /// ADR 0055 plan slice S37c: the cached directory fold, which
+    /// `super::space_directory` alone reads and replaces.
+    pub(super) const fn space_directory_cache(
+        &self,
+    ) -> &Mutex<Option<super::space_directory::CachedSpaceDirectory>> {
+        &self.space_directory
+    }
+
+    /// ADR 0055 plan slice S37f: how the session runtime is getting on with
+    /// `room_id`, a Space known only from the directory; `None` when no
+    /// runtime has reported on it.
+    pub(super) fn bootstrap_state(&self, room_id: RoomId) -> Option<super::ScopedSyncingState> {
+        let bootstraps = self
+            .bootstraps
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        bootstraps.get(&room_id).copied()
+    }
+
+    /// ADR 0055 plan slice S37f: replaces every reported bootstrap with
+    /// `states`, the session runtime's view after one reconcile pass; an
+    /// empty map clears them all, as the runtime does when it stops.
+    pub(super) fn set_bootstrap_states(&self, states: BTreeMap<RoomId, super::ScopedSyncingState>) {
+        let mut bootstraps = self
+            .bootstraps
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        *bootstraps = states;
     }
 
     /// ADR 0055 plan slice M11c: `room_id`'s gossip driver, started now when

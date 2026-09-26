@@ -167,6 +167,11 @@ pub(crate) mod registry;
 mod roles;
 #[cfg(test)]
 mod roles_tests;
+// ADR 0055 plan slices S37c to S37f: same-account Space sync end to end --
+// a new device, a recovered one and a revoked one, the directory's leaves
+// and removals, and `JoinAlreadyMember`.
+#[cfg(test)]
+mod same_account_tests;
 // ADR 0055 plan slice S22: local per-channel message search over the
 // projection -- its own sibling like `read_marker`, since it only reads.
 mod search;
@@ -186,6 +191,10 @@ mod session_tests;
 mod space_avatar;
 #[cfg(test)]
 mod space_avatar_tests;
+// ADR 0055 plan slices S37c and S37d, owner decisions 61, 62 and 67: the
+// account's Space directory this device keeps, the Spaces a LEFT from a
+// sibling hides, and how this device came to hold each Space.
+mod space_directory;
 // Plan slice S44e (ADR 0055 owner decisions 77 to 81): who of a Space's
 // members is online and when each was last seen -- device-signed presence
 // states held in memory and forwarded over the Space's sessions -- and the
@@ -255,8 +264,8 @@ pub use projection::{
     ScopedMessageAttachmentReference, ScopedMessageContent, ScopedMessageCursor,
     ScopedMessageDelivery, ScopedMessagePage, ScopedMessagePageRequest, ScopedMessageView,
     ScopedPeerLink, ScopedProjectionError, ScopedReactionSummary, ScopedRoleSummary,
-    ScopedSpaceAvatarSummary, ScopedSpaceMember, ScopedSpaceSummary, ScopedVoiceLinkRetry,
-    ScopedVoiceLinkState, ScopedVoiceLinkStatus,
+    ScopedSpaceAvatarSummary, ScopedSpaceMember, ScopedSpaceSummary, ScopedSyncingSpace,
+    ScopedSyncingState, ScopedVoiceLinkRetry, ScopedVoiceLinkState, ScopedVoiceLinkStatus,
 };
 pub use reactions::{MAX_SCOPED_MESSAGE_REACTORS, MAX_SCOPED_REACTION_CHIPS};
 pub use read_marker::ScopedReadMarkerError;
@@ -283,6 +292,9 @@ pub(crate) use space_avatar::ScopedSpaceAvatarReference;
 // runtime; it is not part of this crate's own public API, the same
 // visibility every other such runtime already has.
 pub(crate) use session_runtime::ScopedRoomSessionRuntime;
+// `pub(crate)`: account sync (`crate::sync::network`, outside this module)
+// holds only a `&HubApp` and compares the Space directory around a sync.
+pub(crate) use space_directory::local_space_directory;
 // `ScopedInviteRedemptionError` (unlike the runtime itself) is `pub`: ADR
 // 0055 plan slice S15's `ScopedRoomSessionRuntime::redeem_invite` has no
 // public caller yet (that is S7's desktop routing, still unbuilt -- see
@@ -319,10 +331,12 @@ use hub_core::{
     channel_publication::{ChannelObjectPublication, ChannelPublicationKind},
     channel_tombstone::ChannelMessageTombstone,
     codec::encode_canonical_body,
+    governance::RootGovernanceEnvelope,
     ids::{
-        AccountId, ChannelKeyEpochId, IrohEndpointId, RoomCategoryId, RoomChannelId, RoomId,
-        RoomMessageId, RoomOperationId,
+        AccountId, ChannelKeyEpochId, DeviceId, IrohEndpointId, ManifestId, RoomCategoryId,
+        RoomChannelId, RoomId, RoomMessageId, RoomOperationId,
     },
+    manifest::DeviceManifest,
     manifest_authority::ManifestAuthorityCommitment,
     room::RoomName,
     room_category::{RoomCategoryIdBody, derive_room_category_id},
@@ -638,8 +652,6 @@ pub enum ScopedRoomError {
     Pending { missing: usize },
     #[error("newly authored scoped operation was rejected: {0}")]
     Rejected(#[from] ScopedRejectReason),
-    #[error("import pending buffer for room {room_id:?} would exceed its bound")]
-    PendingBufferOverflow { room_id: RoomId },
     /// ADR 0055 plan slice S20: the fractional-index generator
     /// (`hub_core::fractional_index::OrderKey::before`/`after`/`between`)
     /// could not produce a key for the position
@@ -802,6 +814,16 @@ pub enum ScopedRoomError {
     /// beside leaving it (`channel_settings::require_live_space`).
     #[error("room {room_id:?} is deleted")]
     SpaceArchived { room_id: RoomId },
+    /// ADR 0055 plan slice S37c: the local account's view, which the Space
+    /// directory is read from, could not be read or folded
+    /// (`space_directory::ScopedRoomUseCases::space_directory`).
+    #[error("the local account's Space directory could not be read")]
+    SpaceDirectoryUnavailable,
+    /// ADR 0055 plan slice S37d: a fault reading or recording how this
+    /// device came to hold a Space
+    /// ([`hub_store::Store::room_scoped_room_origin`]).
+    #[error(transparent)]
+    RoomOrigin(#[from] hub_store::RoomScopedRoomOriginError),
     /// ADR 0055 plan slice S41c: a channel update's or a Space rename's name
     /// or topic the carrier's own shape rules refuse -- padded, holding a
     /// control character, or an update naming neither
@@ -1074,6 +1096,27 @@ impl ScopedRoomUseCases {
                 StateInvalidationScope::Space { room_id },
             ],
         )?;
+        // ADR 0055 plan slices S37c and S37d: the session runtime records the
+        // membership in the account's Space directory.
+        self.app.scoped_room_runtime.membership_changes().publish();
+        // ADR 0055 plan slice S37d: created here, so nothing in it was ever
+        // unread before this device held it. Best-effort, like the record of
+        // an admitted membership (`space_directory`).
+        let origin = hub_store::RoomScopedRoomOriginRecord {
+            origin: hub_store::RoomScopedRoomOrigin::Created,
+            first_admitted_ms: now_ms.max(1),
+        };
+        if let Err(error) = self
+            .app
+            .store()
+            .record_room_scoped_room_origin(room_id, origin)
+        {
+            tracing::warn!(
+                room = ?room_id,
+                ?error,
+                "scoped rooms: recording a Space's origin failed"
+            );
+        }
 
         Ok(ScopedSpaceCreated {
             room_id,
@@ -2486,6 +2529,10 @@ impl ScopedRoomUseCases {
                 StateInvalidationScope::Space { room_id },
             ],
         )?;
+        // ADR 0055 plan slices S37c and S37d: joined here, which the session
+        // runtime records in the account's Space directory.
+        self.record_space_origin(room_id, hub_store::RoomScopedRoomOrigin::Joined);
+        self.app.scoped_room_runtime.membership_changes().publish();
 
         Ok(signed)
     }
@@ -3347,13 +3394,8 @@ impl ScopedRoomUseCases {
         let commitment =
             ManifestAuthorityCommitment::from_manifest_and_envelopes(&manifest, &operations)
                 .map_err(|_| ScopedRoomError::AccountAuthorityUnavailable)?;
-        Ok(AcceptedRoomAccountAuthority::new(
-            room_id,
-            account_id,
-            commitment,
-            operations,
-            Vec::new(),
-        )?)
+        let historical = hub_viewbase::historical_manifests(&governance, &operations);
+        accepted_authority_with_history(room_id, account_id, commitment, operations, historical)
     }
 
     /// Moves already-signed scoped operations (plus any channel objects they
@@ -3455,17 +3497,31 @@ impl ScopedRoomUseCases {
             Err(ScopedRoomError::AuthorityUnavailable { .. }) => return Ok(None),
             Err(other) => return Err(other),
         };
-        let Some(grantor_device) = grantor_authority
-            .current_manifest()
-            .id_body
-            .active_devices
-            .as_slice()
-            .iter()
-            .find(|entry| {
-                entry.device_id == aad.grantor_device_id
-                    && entry.device_generation == aad.grantor_device_generation
-            })
-        else {
+        // ADR 0055 plan slice S37d: the grantor device is looked up in the
+        // manifest the grant names first, from the grantor account's history,
+        // so a key sealed by a device revoked since, or by one of a manifest
+        // before a later pairing, still opens; else in the current manifest.
+        let grantor_device = grantor_authority
+            .manifests()
+            .active_device(
+                aad.grantor_account_id,
+                aad.grantor_manifest_id,
+                aad.grantor_device_id,
+                aad.grantor_device_generation,
+            )
+            .or_else(|| {
+                grantor_authority
+                    .current_manifest()
+                    .id_body
+                    .active_devices
+                    .as_slice()
+                    .iter()
+                    .find(|entry| {
+                        entry.device_id == aad.grantor_device_id
+                            && entry.device_generation == aad.grantor_device_generation
+                    })
+            });
+        let Some(grantor_device) = grantor_device else {
             return Ok(None);
         };
         let epoch_key = hub_crypto::open_channel_epoch_key_grant(
@@ -3633,7 +3689,16 @@ impl ScopedRoomUseCases {
             &snapshot.operations,
         )
         .map_err(|_| ScopedRoomError::AccountAuthorityUnavailable)?;
-        let mut historical_manifests = Vec::new();
+        // ADR 0055 plan slice S37d: every manifest the peer's governance
+        // history held, derived from the closure, then every trusted one
+        // stored beside it, each once.
+        let mut historical_manifests =
+            hub_viewbase::historical_manifests(&governance, &snapshot.operations);
+        let mut known: BTreeSet<ManifestId> = historical_manifests
+            .iter()
+            .map(|historical| historical.manifest_id)
+            .collect();
+        known.insert(manifest.manifest_id);
         let mut cursor = None;
         loop {
             let page = store.manifests().list_trusted_page(
@@ -3642,7 +3707,7 @@ impl ScopedRoomUseCases {
                 hub_store::MAX_MANIFEST_PAGE_RECORDS,
             )?;
             for candidate in page.manifests {
-                if candidate.manifest_id != manifest.manifest_id {
+                if known.insert(candidate.manifest_id) {
                     historical_manifests.push(candidate);
                 }
             }
@@ -3651,13 +3716,15 @@ impl ScopedRoomUseCases {
                 break;
             }
         }
-        Ok(Some(AcceptedRoomAccountAuthority::new(
+        historical_manifests.truncate(hub_viewbase::MAX_TRUSTED_MANIFESTS - 1);
+        accepted_authority_with_history(
             room_id,
             peer_account_id,
             commitment,
             snapshot.operations,
             historical_manifests,
-        )?))
+        )
+        .map(Some)
     }
 
     /// Persists a peer's validated [`AcceptedRoomAccountAuthority`] (from a
@@ -3672,17 +3739,94 @@ impl ScopedRoomUseCases {
     /// Every cached authority of the peer is dropped afterwards, whether or
     /// not the writes all landed (ADR 0055 plan slice P3; the cache's stamps
     /// would see the change anyway, see [`authority_cache`]).
+    ///
+    /// The local account's own authority is never persisted here (ADR 0055
+    /// plan slice S37d): a sibling device presents it at every handshake, but
+    /// the store keeps the local account's governance apart from any peer's,
+    /// and account sync is what brings it. An authority whose persisting
+    /// changed what this device stores of it (its authority stamp) -- a
+    /// device added or revoked, or an account learned for the first time --
+    /// is announced to the sweep watchers and the session runtimes (plan
+    /// slices S37e and S37d, [`registry::ScopedRoomRuntime::authority_changes`]).
+    /// The comparison reads the stamps only, never the authority cache, so
+    /// persisting leaves no entry of the peer cached.
     pub(super) fn persist_peer_account_authority(
         &self,
         authority: &AcceptedRoomAccountAuthority,
     ) -> Result<(), ScopedRoomError> {
         let local_account_id = self.local_account_id()?;
+        let peer_account_id = authority.account_id();
+        if peer_account_id == local_account_id {
+            return Ok(());
+        }
+        let store = self.app.store();
+        let stamp_before = store.peer_account_authority_stamp(local_account_id, peer_account_id);
         let persisted = self.write_peer_account_authority(local_account_id, authority);
         self.app
             .scoped_room_runtime
             .authority_cache()
-            .invalidate_account(authority.account_id());
-        persisted
+            .invalidate_account(peer_account_id);
+        persisted?;
+        let stamp_after = store.peer_account_authority_stamp(local_account_id, peer_account_id)?;
+        if stamp_before.ok().as_ref() != Some(&stamp_after) {
+            self.app
+                .scoped_room_runtime
+                .authority_changes()
+                .publish(peer_account_id);
+        }
+        Ok(())
+    }
+
+    /// The local account's other active devices (ADR 0055 plan slice S37d,
+    /// owner decision 63), each with its dialable endpoint, by device id: the
+    /// local account's current manifest without the device `device_id` at
+    /// `generation`, this one.
+    pub(super) fn sibling_devices(
+        &self,
+        room_id: RoomId,
+        device_id: DeviceId,
+        generation: u32,
+    ) -> Result<Vec<(DeviceId, IrohEndpointId)>, ScopedRoomError> {
+        let authority = self.local_account_authority(room_id)?;
+        let mut siblings: Vec<(DeviceId, IrohEndpointId)> = authority
+            .current_manifest()
+            .id_body
+            .active_devices
+            .as_slice()
+            .iter()
+            .filter(|entry| entry.device_id != device_id || entry.device_generation != generation)
+            .map(|entry| (entry.device_id, entry.iroh_endpoint_id))
+            .collect();
+        siblings.sort_unstable();
+        Ok(siblings)
+    }
+
+    /// ADR 0055 plan slice S37d: whether `device_id` at `generation` is an
+    /// active device of `account_id`'s current manifest, by the authority
+    /// this device holds for the account in `room_id`; `None` when it holds
+    /// none.
+    pub(super) fn device_active(
+        &self,
+        room_id: RoomId,
+        account_id: AccountId,
+        device_id: DeviceId,
+        generation: u32,
+    ) -> Result<Option<bool>, ScopedRoomError> {
+        match self.resolve_authority(room_id, account_id) {
+            Ok(authority) => Ok(Some(
+                authority
+                    .current_manifest()
+                    .id_body
+                    .active_devices
+                    .as_slice()
+                    .iter()
+                    .any(|entry| {
+                        entry.device_id == device_id && entry.device_generation == generation
+                    }),
+            )),
+            Err(ScopedRoomError::AuthorityUnavailable { .. }) => Ok(None),
+            Err(other) => Err(other),
+        }
     }
 
     /// [`Self::persist_peer_account_authority`]'s writes.
@@ -3926,6 +4070,58 @@ fn channel_message_payload(text: &str) -> Result<ChannelMessagePayload, ScopedRo
         text,
         attachments: BoundedVec::new(Vec::new())?,
     })
+}
+
+/// `account_id`'s accepted authority for `room_id` from its governance
+/// `operations`, reducing to `commitment`, carrying `historical` beside its
+/// current manifest -- the manifests its governance history held (ADR 0055
+/// plan slice S37d, `hub_viewbase::historical_manifests`), and for a peer
+/// every trusted one stored -- so an operation signed under any of them
+/// verifies by the historical signer check. Should they not validate
+/// together, the authority carries its current manifest alone, as before any
+/// history was kept: an operation signed under an older manifest then waits
+/// on a newer authority, bounded like any stale one.
+fn accepted_authority_with_history(
+    room_id: RoomId,
+    account_id: AccountId,
+    commitment: ManifestAuthorityCommitment,
+    operations: Vec<RootGovernanceEnvelope>,
+    historical: Vec<DeviceManifest>,
+) -> Result<AcceptedRoomAccountAuthority, ScopedRoomError> {
+    if historical.is_empty() {
+        return Ok(AcceptedRoomAccountAuthority::new(
+            room_id,
+            account_id,
+            commitment,
+            operations,
+            Vec::new(),
+        )?);
+    }
+    match AcceptedRoomAccountAuthority::new(
+        room_id,
+        account_id,
+        commitment.clone(),
+        operations.clone(),
+        historical,
+    ) {
+        Ok(authority) => Ok(authority),
+        Err(error) => {
+            tracing::warn!(
+                room = ?room_id,
+                account = ?account_id,
+                ?error,
+                "scoped rooms: an account's manifest history did not validate; keeping its \
+                 current manifest alone"
+            );
+            Ok(AcceptedRoomAccountAuthority::new(
+                room_id,
+                account_id,
+                commitment,
+                operations,
+                Vec::new(),
+            )?)
+        }
+    }
 }
 
 fn require_admit(

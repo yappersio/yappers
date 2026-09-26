@@ -703,9 +703,10 @@ fn space_directory_folds_both_devices_records_in_any_input_order() {
     assert_eq!(directory.entries().len(), 1);
     let entry = &directory.entries()[0];
     assert_eq!((entry.room_id, entry.membership_operation_id), first);
-    // The later joined record, device B's, supplies the hints and join time.
+    // The later joined record, device B's, supplies the hints; the earlier
+    // one, device A's, the join time.
     assert_eq!(entry.bootstrap.as_slice(), &[hint]);
-    assert_eq!(entry.joined_at_ms, 2_000);
+    assert_eq!(entry.joined_at_ms, 1_000);
     assert!(directory.has_left(second.0, second.1));
 }
 

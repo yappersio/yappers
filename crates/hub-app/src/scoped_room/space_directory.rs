@@ -1,0 +1,749 @@
+//! The account's Space directory, kept by this device (ADR 0055 plan slices
+//! S37c and S37d, owner decisions 61, 62 and 67): the Spaces the local
+//! account belongs to, as `SPACE_DIRECTORY_JOINED` and `SPACE_DIRECTORY_LEFT`
+//! records in the account core that account sync carries to every device of
+//! the account. The Space's own operations stay the only membership
+//! authority; the directory is navigation data a device with no state of a
+//! Space learns it from, and fetches it by (see `super::session_runtime`).
+//!
+//! # Upkeep
+//!
+//! [`ScopedRoomUseCases::reconcile_space_directory`] runs as the session
+//! runtime starts and on every change of the local account's own membership:
+//! for every Space this device's state shows the account a member of, under
+//! an incarnation no directory record names, it records `JOINED`; for every
+//! incarnation the directory lists live that this device's state shows a
+//! leave, kick or ban ended, it records `LEFT` with that reason. It never
+//! records a `JOINED` for an incarnation a `LEFT` already ended
+//! ([`hub_viewbase::SpaceDirectoryReduction::has_left`]): that record could
+//! never become live, and a rejoin is a new incarnation anyway. A leave on
+//! this device records its `LEFT` at once ([`ScopedRoomUseCases::record_space_left`],
+//! from `super::denial`), with no runtime needed.
+//!
+//! # A LEFT from a sibling
+//!
+//! A `LEFT` another device of the account recorded hides the Space here,
+//! whatever this device's own state still shows: the list leaves it out and
+//! the session runtime ends its sessions and dials nobody for it
+//! ([`space_hidden`]). Its local data stays, so a rejoin, a new incarnation
+//! the directory lists live again, reuses it.
+//!
+//! # Needs sync
+//!
+//! A Space the directory lists under a live incarnation this device has not
+//! admitted -- one it holds nothing of, one the account joined again on
+//! another device after a leave or kick this device saw, or one whose
+//! acceptance still waits here -- needs to be fetched from the account's
+//! other devices or a member ([`space_needs_sync`]). It is never hidden,
+//! the session runtime bootstraps it whether this device holds it or not,
+//! and the Space list shows it as syncing until the incarnation is
+//! admitted here.
+//!
+//! # Origin
+//!
+//! The local account's membership admitted here for the first time records
+//! how this device came to hold the Space
+//! (`hub_store::Store::record_room_scoped_room_origin`): created here
+//! ([`ScopedRoomUseCases::create_space`]), joined here -- the membership is
+//! this device's own acceptance -- or synced, the membership having been
+//! made on another device of the account. A synced Space counts the
+//! messages created before that first admission as read
+//! (`super::projection`).
+//!
+//! The directory fold is read from the account view, and folded again only
+//! when the view changed ([`ScopedRoomUseCases::space_directory`]), with the
+//! account's cached authority, so a fold validates no governance again.
+
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    sync::{Arc, PoisonError},
+};
+
+use hub_core::{
+    bounded::{BoundedVec, LimitError},
+    codec::{CanonicalWireError, encode_canonical_body},
+    domain::{
+        AccountOperationBody, AccountOperationPayload, OperationCausalParents,
+        SpaceDirectoryBootstrap, SpaceDirectoryJoined, SpaceDirectoryLeft,
+    },
+    governance::{DomainOperationPayload, OperationIdBody, SignedOp, SignedOpUnsigned},
+    ids::{AccountId, AccountViewCheckpointId, IrohEndpointId, RoomId, RoomOperationId},
+    limits::{SPACE_DIRECTORY_BOOTSTRAP_HINTS, SPACE_DIRECTORY_ROOMS},
+    room_scoped_control::{
+        DecodedRoomScopedControlAction, RoomScopedDenialKind, decode_room_scoped_control_action,
+    },
+    room_scoped_operation::SignedRoomScopedOperation,
+    wire::{AccountOperationKind, DeviceOperationKind, SpaceDirectoryLeftReason, WireVersion},
+};
+use hub_crypto::{CryptoError, DeviceKeyBundle};
+use hub_room::ScopedSpaceState;
+use hub_store::{
+    RoomScopedRoomOrigin, RoomScopedRoomOriginRecord, SourceHead, SourceSelector, SourceStoreError,
+    StoreError,
+};
+use hub_viewbase::SpaceDirectoryReduction;
+
+use crate::{
+    AccountCoreRecoveryError, HubApp, RebuildAccountViewError,
+    account_view_publication::prepare_rebuilt_account_view_with_authority,
+    sync::{
+        AccountDocumentDescriptor, DocumentActor, DocumentError, DocumentLimits, PublicationError,
+    },
+};
+
+use super::{ScopedRoomError, ScopedRoomUseCases, authoring};
+
+/// How often authoring the directory's records retries a local source head
+/// another write of the account core moved meanwhile, as profile authoring
+/// does.
+const MAX_SOURCE_HEAD_RETRIES: usize = 4;
+
+/// How far below the directory's bound of live Spaces
+/// ([`SPACE_DIRECTORY_ROOMS`]) a device stops recording `JOINED`s: several
+/// devices of the account recording at once, each within the bound as it
+/// read the directory, must not take it over the bound together, which
+/// would make the fold refuse the whole account view on every device.
+const SPACE_DIRECTORY_JOIN_HEADROOM: usize = 64;
+
+/// The directory fold [`ScopedRoomUseCases::space_directory`] caches, with
+/// the id of the account view current when it was folded, `None` before the
+/// account has one.
+pub(super) struct CachedSpaceDirectory {
+    view_id: Option<AccountViewCheckpointId>,
+    directory: Arc<SpaceDirectoryReduction>,
+}
+
+/// One directory record [`ScopedRoomUseCases::reconcile_space_directory`]
+/// authors, by what it names: the Space, the membership incarnation, and
+/// whether it ends it. The session runtime remembers the ones it authored,
+/// so a record whose effect this device somehow does not read back is never
+/// authored twice in one run.
+pub(super) type DirectoryRecordKey = (RoomId, RoomOperationId, bool);
+
+/// One record to author.
+enum DirectoryRecord {
+    Joined(SpaceDirectoryJoined),
+    Left(SpaceDirectoryLeft),
+}
+
+impl DirectoryRecord {
+    fn key(&self) -> DirectoryRecordKey {
+        match self {
+            Self::Joined(joined) => (joined.room_id, joined.membership_operation_id, false),
+            Self::Left(left) => (left.room_id, left.membership_operation_id, true),
+        }
+    }
+
+    fn payload(&self) -> Result<AccountOperationPayload, SpaceDirectoryError> {
+        let (operation_kind, body) = match self {
+            Self::Joined(joined) => (
+                AccountOperationKind::SPACE_DIRECTORY_JOINED,
+                encode_canonical_body(joined)?,
+            ),
+            Self::Left(left) => (
+                AccountOperationKind::SPACE_DIRECTORY_LEFT,
+                encode_canonical_body(left)?,
+            ),
+        };
+        Ok(AccountOperationPayload {
+            version: WireVersion::new(),
+            operation_kind,
+            // The directory fold reads no causal parents (ADR 0055 owner
+            // decision 61): it is commutative.
+            causal_parents: OperationCausalParents::new(Vec::new())?,
+            operation_body: AccountOperationBody::new(body)?,
+        })
+    }
+}
+
+/// Why the directory could not be kept.
+#[derive(Debug, thiserror::Error)]
+pub(super) enum SpaceDirectoryError {
+    #[error(transparent)]
+    Room(#[from] ScopedRoomError),
+    #[error("the local device is not active in the account's current manifest")]
+    LocalDeviceInactive,
+    #[error("the account core's local source moved too often while recording the directory")]
+    ConcurrentSourceUpdates,
+    #[error("the local source sequence is exhausted")]
+    SourceSequenceExhausted,
+    #[error(transparent)]
+    Store(#[from] StoreError),
+    #[error(transparent)]
+    Source(#[from] SourceStoreError),
+    #[error(transparent)]
+    Document(#[from] DocumentError),
+    #[error(transparent)]
+    Publication(Box<PublicationError>),
+    #[error(transparent)]
+    Rebuild(#[from] RebuildAccountViewError),
+    #[error("account-core recovery failed")]
+    Recovery(#[source] Box<AccountCoreRecoveryError>),
+    #[error(transparent)]
+    Canonical(#[from] CanonicalWireError),
+    #[error(transparent)]
+    Limit(#[from] LimitError),
+    #[error(transparent)]
+    Crypto(#[from] CryptoError),
+}
+
+impl From<AccountCoreRecoveryError> for SpaceDirectoryError {
+    fn from(error: AccountCoreRecoveryError) -> Self {
+        Self::Recovery(Box::new(error))
+    }
+}
+
+/// Whether the directory `directory` hides `state`'s Space from
+/// `local_account_id` (see the module doc's "A LEFT from a sibling"): the
+/// account's current incarnation there, by this device's state, is one a
+/// `LEFT` record ended, and the Space needs no sync ([`space_needs_sync`]):
+/// a rejoin on another device shows it again.
+pub(super) fn space_hidden(
+    directory: &SpaceDirectoryReduction,
+    state: &ScopedSpaceState,
+    local_account_id: AccountId,
+) -> bool {
+    let room_id = state.room_id();
+    state
+        .membership(local_account_id)
+        .is_some_and(|incarnation| directory.has_left(room_id, incarnation))
+        && !space_needs_sync(directory, room_id, Some(state))
+}
+
+/// Whether `room_id` needs to be fetched (see the module doc's "Needs
+/// sync"): `directory` lists it under a live incarnation `state`, this
+/// device's fold of its Space scope, has not admitted -- `None`, or a fold
+/// with no genesis, admits nothing.
+pub(super) fn space_needs_sync(
+    directory: &SpaceDirectoryReduction,
+    room_id: RoomId,
+    state: Option<&ScopedSpaceState>,
+) -> bool {
+    directory.entries().iter().any(|entry| {
+        entry.room_id == room_id
+            && !state.is_some_and(|state| state.is_admitted(entry.membership_operation_id))
+    })
+}
+
+/// [`ScopedRoomUseCases::space_directory`] for a caller that holds only a
+/// `&HubApp`: account sync, which tells the Space list when a synced record
+/// changed the directory.
+pub(crate) fn local_space_directory(
+    app: &HubApp,
+) -> Result<Arc<SpaceDirectoryReduction>, ScopedRoomError> {
+    let account_id = app.scoped_room_runtime.local_account_id(app.store())?;
+    let store = app.store();
+    let view_id = store
+        .account_views()
+        .load_current_checkpoint(account_id)
+        .map_err(|error| {
+            tracing::warn!(?error, "scoped rooms: reading the account view failed");
+            ScopedRoomError::SpaceDirectoryUnavailable
+        })?
+        .map(|checkpoint| checkpoint.snapshot.view_id);
+    let cache = app.scoped_room_runtime.space_directory_cache();
+    {
+        let cached = cache.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(cached) = cached.as_ref()
+            && cached.view_id == view_id
+        {
+            return Ok(Arc::clone(&cached.directory));
+        }
+    }
+    // The account's cached authority, when its governance is the stored
+    // one, spares the fold validating it again.
+    let authority = app.cached_current_authority(account_id).ok().flatten();
+    let prepared =
+        prepare_rebuilt_account_view_with_authority(store, account_id, authority.as_deref())
+            .map_err(|error| {
+                tracing::warn!(?error, "scoped rooms: folding the Space directory failed");
+                ScopedRoomError::SpaceDirectoryUnavailable
+            })?;
+    let directory = Arc::new(prepared.base.space_directory().clone());
+    let mut cached = cache.lock().unwrap_or_else(PoisonError::into_inner);
+    *cached = Some(CachedSpaceDirectory {
+        view_id,
+        directory: Arc::clone(&directory),
+    });
+    Ok(directory)
+}
+
+/// Whether `directory` lists `room_id` under any live incarnation.
+pub(super) fn directory_lists(directory: &SpaceDirectoryReduction, room_id: RoomId) -> bool {
+    directory
+        .entries()
+        .iter()
+        .any(|entry| entry.room_id == room_id)
+}
+
+impl ScopedRoomUseCases {
+    /// The local account's Space directory fold (ADR 0055 plan slice S37c):
+    /// its live incarnations, and which ones a `LEFT` ended. Folded from the
+    /// account core's evidence, and cached while the account view this
+    /// device last published is the same one: every write of the account
+    /// core, account sync's and this module's own, publishes a new one.
+    /// Refused with
+    /// [`ScopedRoomError::SpaceDirectoryUnavailable`] when the account view
+    /// cannot be read or folded. `pub(crate)` for account sync, which tells
+    /// the Space list when a synced record changed the directory.
+    pub(crate) fn space_directory(&self) -> Result<Arc<SpaceDirectoryReduction>, ScopedRoomError> {
+        local_space_directory(&self.app)
+    }
+
+    /// Brings the local account's Space directory in line with this device's
+    /// Space states (see the module doc's "Upkeep"), as `device`, at
+    /// `now_ms`: a `JOINED` for every membership no record names yet -- with
+    /// up to four member device endpoints as hints, the member who invited
+    /// the account and then `recent_peers` first -- and a `LEFT` for every
+    /// live incarnation a denial ended here. `authored` holds the records
+    /// this caller already authored, which are not authored again, and gains
+    /// the ones authored now. A `JOINED` within
+    /// [`SPACE_DIRECTORY_JOIN_HEADROOM`] of the directory's bound of live
+    /// Spaces ([`SPACE_DIRECTORY_ROOMS`]) is not authored: the fold would
+    /// refuse the whole account view past it. A Space whose state or hints
+    /// cannot be read is logged and skipped, the others kept. Returns how
+    /// many records it authored.
+    pub(super) fn reconcile_space_directory(
+        &self,
+        device: &DeviceKeyBundle,
+        now_ms: u64,
+        recent_peers: impl Fn(RoomId) -> Vec<AccountId>,
+        authored: &mut BTreeSet<DirectoryRecordKey>,
+    ) -> Result<usize, SpaceDirectoryError> {
+        let local_account_id = self.local_account_id()?;
+        let directory = self.space_directory()?;
+        let store = self.app.store();
+        let live: BTreeSet<(RoomId, RoomOperationId)> = directory
+            .entries()
+            .iter()
+            .map(|entry| (entry.room_id, entry.membership_operation_id))
+            .collect();
+        let mut lefts = Vec::new();
+        for entry in directory.entries() {
+            let room_id = entry.room_id;
+            let incarnation = entry.membership_operation_id;
+            let state = match self.space_state(room_id) {
+                Some(state) => state,
+                None => continue,
+            };
+            // An incarnation this device has not admitted ended nowhere it
+            // knows of: the Space needs sync instead.
+            if !state.is_admitted(incarnation)
+                || state.membership(local_account_id) == Some(incarnation)
+            {
+                continue;
+            }
+            let reason = match self.incarnation_end(room_id, &state, incarnation) {
+                Ok(Some(reason)) => reason,
+                Ok(None) => continue,
+                Err(error) => {
+                    tracing::warn!(
+                        room = ?room_id,
+                        ?error,
+                        "scoped rooms: reading how a Space membership ended failed; skipping it"
+                    );
+                    continue;
+                }
+            };
+            lefts.push(DirectoryRecord::Left(SpaceDirectoryLeft {
+                version: WireVersion::new(),
+                room_id,
+                membership_operation_id: incarnation,
+                reason,
+            }));
+        }
+        let mut room_left = SPACE_DIRECTORY_ROOMS
+            .saturating_sub(SPACE_DIRECTORY_JOIN_HEADROOM)
+            .saturating_sub(live.len() - lefts.len());
+        let mut joins = Vec::new();
+        for room_id in store
+            .room_scoped_known_rooms()
+            .map_err(ScopedRoomError::from)?
+        {
+            let Some(state) = self.space_state(room_id) else {
+                continue;
+            };
+            let Some(incarnation) = state.membership(local_account_id) else {
+                continue;
+            };
+            if live.contains(&(room_id, incarnation)) || directory.has_left(room_id, incarnation) {
+                continue;
+            }
+            if room_left == 0 {
+                tracing::warn!(
+                    room = ?room_id,
+                    "scoped rooms: the Space directory lists as many Spaces as it may; not \
+                     recording this one"
+                );
+                continue;
+            }
+            room_left -= 1;
+            let bootstrap = self.bootstrap_hints(&state, incarnation, &recent_peers(room_id))?;
+            joins.push(DirectoryRecord::Joined(SpaceDirectoryJoined {
+                version: WireVersion::new(),
+                room_id,
+                membership_operation_id: incarnation,
+                bootstrap,
+            }));
+        }
+        let records: Vec<DirectoryRecord> = lefts
+            .into_iter()
+            .chain(joins)
+            .filter(|record| !authored.contains(&record.key()))
+            .collect();
+        let keys: Vec<DirectoryRecordKey> = records.iter().map(DirectoryRecord::key).collect();
+        let count = self.author_directory_records(device, &records, now_ms)?;
+        authored.extend(keys);
+        Ok(count)
+    }
+
+    /// ADR 0055 plan slice S37c: the local account's own leave of `room_id`,
+    /// ending `incarnation`, recorded in its Space directory at once as
+    /// `device` -- the hook `super::denial`'s leave calls once its batch
+    /// committed. A record already live-ended, or an incarnation no record
+    /// lists, is left to [`Self::reconcile_space_directory`].
+    pub(super) fn record_space_left(
+        &self,
+        device: &DeviceKeyBundle,
+        room_id: RoomId,
+        incarnation: RoomOperationId,
+        now_ms: u64,
+    ) -> Result<(), SpaceDirectoryError> {
+        let directory = self.space_directory()?;
+        let listed = directory
+            .entries()
+            .iter()
+            .any(|entry| entry.room_id == room_id && entry.membership_operation_id == incarnation);
+        if !listed {
+            return Ok(());
+        }
+        let record = DirectoryRecord::Left(SpaceDirectoryLeft {
+            version: WireVersion::new(),
+            room_id,
+            membership_operation_id: incarnation,
+            reason: SpaceDirectoryLeftReason::LEFT,
+        });
+        self.author_directory_records(device, &[record], now_ms)
+            .map(|_| ())
+    }
+
+    /// ADR 0055 plan slice S37d: records how this device came to hold
+    /// `room_id` (see the module doc's "Origin") once `admitted`, operations
+    /// an admission just newly admitted there, holds the local account's
+    /// membership: its Space's genesis, or its acceptance of an invite. Made
+    /// by this device -- its own acceptance returning through the join
+    /// exchange -- it was joined here; made by another device of the account,
+    /// it was synced here, whether the directory lists it yet or not.
+    pub(super) fn record_admitted_membership_origin(
+        &self,
+        room_id: RoomId,
+        admitted: &[SignedRoomScopedOperation],
+    ) {
+        let Ok(Some(identity)) = self.app.store().local_identity() else {
+            return;
+        };
+        let local_account_id = identity.account_id();
+        let membership =
+            admitted.iter().find(
+                |operation| match decode_room_scoped_control_action(operation) {
+                    Ok(DecodedRoomScopedControlAction::SpaceCreated(_)) => {
+                        operation.unsigned.id_body.author_account_id == local_account_id
+                    }
+                    Ok(DecodedRoomScopedControlAction::TargetInviteAccepted(action)) => {
+                        action.target_account_id == local_account_id
+                    }
+                    _ => false,
+                },
+            );
+        let Some(membership) = membership else {
+            return;
+        };
+        let origin = if membership.unsigned.id_body.author_device_id == identity.device_id() {
+            RoomScopedRoomOrigin::Joined
+        } else {
+            RoomScopedRoomOrigin::Synced
+        };
+        self.record_space_origin(room_id, origin);
+    }
+
+    /// Records `origin` as how this device came to hold `room_id`, at the
+    /// wall clock. The first record is final
+    /// (`hub_store::Store::record_room_scoped_room_origin`). Best-effort: what
+    /// it follows has committed, and a Space with no record reads every
+    /// message as unread, as before plan slice S37d.
+    pub(super) fn record_space_origin(&self, room_id: RoomId, origin: RoomScopedRoomOrigin) {
+        let Some(first_admitted_ms) = super::session_runtime::current_time_ms() else {
+            return;
+        };
+        let record = RoomScopedRoomOriginRecord {
+            origin,
+            first_admitted_ms,
+        };
+        if let Err(error) = self
+            .app
+            .store()
+            .record_room_scoped_room_origin(room_id, record)
+        {
+            tracing::warn!(
+                room = ?room_id,
+                ?error,
+                "scoped rooms: recording a Space's origin failed"
+            );
+        }
+    }
+
+    /// `room_id`'s Space state by this device, or `None` when it cannot be
+    /// folded (logged).
+    fn space_state(&self, room_id: RoomId) -> Option<Arc<ScopedSpaceState>> {
+        match authoring::fetch_state(&self.app, room_id, &[authoring::space_scope(room_id)]) {
+            Ok(state) => Some(state),
+            Err(error) => {
+                tracing::warn!(
+                    room = ?room_id,
+                    ?error,
+                    "scoped rooms: reading a Space's state for the directory failed"
+                );
+                None
+            }
+        }
+    }
+
+    /// How the local account's `incarnation` of `room_id` ended by `state`,
+    /// if a denial this device admitted with effect ended it: its own leave,
+    /// or a kick or ban. `None` while nothing here ended it.
+    fn incarnation_end(
+        &self,
+        room_id: RoomId,
+        state: &ScopedSpaceState,
+        incarnation: RoomOperationId,
+    ) -> Result<Option<SpaceDirectoryLeftReason>, ScopedRoomError> {
+        let local_account_id = self.local_account_id()?;
+        let operations =
+            authoring::fetch_scope_operations(self.app.store(), authoring::space_scope(room_id))?;
+        for operation in operations {
+            let Ok(DecodedRoomScopedControlAction::Denial(action)) =
+                decode_room_scoped_control_action(&operation)
+            else {
+                continue;
+            };
+            if action.subject_account_id != local_account_id {
+                continue;
+            }
+            let ended = state
+                .denial(operation.unsigned.operation_id)
+                .is_some_and(|denial| denial.ended.contains(&incarnation));
+            if ended {
+                return Ok(Some(if action.kind == RoomScopedDenialKind::MEMBER_LEFT {
+                    SpaceDirectoryLeftReason::LEFT
+                } else {
+                    SpaceDirectoryLeftReason::REMOVED
+                }));
+            }
+        }
+        Ok(None)
+    }
+
+    /// Up to [`SPACE_DIRECTORY_BOOTSTRAP_HINTS`] current members of `state`'s
+    /// Space other than the local account, each with one device endpoint
+    /// this device holds its authority for: the member whose invite
+    /// `incarnation` accepted first, then `recent`, then the rest in account
+    /// order. Hints only: a device that fetches the Space by one still
+    /// verifies everything it receives. What cannot be read -- the
+    /// acceptance, or one member's endpoints -- is left out.
+    fn bootstrap_hints(
+        &self,
+        state: &ScopedSpaceState,
+        incarnation: RoomOperationId,
+        recent: &[AccountId],
+    ) -> Result<SpaceDirectoryBootstrap, LimitError> {
+        let room_id = state.room_id();
+        let Ok(local_account_id) = self.local_account_id() else {
+            return BoundedVec::new(Vec::new());
+        };
+        let space = authoring::space_scope(room_id);
+        let inviter = authoring::find_scope_operation(self.app.store(), space, incarnation)
+            .ok()
+            .flatten()
+            .and_then(
+                |acceptance| match decode_room_scoped_control_action(&acceptance) {
+                    Ok(DecodedRoomScopedControlAction::TargetInviteAccepted(action)) => {
+                        state.invite(action.invite_operation_id)
+                    }
+                    _ => None,
+                },
+            )
+            .map(|invite| invite.issuer_account_id);
+        let mut order: Vec<AccountId> = inviter.into_iter().collect();
+        order.extend(recent.iter().copied());
+        order.extend(state.members().map(|(account_id, _)| account_id));
+        let mut chosen: BTreeMap<AccountId, IrohEndpointId> = BTreeMap::new();
+        for account_id in order {
+            if chosen.len() == SPACE_DIRECTORY_BOOTSTRAP_HINTS {
+                break;
+            }
+            if account_id == local_account_id
+                || chosen.contains_key(&account_id)
+                || !state.is_member(account_id)
+            {
+                continue;
+            }
+            match self.peer_active_endpoint_ids(room_id, account_id) {
+                Ok(endpoints) => {
+                    if let Some(endpoint_id) = endpoints.into_iter().next() {
+                        chosen.insert(account_id, endpoint_id);
+                    }
+                }
+                Err(error) => tracing::debug!(
+                    room = ?room_id,
+                    account = ?account_id,
+                    ?error,
+                    "scoped rooms: reading a member's endpoints for a hint failed"
+                ),
+            }
+        }
+        BoundedVec::new(chosen.into_iter().collect())
+    }
+
+    /// Signs `records` as `device` and publishes them into the account core,
+    /// one after the other on this device's local source, then rebuilds the
+    /// account view so the directory reads them. Retries a source head
+    /// another account-core write moved meanwhile, as profile authoring
+    /// does. Returns how many it published.
+    fn author_directory_records(
+        &self,
+        device: &DeviceKeyBundle,
+        records: &[DirectoryRecord],
+        now_ms: u64,
+    ) -> Result<usize, SpaceDirectoryError> {
+        if records.is_empty() {
+            return Ok(0);
+        }
+        let identity = self
+            .app
+            .store()
+            .local_identity()?
+            .ok_or(ScopedRoomError::AccountNotInitialized)?;
+        let account_id = identity.account_id();
+        let descriptor = AccountDocumentDescriptor::account_core(account_id)?;
+        let selector = SourceSelector {
+            account_id,
+            device_id: device.device_id(),
+            device_generation: device.generation(),
+        };
+        let actor = DocumentActor::new(device.device_id(), device.generation())?;
+        let mut published = 0;
+        let mut retries = 0;
+        while published < records.len() {
+            let reduction = self.app.rebuild_account_reduction(account_id)?;
+            let manifest = &reduction.snapshot().id_body.manifest;
+            let active = manifest
+                .id_body
+                .active_devices
+                .as_slice()
+                .iter()
+                .any(|entry| {
+                    entry.device_id == device.device_id()
+                        && entry.device_generation == device.generation()
+                        && entry.signing_public_key == device.signing_key().public_key()
+                });
+            if !active {
+                return Err(SpaceDirectoryError::LocalDeviceInactive);
+            }
+            let expected_head = self.app.store().local_sources().head(selector)?;
+            let reduced_head = reduction
+                .snapshot()
+                .id_body
+                .source_heads
+                .as_slice()
+                .iter()
+                .find(|head| {
+                    head.device_id == selector.device_id
+                        && head.device_generation == selector.device_generation
+                })
+                .map(|head| SourceHead {
+                    source_seq: head.source_seq,
+                    operation_id: head.operation_id,
+                });
+            if reduced_head != expected_head {
+                retries += 1;
+                if retries > MAX_SOURCE_HEAD_RETRIES {
+                    return Err(SpaceDirectoryError::ConcurrentSourceUpdates);
+                }
+                continue;
+            }
+            self.app.recover_local_account_core_document(identity)?;
+            let operation = sign_directory_record(
+                device,
+                manifest.manifest_id,
+                &descriptor,
+                expected_head,
+                &records[published],
+                now_ms,
+            )?;
+            let local = device.prove_locally_authored(&operation)?;
+            match self.app.local_documents().publish_at_governance_frontier(
+                &local,
+                expected_head,
+                manifest.id_body.governance_heads.as_slice(),
+                descriptor.clone(),
+                actor.clone(),
+                DocumentLimits::production(),
+            ) {
+                Ok(_) => published += 1,
+                Err(PublicationError::Source(SourceStoreError::HeadConflict { .. })) => {
+                    retries += 1;
+                    if retries > MAX_SOURCE_HEAD_RETRIES {
+                        return Err(SpaceDirectoryError::ConcurrentSourceUpdates);
+                    }
+                }
+                Err(error) => return Err(SpaceDirectoryError::Publication(Box::new(error))),
+            }
+        }
+        self.app.rebuild_account_view(account_id)?;
+        self.app.notify_account_projection_changed(account_id);
+        let _ = self
+            .app
+            .publish_state_invalidation(account_id, [crate::StateInvalidationScope::SpaceList]);
+        Ok(published)
+    }
+}
+
+/// One directory record signed as `device`'s next operation on its local
+/// account-core source after `expected_head`, under `manifest_id`.
+fn sign_directory_record(
+    device: &DeviceKeyBundle,
+    manifest_id: hub_core::ids::ManifestId,
+    descriptor: &AccountDocumentDescriptor,
+    expected_head: Option<SourceHead>,
+    record: &DirectoryRecord,
+    now_ms: u64,
+) -> Result<SignedOp, SpaceDirectoryError> {
+    let source_seq = match expected_head {
+        Some(head) => head
+            .source_seq
+            .checked_add(1)
+            .ok_or(SpaceDirectoryError::SourceSequenceExhausted)?,
+        None => 1,
+    };
+    let payload = record.payload()?;
+    let id_body = OperationIdBody {
+        version: WireVersion::new(),
+        account_id: descriptor.account_id,
+        scope_id: descriptor.body.scope_id,
+        document_id: descriptor.document_id,
+        author_device_id: device.device_id(),
+        author_device_generation: device.generation(),
+        author_manifest_id: manifest_id,
+        source_seq,
+        previous_operation_id: expected_head.map(|head| head.operation_id),
+        created_at_ms: now_ms,
+        carrier_kind: DeviceOperationKind::DOMAIN_OPERATION,
+        schema_version: 1,
+        payload: DomainOperationPayload::new(encode_canonical_body(&payload)?)?,
+    };
+    Ok(device.sign_operation(SignedOpUnsigned {
+        version: WireVersion::new(),
+        operation_id: hub_core::governance::derive_operation_id(&id_body)?,
+        id_body,
+    })?)
+}

@@ -312,6 +312,8 @@ fn sweep(account: &TestAccount, room_id: RoomId, at_ms: u64) {
     let target = SweepTarget {
         channels: SweptChannels::Every,
         losses: None,
+        accounts: Some(BTreeSet::new()),
+        seal_others: true,
     };
     account
         .app
@@ -643,6 +645,8 @@ fn another_members_sweep_completes_a_role_assignment_by_a_member_outside_the_cha
             SweepTarget {
                 channels: SweptChannels::Every,
                 losses: Some(BTreeSet::new()),
+                accounts: Some(BTreeSet::new()),
+                seal_others: true,
             },
             3_000
         )),

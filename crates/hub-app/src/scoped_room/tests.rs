@@ -28,6 +28,7 @@ use hub_core::{
         RoomScopedOperationIdBody, RoomScopedOperationUnsigned, SignedRoomScopedOperation,
         derive_room_scoped_operation_id,
     },
+    room_scoped_session::RoomScopedFrameKind,
     wire::WireVersion,
 };
 use hub_crypto::{DeviceKeyBundle, OsEntropy, VaultPassword};
@@ -37,7 +38,10 @@ use tokio::sync::broadcast::error::TryRecvError;
 
 use crate::{HubApp, InitialVaultProtector, StateInvalidationScope, UnlockedLocalDevice};
 
-use super::{ScopedChannelNeighbors, ScopedRoomError, admission, authoring, reduced_state_cache};
+use super::{
+    ScopedChannelNeighbors, ScopedRoomError, admission, authoring, reduced_state_cache, registry,
+    sync,
+};
 
 /// One locally created account plus its data directory, closed over its own
 /// `HubApp`. `restart` closes and reopens it from the same directory to
@@ -1770,6 +1774,283 @@ fn stale_author_manifest_is_pending_not_rejected() {
         admission::ScopedAdmissionPendingReason::StaleAuthorAuthority { account_id }
             if account_id == owner_account
     ));
+}
+
+/// ADR 0055 plan slice S37d: `owner`'s Space genesis signed again under a
+/// manifest none of its account's history held, and left pending on
+/// `importer`, which holds the owner's authority; with the Space's id.
+fn stale_genesis_pending(
+    owner: &TestAccount,
+    importer: &TestAccount,
+) -> (RoomId, SignedRoomScopedOperation) {
+    let room_id = owner
+        .app
+        .scoped_rooms()
+        .create_space(owner.device(), "Space", 1_000)
+        .unwrap()
+        .room_id;
+    importer.app.scoped_rooms().register_account_authority(
+        owner
+            .app
+            .scoped_rooms()
+            .local_account_authority(room_id)
+            .unwrap(),
+    );
+    let genesis = space_ops(&owner.app, room_id)
+        .into_iter()
+        .next()
+        .expect("space genesis operation exists");
+    let mut id_body = genesis.unsigned.id_body;
+    id_body.author_manifest_id = ManifestId::from_bytes([38; 32]);
+    let stale = owner
+        .device()
+        .sign_room_scoped_operation(RoomScopedOperationUnsigned {
+            version: WireVersion::new(),
+            operation_id: derive_room_scoped_operation_id(&id_body).unwrap(),
+            id_body,
+        })
+        .unwrap();
+    let report = importer
+        .app
+        .scoped_rooms()
+        .admit_batch(room_id, vec![stale.clone()], Vec::new())
+        .unwrap();
+    assert_eq!(report.pending.len(), 1, "{report:?}");
+    (room_id, stale)
+}
+
+/// ADR 0055 plan slice S37d: an operation waiting on a newer authority of
+/// its author that never comes -- its manifest is none the author's history
+/// held -- is kept through a burst of judgements before the wait passed,
+/// its author named for another authority round each time, and dropped with
+/// a typed reason once both bounds passed; its author is asked for no more.
+#[tokio::test(start_paused = true)]
+async fn stale_author_manifest_is_dropped_once_both_bounds_pass() {
+    let owner = TestAccount::create("s37d-stale-owner");
+    let importer = TestAccount::create("s37d-stale-importer");
+    let owner_account = owner.account_id();
+    let (room_id, stale) = stale_genesis_pending(&owner, &importer);
+
+    let rooms = importer.app.scoped_rooms();
+    for _ in 1..admission::SCOPED_STALE_AUTHORITY_ATTEMPTS {
+        assert_eq!(
+            rooms.stale_authority_round(room_id).unwrap(),
+            BTreeSet::from([owner_account]),
+            "kept, and its author asked for again, before the wait passed"
+        );
+    }
+
+    tokio::time::advance(admission::SCOPED_STALE_AUTHORITY_WAIT).await;
+    let report = rooms.admit_batch(room_id, Vec::new(), Vec::new()).unwrap();
+    assert!(report.pending.is_empty(), "{report:?}");
+    assert_eq!(
+        report.rejected,
+        vec![admission::ScopedAdmissionRejection {
+            operation_id: stale.unsigned.operation_id,
+            reason: admission::ScopedAdmissionRejectReason::StaleAuthorityExpired {
+                account_id: owner_account,
+            },
+        }]
+    );
+    assert!(rooms.stale_authority_round(room_id).unwrap().is_empty());
+}
+
+/// ADR 0055 plan slice S37d (C3-7): an operation dropped because its
+/// author's manifest never arrived is rejected at once when it is offered
+/// again while the manifest is still unknown, rather than waiting the whole
+/// bound over, which a chase fetching it back would repeat forever.
+#[tokio::test(start_paused = true)]
+async fn an_expired_stale_operation_offered_again_is_rejected_at_once() {
+    let owner = TestAccount::create("s37d-expired-owner");
+    let importer = TestAccount::create("s37d-expired-importer");
+    let owner_account = owner.account_id();
+    let (room_id, stale) = stale_genesis_pending(&owner, &importer);
+    let rooms = importer.app.scoped_rooms();
+    for _ in 1..admission::SCOPED_STALE_AUTHORITY_ATTEMPTS {
+        rooms.stale_authority_round(room_id).unwrap();
+    }
+    tokio::time::advance(admission::SCOPED_STALE_AUTHORITY_WAIT).await;
+    assert!(rooms.stale_authority_round(room_id).unwrap().is_empty());
+
+    let report = rooms
+        .admit_batch(room_id, vec![stale.clone()], Vec::new())
+        .unwrap();
+    assert!(report.pending.is_empty(), "{report:?}");
+    assert_eq!(
+        report.rejected,
+        vec![admission::ScopedAdmissionRejection {
+            operation_id: stale.unsigned.operation_id,
+            reason: admission::ScopedAdmissionRejectReason::StaleAuthorityExpired {
+                account_id: owner_account,
+            },
+        }]
+    );
+}
+
+/// ADR 0055 plan slice S37d (C3-3): more operations waiting on a missing
+/// reference than the pending buffer holds fail no admission: the oldest
+/// buffered are dropped with a typed rejection, and what waits on them with
+/// them, and the whole history offered with its base admits.
+#[test]
+fn a_pending_overflow_drops_the_oldest_and_fails_no_admission() {
+    const RENAMES: usize = 300;
+    let owner = TestAccount::create("s37d-overflow-owner");
+    let importer = TestAccount::create("s37d-overflow-importer");
+    let room_id = owner
+        .app
+        .scoped_rooms()
+        .create_space(owner.device(), "Space", 1_000)
+        .unwrap()
+        .room_id;
+    for index in 0..RENAMES {
+        owner
+            .app
+            .scoped_rooms()
+            .rename_space(
+                owner.device(),
+                room_id,
+                &format!("Space {index}"),
+                2_000 + index as u64,
+            )
+            .unwrap();
+    }
+    importer.app.scoped_rooms().register_account_authority(
+        owner
+            .app
+            .scoped_rooms()
+            .local_account_authority(room_id)
+            .unwrap(),
+    );
+    let operations = space_ops(&owner.app, room_id);
+    let genesis_id = operations
+        .iter()
+        .find(|operation| {
+            matches!(
+                decode_room_scoped_control_action(operation),
+                Ok(DecodedRoomScopedControlAction::SpaceCreated(_))
+            )
+        })
+        .expect("the genesis")
+        .unsigned
+        .operation_id;
+    let without_genesis: Vec<SignedRoomScopedOperation> = operations
+        .iter()
+        .filter(|operation| operation.unsigned.operation_id != genesis_id)
+        .cloned()
+        .collect();
+    let rooms = importer.app.scoped_rooms();
+    let report = rooms
+        .admit_batch(room_id, without_genesis.clone(), Vec::new())
+        .expect("an overflow fails no admission");
+    let full = report
+        .rejected
+        .iter()
+        .filter(|rejection| {
+            rejection.reason == admission::ScopedAdmissionRejectReason::PendingBufferFull
+        })
+        .count();
+    assert_eq!(
+        full,
+        without_genesis.len() - registry::MAX_PENDING_IMPORT_OPERATIONS
+    );
+    assert!(report.pending.len() <= registry::MAX_PENDING_IMPORT_OPERATIONS);
+    assert_eq!(
+        report.pending.len() + report.rejected.len(),
+        without_genesis.len(),
+        "every operation is either waiting or dropped: {report:?}"
+    );
+
+    let report = rooms.admit_batch(room_id, operations, Vec::new()).unwrap();
+    assert!(
+        report.pending.is_empty() && report.rejected.is_empty(),
+        "{report:?}"
+    );
+    assert_eq!(report.admitted.len(), RENAMES + 1);
+}
+
+/// ADR 0055 plan slice S37d (B1): a peer that showed heads of a deep scope
+/// and asks for the one operation it lacks gets that operation alone in the
+/// first answer, not the scope's old history the heads already cover.
+#[tokio::test]
+async fn a_warm_peer_one_operation_behind_gets_it_in_the_first_answer() {
+    const RENAMES: u64 = 300;
+    let owner = TestAccount::create("s37d-warm-owner");
+    let room_id = owner
+        .app
+        .scoped_rooms()
+        .create_space(owner.device(), "Space", 1_000)
+        .unwrap()
+        .room_id;
+    for index in 0..RENAMES {
+        owner
+            .app
+            .scoped_rooms()
+            .rename_space(
+                owner.device(),
+                room_id,
+                &format!("Space {index}"),
+                2_000 + index,
+            )
+            .unwrap();
+    }
+    let mut chain = space_ops(&owner.app, room_id);
+    chain.sort_by_key(|operation| operation.unsigned.id_body.author_seq);
+    let newest = chain.pop().expect("the newest rename");
+    let before = chain.last().expect("the rename before it");
+
+    let (queue, mut frames) = sync::WriterQueue::new_for_test();
+    let space = authoring::space_scope(room_id);
+    sync::serve_want_ops_for_test(
+        &owner.app,
+        room_id,
+        owner.account_id(),
+        &queue,
+        &[(space, vec![before.unsigned.operation_id])],
+        &[newest.unsigned.operation_id],
+    )
+    .await
+    .unwrap();
+    let first = frames.try_recv().expect("an answer was enqueued");
+    let RoomScopedFrameKind::OpsPush { ops, .. } = first.frame.kind else {
+        panic!("expected an ops push first");
+    };
+    let sent: Vec<RoomOperationId> = ops
+        .as_slice()
+        .iter()
+        .map(|operation| operation.unsigned.operation_id)
+        .collect();
+    assert_eq!(sent, vec![newest.unsigned.operation_id]);
+    assert!(frames.try_recv().is_err(), "nothing else is sent");
+}
+
+/// ADR 0055 plan slice S37d: a session's anti-entropy round asks its peer
+/// again for the authority of an author whose operation still waits on a
+/// newer one, although the author's older authority resolves here -- which
+/// used to make the round forget the author.
+#[tokio::test(start_paused = true)]
+async fn stale_author_is_asked_again_on_every_anti_entropy_round() {
+    let owner = TestAccount::create("s37d-retry-owner");
+    let importer = TestAccount::create("s37d-retry-importer");
+    let owner_account = owner.account_id();
+    let (room_id, _stale) = stale_genesis_pending(&owner, &importer);
+
+    let (queue, mut frames) = sync::WriterQueue::new_for_test();
+    let mut relay = sync::AuthorityRelayState::default();
+    relay.attempts.insert(owner_account, 3);
+    sync::retry_stale_authority_requests(&importer.app, room_id, &queue, &mut relay).unwrap();
+    let asked = frames
+        .try_recv()
+        .expect("an authority request was enqueued");
+    assert!(
+        matches!(
+            asked.frame.kind,
+            RoomScopedFrameKind::AuthorityRequest { account_id, .. } if account_id == owner_account
+        ),
+        "{:?}",
+        asked.frame.kind
+    );
+    assert!(relay.requests.contains_key(&owner_account));
+    assert_eq!(relay.attempts.get(&owner_account), Some(&1));
 }
 
 #[test]

@@ -13,7 +13,9 @@ mod error;
 #[path = "../src/governance.rs"]
 mod governance;
 pub use error::{GovernanceReduceError, ManifestError};
-pub use governance::{reduce_governance, validate_complete_governance};
+pub use governance::{
+    MAX_DERIVED_MANIFESTS, historical_manifests, reduce_governance, validate_complete_governance,
+};
 #[path = "../src/manifest_catalog.rs"]
 #[allow(dead_code)]
 mod manifest_catalog;
@@ -772,6 +774,95 @@ fn reachable_mixed_valid_and_invalid_duplicates_are_order_independent() {
         .validate_and_insert(&advertised, &[valid, invalid])
         .unwrap();
     assert_eq!(first, second);
+}
+
+/// Plan slice S37d: every manifest a linear governance history held is
+/// derived from the closure alone, newest first, without the current one,
+/// and a trusted catalog anchored at the current manifest takes them all.
+#[test]
+fn historical_manifests_derive_every_earlier_manifest_of_a_linear_history() {
+    let fixture = Fixture::new(MNEMONIC_A);
+    let first = fixture.authorize(&fixture.device_a, refs([]), 0, 10);
+    let second = fixture.authorize(&fixture.device(2, 1), refs([id(&first)]), 1, 11);
+    let third = fixture.authorize(&fixture.device(3, 1), refs([id(&second)]), 2, 12);
+    let operations = vec![third.clone(), first.clone(), second.clone()];
+    let complete = validate_complete_governance(fixture.root.account_id(), &operations).unwrap();
+    let current = manifest(&fixture, &operations);
+
+    let derived = historical_manifests(&complete, &operations);
+    let expected = vec![
+        manifest(&fixture, &[first.clone(), second.clone()]),
+        manifest(&fixture, std::slice::from_ref(&first)),
+    ];
+    assert_eq!(derived, expected);
+    assert!(derived.iter().all(|m| m.manifest_id != current.manifest_id));
+
+    let mut catalog = ManifestCatalog::new();
+    catalog
+        .seed_from_complete_governance(&current, &operations, &complete)
+        .unwrap();
+    let anchor = catalog
+        .trusted_manifest_anchor(current.manifest_id)
+        .unwrap();
+    catalog
+        .validate_and_insert_from_trusted_anchor_batch(&derived, &anchor)
+        .unwrap();
+    for historical in &derived {
+        assert_eq!(catalog.manifest(historical.manifest_id), Some(historical));
+    }
+}
+
+/// ADR 0055 plan slice S37d: a state over several concurrent heads -- two
+/// devices each authorized on its own, before a third operation joined them
+/// -- is derived too, so an operation signed under it verifies.
+#[test]
+fn historical_manifests_derive_a_state_over_concurrent_heads() {
+    let fixture = Fixture::new(MNEMONIC_A);
+    let left = fixture.authorize(&fixture.device_a, refs([]), 0, 10);
+    let right = fixture.authorize(&fixture.device(2, 1), refs([]), 0, 11);
+    // A canonical parent set is sorted.
+    let mut parents = [id(&left), id(&right)];
+    parents.sort();
+    let top = fixture.authorize(&fixture.device(3, 1), refs(parents), 1, 12);
+    let operations = vec![left.clone(), right.clone(), top];
+    let complete = validate_complete_governance(fixture.root.account_id(), &operations).unwrap();
+
+    let derived = historical_manifests(&complete, &operations);
+    let both = manifest(&fixture, &[left, right]);
+    assert_eq!(
+        derived.first(),
+        Some(&both),
+        "the state right before the join"
+    );
+}
+
+/// ADR 0055 plan slice S37d: a wide governance -- ten concurrent heads, a
+/// thousand earlier states -- derives at most [`MAX_DERIVED_MANIFESTS`]
+/// manifests, each once, the most recent states first.
+#[test]
+fn historical_manifests_of_a_wide_governance_stay_within_their_bound() {
+    let fixture = Fixture::new(MNEMONIC_A);
+    let operations: Vec<RootGovernanceEnvelope> = (0..10_u8)
+        .map(|index| {
+            let device = fixture.device(index + 2, 1);
+            fixture.authorize(&device, refs([]), 0, 20 + index)
+        })
+        .collect();
+    let complete = validate_complete_governance(fixture.root.account_id(), &operations).unwrap();
+
+    let derived = historical_manifests(&complete, &operations);
+    assert_eq!(derived.len(), MAX_DERIVED_MANIFESTS);
+    let distinct: std::collections::BTreeSet<_> = derived
+        .iter()
+        .map(|manifest| manifest.manifest_id)
+        .collect();
+    assert_eq!(distinct.len(), derived.len());
+    assert!(
+        derived
+            .iter()
+            .all(|manifest| manifest.id_body.governance_heads.len() >= 6),
+        "the states nearest the current one come first"
+    );
 }
 
 #[test]

@@ -1266,6 +1266,13 @@ pub enum RoomScopedFrameKind {
         topic: RoomScopeId,
         signal: SignedTypingSignal,
     },
+    /// Plan slice S37f (ADR 0055 owner decision 68): the answer of a
+    /// responder that holds the session's peer for a current member to that
+    /// peer's `JoinRequest` or `JoinLinkRequest` -- a device of the account,
+    /// recovered from its seed or holding no state of the Space, redeeming a
+    /// link. It carries nothing: the session goes on as an ordinary member
+    /// session, and the responder's heads follow it.
+    JoinAlreadyMember,
 }
 
 impl RoomScopedFrameKind {
@@ -1525,6 +1532,7 @@ impl RoomScopedFrameKind {
                 validate_gossip_topic(topic)?;
                 validate_typing_signal(topic, signal)
             }
+            Self::JoinAlreadyMember => Ok(()),
         }
     }
 }
@@ -1782,6 +1790,13 @@ impl Serialize for RoomScopedFrameKind {
                 tuple.serialize_element(&29_u16)?;
                 tuple.serialize_element(topic)?;
                 tuple.serialize_element(signal)?;
+                tuple.serialize_element(&())?;
+                tuple.serialize_element(&())?;
+            }
+            Self::JoinAlreadyMember => {
+                tuple.serialize_element(&30_u16)?;
+                tuple.serialize_element(&())?;
+                tuple.serialize_element(&())?;
                 tuple.serialize_element(&())?;
                 tuple.serialize_element(&())?;
             }
@@ -2287,6 +2302,14 @@ impl<'de> Deserialize<'de> for RoomScopedFrameKind {
                             .next_element::<()>()?
                             .ok_or_else(|| de::Error::invalid_length(4, &self))?;
                         RoomScopedFrameKind::Typing { topic, signal }
+                    }
+                    30 => {
+                        for index in 1..=4 {
+                            sequence
+                                .next_element::<()>()?
+                                .ok_or_else(|| de::Error::invalid_length(index, &self))?;
+                        }
+                        RoomScopedFrameKind::JoinAlreadyMember
                     }
                     _ => return Err(de::Error::custom("unknown room scoped frame tag")),
                 };

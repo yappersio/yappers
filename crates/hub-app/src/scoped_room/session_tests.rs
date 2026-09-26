@@ -814,3 +814,151 @@ fn union_of_stored_and_presented_governance_refuses_a_revoked_device() {
     assert!(!stands_in_union(Some(&*after), &with_added, &added));
     assert!(stands_in_union(Some(&*after), &with_added, owner.device()));
 }
+
+/// One root-signed governance operation of `account`: `device` authorized,
+/// after `parents`, at `height`. What a pairing appends, signed here without
+/// being stored, so two diverging branches of one account can be built.
+fn signed_authorization(
+    account: &TestAccount,
+    device: &DeviceKeyBundle,
+    parents: Vec<hub_core::ids::GovernanceOpId>,
+    height: u64,
+    endpoint_marker: u8,
+) -> hub_core::governance::RootGovernanceEnvelope {
+    let account_id = account.account_id();
+    let current = load_current_governance(account.app.store(), account_id).expect("governance");
+    let payload = DeviceAuthorizedPayload {
+        version: WireVersion::new(),
+        device_id: device.device_id(),
+        device_generation: device.generation(),
+        signing_public_key: device.signing_key().public_key(),
+        encryption_public_key: device.encryption_key().public_key(),
+        iroh_endpoint_id: IrohEndpointId::from_bytes([endpoint_marker; 32]),
+        mailbox_inbox_id: current
+            .complete()
+            .reduction()
+            .mailbox_inbox_id
+            .expect("account mailbox"),
+    };
+    let root = unlock_root(account);
+    let authorization = root
+        .root()
+        .authorize_device_payload(
+            payload,
+            GovernanceRefs::new(parents).expect("governance parents"),
+            height,
+        )
+        .expect("authorize device");
+    root.lock();
+    authorization
+}
+
+/// `account`'s accepted authority for `room_id` over exactly `operations`,
+/// in the canonical order an evidence set requires: by operation id.
+fn branch_authority(
+    account: &TestAccount,
+    room_id: RoomId,
+    mut operations: Vec<hub_core::governance::RootGovernanceEnvelope>,
+) -> AcceptedRoomAccountAuthority {
+    operations.sort_by_key(|operation| operation.unsigned.governance_op_id);
+    let account_id = account.account_id();
+    let manifest = validate_complete_governance(account_id, &operations)
+        .expect("the branch reduces")
+        .authority_snapshot()
+        .expect("authority snapshot")
+        .manifest()
+        .clone();
+    let commitment =
+        hub_core::manifest_authority::ManifestAuthorityCommitment::from_manifest_and_envelopes(
+            &manifest,
+            &operations,
+        )
+        .expect("commitment");
+    AcceptedRoomAccountAuthority::new(room_id, account_id, commitment, operations, Vec::new())
+        .expect("accepted branch authority")
+}
+
+/// ADR 0055 plan slice S37b, owner decision 64: when the governance this
+/// device holds for an account and the governance a peer presents diverge
+/// -- each holds an operation the other lacks -- the handshake checks the
+/// peer device against their union, merged and reduced again: a device only
+/// the presented branch authorized stands, and one only the stored branch
+/// revoked does not, whichever branch the peer presents.
+#[test]
+fn union_of_diverging_closures_merges_both_branches() {
+    let owner = TestAccount::create("s37b-diverging-owner");
+    let room_id = owner
+        .app
+        .scoped_rooms()
+        .create_space(owner.device(), "S37b Space", 1_000)
+        .expect("create space")
+        .room_id;
+    let current =
+        load_current_governance(owner.app.store(), owner.account_id()).expect("governance");
+    let base = current.operations().to_vec();
+    let frontier = current.frontier().to_vec();
+    let highest = current
+        .complete()
+        .reduction()
+        .accepted
+        .iter()
+        .map(|node| node.logical_height)
+        .max()
+        .expect("accepted governance");
+
+    // Both branches fork from the account's frontier.
+    let stored_device = DeviceKeyBundle::generate(1, &mut OsEntropy).expect("generate a device");
+    let presented_device = DeviceKeyBundle::generate(1, &mut OsEntropy).expect("generate a device");
+    let stored_add =
+        signed_authorization(&owner, &stored_device, frontier.clone(), highest + 1, 71);
+    let presented_add = signed_authorization(&owner, &presented_device, frontier, highest + 1, 72);
+    let root = unlock_root(&owner);
+    let stored_revoke = root
+        .root()
+        .revoke_device(
+            stored_device.device_id(),
+            stored_device.generation(),
+            0,
+            None,
+            GovernanceRefs::new(vec![stored_add.unsigned.governance_op_id])
+                .expect("governance parents"),
+            highest + 2,
+        )
+        .expect("revoke the stored branch's device");
+    root.lock();
+
+    let mut stored_operations = base.clone();
+    stored_operations.push(stored_add.clone());
+    let stored_before_revoke = branch_authority(&owner, room_id, stored_operations.clone());
+    stored_operations.push(stored_revoke);
+    let stored = branch_authority(&owner, room_id, stored_operations);
+    let mut presented_operations = base;
+    presented_operations.push(presented_add);
+    let presented = branch_authority(&owner, room_id, presented_operations);
+
+    // Neither closure holds the other.
+    assert!(!stands_in_union(None, &presented, &stored_device));
+    assert!(stands_in_union(
+        Some(&stored_before_revoke),
+        &presented,
+        &stored_device
+    ));
+    assert!(stands_in_union(
+        Some(&stored_before_revoke),
+        &presented,
+        &presented_device
+    ));
+    assert!(stands_in_union(
+        Some(&stored),
+        &presented,
+        &presented_device
+    ));
+    assert!(stands_in_union(Some(&stored), &presented, owner.device()));
+    assert!(!stands_in_union(Some(&stored), &presented, &stored_device));
+    assert!(!stands_in_union(Some(&presented), &stored, &stored_device));
+    assert!(stands_in_union(
+        Some(&presented),
+        &stored,
+        &presented_device
+    ));
+}

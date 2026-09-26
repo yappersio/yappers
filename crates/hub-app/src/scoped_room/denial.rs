@@ -368,6 +368,23 @@ impl ScopedRoomUseCases {
             invalidations,
             now_ms,
         )?;
+        // ADR 0055 plan slice S37c: the leave is recorded in the account's
+        // Space directory at once, so the account's other devices hide the
+        // Space. Best-effort: the leave has committed, and the session
+        // runtime's reconcile records it should this fail.
+        if kind == RoomScopedDenialKind::MEMBER_LEFT
+            && let Some(incarnation) = grant_operation_id
+            && let Err(error) = self.record_space_left(device, room_id, incarnation, now_ms)
+        {
+            tracing::warn!(
+                room = ?room_id,
+                ?error,
+                "scoped rooms: recording a leave in the Space directory failed"
+            );
+        }
+        if kind == RoomScopedDenialKind::MEMBER_LEFT {
+            self.app.scoped_room_runtime.membership_changes().publish();
+        }
 
         Ok(denial_operation_id)
     }

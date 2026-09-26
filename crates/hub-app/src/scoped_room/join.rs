@@ -146,13 +146,48 @@
 //! frame other than `JoinAccepted` right after, is a structural
 //! [`ScopedJoinError::Protocol`] violation (closed `PROTOCOL`): before
 //! becoming a member, an invitee's only legitimate traffic on this stream
-//! is its own two join frames, in that exact order.
+//! is its own two join frames, in that exact order -- unless the peer's
+//! account joined the Space once and is no member any more: a device that
+//! missed its account's removal still dials as a member, and is served the
+//! removal notice instead (below).
+//!
+//! ## Already a member (plan slice S37f, ADR 0055 owner decision 68)
+//!
+//! A device of an account that still belongs to the Space -- recovered from
+//! its seed, or holding no state of the Space -- may redeem a link or an
+//! invite ticket of it. The responder holds the account for a member, runs
+//! the ordinary sync loop, and answers the join frame there with
+//! `JoinAlreadyMember` (`super::sync`'s `answer_join_from_member`), then its
+//! heads again. The joiner drops whatever the responder's loop sent before
+//! that answer and goes on into the ordinary sync loop too: redeeming the
+//! link or ticket succeeds, and the device syncs the Space.
+//!
+//! ## The removal notice (plan slice S37f)
+//!
+//! A peer whose account joined the Space once and whom a kick, ban or leave
+//! this device admitted removed ([`ScopedSessionVisibility::Removed`], or an
+//! invitee or requester that dials as a member) is served, once its device
+//! authenticated, the denials that ended its account's membership and the
+//! part of their Space-scope ancestors its opening heads show it lacks,
+//! oldest first, and for a bounded while what it asks of those -- their
+//! operations and their authors' authorities -- then closed `UNAUTHORIZED`
+//! ([`serve_removal_notice`], [`serve_notice`]). A device offline during its
+//! account's removal so learns of it from any member, and its account's
+//! Space directory records the removal. Nothing past the denials' own causal
+//! past is served: the removed account saw all of it as a member. The work
+//! is bounded: one notice per account and room a minute, four at once,
+//! thirty seconds each, 256 frames read; the removed device backs off long
+//! after the close (`super::session_runtime`).
 
-use std::sync::Arc;
+use std::{
+    collections::{BTreeMap, BTreeSet, VecDeque},
+    sync::{Arc, Mutex, PoisonError},
+};
 
 use hub_core::{
     codec::{CanonicalWireError, decode_canonical_body, encode_canonical_body},
     ids::{AccountId, RoomId, RoomOperationId},
+    limits::ROOM_SCOPED_SESSION_OPS_PUSH_OPERATIONS,
     message::MessageType,
     room_scoped_control::{DecodedRoomScopedControlAction, decode_room_scoped_control_action},
     room_scoped_operation::SignedRoomScopedOperation,
@@ -182,6 +217,33 @@ use super::{
 pub const SCOPED_JOIN_FRAME_READ_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
 /// Bound on writing each join-phase frame.
 pub const SCOPED_JOIN_FRAME_WRITE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
+/// Plan slice S37f: how many frames a joiner drops before its answer, which
+/// only a responder that holds the joiner for a member sends ahead of it --
+/// its sync loop's opening heads and live frames, one heads frame per scope
+/// page, every writer lane of a large Space included. The establishment
+/// deadline bounds the wait too.
+const SCOPED_JOIN_MAX_SKIPPED_FRAMES: usize = 65_536;
+/// Plan slice S37f: the most denials of one account a removal notice serves,
+/// newest first.
+const SCOPED_REMOVAL_NOTICE_DENIALS: usize = 4;
+/// Plan slice S37f: the most Space-scope operations a removal notice pushes
+/// unasked -- the part of the denials' causal past the peer lacks, oldest
+/// first; one far further behind learns the rest from its next notice.
+const SCOPED_REMOVAL_NOTICE_PUSH: usize = 16 * ROOM_SCOPED_SESSION_OPS_PUSH_OPERATIONS;
+/// Plan slice S37f: how long a removal notice waits for the peer's next
+/// frame before it closes.
+const SCOPED_REMOVAL_NOTICE_IDLE: std::time::Duration = std::time::Duration::from_secs(5);
+/// Plan slice S37f: the longest a removal notice serves one peer, writes
+/// included.
+const SCOPED_REMOVAL_NOTICE_DEADLINE: std::time::Duration = std::time::Duration::from_secs(30);
+/// Plan slice S37f: the most frames of the peer's a removal notice reads,
+/// whatever they are.
+const SCOPED_REMOVAL_NOTICE_FRAMES: usize = 256;
+/// Plan slice S37f: the least time between two removal notices to one
+/// account in one room; a device of it dialing sooner is closed at once.
+const SCOPED_REMOVAL_NOTICE_COOLDOWN: std::time::Duration = std::time::Duration::from_secs(60);
+/// Plan slice S37f: the most removal notices this app serves at once.
+const SCOPED_REMOVAL_NOTICE_CONCURRENCY: usize = 4;
 
 #[derive(Debug, thiserror::Error)]
 pub enum ScopedJoinError {
@@ -257,8 +319,17 @@ pub async fn establish_and_join_scoped_session(
     let local_role = session.local_role;
     let visibility = session.visibility;
 
+    let peer_device = (session.peer_device_id, session.peer_device_generation);
     let (mut send, mut recv) = sync::establish_sync_stream(&link, &session).await?;
 
+    // Plan slice S37f: a removed peer gets its removal notice and nothing
+    // else (see the module doc).
+    if local_role == RoomScopedSessionRole::RESPONDER
+        && visibility == ScopedSessionVisibility::Removed
+    {
+        run_removal_notice(&app, &mut send, &mut recv, room_id, peer_account_id, None).await?;
+        return Err(ScopedJoinError::Unauthorized);
+    }
     let is_invitee = visibility == ScopedSessionVisibility::Invitee;
     if local_role == RoomScopedSessionRole::RESPONDER && is_invitee {
         run_issuer_join(
@@ -287,10 +358,339 @@ pub async fn establish_and_join_scoped_session(
         link,
         room_id,
         peer_account_id,
+        peer_device,
         send,
         recv,
         device,
     ))
+}
+
+/// Plan slice S37f: the removal notice for a peer the handshake classified
+/// [`ScopedSessionVisibility::Removed`], over the stream
+/// [`sync::establish_sync_stream`] establishes -- see the module doc and
+/// [`run_removal_notice`]. The session ends with it.
+pub(super) async fn serve_removal_notice(
+    app: Arc<HubApp>,
+    link: Arc<dyn ScopedLink>,
+    session: EstablishedScopedSession,
+) -> Result<(), ScopedJoinError> {
+    let (mut send, mut recv) = sync::establish_sync_stream(&link, &session).await?;
+    run_removal_notice(
+        &app,
+        &mut send,
+        &mut recv,
+        session.room_id,
+        session.peer_account_id,
+        None,
+    )
+    .await
+}
+
+/// Plan slice S37f: this app's removal notices -- when each removed account
+/// was last served one in each room, and how many are being served now --
+/// so a removed device redialing again and again, or many at once, costs
+/// this device a bounded amount of work ([`SCOPED_REMOVAL_NOTICE_COOLDOWN`],
+/// [`SCOPED_REMOVAL_NOTICE_CONCURRENCY`]). Held by the app's
+/// `registry::ScopedRoomRuntime`.
+#[derive(Default)]
+pub(super) struct ScopedRemovalNotices {
+    book: Mutex<RemovalNoticeBook>,
+}
+
+#[derive(Default)]
+struct RemovalNoticeBook {
+    /// When each `(room, account)` was last served a notice; entries past
+    /// the cooldown are pruned as new ones are added.
+    served: BTreeMap<(RoomId, AccountId), tokio::time::Instant>,
+    /// Notices being served right now.
+    serving: usize,
+}
+
+impl ScopedRemovalNotices {
+    /// Starts a notice for `peer_account_id` in `room_id`, unless one was
+    /// served there within [`SCOPED_REMOVAL_NOTICE_COOLDOWN`] or
+    /// [`SCOPED_REMOVAL_NOTICE_CONCURRENCY`] are being served: the returned
+    /// guard counts it until it drops.
+    fn begin(&self, room_id: RoomId, peer_account_id: AccountId) -> Option<RemovalNoticeGuard<'_>> {
+        let now = tokio::time::Instant::now();
+        let mut book = self.book.lock().unwrap_or_else(PoisonError::into_inner);
+        let recent = book
+            .served
+            .get(&(room_id, peer_account_id))
+            .is_some_and(|at| now.saturating_duration_since(*at) < SCOPED_REMOVAL_NOTICE_COOLDOWN);
+        if recent || book.serving >= SCOPED_REMOVAL_NOTICE_CONCURRENCY {
+            return None;
+        }
+        book.served
+            .retain(|_, at| now.saturating_duration_since(*at) < SCOPED_REMOVAL_NOTICE_COOLDOWN);
+        book.served.insert((room_id, peer_account_id), now);
+        book.serving += 1;
+        Some(RemovalNoticeGuard { notices: self })
+    }
+}
+
+/// One removal notice being served, counted until this drops.
+struct RemovalNoticeGuard<'a> {
+    notices: &'a ScopedRemovalNotices,
+}
+
+impl Drop for RemovalNoticeGuard<'_> {
+    fn drop(&mut self) {
+        let mut book = self
+            .notices
+            .book
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        book.serving = book.serving.saturating_sub(1);
+    }
+}
+
+/// Serves `peer_account_id`, removed from `room_id` (see the module doc), its
+/// removal notice over `send` and `recv`, then closes `UNAUTHORIZED`: at most
+/// one per [`SCOPED_REMOVAL_NOTICE_COOLDOWN`] for the account there and
+/// [`SCOPED_REMOVAL_NOTICE_CONCURRENCY`] at once -- past either the close
+/// comes at once -- and the whole of it within
+/// [`SCOPED_REMOVAL_NOTICE_DEADLINE`] ([`serve_notice`]). `opening`, when
+/// some, is the frame the peer's session opened with, already read.
+async fn run_removal_notice(
+    app: &Arc<HubApp>,
+    send: &mut ScopedSendStream,
+    recv: &mut ScopedRecvStream,
+    room_id: RoomId,
+    peer_account_id: AccountId,
+    opening: Option<RoomScopedFrame>,
+) -> Result<(), ScopedJoinError> {
+    let notices = app.scoped_room_runtime.removal_notices();
+    if let Some(_serving) = notices.begin(room_id, peer_account_id) {
+        let notice = serve_notice(app, send, recv, room_id, peer_account_id, opening);
+        let outcome = tokio::time::timeout(SCOPED_REMOVAL_NOTICE_DEADLINE, notice).await;
+        match outcome {
+            Ok(Ok(NoticeEnd::PeerClosed)) => return Ok(()),
+            Ok(Ok(NoticeEnd::Served)) | Err(_) => {}
+            Ok(Err(error)) => return Err(abort(send, error).await),
+        }
+    }
+    let _ = write_close(
+        send,
+        RoomScopedCloseCode::UNAUTHORIZED,
+        SCOPED_JOIN_FRAME_WRITE_TIMEOUT,
+    )
+    .await;
+    Ok(())
+}
+
+/// How [`serve_notice`] ended.
+enum NoticeEnd {
+    /// It served what it had, or had nothing to serve.
+    Served,
+    /// The peer closed the session itself.
+    PeerClosed,
+}
+
+/// The removal notice itself (see the module doc): up to
+/// [`SCOPED_REMOVAL_NOTICE_DENIALS`] denials of the peer's account, the
+/// newest first, that ended one of its membership incarnations, and their
+/// causal past in the Space scope. The peer's session opens with its heads,
+/// which name what of the Space scope it holds; only the part of that past
+/// it lacks is pushed, oldest first, at most [`SCOPED_REMOVAL_NOTICE_PUSH`]
+/// operations, so a device far behind admits the whole of it in order. Then
+/// the peer's `WantOps` and `AuthorityRequest` frames are answered within
+/// the denials' past -- its operations, and the authorities of the accounts
+/// that authored them -- until it goes quiet for
+/// [`SCOPED_REMOVAL_NOTICE_IDLE`] or has sent
+/// [`SCOPED_REMOVAL_NOTICE_FRAMES`] frames, every one of them counted.
+/// Nothing when the account is a member, or no denial here ended its
+/// membership.
+async fn serve_notice(
+    app: &Arc<HubApp>,
+    send: &mut ScopedSendStream,
+    recv: &mut ScopedRecvStream,
+    room_id: RoomId,
+    peer_account_id: AccountId,
+    opening: Option<RoomScopedFrame>,
+) -> Result<NoticeEnd, ScopedJoinError> {
+    let space = authoring::space_scope(room_id);
+    let state = authoring::fetch_state(app, room_id, &[space])?;
+    if state.is_member(peer_account_id) {
+        return Ok(NoticeEnd::Served);
+    }
+    let store = app.store();
+    let operations = authoring::fetch_scope_operations(store, space)?;
+    let mut denials: Vec<&SignedRoomScopedOperation> = operations
+        .iter()
+        .filter(|operation| {
+            let names_peer = matches!(
+                decode_room_scoped_control_action(operation),
+                Ok(DecodedRoomScopedControlAction::Denial(action))
+                    if action.subject_account_id == peer_account_id
+            );
+            names_peer
+                && state
+                    .denial(operation.unsigned.operation_id)
+                    .is_some_and(|denial| !denial.ended.is_empty())
+        })
+        .collect();
+    if denials.is_empty() {
+        return Ok(NoticeEnd::Served);
+    }
+    denials.sort_by_key(|operation| {
+        std::cmp::Reverse((
+            operation.unsigned.id_body.created_at_ms,
+            operation.unsigned.operation_id,
+        ))
+    });
+    denials.truncate(SCOPED_REMOVAL_NOTICE_DENIALS);
+    let denial_ids: Vec<RoomOperationId> = denials
+        .iter()
+        .map(|operation| operation.unsigned.operation_id)
+        .collect();
+    let by_id: BTreeMap<RoomOperationId, &SignedRoomScopedOperation> = operations
+        .iter()
+        .map(|operation| (operation.unsigned.operation_id, operation))
+        .collect();
+    let closure = ancestors_within(&by_id, denial_ids.iter().copied());
+    let authors: BTreeSet<AccountId> = closure
+        .iter()
+        .filter_map(|operation_id| by_id.get(operation_id))
+        .map(|operation| operation.unsigned.id_body.author_account_id)
+        .collect();
+
+    // What the peer holds of the Space scope, by the heads its session
+    // opened with; frames it sent before them are answered below.
+    let mut frames_read = 0_usize;
+    let mut waiting: VecDeque<RoomScopedFrame> = opening.into_iter().collect();
+    let mut held_heads: Option<Vec<RoomOperationId>> = None;
+    let mut before_heads: VecDeque<RoomScopedFrame> = VecDeque::new();
+    while held_heads.is_none() && frames_read < SCOPED_REMOVAL_NOTICE_FRAMES {
+        let frame = match waiting.pop_front() {
+            Some(frame) => frame,
+            None => match read_frame(recv, SCOPED_REMOVAL_NOTICE_IDLE).await {
+                Ok(frame) => frame,
+                Err(_) => break,
+            },
+        };
+        frames_read += 1;
+        match frame.kind {
+            RoomScopedFrameKind::Heads { scope, heads, .. } if scope == space => {
+                held_heads = Some(heads.into_inner());
+            }
+            RoomScopedFrameKind::Close { .. } => return Ok(NoticeEnd::PeerClosed),
+            // Only a request the notice answers is kept for later, each
+            // small: an honest device sends its Space heads first, and
+            // whatever else it sent before them is dropped.
+            RoomScopedFrameKind::WantOps { .. } | RoomScopedFrameKind::AuthorityRequest { .. } => {
+                before_heads.push_back(frame);
+            }
+            _ => {}
+        }
+    }
+    let held = ancestors_within(&by_id, held_heads.unwrap_or_default());
+    let missing: BTreeMap<RoomOperationId, SignedRoomScopedOperation> = closure
+        .iter()
+        .filter(|operation_id| !held.contains(*operation_id))
+        .filter_map(|operation_id| {
+            let operation = by_id.get(operation_id)?;
+            Some((*operation_id, (*operation).clone()))
+        })
+        .collect();
+    let mut push: Vec<SignedRoomScopedOperation> = Vec::new();
+    for operation_id in sync::oldest_first(&missing, &denial_ids)
+        .into_iter()
+        .take(SCOPED_REMOVAL_NOTICE_PUSH)
+    {
+        if let Some(operation) = missing.get(&operation_id) {
+            push.push(operation.clone());
+        }
+    }
+    for frame in sync::ops_push_frames(store, push)? {
+        write_frame(send, &frame, SCOPED_JOIN_FRAME_WRITE_TIMEOUT).await?;
+    }
+
+    while frames_read < SCOPED_REMOVAL_NOTICE_FRAMES || !before_heads.is_empty() {
+        let frame = match before_heads.pop_front() {
+            Some(frame) => frame,
+            None => match read_frame(recv, SCOPED_REMOVAL_NOTICE_IDLE).await {
+                Ok(frame) => {
+                    frames_read += 1;
+                    frame
+                }
+                Err(_) => break,
+            },
+        };
+        let frames = match frame.kind {
+            RoomScopedFrameKind::WantOps { operation_ids } => {
+                let wanted = operation_ids
+                    .as_slice()
+                    .iter()
+                    .filter(|operation_id| closure.contains(*operation_id))
+                    .filter_map(|operation_id| by_id.get(operation_id))
+                    .map(|operation| (*operation).clone())
+                    .collect();
+                sync::ops_push_frames(store, wanted)?
+            }
+            RoomScopedFrameKind::AuthorityRequest { account_id, nonce } => {
+                let authority = if authors.contains(&account_id) {
+                    match app.scoped_rooms().resolve_authority(room_id, account_id) {
+                        Ok(authority) => Some(authority),
+                        Err(ScopedRoomError::AuthorityUnavailable { .. }) => None,
+                        Err(other) => return Err(other.into()),
+                    }
+                } else {
+                    None
+                };
+                match authority {
+                    Some(authority) => {
+                        sync::authority_response_frames(account_id, nonce, &authority)?
+                    }
+                    None => vec![RoomScopedFrame {
+                        version: WireVersion::new(),
+                        kind: RoomScopedFrameKind::AuthorityUnavailable { account_id, nonce },
+                    }],
+                }
+            }
+            RoomScopedFrameKind::Close { .. } => return Ok(NoticeEnd::PeerClosed),
+            _ => continue,
+        };
+        for frame in frames {
+            write_frame(send, &frame, SCOPED_JOIN_FRAME_WRITE_TIMEOUT).await?;
+        }
+    }
+    Ok(NoticeEnd::Served)
+}
+
+/// Every operation of `by_id`, one Space scope's operations, reachable from
+/// `roots` through same-scope parents, the roots included when present.
+fn ancestors_within(
+    by_id: &BTreeMap<RoomOperationId, &SignedRoomScopedOperation>,
+    roots: impl IntoIterator<Item = RoomOperationId>,
+) -> BTreeSet<RoomOperationId> {
+    let mut reached = BTreeSet::new();
+    let mut walk: Vec<RoomOperationId> = roots.into_iter().collect();
+    while let Some(operation_id) = walk.pop() {
+        if reached.contains(&operation_id) {
+            continue;
+        }
+        let Some(operation) = by_id.get(&operation_id) else {
+            continue;
+        };
+        reached.insert(operation_id);
+        let body = &operation.unsigned.id_body;
+        walk.extend(body.previous_operation_id);
+        walk.extend(body.causal_parents.as_slice().iter().copied());
+    }
+    reached
+}
+
+/// Whether `peer_account_id` joined `room_id` once and is no member of it
+/// by this device's state (plan slice S37f): a device of it dialing as a
+/// member is served its removal notice.
+fn removed_from_space(
+    app: &Arc<HubApp>,
+    room_id: RoomId,
+    peer_account_id: AccountId,
+) -> Result<bool, ScopedRoomError> {
+    let state = authoring::fetch_state(app, room_id, &[authoring::space_scope(room_id)])?;
+    Ok(!state.is_member(peer_account_id) && state.has_joined(peer_account_id))
 }
 
 /// The issuer side of the join exchange: reads the first join-phase frame
@@ -369,6 +769,13 @@ async fn run_issuer_join(
                 code: code.code(),
                 retry_after_ms,
             });
+        }
+        // Plan slice S37f: a device of a removed account that still reads
+        // itself a member dials as one; it learns of its removal instead.
+        _ if removed_from_space(app, room_id, peer_account_id)? => {
+            let opening = Some(request_frame);
+            run_removal_notice(app, send, recv, room_id, peer_account_id, opening).await?;
+            return Err(ScopedJoinError::Unauthorized);
         }
         _ => {
             return Err(abort(
@@ -586,32 +993,47 @@ async fn run_invitee_join(
     // frame) before `run_invitee_join` returns; the caller only hands the
     // stream to the ordinary sync loop's own frame reader afterward, so
     // that loop never has this frame left to see -- see the module doc's
-    // note right after step 5.
-    let response_frame = read_frame(recv, SCOPED_JOIN_FRAME_READ_TIMEOUT).await?;
-    match response_frame.kind {
-        RoomScopedFrameKind::JoinAccepted(echoed) => {
-            if echoed.unsigned.operation_id == operation_id {
-                Ok(())
-            } else {
-                Err(abort(
+    // note right after step 5. Plan slice S37f: a responder that holds this
+    // account for a member answers `JoinAlreadyMember` instead, and its sync
+    // loop may send frames ahead of that answer, which are dropped here: its
+    // heads follow the answer again (see the module doc's "Already a
+    // member").
+    let mut skipped = 0;
+    loop {
+        let response_frame = read_frame(recv, SCOPED_JOIN_FRAME_READ_TIMEOUT).await?;
+        match response_frame.kind {
+            RoomScopedFrameKind::JoinAccepted(echoed) => {
+                return if echoed.unsigned.operation_id == operation_id {
+                    Ok(())
+                } else {
+                    Err(abort(
+                        send,
+                        ScopedJoinError::Protocol("issuer echoed a different join acceptance"),
+                    )
+                    .await)
+                };
+            }
+            RoomScopedFrameKind::JoinAlreadyMember => return Ok(()),
+            RoomScopedFrameKind::Close {
+                code,
+                retry_after_ms,
+            } => {
+                return Err(ScopedJoinError::ClosedByPeer {
+                    code: code.code(),
+                    retry_after_ms,
+                });
+            }
+            _ if skipped < SCOPED_JOIN_MAX_SKIPPED_FRAMES => skipped += 1,
+            _ => {
+                return Err(abort(
                     send,
-                    ScopedJoinError::Protocol("issuer echoed a different join acceptance"),
+                    ScopedJoinError::Protocol(
+                        "expected the issuer's join acceptance or a close frame",
+                    ),
                 )
-                .await)
+                .await);
             }
         }
-        RoomScopedFrameKind::Close {
-            code,
-            retry_after_ms,
-        } => Err(ScopedJoinError::ClosedByPeer {
-            code: code.code(),
-            retry_after_ms,
-        }),
-        _ => Err(abort(
-            send,
-            ScopedJoinError::Protocol("expected the issuer's join acceptance or a close frame"),
-        )
-        .await),
     }
 }
 
@@ -652,6 +1074,7 @@ pub(super) async fn establish_and_answer_join_link(
 ) -> Result<ScopedJoinLinkAnswer, ScopedJoinError> {
     let room_id = session.room_id;
     let peer_account_id = session.peer_account_id;
+    let peer_device = (session.peer_device_id, session.peer_device_generation);
 
     let (mut send, mut recv) = sync::establish_sync_stream(&link, &session).await?;
 
@@ -673,6 +1096,7 @@ pub(super) async fn establish_and_answer_join_link(
                 link,
                 room_id,
                 peer_account_id,
+                peer_device,
                 send,
                 recv,
                 device,
@@ -714,6 +1138,13 @@ async fn run_link_issuer_join(
                 code: code.code(),
                 retry_after_ms,
             });
+        }
+        // Plan slice S37f: a device of a removed account that still reads
+        // itself a member dials as one; it learns of its removal instead.
+        _ if removed_from_space(app, room_id, peer_account_id)? => {
+            let opening = Some(first_frame);
+            run_removal_notice(app, send, recv, room_id, peer_account_id, opening).await?;
+            return Err(ScopedJoinError::Unauthorized);
         }
         _ => {
             return Err(abort(
@@ -894,6 +1325,7 @@ pub(super) async fn establish_and_redeem_join_link(
 ) -> Result<ScopedJoinLinkRequesterOutcome, ScopedJoinError> {
     let room_id = session.room_id;
     let peer_account_id = session.peer_account_id;
+    let peer_device = (session.peer_device_id, session.peer_device_generation);
 
     let (mut send, mut recv) = sync::establish_sync_stream(&link, &session).await?;
 
@@ -902,24 +1334,30 @@ pub(super) async fn establish_and_redeem_join_link(
             let ticket =
                 verify_issued_invite(&app, &mut send, room_id, peer_account_id, operation).await?;
             run_invitee_join(&app, &mut send, &mut recv, &ticket, &device, now_ms).await?;
-            Ok(ScopedJoinLinkRequesterOutcome::Joined(
-                sync::spawn_from_established_stream(
-                    app,
-                    link,
-                    room_id,
-                    peer_account_id,
-                    send,
-                    recv,
-                    device,
-                ),
-            ))
         }
-        LinkRequesterOutcome::Pending => Ok(ScopedJoinLinkRequesterOutcome::Pending),
+        // Plan slice S37f: the link device holds this account for a member
+        // and goes on syncing it (see the module doc's "Already a member").
+        LinkRequesterOutcome::AlreadyMember => {}
+        LinkRequesterOutcome::Pending => return Ok(ScopedJoinLinkRequesterOutcome::Pending),
     }
+    Ok(ScopedJoinLinkRequesterOutcome::Joined(
+        sync::spawn_from_established_stream(
+            app,
+            link,
+            room_id,
+            peer_account_id,
+            peer_device,
+            send,
+            recv,
+            device,
+        ),
+    ))
 }
 
 enum LinkRequesterOutcome {
     InviteIssued(SignedRoomScopedOperation),
+    /// Plan slice S37f: the link device answered `JoinAlreadyMember`.
+    AlreadyMember,
     Pending,
 }
 
@@ -945,29 +1383,40 @@ async fn run_link_requester_join(
     )
     .await?;
 
-    let response_frame = read_frame(recv, SCOPED_JOIN_FRAME_READ_TIMEOUT).await?;
-    match response_frame.kind {
-        RoomScopedFrameKind::JoinLinkResponse {
-            result: RoomScopedJoinLinkResult::InviteIssued(operation),
-        } => Ok(LinkRequesterOutcome::InviteIssued(operation)),
-        RoomScopedFrameKind::JoinLinkResponse {
-            result: RoomScopedJoinLinkResult::RequestStored,
-        } => Ok(LinkRequesterOutcome::Pending),
-        RoomScopedFrameKind::JoinLinkResponse {
-            result: RoomScopedJoinLinkResult::Refused(code),
-        } => Err(ScopedJoinError::LinkRefused(code)),
-        RoomScopedFrameKind::Close {
-            code,
-            retry_after_ms,
-        } => Err(ScopedJoinError::ClosedByPeer {
-            code: code.code(),
-            retry_after_ms,
-        }),
-        _ => Err(abort(
-            send,
-            ScopedJoinError::Protocol("expected a join-link response or a close frame"),
-        )
-        .await),
+    // Plan slice S37f: as for an invite ticket, a link device that holds
+    // this account for a member answers `JoinAlreadyMember`, and what its
+    // sync loop sent ahead of that answer is dropped.
+    let mut skipped = 0;
+    loop {
+        let response_frame = read_frame(recv, SCOPED_JOIN_FRAME_READ_TIMEOUT).await?;
+        return match response_frame.kind {
+            RoomScopedFrameKind::JoinLinkResponse {
+                result: RoomScopedJoinLinkResult::InviteIssued(operation),
+            } => Ok(LinkRequesterOutcome::InviteIssued(operation)),
+            RoomScopedFrameKind::JoinLinkResponse {
+                result: RoomScopedJoinLinkResult::RequestStored,
+            } => Ok(LinkRequesterOutcome::Pending),
+            RoomScopedFrameKind::JoinLinkResponse {
+                result: RoomScopedJoinLinkResult::Refused(code),
+            } => Err(ScopedJoinError::LinkRefused(code)),
+            RoomScopedFrameKind::JoinAlreadyMember => Ok(LinkRequesterOutcome::AlreadyMember),
+            RoomScopedFrameKind::Close {
+                code,
+                retry_after_ms,
+            } => Err(ScopedJoinError::ClosedByPeer {
+                code: code.code(),
+                retry_after_ms,
+            }),
+            _ if skipped < SCOPED_JOIN_MAX_SKIPPED_FRAMES => {
+                skipped += 1;
+                continue;
+            }
+            _ => Err(abort(
+                send,
+                ScopedJoinError::Protocol("expected a join-link response or a close frame"),
+            )
+            .await),
+        };
     }
 }
 
