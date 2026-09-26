@@ -23,6 +23,7 @@ export type MessageDeliveryProjection =
   | { kind: "neutral"; retryEligible: false }
   | { kind: "pending"; retryEligible: boolean }
   | { kind: "queued"; retryEligible: boolean }
+  | { kind: "sent"; retryEligible: false }
   | { kind: "verified"; retryEligible: false }
   | { kind: "failed"; retryEligible: false }
   | { kind: "degraded"; retryEligible: boolean };
@@ -43,11 +44,11 @@ export function projectMessageDelivery(
   const retryEligible =
     activity?.state === "pending" || activity?.state === "retrying";
 
-  if (
-    response?.receiptVerified === true ||
-    activity?.state === "sent" ||
-    activity?.state === "received"
-  ) {
+  // Only a verified receipt proves delivery: the response's own, or an
+  // Activity entry that the peer received the packet. Activity "sent" is not
+  // receipt evidence (this device holds no outbox status for the message:
+  // another device sent it, or its terminal history was pruned).
+  if (response?.receiptVerified === true || activity?.state === "received") {
     return { kind: "verified", retryEligible: false };
   }
   if (
@@ -58,6 +59,9 @@ export function projectMessageDelivery(
     activity?.state === "blocked"
   ) {
     return { kind: "failed", retryEligible: false };
+  }
+  if (activity?.state === "sent") {
+    return { kind: "sent", retryEligible: false };
   }
   if (
     response !== undefined &&

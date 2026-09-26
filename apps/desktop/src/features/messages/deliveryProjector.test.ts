@@ -55,6 +55,26 @@ describe("message delivery projector", () => {
     ).toEqual({ kind: "verified", retryEligible: false });
   });
 
+  it("never treats Activity sent as a receipt", () => {
+    expect(
+      projectMessageDelivery(message, undefined, [activity({ state: "sent" })]),
+    ).toEqual({ kind: "sent", retryEligible: false });
+    expect(
+      projectMessageDelivery(
+        message,
+        response({ receiptVerified: false }),
+        [activity({ state: "sent" })],
+      ),
+    ).toEqual({ kind: "sent", retryEligible: false });
+    expect(
+      projectMessageDelivery(
+        message,
+        response({ receiptVerified: false }),
+        [activity({ state: "received" })],
+      ),
+    ).toEqual({ kind: "verified", retryEligible: false });
+  });
+
   it("keeps mailbox submission queued and outbox work pending", () => {
     expect(
       projectMessageDelivery(

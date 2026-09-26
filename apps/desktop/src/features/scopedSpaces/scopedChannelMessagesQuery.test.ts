@@ -6,6 +6,7 @@ import {
   loadOlderScopedChannelMessages,
   loadScopedChannelMessages,
   markScopedChannelRead,
+  mergeNewestPage,
 } from "./scopedChannelMessagesQuery";
 import { scopedChannelMessagesKey, scopedChannelsKey } from "./scopedSpaceQueryRuntime";
 import { createScopedSpaceQueryStore, type ScopedSpaceChannelsEntry } from "./scopedSpaceQueryStore";
@@ -54,7 +55,7 @@ describe("loadScopedChannelMessages", () => {
     });
   });
 
-  it("replaces (rather than merges into) whatever was cached, on a refresh", async () => {
+  it("takes a refreshed page that reaches the channel's start as the whole history", async () => {
     const store = createScopedSpaceQueryStore();
     vi.mocked(scopedChannelMessages).mockResolvedValueOnce({
       messages: [message("1", 1), message("2", 2)],
@@ -70,6 +71,78 @@ describe("loadScopedChannelMessages", () => {
 
     const entry = store.getState().entries[KEY];
     expect(entry).toMatchObject({ messages: [message("3", 3)], nextCursor: null });
+  });
+});
+
+describe("a refresh keeps the older pages the reader loaded (P3-C-5)", () => {
+  /** Two pages loaded: 5..4 newest, then 3..2 older, with more before them. */
+  async function seedTwoPages(store: ReturnType<typeof createScopedSpaceQueryStore>) {
+    vi.mocked(scopedChannelMessages).mockResolvedValueOnce({
+      messages: [message("5", 5), message("4", 4)],
+      nextCursor: "c1",
+    });
+    await loadScopedChannelMessages(store, SPACE_ID, CHANNEL_ID, 2);
+    vi.mocked(scopedChannelMessages).mockResolvedValueOnce({
+      messages: [message("3", 3), message("2", 2)],
+      nextCursor: "c2",
+    });
+    await loadOlderScopedChannelMessages(store, SPACE_ID, CHANNEL_ID, 2);
+  }
+
+  it("merges the newest page over the cached list and keeps the older cursor", async () => {
+    const store = createScopedSpaceQueryStore();
+    await seedTwoPages(store);
+    vi.mocked(scopedChannelMessages).mockResolvedValueOnce({
+      messages: [message("6", 6), message("5", 5)],
+      nextCursor: "fresh",
+    });
+    await loadScopedChannelMessages(store, SPACE_ID, CHANNEL_ID, 2);
+    expect(store.getState().entries[KEY]).toMatchObject({
+      status: "ready",
+      messages: [message("6", 6), message("5", 5), message("4", 4), message("3", 3), message("2", 2)],
+      nextCursor: "c2",
+    });
+  });
+
+  it("fetches older pages until a burst of new messages meets the cached list", async () => {
+    const store = createScopedSpaceQueryStore();
+    await seedTwoPages(store);
+    vi.mocked(scopedChannelMessages)
+      .mockResolvedValueOnce({ messages: [message("8", 8), message("7", 7)], nextCursor: "g1" })
+      .mockResolvedValueOnce({ messages: [message("6", 6), message("5", 5)], nextCursor: "g2" });
+    await loadScopedChannelMessages(store, SPACE_ID, CHANNEL_ID, 2);
+    expect(scopedChannelMessages).toHaveBeenLastCalledWith(SPACE_ID, CHANNEL_ID, "g1", 2);
+    expect(store.getState().entries[KEY]).toMatchObject({
+      messages: [
+        message("8", 8),
+        message("7", 7),
+        message("6", 6),
+        message("5", 5),
+        message("4", 4),
+        message("3", 3),
+        message("2", 2),
+      ],
+      nextCursor: "c2",
+    });
+  });
+});
+
+describe("mergeNewestPage", () => {
+  it("lets the window replace its own range (a message gone from it is gone)", () => {
+    const cached = [message("4", 4), message("3", 3), message("2", 2)];
+    const window = [message("5", 5), message("3", 3)];
+    expect(mergeNewestPage(cached, "c", window, "w")).toEqual({
+      messages: [message("5", 5), message("3", 3), message("2", 2)],
+      nextCursor: "c",
+    });
+  });
+
+  it("reports a gap when the window and the cache do not meet", () => {
+    expect(mergeNewestPage([message("1", 1)], "c", [message("3", 3)], "w")).toBeNull();
+  });
+
+  it("starts fresh without a cache", () => {
+    expect(mergeNewestPage([], null, [message("1", 1)], "w")).toEqual({ messages: [message("1", 1)], nextCursor: "w" });
   });
 });
 

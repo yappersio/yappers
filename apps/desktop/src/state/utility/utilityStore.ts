@@ -1,11 +1,5 @@
 import { useStore } from "zustand";
 import { createStore, type StoreApi } from "zustand/vanilla";
-import type {
-  AppearanceConfig,
-  AppearanceOverrides,
-  MessagesAppearanceTarget,
-} from "../layout/appearanceSchema";
-import { sameMessagesAppearanceTarget } from "../layout/appearanceSchema";
 
 export const focusOrigins = [
   "activity-trigger",
@@ -47,11 +41,6 @@ export type InspectorDescriptor =
       target: { accountId: string; peerAccountId: string };
       origin:
         "conversation-profile-trigger" | "command-shortcut" | "route-fallback";
-    }
-  | {
-      kind: "messages-appearance";
-      target: MessagesAppearanceTarget;
-      origin: "messages-appearance-trigger";
     };
 
 type InspectorDescriptorKind = InspectorDescriptor["kind"];
@@ -85,10 +74,6 @@ export const inspectorDescriptorRegistry: InspectorDescriptorRegistry = {
       "route-fallback",
     ],
     targetIsValid: isConversationTarget,
-  },
-  "messages-appearance": {
-    origins: ["messages-appearance-trigger"],
-    targetIsValid: isMessagesAppearanceTarget,
   },
 };
 
@@ -288,13 +273,6 @@ export type DismissTopResult =
   | { status: "blocked"; utility: "modal" }
   | { status: "none" };
 
-export interface AppearancePreviewSession {
-  ownerSessionId: number;
-  generation: number;
-  target: MessagesAppearanceTarget;
-  appearance: AppearanceConfig | AppearanceOverrides;
-}
-
 export interface UtilityState {
   inspector: InspectorSlot;
   modal: ModalSlot;
@@ -302,12 +280,9 @@ export interface UtilityState {
   floating: FloatingSlot;
   focusReturn: FocusOrigin | null;
   focusReturnTarget: string | null;
-  appearancePreview: AppearancePreviewSession | null;
   openInspector(descriptor: InspectorDescriptor): boolean;
   toggleInspector(descriptor: InspectorDescriptor): boolean;
   closeInspector(sessionId?: number): boolean;
-  previewAppearance(preview: AppearancePreviewSession): boolean;
-  clearAppearancePreview(sessionId: number): boolean;
   openModal(descriptor: ModalDescriptor): boolean;
   setModalDismissBlocked(
     sessionId: number,
@@ -419,30 +394,6 @@ function isRecentActivityTarget(
   );
 }
 
-function isMessagesAppearanceTarget(
-  value: unknown,
-): value is MessagesAppearanceTarget {
-  if (!isRecord(value) || !hasNonEmptyString(value, "accountId")) return false;
-  switch (value.scope) {
-    case "defaults":
-    case "classic":
-      return hasExactKeys(value, ["accountId", "scope"]);
-    case "canvas":
-      return (
-        hasExactKeys(value, ["accountId", "canvasId", "scope"]) &&
-        hasNonEmptyString(value, "canvasId")
-      );
-    case "panel":
-      return (
-        hasExactKeys(value, ["accountId", "canvasId", "panelId", "scope"]) &&
-        hasNonEmptyString(value, "canvasId") &&
-        hasNonEmptyString(value, "panelId")
-      );
-    default:
-      return false;
-  }
-}
-
 export function isValidInspectorDescriptor(
   descriptor: unknown,
 ): descriptor is InspectorDescriptor {
@@ -550,11 +501,6 @@ function sameInspector(
         current.target.accountId === next.target.accountId &&
         current.target.peerAccountId === next.target.peerAccountId
       );
-    case "messages-appearance":
-      return (
-        next.kind === current.kind &&
-        sameMessagesAppearanceTarget(current.target, next.target)
-      );
   }
 }
 
@@ -568,7 +514,6 @@ export function createUtilityStore(): UtilityStore {
     floating: closed(),
     focusReturn: null,
     focusReturnTarget: null,
-    appearancePreview: null,
     openInspector: (descriptor) => {
       const state = get();
       if (
@@ -589,7 +534,6 @@ export function createUtilityStore(): UtilityStore {
         floating: closed(),
         focusReturn: null,
         focusReturnTarget: null,
-        appearancePreview: null,
       });
       return true;
     },
@@ -618,38 +562,7 @@ export function createUtilityStore(): UtilityStore {
         floating: closed(),
         focusReturn: state.inspector.descriptor.origin,
         focusReturnTarget: inspectorFocusTarget(state.inspector.descriptor),
-        appearancePreview: null,
       });
-      return true;
-    },
-    previewAppearance: (preview) => {
-      const state = get();
-      if (
-        state.inspector.status !== "open" ||
-        state.inspector.sessionId !== preview.ownerSessionId ||
-        state.inspector.descriptor.kind !== "messages-appearance" ||
-        !sameMessagesAppearanceTarget(
-          state.inspector.descriptor.target,
-          preview.target,
-        ) ||
-        (state.appearancePreview !== null &&
-          state.appearancePreview.ownerSessionId === preview.ownerSessionId &&
-          preview.generation < state.appearancePreview.generation)
-      ) {
-        return false;
-      }
-      set({ appearancePreview: preview });
-      return true;
-    },
-    clearAppearancePreview: (expectedSessionId) => {
-      const state = get();
-      if (
-        state.appearancePreview === null ||
-        state.appearancePreview.ownerSessionId !== expectedSessionId
-      ) {
-        return false;
-      }
-      set({ appearancePreview: null });
       return true;
     },
     openModal: (descriptor) => {
@@ -671,7 +584,6 @@ export function createUtilityStore(): UtilityStore {
         floating: closed(),
         focusReturn: null,
         focusReturnTarget: null,
-        appearancePreview: null,
       });
       return true;
     },
@@ -724,7 +636,6 @@ export function createUtilityStore(): UtilityStore {
         floating: closed(),
         focusReturn: null,
         focusReturnTarget: null,
-        appearancePreview: null,
       });
       return true;
     },
@@ -776,7 +687,6 @@ export function createUtilityStore(): UtilityStore {
         floating: closed(),
         focusReturn: null,
         focusReturnTarget: null,
-        appearancePreview: null,
       });
       return true;
     },
@@ -853,7 +763,6 @@ export function createUtilityStore(): UtilityStore {
         floating: closed(),
         focusReturn: null,
         focusReturnTarget: null,
-        appearancePreview: null,
       }),
   }));
 }
@@ -865,7 +774,6 @@ function inspectorFocusTarget(descriptor: InspectorDescriptor): string | null {
     case "conversation-profile":
       return `conversation:${descriptor.target.peerAccountId}`;
     case "network-activity":
-    case "messages-appearance":
       return null;
   }
 }

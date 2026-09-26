@@ -3,9 +3,7 @@ import type {
   AppearanceOverrides,
   MessagesAppearanceTarget,
 } from "../../../state/layout/appearanceSchema";
-import { sameMessagesAppearanceTarget } from "../../../state/layout/appearanceSchema";
 import type { UiLayoutDocument } from "../../../state/layout/schema";
-import type { AppearancePreviewSession } from "../../../state/utility/utilityStore";
 import { resolveAppearance } from "./appearanceResolver";
 
 export function readAppearanceLayer(
@@ -49,17 +47,6 @@ export function appearanceOverridesBetween(
     }
   }
   return overrides;
-}
-
-export function previewAppearanceFor(
-  preview: AppearancePreviewSession | null,
-  target: MessagesAppearanceTarget,
-  committed: AppearanceConfig,
-): AppearanceConfig {
-  return preview !== null &&
-    sameMessagesAppearanceTarget(preview.target, target)
-    ? resolveAppearance(preview.appearance as AppearanceConfig)
-    : committed;
 }
 
 function sameValue(left: unknown, right: unknown): boolean {

@@ -82,8 +82,10 @@ export function createDefaultAppearance(): AppearanceConfig {
     frameStrength: 0.35,
     frameTint: "neutral",
     panelRadius: 16,
+    // Plain rows by default, as in Spaces and every concept (design-system
+    // 10.9); bubbles only when the reader picks them.
     incomingBubbleSurface: "neutral",
-    outgoingBubbleSurface: "accent",
+    outgoingBubbleSurface: "neutral",
     bubbleRadius: 16,
   };
 }
