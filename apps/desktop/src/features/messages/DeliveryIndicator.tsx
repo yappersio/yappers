@@ -1,95 +1,156 @@
-import { RotateCcw } from "lucide-react";
-import { BusyIcon } from "../../shared/ui/icons/HubIcons";
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 
 import {
+  cancelDelivery,
   commandErrorCode,
   retryDelivery,
-  type ActivityItemSnapshot,
   type ConversationMessageSnapshot,
-  type PacketDeliveryResponse,
+  type DeliveryActionResponse,
 } from "../../bridge/backend";
 import { useI18n } from "../../i18n/I18nProvider";
-import { projectMessageDelivery } from "./deliveryProjector";
+import { HubDeliveryTick } from "../../shared/ui/composite/HubDeliveryTick";
+import type { DeliveryTickState } from "../../shared/ui/composite/deliveryTickModel";
+import { toast } from "../../shared/ui/overlay/toast";
+import { useConfirm } from "../../shared/ui/overlay/useConfirm";
+import { announceMessage } from "../../shared/ui/primitive/liveAnnouncer";
 
-export function DeliveryIndicator({
-  message,
-  response,
-  activityItems,
-  onRetryRequested,
-}: {
-  message: ConversationMessageSnapshot;
-  response: PacketDeliveryResponse | undefined;
-  activityItems: readonly ActivityItemSnapshot[];
-  onRetryRequested(): void;
-}) {
+/**
+ * An own direct message's delivery tick (design-system 6.48): the active
+ * experience's glyph for the projection's state, named and described from
+ * the catalog. "Delivered" means a verified receipt from a device of the
+ * other person, never that they read it.
+ */
+export function DeliveryIndicator({ state }: { state: DeliveryTickState }) {
   const { messages } = useI18n();
-  const [retryState, setRetryState] = useState<
-    { kind: "idle" } | { kind: "pending" } | { kind: "error"; code: string }
-  >({ kind: "idle" });
+  const text = messages.messages;
+  return (
+    <HubDeliveryTick
+      state={state}
+      label={text.deliveryTickLabel(state)}
+      description={text.deliveryTickDescription(state)}
+    />
+  );
+}
+
+/** What a finished Cancel request did, as the backend reports it. */
+export type CancelOutcome =
+  /** Local retries stopped and no mailbox copy is left behind. */
+  | "cancelled"
+  /** Local retries stopped, but the mailbox copy could not be withdrawn. */
+  | "cancelled-mailbox-kept"
+  /** Nothing was cancelled (the delivery had already finished). */
+  | "nothing";
+
+export function cancelOutcome(response: DeliveryActionResponse): CancelOutcome {
+  if (response.state !== "cancelled") return "nothing";
+  return response.mailboxDelete === "failed" ? "cancelled-mailbox-kept" : "cancelled";
+}
+
+export interface DeliveryActions {
+  /** Asks the backend to try again now; the outcome arrives through the projection. */
+  retry(): void;
+  /** Asks first, then stops local retries and withdraws a mailbox copy. */
+  cancel(): void;
+  busy: boolean;
+}
+
+/**
+ * Retry and Cancel of one own message's delivery (the existing actions the
+ * Activity screen also runs), for a row whose delivery can still be acted
+ * on. A late answer for an older request never changes this row's state,
+ * but its outcome is still reported: failures and partial cancels are
+ * toasts even when the row has gone. The confirmation closes by itself when
+ * the delivery stops being actionable while it is open: `isActionable`
+ * reads the live projection, not the value this row rendered with.
+ */
+export function useDeliveryActions(
+  message: ConversationMessageSnapshot,
+  peerName: string,
+  isActionable: () => boolean,
+  onChanged: () => void,
+): DeliveryActions {
+  const { messages } = useI18n();
+  const text = messages.messages;
+  const confirm = useConfirm();
+  const [busy, setBusy] = useState(false);
   const generation = useRef(0);
-  const projection = projectMessageDelivery(message, response, activityItems);
+  const target = `${message.peerAccountId}:${message.deliveryId}`;
 
   useEffect(() => {
     generation.current += 1;
-    setRetryState({ kind: "idle" });
+    setBusy(false);
     return () => {
       generation.current += 1;
     };
-  }, [message.deliveryId, message.peerAccountId]);
+  }, [target]);
 
-  if (projection.kind === "neutral") return null;
-
-  async function retry() {
-    if (!projection.retryEligible || retryState.kind === "pending") return;
-    generation.current += 1;
-    const requestGeneration = generation.current;
-    setRetryState({ kind: "pending" });
-    try {
-      await retryDelivery(message.peerAccountId, message.deliveryId);
-      if (generation.current !== requestGeneration) return;
-      setRetryState({ kind: "idle" });
-      onRetryRequested();
-    } catch (error) {
-      if (generation.current !== requestGeneration) return;
-      setRetryState({ kind: "error", code: commandErrorCode(error) });
-    }
-  }
-
-  return (
-    <div
-      className={`message-delivery message-delivery-${projection.kind}`}
-      data-delivery-state={projection.kind}
-    >
-      <span>
-        <span className="message-delivery-orb" aria-hidden="true" />
-        {messages.messages.deliveryState(projection.kind)}
-      </span>
-      {projection.retryEligible && (
-        <button
-          type="button"
-          onClick={() => void retry()}
-          disabled={retryState.kind === "pending"}
-        >
-          {retryState.kind === "pending" ? (
-            <BusyIcon
-              className="button-spinner"
-              aria-hidden="true"
-              size={13}
-            />
-          ) : (
-            <RotateCcw aria-hidden="true" size={13} />
-          )}
-          {retryState.kind === "pending"
-            ? messages.messages.retryPending
-            : messages.messages.retryDelivery}
-        </button>
-      )}
-      {retryState.kind === "error" && (
-        <span role="alert">
-          {messages.messages.retryFailed(retryState.code)}
-        </span>
-      )}
-    </div>
+  const run = useCallback(
+    async (action: "retry" | "cancel") => {
+      generation.current += 1;
+      const requestGeneration = generation.current;
+      setBusy(true);
+      try {
+        if (action === "retry") {
+          await retryDelivery(message.peerAccountId, message.deliveryId);
+          announceMessage(text.retryRequested);
+        } else {
+          const outcome = cancelOutcome(
+            await cancelDelivery(message.peerAccountId, message.deliveryId),
+          );
+          if (outcome === "cancelled") {
+            announceMessage(text.cancelRequested);
+          } else {
+            const nothing = outcome === "nothing";
+            toast.show({
+              tone: nothing ? "info" : "warning",
+              title: nothing ? text.cancelNothingTitle : text.cancelMailboxKeptTitle,
+              description: nothing ? text.cancelNothingDetail : text.cancelMailboxKeptDetail,
+              dedupeKey: `dm-delivery:${message.deliveryId}`,
+            });
+          }
+        }
+        onChanged();
+      } catch (error) {
+        toast.show({
+          tone: "danger",
+          title: action === "retry" ? text.retryFailedTitle : text.cancelFailedTitle,
+          description: text.diagnosticCode(commandErrorCode(error)),
+          dedupeKey: `dm-delivery:${message.deliveryId}`,
+        });
+      } finally {
+        if (generation.current === requestGeneration) setBusy(false);
+      }
+    },
+    [message.deliveryId, message.peerAccountId, onChanged, text],
   );
+
+  const retry = useCallback(() => {
+    if (!busy) void run("retry");
+  }, [busy, run]);
+
+  const cancel = useCallback(() => {
+    if (busy) return;
+    void confirm({
+      title: text.cancelDeliveryTitle,
+      description: text.cancelDeliveryDetail(peerName),
+      confirmLabel: text.cancelDelivery,
+      cancelLabel: text.keepDelivery,
+      tone: "danger",
+      target: {
+        key: `dm-delivery:${message.deliveryId}`,
+        isCurrent: isActionable,
+        invalidatedMessage: text.cancelNoLongerNeeded,
+      },
+    }).then((answer) => {
+      if (answer.status !== "confirmed") return;
+      // Delivered while the question was open: there is nothing left to cancel.
+      if (!isActionable()) {
+        toast.show({ tone: "info", title: text.cancelNoLongerNeeded });
+        return;
+      }
+      void run("cancel");
+    });
+  }, [busy, confirm, isActionable, message.deliveryId, peerName, run, text]);
+
+  return { retry, cancel, busy };
 }

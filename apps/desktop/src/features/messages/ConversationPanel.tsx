@@ -1,5 +1,5 @@
-import { RotateCcw } from "lucide-react";
-import { memo, useCallback, useEffect, useRef, useState } from "react";
+import { RotateCcw, TriangleAlert } from "lucide-react";
+import { memo, useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 
 import type {
   AppSnapshot,
@@ -7,7 +7,12 @@ import type {
   PacketDeliveryResponse,
 } from "../../bridge/backend";
 import { useI18n } from "../../i18n/I18nProvider";
+import { useStageComposer } from "../../app/shell/StageFrame";
+import { shortId } from "../../shared/format/shortId";
+import { HubButton } from "../../shared/ui/primitive/HubButton";
+import { HubEmptyState } from "../../shared/ui/primitive/HubEmptyState";
 import { HubSkeleton } from "../../shared/ui/primitive/HubSkeleton";
+import { useCanonicalStore } from "../../state/canonical/canonicalStore";
 import {
   conversationKey,
   useConversationEntry,
@@ -18,22 +23,48 @@ import { MessageComposer } from "./MessageComposer";
 import { compareDecimalStrings } from "./messagesModel";
 import { MessageTimeline } from "./MessageTimeline";
 
+/** Skeleton groups while the first page loads (design-system 10.2 and 10.9: eight, in the final geometry). */
+const SKELETON_GROUPS = 8;
+
+const NO_RESPONSES: Record<string, PacketDeliveryResponse> = {};
+
+/**
+ * One direct conversation: the timeline, the composer and the region's
+ * states (design-system 10.1), on the shared chat surface
+ * (`data-chat-surface`), so each look draws it exactly as its Space channel.
+ * A notice is a one-line overlay at the top of the history, on the stage and
+ * in a Canvas panel alike; on the stage the shell learns about the composer.
+ * As a channel does, it publishes the composer's height
+ * (`--space-composer-block`) for the looks whose composer floats over the
+ * history.
+ */
 export const ConversationPanel = memo(function ConversationPanel({
   accountId,
   contact,
   canonicalRevision,
   onSnapshot,
+  placement,
 }: {
   accountId: string;
   contact: ContactSnapshot;
   canonicalRevision: number;
   onSnapshot(snapshot: AppSnapshot): void;
+  placement: "stage" | "panel";
 }) {
   const { messages } = useI18n();
-  const renderCount = useRef(0);
-  renderCount.current += 1;
+  const text = messages.messages;
   const key = conversationKey(accountId, contact.accountId);
   const entry = useConversationEntry(key);
+  const profileName = useCanonicalStore((state) =>
+    state.loadState.kind === "ready" &&
+    state.loadState.snapshot.account.state === "ready"
+      ? state.loadState.snapshot.account.profile?.displayName ?? null
+      : null,
+  );
+  // As in Spaces: the reader's own name, else "You".
+  const selfName =
+    profileName !== null && profileName.trim().length > 0 ? profileName : text.authorYou;
+  const peerName = contact.profile?.displayName ?? shortId(contact.accountId);
   const [projectionGeneration, setProjectionGeneration] = useState(0);
   const [sendSession, setSendSession] = useState<{
     peerAccountId: string;
@@ -45,6 +76,25 @@ export const ConversationPanel = memo(function ConversationPanel({
     canonicalRevision,
     projectionGeneration,
   );
+  const onStage = placement === "stage";
+  const ready =
+    entry.status === "ready" || entry.status === "refreshing";
+  useStageComposer(onStage && ready);
+
+  const root = useRef<HTMLDivElement>(null);
+  useLayoutEffect(() => {
+    const element = root.current;
+    const composer = element?.querySelector<HTMLElement>(
+      '[data-scope="space-composer"][data-part="root"]',
+    );
+    if (element === null || composer === null || composer === undefined) return undefined;
+    const publish = () =>
+      element.style.setProperty("--space-composer-block", `${composer.offsetHeight}px`);
+    publish();
+    const observer = new ResizeObserver(publish);
+    observer.observe(composer);
+    return () => observer.disconnect();
+  }, [ready]);
 
   useEffect(() => {
     setProjectionGeneration(0);
@@ -70,12 +120,7 @@ export const ConversationPanel = memo(function ConversationPanel({
         archiveSeq,
       );
     },
-    [
-      accountId,
-      contact.accountId,
-      entry.read.status,
-      entry.readThroughSeq,
-    ],
+    [accountId, contact.accountId, entry.read.status, entry.readThroughSeq],
   );
 
   const handleSent = useCallback(
@@ -83,113 +128,154 @@ export const ConversationPanel = memo(function ConversationPanel({
       if (response.snapshot !== null) onSnapshot(response.snapshot);
       setSendSession((current) => {
         const responses =
-          current.peerAccountId === contact.accountId
-            ? current.responses
-            : {};
-        const next = {
-          ...responses,
-          [response.deliveryId]: response,
-        };
+          current.peerAccountId === contact.accountId ? current.responses : {};
+        const next = { ...responses, [response.deliveryId]: response };
         const keys = Object.keys(next);
         if (keys.length > 50) delete next[keys[0]];
         return { peerAccountId: contact.accountId, responses: next };
       });
       setProjectionGeneration((generation) => generation + 1);
-      void conversationQueryAdapter.loadNewest(
-        accountId,
-        contact.accountId,
-      );
+      void conversationQueryAdapter.loadNewest(accountId, contact.accountId);
     },
     [accountId, contact.accountId, onSnapshot],
   );
 
+  const refreshDelivery = useCallback(
+    () => setProjectionGeneration((generation) => generation + 1),
+    [],
+  );
+  const loadOlder = useCallback(
+    () => void conversationQueryAdapter.loadOlder(accountId, contact.accountId),
+    [accountId, contact.accountId],
+  );
+  const retryHistory = () =>
+    void conversationQueryAdapter.loadNewest(accountId, contact.accountId);
+
   if (entry.status === "idle" || entry.status === "loading") {
     return (
       <div
-        className="message-history-loading"
+        data-scope="messages-conversation"
+        data-part="loading"
         role="status"
-        aria-label={messages.messages.loadingHistory}
+        aria-label={text.loadingHistory}
       >
-        <HubSkeleton shape="panel" />
-        <HubSkeleton width="long" />
-        <HubSkeleton width="medium" />
+        {Array.from({ length: SKELETON_GROUPS }, (_, index) => (
+          <div key={index} data-scope="messages-conversation" data-part="skeleton-group">
+            <HubSkeleton shape="avatar" />
+            <span data-scope="messages-conversation" data-part="skeleton-lines">
+              <HubSkeleton width="short" />
+              <HubSkeleton width={index % 3 === 0 ? "long" : "medium"} />
+            </span>
+          </div>
+        ))}
       </div>
     );
   }
 
   if (entry.status === "error") {
+    const code = entry.errorCode ?? "message_history_failed";
     return (
-      <div className="message-history-error" role="alert">
-        <p>
-          {messages.messages.historyFailed(
-            entry.errorCode ?? "message_history_failed",
-          )}
-        </p>
-        <button
-          type="button"
-          onClick={() =>
-            void conversationQueryAdapter.loadNewest(
-              accountId,
-              contact.accountId,
-            )
+      <div data-scope="messages-conversation" data-part="error">
+        <HubEmptyState
+          kind="error"
+          size="panel"
+          title={text.historyFailedTitle}
+          description={text.historyFailed(code)}
+          actions={
+            <HubButton
+              type="button"
+              variant="secondary"
+              icon={<RotateCcw aria-hidden="true" />}
+              onClick={retryHistory}
+            >
+              {text.retryHistory}
+            </HubButton>
           }
         >
-          <RotateCcw aria-hidden="true" size={15} />
-          {messages.messages.retryHistory}
-        </button>
+          <code data-type="micro" data-selectable="">
+            {code}
+          </code>
+        </HubEmptyState>
       </div>
     );
   }
 
+  // One notice at a time, a compact line over the top of the history that
+  // reserves nothing and moves nothing (8.1, the orchestrator's notice rule).
+  const notice =
+    entry.errorCode !== null
+      ? {
+          text: text.historyRefreshFailed(entry.errorCode),
+          action: text.retryHistory,
+          onAction: retryHistory,
+        }
+      : deliveryQuery.status === "degraded"
+        ? {
+            text: text.deliveryRefreshFailed,
+            action: text.retryDeliveryFacts,
+            onAction: refreshDelivery,
+          }
+        : null;
+
   return (
     <div
-      className="conversation-panel"
-      data-render-count={renderCount.current}
+      ref={root}
+      data-scope="messages-conversation"
+      data-part="root"
+      data-placement={placement}
+      data-chat-surface=""
+      data-empty={
+        entry.messages.length === 0 && entry.nextBeforeSeq === null ? "" : undefined
+      }
       aria-busy={entry.status === "refreshing" || undefined}
     >
-      {entry.errorCode !== null && (
-        <div className="message-history-degraded" role="alert">
-          {messages.messages.historyRefreshFailed(entry.errorCode)}
-        </div>
-      )}
-      {deliveryQuery.status === "degraded" && (
-        <div className="message-history-degraded" role="alert">
-          {messages.messages.deliveryRefreshFailed}
-        </div>
-      )}
-      {(deliveryQuery.status === "loading" ||
-        deliveryQuery.status === "refreshing") && (
-        <div className="message-delivery-refresh" role="status">
-          {messages.messages.deliveryRefreshing}
-        </div>
-      )}
-      <MessageTimeline
-        scopeKey={key}
-        accountId={accountId}
-        messages={entry.messages}
-        nextBeforeSeq={entry.nextBeforeSeq}
-        readThroughSeq={entry.readThroughSeq}
-        olderStatus={entry.older.status}
-        olderErrorCode={
-          entry.older.status === "error" ? entry.older.code : null
-        }
-        onLoadOlder={() =>
-          conversationQueryAdapter.loadOlder(accountId, contact.accountId)
-        }
-        onVisibleIncoming={markVisibleIncoming}
-        sendResponses={
-          sendSession.peerAccountId === contact.accountId
-            ? sendSession.responses
-            : {}
-        }
-        activityItems={deliveryQuery.items}
-        onRetryRequested={() =>
-          setProjectionGeneration((generation) => generation + 1)
-        }
-      />
+      <div data-scope="messages-conversation" data-part="timeline">
+        {notice !== null && (
+          <p data-scope="messages-conversation" data-part="notice" data-type="caption" role="status">
+            <TriangleAlert
+              aria-hidden="true"
+              focusable={false}
+              data-scope="messages-conversation"
+              data-part="notice-icon"
+            />
+            <span data-scope="messages-conversation" data-part="notice-text" data-truncate="">
+              {notice.text}
+            </span>
+            <button
+              type="button"
+              data-scope="messages-conversation"
+              data-part="notice-action"
+              onClick={notice.onAction}
+            >
+              {notice.action}
+            </button>
+          </p>
+        )}
+        <MessageTimeline
+          scopeKey={key}
+          accountId={accountId}
+          selfName={selfName}
+          peer={{ accountId: contact.accountId, name: peerName }}
+          messages={entry.messages}
+          nextBeforeSeq={entry.nextBeforeSeq}
+          readThroughSeq={entry.readThroughSeq}
+          olderStatus={entry.older.status}
+          olderErrorCode={entry.older.status === "error" ? entry.older.code : null}
+          onLoadOlder={loadOlder}
+          onVisibleIncoming={markVisibleIncoming}
+          sendResponses={
+            sendSession.peerAccountId === contact.accountId
+              ? sendSession.responses
+              : NO_RESPONSES
+          }
+          activityItems={deliveryQuery.items}
+          onDeliveryChanged={refreshDelivery}
+        />
+      </div>
       <MessageComposer
         accountId={accountId}
         peerAccountId={contact.accountId}
+        peerName={peerName}
         onSent={handleSent}
       />
     </div>

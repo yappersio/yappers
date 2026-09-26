@@ -1,4 +1,268 @@
 /*
  * P6 Messages skins: one block per experience, nested under .hub-exp-<id> (design-system 2.5);
- * imported into hub.skins by styles/imports/p6.css.
+ * imported into hub.skins by styles/imports/p6.css. The conversation itself is a chat surface:
+ * its timeline, rows, dividers, ticks and composer are the Space channel's own rules
+ * (styles/skins/spaces.css, [data-chat-surface]) and its header tools the channel header's. What
+ * is left here is Messages' own furniture in each look: the nav column's current row, the
+ * chooser's cards, the invitation card, the shape of plates and chosen bubbles (rounded,
+ * chamfered or pixel-framed), and the Canvas panels' focus.
  */
+
+/* Open Sky: soft white cards on the sky, rounded everything. */
+.hub-exp-sky {
+  [data-scope="messages-chooser"][data-part="card"],
+  [data-scope="messages-invite"][data-part="root"] {
+    box-shadow: var(--hub-shadow-raised);
+  }
+}
+
+/* Night Transit: ink glass, neon edges; the focused panel glows on its line. */
+.hub-exp-night {
+  [data-scope="messages-chooser"][data-part="card"] {
+    background: var(--hub-surface-raised);
+    box-shadow: inset 0 0 0 var(--hub-line-width) var(--hub-line-default);
+  }
+
+  [data-scope="messages-chooser"][data-part="card"]:hover {
+    box-shadow: inset 0 0 0 var(--hub-line-width) var(--hub-line-accent);
+  }
+
+  [data-scope="messages-invite"][data-part="icon"] {
+    box-shadow: inset 0 0 0 var(--hub-line-width) var(--hub-line-accent);
+  }
+
+  [data-scope="messages-canvas"][data-part="panel"][data-focused]::before {
+    box-shadow: var(--hub-glow-accent);
+  }
+}
+
+/* Aperture: quiet white sheets, floating cards with a soft shadow; the focused panel adds its accent line. */
+.hub-exp-lens {
+  /* As the channel's root: the composer floats over the history's fade, the history keeps room under its last line. */
+  [data-scope="messages-conversation"][data-part="root"] {
+    --space-history-end: calc(var(--space-composer-block, 72px) + 32px);
+    /* The lock beside Send, placed as in the channel (.composer__e2e) */
+    --chat-security-bar-end: 57px;
+    --chat-security-bar-bottom: calc(16px + (56px - 13px) / 2);
+    grid-template-rows: minmax(0, 1fr);
+  }
+
+  [data-scope="messages-conversation"][data-part="root"]::after {
+    content: "";
+    position: absolute;
+    inset-inline: 0;
+    inset-block-end: 0;
+    z-index: var(--hub-layer-local-raised);
+    block-size: 118px;
+    background: linear-gradient(to bottom, transparent, var(--messages-plate, var(--hub-surface-reading)) 58%);
+    pointer-events: none;
+  }
+
+  [data-scope="messages-chooser"][data-part="card"],
+  [data-scope="messages-invite"][data-part="root"],
+  [data-scope="messages-canvas"][data-part="panel"]::before {
+    box-shadow: var(--hub-shadow-float);
+  }
+
+  [data-scope="messages-chooser"][data-part="card"]:hover {
+    background: var(--hub-surface-raised);
+  }
+
+  [data-scope="messages-canvas"][data-part="panel"][data-focused]::before {
+    outline: var(--hub-focus-width) solid var(--hub-line-accent);
+    outline-offset: calc(-1 * var(--hub-focus-width));
+  }
+}
+
+/* Horizon: glass over the globe, pill-shaped controls. */
+.hub-exp-horizon {
+  /* As the channel's root: the composer floats over the history, "E2EE" sits before Send (.enc). */
+  [data-scope="messages-conversation"][data-part="root"] {
+    --chat-security-bar-end: 57px;
+    --chat-security-bar-bottom: calc(16px + (54px - 12px) / 2);
+    grid-template-rows: minmax(0, 1fr);
+  }
+
+  [data-scope="messages-chooser"][data-part="card"] {
+    background: var(--hub-surface-raised);
+    box-shadow: var(--hub-rim);
+  }
+
+  [data-scope="messages-header"][data-part="person"] {
+    border-radius: var(--hub-radius-pill);
+  }
+
+  [data-scope="messages-invite"][data-part="root"] {
+    border-radius: var(--hub-radius-xl);
+    background: var(--hub-surface-raised);
+    box-shadow: var(--hub-rim);
+  }
+}
+
+/* Pixel City: frames of --hub-px, square corners, a shelf under raised things; the current row framed like a channel's. */
+.hub-exp-pixel {
+  --messages-plate-radius: 0px;
+  --messages-bubble-shape-radius: 0px;
+
+  /* .ch.active: 2 px ink frame and the shelf */
+  [data-scope="messages-nav"] [data-scope="nav-item"][data-part="root"][aria-current="page"] {
+    --_fc: var(--hub-line-strong);
+    margin: 4px 2px 6px;
+    background: var(--hub-surface-raised);
+    box-shadow: 0 calc(-1 * var(--hub-px)) 0 var(--_fc), 0 var(--hub-px) 0 var(--_fc), calc(-1 * var(--hub-px)) 0 0 var(--_fc),
+      var(--hub-px) 0 0 var(--_fc), var(--pixel-shelf-row, var(--hub-shadow-raised));
+    color: var(--hub-text-primary);
+  }
+
+  [data-scope="messages-chooser"][data-part="card"],
+  [data-scope="messages-invite"][data-part="root"],
+  [data-scope="messages-canvas"][data-part="drag-ghost"] {
+    border-radius: 0;
+    outline: none;
+    box-shadow:
+      inset 0 0 0 var(--hub-px) var(--hub-line-strong),
+      0 var(--hub-px) 0 0 var(--hub-line-strong);
+  }
+
+  [data-scope="messages-chooser"][data-part="card"]:hover {
+    background: var(--hub-surface-hover);
+  }
+
+  [data-scope="messages-invite"][data-part="icon"],
+  [data-scope="messages-header"][data-part="person"],
+  [data-scope="messages-canvas"]:is([data-part="panel-name"], [data-part="drag-handle"]),
+  [data-scope="messages-canvas"][data-part="resize-handle"]::after,
+  [data-scope="messages-canvas"][data-part="preview-name"] {
+    border-radius: 0;
+  }
+
+  /* A plate's frame is a pixel line with its shelf, never fainter than the look's frame. */
+  [data-appearance-frame-tint="neutral"] {
+    --messages-frame-color: var(--hub-line-strong);
+  }
+
+  [data-appearance-frame-tint] {
+    --messages-frame: color-mix(
+      in srgb,
+      var(--messages-frame-color) max(var(--messages-frame-strength-percent, 35%), 75%),
+      transparent
+    );
+  }
+
+  [data-scope="messages-canvas"][data-part="panel"]::before,
+  [data-scope="messages-surface"][data-view="classic"]:not([data-appearance-background="none"]) > [data-scope="messages-conversation"] {
+    outline-width: var(--hub-px);
+    outline-offset: calc(-1 * var(--hub-px));
+    box-shadow: 0 var(--hub-px) 0 0 var(--messages-frame);
+  }
+
+  [data-scope="messages-canvas"][data-part="panel"][data-focused]::before {
+    outline-color: var(--hub-accent);
+    box-shadow: 0 var(--hub-px) 0 0 var(--hub-accent);
+  }
+
+  [data-scope="message-row"][data-part="row"] :is([data-part="body"], [data-part="attachments"]) {
+    outline-width: var(--hub-px);
+    outline-offset: calc(-1 * var(--hub-px));
+  }
+}
+
+/*
+ * Relay: the poster grid. Sections are numbered like the channel categories
+ * ("01 // DIRECT MESSAGES"), everything raised is chamfered, lime means you and open.
+ */
+.hub-exp-relay {
+  --messages-plate-radius: 0px;
+  --messages-bubble-shape-radius: 0px;
+  --messages-plate-clip: polygon(0 0, calc(100% - var(--hub-cut-m)) 0, 100% var(--hub-cut-m), 100% 100%, 0 100%);
+  --messages-bubble-clip: polygon(0 0, calc(100% - var(--hub-cut-s)) 0, 100% var(--hub-cut-s), 100% 100%, 0 100%);
+  /* The accent tint the reading surface can carry: lime at 16 %, not a muddy rim. */
+  --messages-accent-fill: color-mix(in srgb, var(--hub-accent) 16%, var(--hub-surface-reading-solid));
+
+  /* Lime means you. */
+  [data-scope="messages-timeline"][data-part="group"]:has([data-scope="message-group"][data-own]) {
+    --hub-author-color: var(--hub-accent);
+  }
+
+  [data-scope="messages-nav"][data-part="root"] {
+    counter-reset: messages-relay-section;
+  }
+
+  [data-scope="messages-nav"][data-part="section"] {
+    counter-increment: messages-relay-section;
+  }
+
+  [data-scope="messages-nav"][data-part="section-title"]::before {
+    /* Decoration only: the empty alternative text keeps it out of the heading's name. */
+    content: counter(messages-relay-section, decimal-leading-zero) " // " / "";
+    color: var(--hub-text-tertiary);
+  }
+
+  /* The current row as a channel's: the selected wash, a 3 px lime bar 8 px outside the row. */
+  [data-scope="messages-nav"] [data-scope="nav-item"][data-part="root"][aria-current="page"] {
+    background: var(--hub-surface-selected);
+    box-shadow: none;
+    color: var(--hub-text-primary);
+  }
+
+  [data-scope="messages-nav"] [data-scope="nav-item"][data-part="root"][aria-current="page"]::before {
+    content: "";
+    position: absolute;
+    inset-block: 0;
+    inset-inline-start: -8px;
+    inline-size: 3px;
+    background: var(--hub-accent);
+  }
+
+  [data-scope="messages-chooser"][data-part="card"],
+  [data-scope="messages-invite"][data-part="root"],
+  [data-scope="messages-canvas"][data-part="drag-ghost"] {
+    border-radius: 0;
+    clip-path: var(--messages-plate-clip);
+  }
+
+  [data-scope="messages-chooser"][data-part="card"]:hover {
+    box-shadow: inset 0 0 0 var(--hub-line-width) var(--hub-line-accent);
+  }
+
+  /* The focus ring inside the chamfer (design-system 6.3): the card's own outline would be clipped. */
+  [data-scope="messages-chooser"][data-part="card"]:focus-visible {
+    outline: none;
+  }
+
+  [data-scope="messages-chooser"][data-part="card"]::after {
+    content: "";
+    position: absolute;
+    inset: 0;
+    box-shadow: inset 0 0 0 var(--hub-focus-width) var(--hub-focus-ring);
+    opacity: 0;
+    pointer-events: none;
+  }
+
+  [data-scope="messages-chooser"][data-part="card"]:focus-visible::after {
+    opacity: 1;
+  }
+
+  [data-scope="messages-invite"][data-part="icon"],
+  [data-scope="messages-header"][data-part="person"],
+  [data-scope="messages-canvas"]:is([data-part="panel-name"], [data-part="drag-handle"]),
+  [data-scope="messages-canvas"][data-part="resize-handle"]::after,
+  [data-scope="messages-canvas"][data-part="preview-name"] {
+    border-radius: 0;
+  }
+
+  /* The focused panel: an inset lime line inside the chamfer. */
+  [data-scope="messages-canvas"][data-part="panel"][data-focused]::before {
+    outline: var(--hub-focus-width) solid var(--hub-accent);
+    outline-offset: calc(-1 * var(--hub-focus-width));
+  }
+
+  @media (forced-colors: active) {
+    --messages-plate-clip: none;
+    --messages-bubble-clip: none;
+
+    [data-scope="messages-chooser"][data-part="card"]:focus-visible::after {
+      box-shadow: inset 0 0 0 var(--hub-focus-width) Highlight;
+    }
+  }
+}

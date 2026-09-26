@@ -1,117 +1,143 @@
 import { platformVaultErrorMessage } from "./feedback";
 
 export const messagesMessages = {
-  routeTitle: "Messages",
-  classicTitle: "Classic",
-  views: "Message views",
-  canvasTitle: "Canvas",
-  createCanvas: "Create Canvas",
-  createCanvasTitle: "Create Canvas",
+  // Navigation (design-system 10.9: "Direct messages" and "Canvases").
+  navLabel: "Messages",
+  directMessages: "Direct messages",
+  searchPeople: "Search people",
+  noMatchingPeople: "No one by that name.",
+  noAcceptedPeopleNav: "Friends you accept appear here.",
+  goToPeople: "Go to People",
+  canvasesTitle: "Canvases",
+  canvasCount: (count: number, limit: number) => `${count}/${limit}`,
+  canvasLimitNote: (limit: number) =>
+    `You can keep up to ${limit} Canvases on this device.`,
+  createCanvas: "New Canvas",
+  createCanvasTitle: "New Canvas",
+  createCanvasDetail:
+    "A Canvas shows several conversations side by side. Its layout stays on this device.",
   create: "Create",
   canvasName: "Canvas name",
-  canvasNamePlaceholder: "Name this Canvas",
-  canvasNameInvalid: "Enter a short Canvas name without control characters.",
-  canvasCreateFailed: "Canvas could not be created on this device.",
+  canvasNamePlaceholder: "Weekend plans",
+  canvasNameInvalid: "Enter a short name without control characters.",
+  canvasCreateFailed: "The Canvas could not be created on this device.",
   renameCanvas: "Rename Canvas",
   renameCanvasTitle: "Rename Canvas",
-  canvasRenameFailed: "Canvas name could not be saved on this device.",
+  canvasRenameFailed: "The new name could not be saved on this device.",
   canvasModalUnavailable:
-    "Canvas layout is no longer available. Close this dialog and try again.",
+    "This Canvas is no longer available. Close this dialog and try again.",
+  canvasLimitReached: (limit: number) =>
+    `This device already keeps ${limit} Canvases. Delete one to make another.`,
   saveCanvasName: "Save name",
   canvasViewActions: (name: string) => `Actions for ${name}`,
-  moveCanvasBackward: "Move Canvas backward",
-  moveCanvasForward: "Move Canvas forward",
-  deleteCanvas: "Delete Canvas",
-  moreCanvases: "More Canvases",
-  searchCanvases: "Search Canvases",
-  noMatchingCanvases: "No matching Canvases.",
-  canvasBlankTitle: "This Canvas is blank",
-  canvasBlankDetail: "Add a conversation panel to build this local view.",
-  canvasBlankBoundary:
-    "Canvas layout is presentation stored on this device. It does not change message history.",
-  canvasActions: "Canvas panel actions",
-  manageCanvasPanels: "Manage Canvas panels",
-  canvasWorkspace: (name: string) => `${name} Canvas workspace`,
-  compactPanelSwitcher: "Canvas panel",
-  conversationPanel: "Conversation",
-  addPanel: "Add panel",
-  allConversationsOpen: "Every accepted conversation is already open here.",
-  replaceFocusedPanel: "Replace focused panel",
-  splitPanelLeft: "Split left",
-  splitPanelRight: "Split right",
-  splitPanelAbove: "Split above",
-  splitPanelBelow: "Split below",
-  splitPanelWith: (edge: "left" | "right" | "above" | "below", name: string) =>
-    `Split ${edge} with ${name}`,
-  focusPanel: (name: string) => `Focus ${name} panel`,
-  panelActions: (name: string) => `Actions for ${name} panel`,
-  movePanelLeft: "Move panel left",
-  movePanelRight: "Move panel right",
-  movePanelAbove: "Move panel above",
-  movePanelBelow: "Move panel below",
-  swapWithFocused: "Swap with focused panel",
-  equalizePanels: "Equalize panels",
+  moveCanvasBackward: "Move up",
+  moveCanvasForward: "Move down",
+  deleteCanvasEllipsis: "Delete Canvas…",
+
+  // Canvas stage and panels.
+  canvasSubtitle: "Canvas · layout on this device",
+  canvasBlankTitle: "This Canvas is empty",
+  canvasBlankDetail: "Add a conversation to start laying it out.",
+  canvasBlankNoPeople:
+    "Conversations with friends you accept can be added here.",
+  canvasActions: "Panel tools",
+  canvasWorkspace: (name: string) => `${name} Canvas`,
+  compactPanelSwitcher: "Conversation shown",
+  conversationPanel: "Person to add",
+  choosePanelPerson: "Add a person…",
+  placePerson: "Place the person",
+  addPanel: "Add conversation",
+  replaceFocusedPanel: "Replace the focused panel",
+  splitPanelLeft: "Add to the left",
+  splitPanelRight: "Add to the right",
+  splitPanelAbove: "Add above",
+  splitPanelBelow: "Add below",
+  splitPanelWith: (edge: "left" | "right" | "above" | "below", name: string) => {
+    switch (edge) {
+      case "left":
+        return `Add ${name} to the left`;
+      case "right":
+        return `Add ${name} to the right`;
+      case "above":
+        return `Add ${name} above`;
+      case "below":
+        return `Add ${name} below`;
+    }
+  },
+  focusPanel: (name: string) => `Focus ${name}'s panel`,
+  panelActions: (name: string) => `Actions for ${name}'s panel`,
+  movePanelLeft: "Move left",
+  movePanelRight: "Move right",
+  movePanelAbove: "Move up",
+  movePanelBelow: "Move down",
+  swapWithFocused: "Swap with the focused panel",
+  equalizePanels: "Make panels equal",
   closePanel: "Close panel",
   canvasConstraintRejected:
-    "That layout would make a conversation unreadable. The Canvas was not changed.",
-  dragPanel: (name: string) => `Drag ${name} panel`,
-  dragStarted: (name: string) => `Dragging ${name} panel.`,
-  dragInvalid: "No valid Canvas drop target.",
-  dragTargetCenter: (_panelId: string) => "Swap with the target panel.",
-  dragTargetEdge: (
-    edge: "left" | "right" | "above" | "below",
-    _panelId: string,
-  ) =>
-    `Move panel ${
-      edge === "left" || edge === "right" ? `to the ${edge} of` : edge
-    } the target panel.`,
+    "A conversation would become too small to read. The Canvas was not changed.",
+  dragStarted: (name: string) => `Moving ${name}'s panel.`,
+  dragInvalid: "No place to drop here.",
+  dragTargetSwap: (name: string) => `Drop to swap with ${name}'s panel.`,
+  dragTargetReplace: (name: string) => `Drop to replace ${name}'s panel.`,
+  dragTargetExisting: (name: string) => `${name} already has a panel. Drop to focus it.`,
+  dragTargetEdge: (edge: "left" | "right" | "above" | "below", name: string) =>
+    edge === "left" || edge === "right"
+      ? `Drop to place it to the ${edge} of ${name}'s panel.`
+      : `Drop to place it ${edge} ${name}'s panel.`,
   dragTargetOuterEdge: (edge: "left" | "right" | "above" | "below") =>
-    `Move panel to the Canvas ${edge} edge.`,
-  dragCommitted: "Panel move committed.",
-  dragCancelled: "Panel move cancelled. The committed layout was restored.",
-  resizePanels: "Resize adjacent Canvas panels",
+    edge === "left" || edge === "right"
+      ? `Drop to place it along the ${edge} edge.`
+      : `Drop to place it along the ${edge === "above" ? "top" : "bottom"} edge.`,
+  dragCommitted: "Panel moved.",
+  dragCancelled: "Move cancelled. The layout is as it was.",
+  resizeBetween: (before: string, after: string) => `Resize between ${before} and ${after}`,
   resizePanelValue: (value: string) => `Divider at ${value}`,
-  resizeStarted: "Resizing adjacent Canvas panels.",
-  resizeCancelled:
-    "Canvas resize cancelled. The committed proportions were restored.",
-  resizeCommitted: "Canvas panel proportions updated.",
+  resizeStarted: "Resizing panels.",
+  resizeCancelled: "Resize cancelled. The sizes are as they were.",
+  resizeCommitted: "Panel sizes saved.",
   canvasCommitFailed:
-    "Canvas layout could not be saved. The committed layout was restored.",
-  appearanceEyebrow: "Local presentation",
-  appearanceTitle: "Messages appearance",
-  appearanceClose: "Close Messages appearance",
+    "The layout could not be saved. It is back to how it was.",
+
+  // Appearance inspector (design-system 10.9).
+  appearanceTitle: "Appearance",
+  appearanceClose: "Close appearance",
   appearanceDefaultsTarget: "Messages defaults",
-  appearanceClassicTarget: "Classic view",
+  appearanceClassicTarget: "Direct messages view",
   appearanceCanvasTarget: (name: string) => `${name} Canvas`,
-  appearancePanelTarget: "Conversation panel",
+  appearancePanelTarget: "This panel",
+  appearanceGroupSurface: "Surface",
+  appearanceGroupMessages: "Messages",
+  appearanceGroupBackground: "Background",
   appearanceMaterial: "Material",
   appearanceSolid: "Solid",
   appearanceSoftGlass: "Soft glass",
   appearanceBackground: "Background",
   appearanceBackgroundNone: "None",
-  appearanceBackgroundCanvas: "Canvas",
+  appearanceBackgroundCanvas: "Window",
   appearanceBackgroundMuted: "Muted",
   appearanceBackgroundAccent: "Accent",
-  appearanceManagedImage: "Managed image",
+  appearanceManagedImage: "Your image",
   appearanceSurfaceOpacity: "Surface opacity",
   appearanceFrameStrength: "Frame strength",
   appearanceFrameTint: "Frame tint",
+  appearanceFrameNeutral: "Neutral",
+  appearanceFrameAccent: "Accent",
   appearancePanelRadius: "Panel radius",
-  appearanceIncomingBubble: "Incoming bubble",
-  appearanceOutgoingBubble: "Outgoing bubble",
+  appearanceIncomingBubble: "Their messages",
+  appearanceOutgoingBubble: "Your messages",
   appearanceBubbleRadius: "Bubble radius",
-  appearanceNeutral: "Neutral",
-  appearanceSoft: "Soft",
-  appearanceAccent: "Accent",
+  appearanceNeutral: "Plain",
+  appearanceSoft: "Soft bubble",
+  appearanceAccent: "Accent bubble",
   appearanceUndo: "Undo",
-  appearanceResetPanel: "Reset to Canvas style",
-  appearanceApplyCanvas: "Apply to Canvas",
-  appearanceOpenCanvas: "Customize Canvas appearance",
-  appearanceOpenClassic: "Customize Classic appearance",
-  appearanceOpenPanel: (name: string) => `Customize ${name} panel`,
-  appearanceImportBackground: "Import local background image",
-  appearanceChooseBackground: "Choose JPEG, PNG, or WebP",
-  appearanceImportingBackground: "Processing local image",
+  appearanceResetPanel: "Use the Canvas style",
+  appearanceApplyCanvas: "Apply to the whole Canvas",
+  appearanceOpenCanvas: "Canvas appearance",
+  appearanceOpenClassic: "Appearance",
+  appearanceOpenPanel: (name: string) => `Appearance of ${name}'s panel`,
+  appearanceImportBackground: "Choose an image",
+  appearanceChooseBackground: "JPEG, PNG or WebP. It stays on this device.",
+  appearanceImportingBackground: "Preparing image…",
   appearanceImportError: (
     error:
       | "unsupported-type"
@@ -124,82 +150,116 @@ export const messagesMessages = {
   ) => {
     switch (error) {
       case "unsupported-type":
-        return "Choose a JPEG, PNG, or WebP image.";
+        return "Choose a JPEG, PNG or WebP image.";
       case "source-too-large":
-        return "The selected image is too large.";
+        return "That image is too large.";
       case "decode-timeout":
-        return "The selected image took too long to decode.";
+        return "That image took too long to open.";
       case "dimensions-too-large":
-        return "The selected image dimensions are too large.";
+        return "That image is too many pixels wide or tall.";
       case "output-too-large":
-        return "The optimized image is still too large.";
+        return "That image is still too large after optimizing.";
       case "storage-failed":
-        return "The processed image could not be stored on this device.";
+        return "The image could not be stored on this device.";
       case "decode-failed":
-        return "The selected image could not be decoded.";
+        return "That image could not be opened.";
     }
   },
   appearanceImageFit: "Image fit",
-  appearanceImageCover: "Cover",
-  appearanceImageContain: "Contain",
+  appearanceImageCover: "Fill",
+  appearanceImageContain: "Fit",
   appearanceImagePositionX: "Horizontal position",
   appearanceImagePositionY: "Vertical position",
-  appearanceImageDim: "Readability dim",
-  appearanceImageBlur: "Background blur",
-  appearanceImageTint: "Readability tint",
+  appearanceImageDim: "Dim",
+  appearanceImageBlur: "Blur",
+  appearanceImageTint: "Tint",
   appearanceImageTintNone: "None",
   appearanceImageTintDark: "Dark",
   appearanceImageTintLight: "Light",
-  appearanceBackgroundLoading: "Loading managed background",
   appearanceBackgroundUnavailable:
-    "This managed background is missing or could not be read.",
-  appearanceRemoveBackground: "Remove unavailable background",
+    "This background image is missing or unreadable.",
+  appearanceRemoveBackground: "Remove background",
+  pixels: (value: string) => `${value} px`,
+
+  // Dialogs.
   deleteCanvasTitle: "Delete this Canvas?",
-  deleteCanvasDetail:
-    "This removes the Canvas layout and its local presentation settings.",
-  deleteCanvasBoundary: "Messages and conversation history are not deleted.",
+  deleteCanvasDetail: (name: string) =>
+    `${name} and its layout on this device will be removed.`,
+  deleteCanvasBoundary: "Your conversations and their history stay.",
   confirmDeleteCanvas: "Delete Canvas",
-  retryDeleteCanvas: "Retry deleting Canvas",
+  retryDeleteCanvas: "Try deleting again",
   deleteCanvasFailed: (
     code: "ui_layout_write_failed" | "ui_layout_delete_unavailable",
   ) =>
     code === "ui_layout_write_failed"
-      ? "Canvas could not be deleted from local layout storage. Try again."
-      : "Canvas deletion is no longer available. Close this dialog and try again.",
-  choosePerson: "Choose an accepted person",
+      ? "The Canvas could not be deleted from this device's layout."
+      : "Deleting is no longer available. Close this dialog and try again.",
+
+  // The classic view.
+  choosePerson: "Pick someone to talk to",
   choosePersonDetail:
-    "Private conversations are available only for accepted relationships.",
-  noAcceptedPeople: "No accepted people are available.",
-  openConversation: (name: string) => `Open conversation with ${name}`,
+    "Conversations are with friends you have accepted. Their history lives on your devices.",
+  openConversationShort: "Open conversation",
+  noAcceptedPeopleTitle: "No friends yet",
+  noAcceptedPeople:
+    "Once you and someone accept each other as friends, you can message them here.",
   conversationWith: (name: string) => `Conversation with ${name}`,
-  openProfile: (name: string) => `Open ${name}'s profile`,
-  timeline: "Conversation history on this device",
-  loadingHistory: "Loading conversation history",
-  loadingOlder: "Loading older messages",
-  loadOlder: "Load older messages",
-  retryOlder: "Retry older messages",
+  conversationActions: (name: string) => `Conversation with ${name}: more actions`,
+  openProfile: (name: string) => `${name}'s profile`,
+  conversationStart:
+    "This is the start of your conversation on this device.",
+  conversationStartEmpty:
+    "Say hello. Messages go straight to their devices, or wait in a mailbox until they are online.",
+
+  // Timeline.
+  timelineLabel: (name: string) => `Messages with ${name}`,
+  loadingHistory: "Loading conversation…",
+  loadingOlder: "Loading older messages…",
+  retryOlder: "Try again",
   olderFailed: (code: string) =>
-    platformVaultErrorMessage(code) ??
-    "Older messages could not be loaded. Try again.",
-  emptyHistory: "No messages in this device's history.",
+    platformVaultErrorMessage(code) ?? "Older messages could not be loaded.",
+  historyFailedTitle: "This conversation didn't load",
   historyFailed: (code: string) =>
     platformVaultErrorMessage(code) ??
-    "Conversation history could not be loaded on this device.",
+    "The history on this device could not be read.",
   historyRefreshFailed: (code: string) =>
     platformVaultErrorMessage(code) ??
-    "New history could not be refreshed. Existing messages remain available.",
-  retryHistory: "Retry history",
-  sentAt: (time: string) => `Sent at ${time}`,
+    "The messages already here are still available.",
+  retryHistory: "Try again",
+  today: "Today",
+  yesterday: "Yesterday",
+  newMessagesDivider: "New messages",
   jumpToNew: (count: number) =>
-    `${count} new ${count === 1 ? "message" : "messages"} · Jump`,
-  readOnThisDevice: (archiveSeq: string) =>
-    `Read on this device through archive sequence ${archiveSeq}.`,
-  messageDraft: "Message draft",
-  composerPlaceholder: "Write a message",
-  byteCount: (count: number, limit: number) => `${count} / ${limit} bytes`,
-  draftTooLarge: "Message must be no more than 16384 UTF-8 bytes.",
+    count === 0
+      ? "Jump to the newest"
+      : count === 1
+        ? "1 new message"
+        : `${count} new messages`,
+  newMessagesFrom: (name: string, count: number) =>
+    count === 1 ? `1 new message from ${name}` : `${count} new messages from ${name}`,
+  authorYou: "You",
+  messageActions: "Message actions",
+  copyText: "Copy text",
+  copied: "Copied",
+  copyFailed: "Couldn't copy to the clipboard.",
+
+  // Composer.
+  composerPlaceholder: (name: string) => `Message ${name}`,
+  composerLabel: (name: string) => `Message to ${name}`,
+  enterToSend: "Enter to send",
+  // The encryption statement, where the looks draw it: the content is end-to-end encrypted; a
+  // direct message may wait in a mailbox, so the wording never says "peer to peer".
+  e2eeStatement: "End-to-end encrypted",
+  e2eeAbbreviation: "E2EE",
+  composerE2eeTooltip: "Messages are end-to-end encrypted and stored on your devices first",
+  composerE2eeBandDetail: "stored on your devices first",
+  composerE2eeFooterDetail: "Kept on your devices",
+  byteCount: (count: string, limit: string) => `${count} / ${limit}`,
+  draftTooLarge: "This message is over 16,384 bytes. Shorten it to send.",
   send: "Send",
-  sending: "Sending",
+  sending: "Sending…",
+  sent: "Sent",
+  retrySend: "Try sending again",
   sendFailed: (code: string) => {
     const platformVaultError = platformVaultErrorMessage(code);
     if (platformVaultError !== null) return platformVaultError;
@@ -214,50 +274,95 @@ export const messagesMessages = {
         return `Message send failed. Your draft is still here. Diagnostic code: ${code}`;
     }
   },
-  deliveryState: (
-    state: "pending" | "queued" | "verified" | "failed" | "degraded",
+
+  // Delivery (design-system 6.48: never "read").
+  deliveryTickLabel: (
+    state: "sending" | "queued" | "sent" | "delivered" | "failed" | "degraded",
   ) => {
     switch (state) {
-      case "pending":
-        return "Waiting for a verified receipt";
+      case "sending":
+        return "Waiting for a receipt";
       case "queued":
-        return "Submitted to mailbox · Queued";
-      case "verified":
-        return "Receipt verified";
+        return "Queued in a mailbox";
+      case "sent":
+        return "Sent";
+      case "delivered":
+        return "Delivered";
       case "failed":
-        return "Delivery needs attention";
+        return "Not delivered";
       case "degraded":
-        return "Delivery state could not be fully refreshed";
+        return "Delivery unknown";
+    }
+  },
+  deliveryTickDescription: (
+    state: "sending" | "queued" | "sent" | "delivered" | "failed" | "degraded",
+  ) => {
+    switch (state) {
+      case "sending":
+        return "No device of theirs has confirmed it yet.";
+      case "queued":
+        return "Held in a mailbox until one of their devices picks it up.";
+      case "sent":
+        return "Saved on this device.";
+      case "delivered":
+        return "A device of theirs confirmed it arrived.";
+      case "failed":
+        return "Delivery stopped. The message stays on this device.";
+      case "degraded":
+        return "The delivery state could not be fully refreshed.";
     }
   },
   deliveryRefreshFailed:
-    "Delivery activity could not be refreshed. Unproven messages remain neutral.",
-  deliveryRefreshing: "Refreshing delivery facts",
+    "Messages without a confirmed receipt show no tick until it works.",
+  retryDeliveryFacts: "Try again",
   retryDelivery: "Retry delivery",
-  retryPending: "Requesting retry",
-  retryFailed: (code: string) => `Retry failed. Diagnostic code: ${code}`,
-  profileEyebrow: "Conversation profile",
+  retryRequested: "Retry requested.",
+  retryFailedTitle: "Retry didn't start",
+  cancelDelivery: "Cancel delivery",
+  cancelDeliveryTitle: "Cancel this delivery?",
+  cancelDeliveryDetail: (name: string) =>
+    `It stops trying to reach ${name} and withdraws any mailbox copy. The message stays in your history on this device.`,
+  keepDelivery: "Keep trying",
+  cancelRequested: "Delivery cancelled.",
+  cancelMailboxKeptTitle: "Delivery stopped, mailbox copy kept",
+  cancelMailboxKeptDetail:
+    "It stopped trying, but the mailbox copy could not be withdrawn. They may still receive it.",
+  cancelNothingTitle: "Nothing to cancel",
+  cancelNothingDetail: "This delivery had already finished.",
+  cancelNoLongerNeeded: "This delivery already finished, so there is nothing to cancel.",
+  cancelFailedTitle: "Cancelling didn't work",
+  diagnosticCode: (code: string) => `Diagnostic code: ${code}`,
+
+  // Conversation profile (design-system 10.9).
+  profileEyebrow: "Profile",
   profileUnavailable: "Profile unavailable",
-  profileDisplayName: "Display name",
+  profileUnavailableDetail:
+    "You are no longer friends with this person, so their profile is not shown.",
   profileAbout: "About",
-  profileStatusNotPresence: "Status (not presence)",
   profileAccountId: "Account ID",
   profileRelationship: "Relationship",
   profileNotProvided: "Not provided",
-  localControls: "Local controls",
+  localControls: "On this device",
   localControlsDetail:
-    "Conversation history and read state are stored separately on each device.",
-  clearThisDevice: "Clear history on this device",
-  clearThisDeviceTitle: "Clear history on this device?",
-  clearThisDeviceDetail:
-    "This removes this conversation history and read state from this device only.",
+    "History and read state are kept separately on each of your devices.",
+  clearThisDeviceEllipsis: "Clear this device's copy…",
+  clearThisDeviceTitle: "Clear this device's copy?",
+  clearThisDeviceDetail: (name: string) =>
+    `Your conversation with ${name} and its read state are removed from this device. This can't be undone.`,
   clearThisDeviceBoundary:
-    "It does not remove the other person's copy or history stored on another device.",
-  confirmClearThisDevice: "Clear this device",
-  blockPerson: "Block person",
+    "Their copy and your other devices keep the conversation.",
+  clearConfirmWord: "clear",
+  clearConfirmPrompt: (word: string) => `Type "${word}" to confirm`,
+  clearConfirmMismatch: "That doesn't match. Type the word exactly, in lowercase.",
+  confirmClearThisDevice: "Clear this device's copy",
+  blockEllipsis: "Block…",
+  blockPerson: "Block",
+  blockTitle: (name: string) => `Block ${name}?`,
+  blockDetail:
+    "They can no longer message you or see your profile changes. You can unblock them later in People.",
   controlFailed: (code: string) =>
     platformVaultErrorMessage(code) ??
-    `Conversation action failed. Diagnostic code: ${code}`,
+    `That didn't work. Diagnostic code: ${code}`,
 
   // The DM timeline's Space-invitation card (MVP plan section 2.4): a
   // message whose trimmed text is exactly one recognized Space link renders

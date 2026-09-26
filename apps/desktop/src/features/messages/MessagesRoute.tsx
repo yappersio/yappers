@@ -1,13 +1,13 @@
+import { Paintbrush, Users } from "lucide-react";
 import {
-  MessageCircle,
-  UserRound,
-} from "lucide-react";
-import { useEffect, useRef, type RefObject } from "react";
-import {
-  Link,
-  Navigate,
-  useParams,
-} from "react-router";
+  useCallback,
+  useEffect,
+  useRef,
+  useState,
+  type ReactNode,
+  type RefObject,
+} from "react";
+import { Link, Navigate, useNavigate, useParams } from "react-router";
 
 import {
   buildConversationRoute,
@@ -16,25 +16,55 @@ import {
   productLocationState,
   productRoutePaths,
 } from "../../app/router/routeDescriptors";
+import { ContextSlot, StageHeaderSlot } from "../../app/shell/RegionSlots";
+import { usePeerTravel } from "../../app/shell/spaceTravel";
 import type { AppSnapshot, ContactSnapshot } from "../../bridge/backend";
 import { useI18n } from "../../i18n/I18nProvider";
 import { shortId } from "../../shared/format/shortId";
+import { userTextLang } from "../../shared/theme/userTextLang";
 import { HubAvatar } from "../../shared/ui/primitive/HubAvatar";
-import { useUiLayoutStore } from "../../state/layout/uiLayoutStore";
-import { useUtilityStore } from "../../state/utility/utilityStore";
-import { ConversationPanel } from "./ConversationPanel";
-import { MessagesViewRail } from "./MessagesViewRail";
-import { CanvasViewport } from "./canvas/CanvasViewport";
-import { useCompactCanvas } from "./canvas/useCompactCanvas";
-import { conversationEligibility } from "./messagesModel";
-import { resolveAppearance } from "./appearance/appearanceResolver";
-import { appearancePresentation } from "./appearance/appearancePresentation";
-import { previewAppearanceFor } from "./appearance/appearanceTarget";
-import { ManagedBackgroundLayer } from "./appearance/ManagedBackgroundLayer";
+import { HubButton, HubIconButton } from "../../shared/ui/primitive/HubButton";
+import { HubEmptyState } from "../../shared/ui/primitive/HubEmptyState";
 import type {
   AppearanceConfig,
   MessagesAppearanceTarget,
 } from "../../state/layout/appearanceSchema";
+import { useUiLayoutStore } from "../../state/layout/uiLayoutStore";
+import { ConversationHeader } from "./ConversationHeader";
+import { ConversationPanel } from "./ConversationPanel";
+import { ConversationProfileDrawer } from "./ConversationProfileDrawer";
+import { MessagesNav } from "./MessagesNav";
+import { CanvasViewport } from "./canvas/CanvasViewport";
+import { conversationEligibility } from "./messagesModel";
+import { resolveAppearance } from "./appearance/appearanceResolver";
+import {
+  AppearanceSurfaceProvider,
+  appearanceAttributes,
+  useAppearanceSurface,
+  type AppearanceSurfaceScope,
+} from "./appearance/appearancePresentation";
+import { ManagedBackgroundLayer } from "./appearance/ManagedBackgroundLayer";
+import {
+  MessagesAppearanceInspector,
+  allocateAppearanceSessionId,
+} from "./appearance/MessagesAppearanceInspector";
+
+/**
+ * What the context column shows (design-system 9.6): the conversation
+ * profile by default, or the appearance inspector of one view -- the
+ * classic view, the Canvas ("canvas") or one of its panels (a panel id).
+ */
+type ContextView =
+  | { kind: "profile" }
+  | {
+      kind: "appearance";
+      key: string;
+      target: MessagesAppearanceTarget;
+      sessionId: number;
+      trigger: HTMLElement | null;
+    };
+
+const PROFILE: ContextView = { kind: "profile" };
 
 export function MessagesRoute({
   view,
@@ -50,6 +80,7 @@ export function MessagesRoute({
   onSnapshot(snapshot: AppSnapshot): void;
 }) {
   const { messages } = useI18n();
+  const text = messages.messages;
   const { peerAccountId, canvasId } = useParams<{
     peerAccountId?: string;
     canvasId?: string;
@@ -61,15 +92,10 @@ export function MessagesRoute({
   const rememberClassicAccount = useUiLayoutStore(
     (state) => state.rememberClassicAccount,
   );
-  const commitAppearance = useUiLayoutStore(
-    (state) => state.commitAppearance,
-  );
+  const commitAppearance = useUiLayoutStore((state) => state.commitAppearance);
   const headingRef = useRef<HTMLHeadingElement>(null);
-  const openInspector = useUtilityStore((state) => state.openInspector);
-  const appearancePreview = useUtilityStore(
-    (state) => state.appearancePreview,
-  );
-  const compact = useCompactCanvas();
+  const keyboard = useKeyboardModality();
+  const [context, setContext] = useState<ContextView>(PROFILE);
   const acceptedIds = new Set(
     contacts
       .filter((contact) => contact.state === "accepted")
@@ -79,16 +105,23 @@ export function MessagesRoute({
     view === "canvas" && canvasId !== undefined
       ? document?.messages.canvases[canvasId]
       : undefined;
+  const viewKey =
+    view === "canvas" ? `canvas:${canvasId ?? ""}` : view === "classic" ? "classic" : "bare";
   const routeKey =
-    view === "classic"
-      ? `classic:${peerAccountId ?? ""}`
-      : view === "canvas"
-        ? `canvas:${canvasId ?? ""}`
-        : "bare";
+    view === "classic" ? `classic:${peerAccountId ?? ""}` : viewKey;
 
+  // A Canvas and the classic view each keep their own context: leaving one
+  // closes an open appearance inspector.
+  const [contextView, setContextView] = useState(viewKey);
+  if (contextView !== viewKey) {
+    setContextView(viewKey);
+    setContext(PROFILE);
+  }
+
+  // A keyboard navigation lands on the stage heading (8.3); a click leaves focus where it was.
   useEffect(() => {
-    headingRef.current?.focus({ preventScroll: true });
-  }, [routeKey]);
+    if (keyboard.current) headingRef.current?.focus({ preventScroll: true });
+  }, [keyboard, routeKey]);
 
   useEffect(() => {
     if (document?.accountId !== accountId) return;
@@ -97,23 +130,42 @@ export function MessagesRoute({
       if (peerAccountId !== undefined && acceptedIds.has(peerAccountId)) {
         void rememberClassicAccount(peerAccountId);
       }
-    } else if (
-      view === "canvas" &&
-      canvasId !== undefined &&
-      canvas !== undefined
-    ) {
+    } else if (view === "canvas" && canvasId !== undefined && canvas !== undefined) {
       void setDestination({ type: "canvas", canvasId });
     }
-  }, [
-    accountId,
-    canvas,
-    canvasId,
-    document,
-    peerAccountId,
-    rememberClassicAccount,
-    setDestination,
-    view,
-  ]);
+    // `acceptedIds` is derived from `contacts` on every render.
+  }, [accountId, canvas, canvasId, document, peerAccountId, rememberClassicAccount, setDestination, view]);
+
+  const contextRef = useRef(context);
+  contextRef.current = context;
+  const closeAppearance = useCallback(() => {
+    const current = contextRef.current;
+    setContext(PROFILE);
+    // Focus returns to the control that opened the inspector.
+    if (current.kind === "appearance" && current.trigger?.isConnected === true) {
+      current.trigger.focus({ preventScroll: true });
+    }
+  }, []);
+
+  const toggleAppearance = useCallback(
+    (key: string, target: MessagesAppearanceTarget, trigger: HTMLElement) => {
+      const current = contextRef.current;
+      if (current.kind === "appearance" && current.key === key) {
+        setContext(PROFILE);
+        return;
+      }
+      setContext({
+        kind: "appearance",
+        key,
+        target,
+        sessionId: allocateAppearanceSessionId(),
+        trigger,
+      });
+      // Only opening shows a hidden column; closing never toggles the shell's state.
+      revealContextColumn();
+    },
+    [],
+  );
 
   if (document === null || document.accountId !== accountId) return null;
 
@@ -136,14 +188,26 @@ export function MessagesRoute({
       <Navigate
         replace
         to={buildMessagesClassicRoute(
-          lastAccountId !== null && acceptedIds.has(lastAccountId)
-            ? lastAccountId
-            : null,
+          lastAccountId !== null && acceptedIds.has(lastAccountId) ? lastAccountId : null,
         )}
         state={productLocationState(accountId)}
       />
     );
   }
+
+  const appearanceKey = context.kind === "appearance" ? context.key : null;
+  const inspector =
+    context.kind === "appearance" ? (
+      <ContextSlot title={text.appearanceTitle}>
+        <MessagesAppearanceInspector
+          key={context.sessionId}
+          document={document}
+          sessionId={context.sessionId}
+          target={context.target}
+          onClose={closeAppearance}
+        />
+      </ContextSlot>
+    ) : null;
 
   if (view === "canvas") {
     if (canvasId === undefined || canvas === undefined) {
@@ -155,55 +219,28 @@ export function MessagesRoute({
         />
       );
     }
-    const appearanceTarget: MessagesAppearanceTarget = {
-      scope: "canvas",
-      accountId,
-      canvasId,
-    };
-    const canvasAppearance = previewAppearanceFor(
-      appearancePreview,
-      appearanceTarget,
-      resolveAppearance(canvas.appearance),
-    );
-    const appearance = appearancePresentation(canvasAppearance);
+    const canvasTarget: MessagesAppearanceTarget = { scope: "canvas", accountId, canvasId };
+    const focused =
+      canvas.focusedPanelId === null ? undefined : canvas.panels[canvas.focusedPanelId];
+    const focusedContact =
+      focused === undefined
+        ? undefined
+        : contacts.find((contact) => contact.accountId === focused.source.accountId);
     return (
-      <div className="messages-workspace">
-        <MessagesViewRail
+      <>
+        <MessagesNav accountId={accountId} document={document} contacts={contacts} active={{ type: "canvas", canvasId }} />
+        <ViewSurface
           accountId={accountId}
-          active={{ type: "canvas", canvasId }}
-          composition={compact ? "compact" : "rail"}
-          onOpenAppearance={(trigger) => {
-            markAppearanceFocusReturn(trigger);
-            void openInspector({
-              kind: "messages-appearance",
-              target: appearanceTarget,
-              origin: "messages-appearance-trigger",
-            });
-          }}
-        />
-        <section
-          className="messages-route messages-canvas-surface"
-          aria-labelledby="messages-heading"
-          {...appearanceData(appearance)}
+          view="canvas"
+          scope={{ scope: "canvas", accountId, canvasId }}
+          appearance={resolveAppearance(canvas.appearance)}
+          onRemoveBackground={() =>
+            void commitAppearance(canvasTarget, {
+              ...canvas.appearance,
+              background: { kind: "none" },
+            })
+          }
         >
-          <ManagedBackgroundLayer
-            accountId={accountId}
-            background={canvasAppearance.background}
-            onRemove={() =>
-              void commitAppearance(appearanceTarget, {
-                ...canvas.appearance,
-                background: { kind: "none" },
-              })
-            }
-          />
-          <h1
-            id="messages-heading"
-            ref={headingRef}
-            className="hub-visually-hidden"
-            tabIndex={-1}
-          >
-            {canvas.name}
-          </h1>
           <CanvasViewport
             accountId={accountId}
             canvasId={canvasId}
@@ -211,9 +248,28 @@ export function MessagesRoute({
             contacts={contacts}
             canonicalRevision={canonicalRevision}
             onSnapshot={onSnapshot}
+            headingRef={headingRef}
+            appearanceTarget={appearanceKey}
+            onToggleAppearance={(key, trigger) =>
+              toggleAppearance(
+                key,
+                key === "canvas"
+                  ? canvasTarget
+                  : { scope: "panel", accountId, canvasId, panelId: key },
+                trigger,
+              )
+            }
           />
-        </section>
-      </div>
+        </ViewSurface>
+        {inspector ??
+          (focusedContact !== undefined && (
+            <ProfileContext
+              accountId={accountId}
+              contact={focusedContact}
+              onSnapshot={onSnapshot}
+            />
+          ))}
+      </>
     );
   }
 
@@ -227,207 +283,284 @@ export function MessagesRoute({
       />
     );
   }
-  const classicTarget: MessagesAppearanceTarget = {
-    scope: "classic",
-    accountId,
-  };
-  const classicAppearance = previewAppearanceFor(
-    appearancePreview,
-    classicTarget,
-    resolveAppearance(document.messages.classic.appearance),
+  const classicTarget: MessagesAppearanceTarget = { scope: "classic", accountId };
+  const classicAppearance = resolveAppearance(document.messages.classic.appearance);
+  const classicSurface = (children: ReactNode) => (
+    <ViewSurface
+      accountId={accountId}
+      view="classic"
+      scope={{ scope: "classic", accountId }}
+      appearance={classicAppearance}
+      onRemoveBackground={() =>
+        void commitAppearance(classicTarget, {
+          ...document.messages.classic.appearance,
+          background: { kind: "none" },
+        })
+      }
+    >
+      {children}
+    </ViewSurface>
   );
 
-  return (
-    <div className="messages-workspace">
-      <MessagesViewRail
-        accountId={accountId}
-        active={{ type: "classic" }}
-        composition={compact ? "compact" : "rail"}
-        onOpenAppearance={(trigger) => {
-          markAppearanceFocusReturn(trigger);
-          void openInspector({
-            kind: "messages-appearance",
-            target: classicTarget,
-            origin: "messages-appearance-trigger",
-          });
-        }}
-      />
-      {eligibility.kind === "selection" ? (
-        <section
-          className="messages-route messages-selection"
-          aria-labelledby="messages-heading"
-          {...appearanceData(appearancePresentation(classicAppearance))}
-        >
-          <ManagedBackgroundLayer
-            accountId={accountId}
-            background={classicAppearance.background}
-            onRemove={() =>
-              void commitAppearance(classicTarget, {
-                ...classicAppearance,
-                background: { kind: "none" },
-              })
-            }
-          />
-          <header className="messages-route-header">
-            <div>
-              <h1 id="messages-heading" ref={headingRef} tabIndex={-1}>
-                {messages.messages.choosePerson}
-              </h1>
-              <p>{messages.messages.choosePersonDetail}</p>
+  if (eligibility.kind === "selection") {
+    return (
+      <>
+        <MessagesNav accountId={accountId} document={document} contacts={contacts} active={{ type: "classic", peerAccountId: null }} />
+        <StageHeaderSlot>
+          <div data-scope="messages-header" data-part="root" data-view="chooser">
+            <h1
+              ref={headingRef}
+              id="messages-heading"
+              tabIndex={-1}
+              data-stage-heading=""
+              data-scope="messages-header"
+              data-part="title"
+              data-type="channel-title"
+            >
+              {text.directMessages}
+            </h1>
+            <div data-scope="messages-header" data-part="actions">
+              <span data-scope="channel-header" data-part="tool">
+                <HubIconButton
+                  size="md"
+                  label={text.appearanceOpenClassic}
+                  icon={<Paintbrush aria-hidden="true" />}
+                  pressed={appearanceKey === "classic"}
+                  data-focus-origin="messages-appearance-trigger"
+                  onClick={(event) => toggleAppearance("classic", classicTarget, event.currentTarget)}
+                />
+              </span>
             </div>
-          </header>
-          {eligibility.accepted.length === 0 ? (
-            <p className="messages-empty">
-              {messages.messages.noAcceptedPeople}
-            </p>
-          ) : (
-            <ul className="messages-contact-list">
-              {eligibility.accepted.map((contact) => {
-                const name =
-                  contact.profile?.displayName ?? shortId(contact.accountId);
-                return (
-                  <li key={contact.accountId}>
-                    <Link
-                      to={buildConversationRoute(contact.accountId)}
-                      state={productLocationState(accountId)}
-                      aria-label={messages.messages.openConversation(name)}
-                    >
-                      <UserRound aria-hidden="true" size={18} />
-                      <span>{name}</span>
-                      <MessageCircle aria-hidden="true" size={17} />
-                    </Link>
-                  </li>
-                );
-              })}
-            </ul>
-          )}
-        </section>
-      ) : (
-        <ClassicConversation
+          </div>
+        </StageHeaderSlot>
+        {classicSurface(<Chooser accountId={accountId} accepted={eligibility.accepted} />)}
+        {inspector}
+      </>
+    );
+  }
+
+  const contact = eligibility.contact;
+  return (
+    <>
+      <MessagesNav
+        document={document}
+        accountId={accountId}
+        contacts={contacts}
+        active={{ type: "classic", peerAccountId: contact.accountId }}
+      />
+      <StageHeaderSlot>
+        <ConversationHeader
           accountId={accountId}
-          canonicalRevision={canonicalRevision}
-          contact={eligibility.contact}
+          contact={contact}
           headingRef={headingRef}
-          onSnapshot={onSnapshot}
-          onOpenProfile={() =>
-            void openInspector({
-              kind: "conversation-profile",
-              target: {
-                accountId,
-                peerAccountId: eligibility.contact.accountId,
-              },
-              origin: "conversation-profile-trigger",
-            })
-          }
-          appearance={classicAppearance}
-          onRemoveBackground={() =>
-            void commitAppearance(classicTarget, {
-              ...classicAppearance,
-              background: { kind: "none" },
-            })
-          }
+          appearanceOpen={appearanceKey === "classic"}
+          onShowProfile={() => {
+            setContext(PROFILE);
+            revealContextColumn();
+          }}
+          onToggleAppearance={(trigger) => toggleAppearance("classic", classicTarget, trigger)}
         />
+      </StageHeaderSlot>
+      {classicSurface(
+        <ConversationPanel
+          accountId={accountId}
+          contact={contact}
+          canonicalRevision={canonicalRevision}
+          onSnapshot={onSnapshot}
+          placement="stage"
+        />,
       )}
-    </div>
+      {inspector ?? (
+        <ProfileContext accountId={accountId} contact={contact} onSnapshot={onSnapshot} />
+      )}
+    </>
   );
 }
 
-function ClassicConversation({
+/** The conversation profile in the context column. */
+function ProfileContext({
   accountId,
-  canonicalRevision,
   contact,
-  headingRef,
   onSnapshot,
-  onOpenProfile,
-  appearance,
-  onRemoveBackground,
 }: {
   accountId: string;
-  canonicalRevision: number;
   contact: ContactSnapshot;
-  headingRef: RefObject<HTMLHeadingElement | null>;
   onSnapshot(snapshot: AppSnapshot): void;
-  onOpenProfile(): void;
-  appearance: AppearanceConfig;
-  onRemoveBackground(): void;
 }) {
   const { messages } = useI18n();
-  const name = contact.profile?.displayName ?? shortId(contact.accountId);
   return (
-    <section
-      className="messages-route messages-conversation"
-      aria-labelledby="messages-heading"
-      data-peer-account-id={contact.accountId}
-      {...appearanceData(appearancePresentation(appearance))}
-    >
-      <ManagedBackgroundLayer
-        accountId={accountId}
-        background={appearance.background}
-        onRemove={onRemoveBackground}
-      />
-      <header className="messages-route-header">
-        <h1
-          id="messages-heading"
-          ref={headingRef}
-          className="hub-visually-hidden"
-          tabIndex={-1}
-        >
-          {messages.messages.conversationWith(name)}
-        </h1>
-        <button
-          type="button"
-          className="conversation-identity-trigger"
-          aria-label={messages.messages.openProfile(name)}
-          data-focus-origin="conversation-profile-trigger"
-          data-focus-target={`conversation:${contact.accountId}`}
-          onClick={onOpenProfile}
-        >
-          <HubAvatar
-            className="conversation-avatar"
-            label={name}
-            fallback={name}
-            size="compact"
-            aria-hidden="true"
-            data-avatar-source={
-              contact.profile?.hasAvatar ? "profile-present" : "initial"
-            }
-          />
-          <span className="conversation-heading-copy">
-            <strong>{name}</strong>
-            {contact.profile?.status && (
-              <span className="conversation-contact-status">
-                {contact.profile.status}
-              </span>
-            )}
-          </span>
-        </button>
-      </header>
-      <ConversationPanel
+    <ContextSlot title={messages.messages.profileEyebrow}>
+      <ConversationProfileDrawer
         accountId={accountId}
         contact={contact}
-        canonicalRevision={canonicalRevision}
+        target={{ accountId, peerAccountId: contact.accountId }}
+        sessionId={0}
         onSnapshot={onSnapshot}
       />
+    </ContextSlot>
+  );
+}
+
+/**
+ * A view's surface on the stage: its appearance (material, frame, bubbles
+ * as data attributes and CSS variables), its managed background behind the
+ * content, and its registration for the inspector's live preview.
+ */
+function ViewSurface({
+  accountId,
+  view,
+  scope,
+  appearance,
+  onRemoveBackground,
+  children,
+}: {
+  accountId: string;
+  view: "classic" | "canvas";
+  scope: AppearanceSurfaceScope;
+  appearance: AppearanceConfig;
+  onRemoveBackground(): void;
+  children: ReactNode;
+}) {
+  const surface = useAppearanceSurface(scope, appearance);
+  return (
+    <section
+      ref={surface.ref}
+      data-scope="messages-surface"
+      data-part="root"
+      data-view={view}
+      aria-labelledby="messages-heading"
+      {...appearanceAttributes(appearance)}
+    >
+      <AppearanceSurfaceProvider value={surface.context}>
+        <ManagedBackgroundLayer
+          accountId={accountId}
+          background={appearance.background}
+          onRemove={onRemoveBackground}
+        />
+      </AppearanceSurfaceProvider>
+      {children}
     </section>
   );
 }
 
-function markAppearanceFocusReturn(trigger: HTMLElement) {
-  document
-    .querySelectorAll<HTMLElement>("[data-appearance-focus-return]")
-    .forEach((element) => delete element.dataset.appearanceFocusReturn);
-  trigger.dataset.appearanceFocusReturn = "true";
+/**
+ * The classic view with nobody picked (design-system 10.9): "Pick someone
+ * to talk to" with accepted friends as cards (each opens with the peer
+ * portal), or, with no accepted friends, the way to People.
+ */
+function Chooser({
+  accountId,
+  accepted,
+}: {
+  accountId: string;
+  accepted: readonly ContactSnapshot[];
+}) {
+  const { messages } = useI18n();
+  const text = messages.messages;
+  const peerTravel = usePeerTravel();
+  const navigate = useNavigate();
+  if (accepted.length === 0) {
+    return (
+      <div data-scope="messages-chooser" data-part="root" data-state="empty">
+        <HubEmptyState
+          kind="no-friends"
+          size="page"
+          title={text.noAcceptedPeopleTitle}
+          description={text.noAcceptedPeople}
+          actions={
+            <HubButton
+              type="button"
+              variant="primary"
+              icon={<Users aria-hidden="true" />}
+              onClick={() =>
+                void navigate(productRoutePaths.people, {
+                  state: productLocationState(accountId),
+                })
+              }
+            >
+              {text.goToPeople}
+            </HubButton>
+          }
+        />
+      </div>
+    );
+  }
+  return (
+    <div data-scope="messages-chooser" data-part="root">
+      <HubEmptyState
+        kind="no-messages-dm"
+        size="panel"
+        title={text.choosePerson}
+        description={text.choosePersonDetail}
+      />
+      <ul data-scope="messages-chooser" data-part="cards" aria-label={text.choosePerson}>
+        {accepted.map((contact) => {
+          const name = contact.profile?.displayName ?? shortId(contact.accountId);
+          const status = contact.profile?.status ?? null;
+          return (
+            <li key={contact.accountId} data-scope="messages-chooser" data-part="card-item">
+              <Link
+                to={buildConversationRoute(contact.accountId)}
+                state={productLocationState(accountId)}
+                data-scope="messages-chooser"
+                data-part="card"
+                onClick={(event) => {
+                  if (event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey) return;
+                  event.preventDefault();
+                  peerTravel({
+                    peerAccountId: contact.accountId,
+                    origin: event.currentTarget.getBoundingClientRect(),
+                    keyboard: event.detail === 0,
+                  });
+                }}
+              >
+                <HubAvatar seed={contact.accountId} name={name} size="xl" standalone={false} />
+                <span data-scope="messages-chooser" data-part="card-name" data-type="author" lang={userTextLang(name)}>
+                  {name}
+                </span>
+                <span data-scope="messages-chooser" data-part="card-status" data-type="caption" dir="auto">
+                  {status !== null && status.length > 0 ? status : text.openConversationShort}
+                </span>
+              </Link>
+            </li>
+          );
+        })}
+      </ul>
+    </div>
+  );
 }
 
-function appearanceData(
-  presentation: ReturnType<typeof appearancePresentation>,
-) {
-  return {
-    style: presentation.style,
-    "data-appearance-material": presentation.material,
-    "data-appearance-background": presentation.background,
-    "data-appearance-frame-tint": presentation.frameTint,
-    "data-appearance-incoming": presentation.incomingSurface,
-    "data-appearance-outgoing": presentation.outgoingSurface,
-  };
+/** Whether the latest input was the keyboard (a route change then moves focus to the stage heading, 8.3). */
+function useKeyboardModality(): RefObject<boolean> {
+  const keyboard = useRef(false);
+  useEffect(() => {
+    const onKey = () => {
+      keyboard.current = true;
+    };
+    const onPointer = () => {
+      keyboard.current = false;
+    };
+    window.addEventListener("keydown", onKey, { capture: true });
+    window.addEventListener("pointerdown", onPointer, { capture: true });
+    return () => {
+      window.removeEventListener("keydown", onKey, { capture: true });
+      window.removeEventListener("pointerdown", onPointer, { capture: true });
+    };
+  }, []);
+  return keyboard;
+}
+
+/**
+ * Shows the context column when the user asks for its content (the
+ * profile or Appearance buttons) while they had hidden it: presses the
+ * shell's own toggle, the one control that owns that state. Runs after the
+ * route's context slot has registered.
+ */
+function revealContextColumn() {
+  window.requestAnimationFrame(() => {
+    const toggle = window.document.querySelector<HTMLElement>(
+      '[data-shell-part="context-toggle"]',
+    );
+    if (toggle !== null && toggle.getAttribute("aria-pressed") === "false") toggle.click();
+  });
 }

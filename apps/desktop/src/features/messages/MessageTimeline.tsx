@@ -1,11 +1,17 @@
-import { ArrowDown, ArrowUp, Link2, RotateCcw } from "lucide-react";
+import { Ban, Copy, Link2, RotateCcw } from "lucide-react";
 import {
+  memo,
   useCallback,
   useEffect,
   useLayoutEffect,
   useMemo,
   useRef,
   useState,
+  useSyncExternalStore,
+  type CSSProperties,
+  type KeyboardEvent,
+  type MouseEvent,
+  type MutableRefObject,
 } from "react";
 import { useNavigate } from "react-router";
 
@@ -16,43 +22,143 @@ import type {
   PacketDeliveryResponse,
 } from "../../bridge/backend";
 import { useI18n } from "../../i18n/I18nProvider";
-import { HubButton } from "../../shared/ui/primitive/HubButton";
-import { HubSkeleton } from "../../shared/ui/primitive/HubSkeleton";
+import { packPalette } from "../../shared/theme/packRegistry";
+import { useAppearance } from "../../shared/theme/useAppearance";
+import { userTextLang } from "../../shared/theme/userTextLang";
+import { fnv1a32 } from "../../shared/ui/art/seed";
 import {
-  chronologicalMessages,
-  highestIncomingArchiveSequence,
-} from "./messagesModel";
-import { DeliveryIndicator } from "./DeliveryIndicator";
+  HubTimeline,
+  type OlderStatus,
+  type TimelineGroupInfo,
+} from "../../shared/ui/composite/HubTimeline";
+import { HubMessageGroup } from "../../shared/ui/composite/HubMessageGroup";
+import {
+  HubMessageRow,
+  type MessageRowContent,
+} from "../../shared/ui/composite/HubMessageRow";
+import { localDayKey } from "../../shared/ui/composite/messageGrouping";
+import { toast } from "../../shared/ui/overlay/toast";
+import { HubAvatar } from "../../shared/ui/primitive/HubAvatar";
+import { HubButton, HubIconButton } from "../../shared/ui/primitive/HubButton";
+import {
+  HubContextMenuLayer,
+  type ContextMenuPosition,
+} from "../../shared/ui/primitive/HubMenu";
+import {
+  HubToolbar,
+  type HubToolbarItem,
+} from "../../shared/ui/primitive/HubToolbar";
+import { announceMessage } from "../../shared/ui/primitive/liveAnnouncer";
+import type { HubMenuEntry } from "../../shared/ui/primitive/menuModel";
+import {
+  scopedDayDetail,
+  scopedDayDetailFormat,
+} from "../scopedSpaces/scopedTimelineAdapter";
+import {
+  DeliveryIndicator,
+  useDeliveryActions,
+  type DeliveryActions,
+} from "./DeliveryIndicator";
 import {
   detectSpaceInviteLinkMessage,
   isEmojiOnlyMessage,
-  messageGroupPosition,
   type SpaceInviteLinkMessage,
 } from "./messagePresentation";
+import { highestIncomingArchiveSequence } from "./messagesModel";
 import {
-  EMPTY_NEW_MESSAGE_DELTA_STATE,
-  observePrependedMessageIdentities,
-  reconcileNewMessageDelta,
-} from "./newMessageDelta";
+  dayDividerFormat,
+  dayDividerLabel,
+  directDeliveryViews,
+  directMessageKey,
+  firstUnreadKey,
+  groupDirectMessages,
+  groupKeyOf,
+  indexActivity,
+  messageTimeFormat,
+  stabilizeGroups,
+  type DirectDeliveryView,
+  type DirectMessageGroup,
+} from "./messagesTimelineAdapter";
 
-interface MessageTimelineProps {
+export interface MessageTimelineProps {
+  /** The conversation (`conversationKey`): a new one resets the "New messages" divider. */
   scopeKey: string;
+  /** The reader's account. */
   accountId: string;
+  /** The reader's own name, as their messages are signed. */
+  selfName: string;
+  peer: { accountId: string; name: string };
+  /** Newest first, as the conversation store holds them. */
   messages: readonly ConversationMessageSnapshot[];
   nextBeforeSeq: string | null;
   readThroughSeq: string | null;
-  olderStatus: "idle" | "loading" | "error";
+  olderStatus: OlderStatus;
   olderErrorCode: string | null;
-  onLoadOlder(): Promise<unknown>;
+  onLoadOlder(): void;
+  /** The reader reached the newest message while the window was visible: mark through this incoming message. */
   onVisibleIncoming(archiveSeq: string): void;
   sendResponses: Record<string, PacketDeliveryResponse>;
   activityItems: readonly ActivityItemSnapshot[];
-  onRetryRequested(): void;
+  /** A delivery action ran: the projection refreshes. */
+  onDeliveryChanged(): void;
 }
 
+// ---------------------------------------------------------------------------
+// Delivery views: every own message's tick, published to the rows so a
+// refreshed projection re-renders only the rows whose tick changed.
+
+interface DeliveryViewStore {
+  get(deliveryId: string): DirectDeliveryView | undefined;
+  /** Takes the new views during render (no notification); unchanged views keep their object. */
+  replace(views: ReadonlyMap<string, DirectDeliveryView>): void;
+  /** Tells the subscribed rows after the commit. */
+  notify(): void;
+  subscribe(listener: () => void): () => void;
+}
+
+function createDeliveryViewStore(): DeliveryViewStore {
+  let current = new Map<string, DirectDeliveryView>();
+  const listeners = new Set<() => void>();
+  return {
+    get: (deliveryId) => current.get(deliveryId),
+    replace(views) {
+      const next = new Map<string, DirectDeliveryView>();
+      for (const [id, view] of views) {
+        const before = current.get(id);
+        next.set(
+          id,
+          before !== undefined && before.tick === view.tick && before.actionable === view.actionable
+            ? before
+            : view,
+        );
+      }
+      current = next;
+    },
+    notify() {
+      for (const listener of listeners) listener();
+    },
+    subscribe(listener) {
+      listeners.add(listener);
+      return () => listeners.delete(listener);
+    },
+  };
+}
+
+/**
+ * A direct conversation over P1E's `HubTimeline` (design-system 6.46,
+ * 10.9), inside the shared chat surface so every look draws it exactly as
+ * its Space channel: the timeline owns scrolling, older pages, anchoring,
+ * the date and "New messages" dividers, the jump pill, windowing and
+ * arrivals; this renders each group with the author's person colour, the
+ * look's tick placement, Retry and Cancel on the reader's own messages that
+ * can still be acted on, and the Space invitation card for a bare Space
+ * link. Reading marks only while the window is visible.
+ */
 export function MessageTimeline({
   scopeKey,
   accountId,
+  selfName,
+  peer,
   messages: newestFirst,
   nextBeforeSeq,
   readThroughSeq,
@@ -62,278 +168,436 @@ export function MessageTimeline({
   onVisibleIncoming,
   sendResponses,
   activityItems,
-  onRetryRequested,
+  onDeliveryChanged,
 }: MessageTimelineProps) {
   const { localeTag, messages } = useI18n();
-  const timelineRef = useRef<HTMLDivElement>(null);
-  const boundaryRef = useRef<HTMLButtonElement>(null);
-  const prependAnchor = useRef<{ height: number; top: number } | null>(null);
-  const restoreBoundaryFocus = useRef(false);
-  const nearBottom = useRef(true);
-  const visibilityFrame = useRef<number | null>(null);
-  const newMessageDelta = useRef(EMPTY_NEW_MESSAGE_DELTA_STATE);
-  const [unseen, setUnseen] = useState(0);
-  const chronological = useMemo(
-    () => chronologicalMessages(newestFirst),
-    [newestFirst],
-  );
-  const timeFormat = useMemo(
-    () => new Intl.DateTimeFormat(localeTag, {
-      hour: "2-digit",
-      minute: "2-digit",
-    }),
-    [localeTag],
+  const text = messages.messages;
+  const { effective } = useAppearance();
+  // Sky keeps the tick in its own column; the other concepts write it after the text (as in Spaces).
+  const metaPlacement = effective.experience === "sky" ? "end" : "inline";
+  const people = packPalette(effective.look).people;
+  const personColor = useCallback(
+    (accountKey: string) => people[fnv1a32(accountKey) % people.length]?.ink,
+    [people],
   );
 
-  const detectVisibleIncoming = useCallback(() => {
-    const timeline = timelineRef.current;
-    if (timeline === null) return;
-    const viewport = timeline.getBoundingClientRect();
-    const visible = [...timeline.querySelectorAll<HTMLElement>(
-      '[data-message-direction="incoming"]',
-    )]
-      .filter((element) => {
-        const rect = element.getBoundingClientRect();
-        return rect.bottom > viewport.top && rect.top < viewport.bottom;
-      })
-      .map((element) =>
-        newestFirst.find(
-          (message) => message.archiveSeq === element.dataset.archiveSeq,
-        ),
-      )
-      .filter(
-        (message): message is ConversationMessageSnapshot =>
-          message !== undefined,
-      );
-    const archiveSeq = highestIncomingArchiveSequence(visible);
-    if (archiveSeq !== null) onVisibleIncoming(archiveSeq);
-  }, [newestFirst, onVisibleIncoming]);
+  // The divider marks what was unread when this conversation opened and
+  // stays for the visit, as in a Space channel.
+  const [divider, setDivider] = useState(() => ({
+    scopeKey,
+    key: firstUnreadKey(newestFirst, readThroughSeq),
+  }));
+  if (divider.scopeKey !== scopeKey) {
+    setDivider({ scopeKey, key: firstUnreadKey(newestFirst, readThroughSeq) });
+  }
+  const unreadKey = divider.scopeKey === scopeKey ? divider.key : null;
 
-  const scheduleVisibleIncoming = useCallback(() => {
-    if (visibilityFrame.current !== null) return;
-    visibilityFrame.current = window.requestAnimationFrame(() => {
-      visibilityFrame.current = null;
-      detectVisibleIncoming();
-    });
-  }, [detectVisibleIncoming]);
+  const previousGroups = useRef<DirectMessageGroup[]>([]);
+  const groups = useMemo(() => {
+    const next = stabilizeGroups(previousGroups.current, groupDirectMessages(newestFirst, unreadKey));
+    previousGroups.current = next;
+    return next;
+  }, [newestFirst, unreadKey]);
 
-  useLayoutEffect(() => {
-    const timeline = timelineRef.current;
-    if (timeline === null) return;
-    const anchor = prependAnchor.current;
-    if (anchor !== null) {
-      const observed = observePrependedMessageIdentities(
-        newMessageDelta.current,
-        scopeKey,
-        newestFirst,
+  const [deliveryStore] = useState(createDeliveryViewStore);
+  const activityIndex = useMemo(() => indexActivity(activityItems), [activityItems]);
+  const views = useMemo(
+    () => directDeliveryViews(newestFirst, sendResponses, activityIndex),
+    [activityIndex, newestFirst, sendResponses],
+  );
+  // Published during render so this pass's rows read it; the rows that skip
+  // the pass (memoised) hear about it after the commit.
+  deliveryStore.replace(views);
+  useLayoutEffect(() => deliveryStore.notify(), [deliveryStore, views]);
+
+  const timeFormat = useMemo(() => messageTimeFormat(localeTag), [localeTag]);
+  const dayFormat = useMemo(() => dayDividerFormat(localeTag), [localeTag]);
+  const dayDetailFormat = useMemo(() => scopedDayDetailFormat(localeTag), [localeTag]);
+
+  const renderGroup = useCallback(
+    (group: DirectMessageGroup, info: TimelineGroupInfo) => {
+      const seed = group.own ? accountId : peer.accountId;
+      const name = group.own ? selfName : peer.name;
+      return (
+        <div
+          data-scope="messages-timeline"
+          data-part="group"
+          style={{ "--person-color": personColor(seed) } as CSSProperties}
+        >
+          <HubMessageGroup
+            author={{ name, seed }}
+            time={{
+              label: timeFormat.format(group.startedAtMs),
+              dateTime: new Date(group.startedAtMs).toISOString(),
+            }}
+            own={group.own}
+          >
+            {group.messages.map((message) => (
+              <DirectMessageRow
+                key={directMessageKey(message)}
+                accountId={accountId}
+                message={message}
+                peerName={peer.name}
+                timeLabel={timeFormat.format(message.createdAtMs)}
+                highlighted={info.highlightedKey === directMessageKey(message)}
+                metaPlacement={metaPlacement}
+                deliveryStore={deliveryStore}
+                onDeliveryChanged={onDeliveryChanged}
+              />
+            ))}
+          </HubMessageGroup>
+        </div>
       );
-      newMessageDelta.current = observed;
-      setUnseen(observed.unseenIncomingArchiveSeqs.length);
-      const delta = timeline.scrollHeight - anchor.height;
-      timeline.scrollTop = anchor.top + delta;
-      timeline.dataset.anchorDelta = String(
-        Math.abs(timeline.scrollTop - anchor.top - delta),
-      );
-      prependAnchor.current = null;
-      if (restoreBoundaryFocus.current) {
-        (boundaryRef.current ?? timeline).focus({ preventScroll: true });
-        restoreBoundaryFocus.current = false;
-      }
+    },
+    [
+      accountId,
+      deliveryStore,
+      metaPlacement,
+      onDeliveryChanged,
+      peer.accountId,
+      peer.name,
+      personColor,
+      selfName,
+      timeFormat,
+    ],
+  );
+
+  // As in a channel: the label, and beside "Today" or "Yesterday" the date written out (where the look shows it).
+  const dayOf = useCallback(
+    (group: DirectMessageGroup) => {
+      const now = Date.now();
+      const detail = scopedDayDetail(group.startedAtMs, now, dayDetailFormat);
+      return {
+        key: localDayKey(group.startedAtMs),
+        label: dayDividerLabel(group.startedAtMs, now, dayFormat, {
+          today: text.today,
+          yesterday: text.yesterday,
+        }),
+        ...(detail === null ? {} : { detail }),
+      };
+    },
+    [dayDetailFormat, dayFormat, text.today, text.yesterday],
+  );
+
+  // Reading marks only while the window is visible; reaching the newest
+  // while hidden marks as soon as the window shows again.
+  const latest = useRef({ newestFirst, onVisibleIncoming });
+  latest.current = { newestFirst, onVisibleIncoming };
+  const reachedWhileHidden = useRef(false);
+  const markNewest = useCallback(() => {
+    const archiveSeq = highestIncomingArchiveSequence(latest.current.newestFirst);
+    if (archiveSeq !== null) latest.current.onVisibleIncoming(archiveSeq);
+  }, []);
+  const reachNewest = useCallback(() => {
+    if (document.visibilityState !== "visible") {
+      reachedWhileHidden.current = true;
       return;
     }
-    const scopeChanged = newMessageDelta.current.scopeKey !== scopeKey;
-    const transition = reconcileNewMessageDelta(
-      newMessageDelta.current,
-      scopeKey,
-      newestFirst,
-      nearBottom.current,
-    );
-    newMessageDelta.current = transition.state;
-    setUnseen(transition.state.unseenIncomingArchiveSeqs.length);
-    if (
-      scopeChanged ||
-      transition.baselineEstablished ||
-      transition.state.observedThroughSeq === null
-    ) {
-      timeline.scrollTop = timeline.scrollHeight;
-      nearBottom.current = true;
-    } else if (nearBottom.current && transition.archiveAdvanced) {
-      timeline.scrollTop = timeline.scrollHeight;
-    }
-  }, [chronological, newestFirst, scopeKey]);
-
+    reachedWhileHidden.current = false;
+    markNewest();
+  }, [markNewest]);
   useEffect(() => {
-    scheduleVisibleIncoming();
-    return () => {
-      if (visibilityFrame.current !== null) {
-        window.cancelAnimationFrame(visibilityFrame.current);
-        visibilityFrame.current = null;
-      }
+    const onVisibility = () => {
+      if (document.visibilityState !== "visible" || !reachedWhileHidden.current) return;
+      reachedWhileHidden.current = false;
+      markNewest();
     };
-  }, [chronological, scheduleVisibleIncoming]);
+    document.addEventListener("visibilitychange", onVisibility);
+    return () => document.removeEventListener("visibilitychange", onVisibility);
+  }, [markNewest]);
 
-  function handleScroll() {
-    const timeline = timelineRef.current;
-    if (timeline === null) return;
-    const isAtNewest =
-      timeline.scrollHeight - timeline.scrollTop - timeline.clientHeight <= 48;
-    nearBottom.current = isAtNewest;
-    if (isAtNewest) {
-      const transition = reconcileNewMessageDelta(
-        newMessageDelta.current,
-        scopeKey,
-        newestFirst,
-        true,
-      );
-      newMessageDelta.current = transition.state;
-      setUnseen(0);
+  const announce = useCallback(
+    (count: number) => text.newMessagesFrom(peer.name, count),
+    [peer.name, text],
+  );
+
+  return (
+    <HubTimeline
+      groups={groups}
+      groupKey={groupKey}
+      renderGroup={renderGroup}
+      head={<ConversationStart peer={peer} empty={newestFirst.length === 0} />}
+      hasOlder={nextBeforeSeq !== null}
+      olderStatus={olderStatus}
+      onLoadOlder={onLoadOlder}
+      onReachNewest={reachNewest}
+      jumpLabel={text.jumpToNew}
+      newDividerKey={groupKeyOf(groups, unreadKey)}
+      newDivider={{ label: text.newMessagesDivider, read: false }}
+      label={text.timelineLabel(peer.name)}
+      messageCount={messageCount}
+      messageKeys={messageKeys}
+      isOwn={isOwn}
+      dayOf={dayOf}
+      olderCopy={{
+        loading: text.loadingOlder,
+        failed: text.olderFailed(olderErrorCode ?? "message_history_failed"),
+        retry: text.retryOlder,
+      }}
+      announce={announce}
+    />
+  );
+}
+
+function groupKey(group: DirectMessageGroup): string {
+  return group.key;
+}
+
+function messageCount(group: DirectMessageGroup): number {
+  return group.messages.length;
+}
+
+function messageKeys(group: DirectMessageGroup): readonly string[] {
+  return group.messages.map(directMessageKey);
+}
+
+function isOwn(group: DirectMessageGroup): boolean {
+  return group.own;
+}
+
+/**
+ * The beginning of the conversation, once the oldest page is loaded: the
+ * person, and what this history is -- the copy this device holds.
+ */
+function ConversationStart({
+  peer,
+  empty,
+}: {
+  peer: { accountId: string; name: string };
+  empty: boolean;
+}) {
+  const { messages } = useI18n();
+  const text = messages.messages;
+  return (
+    <div data-scope="messages-start" data-part="root">
+      <HubAvatar seed={peer.accountId} name={peer.name} size="2xl" standalone={false} />
+      <p data-scope="messages-start" data-part="title" data-type="channel-title">
+        <span lang={userTextLang(peer.name)}>{peer.name}</span>
+      </p>
+      <p data-scope="messages-start" data-part="detail" data-type="caption">
+        {empty ? text.conversationStartEmpty : text.conversationStart}
+      </p>
+    </div>
+  );
+}
+
+interface DirectMessageRowProps {
+  accountId: string;
+  message: ConversationMessageSnapshot;
+  peerName: string;
+  timeLabel: string;
+  highlighted: boolean;
+  metaPlacement: "end" | "inline";
+  deliveryStore: DeliveryViewStore;
+  onDeliveryChanged(): void;
+}
+
+/**
+ * One direct message over `HubMessageRow`: plain text (or the invitation
+ * card), the tick on the reader's own messages, and the actions in the
+ * hover toolbar and the context menu -- Retry and Cancel while a delivery
+ * can still be acted on, Copy text on any message. Memoised: a refreshed
+ * projection re-renders only the rows whose tick changed.
+ */
+const DirectMessageRow = memo(function DirectMessageRow({
+  accountId,
+  message,
+  peerName,
+  timeLabel,
+  highlighted,
+  metaPlacement,
+  deliveryStore,
+  onDeliveryChanged,
+}: DirectMessageRowProps) {
+  const { messages } = useI18n();
+  const text = messages.messages;
+  const [menu, setMenu] = useState<{
+    position: ContextMenuPosition;
+    anchor: HTMLElement | null;
+  } | null>(null);
+  const deliveryId = message.deliveryId;
+  const delivery = useSyncExternalStore(
+    deliveryStore.subscribe,
+    () => deliveryStore.get(deliveryId),
+    () => deliveryStore.get(deliveryId),
+  );
+  const actions = useRef<DeliveryActions | null>(null);
+  const actionable = delivery?.actionable === true;
+  const own = message.direction === "outgoing";
+  const invite = useMemo(() => detectSpaceInviteLinkMessage(message.text), [message.text]);
+  const emojiOnly = useMemo(() => isEmojiOnlyMessage(message.text), [message.text]);
+  const time = useMemo(
+    () => ({ label: timeLabel, dateTime: new Date(message.createdAtMs).toISOString() }),
+    [message.createdAtMs, timeLabel],
+  );
+
+  const copyText = useCallback(() => {
+    void navigator.clipboard.writeText(message.text).then(
+      () => announceMessage(text.copied),
+      () => toast.show({ tone: "danger", title: text.copyFailed }),
+    );
+  }, [message.text, text]);
+
+  /** Built when the menu opens, from the actions the toolbar holds right then. */
+  function menuItems(): HubMenuEntry[] {
+    const items: HubMenuEntry[] = [];
+    if (message.text.trim().length > 0) {
+      items.push({ id: "copy", label: text.copyText, icon: <Copy aria-hidden="true" />, onSelect: copyText });
     }
-    scheduleVisibleIncoming();
+    const current = actions.current;
+    if (actionable && current !== null) {
+      items.push({
+        id: "retry",
+        label: text.retryDelivery,
+        icon: <RotateCcw aria-hidden="true" />,
+        disabled: current.busy,
+        onSelect: current.retry,
+      });
+      items.push({ kind: "separator", id: "danger" });
+      items.push({
+        id: "cancel",
+        label: text.cancelDelivery,
+        tone: "danger",
+        icon: <Ban aria-hidden="true" />,
+        disabled: current.busy,
+        onSelect: current.cancel,
+      });
+    }
+    return items;
+  }
+  const hasMenu = message.text.trim().length > 0 || actionable;
+
+  const content: MessageRowContent =
+    invite === null
+      ? { kind: "available", text: message.text }
+      : {
+          kind: "available",
+          text: null,
+          attachments: <SpaceInviteMessageCard accountId={accountId} invite={invite} />,
+        };
+
+  function openMenuFromPointer(event: MouseEvent<HTMLElement>) {
+    if (!hasMenu || hasTextSelection()) return;
+    event.preventDefault();
+    event.currentTarget.focus({ preventScroll: true });
+    setMenu({ position: { x: event.clientX, y: event.clientY }, anchor: null });
   }
 
-  async function loadOlder() {
-    const timeline = timelineRef.current;
-    if (timeline === null || olderStatus === "loading") return;
-    prependAnchor.current = {
-      height: timeline.scrollHeight,
-      top: timeline.scrollTop,
-    };
-    restoreBoundaryFocus.current =
-      document.activeElement === boundaryRef.current;
-    await onLoadOlder();
-  }
-
-  function jumpToNewest() {
-    const timeline = timelineRef.current;
-    if (timeline === null) return;
-    timeline.scrollTop = timeline.scrollHeight;
-    nearBottom.current = true;
-    newMessageDelta.current = reconcileNewMessageDelta(
-      newMessageDelta.current,
-      scopeKey,
-      newestFirst,
-      true,
-    ).state;
-    setUnseen(0);
+  function openMenuFromKeyboard(event: KeyboardEvent<HTMLElement>) {
+    if (!hasMenu) return;
+    if (event.key !== "ContextMenu" && !(event.shiftKey && event.key === "F10")) return;
+    if (event.target !== event.currentTarget) return;
+    event.preventDefault();
+    const rect = event.currentTarget.getBoundingClientRect();
+    setMenu({ position: { x: rect.left, y: rect.bottom }, anchor: event.currentTarget });
   }
 
   return (
-    <div className="message-timeline-shell">
-      <div
-        ref={timelineRef}
-        className="message-timeline"
-        onScroll={handleScroll}
-        aria-label={messages.messages.timeline}
-        tabIndex={-1}
-      >
-        {nextBeforeSeq !== null && (
-          <>
-            {olderErrorCode !== null && (
-              <p role="alert">
-                {messages.messages.olderFailed(olderErrorCode)}
-              </p>
-            )}
-            <button
-              ref={boundaryRef}
-              className="message-history-boundary"
-              type="button"
-              onClick={() => void loadOlder()}
-              disabled={olderStatus === "loading"}
-            >
-              {olderStatus === "loading" ? (
-                <>
-                  <HubSkeleton width="medium" />
-                  <span className="hub-visually-hidden">
-                    {messages.messages.loadingOlder}
-                  </span>
-                </>
-              ) : (
-                <>
-                  {olderStatus === "error" ? (
-                    <RotateCcw aria-hidden="true" size={15} />
-                  ) : (
-                    <ArrowUp aria-hidden="true" size={15} />
-                  )}
-                  {olderStatus === "error"
-                    ? messages.messages.retryOlder
-                    : messages.messages.loadOlder}
-                </>
-              )}
-            </button>
-          </>
-        )}
-        {chronological.length === 0 ? (
-          <p className="messages-empty">{messages.messages.emptyHistory}</p>
-        ) : (
-          <ol className="message-list">
-            {chronological.map((message, index) => {
-              const spaceInvite = detectSpaceInviteLinkMessage(message.text);
-              return (
-                <li
-                  key={`${message.deliveryId}:${message.archiveSeq}`}
-                  className={`message-row ${message.direction}`}
-                  data-message-group={messageGroupPosition(
-                    chronological,
-                    index,
-                  )}
-                >
-                  <article
-                    className="message-bubble"
-                    tabIndex={0}
-                    data-message-direction={message.direction}
-                    data-archive-seq={message.archiveSeq}
-                    data-delivery-id={message.deliveryId}
-                    data-emoji-only={
-                      isEmojiOnlyMessage(message.text) || undefined
-                    }
-                  >
-                    {spaceInvite !== null ? (
-                      <SpaceInviteMessageCard
-                        accountId={accountId}
-                        invite={spaceInvite}
-                      />
-                    ) : (
-                      <p>{message.text}</p>
-                    )}
-                    <time
-                      dateTime={new Date(message.createdAtMs).toISOString()}
-                      aria-label={messages.messages.sentAt(
-                        timeFormat.format(message.createdAtMs),
-                      )}
-                    >
-                      {timeFormat.format(message.createdAtMs)}
-                    </time>
-                    {message.direction === "outgoing" && (
-                      <DeliveryIndicator
-                        message={message}
-                        response={sendResponses[message.deliveryId]}
-                        activityItems={activityItems}
-                        onRetryRequested={onRetryRequested}
-                      />
-                    )}
-                  </article>
-                </li>
-              );
-            })}
-          </ol>
-        )}
-      </div>
-      {unseen > 0 && (
-        <button
-          className="message-jump"
-          type="button"
-          onClick={jumpToNewest}
-        >
-          {messages.messages.jumpToNew(unseen)}
-          <ArrowDown aria-hidden="true" size={15} />
-        </button>
+    <>
+      <HubMessageRow
+        messageKey={directMessageKey(message)}
+        content={content}
+        own={own}
+        time={time}
+        highlighted={highlighted}
+        metaPlacement={metaPlacement}
+        tick={delivery === undefined ? undefined : <DeliveryIndicator state={delivery.tick} />}
+        toolbar={
+          own && actionable ? (
+            <DeliveryToolbar
+              message={message}
+              peerName={peerName}
+              deliveryStore={deliveryStore}
+              actionsRef={actions}
+              onDeliveryChanged={onDeliveryChanged}
+            />
+          ) : undefined
+        }
+        aria-haspopup={hasMenu ? "menu" : undefined}
+        data-emoji-only={emojiOnly ? "" : undefined}
+        data-archive-seq={message.archiveSeq}
+        onContextMenu={openMenuFromPointer}
+        onKeyDown={openMenuFromKeyboard}
+      />
+      {menu !== null && (
+        <HubContextMenuLayer
+          label={text.messageActions}
+          items={menuItems()}
+          position={menu.position}
+          anchor={menu.anchor}
+          onClose={() => setMenu(null)}
+        />
       )}
-      {readThroughSeq !== null && (
-        <span className="hub-visually-hidden" aria-live="polite">
-          {messages.messages.readOnThisDevice(readThroughSeq)}
-        </span>
-      )}
-    </div>
+    </>
+  );
+});
+
+/** Retry and Cancel of an own message whose delivery can still be acted on (only such rows mount it). */
+function DeliveryToolbar({
+  message,
+  peerName,
+  deliveryStore,
+  actionsRef,
+  onDeliveryChanged,
+}: {
+  message: ConversationMessageSnapshot;
+  peerName: string;
+  deliveryStore: DeliveryViewStore;
+  actionsRef: MutableRefObject<DeliveryActions | null>;
+  onDeliveryChanged(): void;
+}) {
+  const { messages } = useI18n();
+  const text = messages.messages;
+  const deliveryId = message.deliveryId;
+  const isActionable = useCallback(
+    () => deliveryStore.get(deliveryId)?.actionable === true,
+    [deliveryId, deliveryStore],
+  );
+  const actions = useDeliveryActions(message, peerName, isActionable, onDeliveryChanged);
+  actionsRef.current = actions;
+  useEffect(
+    () => () => {
+      actionsRef.current = null;
+    },
+    [actionsRef],
+  );
+  const items: HubToolbarItem[] = [
+    {
+      id: "retry",
+      disabled: actions.busy,
+      content: (
+        <HubIconButton
+          label={text.retryDelivery}
+          size="sm"
+          icon={<RotateCcw aria-hidden="true" />}
+          aria-busy={actions.busy || undefined}
+          onClick={actions.retry}
+        />
+      ),
+    },
+    {
+      id: "cancel",
+      disabled: actions.busy,
+      content: (
+        <HubIconButton
+          label={text.cancelDelivery}
+          size="sm"
+          tone="danger"
+          icon={<Ban aria-hidden="true" />}
+          onClick={actions.cancel}
+        />
+      ),
+    },
+  ];
+  return <HubToolbar items={items} label={text.messageActions} />;
+}
+
+function hasTextSelection(): boolean {
+  const selection = window.getSelection();
+  return (
+    selection !== null &&
+    !selection.isCollapsed &&
+    selection.toString().trim().length > 0
   );
 }
 
@@ -355,17 +619,22 @@ function SpaceInviteMessageCard({
   const { messages } = useI18n();
   const navigate = useNavigate();
   return (
-    <div className="message-space-invite-card">
-      <Link2 aria-hidden="true" size={16} />
-      <div className="message-space-invite-copy">
-        <strong>{messages.messages.spaceInviteCardTitle}</strong>
-        <span>{messages.messages.spaceInviteCardKind(invite.kind)}</span>
-      </div>
+    <div data-scope="messages-invite" data-part="root">
+      <span data-scope="messages-invite" data-part="icon" aria-hidden="true">
+        <Link2 focusable={false} />
+      </span>
+      <span data-scope="messages-invite" data-part="copy">
+        <span data-scope="messages-invite" data-part="title" data-type="author">
+          {messages.messages.spaceInviteCardTitle}
+        </span>
+        <span data-scope="messages-invite" data-part="kind" data-type="caption">
+          {messages.messages.spaceInviteCardKind(invite.kind)}
+        </span>
+      </span>
       <HubButton
         type="button"
         variant="secondary"
-        size="compact"
-        className="message-space-invite-join"
+        size="sm"
         onClick={() => openScopedSpaceJoin(accountId, invite.link, navigate)}
       >
         {messages.scopedSpaces.join}

@@ -1,0 +1,131 @@
+import { Eraser, MoreHorizontal, Paintbrush } from "lucide-react";
+import { useRef, type Ref } from "react";
+
+import type { ContactSnapshot } from "../../bridge/backend";
+import { useI18n } from "../../i18n/I18nProvider";
+import { shortId } from "../../shared/format/shortId";
+import { userTextLang } from "../../shared/theme/userTextLang";
+import { HubAvatar } from "../../shared/ui/primitive/HubAvatar";
+import { HubIconButton } from "../../shared/ui/primitive/HubButton";
+import { HubMenu } from "../../shared/ui/primitive/HubMenu";
+import { useUtilityStore } from "../../state/utility/utilityStore";
+import { markConversationClearOpener } from "./ClearConversationModal";
+
+/**
+ * A direct conversation's stage header (design-system 10.9): the person --
+ * avatar, name and the status text of their profile (never presence) -- as
+ * the button that shows their profile in the context column, then
+ * Appearance, and More (clear this device's copy), sized and dressed as the
+ * channel header's tools (`channel-header` / `tool`). The visually hidden
+ * heading names the stage and takes focus when the conversation is opened
+ * from the keyboard.
+ */
+export function ConversationHeader({
+  accountId,
+  contact,
+  appearanceOpen,
+  onShowProfile,
+  onToggleAppearance,
+  headingRef,
+}: {
+  accountId: string;
+  contact: ContactSnapshot;
+  appearanceOpen: boolean;
+  onShowProfile(trigger: HTMLElement): void;
+  onToggleAppearance(trigger: HTMLElement): void;
+  headingRef: Ref<HTMLHeadingElement>;
+}) {
+  const { messages } = useI18n();
+  const text = messages.messages;
+  const openModal = useUtilityStore((state) => state.openModal);
+  const moreTool = useRef<HTMLSpanElement>(null);
+  const name = contact.profile?.displayName ?? shortId(contact.accountId);
+  const status = contact.profile?.status ?? null;
+
+  return (
+    <div data-scope="messages-header" data-part="root" data-view="classic">
+      <h1
+        ref={headingRef}
+        id="messages-heading"
+        tabIndex={-1}
+        data-stage-heading=""
+        className="hub-visually-hidden"
+      >
+        {text.conversationWith(name)}
+      </h1>
+      <button
+        type="button"
+        data-scope="messages-header"
+        data-part="person"
+        aria-label={text.openProfile(name)}
+        data-focus-origin="conversation-profile-trigger"
+        onClick={(event) => onShowProfile(event.currentTarget)}
+      >
+        <HubAvatar seed={contact.accountId} name={name} size="lg" standalone={false} />
+        <span data-scope="messages-header" data-part="person-copy">
+          <span
+            data-scope="messages-header"
+            data-part="title"
+            data-type="channel-title"
+            data-truncate=""
+            lang={userTextLang(name)}
+          >
+            {name}
+          </span>
+          {status !== null && status.length > 0 && (
+            <span
+              data-scope="messages-header"
+              data-part="subtitle"
+              data-type="caption"
+              data-truncate=""
+              dir="auto"
+            >
+              {status}
+            </span>
+          )}
+        </span>
+      </button>
+      <div data-scope="messages-header" data-part="actions">
+        <span data-scope="channel-header" data-part="tool">
+          <HubIconButton
+            size="md"
+            label={text.appearanceOpenClassic}
+            icon={<Paintbrush aria-hidden="true" />}
+            pressed={appearanceOpen}
+            data-focus-origin="messages-appearance-trigger"
+            onClick={(event) => onToggleAppearance(event.currentTarget)}
+          />
+        </span>
+        <span ref={moreTool} data-scope="channel-header" data-part="tool">
+          <HubMenu
+            label={text.conversationActions(name)}
+            items={[
+              {
+                id: "clear-conversation",
+                label: text.clearThisDeviceEllipsis,
+                tone: "danger",
+                icon: <Eraser aria-hidden="true" />,
+                onSelect: () => {
+                  markConversationClearOpener(
+                    moreTool.current?.querySelector("button") ?? null,
+                    contact.accountId,
+                  );
+                  openModal({
+                    kind: "clear-conversation",
+                    target: { accountId, peerAccountId: contact.accountId },
+                    origin: "conversation-clear-trigger",
+                  });
+                },
+              },
+            ]}
+            trigger={{
+              kind: "icon",
+              size: "default",
+              icon: <MoreHorizontal aria-hidden="true" />,
+            }}
+          />
+        </span>
+      </div>
+    </div>
+  );
+}

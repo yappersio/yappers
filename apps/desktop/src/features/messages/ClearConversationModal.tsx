@@ -1,5 +1,3 @@
-import { Eraser } from "lucide-react";
-import { BusyIcon } from "../../shared/ui/icons/HubIcons";
 import { useRef, useState } from "react";
 
 import {
@@ -7,16 +5,27 @@ import {
   commandErrorCode,
 } from "../../bridge/backend";
 import { useI18n } from "../../i18n/I18nProvider";
-import { useModalKeyboard } from "../../shared/hooks/useModalKeyboard";
 import { beginModalAsyncOperation } from "../../shared/utility/modalAsyncOperation";
 import { shortId } from "../../shared/format/shortId";
+import { typedTextMatches } from "../../shared/ui/overlay/confirmQueue";
+import { HubDialog } from "../../shared/ui/overlay/HubDialog";
 import { HubButton } from "../../shared/ui/primitive/HubButton";
-import { GovernanceModalFrame } from "../devices/GovernanceModalFrame";
+import { HubField } from "../../shared/ui/primitive/HubField";
+import { HubTextField } from "../../shared/ui/primitive/HubTextField";
 import {
   conversationKey,
   conversationStore,
 } from "./conversationStore";
 
+/**
+ * "Clear history on this device?" (design-system 10.9): an alert dialog in
+ * the confirmation service's shape -- Cancel first, the consequence as the
+ * description, the scope as details -- that waits for the confirm word to
+ * be typed, since the copy on this device cannot be brought back. The other
+ * person's copy and other devices are untouched, and the copy says so. A
+ * word that does not match says why once the reader has typed as many
+ * letters; the field stays focused (read-only) while the clear runs.
+ */
 export function ClearConversationModal({
   sessionId,
   accountId,
@@ -31,14 +40,19 @@ export function ClearConversationModal({
   onClose(): void;
 }) {
   const { messages } = useI18n();
+  const text = messages.messages;
+  const [typed, setTyped] = useState("");
   const [busy, setBusy] = useState(false);
   const [errorCode, setErrorCode] = useState<string | null>(null);
-  const dialog = useRef<HTMLElement>(null);
+  const fieldRef = useRef<HTMLInputElement | null>(null);
   const key = conversationKey(accountId, peerAccountId);
-  useModalKeyboard(dialog, onClose, busy);
+  const name = displayName ?? shortId(peerAccountId);
+  const typedOk = typedTextMatches(typed, text.clearConfirmWord);
+  const mismatch =
+    !typedOk && typed.length >= text.clearConfirmWord.length ? text.clearConfirmMismatch : null;
 
   async function confirm() {
-    if (busy) return;
+    if (busy || !typedOk) return;
     const operation = beginModalAsyncOperation(sessionId);
     if (operation === null) return;
     const generation = conversationStore.getState().beginClear(key);
@@ -65,42 +79,87 @@ export function ClearConversationModal({
   }
 
   return (
-    <GovernanceModalFrame
-      dialogRef={dialog}
+    <HubDialog
+      open
+      onClose={() => {
+        if (!busy) onClose();
+      }}
+      role="alertdialog"
+      size="sm"
       titleId="clear-conversation-title"
-      title={messages.messages.clearThisDeviceTitle}
-      subtitle={displayName ?? shortId(peerAccountId)}
+      title={text.clearThisDeviceTitle}
+      description={text.clearThisDeviceDetail(name)}
+      closeLabel={messages.common.close}
+      dismissLocked={busy}
       busy={busy}
-      initialFocusClose
-      onClose={onClose}
-    >
-      <div className="conversation-clear-confirmation">
-        <Eraser aria-hidden="true" size={25} />
-        <p>{messages.messages.clearThisDeviceDetail}</p>
-        <p>{messages.messages.clearThisDeviceBoundary}</p>
-        {errorCode !== null && (
-          <p className="form-error" role="alert">
-            {messages.messages.controlFailed(errorCode)}
+      initialFocus={fieldRef}
+      contentProps={{ "data-tone": "danger" }}
+      feedback={
+        errorCode === null ? null : (
+          <p data-scope="dialog" data-part="feedback-notice" data-tone="danger" role="alert">
+            {text.controlFailed(errorCode)}
           </p>
-        )}
-        <HubButton
-          type="button"
-          variant="danger"
-          busy={busy}
-          onClick={() => void confirm()}
-        >
-          {busy ? (
-            <BusyIcon
-              className="button-spinner"
-              aria-hidden="true"
-              size={17}
-            />
-          ) : (
-            <Eraser aria-hidden="true" size={17} />
-          )}
-          {messages.messages.confirmClearThisDevice}
-        </HubButton>
+        )
+      }
+      footer={
+        <>
+          <div data-scope="dialog" data-part="footer-secondary">
+            <HubButton
+              type="button"
+              variant="secondary"
+              disabled={busy}
+              data-least-destructive=""
+              onClick={onClose}
+            >
+              {messages.common.cancel}
+            </HubButton>
+          </div>
+          <HubButton
+            type="button"
+            variant="danger"
+            busy={busy}
+            disabled={!typedOk}
+            onClick={() => void confirm()}
+          >
+            {text.confirmClearThisDevice}
+          </HubButton>
+        </>
+      }
+    >
+      <div data-scope="confirm" data-part="details">
+        <p data-type="caption">{text.clearThisDeviceBoundary}</p>
       </div>
-    </GovernanceModalFrame>
+      <HubField
+        label={text.clearConfirmPrompt(text.clearConfirmWord)}
+        error={mismatch}
+        messageLines={2}
+      >
+        <HubTextField
+          ref={fieldRef}
+          value={typed}
+          readOnly={busy}
+          onChange={(event) => setTyped(event.target.value)}
+          onKeyDown={(event) => {
+            if (event.key === "Enter" && typedOk) {
+              event.preventDefault();
+              void confirm();
+            }
+          }}
+        />
+      </HubField>
+    </HubDialog>
   );
+}
+
+/**
+ * Marks the element that opened the clear dialog for this person, so the
+ * dialog returns focus to it (the Utility Layer looks for the exact target
+ * `conversation:<peer>` first): the header's More or the profile's Clear.
+ */
+export function markConversationClearOpener(opener: HTMLElement | null, peerAccountId: string) {
+  const target = `conversation:${peerAccountId}`;
+  for (const element of document.querySelectorAll<HTMLElement>("[data-focus-target]")) {
+    if (element.dataset.focusTarget === target) delete element.dataset.focusTarget;
+  }
+  if (opener !== null) opener.dataset.focusTarget = target;
 }

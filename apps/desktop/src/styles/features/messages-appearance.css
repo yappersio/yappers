@@ -1,454 +1,272 @@
-.messages-route-header {
-  display: flex;
-  align-items: center;
-  gap: var(--hub-space-4);
-  padding-bottom: var(--hub-space-5);
-  border-bottom: 1px solid var(--hub-border-quiet);
+/*
+ * Per-view appearance of Messages (design-system 10.9): the view's
+ * background (a colour or the imported picture), the reading plate over it
+ * (material, surface opacity, frame strength and tint, radius), and the
+ * appearance inspector in the context column. The picture's blur is always
+ * baked (ManagedBackgroundLayer); nothing here filters live. Imported into
+ * hub.features by styles/imports/p6.css.
+ */
+
+/* ------------------------------------------------------------------------------------------ */
+/* The view's appearance as variables. Every surface -- the classic view, a Canvas and each of */
+/* its panels -- carries its own resolved attributes and inline variables, and each derives    */
+/* its values from its own, so the nearest surface always wins.                                */
+
+[data-appearance-background] {
+  --messages-fill: transparent;
 }
 
-.messages-route-header h1 {
-  margin: 0;
-  font-size: var(--hub-type-page-size);
+[data-appearance-background="canvas"] {
+  --messages-fill: var(--hub-bg-window);
 }
 
-.messages-route-header p {
-  margin: var(--hub-space-2) 0 0;
-  color: var(--hub-text-secondary);
+[data-appearance-background="muted"] {
+  --messages-fill: var(--hub-surface-sunken);
 }
 
-.messages-route-header > div {
-  min-width: 0;
-  flex: 1;
+[data-appearance-background="accent"] {
+  --messages-fill: var(--messages-accent-fill, var(--hub-accent-soft));
 }
 
-.messages-conversation .messages-route-header {
-  min-height: var(--hub-control-large);
-  gap: var(--hub-space-3);
-  padding: var(--hub-space-2) var(--hub-space-1) var(--hub-space-3);
+/* Solid: the look's reading surface at the chosen opacity (never below the readability floor). */
+[data-appearance-material] {
+  --messages-plate: color-mix(in srgb, var(--hub-surface-reading-solid) var(--messages-surface-opacity-percent, 100%), transparent);
+  --messages-plate-rim: none;
 }
 
-.conversation-identity-trigger {
-  min-width: 0;
-  display: flex;
-  align-items: center;
-  gap: var(--hub-space-3);
-  padding: 0;
-  border: 0;
-  color: var(--hub-text-primary);
-  background: transparent;
-  cursor: pointer;
-  text-align: left;
-}
-
-.conversation-identity-trigger:hover strong {
-  text-decoration: underline;
-  text-underline-offset: var(--hub-space-1);
-}
-
-.conversation-heading-copy strong {
-  overflow: hidden;
-  font-family: var(--hub-font-heading);
-  font-size: var(--hub-type-panel-size);
-  line-height: var(--hub-type-panel-line);
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.conversation-heading-copy {
-  display: grid;
-  align-content: center;
-  gap: 0;
-}
-
-.conversation-contact-status {
-  overflow: hidden;
-  color: var(--hub-text-muted);
-  font-size: var(--hub-type-caption-size);
-  line-height: var(--hub-type-caption-line);
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.messages-appearance-inspector {
-  position: fixed;
-  z-index: var(--hub-layer-inspector);
-  top: 2vh;
-  right: 2vh;
-  bottom: 2vh;
-  width: min(
-    calc(var(--hub-layout-inspector-width) - var(--hub-space-12)),
-    calc(100vw - 4vh)
+/*
+ * Soft glass: the reading colour at most 80 % opaque (never under the 72 %
+ * floor), lit by the look's rim. Built from the solid colour token, never a
+ * look's paint (a gradient in Horizon).
+ */
+[data-appearance-material="soft-glass"] {
+  --messages-plate: color-mix(
+    in srgb,
+    var(--hub-surface-reading-solid) clamp(72%, var(--messages-surface-opacity-percent, 100%), 80%),
+    transparent
   );
-  display: grid;
-  grid-template-rows: auto minmax(0, 1fr) auto;
-  overflow: hidden;
-  border: 1px solid var(--hub-border-material);
-  border-radius: var(--hub-radius-panel);
-  background: var(--hub-material-floating-fill);
-  box-shadow: var(--hub-depth-inspector);
-  backdrop-filter: var(--hub-material-filter-floating);
+  --messages-plate-rim: var(--hub-rim);
 }
 
-.messages-appearance-inspector > header,
-.messages-appearance-inspector > footer {
+[data-appearance-frame-tint] {
+  --messages-frame-color: var(--hub-line-default);
+  --messages-frame: color-mix(in srgb, var(--messages-frame-color) var(--messages-frame-strength-percent, 35%), transparent);
+}
+
+[data-appearance-frame-tint="accent"] {
+  --messages-frame-color: var(--hub-accent);
+}
+
+[data-scope="messages-surface"][data-part="root"] {
+  background: var(--messages-fill);
+}
+
+/*
+ * The reading plate of the classic view: only over a background, so a plain
+ * view reads exactly like a Space's channel. Inset so the background frames it.
+ */
+[data-scope="messages-surface"][data-view="classic"]:not([data-appearance-background="none"]) {
+  padding: var(--hub-space-3);
+}
+
+[data-scope="messages-surface"][data-view="classic"]:not([data-appearance-background="none"])
+  > [data-scope="messages-conversation"] {
+  border-radius: var(--messages-plate-radius, var(--messages-panel-radius, var(--hub-radius-panel)));
+  background: var(--messages-plate);
+  outline: var(--hub-line-width) solid var(--messages-frame);
+  outline-offset: calc(-1 * var(--hub-line-width));
+  box-shadow: var(--messages-plate-rim);
+  clip-path: var(--messages-plate-clip, none);
+}
+
+/* A Canvas panel's plate: its own fill under its own plate, its own frame. */
+[data-scope="messages-canvas"][data-part="panel"]::before {
+  border-radius: var(--messages-plate-radius, var(--messages-panel-radius, var(--hub-radius-panel)));
+  background: linear-gradient(var(--messages-plate), var(--messages-plate)), var(--messages-fill);
+  outline: var(--hub-line-width) solid var(--messages-frame);
+  outline-offset: calc(-1 * var(--hub-line-width));
+  box-shadow: var(--messages-plate-rim);
+  clip-path: var(--messages-plate-clip, none);
+}
+
+[data-scope="messages-canvas"][data-part="panel"][data-focused]::before {
+  outline-color: var(--hub-line-accent);
+}
+
+/* ------------------------------------------------------------------------------------------ */
+/* The imported picture: baked blur levels crossfaded by opacity, a dim scrim above            */
+
+[data-scope="messages-background"][data-part="root"] {
+  position: absolute;
+  inset: 0;
+  z-index: var(--hub-layer-local-behind);
+  overflow: hidden;
+  border-radius: inherit;
+  pointer-events: none;
+}
+
+[data-scope="messages-background"][data-part="picture"] {
+  position: absolute;
+  inset: 0;
+  background-repeat: no-repeat;
+  background-size: var(--messages-background-size, cover);
+  background-position: var(--messages-background-position, var(--messages-background-position-committed, 50% 50%));
+}
+
+[data-scope="messages-background"][data-part="picture"][data-level="exact"] {
+  opacity: var(--messages-background-exact, 1);
+}
+
+[data-scope="messages-background"][data-part="picture"][data-level="0"] {
+  opacity: var(--messages-background-level-0, 0);
+}
+
+[data-scope="messages-background"][data-part="picture"][data-level="1"] {
+  opacity: var(--messages-background-level-1, 0);
+}
+
+[data-scope="messages-background"][data-part="picture"][data-level="2"] {
+  opacity: var(--messages-background-level-2, 0);
+}
+
+[data-scope="messages-background"][data-part="picture"][data-level="3"] {
+  opacity: var(--messages-background-level-3, 0);
+}
+
+[data-scope="messages-background"][data-part="scrim"] {
+  position: absolute;
+  inset: 0;
+  background: var(--hub-surface-reading-solid);
+  opacity: var(--messages-background-dim, var(--messages-background-dim-committed, 0.55));
+}
+
+[data-scope="messages-background"][data-part="root"][data-tint="dark"] [data-scope="messages-background"][data-part="scrim"] {
+  background: var(--hub-surface-scrim);
+}
+
+[data-scope="messages-background"][data-part="root"][data-tint="light"] [data-scope="messages-background"][data-part="scrim"] {
+  background: var(--hub-surface-raised);
+}
+
+[data-scope="messages-background"][data-part="unavailable"] {
+  position: absolute;
+  inset-block-start: var(--hub-space-3);
+  inset-inline: var(--hub-space-3);
+  z-index: var(--hub-layer-local-overlay);
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
-  gap: var(--hub-space-3);
-  padding: var(--hub-space-3) var(--hub-space-4);
-  border-bottom: 1px solid var(--hub-border-quiet);
+  gap: var(--hub-space-2) var(--hub-space-3);
+  padding: var(--hub-space-2) var(--hub-space-2) var(--hub-space-2) var(--hub-space-3);
+  border-radius: var(--hub-radius-lg);
+  background: var(--hub-surface-raised);
+  outline: var(--hub-line-width) solid var(--hub-line-subtle);
+  outline-offset: calc(-1 * var(--hub-line-width));
+  box-shadow: var(--hub-shadow-raised);
+  color: var(--hub-text-secondary);
 }
 
-.messages-appearance-inspector > header h2,
-.messages-appearance-inspector > header p,
-.messages-appearance-inspector > header span {
+/* ------------------------------------------------------------------------------------------ */
+/* The appearance inspector (context column)                                                   */
+
+/*
+ * The inspector scrolls with the context column (one scroller, so the wheel
+ * chains from any control); its footer stays pinned to the column's foot.
+ */
+[data-scope="messages-appearance"][data-part="root"] {
+  display: grid;
+  grid-template-rows: auto auto auto;
+  min-width: 0;
+}
+
+[data-scope="messages-appearance"][data-part="header"] {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: var(--hub-space-2);
+  padding: var(--hub-space-4) var(--hub-space-3) var(--hub-space-2) var(--hub-space-4);
+}
+
+[data-scope="messages-appearance"][data-part="heading"] {
+  display: grid;
+  gap: var(--hub-space-1);
+  min-width: 0;
+}
+
+[data-scope="messages-appearance"][data-part="title"] {
   margin: 0;
+  color: var(--hub-text-primary);
 }
 
-.messages-appearance-inspector > header h2 {
-  font: 700 var(--hub-type-panel-size) / var(--hub-type-panel-line)
-    var(--hub-font-heading);
+[data-scope="messages-appearance"][data-part="target"] {
+  overflow: hidden;
+  color: var(--hub-text-tertiary);
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
-.messages-appearance-inspector > header span,
-.messages-appearance-inspector > header p {
-  color: var(--hub-text-muted);
-  font-size: var(--hub-type-caption-size);
-}
-
-.messages-appearance-inspector > footer {
-  flex-wrap: wrap;
-  justify-content: start;
-  border-top: 1px solid var(--hub-border-quiet);
-  border-bottom: 0;
-}
-
-.messages-appearance-controls {
-  min-height: 0;
+[data-scope="messages-appearance"][data-part="body"] {
   display: grid;
   align-content: start;
-  gap: var(--hub-space-4);
-  padding: var(--hub-space-4);
-  overflow: auto;
+  gap: var(--hub-space-6);
+  min-height: 0;
+  padding: var(--hub-space-2) var(--hub-space-4) var(--hub-space-5);
 }
 
-.messages-appearance-controls label {
+[data-scope="messages-appearance"][data-part="group"] {
   display: grid;
-  gap: var(--hub-space-2);
-  color: var(--hub-text-secondary);
-  font-size: var(--hub-type-caption-size);
+  gap: var(--hub-space-3);
+  min-width: 0;
 }
 
-.messages-appearance-controls select,
-.messages-appearance-controls input {
-  width: 100%;
+[data-scope="messages-appearance"][data-part="group-label"] {
+  margin: 0;
+  color: var(--hub-text-tertiary);
 }
 
-.messages-appearance-select {
-  position: relative;
+[data-scope="messages-appearance"][data-part="import"] {
   display: grid;
-  align-items: center;
+  justify-items: start;
+  gap: var(--hub-space-1-5);
 }
 
-.messages-appearance-select select {
-  min-height: var(--hub-control-default);
-  padding: 0 var(--hub-control-default) 0 var(--hub-space-3);
-  appearance: none;
-  border: 1px solid var(--hub-material-interactive-border);
-  border-radius: var(--hub-radius-control);
-  color: var(--hub-text-primary);
-  background: var(--hub-material-interactive-fill);
-  font: inherit;
-  box-shadow: var(--hub-depth-control);
+[data-scope="messages-appearance"][data-part="import-note"] {
+  margin: 0;
+  color: var(--hub-text-tertiary);
 }
 
-.messages-appearance-select > svg {
-  position: absolute;
-  right: var(--hub-space-3);
-  color: var(--hub-text-muted);
-  pointer-events: none;
+[data-scope="messages-appearance"][data-part="import-note"][data-tone="danger"] {
+  color: var(--hub-danger-ink);
 }
 
-.messages-appearance-controls input[type="range"] {
-  height: var(--hub-space-5);
-  appearance: none;
-  border: 0;
-  background: transparent;
-  cursor: pointer;
+/*
+ * Below the docking width the context column is the shell's overlay sheet,
+ * which shows the column's title and its own close: the inspector's and the
+ * profile's headers would repeat them.
+ */
+#hub-shell-context-overlay [data-scope="messages-appearance"][data-part="title"],
+#hub-shell-context-overlay [data-scope="messages-appearance"][data-part="header"] [data-scope="icon-button"],
+#hub-shell-context-overlay [data-scope="messages-profile"][data-part="header"] {
+  display: none;
 }
 
-.messages-appearance-controls input[type="range"]::-webkit-slider-runnable-track {
-  height: var(--hub-space-2);
-  border: 1px solid var(--hub-border-interactive);
-  border-radius: var(--hub-radius-capsule);
-  background: var(--hub-surface-interactive);
+#hub-shell-context-overlay [data-scope="messages-appearance"][data-part="header"] {
+  padding-block-start: 0;
 }
 
-.messages-appearance-controls input[type="range"]::-webkit-slider-thumb {
-  width: var(--hub-space-5);
-  height: var(--hub-space-5);
-  margin-top: calc(var(--hub-space-2) * -0.75);
-  appearance: none;
-  border: 1px solid var(--hub-border-focus);
-  border-radius: var(--hub-radius-capsule);
-  background: var(--hub-accent-primary);
-  box-shadow: var(--hub-depth-control);
+#hub-shell-context-overlay [data-scope="messages-profile"][data-part="root"] {
+  padding-block-start: var(--hub-space-2);
 }
 
-.messages-appearance-controls output {
-  color: var(--hub-legacy-text-accent);
-  font-variant-numeric: tabular-nums;
-}
-
-.messages-background-import {
-  position: relative;
-  padding: var(--hub-space-3);
-  border: 1px dashed var(--hub-border-interactive);
-  border-radius: var(--hub-radius-control);
-  background: var(--hub-material-interactive-fill);
-  cursor: pointer;
-}
-
-.messages-background-file-input {
-  width: var(--hub-focus-width) !important;
-  height: var(--hub-focus-width);
-  position: absolute;
-  opacity: 0;
-  pointer-events: none;
-}
-
-.messages-background-import:focus-within {
-  border-color: var(--hub-border-focus);
-  box-shadow: var(--hub-depth-focus-inset);
-}
-
-.messages-background-import > span:last-child {
-  display: inline-flex;
-  align-items: center;
-  gap: var(--hub-space-2);
-}
-
-.messages-route {
-  position: relative;
-}
-
-.messages-route,
-.canvas-panel-host {
-  overflow: hidden;
-}
-
-.messages-route
-  > :not(
-    .messages-managed-background,
-    .messages-managed-background-fallback,
-    .hub-visually-hidden
-  ),
-.canvas-panel-host
-  > :not(.messages-managed-background, .messages-managed-background-fallback) {
-  position: relative;
+[data-scope="messages-appearance"][data-part="footer"] {
+  position: sticky;
+  inset-block-end: 0;
   z-index: var(--hub-layer-local-raised);
-}
-
-.messages-managed-background,
-.messages-managed-background-fallback {
-  position: absolute;
-  z-index: var(--hub-layer-local-base);
-  inset: 0;
-}
-
-.messages-managed-background {
-  background-repeat: no-repeat;
-  filter: blur(var(--messages-background-blur, 0));
-  transform: scale(1.02);
-  pointer-events: none;
-}
-
-.messages-managed-background > span {
-  position: absolute;
-  inset: 0;
-  opacity: var(--messages-background-dim, 0.25);
-  background: var(--hub-material-solid-fill);
-}
-
-.messages-managed-background[data-background-tint="light"] > span {
-  background: var(--hub-surface-canvas);
-}
-
-.messages-managed-background[data-background-tint="none"] > span {
-  background: var(--hub-surface-content);
-}
-
-.messages-managed-background-fallback {
-  z-index: var(--hub-layer-sticky);
   display: flex;
-  align-items: start;
+  flex-wrap: wrap;
   gap: var(--hub-space-2);
-  padding: var(--hub-space-3);
-  color: var(--hub-text-secondary);
-  background: var(--hub-surface-content-muted);
-}
-
-.messages-route[data-appearance-background="canvas"],
-.canvas-panel-host[data-appearance-background="canvas"] {
-  background: var(--hub-surface-canvas);
-}
-
-.messages-route[data-appearance-background="muted"],
-.canvas-panel-host[data-appearance-background="muted"] {
-  background: var(--hub-surface-content-muted);
-}
-
-.messages-route[data-appearance-background="accent"],
-.canvas-panel-host[data-appearance-background="accent"] {
-  background: var(--hub-surface-accent-muted);
-}
-
-.messages-conversation[data-appearance-material="solid"]
-  > .conversation-panel,
-.canvas-panel-host[data-appearance-material="solid"] > .conversation-panel {
-  background: color-mix(
-    in srgb,
-    var(--hub-surface-content)
-      var(--messages-surface-opacity-percent, 100%),
-    transparent
-  );
-}
-
-.messages-conversation[data-appearance-material="soft-glass"]
-  > .conversation-panel,
-.canvas-panel-host[data-appearance-material="soft-glass"]
-  > .conversation-panel {
-  background: color-mix(
-    in srgb,
-    var(--hub-material-soft-fill)
-      var(--messages-surface-opacity-percent, 100%),
-    transparent
-  );
-  backdrop-filter: var(--hub-material-filter-soft);
-}
-
-.canvas-panel-host {
-  border-radius: var(--messages-panel-radius, var(--hub-radius-panel));
-}
-
-.canvas-panel-host > header {
-  border-radius:
-    var(--messages-panel-radius, var(--hub-radius-panel))
-    var(--messages-panel-radius, var(--hub-radius-panel)) 0 0;
-}
-
-.canvas-panel-host > .conversation-panel,
-.canvas-panel-host > .message-history-loading,
-.canvas-panel-host > .message-history-error {
-  border-radius:
-    0 0 var(--messages-panel-radius, var(--hub-radius-panel))
-    var(--messages-panel-radius, var(--hub-radius-panel));
-}
-
-.messages-conversation > .conversation-panel {
-  border-radius: var(--messages-panel-radius, var(--hub-radius-panel));
-}
-
-.messages-conversation[data-appearance-frame-tint="neutral"]
-  > .conversation-panel,
-.canvas-panel-host[data-appearance-frame-tint="neutral"] {
-  border-color: color-mix(
-    in srgb,
-    var(--hub-border-material)
-      var(--messages-frame-strength-percent, 100%),
-    transparent
-  );
-}
-
-.messages-conversation[data-appearance-frame-tint="accent"]
-  > .conversation-panel,
-.canvas-panel-host[data-appearance-frame-tint="accent"] {
-  border-color: color-mix(
-    in srgb,
-    var(--hub-border-focus)
-      var(--messages-frame-strength-percent, 100%),
-    transparent
-  );
-}
-
-.messages-conversation[data-appearance-incoming] .message-bubble,
-.canvas-panel-host[data-appearance-incoming] .message-bubble {
-  border-radius: var(--messages-bubble-radius, var(--hub-radius-row));
-}
-
-.messages-conversation[data-appearance-incoming="neutral"]
-  .message-row.incoming
-  .message-bubble,
-.canvas-panel-host[data-appearance-incoming="neutral"]
-  .message-row.incoming
-  .message-bubble,
-.messages-conversation[data-appearance-outgoing="neutral"]
-  .message-row.outgoing
-  .message-bubble,
-.canvas-panel-host[data-appearance-outgoing="neutral"]
-  .message-row.outgoing
-  .message-bubble {
-  background: var(--hub-surface-content-muted);
-}
-
-.messages-conversation[data-appearance-incoming="soft"]
-  .message-row.incoming
-  .message-bubble,
-.canvas-panel-host[data-appearance-incoming="soft"]
-  .message-row.incoming
-  .message-bubble,
-.messages-conversation[data-appearance-outgoing="soft"]
-  .message-row.outgoing
-  .message-bubble,
-.canvas-panel-host[data-appearance-outgoing="soft"]
-  .message-row.outgoing
-  .message-bubble {
-  background: var(--hub-material-soft-fill);
-}
-
-.messages-conversation[data-appearance-incoming="accent"]
-  .message-row.incoming
-  .message-bubble,
-.canvas-panel-host[data-appearance-incoming="accent"]
-  .message-row.incoming
-  .message-bubble,
-.messages-conversation[data-appearance-outgoing="accent"]
-  .message-row.outgoing
-  .message-bubble,
-.canvas-panel-host[data-appearance-outgoing="accent"]
-  .message-row.outgoing
-  .message-bubble {
-  background: var(--hub-surface-accent-muted);
-}
-
-@media (prefers-reduced-transparency: reduce) {
-  .messages-conversation[data-appearance-material="soft-glass"]
-    > .conversation-panel,
-  .canvas-panel-host[data-appearance-material="soft-glass"]
-    > .conversation-panel {
-    background: var(--hub-material-reduced-fill);
-    backdrop-filter: none;
-  }
-
-  .messages-managed-background {
-    filter: none;
-  }
-
-  .messages-managed-background > span {
-    opacity: 1;
-  }
-}
-
-@media (forced-colors: active) {
-  .messages-managed-background {
-    display: none;
-  }
-
-  .messages-appearance-inspector,
-  .messages-conversation > .conversation-panel,
-  .canvas-panel-host {
-    forced-color-adjust: auto;
-    border-color: CanvasText;
-    background: Canvas;
-  }
+  padding: var(--hub-space-3) var(--hub-space-4);
+  border-block-start: var(--hub-line-width) solid var(--hub-line-subtle);
+  background: var(--hub-surface-aside-solid);
 }

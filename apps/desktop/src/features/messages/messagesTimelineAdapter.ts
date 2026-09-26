@@ -1,0 +1,236 @@
+// The direct-message timeline's adapter (design-system 6.46, 10.9): turns a
+// conversation's history (newest first, as the conversation store holds it)
+// into the groups `HubTimeline` renders, with the same rules as Spaces --
+// one author, five minutes, one calendar day -- and the "New messages"
+// divider pinned to the first message that was unread when the view opened.
+// Pure; `MessageTimeline` applies it.
+
+import type {
+  ActivityItemSnapshot,
+  ConversationMessageSnapshot,
+  PacketDeliveryResponse,
+} from "../../bridge/backend";
+import {
+  directDeliveryTick,
+  tickOffersRetry,
+  type DeliveryTickState,
+} from "../../shared/ui/composite/deliveryTickModel";
+import {
+  groupMessages,
+  localDayKey,
+} from "../../shared/ui/composite/messageGrouping";
+import { projectMessageDelivery } from "./deliveryProjector";
+import {
+  chronologicalMessages,
+  compareDecimalStrings,
+} from "./messagesModel";
+
+export interface DirectMessageGroup {
+  /** The first message's key. */
+  key: string;
+  /** The reader's own messages. */
+  own: boolean;
+  startedAtMs: number;
+  messages: ConversationMessageSnapshot[];
+}
+
+/** A message's stable key: its delivery id, which never changes once the message exists. */
+export function directMessageKey(message: ConversationMessageSnapshot): string {
+  return message.deliveryId;
+}
+
+/**
+ * The oldest incoming message the reader had not read, or null. Taken once
+ * when a conversation opens, so the divider stays put for the visit while
+ * the view marks messages read.
+ */
+export function firstUnreadKey(
+  newestFirst: readonly ConversationMessageSnapshot[],
+  readThroughSeq: string | null,
+): string | null {
+  let oldest: ConversationMessageSnapshot | null = null;
+  for (const message of newestFirst) {
+    if (message.direction !== "incoming") continue;
+    if (
+      readThroughSeq !== null &&
+      compareDecimalStrings(message.archiveSeq, readThroughSeq) <= 0
+    ) {
+      continue;
+    }
+    if (
+      oldest === null ||
+      compareDecimalStrings(message.archiveSeq, oldest.archiveSeq) < 0
+    ) {
+      oldest = message;
+    }
+  }
+  return oldest === null ? null : directMessageKey(oldest);
+}
+
+/**
+ * Groups a conversation (newest first) oldest first. The first unread
+ * message always opens a group, so the divider sits between two groups.
+ */
+export function groupDirectMessages(
+  newestFirst: readonly ConversationMessageSnapshot[],
+  unreadKey: string | null,
+  dayOf: (timeMs: number) => string = localDayKey,
+): DirectMessageGroup[] {
+  return groupMessages(chronologicalMessages(newestFirst), {
+    keyOf: directMessageKey,
+    authorOf: (message) => message.direction,
+    timeOf: (message) => message.createdAtMs,
+    dayOf,
+    breakBefore: (message) =>
+      unreadKey !== null && directMessageKey(message) === unreadKey,
+  }).map((group) => ({
+    key: group.key,
+    own: group.author === "outgoing",
+    startedAtMs: group.startedAtMs,
+    messages: group.messages,
+  }));
+}
+
+function sameMessage(
+  left: ConversationMessageSnapshot,
+  right: ConversationMessageSnapshot,
+): boolean {
+  return (
+    left === right ||
+    (left.deliveryId === right.deliveryId &&
+      left.archiveSeq === right.archiveSeq &&
+      left.text === right.text &&
+      left.createdAtMs === right.createdAtMs)
+  );
+}
+
+/**
+ * Keeps the previous object of every group whose messages did not change,
+ * so the timeline's memoised items skip it when a page lands or a refresh
+ * rebuilds the history.
+ */
+export function stabilizeGroups(
+  previous: readonly DirectMessageGroup[],
+  next: DirectMessageGroup[],
+): DirectMessageGroup[] {
+  if (previous.length === 0) return next;
+  const byKey = new Map(previous.map((group) => [group.key, group]));
+  return next.map((group) => {
+    const before = byKey.get(group.key);
+    if (
+      before === undefined ||
+      before.own !== group.own ||
+      before.messages.length !== group.messages.length ||
+      !before.messages.every((message, index) => sameMessage(message, group.messages[index]))
+    ) {
+      return group;
+    }
+    return before;
+  });
+}
+
+/** The group a message key belongs to, or null. */
+export function groupKeyOf(
+  groups: readonly DirectMessageGroup[],
+  messageKey: string | null,
+): string | null {
+  if (messageKey === null) return null;
+  for (const group of groups) {
+    if (group.messages.some((message) => directMessageKey(message) === messageKey)) {
+      return group.key;
+    }
+  }
+  return null;
+}
+
+/** The day divider's date format: weekday, day and month. */
+export function dayDividerFormat(localeTag: string): Intl.DateTimeFormat {
+  return new Intl.DateTimeFormat(localeTag, {
+    weekday: "long",
+    day: "numeric",
+    month: "long",
+  });
+}
+
+/** What the day divider says: today, yesterday, or the weekday and date. */
+export function dayDividerLabel(
+  timeMs: number,
+  nowMs: number,
+  format: Intl.DateTimeFormat,
+  copy: { today: string; yesterday: string },
+): string {
+  const day = localDayKey(timeMs);
+  if (day === localDayKey(nowMs)) return copy.today;
+  const yesterday = new Date(nowMs);
+  yesterday.setDate(yesterday.getDate() - 1);
+  if (day === localDayKey(yesterday.getTime())) return copy.yesterday;
+  return format.format(timeMs);
+}
+
+/** A message time as the concept mockups show it, the same as in Spaces: 24-hour "18:02" in every locale. */
+export function messageTimeFormat(localeTag: string): Intl.DateTimeFormat {
+  return new Intl.DateTimeFormat(localeTag, {
+    hour: "2-digit",
+    minute: "2-digit",
+    hourCycle: "h23",
+  });
+}
+
+/** One own message's delivery, as the row shows it: the tick and the actions it offers. */
+export interface DirectDeliveryView {
+  tick: DeliveryTickState;
+  /** Retry and Cancel are offered (the projection's own eligibility). */
+  actionable: boolean;
+}
+
+/** The outgoing Activity entries of a conversation, by delivery id and by packet id, indexed once. */
+export type ActivityIndex = ReadonlyMap<string, ActivityItemSnapshot>;
+
+export function indexActivity(items: readonly ActivityItemSnapshot[]): ActivityIndex {
+  const index = new Map<string, ActivityItemSnapshot>();
+  for (const item of items) {
+    if (item.direction !== "outgoing" || item.packetKind !== "generic") continue;
+    index.set(`d:${item.peerAccountId}:${item.deliveryId}`, item);
+    index.set(`p:${item.peerAccountId}:${item.packetId}`, item);
+  }
+  return index;
+}
+
+/**
+ * The tick of an own message from the delivery projection (design-system
+ * 6.48): "delivered" only with a verified receipt, "sent" when the packet
+ * left this device without one, never "read". Another person's message,
+ * and an own message the projection knows nothing about, show no tick.
+ */
+export function directDeliveryView(
+  message: ConversationMessageSnapshot,
+  response: PacketDeliveryResponse | undefined,
+  activity: ActivityIndex,
+): DirectDeliveryView | null {
+  if (message.direction !== "outgoing") return null;
+  const match =
+    activity.get(`d:${message.peerAccountId}:${message.deliveryId}`) ??
+    activity.get(`p:${message.peerAccountId}:${message.packetId}`);
+  const projection = projectMessageDelivery(message, response, match === undefined ? [] : [match]);
+  if (projection.kind === "sent") return { tick: "sent", actionable: false };
+  const tick = directDeliveryTick(projection.kind);
+  if (tick === null) return null;
+  return {
+    tick,
+    actionable: tickOffersRetry(tick, projection.retryEligible),
+  };
+}
+
+/** Every own message's delivery view, by delivery id (one pass over the history). */
+export function directDeliveryViews(
+  newestFirst: readonly ConversationMessageSnapshot[],
+  responses: Readonly<Record<string, PacketDeliveryResponse>>,
+  activity: ActivityIndex,
+): ReadonlyMap<string, DirectDeliveryView> {
+  const views = new Map<string, DirectDeliveryView>();
+  for (const message of newestFirst) {
+    const view = directDeliveryView(message, responses[message.deliveryId], activity);
+    if (view !== null) views.set(message.deliveryId, view);
+  }
+  return views;
+}

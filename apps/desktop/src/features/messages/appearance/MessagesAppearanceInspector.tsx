@@ -1,9 +1,11 @@
-import { ChevronDown, ImagePlus, RotateCcw, Undo2 } from "lucide-react";
-import { BusyIcon, CloseIcon } from "../../../shared/ui/icons/HubIcons";
-import { useEffect, useRef, useState } from "react";
+import { ImagePlus, RotateCcw, Undo2, X } from "lucide-react";
+import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 
 import { useI18n } from "../../../i18n/I18nProvider";
+import { HubSelect } from "../../../shared/ui/overlay/HubSelect";
 import { HubButton, HubIconButton } from "../../../shared/ui/primitive/HubButton";
+import { HubFileTrigger } from "../../../shared/ui/primitive/HubFileTrigger";
+import { HubSlider } from "../../../shared/ui/primitive/HubSlider";
 import {
   createDefaultAppearance,
   sameAppearanceLayer,
@@ -22,7 +24,13 @@ import {
   useUiLayoutStore,
   type UiLayoutRetryToken,
 } from "../../../state/layout/uiLayoutStore";
-import { utilityStore } from "../../../state/utility/utilityStore";
+import {
+  beginAppearancePreview,
+  endAppearancePreview,
+  previewAppearanceLive,
+  settleAppearancePreview,
+} from "./appearancePresentation";
+import { applyReadabilityGuard } from "./appearanceResolver";
 import {
   appearanceOverridesBetween,
   readAppearanceLayer,
@@ -34,6 +42,35 @@ import {
 } from "./managedBackgroundAssets";
 import { settleManagedBackgroundImport } from "./managedBackgroundImportHandoff";
 import { managedBackgroundLifecycle } from "./managedBackgroundLifecycle";
+
+// ---------------------------------------------------------------------------
+// Sessions. The Messages route opens the inspector in its context column
+// (design-system 9.6) and gives each opening a session id; the inspector
+// registers it while mounted, and every asynchronous step checks it still
+// owns that session for that target before it touches the layout.
+
+let nextSessionId = -1;
+
+/**
+ * A new inspector session id. Negative, so it can never collide with the
+ * Utility Layer's positive ids in the managed-background lifecycle, which
+ * keys protections by session.
+ */
+export function allocateAppearanceSessionId(): number {
+  const id = nextSessionId;
+  nextSessionId -= 1;
+  return id;
+}
+
+const openSessions = new Map<number, MessagesAppearanceTarget>();
+
+function ownsAppearanceSession(
+  sessionId: number,
+  target: MessagesAppearanceTarget,
+): boolean {
+  const open = openSessions.get(sessionId);
+  return open !== undefined && sameMessagesAppearanceTarget(open, target);
+}
 
 interface UndoEntry {
   target: MessagesAppearanceTarget;
@@ -55,6 +92,17 @@ type ImportState =
   | { status: "idle" | "importing" | "ready" }
   | { status: "error"; error: ManagedBackgroundImportError };
 
+/**
+ * The appearance inspector (design-system 10.9), the context column's
+ * content while it is open: Selects, Sliders with formatted values and the
+ * background import. Sliders preview live through CSS variables, batched to
+ * one frame, and commit on release (P-08); selects commit at once; each
+ * commit ends the preview, so the view shows what is stored. The Surface
+ * opacity and Dim sliders start at the readability floor (nothing below it
+ * would show). Blur commits wait for a short pause, so a run of key presses
+ * bakes once. Undo restores the layer before the last commit; a panel can
+ * reset to its Canvas or push its look to the whole Canvas.
+ */
 export function MessagesAppearanceInspector({
   document,
   sessionId,
@@ -66,15 +114,13 @@ export function MessagesAppearanceInspector({
   target: MessagesAppearanceTarget;
   onClose(): void;
 }) {
-  const { messages } = useI18n();
-  const commitAppearance = useUiLayoutStore(
-    (state) => state.commitAppearance,
-  );
+  const { localeTag, messages } = useI18n();
+  const text = messages.messages;
+  const commitAppearance = useUiLayoutStore((state) => state.commitAppearance);
   const resolved =
     resolveAppearanceTarget(document, target) ?? createDefaultAppearance();
   const [draft, setDraft] = useState<AppearanceConfig>(resolved);
   const draftRef = useRef(draft);
-  const generation = useRef(0);
   const [undoEntry, setUndoEntry] = useState<UndoEntry | null>(null);
   const undoRef = useRef<UndoEntry | null>(null);
   const pendingIntent = useRef<PendingAppearanceIntent | null>(null);
@@ -83,21 +129,36 @@ export function MessagesAppearanceInspector({
   });
   const [imageImportOpening, setImageImportOpening] = useState(true);
   const importGeneration = useRef(0);
+  const blurCommit = useRef<number | null>(null);
   const targetKey = appearanceTargetKey(target);
+  const imageAssetId =
+    draft.background.kind === "managed-image" ? draft.background.assetId : null;
+  const formats = useMemo(() => {
+    const percent = new Intl.NumberFormat(localeTag, {
+      style: "percent",
+      maximumFractionDigits: 0,
+    });
+    const whole = new Intl.NumberFormat(localeTag, { maximumFractionDigits: 0 });
+    return {
+      percent: (value: number) => percent.format(value),
+      pixels: (value: number) => text.pixels(whole.format(value)),
+    };
+  }, [localeTag, text]);
 
   useEffect(() => {
     let active = true;
+    openSessions.set(sessionId, target);
     const next =
       resolveAppearanceTarget(document, target) ?? createDefaultAppearance();
     draftRef.current = next;
     setDraft(next);
-    generation.current = 0;
     undoRef.current = null;
     setUndoEntry(null);
     pendingIntent.current = null;
     setImportState({ status: "idle" });
     setImageImportOpening(true);
     importGeneration.current += 1;
+    beginAppearancePreview(target);
     void managedBackgroundLifecycle
       .openSession(
         { accountId: target.accountId, sessionId },
@@ -112,17 +173,31 @@ export function MessagesAppearanceInspector({
       });
     return () => {
       active = false;
-      utilityStore.getState().clearAppearancePreview(sessionId);
+      // A Blur value still waiting for its pause is committed before the session ends.
+      if (blurCommit.current !== null) {
+        window.clearTimeout(blurCommit.current);
+        blurCommit.current = null;
+        void commit(draftRef.current);
+      }
+      openSessions.delete(sessionId);
+      endAppearancePreview(target);
       void managedBackgroundLifecycle.closeSession({
         accountId: target.accountId,
         sessionId,
       });
     };
+    // The session is the (session, target) pair; `document` is read once per session.
   }, [sessionId, targetKey]);
 
   useEffect(() => {
     if (readAppearanceLayer(document, target) === null) onClose();
   }, [document, onClose, target, targetKey]);
+
+  // A background image that arrives while the inspector is open (an import):
+  // the Blur levels bake as soon as the surface shows it.
+  useEffect(() => {
+    if (imageAssetId !== null) beginAppearancePreview(target);
+  }, [imageAssetId, targetKey]);
 
   useEffect(() => {
     const pending = pendingIntent.current;
@@ -154,17 +229,12 @@ export function MessagesAppearanceInspector({
     );
   }
 
+  /** Takes `next` as the draft and shows it on the view (no render of the view). */
   function preview(next: AppearanceConfig): boolean {
     if (!publishSessionProtection(next)) return false;
     draftRef.current = next;
     setDraft(next);
-    generation.current += 1;
-    utilityStore.getState().previewAppearance({
-      ownerSessionId: sessionId,
-      generation: generation.current,
-      target,
-      appearance: next,
-    });
+    previewAppearanceLive(target, next);
     return true;
   }
 
@@ -175,15 +245,17 @@ export function MessagesAppearanceInspector({
     if (!ownsAppearanceSession(sessionId, target)) return false;
     const current = readAppearanceLayer(document, target);
     if (current === null) return false;
-    return persistIntent({
+    const committed = await persistIntent({
       target,
       expectedLayer: persistedAppearance(document, target, next),
-      undoAfterCommit: {
-        target,
-        appearance: structuredClone(current),
-      },
+      undoAfterCommit: { target, appearance: structuredClone(current) },
       importReadyAfterCommit,
     });
+    // A refused or failed write: the view shows the committed look again.
+    if (!committed && ownsAppearanceSession(sessionId, target)) {
+      settleAppearancePreview(target);
+    }
+    return committed;
   }
 
   async function resetPanel() {
@@ -196,10 +268,7 @@ export function MessagesAppearanceInspector({
     await persistIntent({
       target,
       expectedLayer: {},
-      undoAfterCommit: {
-        target,
-        appearance: structuredClone(current),
-      },
+      undoAfterCommit: { target, appearance: structuredClone(current) },
       importReadyAfterCommit: false,
     });
   }
@@ -257,10 +326,11 @@ export function MessagesAppearanceInspector({
       setImportState({ status: "error", error: result.error });
       return;
     }
-    const next = {
+    // A new picture starts at the readability floor, as the view shows it.
+    const next = applyReadabilityGuard({
       ...draftRef.current,
       background: createManagedImageBackground(result.asset.assetId),
-    };
+    });
     if (!preview(next)) {
       await result.lease.release();
       if (
@@ -322,6 +392,8 @@ export function MessagesAppearanceInspector({
         return false;
       }
       finishCommittedIntent(intent, committed);
+      settleAppearancePreview(intent.target);
+      if (!sameMessagesAppearanceTarget(intent.target, target)) settleAppearancePreview(target);
       return true;
     } finally {
       if (operation.status === "leased") {
@@ -335,349 +407,382 @@ export function MessagesAppearanceInspector({
     committed: UiLayoutDocument,
   ) {
     if (!ownsAppearanceSession(sessionId, target)) return;
-    if (
-      pendingIntent.current !== null &&
-      pendingIntent.current !== intent
-    ) {
+    if (pendingIntent.current !== null && pendingIntent.current !== intent) {
       return;
     }
-    const next =
-      resolveAppearanceTarget(committed, target) ?? draftRef.current;
+    const next = resolveAppearanceTarget(committed, target) ?? draftRef.current;
     if (!publishSessionProtection(next, intent.undoAfterCommit, null)) return;
     pendingIntent.current = null;
     undoRef.current = intent.undoAfterCommit;
     setUndoEntry(intent.undoAfterCommit);
     draftRef.current = next;
     setDraft(next);
-    utilityStore.getState().clearAppearancePreview(sessionId);
     if (intent.importReadyAfterCommit) {
       setImportState({ status: "ready" });
     }
   }
 
-  function select<Key extends keyof AppearanceConfig>(
+  /** A discrete choice: commits at once (the view renders it). */
+  function choose<Key extends keyof AppearanceConfig>(
     key: Key,
     value: AppearanceConfig[Key],
   ) {
     const next = { ...draftRef.current, [key]: value };
-    if (!preview(next)) return;
+    if (!publishSessionProtection(next)) return;
+    draftRef.current = next;
+    setDraft(next);
     void commit(next);
   }
 
-  function range<Key extends keyof AppearanceConfig>(
-    key: Key,
-    value: number,
+  function chooseBackground(
+    background: AppearanceConfig["background"],
   ) {
+    choose("background", background);
+  }
+
+  function slide<Key extends SliderKey>(key: Key, value: number) {
     preview({ ...draftRef.current, [key]: value });
   }
 
+  function slideBackground(key: BackgroundSliderKey, value: number) {
+    const background = draftRef.current.background;
+    if (background.kind !== "managed-image") return;
+    preview({ ...draftRef.current, background: { ...background, [key]: value } });
+  }
+
+  const release = () => void commit(draftRef.current);
+  const releaseBlur = () => {
+    if (blurCommit.current !== null) window.clearTimeout(blurCommit.current);
+    blurCommit.current = window.setTimeout(() => {
+      blurCommit.current = null;
+      release();
+    }, BLUR_COMMIT_PAUSE_MS);
+  };
+  const image = draft.background.kind === "managed-image" ? draft.background : null;
+  // The lowest values the view can show (the readability guard lifts anything below them).
+  const floors = applyReadabilityGuard({
+    ...draft,
+    surfaceOpacity: 0,
+    background: image === null ? draft.background : { ...image, dim: 0 },
+  });
+  const minimumOpacity = floors.surfaceOpacity;
+  const minimumDim = floors.background.kind === "managed-image" ? floors.background.dim : 0;
+
   return (
-    <aside
-      className="messages-appearance-inspector"
-      aria-labelledby="messages-appearance-title"
+    <section
+      data-scope="messages-appearance"
+      data-part="root"
       data-appearance-target={target.scope}
+      aria-labelledby="messages-appearance-title"
     >
-      <header>
-        <div>
-          <span>{messages.messages.appearanceEyebrow}</span>
-          <h2 id="messages-appearance-title">
-            {messages.messages.appearanceTitle}
-          </h2>
-          <p>{appearanceTargetLabel(document, target, messages.messages)}</p>
-        </div>
-        <HubIconButton
-          label={messages.messages.appearanceClose}
-          onClick={onClose}
-        >
-          <CloseIcon aria-hidden="true" size={18} />
-        </HubIconButton>
-      </header>
-      <div className="messages-appearance-controls">
-        <SelectField
-          label={messages.messages.appearanceMaterial}
-          value={draft.material}
-          options={[
-            ["solid", messages.messages.appearanceSolid],
-            ["soft-glass", messages.messages.appearanceSoftGlass],
-          ]}
-          onChange={(value) =>
-            select("material", value as AppearanceConfig["material"])
-          }
-        />
-        <SelectField
-          label={messages.messages.appearanceBackground}
-          value={backgroundChoice(draft)}
-          options={[
-            ["none", messages.messages.appearanceBackgroundNone],
-            ["canvas", messages.messages.appearanceBackgroundCanvas],
-            ["muted", messages.messages.appearanceBackgroundMuted],
-            ["accent", messages.messages.appearanceBackgroundAccent],
-            ...(draft.background.kind === "managed-image"
-              ? [
-                  [
-                    "managed-image",
-                    messages.messages.appearanceManagedImage,
-                  ] as const,
-                ]
-              : []),
-          ]}
-          onChange={(value) =>
-            select(
-              "background",
-              value === "none"
-                ? { kind: "none" }
-                : value === "managed-image"
-                  ? draft.background
-                  : {
-                      kind: "safe-color",
-                      token: value as "canvas" | "muted" | "accent",
-                    },
-            )
-          }
-        />
-        <label className="messages-background-import">
-          <span>{messages.messages.appearanceImportBackground}</span>
-          <input
-            className="messages-background-file-input"
-            type="file"
-            accept="image/jpeg,image/png,image/webp"
-            disabled={
-              imageImportOpening || importState.status === "importing"
-            }
-            onChange={(event) => {
-              const file = event.currentTarget.files?.[0];
-              event.currentTarget.value = "";
-              if (file !== undefined) void importBackground(file);
-            }}
-          />
-          <span>
-            {importState.status === "importing" ? (
-              <>
-                <BusyIcon
-                  className="button-spinner"
-                  aria-hidden="true"
-                  size={15}
-                />
-                {messages.messages.appearanceImportingBackground}
-              </>
-            ) : (
-              <>
-                <ImagePlus aria-hidden="true" size={15} />
-                {messages.messages.appearanceChooseBackground}
-              </>
-            )}
+      <header data-scope="messages-appearance" data-part="header">
+        <span data-scope="messages-appearance" data-part="heading">
+          <h3
+            id="messages-appearance-title"
+            data-scope="messages-appearance"
+            data-part="title"
+            data-type="panel-title"
+          >
+            {text.appearanceTitle}
+          </h3>
+          <span data-scope="messages-appearance" data-part="target" data-type="caption">
+            {appearanceTargetLabel(document, target, text)}
           </span>
-        </label>
-        {importState.status === "error" && (
-          <p className="form-error" role="alert">
-            {messages.messages.appearanceImportError(importState.error)}
-          </p>
-        )}
-        {draft.background.kind === "managed-image" && (
-          <>
-            <SelectField
-              label={messages.messages.appearanceImageFit}
-              value={draft.background.fit}
-              options={[
-                ["cover", messages.messages.appearanceImageCover],
-                ["contain", messages.messages.appearanceImageContain],
-              ]}
-              onChange={(value) =>
-                select("background", {
-                  ...managedBackground(draftRef.current),
-                  fit: value as "cover" | "contain",
-                })
+        </span>
+        <HubIconButton
+          label={text.appearanceClose}
+          size="sm"
+          icon={<X aria-hidden="true" />}
+          onClick={onClose}
+        />
+      </header>
+
+      <div data-scope="messages-appearance" data-part="body">
+        <Group label={text.appearanceGroupSurface}>
+          <HubSelect
+            label={text.appearanceMaterial}
+            size="sm"
+            value={draft.material}
+            placeholder={text.appearanceMaterial}
+            options={[
+              { value: "solid", label: text.appearanceSolid },
+              { value: "soft-glass", label: text.appearanceSoftGlass },
+            ]}
+            onValueChange={(value) =>
+              choose("material", value as AppearanceConfig["material"])
+            }
+          />
+          <HubSlider
+            label={text.appearanceSurfaceOpacity}
+            value={draft.surfaceOpacity}
+            min={minimumOpacity}
+            max={1}
+            step={0.05}
+            format={formats.percent}
+            onValueChange={(value) => slide("surfaceOpacity", value)}
+            onValueCommit={release}
+          />
+          <HubSlider
+            label={text.appearanceFrameStrength}
+            value={draft.frameStrength}
+            min={0}
+            max={1}
+            step={0.05}
+            format={formats.percent}
+            onValueChange={(value) => slide("frameStrength", value)}
+            onValueCommit={release}
+          />
+          <HubSelect
+            label={text.appearanceFrameTint}
+            size="sm"
+            value={draft.frameTint}
+            placeholder={text.appearanceFrameTint}
+            options={[
+              { value: "neutral", label: text.appearanceFrameNeutral },
+              { value: "accent", label: text.appearanceFrameAccent },
+            ]}
+            onValueChange={(value) =>
+              choose("frameTint", value as AppearanceConfig["frameTint"])
+            }
+          />
+          <HubSlider
+            label={text.appearancePanelRadius}
+            value={draft.panelRadius}
+            min={0}
+            max={UI_LAYOUT_MAX_RADIUS}
+            step={1}
+            format={formats.pixels}
+            onValueChange={(value) => slide("panelRadius", value)}
+            onValueCommit={release}
+          />
+        </Group>
+
+        <Group label={text.appearanceGroupMessages}>
+          <HubSelect
+            label={text.appearanceIncomingBubble}
+            size="sm"
+            value={draft.incomingBubbleSurface}
+            placeholder={text.appearanceIncomingBubble}
+            options={bubbleOptions(text)}
+            onValueChange={(value) =>
+              choose(
+                "incomingBubbleSurface",
+                value as AppearanceConfig["incomingBubbleSurface"],
+              )
+            }
+          />
+          <HubSelect
+            label={text.appearanceOutgoingBubble}
+            size="sm"
+            value={draft.outgoingBubbleSurface}
+            placeholder={text.appearanceOutgoingBubble}
+            options={bubbleOptions(text)}
+            onValueChange={(value) =>
+              choose(
+                "outgoingBubbleSurface",
+                value as AppearanceConfig["outgoingBubbleSurface"],
+              )
+            }
+          />
+          <HubSlider
+            label={text.appearanceBubbleRadius}
+            value={draft.bubbleRadius}
+            min={0}
+            max={UI_LAYOUT_MAX_RADIUS}
+            step={1}
+            format={formats.pixels}
+            onValueChange={(value) => slide("bubbleRadius", value)}
+            onValueCommit={release}
+          />
+        </Group>
+
+        <Group label={text.appearanceGroupBackground}>
+          <HubSelect
+            label={text.appearanceBackground}
+            size="sm"
+            value={backgroundChoice(draft)}
+            placeholder={text.appearanceBackground}
+            options={[
+              { value: "none", label: text.appearanceBackgroundNone },
+              { value: "canvas", label: text.appearanceBackgroundCanvas },
+              { value: "muted", label: text.appearanceBackgroundMuted },
+              { value: "accent", label: text.appearanceBackgroundAccent },
+              ...(image !== null
+                ? [{ value: "managed-image", label: text.appearanceManagedImage }]
+                : []),
+            ]}
+            onValueChange={(value) =>
+              chooseBackground(
+                value === "none"
+                  ? { kind: "none" }
+                  : value === "managed-image"
+                    ? draftRef.current.background
+                    : {
+                        kind: "safe-color",
+                        token: value as "canvas" | "muted" | "accent",
+                      },
+              )
+            }
+          />
+          <div data-scope="messages-appearance" data-part="import">
+            <HubFileTrigger
+              label={
+                importState.status === "importing"
+                  ? text.appearanceImportingBackground
+                  : text.appearanceImportBackground
               }
+              icon={<ImagePlus aria-hidden="true" />}
+              variant="secondary"
+              size="sm"
+              accept="image/jpeg,image/png,image/webp"
+              busy={importState.status === "importing"}
+              disabled={imageImportOpening || importState.status === "importing"}
+              onFiles={(files) => {
+                const file = files[0];
+                if (file !== undefined) void importBackground(file);
+              }}
             />
-            <RangeField
-              label={messages.messages.appearanceImagePositionX}
-              value={draft.background.positionX}
-              minimum={0}
-              maximum={1}
-              step={0.05}
-              onInput={(value) =>
-                rangeBackground("positionX", value, preview, draftRef)
-              }
-              onCommit={() => void commit(draftRef.current)}
-            />
-            <RangeField
-              label={messages.messages.appearanceImagePositionY}
-              value={draft.background.positionY}
-              minimum={0}
-              maximum={1}
-              step={0.05}
-              onInput={(value) =>
-                rangeBackground("positionY", value, preview, draftRef)
-              }
-              onCommit={() => void commit(draftRef.current)}
-            />
-            <RangeField
-              label={messages.messages.appearanceImageDim}
-              value={draft.background.dim}
-              minimum={0}
-              maximum={1}
-              step={0.05}
-              onInput={(value) =>
-                rangeBackground("dim", value, preview, draftRef)
-              }
-              onCommit={() => void commit(draftRef.current)}
-            />
-            <RangeField
-              label={messages.messages.appearanceImageBlur}
-              value={draft.background.blur}
-              minimum={0}
-              maximum={UI_LAYOUT_MAX_BLUR}
-              step={1}
-              onInput={(value) =>
-                rangeBackground("blur", value, preview, draftRef)
-              }
-              onCommit={() => void commit(draftRef.current)}
-            />
-            <SelectField
-              label={messages.messages.appearanceImageTint}
-              value={draft.background.tint}
-              options={[
-                ["none", messages.messages.appearanceImageTintNone],
-                ["dark", messages.messages.appearanceImageTintDark],
-                ["light", messages.messages.appearanceImageTintLight],
-              ]}
-              onChange={(value) =>
-                select("background", {
-                  ...managedBackground(draftRef.current),
-                  tint: value as "none" | "dark" | "light",
-                })
-              }
-            />
-          </>
-        )}
-        <RangeField
-          label={messages.messages.appearanceSurfaceOpacity}
-          value={draft.surfaceOpacity}
-          minimum={0}
-          maximum={1}
-          step={0.05}
-          onInput={(value) => range("surfaceOpacity", value)}
-          onCommit={() => void commit(draftRef.current)}
-        />
-        <RangeField
-          label={messages.messages.appearanceFrameStrength}
-          value={draft.frameStrength}
-          minimum={0}
-          maximum={1}
-          step={0.05}
-          onInput={(value) => range("frameStrength", value)}
-          onCommit={() => void commit(draftRef.current)}
-        />
-        <SelectField
-          label={messages.messages.appearanceFrameTint}
-          value={draft.frameTint}
-          options={[
-            ["neutral", messages.messages.appearanceNeutral],
-            ["accent", messages.messages.appearanceAccent],
-          ]}
-          onChange={(value) =>
-            select("frameTint", value as AppearanceConfig["frameTint"])
-          }
-        />
-        <RangeField
-          label={messages.messages.appearancePanelRadius}
-          value={draft.panelRadius}
-          minimum={0}
-          maximum={UI_LAYOUT_MAX_RADIUS}
-          step={1}
-          onInput={(value) => range("panelRadius", value)}
-          onCommit={() => void commit(draftRef.current)}
-        />
-        <SelectField
-          label={messages.messages.appearanceIncomingBubble}
-          value={draft.incomingBubbleSurface}
-          options={bubbleOptions(messages.messages)}
-          onChange={(value) =>
-            select(
-              "incomingBubbleSurface",
-              value as AppearanceConfig["incomingBubbleSurface"],
-            )
-          }
-        />
-        <SelectField
-          label={messages.messages.appearanceOutgoingBubble}
-          value={draft.outgoingBubbleSurface}
-          options={bubbleOptions(messages.messages)}
-          onChange={(value) =>
-            select(
-              "outgoingBubbleSurface",
-              value as AppearanceConfig["outgoingBubbleSurface"],
-            )
-          }
-        />
-        <RangeField
-          label={messages.messages.appearanceBubbleRadius}
-          value={draft.bubbleRadius}
-          minimum={0}
-          maximum={UI_LAYOUT_MAX_RADIUS}
-          step={1}
-          onInput={(value) => range("bubbleRadius", value)}
-          onCommit={() => void commit(draftRef.current)}
-        />
+            <p
+              data-scope="messages-appearance"
+              data-part="import-note"
+              data-type="caption"
+              data-tone={importState.status === "error" ? "danger" : undefined}
+              role={importState.status === "error" ? "alert" : undefined}
+            >
+              {importState.status === "error"
+                ? text.appearanceImportError(importState.error)
+                : text.appearanceChooseBackground}
+            </p>
+          </div>
+          {image !== null && (
+            <>
+              <HubSelect
+                label={text.appearanceImageFit}
+                size="sm"
+                value={image.fit}
+                placeholder={text.appearanceImageFit}
+                options={[
+                  { value: "cover", label: text.appearanceImageCover },
+                  { value: "contain", label: text.appearanceImageContain },
+                ]}
+                onValueChange={(value) =>
+                  chooseBackground({ ...image, fit: value as "cover" | "contain" })
+                }
+              />
+              <HubSlider
+                label={text.appearanceImagePositionX}
+                value={image.positionX}
+                min={0}
+                max={1}
+                step={0.05}
+                format={formats.percent}
+                onValueChange={(value) => slideBackground("positionX", value)}
+                onValueCommit={release}
+              />
+              <HubSlider
+                label={text.appearanceImagePositionY}
+                value={image.positionY}
+                min={0}
+                max={1}
+                step={0.05}
+                format={formats.percent}
+                onValueChange={(value) => slideBackground("positionY", value)}
+                onValueCommit={release}
+              />
+              <HubSlider
+                label={text.appearanceImageDim}
+                value={image.dim}
+                min={minimumDim}
+                max={1}
+                step={0.05}
+                format={formats.percent}
+                onValueChange={(value) => slideBackground("dim", value)}
+                onValueCommit={release}
+              />
+              <HubSlider
+                label={text.appearanceImageBlur}
+                value={image.blur}
+                min={0}
+                max={UI_LAYOUT_MAX_BLUR}
+                step={1}
+                format={formats.pixels}
+                onValueChange={(value) => slideBackground("blur", value)}
+                onValueCommit={releaseBlur}
+              />
+              <HubSelect
+                label={text.appearanceImageTint}
+                size="sm"
+                value={image.tint}
+                placeholder={text.appearanceImageTint}
+                options={[
+                  { value: "none", label: text.appearanceImageTintNone },
+                  { value: "dark", label: text.appearanceImageTintDark },
+                  { value: "light", label: text.appearanceImageTintLight },
+                ]}
+                onValueChange={(value) =>
+                  chooseBackground({
+                    ...image,
+                    tint: value as "none" | "dark" | "light",
+                  })
+                }
+              />
+            </>
+          )}
+        </Group>
       </div>
-      <footer>
+
+      <footer data-scope="messages-appearance" data-part="footer">
         <HubButton
-          size="compact"
-          onClick={() => void undoLast()}
+          type="button"
+          size="sm"
+          variant="secondary"
+          icon={<Undo2 aria-hidden="true" />}
           disabled={undoEntry === null}
+          onClick={() => void undoLast()}
         >
-          <Undo2 aria-hidden="true" size={16} />
-          {messages.messages.appearanceUndo}
+          {text.appearanceUndo}
         </HubButton>
         {target.scope === "panel" && (
           <>
-            <HubButton size="compact" onClick={() => void resetPanel()}>
-              <RotateCcw aria-hidden="true" size={16} />
-              {messages.messages.appearanceResetPanel}
+            <HubButton
+              type="button"
+              size="sm"
+              variant="quiet"
+              icon={<RotateCcw aria-hidden="true" />}
+              onClick={() => void resetPanel()}
+            >
+              {text.appearanceResetPanel}
             </HubButton>
-            <HubButton size="compact" onClick={() => void applyToCanvas()}>
-              {messages.messages.appearanceApplyCanvas}
+            <HubButton
+              type="button"
+              size="sm"
+              variant="quiet"
+              onClick={() => void applyToCanvas()}
+            >
+              {text.appearanceApplyCanvas}
             </HubButton>
           </>
         )}
       </footer>
-    </aside>
+    </section>
   );
 }
 
-function ownsAppearanceSession(
-  sessionId: number,
-  target: MessagesAppearanceTarget,
-): boolean {
-  const inspector = utilityStore.getState().inspector;
+type SliderKey = "surfaceOpacity" | "frameStrength" | "panelRadius" | "bubbleRadius";
+
+/** How long Blur waits after its last change before it commits (and bakes). */
+const BLUR_COMMIT_PAUSE_MS = 300;
+type BackgroundSliderKey = "positionX" | "positionY" | "dim" | "blur";
+
+function Group({ label, children }: { label: string; children: ReactNode }) {
   return (
-    inspector.status === "open" &&
-    inspector.sessionId === sessionId &&
-    inspector.descriptor.kind === "messages-appearance" &&
-    sameMessagesAppearanceTarget(inspector.descriptor.target, target)
+    <section data-scope="messages-appearance" data-part="group" aria-label={label}>
+      <h4 data-scope="messages-appearance" data-part="group-label" data-type="section-label">
+        {label}
+      </h4>
+      {children}
+    </section>
   );
-}
-
-function managedBackground(appearance: AppearanceConfig) {
-  if (appearance.background.kind !== "managed-image") {
-    throw new Error("managed_background_missing");
-  }
-  return appearance.background;
-}
-
-function rangeBackground(
-  key: "positionX" | "positionY" | "dim" | "blur",
-  value: number,
-  preview: (appearance: AppearanceConfig) => void,
-  draftRef: { current: AppearanceConfig },
-) {
-  preview({
-    ...draftRef.current,
-    background: {
-      ...managedBackground(draftRef.current),
-      [key]: value,
-    },
-  });
 }
 
 function persistedAppearance(
@@ -728,82 +833,10 @@ function bubbleOptions(copy: {
   appearanceNeutral: string;
   appearanceSoft: string;
   appearanceAccent: string;
-}): [string, string][] {
+}) {
   return [
-    ["neutral", copy.appearanceNeutral],
-    ["soft", copy.appearanceSoft],
-    ["accent", copy.appearanceAccent],
+    { value: "neutral", label: copy.appearanceNeutral },
+    { value: "soft", label: copy.appearanceSoft },
+    { value: "accent", label: copy.appearanceAccent },
   ];
-}
-
-function SelectField({
-  label,
-  value,
-  options,
-  onChange,
-}: {
-  label: string;
-  value: string;
-  options: readonly (readonly [string, string])[];
-  onChange(value: string): void;
-}) {
-  return (
-    <label>
-      <span>{label}</span>
-      <span className="messages-appearance-select">
-        <select
-          aria-label={label}
-          value={value}
-          onChange={(event) => onChange(event.currentTarget.value)}
-        >
-          {options.map(([option, text]) => (
-            <option key={option} value={option}>
-              {text}
-            </option>
-          ))}
-        </select>
-        <ChevronDown aria-hidden="true" size={15} />
-      </span>
-    </label>
-  );
-}
-
-function RangeField({
-  label,
-  value,
-  minimum,
-  maximum,
-  step,
-  onInput,
-  onCommit,
-}: {
-  label: string;
-  value: number;
-  minimum: number;
-  maximum: number;
-  step: number;
-  onInput(value: number): void;
-  onCommit(): void;
-}) {
-  return (
-    <label>
-      <span>
-        {label} <output>{value}</output>
-      </span>
-      <input
-        type="range"
-        aria-label={label}
-        min={minimum}
-        max={maximum}
-        step={step}
-        value={value}
-        onInput={(event) => onInput(event.currentTarget.valueAsNumber)}
-        onPointerUp={onCommit}
-        onKeyUp={(event) => {
-          if (event.key.startsWith("Arrow")) onCommit();
-        }}
-        onBlur={onCommit}
-      />
-    </label>
-  );
 }

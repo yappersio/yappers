@@ -1,6 +1,10 @@
 /*
  * P6 import manifest (design-system 2.5): Messages.
- * This package's pre-existing stylesheets are imported into hub.legacy by
- * styles/imports/legacy.css; the rule for leaving it is stated there.
+ * The three feature stylesheets were rewritten in place: they are imported
+ * here into hub.features, which shadows their copies in hub.legacy
+ * (styles/imports/legacy.css) until P1A-z empties that layer.
  */
+@import url("../features/messages-base.css") layer(hub.features);
+@import url("../features/messages-conversation.css") layer(hub.features);
+@import url("../features/messages-appearance.css") layer(hub.features);
 @import url("../skins/messages.css") layer(hub.skins);

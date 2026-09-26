@@ -3,145 +3,160 @@ import type { MessageCatalog } from "../../types";
 import { platformVaultErrorMessage } from "./feedback";
 
 export const messagesMessages: MessageCatalog["messages"] = {
-  routeTitle: "Mesajlar",
-  classicTitle: "Klasik",
-  views: "Mesaj görünümleri",
-  canvasTitle: "Tuval",
-  createCanvas: "Tuval oluştur",
-  createCanvasTitle: "Tuval oluştur",
+  // Navigation (design-system 10.9: "Direct messages" and "Canvases").
+  navLabel: "Mesajlar",
+  directMessages: "Doğrudan mesajlar",
+  searchPeople: "Kişi ara",
+  noMatchingPeople: "Bu adla kimse yok.",
+  noAcceptedPeopleNav: "Kabul ettiğin arkadaşlar burada görünür.",
+  goToPeople: "Kişiler'e git",
+  canvasesTitle: "Tuvaller",
+  canvasCount: (count: number, limit: number) => `${count}/${limit}`,
+  canvasLimitNote: (limit: number) =>
+    `Bu cihazda en fazla ${limit} Tuval tutabilirsin.`,
+  createCanvas: "Yeni Tuval",
+  createCanvasTitle: "Yeni Tuval",
+  createCanvasDetail:
+    "Tuval birkaç konuşmayı yan yana gösterir. Düzeni bu cihazda kalır.",
   create: "Oluştur",
   canvasName: "Tuval adı",
-  canvasNamePlaceholder: "Bu Tuvale bir ad ver",
-  canvasNameInvalid: "Kontrol karakteri içermeyen kısa bir Tuval adı gir.",
+  canvasNamePlaceholder: "Hafta sonu planları",
+  canvasNameInvalid: "Kontrol karakteri içermeyen kısa bir ad gir.",
   canvasCreateFailed: "Tuval bu cihazda oluşturulamadı.",
   renameCanvas: "Tuvali yeniden adlandır",
   renameCanvasTitle: "Tuvali yeniden adlandır",
-  canvasRenameFailed: "Tuval adı bu cihaza kaydedilemedi.",
+  canvasRenameFailed: "Yeni ad bu cihaza kaydedilemedi.",
   canvasModalUnavailable:
-    "Tuval yerleşimi artık kullanılamıyor. Bu iletişim kutusunu kapat ve tekrar dene.",
+    "Bu Tuval artık kullanılamıyor. Pencereyi kapatıp yeniden dene.",
+  canvasLimitReached: (limit: number) =>
+    `Bu cihazda zaten ${limit} Tuval var. Yenisi için birini sil.`,
   saveCanvasName: "Adı kaydet",
-  canvasViewActions: (name: string) => `${name} için eylemler`,
-  moveCanvasBackward: "Tuvali geri taşı",
-  moveCanvasForward: "Tuvali ileri taşı",
-  deleteCanvas: "Tuvali sil",
-  moreCanvases: "Diğer Tuvaller",
-  searchCanvases: "Tuvallerde ara",
-  noMatchingCanvases: "Eşleşen Tuval yok.",
+  canvasViewActions: (name: string) => `${name} işlemleri`,
+  moveCanvasBackward: "Yukarı taşı",
+  moveCanvasForward: "Aşağı taşı",
+  deleteCanvasEllipsis: "Tuvali sil…",
+
+  // Canvas stage and panels.
+  canvasSubtitle: "Tuval · düzen bu cihazda",
   canvasBlankTitle: "Bu Tuval boş",
-  canvasBlankDetail: "Bu yerel görünümü oluşturmak için bir konuşma paneli ekle.",
-  canvasBlankBoundary:
-    "Tuval yerleşimi bu cihazda saklanan bir sunumdur. Mesaj geçmişini değiştirmez.",
-  canvasActions: "Tuval paneli eylemleri",
-  manageCanvasPanels: "Tuval panellerini yönet",
-  canvasWorkspace: (name: string) => `${name} Tuval çalışma alanı`,
-  compactPanelSwitcher: "Tuval paneli",
-  conversationPanel: "Konuşma",
-  addPanel: "Panel ekle",
-  allConversationsOpen: "Kabul edilmiş her konuşma burada zaten açık.",
+  canvasBlankDetail: "Yerleştirmeye başlamak için bir konuşma ekle.",
+  canvasBlankNoPeople:
+    "Kabul ettiğin arkadaşlarla konuşmalar buraya eklenebilir.",
+  canvasActions: "Panel araçları",
+  canvasWorkspace: (name: string) => `${name} Tuvali`,
+  compactPanelSwitcher: "Gösterilen konuşma",
+  conversationPanel: "Eklenecek kişi",
+  choosePanelPerson: "Bir kişi ekle…",
+  placePerson: "Kişiyi yerleştir",
+  addPanel: "Konuşma ekle",
   replaceFocusedPanel: "Odaktaki paneli değiştir",
-  splitPanelLeft: "Sola böl",
-  splitPanelRight: "Sağa böl",
-  splitPanelAbove: "Üste böl",
-  splitPanelBelow: "Alta böl",
+  splitPanelLeft: "Sola ekle",
+  splitPanelRight: "Sağa ekle",
+  splitPanelAbove: "Üste ekle",
+  splitPanelBelow: "Alta ekle",
   splitPanelWith: (edge: "left" | "right" | "above" | "below", name: string) => {
     switch (edge) {
       case "left":
-        return `${name} ile sola böl`;
+        return `${name} kişisini sola ekle`;
       case "right":
-        return `${name} ile sağa böl`;
+        return `${name} kişisini sağa ekle`;
       case "above":
-        return `${name} ile üste böl`;
+        return `${name} kişisini üste ekle`;
       case "below":
-        return `${name} ile alta böl`;
+        return `${name} kişisini alta ekle`;
     }
   },
   focusPanel: (name: string) => `${name} paneline odaklan`,
-  panelActions: (name: string) => `${name} paneli için eylemler`,
-  movePanelLeft: "Paneli sola taşı",
-  movePanelRight: "Paneli sağa taşı",
-  movePanelAbove: "Paneli üste taşı",
-  movePanelBelow: "Paneli alta taşı",
-  swapWithFocused: "Odaktaki panelle değiştir",
+  panelActions: (name: string) => `${name} paneli işlemleri`,
+  movePanelLeft: "Sola taşı",
+  movePanelRight: "Sağa taşı",
+  movePanelAbove: "Yukarı taşı",
+  movePanelBelow: "Aşağı taşı",
+  swapWithFocused: "Odaktaki panelle yer değiştir",
   equalizePanels: "Panelleri eşitle",
   closePanel: "Paneli kapat",
   canvasConstraintRejected:
-    "O yerleşim bir konuşmayı okunamaz hale getirir. Tuval değiştirilmedi.",
-  dragPanel: (name: string) => `${name} panelini sürükle`,
-  dragStarted: (name: string) => `${name} paneli sürükleniyor.`,
-  dragInvalid: "Geçerli bir Tuval bırakma hedefi yok.",
-  dragTargetCenter: (_panelId: string) => "Hedef panelle değiştir.",
-  dragTargetEdge: (
-    edge: "left" | "right" | "above" | "below",
-    _panelId: string,
-  ) => {
+    "Bir konuşma okunamayacak kadar küçülürdü. Tuval değiştirilmedi.",
+  dragStarted: (name: string) => `${name} paneli taşınıyor.`,
+  dragInvalid: "Buraya bırakılamaz.",
+  dragTargetSwap: (name: string) => `${name} paneliyle yer değiştirmek için bırak.`,
+  dragTargetReplace: (name: string) => `${name} panelinin yerine koymak için bırak.`,
+  dragTargetExisting: (name: string) =>
+    `${name} için zaten bir panel var. Ona odaklanmak için bırak.`,
+  dragTargetEdge: (edge: "left" | "right" | "above" | "below", name: string) => {
     switch (edge) {
       case "left":
-        return "Paneli hedef panelin soluna taşı.";
+        return `${name} panelinin soluna yerleştirmek için bırak.`;
       case "right":
-        return "Paneli hedef panelin sağına taşı.";
+        return `${name} panelinin sağına yerleştirmek için bırak.`;
       case "above":
-        return "Paneli hedef panelin üstüne taşı.";
+        return `${name} panelinin üstüne yerleştirmek için bırak.`;
       case "below":
-        return "Paneli hedef panelin altına taşı.";
+        return `${name} panelinin altına yerleştirmek için bırak.`;
     }
   },
   dragTargetOuterEdge: (edge: "left" | "right" | "above" | "below") => {
     switch (edge) {
       case "left":
-        return "Paneli Tuvalin sol kenarına taşı.";
+        return "Sol kenara yerleştirmek için bırak.";
       case "right":
-        return "Paneli Tuvalin sağ kenarına taşı.";
+        return "Sağ kenara yerleştirmek için bırak.";
       case "above":
-        return "Paneli Tuvalin üst kenarına taşı.";
+        return "Üst kenara yerleştirmek için bırak.";
       case "below":
-        return "Paneli Tuvalin alt kenarına taşı.";
+        return "Alt kenara yerleştirmek için bırak.";
     }
   },
-  dragCommitted: "Panel taşıma işlemi uygulandı.",
-  dragCancelled: "Panel taşıma iptal edildi. Uygulanan yerleşim geri yüklendi.",
-  resizePanels: "Bitişik Tuval panellerini yeniden boyutlandır",
-  resizePanelValue: (value: string) => `Ayırıcı: ${value}`,
-  resizeStarted: "Bitişik Tuval panelleri yeniden boyutlandırılıyor.",
-  resizeCancelled:
-    "Tuval yeniden boyutlandırma iptal edildi. Uygulanan oranlar geri yüklendi.",
-  resizeCommitted: "Tuval paneli oranları güncellendi.",
-  canvasCommitFailed:
-    "Tuval yerleşimi kaydedilemedi. Uygulanan yerleşim geri yüklendi.",
-  appearanceEyebrow: "Yerel sunum",
-  appearanceTitle: "Mesajlar görünümü",
-  appearanceClose: "Mesajlar görünümünü kapat",
+  dragCommitted: "Panel taşındı.",
+  dragCancelled: "Taşıma iptal edildi. Düzen eskisi gibi.",
+  resizeBetween: (before: string, after: string) =>
+    `${before} ile ${after} arasını yeniden boyutlandır`,
+  resizePanelValue: (value: string) => `Ayırıcı ${value} konumunda`,
+  resizeStarted: "Paneller yeniden boyutlandırılıyor.",
+  resizeCancelled: "Boyutlandırma iptal edildi. Boyutlar eskisi gibi.",
+  resizeCommitted: "Panel boyutları kaydedildi.",
+  canvasCommitFailed: "Düzen kaydedilemedi. Eski haline döndü.",
+
+  // Appearance inspector (design-system 10.9).
+  appearanceTitle: "Görünüm",
+  appearanceClose: "Görünümü kapat",
   appearanceDefaultsTarget: "Mesajlar varsayılanları",
-  appearanceClassicTarget: "Klasik görünüm",
+  appearanceClassicTarget: "Doğrudan mesajlar görünümü",
   appearanceCanvasTarget: (name: string) => `${name} Tuvali`,
-  appearancePanelTarget: "Konuşma paneli",
-  appearanceMaterial: "Materyal",
+  appearancePanelTarget: "Bu panel",
+  appearanceGroupSurface: "Yüzey",
+  appearanceGroupMessages: "Mesajlar",
+  appearanceGroupBackground: "Arka plan",
+  appearanceMaterial: "Malzeme",
   appearanceSolid: "Opak",
   appearanceSoftGlass: "Yumuşak cam",
   appearanceBackground: "Arka plan",
   appearanceBackgroundNone: "Yok",
-  appearanceBackgroundCanvas: "Tuval",
-  appearanceBackgroundMuted: "Soluk",
+  appearanceBackgroundCanvas: "Pencere",
+  appearanceBackgroundMuted: "Sade",
   appearanceBackgroundAccent: "Vurgu",
-  appearanceManagedImage: "Yönetilen görsel",
+  appearanceManagedImage: "Senin görselin",
   appearanceSurfaceOpacity: "Yüzey opaklığı",
-  appearanceFrameStrength: "Çerçeve yoğunluğu",
+  appearanceFrameStrength: "Çerçeve belirginliği",
   appearanceFrameTint: "Çerçeve tonu",
-  appearancePanelRadius: "Panel yarıçapı",
-  appearanceIncomingBubble: "Gelen balonu",
-  appearanceOutgoingBubble: "Giden balonu",
-  appearanceBubbleRadius: "Balon yarıçapı",
-  appearanceNeutral: "Nötr",
-  appearanceSoft: "Yumuşak",
-  appearanceAccent: "Vurgu",
+  appearanceFrameNeutral: "Nötr",
+  appearanceFrameAccent: "Vurgu",
+  appearancePanelRadius: "Panel köşesi",
+  appearanceIncomingBubble: "Onun mesajları",
+  appearanceOutgoingBubble: "Senin mesajların",
+  appearanceBubbleRadius: "Balon köşesi",
+  appearanceNeutral: "Düz",
+  appearanceSoft: "Yumuşak balon",
+  appearanceAccent: "Vurgulu balon",
   appearanceUndo: "Geri al",
-  appearanceResetPanel: "Tuval stiline sıfırla",
-  appearanceApplyCanvas: "Tuvale uygula",
-  appearanceOpenCanvas: "Tuval görünümünü özelleştir",
-  appearanceOpenClassic: "Klasik görünümü özelleştir",
-  appearanceOpenPanel: (name: string) => `${name} panelini özelleştir`,
-  appearanceImportBackground: "Yerel arka plan görseli içe aktar",
-  appearanceChooseBackground: "JPEG, PNG veya WebP seç",
-  appearanceImportingBackground: "Yerel görsel işleniyor",
+  appearanceResetPanel: "Tuval stilini kullan",
+  appearanceApplyCanvas: "Tüm Tuvale uygula",
+  appearanceOpenCanvas: "Tuval görünümü",
+  appearanceOpenClassic: "Görünüm",
+  appearanceOpenPanel: (name: string) => `${name} panelinin görünümü`,
+  appearanceImportBackground: "Görsel seç",
+  appearanceChooseBackground: "JPEG, PNG veya WebP. Bu cihazda kalır.",
+  appearanceImportingBackground: "Görsel hazırlanıyor…",
   appearanceImportError: (
     error:
       | "unsupported-type"
@@ -154,79 +169,105 @@ export const messagesMessages: MessageCatalog["messages"] = {
   ) => {
     switch (error) {
       case "unsupported-type":
-        return "Bir JPEG, PNG veya WebP görseli seç.";
+        return "JPEG, PNG veya WebP bir görsel seç.";
       case "source-too-large":
-        return "Seçilen görsel çok büyük.";
+        return "Bu görsel çok büyük.";
       case "decode-timeout":
-        return "Seçilen görselin çözülmesi çok uzun sürdü.";
+        return "Bu görselin açılması çok uzun sürdü.";
       case "dimensions-too-large":
-        return "Seçilen görselin boyutları çok büyük.";
+        return "Bu görselin eni ya da boyu çok fazla piksel.";
       case "output-too-large":
-        return "Optimize edilen görsel hâlâ çok büyük.";
+        return "Bu görsel iyileştirmeden sonra da çok büyük.";
       case "storage-failed":
-        return "İşlenen görsel bu cihazda depolanamadı.";
+        return "Görsel bu cihaza kaydedilemedi.";
       case "decode-failed":
-        return "Seçilen görsel çözülemedi.";
+        return "Bu görsel açılamadı.";
     }
   },
   appearanceImageFit: "Görsel sığdırma",
-  appearanceImageCover: "Kapla",
+  appearanceImageCover: "Doldur",
   appearanceImageContain: "Sığdır",
   appearanceImagePositionX: "Yatay konum",
   appearanceImagePositionY: "Dikey konum",
-  appearanceImageDim: "Okunabilirlik karartması",
-  appearanceImageBlur: "Arka plan bulanıklığı",
-  appearanceImageTint: "Okunabilirlik tonu",
+  appearanceImageDim: "Karartma",
+  appearanceImageBlur: "Bulanıklık",
+  appearanceImageTint: "Ton",
   appearanceImageTintNone: "Yok",
   appearanceImageTintDark: "Koyu",
   appearanceImageTintLight: "Açık",
-  appearanceBackgroundLoading: "Yönetilen arka plan yükleniyor",
-  appearanceBackgroundUnavailable:
-    "Bu yönetilen arka plan eksik veya okunamadı.",
-  appearanceRemoveBackground: "Kullanılamayan arka planı kaldır",
+  appearanceBackgroundUnavailable: "Bu arka plan görseli eksik ya da okunamıyor.",
+  appearanceRemoveBackground: "Arka planı kaldır",
+  pixels: (value: string) => `${value} px`,
+
+  // Dialogs.
   deleteCanvasTitle: "Bu Tuval silinsin mi?",
-  deleteCanvasDetail:
-    "Bu, Tuval yerleşimini ve yerel sunum ayarlarını kaldırır.",
-  deleteCanvasBoundary: "Mesajlar ve konuşma geçmişi silinmez.",
+  deleteCanvasDetail: (name: string) =>
+    `${name} ve bu cihazdaki düzeni kaldırılacak.`,
+  deleteCanvasBoundary: "Konuşmaların ve geçmişleri yerinde kalır.",
   confirmDeleteCanvas: "Tuvali sil",
-  retryDeleteCanvas: "Tuvali silmeyi tekrar dene",
+  retryDeleteCanvas: "Silmeyi yeniden dene",
   deleteCanvasFailed: (
     code: "ui_layout_write_failed" | "ui_layout_delete_unavailable",
   ) =>
     code === "ui_layout_write_failed"
-      ? "Tuval yerel yerleşim deposundan silinemedi. Tekrar dene."
-      : "Tuval silme artık kullanılamıyor. Bu iletişim kutusunu kapat ve tekrar dene.",
-  choosePerson: "Kabul edilmiş bir kişi seç",
+      ? "Tuval bu cihazın düzeninden silinemedi."
+      : "Silme artık kullanılamıyor. Pencereyi kapatıp yeniden dene.",
+
+  // The classic view.
+  choosePerson: "Konuşacak birini seç",
   choosePersonDetail:
-    "Özel konuşmalar yalnızca kabul edilmiş ilişkiler için kullanılabilir.",
-  noAcceptedPeople: "Kullanılabilir kabul edilmiş kişi yok.",
-  openConversation: (name: string) => `${name} ile konuşmayı aç`,
+    "Konuşmalar kabul ettiğin arkadaşlarla olur. Geçmişleri senin cihazlarında durur.",
+  openConversationShort: "Konuşmayı aç",
+  noAcceptedPeopleTitle: "Henüz arkadaş yok",
+  noAcceptedPeople:
+    "Biriyle birbirinizi arkadaş olarak kabul ettiğinizde ona buradan yazabilirsin.",
   conversationWith: (name: string) => `${name} ile konuşma`,
-  openProfile: (name: string) => `${name} adlı kişinin profilini aç`,
-  timeline: "Bu cihazdaki konuşma geçmişi",
-  loadingHistory: "Konuşma geçmişi yükleniyor",
-  loadingOlder: "Daha eski mesajlar yükleniyor",
-  loadOlder: "Daha eski mesajları yükle",
-  retryOlder: "Eski mesajları tekrar dene",
+  conversationActions: (name: string) => `${name} ile konuşma: diğer işlemler`,
+  openProfile: (name: string) => `${name} profili`,
+  conversationStart: "Bu cihazdaki konuşmanız burada başlıyor.",
+  conversationStartEmpty:
+    "Merhaba de. Mesajlar doğrudan cihazlarına gider ya da çevrimiçi olana kadar bir posta kutusunda bekler.",
+
+  // Timeline.
+  timelineLabel: (name: string) => `${name} ile mesajlar`,
+  loadingHistory: "Konuşma yükleniyor…",
+  loadingOlder: "Eski mesajlar yükleniyor…",
+  retryOlder: "Yeniden dene",
   olderFailed: (code: string) =>
-    platformVaultErrorMessage(code) ?? "Daha eski mesajlar yüklenemedi. Tekrar dene.",
-  emptyHistory: "Bu cihazın geçmişinde mesaj yok.",
+    platformVaultErrorMessage(code) ?? "Eski mesajlar yüklenemedi.",
+  historyFailedTitle: "Bu konuşma yüklenemedi",
   historyFailed: (code: string) =>
-    platformVaultErrorMessage(code) ?? "Konuşma geçmişi bu cihazda yüklenemedi.",
+    platformVaultErrorMessage(code) ?? "Bu cihazdaki geçmiş okunamadı.",
   historyRefreshFailed: (code: string) =>
-    platformVaultErrorMessage(code) ??
-    "Yeni geçmiş yenilenemedi. Mevcut mesajlar kullanılabilir durumda kalır.",
-  retryHistory: "Geçmişi tekrar dene",
-  sentAt: (time: string) => `Gönderim zamanı: ${time}`,
-  jumpToNew: (count: number) => `${count} yeni mesaj · Atla`,
-  readOnThisDevice: (archiveSeq: string) =>
-    `Bu cihazda ${archiveSeq} arşiv sırasına kadar okundu.`,
-  messageDraft: "Mesaj taslağı",
-  composerPlaceholder: "Bir mesaj yaz",
-  byteCount: (count: number, limit: number) => `${count} / ${limit} bayt`,
-  draftTooLarge: "Mesaj en fazla 16384 UTF-8 baytı olabilir.",
+    platformVaultErrorMessage(code) ?? "Buradaki mesajlar hâlâ kullanılabilir.",
+  retryHistory: "Yeniden dene",
+  today: "Bugün",
+  yesterday: "Dün",
+  newMessagesDivider: "Yeni mesajlar",
+  jumpToNew: (count: number) =>
+    count === 0 ? "En yeniye git" : `${count} yeni mesaj`,
+  newMessagesFrom: (name: string, count: number) => `${name} kişisinden ${count} yeni mesaj`,
+  authorYou: "Sen",
+  messageActions: "Mesaj işlemleri",
+  copyText: "Metni kopyala",
+  copied: "Kopyalandı",
+  copyFailed: "Panoya kopyalanamadı.",
+
+  // Composer.
+  composerPlaceholder: (name: string) => `${name} kişisine mesaj`,
+  composerLabel: (name: string) => `${name} kişisine mesaj`,
+  enterToSend: "Göndermek için Enter",
+  e2eeStatement: "Uçtan uca şifreli",
+  e2eeAbbreviation: "E2EE",
+  composerE2eeTooltip: "Mesajlar uçtan uca şifreli ve önce senin cihazlarında saklanır",
+  composerE2eeBandDetail: "önce senin cihazlarında saklanır",
+  composerE2eeFooterDetail: "Cihazlarında saklanır",
+  byteCount: (count: string, limit: string) => `${count} / ${limit}`,
+  draftTooLarge: "Bu mesaj 16.384 baytı aşıyor. Göndermek için kısalt.",
   send: "Gönder",
-  sending: "Gönderiliyor",
+  sending: "Gönderiliyor…",
+  sent: "Gönderildi",
+  retrySend: "Yeniden göndermeyi dene",
   sendFailed: (code: string) => {
     const platformVaultError = platformVaultErrorMessage(code);
     if (platformVaultError !== null) return platformVaultError;
@@ -234,65 +275,104 @@ export const messagesMessages: MessageCatalog["messages"] = {
       case "packet_payload_too_large":
         return "Mesaj çok büyük.";
       case "packet_network_unavailable":
-        return "Mesaj bu cihazda kuyruğa alınamadı.";
+        return "Mesaj bu cihazda sıraya alınamadı.";
       case "packet_delivery_failed":
         return "Mesaj gönderilemedi. Taslağın hâlâ burada.";
       default:
         return `Mesaj gönderilemedi. Taslağın hâlâ burada. Tanı kodu: ${code}`;
     }
   },
-  deliveryState: (
-    state: "pending" | "queued" | "verified" | "failed" | "degraded",
+
+  // Delivery (design-system 6.48: never "read").
+  deliveryTickLabel: (
+    state: "sending" | "queued" | "sent" | "delivered" | "failed" | "degraded",
   ) => {
     switch (state) {
-      case "pending":
-        return "Doğrulanmış bir alındı bekleniyor";
+      case "sending":
+        return "Alındı bilgisi bekleniyor";
       case "queued":
-        return "Posta kutusuna gönderildi · Kuyrukta";
-      case "verified":
-        return "Alındı doğrulandı";
+        return "Posta kutusunda sırada";
+      case "sent":
+        return "Gönderildi";
+      case "delivered":
+        return "İletildi";
       case "failed":
-        return "İletim ilgi bekliyor";
+        return "İletilmedi";
       case "degraded":
-        return "İletim durumu tam olarak yenilenemedi";
+        return "İletim bilinmiyor";
+    }
+  },
+  deliveryTickDescription: (
+    state: "sending" | "queued" | "sent" | "delivered" | "failed" | "degraded",
+  ) => {
+    switch (state) {
+      case "sending":
+        return "Cihazlarından henüz hiçbiri onaylamadı.";
+      case "queued":
+        return "Cihazlarından biri alana kadar bir posta kutusunda bekliyor.";
+      case "sent":
+        return "Bu cihaza kaydedildi.";
+      case "delivered":
+        return "Cihazlarından biri ulaştığını onayladı.";
+      case "failed":
+        return "İletim durdu. Mesaj bu cihazda kalır.";
+      case "degraded":
+        return "İletim durumu tam yenilenemedi.";
     }
   },
   deliveryRefreshFailed:
-    "İletim etkinliği yenilenemedi. Kanıtlanmamış mesajlar nötr kalır.",
-  deliveryRefreshing: "İletim bilgileri yenileniyor",
-  retryDelivery: "İletimi tekrar dene",
-  retryPending: "Tekrar deneme isteniyor",
-  retryFailed: (code: string) => `Tekrar deneme başarısız oldu. Tanı kodu: ${code}`,
-  profileEyebrow: "Konuşma profili",
+    "Onaylı alındı bilgisi olmayan mesajlar, bu düzelene kadar işaretsiz görünür.",
+  retryDeliveryFacts: "Yeniden dene",
+  retryDelivery: "İletimi yeniden dene",
+  retryRequested: "Yeniden deneme istendi.",
+  retryFailedTitle: "Yeniden deneme başlamadı",
+  cancelDelivery: "İletimi iptal et",
+  cancelDeliveryTitle: "Bu iletim iptal edilsin mi?",
+  cancelDeliveryDetail: (name: string) =>
+    `${name} kişisine ulaşmayı denemeyi bırakır ve posta kutusundaki kopyayı geri çeker. Mesaj bu cihazdaki geçmişinde kalır.`,
+  keepDelivery: "Denemeye devam et",
+  cancelRequested: "İletim iptal edildi.",
+  cancelMailboxKeptTitle: "İletim durdu, posta kutusundaki kopya kaldı",
+  cancelMailboxKeptDetail:
+    "Denemeyi bıraktı ama posta kutusundaki kopya geri çekilemedi. Yine de alabilir.",
+  cancelNothingTitle: "İptal edilecek bir şey yok",
+  cancelNothingDetail: "Bu iletim zaten tamamlanmıştı.",
+  cancelNoLongerNeeded: "Bu iletim zaten tamamlandı, iptal edilecek bir şey yok.",
+  cancelFailedTitle: "İptal edilemedi",
+  diagnosticCode: (code: string) => `Tanı kodu: ${code}`,
+
+  // Conversation profile (design-system 10.9).
+  profileEyebrow: "Profil",
   profileUnavailable: "Profil kullanılamıyor",
-  profileDisplayName: "Görünen ad",
+  profileUnavailableDetail:
+    "Bu kişiyle artık arkadaş değilsiniz, bu yüzden profili gösterilmiyor.",
   profileAbout: "Hakkında",
-  profileStatusNotPresence: "Durum (çevrimiçi bilgisi değil)",
   profileAccountId: "Hesap kimliği",
   profileRelationship: "İlişki",
   profileNotProvided: "Belirtilmemiş",
-  localControls: "Yerel kontroller",
+  localControls: "Bu cihazda",
   localControlsDetail:
-    "Konuşma geçmişi ve okunma durumu her cihazda ayrı ayrı saklanır.",
-  clearThisDevice: "Bu cihazdaki geçmişi temizle",
-  clearThisDeviceTitle: "Bu cihazdaki geçmiş temizlensin mi?",
-  clearThisDeviceDetail:
-    "Bu, konuşma geçmişini ve okunma durumunu yalnızca bu cihazdan kaldırır.",
+    "Geçmiş ve okundu durumu her cihazında ayrı tutulur.",
+  clearThisDeviceEllipsis: "Bu cihazdaki kopyayı temizle…",
+  clearThisDeviceTitle: "Bu cihazdaki kopya temizlensin mi?",
+  clearThisDeviceDetail: (name: string) =>
+    `${name} ile konuşman ve okundu durumu bu cihazdan kaldırılır. Bu geri alınamaz.`,
   clearThisDeviceBoundary:
-    "Karşı tarafın kopyasını veya başka bir cihazda saklanan geçmişi kaldırmaz.",
-  confirmClearThisDevice: "Bu cihazı temizle",
-  blockPerson: "Kişiyi engelle",
+    "Onun kopyası ve diğer cihazların konuşmayı korur.",
+  clearConfirmWord: "temizle",
+  clearConfirmPrompt: (word: string) => `Onaylamak için "${word}" yaz`,
+  clearConfirmMismatch: "Eşleşmiyor. Kelimeyi küçük harflerle aynen yaz.",
+  confirmClearThisDevice: "Bu cihazdaki kopyayı temizle",
+  blockEllipsis: "Engelle…",
+  blockPerson: "Engelle",
+  blockTitle: (name: string) => `${name} engellensin mi?`,
+  blockDetail:
+    "Artık sana mesaj gönderemez ve profil değişikliklerini göremez. Engeli daha sonra Kişiler'den kaldırabilirsin.",
   controlFailed: (code: string) =>
-    platformVaultErrorMessage(code) ??
-    `Konuşma işlemi başarısız oldu. Tanı kodu: ${code}`,
+    platformVaultErrorMessage(code) ?? `Bu işlem olmadı. Tanı kodu: ${code}`,
 
-  // The DM timeline's Space-invitation card (MVP plan section 2.4): a
-  // message whose trimmed text is exactly one recognized Space link renders
-  // as this compact card instead of the raw link text. The Join button
-  // itself reuses `scopedSpaces.join`.
-  spaceInviteCardTitle: "Space daveti",
+  // The DM timeline's Space-invitation card (MVP plan section 2.4).
+  spaceInviteCardTitle: "Alan daveti",
   spaceInviteCardKind: (kind: "invite" | "join") =>
-    kind === "invite"
-      ? "Kişiye özel davet bağlantısı"
-      : "Space katılım bağlantısı",
+    kind === "invite" ? "Kişisel davet bağlantısı" : "Alan katılım bağlantısı",
 };
