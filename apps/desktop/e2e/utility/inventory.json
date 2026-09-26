@@ -219,14 +219,14 @@
       "semanticKind": "inspector",
       "descriptorKind": "conversation-profile",
       "sourceComponent": "src/features/messages/ConversationProfileDrawer.tsx",
-      "styleOwners": ["src/styles/features/messages-conversation.css"],
+      "styleOwners": ["src/styles/features/messages-base.css"],
       "classification": "frame-only",
       "targetPrimitive": "InspectorFrame",
       "compactBehavior": "same-session-sheet",
-      "scrollOwner": ".conversation-profile-body",
+      "scrollOwner": null,
       "phase002Invariant": "preserve-utility-slot-focus",
       "nonGoals": ["conversation local controls"],
-      "coverage": [["fixed","src/styles/features/messages-conversation.css","position: fixed;",1],["scroll","src/styles/features/messages-conversation.css","overflow-y: auto;",1]]
+      "coverage": []
     },
     {
       "id": "inspector.device",
@@ -241,20 +241,6 @@
       "phase002Invariant": "preserve-utility-slot-focus",
       "nonGoals": ["device governance"],
       "coverage": [["fixed","src/styles/features/devices.css","position: fixed;",1],["scroll","src/styles/features/devices.css","overflow-y: auto;",1]]
-    },
-    {
-      "id": "inspector.messages-appearance",
-      "semanticKind": "inspector",
-      "descriptorKind": "messages-appearance",
-      "sourceComponent": "src/features/messages/appearance/MessagesAppearanceInspector.tsx",
-      "styleOwners": ["src/styles/features/messages-appearance.css"],
-      "classification": "frame-only",
-      "targetPrimitive": "InspectorFrame",
-      "compactBehavior": "same-session-sheet",
-      "scrollOwner": ".messages-appearance-controls",
-      "phase002Invariant": "preserve-utility-slot-focus",
-      "nonGoals": ["appearance persistence"],
-      "coverage": [["fixed","src/styles/features/messages-appearance.css","position: fixed;",1],["scroll","src/styles/features/messages-appearance.css","overflow: auto;",1]]
     },
     {
       "id": "sheet.settings-navigator",
@@ -313,14 +299,14 @@
       "coverage": [["floating-portal","src/shared/ui/primitive/HubPopover.tsx","FloatingPortal",1],["fixed","src/styles/components/primitives.css","position: fixed;",1],["scroll","src/styles/components/primitives.css","overflow: auto;",1]]
     },
     {
-      "id": "portal.canvas-panel-tools",
+      "id": "portal.canvas-drag-ghost",
       "semanticKind": "exception",
       "descriptorKind": null,
       "sourceComponent": "src/features/messages/canvas/CanvasViewport.tsx",
       "styleOwners": ["src/styles/features/messages-base.css"],
       "classification": "semantic-exception",
-      "targetPrimitive": "CanvasLocalPortal",
-      "compactBehavior": "local-popover",
+      "targetPrimitive": "CanvasDragLayerPortal",
+      "compactBehavior": "unchanged",
       "scrollOwner": null,
       "phase002Invariant": "preserve-canvas-geometry",
       "nonGoals": ["Canvas layout and pointer math"],
@@ -515,12 +501,12 @@
       "sourceComponent": "src/features/messages/MessageTimeline.tsx",
       "styleOwners": ["src/styles/features/messages-conversation.css"],
       "classification": "conforming",
-      "targetPrimitive": "ExistingDomOwner",
+      "targetPrimitive": "HubTimeline",
       "compactBehavior": "unchanged",
-      "scrollOwner": ".message-timeline",
+      "scrollOwner": "[data-scope=\"timeline\"][data-part=\"viewport\"]",
       "phase002Invariant": "preserve-message-anchoring",
       "nonGoals": ["same-axis wrapper or virtualization"],
-      "coverage": [["scroll","src/styles/features/messages-conversation.css","overflow-y: auto;",1]]
+      "coverage": []
     },
     {
       "id": "scroll.canvas-viewport",

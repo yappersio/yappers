@@ -5055,9 +5055,9 @@ async function exerciseMessagesCanvasLifecycle(browser) {
   }
   assert.equal(await page.locator(".messages-canvas-actions-more").count(), 1, "Messages compact Canvas lost explicit actions menu");
   assert.equal(
-    await page.locator(".messages-view-rail").count(),
+    await page.locator('[data-region="stage"] [data-scope="messages-nav"]').count(),
     0,
-    "Messages compact retained the desktop Canvas rail owner",
+    "Messages compact rendered the Messages nav inside the stage",
   );
   assert.deepEqual(
     await currentLayoutDocument(page),
@@ -5080,12 +5080,10 @@ async function exerciseMessagesCanvasLifecycle(browser) {
     0,
     "640px incorrectly retained compact Canvas composition",
   );
-  assert.notEqual(
-    await page.locator(".messages-view-rail").evaluate(
-      (element) => getComputedStyle(element).display,
-    ),
-    "none",
-    "640px incorrectly hid the desktop Canvas rail",
+  assert.equal(
+    await page.locator('[data-region="stage"] [data-scope="messages-nav"]').count(),
+    0,
+    "640px rendered the Messages nav inside the stage",
   );
   assert.equal((await productRouterState(page)).pathname, compactCanvasRoute);
   assert.deepEqual(
@@ -5706,9 +5704,9 @@ async function exerciseMessageRouteEligibility(browser) {
     accountId: "a".repeat(64),
   });
   assert.equal(
-    await page.locator(".messages-view-rail").count(),
+    await page.locator('[data-region="stage"] [data-scope="messages-nav"]').count(),
     0,
-    "Messages compact Classic retained the desktop Messages rail owner",
+    "Messages compact Classic rendered the Messages nav inside the stage",
   );
   const compactViewBounds = await page.locator(".product-view").boundingBox();
   const compactConversationBounds = await page

@@ -456,21 +456,9 @@ async function arrangeMessagesClassic(page) {
 }
 
 async function arrangeMessagesCanvas(page) {
-  await page.getByRole("heading", { name: "Home", exact: true }).waitFor();
-  await page.getByRole("link", { name: "Messages", exact: true }).click();
+  await createCanvasWithFirstPanel(page, "Ada", "Planning");
   await page
-    .getByRole("heading", { name: "Choose an accepted person", exact: true })
-    .waitFor();
-  await page.getByRole("button", { name: "Create Canvas", exact: true }).click();
-  await page.getByPlaceholder("Name this Canvas").fill("Planning");
-  await page.getByRole("button", { name: "Create", exact: true }).click();
-  await page.getByRole("heading", { name: "Planning", exact: true }).waitFor();
-  await page.getByRole("button", { name: "Add panel", exact: true }).click();
-  await page.locator(".canvas-empty-picker select").selectOption({ label: "Ada" });
-  await page.getByRole("button", { name: "Add panel", exact: true }).click();
-  await page.getByRole("button", { name: "Focus Ada panel" }).waitFor();
-  await page
-    .locator(".messages-workspace")
+    .locator('[data-scope="messages-canvas"][data-part="viewport"]')
     .getByText("Private message 12 from encrypted local history", {
       exact: true,
     })
@@ -671,42 +659,45 @@ async function arrangeMessagesCanvasPanels(page, panelCount) {
   await page.setViewportSize({ width: 1280, height: 800 });
 }
 
-async function createCanvasWithFirstPanel(page, name) {
+async function createCanvasWithFirstPanel(page, name, canvasName = "Workspace") {
   await page.getByRole("heading", { name: "Home", exact: true }).waitFor();
   await page.getByRole("link", { name: "Messages", exact: true }).click();
-  await page
-    .getByRole("heading", { name: "Choose an accepted person", exact: true })
-    .waitFor();
-  await page.getByRole("button", { name: "Create Canvas", exact: true }).click();
-  await page.getByPlaceholder("Name this Canvas").fill("Workspace");
+  await page.getByRole("heading", { name: "Direct messages", exact: true }).waitFor();
+  await page.getByRole("button", { name: "New Canvas", exact: true }).click();
+  await page.getByLabel("Canvas name", { exact: true }).fill(canvasName);
   await page.getByRole("button", { name: "Create", exact: true }).click();
-  await page.getByRole("heading", { name: "Workspace", exact: true }).waitFor();
-  await page.getByRole("button", { name: "Add panel", exact: true }).click();
-  await page.locator(".canvas-empty-picker select").selectOption({ label: name });
-  await page.getByRole("button", { name: "Add panel", exact: true }).click();
+  await page.getByRole("heading", { name: canvasName, exact: true }).waitFor();
+  await choosePanelPerson(page.locator('[data-scope="messages-canvas"][data-part="empty-picker"]'), page, name);
+  await page.getByRole("button", { name: "Add conversation", exact: true }).click();
   await focusCanvasPanel(page, name);
 }
 
+/** The Canvas header's panel tools: choose the person, then the side of the focused panel. */
 async function addCanvasPanel(page, name, edge) {
-  await page.getByLabel("Manage Canvas panels", { exact: true }).click();
-  const tools = page.locator(".canvas-panel-tools-popover");
-  await tools.getByRole("combobox").selectOption({ label: name });
-  await tools
-    .getByRole("button", {
-      name: `Split ${edge}`,
-      exact: true,
-    })
-    .click();
+  const tools = page.getByRole("group", { name: "Panel tools", exact: true });
+  await choosePanelPerson(tools, page, name);
+  const labels = {
+    left: "Add to the left",
+    right: "Add to the right",
+    above: "Add above",
+    below: "Add below",
+  };
+  await tools.getByRole("button", { name: labels[edge], exact: true }).click();
   await focusCanvasPanel(page, name);
+}
+
+async function choosePanelPerson(scope, page, name) {
+  await scope.getByRole("combobox", { name: "Person to add", exact: true }).click();
+  await page.getByRole("option", { name, exact: true }).click();
 }
 
 async function focusCanvasPanel(page, name) {
   const control = page.getByRole("button", {
-    name: `Focus ${name} panel`,
+    name: `Focus ${name}'s panel`,
     exact: true,
   });
   await control.waitFor();
-  await control.click();
+  if ((await control.getAttribute("aria-pressed")) !== "true") await control.click();
 }
 
 async function currentCanvasPanelCount(page) {

@@ -30,7 +30,7 @@ const discovery = {
 const requiredExceptions = [
   ["modal.command", "src/app/command/CommandSurface.tsx", "export function CommandSurface"],
   ["exception.recovery-gate", "src/features/recovery/AccountRecoveryGate.tsx", "export function AccountRecoveryGate"],
-  ["portal.canvas-panel-tools", "src/features/messages/canvas/CanvasViewport.tsx", "function CanvasPanelTools"],
+  ["portal.canvas-drag-ghost", "src/features/messages/canvas/CanvasViewport.tsx", 'data-part="drag-ghost"'],
   ["exception.onboarding-handoff", "src/features/onboarding/visual/OnboardingHandoff.tsx", "className=\"onboarding-handoff\""],
   ["exception.noise", "src/shared/ui/effects/Noise.tsx", "className=\"noise-overlay\""],
   ["portal.hub-menu", "src/shared/ui/primitive/HubMenu.tsx", "export function HubMenu"],
