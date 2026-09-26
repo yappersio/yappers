@@ -90,14 +90,73 @@
       "app": ".scoped-channel-group-title"
     },
     {
+      "label": "channel header",
+      "mockup": ".main .chead",
+      "app": "[data-scope=\"channel-header\"][data-part=\"root\"]",
+      "states": [
+        "chat"
+      ]
+    },
+    {
+      "label": "channel title icon",
+      "mockup": ".chead .title .i",
+      "app": "[data-scope=\"channel-header\"][data-part=\"icon\"]",
+      "states": [
+        "chat"
+      ]
+    },
+    {
+      "label": "channel search (at rest)",
+      "mockup": ".chead .hsearch",
+      "app": "[data-scope=\"space-search-field\"][data-part=\"trigger\"]",
+      "states": [
+        "chat"
+      ]
+    },
+    {
+      "label": "channel search placeholder",
+      "mockup": ".chead .hsearch span",
+      "app": "[data-scope=\"space-search-field\"][data-part=\"placeholder\"]",
+      "states": [
+        "chat"
+      ]
+    },
+    {
+      "label": "members toggle",
+      "mockup": ".hbtns .hbtn.on",
+      "app": "[data-scope=\"channel-header\"][data-tool=\"members\"] button",
+      "states": [
+        "chat"
+      ]
+    },
+    {
+      "label": "category header",
+      "mockup": ".chans .cat",
+      "app": "[data-scope=\"channel-list\"][data-part=\"category\"] [data-scope=\"disclosure\"][data-part=\"trigger\"]",
+      "states": [
+        "chat"
+      ]
+    },
+    {
       "label": "channel row (first)",
       "mockup": ".chans .ch",
-      "app": "a.scoped-channel-link"
+      "app": "[data-scope=\"channel-row\"][data-part=\"link\"]",
+      "states": [
+        "chat"
+      ]
+    },
+    {
+      "label": "channel row name (first)",
+      "mockup": ".chans .ch .nm",
+      "app": "[data-scope=\"channel-row\"][data-part=\"link\"] [data-part=\"name\"]",
+      "states": [
+        "chat"
+      ]
     },
     {
       "label": "channel row (active)",
       "mockup": ".chans .ch.active",
-      "app": "a.scoped-channel-link.active",
+      "app": "[data-scope=\"channel-row\"][data-part=\"link\"][aria-current=\"page\"]",
       "states": [
         "chat"
       ]
@@ -105,7 +164,87 @@
     {
       "label": "channel row name (active)",
       "mockup": ".chans .ch.active .nm",
-      "app": "a.scoped-channel-link.active .scoped-channel-name",
+      "app": "[data-scope=\"channel-row\"][data-part=\"link\"][aria-current=\"page\"] [data-part=\"name\"]",
+      "states": [
+        "chat"
+      ]
+    },
+    {
+      "label": "unread badge",
+      "mockup": ".chans .badge.soft",
+      "app": "[data-scope=\"channel-row\"] [data-scope=\"badge\"][data-part=\"root\"]",
+      "states": [
+        "chat"
+      ]
+    },
+    {
+      "label": "day divider",
+      "mockup": ".msgs .day",
+      "app": "[data-scope=\"timeline\"][data-part=\"date-divider\"]",
+      "states": [
+        "chat"
+      ]
+    },
+    {
+      "label": "day divider label",
+      "mockup": ".msgs .day span",
+      "app": "[data-scope=\"timeline\"][data-part=\"date-divider\"] [data-part=\"divider-label\"]",
+      "states": [
+        "chat"
+      ]
+    },
+    {
+      "label": "message author (first)",
+      "mockup": ".grp .who",
+      "app": "[data-scope=\"message-group\"][data-part=\"author\"]",
+      "states": [
+        "chat"
+      ]
+    },
+    {
+      "label": "message time (first)",
+      "mockup": ".grp .meta time",
+      "app": "[data-scope=\"message-group\"][data-part=\"time\"]",
+      "states": [
+        "chat"
+      ]
+    },
+    {
+      "label": "message role (first)",
+      "mockup": ".grp .role",
+      "app": "[data-scope=\"message-group\"][data-part=\"role\"]",
+      "states": [
+        "chat"
+      ]
+    },
+    {
+      "label": "message text (first)",
+      "mockup": ".grp .line",
+      "app": "[data-scope=\"message-row\"][data-part=\"body\"]",
+      "states": [
+        "chat"
+      ]
+    },
+    {
+      "label": "composer",
+      "mockup": ".composer .cbox",
+      "app": "[data-scope=\"composer\"][data-part=\"bar\"]",
+      "states": [
+        "chat"
+      ]
+    },
+    {
+      "label": "composer attach",
+      "mockup": ".cbox .cbtn",
+      "app": "[data-scope=\"composer\"][data-part=\"leading\"] button",
+      "states": [
+        "chat"
+      ]
+    },
+    {
+      "label": "composer send",
+      "mockup": ".cbox .send",
+      "app": "[data-scope=\"composer\"][data-part=\"send\"]",
       "states": [
         "chat"
       ]
@@ -114,38 +253,6 @@
       "label": "stage frame (text channel)",
       "mockup": "section.main",
       "app": "[data-scope=\"shell\"][data-part=\"stage\"]",
-      "states": [
-        "chat"
-      ]
-    },
-    {
-      "label": "channel header",
-      "mockup": "section.main header.chead",
-      "app": "[data-scope=\"shell\"][data-part=\"stage-header\"], .scoped-channel-view-toolbar",
-      "states": [
-        "chat"
-      ]
-    },
-    {
-      "label": "message author (first)",
-      "mockup": ".grp .who",
-      "app": ".scoped-message-author",
-      "states": [
-        "chat"
-      ]
-    },
-    {
-      "label": "message text (first)",
-      "mockup": ".grp .line",
-      "app": ".scoped-message-text",
-      "states": [
-        "chat"
-      ]
-    },
-    {
-      "label": "composer",
-      "mockup": "form#cform",
-      "app": "form.scoped-composer",
       "states": [
         "chat"
       ]

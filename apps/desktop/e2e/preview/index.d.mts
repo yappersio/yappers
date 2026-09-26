@@ -2,7 +2,11 @@
 // dev-only preview entry and its tests type-check under the project's strict
 // settings without `allowJs`.
 
-import type { AppSnapshot } from "../../src/bridge/backend";
+import type {
+  ActivityItemSnapshot,
+  AppSnapshot,
+  ContentProviderActivitySnapshot,
+} from "../../src/bridge/backend";
 import type { PreviewStep } from "../../src/dev/previewControls";
 import type { PlaceRef } from "../../src/state/appearance/spaceArtStore";
 
@@ -54,7 +58,7 @@ export interface PreviewWorld {
 
 export function buildPreviewWorld(
   scenario: PreviewScenarioName,
-  options?: { delayMs?: number; crowd?: boolean },
+  options?: { delayMs?: number; crowd?: boolean; voiceIdle?: boolean },
 ): PreviewWorld;
 
 /** What the shared mock hands a fallback backend, plus `schedule` in a browser. */
@@ -80,9 +84,27 @@ export interface ScopedPreviewBackend extends PreviewCommandBackend {
 
 export function createScopedBackend(world: PreviewWorld, host: PreviewHost): ScopedPreviewBackend;
 
+/**
+ * The direct-message backend's own delivery-tick control surface --
+ * `window.__HUB_TEST__`'s two activity-stepping methods (the same object
+ * `installTauriMock` returns, `product-shell-mock.mjs`), threaded in from
+ * `install-preview.mjs`'s real preview boot. Optional: a caller with no use
+ * for delivery ticks (e.g. a test) can build the backend without one, and a
+ * send there still lands in history correctly, just without a stepped tick.
+ */
+export interface DirectMessageDeliveryMock {
+  setActivity(
+    items: readonly ActivityItemSnapshot[],
+    providerItems: readonly ContentProviderActivitySnapshot[],
+    revision: number,
+  ): void;
+  emitStateChanged(revision: number): void;
+}
+
 export function createDirectMessageBackend(
   world: PreviewWorld,
   host: PreviewHost,
+  mock?: DirectMessageDeliveryMock,
 ): PreviewCommandBackend;
 
 export interface PreviewInstallOptions {
@@ -93,6 +115,8 @@ export interface PreviewInstallOptions {
   liveClock: boolean;
   /** Adds the 30 Spaces of `fixtures/crowd.mjs`; defaults to `false`. */
   crowd?: boolean;
+  /** A mockup world's own "not joined voice yet" moment (`ScenarioCatalogueEntry`'s own field); defaults to `false`. */
+  voiceIdle?: boolean;
 }
 
 /** Installs the mocked backend in the page; answers the scenario's default route. */
@@ -109,6 +133,8 @@ export interface ScenarioCatalogueEntry {
   readonly route?: string;
   /** Adds the 30 Spaces of `fixtures/crowd.mjs` (`buildPreviewWorld`'s `crowd` option), for scale scenarios. */
   readonly crowd?: boolean;
+  /** A mockup world's own "not joined voice yet" moment (`buildPreviewWorld`'s `voiceIdle` option): the local device stays out of its voice channel, which shows its `MockupExperience`'s own `idleVoiceRoster` instead of the usual connected one. */
+  readonly voiceIdle?: boolean;
   /** The steps `run()` performs by default, unless `?run=` names one of `runs` instead. */
   readonly steps?: readonly PreviewStep[];
   readonly runs?: Readonly<Record<string, readonly PreviewStep[]>>;
@@ -154,6 +180,22 @@ export interface MockupExperience {
   readonly places: Readonly<Record<string, PlaceRef>>;
   /** Every one of this experience's Space keys, top to bottom exactly as the mockup's own switcher/rail/door column shows them. */
   readonly switcherOrder: readonly string[];
+  /** This mockup's own name for the local viewer (its own "you"), overriding the generic preview profile's display name. */
+  readonly localDisplayName?: string;
+  /** How long ago (minutes) the local viewer joined the experience's voice channel, in its own plain join order relative to the other participants. */
+  readonly localSinceMinutes?: number;
+  /** Whether the mockup's own voice panel shows push-to-talk on for the local viewer; absent or `false` otherwise. */
+  readonly localPushToTalk?: boolean;
+  /** The mockup's own chosen input device id, when it names a specific one. */
+  readonly localInputDeviceId?: string;
+  /**
+   * The voice channel's own roster for this experience's "not joined voice
+   * yet" moment (`buildPreviewWorld`'s `voiceIdle` option), as `[personKey,
+   * sinceMinutes]` pairs in the mockup's own plain join order; replaces the
+   * channel's usual connected roster instead of adding to it, and the local
+   * device does not join. Absent for an experience with no such moment.
+   */
+  readonly idleVoiceRoster?: readonly (readonly [string, number])[];
 }
 
 /** Every `mockup-<exp>` world's own content, by experience key. */

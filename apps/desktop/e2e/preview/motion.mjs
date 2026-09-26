@@ -348,7 +348,12 @@ function percentile(sortedValues, fraction) {
 
 /** Waits for the dynamically-imported preview entry to install `window.__HUB_PREVIEW__` (`load` fires before it resolves). */
 async function waitForPreviewControls(page) {
-  await page.waitForFunction(() => window.__HUB_PREVIEW__ !== undefined, { timeout: ACTION_TIMEOUT_MS });
+  // `waitForFunction(fn, arg, options)`: the options object belongs third,
+  // after `arg` (`null`, this predicate takes none) -- passed second, as it
+  // was, Playwright takes it *as* `arg` and silently keeps its own 30s
+  // default timeout instead of ACTION_TIMEOUT_MS's 5s, which then outlasts
+  // voice-join/voice-leave's own overall run budget (batch A round, item 7).
+  await page.waitForFunction(() => window.__HUB_PREVIEW__ !== undefined, null, { timeout: ACTION_TIMEOUT_MS });
   await page.evaluate(() => window.__HUB_PREVIEW__.ready);
 }
 
@@ -378,6 +383,8 @@ async function waitForVoiceStageState(page, expected) {
 const PORTAL_BAKE_IDLE_MS = 2_000;
 const PORTAL_BAKE_QUIET_ROUNDS = 3;
 const PORTAL_BAKE_QUIET_BUDGET_MS = 40;
+/** Same multiplier and reasoning as fidelity.mjs's own `PORTAL_BAKE_IDLE_SCALE_MULTIPLIER`: `--scale 2` bakes about 4x the pixels of scale 1, and a cold profile needs about 8s there. */
+const PORTAL_BAKE_IDLE_SCALE_MULTIPLIER = 4;
 
 function waitForIdleBakes({ maxMs, quietRounds, quietBudgetMs }) {
   return new Promise((resolve) => {
@@ -396,9 +403,17 @@ function waitForIdleBakes({ maxMs, quietRounds, quietBudgetMs }) {
   });
 }
 
-async function settleIdleBakes(page) {
+/** The idle-bake wait's own cap for `--scale`, same fix as fidelity.mjs's `portalBakeIdleMs` (a P3 visual review report: `--scale 2` aborted with "ran quick" at the 1x cap). */
+function portalBakeIdleMs(scale) {
+  if (scale <= 1) return PORTAL_BAKE_IDLE_MS;
+  const maxMs = PORTAL_BAKE_IDLE_MS * PORTAL_BAKE_IDLE_SCALE_MULTIPLIER;
+  console.log(`motion: --scale ${scale} raises the idle-bake wait to ${maxMs}ms (from ${PORTAL_BAKE_IDLE_MS}ms)`);
+  return maxMs;
+}
+
+async function settleIdleBakes(page, scale) {
   await page.evaluate(waitForIdleBakes, {
-    maxMs: PORTAL_BAKE_IDLE_MS,
+    maxMs: portalBakeIdleMs(scale),
     quietRounds: PORTAL_BAKE_QUIET_ROUNDS,
     quietBudgetMs: PORTAL_BAKE_QUIET_BUDGET_MS,
   });
@@ -410,44 +425,63 @@ const SKY_PORTAL_SETTLE_MS = 1_800;
 const RAPID_GAP_MS = 400;
 
 /**
+ * A Space's own switcher tile, by `data-switcher-item` (`switcherModel.ts`'s
+ * own `space:<id>` item id, set on the element by `SwitcherHost.tsx`) rather
+ * than its accessible name: `getByRole("button", { name: "Istanbul" })` (no
+ * `exact`) also matched "Istanbul menu", crashing `space-portal-quick`/
+ * `space-portal-rapid` (P3 visual review) -- and `exact` alone would not fix
+ * it back, since a Space this device owns folds an "Owner" fact into that
+ * same name (`SwitcherHost.tsx`'s own `labelOf`), sky's own Istanbul among
+ * them (`owner: LOCAL_KEY`, fixtures/mockups.mjs).
+ */
+function switcherSpaceButton(page, spaceKey) {
+  return page.locator(`[data-switcher-item="space:${space(spaceKey)}"]`);
+}
+
+/**
  * The pages a transition can run on. `app` is today's real product UI (the
  * default preview scenario, `window.__HUB_PREVIEW__`); `gallery-art` and
  * `gallery-composites` are P1D's and P1E's development-only gallery pages,
  * each exposing its own devtools hooks once mounted.
  */
+// Every world's query carries `quality=full` (previewUrl.ts): motion must
+// grade the real "on" ambient (drift, cloud shadows, glass...), not whatever
+// the graphics safety check decides for this launch's own Edge -- a fresh
+// profile every context (`openWorldPage`), so without this the check would
+// fire, and tune down, on every single run.
 const WORLDS = {
   app: {
-    query: (look, locale) => `scenario=default&look=${look}&locale=${locale}`,
+    query: (look, locale) => `scenario=default&look=${look}&locale=${locale}&quality=full`,
     async ready(page) {
       await waitForPreviewControls(page);
     },
   },
   "mockup-sky-chat": {
-    query: (look, locale) => `scenario=mockup-sky-chat&look=${look}&locale=${locale}`,
+    query: (look, locale) => `scenario=mockup-sky-chat&look=${look}&locale=${locale}&quality=full`,
     async ready(page) {
       await waitForPreviewControls(page);
     },
   },
   onboarding: {
-    query: (look, locale) => `scenario=onboarding-entry&look=${look}&locale=${locale}`,
+    query: (look, locale) => `scenario=onboarding-entry&look=${look}&locale=${locale}&quality=full`,
     async ready(page) {
       await waitForPreviewControls(page);
     },
   },
   "gallery-art": {
-    query: (look, locale) => `scenario=gallery-art&look=${look}&locale=${locale}`,
+    query: (look, locale) => `scenario=gallery-art&look=${look}&locale=${locale}&quality=full`,
     async ready(page) {
       await page.waitForFunction(() => window.__HUB_PORTAL__?.lab != null, null, { timeout: ACTION_TIMEOUT_MS });
     },
   },
   "gallery-composites": {
-    query: (look, locale) => `scenario=gallery-composites&look=${look}&locale=${locale}`,
+    query: (look, locale) => `scenario=gallery-composites&look=${look}&locale=${locale}&quality=full`,
     async ready(page) {
       await page.waitForFunction(() => window.__HUB_COMPOSITES__ != null, null, { timeout: ACTION_TIMEOUT_MS });
     },
   },
   "gallery-overlays": {
-    query: (look, locale) => `scenario=gallery-overlays&look=${look}&locale=${locale}`,
+    query: (look, locale) => `scenario=gallery-overlays&look=${look}&locale=${locale}&quality=full`,
     async ready(page) {
       await page.waitForFunction(() => window.__HUB_OVERLAYS__ != null, null, { timeout: ACTION_TIMEOUT_MS });
     },
@@ -691,9 +725,9 @@ const TRANSITIONS = {
   // the quick director's own steady state rather than the moment it kicks in.
   "space-portal-quick": {
     world: "mockup-sky-chat",
-    async setup(page) {
-      await settleIdleBakes(page);
-      await page.getByRole("button", { name: "Istanbul" }).click();
+    async setup(page, scale) {
+      await settleIdleBakes(page, scale);
+      await switcherSpaceButton(page, "sky-istanbul").click();
       await page.waitForTimeout(SKY_PORTAL_SETTLE_MS);
     },
     async run(page) {
@@ -701,17 +735,17 @@ const TRANSITIONS = {
       await page.getByRole("button", { name: "Tokyo Crew" }).click();
       await page.waitForTimeout(SKY_PORTAL_SETTLE_MS * 0.6);
       await page.waitForTimeout(RAPID_GAP_MS);
-      await page.getByRole("button", { name: "Istanbul" }).click();
+      await switcherSpaceButton(page, "sky-istanbul").click();
       await page.waitForTimeout(SKY_PORTAL_SETTLE_MS * 0.6);
     },
   },
   "space-portal-rapid": {
     world: "mockup-sky-chat",
-    async setup(page) {
-      await settleIdleBakes(page);
+    async setup(page, scale) {
+      await settleIdleBakes(page, scale);
     },
     async run(page) {
-      await page.getByRole("button", { name: "Istanbul" }).click();
+      await switcherSpaceButton(page, "sky-istanbul").click();
       await page.waitForTimeout(SKY_PORTAL_SETTLE_MS);
       await page.waitForTimeout(RAPID_GAP_MS);
       await page.getByRole("button", { name: "Tokyo Crew" }).click();
@@ -727,8 +761,8 @@ const TRANSITIONS = {
   // call is the one real sample this transition gets per run.
   handoff: {
     world: "onboarding",
-    async setup(page) {
-      await settleIdleBakes(page);
+    async setup(page, scale) {
+      await settleIdleBakes(page, scale);
     },
     async run(page) {
       const pairButton = page.getByRole("button", { name: "Pair this device" });
@@ -1183,7 +1217,7 @@ async function main() {
 
             for (const name of options.transitions) {
               if (TRANSITIONS[name].run === null || TRANSITIONS[name].world !== world) continue;
-              await TRANSITIONS[name].setup?.(page);
+              await TRANSITIONS[name].setup?.(page, scale);
               const lookCycle = createLookCycle(options.looks);
               for (const cpuMultiple of options.cpu) {
                 const baseline = baselines.get(cpuMultiple);

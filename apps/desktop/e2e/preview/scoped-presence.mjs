@@ -1,8 +1,9 @@
 // Space presence and typing for the scoped preview backend:
 // `scoped_space_presence`, the per-device `get_presence_settings` /
 // `set_presence_settings` pair (Settings, P9) and `scoped_set_typing`. Also
-// scripts one peer typing in the Night mockup's active text channel
-// (`scoped-typing-changed`), so a members panel or composer under P3/P4 can
+// scripts one peer typing in a mockup world's active text channel
+// (`scoped-typing-changed`), for the four concepts whose own #chat frame
+// shows a typing indicator, so a members panel or composer under P3/P4 can
 // see the signal without a second account to drive it from.
 //
 // Online/offline, last-seen and link are derived, not stored: pure functions
@@ -16,11 +17,37 @@ import { channelModeFor, spacePresenceMember } from "./scoped-state.mjs";
 
 export const TYPING_CHANGED_EVENT = "scoped-typing-changed";
 
-/** The only world the scripted typist plays in (`fixtures/mockups.mjs`'s `mockup-night` world). */
-const NIGHT_WORLD = "mockup-night";
-const NIGHT_TYPING_SPACE_ID = spaceId("night-tokyo");
-const NIGHT_TYPING_CHANNEL_ID = channelId("night-tokyo", "general");
-const NIGHT_TYPIST_ACCOUNT_ID = accountId("night-lucas");
+/**
+ * Every mockup world with its own scripted typist, by `context.world.scenario`
+ * (batch A round item 4: night's already shipped, lens/horizon/relay added
+ * here; sky and pixel show no typing indicator in their own #chat frame).
+ */
+const TYPING_SCRIPTS = {
+  // night mockup line ~1281: "<b>Deniz</b> is typing...", not lucas (P3 visual review).
+  "mockup-night": {
+    spaceId: spaceId("night-tokyo"),
+    channelId: channelId("night-tokyo", "general"),
+    typistAccountId: accountId("night-deniz-8"),
+  },
+  // lens mockup line ~1131: "<b>Mei</b> is typing...".
+  "mockup-lens": {
+    spaceId: spaceId("lens-tokyo"),
+    channelId: channelId("lens-tokyo", "trip-planning"),
+    typistAccountId: accountId("lens-mei"),
+  },
+  // horizon mockup line ~1273: "<b>Deniz</b> is typing...".
+  "mockup-horizon": {
+    spaceId: spaceId("horizon-tokyo"),
+    channelId: channelId("horizon-tokyo", "general"),
+    typistAccountId: accountId("horizon-deniz"),
+  },
+  // relay mockup line ~1402: "<b>Deniz</b> is typing...".
+  "mockup-relay": {
+    spaceId: spaceId("relay-tky"),
+    channelId: channelId("relay-tky", "general"),
+    typistAccountId: accountId("relay-deniz"),
+  },
+};
 
 /** Frames of the shared tick (~650 ms each, install-preview.mjs's own interval): typing for the first half, silent for the second. */
 const SCRIPT_ON_FRAMES = 6;
@@ -69,24 +96,26 @@ export function presenceHandlers(context) {
 }
 
 /**
- * `tick()` advances the Night mockup's one scripted typist by one shared
- * voice-tick frame; every other world is a no-op, so its screenshots never
- * change on their own (the owner's brief for wave 3).
+ * `tick()` advances a scripted mockup world's one typist by one shared
+ * voice-tick frame; every other world (including a mockup with no typist of
+ * its own) is a no-op, so its screenshots never change on their own (the
+ * owner's brief for wave 3).
  */
 export function typingScript(context) {
   let frame = 0;
   let wasTyping = false;
   return {
     tick() {
-      if (context.world.scenario !== NIGHT_WORLD) return;
+      const script = TYPING_SCRIPTS[context.world.scenario];
+      if (script === undefined) return;
       const typing = frame % SCRIPT_LENGTH < SCRIPT_ON_FRAMES;
       frame += 1;
       if (typing === wasTyping) return;
       wasTyping = typing;
       context.emit(TYPING_CHANGED_EVENT, {
-        spaceId: NIGHT_TYPING_SPACE_ID,
-        channelId: NIGHT_TYPING_CHANNEL_ID,
-        accountIds: typing ? [NIGHT_TYPIST_ACCOUNT_ID] : [],
+        spaceId: script.spaceId,
+        channelId: script.channelId,
+        accountIds: typing ? [script.typistAccountId] : [],
       });
     },
   };

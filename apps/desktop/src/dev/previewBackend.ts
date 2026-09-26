@@ -26,7 +26,7 @@ import {
 import { writeLocalePreference } from "../i18n/localePreference";
 import { galleryViewForScenario, mountTokenGallery } from "../shared/theme/TokenGallery";
 import { installPreviewControls } from "./previewControls";
-import { seedPreviewLook } from "./previewLook";
+import { seedPreviewFullQuality, seedPreviewLook } from "./previewLook";
 import { seedMockupLocalState } from "./previewMockupSeed";
 import { parsePreviewUrl } from "./previewUrl";
 
@@ -120,6 +120,10 @@ export function installPreview(root: HTMLElement): boolean {
   // <html> directly, so a gallery-* scenario (no AppearanceProvider in its
   // tree) still gets `look=` right.
   seedPreviewLook(params.look);
+  // `?quality=full`: fidelity.mjs and motion.mjs's own launches (a fresh
+  // profile every run) pass this so the graphics safety check never tunes
+  // ambient/material down before either tool ever gets a frame.
+  seedPreviewFullQuality(params.fullQuality);
 
   if (params.scenario !== null && params.scenario.startsWith("gallery-")) {
     void mountGallery(root, params.scenario, params.locale ?? "en");
@@ -134,6 +138,7 @@ export function installPreview(root: HTMLElement): boolean {
     delayMs: params.delayMs,
     liveClock: params.liveClock,
     crowd: entry.crowd,
+    voiceIdle: entry.voiceIdle,
   });
   const installed = window.__HUB_PREVIEW__;
   if (installed !== undefined) {

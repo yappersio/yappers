@@ -264,6 +264,12 @@ function casesForScenario(scenarioId, options) {
               // to leave the app's locale detection to fall back to
               // navigator.languages, which reads the OS's own language.
               query.set("locale", locale);
+              // Pins ambient "on" and material "glass" (previewUrl.ts):
+              // this tool does not pass `--disable-gpu` itself, but a
+              // screenshot showcasing a look should not depend on whichever
+              // way this machine's own graphics safety check happens to
+              // land, on a fresh profile every context either way.
+              query.set("quality", "full");
               if (options.material !== null) query.set("material", options.material);
               cases.push({
                 scenario: scenarioId,

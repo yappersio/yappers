@@ -1,5 +1,5 @@
 {
-  "$comment": "Fidelity mapping for docs/design/mockups/relay/index.html (fidelity.mjs, README \"Fidelity\"). Each pair names one element in the mockup and its counterpart in the app; the first match of each selector is compared. `states` defaults to chat and voice. Starter set (P0, 2026-09-26): the shell and the text channel as they exist today; the theme pack extends it until every visible element of the mockup states is mapped, and moves app selectors to the anatomy hooks its screens add.",
+  "$comment": "Fidelity mapping for docs/design/mockups/relay/index.html (fidelity.mjs, README \"Fidelity\"). Each pair names one element in the mockup and its counterpart in the app; the first match of each selector is compared. `states` defaults to chat and voice. P0 starter set, extended by P2-relay (2026-09-26, fix round 1 the same day): the shell chrome, the door column and its jump states, the place card with its meta line and sync row, the identity strip, the link map and the portal HUD (log rows, FROM/TO sub-labels) map to the pack's anatomy hooks (relay-door, relay-doors, space-header, link-map, relay-portal); the channel list, header, timeline and composer pairs are P3's (scratchpad p3map); the voice tiles, stage foot, voice panel and voice rows are P5's. Known residuals, not mapped: the People folder the account's contacts form at the end of the door column (D12, with the owner), and the nav-footer mirror of design-system 5.3.9 over the portal (P2A removes it).",
   "look": "relay-dark",
   "portal": {
     "kind": "space",
@@ -70,8 +70,7 @@
       "app": "[data-scope=\"switcher\"][data-part=\"item\"][aria-current=\"page\"]",
       "states": [
         "chat",
-        "voice",
-        "portal"
+        "voice"
       ]
     },
     {
@@ -92,35 +91,185 @@
     {
       "label": "nav header (Space card)",
       "mockup": "aside#chan section.place",
-      "app": "[data-scope=\"shell\"][data-part=\"nav-header\"]"
+      "app": "[data-scope=\"space-header\"][data-part=\"root\"]"
     },
     {
       "label": "Space name",
       "mockup": ".place-name",
-      "app": "[data-scope=\"shell\"][data-part=\"nav-title\"]"
+      "app": "[data-scope=\"space-header\"][data-part=\"name\"]"
     },
     {
-      "label": "channel list category header",
+      "label": "channel header",
+      "mockup": "#viewChat .chh",
+      "app": "[data-scope=\"channel-header\"][data-part=\"root\"]",
+      "states": [
+        "chat"
+      ]
+    },
+    {
+      "label": "channel kicker",
+      "mockup": ".chh-micro",
+      "app": "[data-scope=\"channel-header\"][data-part=\"kicker\"]",
+      "states": [
+        "chat"
+      ]
+    },
+    {
+      "label": "channel title",
+      "mockup": ".chh-title",
+      "app": "[data-scope=\"channel-header\"][data-part=\"title\"]",
+      "states": [
+        "chat"
+      ]
+    },
+    {
+      "label": "channel search",
+      "mockup": ".chh-tools .tbtn",
+      "app": "[data-scope=\"space-search-field\"][data-part=\"trigger\"]",
+      "states": [
+        "chat"
+      ]
+    },
+    {
+      "label": "members toggle",
+      "mockup": ".chh-tools .tbtn.is-on",
+      "app": "[data-scope=\"channel-header\"][data-tool=\"members\"] button",
+      "states": [
+        "chat"
+      ]
+    },
+    {
+      "label": "category header",
       "mockup": ".chlist .cat",
-      "app": ".scoped-channel-group-title"
+      "app": "[data-scope=\"channel-list\"][data-part=\"category\"] [data-scope=\"disclosure\"][data-part=\"trigger\"]",
+      "states": [
+        "chat"
+      ]
+    },
+    {
+      "label": "category name",
+      "mockup": ".chlist .cat .n",
+      "app": "[data-scope=\"channel-list\"][data-part=\"category-name\"]",
+      "states": [
+        "chat"
+      ]
     },
     {
       "label": "channel row (first)",
-      "mockup": ".chlist a.ch",
-      "app": "a.scoped-channel-link"
+      "mockup": ".chlist .ch",
+      "app": "[data-scope=\"channel-row\"][data-part=\"link\"]",
+      "states": [
+        "chat"
+      ]
+    },
+    {
+      "label": "channel row name (first)",
+      "mockup": ".chlist .ch .nm",
+      "app": "[data-scope=\"channel-row\"][data-part=\"link\"] [data-part=\"name\"]",
+      "states": [
+        "chat"
+      ]
     },
     {
       "label": "channel row (active)",
-      "mockup": ".chlist a.ch.is-on",
-      "app": "a.scoped-channel-link.active",
+      "mockup": ".chlist .ch.is-on",
+      "app": "[data-scope=\"channel-row\"][data-part=\"link\"][aria-current=\"page\"]",
       "states": [
         "chat"
       ]
     },
     {
       "label": "channel row name (active)",
-      "mockup": ".chlist a.ch.is-on .nm",
-      "app": "a.scoped-channel-link.active .scoped-channel-name",
+      "mockup": ".chlist .ch.is-on .nm",
+      "app": "[data-scope=\"channel-row\"][data-part=\"link\"][aria-current=\"page\"] [data-part=\"name\"]",
+      "states": [
+        "chat"
+      ]
+    },
+    {
+      "label": "unread count",
+      "mockup": ".chlist .cnt",
+      "app": "[data-scope=\"channel-row\"] [data-scope=\"badge\"][data-part=\"root\"]",
+      "states": [
+        "chat"
+      ]
+    },
+    {
+      "label": "day divider",
+      "mockup": ".msgs-inner .day",
+      "app": "[data-scope=\"timeline\"][data-part=\"date-divider\"]",
+      "states": [
+        "chat"
+      ]
+    },
+    {
+      "label": "day divider label",
+      "mockup": ".msgs-inner .day b",
+      "app": "[data-scope=\"timeline\"][data-part=\"date-divider\"] [data-part=\"divider-label\"]",
+      "states": [
+        "chat"
+      ]
+    },
+    {
+      "label": "message avatar (first)",
+      "mockup": ".grp > .av",
+      "app": "[data-scope=\"message-group\"][data-part=\"avatar\"] [data-scope=\"avatar\"][data-part=\"root\"]",
+      "states": [
+        "chat"
+      ]
+    },
+    {
+      "label": "message author (first)",
+      "mockup": ".grp-hd .name",
+      "app": "[data-scope=\"message-group\"][data-part=\"author\"]",
+      "states": [
+        "chat"
+      ]
+    },
+    {
+      "label": "message time (first)",
+      "mockup": ".grp-hd .time",
+      "app": "[data-scope=\"message-group\"][data-part=\"time\"]",
+      "states": [
+        "chat"
+      ]
+    },
+    {
+      "label": "message role (first)",
+      "mockup": ".grp-hd .role",
+      "app": "[data-scope=\"message-group\"][data-part=\"role\"]",
+      "states": [
+        "chat"
+      ]
+    },
+    {
+      "label": "message text (first)",
+      "mockup": ".grp .m p",
+      "app": "[data-scope=\"message-row\"][data-part=\"body\"]",
+      "states": [
+        "chat"
+      ]
+    },
+    {
+      "label": "composer",
+      "mockup": "#viewChat .composer",
+      "app": "[data-scope=\"composer\"][data-part=\"bar\"]",
+      "states": [
+        "chat"
+      ]
+    },
+    {
+      "label": "composer send",
+      "mockup": "#cmpSend",
+      "app": "[data-scope=\"composer\"][data-part=\"send\"]",
+      "states": [
+        "chat"
+      ]
+    },
+    {
+      "label": "composer footer",
+      "mockup": ".cmp-foot",
+      "app": "[data-scope=\"composer\"][data-part=\"footer\"]",
       "states": [
         "chat"
       ]
@@ -134,48 +283,8 @@
       ]
     },
     {
-      "label": "channel header",
-      "mockup": "main#main header.chh",
-      "app": "[data-scope=\"shell\"][data-part=\"stage-header\"], .scoped-channel-view-toolbar",
-      "states": [
-        "chat"
-      ]
-    },
-    {
-      "label": "message author (first)",
-      "mockup": ".grp-hd .name",
-      "app": ".scoped-message-author",
-      "states": [
-        "chat"
-      ]
-    },
-    {
-      "label": "message text (first)",
-      "mockup": ".grp-body .m p",
-      "app": ".scoped-message-text",
-      "states": [
-        "chat"
-      ]
-    },
-    {
-      "label": "composer",
-      "mockup": "form.composer",
-      "app": "form.scoped-composer",
-      "states": [
-        "chat"
-      ]
-    },
-    {
-      "label": "composer field",
-      "mockup": "#cmpIn",
-      "app": "form.scoped-composer input",
-      "states": [
-        "chat"
-      ]
-    },
-    {
       "label": "stage frame (voice channel)",
-      "mockup": "#viewVoice",
+      "mockup": "main#main",
       "app": "[data-scope=\"shell\"][data-part=\"stage\"]",
       "states": [
         "voice"
@@ -183,8 +292,8 @@
     },
     {
       "label": "voice panel",
-      "mockup": "section.vpanel",
-      "app": "[data-scope=\"shell\"][data-part=\"voice-slot\"] > *",
+      "mockup": ".vpanel",
+      "app": "[data-scope=\"voice-panel\"][data-part=\"root\"]",
       "states": [
         "voice"
       ]
@@ -203,6 +312,449 @@
       "label": "identity name",
       "mockup": "aside#chan .me .nm",
       "app": "[data-scope=\"identity-strip\"][data-part=\"name\"]"
+    },
+    {
+      "label": "wordmark",
+      "mockup": "header.tb .wordmark",
+      "app": "[data-scope=\"wordmark\"][data-part=\"name\"]"
+    },
+    {
+      "label": "brand mark",
+      "mockup": "header.tb .tb-brand svg",
+      "app": "[data-scope=\"wordmark\"][data-part=\"mark\"]"
+    },
+    {
+      "label": "tab (current)",
+      "mockup": "nav.tb-nav .tb-tab.is-on",
+      "app": "[data-scope=\"sysnav\"][data-part=\"item\"][aria-current=\"page\"]"
+    },
+    {
+      "label": "tab (people)",
+      "mockup": "nav.tb-nav .tb-tab:nth-child(3)",
+      "app": "[data-scope=\"sysnav\"][data-part=\"entry\"][data-destination=\"people\"] [data-part=\"item\"]"
+    },
+    {
+      "label": "settings button",
+      "mockup": "header.tb .tb-ico",
+      "app": "[data-scope=\"sysnav\"][data-part=\"entry\"][data-destination=\"settings\"] [data-part=\"item\"]"
+    },
+    {
+      "label": "search shortcut",
+      "mockup": "button.tb-search kbd",
+      "app": "[data-scope=\"search-pill\"] [data-scope=\"kbd\"][data-part=\"root\"]"
+    },
+    {
+      "label": "maximize button",
+      "mockup": ".tb-win button[aria-label=\"Maximize\"]",
+      "app": "[data-scope=\"window-controls\"][data-part=\"maximize\"]"
+    },
+    {
+      "label": "close button",
+      "mockup": ".tb-win button.close",
+      "app": "[data-scope=\"window-controls\"][data-part=\"close\"]"
+    },
+    {
+      "label": "door column head",
+      "mockup": "nav#jump .jump-head",
+      "app": "[data-scope=\"relay-doors\"][data-part=\"head\"]",
+      "states": [
+        "chat",
+        "voice",
+        "portal"
+      ]
+    },
+    {
+      "label": "door marker",
+      "mockup": "nav#jump .door-mark",
+      "app": "[data-scope=\"relay-doors\"][data-part=\"marker\"]",
+      "states": [
+        "chat",
+        "voice"
+      ]
+    },
+    {
+      "label": "door header (active)",
+      "mockup": ".door.is-active .door-hd",
+      "app": "[data-door=\"space\"][aria-current=\"page\"] [data-scope=\"relay-door\"][data-part=\"head\"]",
+      "states": [
+        "chat",
+        "voice"
+      ]
+    },
+    {
+      "label": "door code (active)",
+      "mockup": ".door.is-active .door-code",
+      "app": "[data-door=\"space\"][aria-current=\"page\"] [data-scope=\"relay-door\"][data-part=\"code\"]",
+      "states": [
+        "chat",
+        "voice"
+      ]
+    },
+    {
+      "label": "door index (active)",
+      "mockup": ".door.is-active .door-idx",
+      "app": "[data-door=\"space\"][aria-current=\"page\"] [data-scope=\"relay-door\"][data-part=\"index\"]",
+      "states": [
+        "chat",
+        "voice"
+      ]
+    },
+    {
+      "label": "door name (active)",
+      "mockup": ".door.is-active .door-name",
+      "app": "[data-door=\"space\"][aria-current=\"page\"] [data-scope=\"relay-door\"][data-part=\"name\"]",
+      "states": [
+        "chat",
+        "voice"
+      ]
+    },
+    {
+      "label": "door art (active)",
+      "mockup": ".door.is-active .door-art",
+      "app": "[data-door=\"space\"][aria-current=\"page\"] [data-scope=\"relay-door\"][data-part=\"art\"]",
+      "states": [
+        "chat",
+        "voice"
+      ]
+    },
+    {
+      "label": "door (Night Shift)",
+      "mockup": ".door[data-space=\"NSH\"]",
+      "app": "[data-scope=\"switcher\"][data-part=\"item\"][aria-label^=\"Night Shift\"]",
+      "states": [
+        "chat",
+        "voice",
+        "portal"
+      ]
+    },
+    {
+      "label": "door code (Night Shift)",
+      "mockup": ".door[data-space=\"NSH\"] .door-code",
+      "app": "[data-scope=\"switcher\"][data-part=\"item\"][aria-label^=\"Night Shift\"] [data-scope=\"relay-door\"][data-part=\"code\"]",
+      "states": [
+        "chat",
+        "voice"
+      ]
+    },
+    {
+      "label": "door (Field Lab)",
+      "mockup": ".door[data-space=\"FLB\"]",
+      "app": "[data-scope=\"switcher\"][data-part=\"item\"][aria-label^=\"Field Lab\"]",
+      "states": [
+        "chat",
+        "voice",
+        "portal"
+      ]
+    },
+    {
+      "label": "door header plate (jump target)",
+      "mockup": ".door.is-jumping .door-hd",
+      "app": "[data-door=\"space\"][data-jumping] [data-scope=\"relay-door\"][data-part=\"plate\"]",
+      "states": [
+        "portal"
+      ]
+    },
+    {
+      "label": "door code (jump target)",
+      "mockup": ".door.is-jumping .door-code",
+      "app": "[data-door=\"space\"][data-jumping] [data-scope=\"relay-door\"][data-part=\"code\"]",
+      "states": [
+        "portal"
+      ]
+    },
+    {
+      "label": "door header (being left)",
+      "mockup": ".door[data-space=\"TKY\"] .door-hd",
+      "app": "[data-scope=\"switcher\"][data-part=\"item\"][aria-label^=\"Tokyo\"] [data-scope=\"relay-door\"][data-part=\"head\"]",
+      "states": [
+        "portal"
+      ]
+    },
+    {
+      "label": "join plate (create + join)",
+      "mockup": "nav#jump .door-join",
+      "app": "[data-scope=\"switcher\"][data-part=\"entry\"][data-kind=\"actions\"]"
+    },
+    {
+      "label": "vertical tag",
+      "mockup": "nav#jump .vtag",
+      "app": "[data-scope=\"relay-doors\"][data-part=\"tag\"]"
+    },
+    {
+      "label": "door column barcode",
+      "mockup": "nav#jump .jump-bc",
+      "app": "[data-scope=\"relay-doors\"][data-part=\"foot\"] [data-scope=\"relay-barcode\"]"
+    },
+    {
+      "label": "door column hazard",
+      "mockup": "nav#jump .jump-hz",
+      "app": "[data-scope=\"relay-doors\"][data-part=\"hazard\"]"
+    },
+    {
+      "label": "place card node chip",
+      "mockup": "section.place .chip-node",
+      "app": "[data-scope=\"space-header\"][data-part=\"node\"]"
+    },
+    {
+      "label": "place card title block",
+      "mockup": "section.place .place-bottom",
+      "app": "[data-scope=\"space-header\"][data-part=\"bottom\"]"
+    },
+    {
+      "label": "place card meta line",
+      "mockup": "section.place .place-meta",
+      "app": "[data-scope=\"space-nav\"][data-part=\"count\"]"
+    },
+    {
+      "label": "sync row",
+      "mockup": "aside#chan .syncbar",
+      "app": "[data-scope=\"space-header\"][data-part=\"sync\"]"
+    },
+    {
+      "label": "identity avatar",
+      "mockup": "aside#chan .me > .av",
+      "app": "[data-scope=\"identity-strip\"][data-part=\"root\"] > [data-scope=\"avatar\"][data-part=\"root\"]"
+    },
+    {
+      "label": "identity status",
+      "mockup": "aside#chan .me .sub",
+      "app": "[data-scope=\"identity-strip\"][data-part=\"secondary\"]"
+    },
+    {
+      "label": "identity button (first)",
+      "mockup": "aside#chan .me .btns button",
+      "app": "[data-scope=\"identity-strip\"][data-part=\"actions\"] [data-scope=\"icon-button\"][data-part=\"root\"]"
+    },
+    {
+      "label": "link map",
+      "mockup": "aside#peers .linkmap",
+      "app": "[data-scope=\"link-map\"][data-part=\"root\"]"
+    },
+    {
+      "label": "link map title",
+      "mockup": "aside#peers .linkmap .lm-top",
+      "app": "[data-scope=\"link-map\"][data-part=\"top\"]"
+    },
+    {
+      "label": "link map legend",
+      "mockup": "aside#peers .linkmap .lm-leg",
+      "app": "[data-scope=\"link-map\"][data-part=\"legend\"]"
+    },
+    {
+      "label": "portal band",
+      "mockup": ".portal .pt-band",
+      "app": "[data-scope=\"relay-portal\"][data-part=\"band\"]",
+      "states": [
+        "portal"
+      ]
+    },
+    {
+      "label": "portal tape",
+      "mockup": ".portal .pt-tape",
+      "app": "[data-scope=\"relay-portal\"][data-part=\"tape\"]",
+      "states": [
+        "portal"
+      ]
+    },
+    {
+      "label": "portal title",
+      "mockup": ".portal .pt-title",
+      "app": "[data-scope=\"relay-portal\"][data-part=\"title\"]",
+      "states": [
+        "portal"
+      ]
+    },
+    {
+      "label": "portal log",
+      "mockup": ".portal .pt-log",
+      "app": "[data-scope=\"relay-portal\"][data-part=\"log\"]",
+      "states": [
+        "portal"
+      ]
+    },
+    {
+      "label": "portal progress",
+      "mockup": ".portal .pt-prog",
+      "app": "[data-scope=\"relay-portal\"][data-part=\"progress\"]",
+      "states": [
+        "portal"
+      ]
+    },
+    {
+      "label": "portal from code",
+      "mockup": ".portal .pt-from .pt-code",
+      "app": "[data-scope=\"relay-portal\"][data-part=\"from-code\"]",
+      "states": [
+        "portal"
+      ]
+    },
+    {
+      "label": "portal to code",
+      "mockup": ".portal .pt-to .pt-code",
+      "app": "[data-scope=\"relay-portal\"][data-part=\"to-code\"]",
+      "states": [
+        "portal"
+      ]
+    },
+    {
+      "label": "portal to block",
+      "mockup": ".portal .pt-to",
+      "app": "[data-scope=\"relay-portal\"][data-part=\"to\"]",
+      "states": [
+        "portal"
+      ]
+    },
+    {
+      "label": "portal from sub-label",
+      "mockup": ".portal .pt-from .pt-sub",
+      "app": "[data-scope=\"relay-portal\"][data-part=\"from-sub\"]",
+      "states": [
+        "portal"
+      ]
+    },
+    {
+      "label": "portal to sub-label",
+      "mockup": ".portal .pt-to .pt-sub",
+      "app": "[data-scope=\"relay-portal\"][data-part=\"to-sub\"]",
+      "states": [
+        "portal"
+      ]
+    },
+    {
+      "label": "portal log header",
+      "mockup": ".portal .pt-log .hd",
+      "app": "[data-scope=\"relay-portal\"][data-part=\"log-head\"]",
+      "states": [
+        "portal"
+      ]
+    },
+    {
+      "label": "portal log row (first)",
+      "mockup": ".portal .pt-log li:nth-child(2)",
+      "app": "[data-scope=\"relay-portal\"][data-part=\"log-row\"]",
+      "states": [
+        "portal"
+      ]
+    },
+    {
+      "label": "portal log row (last)",
+      "mockup": ".portal .pt-log li:last-child",
+      "app": "[data-scope=\"relay-portal\"][data-part=\"log\"] > li:last-child [data-part=\"log-row\"]",
+      "states": [
+        "portal"
+      ]
+    },
+    {
+      "label": "tile",
+      "mockup": ".tile",
+      "app": "[data-scope=\"voice-tile\"][data-part=\"root\"]",
+      "states": [
+        "voice"
+      ]
+    },
+    {
+      "label": "tile (second)",
+      "mockup": ".tile:nth-child(2)",
+      "app": "[data-scope=\"voice-tile\"][data-part=\"root\"]:nth-child(2)",
+      "states": [
+        "voice"
+      ]
+    },
+    {
+      "label": "tile top",
+      "mockup": ".t-top",
+      "app": "[data-scope=\"voice-tile\"][data-part=\"topline\"]",
+      "states": [
+        "voice"
+      ]
+    },
+    {
+      "label": "tile avatar",
+      "mockup": ".t-av",
+      "app": "[data-scope=\"voice-tile\"] [data-scope=\"avatar\"][data-part=\"root\"]",
+      "states": [
+        "voice"
+      ]
+    },
+    {
+      "label": "tile name",
+      "mockup": ".t-name",
+      "app": "[data-scope=\"voice-tile\"][data-part=\"name\"]",
+      "states": [
+        "voice"
+      ]
+    },
+    {
+      "label": "tile state",
+      "mockup": ".t-state",
+      "app": "[data-scope=\"voice-tile\"][data-part=\"state\"]",
+      "states": [
+        "voice"
+      ]
+    },
+    {
+      "label": "tile badge",
+      "mockup": ".t-badge",
+      "app": "[data-scope=\"voice-tile\"][data-part=\"badge\"]",
+      "states": [
+        "voice"
+      ]
+    },
+    {
+      "label": "stage foot",
+      "mockup": ".stage-foot",
+      "app": "[data-scope=\"voice-stage-bar\"][data-part=\"status\"]",
+      "states": [
+        "voice"
+      ]
+    },
+    {
+      "label": "voice panel live",
+      "mockup": ".vp-live",
+      "app": "[data-scope=\"voice-panel\"][data-part=\"state\"]",
+      "states": [
+        "voice"
+      ]
+    },
+    {
+      "label": "voice panel where",
+      "mockup": ".vp-r2 .where",
+      "app": "[data-scope=\"voice-panel\"][data-part=\"place\"]",
+      "states": [
+        "voice"
+      ]
+    },
+    {
+      "label": "voice panel button",
+      "mockup": ".vb",
+      "app": "[data-voice-part=\"panel-mute\"]",
+      "states": [
+        "voice"
+      ]
+    },
+    {
+      "label": "voice panel leave",
+      "mockup": ".vb.is-leave",
+      "app": "[data-voice-part=\"panel-leave\"]",
+      "states": [
+        "voice"
+      ]
+    },
+    {
+      "label": "voice row",
+      "mockup": ".ch.vc",
+      "app": "[data-scope=\"voice-channel\"][data-part=\"row\"]",
+      "states": [
+        "voice"
+      ]
+    },
+    {
+      "label": "voice participant",
+      "mockup": ".vpp",
+      "app": "[data-scope=\"voice-participant\"][data-part=\"root\"]",
+      "states": [
+        "voice"
+      ]
     }
   ]
 }

@@ -9,7 +9,7 @@ import {
   type PreviewScenarioName,
 } from "../../e2e/preview/index.mjs";
 import type { DockLayout } from "../state/layout/schema";
-import { seedPreviewDock, seedPreviewSpaceArt } from "./previewLook";
+import { seedPreviewDock, seedPreviewPushToTalkKey, seedPreviewSpaceArt } from "./previewLook";
 
 /** Every `mockup-<exp>` world's own Dock folder holding its accepted contacts, out of the way of its five-or-so Spaces. */
 const MOCKUP_PEOPLE_FOLDER_ID = "mockup-people";
@@ -61,4 +61,10 @@ export function seedMockupLocalState(scenario: PreviewScenarioName): void {
     preferences: { placement: "left", density: "comfortable" },
   };
   seedPreviewDock(previewIds.localAccountId, dock);
+  // Every mockup that names a bound push-to-talk key at all names "V"
+  // (night's own vfoot hint); night is the only one of the six whose local
+  // viewer currently has push-to-talk on (`localPushToTalk`, wired into
+  // `voice.pushToTalk` by `scenarios.mjs` separately from this device-local
+  // seam).
+  seedPreviewPushToTalkKey(experience.localPushToTalk === true ? "KeyV" : null);
 }

@@ -154,6 +154,10 @@ export function participantRecord(personKey, sinceMs, flags) {
     deafened: flags.deafened === true,
     sinceMs,
     via: flags.via ?? null,
+    // A mockup's own round trip (direct or relayed), seeded in ms; null
+    // falls back to `liveSessionLink`'s own deterministic-but-arbitrary
+    // reading, below.
+    rttMs: flags.rttMs ?? null,
   };
 }
 
@@ -376,10 +380,13 @@ function liveSessionLink(space, account, voice) {
   const channel = space.channels.find((candidate) => candidate.channelId === joined.channelId);
   const participant = channel?.participants.find((candidate) => candidate.accountId === account);
   if (participant === undefined) return null;
-  if (participant.via === "relayed") return { path: "relayed", rttMs: null };
-  // "direct session" peers only (design-system's honesty rule): a plausible,
-  // deterministic reading, never a real measurement.
-  const rttMs = 12 + (presenceSeed(`presence:rtt:${space.spaceId}:${account}`) % 70);
+  // A relay path can still be timed (only which relay server would be
+  // dishonest to name, not how long the round trip took): a mockup's own
+  // seeded `rttMs` shows there when the fixture gives one, same as direct.
+  if (participant.via === "relayed") return { path: "relayed", rttMs: participant.rttMs ?? null };
+  // Direct without a seeded rtt: a plausible, deterministic reading, never a
+  // real measurement.
+  const rttMs = participant.rttMs ?? 12 + (presenceSeed(`presence:rtt:${space.spaceId}:${account}`) % 70);
   return { path: "direct", rttMs };
 }
 

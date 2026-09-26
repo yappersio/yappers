@@ -95,8 +95,15 @@ const SYNCING_PLACEHOLDERS = [
   { spaceId: spaceId("syncing-no-peer"), sinceMs: minutesAgo(180), state: "noPeerReachable" },
 ];
 
-function readySnapshot({ empty, offline, contactsOverride = null, devicesOverride = null }) {
+function readySnapshot({
+  empty,
+  offline,
+  contactsOverride = null,
+  devicesOverride = null,
+  displayNameOverride = null,
+}) {
   const devices = previewDevices();
+  const profile = offline ? { ...previewProfile(), status: "Offline" } : previewProfile();
   return {
     revision: 12,
     backend: {
@@ -112,8 +119,12 @@ function readySnapshot({ empty, offline, contactsOverride = null, devicesOverrid
       accountId: LOCAL_ACCOUNT_ID,
       deviceId: LOCAL_DEVICE_ID,
       deviceGeneration: 1,
-      // The profile's status line matches the network it shows.
-      profile: offline ? { ...previewProfile(), status: "Offline" } : previewProfile(),
+      // The profile's status line matches the network it shows; a mockup
+      // world's own local display name (fixtures/mockups.mjs's
+      // `localDisplayName`) overrides the default fixtures' "Deniz Aydin" so
+      // the shell's own name displays (settings, voice tile "you" label)
+      // read the concept mockup's name for this device.
+      profile: displayNameOverride !== null ? { ...profile, displayName: displayNameOverride } : profile,
       friendInvite: "hub1-preview-friend-code-deniz",
       // A mockup world's contacts are its own roster (fixtures/mockups.mjs),
       // not the default fixtures' -- a Space member who is nobody's contact
@@ -196,6 +207,8 @@ function directMessagesFor(empty) {
  * to `LOADING_DELAY_MS`. `options.crowd` adds the 30 Spaces of
  * `fixtures/crowd.mjs` (including the 500-member one) on top of whatever
  * `scenario` already has, for scale scenarios like `spaces-members-500`.
+ * `options.voiceIdle` is a mockup world's own "not joined voice yet" moment
+ * (`ScenarioCatalogueEntry`'s own field, `scenarios/mockups.mjs`).
  */
 export function buildPreviewWorld(scenario, options = {}) {
   const empty = scenario === "empty" || scenario === "onboarding";
@@ -236,28 +249,52 @@ export function buildPreviewWorld(scenario, options = {}) {
       voice.transmitHeld = true;
     }
   } else if (mockup !== null) {
-    // Both mockup-<exp>-chat and mockup-<exp>-voice share this world, so the
-    // local device is connected to the experience's voice channel either
-    // way (mirroring voice-connected's own state-level, not route-level,
-    // connection); the mockup's other participants are already in
-    // `channel.participants` from `spec.voice` above.
+    // Every mockup-<exp>-chat catalogue entry sets `options.voiceIdle`
+    // (scenarios/mockups.mjs): each of the six concepts' own #chat moment has
+    // this device out of voice altogether -- its own voice channel showing
+    // that moment's roster, not the later #voice moment's different, live
+    // one (P3 and P5's visual reviews). `mockup.idleVoiceRoster`, when an
+    // experience gives one, is that #chat-moment roster, replacing the
+    // channel's usual connected one (`spec.voice` above); an experience
+    // whose two rosters already agree (lens, pixel) gives none, and
+    // `spec.voice`'s own roster stands unchanged either way -- only the
+    // local device's own joining is what `voiceIdle` ever gates.
     const activeSpace = spaces.find((space) => space.spaceId === spaceId(mockup.activeSpaceKey));
     const voiceChannelId = channelId(mockup.activeSpaceKey, mockup.voiceChannelKey);
     const voiceChannel = activeSpace?.channels.find((channel) => channel.channelId === voiceChannelId);
-    if (voiceChannel !== undefined) {
+    if (voiceChannel !== undefined && options.voiceIdle === true) {
+      if (mockup.idleVoiceRoster !== undefined) {
+        voiceChannel.participants = mockup.idleVoiceRoster.map(([personKey, sinceMinutes]) =>
+          participantRecord(personKey, minutesAgo(sinceMinutes), {}),
+        );
+      }
+      // The local device never joins here, so `voice.channel` stays `null`
+      // -- no voice panel, matching every concept's own #chat moment.
+    } else if (voiceChannel !== undefined) {
       // Every one of the six mockups starts its local viewer muted on
       // connecting (sky's own "deniz" `{muted: true, me: true}`; relay's
       // "emre" `{state: "muted", you: true}`; night's "arda" `'muted'`;
       // horizon's "emre" `"m"`; pixel's "deniz" `{muted: true, conn: "This
       // device"}`; lens's own `#voice` boot sets `muted: true`), never
-      // deafened.
-      voiceChannel.participants.push(participantRecord(LOCAL_KEY, minutesAgo(2), { muted: true }));
+      // deafened. `localSinceMinutes` is each mockup's own "how long has
+      // this device been connected" reading (fixtures/mockups.mjs), not the
+      // arbitrary default every other mockup field falls back to.
+      voiceChannel.participants.push(
+        participantRecord(LOCAL_KEY, minutesAgo(mockup.localSinceMinutes ?? 2), { muted: true }),
+      );
       voice.channel = {
         spaceId: activeSpace.spaceId,
         channelId: voiceChannel.channelId,
         muted: true,
         deafened: false,
       };
+      // Night is the only mockup whose local viewer shows push-to-talk on
+      // (its own voice tile's "PTT V" pill); Lens is the only one that names
+      // a specific input device (its own device picker). Both default to
+      // the base `voice` object's own off/null so the other four mockups are
+      // unaffected.
+      voice.pushToTalk = mockup.localPushToTalk ?? false;
+      voice.inputDeviceId = mockup.localInputDeviceId ?? null;
     }
   }
   const defaultRoutes = {
@@ -286,6 +323,7 @@ export function buildPreviewWorld(scenario, options = {}) {
           offline,
           contactsOverride: mockup?.contacts ?? null,
           devicesOverride: mockup !== null ? [] : null,
+          displayNameOverride: mockup?.localDisplayName ?? null,
         }),
     activity: empty ? [] : previewActivity(),
     providerActivity: empty ? [] : previewProviderActivity(),

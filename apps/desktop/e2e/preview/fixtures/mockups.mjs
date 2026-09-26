@@ -172,12 +172,17 @@ const SKY_TOKYO = {
   },
   voice: {
     // VOICE_PEOPLE, minus the local device (that scenario's own connection
-    // is set below) and minus each person's `speaking`/relay name: neither
-    // has a field in `participantRecord` (sinceMs/muted/deafened/via only).
+    // is set below) and minus each person's `speaking` flag (no field in
+    // `participantRecord`). VOICE_PEOPLE's own "ms" is each person's round
+    // trip (`rttMs`, `scoped_space_presence`'s own reading), not a join
+    // time: `sinceMs` here is a plain, arbitrary-but-ordered join time
+    // instead, decreasing so the join order matches the mockup's own plain
+    // list (Aiko, Deniz [you], Lena, Mert -- P5's visual review P5-V-4;
+    // Deniz's own since is `localSinceMinutes` below).
     rooftop: [
-      ["sky-aiko", 24, { via: "direct" }],
-      ["sky-lena", 61, { deafened: true, via: "direct" }],
-      ["sky-mert", 148, { via: "relayed" }],
+      ["sky-aiko", 40, { via: "direct", rttMs: 24 }],
+      ["sky-lena", 20, { deafened: true, via: "direct", rttMs: 61 }],
+      ["sky-mert", 10, { via: "relayed", rttMs: 148 }],
     ],
   },
 };
@@ -260,13 +265,13 @@ const SKY_CONTACTS = [
 // Aksoy, a regular other member, never tagged "you") -- a coincidence with
 // this fixture set's own LOCAL_KEY string, not a signal; arda maps to
 // LOCAL_KEY below and "deniz" stays a namespaced regular member
-// ("night-deniz"). No separate VOICE_PEOPLE block exists in this mockup:
+// ("night-deniz-8"). No separate VOICE_PEOPLE block exists in this mockup:
 // SPACES.tokyo.voice.riders already lists the lounge's participants inline.
 
 const NIGHT_TOKYO = {
   key: "night-tokyo",
   name: "Tokyo Crew",
-  owner: "night-kenji",
+  owner: "night-kenji-8",
   admins: [LOCAL_KEY],
   // SPACES.tokyo.line ('#45E3FF') as one stop, kenji's own dark gradient
   // stop ('#0b4660', PEOPLE.kenji.g[0]) as the other -- kenji is the
@@ -275,24 +280,20 @@ const NIGHT_TOKYO = {
   joinPolicy: "approval",
   historyPolicy: "all_retained",
   members: [
-    "night-kenji",
-    "night-mira",
-    "night-deniz",
-    "night-selin",
-    "night-lucas",
+    "night-kenji-8",
+    "night-mira-27",
+    "night-deniz-8",
+    "night-selin-10",
+    "night-lucas-2",
     LOCAL_KEY,
-    "night-yuki",
-    "night-tomas",
-    "night-ayse",
+    "night-yuki-15",
+    "night-tomas-5",
+    "night-ayse-2",
   ],
-  roles: [
-    {
-      key: "organizer",
-      name: "Organizer",
-      permissions: ["invite", "kick", "manage_channels", "send_message", "view_channel"],
-      members: ["night-kenji", LOCAL_KEY],
-    },
-  ],
+  // night mockup draws no role pill anywhere (grepped for "organizer" and
+  // "admin", neither appears): unlike sky/lens/horizon/pixel/relay, this
+  // experience names no custom role at all (P3 visual review).
+  roles: [],
   bans: [],
   joinRequests: [],
   // SPACES.tokyo.cats: 'General', 'Projects', 'Voice'.
@@ -349,25 +350,25 @@ const NIGHT_TOKYO = {
     // counts anyway even if there were.
     general: [
       [
-        "night-kenji",
+        "night-kenji-8",
         132,
         "Tower just switched to the winter lights \ud83d\uddfc The rooftop at Hamamatsuch\u014d is open till midnight if anyone wants to shoot it.",
       ],
-      ["night-kenji", 131, "Bringing the tripod. Not the good one."],
+      ["night-kenji-8", 131, "Bringing the tripod. Not the good one."],
       [
-        "night-mira",
+        "night-mira-27",
         129,
         "omw \ud83d\ude83 last Yamanote is 00:30 so I'm not staying forever",
         // night mockup line ~961: reacts: [['\ud83d\ude83', 2]].
         { reactions: [["\ud83d\ude83", 2]] },
       ],
       [
-        "night-deniz",
+        "night-deniz-8",
         126,
         "Selin finished the poster background for the meetup \u2014 Galata and Ayasofya, pixel by pixel.",
       ],
       [
-        "night-deniz",
+        "night-deniz-8",
         125,
         null,
         {
@@ -376,7 +377,7 @@ const NIGHT_TOKYO = {
           ],
         },
       ],
-      ["night-deniz", 124, "\u00c7ok g\u00fczel oldu, de\u011fil mi? \ud83e\udd29"],
+      ["night-deniz-8", 124, "\u00c7ok g\u00fczel oldu, de\u011fil mi? \ud83e\udd29"],
       [
         LOCAL_KEY,
         121,
@@ -385,7 +386,7 @@ const NIGHT_TOKYO = {
         { edited: true, reactions: [["🗼", 3, true], ["❤️", 2]] },
       ],
       [
-        "night-lucas",
+        "night-lucas-2",
         118,
         "One metro line connecting both towers, a station for everyone's city. I'll mock it up tomorrow morning \u2615",
       ],
@@ -395,24 +396,36 @@ const NIGHT_TOKYO = {
         "Love it. The relay fallback shipped too \u2014 @Lucas you can join voice from the hotel Wi-Fi tonight.",
         { delivery: "sent" },
       ],
-      ["night-deniz", 113, "Harika \ud83c\udf89 Lounge in 5? I'll bring the \u00e7ay."],
+      // night mockup's own `incoming` field (line ~967), not its `messages`
+      // array: "Harika \ud83c\udf89 Lounge in 5? I'll bring the \u00e7ay." plays in
+      // as a live event during the mockup's own scripted demo, arriving
+      // after deniz's typing indicator (line ~1281) -- at the capture
+      // moment it has not arrived yet, so it does not belong in history
+      // (P3 visual review).
     ],
   },
   voice: {
     // SPACES.tokyo.voice.riders, minus arda (that's LOCAL_KEY, wired
-    // separately) and minus mira's `speaking` tag and lucas's relay
-    // region label ('euc1') -- neither a live speaking flag nor a named
-    // relay hop has a field in `participantRecord`.
+    // separately) and minus mira's `speaking` tag and lucas's relay region
+    // label ('euc1') -- neither a live speaking flag nor a named relay hop
+    // has a field in `participantRecord`. `sinceMs` is a plain,
+    // arbitrary-but-ordered join time (see VSTATE.rooftop's own comment
+    // above the same rework in sky): the mockup's own riders order is Arda
+    // (you, wired below with the highest `localSinceMinutes`), Mira, Deniz,
+    // Lucas. Each one's own `rttMs` is its own voice-tile "path" reading
+    // (line ~1313: mira 9 ms, deniz 212 ms direct; line ~1250/1315: lucas
+    // 118 ms via relay euc1) -- not the Space-wide peers netmap's own
+    // different numbers for the same people, a separate reading.
     lounge: [
-      ["night-mira", 18, {}],
-      ["night-deniz", 34, { deafened: true }],
-      ["night-lucas", 52, { via: "relayed" }],
+      ["night-mira-27", 30, { rttMs: 9 }],
+      ["night-deniz-8", 20, { deafened: true, rttMs: 212 }],
+      ["night-lucas-2", 10, { via: "relayed", rttMs: 118 }],
     ],
   },
 };
 
-/** A switcher-only Space: real name and place, one empty channel, nobody's history. */
-function nightMinimalSpace(key, name, owner) {
+/** A switcher-only Space: real name and place, one empty channel, nobody's history. `unread` seeds that one channel's `unreadCount` (0 for no switcher dot). */
+function nightMinimalSpace(key, name, owner, unread = 0) {
   return {
     key,
     name,
@@ -426,40 +439,57 @@ function nightMinimalSpace(key, name, owner) {
     bans: [],
     joinRequests: [],
     categories: [],
-    channels: [{ key: "general", category: null, access: open, unread: 0 }],
+    channels: [{ key: "general", category: null, access: open, unread }],
     messages: {},
     voice: {},
   };
 }
 
+// Every key below is `night-<space>`, except the three renamed for their own
+// line colour (the comment on each says why): `switcherModel.ts`'s Space
+// item carries no colour field of its own -- `palettes.ts`'s `lineColor`
+// hashes the *derived* spaceId (`ids.mjs`'s `spaceId(key)`, not `key`
+// itself) into one of `NIGHT_LINES`' six non-artwork slots, so landing a
+// specific Space on a specific line (design-system 4.2's own "Hub Dev
+// violet, Night Owls pink, Film Club lime") means search-picking a key
+// whose hash lands there, not choosing a colour directly. The mockup's own
+// display name (its own second argument here) is unaffected either way.
 const NIGHT_SPACES = [
   NIGHT_TOKYO,
   // SPACES.istanbul: selin anchors most of its messages in the mockup.
-  nightMinimalSpace("night-istanbul", "Istanbul", "night-selin"),
+  nightMinimalSpace("night-istanbul", "Istanbul", "night-selin-10"),
   // SPACES.hubdev: lucas anchors its messages ("Relay fallback... merged").
-  nightMinimalSpace("night-hubdev", "Hub Dev", "night-lucas"),
-  // SPACES.owls: mira opens its chat ("The last train is always...").
-  nightMinimalSpace("night-owls", "Night Owls", "night-mira"),
-  // SPACES.film: tomas opens its chat ("Friday: Perfect Days.").
-  nightMinimalSpace("night-film", "Film Club", "night-tomas"),
+  // night mockup line ~1031: `unread: true` -- this Space's own switcher dot
+  // (P5/Night visual review); "-14" lands spaceId("night-hubdev-14") on
+  // NIGHT_LINES[2] (violet, SPACES.hubdev's own line colour).
+  nightMinimalSpace("night-hubdev-14", "Hub Dev", "night-lucas-2", 2),
+  // SPACES.owls: mira opens its chat ("The last train is always..."). "-3"
+  // lands spaceId("night-owls-3") on NIGHT_LINES[3] (pink, SPACES.owls's own
+  // line colour) -- no unread dot: the mockup does not mark `owls.unread`.
+  nightMinimalSpace("night-owls-3", "Night Owls", "night-mira-27"),
+  // SPACES.film: tomas opens its chat ("Friday: Perfect Days."). night
+  // mockup line ~1083: `unread: true`, same as hubdev above; "-2" lands
+  // spaceId("night-film-2") on NIGHT_LINES[4] (lime, SPACES.film's own line
+  // colour).
+  nightMinimalSpace("night-film-2", "Film Club", "night-tomas-5", 1),
 ];
 
 const NIGHT_CONTACTS = [
-  contact("night-kenji", "Kenji Mori", null, "Online"),
-  contact("night-mira", "Mira Lindqvist", null, "Online"),
-  contact("night-deniz", "Deniz Aksoy", null, "Online"),
+  contact("night-kenji-8", "Kenji Mori", null, "Online"),
+  contact("night-mira-27", "Mira Lindqvist", null, "Online"),
+  contact("night-deniz-8", "Deniz Aksoy", null, "Online"),
   // SPACES.tokyo.peers.direct tags selin's row with the extra 'idle' flag.
-  contact("night-selin", "Selin Arslan", null, "Idle"),
+  contact("night-selin-10", "Selin Arslan", null, "Idle"),
   // SPACES.tokyo.peers.relay: lucas is still connected, just over relay;
   // the status string names no relay hop, same reasoning as the voice
   // participant flags above.
-  contact("night-lucas", "Lucas Ferreira", null, "Online"),
+  contact("night-lucas-2", "Lucas Ferreira", null, "Online"),
   // SPACES.tokyo.peers.offline: ['yuki','2 h ago'], ['tomas','yesterday'],
   // ['ayse','3 days ago'] -- phrased the same way sky's own offline
   // contacts were ("Last synced ... ago").
-  contact("night-yuki", "Yuki Tanaka", null, "Last synced 2 h ago"),
-  contact("night-tomas", "Tom\u00e1s Rivera", null, "Last synced yesterday"),
-  contact("night-ayse", "Ay\u015fe Y\u0131ld\u0131z", null, "Last synced 3 days ago"),
+  contact("night-yuki-15", "Yuki Tanaka", null, "Last synced 2 h ago"),
+  contact("night-tomas-5", "Tom\u00e1s Rivera", null, "Last synced yesterday"),
+  contact("night-ayse-2", "Ay\u015fe Y\u0131ld\u0131z", null, "Last synced 3 days ago"),
 ];
 
 // ---------------------------------------------------------------------------
@@ -536,11 +566,11 @@ const LENS_TOKYO = {
     { key: "rooftop", name: "Rooftop", type: "voice", category: "voice", access: open },
   ],
   messages: {
-    // trip-planning, "Today" log plus mei's "incoming" bubble (the next two
-    // chronological messages), oldest first. Dropped per message: reacts
-    // (no reactions field), the id: 'm-itin' DOM anchor (not content), and
-    // tick/edited timestamps collapse to the schema's boolean edited /
-    // two-state delivery.
+    // trip-planning, "Today" log, oldest first -- mei's own "incoming"
+    // bubble (not part of the log) stays out, below. Dropped per message:
+    // reacts (no reactions field), the id: 'm-itin' DOM anchor (not
+    // content), and tick/edited timestamps collapse to the schema's boolean
+    // edited / two-state delivery.
     "trip-planning": [
       [
         "lens-jonas",
@@ -593,21 +623,28 @@ const LENS_TOKYO = {
           ],
         },
       ],
-      ["lens-mei", 89, "Perfect \ud83d\ude4c Saving it for the plane"],
-      ["lens-mei", 88, "I'll be offline for 12 hours, so my replies will sync when we land"],
+      // lens mockup's own `incoming` field (line ~862), not its log: Mei's
+      // "Perfect \ud83d\ude4c Saving it for the plane" / "I'll be offline for 12
+      // hours..." pair plays in as a live event during the mockup's own
+      // scripted demo (its own Organizer-pilled typing indicator, line
+      // ~1131: "Mei is typing..."); at the capture moment it has not
+      // arrived yet, so it does not belong in history (P3 visual review).
     ],
   },
   voice: {
     // voice.lounge says mei/aiko/emre are in Lounge; hereList adds mei
     // speaking (no speaking field -- dropped), aiko deafened, emre reached
     // "via relay" (no named relay hop either -- just via: "relayed"). Only
-    // one call-wide duration is given (since: 1:12:04) rather than a
-    // per-person join time, so the three minutesAgo values below are
-    // staggered invented join times anchored near that ~72-minute mark.
+    // one call-wide duration is given (since: 1:12:04), and no per-person
+    // round trip either, so `sinceMs` here is only a plain, arbitrary but
+    // ordered join time, decreasing so the join order matches the mockup's
+    // own plain list: Mei, Aiko, Emre, Deniz (you, wired below with the
+    // lowest `localSinceMinutes` -- the mockup's own list puts the viewer
+    // last).
     lounge: [
-      ["lens-mei", 72, {}],
-      ["lens-aiko", 55, { deafened: true }],
-      ["lens-emre", 38, { via: "relayed" }],
+      ["lens-mei", 40, {}],
+      ["lens-aiko", 30, { deafened: true }],
+      ["lens-emre", 20, { via: "relayed" }],
     ],
   },
 };
@@ -740,10 +777,12 @@ const HORIZON_TOKYO = {
     { key: "study", name: "Study Room", type: "voice", category: "voice", access: open },
   ],
   messages: {
-    // DATA.tokyo.msgs.general, oldest first, plus the scripted "arrive"
-    // message (deniz, 09:32) that the mockup reveals after the static
-    // history -- genuine timeline content delivered via a different code
-    // path, kept as the newest message here.
+    // DATA.tokyo.msgs.general, oldest first. The mockup's own scripted
+    // "arrive" message (deniz, 09:32, line ~966) is a live event the demo
+    // plays in after the static history, alongside its own "Deniz is
+    // typing..." indicator (line ~1273) -- at the capture moment it has not
+    // arrived yet, so it does not belong here (P3 visual review corrects an
+    // earlier "genuine content, keep it" call).
     general: [
       [
         "horizon-deniz",
@@ -769,11 +808,6 @@ const HORIZON_TOKYO = {
       ],
       [LOCAL_KEY, 118, "Harika! I'll open the Lounge tonight so we can plan the Istanbul days"],
       [LOCAL_KEY, 117, "Uploading my notes from the last trip too", { delivery: "sent" }],
-      [
-        "horizon-deniz",
-        115,
-        "Mateo this is perfect \ud83d\udc4c Galata'n\u0131n hemen yan\u0131nda bir \u00e7at\u0131 kat\u0131 buldum: a rooftop with a straight view of Hagia Sophia.",
-      ],
     ],
   },
   voice: {
@@ -786,10 +820,14 @@ const HORIZON_TOKYO = {
     // (only present in the channel's separate, smaller `people` preview
     // list) -- treated as a mockup authoring inconsistency and left out,
     // following `joined` as ground truth, per the coordinator's own guidance.
+    // `sinceMs` is a plain, arbitrary but ordered join time (no per-person
+    // round trip in this mockup either): decreasing so the join order
+    // matches `joined`'s own array order, Lena, Aiko, Emre (you, wired below
+    // with a since between Aiko's and Mateo's), Mateo.
     lounge: [
-      ["horizon-aiko", 18, { via: "direct" }],
-      ["horizon-lena", 52, { deafened: true, via: "direct" }],
-      ["horizon-mateo", 95, { via: "relayed" }],
+      ["horizon-lena", 40, { deafened: true, via: "direct" }],
+      ["horizon-aiko", 30, { via: "direct" }],
+      ["horizon-mateo", 10, { via: "relayed" }],
     ],
   },
 };
@@ -944,12 +982,14 @@ const PIXEL_TOKYO = {
   voice: {
     // cats[2].chans[0].people + VSTATE, minus the local device and minus
     // `speaking`/`conn`/`bars`, none of which `participantRecord` has a
-    // field for. join-time spread invented (the mockup gives connection
-    // quality/mute state per person, but no join timestamps).
+    // field for (nor a per-person round trip: `conn` names a quality label,
+    // not a number). `sinceMs` is a plain, arbitrary but ordered join time,
+    // decreasing so the join order matches the mockup's own plain list:
+    // Kenji, Deniz (you, wired below between Kenji's and Mert's), Mert, Sofia.
     rooftop: [
-      ["pixel-kenji", 46, { via: "direct" }],
-      ["pixel-mert", 31, { muted: true, deafened: true, via: "direct" }],
-      ["pixel-sofia", 9, { via: "relayed" }],
+      ["pixel-kenji", 40, { via: "direct" }],
+      ["pixel-mert", 20, { muted: true, deafened: true, via: "direct" }],
+      ["pixel-sofia", 10, { via: "relayed" }],
     ],
   },
 };
@@ -1066,8 +1106,20 @@ const RELAY_TKY = {
     },
     { key: "istanbul-plans", category: "reunion", access: open, unread: 2 },
     { key: "flights-and-stays", category: "reunion", access: open, unread: 0 },
-    { key: "lounge", name: "Lounge", type: "voice", category: "voice", access: open },
-    { key: "late-night", name: "Late-night", type: "voice", category: "voice", access: open },
+    // Relay's own mockup lower-cases every channel name, voice included
+    // (line ~1470: `<h1 class="chh-title">lounge</h1>`, `n: "lounge"` /
+    // `n: "late-night"` in its own channel list), unlike the other five
+    // mockups' "Lounge"/"Late-night". Its own topic (line ~1470): "Drop in
+    // any time. Push to talk after midnight, please".
+    {
+      key: "lounge",
+      name: "lounge",
+      type: "voice",
+      category: "voice",
+      access: open,
+      topic: "Drop in any time. Push to talk after midnight, please",
+    },
+    { key: "late-night", name: "late-night", type: "voice", category: "voice", access: open },
   ],
   messages: {
     // SPACES.TKY.groups + the trailing SPACES.TKY.incoming bubble, oldest
@@ -1116,11 +1168,12 @@ const RELAY_TKY = {
         "Tokyo in spring, \u0130stanbul in autumn? Hadi bakal\u0131m \ud83d\ude4c",
         { delivery: "sent" },
       ],
-      [
-        "relay-deniz",
-        1,
-        "@Emre hadi! Starting a thread in the Istanbul space. Bal\u0131k-ekmek tour is non-negotiable \ud83d\udc1f",
-      ],
+      // relay mockup's own `incoming` field (line ~1081), not its log:
+      // deniz's "@Emre hadi! Starting a thread in the Istanbul space.
+      // Balik-ekmek tour is non-negotiable" plays in as a live event during
+      // the mockup's own scripted demo, alongside its own "Deniz is
+      // typing..." indicator (line ~1402); at the capture moment it has not
+      // arrived yet, so it does not belong in history (P3 visual review).
     ],
   },
   voice: {
@@ -1131,17 +1184,21 @@ const RELAY_TKY = {
     // earlier draft added him from a less authoritative "In lounge" hint
     // elsewhere (the peers list, the channel item), which made this world
     // show five connected participants where the mockup's own call shows
-    // four (found by P5).
+    // four (found by P5). `sinceMs` is a plain, arbitrary but ordered join
+    // time (CALL's own "ms" is each person's round trip, `rttMs` below, not
+    // a join time): decreasing so the join order matches the mockup's own
+    // plain list, Mika, Emre (you, wired below between Mika's and Aiko's),
+    // Aiko, Deniz.
     lounge: [
-      ["relay-mika", 22, { via: "direct" }],
-      ["relay-aiko", 31, { deafened: true, via: "direct" }],
-      ["relay-deniz", 148, { via: "relayed" }],
+      ["relay-mika", 40, { via: "direct", rttMs: 22 }],
+      ["relay-aiko", 20, { deafened: true, via: "direct", rttMs: 31 }],
+      ["relay-deniz", 10, { via: "relayed", rttMs: 148 }],
     ],
   },
 };
 
-/** A switcher-only Space: real name and place, one empty channel, nobody's history. */
-function relayMinimalSpace(key, name, owner) {
+/** A switcher-only Space: real name and place, one empty channel, nobody's history. `unread` seeds that one channel's `unreadCount` (0 for no switcher dot). */
+function relayMinimalSpace(key, name, owner, unread = 0) {
   return {
     key,
     name,
@@ -1155,7 +1212,7 @@ function relayMinimalSpace(key, name, owner) {
     bans: [],
     joinRequests: [],
     categories: [],
-    channels: [{ key: "general", category: null, access: open, unread: 0 }],
+    channels: [{ key: "general", category: null, access: open, unread }],
     messages: {},
     voice: {},
   };
@@ -1163,8 +1220,13 @@ function relayMinimalSpace(key, name, owner) {
 
 const RELAY_SPACES = [
   RELAY_TKY,
-  relayMinimalSpace("relay-ist", "Istanbul", "relay-elif"),
-  relayMinimalSpace("relay-nsh", "Night Shift", "relay-kenji"),
+  // relay mockup line ~1103 (SPACES.IST): `unread: 12` -- this Space's own
+  // switcher badge (P3 visual review).
+  relayMinimalSpace("relay-ist", "Istanbul", "relay-elif", 12),
+  // relay mockup line ~1164 (SPACES.NSH): `unread: 1` -- shown as a plain
+  // dot here (no field for its own `mention: true`, same honesty rule as
+  // night's own unread-only Spaces above).
+  relayMinimalSpace("relay-nsh", "Night Shift", "relay-kenji", 1),
   relayMinimalSpace("relay-flb", "Field Lab", "relay-hana"),
 ];
 
@@ -1221,8 +1283,37 @@ export const MOCKUP_EXPERIENCES = {
     activeSpaceKey: "sky-tokyo",
     chatChannelKey: "general",
     voiceChannelKey: "rooftop",
-    places: { "sky-tokyo": ART_TOKYO, "sky-istanbul": ART_ISTANBUL },
+    // Night Owls, Aurora Lab and Harbor Makers: `placeMood`/`placeVariation`
+    // (shared/experiences/sky/art/renderPlace.ts) hash a generated place's
+    // own `gen:<seed>:<variant>` key, so landing each on the mockup's exact
+    // scene (P2-sky's own rule, batch A round item 5) means a seed whose
+    // hash gives it, not a mood chosen directly -- verified: `fnv1a32` of
+    // each seed below at variant 0 gives `% 16` 0/1/2 (night/aurora/golden)
+    // and `(h >>> 2) & 3` 0 (the mockup's own scene, unmirrored, unreseeded).
+    places: {
+      "sky-tokyo": ART_TOKYO,
+      "sky-istanbul": ART_ISTANBUL,
+      "sky-owls": { kind: "generated", seed: "night-owls-4", variant: 0 },
+      "sky-aurora": { kind: "generated", seed: "aurora-lab-10", variant: 0 },
+      "sky-harbor": { kind: "generated", seed: "harbor-makers-24", variant: 0 },
+    },
     switcherOrder: ["sky-tokyo", "sky-istanbul", "sky-owls", "sky-aurora", "sky-harbor"],
+    // PEOPLE.deniz.name (line ~1314): "Deniz Aydın", not the generic preview
+    // profile's bare "Deniz".
+    localDisplayName: "Deniz Aydın",
+    // Between Aiko's (40) and Lena's (20): the mockup's own plain join order
+    // is Aiko, Deniz (you), Lena, Mert (P5-V-4).
+    localSinceMinutes: 30,
+    // sky mockup line ~1358 (CHANS.tokyo, the "Voice" category's own Rooftop
+    // row): people mert (speaking), lena, sam -- this experience's own #chat
+    // moment, distinct from its later #voice moment's own VOICE_PEOPLE (line
+    // ~1656: aiko, deniz (you), lena, mert) -- sam is only ever in the #chat
+    // roster, aiko only ever in the #voice one (P3 visual review).
+    idleVoiceRoster: [
+      ["sky-mert", 30],
+      ["sky-lena", 20],
+      ["sky-sam", 10],
+    ],
   },
   // night/index.html: SPACES (line ~931) gives tokyo/istanbul `place: "tokyo"
   // | "istanbul"` (the two owner photographs, graded to blue hour) and
@@ -1235,7 +1326,26 @@ export const MOCKUP_EXPERIENCES = {
     chatChannelKey: "general",
     voiceChannelKey: "lounge",
     places: { "night-tokyo": ART_TOKYO, "night-istanbul": ART_ISTANBUL },
-    switcherOrder: ["night-tokyo", "night-istanbul", "night-hubdev", "night-owls", "night-film"],
+    switcherOrder: ["night-tokyo", "night-istanbul", "night-hubdev-14", "night-owls-3", "night-film-2"],
+    // PEOPLE.arda.name (line ~911): "Arda Demir", the mockup's own local
+    // viewer, not the generic preview profile's "Deniz".
+    localDisplayName: "Arda Demir",
+    // Highest of the four: the mockup's own riders array puts arda (you)
+    // first (line ~983).
+    localSinceMinutes: 40,
+    // vfoot__ptt (line ~1349): "Push to talk V ... hold to speak, you are
+    // muted" -- this mockup's own voice panel shows push to talk already on.
+    localPushToTalk: true,
+    // night mockup line ~953 (SPACES.tokyo.cats, the "Voice" category's own
+    // Lounge row): riders mira, kenji, selin -- this experience's own #chat
+    // moment, before arda (you) has joined and after deniz/lucas have left
+    // (that later #voice moment's own different VSTATE riders, wired into
+    // `voice.lounge` above). Order matches the mockup's own array order.
+    idleVoiceRoster: [
+      ["night-mira-27", 30],
+      ["night-kenji-8", 20],
+      ["night-selin-10", 10],
+    ],
   },
   // lens/index.html: PLACES (line ~810) draws tokyo/istanbul from the two
   // owner photographs and fjord/night/kiln from their own generated SVG
@@ -1248,6 +1358,15 @@ export const MOCKUP_EXPERIENCES = {
     voiceChannelKey: "lounge",
     places: { "lens-tokyo": ART_TOKYO, "lens-istanbul": ART_ISTANBUL },
     switcherOrder: ["lens-tokyo", "lens-istanbul", "lens-fjord", "lens-night", "lens-kiln"],
+    // PEOPLE.deniz.name (line ~826): "Deniz Aydın".
+    localDisplayName: "Deniz Aydın",
+    // Lowest of the four: the mockup's own plain list puts Deniz (you) last
+    // (Mei, Aiko, Emre, Deniz -- P5-V-4).
+    localSinceMinutes: 10,
+    // The field's own value (line ~1199): "Microphone (Realtek)" -- the
+    // preview's own default input device, made an explicit choice rather
+    // than an accidental default.
+    localInputDeviceId: "{0.0.1.00000000}.{realtek-mic}",
   },
   // horizon/index.html: ENV_SCENES (line ~1072) draws tokyo/istanbul from the
   // two owner photographs; kernel/synth/trail get their own drawn scene, and
@@ -1274,6 +1393,21 @@ export const MOCKUP_EXPERIENCES = {
       "horizon-trail",
       "horizon-family",
     ],
+    // PEOPLE.emre.name (line ~893): "Emre Kaya", the mockup's own "You".
+    localDisplayName: "Emre Kaya",
+    // Between Aiko's (30) and Mateo's (10): the mockup's own `joined` order
+    // is Lena, Aiko, Emre (you), Mateo.
+    localSinceMinutes: 20,
+    // horizon mockup line ~946 (SPACES.tokyo.cats, the "Voice" category's own
+    // Lounge row): people aiko (speaking), kenji, lena (muted) -- this
+    // experience's own #chat moment, distinct from its later #voice moment's
+    // own `voice.riders` (lena, aiko, mateo) -- kenji is only ever in the
+    // #chat roster, mateo only ever in the #voice one (P3 visual review).
+    idleVoiceRoster: [
+      ["horizon-aiko", 30],
+      ["horizon-kenji", 20],
+      ["horizon-lena", 10],
+    ],
   },
   // pixel/index.html: SPACES (line ~1019) marks only tokyo/istanbul
   // `img: true` (the two owner photographs); bookclub/homelab/family/
@@ -1294,6 +1428,11 @@ export const MOCKUP_EXPERIENCES = {
       "pixel-family",
       "pixel-nightowls",
     ],
+    // PEOPLE.deniz.name (line ~847): "Deniz Aydın".
+    localDisplayName: "Deniz Aydın",
+    // Between Kenji's (40) and Mert's (20): the mockup's own plain list is
+    // Kenji, Deniz (you), Mert, Sofia.
+    localSinceMinutes: 30,
   },
   // relay/index.html: SPACES.TKY/IST (line ~1042) use the two owner
   // photographs (`art: url(...)`); NSH/FLB use their own generated cover
@@ -1305,8 +1444,39 @@ export const MOCKUP_EXPERIENCES = {
     activeSpaceKey: "relay-tky",
     chatChannelKey: "general",
     voiceChannelKey: "lounge",
-    places: { "relay-tky": ART_TOKYO, "relay-ist": ART_ISTANBUL },
+    // NSH/FLB (relay/art/renderPlace.ts): a "generated" place's archetype and
+    // accentHue come from `derivePlace`'s own hash of `seed`+`variant`
+    // (shared/ui/art/placeModel.ts), then renderPlace.ts's own `schemeIndex`
+    // buckets accentHue into one of its three night or two field colour
+    // schemes -- so landing a specific scheme, like a Space's line colour
+    // (fixtures/mockups.mjs's own night entry below), means search-picking a
+    // seed/variant pair whose hash lands there, not choosing a scheme
+    // directly. Both land on scheme 0, each renderer's first (the mockup's
+    // own Night Shift purple-sky-and-lavender-moon poster; its own Field Lab
+    // dark-ground-cream-contours poster).
+    places: {
+      "relay-tky": ART_TOKYO,
+      "relay-ist": ART_ISTANBUL,
+      "relay-nsh": { kind: "generated", seed: "relay-nsh", variant: 1 },
+      "relay-flb": { kind: "generated", seed: "relay-flb", variant: 0 },
+    },
     switcherOrder: ["relay-tky", "relay-ist", "relay-nsh", "relay-flb"],
+    // PEOPLE.emre.name (line ~967): "Emre Kaya", the mockup's own local
+    // viewer.
+    localDisplayName: "Emre Kaya",
+    // Between Mika's (40) and Aiko's (20): the mockup's own plain list is
+    // Mika, Emre (you), Aiko, Deniz.
+    localSinceMinutes: 30,
+    // relay mockup line ~1056 (SPACES.TKY, the "lounge" voice row): people
+    // mika (speaking), kenji (muted), aiko -- this experience's own #chat
+    // moment, distinct from its later #voice moment's own roster (mika,
+    // aiko, deniz) -- kenji is only ever in the #chat roster, deniz only
+    // ever in the #voice one (P3 visual review).
+    idleVoiceRoster: [
+      ["relay-mika", 30],
+      ["relay-kenji", 20],
+      ["relay-aiko", 10],
+    ],
   },
 };
 

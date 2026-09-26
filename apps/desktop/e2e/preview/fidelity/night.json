@@ -1,5 +1,5 @@
 {
-  "$comment": "Fidelity mapping for docs/design/mockups/night/index.html (fidelity.mjs, README \"Fidelity\"). Each pair names one element in the mockup and its counterpart in the app; the first match of each selector is compared. `states` defaults to chat and voice. Starter set (P0, 2026-09-26): the shell and the text channel as they exist today; the theme pack extends it until every visible element of the mockup states is mapped, and moves app selectors to the anatomy hooks its screens add.",
+  "$comment": "Fidelity mapping for docs/design/mockups/night/index.html (fidelity.mjs, README \"Fidelity\"). Each pair names one element in the mockup and its counterpart in the app; the first match of each selector is compared. `states` defaults to chat and voice. Starter set (P0, 2026-09-26): the shell and the text channel as they exist today; the theme pack extends it until every visible element of the mockup states is mapped, and moves app selectors to the anatomy hooks its screens add. P2-night (2026-09-26): the shell, route bar, station sign, link map, service card and voice-stage place are mapped to the pack's anatomy hooks; the channel list, messages, composer and voice stage stay with P3 and P5 (their reports send the pairs). Known residual (orchestrator, 2026-09-26): the app's switcher also carries the accepted contacts as one 'People' group station and the create and join stations (DesktopShell's Dock reconcile, D12, with the owner); with the status lamp that takes the mockup's right-hand button's room, the route is 38 px narrower, so the '+' station ('add station') waits behind More until that is decided. P5's #voice pairs merged 2026-09-26.",
   "look": "night-dark",
   "portal": {
     "kind": "space",
@@ -86,32 +86,32 @@
     {
       "label": "nav column",
       "mockup": ".shell aside.panel.rail",
-      "app": "[data-scope=\"shell\"][data-part=\"nav\"]"
+      "app": "[data-scope=\"shell\"][data-part=\"nav-surface\"]"
     },
     {
       "label": "nav header (Space card)",
       "mockup": ".rail header.spacecard",
-      "app": "[data-scope=\"shell\"][data-part=\"nav-header\"]"
+      "app": "[data-scope=\"space-header\"][data-part=\"root\"]"
     },
     {
       "label": "Space name",
       "mockup": ".spacecard__name",
-      "app": "[data-scope=\"shell\"][data-part=\"nav-title\"]"
+      "app": "[data-scope=\"space-header\"][data-part=\"name\"]"
     },
     {
       "label": "channel list category header",
       "mockup": ".lines .row--cat",
-      "app": ".scoped-channel-group-title"
+      "app": "[data-scope=\"channel-list\"][data-part=\"category\"] > [data-scope=\"disclosure\"][data-part=\"root\"] > button"
     },
     {
       "label": "channel row (first)",
       "mockup": ".lines .row[role=\"button\"]",
-      "app": "a.scoped-channel-link"
+      "app": "[data-scope=\"channel-row\"][data-part=\"link\"]"
     },
     {
       "label": "channel row (active)",
       "mockup": ".lines .row.is-active",
-      "app": "a.scoped-channel-link.active",
+      "app": "[data-scope=\"channel-row\"][data-part=\"root\"][data-active] > [data-scope=\"channel-row\"][data-part=\"link\"]",
       "states": [
         "chat"
       ]
@@ -119,7 +119,7 @@
     {
       "label": "channel row name (active)",
       "mockup": ".lines .row.is-active .row__name",
-      "app": "a.scoped-channel-link.active .scoped-channel-name",
+      "app": "[data-scope=\"channel-row\"][data-part=\"root\"][data-active] [data-scope=\"channel-row\"][data-part=\"name\"]",
       "states": [
         "chat"
       ]
@@ -135,7 +135,7 @@
     {
       "label": "channel header",
       "mockup": ".stage header.chhead",
-      "app": "[data-scope=\"shell\"][data-part=\"stage-header\"], .scoped-channel-view-toolbar",
+      "app": "[data-scope=\"shell\"][data-part=\"stage-header\"]",
       "states": [
         "chat"
       ]
@@ -143,7 +143,7 @@
     {
       "label": "message author (first)",
       "mockup": ".msg__name",
-      "app": ".scoped-message-author",
+      "app": "[data-scope=\"message-group\"][data-part=\"author\"]",
       "states": [
         "chat"
       ]
@@ -151,7 +151,7 @@
     {
       "label": "message text (first)",
       "mockup": ".msg__line",
-      "app": ".scoped-message-text",
+      "app": "[data-scope=\"message-row\"][data-part=\"body\"]",
       "states": [
         "chat"
       ]
@@ -159,7 +159,7 @@
     {
       "label": "composer",
       "mockup": "form.composer",
-      "app": "form.scoped-composer",
+      "app": "[data-scope=\"composer\"][data-part=\"bar\"]",
       "states": [
         "chat"
       ]
@@ -167,7 +167,7 @@
     {
       "label": "composer field",
       "mockup": "form.composer input",
-      "app": "form.scoped-composer input",
+      "app": "[data-scope=\"composer\"][data-part=\"control\"] [data-scope=\"text-area\"][data-part=\"input\"]",
       "states": [
         "chat"
       ]
@@ -182,8 +182,8 @@
     },
     {
       "label": "voice panel",
-      "mockup": "section.vpanel",
-      "app": "[data-scope=\"shell\"][data-part=\"voice-slot\"] > *",
+      "mockup": ".vpanel",
+      "app": "[data-scope=\"voice-panel\"][data-part=\"root\"]",
       "states": [
         "voice"
       ]
@@ -191,7 +191,7 @@
     {
       "label": "context column",
       "mockup": ".shell aside.panel.peers",
-      "app": "[data-scope=\"shell\"][data-part=\"context\"]"
+      "app": "[data-scope=\"shell\"][data-part=\"context\"] > [data-scope=\"sheet\"][data-part=\"content\"]"
     },
     {
       "label": "identity strip",
@@ -202,6 +202,358 @@
       "label": "identity name",
       "mockup": ".rail .me__name",
       "app": "[data-scope=\"identity-strip\"][data-part=\"name\"]"
+    },
+    {
+      "label": "brand mark",
+      "mockup": "#routebar .brand__mark",
+      "app": "[data-scope=\"wordmark\"][data-part=\"mark\"]",
+      "states": [
+        "chat",
+        "voice",
+        "portal"
+      ]
+    },
+    {
+      "label": "brand word",
+      "mockup": "#routebar .brand__word",
+      "app": "[data-scope=\"wordmark\"][data-part=\"word\"]",
+      "states": [
+        "chat",
+        "voice",
+        "portal"
+      ]
+    },
+    {
+      "label": "route separator",
+      "mockup": "#routebar .rb-sep",
+      "app": "[data-scope=\"night-route\"][data-part=\"separator\"]",
+      "states": [
+        "chat",
+        "voice",
+        "portal"
+      ]
+    },
+    {
+      "label": "station porthole (active)",
+      "mockup": ".stn.is-active .stn__port",
+      "app": "[data-scope=\"switcher\"][data-part=\"item\"][aria-current=\"page\"] [data-part=\"thumb\"]",
+      "states": [
+        "chat",
+        "voice",
+        "portal"
+      ]
+    },
+    {
+      "label": "station halo (active)",
+      "mockup": ".stn.is-active .stn__halo",
+      "app": "[data-scope=\"night-route\"][data-part=\"halo\"][data-current]"
+    },
+    {
+      "label": "station name (active)",
+      "mockup": ".stn.is-active .stn__name",
+      "app": "[data-scope=\"switcher\"][data-part=\"item\"][aria-current=\"page\"] [data-part=\"label\"]",
+      "states": [
+        "chat",
+        "voice",
+        "portal"
+      ]
+    },
+    {
+      "label": "station name (Istanbul)",
+      "mockup": ".stn[data-space=\"istanbul\"] .stn__name",
+      "app": "[data-scope=\"switcher\"][data-part=\"item\"][aria-label^=\"Istanbul\"] [data-part=\"label\"]",
+      "states": [
+        "chat",
+        "voice",
+        "portal"
+      ]
+    },
+    {
+      "label": "station porthole (Istanbul)",
+      "mockup": ".stn[data-space=\"istanbul\"] .stn__port",
+      "app": "[data-scope=\"switcher\"][data-part=\"item\"][aria-label^=\"Istanbul\"] [data-part=\"thumb\"]"
+    },
+    {
+      "label": "line segment (first)",
+      "mockup": "#routebar .route .seg",
+      "app": "[data-scope=\"night-route\"][data-part=\"seg\"]",
+      "states": [
+        "chat",
+        "voice",
+        "portal"
+      ]
+    },
+    {
+      "label": "add station",
+      "mockup": "#routebar .stn--add",
+      "app": "[data-scope=\"switcher\"][data-part=\"item\"][data-action]",
+      "states": [
+        "chat",
+        "voice",
+        "portal"
+      ]
+    },
+    {
+      "label": "search text",
+      "mockup": "#routebar button.search span",
+      "app": "[data-scope=\"search-pill\"][data-part=\"placeholder\"]",
+      "states": [
+        "chat",
+        "voice",
+        "portal"
+      ]
+    },
+    {
+      "label": "devices button",
+      "mockup": "#routebar .rbtn",
+      "app": "[data-scope=\"sysnav\"][data-part=\"entry\"][data-destination=\"devices\"] [data-part=\"item\"]",
+      "states": [
+        "chat",
+        "voice",
+        "portal"
+      ]
+    },
+    {
+      "label": "close button",
+      "mockup": ".winctl button[aria-label=\"Close\"]",
+      "app": "[data-scope=\"window-controls\"][data-part=\"close\"]",
+      "states": [
+        "chat",
+        "voice",
+        "portal"
+      ]
+    },
+    {
+      "label": "station sign shade",
+      "mockup": ".spacecard__shade",
+      "app": "[data-scope=\"space-header\"][data-part=\"shade\"]"
+    },
+    {
+      "label": "station sign encryption chip",
+      "mockup": ".spacecard__top .chip-glass",
+      "app": "[data-scope=\"space-header\"][data-part=\"e2ee\"]"
+    },
+    {
+      "label": "station sign line badge",
+      "mockup": ".spacecard .linebadge",
+      "app": "[data-scope=\"space-header\"][data-part=\"code\"]"
+    },
+    {
+      "label": "identity avatar",
+      "mockup": ".rail footer.me .av",
+      "app": "[data-scope=\"identity-strip\"][data-part=\"root\"] > [data-scope=\"avatar\"][data-part=\"root\"]"
+    },
+    {
+      "label": "identity secondary",
+      "mockup": ".rail .me__sub",
+      "app": "[data-scope=\"identity-strip\"][data-part=\"secondary\"]"
+    },
+    {
+      "label": "link map",
+      "mockup": ".peers .netmap",
+      "app": "[data-scope=\"link-map\"][data-part=\"root\"][data-map=\"night\"]"
+    },
+    {
+      "label": "service card",
+      "mockup": ".peers .status",
+      "app": "[data-scope=\"night-service\"][data-part=\"root\"]"
+    },
+    {
+      "label": "service card title",
+      "mockup": ".peers .status__t",
+      "app": "[data-scope=\"night-service\"][data-part=\"title\"]"
+    },
+    {
+      "label": "voice stage place",
+      "mockup": ".vstage__place",
+      "app": "[data-scope=\"voice-stage-decor\"][data-part=\"place\"]",
+      "states": [
+        "voice"
+      ]
+    },
+    {
+      "label": "voice stage platform",
+      "mockup": ".vstage__platform",
+      "app": "[data-scope=\"voice-stage-decor\"][data-part=\"platform\"]",
+      "states": [
+        "voice"
+      ]
+    },
+    {
+      "label": "stage header",
+      "mockup": ".chhead",
+      "app": "[data-scope=\"voice-stage\"][data-part=\"header\"]",
+      "states": [
+        "voice"
+      ]
+    },
+    {
+      "label": "stage stop",
+      "mockup": ".chhead__stop",
+      "app": "[data-scope=\"voice-stage\"][data-part=\"header-icon\"]",
+      "states": [
+        "voice"
+      ]
+    },
+    {
+      "label": "stage title",
+      "mockup": ".chhead__name",
+      "app": "[data-scope=\"voice-stage\"][data-part=\"title\"]",
+      "states": [
+        "voice"
+      ]
+    },
+    {
+      "label": "stage meta",
+      "mockup": ".chhead__topic",
+      "app": "[data-scope=\"voice-stage\"][data-part=\"meta\"]",
+      "states": [
+        "voice"
+      ]
+    },
+    {
+      "label": "now sign",
+      "mockup": ".nowsign",
+      "app": "[data-scope=\"voice-stage\"][data-part=\"live\"]",
+      "states": [
+        "voice"
+      ]
+    },
+    {
+      "label": "now sign live",
+      "mockup": ".nowsign__live",
+      "app": "[data-scope=\"voice-stage\"][data-part=\"live-label\"]",
+      "states": [
+        "voice"
+      ]
+    },
+    {
+      "label": "now sign time",
+      "mockup": ".nowsign__t",
+      "app": "[data-scope=\"voice-stage\"][data-part=\"live\"] .scoped-voice-live-timer",
+      "states": [
+        "voice"
+      ]
+    },
+    {
+      "label": "station (first)",
+      "mockup": ".vp",
+      "app": "[data-scope=\"voice-tile\"] [data-part=\"avatar\"]",
+      "states": [
+        "voice"
+      ]
+    },
+    {
+      "label": "station avatar",
+      "mockup": ".vp > .av",
+      "app": "[data-scope=\"voice-tile\"] [data-scope=\"avatar\"][data-part=\"root\"]",
+      "states": [
+        "voice"
+      ]
+    },
+    {
+      "label": "station name",
+      "mockup": ".vlabel__name",
+      "app": "[data-scope=\"voice-tile\"][data-part=\"name\"]",
+      "states": [
+        "voice"
+      ]
+    },
+    {
+      "label": "station state",
+      "mockup": ".vlabel__state",
+      "app": "[data-scope=\"voice-tile\"][data-part=\"state\"]",
+      "states": [
+        "voice"
+      ]
+    },
+    {
+      "label": "station path",
+      "mockup": ".vlabel__path",
+      "app": "[data-scope=\"voice-tile\"][data-part=\"path\"]",
+      "states": [
+        "voice"
+      ]
+    },
+    {
+      "label": "station you",
+      "mockup": ".vp__you",
+      "app": "[data-scope=\"voice-tile\"][data-part=\"you-tag\"]",
+      "states": [
+        "voice"
+      ]
+    },
+    {
+      "label": "station badge",
+      "mockup": ".vp__badge",
+      "app": "[data-scope=\"voice-tile\"][data-part=\"badge\"]",
+      "states": [
+        "voice"
+      ]
+    },
+    {
+      "label": "footer",
+      "mockup": ".vfoot",
+      "app": "[data-scope=\"voice-stage-bar\"][data-part=\"status\"]",
+      "states": [
+        "voice"
+      ]
+    },
+    {
+      "label": "voice panel status",
+      "mockup": ".vpanel__status",
+      "app": "[data-scope=\"voice-panel\"][data-part=\"state\"]",
+      "states": [
+        "voice"
+      ]
+    },
+    {
+      "label": "voice panel where",
+      "mockup": ".vpanel__where > span",
+      "app": "[data-scope=\"voice-panel\"][data-part=\"place\"] > span",
+      "states": [
+        "voice"
+      ]
+    },
+    {
+      "label": "voice panel warn",
+      "mockup": ".vpanel__warn",
+      "app": "[data-scope=\"voice-panel\"][data-part=\"relay-chip\"]",
+      "states": [
+        "voice"
+      ]
+    },
+    {
+      "label": "voice panel mute",
+      "mockup": ".vpanel .vbtn",
+      "app": "[data-voice-part=\"panel-mute\"]",
+      "states": [
+        "voice"
+      ]
+    },
+    {
+      "label": "voice panel leave",
+      "mockup": ".vpanel .vbtn--leave",
+      "app": "[data-voice-part=\"panel-leave\"]",
+      "states": [
+        "voice"
+      ]
+    },
+    {
+      "label": "voice row",
+      "mockup": ".row--voice",
+      "app": "[data-scope=\"voice-channel\"][data-part=\"row\"]",
+      "states": [
+        "voice"
+      ]
+    },
+    {
+      "label": "rider",
+      "mockup": ".rider",
+      "app": "[data-scope=\"voice-participant\"][data-part=\"root\"]",
+      "states": [
+        "voice"
+      ]
     }
   ]
 }

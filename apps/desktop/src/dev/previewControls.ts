@@ -10,6 +10,7 @@ import { trCatalog } from "../i18n/catalogs/tr";
 import { readLocalePreference, resolveLocalePreference } from "../i18n/localePreference";
 import { productRouter } from "../app/router/router";
 import { productLocationState, readProductLocationAccount } from "../app/router/routeDescriptors";
+import type { PortalKind } from "../shared/theme/themePack";
 import { switchPreviewLook } from "./previewLook";
 import { previewIds } from "../../e2e/preview/index.mjs";
 import type { PairingBackend, PreviewScenarioName, ScopedPreviewBackend } from "../../e2e/preview/index.mjs";
@@ -17,13 +18,26 @@ import type { PairingBackend, PreviewScenarioName, ScopedPreviewBackend } from "
 /**
  * One scenario step: a click or key press addressed by ARIA role and an
  * i18n catalog key (resolved through `t`, so the same step list runs in
- * either locale), or a plain wait. `scenarios/*.mjs`'s `steps` and `runs`
- * are built from these.
+ * either locale), a plain wait, or arming the portal engine's own freeze
+ * (`window.__HUB_PORTAL__.freeze`, frameLogger.ts) ahead of a travel step.
+ * `scenarios/*.mjs`'s `steps` and `runs` are built from these. A "key" step's
+ * modifiers default to off, so `{ kind: "key", key: "2", ctrl: true }` is the
+ * shell's own Ctrl+2 "jump to Space 2" shortcut (ShellFrame.tsx), the only
+ * deterministic way to reach the portal engine's "quick" variant
+ * (portalStore.ts's `choosePortalVariant`, kind "space-quick").
  */
 export type PreviewStep =
   | { readonly kind: "click"; readonly role: string; readonly nameKey: string }
-  | { readonly kind: "key"; readonly key: string }
-  | { readonly kind: "wait"; readonly ms: number };
+  | {
+      readonly kind: "key";
+      readonly key: string;
+      readonly ctrl?: boolean;
+      readonly alt?: boolean;
+      readonly shift?: boolean;
+      readonly meta?: boolean;
+    }
+  | { readonly kind: "wait"; readonly ms: number }
+  | { readonly kind: "portal-freeze"; readonly portalKind: PortalKind; readonly p: number };
 
 export interface PreviewControls {
   readonly scenario: PreviewScenarioName;
@@ -145,11 +159,22 @@ async function runSteps(steps: readonly PreviewStep[]): Promise<void> {
       }
       case "key":
         document.activeElement?.dispatchEvent(
-          new KeyboardEvent("keydown", { key: step.key, bubbles: true, cancelable: true }),
+          new KeyboardEvent("keydown", {
+            key: step.key,
+            ctrlKey: step.ctrl ?? false,
+            altKey: step.alt ?? false,
+            shiftKey: step.shift ?? false,
+            metaKey: step.meta ?? false,
+            bubbles: true,
+            cancelable: true,
+          }),
         );
         break;
       case "wait":
         await new Promise((resolve) => window.setTimeout(resolve, step.ms));
+        break;
+      case "portal-freeze":
+        window.__HUB_PORTAL__?.freeze(step.portalKind, step.p);
         break;
       default:
         assertNeverStep(step);

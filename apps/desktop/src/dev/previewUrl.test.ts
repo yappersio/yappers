@@ -14,6 +14,7 @@ describe("parsePreviewUrl", () => {
       run: null,
       freeze: false,
       p: null,
+      fullQuality: false,
     });
   });
 
@@ -54,6 +55,12 @@ describe("parsePreviewUrl", () => {
   it("reads clock=live and nothing else as the live clock", () => {
     expect(parsePreviewUrl("?clock=live").liveClock).toBe(true);
     expect(parsePreviewUrl("?clock=anchored").liveClock).toBe(false);
+  });
+
+  it("reads quality=full and nothing else as full quality", () => {
+    expect(parsePreviewUrl("?quality=full").fullQuality).toBe(true);
+    expect(parsePreviewUrl("?quality=auto").fullQuality).toBe(false);
+    expect(parsePreviewUrl("").fullQuality).toBe(false);
   });
 
   it("reads run, including the none sentinel, verbatim", () => {

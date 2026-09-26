@@ -46,12 +46,17 @@ function isInstant(command) {
 /**
  * `scenario` is a resolved scenario name; `delayMs` (or `null`) overrides the
  * scenario's read delay; `liveClock` keeps the real clock; `crowd` adds the
- * 30 Spaces of fixtures/crowd.mjs. Answers the route the scenario opens
- * when the URL names none.
+ * 30 Spaces of fixtures/crowd.mjs; `voiceIdle` is a mockup world's own "not
+ * joined voice yet" moment (`ScenarioCatalogueEntry`'s own field). Answers
+ * the route the scenario opens when the URL names none.
  */
-export function installPreviewBackend({ scenario, delayMs, liveClock, crowd }) {
+export function installPreviewBackend({ scenario, delayMs, liveClock, crowd, voiceIdle }) {
   if (!liveClock) anchorClock(BASE_TIME_MS);
-  const world = buildPreviewWorld(scenario, { ...(delayMs === null ? {} : { delayMs }), crowd });
+  const world = buildPreviewWorld(scenario, {
+    ...(delayMs === null ? {} : { delayMs }),
+    crowd,
+    voiceIdle,
+  });
   let host = null;
   let scoped = null;
   installTauriMock({

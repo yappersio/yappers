@@ -12,6 +12,7 @@ import {
   previewIds,
   resolveCatalogueScenario,
   resolvePreviewScenario,
+  type DirectMessageDeliveryMock,
   type PreviewHost,
   type PreviewScenarioName,
 } from "../../e2e/preview/index.mjs";
@@ -23,6 +24,7 @@ import {
   removeSpaceAttachmentSelectionFile,
   resumeDevicePairing,
   startDevicePairing,
+  type ActivityItemSnapshot,
   type AppSnapshot,
   type ConversationPageResponse,
   type JoinerPairingSnapshot,
@@ -116,6 +118,7 @@ import {
   SCOPED_VOICE_SPEAKING_EVENT,
   type ScopedVoiceSpeakers,
 } from "../bridge/scopedVoiceBridge";
+import { lineColor, personOf } from "../shared/experiences/night/palettes";
 
 vi.mock("@tauri-apps/api/core", () => ({
   invoke: vi.fn(),
@@ -139,7 +142,7 @@ interface Emitted {
 }
 
 /** Puts the scenario's scoped backend behind the mocked `invoke`; `runScheduled` lands its later effects. */
-function installScenario(scenario: PreviewScenarioName, options?: { crowd?: boolean }) {
+function installScenario(scenario: PreviewScenarioName, options?: { crowd?: boolean; voiceIdle?: boolean }) {
   const emitted: Emitted[] = [];
   const scheduled: (() => void)[] = [];
   const host: PreviewHost = {
@@ -867,25 +870,70 @@ describe("preview scoped backend presence and typing", () => {
     ).rejects.toEqual({ code: "scoped_invalid_input" });
   });
 
-  it("scripts the Night mockup's one typist and stays silent everywhere else", async () => {
-    const night = installScenario("mockup-night");
-    for (let frame = 0; frame < 7; frame += 1) night.backend.tick();
-    const typingEvents = night.emitted.filter((entry) => entry.event === "scoped-typing-changed");
-    expect(typingEvents).toHaveLength(2);
-    expect(typingEvents[0]?.payload).toEqual({
-      spaceId: previewIds.space("night-tokyo"),
-      channelId: previewIds.channel("night-tokyo", "general"),
-      accountIds: [previewIds.account("night-lucas")],
-    });
-    expect(typingEvents[1]?.payload).toEqual({
-      spaceId: previewIds.space("night-tokyo"),
-      channelId: previewIds.channel("night-tokyo", "general"),
-      accountIds: [],
-    });
+  it("scripts each mockup's own typist (night, lens, horizon, relay) and stays silent everywhere else", async () => {
+    const worlds: readonly {
+      scenario: PreviewScenarioName;
+      spaceKey: string;
+      channelKey: string;
+      typistKey: string;
+    }[] = [
+      { scenario: "mockup-night", spaceKey: "night-tokyo", channelKey: "general", typistKey: "night-deniz-8" },
+      { scenario: "mockup-lens", spaceKey: "lens-tokyo", channelKey: "trip-planning", typistKey: "lens-mei" },
+      { scenario: "mockup-horizon", spaceKey: "horizon-tokyo", channelKey: "general", typistKey: "horizon-deniz" },
+      { scenario: "mockup-relay", spaceKey: "relay-tky", channelKey: "general", typistKey: "relay-deniz" },
+    ];
+    for (const world of worlds) {
+      const installed = installScenario(world.scenario);
+      for (let frame = 0; frame < 7; frame += 1) installed.backend.tick();
+      const typingEvents = installed.emitted.filter((entry) => entry.event === "scoped-typing-changed");
+      expect(typingEvents).toHaveLength(2);
+      expect(typingEvents[0]?.payload).toEqual({
+        spaceId: previewIds.space(world.spaceKey),
+        channelId: previewIds.channel(world.spaceKey, world.channelKey),
+        accountIds: [previewIds.account(world.typistKey)],
+      });
+      expect(typingEvents[1]?.payload).toEqual({
+        spaceId: previewIds.space(world.spaceKey),
+        channelId: previewIds.channel(world.spaceKey, world.channelKey),
+        accountIds: [],
+      });
+    }
 
-    const quiet = installScenario("default");
-    for (let frame = 0; frame < 20; frame += 1) quiet.backend.tick();
-    expect(quiet.emitted.filter((entry) => entry.event === "scoped-typing-changed")).toEqual([]);
+    // Sky and pixel show no typing indicator in their own #chat frame.
+    const quietScenarios: readonly PreviewScenarioName[] = ["default", "mockup-sky", "mockup-pixel"];
+    for (const scenario of quietScenarios) {
+      const quiet = installScenario(scenario);
+      for (let frame = 0; frame < 20; frame += 1) quiet.backend.tick();
+      expect(quiet.emitted.filter((entry) => entry.event === "scoped-typing-changed")).toEqual([]);
+    }
+  });
+});
+
+describe("mockup-night's voiceIdle moment (P5/Night visual review)", () => {
+  const nightTokyo = previewIds.space("night-tokyo");
+  const nightLounge = previewIds.channel("night-tokyo", "lounge");
+
+  it("keeps the local device out of voice and shows the #chat moment's own riders", async () => {
+    installScenario("mockup-night", { voiceIdle: true });
+    const { participants } = await scopedVoiceParticipants(nightTokyo, nightLounge);
+    expect(participants.map((participant) => participant.accountId)).toEqual([
+      previewIds.account("night-mira-27"),
+      previewIds.account("night-kenji-8"),
+      previewIds.account("night-selin-10"),
+    ]);
+    expect(participants.some((participant) => participant.isLocal)).toBe(false);
+    expect((await scopedVoiceState()).channel).toBeNull();
+  });
+
+  it("keeps the usual connected roster and the local device without voiceIdle", async () => {
+    installScenario("mockup-night");
+    const { participants } = await scopedVoiceParticipants(nightTokyo, nightLounge);
+    const accountIds = participants.map((participant) => participant.accountId);
+    expect(accountIds).toContain(previewIds.account("night-mira-27"));
+    expect(accountIds).not.toContain(previewIds.account("night-kenji-8"));
+    expect(accountIds).not.toContain(previewIds.account("night-selin-10"));
+    expect(participants.some((participant) => participant.isLocal)).toBe(true);
+    expect((await scopedVoiceState()).channel).not.toBeNull();
   });
 });
 
@@ -1094,7 +1142,7 @@ describe("preview mockup experiences", () => {
     "mockup-relay",
   ];
 
-  it("keys every experience's switcherOrder to exactly its own Spaces, and its places to only the Tokyo/Istanbul artwork", () => {
+  it("keys every experience's switcherOrder to exactly its own Spaces, and its places to at least the Tokyo/Istanbul artwork", () => {
     expect([...MOCKUP_EXPERIENCE_KEYS].sort()).toEqual(Object.keys(TOKYO_ISTANBUL_KEYS).sort());
     for (const expKey of MOCKUP_EXPERIENCE_KEYS) {
       const experience = MOCKUP_EXPERIENCES[expKey];
@@ -1104,7 +1152,10 @@ describe("preview mockup experiences", () => {
       const keys = TOKYO_ISTANBUL_KEYS[expKey];
       if (keys === undefined) throw new Error(`no Tokyo/Istanbul keys for ${expKey}`);
       const [tokyoKey, istanbulKey] = keys;
-      expect(experience.places).toEqual({
+      // "At least": relay also seeds its own Night Shift/Field Lab places
+      // (its own generated posters, not the owner photographs), on top of
+      // the pair every experience gives its Tokyo/Istanbul Space.
+      expect(experience.places).toMatchObject({
         [tokyoKey]: { kind: "artwork", id: "tokyo" },
         [istanbulKey]: { kind: "artwork", id: "istanbul" },
       });
@@ -1120,6 +1171,75 @@ describe("preview mockup experiences", () => {
     expect(defaultAccount.state === "ready" ? defaultAccount.devices.items.length : 0).toBeGreaterThan(
       0,
     );
+  });
+
+  it("gives night's Hub Dev and Film Club an unread switcher dot, like the mockup's own `unread: true` (P5/Night visual review)", async () => {
+    installScenario("mockup-night");
+    const hubDev = await scopedSpaceChannels(previewIds.space("night-hubdev-14"));
+    const filmClub = await scopedSpaceChannels(previewIds.space("night-film-2"));
+    expect(hubDev.channels.some((channel) => channel.unreadCount > 0)).toBe(true);
+    expect(filmClub.channels.some((channel) => channel.unreadCount > 0)).toBe(true);
+    // Istanbul is not one of the two the review named; unaffected.
+    const istanbul = await scopedSpaceChannels(previewIds.space("night-istanbul"));
+    expect(istanbul.channels.every((channel) => channel.unreadCount === 0)).toBe(true);
+  });
+
+  it("keeps every mockup-<exp>-chat's local device out of voice, with that #chat moment's own roster (P3 visual review)", async () => {
+    for (const expKey of MOCKUP_EXPERIENCE_KEYS) {
+      const experience = MOCKUP_EXPERIENCES[expKey];
+      if (experience === undefined) throw new Error(`no experience for ${expKey}`);
+      const entry = resolveCatalogueScenario(`mockup-${expKey}-chat`);
+      expect(entry.voiceIdle).toBe(true);
+      installScenario(entry.world, { voiceIdle: entry.voiceIdle });
+      const activeSpaceId = previewIds.space(experience.activeSpaceKey);
+      const voiceChannelId = previewIds.channel(experience.activeSpaceKey, experience.voiceChannelKey);
+      const { participants } = await scopedVoiceParticipants(activeSpaceId, voiceChannelId);
+      expect(participants.length).toBeGreaterThan(0);
+      expect(participants.some((participant) => participant.isLocal)).toBe(false);
+      expect((await scopedVoiceState()).channel).toBeNull();
+      if (experience.idleVoiceRoster !== undefined) {
+        expect(participants.map((participant) => participant.accountId)).toEqual(
+          experience.idleVoiceRoster.map(([personKey]) => previewIds.account(personKey)),
+        );
+      }
+    }
+  });
+});
+
+describe("night's own line colours (P5/Night visual review)", () => {
+  // design-system 4.2 / the mockup's own SPACES: Hub Dev violet, Night Owls
+  // pink, Film Club lime -- `lineColor` (shared/experiences/night/palettes)
+  // hashes the *derived* spaceId, not the fixture key, so this is a
+  // regression check on the specific keys `fixtures/mockups.mjs` search-picked
+  // to land there, not a fact about `lineColor` itself.
+  it("lands Hub Dev, Night Owls and Film Club on their own mockup line colour", () => {
+    const generated = (spaceId: string) => ({ kind: "generated" as const, seed: spaceId, variant: 0 as const });
+    expect(lineColor(previewIds.space("night-hubdev-14"), generated("night-hubdev-14"))).toBe("#AFA3FF");
+    expect(lineColor(previewIds.space("night-owls-3"), generated("night-owls-3"))).toBe("#FF8FB8");
+    expect(lineColor(previewIds.space("night-film-2"), generated("night-film-2"))).toBe("#B6EE7E");
+  });
+});
+
+describe("night's own person colours (batch A round, item 1)", () => {
+  // `personOf` (shared/experiences/night/palettes) is now the unsalted
+  // `NIGHT_PEOPLE[fnv1a32(accountId) % 10]`, so landing a specific mockup
+  // person on their own gradient means the fixture key search-picked --
+  // this is a regression check on those exact keys, not a fact about
+  // `personOf` itself. The shared LOCAL account (arda) cannot be recoloured
+  // per world and is not checked here.
+  it("lands each renamed Night person on their own mockup gradient", () => {
+    const gradientOf = (personKey: string) => {
+      const person = personOf(previewIds.account(personKey));
+      return { a: person.a, b: person.b };
+    };
+    expect(gradientOf("night-kenji-8")).toEqual({ a: "#0b4660", b: "#27b5d8" });
+    expect(gradientOf("night-mira-27")).toEqual({ a: "#541640", b: "#d64f8a" });
+    expect(gradientOf("night-deniz-8")).toEqual({ a: "#5e250c", b: "#e07a32" });
+    expect(gradientOf("night-lucas-2")).toEqual({ a: "#1b421a", b: "#5fae41" });
+    expect(gradientOf("night-selin-10")).toEqual({ a: "#2a1f5e", b: "#7f6cf0" });
+    expect(gradientOf("night-yuki-15")).toEqual({ a: "#3a2440", b: "#9a5a8c" });
+    expect(gradientOf("night-tomas-5")).toEqual({ a: "#403018", b: "#b08a3c" });
+    expect(gradientOf("night-ayse-2")).toEqual({ a: "#1a3a3a", b: "#3fa39a" });
   });
 });
 
@@ -1249,5 +1369,36 @@ describe("preview direct messages", () => {
     });
     const [newest] = (await page(aiko)).messages;
     expect(newest).toMatchObject({ direction: "outgoing", text: "On my way" });
+  });
+
+  it("steps a sent packet's own activity entry to \"received\", not \"sent\" (P6-C-5: not receipt evidence)", async () => {
+    const scheduled: (() => void)[] = [];
+    const published: ActivityItemSnapshot[][] = [];
+    const host: PreviewHost = {
+      emit: () => {},
+      revision: () => 12,
+      accountId: () => LOCAL,
+      deviceId: () => previewIds.localDeviceId,
+      schedule: (callback) => {
+        scheduled.push(callback);
+      },
+    };
+    const mock: DirectMessageDeliveryMock = {
+      setActivity: (items) => {
+        published.push([...items]);
+      },
+      emitStateChanged: () => {},
+    };
+    const backend = createDirectMessageBackend(buildPreviewWorld("default"), host, mock);
+    const aiko = previewIds.account("aiko");
+    await backend.invoke("send_packet", {
+      peerAccountId: aiko,
+      contentType: "text/plain; charset=utf-8",
+      payload: Array.from(new TextEncoder().encode("On my way")),
+    });
+    const sentEntry = () => published.at(-1)?.find((item) => item.peerAccountId === aiko);
+    expect(sentEntry()?.state).toBe("pending");
+    for (const callback of scheduled.splice(0)) callback();
+    expect(sentEntry()?.state).toBe("received");
   });
 });

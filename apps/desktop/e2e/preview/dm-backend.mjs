@@ -9,17 +9,22 @@
 // `deliveryProjector.ts`'s `projectMessageDelivery` instead matches those
 // same two ids against `get_recent_activity`'s own items, so this backend
 // keeps its own activity entry per send, stepping it from "pending" to
-// "sent" through `mock.setActivity`/`mock.emitStateChanged` (the same
+// "received" through `mock.setActivity`/`mock.emitStateChanged` (the same
 // control surface `product-shell-mock.mjs` returns from `installTauriMock`,
 // threaded in from install-preview.mjs) -- the direct-message equivalent of
 // how a scoped message's own delivery tick steps from "sent" to "delivered"
-// (scoped-messages.mjs, through `context.later`).
+// (scoped-messages.mjs, through `context.later`). "sent" only means this
+// device handed the packet off; "received" is the peer's own receipt, the
+// actual evidence `projectMessageDelivery`'s "verified" tick claims (P6
+// review P6-C-5) -- both step the same projected `kind` (`deliveryProjector.ts`
+// treats "sent" and "received" alike), so this is a fixture honesty fix, not
+// a visible behaviour change.
 
 import { LOCAL_DEVICE_ID } from "./fixtures/people.mjs";
 import { minutesAgo } from "./ids.mjs";
 
 const PAGE_SIZE = 20;
-/** Wall-clock delay before a sent packet's own activity entry steps from "pending" to "sent" (scoped-voice.mjs's own LINK_SETUP_MS is the same order of magnitude). */
+/** Wall-clock delay before a sent packet's own activity entry steps from "pending" to "received" (scoped-voice.mjs's own LINK_SETUP_MS is the same order of magnitude). */
 const DELIVERY_STEP_MS = 900;
 
 /** The one deliveryId/packetId scheme every view of a peer's message uses, so a sent message's own response and its later appearance in history always agree. */
@@ -129,8 +134,8 @@ export function createDirectMessageBackend(world, host, mock) {
       const deliveryId = deliveryIdFor(args.peerAccountId, seq);
       const packetId = packetIdFor(args.peerAccountId, seq);
       if (!world.offline) {
-        // Pending now, stepped to sent below: `receiptVerified` stays false
-        // in the response either way (see the return below), so the
+        // Pending now, stepped to received below: `receiptVerified` stays
+        // false in the response either way (see the return below), so the
         // projection reads this device's own retry-eligible "pending" entry
         // until the step below flips it, exactly the two-phase tick a real
         // send shows rather than an instant, unearned "verified".
@@ -157,7 +162,7 @@ export function createDirectMessageBackend(world, host, mock) {
         activity = [entry, ...activity];
         publishActivity();
         host.schedule?.(() => {
-          entry.state = "sent";
+          entry.state = "received";
           entry.localDelivery = { ...entry.localDelivery, terminalAtMs: Date.now() };
           publishActivity();
         }, DELIVERY_STEP_MS);

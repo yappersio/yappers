@@ -26,6 +26,8 @@ export interface PreviewUrlParams {
   readonly freeze: boolean;
   /** A portal frame fraction in `[0, 1]`, only meaningful together with `freeze`. */
   readonly p: number | null;
+  /** `quality=full` pins ambient "on" and material "glass", ignoring the graphics safety check (design-system 2.11): a fidelity or motion run's own screen must not depend on whether this launch's Chromium happens to auto-tune down. */
+  readonly fullQuality: boolean;
 }
 
 function parseDelay(value: string | null): number | null {
@@ -61,5 +63,6 @@ export function parsePreviewUrl(search: string): PreviewUrlParams {
     run: params.get("run"),
     freeze: params.get("freeze") === "1",
     p: parseFraction(params.get("p")),
+    fullQuality: params.get("quality") === "full",
   };
 }

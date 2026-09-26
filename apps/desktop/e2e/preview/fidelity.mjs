@@ -42,7 +42,7 @@ import {
   probeElements,
   watchPreviewReady,
 } from "./fidelity-page.mjs";
-import { BASE_TIME_MS } from "./ids.mjs";
+import { accountId, BASE_TIME_MS } from "./ids.mjs";
 import { waitForMotionLockFree } from "./motion.mjs";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
@@ -54,7 +54,9 @@ const vite = path.join(desktopDir, "node_modules", "vite", "bin", "vite.js");
 const edgePath = "C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe";
 
 const EXPERIENCES = ["sky", "night", "lens", "horizon", "pixel", "relay"];
-const STATES = ["chat", "voice", "portal"];
+const STATES = ["chat", "voice", "portal", "messages"];
+/** The "messages" state's own peer (the `default` scenario's own Aiko history, `fixtures/direct.mjs`); a real conversation with real timeline content, not a mockup-<exp> world. */
+const MESSAGES_STATE_ROUTE = `/messages/classic/${accountId("aiko")}`;
 const VIEWPORT = { width: 1440, height: 900 };
 const DEFAULT_PORT = 1430;
 /**
@@ -265,15 +267,28 @@ function captureSpecs(experience, state, at, mapping, options) {
   const timeMs = options.timeMs ?? mapping.timeMs ?? DEFAULT_TIME_MS;
   const portal = mapping.portal ?? null;
   const mockupFile = pathToFileURL(path.join(mockupDir, experience, "index.html")).href;
-  let mockupSuffix = `#${state}`;
+  // "messages" has no mockup frame of its own (P6's proposal, batch A round
+  // item 13): none of the six concepts draw a distinct Direct Messages
+  // screen, so it reuses each one's own #chat frame -- the same message
+  // timeline styling, just under a different app-side route below.
+  let mockupSuffix = state === "messages" ? "#chat" : `#${state}`;
   if (state === "portal" && portal?.mockupUrl) mockupSuffix = portal.mockupUrl.replaceAll("{p}", String(at));
-  const scenario = `mockup-${experience}-${state === "portal" ? "chat" : state}`;
+  // "messages" is the `default` scenario's own real conversation, not a
+  // mockup-<exp> world: every look renders the same Messages Classic route,
+  // skinned by `look` alone, so this is the one state whose app side names
+  // no mockup-<exp> scenario at all.
+  const scenario = state === "messages" ? "default" : `mockup-${experience}-${state === "portal" ? "chat" : state}`;
   // Explicit, never the machine's own locale (the mockups are always
   // English): capturePage's browser context already forces English
   // (`locale: "en-US"`), but the URL param is the app's own switch
   // (previewUrl.ts, previewBackend.ts's `writeLocalePreference`), and the
   // capturePage guard below fails loudly if either one did not stick.
-  const query = new URLSearchParams({ scenario, look, locale: "en" });
+  // `quality=full` pins ambient "on" and material "glass": launchBrowser's
+  // own `--disable-gpu` (below) makes the app detect software rendering and
+  // tune both down on a fresh profile, which this tool's own fresh browser
+  // context is, every single run.
+  const query = new URLSearchParams({ scenario, look, locale: "en", quality: "full" });
+  if (state === "messages") query.set("route", MESSAGES_STATE_ROUTE);
   return {
     mockup: {
       kind: "mockup",
@@ -357,6 +372,7 @@ async function capturePage(browser, spec, selectors, options) {
   page.on("pageerror", (error) => errors.push(error.message));
   let settleFrames = null;
   let portalVariant = null;
+  let quality = null;
   // Wall-clock milliseconds per phase, for the report (the capture itself runs on the virtual clock).
   const timings = {};
   let phaseStart = Date.now();
@@ -395,8 +411,21 @@ async function capturePage(browser, spec, selectors, options) {
           `app page rendered with <html lang="${htmlLang}">, not English, at ${spec.url} -- the preview locale did not stick`,
         );
       }
+      // Full quality, same reasoning as the locale guard above: this tool's
+      // own `--disable-gpu` (launchBrowser) makes the app detect software
+      // rendering and tune ambient/material down on this fresh profile
+      // unless `?quality=full` (captureSpecs) pinned them first.
+      quality = await page.evaluate(() => ({
+        material: document.documentElement.dataset.hubMaterial ?? null,
+        ambient: document.documentElement.dataset.hubAmbient ?? null,
+      }));
+      if (quality.material !== "glass" || quality.ambient !== "on") {
+        throw new Error(
+          `app page rendered material="${quality.material}" ambient="${quality.ambient}", not "glass"/"on", at ${spec.url} -- the graphics safety check auto-tuned it down`,
+        );
+      }
       if (spec.portal !== null) {
-        portalVariant = await freezeAppPortal(page, spec.portal);
+        portalVariant = await freezeAppPortal(page, spec.portal, options.scale);
         mark("portal");
       }
       settleFrames = await page.evaluate(
@@ -418,7 +447,7 @@ async function capturePage(browser, spec, selectors, options) {
     const clock = await page.evaluate(() => ({ vt: window.__FID__.now(), pendingTimers: window.__FID__.pendingTimers() }));
     clock.settleFrames = settleFrames;
     mark("probe");
-    return { png, probes, outline, errors, media, clock, timings, portalVariant };
+    return { png, probes, outline, errors, media, clock, timings, portalVariant, quality };
   } finally {
     await context.close();
   }
@@ -434,6 +463,16 @@ async function capturePage(browser, spec, selectors, options) {
  * travels, those bakes are long finished.
  */
 const PORTAL_BAKE_IDLE_MS = 2_000;
+/** `--scale 2`'s own `deviceScaleFactor` bakes roughly 4x the pixels of scale 1 (twice the width, twice the height), and a cold profile needs about 8s there -- this tool's own multiplier on `PORTAL_BAKE_IDLE_MS`, not a guess independent of it. */
+const PORTAL_BAKE_IDLE_SCALE_MULTIPLIER = 4;
+
+/** The idle-bake wait's own cap for `--scale`: raised past `PORTAL_BAKE_IDLE_MS` above 1x, since a cold profile's bake is real work, not fixed overhead (a P3 visual review report: `--scale 2` aborted with "ran quick" at the 1x cap). */
+function portalBakeIdleMs(scale) {
+  if (scale <= 1) return PORTAL_BAKE_IDLE_MS;
+  const maxMs = PORTAL_BAKE_IDLE_MS * PORTAL_BAKE_IDLE_SCALE_MULTIPLIER;
+  console.log(`fidelity: --scale ${scale} raises the idle-bake wait to ${maxMs}ms (from ${PORTAL_BAKE_IDLE_MS}ms)`);
+  return maxMs;
+}
 /** Consecutive "generous" idle callbacks (nothing else competing for idle time) taken as the bake queue having quieted down; lets a warm profile (a second `--determinism` capture) skip most of the wait. */
 const PORTAL_BAKE_QUIET_ROUNDS = 3;
 /** An idle callback's own `timeRemaining()`, not forced by its timeout, at or above this counts as "generous" (close to the ~50 ms a truly idle main thread gets). */
@@ -490,13 +529,13 @@ function frozenPortalVariant() {
  * portal` capture still ran anything but `full`, rather than silently
  * reporting a mismatch against the wrong frame.
  */
-async function freezeAppPortal(page, portal) {
+async function freezeAppPortal(page, portal, scale) {
   if (portal.trigger === null) throw new Error("the mapping has no portal.appTrigger for this experience");
   const hooked = await page.evaluate(() => window.__HUB_PORTAL__ !== undefined);
   if (!hooked) throw new Error("window.__HUB_PORTAL__ is missing: the portal engine is not in this build");
   await page.hover(portal.trigger);
   await page.evaluate(waitForIdleBakes, {
-    maxMs: PORTAL_BAKE_IDLE_MS,
+    maxMs: portalBakeIdleMs(scale),
     quietRounds: PORTAL_BAKE_QUIET_ROUNDS,
     quietBudgetMs: PORTAL_BAKE_QUIET_BUDGET_MS,
   });
@@ -889,6 +928,9 @@ async function runOne(browser, experience, state, at, mapping, options) {
     // own system locale (captureSpecs's own `locale=en`, the app-side guard
     // in capturePage).
     locale: "en",
+    // Always material "glass", ambient "on" on the app side: captureSpecs's
+    // own `quality=full`, the app-side guard in capturePage.
+    quality: app.quality,
     look: specs.look,
     timeMs: specs.timeMs,
     scale: options.scale,
@@ -940,6 +982,7 @@ function markdownReport(report) {
   lines.push(`- Mockup: \`${report.mockup.url}\``);
   lines.push(`- App: \`${report.app.url}\``);
   if (report.portalVariant !== null) lines.push(`- Portal director: \`${report.portalVariant}\``);
+  lines.push(`- Quality: material \`${report.quality.material}\`, ambient \`${report.quality.ambient}\``);
   lines.push(
     `- Frozen at ${report.timeMs} ms of virtual time; scale ${report.scale}; pixel threshold ${report.threshold} (YIQ); ` +
       `tolerances: geometry ${TOLERANCE.geometryPx} px, colour dE2000 < ${TOLERANCE.deltaE}, type exact.`,
