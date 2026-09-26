@@ -12,12 +12,9 @@ import type { PortalRegionElements, PortalState, PortalVariant } from "./types";
 export interface PortalHostElements {
   shield: HTMLElement;
   root: HTMLElement;
-  keep: HTMLElement;
 }
 
 export interface PortalStoreState extends PortalState {
-  /** The live footer's rectangle measured at Prepare, in zoomed CSS px; the mirror sits there. */
-  footer: DOMRect | null;
   host: PortalHostElements | null;
 }
 
@@ -31,13 +28,12 @@ export const IDLE_PORTAL_STATE: PortalState = {
 
 export const portalStore = createStore<PortalStoreState>()(() => ({
   ...IDLE_PORTAL_STATE,
-  footer: null,
   host: null,
 }));
 
 let regions: PortalRegionElements | null = null;
 
-/** P2A registers the region parts and the live footer once the shell is mounted (null clears). */
+/** P2A registers the region parts once the shell is mounted (null clears). */
 export function setPortalRegions(next: PortalRegionElements | null): void {
   regions = next;
 }

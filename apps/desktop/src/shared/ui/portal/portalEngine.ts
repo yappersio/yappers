@@ -124,8 +124,8 @@ export interface PortalEngineHost {
   context(settings: PortalSettings): PortalContext | null;
   /** A new, empty container for one preparation's layers, appended to `root`. */
   container(root: HTMLElement): HTMLElement;
-  /** The shield and keep containers `PortalHost` mounted. */
-  chrome(): { shield: HTMLElement; keep: HTMLElement } | null;
+  /** The shield `PortalHost` mounted. */
+  chrome(): { shield: HTMLElement } | null;
   switchIdle(): boolean;
   onSwitchIdle(listener: () => void): () => void;
   report(error: unknown): void;
@@ -196,12 +196,11 @@ function viewportKey(ctx: PortalContext): string {
   return `${ctx.viewport.w}x${ctx.viewport.h}@${ctx.viewport.dpr}:${ctx.look}`;
 }
 
-/** Every animation the portal may have created: layers, keep, region parts and world slots. */
+/** Every animation the portal may have created: layers, region parts and world slots. */
 export function portalAnimations(ctx: PortalContext): Animation[] {
   const found = new Set<Animation>();
   const add = (list: Animation[]) => list.forEach((animation) => found.add(animation));
   add(ctx.root.getAnimations({ subtree: true }));
-  add(ctx.keep.getAnimations({ subtree: true }));
   for (const target of [ctx.regions.nav, ctx.regions.stage, ctx.regions.context]) {
     for (const part of target.parts) add(part.getAnimations());
   }
@@ -213,9 +212,8 @@ export function portalAnimations(ctx: PortalContext): Animation[] {
 
 /**
  * The director's own animations: in the chosen preparation's container, on
- * a region part or on a world slot. Ambient loops (the world's drift, a
- * mirrored footer's glow) and the destination's own animations are not
- * among them.
+ * a region part or on a world slot. Ambient loops (the world's drift) and
+ * the destination's own animations are not among them.
  */
 function directorAnimations(ctx: PortalContext, container: HTMLElement): Animation[] {
   const found = new Set<Animation>();
@@ -436,7 +434,6 @@ export function createPortalEngine(host: PortalEngineHost): PortalEngine {
     if (chrome === null) return;
     const visibility = visible ? "visible" : "hidden";
     chrome.shield.style.visibility = visibility;
-    chrome.keep.style.visibility = visibility;
   };
 
   /**
@@ -826,12 +823,8 @@ function browserContext(settings: PortalSettings): PortalContext | null {
     context: target(registered === null ? [] : [registered.context]),
     chrome: registered?.chrome ?? host.root,
   };
-  portalStore.setState({
-    footer: registered === null ? null : zoomed(registered.footer.getBoundingClientRect(), zoom),
-  });
   return {
     root: host.root,
-    keep: host.keep,
     world: getPortalWorld(),
     regions,
     worker: effects,
@@ -917,7 +910,7 @@ const browserHost: PortalEngineHost = {
   },
   chrome() {
     const host = portalStore.getState().host;
-    return host === null ? null : { shield: host.shield, keep: host.keep };
+    return host === null ? null : { shield: host.shield };
   },
   switchIdle: () => switchStatusStore.getState().phase === "idle",
   onSwitchIdle: (listener) => switchStatusStore.subscribe(listener),

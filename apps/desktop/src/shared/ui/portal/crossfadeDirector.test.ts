@@ -63,7 +63,6 @@ function context(): { ctx: PortalContext; root: FakeNode & Record<string, unknow
   const slotB = node("slotB");
   const ctx = {
     root,
-    keep: node("keep"),
     world: { slotA: () => slotA, slotB: () => slotB },
     regions: {
       nav: { parts: part("nav"), rect },

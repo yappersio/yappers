@@ -111,7 +111,6 @@ function fakeAnimation(): Animation & { paused: boolean } {
 interface Harness {
   clock: Clock;
   engine: ReturnType<EngineModule["createPortalEngine"]>;
-  keep: FakeNode;
   /** Both world slots (one fake element). */
   slot: FakeNode;
   navigated: () => boolean;
@@ -121,7 +120,6 @@ interface Harness {
 function harness(): Harness {
   const clock = new Clock();
   const root = node();
-  const keep = node();
   const shield = node();
   const element = node();
   const rect = {} as DOMRect;
@@ -142,7 +140,6 @@ function harness(): Harness {
   } satisfies PortalKit;
   const context = (): PortalContext => ({
     root: root as unknown as HTMLElement,
-    keep: keep as unknown as HTMLElement,
     world: {
       slotA: () => element as unknown as HTMLElement,
       slotB: () => element as unknown as HTMLElement,
@@ -181,7 +178,7 @@ function harness(): Harness {
       (parent as unknown as FakeNode).append(container);
       return container as unknown as HTMLElement;
     },
-    chrome: () => ({ shield: shield as unknown as HTMLElement, keep: keep as unknown as HTMLElement }),
+    chrome: () => ({ shield: shield as unknown as HTMLElement }),
     switchIdle: () => true,
     onSwitchIdle: () => () => undefined,
     report: () => undefined,
@@ -189,7 +186,6 @@ function harness(): Harness {
   return {
     clock,
     engine: engineModule.createPortalEngine(host),
-    keep,
     slot: element,
     navigated: () => navigated,
     request: {
@@ -329,9 +325,10 @@ describe("portal engine: review freeze", () => {
   });
 
   it("leaves the ambient loops outside the director's layers at their paused time", async () => {
-    const { clock, engine, keep, request } = harness();
+    const { clock, engine, slot, request } = harness();
     const ambient = fakeAnimation();
-    keep.animations.push(ambient);
+    // The world's drift runs inside a slot: reachable, never the director's.
+    slot.inner.push(ambient);
     const posed = director(clock, [fakeAnimation()], () => Promise.resolve());
     installFreeze(0.3);
     void engine.travel(request, { director: posed });

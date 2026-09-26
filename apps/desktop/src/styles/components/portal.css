@@ -1,5 +1,5 @@
 /*
- * P1D portal layers, input shield and keep container (design-system 5.3); imported into
+ * P1D portal layers and input shield (design-system 5.3); imported into
  * hub.components by styles/imports/p1d.css. The engine shows and hides these parts by
  * style writes (visibility), never by attributes or classes on <html> or the shell root.
  */
@@ -14,8 +14,7 @@
 }
 
 [data-scope="portal"][data-part="shield"],
-[data-scope="portal"][data-part="container"],
-[data-scope="portal"][data-part="keep"] {
+[data-scope="portal"][data-part="container"] {
   position: fixed;
   inset: 0;
   overflow: clip;
@@ -27,13 +26,8 @@
   cursor: default;
 }
 
-[data-scope="portal"][data-part="container"],
-[data-scope="portal"][data-part="keep"] {
+[data-scope="portal"][data-part="container"] {
   pointer-events: none;
-}
-
-[data-scope="portal"][data-part="keep"] {
-  visibility: hidden;
 }
 
 /* Every director layer is built hidden; the engine shows it at Commit. */

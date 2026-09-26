@@ -1,8 +1,7 @@
 // The portal's containers in the transition layer root (design-system 7.1,
-// 5.3.2, 5.3.9), in stacking order: the input shield (transparent, full
-// viewport, shown by the engine from Commit to Settle), the portal container
-// (every director's layers) and the keep container on top (the nav footer
-// mirror). They render into P1C's transition root, `#hub-layer-transition`;
+// 5.3.2), in stacking order: the input shield (transparent, full viewport,
+// shown by the engine from Commit to Settle) and the portal container (every
+// director's layers). They render into P1C's transition root, `#hub-layer-transition`;
 // only without a DOM (markup tests) do they render in place, inside a fixed
 // host of their own. The experience switch appends its own shield to the
 // same root during a switch; the switch gate keeps the two from running
@@ -21,14 +20,13 @@ import { setPortalHost } from "./portalStore";
 export function PortalHost() {
   const shield = useRef<HTMLDivElement>(null);
   const root = useRef<HTMLDivElement>(null);
-  const keep = useRef<HTMLDivElement>(null);
   const layerRoot = useLayerRoot("transition");
 
   useLayoutEffect(() => {
     installPortalRuntime();
     installPortalDevHooks();
-    if (shield.current === null || root.current === null || keep.current === null) return undefined;
-    setPortalHost({ shield: shield.current, root: root.current, keep: keep.current });
+    if (shield.current === null || root.current === null) return undefined;
+    setPortalHost({ shield: shield.current, root: root.current });
     return () => setPortalHost(null);
   }, []);
 
@@ -36,7 +34,6 @@ export function PortalHost() {
     <>
       <div ref={shield} aria-hidden="true" data-scope="portal" data-part="shield" />
       <div ref={root} data-scope="portal" data-part="container" />
-      <div ref={keep} data-scope="portal" data-part="keep" />
     </>
   );
   if (layerRoot !== null) return createPortal(parts, layerRoot);

@@ -178,12 +178,10 @@ function harness(options: HarnessOptions = {}): Harness {
   } satisfies PortalKit;
   const root = node("root");
   const shield = node("shield");
-  const keep = node("keep");
   const element = node("element");
   const rect = {} as DOMRect;
   const context = (): PortalContext => ({
     root: root as unknown as HTMLElement,
-    keep: keep as unknown as HTMLElement,
     world: {
       slotA: () => element as unknown as HTMLElement,
       slotB: () => element as unknown as HTMLElement,
@@ -230,7 +228,7 @@ function harness(options: HarnessOptions = {}): Harness {
       (parent as unknown as FakeNode).append(container);
       return container as unknown as HTMLElement;
     },
-    chrome: () => ({ shield: shield as unknown as HTMLElement, keep: keep as unknown as HTMLElement }),
+    chrome: () => ({ shield: shield as unknown as HTMLElement }),
     switchIdle: () => true,
     onSwitchIdle: () => () => undefined,
     report: (error) => errors.push(error),

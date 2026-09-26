@@ -45,15 +45,16 @@ export interface PortalState {
   queued: boolean;
 }
 
-/** The region parts P2A registers (design-system 5.3.1, 5.3.9); measured at Prepare. */
+/**
+ * The region parts P2A registers (design-system 5.3.1, 5.3.9); measured at
+ * Prepare. The nav footer is part of the nav region and travels with it.
+ */
 export interface PortalRegionElements {
-  /** The nav column's surface, header and content; never the footer. */
+  /** The nav column's surface, header, content and footer. */
   nav: HTMLElement[];
   stage: HTMLElement;
   context: HTMLElement;
   chrome: HTMLElement;
-  /** The live nav footer; the keep container's mirror sits at its rectangle. */
-  footer: HTMLElement;
 }
 
 /**

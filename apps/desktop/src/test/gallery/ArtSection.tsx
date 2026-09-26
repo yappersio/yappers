@@ -568,7 +568,12 @@ function PortalLab() {
     if (!nav.current || !stage.current || !context.current || !chrome.current || !footer.current || !slotA.current || !slotB.current) {
       return undefined;
     }
-    setPortalRegions({ nav: [nav.current], stage: stage.current, context: context.current, chrome: chrome.current, footer: footer.current });
+    setPortalRegions({
+      nav: [nav.current, footer.current],
+      stage: stage.current,
+      context: context.current,
+      chrome: chrome.current,
+    });
     const unregister = registerPortalWorld(createWorldHandle([slotA.current, slotB.current]));
     return () => {
       unregister();
