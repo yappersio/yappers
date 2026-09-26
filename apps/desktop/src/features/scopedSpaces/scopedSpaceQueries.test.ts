@@ -101,6 +101,19 @@ describe("fetchScopedSpaceList", () => {
     expect(entry).toMatchObject({ kind: "spaceList", status: "ready", spaces: [space] });
   });
 
+  it("carries the syncing entries, and keeps them through a refresh and a failure", async () => {
+    const store = createScopedSpaceQueryStore();
+    const syncing = [{ spaceId: "c".repeat(64), sinceMs: 5, state: "connecting" as const }];
+    vi.mocked(scopedListSpaces).mockResolvedValue({ spaces: [], syncing });
+    await fetchScopedSpaceList(store);
+    expect(store.getState().entries[SCOPED_SPACE_LIST_KEY]).toMatchObject({ status: "ready", syncing });
+    vi.mocked(scopedListSpaces).mockRejectedValue({ code: "scoped_network_unavailable" });
+    const refresh = fetchScopedSpaceList(store);
+    expect(store.getState().entries[SCOPED_SPACE_LIST_KEY]).toMatchObject({ status: "loading", syncing });
+    await refresh;
+    expect(store.getState().entries[SCOPED_SPACE_LIST_KEY]).toMatchObject({ status: "error", syncing });
+  });
+
   it("writes an error entry, keeping prior data, on rejection", async () => {
     const store = createScopedSpaceQueryStore();
     vi.mocked(scopedListSpaces).mockRejectedValue({ code: "scoped_network_unavailable" });

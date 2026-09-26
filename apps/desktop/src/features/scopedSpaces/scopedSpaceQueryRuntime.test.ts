@@ -32,6 +32,7 @@ describe("isLatestGeneration", () => {
       kind: "spaceList",
       status: "loading",
       spaces: [],
+      syncing: [],
       requestGeneration: generation,
       errorCode: null,
     });
@@ -42,6 +43,7 @@ describe("isLatestGeneration", () => {
       kind: "spaceList",
       status: "loading",
       spaces: [],
+      syncing: [],
       requestGeneration: newerGeneration,
       errorCode: null,
     });

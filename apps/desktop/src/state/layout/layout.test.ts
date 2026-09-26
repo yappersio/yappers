@@ -195,28 +195,30 @@ describe("UI layout schema", () => {
 });
 
 describe("layout eligibility reconciliation", () => {
-  it("removes ineligible refs from pinned, order, and folders", () => {
+  it("drops people and devices from pinned, order, and folders (D12 as amended)", () => {
     const document = createDefaultUiLayout("account-a");
     document.dock.pinned = [ayse];
-    document.dock.order = [deniz, { kind: "folder", folderId: "close" }];
-    document.dock.folders.close = { label: "Close", children: [device] };
-    const result = reconcileLayoutEligibility(document, [deniz]);
+    document.dock.order = [space, device, { kind: "folder", folderId: "close" }];
+    document.dock.folders.close = { label: "Close", children: [deniz] };
+    const result = reconcileLayoutEligibility(document, [ayse, deniz, device], ["space-a"]);
     expect(result.dock.pinned).toEqual([]);
-    expect(result.dock.order).toEqual([deniz]);
+    expect(result.dock.order).toEqual([space]);
     expect(result.dock.folders.close).toBeUndefined();
   });
 
-  it("adds newly eligible refs to Unpinned deterministically", () => {
+  it("adds newly eligible Spaces to Unpinned deterministically", () => {
     const document = createDefaultUiLayout("account-a");
-    document.dock.order = [deniz];
-    const result = reconcileLayoutEligibility(document, [deniz, device, ayse]);
-    expect(result.dock.order).toEqual([ayse, device, deniz]);
+    const spaceB: PersistedEntityRef = { kind: "space", spaceId: "space-b" };
+    const spaceC: PersistedEntityRef = { kind: "space", spaceId: "space-c" };
+    document.dock.order = [spaceB];
+    const result = reconcileLayoutEligibility(document, [ayse], ["space-c", "space-a", "space-b"]);
+    expect(result.dock.order).toEqual([space, spaceC, spaceB]);
   });
 
   it("preserves stable order when only current metadata changes", () => {
     const document = createDefaultUiLayout("account-a");
-    document.dock.order = [deniz, ayse];
-    expect(reconcileLayoutEligibility(document, [ayse, deniz])).toBe(document);
+    document.dock.order = [{ kind: "space", spaceId: "space-b" }, space];
+    expect(reconcileLayoutEligibility(document, [ayse, deniz], ["space-a", "space-b"])).toBe(document);
   });
 
   it("preserves pinned Space Dock entities while Space eligibility is not loaded", () => {
@@ -240,12 +242,9 @@ describe("layout eligibility reconciliation", () => {
 
   it("keeps reconciliation output bounded and reparseable", () => {
     const document = createDefaultUiLayout("account-a");
-    const contacts: PersistedEntityRef[] = Array.from(
-      { length: UI_LAYOUT_MAX_ENTITIES + 1 },
-      (_, index) => ({ kind: "contact", accountId: `account-${index}` }),
-    );
+    const spaceIds = Array.from({ length: UI_LAYOUT_MAX_ENTITIES + 1 }, (_, index) => `space-${index}`);
 
-    const result = reconcileLayoutEligibility(document, contacts);
+    const result = reconcileLayoutEligibility(document, [], spaceIds);
 
     expect(result.dock.order).toHaveLength(UI_LAYOUT_MAX_ENTITIES);
     expect(parseUiLayoutDocument(result, "account-a")).toEqual(result);
@@ -476,9 +475,9 @@ describe("account-scoped layout store", () => {
     const storage = createMemoryStorage();
     const store = createUiLayoutStore(storage);
     await store.getState().hydrate("account-a");
-    await store.getState().reconcile([ayse]);
+    await store.getState().reconcile([ayse], ["space-a"]);
     expect(JSON.parse(storage.values.get("account-a")!)).toMatchObject({
-      dock: { order: [ayse] },
+      dock: { order: [space] },
     });
     await expect(store.getState().reset()).resolves.toEqual({
       status: "committed",

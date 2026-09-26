@@ -27,7 +27,7 @@ function list(
   spaces: ScopedSpaceSummary[],
   status: ScopedQueryStatus = "ready",
 ): ScopedQueryEntry {
-  return { kind: "spaceList", status, spaces, requestGeneration: 1, errorCode: null };
+  return { kind: "spaceList", status, spaces, syncing: [], requestGeneration: 1, errorCode: null };
 }
 
 describe("checkScopedSpaceDeparture", () => {

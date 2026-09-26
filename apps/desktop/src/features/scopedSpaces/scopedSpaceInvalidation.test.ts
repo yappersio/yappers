@@ -50,6 +50,7 @@ const readyList: ScopedQueryEntry = {
   kind: "spaceList",
   status: "ready",
   spaces: [],
+  syncing: [],
   requestGeneration: 1,
   errorCode: null,
 };

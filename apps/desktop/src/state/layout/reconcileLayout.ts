@@ -19,9 +19,11 @@ export function reconcileLayoutEligibility(
   eligibleRefs: readonly PersistedEntityRef[],
   authoritativeSpaceIds?: readonly string[],
 ): UiLayoutDocument {
-  const effectiveRefs: PersistedEntityRef[] = eligibleRefs.filter(
-    (ref) => ref.kind !== "space",
-  );
+  // The Dock holds Spaces and Space groups only (owner decision D12, amended
+  // 2026-09-26): a person or device entry left in a stored document is
+  // dropped here. `eligibleRefs` still names the accepted people, whose
+  // Canvas panels stay (below).
+  const effectiveRefs: PersistedEntityRef[] = [];
   const spaceIds =
     authoritativeSpaceIds === undefined
       ? persistedDockSpaceIds(document)

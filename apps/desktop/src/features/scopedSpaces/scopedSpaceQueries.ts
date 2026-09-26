@@ -42,10 +42,12 @@ export async function fetchScopedSpaceList(store: ScopedSpaceQueryStore): Promis
   const generation = nextRequestGeneration();
   const current = store.getState().entries[key];
   const spaces = current?.kind === "spaceList" ? current.spaces : [];
+  const syncing = current?.kind === "spaceList" ? current.syncing : [];
   store.getState().replace(key, {
     kind: "spaceList",
     status: spaces.length > 0 ? "refreshing" : "loading",
     spaces,
+    syncing,
     requestGeneration: generation,
     errorCode: null,
   });
@@ -56,6 +58,7 @@ export async function fetchScopedSpaceList(store: ScopedSpaceQueryStore): Promis
       kind: "spaceList",
       status: "ready",
       spaces: response.spaces,
+      syncing: response.syncing,
       requestGeneration: generation,
       errorCode: null,
     });
@@ -65,6 +68,7 @@ export async function fetchScopedSpaceList(store: ScopedSpaceQueryStore): Promis
       kind: "spaceList",
       status: "error",
       spaces,
+      syncing,
       requestGeneration: generation,
       errorCode: commandErrorCode(error),
     });

@@ -33,6 +33,7 @@ import type {
   ScopedChannelSummary,
   ScopedSpaceMember,
   ScopedSpaceSummary,
+  ScopedSyncingSpace,
 } from "../../bridge/scopedSpacesBridge";
 
 export type ScopedQueryStatus =
@@ -53,6 +54,8 @@ interface ScopedEntryBase {
 export interface ScopedSpaceListEntry extends ScopedEntryBase {
   kind: "spaceList";
   spaces: ScopedSpaceSummary[];
+  /** Spaces the account's directory lists that this device holds nothing of yet (ADR 0055 decision 63). */
+  syncing: ScopedSyncingSpace[];
 }
 
 export interface ScopedSpaceChannelsEntry extends ScopedEntryBase {

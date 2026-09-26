@@ -9,7 +9,7 @@ import {
 } from "./scopedSpaceQueryStore";
 
 function readyList(spaces: ScopedSpaceListEntry["spaces"] = []): ScopedSpaceListEntry {
-  return { kind: "spaceList", status: "ready", spaces, requestGeneration: 1, errorCode: null };
+  return { kind: "spaceList", status: "ready", spaces, syncing: [], requestGeneration: 1, errorCode: null };
 }
 
 describe("createScopedSpaceQueryStore", () => {
