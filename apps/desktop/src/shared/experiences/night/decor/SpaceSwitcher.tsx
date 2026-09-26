@@ -6,8 +6,8 @@
 // small train light crossing each in turn. The current station has a
 // line-colour wash, a glowing porthole ring and a conic halo turning (the
 // loops are decor, under the ambient policy, on visible stations only).
-// People and devices ride as stations with their avatar or glyph in the
-// porthole; create, join and More are the dashed stations at the line's end.
+// Groups ride as stations with a folder glyph in the porthole; create, join
+// and More are the dashed stations at the line's end.
 //
 // Badges sit in the station's flow as the mockup draws them; when one comes
 // or goes the stations after it glide to their new place (FLIP, transform
@@ -19,7 +19,7 @@
 // Space, then a "More" station; hidden items are out of flow and inert).
 // Each visible Space's world bakes at idle, so a travel never waits for it.
 
-import { Folder, Laptop, Link2, MoreHorizontal, Plus, RotateCcw } from "lucide-react";
+import { Folder, Link2, MoreHorizontal, Plus, RotateCcw } from "lucide-react";
 import { useEffect, useLayoutEffect, useRef, useSyncExternalStore, type CSSProperties, type RefObject } from "react";
 import { useStore } from "zustand";
 
@@ -27,7 +27,6 @@ import { overflowingItems } from "../../../../app/shell/decor-defaults/SpaceSwit
 import type { SwitcherItem } from "../../../../app/shell/switcherModel";
 import { useSwitcherItem } from "../../../../app/shell/useSwitcherItem";
 import { useI18n } from "../../../../i18n/I18nProvider";
-import { shortId } from "../../../format/shortId";
 import { appliedAppearanceStore } from "../../../theme/applyAppearance";
 import { useDecor, type SpaceSwitcherProps } from "../../../theme/decorSlots";
 import { userTextLang } from "../../../theme/userTextLang";
@@ -35,7 +34,6 @@ import { ambientMode, registerAmbientLoop } from "../../../ui/motion/ambientPoli
 import { HubHoverCard } from "../../../ui/overlay/HubHoverCard";
 import { TEXTURE_BUDGET_BYTES, textures } from "../../../ui/portal/textureCache";
 import { windowSizeStore } from "../../../ui/portal/worldBakeQueue";
-import { HubAvatar } from "../../../ui/primitive/HubAvatar";
 import { HubButton } from "../../../ui/primitive/HubButton";
 import { HubSkeleton } from "../../../ui/primitive/HubSkeleton";
 import { HubTooltip } from "../../../ui/primitive/HubTooltip";
@@ -49,7 +47,7 @@ function formatCount(value: number): string {
   return value > 99 ? "99+" : String(value);
 }
 
-/** The line colour an item rides on; `null` for the neutral line (people, devices, groups, actions). */
+/** The line colour an item rides on; `null` for the neutral line (groups, actions). */
 function lineOf(item: SwitcherItem | undefined): string | null {
   return item?.kind === "space" ? lineColor(item.spaceId, item.place) : null;
 }
@@ -113,34 +111,6 @@ function Station({ props, index }: { props: SpaceSwitcherProps; index: number })
         </HubHoverCard>
       );
     }
-    case "person": {
-      const name = item.name ?? shortId(item.accountId);
-      return (
-        <button type="button" data-scope="switcher" data-part="item" {...bindings}>
-          <span data-scope="switcher" data-part="thumb-frame" aria-hidden="true">
-            <span data-scope="switcher" data-part="thumb">
-              <HubAvatar seed={item.accountId} name={name} size="sm" standalone={false} />
-            </span>
-          </span>
-          <span data-scope="switcher" data-part="label" data-truncate="" lang={userTextLang(name)}>
-            {name}
-          </span>
-        </button>
-      );
-    }
-    case "device":
-      return (
-        <button type="button" data-scope="switcher" data-part="item" {...bindings}>
-          <span data-scope="switcher" data-part="thumb-frame" aria-hidden="true">
-            <span data-scope="switcher" data-part="thumb" data-glyph="">
-              <Laptop size={15} />
-            </span>
-          </span>
-          <span data-scope="switcher" data-part="label" data-truncate="">
-            {item.isLocal ? messages.shell.identity.thisDevice : shortId(item.deviceId)}
-          </span>
-        </button>
-      );
     case "group":
       return (
         <button

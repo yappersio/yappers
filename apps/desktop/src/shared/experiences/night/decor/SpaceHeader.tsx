@@ -1,12 +1,14 @@
 // Night Transit station sign (design-system 4.2 "Station sign"; the
 // mockup's `.spacecard`): the Space's place as a banner under a shade, the
 // glass chip "End-to-end encrypted" at its top (true: Space channel messages
-// are end-to-end encrypted), the line badge with the Space's two-character
-// code and the name in condensed 28, placed where the mockup's name sits
-// above its facts line. The rail of the channel line starts under the badge.
-// The member counts are not in this slot's facts, so they are not drawn.
+// are end-to-end encrypted) with the Space menu's own glass chevron beside
+// it (from `menu`), the line badge with the Space's two-character code and
+// the name in condensed 28, and under the name the online, member and
+// syncing facts the app can prove, where the mockup's facts line sits. The
+// rail of the channel line starts under the badge. A failed load offers
+// Retry beside the glass chip.
 
-import { ShieldCheck } from "lucide-react";
+import { ChevronDown, ShieldCheck } from "lucide-react";
 import type { CSSProperties } from "react";
 
 import { SCOPED_SPACE_LIST_KEY } from "../../../../features/scopedSpaces/scopedSpaceQueryRuntime";
@@ -15,6 +17,8 @@ import { useI18n } from "../../../../i18n/I18nProvider";
 import type { SpaceHeaderProps } from "../../../theme/decorSlots";
 import { userTextLang } from "../../../theme/userTextLang";
 import { spaceCodes } from "../../../ui/art/spaceCode";
+import { HubButton } from "../../../ui/primitive/HubButton";
+import { HubMenu } from "../../../ui/primitive/HubMenu";
 import { HubSpinner } from "../../../ui/primitive/HubSpinner";
 import { lineColor } from "../palettes";
 import { NightPlace } from "./WorldBackdrop";
@@ -32,9 +36,14 @@ export function lineCode(spaceId: string, name: string): string {
   return spaceCodes(spaces, { length: 2 }).get(spaceId) ?? "";
 }
 
-export function SpaceHeader({ space, place, status }: SpaceHeaderProps) {
-  const { messages } = useI18n();
+export function SpaceHeader({ space, place, status, facts, onRetry, menu }: SpaceHeaderProps) {
+  const { localeTag, messages } = useI18n();
+  const shellText = messages.shell.spaceHeader;
   const lang = userTextLang(space.name);
+  const format = new Intl.NumberFormat(localeTag);
+  const online = facts?.online ?? null;
+  const members = facts?.members ?? null;
+  const syncing = facts?.syncing ?? null;
   return (
     <div
       data-scope="space-header"
@@ -51,7 +60,21 @@ export function SpaceHeader({ space, place, status }: SpaceHeaderProps) {
           <ShieldCheck size={13} aria-hidden="true" />
           {messages.experienceNight.spaceCard.e2ee}
         </span>
-        {status === "refreshing" && <HubSpinner size={16} label={messages.shell.switcher.refreshing} />}
+        <div data-scope="space-header" data-part="acts">
+          {status === "refreshing" && <HubSpinner size={16} label={messages.shell.switcher.refreshing} />}
+          {status === "error" && onRetry !== undefined && (
+            <HubButton variant="quiet" size="xs" onClick={onRetry}>
+              {shellText.retry}
+            </HubButton>
+          )}
+          {menu !== undefined && menu.items.length > 0 && (
+            <HubMenu
+              label={menu.label}
+              items={menu.items}
+              trigger={{ kind: "icon", icon: <ChevronDown aria-hidden="true" size={15} /> }}
+            />
+          )}
+        </div>
       </div>
       <div data-scope="space-header" data-part="id">
         <span
@@ -66,6 +89,34 @@ export function SpaceHeader({ space, place, status }: SpaceHeaderProps) {
           <h2 data-scope="space-header" data-part="name" data-truncate="" lang={lang}>
             {space.name}
           </h2>
+          <p data-scope="space-header" data-part="meta" data-numeric="">
+            {syncing !== null && (
+              <span data-scope="space-header" data-part="syncing">
+                {shellText.syncing[syncing]}
+              </span>
+            )}
+            {syncing !== null && (online !== null || members !== null) && (
+              <span data-scope="space-header" data-part="sep" aria-hidden="true">
+                {"\u00b7"}
+              </span>
+            )}
+            {online !== null && (
+              <span data-scope="space-header" data-part="online">
+                <span data-scope="space-header" data-part="online-dot" aria-hidden="true" />
+                {shellText.online(format.format(online))}
+              </span>
+            )}
+            {online !== null && members !== null && (
+              <span data-scope="space-header" data-part="sep" aria-hidden="true">
+                {"\u00b7"}
+              </span>
+            )}
+            {members !== null && (
+              <span data-scope="space-header" data-part="members">
+                {shellText.members(members, format.format(members))}
+              </span>
+            )}
+          </p>
         </div>
       </div>
     </div>

@@ -151,6 +151,9 @@
  * and on the regions' box-less wrappers, neon until it does. */
 .hub-exp-night [data-scope="shell"][data-part="root"] {
   --night-line: var(--hub-accent);
+  /* Devices is the route bar's right-hand button: rendered after the status (DOM order = focus order). */
+  --hub-sysnav-trailing: devices;
+  --hub-search-copy: search;
 }
 
 .hub-exp-night [data-scope="night-line"][data-part="region"] {
@@ -305,17 +308,10 @@
   height: 18px;
 }
 
-/* The gear lives in the identity strip; Devices is the route bar's right-hand button (`.rbtn`).
- * Interim (orchestrator, 2026-09-26): its tab stop stays in the system destinations until P2A
- * lets a pack place a destination elsewhere in DOM order, so focus jumps there for now. */
+/* The gear lives in the identity strip; Devices is the route bar's right-hand button (`.rbtn`),
+ * which the shell renders after the status (`--hub-sysnav-trailing` above). */
 .hub-exp-night [data-scope="sysnav"][data-part="entry"][data-destination="settings"] {
   display: none;
-}
-
-.hub-exp-night [data-scope="shell"][data-part="titlebar"] [data-scope="sysnav"][data-part="entry"][data-destination="devices"] {
-  position: absolute;
-  inset-block-start: 10px;
-  inset-inline-end: calc(3 * 42px + 10px);
 }
 
 /* The count (`.navbtn__badge`): a sodium micro pill on the icon's top-end corner. */
@@ -622,7 +618,7 @@
  * its state reads by shape as well as colour: a dot, a ring, a triangle, a square. */
 .hub-exp-night [data-scope="shell"][data-part="titlebar"] [data-scope="shell"][data-part="status"] {
   flex: none;
-  margin-inline: 6px calc(32px + 6px + 10px);
+  margin-inline: 6px 10px;
 }
 
 .hub-exp-night [data-scope="status-pill"][data-part="sizer"],
@@ -882,6 +878,7 @@
   inset-block-start: 10px;
   display: flex;
   align-items: center;
+  justify-content: space-between;
   gap: var(--hub-space-2);
   /* The mockup's row is as tall as its 28 px card buttons; the chip sits centred in it. */
   min-height: 28px;
@@ -905,6 +902,29 @@
   width: 13px;
   height: 13px;
   color: var(--night-e2ee-ink);
+}
+
+/* The row's trailing controls (`.spacecard__acts`): the refresh spinner, Retry after a
+   failed load, and the glass Space menu. */
+.hub-exp-night [data-scope="space-header"][data-part="acts"] {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: var(--hub-space-1);
+}
+
+.hub-exp-night [data-scope="space-header"][data-part="acts"] [data-scope="icon-button"][data-part="root"] {
+  inline-size: 28px;
+  block-size: 28px;
+  border-radius: var(--hub-radius-md);
+  background: var(--night-chip-bg);
+  box-shadow: var(--night-chip-glass-edge);
+  color: var(--hub-text-primary);
+}
+
+.hub-exp-night [data-scope="space-header"][data-part="acts"] [data-scope="icon-button"][data-part="icon"] > * {
+  width: 15px;
+  height: 15px;
 }
 
 .hub-exp-night [data-scope="space-header"][data-part="id"] {
@@ -934,10 +954,8 @@
     0 0 14px color-mix(in srgb, var(--night-line) 55%, transparent);
 }
 
-/* The mockup's facts line under the name (6 px and an 11.5 px line) is not drawn; its room is kept. */
 .hub-exp-night [data-scope="space-header"][data-part="text"] {
   min-width: 0;
-  padding-block-end: 17.5px;
 }
 
 .hub-exp-night [data-scope="space-header"][data-part="name"] {
@@ -947,6 +965,35 @@
   letter-spacing: 0.005em;
   color: var(--hub-text-primary);
   text-shadow: var(--night-sign-name-shadow);
+}
+
+/* The facts line under the name (`.spacecard__meta`): the online, member and syncing facts
+   the app can prove; it keeps its 6 px and 11.5 px line of room even with none of them. */
+.hub-exp-night [data-scope="space-header"][data-part="meta"] {
+  display: flex;
+  align-items: center;
+  gap: var(--hub-space-1-5);
+  min-height: 11.5px;
+  margin: 6px 0 0;
+  color: var(--hub-text-secondary);
+  font: 500 11.5px/1 var(--hub-font-ui);
+  white-space: nowrap;
+}
+
+.hub-exp-night [data-scope="space-header"][data-part="online"] {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--hub-space-1-5);
+  font-weight: 600;
+}
+
+.hub-exp-night [data-scope="space-header"][data-part="online-dot"] {
+  flex: none;
+  width: 6px;
+  height: 6px;
+  border-radius: var(--hub-radius-avatar);
+  background: var(--night-e2ee-ink);
+  box-shadow: 0 0 6px var(--night-e2ee-ink);
 }
 
 /* ======================================================================================
