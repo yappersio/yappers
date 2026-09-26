@@ -1,0 +1,135 @@
+// Pixel City's link map (design-system 4.5 "Link map"): sprite nodes joined
+// by pixel wires -- people as their 12 x 12 sprites, you framed in ink, a
+// device as a little computer -- direct wires solid in go green, relayed
+// ones dotted amber, connecting ones dotted grey. Along a live wire (a voice
+// link in the connected state) a 2 x 2 packet steps from you to the peer in
+// 8 steps (640 ms, ambient); Home's and Devices' maps are static. Nodes
+// stand where the shared layout puts them (`layoutLinkMap`). The picture is
+// `aria-hidden`; the same facts, with each peer's path, are a list for
+// assistive technology.
+
+import { useRef, type CSSProperties } from "react";
+import { useStore } from "zustand";
+
+import { useI18n } from "../../../../i18n/I18nProvider";
+import { appliedAppearanceStore } from "../../../theme/applyAppearance";
+import type { DecorSlotProps } from "../../../theme/decorSlots";
+import { layoutLinkMap } from "../../../theme/linkMapLayout";
+import { userTextLang } from "../../../theme/userTextLang";
+import { useAmbientLoop } from "../../../ui/motion/ambientPolicy";
+import { HubVisuallyHidden } from "../../../ui/primitive/HubVisuallyHidden";
+import { avatarSprite } from "../art/renderAvatar";
+import { isPixelLook } from "../palettes";
+import { PixelSprite } from "./PixelSprite";
+
+/** The drawing's box. */
+const BOX = { w: 238, h: 156 } as const;
+/** A packet's trip along a wire (the traffic motif's 8 steps, 640 ms). */
+const PACKET_MS = 640;
+const PACKET_STEPS = 8;
+
+const DEVICE = {
+  palette: { k: "#193040", B: "#63a2dc", b: "#93c1ea", s: "#56697a" },
+  rows: ["kkkkkkkkkkkk", "kBBBBBBBBBBk", "kBbBBBBBBBBk", "kBBBBBBBBBBk", "kBBBBBBBBBBk", "kBBBBBBBBBBk", "kkkkkkkkkkkk", "....ssss....", "..ssssssss.."],
+};
+
+type Point = { x: number; y: number };
+
+function Packet({ from, to }: { from: Point; to: Point }) {
+  const ref = useRef<HTMLElement>(null);
+  useAmbientLoop("decor", ref, (element) => [
+    element.animate(
+      [{ transform: `translate(${from.x}px, ${from.y}px)` }, { transform: `translate(${to.x}px, ${to.y}px)` }],
+      { duration: PACKET_MS, iterations: Infinity, easing: `steps(${PACKET_STEPS}, jump-end)` },
+    ),
+  ]);
+  return <i ref={ref} data-scope="link-map" data-part="packet" style={{ transform: `translate(${from.x}px, ${from.y}px)` }} />;
+}
+
+export function LinkMap({ nodes, edges, focusId, layout = "centre" }: DecorSlotProps["LinkMap"]) {
+  const { messages } = useI18n();
+  const text = messages.experiencePixel.linkMap;
+  const look = useStore(appliedAppearanceStore, (state) => state.effective.look);
+  const pixelLook = isPixelLook(look) ? look : "pixel-light";
+  const pathText = { direct: text.pathDirect, relayed: text.pathRelayed, connecting: text.pathConnecting } as const;
+  const placed = layoutLinkMap(nodes, BOX, layout).nodes;
+  const at = (id: string): Point | null => {
+    const found = placed.find((node) => node.id === id);
+    return found === undefined ? null : { x: Math.round(found.x), y: Math.round(found.y) };
+  };
+  const wires = edges.flatMap((edge) => {
+    const from = at(edge.from);
+    const to = at(edge.to);
+    return from === null || to === null ? [] : [{ edge, from, to }];
+  });
+  return (
+    <figure data-scope="link-map" data-part="root" data-live={edges.some((edge) => edge.live) ? "" : undefined}>
+      <svg
+        data-scope="link-map"
+        data-part="wires"
+        viewBox={`0 0 ${BOX.w} ${BOX.h}`}
+        shapeRendering="crispEdges"
+        aria-hidden="true"
+        focusable="false"
+      >
+        {wires.map(({ edge, from, to }) => (
+          <line
+            key={`${edge.from}-${edge.to}`}
+            data-scope="link-map"
+            data-part="edge"
+            data-path={edge.path}
+            x1={from.x}
+            y1={from.y}
+            x2={to.x}
+            y2={to.y}
+          />
+        ))}
+      </svg>
+      <div data-scope="link-map" data-part="nodes" aria-hidden="true">
+        {placed.map((node) => {
+          const style = { "--_x": `${Math.round(node.x)}px`, "--_y": `${Math.round(node.y)}px` } as CSSProperties;
+          if (node.kind === "more") {
+            return (
+              <span key={node.id} data-scope="link-map" data-part="more" style={style}>
+                {text.more(node.count)}
+              </span>
+            );
+          }
+          const sprite = node.node.kind === "device" ? DEVICE : avatarSprite(node.id, pixelLook);
+          return (
+            <span
+              key={node.id}
+              data-scope="link-map"
+              data-part="node"
+              data-kind={node.node.kind}
+              data-path={node.node.path}
+              data-state={node.node.state}
+              data-focused={node.id === focusId ? "" : undefined}
+              style={style}
+            >
+              <PixelSprite sprite={sprite} />
+              <span data-scope="link-map" data-part="label" lang={userTextLang(node.node.label)}>
+                {node.node.kind === "self" ? text.you : node.node.label}
+              </span>
+            </span>
+          );
+        })}
+      </div>
+      <div data-scope="link-map" data-part="packets" aria-hidden="true">
+        {wires
+          .filter(({ edge }) => edge.live)
+          .map(({ edge, from, to }) => (
+            <Packet key={`${edge.from}-${edge.to}-${from.x},${from.y}-${to.x},${to.y}`} from={from} to={to} />
+          ))}
+      </div>
+      <HubVisuallyHidden as="ul">
+        {nodes.map((node) => (
+          <li key={node.id}>
+            <span lang={userTextLang(node.label)}>{node.label}</span>
+            {node.kind !== "self" && node.path !== undefined && `, ${pathText[node.path]}`}
+          </li>
+        ))}
+      </HubVisuallyHidden>
+    </figure>
+  );
+}

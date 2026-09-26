@@ -1,31 +1,50 @@
-// Pixel City pack manifest (design-system 2.6 and 4.5). Scaffolded with the
-// default kits and the motion profile of design-system 3.7; the pack
-// replaces the defaults with its own palettes, art, decor and portals.
+// Pixel City pack manifest (design-system 2.6 and 4.5): the palettes and
+// motion profile are eager; the art, decor and portal kits are lazy chunks.
 
-import { PreviewArt } from "../../theme/decor-defaults/PreviewArt";
-import {
-  DEFAULT_PACK_PALETTE,
-  defaultArtKit,
-  defaultDecorKit,
-  defaultPortalKit,
-  definePack,
-} from "../../theme/themePack";
+import { definePack } from "../../theme/themePack";
+import { PIXEL_ART_VERSION } from "./artVersion";
+import { PIXEL_MOTION } from "./motionProfile";
+import { PIXEL_DARK_PALETTE, PIXEL_LIGHT_PALETTE } from "./palettes";
+import { PreviewArt } from "./PreviewArt";
 
 export const pixelPack = definePack({
   id: "pixel",
   looks: ["pixel-light", "pixel-dark"] as const,
-  palettes: { "pixel-light": DEFAULT_PACK_PALETTE, "pixel-dark": DEFAULT_PACK_PALETTE },
-  motion: {
-    springs: {
-      snappy: { stiffness: 700, damping: 30, mass: 0.8 },
-      standard: { stiffness: 700, damping: 30, mass: 0.8 },
-      gentle: { stiffness: 420, damping: 36, mass: 1 },
-    },
-    quantize: { hover: 2, enter: 4 },
-    press: { scale: 1, shift: 2 },
+  palettes: { "pixel-light": PIXEL_LIGHT_PALETTE, "pixel-dark": PIXEL_DARK_PALETTE },
+  motion: PIXEL_MOTION,
+  art: async () => {
+    const [place, thumb, avatar, empty] = await Promise.all([
+      import("./art/renderPlace"),
+      import("./art/renderThumb"),
+      import("./art/renderAvatar"),
+      import("./art/renderEmpty"),
+    ]);
+    return {
+      renderPlace: place.renderPlace,
+      renderThumb: thumb.renderThumb,
+      renderAvatar: avatar.renderAvatar,
+      renderEmpty: empty.renderEmpty,
+    };
   },
-  art: defaultArtKit,
-  decor: defaultDecorKit,
-  portals: defaultPortalKit,
+  decor: () => import("./decor").then((module) => module.pixelDecor),
+  portals: async () => {
+    const [space, quick, handoff, peer, accent] = await Promise.all([
+      import("./portal/spacePortal"),
+      import("./portal/quickPortal"),
+      import("./portal/handoff"),
+      import("./portal/peerAccent"),
+      import("./portal/switchAccent"),
+    ]);
+    return {
+      spacePortal: space.spacePortal,
+      quickPortal: quick.quickPortal,
+      handoff: handoff.handoff,
+      peerAccent: peer.peerAccent,
+      switchAccent: accent.switchAccent,
+    };
+  },
   previewArt: PreviewArt,
+  // The concept's #voice gives the stage the whole width: no context column beside a voice channel.
+  voiceContext: "none",
+  artVersion: PIXEL_ART_VERSION,
 });

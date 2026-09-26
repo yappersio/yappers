@@ -1,4 +1,1813 @@
 /*
- * Pixel City shell and decor skin, nested under .hub-exp-pixel (design-system 2.5, 4.5);
- * imported into hub.skins by styles/imports/pixel.css.
+ * Pixel City shell and decor skin, nested under .hub-exp-pixel (design-system 2.5, 4.5); imported
+ * into hub.skins by styles/imports/pixel.css. Every value is ported literally from the approved
+ * concept (docs/design/mockups/pixel/index.html, "DESIGN TOKENS" and its sections): the mockup's
+ * sky, cloud, ink and roof steps that a look token carries exactly are the look's tokens (surface
+ * panel --hub-surface-nav, surface chat --hub-surface-reading, raised --hub-surface-raised, sunken
+ * --hub-surface-sunken, ink-900 --hub-text-primary, ink-700 --hub-text-secondary, line-soft
+ * --hub-line-subtle, tower-600 --hub-attention, go-500 --hub-presence-online, cloud-100
+ * --hub-arrival-tint); what no look token carries is in the pack-token block below. Pixel geometry:
+ * every frame, notch, shelf and divider is a multiple of --hub-px (2 CSS px at 100 %, whole device
+ * pixels at every scale); a frame is four hard shadows of one unit outside the box (the corner
+ * pixel stays empty, the one-step notch), a shelf a hard shadow of two units below it. Bahnschrift
+ * signs are 87.5 % wide (the mockup's bare 75 % renders the 87.5 % instance). Only transform and
+ * opacity animate; the loops are WAAPI from the decor (shared/experiences/pixel/portal/curves.ts).
  */
+
+/* ======================================================================
+   PACK TOKENS (plan 6.6): mockup values no look token carries, copied literally.
+   ====================================================================== */
+.hub-look-pixel-light {
+  --pixel-ink-500: #566f81; /* --ink-500: .place-meta, .search-plate, the channel start's text */
+  --pixel-ink-600: #3f5a6d; /* --ink-600: .kbd, the card's kicker */
+  --pixel-ink-200: #cfdbe5; /* --ink-200: .kbd's shelf, the card's empty meter */
+  --pixel-ink-100: #e4ecf2; /* --ink-100: .kbd */
+  --pixel-line-warm: #ece4d0; /* --line-warm: .chead's rule, .day's dashes */
+  --pixel-surface-chat: #fffdf8; /* --surface-chat: .main, .chead */
+  --pixel-plate: rgba(255, 252, 242, 0.94); /* .icon-plate: a control on the place art */
+  --pixel-dock: rgba(255, 250, 236, 0.94); /* .dock, .search-plate: the bar's plates */
+  --pixel-dock-hover: #fff; /* .dock-btn:hover, .search-plate:hover */
+  --pixel-dock-rule: #ead6ad; /* --cloud-300: .dock-btn + .dock-btn::before */
+  --pixel-search-frame: #d9d2bf; /* .hsearch.pf --fc */
+  --pixel-shelf: 0 calc(2 * var(--hub-px)) 0 rgba(13, 33, 48, 0.22); /* --shadow-shelf */
+  --pixel-shelf-row: 0 calc(2 * var(--hub-px)) 0 rgba(13, 33, 48, 0.18); /* .ch.active */
+  --pixel-shelf-composer: 0 calc(2 * var(--hub-px)) 0 rgba(13, 33, 48, 0.12); /* .cbox.pfs --sc */
+  --pixel-shelf-send: 0 calc(2 * var(--hub-px)) 0 rgba(13, 33, 48, 0.3); /* .send */
+  --pixel-shelf-start: 0 calc(2 * var(--hub-px)) 0 rgba(13, 33, 48, 0.2); /* .chs-art */
+  --pixel-cream: #fff5d8; /* --cloud-100: the current sign, the place plate, the travel card */
+  --pixel-plate-ink: #0d2130; /* --ink-900: the text and frame on a cream plate, by day and night */
+  --pixel-plate-ink-2: #3f5a6d; /* --ink-600 on a cream plate: the card's kicker */
+  --pixel-plate-ink-3: #566f81; /* --ink-500 on a cream plate: the card's "from" and facts */
+  --pixel-cloud-50: #fffcf2; /* --cloud-50: .lm .udot */
+  --pixel-sign-ink: #d7e6f2; /* .lm-lbl, .net-sign */
+  --pixel-sign-hover: #fff; /* .lm:hover .lm-lbl */
+  --pixel-sign-action: #b9d2e6; /* .lm.action .lm-lbl */
+  --pixel-roof-900: #0f2c42; /* --roof-900: .lm-live */
+  --pixel-go: #22b35c; /* --go-500: the equaliser, the status bars, the online dot */
+  --pixel-go-ink: #146b39; /* --go-700: .place-meta .e2e */
+  --pixel-badge: #c8442b; /* --tower-600: .badge */
+  --pixel-badge-ink: #fff;
+  --pixel-winctl-hover: rgba(255, 255, 255, 0.16); /* .winctl button:hover */
+  --pixel-bar-1: #3b7bbd; /* .bar: 0 to 16 px */
+  --pixel-bar-2: #4688c8; /* 16 to 32 */
+  --pixel-bar-3: #5395d1; /* 32 to 44 */
+  --pixel-bar-4: #64a3da; /* 44 to 54 */
+  --pixel-bar-5: #7db4e2; /* 54 on */
+  --pixel-beacon: rgba(255, 246, 214, 0.62); /* .beacon --c */
+  --pixel-place: #3f86c8; /* --sky-500: .place, behind the art */
+  --pixel-start-sky-1: #7db4e2; /* .chs-art: 0 to 30 px */
+  --pixel-start-sky-2: #93c1ea; /* 30 to 50 */
+  --pixel-start-sky-3: #c3ddf3; /* 50 to 62 */
+  --pixel-start-roof: #25597a; /* 62 on */
+  --pixel-stage-1: #8fc0ea; /* .vstage: 0 to 120 px */
+  --pixel-stage-2: #a3cbef; /* 120 to 240 */
+  --pixel-stage-3: #b8d7f3; /* 240 to 380 */
+  --pixel-stage-4: #cde3f6; /* 380 to 520 */
+  --pixel-stage-5: #e3eef8; /* 520 on */
+  --pixel-festoon: rgba(13, 33, 48, 0.55); /* lightsSVG: the string */
+  --pixel-card-drop: 6px 6px 0 rgba(6, 16, 26, 0.35); /* .pcard.pf */
+  --pixel-card-sprite: #c3ddf3; /* --sky-200: .pcard .pc-spr */
+  --pixel-meter-fill: #2b70b1; /* --sky-600: .prog i.f */
+  --pixel-sprite-drop: rgba(13, 33, 48, 0.18); /* .lm-spr .spr drop shadow */
+  --pixel-flash: #fff5d8; /* .flash: --cloud-100 */
+  /* For P5's Pixel voice screens (P5's note): */
+  --pixel-deck-frame: #06131d; /* .dbtn --fc */
+  --pixel-deck-drop: 0 calc(2 * var(--hub-px)) 0 rgba(0, 0, 0, 0.35); /* .dbtn */
+  --pixel-tile-band-1: #fde4dc; /* the mockup's sprite backgrounds on .tile .bgband, by seat */
+  --pixel-tile-band-2: #c3ddf3;
+  --pixel-tile-band-3: #fff0c9;
+  --pixel-tile-band-4: #d9f4e2;
+  /* The dithered fade-out edge (--dither-edge, 8 x 24, repeat-x) and the dither masks. */
+  --pixel-dither-edge: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='8' height='24' shape-rendering='crispEdges'%3E%3Crect width='8' height='4'/%3E%3Crect y='4' width='4' height='4'/%3E%3Crect y='8' width='4' height='4'/%3E%3Crect x='4' y='12' width='4' height='4'/%3E%3Crect y='16' width='4' height='4'/%3E%3C/svg%3E");
+  --pixel-m25: conic-gradient(from 90deg at calc(2 * var(--hub-px)) calc(2 * var(--hub-px)), #000 25%, transparent 0) 0 0 / calc(4 * var(--hub-px)) calc(4 * var(--hub-px));
+  --pixel-m50: repeating-conic-gradient(#000 0 25%, transparent 0 50%) 0 0 / calc(4 * var(--hub-px)) calc(4 * var(--hub-px));
+  --pixel-m75: conic-gradient(from 90deg at calc(2 * var(--hub-px)) calc(2 * var(--hub-px)), transparent 25%, #000 0) 0 0 / calc(4 * var(--hub-px)) calc(4 * var(--hub-px));
+  --pixel-m50-inverse: repeating-conic-gradient(transparent 0 25%, #000 0 50%) 0 0 / calc(4 * var(--hub-px)) calc(4 * var(--hub-px));
+}
+
+/* Pixel City by night (design-system 4.5: #0c1a33 bands, lit windows, signs stay cream). */
+.hub-look-pixel-dark {
+  --pixel-ink-500: #8fa6b8;
+  --pixel-ink-600: #aebfcc;
+  --pixel-ink-200: #243a4a;
+  --pixel-ink-100: #1e3a52;
+  --pixel-line-warm: #243a4a;
+  --pixel-surface-chat: #0e1d2b;
+  --pixel-plate: rgba(21, 41, 59, 0.94);
+  --pixel-dock: rgba(21, 41, 59, 0.94);
+  --pixel-dock-hover: #1e3a52;
+  --pixel-dock-rule: #3d78a0;
+  --pixel-search-frame: #243a4a;
+  --pixel-shelf: 0 calc(2 * var(--hub-px)) 0 rgba(0, 0, 0, 0.45);
+  --pixel-shelf-row: 0 calc(2 * var(--hub-px)) 0 rgba(0, 0, 0, 0.4);
+  --pixel-shelf-composer: 0 calc(2 * var(--hub-px)) 0 rgba(0, 0, 0, 0.35);
+  --pixel-shelf-send: 0 calc(2 * var(--hub-px)) 0 rgba(0, 0, 0, 0.5);
+  --pixel-shelf-start: 0 calc(2 * var(--hub-px)) 0 rgba(0, 0, 0, 0.45);
+  --pixel-cream: #fff5d8;
+  --pixel-plate-ink: #0d2130;
+  --pixel-plate-ink-2: #3f5a6d;
+  --pixel-plate-ink-3: #566f81;
+  --pixel-night-wash: rgba(12, 26, 51, 0.35); /* #0c1a33 over the place header's art by night */
+  --pixel-cloud-50: #fffcf2;
+  --pixel-sign-ink: #aebfcc;
+  --pixel-sign-hover: #fff5d8;
+  --pixel-sign-action: #8fa6b8;
+  --pixel-roof-900: #040c14;
+  --pixel-go: #22b35c;
+  --pixel-go-ink: #5fd18b;
+  --pixel-badge: #c8442b;
+  --pixel-badge-ink: #fff;
+  --pixel-winctl-hover: rgba(255, 255, 255, 0.12);
+  --pixel-bar-1: #0c1a33;
+  --pixel-bar-2: #0f2240;
+  --pixel-bar-3: #132b4d;
+  --pixel-bar-4: #17345a;
+  --pixel-bar-5: #1c3e68;
+  --pixel-beacon: rgba(255, 214, 110, 0.5);
+  --pixel-place: #163a55;
+  --pixel-start-sky-1: #11264a;
+  --pixel-start-sky-2: #183563;
+  --pixel-start-sky-3: #20467a;
+  --pixel-start-roof: #0f2238;
+  --pixel-stage-1: #0c1a33;
+  --pixel-stage-2: #11264a;
+  --pixel-stage-3: #152f58;
+  --pixel-stage-4: #1a3866;
+  --pixel-stage-5: #1f4274;
+  --pixel-festoon: rgba(4, 12, 20, 0.8);
+  --pixel-card-drop: 6px 6px 0 rgba(0, 0, 0, 0.5);
+  --pixel-card-sprite: #163a55;
+  --pixel-meter-fill: #63a2dc;
+  --pixel-sprite-drop: rgba(0, 0, 0, 0.35);
+  --pixel-flash: rgba(255, 245, 216, 0.1);
+  --pixel-deck-frame: #040c14;
+  --pixel-deck-drop: 0 calc(2 * var(--hub-px)) 0 rgba(0, 0, 0, 0.5);
+  --pixel-tile-band-1: #3a2330;
+  --pixel-tile-band-2: #163a55;
+  --pixel-tile-band-3: #3a321c;
+  --pixel-tile-band-4: #15392a;
+  --pixel-dither-edge: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='8' height='24' shape-rendering='crispEdges'%3E%3Crect width='8' height='4'/%3E%3Crect y='4' width='4' height='4'/%3E%3Crect y='8' width='4' height='4'/%3E%3Crect x='4' y='12' width='4' height='4'/%3E%3Crect y='16' width='4' height='4'/%3E%3C/svg%3E");
+  --pixel-m25: conic-gradient(from 90deg at calc(2 * var(--hub-px)) calc(2 * var(--hub-px)), #000 25%, transparent 0) 0 0 / calc(4 * var(--hub-px)) calc(4 * var(--hub-px));
+  --pixel-m50: repeating-conic-gradient(#000 0 25%, transparent 0 50%) 0 0 / calc(4 * var(--hub-px)) calc(4 * var(--hub-px));
+  --pixel-m75: conic-gradient(from 90deg at calc(2 * var(--hub-px)) calc(2 * var(--hub-px)), transparent 25%, #000 0) 0 0 / calc(4 * var(--hub-px)) calc(4 * var(--hub-px));
+  --pixel-m50-inverse: repeating-conic-gradient(transparent 0 25%, #000 0 50%) 0 0 / calc(4 * var(--hub-px)) calc(4 * var(--hub-px));
+}
+
+/* ======================================================================
+   SHELL GRID (4.5 "Shell", 9.9): the 84 px skyline bar; nav 288, stage, context 272; the
+   2 px dividers are drawn inside the columns (the mockup's border-right / border-left).
+   ====================================================================== */
+.hub-exp-pixel [data-scope="shell"][data-part="root"] {
+  --hub-sysnav-labels: icons;
+  --hub-chrome-bg: var(--pixel-bar-1);
+  --hub-chrome-hover: var(--pixel-winctl-hover);
+  --hub-chrome-selected: var(--pixel-cream);
+  --hub-chrome-selected-fg: var(--hub-text-primary);
+  --hub-chrome-badge-ring: var(--pixel-badge);
+  --hub-chrome-badge-ring-selected: var(--pixel-badge);
+  --hub-chrome-text-muted: var(--pixel-sign-ink);
+  font: 400 14px/20px var(--hub-font-ui);
+}
+
+.hub-exp-pixel [data-scope="shell"][data-part="layout"][data-layout="pixel"] {
+  grid-template-columns: var(--hub-layout-nav-w) minmax(0, 1fr) auto;
+  grid-template-rows: var(--hub-layout-chrome-h) minmax(0, 1fr);
+  grid-template-areas:
+    "strip strip strip"
+    "nav   stage context";
+  background: var(--hub-surface-nav);
+}
+
+/* Below 900 px the nav column is a drawer over the stage, under the bar (9.8). */
+@container hub-shell (width < 900px) {
+  .hub-exp-pixel [data-scope="shell"][data-part="layout"][data-layout="pixel"] {
+    grid-template-columns: 0 minmax(0, 1fr) auto;
+  }
+
+  .hub-exp-pixel [data-layout="pixel"] [data-scope="shell"][data-part="nav"] {
+    grid-area: 2 / 1 / 3 / -1;
+    width: min(var(--hub-layout-nav-w), calc(100% - 48px));
+    margin: 0;
+  }
+
+  .hub-exp-pixel [data-layout="pixel"] [data-scope="shell"][data-part="nav-scrim"] {
+    grid-area: 2 / 1 / 3 / -1;
+  }
+}
+
+/* ======================================================================
+   SKYLINE BAR (the mockup's .bar): sky bands, dither rows, clouds, the cities, then the parts,
+   each placed where the mockup draws it.
+   ====================================================================== */
+.hub-exp-pixel [data-layout="pixel"] > [data-scope="shell"][data-part="titlebar"] {
+  position: relative;
+  display: block;
+  height: var(--hub-layout-chrome-h);
+  padding: 0;
+  overflow: hidden;
+  color: var(--hub-text-on-chrome);
+  user-select: none;
+  background: linear-gradient(
+    to bottom,
+    var(--pixel-bar-1) 0 16px,
+    var(--pixel-bar-2) 16px 32px,
+    var(--pixel-bar-3) 32px 44px,
+    var(--pixel-bar-4) 44px 54px,
+    var(--pixel-bar-5) 54px
+  );
+}
+
+.hub-exp-pixel [data-scope="skyline"][data-part="art"] {
+  position: absolute;
+  inset: 0;
+  z-index: var(--hub-layer-local-behind);
+  pointer-events: none;
+}
+
+.hub-exp-pixel [data-scope="skyline"][data-part="dither"] {
+  position: absolute;
+  inset-inline: 0;
+  height: calc(2 * var(--hub-px));
+  background: repeating-conic-gradient(var(--_a) 0 25%, var(--_b) 0 50%) 0 0 / calc(2 * var(--hub-px)) calc(2 * var(--hub-px));
+}
+
+.hub-exp-pixel [data-scope="skyline"][data-part="dither"][data-band="1"] { top: 14px; --_a: var(--pixel-bar-1); --_b: var(--pixel-bar-2); }
+.hub-exp-pixel [data-scope="skyline"][data-part="dither"][data-band="2"] { top: 30px; --_a: var(--pixel-bar-2); --_b: var(--pixel-bar-3); }
+.hub-exp-pixel [data-scope="skyline"][data-part="dither"][data-band="3"] { top: 42px; --_a: var(--pixel-bar-3); --_b: var(--pixel-bar-4); }
+.hub-exp-pixel [data-scope="skyline"][data-part="dither"][data-band="4"] { top: 52px; --_a: var(--pixel-bar-4); --_b: var(--pixel-bar-5); }
+
+.hub-exp-pixel [data-scope="skyline"][data-part="clouds"] {
+  position: absolute;
+  inset: 0 0 auto;
+  height: 60px;
+}
+
+.hub-exp-pixel [data-scope="skyline"][data-part="cloud"] {
+  position: absolute;
+  top: var(--_y);
+  left: 0;
+}
+
+.hub-exp-pixel [data-scope="skyline"][data-part="city"] {
+  position: absolute;
+  left: 0;
+  bottom: 0;
+}
+
+/* Sprites and grids: whole pixel units. */
+.hub-exp-pixel span[data-scope="pixel-sprite"] {
+  position: relative;
+  display: block;
+  flex: none;
+  width: calc(var(--_cells-w) * var(--_unit, 1) * var(--hub-px));
+  height: calc(var(--_cells-h) * var(--_unit, 1) * var(--hub-px));
+}
+
+.hub-exp-pixel svg[data-scope="pixel-sprite"] {
+  position: absolute;
+  inset: 0;
+  display: block;
+  width: 100%;
+  height: 100%;
+}
+
+.hub-exp-pixel canvas:is([data-scope="pixel-grid"], [data-scope="skyline"], [data-scope="space-header"], [data-scope="voice-stage-decor"], [data-scope="home-hero"], [data-scope="onboarding-stage"]) {
+  display: block;
+  image-rendering: pixelated;
+}
+
+/* The home dome: the wordmark as the Home link (x 12 to 76), its sign on the ground. */
+.hub-exp-pixel [data-layout="pixel"] [data-scope="shell"][data-part="brand"] {
+  position: absolute;
+  top: 0;
+  left: 12px;
+  z-index: var(--hub-layer-local-raised);
+  display: flex;
+  gap: 0;
+  width: 64px;
+  height: var(--hub-layout-chrome-h);
+  padding: 0;
+}
+
+.hub-exp-pixel [data-layout="pixel"] [data-scope="shell"][data-part="wordmark"] {
+  position: relative;
+  display: block;
+  width: 64px;
+  height: 100%;
+  border-radius: 0;
+  color: var(--pixel-cream);
+}
+
+.hub-exp-pixel [data-layout="pixel"] [data-scope="shell"][data-part="wordmark"] [data-scope="wordmark"][data-part="root"] {
+  position: absolute;
+  inset: 0;
+}
+
+.hub-exp-pixel [data-scope="wordmark"][data-part="root"] {
+  display: inline-flex;
+  align-items: flex-end;
+}
+
+.hub-exp-pixel [data-scope="wordmark"][data-part="sign"] {
+  display: none;
+}
+
+/* The dome stands with its foot 18 px above the bar's bottom (the mockup's `84 - horizonY(44) - 2`). */
+.hub-exp-pixel [data-layout="pixel"] [data-scope="wordmark"][data-part="mark"] {
+  position: absolute;
+  left: 50%;
+  bottom: 18px;
+  transform: translateX(-50%);
+  transition: transform var(--hub-motion-micro) steps(2, jump-end);
+}
+
+.hub-exp-pixel [data-layout="pixel"] [data-scope="wordmark"][data-part="mark"] [data-scope="pixel-sprite"] {
+  filter: drop-shadow(var(--hub-px) 0 0 var(--pixel-sprite-drop));
+}
+
+.hub-exp-pixel [data-layout="pixel"] [data-scope="shell"][data-part="wordmark"]:hover [data-part="mark"] {
+  transform: translate(-50%, calc(-1 * var(--hub-px)));
+}
+
+.hub-exp-pixel [data-layout="pixel"] [data-scope="wordmark"][data-part="sign"] {
+  position: absolute;
+  left: 50%;
+  bottom: 5px;
+  display: flex;
+  align-items: center;
+  height: 16px;
+  padding: 0 5px;
+  transform: translateX(-50%);
+  color: var(--pixel-cream);
+  font: 600 12px/16px var(--hub-font-label);
+  font-stretch: 87.5%;
+  letter-spacing: 0.07em;
+  text-transform: uppercase;
+  white-space: nowrap;
+}
+
+.hub-exp-pixel [data-layout="pixel"] [data-scope="shell"][data-part="wordmark"][aria-current="page"] [data-part="sign"] {
+  --_nc: var(--pixel-cream);
+  color: var(--pixel-plate-ink);
+  background: var(--_nc);
+  box-shadow:
+    0 calc(-1 * var(--hub-px)) 0 var(--_nc),
+    0 var(--hub-px) 0 var(--_nc),
+    calc(-1 * var(--hub-px)) 0 0 var(--_nc),
+    var(--hub-px) 0 0 var(--_nc);
+}
+
+/* Below 900 px the drawer toggle stands at the bar's start and the dome steps aside for it. */
+.hub-exp-pixel [data-layout="pixel"] [data-scope="shell"][data-part="brand"] [data-shell-part="drawer-toggle"] {
+  position: absolute;
+  top: 29px;
+  left: -8px;
+  z-index: 1;
+  border-radius: 0;
+  color: var(--hub-text-on-chrome);
+}
+
+.hub-exp-pixel [data-layout="pixel"] [data-scope="shell"][data-part="brand"]:has([data-shell-part="drawer-toggle"]) [data-part="wordmark"] {
+  margin-inline-start: 14px;
+  width: 50px;
+}
+
+/* The personal dock (the system navigation) at (94, 18): four 36 x 32 keys on a cream plate. */
+.hub-exp-pixel [data-layout="pixel"] [data-scope="sysnav"][data-part="root"] {
+  --_nc: var(--pixel-dock);
+  position: absolute;
+  top: 18px;
+  left: 94px;
+  z-index: var(--hub-layer-local-raised);
+  height: 32px;
+  background: var(--pixel-dock);
+  box-shadow:
+    0 calc(-1 * var(--hub-px)) 0 var(--_nc),
+    0 var(--hub-px) 0 var(--_nc),
+    calc(-1 * var(--hub-px)) 0 0 var(--_nc),
+    var(--hub-px) 0 0 var(--_nc),
+    var(--pixel-shelf);
+}
+
+.hub-exp-pixel [data-layout="pixel"] [data-scope="sysnav"][data-part="list"] {
+  gap: var(--hub-px);
+  height: 100%;
+}
+
+.hub-exp-pixel [data-layout="pixel"] [data-scope="sysnav"][data-part="entry"]:is([data-destination="home"], [data-destination="spaces"], [data-destination="settings"]) {
+  display: none;
+}
+
+.hub-exp-pixel [data-layout="pixel"] [data-scope="sysnav"][data-part="item"] {
+  justify-content: center;
+  width: 36px;
+  height: 32px;
+  padding: 0;
+  border-radius: 0;
+  color: var(--hub-text-secondary);
+}
+
+.hub-exp-pixel [data-layout="pixel"] [data-scope="sysnav"][data-part="item"]:is(:hover, [aria-current="page"]) {
+  color: var(--hub-text-primary);
+  background: var(--pixel-dock-hover);
+}
+
+.hub-exp-pixel [data-layout="pixel"] [data-scope="sysnav"][data-part="indicator"] {
+  display: none;
+}
+
+.hub-exp-pixel [data-layout="pixel"] [data-scope="sysnav"][data-part="entry"]:is([data-destination="people"], [data-destination="activity"], [data-destination="devices"]) [data-part="item"]::before {
+  content: "";
+  position: absolute;
+  top: 6px;
+  left: calc(-1 * var(--hub-px));
+  width: var(--hub-px);
+  height: 20px;
+  background: var(--pixel-dock-rule);
+}
+
+/* The Messages count (`.dock-btn .badge`), the Activity dot (`.dock-btn .dot`). */
+.hub-exp-pixel [data-layout="pixel"] [data-scope="sysnav"][data-part="badge"] {
+  inset-block-start: 1px;
+  inset-inline: auto 1px;
+}
+
+.hub-exp-pixel [data-layout="pixel"] [data-scope="sysnav"][data-part="badge"] [data-scope="badge"][data-part="root"] {
+  --_nc: var(--pixel-badge);
+  min-inline-size: 18px;
+  inline-size: auto;
+  block-size: 16px;
+  padding: 0 4px;
+  border-radius: 0;
+  color: var(--pixel-badge-ink);
+  background: var(--pixel-badge);
+  box-shadow:
+    0 calc(-1 * var(--hub-px)) 0 var(--_nc),
+    0 var(--hub-px) 0 var(--_nc),
+    calc(-1 * var(--hub-px)) 0 0 var(--_nc),
+    var(--hub-px) 0 0 var(--_nc);
+  font: 600 12px/16px var(--hub-font-label);
+  font-stretch: 87.5%;
+  letter-spacing: 0.02em;
+}
+
+.hub-exp-pixel [data-layout="pixel"] [data-scope="sysnav"][data-part="badge"] [data-scope="badge"][data-part="label"] {
+  display: block;
+  line-height: 16px;
+}
+
+.hub-exp-pixel [data-layout="pixel"] [data-scope="sysnav"][data-part="entry"][data-destination="activity"] [data-part="badge"] {
+  inset-block-start: 6px;
+  inset-inline-end: 7px;
+}
+
+.hub-exp-pixel [data-layout="pixel"] [data-scope="sysnav"][data-part="entry"][data-destination="activity"] [data-part="badge"] [data-scope="badge"][data-part="root"] {
+  min-inline-size: 6px;
+  inline-size: 6px;
+  block-size: 6px;
+  padding: 0;
+  background: var(--hub-presence-away);
+  box-shadow: 0 0 0 var(--hub-px) var(--pixel-cream);
+}
+
+.hub-exp-pixel [data-layout="pixel"] [data-scope="sysnav"][data-part="entry"][data-destination="activity"] [data-part="badge"] [data-scope="badge"][data-part="label"] {
+  display: none;
+}
+
+/* ======================================================================
+   LANDMARKS (the mockup's .lm): the switcher from x 270, every item placed by its centre.
+   ====================================================================== */
+.hub-exp-pixel [data-layout="pixel"] [data-scope="switcher"][data-part="root"] {
+  position: absolute;
+  top: 0;
+  left: 270px;
+  right: 0;
+  z-index: var(--hub-layer-local-raised);
+  height: var(--hub-layout-chrome-h);
+  min-width: 0;
+  pointer-events: none;
+}
+
+.hub-exp-pixel [data-layout="pixel"] [data-scope="switcher"][data-part="list"] {
+  display: block;
+  height: 100%;
+  padding: 0;
+}
+
+.hub-exp-pixel [data-layout="pixel"] [data-scope="switcher"][data-part="entry"] {
+  --_w: 92px;
+  position: absolute;
+  top: 0;
+  left: calc(var(--_x) - var(--_w) / 2);
+  display: block;
+  width: var(--_w);
+  height: var(--hub-layout-chrome-h);
+}
+
+.hub-exp-pixel [data-layout="pixel"] [data-scope="switcher"][data-part="entry"]:is([data-kind="create"], [data-kind="join"], [data-kind="more"]) {
+  --_w: 64px;
+}
+
+.hub-exp-pixel [data-layout="pixel"] [data-scope="switcher"][data-part="entry"][data-overflow] {
+  visibility: hidden;
+}
+
+.hub-exp-pixel [data-layout="pixel"] [data-scope="switcher"][data-part="entry"]:is([data-kind="skeleton"], [data-kind="error"]) {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  width: auto;
+  height: var(--hub-layout-chrome-h);
+  padding: 0 8px;
+}
+
+.hub-exp-pixel [data-layout="pixel"] [data-scope="switcher"][data-part="entry"][data-kind="skeleton"] > [data-scope="skeleton"] {
+  width: 76px;
+  height: 16px;
+  margin-top: 58px;
+  border-radius: 0;
+}
+
+.hub-exp-pixel [data-layout="pixel"] [data-scope="switcher"][data-part="item"] {
+  position: absolute;
+  inset: 0;
+  z-index: 2;
+  display: block;
+  height: auto;
+  padding: 0;
+  border-radius: 0;
+  color: var(--pixel-sign-ink);
+  background: none;
+  box-shadow: none;
+  pointer-events: auto;
+}
+
+.hub-exp-pixel [data-layout="pixel"] [data-scope="switcher"][data-part="item"]:is(:hover, :active, [aria-expanded="true"], [aria-current="page"]) {
+  background: none;
+  box-shadow: none;
+}
+
+/* The sprite stands on the horizon at its x; hover lifts it one unit in two steps. */
+.hub-exp-pixel [data-layout="pixel"] [data-scope="switcher"][data-part="thumb-frame"] {
+  position: absolute;
+  left: 50%;
+  bottom: calc(var(--hub-layout-chrome-h) - var(--_horizon));
+  display: block;
+  transform: translateX(-50%);
+  transition: transform var(--hub-motion-micro) steps(2, jump-end);
+}
+
+.hub-exp-pixel [data-layout="pixel"] [data-scope="switcher"][data-part="item"]:hover [data-part="thumb-frame"] {
+  transform: translate(-50%, calc(-1 * var(--hub-px)));
+}
+
+.hub-exp-pixel [data-layout="pixel"] [data-scope="switcher"][data-part="item"]:active [data-part="thumb-frame"] {
+  transform: translateX(-50%);
+}
+
+.hub-exp-pixel [data-layout="pixel"] [data-scope="switcher"][data-part="thumb"] {
+  display: block;
+  width: auto;
+  height: auto;
+  overflow: visible;
+  border-radius: 0;
+  background: none;
+  box-shadow: none;
+}
+
+.hub-exp-pixel [data-layout="pixel"] [data-scope="switcher"][data-part="thumb"] > [data-scope="pixel-sprite"] {
+  filter: drop-shadow(var(--hub-px) 0 0 var(--pixel-sprite-drop));
+}
+
+.hub-exp-pixel [data-layout="pixel"] [data-scope="switcher"][data-part="thumb"][data-glyph] {
+  display: grid;
+  place-items: center;
+  width: 36px;
+  height: 30px;
+  color: var(--pixel-cream);
+}
+
+.hub-exp-pixel [data-layout="pixel"] [data-scope="switcher"][data-part="item"][data-syncing] [data-part="thumb"] {
+  opacity: 0.72;
+}
+
+/* The sign (`.lm-lbl`): condensed caps on the ground; the current one a cream plate. */
+.hub-exp-pixel [data-layout="pixel"] [data-scope="switcher"][data-part="label"] {
+  position: absolute;
+  left: 50%;
+  bottom: 5px;
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  max-width: none;
+  height: 16px;
+  padding: 0 5px;
+  transform: translateX(-50%);
+  color: var(--pixel-sign-ink);
+  font: 600 12px/16px var(--hub-font-label);
+  font-stretch: 87.5%;
+  letter-spacing: 0.07em;
+  text-transform: uppercase;
+  white-space: nowrap;
+}
+
+.hub-exp-pixel [data-layout="pixel"] [data-scope="switcher"][data-part="item"]:hover [data-part="label"] {
+  color: var(--pixel-sign-hover);
+}
+
+.hub-exp-pixel [data-layout="pixel"] [data-scope="switcher"][data-part="item"][aria-current="page"] [data-part="label"] {
+  --_nc: var(--pixel-cream);
+  display: flex;
+  color: var(--pixel-plate-ink);
+  background: var(--_nc);
+  box-shadow:
+    0 calc(-1 * var(--hub-px)) 0 var(--_nc),
+    0 var(--hub-px) 0 var(--_nc),
+    calc(-1 * var(--hub-px)) 0 0 var(--_nc),
+    var(--hub-px) 0 0 var(--_nc);
+}
+
+.hub-exp-pixel [data-layout="pixel"] [data-scope="switcher"][data-part="item"]:is([data-kind="create"], [data-kind="join"]) [data-part="label"] {
+  color: var(--pixel-sign-action);
+}
+
+.hub-exp-pixel [data-layout="pixel"] [data-scope="switcher"][data-part="dot"] {
+  flex: none;
+  width: calc(3 * var(--hub-px));
+  height: calc(3 * var(--hub-px));
+  background: var(--pixel-cloud-50);
+}
+
+.hub-exp-pixel [data-layout="pixel"] [data-scope="switcher"][data-part="count"] {
+  color: var(--pixel-cream);
+  font-weight: 700;
+}
+
+/* The mention count (`.badge.ment`): 4 px in from the sprite's end, 6 px above its top. */
+.hub-exp-pixel [data-layout="pixel"] [data-scope="switcher"][data-part="badge"][data-kind="count"] {
+  --_nc: var(--pixel-badge);
+  position: absolute;
+  inset: -6px auto auto calc(100% - 4px);
+  display: inline-grid;
+  place-items: center;
+  min-width: 18px;
+  height: 16px;
+  padding: 0 4px;
+  color: var(--pixel-badge-ink);
+  background: var(--pixel-badge);
+  box-shadow:
+    0 calc(-1 * var(--hub-px)) 0 var(--_nc),
+    0 var(--hub-px) 0 var(--_nc),
+    calc(-1 * var(--hub-px)) 0 0 var(--_nc),
+    var(--hub-px) 0 0 var(--_nc);
+  font: 600 12px/16px var(--hub-font-label);
+  font-stretch: 87.5%;
+  letter-spacing: 0.02em;
+}
+
+/* Voice live here (`.lm-live`): a stepped equaliser on a roof plate. */
+.hub-exp-pixel [data-layout="pixel"] [data-scope="switcher"][data-part="voice"] {
+  --_nc: var(--pixel-roof-900);
+  position: absolute;
+  inset: auto auto 34px calc(50% + 14px);
+  display: flex;
+  align-items: flex-end;
+  gap: var(--hub-px);
+  width: auto;
+  height: 10px;
+  padding: var(--hub-px) 3px;
+  border-radius: 0;
+  background: var(--pixel-roof-900);
+  box-shadow:
+    0 calc(-1 * var(--hub-px)) 0 var(--_nc),
+    0 var(--hub-px) 0 var(--_nc),
+    calc(-1 * var(--hub-px)) 0 0 var(--_nc),
+    var(--hub-px) 0 0 var(--_nc);
+}
+
+.hub-exp-pixel [data-layout="pixel"] [data-scope="switcher"][data-part="voice"] > i {
+  width: var(--hub-px);
+  height: 8px;
+  background: var(--pixel-go);
+  transform-origin: bottom;
+}
+
+.hub-exp-pixel [data-layout="pixel"] [data-scope="switcher"][data-part="voice"] > i:nth-child(1) { height: 4px; }
+.hub-exp-pixel [data-layout="pixel"] [data-scope="switcher"][data-part="voice"] > i:nth-child(3) { height: 6px; }
+
+/* "+N": a sign on the ground. */
+.hub-exp-pixel [data-layout="pixel"] [data-scope="switcher"][data-part="item"][data-switcher-more] [data-part="label"] {
+  color: var(--pixel-cream);
+}
+
+/* The "you are here" light column (`.beacon`): 56 wide, from the bar's top to the horizon. */
+.hub-exp-pixel [data-layout="pixel"] [data-scope="switcher"][data-part="beacon"] {
+  position: absolute;
+  top: 0;
+  left: 50%;
+  z-index: 1;
+  width: 56px;
+  height: var(--_height);
+  margin-left: -28px;
+  overflow: hidden;
+  pointer-events: none;
+}
+
+.hub-exp-pixel [data-scope="switcher"][data-part="beacon-column"] {
+  position: absolute;
+  inset: 0;
+  clip-path: polygon(38% 0, 62% 0, 100% 100%, 0 100%);
+}
+
+.hub-exp-pixel [data-scope="switcher"][data-part="beacon-bands"] {
+  position: absolute;
+  inset: 0;
+}
+
+.hub-exp-pixel [data-scope="switcher"][data-part="beacon-bands"] > i {
+  position: absolute;
+  left: calc(-1 * var(--hub-px));
+  right: 0;
+}
+
+.hub-exp-pixel [data-scope="switcher"][data-part="beacon-bands"] > i[data-band="3"] {
+  top: 0;
+  height: 30%;
+  background: conic-gradient(from 90deg at var(--hub-px) var(--hub-px), var(--pixel-beacon) 25%, transparent 0) 0 0 / calc(2 * var(--hub-px)) calc(2 * var(--hub-px));
+}
+
+.hub-exp-pixel [data-scope="switcher"][data-part="beacon-bands"] > i[data-band="2"] {
+  top: 30%;
+  height: 32%;
+  background: repeating-conic-gradient(var(--pixel-beacon) 0 25%, transparent 0 50%) 0 0 / calc(2 * var(--hub-px)) calc(2 * var(--hub-px));
+}
+
+.hub-exp-pixel [data-scope="switcher"][data-part="beacon-bands"] > i[data-band="1"] {
+  top: 62%;
+  bottom: 0;
+  background: conic-gradient(from 90deg at var(--hub-px) var(--hub-px), transparent 25%, var(--pixel-beacon) 0) 0 0 / calc(2 * var(--hub-px)) calc(2 * var(--hub-px));
+}
+
+/* ======================================================================
+   THE BAR'S RIGHT: the search plate, the status sign on the ground, the window controls.
+   ====================================================================== */
+.hub-exp-pixel [data-layout="pixel"] [data-scope="search-pill"][data-part="root"] {
+  --_nc: var(--pixel-dock);
+  position: absolute;
+  top: 18px;
+  right: 154px;
+  z-index: var(--hub-layer-local-raised);
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 188px;
+  height: 28px;
+  padding: 0 6px 0 10px;
+  border: 0;
+  border-radius: 0;
+  color: var(--pixel-ink-500);
+  background: var(--pixel-dock);
+  box-shadow:
+    0 calc(-1 * var(--hub-px)) 0 var(--_nc),
+    0 var(--hub-px) 0 var(--_nc),
+    calc(-1 * var(--hub-px)) 0 0 var(--_nc),
+    var(--hub-px) 0 0 var(--_nc),
+    var(--pixel-shelf);
+  font: 400 13px/20px var(--hub-font-ui);
+}
+
+.hub-exp-pixel [data-layout="pixel"] [data-scope="search-pill"][data-part="root"]:hover {
+  --_nc: var(--pixel-dock-hover);
+  background: var(--pixel-dock-hover);
+}
+
+.hub-exp-pixel [data-layout="pixel"] [data-scope="search-pill"][data-part="icon"] svg {
+  width: 14px;
+  height: 14px;
+}
+
+.hub-exp-pixel [data-layout="pixel"] [data-scope="search-pill"][data-part="placeholder"] {
+  flex: 1 1 auto;
+  min-width: 0;
+  color: inherit;
+  font: inherit;
+}
+
+.hub-exp-pixel [data-layout="pixel"] [data-scope="search-pill"][data-part="kbd"] {
+  display: flex;
+  align-items: center;
+  margin-left: auto;
+}
+
+.hub-exp-pixel [data-layout="pixel"] [data-scope="search-pill"] [data-scope="kbd"][data-part="root"] {
+  gap: 1ch;
+  height: 16px;
+  padding: 0 4px;
+  border: 0;
+  border-radius: 0;
+  color: var(--pixel-ink-600);
+  background: var(--pixel-ink-100);
+  box-shadow: 0 -1px 0 var(--pixel-ink-100), 0 var(--hub-px) 0 var(--pixel-ink-200);
+  font: 500 10.5px/16px var(--hub-font-mono);
+  font-variant-ligatures: none;
+}
+
+.hub-exp-pixel [data-layout="pixel"] [data-scope="search-pill"] [data-scope="kbd"]:is([data-part="key"], [data-part="separator"]) {
+  min-width: 0;
+  height: auto;
+  padding: 0;
+  border: 0;
+  color: inherit;
+  background: none;
+  box-shadow: none;
+  font: inherit;
+}
+
+.hub-exp-pixel [data-layout="pixel"] [data-scope="search-pill"] [data-scope="kbd"][data-part="separator"] {
+  display: none;
+}
+
+/* The status sign (`.net-sign`): four green bars, the last blinking (ambient), and the word. */
+.hub-exp-pixel [data-layout="pixel"] [data-scope="shell"][data-part="status"] {
+  position: absolute;
+  right: 18px;
+  bottom: 5px;
+  z-index: var(--hub-layer-local-raised);
+  height: 16px;
+}
+
+.hub-exp-pixel [data-layout="pixel"] [data-scope="status-pill"]:is([data-part="root"], [data-part="sizer"]) {
+  gap: 7px;
+  height: 16px;
+  max-width: none;
+  padding: 0;
+  border-radius: 0;
+  font: 600 12px/16px var(--hub-font-label);
+  font-stretch: 87.5%;
+  letter-spacing: 0.07em;
+  text-transform: uppercase;
+}
+
+.hub-exp-pixel [data-layout="pixel"] [data-scope="status-pill"][data-part="root"] {
+  --_dot: var(--pixel-go);
+  color: var(--pixel-cream);
+  background: none;
+}
+
+.hub-exp-pixel [data-layout="pixel"] [data-scope="status-pill"][data-part="root"]:is(:hover, :active) {
+  color: var(--pixel-sign-hover);
+  background: none;
+}
+
+.hub-exp-pixel [data-layout="pixel"] [data-scope="status-pill"][data-part="label"],
+.hub-exp-pixel [data-layout="pixel"] [data-scope="status-pill"][data-part="label"] > * {
+  font: 700 12px/16px var(--hub-font-label);
+  font-stretch: 87.5%;
+  letter-spacing: 0.07em;
+  text-transform: uppercase;
+}
+
+.hub-exp-pixel [data-layout="pixel"] [data-scope="status-pill"][data-part="indicator"] {
+  display: flex;
+  align-items: flex-end;
+  justify-content: flex-end;
+  width: 14px;
+  height: 10px;
+  background:
+    linear-gradient(var(--_dot) 0 0) 0 100% / var(--hub-px) 4px no-repeat,
+    linear-gradient(var(--_dot) 0 0) 4px 100% / var(--hub-px) 6px no-repeat,
+    linear-gradient(var(--_dot) 0 0) 8px 100% / var(--hub-px) 8px no-repeat;
+}
+
+.hub-exp-pixel [data-layout="pixel"] [data-scope="status-pill"][data-part="dot"] {
+  width: var(--hub-px);
+  height: 10px;
+  border-radius: 0;
+  background: var(--_dot);
+}
+
+/* The window controls (`.winctl`): 46 x 32 at the bar's top end. */
+.hub-exp-pixel [data-layout="pixel"] [data-scope="window-controls"][data-part="root"] {
+  position: absolute;
+  top: 0;
+  right: 0;
+  z-index: var(--hub-layer-local-raised);
+  height: 32px;
+}
+
+.hub-exp-pixel [data-layout="pixel"] [data-scope="window-controls"]:is([data-part="minimize"], [data-part="maximize"], [data-part="close"]) {
+  height: 32px;
+  color: var(--hub-text-on-chrome);
+}
+
+.hub-exp-pixel [data-layout="pixel"] [data-scope="window-controls"]:is([data-part="minimize"], [data-part="maximize"]):is(:hover, :active) {
+  background: var(--pixel-winctl-hover);
+}
+
+.hub-exp-pixel [data-layout="pixel"] [data-scope="window-controls"][data-part="close"]:hover {
+  color: var(--hub-danger-fill-fg);
+  background: var(--hub-danger-fill);
+}
+
+/* ======================================================================
+   NAV COLUMN (the mockup's .side): pale sky, a 2 px rule at its end; the place header, the
+   channels, then the footer (the voice deck and you).
+   ====================================================================== */
+.hub-exp-pixel [data-layout="pixel"] [data-scope="shell"][data-part="nav"] {
+  border-inline-end: var(--hub-line-width) solid var(--hub-line-subtle);
+  background: var(--hub-surface-nav);
+}
+
+.hub-exp-pixel [data-layout="pixel"] [data-scope="shell"][data-part="nav-surface"] {
+  border-radius: 0;
+  background: none;
+  box-shadow: none;
+}
+
+.hub-exp-pixel [data-layout="pixel"] [data-scope="shell"][data-part="nav-footer"] {
+  gap: 0;
+  padding: 0;
+}
+
+/* The voice deck sits 10 px in from the column's sides and 8 px above you (`.deck` margin). */
+.hub-exp-pixel [data-layout="pixel"] [data-scope="shell"][data-part="voice-slot"] {
+  margin: 0 10px 8px;
+}
+
+/* You (`.me`): 60 px on the sunken surface under a 2 px rule, the sprite 36, the keys 32. */
+.hub-exp-pixel [data-layout="pixel"] [data-scope="identity-strip"][data-part="root"] {
+  gap: 10px;
+  min-height: 60px;
+  height: 60px;
+  padding: 0 10px 0 14px;
+  border-block-start: var(--hub-line-width) solid var(--hub-line-subtle);
+  border-radius: 0;
+  background: var(--hub-surface-sunken);
+  box-shadow: none;
+}
+
+/* The mockup's "you" line is the name and the status; the node id is the profile's. */
+.hub-exp-pixel [data-layout="pixel"] [data-scope="identity-strip"][data-part="node"] {
+  display: none;
+}
+
+.hub-exp-pixel [data-layout="pixel"] [data-scope="identity-strip"][data-part="root"] > [data-scope="avatar"][data-part="root"] {
+  inline-size: 36px;
+  block-size: 36px;
+  background: none;
+}
+
+/* The presence square sits on the sprite's corner (the sprite is centred in the 60 px strip). */
+.hub-exp-pixel [data-layout="pixel"] [data-scope="identity-strip"][data-part="presence"] {
+  width: 10px;
+  height: 10px;
+  margin: 0 -3px 9px 0;
+  border-radius: 0;
+  box-shadow:
+    0 calc(-1 * var(--hub-px)) 0 var(--hub-surface-sunken),
+    0 var(--hub-px) 0 var(--hub-surface-sunken),
+    calc(-1 * var(--hub-px)) 0 0 var(--hub-surface-sunken),
+    var(--hub-px) 0 0 var(--hub-surface-sunken);
+}
+
+.hub-exp-pixel [data-layout="pixel"] [data-scope="identity-strip"][data-part="presence"][data-presence="online"] {
+  background: var(--pixel-go);
+}
+
+.hub-exp-pixel [data-layout="pixel"] [data-scope="identity-strip"][data-part="text"] {
+  line-height: 17px;
+}
+
+.hub-exp-pixel [data-layout="pixel"] [data-scope="identity-strip"][data-part="name"] {
+  color: var(--hub-text-primary);
+  font: 600 14px/17px var(--hub-font-ui);
+}
+
+.hub-exp-pixel [data-layout="pixel"] [data-scope="identity-strip"][data-part="secondary"] {
+  color: var(--pixel-ink-500);
+  font: 400 12px/17px var(--hub-font-ui);
+}
+
+.hub-exp-pixel [data-layout="pixel"] [data-scope="identity-strip"][data-part="actions"] {
+  gap: var(--hub-px);
+}
+
+.hub-exp-pixel [data-layout="pixel"] [data-scope="identity-strip"][data-part="actions"] [data-scope="icon-button"][data-part="root"] {
+  --_nc: var(--hub-surface-nav-hover);
+  inline-size: 32px;
+  block-size: 32px;
+  border-radius: 0;
+  color: var(--pixel-ink-600);
+}
+
+.hub-exp-pixel [data-layout="pixel"] [data-scope="identity-strip"][data-part="actions"] [data-scope="icon-button"][data-part="root"]:hover {
+  color: var(--hub-text-primary);
+  background: var(--hub-surface-nav-hover);
+  box-shadow:
+    0 calc(-1 * var(--hub-px)) 0 var(--_nc),
+    0 var(--hub-px) 0 var(--_nc),
+    calc(-1 * var(--hub-px)) 0 0 var(--_nc),
+    var(--hub-px) 0 0 var(--_nc);
+}
+
+.hub-exp-pixel [data-layout="pixel"] [data-scope="identity-strip"][data-part="actions"] svg {
+  width: 18px;
+  height: 18px;
+}
+
+/* ======================================================================
+   PLACE HEADER (SpaceHeader; the mockup's .place and .place-meta).
+   ====================================================================== */
+.hub-exp-pixel [data-scope="space-nav"][data-part="header"] {
+  position: relative;
+  display: block;
+  padding: 0;
+}
+
+.hub-exp-pixel [data-scope="space-header"][data-part="root"] {
+  display: block;
+  min-height: 0;
+  padding: 0;
+}
+
+.hub-exp-pixel [data-scope="space-header"][data-part="place"] {
+  position: relative;
+  height: 136px;
+  overflow: hidden;
+  background: var(--pixel-place);
+}
+
+/* The art fades into the panel through the dithered edge (`--dither-edge`, 24 px, repeat-x). */
+.hub-exp-pixel [data-scope="space-header"][data-part="art"] {
+  position: absolute;
+  inset: 0 0 -1px;
+  background-repeat: no-repeat;
+  -webkit-mask:
+    linear-gradient(#000 0 0) top / 100% calc(100% - 24px) no-repeat,
+    var(--pixel-dither-edge) bottom / 8px 24px repeat-x;
+  mask:
+    linear-gradient(#000 0 0) top / 100% calc(100% - 24px) no-repeat,
+    var(--pixel-dither-edge) bottom / 8px 24px repeat-x;
+}
+
+.hub-exp-pixel [data-scope="space-header"][data-part="scene"] {
+  position: absolute;
+  left: -6px;
+  bottom: 0;
+}
+
+/* By night the artworks dim under the night sky's colour (a static wash under the plate). */
+.hub-look-pixel-dark [data-scope="space-header"][data-part="place"]::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  background: var(--pixel-night-wash);
+}
+
+/* The place plate (`.place-plate.pfs`): cream, framed in ink on a shelf, the name in Monda 19. */
+.hub-exp-pixel [data-scope="space-header"][data-part="plate"] {
+  --_fc: var(--pixel-plate-ink);
+  position: absolute;
+  left: 14px;
+  bottom: 6px;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  max-width: calc(100% - 28px);
+  padding: 4px 8px 4px 10px;
+  border: 0;
+  border-radius: 0;
+  color: var(--pixel-plate-ink);
+  background: var(--pixel-cream);
+  box-shadow:
+    0 calc(-1 * var(--hub-px)) 0 var(--_fc),
+    0 var(--hub-px) 0 var(--_fc),
+    calc(-1 * var(--hub-px)) 0 0 var(--_fc),
+    var(--hub-px) 0 0 var(--_fc),
+    var(--pixel-shelf);
+  font: inherit;
+  text-align: start;
+}
+
+.hub-exp-pixel button[data-scope="space-header"][data-part="plate"]:hover {
+  background: var(--hub-surface-raised);
+}
+
+.hub-exp-pixel [data-scope="space-header"][data-part="name"] {
+  flex: 0 1 auto;
+  min-width: 0;
+  margin: 0;
+  overflow: hidden;
+  color: inherit;
+  font: 700 19px/24px var(--hub-font-display);
+  letter-spacing: -0.01em;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.hub-exp-pixel [data-scope="space-header"][data-part="chevron"] {
+  flex: none;
+}
+
+/* The refresh sign: only while it is true. */
+.hub-exp-pixel [data-scope="space-header"][data-part="sign"] {
+  --_nc: var(--pixel-cream);
+  position: absolute;
+  top: 12px;
+  left: 12px;
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  height: 16px;
+  margin: 0;
+  padding: 0 5px;
+  color: var(--pixel-plate-ink);
+  background: var(--_nc);
+  box-shadow:
+    0 calc(-1 * var(--hub-px)) 0 var(--_nc),
+    0 var(--hub-px) 0 var(--_nc),
+    calc(-1 * var(--hub-px)) 0 0 var(--_nc),
+    var(--hub-px) 0 0 var(--_nc);
+  font: 600 12px/16px var(--hub-font-label);
+  font-stretch: 87.5%;
+  letter-spacing: 0.07em;
+  text-transform: uppercase;
+}
+
+.hub-exp-pixel [data-scope="space-header"][data-part="retry"] {
+  padding: 0;
+  border: 0;
+  color: var(--hub-attention-ink);
+  background: none;
+  font: inherit;
+  letter-spacing: inherit;
+  text-transform: inherit;
+  text-decoration: underline;
+  cursor: pointer;
+}
+
+/* The meta line (`.place-meta`): online, members, and E2E at its end. */
+.hub-exp-pixel [data-scope="space-header"][data-part="meta"] {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 38px;
+  margin: 0;
+  padding: 8px 16px 10px;
+  color: var(--pixel-ink-500);
+  font: 400 12px/20px var(--hub-font-ui);
+}
+
+.hub-exp-pixel [data-scope="space-header"][data-part="meta"] b {
+  color: var(--hub-text-secondary);
+  font-weight: 600;
+}
+
+.hub-exp-pixel [data-scope="space-header"][data-part="online-dot"] {
+  width: 8px;
+  height: 8px;
+  flex: none;
+  background: var(--pixel-go);
+}
+
+.hub-exp-pixel [data-scope="space-header"][data-part="sep"] {
+  width: var(--hub-px);
+  height: var(--hub-px);
+  flex: none;
+  background: var(--hub-text-disabled);
+}
+
+.hub-exp-pixel [data-scope="space-header"][data-part="e2ee"] {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  margin-left: auto;
+  color: var(--pixel-go-ink);
+  font-weight: 600;
+}
+
+/* The screen's own member count stands in the meta line while the header has no facts. */
+.hub-exp-pixel [data-scope="space-nav"][data-part="count"] {
+  position: absolute;
+  top: 144px;
+  left: 16px;
+  margin: 0;
+  color: var(--pixel-ink-500);
+  font: 400 12px/20px var(--hub-font-ui);
+}
+
+.hub-exp-pixel [data-scope="space-nav"][data-part="header"]:has([data-scope="space-header"][data-members]) > [data-part="count"] {
+  display: none;
+}
+
+/* ======================================================================
+   STAGE AND CONTEXT (the mockup's .main and .peers).
+   ====================================================================== */
+.hub-exp-pixel [data-layout="pixel"] [data-scope="shell"][data-part="stage"] {
+  border-radius: 0;
+  background: var(--pixel-surface-chat);
+  box-shadow: none;
+}
+
+.hub-exp-pixel [data-layout="pixel"] [data-scope="shell"][data-part="context"] {
+  border-inline-start: var(--hub-line-width) solid var(--hub-line-subtle);
+  background: var(--hub-surface-aside);
+}
+
+/* The rule is inside the column's 272 px: the docked sheet gives it one unit. */
+.hub-exp-pixel [data-layout="pixel"] [data-scope="shell"][data-part="context"] > [data-scope="sheet"][data-part="content"] {
+  width: calc(var(--hub-sheet-width, var(--hub-layout-aside-w)) - var(--hub-line-width));
+  border-radius: 0;
+  box-shadow: none;
+}
+
+/* ======================================================================
+   CHANNEL START (ChannelStart; the mockup's .chstart).
+   ====================================================================== */
+.hub-exp-pixel [data-scope="channel-start"][data-part="root"] {
+  display: block;
+}
+
+.hub-exp-pixel [data-scope="channel-start"][data-part="art"] {
+  --_fc: var(--hub-text-primary);
+  display: grid;
+  place-items: end center;
+  width: 72px;
+  height: 72px;
+  margin-bottom: 14px;
+  padding-bottom: 8px;
+  background: linear-gradient(
+    to bottom,
+    var(--pixel-start-sky-1) 0 30px,
+    var(--pixel-start-sky-2) 30px 50px,
+    var(--pixel-start-sky-3) 50px 62px,
+    var(--pixel-start-roof) 62px
+  );
+  box-shadow:
+    0 calc(-1 * var(--hub-px)) 0 var(--_fc),
+    0 var(--hub-px) 0 var(--_fc),
+    calc(-1 * var(--hub-px)) 0 0 var(--_fc),
+    var(--hub-px) 0 0 var(--_fc),
+    var(--pixel-shelf-start);
+}
+
+.hub-exp-pixel [data-scope="channel-start"][data-part="title"] {
+  margin: 0 0 4px;
+  color: var(--hub-text-primary);
+  font: 700 24px/30px var(--hub-font-display);
+  letter-spacing: -0.01em;
+}
+
+.hub-exp-pixel [data-scope="channel-start"][data-part="body"] {
+  max-width: 560px;
+  margin: 0;
+  color: var(--pixel-ink-500);
+  font: 400 14px/20px var(--hub-font-ui);
+}
+
+/* ======================================================================
+   VOICE ROOFTOP (VoiceStageDecor; the mockup's .vstage).
+   ====================================================================== */
+.hub-exp-pixel [data-scope="voice-stage-decor"][data-part="root"] {
+  position: absolute;
+  inset: 0;
+  overflow: hidden;
+  background: linear-gradient(
+    to bottom,
+    var(--pixel-stage-1) 0 120px,
+    var(--pixel-stage-2) 120px 240px,
+    var(--pixel-stage-3) 240px 380px,
+    var(--pixel-stage-4) 380px 520px,
+    var(--pixel-stage-5) 520px
+  );
+}
+
+.hub-exp-pixel [data-scope="voice-stage-decor"][data-part="dither"] {
+  position: absolute;
+  inset-inline: 0;
+  height: calc(2 * var(--hub-px));
+  background: repeating-conic-gradient(var(--_a) 0 25%, var(--_b) 0 50%) 0 0 / calc(4 * var(--hub-px)) calc(4 * var(--hub-px));
+}
+
+.hub-exp-pixel [data-scope="voice-stage-decor"][data-part="dither"][data-band="1"] { top: 118px; --_a: var(--pixel-stage-1); --_b: var(--pixel-stage-2); }
+.hub-exp-pixel [data-scope="voice-stage-decor"][data-part="dither"][data-band="2"] { top: 238px; --_a: var(--pixel-stage-2); --_b: var(--pixel-stage-3); }
+.hub-exp-pixel [data-scope="voice-stage-decor"][data-part="dither"][data-band="3"] { top: 378px; --_a: var(--pixel-stage-3); --_b: var(--pixel-stage-4); }
+.hub-exp-pixel [data-scope="voice-stage-decor"][data-part="dither"][data-band="4"] { top: 518px; --_a: var(--pixel-stage-4); --_b: var(--pixel-stage-5); }
+
+.hub-exp-pixel [data-scope="voice-stage-decor"][data-part="clouds"] {
+  position: absolute;
+  inset: 0;
+}
+
+.hub-exp-pixel [data-scope="voice-stage-decor"][data-part="cloud"] {
+  position: absolute;
+  top: var(--_y);
+  left: 0;
+}
+
+.hub-exp-pixel [data-scope="voice-stage-decor"][data-part="rooftop"] {
+  position: absolute;
+  left: 0;
+  bottom: 0;
+}
+
+.hub-exp-pixel [data-scope="voice-stage-decor"][data-part="festoon"] {
+  position: absolute;
+  top: 0;
+  left: 0;
+  width: 1152px;
+  height: 90px;
+}
+
+.hub-exp-pixel [data-scope="voice-stage-decor"][data-part="string"] {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  fill: var(--pixel-festoon);
+}
+
+.hub-exp-pixel [data-scope="voice-stage-decor"][data-part="bulbs"] {
+  position: absolute;
+  inset: 0;
+}
+
+.hub-exp-pixel [data-scope="voice-stage-decor"][data-part="bulb"] {
+  position: absolute;
+  left: calc(var(--_x) * var(--hub-px));
+  top: calc(var(--_y) * var(--hub-px));
+  width: calc(3 * var(--hub-px));
+  height: calc(3 * var(--hub-px));
+}
+
+/* ======================================================================
+   SMALL DECOR: the speaking ring, the arrival, the frame, the dither texture, empty art,
+   the link map, the peek.
+   ====================================================================== */
+
+/* The speaking ring (`.ring`, `.bring`): a gap in the surface colour and a staircase green ring. */
+.hub-exp-pixel [data-scope="avatar"][data-part="ring"] {
+  --_g: var(--_ring-gap, var(--hub-surface-nav));
+  --_r: var(--pixel-go);
+  inset: 0;
+  border: 0;
+  border-radius: 0;
+  opacity: 0;
+}
+
+.hub-exp-pixel [data-scope="avatar"][data-part="ring"][data-state="on"] {
+  opacity: 1;
+  box-shadow:
+    0 calc(-1 * var(--hub-px)) 0 var(--_g),
+    0 var(--hub-px) 0 var(--_g),
+    calc(-1 * var(--hub-px)) 0 0 var(--_g),
+    var(--hub-px) 0 0 var(--_g),
+    calc(-1 * var(--hub-px)) calc(-1 * var(--hub-px)) 0 var(--_r),
+    var(--hub-px) calc(-1 * var(--hub-px)) 0 var(--_r),
+    calc(-1 * var(--hub-px)) var(--hub-px) 0 var(--_r),
+    var(--hub-px) var(--hub-px) 0 var(--_r),
+    0 calc(-2 * var(--hub-px)) 0 var(--_r),
+    0 calc(2 * var(--hub-px)) 0 var(--_r),
+    calc(-2 * var(--hub-px)) 0 0 var(--_r),
+    calc(2 * var(--hub-px)) 0 0 var(--_r);
+}
+
+.hub-exp-pixel [data-scope="avatar"][data-part="ring"][data-stage][data-state="on"] {
+  --_g: var(--hub-surface-raised);
+  box-shadow:
+    0 calc(-2 * var(--hub-px)) 0 var(--_g),
+    0 calc(2 * var(--hub-px)) 0 var(--_g),
+    calc(-2 * var(--hub-px)) 0 0 var(--_g),
+    calc(2 * var(--hub-px)) 0 0 var(--_g),
+    calc(-2 * var(--hub-px)) calc(-2 * var(--hub-px)) 0 var(--_r),
+    calc(2 * var(--hub-px)) calc(-2 * var(--hub-px)) 0 var(--_r),
+    calc(-2 * var(--hub-px)) calc(2 * var(--hub-px)) 0 var(--_r),
+    calc(2 * var(--hub-px)) calc(2 * var(--hub-px)) 0 var(--_r),
+    0 calc(-4 * var(--hub-px)) 0 var(--_r),
+    0 calc(4 * var(--hub-px)) 0 var(--_r),
+    calc(-4 * var(--hub-px)) 0 0 var(--_r),
+    calc(4 * var(--hub-px)) 0 0 var(--_r);
+}
+
+.hub-exp-pixel [data-scope="avatar"][data-part="ring-outer"] {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  opacity: 0;
+}
+
+.hub-exp-pixel [data-scope="avatar"][data-part="ring-outer"][data-state="on"] {
+  --_r: var(--hub-voice-speaking-glow);
+  opacity: 1;
+  box-shadow:
+    calc(-4 * var(--hub-px)) calc(-4 * var(--hub-px)) 0 var(--_r),
+    calc(4 * var(--hub-px)) calc(-4 * var(--hub-px)) 0 var(--_r),
+    calc(-4 * var(--hub-px)) calc(4 * var(--hub-px)) 0 var(--_r),
+    calc(4 * var(--hub-px)) calc(4 * var(--hub-px)) 0 var(--_r),
+    0 calc(-6 * var(--hub-px)) 0 var(--_r),
+    0 calc(6 * var(--hub-px)) 0 var(--_r),
+    calc(-6 * var(--hub-px)) 0 0 var(--_r),
+    calc(6 * var(--hub-px)) 0 0 var(--_r);
+}
+
+/* The arrival (`.dither-in`, `.flash`): three dither covers in the page's colour, a cream wash. */
+.hub-exp-pixel [data-scope="message-group"][data-part="group"] {
+  isolation: isolate;
+}
+
+.hub-exp-pixel [data-scope="pixel-arrival"] {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+}
+
+.hub-exp-pixel [data-scope="pixel-arrival"][data-part="flash"] {
+  z-index: -1;
+  background: var(--pixel-flash);
+}
+
+.hub-exp-pixel [data-scope="pixel-arrival"][data-part="cover"] {
+  z-index: 1;
+  background: var(--pixel-surface-chat);
+  opacity: 0;
+}
+
+/* Cover 1 hides all but the 25 % dots, cover 2 all but 50 %, cover 3 all but 75 %. */
+.hub-exp-pixel [data-scope="pixel-arrival"][data-cover="1"] { -webkit-mask: var(--pixel-m75); mask: var(--pixel-m75); }
+.hub-exp-pixel [data-scope="pixel-arrival"][data-cover="2"] { -webkit-mask: var(--pixel-m50-inverse); mask: var(--pixel-m50-inverse); }
+.hub-exp-pixel [data-scope="pixel-arrival"][data-cover="3"] { -webkit-mask: var(--pixel-m25); mask: var(--pixel-m25); }
+
+/* The frame (`.pfs`, `.pc2`): one unit outside the box on a two-unit shelf, inner corner pixels. */
+.hub-exp-pixel [data-scope="frame"][data-part="root"][data-frame="pixel"] {
+  --_fc: var(--hub-text-primary);
+  position: relative;
+  box-shadow:
+    0 calc(-1 * var(--hub-px)) 0 var(--_fc),
+    0 var(--hub-px) 0 var(--_fc),
+    calc(-1 * var(--hub-px)) 0 0 var(--_fc),
+    var(--hub-px) 0 0 var(--_fc),
+    var(--pixel-shelf);
+}
+
+.hub-exp-pixel [data-scope="frame"][data-part="corners"] {
+  position: absolute;
+  inset: 0;
+  z-index: 3;
+  pointer-events: none;
+  background:
+    linear-gradient(var(--_fc) 0 0) 0 0 / var(--hub-px) var(--hub-px) no-repeat,
+    linear-gradient(var(--_fc) 0 0) 100% 0 / var(--hub-px) var(--hub-px) no-repeat,
+    linear-gradient(var(--_fc) 0 0) 0 100% / var(--hub-px) var(--hub-px) no-repeat,
+    linear-gradient(var(--_fc) 0 0) 100% 100% / var(--hub-px) var(--hub-px) no-repeat;
+}
+
+/* The dither texture: the ink through the 50 % mask over whatever is under it. */
+.hub-exp-pixel [data-scope="texture"][data-part="root"][data-kind="dither"] {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  background: var(--hub-text-primary);
+  opacity: 0.12;
+  -webkit-mask: var(--pixel-m50);
+  mask: var(--pixel-m50);
+}
+
+.hub-exp-pixel [data-scope="empty-art"][data-part="image"] {
+  image-rendering: pixelated;
+}
+
+/* The link map: wires one unit wide, sprite nodes, 2 x 2 packets. */
+.hub-exp-pixel [data-scope="link-map"][data-part="root"] {
+  position: relative;
+  width: 238px;
+  height: 156px;
+  margin: 0;
+}
+
+.hub-exp-pixel [data-scope="link-map"][data-part="wires"] {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  overflow: visible;
+}
+
+.hub-exp-pixel [data-scope="link-map"][data-part="edge"] {
+  stroke: var(--hub-link-direct);
+  stroke-width: var(--hub-px);
+  stroke-dasharray: none;
+}
+
+.hub-exp-pixel [data-scope="link-map"][data-part="edge"][data-path="relayed"] {
+  stroke: var(--hub-link-relay);
+  stroke-dasharray: var(--hub-px) var(--hub-px);
+}
+
+.hub-exp-pixel [data-scope="link-map"][data-part="edge"][data-path="connecting"] {
+  stroke: var(--hub-link-unknown);
+  stroke-dasharray: var(--hub-px) calc(2 * var(--hub-px));
+}
+
+.hub-exp-pixel [data-scope="link-map"]:is([data-part="nodes"], [data-part="packets"]) {
+  position: absolute;
+  inset: 0;
+}
+
+.hub-exp-pixel [data-scope="link-map"][data-part="node"],
+.hub-exp-pixel [data-scope="link-map"][data-part="more"] {
+  position: absolute;
+  left: var(--_x);
+  top: var(--_y);
+  display: grid;
+  justify-items: center;
+  gap: var(--hub-px);
+  transform: translate(-50%, -12px);
+}
+
+.hub-exp-pixel [data-scope="link-map"][data-part="node"][data-kind="self"] > [data-scope="pixel-sprite"] {
+  box-shadow:
+    0 calc(-1 * var(--hub-px)) 0 var(--hub-text-primary),
+    0 var(--hub-px) 0 var(--hub-text-primary),
+    calc(-1 * var(--hub-px)) 0 0 var(--hub-text-primary),
+    var(--hub-px) 0 0 var(--hub-text-primary);
+}
+
+.hub-exp-pixel [data-scope="link-map"][data-part="label"],
+.hub-exp-pixel [data-scope="link-map"][data-part="more"] {
+  max-width: 72px;
+  overflow: hidden;
+  color: var(--hub-text-secondary);
+  font: 600 11px/14px var(--hub-font-label);
+  font-stretch: 87.5%;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.hub-exp-pixel [data-scope="link-map"][data-part="packet"] {
+  position: absolute;
+  top: 0;
+  left: 0;
+  width: var(--hub-px);
+  height: var(--hub-px);
+  margin: calc(-0.5 * var(--hub-px)) 0 0 calc(-0.5 * var(--hub-px));
+  background: var(--pixel-go);
+}
+
+/* The peek (SpacePeek): a card 248 wide, the sprite on a mini sky band. */
+.hub-exp-pixel [data-scope="space-peek"][data-part="root"][data-decor-host="pixel"] {
+  display: grid;
+  gap: 4px;
+  width: 248px;
+  padding: 0 0 12px;
+  color: var(--hub-text-primary);
+  background: var(--hub-surface-overlay);
+}
+
+.hub-exp-pixel [data-scope="space-peek"][data-part="art"] {
+  display: grid;
+  place-items: end center;
+  height: 112px;
+  padding-bottom: 8px;
+  background: linear-gradient(
+    to bottom,
+    var(--pixel-start-sky-1) 0 50%,
+    var(--pixel-start-sky-2) 50% 75%,
+    var(--pixel-start-sky-3) 75% calc(100% - 8px),
+    var(--pixel-start-roof) calc(100% - 8px)
+  );
+}
+
+.hub-exp-pixel [data-scope="space-peek"][data-part="name"] {
+  margin: 6px 12px 0;
+  font: 700 17px/24px var(--hub-font-display);
+}
+
+.hub-exp-pixel [data-scope="space-peek"][data-part="facts"] {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 10px;
+  margin: 0 12px;
+  padding: 0;
+  color: var(--pixel-ink-500);
+  font: 600 12px/16px var(--hub-font-label);
+  font-stretch: 87.5%;
+  letter-spacing: 0.06em;
+  list-style: none;
+  text-transform: uppercase;
+}
+
+/* ======================================================================
+   HOME HERO AND ONBOARDING STAGE (4.5.1).
+   ====================================================================== */
+.hub-exp-pixel [data-scope="home-hero"][data-part="root"] {
+  position: relative;
+  min-height: 200px;
+  overflow: hidden;
+}
+
+.hub-exp-pixel [data-scope="home-hero"][data-part="art"] {
+  position: absolute;
+  inset: 0;
+  overflow: hidden;
+  background: var(--pixel-place) center / cover no-repeat;
+}
+
+.hub-exp-pixel [data-scope="home-hero"][data-part="content"] {
+  --_fc: var(--pixel-plate-ink);
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  gap: 12px;
+  margin: 120px 0 0 24px;
+  padding: 8px 12px;
+  background: var(--pixel-cream);
+  color: var(--pixel-plate-ink);
+  box-shadow:
+    0 calc(-1 * var(--hub-px)) 0 var(--_fc),
+    0 var(--hub-px) 0 var(--_fc),
+    calc(-1 * var(--hub-px)) 0 0 var(--_fc),
+    var(--hub-px) 0 0 var(--_fc),
+    var(--pixel-shelf);
+}
+
+.hub-exp-pixel [data-scope="onboarding-stage"][data-part="place"] {
+  position: absolute;
+  inset: 0;
+  overflow: hidden;
+  background: var(--pixel-place) center / cover no-repeat;
+}
+
+.hub-exp-pixel [data-scope="onboarding-stage"][data-part="clouds"] {
+  position: absolute;
+  inset: 0;
+  overflow: hidden;
+}
+
+.hub-exp-pixel [data-scope="onboarding-stage"][data-part="cloud"] {
+  position: absolute;
+  top: var(--_y);
+  left: 0;
+}
+
+/* ======================================================================
+   PORTAL: the worker's canvas; the travel card (`.pcard.pf`) and its dithered copies.
+   ====================================================================== */
+.hub-exp-pixel [data-scope="pixel-portal"][data-part="canvas"] {
+  position: absolute;
+  inset: auto;
+  display: block;
+}
+
+.hub-exp-pixel [data-scope="pixel-portal"][data-part="card"] {
+  --_fc: var(--pixel-plate-ink);
+  position: absolute;
+  inset: auto;
+  z-index: 1;
+  width: 300px;
+  padding: 14px 16px;
+  color: var(--pixel-plate-ink);
+  background: var(--pixel-cream);
+  box-shadow:
+    0 calc(-1 * var(--hub-px)) 0 var(--_fc),
+    0 var(--hub-px) 0 var(--_fc),
+    calc(-1 * var(--hub-px)) 0 0 var(--_fc),
+    var(--hub-px) 0 0 var(--_fc),
+    var(--pixel-card-drop);
+}
+
+.hub-exp-pixel [data-scope="pixel-portal"][data-part="card"][data-mask="25"] { -webkit-mask: var(--pixel-m25); mask: var(--pixel-m25); }
+.hub-exp-pixel [data-scope="pixel-portal"][data-part="card"][data-mask="50"] { -webkit-mask: var(--pixel-m50); mask: var(--pixel-m50); }
+.hub-exp-pixel [data-scope="pixel-portal"][data-part="card"][data-mask="75"] { -webkit-mask: var(--pixel-m75); mask: var(--pixel-m75); }
+
+.hub-exp-pixel [data-scope="pixel-portal"][data-part="kicker"] {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 0;
+  color: var(--pixel-plate-ink-2);
+  font: 600 12px/20px var(--hub-font-label);
+  font-stretch: 87.5%;
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+}
+
+.hub-exp-pixel [data-scope="pixel-portal"][data-part="from"] {
+  color: var(--pixel-plate-ink-3);
+}
+
+.hub-exp-pixel [data-scope="pixel-portal"][data-part="icon"] {
+  width: 12px;
+  height: 12px;
+  flex: none;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 2;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+.hub-exp-pixel [data-scope="pixel-portal"][data-part="title"] {
+  display: flex;
+  align-items: flex-end;
+  gap: 10px;
+  margin: 6px 0 10px;
+}
+
+.hub-exp-pixel [data-scope="pixel-portal"][data-part="sprite"] {
+  --_nc: var(--pixel-card-sprite);
+  display: grid;
+  place-items: end center;
+  flex: none;
+  width: 40px;
+  height: 54px;
+  background: var(--_nc);
+  box-shadow:
+    0 calc(-1 * var(--hub-px)) 0 var(--_nc),
+    0 var(--hub-px) 0 var(--_nc),
+    calc(-1 * var(--hub-px)) 0 0 var(--_nc),
+    var(--hub-px) 0 0 var(--_nc);
+}
+
+.hub-exp-pixel [data-scope="pixel-portal"][data-part="sprite"] > svg {
+  display: block;
+  width: calc(var(--_cells-w) * var(--hub-px));
+  height: calc(var(--_cells-h) * var(--hub-px));
+}
+
+.hub-exp-pixel [data-scope="pixel-portal"][data-part="name"] {
+  margin: 0;
+  overflow: hidden;
+  font: 700 28px/32px var(--hub-font-display);
+  letter-spacing: -0.01em;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+/* The meter (`.prog`): 16 segments of 8 px, one pixel unit apart; the fill, one unit wider than the
+ * meter, steps a sixteenth of its own width (one segment's pitch) at a time. */
+.hub-exp-pixel [data-scope="pixel-portal"][data-part="meter"] {
+  position: relative;
+  display: flex;
+  gap: var(--hub-px);
+  overflow: hidden;
+}
+
+.hub-exp-pixel [data-scope="pixel-portal"][data-part="segment"] {
+  flex: 1;
+  height: 8px;
+  background: var(--pixel-ink-200);
+}
+
+.hub-exp-pixel [data-scope="pixel-portal"][data-part="fill"] {
+  position: absolute;
+  inset: 0 calc(-1 * var(--hub-px)) 0 0;
+  background: repeating-linear-gradient(
+    90deg,
+    var(--pixel-meter-fill) 0 calc(100% / 16 - var(--hub-px)),
+    transparent calc(100% / 16 - var(--hub-px)) calc(100% / 16)
+  );
+}
+
+.hub-exp-pixel [data-scope="pixel-portal"][data-part="facts"] {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 8px 0 0;
+  color: var(--pixel-plate-ink-2);
+  font: 400 12px/20px var(--hub-font-ui);
+}
+
+.hub-exp-pixel [data-scope="pixel-portal"][data-part="fact-mono"] {
+  margin-left: auto;
+  color: var(--pixel-plate-ink-3);
+  font: 400 11px/16px var(--hub-font-mono);
+}
+
+/* ======================================================================
+   FORCED COLOURS: the art steps back; the current sign is the highlight.
+   ====================================================================== */
+@media (forced-colors: active) {
+  .hub-exp-pixel :is([data-scope="skyline"][data-part="art"], [data-scope="voice-stage-decor"][data-part="root"], [data-scope="switcher"][data-part="beacon"], [data-scope="texture"]) {
+    display: none;
+  }
+
+  .hub-exp-pixel [data-layout="pixel"] > [data-scope="shell"][data-part="titlebar"] {
+    forced-color-adjust: none;
+    color: CanvasText;
+    background: Canvas;
+  }
+
+  .hub-exp-pixel [data-layout="pixel"] [data-scope="switcher"][data-part="label"],
+  .hub-exp-pixel [data-layout="pixel"] [data-scope="wordmark"][data-part="sign"] {
+    color: CanvasText;
+  }
+
+  .hub-exp-pixel [data-layout="pixel"] [data-scope="switcher"][data-part="item"][aria-current="page"] [data-part="label"] {
+    color: HighlightText;
+    background: Highlight;
+    box-shadow: none;
+  }
+}
