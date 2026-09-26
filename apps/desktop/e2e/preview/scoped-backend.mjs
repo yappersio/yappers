@@ -10,27 +10,36 @@
 // Responses are shaped exactly as the Tauri commands shape them, so every one
 // passes the bridges' strict parsers; refusals are `{ code }` with the same
 // closed codes. The scenario's `failures` fail named reads before they run.
+// Wave-3 commands (scoped-presence.mjs, and scoped-spaces.mjs's/scoped-
+// messages.mjs's own settings, presence and reaction commands) are the one
+// exception: no bridge parses them yet, so their shape follows the planned
+// contract (backend-dto-contract.md) directly, and a wave-3 field that would
+// break today's frozen parser for an existing command answers through its
+// own small command instead (each site's own comment explains why).
 
 import { mailboxHandlers } from "./mailbox-backend.mjs";
 import { createScopedContext } from "./scoped-context.mjs";
 import { governanceHandlers } from "./scoped-governance.mjs";
 import { messageHandlers } from "./scoped-messages.mjs";
+import { presenceHandlers, typingScript } from "./scoped-presence.mjs";
 import { spaceHandlers } from "./scoped-spaces.mjs";
 import { voiceBackend } from "./scoped-voice.mjs";
 
 /**
  * `world` is `buildPreviewWorld(scenario)`; `host` is described on
  * `createScopedContext`. `invoke` answers a clone, never live state; `tick`
- * moves the voice speaking set on.
+ * moves the voice speaking set and the Night mockup's scripted typist on.
  */
 export function createScopedBackend(world, host) {
   const context = createScopedContext(world, host);
   const voice = voiceBackend(context);
+  const typing = typingScript(context);
   const commands = {
     ...spaceHandlers(context),
     ...messageHandlers(context),
     ...governanceHandlers(context),
     ...voice.commands,
+    ...presenceHandlers(context),
     ...mailboxHandlers(context),
   };
 
@@ -48,6 +57,7 @@ export function createScopedBackend(world, host) {
     },
     tick() {
       voice.tick();
+      typing.tick();
     },
   };
 }

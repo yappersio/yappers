@@ -115,7 +115,12 @@ export function voiceBackend(context) {
     joined.channel.participants = joined.channel.participants.filter(
       (participant) => !isLocalDevice(participant),
     );
-    context.invalidate(scope.channel(joined.space.spaceId, joined.channel.channelId));
+    // Its other participants lose their live session with this device, so
+    // the Space's presence changes too, not just the voice channel.
+    context.invalidate(
+      scope.channel(joined.space.spaceId, joined.channel.channelId),
+      scope.spacePresence(joined.space.spaceId),
+    );
   }
 
   function assertDevice(deviceId, devices) {
@@ -169,6 +174,9 @@ export function voiceBackend(context) {
       context.later(() => {
         state.voice.linking = false;
         context.emit(VOICE_CHANGED_EVENT, { kind: "links" });
+        // Only now does this device have a live session with the other
+        // participants: their presence link appears from this point on.
+        context.invalidate(scope.spacePresence(space.spaceId));
       }, LINK_SETUP_MS);
       return stateView();
     },

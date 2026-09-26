@@ -18,6 +18,17 @@ import {
   spaceId,
 } from "./ids.mjs";
 
+// `add_reactions` (backend-dto-contract.md: "on by default") is not in this
+// list: every one of these names is serialized straight into a Space
+// summary's or a role's `permissions` array, which today's frozen
+// `parseScopedPermissionList` (scopedValidation.ts) validates against its
+// own closed, not-yet-updated enum -- an unknown name throws, same as an
+// unknown key (scoped-state.mjs's own note on `spaceSummary`). Since
+// `add_reactions` has no revocation UI yet either, `scoped_set_reaction`
+// (scoped-messages.mjs) just treats it as unconditional for any member who
+// can read the channel, rather than threading a not-yet-real permission
+// through the shared, serialized set.
+
 /** Every assignable permission, ascending (`SCOPED_PERMISSIONS` in `scopedValidation.ts`). */
 export const ALL_PERMISSIONS = [
   "ban",
@@ -48,6 +59,15 @@ function attachmentRecord(label, spec) {
   };
 }
 
+/** `extra.reactions`' fixture shorthand `[emoji, count, reactedByMe?]` as the wire shape, first-reaction order preserved. */
+function reactionRecords(reactions) {
+  return reactions.map(([emoji, count, reactedByMe]) => ({
+    emoji,
+    count,
+    reactedByMe: reactedByMe === true,
+  }));
+}
+
 function messageRecord(spaceKey, channelKey, localKey, index, entry) {
   const [author, minutes, text, extra = {}] = entry;
   const label = `${spaceKey}:${channelKey}:${index}`;
@@ -69,6 +89,8 @@ function messageRecord(spaceKey, channelKey, localKey, index, entry) {
             ),
           },
     delivery: author === localKey ? (extra.delivery ?? "delivered") : null,
+    reactions: reactionRecords(extra.reactions ?? []),
+    pinned: extra.pinned === true,
   };
 }
 
@@ -149,6 +171,7 @@ export function buildSpaceState(spec, localKey) {
       name: channel.name ?? channel.key,
       channelType: channel.type ?? "text",
       categoryId: channel.category === null ? null : categoryId(key, channel.category),
+      topic: channel.topic ?? null,
       grants: grantsForAccess(fixtureAccess(key, channel.access), nextGrantId),
       unreadCount: channel.unread ?? 0,
       messages: (spec.messages[channel.key] ?? []).map((entry, index) =>
@@ -175,6 +198,8 @@ export function buildSpaceState(spec, localKey) {
             available: spec.avatar.available,
           },
     avatarImage: spec.avatar === null ? null : avatarImage(spec.avatar),
+    // Set only by `scoped_delete_space`; no fixture starts pre-archived.
+    archived: false,
     joinPolicy: spec.joinPolicy,
     historyPolicy: spec.historyPolicy,
     defaultPermissions: [...DEFAULT_PERMISSIONS],
@@ -260,9 +285,23 @@ export function listedChannels(space, account) {
   return space.channels.filter((channel) => channelModeFor(space, channel, account) !== null);
 }
 
+// `spaceSummary` and `channelSummary` answer exactly the fields
+// `ScopedSpaceSummaryDto`/`ScopedChannelSummaryDto` carry on today's master
+// (`src/bridge/scopedSpacesBridge.ts`'s `parseScopedSpaceSummary`/
+// `parseScopedChannelSummary`, both "frozen" -- ownership.json -- and both
+// strict: an extra key throws "shape is invalid", not just drops it). The
+// wave-3 fields planned for those same DTOs (`archived`, `topic`,
+// `pinnedCount`) are real, mutable state already (`space.archived`,
+// `channel.topic`, a pinned message's own `pinned` flag below), just not
+// folded into these two views yet -- `scoped_space_archived` and
+// `scoped_channel_settings` (scoped-spaces.mjs) answer them instead, until
+// the real backend lands and updates its own bridge to match.
+
 export function spaceSummary(space, account) {
   return {
     spaceId: space.spaceId,
+    // The current name: a rename mutates `space.name` in place, so this
+    // summary reflects it from the very next read (S41).
     name: space.name,
     ownerAccountId: space.ownerAccountId,
     isOwner: space.ownerAccountId === account,
@@ -286,6 +325,28 @@ export function channelSummary(space, channel, account) {
   };
 }
 
+/** A channel's pinned-message count: derived from the messages themselves, never stored twice. */
+export function pinnedCountOf(channel) {
+  return channel.messages.filter((message) => message.pinned === true).length;
+}
+
+/** `scoped_channel_settings`'s answer (scoped-spaces.mjs): the wave-3 fields `channelSummary` cannot carry yet. */
+export function channelSettingsView(channel) {
+  return { topic: channel.topic, pinnedCount: pinnedCountOf(channel) };
+}
+
+/**
+ * A message as `scoped_channel_messages`/`scoped_search_messages` answer it
+ * today: `reactions`/`pinned` stay off this view for the same reason
+ * `channelSummary` above leaves out `topic` -- `scopedMessageDto.ts`'s own
+ * `parseScopedMessage` is just as strict. `scoped_channel_message_marks`
+ * (scoped-messages.mjs) answers them instead.
+ */
+export function publicMessageView(message) {
+  const { reactions, pinned, ...rest } = message;
+  return rest;
+}
+
 export function memberView(space, member, account) {
   return {
     accountId: member.accountId,
@@ -294,5 +355,49 @@ export function memberView(space, member, account) {
     membershipOperationId: member.membershipOperationId,
     isAdmin: member.isAdmin,
     roleIds: [...member.roleIds],
+  };
+}
+
+/** A small deterministic value from a readable label (`ids.mjs`'s own approach): the same label answers the same on every run. */
+function presenceSeed(label) {
+  return Number.parseInt(hexId(label).slice(0, 8), 16);
+}
+
+/**
+ * This device's live session with `account` in `space`, or `null`. The mock
+ * models exactly one kind of session -- the Space's own connected voice
+ * channel -- so a member shows a link only while sharing it with this
+ * device, and never while that join is still dialing (`scoped-voice.mjs`'s
+ * own `linking` flag).
+ */
+function liveSessionLink(space, account, voice) {
+  const joined = voice.channel;
+  if (joined === null || joined.spaceId !== space.spaceId || voice.linking === true) return null;
+  const channel = space.channels.find((candidate) => candidate.channelId === joined.channelId);
+  const participant = channel?.participants.find((candidate) => candidate.accountId === account);
+  if (participant === undefined) return null;
+  if (participant.via === "relayed") return { path: "relayed", rttMs: null };
+  // "direct session" peers only (design-system's honesty rule): a plausible,
+  // deterministic reading, never a real measurement.
+  const rttMs = 12 + (presenceSeed(`presence:rtt:${space.spaceId}:${account}`) % 70);
+  return { path: "direct", rttMs };
+}
+
+/** One member's `scoped_space_presence` row: derived from membership and the current voice session, never stored. */
+export function spacePresenceMember(space, member, account, voice) {
+  if (member.accountId === account) {
+    return { accountId: account, online: true, lastSeenMs: null, link: null };
+  }
+  const link = liveSessionLink(space, member.accountId, voice);
+  const online =
+    link !== null ||
+    presenceSeed(`presence:online:${space.spaceId}:${member.accountId}`) % 5 !== 0;
+  const lastSeenMinutes =
+    5 + (presenceSeed(`presence:seen:${space.spaceId}:${member.accountId}`) % (72 * 60));
+  return {
+    accountId: member.accountId,
+    online,
+    lastSeenMs: online ? null : minutesAgo(lastSeenMinutes),
+    link,
   };
 }

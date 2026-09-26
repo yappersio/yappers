@@ -71,7 +71,7 @@ export const HUB_DEV_MESSAGES = {
   releases: [
     ["yusuf", 8000, "0.8.0 is out: scoped Spaces, roles, channel access"],
     ["yusuf", 3000, "0.8.1: fixes the attachment export dialog on Windows"],
-    ["yusuf", 30, "0.9.0-rc1 is up for testing", { attachments: [releaseNotes] }],
+    ["yusuf", 30, "0.9.0-rc1 is up for testing", { attachments: [releaseNotes], pinned: true }],
   ],
   bugs: [
     ["sam", 1200, "Crash when leaving a voice channel while muted", { attachments: [crashLog] }],

@@ -67,6 +67,7 @@ either locale).
 | `onboarding` | No account yet: the onboarding flow, with the hand-off animation. |
 | `offline` | Network down, mailbox degraded: sends stay "sent", voice and fetches fail. |
 | `startup` | The app snapshot never answers: the startup screen. |
+| `syncing-space` | As `default`, plus two placeholder Spaces still syncing from another device (`ScopedSpaceListResponse.syncing`): one still connecting, one that has waited long enough to say so. |
 
 ## Fixtures
 
@@ -74,17 +75,19 @@ All timestamps derive from one base time (`BASE_TIME_MS`), and every id from a
 readable label, so the same screen renders the same way on every run.
 
 - **Spaces** (`fixtures/spaces.mjs`): Tokyo Crew (Aiko owns it, Deniz is an
-  Admin; categories, an announcement channel, a private `#mods`, unread counts,
-  a mention, the Lounge voice channel with four participants: one who speaks,
-  one muted, one deafened and one reached through a relay; two pending join
-  requests, a ban), Istanbul (Deniz owns it; a little Turkish), Hub Dev (Deniz
-  holds the Contributor role: a read-only `#releases`, a hidden private
-  channel, a message whose key is still pending), Night Owls (its avatar still
-  has to be fetched), Film Club (no avatar, a read-only announcement channel).
+  Admin; categories, an announcement channel with a topic, a private `#mods`,
+  unread counts, a mention, the Lounge voice channel with four participants:
+  one who speaks, one muted, one deafened and one reached through a relay;
+  two pending join requests, a ban), Istanbul (Deniz owns it; a little
+  Turkish), Hub Dev (Deniz holds the Contributor role: a read-only
+  `#releases` with a topic and a pinned message, a two-line `#dev` topic
+  exercising the `\n` line break, a hidden private channel, a message whose
+  key is still pending), Night Owls (its avatar still has to be fetched),
+  Film Club (no avatar, a read-only announcement channel).
 - **Messages** (`fixtures/tokyo-messages.mjs`, `fixtures/other-messages.mjs`):
   48 messages from six people in Tokyo Crew's `#general`, in grouped runs,
-  with an edit, a deletion, image and file attachments, and Deniz's own
-  messages in `delivered` and `sent` states.
+  with an edit, a deletion, image and file attachments, two pinned messages,
+  and Deniz's own messages in `delivered` and `sent` states.
 - **People and direct messages** (`fixtures/people.mjs`, `fixtures/direct.mjs`):
   eight friends with profiles and statuses, a pending request, a blocked
   account, per-friend histories, network activity and content settings.
@@ -106,14 +109,88 @@ readable label, so the same screen renders the same way on every run.
 `installTauriMock` (`../product-shell-mock.mjs`) answers the account, friends,
 activity and settings commands as it does for the other harnesses, and hands
 every command it does not know to `scoped-backend.mjs`: every scoped, voice,
-channel access, roles, moderation, join and invite, category, search,
-attachment (metadata only, no real files) and mailbox command, over state that
-mutations really change, emitting `app-state-changed` invalidations,
-`scoped-voice-changed` and a `scoped-voice-speaking` set that moves every
-650 ms while this device is in a voice channel. `dm-backend.mjs` gives each
-friend a conversation of its own. `pairing-backend.mjs` mocks the joiner side
-of device pairing (`start_device_pairing` and its two siblings) with a
-scripted session, since a real pairing needs a second device.
+presence and typing, channel access, roles, moderation, join and invite,
+category, search, attachment (metadata only, no real files) and mailbox
+command, over state that mutations really change, emitting `app-state-changed`
+invalidations, `scoped-voice-changed`, a `scoped-voice-speaking` set that moves
+every 650 ms while this device is in a voice channel, and
+`scoped-typing-changed`. `dm-backend.mjs` gives each friend a conversation of
+its own. `pairing-backend.mjs` mocks the joiner side of device pairing
+(`start_device_pairing` and its two siblings) with a scripted session, since a
+real pairing needs a second device.
+
+### Wave 3: channels, reactions, pins, presence and typing (S37, S41, S42, S44, S45)
+
+Planned for master's backend (`backend-dto-contract.md`); mocked here first so
+the wave-3 screen packages can build against them. Every field is real,
+mutable state, never a hardcoded number a later read could contradict.
+
+**Not folded into the existing DTOs.** `ScopedSpaceSummaryDto.archived`,
+`ScopedChannelSummaryDto.topic`/`.pinnedCount`, `ScopedMessageDto.reactions`/
+`.pinned` and `ScopedSpaceListResponse.syncing` are the contract's planned
+home for this data, but `scoped_list_spaces`, `scoped_space_channels`,
+`scoped_channel_messages` and `scoped_search_messages` still answer their
+*current* shape byte for byte: their bridge parsers (`scopedSpacesBridge.ts`'s
+`parseScopedSpaceSummary`/`parseScopedChannelSummary`/
+`parseScopedSpaceListResponse`, `scopedMessageDto.ts`'s `parseScopedMessage`)
+are strict (`exactKeys`) and "frozen" (`ownership.json`) -- no redesign
+package may edit them, and an unrecognized key throws "shape is invalid"
+rather than being ignored. Adding these fields to those responses directly
+breaks every scoped Space, channel and message read in the whole app, not
+just this harness's own tests, until the real backend lands and updates that
+bridge to match. Until then, the same state answers through its own small
+command instead, for a caller to fetch alongside the original read and merge
+by id:
+
+- `scoped_space_archived({ spaceId })` -> `{ archived }`.
+- `scoped_channel_settings({ spaceId, channelId })` -> `{ topic, pinnedCount }`.
+- `scoped_channel_message_marks({ spaceId, channelId })` -> `{ marks: [{ messageId, reactions, pinned }] }`.
+- `scoped_syncing_spaces()` -> `{ syncing }` (the `syncing-space` scenario's
+  two placeholder rows; every other scenario answers `[]`).
+
+**New commands, safe as designed** (no existing parser reads them, so their
+shape is free to match the contract exactly):
+
+- `scoped_update_channel({ spaceId, channelId, name?, topic? })` sets the
+  channel's name and/or topic (an empty `topic` clears it); needs
+  `manage_channels`. `scoped_delete_channel({ spaceId, channelId })` removes
+  it (also needs `manage_channels`); an open view of it then reads
+  `scoped_not_found`, same as any other unknown channel id.
+- `scoped_rename_space({ spaceId, name })` needs `manage_space`.
+  `scoped_delete_space({ spaceId })` is owner-only and irreversible: it
+  archives the Space and drops the owner from its members, so it disappears
+  from the owner's own list while other members keep theirs (and can still
+  read `scoped_space_archived`).
+- `scoped_set_reaction({ spaceId, channelId, messageId, emoji, present })`:
+  reacting needs only channel read access, unconditionally (the contract's
+  `add_reactions`, on by default, so a read-only announcement reader may
+  still react -- it is not itself a member of the closed, also-frozen
+  permission enum `scopedValidation.ts`'s `SCOPED_PERMISSIONS` does not know
+  yet, so it is never serialized into a permissions array).
+  `scoped_message_reactors({ ..., emoji, limit })` answers at most 100
+  account ids. `scoped_pin_message` / `scoped_unpin_message({ spaceId,
+  channelId, messageId })` need `delete_others_messages`.
+  `scoped_pinned_messages({ spaceId, channelId })` answers the newest 50, in
+  the contract's full message shape (reactions and all) -- safe here
+  specifically, since nothing existing reads this command yet.
+- `scoped_space_presence(spaceId)` answers every member's `online`,
+  `lastSeenMs` and `link` (`{ path, rttMs }`, `rttMs` only for a "direct
+  session" peer, never for a relayed one): derived from membership and this
+  device's own connected voice channel, not stored, so it needs no per-member
+  fixture data and stays deterministic. `get_presence_settings()` /
+  `set_presence_settings({ shareStatus, typingIndicators })` are the per-device
+  settings behind its `sharing` field. `scoped_set_typing({ spaceId,
+  channelId, typing })` accepts a writable channel's composer state; the
+  preview has no second account to echo it back to.
+- `scoped-presence.mjs` also scripts one peer (`night-lucas`) typing in the
+  Night mockup's `#general` (`scoped-typing-changed`), on and off every
+  ~3.9 s, advanced by the same shared tick as the voice speaking set. Every
+  other world stays silent, so its screenshots stay stable.
+
+Fixture data for the mockup worlds' reactions and pins mirrors the concept
+mockups' own `reacts`/`pins` fields 1:1 wherever they land on a message this
+harness already models (`fixtures/mockups.mjs`); a mockup that shows none for
+its active channel (horizon, pixel) is mirrored as none.
 
 `installTauriMock` also takes `initial.latencyMs` (the preview harness passes
 60, with small deterministic jitter: `product-shell-mock.mjs`'s own
@@ -265,5 +342,10 @@ is the only way a package commits while every agent shares one worktree
 `src/dev/previewScopedBackend.test.ts` runs every mocked response through the
 real bridge parsers, checks that mutations change state, that scenarios
 select their variants, that the crowd fixture adds and the catalogue
-resolves, and plays every joiner pairing script (`npm run test:unit`).
+resolves, and plays every joiner pairing script (`npm run test:unit`). The
+wave-3 additions above have no bridge wrapper yet, so their tests call
+`backend.invoke(command, args)` directly (the same mechanism a typed wrapper
+would use) -- channel and Space settings, reactions and pins, presence and
+its settings, the Night mockup's scripted typist (`backend.tick()`, as the
+voice tests already do), and the `syncing-space` scenario's placeholder rows.
 `src/dev/previewUrl.test.ts` covers the URL contract in isolation.

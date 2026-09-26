@@ -47,6 +47,7 @@
       "apps/desktop/e2e/preview/scoped-context.mjs",
       "apps/desktop/e2e/preview/scoped-governance.mjs",
       "apps/desktop/e2e/preview/scoped-messages.mjs",
+      "apps/desktop/e2e/preview/scoped-presence.mjs",
       "apps/desktop/e2e/preview/scoped-spaces.mjs",
       "apps/desktop/e2e/preview/scoped-state.mjs",
       "apps/desktop/e2e/preview/scoped-voice.mjs",

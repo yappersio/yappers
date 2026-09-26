@@ -34,6 +34,7 @@ export const scope = {
   spaceList: () => ({ kind: "spaceList" }),
   space: (spaceId) => ({ kind: "space", spaceId }),
   channel: (spaceId, channelId) => ({ kind: "spaceChannel", spaceId, channelId }),
+  spacePresence: (spaceId) => ({ kind: "spacePresence", spaceId }),
 };
 
 /**
@@ -51,6 +52,11 @@ export function createScopedContext(world, host) {
     mailbox: structuredClone(world.mailbox),
     selections: new Map(),
     joinableSpace: world.joinableSpace,
+    // The `syncing-space` scenario's placeholder rows (scenarios.mjs); every
+    // other world starts with none. Per-device, not per-Space, so it lives
+    // next to `voice`/`mailbox` rather than inside a `space` record.
+    syncing: structuredClone(world.syncingSpaces ?? []),
+    presence: { shareStatus: true, typingIndicators: true },
   };
 
   const context = {

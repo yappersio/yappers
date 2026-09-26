@@ -1,20 +1,34 @@
-// Channel messages, search and attachments for the scoped preview backend:
-// `scoped_channel_messages`, `scoped_send_message`, `scoped_edit_message`,
-// `scoped_delete_message`, `scoped_mark_channel_read`,
-// `scoped_search_messages`, the three `scoped_*_attachment(s)` commands and
-// the protocol-agnostic attachment selection the composer picks with
-// (`pick_space_attachments` and its two siblings). No file is ever read or
-// written: a pick hands back canned files, a fetch flips an attachment's
-// state, and an export names a destination.
+// Channel messages, search, reactions, pins and attachments for the scoped
+// preview backend: `scoped_channel_messages`, `scoped_send_message`,
+// `scoped_edit_message`, `scoped_delete_message`, `scoped_mark_channel_read`,
+// `scoped_search_messages`, `scoped_set_reaction`, `scoped_message_reactors`,
+// `scoped_pin_message`, `scoped_unpin_message`, `scoped_pinned_messages`, the
+// three `scoped_*_attachment(s)` commands and the protocol-agnostic
+// attachment selection the composer picks with (`pick_space_attachments` and
+// its two siblings). No file is ever read or written: a pick hands back
+// canned files, a fetch flips an attachment's state, and an export names a
+// destination.
 
 import { base64UrlFromHex, hexCursor, parseHexCursor } from "./ids.mjs";
 import { refuse, scope } from "./scoped-context.mjs";
-import { CIPHERTEXT_OVERHEAD_BYTES, channelModeFor } from "./scoped-state.mjs";
+import {
+  CIPHERTEXT_OVERHEAD_BYTES,
+  channelModeFor,
+  publicMessageView,
+} from "./scoped-state.mjs";
 
 const MAX_PAGE_LIMIT = 200;
 /** How long a sent message stays "sent" before a device of another account holds it. */
 const DELIVERY_DELAY_MS = 1_500;
 const SELECTION_LIFETIME_MS = 15 * 60_000;
+/** `at most 20 chips` on one message (backend-dto-contract.md). */
+const MAX_REACTION_CHIPS = 20;
+/** `scoped_message_reactors`'s own cap, tighter than a page's `MAX_PAGE_LIMIT`. */
+const MAX_REACTORS = 100;
+/** A reaction emoji is at most this many UTF-8 bytes (one grapheme cluster). */
+const REACTION_EMOJI_MAX_BYTES = 64;
+/** `scoped_pinned_messages` answers at most this many, newest first. */
+const MAX_PINNED_MESSAGES = 50;
 
 /** What the next pick "chooses", in turn. */
 const PICKED_FILES = [
@@ -82,6 +96,13 @@ export function messageHandlers(context) {
     return message;
   }
 
+  /** The reaction and pin commands key by `messageId`, not `createOperationId`. */
+  function findMessageById(channel, messageId) {
+    const message = channel.messages.find((candidate) => candidate.messageId === messageId);
+    if (message === undefined) refuse("scoped_not_found");
+    return message;
+  }
+
   function appendMessage(space, channel, text, attachments) {
     const message = {
       messageId: context.nextId("message"),
@@ -92,6 +113,8 @@ export function messageHandlers(context) {
       edited: false,
       content: { kind: "available", text, attachments },
       delivery: "sent",
+      reactions: [],
+      pinned: false,
     };
     channel.messages.push(message);
     context.invalidate(scope.channel(space.spaceId, channel.channelId));
@@ -150,8 +173,23 @@ export function messageHandlers(context) {
       }
       const start = Math.max(0, end - limit);
       return {
-        messages: channel.messages.slice(start, end).reverse(),
+        messages: channel.messages.slice(start, end).reverse().map(publicMessageView),
         nextCursor: start > 0 ? hexCursor(start) : null,
+      };
+    },
+    // Not folded into `scoped_channel_messages`/`scoped_search_messages`
+    // themselves (`ScopedMessageDto.reactions`/`.pinned`, planned): today's
+    // frozen `parseScopedMessage` (scopedMessageDto.ts) is strict about its
+    // keys, so a caller that wants them fetches this alongside either one
+    // and matches rows by `messageId`.
+    scoped_channel_message_marks(args) {
+      const { channel } = readableTextChannel(args);
+      return {
+        marks: channel.messages.map((message) => ({
+          messageId: message.messageId,
+          reactions: message.reactions.map((reaction) => ({ ...reaction })),
+          pinned: message.pinned,
+        })),
       };
     },
     scoped_send_message(args) {
@@ -182,6 +220,10 @@ export function messageHandlers(context) {
       }
       message.content = { kind: "deleted" };
       message.edited = false;
+      // A deleted message has no reactions (backend-dto-contract.md) and
+      // cannot stay pinned: there is nothing left to show for either.
+      message.reactions = [];
+      message.pinned = false;
       context.invalidate(scope.channel(space.spaceId, channel.channelId));
       return { operationId: context.nextId("delete") };
     },
@@ -189,6 +231,90 @@ export function messageHandlers(context) {
       const { space, channel } = readableTextChannel(args);
       channel.unreadCount = 0;
       return { spaceId: space.spaceId, channelId: channel.channelId };
+    },
+    scoped_set_reaction(args) {
+      const { space, channel } = readableTextChannel(args);
+      // `add_reactions` is on by default for any member who can read the
+      // channel (backend-dto-contract.md), including a read-only
+      // announcement reader: unconditional here, not a gated permission
+      // (see `ALL_PERMISSIONS`'s own note, scoped-state.mjs).
+      const message = findMessageById(channel, args.messageId);
+      if (message.content.kind === "deleted") refuse("scoped_rejected");
+      if (
+        typeof args.emoji !== "string" ||
+        args.emoji.length === 0 ||
+        new TextEncoder().encode(args.emoji).byteLength > REACTION_EMOJI_MAX_BYTES
+      ) {
+        refuse("scoped_invalid_input");
+      }
+      if (typeof args.present !== "boolean") refuse("scoped_invalid_input");
+      const existing = message.reactions.find((reaction) => reaction.emoji === args.emoji);
+      if (args.present) {
+        if (existing !== undefined) {
+          if (!existing.reactedByMe) {
+            existing.reactedByMe = true;
+            existing.count += 1;
+          }
+        } else if (message.reactions.length < MAX_REACTION_CHIPS) {
+          // Pushed, never sorted: chips stay ordered by first reaction.
+          message.reactions.push({ emoji: args.emoji, count: 1, reactedByMe: true });
+        }
+      } else if (existing !== undefined && existing.reactedByMe) {
+        existing.reactedByMe = false;
+        existing.count -= 1;
+        if (existing.count <= 0) {
+          message.reactions = message.reactions.filter((reaction) => reaction !== existing);
+        }
+      }
+      context.invalidate(scope.channel(space.spaceId, channel.channelId));
+      return { operationId: context.nextId("reaction") };
+    },
+    scoped_message_reactors(args) {
+      const { space, channel } = readableTextChannel(args);
+      const message = findMessageById(channel, args.messageId);
+      const reaction = message.reactions.find((candidate) => candidate.emoji === args.emoji);
+      if (reaction === undefined) refuse("scoped_not_found");
+      const limit = Math.min(clampLimit(args.limit), MAX_REACTORS);
+      const local = context.localAccountId();
+      // A mock has no real reactor identities to read back: synthesizes
+      // `count` distinct member ids deterministically, local account first
+      // when it reacted itself, so the count the chip shows is never a lie.
+      const pool = space.members
+        .map((member) => member.accountId)
+        .filter((accountId) => accountId !== local);
+      const accountIds = reaction.reactedByMe ? [local] : [];
+      for (let index = 0; accountIds.length < reaction.count && index < pool.length; index += 1) {
+        accountIds.push(pool[index]);
+      }
+      return { accountIds: accountIds.slice(0, limit) };
+    },
+    scoped_pin_message(args) {
+      const { space, channel } = readableTextChannel(args);
+      context.requirePermission(space, "delete_others_messages");
+      const message = findMessageById(channel, args.messageId);
+      if (message.content.kind === "deleted") refuse("scoped_rejected");
+      message.pinned = true;
+      context.invalidate(
+        scope.channel(space.spaceId, channel.channelId),
+        scope.space(space.spaceId),
+      );
+      return { operationId: context.nextId("pin") };
+    },
+    scoped_unpin_message(args) {
+      const { space, channel } = readableTextChannel(args);
+      context.requirePermission(space, "delete_others_messages");
+      const message = findMessageById(channel, args.messageId);
+      message.pinned = false;
+      context.invalidate(
+        scope.channel(space.spaceId, channel.channelId),
+        scope.space(space.spaceId),
+      );
+      return { operationId: context.nextId("unpin") };
+    },
+    scoped_pinned_messages(args) {
+      const { channel } = readableTextChannel(args);
+      const pinned = channel.messages.filter((message) => message.pinned === true);
+      return { messages: pinned.slice(-MAX_PINNED_MESSAGES).reverse() };
     },
     scoped_search_messages(args) {
       const { channel } = readableTextChannel(args);
@@ -209,7 +335,7 @@ export function messageHandlers(context) {
       if (offset === null) refuse("scoped_invalid_input");
       const limit = clampLimit(args.limit);
       return {
-        results: matches.slice(offset, offset + limit),
+        results: matches.slice(offset, offset + limit).map(publicMessageView),
         nextCursor: offset + limit < matches.length ? hexCursor(offset + limit) : null,
       };
     },

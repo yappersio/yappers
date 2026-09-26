@@ -14,6 +14,9 @@ import { TOKYO_MESSAGES } from "./tokyo-messages.mjs";
 /** What every member of a Space holds before any role (ascending, as the wire carries it). */
 export const DEFAULT_PERMISSIONS = ["join_voice", "send_message", "speak", "view_channel"];
 
+// `add_reactions` (backend-dto-contract.md) does not belong in this list --
+// see `ALL_PERMISSIONS`'s own note (scoped-state.mjs).
+
 const open = { kind: "open" };
 
 /** `[person, minutesAgo, flags]` voice participants; `via` is how the local device reaches them once it has media there. */
@@ -64,9 +67,16 @@ const TOKYO_CREW = {
       category: "info",
       access: { kind: "announcement", writers: ["role:organizer"] },
       unread: 1,
+      topic: "Trip dates, logistics and important updates only",
     },
     { key: "rules-and-faq", category: "info", access: open, unread: 0 },
-    { key: "general", category: "chat", access: open, unread: 3 },
+    {
+      key: "general",
+      category: "chat",
+      access: open,
+      unread: 3,
+      topic: "Trip planning, food and everyday chatter for the crew",
+    },
     { key: "trip-planning", category: "chat", access: open, unread: 12 },
     { key: "food-spots", category: "chat", access: open, unread: 1 },
     {
@@ -96,7 +106,13 @@ const ISTANBUL = {
   joinRequests: [],
   categories: [["genel", "Genel"]],
   channels: [
-    { key: "genel", category: "genel", access: open, unread: 0 },
+    {
+      key: "genel",
+      category: "genel",
+      access: open,
+      unread: 0,
+      topic: "Istanbul chat: ferries, cay and weekend plans",
+    },
     { key: "etkinlikler", category: "genel", access: open, unread: 0 },
     { key: "kahve", name: "Kahve", type: "voice", category: "genel", access: open },
   ],
@@ -138,12 +154,20 @@ const HUB_DEV = {
   joinRequests: [],
   categories: [["project", "Project"]],
   channels: [
-    { key: "dev", category: "project", access: open, unread: 5 },
+    {
+      key: "dev",
+      category: "project",
+      access: open,
+      unread: 5,
+      // Two lines, on purpose: a channel topic's only line break is "\n".
+      topic: "Rust, iroh and the desktop app.\nOpen an issue before a big PR.",
+    },
     {
       key: "releases",
       category: "project",
       access: { kind: "announcement", writers: ["role:maintainer"] },
       unread: 1,
+      topic: "Release notes and changelogs land here first",
     },
     { key: "bugs", category: "project", access: open, unread: 0 },
     {

@@ -15,6 +15,7 @@ export type PreviewScenarioName =
   | "onboarding"
   | "offline"
   | "startup"
+  | "syncing-space"
   // The six concept-mockup worlds (docs/design/mockups, fixtures/mockups.mjs):
   // never a bare `?scenario=`, only ever reached through a mockup-<exp>-chat
   // or mockup-<exp>-voice catalogue entry's own `world` field.
@@ -70,7 +71,7 @@ export interface PreviewCommandBackend {
 }
 
 export interface ScopedPreviewBackend extends PreviewCommandBackend {
-  /** Moves the voice speaking set on one frame. */
+  /** Moves the voice speaking set, and the Night mockup's scripted typist, on one frame. */
   tick(): void;
 }
 

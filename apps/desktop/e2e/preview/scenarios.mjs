@@ -47,6 +47,7 @@ export const PREVIEW_SCENARIOS = {
   onboarding: "No account yet: the onboarding flow",
   offline: "Like default, with the network down and the mailbox degraded",
   startup: "The app snapshot never answers: the startup screen",
+  "syncing-space": "Like default, with two placeholder Spaces still syncing from another device",
 };
 
 export const PREVIEW_SCENARIO_NAMES = Object.keys(PREVIEW_SCENARIOS);
@@ -81,6 +82,17 @@ function spacesRoute(spaceKey, channelKey) {
   return `/spaces/${spaceId(spaceKey)}/channels/${channelId(spaceKey, channelKey)}`;
 }
 
+/**
+ * The `syncing-space` scenario's two placeholder rows (`ScopedSpaceListResponse.syncing`,
+ * backend-dto-contract.md): one still connecting, one that has waited long
+ * enough to say so. Neither names a real Space -- there is nothing local to
+ * name yet.
+ */
+const SYNCING_PLACEHOLDERS = [
+  { spaceId: spaceId("syncing-connecting"), sinceMs: minutesAgo(2), state: "connecting" },
+  { spaceId: spaceId("syncing-no-peer"), sinceMs: minutesAgo(180), state: "noPeerReachable" },
+];
+
 function readySnapshot({ empty, offline, contactsOverride = null }) {
   const devices = previewDevices();
   return {
@@ -98,7 +110,8 @@ function readySnapshot({ empty, offline, contactsOverride = null }) {
       accountId: LOCAL_ACCOUNT_ID,
       deviceId: LOCAL_DEVICE_ID,
       deviceGeneration: 1,
-      profile: previewProfile(),
+      // The profile's status line matches the network it shows.
+      profile: offline ? { ...previewProfile(), status: "Offline" } : previewProfile(),
       friendInvite: "hub1-preview-friend-code-deniz",
       // A mockup world's contacts are its own roster (fixtures/mockups.mjs),
       // not the default fixtures' -- a Space member who is nobody's contact
@@ -226,6 +239,7 @@ export function buildPreviewWorld(scenario, options = {}) {
     loading: spacesRoute("tokyo", "general"),
     error: spacesRoute("tokyo", "general"),
     empty: "/spaces",
+    "syncing-space": "/spaces",
   };
   return {
     scenario,
@@ -246,6 +260,7 @@ export function buildPreviewWorld(scenario, options = {}) {
     spaces,
     joinableSpace: BOOK_CLUB,
     voice,
+    syncingSpaces: scenario === "syncing-space" ? SYNCING_PLACEHOLDERS : [],
     mailbox: mailboxFor({ offline, onboarding }),
   };
 }

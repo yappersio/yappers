@@ -8,9 +8,13 @@
 //   prove. A mockup's "seen by N" count, a named relay hop and a live
 //   "speaking" glow are left out on this ground alone.
 // - the scoped message/participant schema (scoped-state.mjs): it has no
-//   field for a reaction, a named relay or a "speaking" flag either, so
-//   those are left out again even where the honesty rule would allow a
-//   provable version of them, because there is nowhere to put one yet.
+//   field for a named relay or a "speaking" flag, so those stay out even
+//   where the honesty rule would allow a provable version of them, because
+//   there is nowhere to put one yet. Reactions and pins (S42/S41, wave 3) do
+//   now have fields (`reactions`, `pinned`) and are transcribed from the
+//   mockups' own `reacts`/`pins` data wherever it lands on a message this
+//   fixture already models; a mockup that shows none for its active channel
+//   (horizon, pixel) is mirrored as none, not invented.
 //
 // Every person key is namespaced <exp>-<key> so it can never collide with
 // the default fixtures' own roster (sky's "sam" is a different person than
@@ -95,7 +99,13 @@ const SKY_TOKYO = {
       access: { kind: "announcement", writers: ["role:organizer"] },
       unread: 1,
     },
-    { key: "general", category: "lobby", access: open, unread: 0 },
+    {
+      key: "general",
+      category: "lobby",
+      access: open,
+      unread: 0,
+      topic: "Meetups, links and ramen reviews for the crew",
+    },
     { key: "saturday-rooftop", category: "meetups", access: open, unread: 2 },
     { key: "photos", category: "meetups", access: open, unread: 12 },
     { key: "food-spots", category: "meetups", access: open, unread: 0 },
@@ -128,7 +138,13 @@ const SKY_TOKYO = {
         "sky-lena",
         124,
         "That was me, plus a lot of pixel pushing. Here's a still from the rooftop test:",
-        { attachments: [{ file: "rooftop-test-04.png", type: "image/png", bytes: 2_460_000, state: "available" }] },
+        {
+          attachments: [
+            { file: "rooftop-test-04.png", type: "image/png", bytes: 2_460_000, state: "available" },
+          ],
+          // sky mockup line ~1381: reacts: [["🔥", 5, true], ["😍", 3, false]].
+          reactions: [["🔥", 5, true], ["😍", 3]],
+        },
       ],
       ["sky-sam", 122, "Wait, is that dome real? I need to see it in person."],
       ["sky-sam", 121, "@Deniz you know the area, can we get up there?"],
@@ -280,7 +296,13 @@ const NIGHT_TOKYO = {
   channels: [
     { key: "welcome", category: "general", access: open, unread: 0 },
     { key: "announcements", category: "general", access: open, unread: 0 },
-    { key: "general", category: "general", access: open, unread: 0 },
+    {
+      key: "general",
+      category: "general",
+      access: open,
+      unread: 0,
+      topic: "Everyday chatter for the crew — Tokyo nights, Istanbul mornings",
+    },
     { key: "photo-walks", category: "general", access: open, unread: 3 },
     { key: "ramen-radar", category: "general", access: open, unread: 0 },
     // mockup marks this one `mention: 2`; the fixture schema only has a
@@ -324,7 +346,13 @@ const NIGHT_TOKYO = {
         "Tower just switched to the winter lights \ud83d\uddfc The rooftop at Hamamatsuch\u014d is open till midnight if anyone wants to shoot it.",
       ],
       ["night-kenji", 131, "Bringing the tripod. Not the good one."],
-      ["night-mira", 129, "omw \ud83d\ude83 last Yamanote is 00:30 so I'm not staying forever"],
+      [
+        "night-mira",
+        129,
+        "omw \ud83d\ude83 last Yamanote is 00:30 so I'm not staying forever",
+        // night mockup line ~961: reacts: [['\ud83d\ude83', 2]].
+        { reactions: [["\ud83d\ude83", 2]] },
+      ],
       [
         "night-deniz",
         126,
@@ -345,7 +373,8 @@ const NIGHT_TOKYO = {
         LOCAL_KEY,
         121,
         "That view never gets old. Put Tokyo Tower on the left and the poster is done.",
-        { edited: true },
+        // night mockup line ~963: reacts: [['🗼', 3, true], ['❤️', 2]].
+        { edited: true, reactions: [["🗼", 3, true], ["❤️", 2]] },
       ],
       [
         "night-lucas",
@@ -478,7 +507,13 @@ const LENS_TOKYO = {
       access: { kind: "announcement", writers: ["role:organizer"] },
       unread: 0,
     },
-    { key: "trip-planning", category: "planning", access: open, unread: 0 },
+    {
+      key: "trip-planning",
+      category: "planning",
+      access: open,
+      unread: 0,
+      topic: "Istanbul, 12–19 October · flights, ferries and where we eat",
+    },
     { key: "photo-walks", category: "planning", access: open, unread: 3 },
     {
       key: "lodging",
@@ -503,32 +538,48 @@ const LENS_TOKYO = {
         "lens-jonas",
         145,
         "Same flight as Mei from Frankfurt, LH 1300. I'll wait at arrivals so we can all take the metro in together",
+        // lens mockup's own channel.pins: 4 (line ~849); the mockup names no
+        // specific pinned messages, so these four logistics messages stand
+        // in for them, keeping pinnedCount honestly derived from real data.
+        { pinned: true },
       ],
       ["lens-emre", 124, "Ho\u015f geldiniz in advance \ud83d\ude04"],
       [
         "lens-emre",
         123,
         "View from my balcony this morning: Galata on the left, the Golden Horn ferries on the right",
-        { attachments: [{ file: "IMG_4127.jpg", type: "image/jpeg", bytes: 2_400_000, state: "available" }] },
+        {
+          attachments: [
+            { file: "IMG_4127.jpg", type: "image/jpeg", bytes: 2_400_000, state: "available" },
+          ],
+          // lens mockup line ~856: reacts: [['😍', 4, true], ['🔥', 2]].
+          reactions: [["😍", 4, true], ["🔥", 2]],
+        },
       ],
       [
         LOCAL_KEY,
         107,
         "Emre, harika! On day one we're taking the Karak\u00f6y \u2192 Kad\u0131k\u00f6y ferry. Best first view of the city, trust me",
-        { edited: true },
+        { edited: true, pinned: true },
       ],
       [
         "lens-aiko",
         98,
         "Can we keep one evening free for a proper meyhane? Emre promised rak\u0131 lessons \ud83d\ude02",
       ],
-      ["lens-emre", 96, "S\u00f6z verdim. Friday, Asmal\u0131mescit. I'll book a table for six"],
+      [
+        "lens-emre",
+        96,
+        "S\u00f6z verdim. Friday, Asmal\u0131mescit. I'll book a table for six",
+        { pinned: true },
+      ],
       [
         LOCAL_KEY,
         91,
         "Itinerary v3: added the Princes' Islands day and the ferry times",
         {
           delivery: "sent",
+          pinned: true,
           attachments: [
             { file: "Istanbul itinerary v3.pdf", type: "application/pdf", bytes: 1_240_000, state: "available" },
           ],
@@ -656,7 +707,13 @@ const HORIZON_TOKYO = {
       access: { kind: "announcement", writers: ["member:horizon-aiko"] },
       unread: 0,
     },
-    { key: "general", category: "channels", access: open, unread: 0 },
+    {
+      key: "general",
+      category: "channels",
+      access: open,
+      unread: 0,
+      topic: "Trip talk, photos and everything in between",
+    },
     { key: "photos", category: "channels", access: open, unread: 4 },
     {
       // DATA.tokyo marks this `private: true` with no grantee list of its
@@ -826,7 +883,13 @@ const PIXEL_TOKYO = {
   channels: [
     { key: "announcements", category: "info", access: { kind: "announcement", writers: ["role:staff"] }, unread: 0 },
     { key: "welcome", category: "info", access: open, unread: 0 },
-    { key: "general", category: "chat", access: open, unread: 0 },
+    {
+      key: "general",
+      category: "chat",
+      access: open,
+      unread: 0,
+      topic: "Plans, photos and everything in between",
+    },
     { key: "photos", category: "chat", access: open, unread: 3 },
     // Mockup gives "mention: 2" for this channel, not a total unread count;
     // the schema has only a plain unread count, so the mention count is
@@ -979,7 +1042,13 @@ const RELAY_TKY = {
       access: { kind: "announcement", writers: ["role:organizer"] },
       unread: 0,
     },
-    { key: "general", category: "lobby", access: open, unread: 0 },
+    {
+      key: "general",
+      category: "lobby",
+      access: open,
+      unread: 0,
+      topic: "Reunion planning, photos and everything in between",
+    },
     { key: "photos", category: "lobby", access: open, unread: 4 },
     {
       key: "organizers",
@@ -1009,7 +1078,13 @@ const RELAY_TKY = {
         "Sending the view so nobody can say no \ud83d\ude0c",
         { attachments: [{ file: "IMG_4127.JPG", type: "image/jpeg", bytes: 3_100_000, state: "available" }] },
       ],
-      ["relay-jonas", 16, "Book it. I'll cover the deposit and we settle up after."],
+      [
+        "relay-jonas",
+        16,
+        "Book it. I'll cover the deposit and we settle up after.",
+        // relay mockup line ~1069: reacts: [{ e: "🔥", n: 4, mine: true }, { e: "🙏", n: 2 }].
+        { reactions: [["🔥", 4, true], ["🙏", 2]] },
+      ],
       [
         "relay-deniz",
         12,

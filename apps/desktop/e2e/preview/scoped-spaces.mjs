@@ -6,9 +6,10 @@
 import { sniffAvatarMediaType } from "./fixtures/avatars.mjs";
 import { DEFAULT_PERMISSIONS } from "./fixtures/spaces.mjs";
 import { base64UrlFromHex, hexFromBase64Url } from "./ids.mjs";
-import { assertName, refuse, scope } from "./scoped-context.mjs";
+import { assertName, refuse, scope, VOICE_CHANGED_EVENT } from "./scoped-context.mjs";
 import {
   buildSpaceState,
+  channelSettingsView,
   channelSummary,
   findMember,
   grantsForAccess,
@@ -19,6 +20,19 @@ import {
 
 const INVITE_LINK_PREFIX = "hubinvite1:";
 const JOIN_LINK_PREFIX = "hubjoin1:";
+
+/** `ROOM_CHANNEL_TOPIC_BYTES`: a channel topic is at most this many UTF-8 bytes. */
+const TOPIC_MAX_BYTES = 1_024;
+
+/** A channel topic: any string within the byte limit whose only line break is `\n`. */
+function assertTopic(value) {
+  if (typeof value !== "string") refuse("scoped_invalid_input");
+  for (const character of value) {
+    if (character !== "\n" && /\p{Cc}/u.test(character)) refuse("scoped_invalid_input");
+  }
+  if (new TextEncoder().encode(value).byteLength > TOPIC_MAX_BYTES) refuse("scoped_invalid_input");
+  return value;
+}
 
 /** The Space id a preview link carries, or `null` for text no preview link has. */
 function linkSpaceId(linkText, prefix) {
@@ -59,6 +73,28 @@ export function spaceHandlers(context) {
           .map((space) => spaceSummary(space, local)),
       };
     },
+    // Not part of `scoped_list_spaces` itself: its frozen bridge parser
+    // (`parseScopedSpaceListResponse`) is strict about its keys. A caller
+    // that wants the `syncing-space` scenario's placeholder rows
+    // (`ScopedSpaceListResponse.syncing`, planned) calls this alongside it.
+    scoped_syncing_spaces() {
+      return { syncing: state.syncing.map((entry) => ({ ...entry })) };
+    },
+    // Likewise not folded into `scoped_list_spaces`' own per-space summary
+    // (`ScopedSpaceSummaryDto.archived`, planned): its frozen parser does
+    // not know that key either.
+    scoped_space_archived(args) {
+      const space = context.memberSpace(args.spaceId);
+      return { archived: space.archived === true };
+    },
+    // And not folded into `scoped_space_channels`' own per-channel summary
+    // (`ScopedChannelSummaryDto.topic`/`.pinnedCount`, planned), for the
+    // same reason.
+    scoped_channel_settings(args) {
+      const space = context.memberSpace(args.spaceId);
+      const channel = context.channel(space, args.channelId);
+      return channelSettingsView(channel);
+    },
     scoped_create_space(args) {
       assertName(args.name);
       const local = context.localAccountId();
@@ -68,6 +104,7 @@ export function spaceHandlers(context) {
         ownerAccountId: local,
         avatar: null,
         avatarImage: null,
+        archived: false,
         joinPolicy: "invite_only",
         historyPolicy: "all_retained",
         defaultPermissions: [...DEFAULT_PERMISSIONS],
@@ -105,6 +142,7 @@ export function spaceHandlers(context) {
         name: args.name,
         channelType: args.channelType,
         categoryId: null,
+        topic: null,
         grants: grantsForAccess(args.access ?? { kind: "open" }, () => context.nextId("grant")),
         unreadCount: 0,
         messages: [],
@@ -113,6 +151,61 @@ export function spaceHandlers(context) {
       space.channels.push(channel);
       context.invalidate(scope.space(space.spaceId), scope.spaceList());
       return { channelId: channel.channelId };
+    },
+    scoped_update_channel(args) {
+      const space = context.memberSpace(args.spaceId);
+      context.requirePermission(space, "manage_channels");
+      const channel = context.channel(space, args.channelId);
+      if (args.name !== undefined) {
+        assertName(args.name);
+        channel.name = args.name;
+      }
+      if (args.topic !== undefined) {
+        channel.topic = args.topic === "" ? null : assertTopic(args.topic);
+      }
+      return operation(
+        "channel-update",
+        scope.space(space.spaceId),
+        scope.channel(space.spaceId, channel.channelId),
+      );
+    },
+    scoped_delete_channel(args) {
+      const space = context.memberSpace(args.spaceId);
+      context.requirePermission(space, "manage_channels");
+      const deleted = context.channel(space, args.channelId);
+      space.channels = space.channels.filter((channel) => channel !== deleted);
+      if (state.voice.channel?.channelId === deleted.channelId) {
+        state.voice.channel = null;
+        context.emit(VOICE_CHANGED_EVENT, { kind: "state" });
+      }
+      // The channel no longer exists to name; an open view learns this from
+      // the same invalidation and answers "scoped_not_found" on its next
+      // read, same as any other unknown channel id.
+      return operation(
+        "channel-delete",
+        scope.space(space.spaceId),
+        scope.channel(space.spaceId, deleted.channelId),
+      );
+    },
+    scoped_rename_space(args) {
+      const space = context.memberSpace(args.spaceId);
+      context.requirePermission(space, "manage_space");
+      assertName(args.name);
+      space.name = args.name;
+      return operation("rename-space", scope.spaceList(), scope.space(space.spaceId));
+    },
+    scoped_delete_space(args) {
+      const space = context.memberSpace(args.spaceId);
+      context.requireOwner(space);
+      space.archived = true;
+      // The owner's own deleted Space disappears from their own list; other
+      // members keep their membership and see the archived summary.
+      space.members = space.members.filter((member) => member.accountId !== space.ownerAccountId);
+      if (state.voice.channel?.spaceId === space.spaceId) {
+        state.voice.channel = null;
+        context.emit(VOICE_CHANGED_EVENT, { kind: "state" });
+      }
+      return operation("delete-space", scope.spaceList(), scope.space(space.spaceId));
     },
     scoped_space_members(args) {
       const space = context.memberSpace(args.spaceId);
