@@ -1,4 +1,2412 @@
 /*
- * Horizon shell and decor skin, nested under .hub-exp-horizon (design-system 2.5, 4.4); imported
- * into hub.skins by styles/imports/horizon.css.
+ * Horizon shell and decor skin (design-system 2.5, 4.4, 9.9), imported into hub.skins by
+ * styles/imports/horizon.css. A literal port of the concept mockup, docs/design/mockups/horizon/
+ * index.html: the world with its limb and glint, the Space beacons on the arc, the glass pills of the
+ * top bar, the vertical ornament, the smoked-glass panels (their frost, tint, rim and shadow drawn by
+ * the world's panes under the regions, which carry only content), the Space header, the peek, the
+ * Network card, the voice floor and the pack's small decor. Every rule reads only var(--hub-*) look
+ * and structure tokens and the pack tokens below.
  */
+
+/* ------------------------------------------------------------------------------------------ */
+/* PACK TOKENS (plan 6.6, amended 2026-09-26): the mockup's values that no look token carries,  */
+/* copied literally. Nothing below this block writes a raw colour, shadow or gradient. The      */
+/* screens read the ones named in the batch-B brief (P3's channel, P5's voice, P6's messages).   */
+
+.hub-look-horizon-dark {
+  /* .world: the sky behind every place (and around a rolled world) */
+  --horizon-world: linear-gradient(
+    180deg,
+    #2b62b3 0,
+    #7fa7da 56px,
+    #6d93c9 150px,
+    #3c5f97 60%,
+    #213b66 100%
+  );
+  /* .atmo: the readability atmosphere over any world */
+  --horizon-atmo: linear-gradient(
+      180deg,
+      rgba(4, 12, 30, 0.58) 0,
+      rgba(4, 12, 30, 0.3) 64px,
+      rgba(4, 12, 30, 0.16) 124px,
+      rgba(4, 12, 30, 0.08) 240px,
+      rgba(4, 12, 30, 0.26) 100%
+    ),
+    linear-gradient(90deg, rgba(3, 10, 26, 0.34), transparent 16%, transparent 84%, rgba(3, 10, 26, 0.34));
+  /* #earthShade: the shade under the limb (#040C1E at .52, .26, 0) */
+  --horizon-earth: #040c1e;
+  /* .l-haze (#CFE3F7 .34), .l-air (#8FD1FF .22): the limb's haze and air */
+  --horizon-haze: #cfe3f7;
+  /* --sun: the horizon line, the beacons' light and satellite, the unread pip */
+  --horizon-sun: #fff2d6;
+  /* .ch.is-unread::before: the pip's glow */
+  --horizon-sun-glow: 0 0 8px rgba(255, 242, 214, 0.7);
+  /* .l-glint: the glint's core */
+  --horizon-glint: #ffffff;
+  /* .glass::before: the specular rim */
+  --horizon-rim: linear-gradient(
+    180deg,
+    rgba(255, 255, 255, 0.36),
+    rgba(255, 255, 255, 0.06) 22%,
+    rgba(255, 255, 255, 0.03) 70%,
+    rgba(255, 255, 255, 0.11)
+  );
+  /* .glass::after: the soft sheen at the glass's top-left */
+  --horizon-sheen: radial-gradient(90% 40% at 18% -8%, rgba(255, 255, 255, 0.075), transparent 70%);
+  /* .tabbar: the ornament's glass (--glass-ornament-a .56) */
+  --horizon-glass-ornament: linear-gradient(180deg, rgba(11, 21, 42, 0.5152), rgba(11, 21, 42, 0.56));
+  /* .pill-glass: the top pills' edges and drop, and their hover (.jump:hover) */
+  --horizon-pill-edge: inset 0 1px 0 rgba(255, 255, 255, 0.18), inset 0 0 0 1px rgba(255, 255, 255, 0.07),
+    0 8px 20px -10px rgba(2, 9, 26, 0.7);
+  --horizon-pill-hover: rgba(11, 21, 42, 0.6);
+  /* .jump kbd */
+  --horizon-kbd: rgba(255, 255, 255, 0.08);
+  /* .brand: the wordmark's shadows */
+  --horizon-brand-shadow: 0 1px 8px rgba(2, 10, 30, 0.6);
+  --horizon-brand-mark-shadow: drop-shadow(0 1px 6px rgba(2, 10, 30, 0.5));
+  /* .live-dot: the online dot's halo */
+  --horizon-live-halo: 0 0 0 3px rgba(61, 220, 132, 0.18);
+  /* .caption button:hover */
+  --horizon-caption-hover: rgba(255, 255, 255, 0.1);
+  /* .tab.is-active and .tab .tcount's ring */
+  --horizon-tab-active: rgba(255, 255, 255, 0.16);
+  --horizon-tab-active-edge:
+    inset 0 1px 0 rgba(255, 255, 255, 0.2),
+    0 4px 12px -6px rgba(2, 9, 26, 0.6);
+  --horizon-tab-badge-ring: rgb(24, 36, 62);
+  /* .tabbar .tsep */
+  --horizon-tab-rule: rgba(255, 255, 255, 0.12);
+  /* .beacon .halo, .lens ring and drop, .lens::after (the fisheye gloss) */
+  --horizon-beacon-halo: radial-gradient(
+    closest-side,
+    rgba(255, 242, 214, 0.55),
+    rgba(143, 209, 255, 0.2) 50%,
+    transparent 100%
+  );
+  --horizon-lens-ring: rgba(255, 255, 255, 0.42);
+  --horizon-lens-ring-focus: rgba(255, 255, 255, 0.82);
+  --horizon-lens-drop: rgba(2, 10, 30, 0.7);
+  --horizon-lens-gloss: radial-gradient(120% 90% at 30% 12%, rgba(255, 255, 255, 0.38), transparent 42%),
+    radial-gradient(90% 70% at 50% 120%, rgba(0, 8, 30, 0.45), transparent 70%);
+  /* .beacon .blabel: the label's ink (rgb channels; its alpha is .9 plus a tenth of the focus), its
+     three shadows and the soft pool under it */
+  --horizon-label-ink: 243 246 251;
+  --horizon-label-shadow:
+    0 1px 2px rgba(2, 10, 30, 0.9),
+    0 0 12px rgba(2, 10, 30, 0.75),
+    0 0 2px rgba(2, 10, 30, 0.8);
+  --horizon-label-pool: radial-gradient(
+    closest-side,
+    rgba(4, 12, 30, 0.6),
+    rgba(4, 12, 30, 0.25) 60%,
+    transparent
+  );
+  /* .beacon .bbadge, .bdot, .bvoice: their ring, the pip's glow, the voice disc's ink */
+  --horizon-beacon-ring: 0 0 0 2px rgba(9, 18, 38, 0.85);
+  --horizon-pip-glow: 0 0 10px rgba(255, 242, 214, 0.9);
+  --horizon-voice-ink: #06210f;
+  /* .peek: its smoked card, edges and nub */
+  --horizon-peek: rgba(18, 30, 56, 0.82);
+  --horizon-peek-edge:
+    inset 0 1px 0 rgba(255, 255, 255, 0.18),
+    inset 0 0 0 1px rgba(255, 255, 255, 0.07);
+  --horizon-peek-nub-edge: inset 1px 1px 0 rgba(255, 255, 255, 0.12);
+  --horizon-peek-lens-ring: 0 0 0 1.5px rgba(255, 255, 255, 0.5);
+  /* .me, .sync: a raised card inside a panel */
+  --horizon-card: linear-gradient(180deg, rgba(255, 255, 255, 0.09), rgba(255, 255, 255, 0.05));
+  --horizon-card-edge:
+    inset 0 1px 0 rgba(255, 255, 255, 0.14),
+    inset 0 0 0 1px rgba(255, 255, 255, 0.05);
+  --horizon-sync-bg: linear-gradient(180deg, rgba(255, 255, 255, 0.075), rgba(255, 255, 255, 0.04));
+  --horizon-sync-rim:
+    inset 0 1px 0 rgba(255, 255, 255, 0.12),
+    inset 0 0 0 1px rgba(255, 255, 255, 0.05);
+  /* svg.mesh: the hub, a direct peer's node and a relayed one's */
+  --horizon-mesh-hub-glow: rgba(143, 209, 255, 0.12);
+  --horizon-mesh-hub-core: #0b1a33;
+  --horizon-mesh-node: #132a4a;
+  --horizon-mesh-node-relay: #2a2410;
+  /* .av: the initials' white and the disc's inner ring and drop */
+  --horizon-initials: #ffffff;
+  --horizon-avatar-edge:
+    inset 0 0 0 1px rgba(255, 255, 255, 0.18),
+    0 2px 8px -2px rgba(0, 8, 24, 0.5);
+  /* .av .st: the cutout ring of a status dot on an avatar */
+  --horizon-cutout: rgb(14, 24, 46);
+  /* .ch-ico: the channel header's tile and its rim (P3) */
+  --horizon-tile: rgba(255, 255, 255, 0.08);
+  --horizon-tile-rim: inset 0 1px 0 rgba(255, 255, 255, 0.14);
+  /* .search: the channel search's edge (P3) */
+  --horizon-search-edge: rgba(255, 255, 255, 0.06);
+  /* .ch .cnt and .msg radii (P3) */
+  --horizon-radius-count: 9px;
+  --horizon-radius-message: 16px;
+  /* .role (P3) */
+  --horizon-role-bg: rgba(255, 255, 255, 0.08);
+  /* .att-file .ft: the file tile and its ink (P3) */
+  --horizon-file-tile: linear-gradient(160deg, #ffb48c, #e0704a);
+  --horizon-file-ink: #3a1405;
+  /* .composer: its glass, rim and drop (P3, P6) */
+  --horizon-composer-bg: linear-gradient(180deg, rgba(64, 84, 124, 0.42), rgba(44, 62, 98, 0.42));
+  --horizon-composer-rim:
+    inset 0 1px 0 rgba(255, 255, 255, 0.17),
+    inset 0 0 0 1px rgba(255, 255, 255, 0.07);
+  --horizon-composer-drop: 0 18px 36px -16px rgba(2, 9, 26, 0.8);
+  /* .send: the atmosphere button and its glow (P3, P6) */
+  --horizon-send-bg: linear-gradient(180deg, #62b0ff, #2f79ee);
+  --horizon-send-glow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.38),
+    0 8px 18px -6px rgba(47, 121, 238, 0.85);
+  /* .vbtn.leave and its hover (P5): the mockup's own red, #e5484d, a fill (the look's --hub-danger is text) */
+  --horizon-leave: #e5484d;
+  --horizon-leave-hover: #f0555a;
+  /* .pod .badge: the muted or deafened disc and its ring (P5) */
+  --horizon-pod-badge: rgb(26, 36, 60);
+  --horizon-pod-badge-ring: 0 0 0 3px rgb(18, 28, 50), 0 4px 10px rgba(0, 0, 0, 0.4);
+  /* .floor-glow and svg.floor (the voice stage's floor) */
+  --horizon-floor-glow:
+    radial-gradient(
+      58% 34% at 50% 62%,
+      rgba(143, 209, 255, 0.13),
+      rgba(143, 209, 255, 0.04) 55%,
+      transparent 80%
+    ),
+    radial-gradient(40% 30% at 38% 30%, rgba(61, 220, 132, 0.06), transparent 70%);
+  /* .vp.is-speaking .av::after, .ring-speak, .ring-glow: the speaking ring's light */
+  --horizon-speak-glow: radial-gradient(closest-side, rgba(61, 220, 132, 0.55), transparent);
+  --horizon-speak-ring: 0 0 0 3px #3ddc84, 0 0 20px 2px rgba(61, 220, 132, 0.5);
+  --horizon-speak-halo: 0 0 0 2px rgba(61, 220, 132, 0.5);
+  --horizon-speak-stage-glow: radial-gradient(
+    closest-side,
+    rgba(61, 220, 132, 0.45),
+    rgba(61, 220, 132, 0.12) 60%,
+    transparent
+  );
+  /* .arrive > .msg::after and .msg.fresh: the arrival's sweep and tint */
+  --horizon-arrival-sweep: linear-gradient(
+    100deg,
+    transparent 20%,
+    rgba(143, 209, 255, 0.16) 45%,
+    rgba(255, 242, 214, 0.12) 55%,
+    transparent 80%
+  );
+  --horizon-arrival-tint: rgba(143, 209, 255, 0.06);
+  /* .seam: the meridian of light (beam, core, flare, streak, rays, sparks) */
+  --horizon-seam-beam: linear-gradient(
+    90deg,
+    transparent 0,
+    rgba(143, 209, 255, 0.1) 30%,
+    rgba(255, 244, 222, 0.45) 47%,
+    #ffffff 50%,
+    rgba(255, 244, 222, 0.45) 53%,
+    rgba(143, 209, 255, 0.1) 70%,
+    transparent 100%
+  );
+  --horizon-seam-beam-mask: linear-gradient(
+    180deg,
+    transparent 0,
+    #000 60px,
+    #000 180px,
+    rgba(0, 0, 0, 0.55) 520px,
+    rgba(0, 0, 0, 0.25) 100%
+  );
+  --horizon-seam-core: linear-gradient(
+    180deg,
+    rgba(255, 255, 255, 0.2),
+    #ffffff 56px,
+    rgba(255, 250, 235, 0.85) 200px,
+    rgba(255, 250, 235, 0.25) 80%,
+    transparent
+  );
+  --horizon-seam-core-glow:
+    0 0 12px 2px rgba(255, 244, 222, 0.8),
+    0 0 40px 8px rgba(143, 209, 255, 0.45);
+  --horizon-seam-flare: radial-gradient(
+    circle,
+    #ffffff 0 4px,
+    rgba(255, 246, 226, 0.95) 8px,
+    rgba(255, 226, 170, 0.55) 26px,
+    rgba(143, 209, 255, 0.25) 60px,
+    transparent 70%
+  );
+  --horizon-seam-streak: radial-gradient(
+    closest-side,
+    rgba(255, 255, 255, 0.95),
+    rgba(170, 220, 255, 0.6) 35%,
+    rgba(143, 209, 255, 0.15) 70%,
+    transparent
+  );
+  --horizon-seam-rays: repeating-conic-gradient(
+    from 0deg at 50% 50%,
+    rgba(255, 244, 222, 0) 0deg 7deg,
+    rgba(255, 244, 222, 0.22) 8deg 9deg,
+    rgba(255, 244, 222, 0) 10deg 17deg
+  );
+  --horizon-seam-rays-mask: radial-gradient(circle, #000 0, rgba(0, 0, 0, 0.6) 25%, transparent 62%);
+  --horizon-seam-sparks: radial-gradient(1.6px 1.6px at 30% 8%, #ffffff 98%, transparent),
+    radial-gradient(1.2px 1.2px at 70% 16%, #ffffff 98%, transparent),
+    radial-gradient(1.8px 1.8px at 44% 27%, #ffffff 98%, transparent),
+    radial-gradient(1.2px 1.2px at 62% 38%, #ffffff 98%, transparent),
+    radial-gradient(1.5px 1.5px at 35% 49%, #ffffff 98%, transparent),
+    radial-gradient(1.1px 1.1px at 58% 61%, #ffffff 98%, transparent),
+    radial-gradient(1.4px 1.4px at 41% 74%, #ffffff 98%, transparent),
+    radial-gradient(1.1px 1.1px at 66% 86%, #ffffff 98%, transparent);
+  --horizon-seam-sparks-mask: linear-gradient(180deg, #000, transparent);
+  /* .pcard: the title card's veil, the name's glow, the kicker's shadow */
+  --horizon-title-veil: radial-gradient(
+    closest-side,
+    rgba(4, 12, 30, 0.5),
+    rgba(4, 12, 30, 0.22) 55%,
+    transparent
+  );
+  --horizon-title-glow: 0 2px 30px rgba(2, 10, 30, 0.55), 0 0 60px rgba(143, 209, 255, 0.35);
+  --horizon-title-shadow: 0 1px 10px rgba(2, 10, 30, 0.9);
+  --horizon-title-name: #ffffff;
+}
+
+/* ------------------------------------------------------------------------------------------ */
+/* Shell layout (9.9): the world full-bleed, the 50 px top bar over it, the ornament at the     */
+/* left edge, then 76 . 260 . 12 . 1fr . 12 . 290 . 14 over 124 . 1fr . 12.                     */
+
+.hub-exp-horizon {
+  --horizon-spring-dock: linear(0, 0.041, 0.139, 0.266, 0.402, 0.534, 0.653, 0.758, 0.841, 0.906, 0.955, 0.99,
+      1.013, 1.026, 1.033, 1.035, 1.034, 1.03, 1.026, 1.021, 1.016, 1.012, 1.008, 1.006, 1.003, 1.002, 1, 1, 1);
+  --horizon-spring-lift: linear(0, 0.047, 0.156, 0.295, 0.446, 0.585, 0.706, 0.807, 0.888, 0.947, 0.988, 1.015,
+      1.031, 1.038, 1.039, 1.036, 1.032, 1.026, 1.02, 1.015, 1.01, 1.007, 1.004, 1.002, 1, 0.999, 0.999, 0.999, 1);
+  --horizon-spring-ring: linear(0, 0.04, 0.136, 0.26, 0.393, 0.525, 0.641, 0.742, 0.825, 0.891, 0.941, 0.977,
+      1.001, 1.017, 1.025, 1.029, 1.029, 1.027, 1.024, 1.02, 1.016, 1.012, 1.009, 1.006, 1.004, 1.002, 1.001, 1, 1);
+
+  [data-scope="shell"][data-part="root"] {
+    --hub-sysnav-labels: always;
+    --hub-search-copy: jump;
+    --hub-context-toggle: overlay;
+    background: var(--hub-bg-window);
+  }
+
+  [data-scope="shell"][data-part="layout"][data-layout="horizon"] {
+    --_nav-w: var(--hub-layout-nav-w);
+    --_lead: calc(var(--hub-layout-gutter) + 2px + var(--hub-layout-ornament-w) + 10px);
+    --_trail: calc(var(--hub-layout-gutter) + 2px);
+    grid-template-columns: var(--_lead) var(--_nav-w) var(--hub-layout-gap) minmax(0, 1fr) 0 0 var(--_trail);
+    grid-template-rows: var(--hub-layout-switcher-extent) minmax(0, 1fr) var(--hub-layout-gutter);
+  }
+
+  [data-scope="shell"][data-part="root"][data-context="docked"]
+    > [data-part="layout"][data-layout="horizon"] {
+    grid-template-columns:
+      var(--_lead) var(--_nav-w) var(--hub-layout-gap) minmax(0, 1fr) var(--hub-layout-gap) auto
+      var(--_trail);
+  }
+
+  /* Below 900 px the nav is the shell's drawer: the stage takes its column (the ornament stays). */
+  @container hub-shell (width < 900px) {
+    [data-scope="shell"][data-part="layout"][data-layout="horizon"],
+    [data-scope="shell"][data-part="root"][data-context="docked"]
+      > [data-part="layout"][data-layout="horizon"] {
+      grid-template-columns: var(--_lead) 0 0 minmax(0, 1fr) 0 0 var(--_trail);
+    }
+  }
+
+  /* ---------------------------------------------------------------------------------------- */
+  /* The world (.world, the slots, .atmo, .limb, the glint).                                   */
+
+  [data-scope="world"][data-part="root"] {
+    overflow: hidden;
+    background: var(--horizon-world);
+  }
+
+  [data-scope="world"][data-part="slot"] {
+    overflow: hidden;
+  }
+
+  /* The destination slot waits unseen; a crossfade outside a portal fades it in. */
+  [data-scope="world"][data-part="slot"][data-world-slot="back"] {
+    opacity: 0;
+  }
+
+  /* During a crossfade the incoming slot shows its world and frost only, so the glass never doubles. */
+  [data-scope="world"][data-part="slot"][data-crossfade]
+    [data-scope="horizon-world"][data-part="pane"] {
+    visibility: hidden;
+  }
+
+  [data-scope="horizon-world"]:is([data-part="window"], [data-part="roll"]) {
+    position: absolute;
+    inset: 0;
+  }
+
+  [data-scope="horizon-world"][data-part="window"] {
+    overflow: hidden;
+  }
+
+  /* Every roll turns about the globe's pivot (W / 2, 3250). */
+  [data-scope="horizon-world"][data-part="roll"] {
+    transform-origin: 50% 3250px;
+  }
+
+  [data-scope="horizon-world"][data-part="roll"][data-ghost] {
+    opacity: 0;
+  }
+
+  /* The place: the window's width, with the world's bleed above (96) and below (64). */
+  [data-scope="horizon-world"][data-part="place"] {
+    position: absolute;
+    left: 0;
+    top: -96px;
+    width: 100%;
+    height: calc(100% + 160px);
+    max-width: none;
+  }
+
+  [data-scope="horizon-world"][data-part="atmo"] {
+    position: absolute;
+    inset: 0;
+    background: var(--horizon-atmo);
+    pointer-events: none;
+  }
+
+  [data-scope="horizon-world"][data-part="limb"] {
+    position: absolute;
+    left: 0;
+    top: 0;
+    overflow: visible;
+    pointer-events: none;
+
+    [data-part="shade-0"] {
+      stop-color: var(--horizon-earth);
+      stop-opacity: 0.52;
+    }
+
+    [data-part="shade-1"] {
+      stop-color: var(--horizon-earth);
+      stop-opacity: 0.26;
+    }
+
+    [data-part="shade-2"] {
+      stop-color: var(--horizon-earth);
+      stop-opacity: 0;
+    }
+
+    [data-part="haze"] {
+      fill: none;
+      stroke: var(--horizon-haze);
+      stroke-width: 40;
+      opacity: 0.34;
+      transform: translateY(-22px);
+    }
+
+    [data-part="air"] {
+      fill: none;
+      stroke: var(--hub-accent);
+      stroke-width: 10;
+      opacity: 0.22;
+      transform: translateY(-4px);
+    }
+
+    [data-part="glow"] {
+      fill: none;
+      stroke: var(--hub-accent);
+      stroke-width: 5;
+      opacity: 0.55;
+    }
+
+    [data-part="line"] {
+      fill: none;
+      stroke: var(--horizon-sun);
+      stroke-width: 1.25;
+      opacity: 0.92;
+    }
+  }
+
+  /* The glint: a sprite at the apex, turned about the pivot (at rest where its loop starts). */
+  [data-scope="horizon-world"][data-part="glint"] {
+    position: absolute;
+    left: calc(50% - 10px);
+    top: 40px;
+    width: 170px;
+    height: 30px;
+    transform-origin: 10px 3210px;
+    transform: rotate(-12.1245deg);
+    pointer-events: none;
+
+    svg {
+      display: block;
+      overflow: visible;
+    }
+
+    [data-part="glint-line"] {
+      fill: none;
+      stroke: var(--horizon-glint);
+      stroke-width: 1.8;
+      stroke-linecap: round;
+      opacity: 0.9;
+    }
+
+    [data-part="glint-wide"] {
+      fill: none;
+      stroke: var(--hub-accent);
+      stroke-width: 7;
+      opacity: 0.28;
+    }
+  }
+
+  /* ---------------------------------------------------------------------------------------- */
+  /* Glass (.glass): under each surface a group holding its frost and the pane (the smoked     */
+  /* tint, the panel's shadow, the specular rim and the sheen). A portal sinks the group.      */
+
+  [data-scope="horizon-world"][data-part="glass"] {
+    position: absolute;
+    transform-origin: 50% 100%;
+  }
+
+  [data-scope="horizon-world"][data-part="glass"][hidden],
+  [data-scope="horizon-world"][data-part="frost"][hidden] {
+    display: none;
+  }
+
+  [data-scope="horizon-world"][data-part="frost"] {
+    position: absolute;
+    inset: 0;
+    width: 100%;
+    height: 100%;
+    border-radius: inherit;
+  }
+
+  [data-scope="horizon-world"][data-part="frost"][data-frost="other"] {
+    opacity: 0;
+  }
+
+  [data-scope="horizon-world"][data-part="pane"] {
+    position: absolute;
+    inset: 0;
+    isolation: isolate;
+    border-radius: inherit;
+    background: var(--hub-surface-nav);
+    box-shadow: var(--hub-shadow-panel);
+  }
+
+  [data-scope="horizon-world"][data-part="pane"][data-pane="stage"] {
+    background: var(--hub-surface-reading);
+  }
+
+  [data-scope="horizon-world"][data-part="pane"][data-pane="context"] {
+    background: var(--hub-surface-aside);
+  }
+
+  [data-scope="horizon-world"][data-part="pane"][data-pane="ornament"] {
+    background: var(--horizon-glass-ornament);
+    box-shadow: var(--hub-shadow-float);
+  }
+
+  /* .glass::before: the rim, a 1 px gradient border */
+  [data-scope="horizon-world"][data-part="pane"]::before {
+    content: "";
+    position: absolute;
+    inset: 0;
+    z-index: 3;
+    padding: 1px;
+    border-radius: inherit;
+    background: var(--horizon-rim);
+    mask:
+      linear-gradient(#000 0 0) content-box,
+      linear-gradient(#000 0 0);
+    mask-composite: exclude;
+  }
+
+  /* .glass::after: the sheen */
+  [data-scope="horizon-world"][data-part="pane"]::after {
+    content: "";
+    position: absolute;
+    inset: 0;
+    border-radius: inherit;
+    background: var(--horizon-sheen);
+  }
+
+  /* The pills carry their own tint and edges (.pill-glass): their glass is frost only. */
+  [data-scope="horizon-world"][data-part="pane"][data-pane="pills"] {
+    display: none;
+  }
+
+  /* ---------------------------------------------------------------------------------------- */
+  /* The top bar (.topbar): pills over the world, where the mockup places them.                 */
+
+  [data-scope="shell"][data-part="titlebar"] {
+    display: block;
+    align-self: start;
+    height: var(--hub-layout-chrome-h);
+    padding: 0;
+    background: none;
+  }
+
+  [data-scope="shell"][data-part="brand"] {
+    position: absolute;
+    left: 18px;
+    top: 13px;
+    z-index: 2;
+    height: 32px;
+    gap: 9px;
+    padding: 0;
+    color: var(--hub-text-primary);
+    font: 700 16px/1 var(--hub-font-brand);
+    letter-spacing: 0.01em;
+    text-shadow: var(--horizon-brand-shadow);
+  }
+
+  [data-scope="wordmark"][data-part="root"] {
+    display: flex;
+    align-items: center;
+    gap: 9px;
+    font: 700 16px/1 var(--hub-font-brand);
+    letter-spacing: 0.01em;
+  }
+
+  [data-scope="wordmark"][data-part="mark"] {
+    flex: none;
+    filter: var(--horizon-brand-mark-shadow);
+
+    [data-part="globe"] {
+      fill: none;
+      stroke: var(--hub-text-primary);
+      stroke-width: 1.7;
+    }
+
+    [data-part="limb"] {
+      fill: none;
+      stroke: var(--hub-accent);
+      stroke-width: 1.7;
+      stroke-linecap: round;
+    }
+
+    [data-part="sun"] {
+      fill: var(--horizon-sun);
+    }
+  }
+
+  /* .jump: "Jump to..." 214 x 32 at (86, 13) */
+  [data-scope="search-pill"][data-part="root"] {
+    position: absolute;
+    left: 86px;
+    top: 13px;
+    z-index: 2;
+    gap: 8px;
+    width: 214px;
+    min-width: 0;
+    height: 32px;
+    padding: 0 6px 0 12px;
+    border-radius: var(--hub-radius-pill);
+    color: var(--hub-text-secondary);
+    font: 400 13px/1.35 var(--hub-font-ui);
+    background: var(--hub-surface-chrome);
+    box-shadow: var(--horizon-pill-edge);
+  }
+
+  [data-scope="search-pill"][data-part="root"]:hover {
+    background: var(--horizon-pill-hover);
+  }
+
+  [data-scope="search-pill"][data-part="icon"] svg {
+    width: 15px;
+    height: 15px;
+  }
+
+  [data-scope="search-pill"][data-part="placeholder"] {
+    color: var(--hub-text-secondary);
+    font: 400 13px/1.35 var(--hub-font-ui);
+  }
+
+  [data-scope="search-pill"][data-part="kbd"] {
+    margin-inline-start: auto;
+  }
+
+  /* "Ctrl K": the keys one Fira space apart */
+  [data-scope="search-pill"] [data-scope="kbd"][data-part="root"] {
+    display: flex;
+    align-items: center;
+    gap: 0.6em;
+    height: auto;
+    padding: 3px 6px;
+    border: 0;
+    border-radius: 7px;
+    color: var(--hub-text-secondary);
+    font: 400 10.5px/1.35 var(--hub-font-mono);
+    background: var(--horizon-kbd);
+    box-shadow: none;
+  }
+
+  [data-scope="search-pill"] [data-scope="kbd"]:is([data-part="key"], [data-part="separator"]) {
+    min-width: 0;
+    height: auto;
+    padding: 0;
+    border: 0;
+    color: inherit;
+    font: inherit;
+    background: none;
+    box-shadow: none;
+  }
+
+  [data-scope="search-pill"] [data-scope="kbd"][data-part="separator"] {
+    display: none;
+  }
+
+  /* .netpill: the status pill at the right, 152 px in */
+  [data-scope="shell"][data-part="status"] {
+    position: absolute;
+    right: 152px;
+    top: 13px;
+    z-index: 2;
+    height: 32px;
+  }
+
+  [data-scope="status-pill"]:is([data-part="root"], [data-part="sizer"]) {
+    gap: 8px;
+    height: 32px;
+    padding: 0 12px 0 11px;
+    border-radius: var(--hub-radius-pill);
+    font: 400 12px/1.35 var(--hub-font-ui);
+  }
+
+  [data-scope="status-pill"][data-part="root"] {
+    color: var(--hub-text-secondary);
+    background: var(--hub-surface-chrome);
+    box-shadow: var(--horizon-pill-edge);
+  }
+
+  [data-scope="status-pill"][data-part="root"]:hover {
+    color: var(--hub-text-primary);
+    background: var(--horizon-pill-hover);
+  }
+
+  [data-scope="status-pill"][data-part="indicator"] {
+    width: 8px;
+    height: 8px;
+  }
+
+  [data-scope="status-pill"][data-part="dot"] {
+    width: 8px;
+    height: 8px;
+    box-shadow: var(--horizon-live-halo);
+  }
+
+  /* .caption: 46 x 34 caption buttons in the top-right corner */
+  [data-scope="window-controls"][data-part="root"] {
+    position: absolute;
+    right: 0;
+    top: 0;
+    z-index: 2;
+    height: 34px;
+  }
+
+  [data-scope="window-controls"]:is([data-part="minimize"], [data-part="maximize"], [data-part="close"]) {
+    height: 34px;
+    color: var(--hub-text-secondary);
+  }
+
+  [data-scope="window-controls"]:is([data-part="minimize"], [data-part="maximize"]):hover {
+    color: var(--hub-text-primary);
+    background: var(--horizon-caption-hover);
+  }
+
+  /* ---------------------------------------------------------------------------------------- */
+  /* The arc (.ring, .beacon): the switcher spans the window; each beacon's parts are placed    */
+  /* from its pose (SpaceSwitcher's custom properties) and glide on the look's ring spring.     */
+
+  [data-scope="switcher"][data-part="root"] {
+    position: absolute;
+    left: 0;
+    top: 0;
+    z-index: 1;
+    width: 100%;
+    height: 100cqh;
+    min-width: 0;
+  }
+
+  [data-scope="switcher"][data-part="list"] {
+    position: absolute;
+    inset: 0;
+    display: block;
+    padding: 0;
+  }
+
+  /* While a portal runs, its still copy of the arc stands in for the beacons. */
+  [data-scope="switcher"][data-part="list"][data-portal-hidden] > [data-arc] {
+    visibility: hidden;
+  }
+
+  [data-scope="switcher"][data-part="entry"][data-arc] {
+    --_glide: 630ms var(--horizon-spring-ring);
+    position: absolute;
+    left: 0;
+    top: 0;
+    display: block;
+    width: 0;
+    height: 0;
+    opacity: var(--beacon-opacity);
+    transition: opacity var(--_glide);
+  }
+
+  /* A beacon beyond reach leaves the keys and presses, not the arc: it fades where it stands. */
+  [data-scope="switcher"][data-part="entry"][data-arc][data-overflow] {
+    visibility: visible;
+  }
+
+  [data-scope="switcher"][data-part="entry"][data-arc] > * {
+    position: absolute;
+    left: 0;
+    top: 0;
+    transition:
+      transform var(--_glide),
+      opacity var(--_glide);
+  }
+
+  /* The lens box: 58 px scaled to the pose's size, centred on the arc. */
+  [data-scope="switcher"][data-part="entry"][data-arc] [data-scope="switcher"][data-part="item"] {
+    --_ring: calc(1.5px / var(--hs));
+    position: absolute;
+    left: 0;
+    top: 0;
+    display: block;
+    width: 58px;
+    height: 58px;
+    padding: 0;
+    border-radius: 50%;
+    color: var(--hub-text-primary);
+    background: none;
+    box-shadow: none;
+    transform: translate(calc(var(--hx) - 29px), calc(var(--hy) - 29px)) scale(var(--hs));
+    transition: transform var(--_glide);
+    cursor: pointer;
+  }
+
+  [data-scope="switcher"][data-part="entry"][data-arc]
+    [data-scope="switcher"][data-part="item"]:is(:hover, [aria-current="page"]) {
+    background: none;
+    box-shadow: none;
+  }
+
+  [data-scope="switcher"][data-part="entry"][data-arc]
+    [data-scope="switcher"][data-part="item"]:focus-visible {
+    outline: none;
+  }
+
+  [data-scope="horizon-beacon"][data-part="lens"] {
+    position: absolute;
+    inset: 0;
+    display: grid;
+    place-items: center;
+    overflow: hidden;
+    border-radius: 50%;
+    color: var(--hub-text-primary);
+    background: var(--hub-surface-overlay-solid);
+    box-shadow:
+      0 0 0 var(--_ring)
+        color-mix(
+          in srgb,
+          var(--horizon-lens-ring-focus) calc(var(--act) * 100%),
+          var(--horizon-lens-ring)
+        ),
+      0 calc(8px / var(--hs)) calc(18px / var(--hs)) calc(-4px / var(--hs)) var(--horizon-lens-drop);
+    transition: transform 260ms var(--horizon-spring-lift);
+  }
+
+  [data-scope="horizon-beacon"][data-part="lens"]::after {
+    content: "";
+    position: absolute;
+    inset: 0;
+    border-radius: 50%;
+    background: var(--horizon-lens-gloss);
+  }
+
+  [data-scope="switcher"][data-part="item"]:hover [data-scope="horizon-beacon"][data-part="lens"] {
+    transform: scale(1.08) translateY(-1px);
+  }
+
+  [data-scope="switcher"][data-part="item"]:focus-visible
+    [data-scope="horizon-beacon"][data-part="lens"] {
+    box-shadow:
+      0 0 0 calc(2px / var(--hs)) var(--hub-focus-halo),
+      0 0 0 calc(4px / var(--hs)) var(--hub-focus-ring);
+  }
+
+  [data-scope="horizon-beacon"][data-part="picture"] {
+    position: absolute;
+    inset: 0;
+    width: 100%;
+    height: 100%;
+    object-fit: cover;
+  }
+
+  [data-scope="horizon-beacon"][data-part="code"] {
+    font: 700 13px/1 var(--hub-font-ui);
+    letter-spacing: 0.02em;
+  }
+
+  [data-scope="horizon-beacon"][data-part="lens"][data-glyph] {
+    color: var(--hub-text-secondary);
+  }
+
+  /* .sonar: one ring leaving the beacon when a message arrives in its Space */
+  [data-scope="horizon-beacon"][data-part="sonar"] {
+    position: absolute;
+    inset: 0;
+    border-radius: 50%;
+    box-shadow: 0 0 0 var(--_ring) var(--horizon-sun);
+    opacity: 0;
+    pointer-events: none;
+  }
+
+  /* .halo: 260 % of the beacon, lit by the focus */
+  [data-scope="horizon-beacon"][data-part="halo"] {
+    width: 150.8px;
+    height: 150.8px;
+    border-radius: 50%;
+    background: var(--horizon-beacon-halo);
+    opacity: calc(var(--act) * 0.9);
+    transform: translate(calc(var(--hx) - 75.4px), calc(var(--hy) - 75.4px)) scale(var(--hs));
+    pointer-events: none;
+  }
+
+  /* .orbit: the focused beacon's dashed ring and satellite, 9 px outside the lens */
+  [data-scope="horizon-beacon"][data-part="orbit"] {
+    width: 76px;
+    height: 76px;
+    opacity: var(--act);
+    transform: translate(calc(var(--hx) - 38px), calc(var(--hy) - 38px))
+      scale(calc((var(--hs) * 58 + 18) / 76));
+    pointer-events: none;
+
+    [data-part="orbit-turn"],
+    svg {
+      display: block;
+      width: 100%;
+      height: 100%;
+      overflow: visible;
+    }
+
+    [data-part="orbit-ring"] {
+      fill: none;
+      stroke: var(--hub-accent);
+      stroke-width: 1.3;
+      stroke-dasharray: 1.5 5.5;
+      stroke-linecap: round;
+    }
+
+    [data-part="orbit-sun"] {
+      fill: var(--horizon-sun);
+      filter: drop-shadow(0 0 3px var(--horizon-sun));
+    }
+  }
+
+  /* .blabel: tracked caps under the lens, larger at the focus */
+  [data-scope="horizon-beacon"][data-part="label"] {
+    padding-inline-start: 0.22em;
+    color: rgb(var(--horizon-label-ink) / calc(0.9 + var(--act) * 0.1));
+    font: 500 calc(10px + var(--act) * 2.5px) / 1.35 "Hub Bahnschrift", "Bahnschrift",
+      var(--hub-font-ui);
+    letter-spacing: 0.22em;
+    text-transform: uppercase;
+    white-space: nowrap;
+    text-shadow: var(--horizon-label-shadow);
+    opacity: var(--lab);
+    transform: translate(var(--hx), calc(var(--hy) + var(--hs) * 29px + 6px)) translateX(-50%);
+    /* A portal grows the label by scale from its top, as the mockup's larger font does */
+    transform-origin: 50% 0;
+    pointer-events: none;
+  }
+
+  [data-scope="horizon-beacon"][data-part="label"]::before {
+    content: "";
+    position: absolute;
+    inset: -7px -12px;
+    z-index: -1;
+    border-radius: 50%;
+    background: var(--horizon-label-pool);
+  }
+
+  /* .bbadge: an ember count on the lens's top-right corner */
+  [data-scope="horizon-beacon"][data-part="badge"] {
+    min-width: 18px;
+    height: 18px;
+    padding: 0 5px;
+    border-radius: 9px;
+    color: var(--hub-badge-fg);
+    font: 700 10.5px/18px var(--hub-font-ui);
+    text-align: center;
+    background: var(--hub-badge-bg);
+    box-shadow: var(--horizon-beacon-ring);
+    opacity: var(--badge);
+    transform: translate(calc(var(--hx) + var(--hs) * 29px + 6px), calc(var(--hy) - var(--hs) * 29px - 4px))
+      translateX(-100%);
+    pointer-events: none;
+  }
+
+  [data-scope="horizon-beacon"][data-part="badge"][data-kind="count"] {
+    color: var(--hub-surface-overlay-solid);
+    background: var(--hub-text-primary);
+  }
+
+  /* .bvoice: a green disc with audio lines on the lens's bottom-right corner */
+  [data-scope="horizon-beacon"][data-part="voice"] {
+    display: grid;
+    place-items: center;
+    width: 17px;
+    height: 17px;
+    border-radius: 50%;
+    color: var(--horizon-voice-ink);
+    background: var(--hub-voice-live);
+    box-shadow: var(--horizon-beacon-ring);
+    opacity: var(--badge);
+    transform: translate(
+      calc(var(--hx) + var(--hs) * 29px - 12px),
+      calc(var(--hy) + var(--hs) * 29px - 14px)
+    );
+    pointer-events: none;
+  }
+
+  [data-scope="horizon-beacon"][data-part="skeleton"] {
+    width: 58px;
+    height: 58px;
+    border-radius: 50%;
+    background: var(--hub-skeleton);
+    transform: translate(calc(var(--hx) - 29px), calc(var(--hy) - 29px)) scale(var(--hs));
+  }
+
+  [data-scope="switcher"][data-part="entry"][data-kind="error"] {
+    position: absolute;
+    left: 50%;
+    top: 64px;
+    color: var(--hub-text-primary);
+    text-shadow: var(--horizon-label-shadow);
+    transform: translateX(-50%);
+  }
+
+  /* Create, join and More: glass pills after "Jump to" (.newspace, 32 px, at x 308) */
+  [data-scope="switcher"][data-part="entry"]:is(
+      [data-kind="create"],
+      [data-kind="join"],
+      [data-kind="more"]
+    ) {
+    position: absolute;
+    left: 308px;
+    top: 13px;
+  }
+
+  [data-scope="switcher"][data-part="entry"][data-kind="join"] {
+    left: 348px;
+  }
+
+  [data-scope="switcher"][data-part="entry"][data-kind="more"] {
+    left: 388px;
+  }
+
+  /* Below 1280 px "Jump to" is its magnifier alone and the pills close up behind it. */
+  @container hub-shell (width < 1280px) {
+    [data-scope="search-pill"][data-part="root"] {
+      width: 32px;
+      padding: 0;
+      justify-content: center;
+    }
+
+    [data-scope="search-pill"]:is([data-part="placeholder"], [data-part="kbd"]) {
+      display: none;
+    }
+
+    [data-scope="switcher"][data-part="entry"]:is(
+        [data-kind="create"],
+        [data-kind="join"],
+        [data-kind="more"]
+      ) {
+      left: 126px;
+    }
+
+    [data-scope="switcher"][data-part="entry"][data-kind="join"] {
+      left: 166px;
+    }
+
+    [data-scope="switcher"][data-part="entry"][data-kind="more"] {
+      left: 206px;
+    }
+  }
+
+  /* Below 900 px the drawer's toggle leads the brand: the pills move one step along. */
+  @container hub-shell (width < 900px) {
+    [data-scope="search-pill"][data-part="root"] {
+      left: 126px;
+    }
+
+    [data-scope="switcher"][data-part="entry"]:is(
+        [data-kind="create"],
+        [data-kind="join"],
+        [data-kind="more"]
+      ) {
+      left: 166px;
+    }
+
+    [data-scope="switcher"][data-part="entry"][data-kind="join"] {
+      left: 206px;
+    }
+
+    [data-scope="switcher"][data-part="entry"][data-kind="more"] {
+      left: 246px;
+    }
+  }
+
+  [data-scope="switcher"][data-part="item"][data-pill] {
+    position: relative;
+    display: grid;
+    place-items: center;
+    min-width: 32px;
+    height: 32px;
+    padding: 0;
+    border-radius: var(--hub-radius-pill);
+    color: var(--hub-text-primary);
+    background: var(--hub-surface-chrome);
+    box-shadow: var(--horizon-pill-edge);
+  }
+
+  [data-scope="switcher"][data-part="item"][data-pill]:hover {
+    background: var(--horizon-pill-hover);
+  }
+
+  [data-scope="horizon-beacon"][data-part="more"] {
+    padding: 0 10px;
+    font: 600 12px/1 var(--hub-font-ui);
+  }
+
+  [data-scope="switcher"][data-part="item"][data-pill]
+    [data-scope="horizon-beacon"][data-part="dot"] {
+    position: absolute;
+    top: 0;
+    right: -1px;
+    width: 9px;
+    height: 9px;
+    border-radius: 50%;
+    background: var(--horizon-sun);
+    box-shadow: var(--horizon-beacon-ring), var(--horizon-pip-glow);
+  }
+
+  /* ---------------------------------------------------------------------------------------- */
+  /* The ornament (.tabbar): the system navigation as a vertical glass bar at the left edge,   */
+  /* its glass the world's pane under it; it widens to 170 with its labels on hover or focus.  */
+
+  [data-scope="sysnav"][data-part="root"] {
+    position: absolute;
+    left: calc(var(--hub-layout-gutter) + 2px);
+    top: calc(50cqh - 114px);
+    z-index: 3;
+    width: var(--hub-layout-ornament-w);
+    padding: 6px;
+    border-radius: 26px;
+  }
+
+  /* The widened plate: tint and rim only (its frost is the pane's, 52 px wide). */
+  [data-scope="sysnav"][data-part="root"]::before {
+    content: "";
+    position: absolute;
+    left: 0;
+    top: 0;
+    z-index: -1;
+    width: var(--hub-layout-ornament-w-expanded);
+    height: 100%;
+    border-radius: 26px;
+    background: var(--horizon-sheen), var(--horizon-glass-ornament);
+    box-shadow: var(--hub-shadow-float), inset 0 1px 0 var(--hub-line-strong);
+    opacity: 0;
+    transform: scaleX(calc(52 / 170));
+    transform-origin: 0 50%;
+    transition:
+      opacity 180ms linear,
+      transform 420ms var(--horizon-spring-dock);
+    pointer-events: none;
+  }
+
+  [data-scope="sysnav"][data-part="root"]:is(:hover, :focus-within)::before {
+    opacity: 1;
+    transform: scaleX(1);
+  }
+
+  [data-scope="sysnav"][data-part="list"] {
+    flex-direction: column;
+    align-items: stretch;
+    gap: 4px;
+  }
+
+  [data-scope="sysnav"][data-part="entry"][data-destination="spaces"] {
+    display: block;
+  }
+
+  [data-scope="sysnav"][data-part="item"] {
+    gap: 12px;
+    width: 40px;
+    height: 40px;
+    padding: 0 11px;
+    border-radius: 20px;
+    color: var(--hub-text-secondary);
+    white-space: nowrap;
+  }
+
+  [data-scope="sysnav"][data-part="root"]:is(:hover, :focus-within)
+    [data-scope="sysnav"][data-part="item"] {
+    width: calc(var(--hub-layout-ornament-w-expanded) - 12px);
+  }
+
+  [data-scope="sysnav"][data-part="item"]:hover {
+    color: var(--hub-text-primary);
+    background: var(--hub-surface-hover);
+  }
+
+  [data-scope="sysnav"][data-part="item"][aria-current="page"] {
+    color: var(--hub-text-primary);
+  }
+
+  [data-scope="sysnav"][data-part="indicator"] {
+    border-radius: 20px;
+    background: var(--horizon-tab-active);
+    box-shadow: var(--horizon-tab-active-edge);
+  }
+
+  [data-scope="sysnav"][data-part="icon"] {
+    flex: none;
+  }
+
+  [data-scope="sysnav"][data-part="icon"] svg {
+    width: 19px;
+    height: 19px;
+  }
+
+  [data-scope="shell"] [data-scope="sysnav"][data-part="label"] {
+    display: block;
+    flex: none;
+    font: 500 13px/1.35 var(--hub-font-ui);
+    opacity: 0;
+    transition: opacity 180ms linear;
+    pointer-events: none;
+  }
+
+  [data-scope="sysnav"][data-part="root"]:is(:hover, :focus-within)
+    [data-scope="sysnav"][data-part="label"] {
+    opacity: 1;
+    transition-delay: 80ms;
+    pointer-events: auto;
+  }
+
+  /* .tcount: an ember count on the icon's corner */
+  [data-scope="shell"] [data-scope="sysnav"][data-part="badge"] {
+    inset-block-start: 4px;
+    inset-inline-start: 23px;
+  }
+
+  [data-scope="shell"] [data-scope="sysnav"][data-part="badge"]
+    [data-scope="badge"][data-part="root"] {
+    min-inline-size: 16px;
+    block-size: 16px;
+    padding: 0 4px;
+    border-radius: 8px;
+    color: var(--hub-badge-fg);
+    font: 700 10px/16px var(--hub-font-ui);
+    background: var(--hub-badge-bg);
+    box-shadow: 0 0 0 2px var(--horizon-tab-badge-ring);
+  }
+
+  /* .tsep: the rule before Settings */
+  [data-scope="sysnav"][data-part="entry"][data-destination="settings"]::before {
+    content: "";
+    display: block;
+    height: 1px;
+    margin: 4px 8px 8px;
+    background: var(--horizon-tab-rule);
+  }
+
+  /* ---------------------------------------------------------------------------------------- */
+  /* Regions: content only, over their panes.                                                   */
+
+  [data-scope="shell"][data-part="nav"] {
+    border-radius: var(--hub-radius-panel);
+  }
+
+  [data-scope="shell"][data-part="nav-surface"] {
+    border-radius: var(--hub-radius-panel);
+    background: none;
+    box-shadow: none;
+  }
+
+  /* .sb-list: the channels fade 28 px above the footer */
+  [data-scope="shell"][data-part="nav-content"] {
+    mask-image: linear-gradient(180deg, #000 calc(100% - 28px), transparent);
+  }
+
+  /* .me and .vdock: the footer's cards 8 px in; the voice dock 8 above the identity card */
+  [data-scope="shell"][data-part="nav-footer"] {
+    gap: 8px;
+    padding: 0 8px 8px;
+  }
+
+  [data-scope="shell"][data-part="stage"] {
+    border-radius: var(--hub-radius-stage);
+    background: none;
+    box-shadow: none;
+  }
+
+  [data-scope="shell"][data-part="context"] > [data-scope="sheet"][data-part="content"] {
+    border-radius: var(--hub-radius-panel);
+    background: none;
+    box-shadow: none;
+  }
+
+  /* .me: the identity card, 60 px, radius 20 */
+  [data-scope="identity-strip"][data-part="root"] {
+    gap: 10px;
+    min-height: 60px;
+    height: 60px;
+    padding: 0 8px 0 10px;
+    border-radius: 20px;
+    background: var(--horizon-card);
+    box-shadow: var(--horizon-card-edge), var(--hub-shadow-raised);
+  }
+
+  [data-scope="identity-strip"][data-part="root"] > [data-scope="avatar"][data-part="root"] {
+    width: 36px;
+    height: 36px;
+  }
+
+  [data-scope="identity-strip"][data-part="presence"] {
+    width: 11.8px;
+    height: 11.8px;
+    margin: 0 -1px -1px 0;
+    box-shadow: 0 0 0 2.5px var(--horizon-cutout);
+  }
+
+  /* .me-text: the name over one line of the status and this device (a middle dot between) */
+  [data-scope="identity-strip"][data-part="text"] {
+    grid-template-columns: auto minmax(0, 1fr);
+    grid-template-areas:
+      "name name"
+      "secondary node";
+    align-content: center;
+    column-gap: 5px;
+  }
+
+  [data-scope="identity-strip"][data-part="name"] {
+    grid-area: name;
+    color: var(--hub-text-primary);
+    font: 600 14px/18px var(--hub-font-ui);
+  }
+
+  [data-scope="identity-strip"]:is([data-part="secondary"], [data-part="node"]) {
+    color: var(--hub-text-tertiary);
+    font: 400 12px/16px var(--hub-font-ui);
+  }
+
+  [data-scope="identity-strip"][data-part="secondary"] {
+    grid-area: secondary;
+  }
+
+  [data-scope="identity-strip"][data-part="node"] {
+    grid-area: node;
+    font: 400 10.5px/16px var(--hub-font-mono);
+  }
+
+  [data-scope="identity-strip"][data-part="node"]::before {
+    content: "\00b7";
+    margin-inline-end: 5px;
+    font: 400 12px/16px var(--hub-font-ui);
+  }
+
+  [data-scope="identity-strip"][data-part="actions"] {
+    gap: 0;
+  }
+
+  [data-scope="identity-strip"][data-part="actions"] [data-scope="icon-button"][data-part="root"] {
+    width: 32px;
+    height: 32px;
+    border-radius: 50%;
+    color: var(--hub-text-secondary);
+  }
+
+  [data-scope="identity-strip"][data-part="actions"]
+    [data-scope="icon-button"][data-part="root"] svg {
+    width: 18px;
+    height: 18px;
+  }
+
+  /* .av: the person's disc is the pack's art (art/renderAvatar.ts); the initials under it, set as the
+     mockup sets them, show only until the art arrives. */
+  [data-scope="avatar"][data-part="root"] {
+    background: none;
+    color: var(--horizon-initials);
+    font-weight: 650;
+    letter-spacing: 0.02em;
+    box-shadow: var(--horizon-avatar-edge);
+  }
+
+  [data-scope="avatar"][data-part="fallback"] {
+    background: var(--hub-surface-raised);
+  }
+
+  [data-scope="avatar"][data-part="root"][data-size="xl"] {
+    font-size: 14.4px;
+    line-height: 1.35;
+  }
+
+  [data-scope="identity-strip"][data-part="root"] > [data-scope="avatar"][data-part="root"] {
+    font-size: 12.96px;
+    line-height: 1.35;
+  }
+
+  /* ---------------------------------------------------------------------------------------- */
+  /* The Space header (.sb-head): 16 12 0 18; the name row 30 high with the screen's actions,   */
+  /* the place line 3 under it, the meta line 8 under that; the list starts 104 down.          */
+
+  /* .sb-list starts 104 px down: 16.8 under the header's 87.2. */
+  [data-scope="space-nav"][data-part="header"] {
+    position: relative;
+    display: block;
+    margin-block-end: 16.8px;
+    padding: 16px 12px 0 18px;
+  }
+
+  /* The screen's actions stand left of the Space menu, where the mockup's invite button is. */
+  [data-scope="space-nav"][data-part="header"] > [data-scope="space-nav"][data-part="actions"] {
+    position: absolute;
+    top: 16px;
+    right: 44px;
+    display: flex;
+    gap: 2px;
+    height: 30px;
+    margin: 0;
+    padding: 0;
+  }
+
+  [data-scope="space-nav"][data-part="header"] > [data-scope="space-nav"][data-part="actions"]
+    [data-scope="icon-button"][data-part="root"] {
+    width: 30px;
+    height: 30px;
+    border-radius: 50%;
+    color: var(--hub-text-secondary);
+  }
+
+  [data-scope="space-nav"][data-part="header"] > [data-scope="space-nav"][data-part="actions"] svg {
+    width: 17px;
+    height: 17px;
+  }
+
+  /* The screen's member count takes the meta line's start while the header has no counts of its own. */
+  [data-scope="space-nav"][data-part="header"] > [data-scope="space-nav"][data-part="count"] {
+    position: absolute;
+    top: 71px;
+    left: 18px;
+    margin: 0;
+    color: var(--hub-text-secondary);
+    font: 400 12px/16px var(--hub-font-ui);
+  }
+
+  [data-scope="space-nav"][data-part="header"]:has([data-scope="space-header"][data-part="members"])
+    > [data-scope="space-nav"][data-part="count"] {
+    display: none;
+  }
+
+  [data-scope="space-header"][data-part="root"] {
+    display: block;
+    min-height: 0;
+    padding: 0;
+  }
+
+  [data-scope="space-header"][data-part="row"] {
+    display: flex;
+    align-items: center;
+    gap: 2px;
+    height: 30px;
+  }
+
+  /* The Space menu ends the row (.sb-row .icon-btn.sm) */
+  [data-scope="space-header"][data-part="row"] > [data-scope="icon-button"][data-part="root"] {
+    width: 30px;
+    height: 30px;
+    padding: 0;
+    border-radius: 50%;
+    color: var(--hub-text-secondary);
+  }
+
+  /* A 26 px line leaves the accents their room: no clip box beyond it. */
+  [data-scope="space-header"][data-part="name"] {
+    flex: 1;
+    min-width: 0;
+    /* The room of one screen action (the mockup's invite button) before the menu */
+    margin: 0;
+    margin-inline-end: 32px;
+    padding: 0;
+    color: var(--hub-text-primary);
+    font: 650 20px/26px var(--hub-font-display);
+    letter-spacing: -0.012em;
+  }
+
+  [data-scope="space-header"][data-part="place"] {
+    display: flex;
+    align-items: center;
+    margin: 3px 0 0;
+    color: var(--hub-text-tertiary);
+    font: 500 10.5px/14px var(--hub-font-mono);
+    letter-spacing: 0.06em;
+    text-transform: uppercase;
+    white-space: nowrap;
+  }
+
+  [data-scope="space-header"][data-part="place"] > [data-part="sep"] {
+    white-space: pre;
+  }
+
+  [data-scope="space-header"][data-part="state"] {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    margin-inline-start: 8px;
+    color: var(--hub-text-secondary);
+  }
+
+  [data-scope="space-header"][data-part="state"][data-state="error"] {
+    color: var(--hub-warning-ink);
+  }
+
+  [data-scope="space-header"][data-part="meta"] {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    min-height: 16.2px;
+    margin-top: 8px;
+    color: var(--hub-text-secondary);
+    font: 400 12px/1.35 var(--hub-font-ui);
+  }
+
+  [data-scope="space-header"]:is([data-part="online"], [data-part="members"], [data-part="syncing"]) {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    white-space: nowrap;
+  }
+
+  [data-scope="space-header"][data-part="meta"] > [data-part="sep"] {
+    color: var(--hub-text-tertiary);
+  }
+
+  [data-scope="space-header"][data-part="dot"] {
+    width: 7px;
+    height: 7px;
+    border-radius: 50%;
+    background: var(--hub-presence-online);
+  }
+
+  /* .e2e: the shield and "E2EE" at the meta line's end */
+  [data-scope="space-header"][data-part="e2ee"] {
+    display: flex;
+    align-items: center;
+    gap: 4px;
+    margin-inline: auto 6px;
+    color: var(--hub-text-tertiary);
+    font: 400 11.5px/1.35 var(--hub-font-ui);
+  }
+
+  /* ---------------------------------------------------------------------------------------- */
+  /* The peek (.peek): the hover card steps back, the peek is the card.                        */
+
+  [data-scope="hover-card"][data-part="content"]:has(> [data-scope="space-peek"][data-part="root"]) {
+    padding: 0;
+    border: 0;
+    border-radius: 18px;
+    background: none;
+    box-shadow: none;
+  }
+
+  [data-scope="space-peek"][data-part="root"] {
+    display: block;
+    width: 236px;
+    padding: 12px;
+    border-radius: 18px;
+    background: var(--horizon-peek);
+    box-shadow: var(--hub-shadow-float), var(--horizon-peek-edge);
+  }
+
+  [data-scope="space-peek"][data-part="head"] {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+  }
+
+  [data-scope="space-peek"][data-part="lens"] {
+    position: relative;
+    flex: none;
+    width: 38px;
+    height: 38px;
+    overflow: hidden;
+    border-radius: 50%;
+    background: var(--hub-surface-overlay-solid);
+    box-shadow: var(--horizon-peek-lens-ring);
+
+    img {
+      width: 100%;
+      height: 100%;
+      object-fit: cover;
+    }
+  }
+
+  [data-scope="space-peek"][data-part="name"] {
+    margin: 0;
+    color: var(--hub-text-primary);
+    font: 500 12px/1.2 "Hub Bahnschrift", "Bahnschrift", var(--hub-font-ui);
+    letter-spacing: 0.22em;
+    text-transform: uppercase;
+  }
+
+  [data-scope="space-peek"][data-part="sub"] {
+    margin: 4px 0 0;
+    color: var(--hub-text-secondary);
+    font: 400 12px/1.35 var(--hub-font-ui);
+  }
+
+  [data-scope="space-peek"][data-part="rows"] {
+    display: grid;
+    gap: 6px;
+    margin: 10px 0 0;
+    padding: 10px 0 0;
+    border-top: 1px solid var(--hub-line-subtle);
+    list-style: none;
+  }
+
+  [data-scope="space-peek"][data-part="row"] {
+    display: flex;
+    align-items: center;
+    gap: 7px;
+    color: var(--hub-text-primary);
+    font: 400 12px/1.35 var(--hub-font-ui);
+
+    svg {
+      flex: none;
+      color: var(--hub-text-tertiary);
+    }
+  }
+
+  [data-scope="space-peek"][data-part="row"][data-tone="ember"] svg {
+    color: var(--hub-attention);
+  }
+
+  [data-scope="space-peek"][data-part="row"][data-tone="voice"] svg {
+    color: var(--hub-voice-live);
+  }
+
+  [data-scope="space-peek"][data-part="hint"] {
+    margin: 10px 0 0;
+    color: var(--hub-text-tertiary);
+    font: 500 10.5px/1 var(--hub-font-mono);
+    letter-spacing: 0.04em;
+  }
+
+  /* ---------------------------------------------------------------------------------------- */
+  /* The Network card (.sync) and its mesh.                                                     */
+
+  [data-scope="horizon-network"][data-part="root"] {
+    display: flex;
+    gap: 12px;
+    min-height: 128px;
+    padding: 14px 14px 12px;
+    border-radius: 20px;
+    background: var(--horizon-sync-bg);
+    box-shadow: var(--horizon-sync-rim);
+  }
+
+  [data-scope="horizon-network"][data-part="body"] {
+    flex: 1;
+    min-width: 0;
+  }
+
+  [data-scope="horizon-network"][data-part="title"] {
+    margin: 1px 0 6px;
+    color: var(--hub-text-primary);
+    font: 650 13px/18px var(--hub-font-ui);
+    white-space: nowrap;
+  }
+
+  [data-scope="horizon-network"][data-part="line"] {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    margin: 0;
+    color: var(--hub-text-secondary);
+    font: 400 12px/20px var(--hub-font-ui);
+    white-space: nowrap;
+
+    svg {
+      flex: none;
+      color: var(--hub-accent);
+    }
+  }
+
+  [data-scope="horizon-network"][data-part="line"][data-tone="warn"],
+  [data-scope="horizon-network"][data-part="line"][data-tone="warn"] svg {
+    color: var(--hub-warning);
+  }
+
+  [data-scope="horizon-network"][data-part="foot"] {
+    display: flex;
+    align-items: center;
+    gap: 5px;
+    margin: 8px 0 0;
+    color: var(--hub-text-tertiary);
+    font: 500 10.5px/14px var(--hub-font-mono);
+    letter-spacing: 0.02em;
+    white-space: nowrap;
+  }
+
+  [data-scope="horizon-mesh"] {
+    position: relative;
+    flex: none;
+    width: 96px;
+    height: 100px;
+    margin: -4px 0 0 -4px;
+
+    svg {
+      display: block;
+      width: 96px;
+      height: 100px;
+      overflow: visible;
+    }
+
+    [data-part="line"] {
+      fill: none;
+      stroke: var(--hub-accent);
+      stroke-opacity: 0.4;
+      stroke-width: 1;
+    }
+
+    [data-part="line"][data-path="relayed"] {
+      stroke: var(--hub-warning);
+      stroke-opacity: 0.7;
+      stroke-dasharray: 2 3;
+    }
+
+    [data-part="line"][data-path="faint"] {
+      stroke-opacity: 0.22;
+      stroke-dasharray: 1 3;
+    }
+
+    [data-part="node"] {
+      fill: var(--horizon-mesh-node);
+      stroke: var(--hub-accent);
+      stroke-width: 1.4;
+    }
+
+    [data-part="node"][data-path="relayed"] {
+      fill: var(--horizon-mesh-node-relay);
+      stroke: var(--hub-warning);
+    }
+
+    [data-part="node"][data-path="faint"] {
+      stroke-opacity: 0.4;
+    }
+
+    [data-part="hub-glow"] {
+      fill: var(--horizon-mesh-hub-glow);
+    }
+
+    [data-part="hub"] {
+      fill: var(--hub-accent);
+    }
+
+    [data-part="hub-core"] {
+      fill: var(--horizon-mesh-hub-core);
+    }
+
+    [data-part="lights"] {
+      position: absolute;
+      inset: 0;
+    }
+
+    [data-part="light"] {
+      position: absolute;
+      width: 3.6px;
+      height: 3.6px;
+      margin: -1.8px 0 0 -1.8px;
+      border-radius: 50%;
+      background: var(--horizon-sun);
+      opacity: 0;
+    }
+
+    [data-part="light"][data-path="relayed"] {
+      background: var(--hub-warning);
+    }
+  }
+
+  /* ---------------------------------------------------------------------------------------- */
+  /* The link map: the mesh grown to a column.                                                  */
+
+  [data-scope="link-map"][data-part="stage"] {
+    position: relative;
+    display: block;
+    width: 264px;
+    height: 220px;
+    margin-inline: auto;
+  }
+
+  [data-scope="link-map"][data-part="drawing"] {
+    width: 264px;
+    height: 220px;
+    overflow: visible;
+  }
+
+  [data-scope="link-map"][data-part="edge"] {
+    fill: none;
+    stroke: var(--hub-link-direct);
+    stroke-opacity: 0.4;
+    stroke-width: 1;
+  }
+
+  [data-scope="link-map"][data-part="edge"][data-path="relayed"] {
+    stroke: var(--hub-link-relay);
+    stroke-opacity: 0.7;
+    stroke-dasharray: 2 3;
+  }
+
+  [data-scope="link-map"][data-part="edge"][data-path="connecting"] {
+    stroke-opacity: 0.22;
+    stroke-dasharray: 1 3;
+  }
+
+  [data-scope="link-map"][data-part="node"] {
+    [data-part="disc"] {
+      fill: var(--horizon-mesh-node);
+      stroke: var(--hub-link-direct);
+      stroke-width: 1.4;
+    }
+
+    [data-part="glow"] {
+      fill: var(--horizon-mesh-hub-glow);
+    }
+
+    [data-part="core"] {
+      fill: var(--horizon-mesh-hub-core);
+    }
+
+    text {
+      fill: var(--hub-text-secondary);
+      font: 500 10.5px var(--hub-font-mono);
+    }
+  }
+
+  [data-scope="link-map"][data-part="node"][data-kind="self"] [data-part="disc"] {
+    fill: var(--hub-accent);
+    stroke: none;
+  }
+
+  [data-scope="link-map"][data-part="node"][data-path="relayed"] [data-part="disc"] {
+    fill: var(--horizon-mesh-node-relay);
+    stroke: var(--hub-link-relay);
+  }
+
+  [data-scope="link-map"][data-part="node"][data-path="connecting"] [data-part="disc"] {
+    stroke-opacity: 0.4;
+  }
+
+  [data-scope="link-map"][data-part="node"][data-speaking] [data-part="disc"] {
+    stroke: var(--hub-voice-speaking);
+    stroke-width: 2;
+  }
+
+  [data-scope="link-map"][data-part="node"][data-focused] text {
+    fill: var(--hub-text-primary);
+  }
+
+  [data-scope="link-map"][data-part="lights"] {
+    position: absolute;
+    inset: 0;
+
+    [data-part="light"] {
+      position: absolute;
+      width: 3.6px;
+      height: 3.6px;
+      margin: -1.8px 0 0 -1.8px;
+      border-radius: 50%;
+      background: var(--horizon-sun);
+      opacity: 0;
+    }
+
+    [data-part="light"][data-path="relayed"] {
+      background: var(--hub-link-relay);
+    }
+  }
+
+  /* ---------------------------------------------------------------------------------------- */
+  /* The voice stage floor (.floor-glow, svg.floor).                                            */
+
+  [data-scope="voice-stage-decor"][data-part="root"] {
+    position: absolute;
+    inset: 0;
+    overflow: hidden;
+    background: none;
+    pointer-events: none;
+  }
+
+  [data-scope="voice-stage-decor"][data-part="glow"] {
+    position: absolute;
+    inset: 0;
+    background: var(--horizon-floor-glow);
+  }
+
+  [data-scope="voice-stage-decor"][data-part="floor"] {
+    position: absolute;
+    left: 0;
+    top: 0;
+    width: 776px;
+    height: 700px;
+
+    [data-part="line-edge"] {
+      stop-color: var(--horizon-sun);
+      stop-opacity: 0;
+    }
+
+    [data-part="line-mid"] {
+      stop-color: var(--horizon-sun);
+      stop-opacity: 0.55;
+    }
+
+    [data-part="line"] {
+      fill: none;
+      stroke: url(#horizon-floor-line);
+      stroke-width: 1.2;
+    }
+  }
+
+  /* ---------------------------------------------------------------------------------------- */
+  /* The speaking ring: 2 px round a listed avatar; on the stage 3 px, 7 px out, with a glow    */
+  /* that breathes and a halo that widens.                                                     */
+
+  [data-scope="avatar"][data-part="ring"][data-state="on"] {
+    inset: 0;
+    border-radius: 50%;
+    box-shadow: 0 0 0 2px var(--hub-voice-speaking);
+    opacity: 1;
+  }
+
+  [data-scope="avatar"][data-part="ring"][data-state="on"]
+    > [data-scope="speaking-ring"][data-part="glow"] {
+    position: absolute;
+    inset: -5px;
+    z-index: -1;
+    border-radius: 50%;
+    background: var(--horizon-speak-glow);
+    opacity: 0.35;
+  }
+
+  [data-scope="avatar"][data-part="ring"][data-state="on"][data-stage] {
+    inset: -7px;
+    box-shadow: var(--horizon-speak-ring);
+  }
+
+  [data-scope="avatar"][data-part="ring"][data-state="on"][data-stage]
+    > [data-scope="speaking-ring"][data-part="glow"] {
+    inset: -19px;
+    background: var(--horizon-speak-stage-glow);
+    opacity: 0.55;
+  }
+
+  [data-scope="avatar"][data-part="ring"][data-state="on"][data-stage]
+    > [data-scope="speaking-ring"][data-part="halo"] {
+    position: absolute;
+    inset: 0;
+    border-radius: 50%;
+    box-shadow: var(--horizon-speak-halo);
+    opacity: 0;
+  }
+
+  [data-scope="avatar"][data-part="ring"][data-state="off"] > * {
+    display: none;
+  }
+
+  /* ---------------------------------------------------------------------------------------- */
+  /* Delivery ticks (.tick), the arrival (.arrive), the channel start, the frame.               */
+
+  /* The two strokes stacked in one 16 px box; delivered, the first stands 2 units back */
+  span[data-scope="delivery-tick"][data-part="glyph"] {
+    display: inline-grid;
+    width: 16px;
+    height: 16px;
+
+    > svg {
+      grid-area: 1 / 1;
+      width: 100%;
+      height: 100%;
+      overflow: visible;
+    }
+  }
+
+  [data-scope="delivery-tick"][data-part="glyph"][data-state="delivered"] [data-part="first"] {
+    transform: translateX(-1.33px);
+  }
+
+  [data-scope="horizon-arrival"][data-part="layer"] {
+    position: absolute;
+    inset: 0;
+    overflow: hidden;
+    border-radius: var(--horizon-radius-message);
+    pointer-events: none;
+
+    [data-part="tint"] {
+      position: absolute;
+      inset: 0;
+      background: var(--horizon-arrival-tint);
+    }
+
+    [data-part="sweep"] {
+      position: absolute;
+      left: 0;
+      top: 0;
+      width: 250%;
+      height: 100%;
+      background: var(--horizon-arrival-sweep);
+      opacity: 0;
+    }
+  }
+
+  [data-scope="channel-start"][data-part="root"] {
+    display: grid;
+    justify-items: start;
+    gap: 8px;
+  }
+
+  [data-scope="channel-start"][data-part="motif"] {
+    position: relative;
+    display: block;
+    width: 120px;
+    height: 40px;
+
+    svg {
+      position: absolute;
+      inset: 0;
+      width: 120px;
+      height: 40px;
+      overflow: visible;
+    }
+
+    [data-part="limb"] {
+      fill: none;
+      stroke: var(--horizon-sun);
+      stroke-width: 1.2;
+      opacity: 0.9;
+    }
+  }
+
+  [data-scope="channel-start"][data-part="beacon"] {
+    position: absolute;
+    left: 45px;
+    top: -4px;
+    width: 30px;
+    height: 30px;
+    overflow: hidden;
+    border-radius: 50%;
+    background: var(--hub-surface-overlay-solid);
+    box-shadow: 0 0 0 1.5px var(--horizon-lens-ring-focus), 0 0 18px var(--horizon-sun);
+
+    img {
+      width: 100%;
+      height: 100%;
+      object-fit: cover;
+    }
+  }
+
+  [data-scope="frame"][data-part="root"]:has(> [data-scope="frame"][data-part="rim"]) {
+    position: relative;
+  }
+
+  [data-scope="frame"][data-part="rim"] {
+    position: absolute;
+    inset: 0;
+    padding: 1px;
+    border-radius: inherit;
+    background: var(--horizon-rim);
+    mask:
+      linear-gradient(#000 0 0) content-box,
+      linear-gradient(#000 0 0);
+    mask-composite: exclude;
+    pointer-events: none;
+  }
+
+  [data-scope="empty-art"][data-part="image"] {
+    display: block;
+    width: 100%;
+    height: 100%;
+  }
+
+  /* ---------------------------------------------------------------------------------------- */
+  /* The Home hero and the onboarding stage.                                                    */
+
+  [data-scope="home-hero"][data-part="art"] {
+    position: relative;
+    height: 220px;
+    overflow: hidden;
+    border-radius: 26px;
+    background: var(--horizon-world);
+  }
+
+  [data-scope="home-hero"][data-part="world"] {
+    position: absolute;
+    inset: 0;
+    width: 100%;
+    height: 100%;
+  }
+
+  /* The limb's apex (y 50 in its drawing) on the band's horizon, 132 px down. */
+  [data-scope="home-hero"][data-part="horizon"] {
+    position: absolute;
+    inset: 0;
+    transform: translateY(82px);
+  }
+
+  [data-scope="home-hero"][data-part="shade"] {
+    position: absolute;
+    inset: 0;
+    background: var(--horizon-atmo);
+  }
+
+  [data-scope="home-hero"][data-part="place"] {
+    margin: 0;
+    color: var(--hub-text-secondary);
+    font: 500 10.5px/14px var(--hub-font-mono);
+    letter-spacing: 0.06em;
+    text-transform: uppercase;
+  }
+
+  [data-scope="onboarding-stage"][data-part="backdrop"] {
+    overflow: hidden;
+    background: var(--horizon-world);
+  }
+
+  [data-scope="onboarding-stage"][data-part="world"] {
+    position: absolute;
+    left: 0;
+    top: -96px;
+    width: 100%;
+    height: calc(100% + 160px);
+  }
+
+  [data-scope="onboarding-stage"][data-part="horizon"] {
+    position: absolute;
+    inset: 0;
+    transform: translateY(var(--horizon-stage-shift));
+  }
+
+  /* ---------------------------------------------------------------------------------------- */
+  /* Through a portal: the destination's window slides with the seam, its edge soft over 92 px;  */
+  /* the live arc and ornament wait unseen while their still copies move.                      */
+
+  [data-scope="horizon-world"][data-part="window"] {
+    transform-origin: 0 0;
+  }
+
+  [data-scope="horizon-world"][data-part="window"][data-edge="start"] {
+    mask-image: linear-gradient(90deg, transparent 0, #000 92px);
+  }
+
+  [data-scope="horizon-world"][data-part="window"][data-edge="end"] {
+    mask-image: linear-gradient(270deg, transparent 0, #000 92px);
+  }
+
+  [data-scope="sysnav"][data-part="root"][data-portal-hidden] {
+    visibility: hidden;
+  }
+
+  [data-scope="horizon-portal"]:is([data-part="copies"], [data-part="ring"]) {
+    width: 100vw;
+    height: 100vh;
+    pointer-events: none;
+  }
+
+  [data-scope="shell"][data-part="portal-copy"] {
+    position: absolute;
+    inset: 0;
+  }
+
+  /* A beacon's copy: the lens, badge and voice disc in one body, its origin the arc's own */
+  [data-scope="switcher"][data-part="entry"][data-arc] > [data-part="ring-body"] {
+    width: 0;
+    height: 0;
+    transform-origin: 0 0;
+
+    > * {
+      position: absolute;
+      left: 0;
+      top: 0;
+    }
+  }
+
+  /* The nav's still copy carries its header and channels; the footer stays live. */
+  [data-portal-copy="nav"] :is([data-part="nav-footer"], [data-part="nav-surface"]) {
+    visibility: hidden;
+  }
+
+  [data-portal-copy="ornament"]::before {
+    display: none;
+  }
+
+  [data-scope="horizon-portal"]:is([data-part="peer-halo"], [data-part="peer-ring"]) {
+    border-radius: 50%;
+    pointer-events: none;
+  }
+
+  [data-scope="horizon-portal"][data-part="peer-halo"] {
+    z-index: -1;
+    background: var(--horizon-beacon-halo);
+  }
+
+  [data-scope="horizon-portal"][data-part="peer-ring"] {
+    box-shadow: 0 0 0 1.5px var(--hub-accent);
+  }
+
+  [data-scope="horizon-portal"][data-part="switch-accent"] {
+    position: fixed;
+    inset: 0;
+    overflow: hidden;
+    pointer-events: none;
+
+    [data-part="seam"] {
+      position: absolute;
+      left: 0;
+      top: 0;
+      width: 0;
+      height: 100%;
+      mix-blend-mode: screen;
+    }
+
+    [data-part="beam"] {
+      position: absolute;
+      left: -170px;
+      top: 0;
+      width: 340px;
+      height: 100%;
+      background: var(--horizon-seam-beam);
+      mask-image: var(--horizon-seam-beam-mask);
+    }
+
+    [data-part="core"] {
+      position: absolute;
+      left: -1px;
+      top: 0;
+      width: 2px;
+      height: 100%;
+      background: var(--horizon-seam-core);
+      box-shadow: var(--horizon-seam-core-glow);
+    }
+  }
+
+  /* ---------------------------------------------------------------------------------------- */
+  /* The portal's layers (portal/spacePortal.ts): the seam of light (the one screen layer) and  */
+  /* the title card; the arc's and the content's still copies take the live parts' styles.     */
+
+  [data-scope="horizon-portal"][data-part="seam"] {
+    width: 100vw;
+    height: 100vh;
+    overflow: hidden;
+    mix-blend-mode: screen;
+    pointer-events: none;
+
+    [data-part] {
+      position: absolute;
+      left: 0;
+      top: 0;
+    }
+
+    [data-part="beam"] {
+      left: -170px;
+      top: -40px;
+      width: 340px;
+      height: 1000px;
+      transform-origin: 170px 96px;
+      background: var(--horizon-seam-beam);
+      mask-image: var(--horizon-seam-beam-mask);
+    }
+
+    [data-part="core"] {
+      left: -1px;
+      width: 2px;
+      height: 100vh;
+      transform-origin: 0 0;
+      background: var(--horizon-seam-core);
+      box-shadow: var(--horizon-seam-core-glow);
+    }
+
+    [data-part="flare"] {
+      left: -130px;
+      top: -130px;
+      width: 260px;
+      height: 260px;
+      border-radius: 50%;
+      background: var(--horizon-seam-flare);
+    }
+
+    [data-part="streak"] {
+      left: -520px;
+      top: -6px;
+      width: 1040px;
+      height: 12px;
+      border-radius: 50%;
+      background: var(--horizon-seam-streak);
+    }
+
+    [data-part="rays"] {
+      left: -300px;
+      top: -300px;
+      width: 600px;
+      height: 600px;
+      opacity: 0.5;
+      background: var(--horizon-seam-rays);
+      mask-image: var(--horizon-seam-rays-mask);
+    }
+
+    [data-part="sparks"] {
+      left: -60px;
+      top: 80px;
+      width: 120px;
+      height: 700px;
+      opacity: 0.9;
+      background: var(--horizon-seam-sparks);
+      mask-image: var(--horizon-seam-sparks-mask);
+    }
+  }
+
+  [data-scope="horizon-portal"][data-part="title"] {
+    width: 776px;
+    color: var(--hub-text-primary);
+    font: 400 14px/1.35 var(--hub-font-ui);
+    text-align: center;
+    pointer-events: none;
+
+    [data-part="veil"] {
+      position: absolute;
+      left: 50%;
+      top: 50%;
+      z-index: -1;
+      width: 900px;
+      height: 360px;
+      margin: -180px 0 0 -450px;
+      background: var(--horizon-title-veil);
+    }
+
+    [data-part="kicker"] {
+      display: inline-flex;
+      align-items: center;
+      gap: 12px;
+      color: var(--hub-text-secondary);
+      font: 500 11px/1 var(--hub-font-mono);
+      letter-spacing: 0.26em;
+      text-transform: uppercase;
+      text-shadow: var(--horizon-title-shadow);
+    }
+
+    [data-part="arrow"] {
+      color: var(--horizon-sun);
+    }
+
+    [data-part="name"] {
+      margin-top: 16px;
+      padding-inline-start: 0.3em;
+      color: var(--horizon-title-name);
+      font: var(--hub-type-display);
+      font-stretch: var(--hub-type-display-stretch);
+      letter-spacing: var(--hub-type-display-tracking);
+      text-transform: var(--hub-type-display-case);
+      text-shadow: var(--horizon-title-glow);
+      white-space: nowrap;
+    }
+
+    [data-part="name"] > span {
+      display: inline-block;
+    }
+
+    [data-part="name"][data-length="long"] {
+      font-size: 48px;
+    }
+
+    [data-part="name"][data-length="longer"] {
+      font-size: 34px;
+    }
+
+    [data-part="facts"] {
+      margin-top: 16px;
+      color: var(--hub-text-primary);
+      font: 400 12.5px/1 var(--hub-font-mono);
+      letter-spacing: 0.14em;
+      font-variant-numeric: tabular-nums;
+      text-shadow: var(--horizon-title-shadow);
+    }
+  }
+}
+
+/* ------------------------------------------------------------------------------------------ */
+/* Materials: tinted glass has no frost (the tint thickens); solid glass is opaque.             */
+
+:root[data-hub-material="tinted"].hub-exp-horizon [data-scope="horizon-world"][data-part="pane"] {
+  background: var(--hub-surface-overlay);
+}
+
+:root[data-hub-material="solid"].hub-exp-horizon {
+  [data-scope="horizon-world"][data-part="pane"] {
+    background: var(--hub-surface-nav-solid);
+  }
+
+  [data-scope="horizon-world"][data-part="pane"][data-pane="stage"] {
+    background: var(--hub-surface-reading-solid);
+  }
+
+  [data-scope="horizon-world"][data-part="pane"][data-pane="context"] {
+    background: var(--hub-surface-aside-solid);
+  }
+
+  :is(
+      [data-scope="search-pill"][data-part="root"],
+      [data-scope="status-pill"][data-part="root"],
+      [data-scope="switcher"][data-part="item"][data-pill]
+    ),
+  [data-scope="sysnav"][data-part="root"]::before {
+    background: var(--hub-surface-chrome-solid);
+  }
+}
+
+/* Reduced motion: beacons and the ornament move at once; functional state still shows. */
+:root[data-hub-motion="reduced"].hub-exp-horizon {
+  [data-scope="switcher"][data-part="entry"][data-arc],
+  [data-scope="switcher"][data-part="entry"][data-arc] > *,
+  [data-scope="switcher"][data-part="entry"][data-arc] [data-scope="switcher"][data-part="item"],
+  [data-scope="horizon-beacon"][data-part="lens"],
+  [data-scope="sysnav"][data-part="root"]::before,
+  [data-scope="sysnav"][data-part="label"] {
+    transition-duration: 1ms;
+  }
+}
+
+/* Forced colours: the world and its glass go; every surface takes the system's colours. */
+@media (forced-colors: active) {
+  .hub-exp-horizon {
+    [data-scope="world"][data-part="root"] {
+      display: none;
+    }
+
+    :is(
+        [data-scope="shell"]:is([data-part="nav"], [data-part="stage"]),
+        [data-scope="shell"][data-part="context"] > [data-scope="sheet"][data-part="content"],
+        [data-scope="sysnav"][data-part="root"],
+        [data-scope="search-pill"][data-part="root"],
+        [data-scope="status-pill"][data-part="root"],
+        [data-scope="switcher"][data-part="item"][data-pill],
+        [data-scope="space-peek"][data-part="root"],
+        [data-scope="horizon-network"][data-part="root"]
+      ) {
+      border: 1px solid CanvasText;
+      background: Canvas;
+    }
+
+    [data-scope="horizon-beacon"][data-part="lens"] {
+      border: 1px solid CanvasText;
+    }
+
+    [data-scope="horizon-beacon"]:is([data-part="halo"], [data-part="orbit"]),
+    [data-scope="horizon-beacon"][data-part="label"]::before,
+    [data-scope="sysnav"][data-part="root"]::before {
+      display: none;
+    }
+  }
+}
