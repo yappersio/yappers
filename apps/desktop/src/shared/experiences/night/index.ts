@@ -1,31 +1,42 @@
-// Night Transit pack manifest (design-system 2.6 and 4.2). Scaffolded with the
-// default kits and the motion profile of design-system 3.7; the pack
-// replaces the defaults with its own palettes, art, decor and portals.
+// Night Transit pack manifest (design-system 2.6 and 4.2; the concept mockup
+// docs/design/mockups/night/index.html). The manifest is small and eager;
+// the art, decor and portal kits load lazily as chunks of their own.
 
-import { PreviewArt } from "../../theme/decor-defaults/PreviewArt";
-import {
-  DEFAULT_PACK_PALETTE,
-  defaultArtKit,
-  defaultDecorKit,
-  defaultPortalKit,
-  definePack,
-} from "../../theme/themePack";
+import { definePack, type ArtKit, type PortalKit } from "../../theme/themePack";
+import { NIGHT_MOTION } from "./motionProfile";
+import { NIGHT_PALETTE } from "./palettes";
+import { PreviewArt } from "./PreviewArt";
+
+async function art(): Promise<ArtKit> {
+  const [{ renderPlace }, { renderThumb }, { renderAvatar }, { renderEmpty }] = await Promise.all([
+    import("./art/renderPlace"),
+    import("./art/renderThumb"),
+    import("./art/renderAvatar"),
+    import("./art/renderEmpty"),
+  ]);
+  return { renderPlace, renderThumb, renderAvatar, renderEmpty };
+}
+
+async function portals(): Promise<PortalKit> {
+  const [{ spacePortal }, { quickPortal }, { handoff }, { peerAccent }, { switchAccent }] = await Promise.all([
+    import("./portal/spacePortal"),
+    import("./portal/quickPortal"),
+    import("./portal/handoff"),
+    import("./portal/peerAccent"),
+    import("./portal/switchAccent"),
+  ]);
+  return { spacePortal, quickPortal, handoff, peerAccent, switchAccent };
+}
 
 export const nightPack = definePack({
   id: "night",
   looks: ["night-dark"] as const,
-  palettes: { "night-dark": DEFAULT_PACK_PALETTE },
-  motion: {
-    springs: {
-      snappy: { stiffness: 520, damping: 24, mass: 1 },
-      standard: { stiffness: 520, damping: 24, mass: 1 },
-      gentle: { stiffness: 380, damping: 36, mass: 1 },
-    },
-    quantize: null,
-    press: { scale: 1, shift: 0 },
-  },
-  art: defaultArtKit,
-  decor: defaultDecorKit,
-  portals: defaultPortalKit,
+  palettes: { "night-dark": NIGHT_PALETTE },
+  motion: NIGHT_MOTION,
+  art,
+  decor: () => import("./decor").then((module) => module.nightDecor),
+  portals,
   previewArt: PreviewArt,
+  // The mockup keeps the Space's own column (the Peers panel) beside a voice channel's stage.
+  voiceContext: "space",
 });

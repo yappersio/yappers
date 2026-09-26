@@ -1,0 +1,354 @@
+// Night Transit world (design-system 4.2 Backdrop; the mockup's `#worlds`):
+// the current place graded to blue hour, full bleed behind the panels, with
+// its drift (48 s), aircraft beacons and light trails as ambient loops
+// (5.4), the baked smoked glass under the three panels (T2: a blurred,
+// saturated 1/8 copy of the world, drifting with it, clipped to the panels'
+// union), and a static vignette and top band.
+//
+// The two world slots: the front slot shows the place. While a portal runs a
+// new place goes to the back slot (the ring flight builds it there itself;
+// any other director gets it from here) and the engine swaps the slots at
+// Settle, after which the front view is adopted, never rebuilt. Outside a
+// portal (a route without one, portals off, a settled resize) the new picture
+// is built in the back slot, fades in once it shows, and the slots swap. Only
+// the view a swap retired is cleared. Every picture bakes at idle
+// (portal/layers.ts); the world is keyed by the settled window size.
+//
+// `NightPlace` is a place in a box of its own (portholes, the station sign,
+// the voice stage, the peek, the hero), cropped to the box and rebuilt only
+// once a new box size settles.
+
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type RefObject } from "react";
+import { useStore } from "zustand";
+
+import type { PlaceRef } from "../../../../state/appearance/spaceArtStore";
+import { appliedAppearanceStore } from "../../../theme/applyAppearance";
+import type { WorldBackdropProps } from "../../../theme/decorSlots";
+import type { WorldHandle } from "../../../theme/themePack";
+import { ambientMode, registerAmbientLoop, type AmbientMode } from "../../../ui/motion/ambientPolicy";
+import { portalStore } from "../../../ui/portal/portalStore";
+import { textures } from "../../../ui/portal/textureCache";
+import { windowSizeStore } from "../../../ui/portal/worldBakeQueue";
+import { createWorldHandle } from "../../../ui/portal/worldSlots";
+import { framingOf, type FramingUse } from "../art/renderPlace";
+import {
+  bakePortalAtIdle,
+  buildPlace,
+  clearPlace,
+  placeLoops,
+  placeTextureKey,
+  placeViewIn,
+  rootZoom,
+  worldFadeAnimation,
+  type PlaceRequest,
+  type PlaceView,
+} from "../portal/layers";
+
+interface LoopModes {
+  drift: AmbientMode;
+  beacon: AmbientMode;
+  transient: AmbientMode;
+}
+
+/** The ambient modes of the world's three loop kinds under the appearance settings. */
+function useLoopModes(): LoopModes {
+  const ambient = useStore(appliedAppearanceStore, (state) => state.effective.ambient);
+  const reducedMotion = useStore(appliedAppearanceStore, (state) => state.effective.motion === "reduced");
+  const drift = ambientMode("drift", { ambient, reducedMotion });
+  const beacon = ambientMode("beacon", { ambient, reducedMotion });
+  const transient = ambientMode("transient", { ambient, reducedMotion });
+  return useMemo(() => ({ drift, beacon, transient }), [drift, beacon, transient]);
+}
+
+/** Runs a view's loops under the ambient policy until the view or the modes change. */
+function runLoops(view: PlaceView, modes: LoopModes): () => void {
+  const animations = placeLoops(view, modes);
+  if (animations.length === 0) return () => undefined;
+  const unregister = registerAmbientLoop({
+    setPaused(paused) {
+      for (const animation of animations) {
+        if (paused) animation.pause();
+        else animation.play();
+      }
+    },
+  });
+  return () => {
+    unregister();
+    for (const animation of animations) animation.cancel();
+  };
+}
+
+/** The world picture of `place` for the settled window, in zoomed CSS px as a portal's viewport is. */
+export function worldRequest(place: PlaceRef, dpr: number): PlaceRequest {
+  const size = windowSizeStore.getSnapshot();
+  const zoom = rootZoom();
+  return {
+    place,
+    kind: "world",
+    w: size.width / zoom,
+    h: size.height / zoom,
+    dpr,
+    framing: framingOf(place, "world"),
+    lite: false,
+  };
+}
+
+/** The panels the glass shows through: the rail and the peers column (soft), the stage (deep). */
+const GLASS_PANELS = {
+  soft: [
+    '[data-scope="shell"][data-part="nav"]',
+    '[data-scope="shell"][data-part="context"] > [data-scope="sheet"][data-part="content"]',
+  ],
+  deep: ['[data-scope="shell"][data-part="stage"]'],
+} as const;
+
+/** A rounded rectangle as path commands. */
+function roundedPath(x: number, y: number, w: number, h: number, radius: number): string {
+  const r = Math.max(0, Math.min(radius, w / 2, h / 2));
+  const f = (value: number) => Math.round(value * 100) / 100;
+  return (
+    `M${f(x + r)} ${f(y)}H${f(x + w - r)}A${f(r)} ${f(r)} 0 0 1 ${f(x + w)} ${f(y + r)}` +
+    `V${f(y + h - r)}A${f(r)} ${f(r)} 0 0 1 ${f(x + w - r)} ${f(y + h)}H${f(x + r)}` +
+    `A${f(r)} ${f(r)} 0 0 1 ${f(x)} ${f(y + h - r)}V${f(y + r)}A${f(r)} ${f(r)} 0 0 1 ${f(x + r)} ${f(y)}Z`
+  );
+}
+
+/**
+ * Clips the glass to the panels: measured when a panel's or the world's size
+ * changes and when the route changes or a portal settles, written once as two
+ * variables on the world root (the skin's glass wrappers read them).
+ */
+function useGlassClip(root: RefObject<HTMLDivElement | null>, route: string, idle: boolean): void {
+  useEffect(() => {
+    const element = root.current;
+    const shell = element?.closest('[data-scope="shell"][data-part="layout"]') ?? null;
+    if (element === null || shell === null || !idle) return undefined;
+    const panels = {
+      soft: GLASS_PANELS.soft.flatMap((selector) => [...shell.querySelectorAll<HTMLElement>(selector)]),
+      deep: GLASS_PANELS.deep.flatMap((selector) => [...shell.querySelectorAll<HTMLElement>(selector)]),
+    };
+    const measure = () => {
+      const box = element.getBoundingClientRect();
+      const scale = box.width === 0 ? 1 : element.offsetWidth / box.width;
+      for (const depth of ["soft", "deep"] as const) {
+        const path = panels[depth]
+          .filter((panel) => panel.isConnected && panel.offsetWidth > 0)
+          .map((panel) => {
+            const rect = panel.getBoundingClientRect();
+            const radius = Number.parseFloat(getComputedStyle(panel).borderTopLeftRadius) || 0;
+            return roundedPath(
+              (rect.left - box.left) * scale,
+              (rect.top - box.top) * scale,
+              rect.width * scale,
+              rect.height * scale,
+              radius,
+            );
+          })
+          .join("");
+        element.style.setProperty(`--night-glass-clip-${depth}`, path === "" ? "inset(100%)" : `path("${path}")`);
+      }
+    };
+    measure();
+    const observer = new ResizeObserver(measure);
+    observer.observe(element);
+    for (const panel of [...panels.soft, ...panels.deep]) observer.observe(panel);
+    return () => observer.disconnect();
+  }, [root, route, idle]);
+}
+
+export function WorldBackdrop({ place, route, handleRef }: WorldBackdropProps) {
+  const root = useRef<HTMLDivElement>(null);
+  const slotA = useRef<HTMLDivElement>(null);
+  const slotB = useRef<HTMLDivElement>(null);
+  const handle = useRef<WorldHandle | null>(null);
+  /** The view the last swap sent to the back slot: the only back-slot view this component clears. */
+  const retired = useRef<PlaceView | null>(null);
+  const dpr = useStore(appliedAppearanceStore, (state) => state.effective.dpr);
+  const running = useStore(portalStore, (state) => state.phase !== "idle");
+  const size = useSyncExternalStore(windowSizeStore.subscribe, windowSizeStore.getSnapshot, windowSizeStore.getSnapshot);
+  const modes = useLoopModes();
+  /** Bumped at every swap, so the front view is adopted even between chained portals (PN-C-20). */
+  const [swaps, setSwaps] = useState(0);
+  const [front, setFront] = useState<PlaceView | null>(null);
+
+  useLayoutEffect(() => {
+    if (slotA.current === null || slotB.current === null) return undefined;
+    const slots = createWorldHandle([slotA.current, slotB.current], {
+      bitmap: () => {
+        const view = placeViewIn(slots.slotA());
+        return view === null ? null : textures.get(view.key);
+      },
+    });
+    const world: WorldHandle = {
+      ...slots,
+      swap() {
+        retired.current = placeViewIn(slots.slotA());
+        slots.swap();
+        setSwaps((count) => count + 1);
+      },
+    };
+    handle.current = world;
+    handleRef(world);
+    return () => {
+      handle.current = null;
+      handleRef(null);
+    };
+  }, [handleRef]);
+
+  // Bring the slots to the place: adopt, build in place, hand to a running portal, or crossfade.
+  useEffect(() => {
+    const world = handle.current;
+    if (world === null || size.width === 0) return undefined;
+    const request = worldRequest(place, dpr);
+    const key = placeTextureKey(request);
+    const back = world.slotB();
+    const waiting = placeViewIn(back);
+    if (!running && waiting !== null && waiting === retired.current) {
+      clearPlace(back);
+      retired.current = null;
+    }
+    const shown = placeViewIn(world.slotA());
+    if (shown !== null && shown.key === key) {
+      setFront(shown);
+      return undefined;
+    }
+    if (shown === null) {
+      setFront(buildPlace(world.slotA(), request, { soon: true }));
+      return undefined;
+    }
+    const held = placeViewIn(back);
+    if (running) {
+      // The ring flight builds its destination itself; any other director gets it here.
+      if (held === null || held.key !== key) buildPlace(back, request, { soon: true });
+      return undefined;
+    }
+    const incoming = held !== null && held.key === key ? held : buildPlace(back, request, { soon: true });
+    let fade: Animation | null = null;
+    let cancelled = false;
+    void incoming.ready.then((painted) => {
+      if (cancelled || !painted || placeViewIn(back) !== incoming) return;
+      const animation = worldFadeAnimation(back);
+      fade = animation;
+      void animation.finished.then(
+        () => {
+          if (cancelled) return;
+          world.swap();
+          animation.cancel();
+        },
+        () => undefined,
+      );
+    });
+    return () => {
+      cancelled = true;
+      fade?.cancel();
+    };
+  }, [dpr, place, running, size, swaps]);
+
+  // The portal's textures bake at idle once the world shows, so a first travel never waits for them.
+  useEffect(() => {
+    if (front === null) return undefined;
+    let current = true;
+    void front.ready.then((painted) => {
+      if (current && painted) bakePortalAtIdle();
+    });
+    return () => {
+      current = false;
+    };
+  }, [front]);
+
+  // The ambient policy pauses these in place through a portal (the city holds its drifted pose).
+  useEffect(() => {
+    if (front === null) return undefined;
+    return runLoops(front, modes);
+  }, [front, modes]);
+
+  useGlassClip(root, route, !running);
+
+  return (
+    <div ref={root} data-scope="world" data-part="root" data-route={route} data-decor="" aria-hidden="true">
+      <div ref={slotA} data-scope="world" data-part="slot" />
+      <div ref={slotB} data-scope="world" data-part="slot" />
+      <div data-scope="world" data-part="vignette" />
+    </div>
+  );
+}
+
+/** A box resize is taken once it has settled this long (the window's settle, 5.3.4). */
+const BOX_SETTLE_MS = 150;
+
+/** A box's CSS size: the first measure at once, later ones once they settle; null before the first. */
+function useSettledBoxSize(ref: RefObject<HTMLElement | null>): { width: number; height: number } | null {
+  const [size, setSize] = useState<{ width: number; height: number } | null>(null);
+  useLayoutEffect(() => {
+    const element = ref.current;
+    if (element === null) return undefined;
+    let timer = 0;
+    const take = () => {
+      const width = element.clientWidth;
+      const height = element.clientHeight;
+      setSize((current) =>
+        current !== null && current.width === width && current.height === height ? current : { width, height },
+      );
+    };
+    take();
+    const observer = new ResizeObserver(() => {
+      window.clearTimeout(timer);
+      timer = window.setTimeout(take, BOX_SETTLE_MS);
+    });
+    observer.observe(element);
+    return () => {
+      window.clearTimeout(timer);
+      observer.disconnect();
+    };
+  }, [ref]);
+  return size;
+}
+
+/**
+ * The place in a box of its own, framed on the mockup's focus for `use` and
+ * cropped to the box. `live` runs the place's beacons, `trails` its light
+ * trails too (the onboarding stage); a box never drifts. While a portal
+ * flies a box's loops rest (a box mounted under the flight starts them at
+ * Settle, when its panel shows).
+ */
+export function NightPlace({
+  place,
+  use,
+  lite = false,
+  live = false,
+  trails = false,
+}: {
+  place: PlaceRef;
+  use: FramingUse;
+  lite?: boolean;
+  live?: boolean;
+  trails?: boolean;
+}) {
+  const box = useRef<HTMLDivElement>(null);
+  const dpr = useStore(appliedAppearanceStore, (state) => state.effective.dpr);
+  const size = useSettledBoxSize(box);
+  const modes = useLoopModes();
+  const flying = useStore(portalStore, (state) => state.phase !== "idle" && state.phase !== "preparing");
+  const [view, setView] = useState<PlaceView | null>(null);
+  useLayoutEffect(() => {
+    const element = box.current;
+    if (element === null || size === null || size.width === 0 || size.height === 0) return;
+    const request: PlaceRequest = {
+      place,
+      kind: "box",
+      w: size.width,
+      h: size.height,
+      dpr,
+      framing: framingOf(place, use),
+      lite,
+    };
+    const shown = placeViewIn(element);
+    const next = shown !== null && shown.key === placeTextureKey(request) ? shown : buildPlace(element, request);
+    setView((current) => (current === next ? current : next));
+  }, [dpr, lite, place, size, use]);
+  useEffect(() => {
+    if (view === null || !live || flying) return undefined;
+    return runLoops(view, { drift: "static", beacon: modes.beacon, transient: trails ? modes.transient : "hidden" });
+  }, [flying, live, modes, trails, view]);
+  return <div ref={box} data-scope="night-place" data-part="box" data-use={use} aria-hidden="true" />;
+}
