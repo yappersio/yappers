@@ -88,7 +88,7 @@ export function LinkMap({ nodes, edges, focusId, layout = "centre" }: DecorSlotP
     if (!edge.live) continue;
     const from = point(placed, edge.to === self?.id ? edge.from : edge.to);
     const to = point(placed, edge.to === self?.id ? edge.to : edge.from);
-    if (from !== null && to !== null) lights.push({ key: `${edge.from}-${edge.to}`, from, to, path: edge.path });
+    if (from !== null && to !== null) lights.push({ key: `${edge.from}-${edge.to}`, from, to, path: edge.path ?? "unknown" });
   }
   return (
     <figure data-scope="link-map" data-part="root">
@@ -103,7 +103,7 @@ export function LinkMap({ nodes, edges, focusId, layout = "centre" }: DecorSlotP
                 key={`${edge.from}-${edge.to}`}
                 data-scope="link-map"
                 data-part="edge"
-                data-path={edge.path}
+                data-path={edge.path ?? "unknown"}
                 d={`M${f1(from.x)} ${f1(from.y)} L${f1(to.x)} ${f1(to.y)}`}
               />
             );
