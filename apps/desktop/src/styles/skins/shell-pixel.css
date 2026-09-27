@@ -1757,6 +1757,13 @@
   letter-spacing: -0.01em;
   white-space: nowrap;
   text-overflow: ellipsis;
+  /* 32/28 is just under 1.15: this display font's line box can still clip a
+     Turkish capital's dot (I) or cedilla (C, S). Widen the clip box instead
+     of the line box (matching negative margin-block keeps the portal name's
+     layout unchanged), the same trick as [data-truncate] in
+     styles/base/type.css. */
+  padding-block: 0.14em;
+  margin-block: -0.14em;
 }
 
 /* The meter (`.prog`): 16 segments of 8 px, one pixel unit apart; the fill, one unit wider than the

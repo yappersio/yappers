@@ -29,7 +29,7 @@ export const scopedSpacesMessages: MessageCatalog["scopedSpaces"] = {
 
   sidebarLoading: "Kanallar yükleniyor…",
   sidebarErrorTitle: "Kanallar kullanılamıyor",
-  sidebarEmpty: "Henüz kanal yok.",
+  sidebarEmpty: "Başlamak için bir metin ya da ses kanalı oluştur.",
   uncategorisedChannels: "Kanallar",
   selectChannelPrompt: "Mesajlarını görmek için bir kanal seç.",
 

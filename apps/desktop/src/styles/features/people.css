@@ -71,9 +71,29 @@
   background: var(--hub-surface-raised);
 }
 
+/* The QR button's Turkish label ("Arkadaş daveti QR kodunu göster") is wider
+   than this card. A button's label-stack sizes itself to its own content and
+   centres it (6.7's crossfade centring, for when idle/busy/done labels swap),
+   so with the button's usual single-line `white-space: nowrap` the oversized,
+   centred label overlapped the icon on one side and ran past the card's edge
+   on the other (MC2 finding 2). Wrapping it instead keeps it inside the icon's
+   gap and the card, like any other multi-line button label. */
+[data-scope="people-nav"][data-part="invite"] [data-scope="button"][data-part="root"] {
+  white-space: normal;
+}
+
 /* ------------------------------------------------------------------------------------------ */
 /* Stage: the collection title, search, and the collection's or search's rows                  */
 
+/* At narrow widths the search field (min 22rem) wraps below the title
+   (design-system's row, not this file's choice to remove): that leaves the
+   title alone on the header's first line, whose height then equals the
+   title's own line box, with none of the top gap `align-items: center`
+   otherwise gives it against the pack's min-height. Relay's page-title
+   (33px/0.95) then has its cap-height clipped by the stage's own `overflow:
+   hidden`, and Night's (30px/1) sits flush against the panel's top edge (MC2
+   finding 2). A fixed block padding keeps both routes' spacing, wrapped or
+   not, like the stage headers that never wrap their own title. */
 [data-scope="people-stage"][data-part="header"] {
   display: flex;
   flex-wrap: wrap;
@@ -81,6 +101,7 @@
   justify-content: space-between;
   gap: var(--hub-space-3);
   min-width: 0;
+  padding-block: var(--hub-space-3);
 }
 
 [data-scope="people-stage"][data-part="title"] {

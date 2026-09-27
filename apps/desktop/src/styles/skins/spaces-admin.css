@@ -659,6 +659,11 @@
     gap: 0 10px;
   }
 
+  /* "SPACE // <name>" (ScopedMemberPanel's SpaceKicker): <name> is the Space's
+     own name. Below 1.15, this row's line box can clip a Turkish capital's
+     dot (I) or cedilla (C, S) on the name span; padding-block widens the
+     row's own clip box instead, with a cancelling negative margin-block so
+     the header's layout is unchanged (the [data-truncate] trick, styles/base/type.css). */
   [data-scope="space-members"][data-part="kicker"] {
     display: flex;
     grid-column: 1;
@@ -670,6 +675,8 @@
     letter-spacing: 0.12em;
     text-transform: uppercase;
     white-space: nowrap;
+    padding-block: 0.14em;
+    margin-block: -0.14em;
   }
 
   [data-scope="space-members"][data-part="title"] {

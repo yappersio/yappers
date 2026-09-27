@@ -104,7 +104,7 @@ export function SpaceHeader({ space, place, status, facts, onRetry, menu }: Spac
           )}
         </div>
         <div data-scope="space-header" data-part="bottom">
-          <h2 data-scope="space-header" data-part="name" data-type="space-title" lang={lang}>
+          <h2 data-scope="space-header" data-part="name" data-type="space-title" data-truncate="" lang={lang}>
             {space.name}
           </h2>
           <span data-scope="space-header" data-part="meta" data-numeric="">

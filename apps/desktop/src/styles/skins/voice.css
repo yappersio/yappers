@@ -866,6 +866,12 @@
   text-shadow: var(--night-now-value-glow);
   text-transform: uppercase;
   white-space: nowrap;
+  /* The speaking person's own name, at line-height 1: widen the clip box
+     instead of the line box so a Turkish capital's dot (I) or cedilla (C, S)
+     is never cut (the [data-truncate] trick, styles/base/type.css); the
+     negative margin-block cancels it so the "now speaking" row is unchanged. */
+  padding-block: 0.14em;
+  margin-block: -0.14em;
 }
 
 .hub-exp-night [data-scope="voice-stage"][data-part="live"] [data-scope="voice-clock"] {

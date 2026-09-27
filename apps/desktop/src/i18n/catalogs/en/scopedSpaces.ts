@@ -51,7 +51,7 @@ export const scopedSpacesMessages = {
 
   sidebarLoading: "Loading channels…",
   sidebarErrorTitle: "Channels unavailable",
-  sidebarEmpty: "No channels yet.",
+  sidebarEmpty: "Create a text or voice channel to start.",
   uncategorisedChannels: "Channels",
   selectChannelPrompt: "Select a channel to see its messages.",
 

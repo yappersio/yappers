@@ -979,8 +979,15 @@
   padding: var(--hub-space-2);
 }
 
-/* The notice slot (8.1): no box until the route declares notices, then one
- * reserved line whatever it holds, so a notice never pushes the content. */
+/* The notice slot (8.1): no box until the route declares notices, then at
+ * least one reserved line's height before a notice appears, so a short
+ * one-line notice (the common case: a title and an inline action) never
+ * pushes the content. A floor, not a cap: the friend-request outcome's title
+ * and detail sentence together need more than one line, and a fixed
+ * `block-size` with `overflow: hidden` cut its second line off in Relay
+ * (MC2 finding 2). `min-block-size` keeps every existing one-line notice
+ * pixel-identical (its content already fits the floor) while letting a
+ * taller one grow to fit instead of clipping. */
 [data-scope="shell"][data-part="notice"] {
   display: grid;
   align-items: center;
@@ -988,7 +995,7 @@
 }
 
 [data-scope="shell"][data-part="notice"][data-reserved] {
-  block-size: calc(var(--hub-control-xl) + 2 * var(--hub-space-2));
+  min-block-size: calc(var(--hub-control-xl) + 2 * var(--hub-space-2));
   padding: var(--hub-space-2) var(--hub-space-3);
   overflow: hidden;
 }

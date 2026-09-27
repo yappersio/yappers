@@ -692,6 +692,11 @@
   letter-spacing: 0.09em;
   text-transform: uppercase;
   overflow-wrap: anywhere;
+  /* Below 1.15, this display font's own line box clips a Turkish capital's
+     dot (I) or cedilla (C, S): widen the clip box by .14em on each side
+     without moving the door's layout (matching negative margin-block). */
+  padding-block: 0.14em;
+  margin-block: -0.14em;
 }
 
 .hub-exp-relay [data-scope="relay-door"][data-part="badge"] {
@@ -1209,16 +1214,16 @@
   z-index: var(--hub-layer-local-overlay);
 }
 
+/* Truncation (overflow, white-space, text-overflow) and the diacritic clip-box
+   compensation both come from the shared [data-truncate][data-type="space-title"]
+   rule (styles/base/type.css): the name's own JSX carries data-truncate. */
 .hub-exp-relay [data-scope="space-header"][data-part="name"] {
-  overflow: hidden;
   color: var(--hub-text-on-art);
   font: 700 33px/0.9 var(--hub-font-display);
   font-stretch: 87.5%;
   letter-spacing: 0.015em;
   text-transform: uppercase;
   text-shadow: var(--relay-name-shadow);
-  white-space: nowrap;
-  text-overflow: ellipsis;
 }
 
 /* The meta line (`.place-meta`): the online, member and syncing facts the app can prove; it
