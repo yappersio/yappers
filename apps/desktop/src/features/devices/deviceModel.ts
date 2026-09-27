@@ -2,6 +2,7 @@ import type {
   AccountSnapshot,
   DeviceSnapshot,
 } from "../../bridge/backend";
+import type { LinkEdge, LinkNode } from "../../shared/theme/decorSlots";
 
 export interface DevicesProjection {
   accountId: string;
@@ -84,6 +85,32 @@ export function deviceStateCounts(
     },
     { active: 0, inactive: 0, conflict: 0, revoked: 0 },
   );
+}
+
+/** This device's node id in every device link map. */
+export const SELF_DEVICE_NODE_ID = "self";
+
+/**
+ * A device link map (the `LinkMap` slot on Home and Devices): this device
+ * (`selfLabel`) at the centre and each of `devices` other than it around
+ * it. Devices carry no transport-path telemetry (that exists for voice
+ * links only), so no edge claims a path (`path: null`, drawn as a neutral
+ * line and counted in no legend) and none is live.
+ */
+export function deviceLinkMap(
+  devices: readonly DeviceSnapshot[],
+  selfLabel: string,
+  nameOf: (device: DeviceSnapshot) => string,
+): { nodes: LinkNode[]; edges: LinkEdge[] } {
+  const nodes: LinkNode[] = [{ id: SELF_DEVICE_NODE_ID, kind: "self", label: selfLabel }];
+  const edges: LinkEdge[] = [];
+  for (const device of devices) {
+    if (device.isLocal) continue;
+    const id = deviceTargetKey(device);
+    nodes.push({ id, kind: "device", label: nameOf(device), state: device.status });
+    edges.push({ from: SELF_DEVICE_NODE_ID, to: id, path: null, live: false });
+  }
+  return { nodes, edges };
 }
 
 export function deviceOrbitProjection(
