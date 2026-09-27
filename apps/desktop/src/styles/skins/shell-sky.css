@@ -1315,6 +1315,19 @@
     stroke-dasharray: 2 5;
   }
 
+  /* A link that reports no path (a device): a plain neutral arc, claiming no route. */
+  [data-scope="link-map"][data-part="edge"][data-path="unknown"] {
+    stroke: var(--hub-link-unknown);
+    stroke-width: 1.5;
+    stroke-dasharray: none;
+  }
+
+  /* Drawn at most at its own box (264 x 220) and centred, so a short box never crops it. */
+  [data-scope="link-map"][data-part="drawing"] {
+    max-inline-size: 264px;
+    margin-inline: auto;
+  }
+
   [data-scope="link-map"][data-part="node"] [data-part="window"] {
     fill: var(--sky-window-sky);
     stroke: var(--hub-surface-raised);
