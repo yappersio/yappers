@@ -425,6 +425,14 @@ fixed_id!(
     32
 );
 fixed_id!(
+    /// A device chain's identity within one room-scoped governance subject's
+    /// clock (ADR 0055 plan slice S46j): domain-separated over the scope,
+    /// account, device and device generation that own the chain. Clock
+    /// entries are kept ascending by this id.
+    ChainRef,
+    32
+);
+fixed_id!(
     /// Domain-separated identity of one channel epoch key announcement (ADR 0055 decision 20).
     ChannelKeyEpochId,
     32

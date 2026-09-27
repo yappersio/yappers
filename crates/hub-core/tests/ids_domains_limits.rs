@@ -653,6 +653,10 @@ fn identifier_domain_registry_is_exact() {
             "hub.room-scoped-writer-lane-id.v1",
         ),
         (
+            IdentifierDomain::RoomScopedChainRef,
+            "hub.room-scoped-chain-ref.v1",
+        ),
+        (
             IdentifierDomain::RoomScopeFrontierPage,
             "hub.room-scope-frontier-page.v1",
         ),
@@ -748,6 +752,16 @@ fn key_v1_limits_and_type_profiles_are_exact() {
     assert_eq!(limits::ROOM_REVOCATION_CUTOFF_ACTION_BYTES, 7_234);
     assert_eq!(limits::ROOM_DEVICE_REVOKED_ACTION_BYTES, 183);
     assert_eq!(limits::ROOM_OBSERVED_UNBAN_ACTION_BYTES, 4_131);
+    assert_eq!(limits::GOVERNANCE_HEADER_WRITES, 3);
+    assert_eq!(limits::GOVERNANCE_HEADER_READS, 4);
+    assert_eq!(limits::GOVERNANCE_NAMED_IDS, 8);
+    assert_eq!(limits::SUBJECT_CLOCK_ENTRIES, 1_024);
+    assert_eq!(limits::SUBJECT_KEY_BYTES, 98);
+    assert_eq!(limits::SUBJECT_CLOCK_BYTES, 43_011);
+    assert_eq!(limits::SUBJECT_WRITE_BYTES, 43_366);
+    assert_eq!(limits::SUBJECT_READ_BYTES, 43_366);
+    assert_eq!(limits::GOVERNANCE_HEADER_BODY_BYTES, 61_440);
+    assert_eq!(limits::ROOM_SCOPED_CHAIN_REF_ID_BODY_BYTES, 230);
     assert_eq!(
         hub_core::hub_card_governance_bootstrap::MAX_HUB_CARD_GOVERNANCE_BOOTSTRAP_AGGREGATE_CLOSURE_BYTES,
         64 * 1024 * 1024
