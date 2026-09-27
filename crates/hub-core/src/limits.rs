@@ -127,27 +127,41 @@ pub const ROOM_OBSERVED_UNBAN_ACTION_BYTES: usize = 1 + 32 + 2 + ROOM_SCOPED_OBS
 /// its writer lane under one membership incarnation (owner decision 31).
 pub const ROOM_SCOPED_CHAIN_CUTOFFS: usize = 2 * ACTIVE_DEVICES;
 /// Exact maximum canonical `RoomScopedChainCutoff` (ADR 0055 owner decision
-/// 28): Option tag byte + 32-byte writer lane membership incarnation id +
-/// 32-byte device id + maximum u32 varint (5) + maximum u64 varint (10) = 80.
-pub const ROOM_SCOPED_CHAIN_CUTOFF_BYTES: usize = 1 + 32 + 32 + 5 + 10;
+/// 28, plan slice S46b): Option tag byte + 32-byte writer lane membership
+/// incarnation id + 32-byte device id + maximum u32 varint (5) + maximum u64
+/// varint (10) + 32-byte tip operation id = 112.
+pub const ROOM_SCOPED_CHAIN_CUTOFF_BYTES: usize = 1 + 32 + 32 + 5 + 10 + 32;
 /// Exact maximum canonical `DENIAL` body (ADR 0055 owner decision 28): V1
 /// byte + closed denial kind byte + 32-byte subject + Option tag byte and
 /// 32-byte membership incarnation + one-byte Postcard varint length prefix
 /// (`ROOM_SCOPED_CHAIN_CUTOFFS`, 64, stays inside the one-byte varint range),
-/// then that many maximal chain cutoffs = 1 + 1 + 32 + 33 + 1 + 64 * 80 =
-/// 5,188.
+/// then that many maximal chain cutoffs = 1 + 1 + 32 + 33 + 1 + 64 * 112 =
+/// 7,236.
 pub const ROOM_SCOPED_DENIAL_ACTION_BYTES: usize =
     1 + 1 + 32 + 33 + 1 + ROOM_SCOPED_CHAIN_CUTOFFS * ROOM_SCOPED_CHAIN_CUTOFF_BYTES;
 /// Exact maximum canonical `REVOCATION_CUTOFF` body, a channel's cutoff
 /// record of one Space revocation for one subject (ADR 0055 owner decisions
 /// 28 and 33): V1 byte + 32-byte revocation id + 32-byte subject + one-byte
-/// length prefix + that many maximal chain cutoffs = 1 + 32 + 32 + 1 + 64 * 80
-/// = 5,186.
+/// length prefix + that many maximal chain cutoffs = 1 + 32 + 32 + 1 + 64 *
+/// 112 = 7,234.
 pub const ROOM_REVOCATION_CUTOFF_ACTION_BYTES: usize =
     1 + 32 + 32 + 1 + ROOM_SCOPED_CHAIN_CUTOFFS * ROOM_SCOPED_CHAIN_CUTOFF_BYTES;
+/// Exact maximum canonical `DEVICE_REVOKED` body, a device loss (ADR 0055
+/// plan slice S37g, owner decision 88): V1 byte + 32-byte subject account +
+/// 32-byte revoked device id + maximum u32 varint (5) for its generation +
+/// 32-byte revoking manifest id + one-byte length prefix + at most one chain
+/// cutoff, the revoked device's own Space-scope chain, which names no writer
+/// lane: Option tag byte + 32-byte device id + 5 + maximum u64 varint (10) +
+/// 32-byte tip = 1 + 32 + 32 + 5 + 32 + 1 + 80 = 183.
+pub const ROOM_DEVICE_REVOKED_ACTION_BYTES: usize =
+    1 + 32 + 32 + 5 + 32 + 1 + (1 + 32 + 5 + 10 + 32);
 const _: () = assert!(
     ROOM_SCOPED_CHAIN_CUTOFFS < 128,
     "a chain cutoff list's length prefix must stay one Postcard varint byte"
+);
+const _: () = assert!(
+    ROOM_DEVICE_REVOKED_ACTION_BYTES <= ROOM_SCOPED_CONTROL_BODY_BYTES,
+    "a device loss must fit the scoped control body budget"
 );
 const _: () = assert!(
     ROOM_SCOPED_DENIAL_ACTION_BYTES <= ROOM_SCOPED_CONTROL_BODY_BYTES,
@@ -337,6 +351,73 @@ const _: () = assert!(
     ROOM_CHANNEL_UPDATED_ACTION_BYTES <= ROOM_SCOPED_CONTROL_BODY_BYTES,
     "the largest channel metadata action must fit the scoped control body budget"
 );
+// --- ADR 0055 plan slice S46j: the governance record header (wire only), ---
+// --- owner decision 91.                                                 ---
+/// Bound on `GovernanceHeader.writes`: an acceptance alone already writes
+/// two subjects (`MEMBER` and `INVITE`); three leaves room for a kind that
+/// touches one more.
+pub const GOVERNANCE_HEADER_WRITES: usize = 3;
+/// Bound on `GovernanceHeader.reads`.
+pub const GOVERNANCE_HEADER_READS: usize = 4;
+/// Bound on `GovernanceHeader.authority`, `SubjectWrite.supersedes` and
+/// `SubjectRead.seen`: all three are lists of named `RoomOperationId`s, each
+/// bounded to eight.
+pub const GOVERNANCE_NAMED_IDS: usize = 8;
+const _: () = assert!(
+    GOVERNANCE_NAMED_IDS < 128,
+    "a named-id list's length prefix must stay one Postcard varint byte"
+);
+/// Bound on `SubjectClock.entries`: one per device chain that wrote the
+/// subject, no pruning. A full clock alone already costs about 43 KB (see
+/// `SUBJECT_CLOCK_BYTES`); see `GOVERNANCE_HEADER_BODY_BYTES` for why a
+/// header cannot fill more than one or two clocks this far.
+pub const SUBJECT_CLOCK_ENTRIES: usize = 1_024;
+/// Exact maximum canonical `SubjectKey` (`room_scoped_governance.rs`): the
+/// closed tag byte plus the largest variant, `Access { channel_id, grantee
+/// }` -- a 32-byte channel id and the grantee's own tag byte and largest
+/// payload, a member's 32-byte account and 32-byte membership incarnation =
+/// 1 + 32 + 1 + 32 + 32 = 98.
+pub const SUBJECT_KEY_BYTES: usize = 1 + 32 + 1 + 32 + 32;
+/// Exact maximum canonical `SubjectClock`: a two-byte Postcard varint length
+/// prefix (`SUBJECT_CLOCK_ENTRIES`, 1,024, needs a second varint byte) plus
+/// that many entries, each a 32-byte `ChainRef` and a maximum u64 varint
+/// (10), plus the one-byte `truncated` flag = 2 + 1,024 * (32 + 10) + 1 =
+/// 43,011.
+pub const SUBJECT_CLOCK_BYTES: usize = 2 + SUBJECT_CLOCK_ENTRIES * (32 + 10) + 1;
+/// Exact maximum canonical `SubjectWrite`/`SubjectRead`: a `SubjectKey` plus
+/// a one-byte length prefix (`GOVERNANCE_NAMED_IDS`, 8, stays inside the
+/// one-byte varint range) and that many 32-byte named ids, plus a full
+/// `SubjectClock` = 98 + 1 + 8 * 32 + 43,011 = 43,366. Both share this
+/// bound: `SubjectWrite.supersedes` and `SubjectRead.seen` are both bounded
+/// to `GOVERNANCE_NAMED_IDS`.
+pub const SUBJECT_WRITE_BYTES: usize =
+    SUBJECT_KEY_BYTES + 1 + GOVERNANCE_NAMED_IDS * 32 + SUBJECT_CLOCK_BYTES;
+pub const SUBJECT_READ_BYTES: usize = SUBJECT_WRITE_BYTES;
+/// A governance header's own canonical-encoding ceiling: tighter than, and
+/// independent of, the structural bounds above. A header may declare up to
+/// `GOVERNANCE_HEADER_WRITES` (3) writes and `GOVERNANCE_HEADER_READS` (4)
+/// reads -- seven subjects in all -- each with its own clock of up to
+/// `SUBJECT_CLOCK_ENTRIES` (1,024) live entries. One such clock alone
+/// already costs about 43 KB (`SUBJECT_WRITE_BYTES`), so a header naming
+/// several subjects cannot fill every one of their clocks this far within
+/// 60 KB: most combinations the bounds above permit do not fit here, by
+/// design. A writer that would otherwise overflow this ceiling omits a
+/// clock's entries and sets that clock's `truncated` flag; the decoder
+/// accepts a clock with fewer entries than `SUBJECT_CLOCK_ENTRIES` either
+/// way.
+pub const GOVERNANCE_HEADER_BODY_BYTES: usize = 60 * 1_024;
+const _: () = assert!(
+    SUBJECT_WRITE_BYTES < GOVERNANCE_HEADER_BODY_BYTES,
+    "one fully populated subject clock must still fit a governance header on its own"
+);
+const _: () = assert!(
+    GOVERNANCE_HEADER_BODY_BYTES < ROOM_OPERATION_BODY_BYTES,
+    "a governance header must leave room inside the operation body for its action"
+);
+/// Exact maximum canonical `RoomScopedChainRefIdBody`: V1 byte + the scope
+/// body (`ROOM_SCOPE_BODY_BYTES`) + a 32-byte account + a 32-byte device +
+/// a maximum u32 varint (5) generation = 1 + 160 + 32 + 32 + 5 = 230.
+pub const ROOM_SCOPED_CHAIN_REF_ID_BODY_BYTES: usize = 1 + ROOM_SCOPE_BODY_BYTES + 32 + 32 + 5;
 pub const ROOM_SCOPE_FRONTIER_PAGE_HEADS: usize = 128;
 pub const ROOM_SCOPE_FRONTIER_PAGES: usize = 128;
 /// Bound on one frontier set, not on retained predecessor history.

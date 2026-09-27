@@ -1,0 +1,805 @@
+//! In-process tests of the content index writer (ADR 0055 plan slice S46d,
+//! `super::index`): the S46 design's tests 6, 8, 9, 11 and 13. Accounts
+//! exchange operations with [`super::ScopedRoomUseCases::import_operations`]
+//! and `admit_batch`, so every admission step is explicit; no session or
+//! runtime runs, so every test authors against small constants. The index a
+//! device holds is compared with a rebuild of it from the operations it
+//! stores alone (`index::rebuild`). `TestAccount` and the fixtures are
+//! trimmed copies of `content_fold_tests.rs`' own, per `history_tests.rs`'
+//! doc comment about copying rather than sharing helpers across sibling test
+//! modules.
+
+use std::{collections::BTreeSet, sync::Arc};
+
+use hub_core::{
+    bounded::{BoundedBytes, BoundedVec},
+    channel_object::derive_channel_object_commitment_digest,
+    channel_publication::decode_scoped_channel_publication,
+    codec::encode_canonical_body,
+    ids::{AccountId, RoomChannelId, RoomId, RoomMessageId, RoomOperationId},
+    room_operation::RoomOperationKind,
+    room_scope::{RoomScopeIdBody, RoomScopedWriterLaneIdBody},
+    room_scoped_operation::{
+        RoomScopedOperationIdBody, RoomScopedOperationUnsigned, SignedRoomScopedOperation,
+        derive_room_scoped_operation_id,
+    },
+    room_scoped_writer::{
+        RoomScopedSegmentIdBody, RoomScopedWriterActionKind, RoomScopedWriterOpenedAction,
+    },
+    wire::WireVersion,
+};
+use hub_crypto::{DeviceKeyBundle, VaultPassword};
+use hub_room::ScopedRejectReason;
+use hub_store::{LocalIdentity, RoomScopedAdmissionObject};
+
+use crate::{HubApp, InitialVaultProtector, UnlockedLocalDevice};
+
+use super::{
+    ScopedImportReport,
+    admission::ScopedAdmissionRejectReason,
+    authoring,
+    index::{self, ContentStanding},
+};
+
+const THUMBS_UP: &str = "\u{1f44d}";
+
+/// One locally created account plus its data directory, closed over its own
+/// `HubApp`.
+struct TestAccount {
+    _dir: tempfile::TempDir,
+    app: Arc<HubApp>,
+    identity: LocalIdentity,
+    unlocked: UnlockedLocalDevice,
+}
+
+impl TestAccount {
+    fn create(password: &str) -> Self {
+        let dir = tempfile::tempdir().expect("create test data directory");
+        let app = Arc::new(HubApp::open(Some(dir.path())).expect("open app"));
+        let vault_password = VaultPassword::new(password);
+        let outcome = app
+            .create_account(InitialVaultProtector::Password(&vault_password))
+            .expect("create account");
+        let identity = outcome.account().identity();
+        let unlocked = app
+            .unlock_local_device_password(&vault_password, 1)
+            .expect("unlock device");
+        Self {
+            _dir: dir,
+            app,
+            identity,
+            unlocked,
+        }
+    }
+
+    fn device(&self) -> &DeviceKeyBundle {
+        self.unlocked.signing_device()
+    }
+
+    fn account_id(&self) -> AccountId {
+        self.identity.account_id()
+    }
+}
+
+/// The channel object `operation`'s publication names, as `holder` holds
+/// it: none for an operation that is no `MESSAGE`.
+fn object_of(
+    holder: &TestAccount,
+    operation: &SignedRoomScopedOperation,
+) -> Option<RoomScopedAdmissionObject> {
+    if operation.unsigned.id_body.operation_kind != RoomOperationKind::MESSAGE {
+        return None;
+    }
+    let publication = decode_scoped_channel_publication(operation).expect("decode publication");
+    let object_id = derive_channel_object_commitment_digest(&publication.commitment)
+        .expect("derive channel object id");
+    holder
+        .app
+        .store()
+        .room_scoped_object(object_id)
+        .expect("read channel object")
+}
+
+/// Imports `operations` of `from` into `to`, with their channel objects,
+/// requires nothing to be rejected and returns the report.
+fn import(
+    from: &TestAccount,
+    to: &TestAccount,
+    room_id: RoomId,
+    operations: Vec<SignedRoomScopedOperation>,
+) -> ScopedImportReport {
+    let objects = operations
+        .iter()
+        .filter_map(|operation| object_of(from, operation))
+        .collect();
+    let report = to
+        .app
+        .scoped_rooms()
+        .import_operations(room_id, operations, objects)
+        .expect("import the operations");
+    assert!(report.rejected.is_empty(), "import rejected: {report:?}");
+    report
+}
+
+/// Imports `from`'s whole `scope` into `to` (see [`import`]).
+fn import_scope(
+    from: &TestAccount,
+    to: &TestAccount,
+    room_id: RoomId,
+    scope: RoomScopeIdBody,
+) -> ScopedImportReport {
+    let operations = authoring::fetch_scope_operations(from.app.store(), scope)
+        .expect("read the source scope's operations");
+    import(from, to, room_id, operations)
+}
+
+/// Registers each of `accounts`' account authority for `room_id` with every
+/// other, as session handshakes would.
+fn register_all(accounts: &[&TestAccount], room_id: RoomId) {
+    for a in accounts {
+        for b in accounts {
+            if a.account_id() == b.account_id() {
+                continue;
+            }
+            a.app.scoped_rooms().register_account_authority(
+                b.app
+                    .scoped_rooms()
+                    .local_account_authority(room_id)
+                    .expect("peer local authority"),
+            );
+        }
+    }
+}
+
+/// `member` joins `room_id` through an invite by `owner`. Consumes `at_ms
+/// ..= at_ms + 20`.
+fn join(owner: &TestAccount, member: &TestAccount, room_id: RoomId, at_ms: u64) {
+    let owner_rooms = owner.app.scoped_rooms();
+    let member_rooms = member.app.scoped_rooms();
+    let ticket = owner_rooms
+        .invite(owner.device(), room_id, member.account_id(), at_ms)
+        .expect("invite the member");
+    import_scope(owner, member, room_id, authoring::space_scope(room_id));
+    let request = member_rooms
+        .request_join(member.device(), &ticket, at_ms + 10)
+        .expect("build join request");
+    let acceptance = member_rooms
+        .accept_join(member.device(), &ticket, request, at_ms + 20)
+        .expect("the member accepts the invite");
+    let acceptance_id = acceptance.unsigned.operation_id;
+    let report = owner_rooms
+        .import_operations(room_id, vec![acceptance], Vec::new())
+        .expect("the owner imports the acceptance");
+    assert!(report.admitted.contains(&acceptance_id), "{report:?}");
+    import_scope(owner, member, room_id, authoring::space_scope(room_id));
+}
+
+/// A Space `owner` created with `member` in it and one open channel, whose
+/// key reached both; `observers` hold the authorities of both and nothing
+/// of the Space. Consumes `1_000 ..= 1_040`.
+fn room_with_member(
+    owner: &TestAccount,
+    member: &TestAccount,
+    observers: &[&TestAccount],
+) -> (RoomId, RoomChannelId) {
+    let room_id = owner
+        .app
+        .scoped_rooms()
+        .create_space(owner.device(), "Space", 1_000)
+        .expect("create space")
+        .room_id;
+    let mut everyone = vec![owner, member];
+    everyone.extend_from_slice(observers);
+    register_all(&everyone, room_id);
+    join(owner, member, room_id, 1_010);
+    let channel_id = owner
+        .app
+        .scoped_rooms()
+        .create_channel(owner.device(), room_id, "general", 1_040)
+        .expect("create channel");
+    import_governance(owner, member, room_id, channel_id);
+    (room_id, channel_id)
+}
+
+/// Has `to` hold `from`'s Space scope and `channel_id`'s authority scope.
+fn import_governance(
+    from: &TestAccount,
+    to: &TestAccount,
+    room_id: RoomId,
+    channel_id: RoomChannelId,
+) {
+    import_scope(from, to, room_id, authoring::space_scope(room_id));
+    import_scope(
+        from,
+        to,
+        room_id,
+        authoring::channel_scope(room_id, channel_id),
+    );
+}
+
+/// Every operation `holder` holds in the writer lanes of `channel_id` that
+/// `author` writes.
+fn lane_operations_of(
+    holder: &TestAccount,
+    room_id: RoomId,
+    channel_id: RoomChannelId,
+    author: AccountId,
+) -> Vec<SignedRoomScopedOperation> {
+    let mut operations = Vec::new();
+    for lane in authoring::channel_writer_scopes(&holder.app, room_id, channel_id)
+        .expect("list the channel's writer lanes")
+    {
+        if lane.subject_account_id == Some(author) {
+            operations.extend(
+                authoring::fetch_scope_operations(holder.app.store(), lane)
+                    .expect("read the lane's operations"),
+            );
+        }
+    }
+    operations
+}
+
+/// Imports into `to` every operation of `author`'s lanes of `channel_id`
+/// `from` holds.
+fn import_lanes_of(
+    from: &TestAccount,
+    to: &TestAccount,
+    room_id: RoomId,
+    channel_id: RoomChannelId,
+    author: AccountId,
+) -> ScopedImportReport {
+    import(
+        from,
+        to,
+        room_id,
+        lane_operations_of(from, room_id, channel_id, author),
+    )
+}
+
+/// One message of one channel, as a test names it.
+#[derive(Clone, Copy)]
+struct Message {
+    room_id: RoomId,
+    channel_id: RoomChannelId,
+    message_id: RoomMessageId,
+    create_operation_id: RoomOperationId,
+}
+
+/// Sends `text` in `channel_id` as `author`, opening its writer lane first.
+fn send(
+    author: &TestAccount,
+    room_id: RoomId,
+    channel_id: RoomChannelId,
+    text: &str,
+    now_ms: u64,
+) -> Message {
+    let scoped = author.app.scoped_rooms();
+    scoped
+        .ensure_writer_lane(author.device(), room_id, channel_id, now_ms)
+        .expect("open the author's writer lane");
+    let sent = scoped
+        .send_text(author.device(), room_id, channel_id, text, now_ms)
+        .expect("send a message");
+    Message {
+        room_id,
+        channel_id,
+        message_id: sent.message_id,
+        create_operation_id: sent.operation_id,
+    }
+}
+
+/// The membership incarnation `account_id` holds in `holder`'s Space state.
+fn membership(holder: &TestAccount, room_id: RoomId, account_id: AccountId) -> RoomOperationId {
+    authoring::fetch_state(&holder.app, room_id, &[authoring::space_scope(room_id)])
+        .expect("fold the Space scope")
+        .membership(account_id)
+        .expect("the account is a member")
+}
+
+/// Asserts that `holder`'s content index for `room_id` has no fallout
+/// queued and equals a rebuild of it from what `holder` stores alone
+/// (design section 8.1, I7).
+fn assert_index_rebuilds(holder: &TestAccount, room_id: RoomId, context: &str) {
+    let store = holder.app.store();
+    assert!(
+        index::fallout_empty(store, room_id).expect("read the fallout queue"),
+        "{context}: fallout still queued"
+    );
+    let rows = index::index_rows(store).expect("read the index");
+    let rebuilt = index::rebuild(&holder.app, room_id).expect("rebuild the index");
+    assert!(!rows.is_empty(), "{context}: the index holds rows");
+    assert_eq!(rows, rebuilt, "{context}: index differs from its rebuild");
+}
+
+/// `operation_id`'s standing as `holder`'s content row holds it.
+fn standing(holder: &TestAccount, operation_id: RoomOperationId) -> ContentStanding {
+    index::stored_standing(holder.app.store(), operation_id)
+        .expect("read the content row")
+        .expect("the operation is stored")
+}
+
+/// Design test 6 (ADR 0055 plan slice S46d): a third device that receives a
+/// channel's lanes in the wrong order -- a member's reaction, reply, edit
+/// and a reaction to a message it has not received yet before the owner's
+/// messages and the moderator's tombstone -- and then a kick mid-stream,
+/// with the member's message written after it, holds at every step an index
+/// equal to a rebuild of it from what it stores, and so does the owner.
+#[test]
+fn index_incremental_equals_rebuild() {
+    let owner = TestAccount::create("s46d-rebuild-owner");
+    let member = TestAccount::create("s46d-rebuild-member");
+    let third = TestAccount::create("s46d-rebuild-third");
+    let (room_id, channel_id) = room_with_member(&owner, &member, &[&third]);
+    let rooms = |account: &TestAccount| account.app.scoped_rooms();
+    let first = send(&owner, room_id, channel_id, "first", 1_100);
+    let second = send(&owner, room_id, channel_id, "second", 1_110);
+    import_lanes_of(&owner, &member, room_id, channel_id, owner.account_id());
+
+    for message in [first, second] {
+        rooms(&member)
+            .set_reaction(
+                member.device(),
+                message.room_id,
+                message.channel_id,
+                message.message_id,
+                THUMBS_UP,
+                true,
+                1_200,
+            )
+            .expect("react");
+    }
+    let reply = send(&member, room_id, channel_id, "reply", 1_210);
+    rooms(&member)
+        .edit_text(
+            member.device(),
+            room_id,
+            channel_id,
+            reply.create_operation_id,
+            "reply, edited",
+            1_220,
+        )
+        .expect("edit the reply");
+    import_lanes_of(&member, &owner, room_id, channel_id, member.account_id());
+    let doomed = send(&member, room_id, channel_id, "doomed", 1_230);
+    import_lanes_of(&member, &owner, room_id, channel_id, member.account_id());
+    rooms(&owner)
+        .delete_message(
+            owner.device(),
+            room_id,
+            channel_id,
+            doomed.create_operation_id,
+            1_300,
+        )
+        .expect("the owner deletes the member's message");
+    send(&owner, room_id, channel_id, "third", 1_310);
+    assert_index_rebuilds(&owner, room_id, "owner");
+
+    import_governance(&owner, &third, room_id, channel_id);
+    import_lanes_of(&member, &third, room_id, channel_id, member.account_id());
+    assert_index_rebuilds(&third, room_id, "the member's lane first");
+    import_lanes_of(&owner, &third, room_id, channel_id, owner.account_id());
+    assert_index_rebuilds(&third, room_id, "then the owner's");
+    assert_eq!(
+        standing(&third, doomed.create_operation_id),
+        ContentStanding::Effective
+    );
+
+    rooms(&owner)
+        .kick_member(owner.device(), room_id, member.account_id(), 2_000)
+        .expect("the owner kicks the member");
+    assert_index_rebuilds(&owner, room_id, "the owner after the kick");
+    let late = send(&member, room_id, channel_id, "after the kick", 2_100);
+    import_governance(&owner, &third, room_id, channel_id);
+    assert_index_rebuilds(&third, room_id, "the kick");
+    import_lanes_of(&member, &third, room_id, channel_id, member.account_id());
+    assert_index_rebuilds(&third, room_id, "the member's message after the kick");
+    assert_eq!(
+        standing(&third, late.create_operation_id),
+        ContentStanding::NoEffect(ScopedRejectReason::AfterDenialCutoff)
+    );
+    assert_eq!(
+        standing(&third, reply.create_operation_id),
+        ContentStanding::Effective
+    );
+}
+
+/// A member with a lane of `kept` messages the owner holds, then `unseen`
+/// more only `third` holds, and the owner's kick of it, whose channel
+/// record keeps what the owner held. Returns the room, the channel, the
+/// kick and the member's messages the owner did not hold.
+struct KickedMember {
+    room_id: RoomId,
+    channel_id: RoomChannelId,
+    kick: RoomOperationId,
+    unseen: Vec<RoomOperationId>,
+}
+
+fn kicked_member(
+    owner: &TestAccount,
+    member: &TestAccount,
+    third: &TestAccount,
+    kept: u64,
+    unseen: u64,
+) -> KickedMember {
+    let (room_id, channel_id) = room_with_member(owner, member, &[third]);
+    for index in 0..kept {
+        send(member, room_id, channel_id, "seen", 1_100 + index);
+    }
+    import_lanes_of(member, owner, room_id, channel_id, member.account_id());
+    let mut later = Vec::new();
+    for index in 0..unseen {
+        let message = send(member, room_id, channel_id, "unseen", 1_200 + index);
+        later.push(message.create_operation_id);
+    }
+    import_governance(owner, third, room_id, channel_id);
+    import_lanes_of(member, third, room_id, channel_id, member.account_id());
+    let kick = owner
+        .app
+        .scoped_rooms()
+        .kick_member(owner.device(), room_id, member.account_id(), 2_000)
+        .expect("the owner kicks the member");
+    KickedMember {
+        room_id,
+        channel_id,
+        kick,
+        unseen: later,
+    }
+}
+
+/// Design test 8, cost (ADR 0055 plan slice S46d, design section 5.8): a
+/// kick whose channel record cuts content a device stored re-judges it in
+/// bounded transactions -- the admission's own at most its first chunk of
+/// fallout, every drain transaction at most its budget and the cursor or
+/// task row beside it -- touching only the cut suffix, and leaves an index
+/// equal to its rebuild.
+#[test]
+fn a_kick_re_judges_the_cut_suffix_in_bounded_transactions() {
+    let owner = TestAccount::create("s46d-cost-owner");
+    let member = TestAccount::create("s46d-cost-member");
+    let third = TestAccount::create("s46d-cost-third");
+    let kicked = kicked_member(&owner, &member, &third, 2, 8);
+    let knobs = third.app.scoped_room_runtime.index_knobs();
+    let drain_budget = 12;
+    knobs.lower_budgets(6, drain_budget);
+    let _ = knobs.take_drains();
+
+    import_governance(&owner, &third, kicked.room_id, kicked.channel_id);
+    let (largest, drains) = knobs.take_drains();
+    assert!(drains > 1, "the fallout took several drains: {drains}");
+    assert!(
+        largest <= drain_budget + 1,
+        "a drain wrote {largest} rows over its budget of {drain_budget}"
+    );
+    for operation_id in &kicked.unseen {
+        assert_eq!(
+            standing(&third, *operation_id),
+            ContentStanding::NoEffect(ScopedRejectReason::AfterDenialCutoff)
+        );
+    }
+    assert_index_rebuilds(&third, kicked.room_id, "after the chunked fallout");
+}
+
+/// Design test 9, crash consistency (ADR 0055 plan slice S46d, design
+/// section 5.8): a device that stopped after the kick's admission, before
+/// any drain -- as a crash would stop it -- holds a queue of fallout and an
+/// index that differs from its rebuild, yet every row a reader overlays
+/// stands as the rebuild's does; the next admission finishes the queue,
+/// after which the index equals its rebuild.
+#[test]
+fn a_drain_a_crash_interrupted_is_finished_by_the_next_admission() {
+    let owner = TestAccount::create("s46d-crash-owner");
+    let member = TestAccount::create("s46d-crash-member");
+    let third = TestAccount::create("s46d-crash-third");
+    let kicked = kicked_member(&owner, &member, &third, 2, 6);
+    let knobs = third.app.scoped_room_runtime.index_knobs();
+    knobs.lower_budgets(6, 12);
+    knobs.stop_drains_after(Some(0));
+
+    import_governance(&owner, &third, kicked.room_id, kicked.channel_id);
+    let store = third.app.store();
+    assert!(!index::fallout_empty(store, kicked.room_id).expect("read the queue"));
+    let rows = index::index_rows(store).expect("read the index");
+    let rebuilt = index::rebuild(&third.app, kicked.room_id).expect("rebuild the index");
+    assert_ne!(rows, rebuilt, "the queue still owes rows");
+    let mut rejudged = 0;
+    for ((table, key), value) in &rebuilt {
+        if *table != hub_store::RoomScopedIndexTable::Content {
+            continue;
+        }
+        let operation_id =
+            RoomOperationId::from_bytes(key.as_slice().try_into().expect("a content key"));
+        let current = index::current_standing(&third.app, kicked.room_id, operation_id)
+            .expect("overlay the row");
+        let expected = index::content_standing(value).expect("decode the rebuilt row");
+        assert_eq!(
+            current,
+            Some(expected),
+            "an overlaid row stands as its rebuild does"
+        );
+        if index::stored_standing(store, operation_id).expect("read the row") != current {
+            rejudged += 1;
+        }
+    }
+    assert!(rejudged > 0, "some rows wait for the queue");
+
+    knobs.stop_drains_after(None);
+    third
+        .app
+        .scoped_rooms()
+        .admit_batch(kicked.room_id, Vec::new(), Vec::new())
+        .expect("the next admission");
+    assert_index_rebuilds(&third, kicked.room_id, "after the next admission");
+}
+
+/// Design test 11, the review's B1 and B2 (ADR 0055 plan slice S46d): a
+/// device that learns of a kick before the channel's record of it stores
+/// the member's content with its reach standing and holds it in the chain's
+/// profile only -- no content row is rewritten for the hold -- and its
+/// snapshot of the loss keeps the chains as it held them then, so a message
+/// stored during the hold never raises what a record of the loss states.
+/// When the record arrives, only the suffix above its cutoff loses effect,
+/// the hold clears, and the index equals its rebuild at every step.
+#[test]
+fn a_hold_writes_no_rows_and_a_snapshot_ignores_what_arrived_during_it() {
+    let owner = TestAccount::create("s46d-b1-owner");
+    let member = TestAccount::create("s46d-b1-member");
+    let third = TestAccount::create("s46d-b1-third");
+    let kicked = kicked_member(&owner, &member, &third, 2, 3);
+    let room_id = kicked.room_id;
+    let channel_id = kicked.channel_id;
+    let incarnation = membership(&third, room_id, member.account_id());
+    let held_rows = |account: &TestAccount| {
+        index::index_rows(account.app.store())
+            .expect("read the index")
+            .keys()
+            .filter(|(table, _)| *table == hub_store::RoomScopedIndexTable::HeldChains)
+            .count()
+    };
+    let content_before: Vec<ContentStanding> = kicked
+        .unseen
+        .iter()
+        .map(|operation_id| standing(&third, *operation_id))
+        .collect();
+
+    // The Space's denial alone: the channel's record has not arrived.
+    import_scope(&owner, &third, room_id, authoring::space_scope(room_id));
+    assert_eq!(held_rows(&third), 1, "the member's chain is held");
+    let content_during: Vec<ContentStanding> = kicked
+        .unseen
+        .iter()
+        .map(|operation_id| standing(&third, *operation_id))
+        .collect();
+    assert_eq!(content_during, content_before, "a hold rewrites no row");
+    assert_index_rebuilds(&third, room_id, "during the hold");
+    let tips = |account: &TestAccount| {
+        index::loss_lane_tips(
+            account.app.store(),
+            room_id,
+            kicked.kick,
+            channel_id,
+            member.account_id(),
+            &BTreeSet::from([incarnation]),
+            None,
+        )
+        .expect("read the snapshot")
+    };
+    let snapshot = tips(&third);
+    assert_eq!(snapshot.len(), 1, "{snapshot:?}");
+
+    // B2: a message stored during the hold is held too, and the snapshot
+    // does not move.
+    let during = send(&member, room_id, channel_id, "during the hold", 2_100);
+    import_lanes_of(&member, &third, room_id, channel_id, member.account_id());
+    assert_eq!(
+        standing(&third, during.create_operation_id),
+        ContentStanding::Effective
+    );
+    assert_eq!(tips(&third), snapshot);
+
+    // B1: the record releases the hold; only the suffix above its cutoff
+    // loses effect.
+    import_scope(
+        &owner,
+        &third,
+        room_id,
+        authoring::channel_scope(room_id, channel_id),
+    );
+    assert_eq!(held_rows(&third), 0, "the hold cleared");
+    for operation_id in kicked.unseen.iter().chain([&during.create_operation_id]) {
+        assert_eq!(
+            standing(&third, *operation_id),
+            ContentStanding::NoEffect(ScopedRejectReason::AfterDenialCutoff)
+        );
+    }
+    assert_index_rebuilds(&third, room_id, "after the record");
+}
+
+/// The member's second `OPENED` of its lane under `membership` in
+/// `channel_id` at position 1, beside its genuine one: a fork of its chain,
+/// as a device restored from an old backup writes.
+fn forked_opened(
+    member: &TestAccount,
+    room_id: RoomId,
+    channel_id: RoomChannelId,
+    membership: RoomOperationId,
+) -> SignedRoomScopedOperation {
+    let device = member.device();
+    let writer = authoring::writer_scope(room_id, channel_id, member.account_id(), membership);
+    let segment = RoomScopedSegmentIdBody {
+        version: WireVersion::new(),
+        writer_lane: RoomScopedWriterLaneIdBody {
+            version: WireVersion::new(),
+            scope: writer,
+            device_id: device.device_id(),
+            device_generation: device.generation(),
+        },
+        segment_sequence: 1,
+        predecessor_segment_ids: BoundedVec::new(Vec::new()).expect("no predecessor"),
+        branch_nonce: [77; 32],
+    };
+    let action = RoomScopedWriterOpenedAction {
+        version: WireVersion::new(),
+        kind: RoomScopedWriterActionKind::OPENED,
+        next_segment: segment,
+    };
+    let manifest_id = member
+        .app
+        .scoped_rooms()
+        .local_account_authority(room_id)
+        .expect("the member's authority")
+        .current_manifest()
+        .manifest_id;
+    let id_body = RoomScopedOperationIdBody {
+        version: WireVersion::new(),
+        scope: writer,
+        author_account_id: member.account_id(),
+        author_device_id: device.device_id(),
+        author_device_generation: device.generation(),
+        author_manifest_id: manifest_id,
+        author_seq: 1,
+        previous_operation_id: None,
+        causal_parents: BoundedVec::new(Vec::new()).expect("no parent"),
+        authority: authoring::writer_authority(room_id, channel_id, membership)
+            .expect("the lane's authority"),
+        created_at_ms: 1_150,
+        operation_kind: RoomOperationKind::WRITER_LANE_CONTROL,
+        operation_body: BoundedBytes::new(encode_canonical_body(&action).expect("encode"))
+            .expect("bound the body"),
+    };
+    let operation_id = derive_room_scoped_operation_id(&id_body).expect("derive the id");
+    device
+        .sign_room_scoped_operation(RoomScopedOperationUnsigned {
+            version: WireVersion::new(),
+            operation_id,
+            id_body,
+        })
+        .expect("sign the fork")
+}
+
+/// Design test 11, the review's B3 (ADR 0055 plan slice S46d, design section
+/// 5.7): a lane chain with two operations at one position is forked there,
+/// and from the fork on nothing keeps effect until a statement names a tip,
+/// whose predecessor path alone keeps it; the operation off that path stays
+/// without effect.
+#[test]
+fn a_forked_lane_keeps_only_the_path_of_a_statements_tip() {
+    let owner = TestAccount::create("s46d-b3-owner");
+    let member = TestAccount::create("s46d-b3-member");
+    let third = TestAccount::create("s46d-b3-third");
+    let (room_id, channel_id) = room_with_member(&owner, &member, &[&third]);
+    let message = send(&member, room_id, channel_id, "on the path", 1_200);
+    import_lanes_of(&member, &owner, room_id, channel_id, member.account_id());
+    let genuine = lane_operations_of(&member, room_id, channel_id, member.account_id());
+    let opened = genuine
+        .iter()
+        .find(|operation| {
+            operation.unsigned.id_body.operation_kind == RoomOperationKind::WRITER_LANE_CONTROL
+        })
+        .expect("the member's OPENED")
+        .unsigned
+        .operation_id;
+    let incarnation = membership(&member, room_id, member.account_id());
+    let fork = forked_opened(&member, room_id, channel_id, incarnation);
+    let fork_id = fork.unsigned.operation_id;
+
+    import_governance(&owner, &third, room_id, channel_id);
+    let mut lane = genuine.clone();
+    lane.push(fork);
+    let report = import(&member, &third, room_id, lane);
+    assert!(report.admitted.contains(&fork_id), "{report:?}");
+    let equivocation = ContentStanding::NoEffect(ScopedRejectReason::Equivocation);
+    for operation_id in [opened, fork_id, message.create_operation_id] {
+        assert_eq!(standing(&third, operation_id), equivocation);
+    }
+    assert_index_rebuilds(&third, room_id, "forked");
+
+    owner
+        .app
+        .scoped_rooms()
+        .kick_member(owner.device(), room_id, member.account_id(), 2_000)
+        .expect("the owner kicks the member");
+    import_governance(&owner, &third, room_id, channel_id);
+    assert_eq!(standing(&third, opened), ContentStanding::Effective);
+    assert_eq!(
+        standing(&third, message.create_operation_id),
+        ContentStanding::Effective
+    );
+    assert_eq!(standing(&third, fork_id), equivocation);
+    assert_index_rebuilds(&third, room_id, "the statement's tip");
+}
+
+/// Design test 13, M6 for lanes (ADR 0055 plan slice S46d, design section
+/// 3.2, decision 94): a kicked member's device that keeps writing fills no
+/// reader's disk: past its chain's store floor -- the kick's cutoff -- a
+/// reader stores at most the store bound more, without effect, refuses the
+/// rest, and refuses them again at once when they are offered again.
+#[test]
+fn a_kicked_members_lane_is_refused_above_its_store_bound() {
+    let owner = TestAccount::create("s46d-m6-owner");
+    let member = TestAccount::create("s46d-m6-member");
+    let (room_id, channel_id) = room_with_member(&owner, &member, &[]);
+    send(&member, room_id, channel_id, "before the kick", 1_100);
+    import_lanes_of(&member, &owner, room_id, channel_id, member.account_id());
+    owner
+        .app
+        .scoped_rooms()
+        .kick_member(owner.device(), room_id, member.account_id(), 2_000)
+        .expect("the owner kicks the member");
+    let bound = 3;
+    owner
+        .app
+        .scoped_room_runtime
+        .index_knobs()
+        .lower_store_bound(bound);
+
+    let mut later = Vec::new();
+    for index in 0..6 {
+        let message = send(&member, room_id, channel_id, "spam", 2_100 + index);
+        later.push(message.create_operation_id);
+    }
+    let operations = lane_operations_of(&member, room_id, channel_id, member.account_id());
+    let report = owner
+        .app
+        .scoped_rooms()
+        .admit_batch(room_id, operations.clone(), Vec::new())
+        .expect("admit the member's lane");
+    let (stored, refused) = later.split_at(bound);
+    for operation_id in stored {
+        assert!(report.admitted.contains(operation_id), "{report:?}");
+        assert_eq!(
+            standing(&owner, *operation_id),
+            ContentStanding::NoEffect(ScopedRejectReason::AfterDenialCutoff)
+        );
+    }
+    let refusals: BTreeSet<RoomOperationId> = report
+        .rejected
+        .iter()
+        .filter(|rejection| rejection.reason == ScopedAdmissionRejectReason::RefusedAboveCut)
+        .map(|rejection| rejection.operation_id)
+        .collect();
+    assert_eq!(
+        refusals,
+        refused.iter().copied().collect::<BTreeSet<_>>(),
+        "{report:?}"
+    );
+    assert!(report.pending.is_empty(), "{report:?}");
+    for operation_id in refused {
+        assert_eq!(
+            index::stored_standing(owner.app.store(), *operation_id).expect("read the row"),
+            None
+        );
+    }
+
+    let again = owner
+        .app
+        .scoped_rooms()
+        .admit_batch(room_id, operations, Vec::new())
+        .expect("admit the member's lane again");
+    let refused_again: BTreeSet<RoomOperationId> = again
+        .rejected
+        .iter()
+        .filter(|rejection| rejection.reason == ScopedAdmissionRejectReason::RefusedAboveCut)
+        .map(|rejection| rejection.operation_id)
+        .collect();
+    assert_eq!(refused_again, refusals, "{again:?}");
+}

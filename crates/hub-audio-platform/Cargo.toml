@@ -12,5 +12,5 @@ hub-audio.workspace = true
 rubato.workspace = true
 thiserror.workspace = true
 
-[target.'cfg(target_os = "windows")'.dependencies]
+[target.'cfg(any(target_os = "windows", target_os = "macos", target_os = "linux"))'.dependencies]
 cpal.workspace = true

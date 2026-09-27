@@ -10,9 +10,13 @@
 //! records (plan slices S33a and S34a). Every history grants channel access
 //! to members and to everyone, read-write or read-only, and one with
 //! revocations also revokes access grants and records those losses, while one
-//! with roles also grants roles access (plan slice S34c). The histories build
-//! on what the reducer admits of them so far, never on a guess. Fixtures
-//! follow the integration tests' own.
+//! with roles also grants roles access (plan slice S34c). One more property
+//! test also mixes in device losses and their records (plan slice S37g),
+//! after which the revoked devices go on authoring. The histories build on
+//! what the reducer admits of them so far, never on a guess. Fixtures follow
+//! the integration tests' own. Last come the content judge's tests (plan
+//! slice S46b): statement tips, lane forks, lane profiles against judging
+//! each position alone, and content fingerprints.
 
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -64,15 +68,16 @@ use hub_core::{
         RoomCategoryUpdatedAction, RoomChannelAccessGrantedAction, RoomChannelAccessGrantee,
         RoomChannelAccessMode, RoomChannelAccessRevokedAction, RoomChannelCreatedAction,
         RoomChannelCreatedKind, RoomChannelPlacementSetAction, RoomChannelType,
-        RoomObservedUnbanAction, RoomRevocationCutoffAction, RoomRoleAssignedAction,
-        RoomRoleDefinedAction, RoomRoleDeletedAction, RoomRoleUnassignedAction,
-        RoomRoleUpdatedAction, RoomScopedChainCutoff, RoomScopedControlAction,
-        RoomScopedDenialAction, RoomScopedDenialKind, RoomScopedGenesisIdBody,
-        RoomScopedJoinPolicy, RoomScopedSpaceAvatar, RoomScopedSpaceAvatarKey,
-        RoomSpaceAvatarSetAction, RoomSpaceCreatedAction, RoomSpaceCreatedKind,
-        RoomSpaceJoinPolicySetAction, RoomTargetInviteAcceptanceAction, RoomTargetInviteAction,
-        RoomTargetInviteCancellationAction, decode_room_scoped_control_action,
-        default_room_target_invite_expiry, derive_room_scoped_room_id,
+        RoomDeviceRevokedAction, RoomObservedUnbanAction, RoomRevocationCutoffAction,
+        RoomRoleAssignedAction, RoomRoleDefinedAction, RoomRoleDeletedAction,
+        RoomRoleUnassignedAction, RoomRoleUpdatedAction, RoomScopedChainCutoff,
+        RoomScopedControlAction, RoomScopedDenialAction, RoomScopedDenialKind,
+        RoomScopedGenesisIdBody, RoomScopedJoinPolicy, RoomScopedSpaceAvatar,
+        RoomScopedSpaceAvatarKey, RoomSpaceAvatarSetAction, RoomSpaceCreatedAction,
+        RoomSpaceCreatedKind, RoomSpaceJoinPolicySetAction, RoomTargetInviteAcceptanceAction,
+        RoomTargetInviteAction, RoomTargetInviteCancellationAction,
+        decode_room_scoped_control_action, default_room_target_invite_expiry,
+        derive_room_scoped_room_id,
     },
     room_scoped_operation::{
         RoomScopeProofReference, RoomScopedGrantKind, RoomScopedGrantReference,
@@ -88,10 +93,12 @@ use hub_core::{
 use hub_crypto::{DeviceKeyBundle, EntropyError, EntropySource};
 
 use super::{
-    ScopedAuthorization, ScopedSpaceReduction, ScopedSpaceState, apply_admitted_operation,
+    ContentNeed, GovernanceView, LaneChainId, LaneChainOperations, LanePosition, LaneVerdict,
+    ScopedAuthorization, ScopedChainCutoffs, ScopedRejectReason, ScopedSpaceReduction,
+    ScopedSpaceState, StatementReading, StatementTip, apply_admitted_operation,
     apply_ineffective_operation, authorize_scoped_operation, canonical_operation_order,
-    extend_scoped_space, is_message_kind, reduce_scoped_space, reduce_scoped_space_extensible,
-    settle_unadmitted,
+    content_fingerprint, extend_scoped_space, is_message_kind, lane_profile, lane_standing_at,
+    reduce_scoped_space, reduce_scoped_space_extensible, settle_unadmitted,
 };
 
 const OWNER: AccountId = AccountId::from_bytes([1; 32]);
@@ -111,6 +118,9 @@ const DENIAL_SEEDS: u64 = 40;
 /// Seeds the role property test below runs, over histories of
 /// [`MIXED_STEPS`] steps too.
 const ROLE_SEEDS: u64 = 40;
+/// Seeds the device loss property test below runs, over histories of
+/// [`MIXED_STEPS`] steps too.
+const DEVICE_SEEDS: u64 = 40;
 
 /// The single fixed point [`super::fold_to_fixed_point`] ran before ADR 0055
 /// plan slice S30 split it into two phases, kept only as the reference the
@@ -516,6 +526,10 @@ struct HistoryBuilder<'a> {
     /// and appoint and remove Admins (ADR 0055 plan slice S33a); a history
     /// with roles has denials too.
     roles: bool,
+    /// Whether steps also state device losses and record them in channels
+    /// (ADR 0055 plan slice S37g); a history with device losses has roles and
+    /// denials too.
+    devices: bool,
     /// Each device's last operation in each scope: its `author_seq` and id.
     chains: BTreeMap<(RoomScopeId, usize), (u64, RoomOperationId)>,
     operations: Vec<SignedRoomScopedOperation>,
@@ -708,10 +722,13 @@ impl HistoryBuilder<'_> {
     /// as often as each, grants channel access once more and revokes a grant
     /// as often as it kicks; one with roles also defines, updates and
     /// deletes roles, assigns them twice as often, unassigns them, and
-    /// appoints and removes Admins.
+    /// appoints and removes Admins; one with device losses also states them
+    /// twice as often as it kicks, and records losses twice as often again.
     fn random_step(&mut self) {
         self.settle();
-        let kinds = if self.roles {
+        let kinds = if self.devices {
+            44
+        } else if self.roles {
             40
         } else if self.denials {
             32
@@ -746,6 +763,8 @@ impl HistoryBuilder<'_> {
             37 => self.unassign_role(),
             38 => self.appoint_admin(),
             39 => self.remove_admin(),
+            40 | 41 => self.revoke_device(),
+            42 | 43 => self.record_cutoffs(),
             _ => self.write_content(),
         }
     }
@@ -1491,6 +1510,46 @@ impl HistoryBuilder<'_> {
         self.record_at_once(author, denial_id);
     }
 
+    /// ADR 0055 plan slice S37g: one of OWNER's or MEMBER's two devices
+    /// states the loss of the other, naming the Space scope's heads half the
+    /// time, with the revoked device's Space-scope chain cut as
+    /// [`HistoryBuilder::cut_chains`] cuts its account's, then half the time
+    /// records it at once (see [`HistoryBuilder::record_at_once`]). The
+    /// revoked device goes on authoring as any other.
+    fn revoke_device(&mut self) {
+        let account = [OWNER, MEMBER][self.rng.below(2)];
+        let devices = self.devices_of(account);
+        let lost = self.rng.below(devices.len());
+        let (author, revoked) = (devices[devices.len() - 1 - lost], devices[lost]);
+        let scope = space_scope(self.room);
+        let mut parents = Vec::new();
+        if self.rng.below(2) == 0 {
+            parents.extend(self.heads_in(&scope));
+        }
+        let place = self.place(author, &scope);
+        let revoked_key = &self.cast[revoked].key;
+        let chain = (revoked_key.device_id(), revoked_key.generation());
+        let cutoffs: Vec<RoomScopedChainCutoff> = self
+            .cut_chains(scope, &parents, place.1, account)
+            .into_iter()
+            .filter(|cutoff| (cutoff.device_id, cutoff.device_generation) == chain)
+            .collect();
+        let action = RoomDeviceRevokedAction {
+            version: WireVersion::new(),
+            subject_account_id: account,
+            device_id: chain.0,
+            device_generation: chain.1,
+            revoking_manifest_id: ManifestId::from_bytes([99; 32]),
+            cutoffs: BoundedVec::new(cutoffs).unwrap(),
+        };
+        let control = RoomScopedControlAction::device_revoked(&action).unwrap();
+        let mut draft = self.space_draft(&control);
+        draft.parents = parents;
+        draft.name_heads = false;
+        let (loss_id, _) = self.sign_at(author, draft, place);
+        self.record_at_once(author, loss_id);
+    }
+
     /// Lifts a random nonempty subset of the bans in force on one account,
     /// naming them as causal parents -- or, one time in six, not naming
     /// them, which is refused unless its causal past holds them anyway.
@@ -1580,8 +1639,9 @@ impl HistoryBuilder<'_> {
     /// leave, half the time one of the leaver's own, which needs no
     /// permission or access for it; else one time in four one of the loss's
     /// author's, which needs no permission either; else a governing one,
-    /// which needs manage_channels. Either of these needs access to the
-    /// channel too (ADR 0055 plan slice S34c).
+    /// which needs manage_channels -- and for a device loss (plan slice
+    /// S37g), a subject no longer reading the channel. Either of these needs
+    /// access to the channel too (ADR 0055 plan slice S34c).
     fn record_author(&mut self, revocation_id: RoomOperationId, subject: AccountId) -> usize {
         let leave = self
             .state
@@ -1610,7 +1670,7 @@ impl HistoryBuilder<'_> {
     /// another scope: the subject's channel-authority chains there cut as
     /// [`HistoryBuilder::cut_chains`] cuts them, and each of its writer lanes
     /// there cut anywhere up to the last position the history authored in
-    /// it.
+    /// it -- for a device loss (ADR 0055 plan slice S37g), only its device's.
     fn record(
         &mut self,
         author: usize,
@@ -1642,11 +1702,16 @@ impl HistoryBuilder<'_> {
                         device_id: cast[device].key.device_id(),
                         device_generation: cast[device].key.generation(),
                         author_seq,
+                        last_operation_id: self.tip_at(&writer, device, author_seq),
                     });
                 }
             }
         }
         cutoffs.sort_by_key(RoomScopedChainCutoff::chain);
+        if let Some(loss) = self.state.device_loss(revocation_id) {
+            let chain = (loss.device_id, loss.device_generation);
+            cutoffs.retain(|cutoff| (cutoff.device_id, cutoff.device_generation) == chain);
+        }
         let action = RoomRevocationCutoffAction {
             version: WireVersion::new(),
             revocation_id,
@@ -1899,6 +1964,7 @@ impl HistoryBuilder<'_> {
                     device_id: chain.0,
                     device_generation: chain.1,
                     author_seq,
+                    last_operation_id: self.tip_at(&scope, device, author_seq),
                 });
             }
         }
@@ -1939,6 +2005,28 @@ impl HistoryBuilder<'_> {
             frontier.extend(body.previous_operation_id);
         }
         positions
+    }
+
+    /// The operation at `author_seq` of `device`'s chain in `scope`, the tip
+    /// a cutoff there names (ADR 0055 plan slice S46b): of two the history
+    /// signed at one position, which only a fork holds, the one with the
+    /// greater id, as authoring states it. Every position up to a chain's
+    /// last one is signed, since each operation follows one of its chain.
+    fn tip_at(&self, scope: &RoomScopeIdBody, device: usize, author_seq: u64) -> RoomOperationId {
+        let key = &self.cast[device].key;
+        self.operations
+            .iter()
+            .map(|operation| &operation.unsigned)
+            .filter(|unsigned| {
+                let body = &unsigned.id_body;
+                body.scope == *scope
+                    && body.author_device_id == key.device_id()
+                    && body.author_device_generation == key.generation()
+                    && body.author_seq == author_seq
+            })
+            .map(|unsigned| unsigned.operation_id)
+            .max()
+            .expect("every position up to a chain's last one is signed")
     }
 
     /// The heads of `scope` among the operations the fold admitted: those no
@@ -2006,7 +2094,9 @@ impl HistoryBuilder<'_> {
 ///
 /// With `denials`, steps also kick, ban, unban, leave and record losses in
 /// channels, and members also hold invite and kick, so a denied member's own
-/// governance and denials of a denial's author occur. With `roles` as well,
+/// governance and denials of a denial's author occur. With `devices`, steps
+/// also state device losses, and every other kind above as well. With
+/// `roles` as well,
 /// steps also define, update, delete, assign and unassign roles with random
 /// masks and appoint and remove Admins, so members use bits their roles give
 /// them, concurrently with those roles' revocations. A revocation is
@@ -2017,7 +2107,10 @@ fn random_mixed_history(
     seed: u64,
     denials: bool,
     roles: bool,
+    devices: bool,
 ) -> (RoomId, Vec<SignedRoomScopedOperation>) {
+    let roles = roles || devices;
+    let denials = denials || roles;
     let owner = &cast[0];
     let genesis = RoomScopedGenesisIdBody {
         version: WireVersion::new(),
@@ -2033,8 +2126,9 @@ fn random_mixed_history(
         seed,
         step: 0,
         room,
-        denials: denials || roles,
+        denials,
         roles,
+        devices,
         chains: BTreeMap::new(),
         operations: Vec::new(),
         state: ScopedSpaceState::empty(room),
@@ -2044,7 +2138,7 @@ fn random_mixed_history(
     };
     let mut member_bits = RoomPermissions::VIEW_CHANNEL.bits();
     member_bits |= RoomPermissions::SEND_MESSAGE.bits();
-    if denials || roles {
+    if denials {
         member_bits |= RoomPermissions::INVITE.bits() | RoomPermissions::KICK.bits();
     }
     let default_member_permissions = RoomPermissions::from_bits(member_bits).unwrap();
@@ -2087,7 +2181,7 @@ fn two_phase_fold_equals_one_fixed_point_over_random_mixed_histories() {
     let mut saw_rejected_content = false;
     let mut saw_pending = false;
     for seed in 1..=MIXED_SEEDS {
-        let (room, history) = random_mixed_history(&cast, seed, false, false);
+        let (room, history) = random_mixed_history(&cast, seed, false, false, false);
         let full = reduce_scoped_space_extensible(room, &history).unwrap();
         assert_eq!(full, single_phase_reduction(room, &history), "seed {seed}");
 
@@ -2316,7 +2410,7 @@ fn denials_fold_order_independently_and_extend_exactly_over_random_histories() {
     let mut saw_ineffective_content = false;
     let mut saw_pending_content = false;
     for seed in 1..=DENIAL_SEEDS {
-        let (room, history) = random_mixed_history(&cast, seed, true, false);
+        let (room, history) = random_mixed_history(&cast, seed, true, false, false);
         let full = assert_folds_order_independently_and_extends_exactly(room, &history, seed);
         let state = full.state();
         for operation in &history {
@@ -2395,7 +2489,7 @@ fn roles_fold_order_independently_and_extend_exactly_over_random_histories() {
     let mut saw_open_channel = false;
     let mut saw_recorded_access_loss = false;
     for seed in 1..=ROLE_SEEDS {
-        let (room, history) = random_mixed_history(&cast, seed, true, true);
+        let (room, history) = random_mixed_history(&cast, seed, true, true, false);
         let full = assert_folds_order_independently_and_extends_exactly(room, &history, seed);
         let state = full.state();
         saw_role |= state.roles().next().is_some();
@@ -2457,4 +2551,288 @@ fn roles_fold_order_independently_and_extend_exactly_over_random_histories() {
         saw_recorded_access_loss,
         "no seed recorded an access revocation in a channel"
     );
+}
+
+/// The property device losses rest on (ADR 0055 plan slice S37g, owner
+/// decision 88), over random histories that also state device losses of
+/// OWNER's and MEMBER's devices -- the revoked devices authoring on as
+/// before -- and record them in channels, beside every role, denial,
+/// governance and content kind (see
+/// [`assert_folds_order_independently_and_extends_exactly`]): what a revoked
+/// device authored above its cutoffs is admitted without effect, whatever
+/// order it folds in. Some seed must admit a device loss with effect, some
+/// seed must cut an operation of a revoked device, and some seed must record
+/// a device loss in a channel.
+#[test]
+fn device_losses_fold_order_independently_and_extend_exactly_over_random_histories() {
+    let cast = cast();
+    let mut saw_device_loss = false;
+    let mut saw_cut_operation = false;
+    let mut saw_recorded_device_loss = false;
+    for seed in 1..=DEVICE_SEEDS {
+        let (room, history) = random_mixed_history(&cast, seed, true, true, true);
+        let full = assert_folds_order_independently_and_extends_exactly(room, &history, seed);
+        let state = full.state();
+        for operation in &history {
+            let operation_id = operation.unsigned.operation_id;
+            saw_device_loss |= state.device_loss(operation_id).is_some();
+            let reason = state.ineffective_reason(operation_id);
+            saw_cut_operation |= reason == Some(&ScopedRejectReason::DeviceRevoked);
+            if let Ok(DecodedRoomScopedControlAction::RevocationCutoff(record)) =
+                decode_room_scoped_control_action(operation)
+            {
+                saw_recorded_device_loss |= state.is_effective(operation_id)
+                    && state.device_loss(record.revocation_id).is_some();
+            }
+        }
+    }
+    assert!(
+        saw_device_loss,
+        "no seed admitted a device loss with effect"
+    );
+    assert!(
+        saw_cut_operation,
+        "no seed cut an operation of a revoked device"
+    );
+    assert!(
+        saw_recorded_device_loss,
+        "no seed recorded a device loss in a channel"
+    );
+}
+
+/// Statements state a tip with every lane cutoff (ADR 0055 plan slice
+/// S46b): a chain keeps each tip its intersected statements state, so its
+/// cutoff is the smallest, and a chain one of them leaves out keeps nothing.
+#[test]
+fn chain_cutoffs_keep_every_stated_tip_and_the_smallest_cutoff() {
+    let id = |fill: u8| RoomOperationId::from_bytes([fill; 32]);
+    let device = DeviceId::from_bytes([10; 32]);
+    let lane = Some(id(14));
+    let cutoff = |membership, author_seq, tip: u8| RoomScopedChainCutoff {
+        writer_membership_operation_id: membership,
+        device_id: device,
+        device_generation: 1,
+        author_seq,
+        last_operation_id: id(tip),
+    };
+    let statement = |entries: Vec<RoomScopedChainCutoff>| {
+        ScopedChainCutoffs::from_list(&BoundedVec::new(entries).unwrap())
+    };
+    let first = statement(vec![cutoff(None, 3, 31), cutoff(lane, 7, 32)]);
+    assert_eq!(first.cutoff(None, device, 1), 3);
+    assert_eq!(first.cutoff(lane, device, 1), 7);
+    assert_eq!(
+        first.tips(lane, device, 1).collect::<Vec<_>>(),
+        vec![(7, id(32))]
+    );
+    assert_eq!(first.cutoff(lane, device, 2), 0);
+
+    // A concurrent statement of the same loss keeps the lane on another tip
+    // and leaves the authority chain out.
+    let second = statement(vec![cutoff(lane, 5, 33)]);
+    let intersected = first.intersect(&second);
+    assert_eq!(intersected, second.intersect(&first));
+    assert_eq!(intersected.cutoff(lane, device, 1), 5);
+    assert_eq!(
+        intersected.tips(lane, device, 1).collect::<Vec<_>>(),
+        vec![(5, id(33)), (7, id(32))]
+    );
+    assert_eq!(intersected.cutoff(None, device, 1), 0);
+    assert_eq!(intersected.tips(None, device, 1).count(), 0);
+}
+
+/// A forked lane chain (ADR 0055 plan slice S46b, design risk T18): from the
+/// lowest position holding two stored operations on, an operation keeps its
+/// effect only on a stored statement tip's predecessor path; below it, and
+/// on a chain that never forked, every one keeps it.
+#[test]
+fn lane_forks_keep_only_a_stored_tip_path_from_the_fork_on() {
+    let id = |fill: u8| RoomOperationId::from_bytes([fill; 32]);
+    let tip = |fill: u8, cutoff: u64| StatementTip {
+        loss_id: id(0x70),
+        cutoff,
+        tip: id(fill),
+        stored: true,
+    };
+    let equivocation = Some(ScopedRejectReason::Equivocation);
+    // 1 <- 2 <- 0x3a <- 0x4a, and a second branch 0x3b <- 0x4b off 2.
+    let mut chain = LaneChainOperations::default();
+    for (fill, author_seq, previous) in [
+        (1, 1, None),
+        (2, 2, Some(1)),
+        (0x3a, 3, Some(2)),
+        (0x4a, 4, Some(0x3a)),
+        (0x3b, 3, Some(2)),
+        (0x4b, 4, Some(0x3b)),
+    ] {
+        chain.insert(id(fill), author_seq, previous.map(id));
+    }
+    assert_eq!(chain.fork_floor(), Some(3));
+    assert!(chain.contains(id(0x4b)));
+
+    // Without a statement, both branches lose their effect from the fork on.
+    let forks = chain.forks(&[]);
+    assert_eq!(forks.floor(), Some(3));
+    assert_eq!(forks.verdict(id(1), 1), None);
+    assert_eq!(forks.verdict(id(2), 2), None);
+    for (fill, author_seq) in [(0x3a, 3), (0x4a, 4), (0x3b, 3), (0x4b, 4)] {
+        assert_eq!(forks.verdict(id(fill), author_seq), equivocation);
+    }
+
+    // A statement naming 0x4a keeps its path, and nothing of the other
+    // branch.
+    let forks = chain.forks(&[tip(0x4a, 4)]);
+    assert_eq!(forks.verdict(id(0x3a), 3), None);
+    assert_eq!(forks.verdict(id(0x4a), 4), None);
+    assert_eq!(forks.verdict(id(0x3b), 3), equivocation);
+    assert_eq!(forks.verdict(id(0x4b), 4), equivocation);
+
+    // A tip at 0x3b keeps 0x3b alone, and a tip the chain does not store
+    // keeps nothing.
+    let forks = chain.forks(&[tip(0x3b, 3), tip(0x5c, 5)]);
+    assert_eq!(forks.verdict(id(0x3b), 3), None);
+    assert_eq!(forks.verdict(id(0x4b), 4), equivocation);
+    assert_eq!(forks.verdict(id(0x3a), 3), equivocation);
+
+    let mut straight = LaneChainOperations::default();
+    straight.insert(id(1), 1, None);
+    straight.insert(id(2), 2, Some(id(1)));
+    assert_eq!(straight.fork_floor(), None);
+    let forks = straight.forks(&[]);
+    assert_eq!(forks.floor(), None);
+    assert_eq!(forks.verdict(id(2), 2), None);
+}
+
+/// Design test 5 (ADR 0055 plan slice S46b) for one history, against any
+/// [`GovernanceView`]: every lane chain's profile equals judging each of its
+/// positions alone, up to one past its last signed one. A segment's
+/// verdicts are the `Reach` judgment of every position it holds, a position
+/// `Reach` admits waits at most in the `Kept` judgment, and a position is
+/// shown exactly where `Kept` admits it and no statement's tip at or above it
+/// is missing. Returns whether some profile has more than one segment.
+fn assert_profile_equals_per_op_judgment<G: GovernanceView>(
+    view: &G,
+    history: &[SignedRoomScopedOperation],
+    seed: u64,
+) -> bool {
+    let stored: BTreeSet<RoomOperationId> = history
+        .iter()
+        .map(|operation| operation.unsigned.operation_id)
+        .collect();
+    let mut chains: BTreeMap<LaneChainId, u64> = BTreeMap::new();
+    for position in history.iter().filter_map(LanePosition::of) {
+        let last = chains.entry(position.chain).or_default();
+        *last = (*last).max(position.author_seq);
+    }
+    let mut split = false;
+    for (chain, last) in chains {
+        let profile = lane_profile(view, chain, |operation_id| stored.contains(&operation_id));
+        split |= profile.segments.len() > 1;
+        for author_seq in 1..=last + 1 {
+            let segment = profile.at(author_seq);
+            let position = chain.at(author_seq);
+            let reach = lane_standing_at(view, &position, StatementReading::Reach);
+            let kept = lane_standing_at(view, &position, StatementReading::Kept);
+            let tip_missing = profile
+                .tips
+                .iter()
+                .any(|tip| !tip.stored && author_seq <= tip.cutoff);
+            for need in ContentNeed::ALL {
+                let context = format!("seed {seed}: {chain:?} at {author_seq}, {need:?}");
+                let expected = match reach.verdict(need) {
+                    ScopedAuthorization::Admit => LaneVerdict::Admit,
+                    ScopedAuthorization::NoEffect(reason) | ScopedAuthorization::Reject(reason) => {
+                        LaneVerdict::NoEffect(*reason)
+                    }
+                    ScopedAuthorization::Pending { .. } => LaneVerdict::NoSource,
+                };
+                assert_eq!(segment.reach[need.index()], expected, "{context}");
+                let kept_verdict = kept.verdict(need);
+                if expected == LaneVerdict::Admit {
+                    assert!(
+                        matches!(
+                            kept_verdict,
+                            ScopedAuthorization::Admit | ScopedAuthorization::Pending { .. }
+                        ),
+                        "{context}: a position reach admits has no effect"
+                    );
+                }
+                let shown = *kept_verdict == ScopedAuthorization::Admit && !tip_missing;
+                assert_eq!(segment.shown(need), shown, "{context}");
+            }
+        }
+    }
+    split
+}
+
+/// Design test 5 over the fold (ADR 0055 plan slice S46b): over random
+/// histories with every loss kind, each lane chain's profile equals judging
+/// each position alone (see [`assert_profile_equals_per_op_judgment`]), and
+/// every content operation the fold admits with effect is shown by its
+/// chain's profile for what it needs. Some seed must split a profile.
+#[test]
+fn profile_equals_per_op_judgment() {
+    let cast = cast();
+    let mut saw_split_profile = false;
+    let mut saw_effective_content = false;
+    for seed in 1..=DEVICE_SEEDS {
+        let (room, history) = random_mixed_history(&cast, seed, true, true, true);
+        let state = reduce_scoped_space(room, &history).unwrap();
+        saw_split_profile |= assert_profile_equals_per_op_judgment(&state, &history, seed);
+        let mut profiles = BTreeMap::new();
+        for operation in &history {
+            let (Some(position), Some(need)) =
+                (LanePosition::of(operation), ContentNeed::of(operation))
+            else {
+                continue;
+            };
+            if !state.is_effective(operation.unsigned.operation_id) {
+                continue;
+            }
+            saw_effective_content = true;
+            let profile = profiles
+                .entry(position.chain)
+                .or_insert_with(|| lane_profile(&state, position.chain, |_| true));
+            assert!(
+                profile.at(position.author_seq).shown(need),
+                "seed {seed}: {position:?} is effective but not shown for {need:?}"
+            );
+        }
+    }
+    assert!(saw_split_profile, "no seed split a lane profile");
+    assert!(
+        saw_effective_content,
+        "no seed admitted content with effect"
+    );
+}
+
+/// Content fingerprints (ADR 0055 plan slice S46b): of a history's first
+/// half and the whole of it, a (channel, account) pair whose fingerprint
+/// stayed the same gives each of its lane chains the same profile, so a
+/// governance change that leaves a fingerprint alone re-judges nothing of
+/// that pair. Some pair must change and some must stay.
+#[test]
+fn equal_content_fingerprints_give_equal_lane_profiles() {
+    let cast = cast();
+    let mut saw_changed = false;
+    let mut saw_unchanged = false;
+    for seed in 1..=DEVICE_SEEDS {
+        let (room, history) = random_mixed_history(&cast, seed, true, true, true);
+        let earlier = reduce_scoped_space(room, &history[..history.len() / 2]).unwrap();
+        let later = reduce_scoped_space(room, &history).unwrap();
+        let chains: BTreeSet<LaneChainId> = history.iter().filter_map(LaneChainId::of).collect();
+        for chain in chains {
+            let fingerprints = [&earlier, &later]
+                .map(|state| content_fingerprint(state, chain.channel_id, chain.account_id));
+            if fingerprints[0] != fingerprints[1] {
+                saw_changed = true;
+                continue;
+            }
+            saw_unchanged = true;
+            let profiles = [&earlier, &later].map(|state| lane_profile(state, chain, |_| true));
+            assert_eq!(profiles[0], profiles[1], "seed {seed}: {chain:?}");
+        }
+    }
+    assert!(saw_changed, "no seed changed a content fingerprint");
+    assert!(saw_unchanged, "no seed kept a content fingerprint");
 }

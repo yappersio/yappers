@@ -1,16 +1,20 @@
 //! Durable scoped admission batch: one redb write transaction that inserts a
 //! bounded batch of verified scope-log/writer-lane operations, updates each
-//! touched scope's current head set, inserts channel objects and their
-//! detached per-message key grants, and bumps a per-room scoped revision
-//! counter exactly once if anything changed (ADR 0055, plan slice S4).
+//! touched scope's current head set, inserts channel objects, writes the
+//! batch's content index rows, and bumps a per-room scoped revision counter
+//! exactly once if an operation or object changed anything (ADR 0055, plan
+//! slice S4).
 //!
-//! This module sits directly on top of [`crate::room_scoped_durable`]: every
-//! operation insert reruns that module's own `verify_and_stage_operation_row`
-//! / `commit_operation_row_in_transaction` pair, so an operation's signature
-//! and historical-manifest provenance are proven exactly once, the same way
-//! `room_support_staging::recovery_commit` reuses them for promotion. Heads,
-//! objects, key grants and the revision counter are new tables owned by this
-//! module alone.
+//! This module sits directly on top of [`crate::room_scoped_durable`]: a
+//! batch carries each operation as a [`VerifiedRoomScopedOperation`] token,
+//! whose signature and historical-manifest provenance its caller proved once
+//! before the write lock (ADR 0055 plan slice S46d, design doc section 4.1
+//! "one signature check per operation"), and every insert runs that module's
+//! own `stage_operation_row_from_token` /
+//! `commit_operation_row_in_transaction` pair, the same core
+//! `room_support_staging::recovery_commit` reuses for promotion. Heads,
+//! objects and the revision counter are tables owned by this module alone;
+//! the content index rows belong to [`crate::room_scoped_index`].
 //!
 //! Non-claims (G7): this module never builds or stores an Automerge/CRDT
 //! document -- open-generation documents are synthesised later, from the
@@ -23,21 +27,13 @@
 //! the batch leave them, so a parent listed after its child is never left a
 //! head.
 //!
-//! ADR 0055 owner decision 20 (slice K2a) added durable storage for detached
-//! channel epoch key grants and the locally opened epoch key material they
-//! unwrap to, alongside the existing per-message object/key-grant tables;
-//! slice K2b migrated hub-app's authoring, projection and sync onto epoch
-//! keys and retired its own per-message grant paths. ADR 0055 owner decision
-//! 26 (plan slice S27b2) then retired K2a/K2b's own detached epoch-grant
-//! transport in turn: a sealed epoch key is an ordinary
-//! `CHANNEL_KEY_EPOCH_SEALED` operation now, admitted through the plain
-//! operation path above like any other, so this module no longer has any
-//! epoch-grant-specific admission step, table, or opened-key cache -- see
+//! A sealed channel epoch key is an ordinary `CHANNEL_KEY_EPOCH_SEALED`
+//! operation (ADR 0055 owner decision 26, plan slice S27b2), admitted through
+//! the plain operation path above like any other, so this module has no
+//! key-grant-specific admission step or table -- see
 //! `hub_room::ScopedSpaceState::channel_epoch_key_grant` for where a sealed
-//! grant is read back out once folded. The per-message `key_grants` field
-//! and its handling are unchanged by any of this: hub-store's own tests
-//! still exercise that path directly, and nothing here assumes hub-app is
-//! its only caller.
+//! grant is read back out once folded. Plan slice S46d removed the last
+//! per-message key-grant tables along with their batch field.
 //!
 //! ADR 0055 plan slice S28a adds [`RoomScopedClosureCache`], an in-memory
 //! cache of each scope's decoded admission closure, to
@@ -85,23 +81,24 @@
 //! in it. Like the admission log, a tip follows only what an admission commit
 //! inserts, and a relayed commit's tips share its deferred durability.
 //!
-//! Every commit entry point takes each author's accepted authority owned or
-//! shared (`A: Borrow<AcceptedRoomAccountAuthority>`): plan slice P3's
-//! authority cache in hub-app hands its `Arc`s to a commit without rebuilding
-//! them.
+//! Plan slice S46d adds the batch's [`RoomScopedIndexDelta`]: the content
+//! index rows hub-app's index writer derived for the batch's operations,
+//! written in the same transaction after its operations and objects, so an
+//! admission and its index rows are durable together or not at all. An index
+//! write alone never bumps the revision.
 
-use std::{
-    borrow::Borrow,
-    collections::{BTreeMap, BTreeSet},
+use std::collections::{BTreeMap, BTreeSet};
+
+use crate::{
+    Store, StoreError, room_scoped_durable,
+    room_scoped_index::{RoomScopedIndexDelta, apply_index_delta_in_write},
+    schema,
 };
-
-use crate::{Store, StoreError, room_scoped_durable, schema};
 use hub_core::{
     bounded::{BoundedBytes, BoundedVec},
     channel_object::{
         ChannelObjectCommitment, ChannelObjectShapeError, derive_channel_object_commitment_digest,
     },
-    channel_object_grant::{ChannelObjectKeyGrant, ChannelObjectKeyGrantShapeError},
     codec::{CanonicalWireError, decode_canonical_body, encode_canonical_body},
     ids::{
         AccountId, ChannelObjectCommitmentDigest, DeviceId, RoomId, RoomOperationId,
@@ -111,7 +108,7 @@ use hub_core::{
     room_scope::{RoomScopeIdBody, derive_room_scope_id},
     room_scoped_operation::SignedRoomScopedOperation,
 };
-use hub_room::{AcceptedRoomAccountAuthority, MAX_SCOPED_LOG_ACTIONS};
+use hub_room::{MAX_SCOPED_LOG_ACTIONS, VerifiedRoomScopedOperation};
 use redb::{ReadableDatabase, ReadableTable};
 use serde::{Deserialize, Serialize};
 
@@ -217,20 +214,6 @@ fn decode_author_chain_tip(
     })
 }
 
-fn grant_key(object_id: ChannelObjectCommitmentDigest, target_device_id: DeviceId) -> [u8; 64] {
-    let mut key = [0_u8; 64];
-    key[..32].copy_from_slice(object_id.as_bytes());
-    key[32..].copy_from_slice(target_device_id.as_bytes());
-    key
-}
-
-fn grant_sequence_key(grantor_device_id: DeviceId, target_device_id: DeviceId) -> [u8; 64] {
-    let mut key = [0_u8; 64];
-    key[..32].copy_from_slice(grantor_device_id.as_bytes());
-    key[32..].copy_from_slice(target_device_id.as_bytes());
-    key
-}
-
 fn corrupt() -> StoreError {
     StoreError::Corrupt("invalid room scoped admission store")
 }
@@ -240,12 +223,10 @@ fn corrupt() -> StoreError {
 /// operation bound): a batch this store commits can never exceed what one
 /// `reduce_scoped_space` call could ever have admitted in the first place.
 pub const MAX_ROOM_SCOPED_ADMISSION_OPERATIONS: usize = MAX_SCOPED_LOG_ACTIONS;
-/// Channel objects and detached key grants are each produced at most once
-/// per `MESSAGE_CREATED`-kind operation in this slice, so they share the
-/// same per-batch ceiling as operations instead of inventing unrelated
-/// numbers.
+/// A channel object is produced at most once per `MESSAGE_CREATED`-kind
+/// operation, so objects share the same per-batch ceiling as operations
+/// instead of inventing an unrelated number.
 pub const MAX_ROOM_SCOPED_ADMISSION_OBJECTS: usize = MAX_ROOM_SCOPED_ADMISSION_OPERATIONS;
-pub const MAX_ROOM_SCOPED_ADMISSION_KEY_GRANTS: usize = MAX_ROOM_SCOPED_ADMISSION_OPERATIONS;
 /// Reuses `DOCUMENT_SYNC_HEADS`, the same bound `room_scoped_durable`'s own
 /// `SCOPE_LOG` document rows already enforce on their head list, as this
 /// table's per-(scope, generation) head-set ceiling.
@@ -257,13 +238,6 @@ const MAX_ROOM_SCOPED_ADMISSION_HEADS: usize = DOCUMENT_SYNC_HEADS;
 /// about, so this is a fresh, deliberately generous MVP ceiling rather than
 /// a reused, unrelated bound.
 pub const MAX_ROOM_SCOPED_KNOWN_ROOMS: usize = 4_096;
-/// Bounds [`Store::room_scoped_known_scopes`]'s result: the number of
-/// distinct scopes registered for one room. Reuses
-/// [`MAX_ROOM_SCOPED_ADMISSION_OPERATIONS`] (the S3 reducer's own per-room
-/// operation ceiling): a room can never register more distinct scopes than
-/// operations it could ever have admitted to canonicalize them in the first
-/// place.
-pub const MAX_ROOM_SCOPED_KNOWN_SCOPES: usize = MAX_ROOM_SCOPED_ADMISSION_OPERATIONS;
 /// G10 keeps channel-object ciphertext transport inline-only for the MVP.
 /// Bounds the exact largest ciphertext
 /// [`hub_crypto::channel_object::encrypt_channel_object`] can ever produce:
@@ -288,19 +262,21 @@ pub struct RoomScopedAdmissionObject {
     pub ciphertext: Vec<u8>,
 }
 
-/// One durable scoped admission batch for exactly one room: every operation,
-/// channel object and detached per-message key grant
-/// [`Store::commit_room_scoped_admission`] should verify and insert
-/// together, atomically. A sealed channel epoch key is an ordinary
-/// operation now (ADR 0055 plan slice S27b2, owner decision 26), so it
-/// travels in `operations` like any other -- this batch has no
-/// epoch-grant-specific field.
-#[derive(Clone, Debug, PartialEq, Eq)]
+/// One durable scoped admission batch for exactly one room: every verified
+/// operation, channel object and content index row
+/// [`Store::commit_room_scoped_admission`] should insert together,
+/// atomically. Each operation is a [`VerifiedRoomScopedOperation`] token its
+/// caller already proved (ADR 0055 plan slice S46d), so the commit never
+/// verifies a signature under the write lock. A sealed channel epoch key is
+/// an ordinary operation (ADR 0055 plan slice S27b2, owner decision 26), so
+/// it travels in `operations` like any other.
+#[derive(Clone, Debug)]
 pub struct RoomScopedAdmissionBatch {
     pub room_id: RoomId,
-    pub operations: BoundedVec<SignedRoomScopedOperation, MAX_ROOM_SCOPED_ADMISSION_OPERATIONS>,
+    pub operations: BoundedVec<VerifiedRoomScopedOperation, MAX_ROOM_SCOPED_ADMISSION_OPERATIONS>,
     pub objects: BoundedVec<RoomScopedAdmissionObject, MAX_ROOM_SCOPED_ADMISSION_OBJECTS>,
-    pub key_grants: BoundedVec<ChannelObjectKeyGrant, MAX_ROOM_SCOPED_ADMISSION_KEY_GRANTS>,
+    /// Content index rows written in the same transaction (ADR 0055 plan slice S46d).
+    pub index: RoomScopedIndexDelta,
 }
 
 /// Per-item admission result: whether this exact item was newly written by
@@ -356,14 +332,13 @@ pub struct RoomScopedAuthorChainTip {
 }
 
 /// Result of a successful [`Store::commit_room_scoped_admission`] call.
-/// `operations`/`objects`/`key_grants` are each parallel to the batch's own
-/// same-named list, in the same order.
+/// `operations`/`objects` are each parallel to the batch's own same-named
+/// list, in the same order.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RoomScopedAdmissionOutcome {
     pub revision: u64,
     pub operations: Vec<RoomScopedAdmissionItem>,
     pub objects: Vec<RoomScopedAdmissionItem>,
-    pub key_grants: Vec<RoomScopedAdmissionItem>,
     pub heads: Vec<RoomScopedAdmissionScopeHeads>,
 }
 
@@ -494,38 +469,6 @@ fn write_revision_in_write(
         .map_err(StoreError::from)?;
     table
         .insert(room_id.as_bytes().as_slice(), revision)
-        .map_err(StoreError::from)?;
-    Ok(())
-}
-
-fn read_grant_high_water_in_write(
-    write: &redb::WriteTransaction,
-    grantor_device_id: DeviceId,
-    target_device_id: DeviceId,
-) -> Result<u64, RoomScopedAdmissionError> {
-    let key = grant_sequence_key(grantor_device_id, target_device_id);
-    let table = write
-        .open_table(schema::ROOM_SCOPED_ADMISSION_GRANT_SEQUENCE)
-        .map_err(StoreError::from)?;
-    Ok(table
-        .get(key.as_slice())
-        .map_err(StoreError::from)?
-        .map(|value| value.value())
-        .unwrap_or(0))
-}
-
-fn write_grant_high_water_in_write(
-    write: &redb::WriteTransaction,
-    grantor_device_id: DeviceId,
-    target_device_id: DeviceId,
-    sequence: u64,
-) -> Result<(), RoomScopedAdmissionError> {
-    let key = grant_sequence_key(grantor_device_id, target_device_id);
-    let mut table = write
-        .open_table(schema::ROOM_SCOPED_ADMISSION_GRANT_SEQUENCE)
-        .map_err(StoreError::from)?;
-    table
-        .insert(key.as_slice(), sequence)
         .map_err(StoreError::from)?;
     Ok(())
 }
@@ -909,42 +852,33 @@ fn room_scoped_closure_delta(
 }
 
 impl Store {
-    /// Verifies and durably inserts one room's admission batch in a single
-    /// write transaction: every operation is verified and inserted through
+    /// Durably inserts one room's admission batch in a single write
+    /// transaction: every operation token is inserted through
     /// `room_scoped_durable`'s own crate-private helpers (idempotent for a
-    /// byte-identical re-admission; a conflicting copy is a typed error);
-    /// each newly admitted operation is added to its scope's current head set
-    /// and, once the whole batch is in, every such operation's causal parents
-    /// and predecessor are retired from it, so the batch's order does not
+    /// byte-identical re-admission; a conflicting copy is a typed error),
+    /// trusting the check its token already carries; each newly admitted
+    /// operation is added to its scope's current head set and, once the
+    /// whole batch is in, every such operation's causal parents and
+    /// predecessor are retired from it, so the batch's order does not
     /// matter, and the head-set bound applies to the result; every channel
-    /// object's commitment shape and ciphertext
-    /// hash/length are checked before it is stored; every detached
-    /// per-message key grant must reference an object already known to this
-    /// store (inserted earlier in this same batch or by an earlier commit)
-    /// and its sequence must be strictly greater than the current high-water
-    /// mark for its exact (grantor device, target device) pair; and the
-    /// room's scoped revision counter is bumped exactly once iff anything
-    /// changed. A sealed channel epoch key is an ordinary operation now (ADR
-    /// 0055 plan slice S27b2, owner decision 26), admitted through the same
-    /// operation path as any other -- there is no separate epoch-grant
-    /// check here. Any failure aborts the whole transaction: nothing from
-    /// this batch is ever partially durable. The batch is on disk, with
-    /// every commit before it, once this returns. Each newly inserted
-    /// operation also raises its author chain's tip (ADR 0055 plan slice P3,
+    /// object's commitment shape and ciphertext hash/length are checked
+    /// before it is stored; every put and delete of the batch's index delta
+    /// is applied (ADR 0055 plan slice S46d); and the room's scoped revision
+    /// counter is bumped exactly once iff an operation or object changed
+    /// anything -- index rows alone never bump it. A sealed channel epoch key
+    /// is an ordinary operation (ADR 0055 plan slice S27b2, owner decision
+    /// 26), admitted through the same operation path as any other. Any
+    /// failure aborts the whole transaction: nothing from this batch is ever
+    /// partially durable. The batch is on disk, with every commit before it,
+    /// once this returns. Each newly inserted operation also raises its
+    /// author chain's tip (ADR 0055 plan slice P3,
     /// [`Self::room_scoped_author_chain_tip`]) in the same transaction.
-    pub fn commit_room_scoped_admission<A: Borrow<AcceptedRoomAccountAuthority>>(
+    pub fn commit_room_scoped_admission(
         &self,
         batch: &RoomScopedAdmissionBatch,
-        authorities: &BTreeMap<(RoomId, AccountId), A>,
         work_limit: u64,
     ) -> Result<RoomScopedAdmissionOutcome, RoomScopedAdmissionError> {
-        commit_room_scoped_admission_inner(
-            self,
-            batch,
-            authorities,
-            work_limit,
-            AdmissionFault::None,
-        )
+        commit_room_scoped_admission_inner(self, batch, work_limit, AdmissionFault::None)
     }
 
     /// [`Self::commit_room_scoped_admission`] for operations this device
@@ -962,15 +896,14 @@ impl Store {
     /// That is safe because a relayed operation is never this device's only
     /// copy -- a peer sent it, and the peer's heads and digests bring it
     /// back, at the latest on the first round of the next session.
-    pub fn commit_room_scoped_relayed_admission<A: Borrow<AcceptedRoomAccountAuthority>>(
+    pub fn commit_room_scoped_relayed_admission(
         &self,
         batch: &RoomScopedAdmissionBatch,
-        authorities: &BTreeMap<(RoomId, AccountId), A>,
         work_limit: u64,
     ) -> Result<RoomScopedAdmissionOutcome, RoomScopedAdmissionError> {
         check_work_limit(batch, work_limit)?;
         let mut write = self.database().begin_write().map_err(StoreError::from)?;
-        match commit_batch_in_transaction(&write, batch, authorities, AdmissionFault::None) {
+        match commit_batch_in_transaction(&write, batch, AdmissionFault::None) {
             Ok(outcome) => {
                 let durability = if outcome.revision % ROOM_SCOPED_RELAYED_FLUSH_EVERY == 0 {
                     ScopedCommitDurability::Immediate
@@ -1124,32 +1057,6 @@ impl Store {
         Ok(tip)
     }
 
-    /// The current key-grant sequence high-water mark for one exact
-    /// (grantor device, target device) pair (G10: strictly increasing per
-    /// pair), or `None` if no key grant has ever been admitted for it. The
-    /// read-only counterpart of this module's own
-    /// `read_grant_high_water_in_write`/`write_grant_high_water_in_write`
-    /// pair, which every admitted key grant's strict-monotonicity check
-    /// already maintains; exposed publicly so a caller authoring a new
-    /// grant (see `hub_app::scoped_room::ScopedRoomUseCases::send_text`) can
-    /// derive its next sequence without depending on a strictly increasing
-    /// clock.
-    pub fn room_scoped_key_grant_sequence(
-        &self,
-        grantor_device_id: DeviceId,
-        target_device_id: DeviceId,
-    ) -> Result<Option<u64>, RoomScopedAdmissionError> {
-        let key = grant_sequence_key(grantor_device_id, target_device_id);
-        let read = self.database().begin_read().map_err(StoreError::from)?;
-        let table = read
-            .open_table(schema::ROOM_SCOPED_ADMISSION_GRANT_SEQUENCE)
-            .map_err(StoreError::from)?;
-        Ok(table
-            .get(key.as_slice())
-            .map_err(StoreError::from)?
-            .map(|value| value.value()))
-    }
-
     /// One durable channel object by its commitment digest, alongside the
     /// exact ciphertext bytes admitted for it.
     pub fn room_scoped_object(
@@ -1191,30 +1098,6 @@ impl Store {
             .get(object_id.as_bytes().as_slice())
             .map_err(StoreError::from)?
             .is_some())
-    }
-
-    /// One detached key grant by its exact `(object, target device)` key.
-    pub fn room_scoped_key_grant(
-        &self,
-        object_id: ChannelObjectCommitmentDigest,
-        target_device_id: DeviceId,
-    ) -> Result<Option<ChannelObjectKeyGrant>, RoomScopedAdmissionError> {
-        let key = grant_key(object_id, target_device_id);
-        let read = self.database().begin_read().map_err(StoreError::from)?;
-        let table = read
-            .open_table(schema::ROOM_SCOPED_ADMISSION_KEY_GRANTS)
-            .map_err(StoreError::from)?;
-        let Some(raw) = table.get(key.as_slice()).map_err(StoreError::from)? else {
-            return Ok(None);
-        };
-        let grant: ChannelObjectKeyGrant =
-            decode_canonical_body(raw.value()).map_err(|_| corrupt())?;
-        if grant.unsigned.aad.object_commitment_digest != object_id
-            || grant.unsigned.aad.target_device_id != target_device_id
-        {
-            return Err(corrupt().into());
-        }
-        Ok(Some(grant))
     }
 
     /// Locks this store's scoped-closure cache, recovering from poisoning
@@ -1297,8 +1180,8 @@ impl Store {
     /// Every room this store's `ROOM_SCOPED_ADMISSION_SCOPES` registry has
     /// ever recorded a scope for, sorted and deduplicated. A room appears
     /// here as soon as [`Store::commit_room_scoped_admission`] has admitted
-    /// an operation, channel object or key grant naming any single scope for
-    /// it -- typically its own genesis first -- and stays here for as long
+    /// an operation or channel object naming any single scope for it --
+    /// typically its own genesis first -- and stays here for as long
     /// as this store exists; the registry is never pruned. Bounded by
     /// [`MAX_ROOM_SCOPED_KNOWN_ROOMS`].
     pub fn room_scoped_known_rooms(&self) -> Result<Vec<RoomId>, RoomScopedAdmissionError> {
@@ -1326,7 +1209,9 @@ impl Store {
 
     /// Every scope this store's `ROOM_SCOPED_ADMISSION_SCOPES` registry has
     /// recorded for `room_id`, in key order (room_id then scope_id bytes).
-    /// Bounded by [`MAX_ROOM_SCOPED_KNOWN_SCOPES`].
+    /// Unbounded (ADR 0055 plan slice S46c, design doc section 2.6 class C3,
+    /// section 3.3 "Kept: the scope registry, without its read cap"): a room may
+    /// register any number of scopes, and every one of them is read back.
     pub fn room_scoped_known_scopes(
         &self,
         room_id: RoomId,
@@ -1351,25 +1236,19 @@ impl Store {
             if scope.room_id != room_id {
                 return Err(corrupt().into());
             }
-            if scopes.len() >= MAX_ROOM_SCOPED_KNOWN_SCOPES {
-                return Err(RoomScopedAdmissionError::KnownScopesLimit {
-                    room_id,
-                    limit: MAX_ROOM_SCOPED_KNOWN_SCOPES,
-                });
-            }
             scopes.push(scope);
         }
         Ok(scopes)
     }
 }
 
-/// Refuses a batch of more items than `work_limit`, before any write.
-fn check_work_limit(
+/// Refuses a batch of more operations and objects than `work_limit`, before
+/// any write.
+pub(crate) fn check_work_limit(
     batch: &RoomScopedAdmissionBatch,
     work_limit: u64,
 ) -> Result<(), RoomScopedAdmissionError> {
-    let total_items =
-        (batch.operations.len() + batch.objects.len() + batch.key_grants.len()) as u64;
+    let total_items = (batch.operations.len() + batch.objects.len()) as u64;
     if total_items > work_limit {
         return Err(RoomScopedAdmissionError::WorkLimit {
             items: total_items,
@@ -1384,17 +1263,16 @@ fn check_work_limit(
 /// method above never constructs any other variant, so this parameter has no
 /// observable effect outside this module's own unit tests, which call this
 /// function directly to select a fault. See [`AdmissionFault`].
-fn commit_room_scoped_admission_inner<A: Borrow<AcceptedRoomAccountAuthority>>(
+fn commit_room_scoped_admission_inner(
     store: &Store,
     batch: &RoomScopedAdmissionBatch,
-    authorities: &BTreeMap<(RoomId, AccountId), A>,
     work_limit: u64,
     fault: AdmissionFault,
 ) -> Result<RoomScopedAdmissionOutcome, RoomScopedAdmissionError> {
     check_work_limit(batch, work_limit)?;
     let mut write = store.database().begin_write().map_err(StoreError::from)?;
     configure_durable_write(&mut write)?;
-    match commit_batch_in_transaction(&write, batch, authorities, fault) {
+    match commit_batch_in_transaction(&write, batch, fault) {
         Ok(outcome) => {
             write.commit().map_err(StoreError::from)?;
             Ok(outcome)
@@ -1416,20 +1294,16 @@ fn commit_room_scoped_admission_inner<A: Borrow<AcceptedRoomAccountAuthority>>(
 /// fault-injectable core with [`AdmissionFault::None`], the same as the
 /// public [`Store::commit_room_scoped_admission`] entry point above; fault
 /// injection stays reachable only from this module's own unit tests.
-pub(crate) fn commit_room_scoped_admission_batch_in_transaction<
-    A: Borrow<AcceptedRoomAccountAuthority>,
->(
+pub(crate) fn commit_room_scoped_admission_batch_in_transaction(
     write: &redb::WriteTransaction,
     batch: &RoomScopedAdmissionBatch,
-    authorities: &BTreeMap<(RoomId, AccountId), A>,
 ) -> Result<RoomScopedAdmissionOutcome, RoomScopedAdmissionError> {
-    commit_batch_in_transaction(write, batch, authorities, AdmissionFault::None)
+    commit_batch_in_transaction(write, batch, AdmissionFault::None)
 }
 
-fn commit_batch_in_transaction<A: Borrow<AcceptedRoomAccountAuthority>>(
+fn commit_batch_in_transaction(
     write: &redb::WriteTransaction,
     batch: &RoomScopedAdmissionBatch,
-    authorities: &BTreeMap<(RoomId, AccountId), A>,
     fault: AdmissionFault,
 ) -> Result<RoomScopedAdmissionOutcome, RoomScopedAdmissionError> {
     let mut changed = false;
@@ -1453,20 +1327,14 @@ fn commit_batch_in_transaction<A: Borrow<AcceptedRoomAccountAuthority>>(
     let mut tips: BTreeMap<RoomScopedAuthorChain, RoomScopedAuthorChainTip> = BTreeMap::new();
     let mut any_operation_committed = false;
 
-    for operation in batch.operations.as_slice() {
+    for token in batch.operations.as_slice() {
+        let operation = token.operation();
         let body = &operation.unsigned.id_body;
         if body.scope.room_id != batch.room_id {
             return Err(RoomScopedAdmissionError::WrongRoom);
         }
-        let authority: &AcceptedRoomAccountAuthority = authorities
-            .get(&(batch.room_id, body.author_account_id))
-            .ok_or(RoomScopedAdmissionError::MissingAuthority {
-                room_id: batch.room_id,
-                account_id: body.author_account_id,
-            })?
-            .borrow();
         let (scope_id, operation_id, encoded) =
-            room_scoped_durable::verify_and_stage_operation_row(operation, authority)?;
+            room_scoped_durable::stage_operation_row_from_token(token)?;
 
         let key = operation_key(scope_id, operation_id);
         let existing: Option<Vec<u8>> = {
@@ -1621,76 +1489,7 @@ fn commit_batch_in_transaction<A: Borrow<AcceptedRoomAccountAuthority>>(
         }
     }
 
-    let mut grant_outcomes = Vec::with_capacity(batch.key_grants.len());
-    for grant in batch.key_grants.as_slice() {
-        grant.validate_shape()?;
-        let aad = &grant.unsigned.aad;
-        let object_id = aad.object_commitment_digest;
-        let target_device_id = aad.target_device_id;
-        let grantor_device_id = aad.grantor_device_id;
-        let sequence = aad.grant_sequence;
-
-        let object_present = {
-            let table = write
-                .open_table(schema::ROOM_SCOPED_ADMISSION_OBJECTS)
-                .map_err(StoreError::from)?;
-            table
-                .get(object_id.as_bytes().as_slice())
-                .map_err(StoreError::from)?
-                .is_some()
-        };
-        if !object_present {
-            return Err(RoomScopedAdmissionError::UnknownObject { object_id });
-        }
-
-        let key = grant_key(object_id, target_device_id);
-        let encoded = encode_canonical_body(grant)?;
-        let existing: Option<Vec<u8>> = {
-            let table = write
-                .open_table(schema::ROOM_SCOPED_ADMISSION_KEY_GRANTS)
-                .map_err(StoreError::from)?;
-            table
-                .get(key.as_slice())
-                .map_err(StoreError::from)?
-                .map(|value| value.value().to_vec())
-        };
-        match existing {
-            Some(bytes) if bytes == encoded => {
-                grant_outcomes.push(RoomScopedAdmissionItem::AlreadyPresent);
-            }
-            Some(_) => {
-                return Err(RoomScopedAdmissionError::KeyGrantConflict {
-                    object_id,
-                    target_device_id,
-                });
-            }
-            None => {
-                let high_water =
-                    read_grant_high_water_in_write(write, grantor_device_id, target_device_id)?;
-                if sequence <= high_water {
-                    return Err(RoomScopedAdmissionError::NonMonotonicGrantSequence {
-                        sequence,
-                        high_water,
-                    });
-                }
-                let mut table = write
-                    .open_table(schema::ROOM_SCOPED_ADMISSION_KEY_GRANTS)
-                    .map_err(StoreError::from)?;
-                table
-                    .insert(key.as_slice(), encoded.as_slice())
-                    .map_err(StoreError::from)?;
-                drop(table);
-                write_grant_high_water_in_write(
-                    write,
-                    grantor_device_id,
-                    target_device_id,
-                    sequence,
-                )?;
-                grant_outcomes.push(RoomScopedAdmissionItem::Inserted);
-                changed = true;
-            }
-        }
-    }
+    apply_index_delta_in_write(write, &batch.index)?;
 
     let current_revision = read_revision_in_write(write, batch.room_id)?;
     let revision = if changed {
@@ -1716,7 +1515,6 @@ fn commit_batch_in_transaction<A: Borrow<AcceptedRoomAccountAuthority>>(
         revision,
         operations: operation_outcomes,
         objects: object_outcomes,
-        key_grants: grant_outcomes,
         heads: outcome_heads,
     })
 }
@@ -1792,18 +1590,9 @@ pub enum RoomScopedAdmissionError {
     #[error(transparent)]
     ObjectShape(#[from] ChannelObjectShapeError),
     #[error(transparent)]
-    KeyGrantShape(#[from] ChannelObjectKeyGrantShapeError),
-    #[error(transparent)]
     Limit(#[from] hub_core::bounded::LimitError),
     #[error("room scoped admission batch item belongs to a different room than the batch")]
     WrongRoom,
-    #[error(
-        "no accepted historical authority is available for room {room_id:?} account {account_id:?}"
-    )]
-    MissingAuthority {
-        room_id: RoomId,
-        account_id: AccountId,
-    },
     #[error(
         "room scoped admission batch would exceed the supplied work limit: {items} over {work_limit}"
     )]
@@ -1826,23 +1615,6 @@ pub enum RoomScopedAdmissionError {
         object_id: ChannelObjectCommitmentDigest,
     },
     #[error(
-        "room scoped admission key grant references an object absent from this store: {object_id:?}"
-    )]
-    UnknownObject {
-        object_id: ChannelObjectCommitmentDigest,
-    },
-    #[error(
-        "room scoped admission key grant conflicts with an existing different grant for object {object_id:?} target device {target_device_id:?}"
-    )]
-    KeyGrantConflict {
-        object_id: ChannelObjectCommitmentDigest,
-        target_device_id: DeviceId,
-    },
-    #[error(
-        "room scoped admission key grant sequence {sequence} is not greater than the current high-water mark {high_water} for this grantor/target device pair"
-    )]
-    NonMonotonicGrantSequence { sequence: u64, high_water: u64 },
-    #[error(
         "room scoped admission known-scope registry conflicts with an existing different scope body for scope {scope_id:?}"
     )]
     ScopeRegistryConflict { scope_id: RoomScopeId },
@@ -1852,19 +1624,16 @@ pub enum RoomScopedAdmissionError {
     StableReadMismatch,
     #[error("room scoped admission has more distinct known rooms than the read bound of {limit}")]
     KnownRoomsLimit { limit: usize },
-    #[error(
-        "room scoped admission room {room_id:?} has more known scopes than the read bound of {limit}"
-    )]
-    KnownScopesLimit { room_id: RoomId, limit: usize },
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::room_scoped_index::{RoomScopedIndexTable, content_key};
     use hub_core::{
         bounded::BoundedVec,
         governance::{GovernanceRefs, RootGovernanceEnvelope},
-        ids::{IrohEndpointId, MailboxInboxId},
+        ids::{IrohEndpointId, MailboxInboxId, RoomChannelId},
         manifest::DeviceManifest,
         manifest_authority::ManifestAuthorityCommitment,
         room_operation::RoomOperationKind,
@@ -1874,11 +1643,13 @@ mod tests {
             RoomScopedOperationAuthority, RoomScopedOperationIdBody, RoomScopedOperationUnsigned,
             derive_room_scoped_operation_id,
         },
+        room_scoped_support::RoomScopedSupportOperation,
         wire::WireVersion,
     };
     use hub_crypto::{
         AccountMnemonic, DeviceKeyBundle, EntropyError, EntropySource, RootSigningKey,
     };
+    use hub_room::{AcceptedRoomAccountAuthority, verify_scoped_support_signature};
 
     const ROOM: RoomId = RoomId::from_bytes([220; 32]);
     const FIRST_MNEMONIC: &str = "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about";
@@ -2008,15 +1779,38 @@ mod tests {
         }
     }
 
+    /// `operation`'s token, verified against `authority`.
+    fn verified(
+        operation: &SignedRoomScopedOperation,
+        authority: &AcceptedRoomAccountAuthority,
+    ) -> VerifiedRoomScopedOperation {
+        let record = RoomScopedSupportOperation {
+            version: WireVersion::new(),
+            scope: operation.unsigned.id_body.scope,
+            operation_id: operation.unsigned.operation_id,
+        };
+        verify_scoped_support_signature(&record, operation, authority)
+            .unwrap()
+            .into_owned_token()
+    }
+
+    /// `operations`, each verified against `account`'s authority in
+    /// `room_id`, as one batch with no objects and no index rows.
     fn batch_of(
+        account: &Account,
         room_id: RoomId,
         operations: Vec<SignedRoomScopedOperation>,
     ) -> RoomScopedAdmissionBatch {
+        let authority = account.authority(room_id);
+        let tokens: Vec<VerifiedRoomScopedOperation> = operations
+            .iter()
+            .map(|operation| verified(operation, &authority))
+            .collect();
         RoomScopedAdmissionBatch {
             room_id,
-            operations: BoundedVec::new(operations).unwrap(),
+            operations: BoundedVec::new(tokens).unwrap(),
             objects: BoundedVec::new(Vec::new()).unwrap(),
-            key_grants: BoundedVec::new(Vec::new()).unwrap(),
+            index: RoomScopedIndexDelta::default(),
         }
     }
 
@@ -2025,16 +1819,13 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let store = Store::open(Some(dir.path())).unwrap();
         let account = Account::new(FIRST_MNEMONIC, 1, 1);
-        let authorities =
-            BTreeMap::from([((ROOM, account.root.account_id()), account.authority(ROOM))]);
         let operation = account.message(ROOM, 1, None, 5);
         let scope_id = derive_room_scope_id(&scope_log_scope(ROOM)).unwrap();
-        let batch = batch_of(ROOM, vec![operation.clone()]);
+        let batch = batch_of(&account, ROOM, vec![operation.clone()]);
 
         let result = commit_room_scoped_admission_inner(
             &store,
             &batch,
-            &authorities,
             64,
             AdmissionFault::CorruptFirstOperation,
         );
@@ -2065,16 +1856,13 @@ mod tests {
     fn commit_message(
         store: &Store,
         account: &Account,
-        authorities: &BTreeMap<(RoomId, AccountId), AcceptedRoomAccountAuthority>,
         seq: u64,
         previous: Option<RoomOperationId>,
         marker: u8,
     ) -> SignedRoomScopedOperation {
         let operation = account.message(ROOM, seq, previous, marker);
-        let batch = batch_of(ROOM, vec![operation.clone()]);
-        store
-            .commit_room_scoped_admission(&batch, authorities, 64)
-            .unwrap();
+        let batch = batch_of(account, ROOM, vec![operation.clone()]);
+        store.commit_room_scoped_admission(&batch, 64).unwrap();
         operation
     }
 
@@ -2088,8 +1876,6 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let store = Store::open(Some(dir.path())).unwrap();
         let account = Account::new(FIRST_MNEMONIC, 1, 1);
-        let authorities =
-            BTreeMap::from([((ROOM, account.root.account_id()), account.authority(ROOM))]);
         let scope_id = derive_room_scope_id(&scope_log_scope(ROOM)).unwrap();
         let _ = take_commit_durabilities();
 
@@ -2099,8 +1885,7 @@ mod tests {
             let operation_id = operation.unsigned.operation_id;
             store
                 .commit_room_scoped_relayed_admission(
-                    &batch_of(ROOM, vec![operation]),
-                    &authorities,
+                    &batch_of(&account, ROOM, vec![operation]),
                     64,
                 )
                 .unwrap();
@@ -2122,12 +1907,11 @@ mod tests {
         let ordinary = account.message(ROOM, 17, previous, 17);
         let authored = account.message(ROOM, 18, Some(ordinary.unsigned.operation_id), 18);
         store
-            .commit_room_scoped_admission(&batch_of(ROOM, vec![ordinary]), &authorities, 64)
+            .commit_room_scoped_admission(&batch_of(&account, ROOM, vec![ordinary]), 64)
             .unwrap();
         store
             .commit_room_scoped_authored_admission(
-                &batch_of(ROOM, vec![authored]),
-                &authorities,
+                &batch_of(&account, ROOM, vec![authored]),
                 64,
                 &[],
                 0,
@@ -2144,15 +1928,12 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let store = Store::open(Some(dir.path())).unwrap();
         let account = Account::new(FIRST_MNEMONIC, 1, 1);
-        let authorities =
-            BTreeMap::from([((ROOM, account.root.account_id()), account.authority(ROOM))]);
         let scope_id = derive_room_scope_id(&scope_log_scope(ROOM)).unwrap();
         let generation_id = room_scoped_durable::genesis_generation_id(scope_id).unwrap();
 
         let mut previous = None;
         for seq in 1..=5_u64 {
-            let operation =
-                commit_message(&store, &account, &authorities, seq, previous, seq as u8);
+            let operation = commit_message(&store, &account, seq, previous, seq as u8);
             previous = Some(operation.unsigned.operation_id);
 
             let cached = store
@@ -2173,11 +1954,9 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let store = Store::open(Some(dir.path())).unwrap();
         let account = Account::new(FIRST_MNEMONIC, 1, 1);
-        let authorities =
-            BTreeMap::from([((ROOM, account.root.account_id()), account.authority(ROOM))]);
         let scope_id = derive_room_scope_id(&scope_log_scope(ROOM)).unwrap();
         let generation_id = room_scoped_durable::genesis_generation_id(scope_id).unwrap();
-        commit_message(&store, &account, &authorities, 1, None, 1);
+        commit_message(&store, &account, 1, None, 1);
 
         store
             .room_scoped_admission_operations(scope_id, generation_id, 64)
@@ -2207,11 +1986,9 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let store = Store::open(Some(dir.path())).unwrap();
         let account = Account::new(FIRST_MNEMONIC, 1, 1);
-        let authorities =
-            BTreeMap::from([((ROOM, account.root.account_id()), account.authority(ROOM))]);
         let scope_id = derive_room_scope_id(&scope_log_scope(ROOM)).unwrap();
         let generation_id = room_scoped_durable::genesis_generation_id(scope_id).unwrap();
-        let first = commit_message(&store, &account, &authorities, 1, None, 1);
+        let first = commit_message(&store, &account, 1, None, 1);
         store
             .room_scoped_admission_operations(scope_id, generation_id, 64)
             .unwrap();
@@ -2219,14 +1996,7 @@ mod tests {
             .room_scoped_closure_rows_decoded
             .load(std::sync::atomic::Ordering::Relaxed);
 
-        commit_message(
-            &store,
-            &account,
-            &authorities,
-            2,
-            Some(first.unsigned.operation_id),
-            2,
-        );
+        commit_message(&store, &account, 2, Some(first.unsigned.operation_id), 2);
         store
             .room_scoped_admission_operations(scope_id, generation_id, 64)
             .unwrap();
@@ -2245,14 +2015,11 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let store = Store::open(Some(dir.path())).unwrap();
         let account = Account::new(FIRST_MNEMONIC, 1, 1);
-        let authorities =
-            BTreeMap::from([((ROOM, account.root.account_id()), account.authority(ROOM))]);
         let scope_id = derive_room_scope_id(&scope_log_scope(ROOM)).unwrap();
         let generation_id = room_scoped_durable::genesis_generation_id(scope_id).unwrap();
         let mut previous = None;
         for seq in 1..=3_u64 {
-            let operation =
-                commit_message(&store, &account, &authorities, seq, previous, seq as u8);
+            let operation = commit_message(&store, &account, seq, previous, seq as u8);
             previous = Some(operation.unsigned.operation_id);
         }
 
@@ -2345,31 +2112,22 @@ mod tests {
         chain
     }
 
-    /// A fresh store, one account and the authorities its batches need.
-    fn heads_fixture() -> (
-        tempfile::TempDir,
-        Store,
-        Account,
-        BTreeMap<(RoomId, AccountId), AcceptedRoomAccountAuthority>,
-    ) {
+    /// A fresh store and one account.
+    fn heads_fixture() -> (tempfile::TempDir, Store, Account) {
         let dir = tempfile::tempdir().unwrap();
         let store = Store::open(Some(dir.path())).unwrap();
         let account = Account::new(FIRST_MNEMONIC, 1, 1);
-        let authorities =
-            BTreeMap::from([((ROOM, account.root.account_id()), account.authority(ROOM))]);
-        (dir, store, account, authorities)
+        (dir, store, account)
     }
 
     #[test]
     fn parent_and_child_committed_child_first_leave_one_head() {
-        let (_dir, store, account, authorities) = heads_fixture();
+        let (_dir, store, account) = heads_fixture();
         let chain = message_chain(&account, 2);
         let child = chain[1].unsigned.operation_id;
-        let batch = batch_of(ROOM, vec![chain[1].clone(), chain[0].clone()]);
+        let batch = batch_of(&account, ROOM, vec![chain[1].clone(), chain[0].clone()]);
 
-        let outcome = store
-            .commit_room_scoped_admission(&batch, &authorities, 64)
-            .unwrap();
+        let outcome = store.commit_room_scoped_admission(&batch, 64).unwrap();
 
         assert_eq!(scope_log_heads(&store), vec![child]);
         assert_eq!(outcome.heads.len(), 1);
@@ -2378,14 +2136,14 @@ mod tests {
 
     #[test]
     fn chain_committed_in_reverse_id_order_leaves_one_head() {
-        let (_dir, store, account, authorities) = heads_fixture();
+        let (_dir, store, account) = heads_fixture();
         let chain = message_chain(&account, 8);
         let newest = chain[7].unsigned.operation_id;
         let mut operations = chain;
         operations.sort_by_key(|operation| std::cmp::Reverse(operation.unsigned.operation_id));
 
         store
-            .commit_room_scoped_admission(&batch_of(ROOM, operations), &authorities, 64)
+            .commit_room_scoped_admission(&batch_of(&account, ROOM, operations), 64)
             .unwrap();
 
         assert_eq!(scope_log_heads(&store), vec![newest]);
@@ -2393,7 +2151,7 @@ mod tests {
 
     #[test]
     fn two_concurrent_children_of_one_parent_leave_two_heads() {
-        let (_dir, store, account, authorities) = heads_fixture();
+        let (_dir, store, account) = heads_fixture();
         let parent = account.message(ROOM, 1, None, 1);
         let parent_id = parent.unsigned.operation_id;
         let left = account.message(ROOM, 2, Some(parent_id), 2);
@@ -2401,10 +2159,8 @@ mod tests {
         let mut expected = vec![left.unsigned.operation_id, right.unsigned.operation_id];
         expected.sort_unstable();
 
-        let batch = batch_of(ROOM, vec![right, parent, left]);
-        store
-            .commit_room_scoped_admission(&batch, &authorities, 64)
-            .unwrap();
+        let batch = batch_of(&account, ROOM, vec![right, parent, left]);
+        store.commit_room_scoped_admission(&batch, 64).unwrap();
 
         assert_eq!(scope_log_heads(&store), expected);
     }
@@ -2415,14 +2171,14 @@ mod tests {
     /// bound applies to.
     #[test]
     fn reverse_chain_past_the_heads_bound_commits_with_one_head() {
-        let (_dir, store, account, authorities) = heads_fixture();
+        let (_dir, store, account) = heads_fixture();
         let length = u64::try_from(MAX_ROOM_SCOPED_ADMISSION_HEADS + 1).unwrap();
         let mut chain = message_chain(&account, length);
         let newest = chain.last().unwrap().unsigned.operation_id;
         chain.reverse();
 
         store
-            .commit_room_scoped_admission(&batch_of(ROOM, chain), &authorities, 4_096)
+            .commit_room_scoped_admission(&batch_of(&account, ROOM, chain), 4_096)
             .unwrap();
 
         assert_eq!(scope_log_heads(&store), vec![newest]);
@@ -2522,15 +2278,14 @@ mod tests {
     /// and it survives a reopen.
     #[test]
     fn author_chain_tip_follows_every_commit_path_and_survives_reopen() {
-        let (dir, store, account, authorities) = heads_fixture();
+        let (dir, store, account) = heads_fixture();
         let chain = scope_log_chain(&account);
         let operations = message_chain(&account, 5);
         assert_eq!(store.room_scoped_author_chain_tip(&chain).unwrap(), None);
 
         store
             .commit_room_scoped_admission(
-                &batch_of(ROOM, vec![operations[0].clone()]),
-                &authorities,
+                &batch_of(&account, ROOM, vec![operations[0].clone()]),
                 64,
             )
             .unwrap();
@@ -2541,8 +2296,7 @@ mod tests {
 
         store
             .commit_room_scoped_relayed_admission(
-                &batch_of(ROOM, vec![operations[1].clone()]),
-                &authorities,
+                &batch_of(&account, ROOM, vec![operations[1].clone()]),
                 64,
             )
             .unwrap();
@@ -2553,8 +2307,7 @@ mod tests {
 
         store
             .commit_room_scoped_authored_admission(
-                &batch_of(ROOM, vec![operations[2].clone()]),
-                &authorities,
+                &batch_of(&account, ROOM, vec![operations[2].clone()]),
                 64,
                 &[],
                 1,
@@ -2567,7 +2320,7 @@ mod tests {
 
         let newest_first = vec![operations[4].clone(), operations[3].clone()];
         store
-            .commit_room_scoped_admission(&batch_of(ROOM, newest_first), &authorities, 64)
+            .commit_room_scoped_admission(&batch_of(&account, ROOM, newest_first), 64)
             .unwrap();
         assert_eq!(
             store.room_scoped_author_chain_tip(&chain).unwrap(),
@@ -2576,8 +2329,7 @@ mod tests {
 
         store
             .commit_room_scoped_admission(
-                &batch_of(ROOM, vec![operations[1].clone()]),
-                &authorities,
+                &batch_of(&account, ROOM, vec![operations[1].clone()]),
                 64,
             )
             .unwrap();
@@ -2671,6 +2423,180 @@ mod tests {
             next_generation,
             Some(tip(1, 1)),
             "a device's next generation starts its own chain"
+        );
+    }
+
+    /// ADR 0055 plan slice S46c (design doc section 2.6 class C3, section 3.3
+    /// "Kept: the scope registry, without its read cap"): [`Store::room_scoped_known_scopes`]
+    /// no longer refuses past the old `MAX_ROOM_SCOPED_ADMISSION_OPERATIONS`
+    /// ceiling -- a room may register more scopes than that and still read
+    /// every one of them back.
+    #[test]
+    fn known_scopes_has_no_read_cap() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(Some(dir.path())).unwrap();
+        let total = MAX_SCOPED_LOG_ACTIONS + 1;
+        let write = store.database().begin_write().unwrap();
+        for index in 0..total {
+            let marker = (index as u32).to_be_bytes();
+            let mut channel_bytes = [0_u8; 32];
+            channel_bytes[..4].copy_from_slice(&marker);
+            channel_bytes[31] |= 1;
+            let scope = RoomScopeIdBody {
+                version: WireVersion::new(),
+                kind: RoomScopeKind::CHANNEL_AUTHORITY,
+                room_id: ROOM,
+                channel_id: Some(RoomChannelId::from_bytes(channel_bytes)),
+                subject_account_id: None,
+                authority_grant_id: None,
+            };
+            let scope_id = derive_room_scope_id(&scope).unwrap();
+            register_scope_in_write(&write, ROOM, scope_id, &scope).unwrap();
+        }
+        write.commit().unwrap();
+
+        let scopes = store.room_scoped_known_scopes(ROOM).unwrap();
+        assert_eq!(scopes.len(), total);
+    }
+
+    /// ADR 0055 plan slice S46d (design doc section 4.1 "one signature check
+    /// per operation"): committing a [`hub_room::VerifiedRoomScopedOperation`]
+    /// writes exactly the canonical bytes of the operation the token carries,
+    /// under its scope and operation id, and reads back as that operation.
+    #[test]
+    fn token_commit_writes_exactly_the_operation_row_the_token_carries() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(Some(dir.path())).unwrap();
+        let account = Account::new(FIRST_MNEMONIC, 21, 21);
+        let operation = account.message(ROOM, 1, None, 40);
+        let batch = batch_of(&account, ROOM, vec![operation.clone()]);
+        let scope_id = derive_room_scope_id(&scope_log_scope(ROOM)).unwrap();
+        let operation_id = operation.unsigned.operation_id;
+
+        store.commit_room_scoped_admission(&batch, 64).unwrap();
+
+        let read = store.database().begin_read().unwrap();
+        let table = read
+            .open_table(schema::ROOM_SCOPED_DURABLE_OPERATIONS)
+            .unwrap();
+        let row = table
+            .get(operation_key(scope_id, operation_id).as_slice())
+            .unwrap()
+            .map(|value| value.value().to_vec());
+        let carried = encode_canonical_body(batch.operations.as_slice()[0].operation()).unwrap();
+        assert_eq!(row, Some(carried));
+        assert_eq!(
+            store
+                .room_scoped_durable_operation(scope_id, operation_id)
+                .unwrap(),
+            Some(operation)
+        );
+    }
+
+    /// An index delta putting `operation`'s own content row.
+    fn content_row(operation: &SignedRoomScopedOperation) -> RoomScopedIndexDelta {
+        let mut index = RoomScopedIndexDelta::default();
+        index.put(
+            RoomScopedIndexTable::Content,
+            &content_key(operation.unsigned.operation_id),
+            b"content",
+        );
+        index
+    }
+
+    /// `operation`'s content row in `store`, if any.
+    fn content_row_of(store: &Store, operation: &SignedRoomScopedOperation) -> Option<Vec<u8>> {
+        store
+            .room_scoped_index_get(
+                RoomScopedIndexTable::Content,
+                &content_key(operation.unsigned.operation_id),
+            )
+            .unwrap()
+    }
+
+    /// ADR 0055 plan slice S46d: a batch's index delta rolls back with a
+    /// batch the stable re-read fault aborts, and commits with the same
+    /// batch once nothing faults.
+    #[test]
+    fn index_delta_rolls_back_with_a_faulted_batch_and_commits_with_a_clean_one() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(Some(dir.path())).unwrap();
+        let account = Account::new(FIRST_MNEMONIC, 1, 1);
+        let operation = account.message(ROOM, 1, None, 5);
+        let mut batch = batch_of(&account, ROOM, vec![operation.clone()]);
+        batch.index = content_row(&operation);
+
+        let result = commit_room_scoped_admission_inner(
+            &store,
+            &batch,
+            64,
+            AdmissionFault::CorruptFirstOperation,
+        );
+        assert!(matches!(
+            result,
+            Err(RoomScopedAdmissionError::StableReadMismatch)
+        ));
+        assert_eq!(content_row_of(&store, &operation), None);
+
+        let outcome = store.commit_room_scoped_admission(&batch, 64).unwrap();
+        assert_eq!(outcome.revision, 1);
+        assert_eq!(
+            content_row_of(&store, &operation),
+            Some(b"content".to_vec())
+        );
+    }
+
+    /// ADR 0055 plan slice S46d: index rows already written in the batch's
+    /// transaction roll back with it when a later step -- here the revision
+    /// bump, over a revision counter at its ceiling -- fails.
+    #[test]
+    fn index_delta_rolls_back_when_the_batch_fails_after_applying_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(Some(dir.path())).unwrap();
+        let account = Account::new(FIRST_MNEMONIC, 1, 1);
+        let write = store.database().begin_write().unwrap();
+        write_revision_in_write(&write, ROOM, u64::MAX).unwrap();
+        write.commit().unwrap();
+        let operation = account.message(ROOM, 1, None, 5);
+        let mut batch = batch_of(&account, ROOM, vec![operation.clone()]);
+        batch.index = content_row(&operation);
+
+        let result = store.commit_room_scoped_admission(&batch, 64);
+
+        assert!(
+            matches!(
+                result,
+                Err(RoomScopedAdmissionError::Store(StoreError::Corrupt(_)))
+            ),
+            "the revision bump must fail: {result:?}"
+        );
+        assert_eq!(content_row_of(&store, &operation), None);
+        let scope_id = derive_room_scope_id(&scope_log_scope(ROOM)).unwrap();
+        assert_eq!(
+            store
+                .room_scoped_durable_operation(scope_id, operation.unsigned.operation_id)
+                .unwrap(),
+            None
+        );
+    }
+
+    /// ADR 0055 plan slice S46d: a batch with index rows but no operation or
+    /// object writes its rows and leaves the room's revision where it was.
+    #[test]
+    fn index_only_batch_leaves_the_revision_alone() {
+        let (_dir, store, account) = heads_fixture();
+        let operation = commit_message(&store, &account, 1, None, 1);
+        assert_eq!(store.room_scoped_revision(ROOM).unwrap(), 1);
+
+        let mut batch = batch_of(&account, ROOM, Vec::new());
+        batch.index = content_row(&operation);
+        let outcome = store.commit_room_scoped_admission(&batch, 64).unwrap();
+
+        assert_eq!(outcome.revision, 1);
+        assert_eq!(store.room_scoped_revision(ROOM).unwrap(), 1);
+        assert_eq!(
+            content_row_of(&store, &operation),
+            Some(b"content".to_vec())
         );
     }
 }

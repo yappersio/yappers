@@ -145,9 +145,9 @@ pub enum DesktopLiveAudioError {
     Transport(#[from] LiveAudioTransportError),
 }
 
-/// A voice channel's audio on Windows (plan slice V8): the devices
-/// `hub-audio-platform` lists, opened as streams one audio worker moves
-/// between the devices and the voice media.
+/// A voice channel's audio on Windows, macOS and Linux (plan slice V8): the
+/// devices `hub-audio-platform` lists, opened as streams one audio worker
+/// moves between the devices and the voice media.
 pub(crate) struct PlatformVoiceAudio;
 
 impl VoiceAudioBackend for PlatformVoiceAudio {
@@ -194,7 +194,8 @@ impl VoiceAudioBackend for PlatformVoiceAudio {
     }
 }
 
-/// A voice channel's open devices on Windows: their audio worker.
+/// A voice channel's open devices on Windows, macOS and Linux: their audio
+/// worker.
 struct PlatformVoiceStreams {
     worker: DesktopAudioWorker,
 }

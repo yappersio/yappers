@@ -29,6 +29,18 @@ pub struct SelectedAudioDevices {
     pub output_sample_rate_hz: u32,
     pub input_channels: u16,
     pub output_channels: u16,
+    pub input_sample_format: AudioSampleFormat,
+    pub output_sample_format: AudioSampleFormat,
+}
+
+/// The sample format a stream opened in, chosen by [`select_stream_config`]
+/// from what the device offers. WASAPI (Windows) and CoreAudio (macOS) almost
+/// always offer `F32`; plain ALSA hardware devices on Linux commonly offer
+/// only `I16`.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum AudioSampleFormat {
+    F32,
+    I16,
 }
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
@@ -68,49 +80,28 @@ impl DesktopAudioStreams {
         let output_device = resolve_device(&host, selection.output_device_id.as_deref(), false)?;
         let input_id = device_id(&input_device)?;
         let output_id = device_id(&output_device)?;
-        let input_config = select_f32_config(&input_device, true)?;
-        let output_config = select_f32_config(&output_device, false)?;
+        let (input_config, input_format) = select_stream_config(&input_device, true)?;
+        let (output_config, output_format) = select_stream_config(&output_device, false)?;
         let input_stream_config = input_config.config();
         let output_stream_config = output_config.config();
         let capture = Arc::new(CallbackRing::new());
         let playback = Arc::new(CallbackRing::new());
         let fault = Arc::new(AtomicU8::new(NO_FAULT));
 
-        let input_capture = capture.clone();
-        let input_fault = fault.clone();
-        let input_channels = usize::from(input_stream_config.channels);
-        let input_error_fault = fault.clone();
-        let input = input_device
-            .build_input_stream::<f32, _, _>(
-                input_stream_config,
-                move |samples, _| {
-                    if input_fault.load(Ordering::Acquire) == NO_FAULT {
-                        input_capture.try_push_interleaved_mono(samples, input_channels);
-                    }
-                },
-                move |error| set_fault(&input_error_fault, error.kind()),
-                None,
-            )
-            .map_err(|error| AudioPlatformError::BuildInput(map_fault(error.kind())))?;
-
-        let output_playback = playback.clone();
-        let output_fault = fault.clone();
-        let output_channels = usize::from(output_stream_config.channels);
-        let output_error_fault = fault.clone();
-        let output = output_device
-            .build_output_stream::<f32, _, _>(
-                output_stream_config,
-                move |samples, _| {
-                    if output_fault.load(Ordering::Acquire) == NO_FAULT {
-                        output_playback.try_fill_interleaved(samples, output_channels);
-                    } else {
-                        samples.fill(0.0);
-                    }
-                },
-                move |error| set_fault(&output_error_fault, error.kind()),
-                None,
-            )
-            .map_err(|error| AudioPlatformError::BuildOutput(map_fault(error.kind())))?;
+        let input = build_input_stream(
+            &input_device,
+            input_format,
+            input_stream_config,
+            capture.clone(),
+            fault.clone(),
+        )?;
+        let output = build_output_stream(
+            &output_device,
+            output_format,
+            output_stream_config,
+            playback.clone(),
+            fault.clone(),
+        )?;
 
         Ok(Self {
             input,
@@ -125,6 +116,8 @@ impl DesktopAudioStreams {
                 output_sample_rate_hz: output_stream_config.sample_rate,
                 input_channels: input_stream_config.channels,
                 output_channels: output_stream_config.channels,
+                input_sample_format: input_format,
+                output_sample_format: output_format,
             },
         })
     }
@@ -209,19 +202,25 @@ fn device_id(device: &Device) -> Result<String, AudioPlatformError> {
         .map_err(|_| AudioPlatformError::DeviceId)
 }
 
-fn select_f32_config(
+/// Picks a stream configuration and the [`AudioSampleFormat`] it was opened
+/// in. WASAPI and CoreAudio default configs are almost always `F32`; plain
+/// ALSA hardware devices on Linux commonly default to, or only offer, `I16`.
+/// Preference order is: the device's own default (whichever of the two
+/// formats it is), else `F32` at 48 kHz or another standard rate, else `I16`
+/// the same way.
+fn select_stream_config(
     device: &Device,
     input: bool,
-) -> Result<SupportedStreamConfig, AudioPlatformError> {
+) -> Result<(SupportedStreamConfig, AudioSampleFormat), AudioPlatformError> {
     let default = if input {
         device.default_input_config()
     } else {
         device.default_output_config()
     };
     if let Ok(default) = default
-        && default.sample_format() == SampleFormat::F32
+        && let Some(format) = audio_sample_format(default.sample_format())
     {
-        return Ok(default);
+        return Ok((default, format));
     }
     let ranges = if input {
         device
@@ -234,17 +233,111 @@ fn select_f32_config(
             .map_err(|_| AudioPlatformError::Configuration)?
             .collect::<Vec<_>>()
     };
-    ranges
-        .iter()
-        .filter(|range| range.sample_format() == SampleFormat::F32)
-        .find_map(|range| (*range).try_with_sample_rate(48_000))
-        .or_else(|| {
-            ranges
-                .into_iter()
-                .filter(|range| range.sample_format() == SampleFormat::F32)
-                .find_map(|range| range.try_with_standard_sample_rate())
-        })
-        .ok_or(AudioPlatformError::UnsupportedFormat)
+    for (format, cpal_format) in [
+        (AudioSampleFormat::F32, SampleFormat::F32),
+        (AudioSampleFormat::I16, SampleFormat::I16),
+    ] {
+        let found = ranges
+            .iter()
+            .filter(|range| range.sample_format() == cpal_format)
+            .find_map(|range| (*range).try_with_sample_rate(48_000))
+            .or_else(|| {
+                ranges
+                    .iter()
+                    .filter(|range| range.sample_format() == cpal_format)
+                    .find_map(|range| (*range).try_with_standard_sample_rate())
+            });
+        if let Some(found) = found {
+            return Ok((found, format));
+        }
+    }
+    Err(AudioPlatformError::UnsupportedFormat)
+}
+
+const fn audio_sample_format(format: SampleFormat) -> Option<AudioSampleFormat> {
+    match format {
+        SampleFormat::F32 => Some(AudioSampleFormat::F32),
+        SampleFormat::I16 => Some(AudioSampleFormat::I16),
+        _ => None,
+    }
+}
+
+/// Builds the input stream in whichever of the two formats `format` names,
+/// downmixing every captured frame to mono `f32` in the capture ring (see
+/// `callback_ring::CallbackRing::try_push_interleaved_mono`).
+fn build_input_stream(
+    device: &Device,
+    format: AudioSampleFormat,
+    stream_config: cpal::StreamConfig,
+    capture: Arc<CallbackRing>,
+    fault: Arc<AtomicU8>,
+) -> Result<Stream, AudioPlatformError> {
+    let channels = usize::from(stream_config.channels);
+    let error_fault = fault.clone();
+    let built = match format {
+        AudioSampleFormat::F32 => device.build_input_stream::<f32, _, _>(
+            stream_config,
+            move |samples: &[f32], _| {
+                if fault.load(Ordering::Acquire) == NO_FAULT {
+                    capture.try_push_interleaved_mono(samples, channels);
+                }
+            },
+            move |error| set_fault(&error_fault, error.kind()),
+            None,
+        ),
+        AudioSampleFormat::I16 => device.build_input_stream::<i16, _, _>(
+            stream_config,
+            move |samples: &[i16], _| {
+                if fault.load(Ordering::Acquire) == NO_FAULT {
+                    capture.try_push_interleaved_mono(samples, channels);
+                }
+            },
+            move |error| set_fault(&error_fault, error.kind()),
+            None,
+        ),
+    };
+    built.map_err(|error| AudioPlatformError::BuildInput(map_fault(error.kind())))
+}
+
+/// Builds the output stream in whichever of the two formats `format` names,
+/// filling every played-out frame from the mono `f32` playback ring (see
+/// `callback_ring::CallbackRing::try_fill_interleaved`).
+fn build_output_stream(
+    device: &Device,
+    format: AudioSampleFormat,
+    stream_config: cpal::StreamConfig,
+    playback: Arc<CallbackRing>,
+    fault: Arc<AtomicU8>,
+) -> Result<Stream, AudioPlatformError> {
+    let channels = usize::from(stream_config.channels);
+    let error_fault = fault.clone();
+    let built = match format {
+        AudioSampleFormat::F32 => device.build_output_stream::<f32, _, _>(
+            stream_config,
+            move |samples: &mut [f32], _| {
+                if fault.load(Ordering::Acquire) == NO_FAULT {
+                    playback.try_fill_interleaved(samples, channels);
+                } else {
+                    samples.fill(0.0_f32);
+                }
+            },
+            move |error| set_fault(&error_fault, error.kind()),
+            None,
+        ),
+        AudioSampleFormat::I16 => device.build_output_stream::<i16, _, _>(
+            stream_config,
+            move |samples: &mut [i16], _| {
+                if fault.load(Ordering::Acquire) == NO_FAULT {
+                    playback.try_fill_interleaved(samples, channels);
+                } else {
+                    samples.fill(0_i16);
+                }
+            },
+            move |error| set_fault(&error_fault, error.kind()),
+            None,
+        ),
+    };
+    built.map_err(|error| AudioPlatformError::BuildOutput(map_fault(error.kind())))
 }
 
 fn set_fault(fault: &AtomicU8, kind: ErrorKind) {
@@ -309,7 +402,7 @@ pub enum AudioPlatformError {
     DeviceUnavailable,
     #[error("audio device configuration is unavailable")]
     Configuration,
-    #[error("audio device has no supported f32 standard-rate format")]
+    #[error("audio device has no supported f32 or i16 standard-rate format")]
     UnsupportedFormat,
     #[error("input stream build failed: {0:?}")]
     BuildInput(AudioStreamFault),

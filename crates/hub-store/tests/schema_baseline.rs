@@ -70,7 +70,7 @@ fn schema_snapshot(data_dir: &std::path::Path) -> SchemaSnapshot {
     }
 }
 
-const EXPECTED_TABLES: [&str; 127] = [
+const EXPECTED_TABLES: [&str; 144] = [
     "room_support_documents",
     "room_support_selectors",
     "room_support_operations",
@@ -86,8 +86,6 @@ const EXPECTED_TABLES: [&str; 127] = [
     "room_scoped_admission_scopes",
     "room_scoped_admission_heads",
     "room_scoped_admission_objects",
-    "room_scoped_admission_key_grants",
-    "room_scoped_admission_grant_sequence",
     "room_scoped_admission_revision",
     "room_scoped_admission_log",
     "room_scoped_read_markers",
@@ -198,11 +196,30 @@ const EXPECTED_TABLES: [&str; 127] = [
     "message_archive_usage",
     "message_archive_conversation_usage",
     "message_archive_read_cursors",
+    "room_scoped_chain_positions",
+    "room_scoped_content",
+    "room_scoped_chains",
+    "room_scoped_held_chains",
+    "room_scoped_lanes",
+    "room_scoped_timeline",
+    "room_scoped_messages",
+    "room_scoped_touches",
+    "room_scoped_chain_touches",
+    "room_scoped_message_ids",
+    "room_scoped_epoch_content",
+    "room_scoped_key_grants",
+    "room_scoped_seal_recipients",
+    "room_scoped_fingerprints",
+    "room_scoped_scope_revision",
+    "room_scoped_fallout",
+    "room_scoped_index_meta",
+    "room_scoped_loss_snapshots",
+    "room_scoped_refusals",
 ];
 
 #[test]
 fn fresh_baseline_reopens_with_plain_table_names() {
-    assert_eq!(CURRENT_SCHEMA_VERSION, 69);
+    assert_eq!(CURRENT_SCHEMA_VERSION, 70);
     let temp = tempfile::tempdir().unwrap();
     let store = Store::open(Some(temp.path())).unwrap();
     assert_eq!(store.schema_version().unwrap(), CURRENT_SCHEMA_VERSION);
@@ -654,15 +671,13 @@ fn baseline_fifty_four_without_scoped_admission_preserves_database_and_vault() {
         .unwrap()
         .insert("schema_version", 54)
         .unwrap();
-    // Schema 54 predates the durable scoped admission batch store (heads,
-    // channel objects, detached key grants, the grant-sequence high-water
-    // table and the per-room revision counter); a genuine schema-54
-    // database has none of its six tables.
+    // Schema 54 predates the durable scoped admission batch store (scopes,
+    // heads, channel objects and the per-room revision counter); a genuine
+    // schema-54 database has none of its four current tables.
     for name in [
         "room_scoped_admission_scopes",
         "room_scoped_admission_heads",
         "room_scoped_admission_objects",
-        "room_scoped_admission_key_grants",
     ] {
         assert!(
             write
@@ -670,16 +685,13 @@ fn baseline_fifty_four_without_scoped_admission_preserves_database_and_vault() {
                 .unwrap()
         );
     }
-    for name in [
-        "room_scoped_admission_grant_sequence",
-        "room_scoped_admission_revision",
-    ] {
-        assert!(
-            write
-                .delete_table(TableDefinition::<&[u8], u64>::new(name))
-                .unwrap()
-        );
-    }
+    assert!(
+        write
+            .delete_table(TableDefinition::<&[u8], u64>::new(
+                "room_scoped_admission_revision"
+            ))
+            .unwrap()
+    );
     write.commit().unwrap();
     drop(database);
     let before = schema_snapshot(temp.path());
@@ -1116,6 +1128,69 @@ fn baseline_sixty_seven_without_author_chain_tips_preserves_database_and_vault()
     ));
     assert_eq!(schema_snapshot(temp.path()), before);
     assert_eq!(std::fs::read(vault).unwrap(), b"schema67-test-vault");
+}
+
+#[test]
+fn baseline_sixty_nine_without_room_scoped_index_preserves_database_and_vault() {
+    let temp = tempfile::tempdir().unwrap();
+    let store = Store::open(Some(temp.path())).unwrap();
+    let path = store.database_path();
+    drop(store);
+    std::fs::create_dir_all(temp.path().join("vault")).unwrap();
+    let vault = temp.path().join("vault/device.vault");
+    std::fs::write(&vault, b"schema69-test-vault").unwrap();
+    let database = redb::Database::open(path).unwrap();
+    let write = database.begin_write().unwrap();
+    write
+        .open_table(TableDefinition::<&str, u64>::new("meta"))
+        .unwrap()
+        .insert("schema_version", 69)
+        .unwrap();
+    // Schema 69 predates the content index tables (ADR 0055 plan slices
+    // S46c and S46d, schema 70; its governance tables are deferred to a
+    // later slice); a genuine schema-69 database has none of them.
+    for name in [
+        "room_scoped_chain_positions",
+        "room_scoped_content",
+        "room_scoped_chains",
+        "room_scoped_held_chains",
+        "room_scoped_lanes",
+        "room_scoped_timeline",
+        "room_scoped_messages",
+        "room_scoped_touches",
+        "room_scoped_chain_touches",
+        "room_scoped_message_ids",
+        "room_scoped_epoch_content",
+        "room_scoped_key_grants",
+        "room_scoped_seal_recipients",
+        "room_scoped_fingerprints",
+        "room_scoped_fallout",
+        "room_scoped_index_meta",
+        "room_scoped_loss_snapshots",
+        "room_scoped_refusals",
+    ] {
+        assert!(
+            write
+                .delete_table(TableDefinition::<&[u8], &[u8]>::new(name))
+                .unwrap()
+        );
+    }
+    assert!(
+        write
+            .delete_table(TableDefinition::<&[u8], u64>::new(
+                "room_scoped_scope_revision"
+            ))
+            .unwrap()
+    );
+    write.commit().unwrap();
+    drop(database);
+    let before = schema_snapshot(temp.path());
+    assert!(matches!(
+        Store::open(Some(temp.path())),
+        Err(StoreError::TableSetMismatch)
+    ));
+    assert_eq!(schema_snapshot(temp.path()), before);
+    assert_eq!(std::fs::read(vault).unwrap(), b"schema69-test-vault");
 }
 
 fn brace_bounded_function<'a>(source: &'a str, signature: &str) -> &'a str {

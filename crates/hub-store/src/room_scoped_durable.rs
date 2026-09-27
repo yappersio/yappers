@@ -52,7 +52,7 @@ use hub_room::{
     RoomScopedWriterIndexError, RoomScopedWriterIndexSnapshot,
     RoomScopedWriterIndexStagingDocument, RoomScopedWriterSegmentError,
     RoomScopedWriterSegmentSnapshot, RoomScopedWriterSegmentStagingDocument,
-    ScopedSupportSignatureError, verify_scoped_support_signature,
+    ScopedSupportSignatureError, VerifiedRoomScopedOperation, verify_scoped_support_signature,
 };
 use redb::{ReadableDatabase, ReadableTable};
 use serde::{Deserialize, Serialize};
@@ -430,6 +430,25 @@ pub(crate) fn verify_and_stage_operation_row(
     };
     verify_scoped_support_signature(&record, operation, authority)?;
 
+    let scope_id =
+        derive_room_scope_id(&operation.unsigned.id_body.scope).map_err(|_| corrupt())?;
+    let operation_id = operation.unsigned.operation_id;
+    let encoded = encode_canonical_body(operation).map_err(|_| corrupt())?;
+    Ok((scope_id, operation_id, encoded))
+}
+
+/// [`verify_and_stage_operation_row`]'s counterpart for an operation already
+/// proven by a [`VerifiedRoomScopedOperation`] token (ADR 0055 plan slice
+/// S46c, design doc section 4.1 "one signature check per operation"): it
+/// trusts the token's own signature/provenance check instead of re-running
+/// `verify_scoped_support_signature` against a fresh authority snapshot, so
+/// an admission stage that already holds a token pays for the check once.
+/// Every scoped admission commit stages its operations through it (plan
+/// slice S46d). Performs no I/O of its own.
+pub(crate) fn stage_operation_row_from_token(
+    token: &VerifiedRoomScopedOperation,
+) -> Result<(RoomScopeId, RoomOperationId, Vec<u8>), RoomScopedDurableStoreError> {
+    let operation = token.operation();
     let scope_id =
         derive_room_scope_id(&operation.unsigned.id_body.scope).map_err(|_| corrupt())?;
     let operation_id = operation.unsigned.operation_id;

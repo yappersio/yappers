@@ -2089,9 +2089,10 @@ fn build_edit_bypassing_edit_text(
     let message = owner
         .app
         .scoped_rooms()
-        .channel_message_identity(room_id, channel_id, create_operation_id)
+        .indexed_message(room_id, channel_id, create_operation_id)
         .unwrap()
-        .expect("the create is admitted");
+        .expect("the create is admitted")
+        .identity;
     let epoch_id = owner
         .app
         .scoped_rooms()

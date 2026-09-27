@@ -1,8 +1,8 @@
 //! The audio devices a voice channel captures from and plays to (plan slice
 //! V8), behind one small interface so the voice state never touches a device
-//! itself: [`platform_voice_audio`] is `hub-audio-platform`'s Windows capture
-//! and playback (see `audio.rs`) and unsupported on every other platform, and
-//! tests hand the state a backend with no device at all.
+//! itself: [`platform_voice_audio`] is `hub-audio-platform`'s Windows, macOS
+//! and Linux capture and playback (see `audio.rs`) and unsupported on every
+//! other platform, and tests hand the state a backend with no device at all.
 //!
 //! Opened streams feed a voice session's media handle: capture goes into it
 //! while [`VoiceTransmitGate`] lets it through, and its playback mix comes
@@ -20,8 +20,11 @@ use serde::{Deserialize, Serialize};
 /// One audio device the system offers, by the id a selection names it by.
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[cfg_attr(
-    not(target_os = "windows"),
-    allow(dead_code, reason = "only the Windows backend lists devices")
+    not(any(target_os = "windows", target_os = "macos", target_os = "linux")),
+    allow(
+        dead_code,
+        reason = "only the Windows, macOS or Linux backend lists devices"
+    )
 )]
 pub(crate) struct VoiceAudioDevice {
     pub(crate) id: String,
@@ -33,8 +36,11 @@ pub(crate) struct VoiceAudioDevice {
 /// Every capture and every playback device the system offers.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 #[cfg_attr(
-    not(target_os = "windows"),
-    allow(dead_code, reason = "only the Windows backend lists devices")
+    not(any(target_os = "windows", target_os = "macos", target_os = "linux")),
+    allow(
+        dead_code,
+        reason = "only the Windows, macOS or Linux backend lists devices"
+    )
 )]
 pub(crate) struct VoiceAudioDevices {
     pub(crate) inputs: Vec<VoiceAudioDevice>,
@@ -53,8 +59,11 @@ pub(crate) struct VoiceDeviceSelection {
 /// Why audio devices could not be listed, opened or kept.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[cfg_attr(
-    not(target_os = "windows"),
-    allow(dead_code, reason = "only the Windows backend meets device faults")
+    not(any(target_os = "windows", target_os = "macos", target_os = "linux")),
+    allow(
+        dead_code,
+        reason = "only the Windows, macOS or Linux backend meets device faults"
+    )
 )]
 pub(crate) enum VoiceAudioError {
     /// This platform has no voice audio yet.
@@ -142,21 +151,21 @@ pub(crate) trait VoiceAudioStreams: Send {
 
 /// This platform's voice audio.
 pub(crate) fn platform_voice_audio() -> Arc<dyn VoiceAudioBackend> {
-    #[cfg(target_os = "windows")]
+    #[cfg(any(target_os = "windows", target_os = "macos", target_os = "linux"))]
     {
         Arc::new(crate::audio::PlatformVoiceAudio)
     }
-    #[cfg(not(target_os = "windows"))]
+    #[cfg(not(any(target_os = "windows", target_os = "macos", target_os = "linux")))]
     {
         Arc::new(UnsupportedVoiceAudio)
     }
 }
 
 /// Voice audio where `hub-audio-platform` has no devices yet.
-#[cfg(not(target_os = "windows"))]
+#[cfg(not(any(target_os = "windows", target_os = "macos", target_os = "linux")))]
 struct UnsupportedVoiceAudio;
 
-#[cfg(not(target_os = "windows"))]
+#[cfg(not(any(target_os = "windows", target_os = "macos", target_os = "linux")))]
 impl VoiceAudioBackend for UnsupportedVoiceAudio {
     fn devices(&self) -> Result<VoiceAudioDevices, VoiceAudioError> {
         Err(VoiceAudioError::Unsupported)

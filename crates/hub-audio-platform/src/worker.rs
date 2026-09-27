@@ -132,7 +132,9 @@ fn run_worker(
         usize::try_from(output_rate_hz / 50).map_err(|_| DesktopAudioWorkerError::SampleRate)?;
     let started = Instant::now();
     let mut next_timestamp_us = None;
-    let mut discontinuous = false;
+    // A worker opened mid-call (a device switch) restarts the capture clock while the voice
+    // session's sequence runs on, so its first frame is a discontinuity for the receiver.
+    let mut discontinuous = true;
     let mut previous_callback = streams.callback_report();
 
     while !stop.load(Ordering::Acquire) && !bridge.is_stopped() {

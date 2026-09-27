@@ -15,17 +15,19 @@
 //! run, since going offline and the session runtime's stop forget it -- one
 //! sequence above the last and created after it. It repeats the state every
 //! [`PRESENCE_HEARTBEAT_INTERVAL_MS`] (60 s) while the Space has a session,
-//! and sends its current state to every new session at once.
+//! and greets every new session with its current state as soon as the
+//! session's peer reads the Space topic (see "Sessions").
 //!
 //! Turning sharing off hides this device from the time it was turned off --
 //! never later than now -- which the caller keeps across restarts: each
 //! Space's own state becomes an `OFFLINE | HIDDEN` one created at that time,
-//! sent to every session then, to every session that starts while sharing
-//! stays off, and in every answer; nothing else is sent. Turned off with no
-//! key -- no network yet, or after going offline -- the hidden states are
-//! signed as the next sessions start. This device's own states go to the
-//! sessions each Space holds once the book's lock is released, so a session
-//! starting meanwhile learns them at its start instead of missing them.
+//! sent to every session then, in the greeting of every session that starts
+//! while sharing stays off, and in every answer; nothing else is sent.
+//! Turned off with no key -- no network yet, or after going offline -- the
+//! hidden states are signed as the next sessions start. This device's own
+//! states go to the sessions each Space holds once the book's lock is
+//! released, so a session starting meanwhile learns them in its greeting
+//! instead of missing them.
 //!
 //! Going offline ([`ScopedRoomUseCases::go_offline`]) sends one `OFFLINE`
 //! state and holds until the session runtime starts again: meanwhile no
@@ -67,19 +69,29 @@
 //! every account that is no member any more, its last-seen row included.
 //! Everything runs on deadlines; nothing polls. The Space's presence and
 //! typing books go, and its task ends, when the local account is no member
-//! any more -- every stored last seen of the Space going too -- or the
-//! session runtime stops -- the last seen of every account shown online
-//! going to the store first -- and the Space's next session starts both
-//! again. A session's end counts only in the book it started in.
+//! any more after the book saw it one -- every stored last seen of the Space
+//! going too -- or the session runtime stops -- the last seen of every
+//! account shown online going to the store first -- and the Space's next
+//! session starts both again. A book that never saw the local account a
+//! member stays: a device joining the Space, or joining it again after a
+//! removal, runs its first session before it holds its acceptance. A
+//! session's end counts only in the book it started in.
 //!
 //! ## Sessions
 //!
-//! Every session registers with its Space's book ([`SessionPresence`]) and,
-//! as it starts, sends this device's current state and -- only while the
-//! book is cold, with no session in the Space and no request sent for
-//! [`PRESENCE_EXPIRY_MS`] -- a `PresenceRequest` (frame 28), asking for
-//! last-seen evidence on the Space's first request since its book started
-//! (owner decision 78). A request is answered at most once per
+//! Every session registers with its Space's book ([`SessionPresence`]) and
+//! greets its peer once the peer reads the Space topic: as the session
+//! starts, or else as soon as the peer's topics grow to it
+//! (`gossip::PeerTopicsWatch`) -- a device joining a Space starts its first
+//! session before it holds the Space's state, and reads no peer a member
+//! until that session brought it. The greeting is this device's current
+//! state and -- only when the book was cold as the session started, with no
+//! session in the Space and no request sent for [`PRESENCE_EXPIRY_MS`] -- a
+//! `PresenceRequest` (frame 28), asking for last-seen evidence on the
+//! Space's first request since its book started (owner decision 78). A
+//! new state this device authors as a session starts goes to the newest
+//! session of every other peer that reads the Space topic at once. A
+//! request is answered at most once per
 //! [`PRESENCE_REQUEST_MIN_INTERVAL_MS`] per peer with at most
 //! [`PRESENCE_SNAPSHOT_MAX_STATES`] states: the held ones, this device's own
 //! while it shares or hides, and, when asked, the evidence and tombstones of
@@ -366,6 +378,10 @@ struct RoomBook {
     /// Whether this device asked for last-seen evidence in the Space since
     /// the book started.
     asked_last_seen: bool,
+    /// Whether the book saw the local account a member of the Space: only
+    /// then does its being none retire the book
+    /// ([`ScopedSpacePresence::note_local_membership`]).
+    local_member: bool,
     /// When this device last answered each peer's request.
     answered: BTreeMap<AccountId, u64>,
     /// When the book last published an invalidation.
@@ -442,7 +458,7 @@ struct Effects {
     /// This device's own states, each for every session of its Space whose
     /// peer reads the Space topic, those sessions read as the effects apply:
     /// a session that starts after the book's lock was released learns the
-    /// state at its start instead.
+    /// state in its greeting instead.
     announce: Vec<(RoomId, SignedPresenceState)>,
     /// Spaces this device left: every last-seen row of each goes.
     clear: Vec<RoomId>,
@@ -894,8 +910,16 @@ struct Started {
     book: Option<Arc<Notify>>,
     /// This device's new state, for every session.
     authored: Option<SignedPresenceState>,
-    /// This device's current state, for the new session only.
-    current: Option<SignedPresenceState>,
+    /// Whether the book was cold: the session's greeting asks for the
+    /// peer's states.
+    cold: bool,
+}
+
+/// What a session greets its peer with (see the module doc's "Sessions").
+#[derive(Default)]
+struct Greeting {
+    /// This device's current state in the Space.
+    state: Option<SignedPresenceState>,
     /// A request for the peer's states, asking for last-seen evidence when
     /// `true`.
     request: Option<bool>,
@@ -988,9 +1012,10 @@ impl ScopedSpacePresence {
         }
     }
 
-    /// A session in `room_id` starts at `now_ms`: what it sends (see the
-    /// module doc's "Sessions"). A state of this device that does not sign
-    /// is left to the Space's task, or the next session, to try again.
+    /// A session in `room_id` starts at `now_ms`: counted in its book, which
+    /// authors this device's state when due (see the module doc's
+    /// "Sessions"). A state of this device that does not sign is left to the
+    /// Space's task, or the next session, to try again.
     fn session_started(&self, room_id: RoomId, now_ms: u64, effects: &mut Effects) -> Started {
         let mut book = self.state();
         let PresenceBook {
@@ -1000,12 +1025,7 @@ impl ScopedSpacePresence {
             ..
         } = &mut *book;
         let room = rooms.entry(room_id).or_default();
-        let request = room.is_cold(now_ms).then(|| {
-            let with_last_seen = !room.asked_last_seen;
-            room.asked_last_seen = true;
-            room.warm_until_ms = Some(now_ms.saturating_add(PRESENCE_EXPIRY_MS));
-            with_last_seen
-        });
+        let cold = room.is_cold(now_ms);
         room.started += 1;
         if room.started == 1 && room.note_change(now_ms) {
             // The local account's own row turns online.
@@ -1014,35 +1034,28 @@ impl ScopedSpacePresence {
         let mut started = Started {
             book: room.wake.clone(),
             authored: None,
-            current: None,
-            request,
+            cold,
         };
         let due = room.heartbeat_due_ms(*sharing, local.as_ref());
-        if let (Some(due_ms), Some(local)) = (due, local.as_ref()) {
-            if now_ms < due_ms {
-                started.current = room.own;
-            } else {
-                match local.next(room_id, room.own.as_ref(), PresenceFlags::NONE, now_ms) {
-                    Ok(next) => {
-                        room.own = Some(next);
-                        started.authored = Some(next);
-                    }
-                    Err(error) => tracing::debug!(
-                        room = ?room_id,
-                        ?error,
-                        "scoped space presence: this device's state did not sign as a session \
-                         started"
-                    ),
+        if let (Some(due_ms), Some(local)) = (due, local.as_ref())
+            && now_ms >= due_ms
+        {
+            match local.next(room_id, room.own.as_ref(), PresenceFlags::NONE, now_ms) {
+                Ok(next) => {
+                    room.own = Some(next);
+                    started.authored = Some(next);
                 }
+                Err(error) => tracing::debug!(
+                    room = ?room_id,
+                    ?error,
+                    "scoped space presence: this device's state did not sign as a session started"
+                ),
             }
         }
-        // While this device hides, every session learns it at its start.
+        // While this device hides, every session's greeting tells it.
         if let (Sharing::Hidden { since_ms }, Some(local)) = (*sharing, local.as_ref()) {
             match local.hidden(room_id, room.own.as_ref(), since_ms) {
-                Ok(hidden) => {
-                    room.own = Some(hidden);
-                    started.current = Some(hidden);
-                }
+                Ok(hidden) => room.own = Some(hidden),
                 Err(error) => tracing::debug!(
                     room = ?room_id,
                     ?error,
@@ -1053,6 +1066,43 @@ impl ScopedSpacePresence {
         }
         room.wake();
         started
+    }
+
+    /// What a session in `room_id` greets its peer with at `now_ms` (see
+    /// the module doc's "Sessions"), `cold` when the book was cold as the
+    /// session started: this device's current state there -- its last one
+    /// while it shares and is not offline, its hidden one while it hides --
+    /// and, when `cold`, a request for the peer's states. Nothing once the
+    /// book went.
+    fn greeting(&self, room_id: RoomId, cold: bool, now_ms: u64) -> Greeting {
+        let mut book = self.state();
+        let PresenceBook {
+            rooms,
+            sharing,
+            local,
+            ..
+        } = &mut *book;
+        let Some(room) = rooms.get_mut(&room_id) else {
+            return Greeting::default();
+        };
+        let state = local.as_ref().and_then(|local| {
+            room.own.filter(|own| {
+                let flags = own.unsigned.flags;
+                let shown = if sharing.is_on() {
+                    !flags.contains(PresenceFlags::OFFLINE)
+                } else {
+                    flags.contains(PresenceFlags::HIDDEN)
+                };
+                local.is_current(own) && shown
+            })
+        });
+        let request = cold.then(|| {
+            let with_last_seen = !room.asked_last_seen;
+            room.asked_last_seen = true;
+            room.warm_until_ms = Some(now_ms.saturating_add(PRESENCE_EXPIRY_MS));
+            with_last_seen
+        });
+        Greeting { state, request }
     }
 
     /// A session of `room_id` that started in the book `book` names (see
@@ -1237,17 +1287,26 @@ impl ScopedSpacePresence {
         effects
     }
 
-    /// `room_id`'s book goes, and every stored last seen of the Space, the
-    /// local account being no member of it any more (see
-    /// `RoomBook::retire`).
-    fn drop_room(&self, room_id: RoomId) -> Effects {
-        let mut effects = Effects::default();
-        let room = self.state().rooms.remove(&room_id);
-        match room {
-            Some(room) => room.retire(room_id, true, &mut effects),
-            None => effects.clear.push(room_id),
+    /// Notes whether the local account is a member of `room_id` by the
+    /// Space's current state (see the module doc's "The book"): once it is
+    /// none after `room_id`'s book saw it one, the book goes, and every
+    /// stored last seen of the Space (see `RoomBook::retire`), with what
+    /// that asks for; `None` while the book stays.
+    fn note_local_membership(&self, room_id: RoomId, member: bool) -> Option<Effects> {
+        let mut book = self.state();
+        let room = book.rooms.get_mut(&room_id)?;
+        if member {
+            room.local_member = true;
+            return None;
         }
-        effects
+        if !room.local_member {
+            return None;
+        }
+        let room = book.rooms.remove(&room_id)?;
+        drop(book);
+        let mut effects = Effects::default();
+        room.retire(room_id, true, &mut effects);
+        Some(effects)
     }
 
     /// This device's session runtime starts: going offline no longer holds.
@@ -1550,6 +1609,11 @@ pub(super) struct SessionPresence {
     local: (AccountId, DeviceId),
     /// The book the session started in ([`Started::book`]), once it started.
     book: OnceLock<Option<Arc<Notify>>>,
+    /// Whether the book was cold as the session started
+    /// ([`Started::cold`]).
+    cold: AtomicBool,
+    /// Whether the session greeted its peer.
+    greeted: AtomicBool,
     /// Until when the peer's states are its answer to this device's
     /// request, in presence milliseconds; 0 before any request.
     answer_until_ms: AtomicU64,
@@ -1599,15 +1663,17 @@ impl SessionPresence {
             readers: gossip.readers(),
             local: (account_id, device.device_id()),
             book: OnceLock::new(),
+            cold: AtomicBool::new(false),
+            greeted: AtomicBool::new(false),
             answer_until_ms: AtomicU64::new(0),
             asked_last_seen: AtomicBool::new(false),
         })
     }
 
-    /// Starts the session's part (see the module doc's "Sessions"): this
-    /// device's current state to the peer -- a new one to every session
-    /// when due -- and a request for the peer's states while the book is
-    /// cold.
+    /// Starts the session's part (see the module doc's "Sessions"): counts
+    /// it in the Space's book, sends a new state of this device the book
+    /// authors to every other peer's newest session, and greets the peer
+    /// when it reads the Space topic.
     pub(super) fn start(&self, queue: &WriterQueue) {
         let Some(now_ms) = presence_now_ms() else {
             return;
@@ -1616,36 +1682,66 @@ impl SessionPresence {
         let mut effects = Effects::default();
         let started = presence.session_started(self.room_id, now_ms, &mut effects);
         let _ = self.book.set(started.book);
-        if self.readers.reads(self.peer, &self.topic) {
-            if let Some(authored) = started.authored {
-                let queues = weak_session_queues(&self.app, self.room_id, &self.topic)
-                    .into_iter()
-                    .map(|(_, queue)| queue)
-                    .collect();
-                effects
-                    .outgoing
-                    .push((queues, presence_frames(self.topic, &[authored])));
-            }
-            if let Some(current) = started.current {
-                let frames = presence_frames(self.topic, &[current]);
-                effects.outgoing.push((vec![queue.downgrade()], frames));
-            }
-            if let Some(with_last_seen) = started.request {
-                let answer_until_ms = now_ms.saturating_add(ANSWER_WINDOW_MS);
-                self.answer_until_ms
-                    .store(answer_until_ms, Ordering::Release);
-                self.asked_last_seen
-                    .store(with_last_seen, Ordering::Release);
-                let request = presence_frame(RoomScopedFrameKind::PresenceRequest {
-                    topic: self.topic,
-                    with_last_seen,
-                });
-                effects
-                    .outgoing
-                    .push((vec![queue.downgrade()], vec![request]));
-            }
+        self.cold.store(started.cold, Ordering::Release);
+        if let Some(authored) = started.authored {
+            // This session's peer gets it in the greeting.
+            let queues = weak_session_queues(&self.app, self.room_id, &self.topic)
+                .into_iter()
+                .filter(|(peer, _)| *peer != self.peer)
+                .map(|(_, queue)| queue)
+                .collect();
+            effects
+                .outgoing
+                .push((queues, presence_frames(self.topic, &[authored])));
         }
         effects.apply(&self.app);
+        self.greet(queue);
+    }
+
+    /// Plan slice S44e: the peer may read `gained` now and could not before
+    /// (`gossip::PeerTopicsWatch`); the session greets it once the Space
+    /// topic is among them.
+    pub(super) fn topics_gained(&self, gained: &BTreeSet<RoomScopeId>, queue: &WriterQueue) {
+        if gained.contains(&self.topic) {
+            self.greet(queue);
+        }
+    }
+
+    /// Greets the peer (see the module doc's "Sessions"): this device's
+    /// current state, and a request for the peer's states when the book was
+    /// cold as the session started. Nothing while the peer does not read the
+    /// Space topic, and nothing more once greeted.
+    fn greet(&self, queue: &WriterQueue) {
+        if self.greeted.load(Ordering::Acquire) || !self.readers.reads(self.peer, &self.topic) {
+            return;
+        }
+        let Some(now_ms) = presence_now_ms() else {
+            return;
+        };
+        self.greeted.store(true, Ordering::Release);
+        let cold = self.cold.load(Ordering::Acquire);
+        let greeting =
+            self.app
+                .scoped_room_runtime
+                .space_presence()
+                .greeting(self.room_id, cold, now_ms);
+        let mut frames = presence_frames(self.topic, greeting.state.as_slice());
+        if let Some(with_last_seen) = greeting.request {
+            let answer_until_ms = now_ms.saturating_add(ANSWER_WINDOW_MS);
+            self.answer_until_ms
+                .store(answer_until_ms, Ordering::Release);
+            self.asked_last_seen
+                .store(with_last_seen, Ordering::Release);
+            frames.push(presence_frame(RoomScopedFrameKind::PresenceRequest {
+                topic: self.topic,
+                with_last_seen,
+            }));
+        }
+        for frame in frames {
+            if let Err(error) = queue.enqueue_live(frame) {
+                tracing::debug!(?error, "scoped space presence: a frame did not encode");
+            }
+        }
     }
 
     /// Takes the states of a `PresenceState` frame the peer sent on `topic`:
@@ -2030,17 +2126,19 @@ fn load_last_seen(app: &Arc<HubApp>, room_id: RoomId) {
 /// Drops at once everything `room_id`'s book holds of accounts that are no
 /// members any more -- a kick, ban or leave removed them -- their last-seen
 /// rows included, and every typing signal whose author lost its standing;
-/// or, when the local account itself is no member any more, the Space's
-/// whole presence and typing books, which ends its task.
+/// or, when the local account itself is no member any more after the book
+/// saw it one, the Space's whole presence and typing books, which ends its
+/// task (see [`ScopedSpacePresence::note_local_membership`]).
 fn drop_lost(app: &Arc<HubApp>, room_id: RoomId) {
     let runtime = &app.scoped_room_runtime;
     let presence = runtime.space_presence();
     match authoring::fetch_state(app, room_id, &[authoring::space_scope(room_id)]) {
         Ok(state) => {
             if let Ok(local_account_id) = runtime.local_account_id(app.store())
-                && !state.is_member(local_account_id)
+                && let Some(effects) =
+                    presence.note_local_membership(room_id, state.is_member(local_account_id))
             {
-                presence.drop_room(room_id).apply(app);
+                effects.apply(app);
                 typing::drop_rooms(app, Some(room_id));
                 return;
             }
@@ -2644,25 +2742,42 @@ mod tests {
         );
     }
 
-    /// Plan slice S44e: only a cold book asks, the Space's first request
-    /// since its book started asking for last seen too.
+    /// Plan slice S44e: only the greeting of a session that started in a
+    /// cold book asks, the Space's first request since its book started
+    /// asking for last seen too.
     #[test]
     fn a_cold_book_asks_and_a_warm_one_does_not() {
         let presence = ScopedSpacePresence::default();
         let mut effects = Effects::default();
-        let first = presence.session_started(room(), NOW, &mut effects);
-        assert_eq!(first.request, Some(true));
-        let second = presence.session_started(room(), NOW + 1, &mut effects);
-        assert_eq!(second.request, None);
+        let mut asks = |now_ms: u64| {
+            let started = presence.session_started(room(), now_ms, &mut effects);
+            presence.greeting(room(), started.cold, now_ms).request
+        };
+        assert_eq!(asks(NOW), Some(true));
+        assert_eq!(asks(NOW + 1), None);
         presence.session_ended(room(), None, NOW + 10);
         presence.session_ended(room(), None, NOW + 10);
         let warm = NOW + 10 + PRESENCE_EXPIRY_MS - 1;
-        let during = presence.session_started(room(), warm, &mut effects);
-        assert_eq!(during.request, None);
+        assert_eq!(asks(warm), None);
         presence.session_ended(room(), None, warm);
         let cold = warm + PRESENCE_EXPIRY_MS;
-        let after = presence.session_started(room(), cold, &mut effects);
-        assert_eq!(after.request, Some(false));
+        assert_eq!(asks(cold), Some(false));
+    }
+
+    /// Plan slice S44e: a session greeting its peer later -- one of a
+    /// device joining the Space, whose peer reads the Space topic only once
+    /// the session brought the Space's state -- still asks when the book was
+    /// cold as it started, although another session started meanwhile.
+    #[test]
+    fn a_late_greeting_still_asks_a_book_cold_at_its_start() {
+        let presence = ScopedSpacePresence::default();
+        let mut effects = Effects::default();
+        let joining = presence.session_started(room(), NOW, &mut effects);
+        let other = presence.session_started(room(), NOW + 1, &mut effects);
+        assert_eq!(presence.greeting(room(), other.cold, NOW + 1).request, None);
+        let late = presence.greeting(room(), joining.cold, NOW + 5_000);
+        assert_eq!(late.request, Some(true));
+        assert_eq!(late.state, None, "no key, nothing to announce");
     }
 
     /// Plan slice S44e: a removed member's states and last seen go at once.
@@ -2808,10 +2923,30 @@ mod tests {
         let presence = ScopedSpacePresence::default();
         let online = state(1, 1, 1, 1, PresenceFlags::NONE, NOW);
         presence.admit(room(), account(7), vec![online], Vec::new(), NOW, true);
-        let effects = presence.drop_room(room());
+        assert!(presence.note_local_membership(room(), true).is_none());
+        let effects = presence
+            .note_local_membership(room(), false)
+            .expect("the book goes");
         assert_eq!(effects.clear, vec![room()]);
         assert!(effects.persist.is_empty());
         assert!(effects.publish.contains(&room()));
         assert_eq!(shown(&presence, account(1), NOW), (false, None));
+    }
+
+    /// Plan slice S44e: a book that never saw the local account a member --
+    /// a device joining the Space, before its session brought its
+    /// acceptance -- stays, holding what it took, until the account is a
+    /// member and then none.
+    #[test]
+    fn a_book_stays_until_it_saw_the_local_account_a_member() {
+        let presence = ScopedSpacePresence::default();
+        let online = state(1, 1, 1, 1, PresenceFlags::NONE, NOW);
+        presence.admit(room(), account(7), vec![online], Vec::new(), NOW, true);
+        assert!(presence.note_local_membership(room(), false).is_none());
+        assert!(presence.holds_state_of(room(), account(1)));
+        assert!(presence.note_local_membership(room(), true).is_none());
+        assert!(presence.note_local_membership(room(), true).is_none());
+        assert!(presence.note_local_membership(room(), false).is_some());
+        assert!(!presence.holds_state_of(room(), account(1)));
     }
 }

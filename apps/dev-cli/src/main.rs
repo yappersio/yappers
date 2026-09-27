@@ -8,7 +8,7 @@ use hub_net::{alpn_label, hub_alpns};
 
 use commands::{
     OutputMode, account::AccountCommand, device::DeviceCommand, friend::FriendCommand,
-    hub_key::HubKeyCommand, store::StoreCommand,
+    g4::G4Command, hub_key::HubKeyCommand, store::StoreCommand,
 };
 
 #[derive(Debug, Parser)]
@@ -57,6 +57,12 @@ enum Command {
         #[arg(long)]
         data_root: PathBuf,
     },
+    /// Run the G4 real-network kit: host or join a measured Space, or run
+    /// the kit's local relay.
+    G4 {
+        #[command(subcommand)]
+        command: G4Command,
+    },
 }
 
 /// Unoptimized builds keep large command futures on the polling thread's stack, and the
@@ -104,6 +110,14 @@ fn run_main() -> ExitCode {
 }
 
 async fn run() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+    // Diagnostics go to stderr only when RUST_LOG asks for them (for example
+    // `RUST_LOG=hub_app=debug` while a g4 run is debugged).
+    if std::env::var_os("RUST_LOG").is_some() {
+        let _ = tracing_subscriber::fmt()
+            .with_env_filter(tracing_subscriber::EnvFilter::from_default_env())
+            .with_writer(std::io::stderr)
+            .try_init();
+    }
     let cli = Cli::parse();
     let output = OutputMode::new(cli.json);
 
@@ -136,6 +150,12 @@ async fn run() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
                 return Err("direct-spike does not support --json".into());
             }
             Box::pin(direct_spike::run(&data_root)).await?;
+        }
+        Command::G4 { command } => {
+            if output.is_json() {
+                return Err("g4 does not support --json".into());
+            }
+            Box::pin(commands::g4::run(command)).await?;
         }
     }
 

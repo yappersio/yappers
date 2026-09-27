@@ -78,7 +78,8 @@
 //!
 //! A revocation states what its author had admitted, chain by chain: each
 //! chain's cutoff is the highest `author_seq` of that chain in this device's
-//! durable store or in the batch before it. A denial lists the subject's
+//! durable store or in the batch before it, with the operation there as its
+//! tip (ADR 0055 plan slice S46b). A denial lists the subject's
 //! Space-scope chains; a channel's record lists the subject's chains in that
 //! channel's authority scope and every writer lane there of a membership
 //! incarnation the loss takes from
@@ -89,6 +90,45 @@
 //! chain nothing admitted here is not listed, which cuts it at 0: whatever
 //! the subject did there that this device had not seen loses what the loss
 //! took, and a message stays shown iff it is at or below its lane's cutoff.
+//!
+//! A lane's chains are stated from this device's snapshot of the loss (ADR
+//! 0055 plan slice S46d, design section 5.9, `index::loss_lane_tips`): the
+//! greatest position of each it stored when it first stored the loss, one
+//! read per chain, never a read of the lane. Content stored since, which may
+//! be held on the very statement being written, never raises a cutoff. In
+//! the loss's own batch, before the loss is stored, the snapshot is the
+//! chains as they stand.
+//!
+//! # Device losses
+//!
+//! A device the account revoked keeps signing under an older manifest, which
+//! every peer's historical signer check accepts (ADR 0055 plan slice S37g,
+//! owner decision 88). A loss of it states the device's chains as its author
+//! had admitted them, and concurrent statements intersect, so a device of
+//! the account states one only once it has caught up: once its last digest
+//! exchange with a peer of another account, on the Space's topic and on the
+//! topic of every channel it reads that another account reads too and where
+//! the revoked device holds a chain, found it holding every head that peer
+//! held ([`super::registry::ScopedRoomRuntime::note_digest_exchange`]) -- a
+//! sibling's digest never counts, since a fresh device of the account can
+//! be as far behind as this one, and a channel only its own account reads
+//! never gets another account's digest. It checks as such an equal digest arrives
+//! (`super::sync`) and as its own account's authority changes
+//! (`super::sweep`), so a device already caught up states the loss the
+//! moment it learns of the revocation, and one that is not, the revoking
+//! device or a recovered one, once it has synced
+//! ([`ScopedRoomUseCases::complete_caught_up_device_losses`]). It states the
+//! loss of each revoked device of its account that holds a chain anywhere in
+//! the Space and has no loss there yet: one `DEVICE_REVOKED` per device,
+//! naming the manifest it signs under and the device's Space-scope chain as
+//! this device had admitted it, after every head of the scope, committed as
+//! one loss batch with its record in every channel this device reads where
+//! the account holds a chain, stating that device's chains there alone -- so
+//! no channel holds the loss without its record. A channel the loss reaches
+//! later, caught up, is recorded then; one its account no longer reads, by a
+//! `manage_channels` holder's sweep or send path, as every other loss's is.
+//! The rotation away from the revoked device is the sweep's, as it was
+//! before any loss (`super::epoch_rotation`'s "Devices").
 //!
 //! # Refusals
 //!
@@ -115,11 +155,11 @@ use hub_core::{
     ids::{AccountId, DeviceId, RoomChannelId, RoomId, RoomOperationId},
     room_operation::RoomOperationKind,
     room_permissions::RoomPermissions,
-    room_scope::RoomScopeIdBody,
+    room_scope::{RoomScopeIdBody, RoomScopeKind, derive_room_scope_id},
     room_scoped_control::{
-        RoomObservedUnbanAction, RoomRevocationCutoffAction, RoomScopedChainCutoff,
-        RoomScopedChainCutoffs, RoomScopedControlAction, RoomScopedDenialAction,
-        RoomScopedDenialKind,
+        RoomDeviceRevokedAction, RoomObservedUnbanAction, RoomRevocationCutoffAction,
+        RoomScopedChainCutoff, RoomScopedChainCutoffs, RoomScopedControlAction,
+        RoomScopedDenialAction, RoomScopedDenialKind,
     },
     room_scoped_operation::{
         RoomScopedOperationIdBody, RoomScopedOperationUnsigned, SignedRoomScopedOperation,
@@ -131,14 +171,18 @@ use hub_crypto::DeviceKeyBundle;
 use hub_room::{AcceptedRoomAccountAuthority, ScopedRejectReason, ScopedSpaceState};
 use hub_store::Store;
 
-use super::{ScopedRoomError, ScopedRoomUseCases, authoring, projection, require_admit};
+use super::{
+    ScopedRoomError, ScopedRoomUseCases, authoring, epoch_rotation::AccountDevices, index,
+    projection, require_admit,
+};
 use crate::StateInvalidationScope;
 
-/// The highest admitted `author_seq` of each chain, keyed exactly as
+/// The highest admitted `author_seq` of each chain and the operation there,
+/// its tip (ADR 0055 plan slice S46b), keyed exactly as
 /// [`RoomScopedChainCutoff::chain`] orders a cutoff list -- the enclosing
 /// scope's own chains (`None`) first, then each writer lane by its
 /// membership incarnation -- so iterating it yields a canonical list.
-type ChainHeads = BTreeMap<(Option<RoomOperationId>, DeviceId, u32), u64>;
+type ChainHeads = BTreeMap<(Option<RoomOperationId>, DeviceId, u32), (u64, RoomOperationId)>;
 
 impl ScopedRoomUseCases {
     /// Kicks `subject_account_id` (`GRANT_REVOKED` of its current membership
@@ -321,7 +365,6 @@ impl ScopedRoomUseCases {
             &mut space_heads,
             &authoring::fetch_scope_operations(store, space)?,
             subject_account_id,
-            None,
         );
         let action = RoomScopedDenialAction {
             version: WireVersion::new(),
@@ -387,6 +430,198 @@ impl ScopedRoomUseCases {
         }
 
         Ok(denial_operation_id)
+    }
+
+    /// What this device owes `room_id` of its own account's revoked devices
+    /// once caught up (ADR 0055 plan slice S37g, owner decision 88; see the
+    /// module doc's "Device losses"): their losses with their records
+    /// ([`Self::state_device_losses`]), then the records of their losses in
+    /// the channels caught up since ([`Self::record_own_device_losses`]).
+    /// Nothing while the account has no revoked device or this device is no
+    /// active one of it. Run by `super::sync` on each equal digest from a
+    /// peer of another account and by `super::sweep` as the account's
+    /// authority changes. Takes the room lock. Returns whether it committed
+    /// anything; an account without a revoked device pays one lookup of its
+    /// cached authority.
+    pub(super) fn complete_caught_up_device_losses(
+        &self,
+        device: &DeviceKeyBundle,
+        room_id: RoomId,
+        now_ms: u64,
+    ) -> Result<bool, ScopedRoomError> {
+        let author = self.local_account_authority(room_id)?;
+        let devices = AccountDevices::of(&author);
+        let active = devices
+            .active
+            .contains(&(device.device_id(), device.generation()));
+        if devices.inactive.is_empty() || !active {
+            return Ok(false);
+        }
+        let owner = self.room_owner(room_id)?;
+        let _guard = owner.lock().unwrap_or_else(PoisonError::into_inner);
+        let stated = self.state_device_losses(device, &author, &devices.inactive, now_ms)?;
+        let recorded = self.record_own_device_losses(device, &author, now_ms)?;
+        Ok(stated || recorded)
+    }
+
+    /// States, in `author`'s Space, the loss of every device of `inactive`,
+    /// its account's revoked devices, that holds a chain anywhere in the Space
+    /// this store knows ([`chain_channels`]) and has no loss there yet -- once
+    /// this device has caught up on the Space and on the channels that loss
+    /// waits for ([`Self::caught_up_on_channels`]): one `DEVICE_REVOKED` per
+    /// such device, naming `author`'s current manifest and the device's
+    /// Space-scope chain as this device's store holds it, each after the one
+    /// before it and the first after every head of the scope. The losses up
+    /// to the first one without effect commit as one loss batch
+    /// ([`Self::author_loss_batch`]) with their record in every channel this
+    /// device reads that waits on one. Nothing while its account is no member
+    /// of the Space or the Space is deleted. The caller holds the room lock.
+    fn state_device_losses(
+        &self,
+        device: &DeviceKeyBundle,
+        author: &Arc<AcceptedRoomAccountAuthority>,
+        inactive: &BTreeSet<(DeviceId, u32)>,
+        now_ms: u64,
+    ) -> Result<bool, ScopedRoomError> {
+        let room_id = author.room_id();
+        let account_id = author.account_id();
+        let store = self.app.store();
+        let space = authoring::space_scope(room_id);
+        let state = authoring::fetch_state(&self.app, room_id, &[space])?;
+        if !state.is_member(account_id) || state.is_archived() {
+            return Ok(false);
+        }
+        let unlost: Vec<(DeviceId, u32)> = inactive
+            .iter()
+            .copied()
+            .filter(|(device_id, generation)| {
+                !state.device_lost(account_id, *device_id, *generation)
+            })
+            .collect();
+        let runtime = &self.app.scoped_room_runtime;
+        if unlost.is_empty() || !runtime.caught_up(room_id, derive_room_scope_id(&space)?) {
+            return Ok(false);
+        }
+        let known = store.room_scoped_known_scopes(room_id)?;
+        let space_operations = authoring::fetch_scope_operations(store, space)?;
+        let mut losses = Vec::new();
+        for (device_id, generation) in unlost {
+            let device_chain = (device_id, generation);
+            let Some(channels) = chain_channels(store, room_id, account_id, device_chain, &known)?
+            else {
+                continue;
+            };
+            if !self.caught_up_on_channels(room_id, account_id, &channels)? {
+                continue;
+            }
+            let mut heads = ChainHeads::new();
+            record_chain_heads(&mut heads, &space_operations, account_id);
+            heads.retain(|chain, _| *chain == (None, device_id, generation));
+            let action = RoomDeviceRevokedAction {
+                version: WireVersion::new(),
+                subject_account_id: account_id,
+                device_id,
+                device_generation: generation,
+                revoking_manifest_id: author.current_manifest().manifest_id,
+                cutoffs: chain_cutoffs(heads)?,
+            };
+            let control = RoomScopedControlAction::device_revoked(&action)?;
+            let loss =
+                sign_next_governance(store, device, space, author, &control, &losses, now_ms)?;
+            losses.push(loss);
+        }
+        if losses.is_empty() {
+            return Ok(false);
+        }
+        let checked = authoring::fetch_state_with(&self.app, room_id, &[space], &losses)?;
+        let kept = losses
+            .iter()
+            .take_while(|loss| checked.is_effective(loss.unsigned.operation_id))
+            .count();
+        losses.truncate(kept);
+        if losses.is_empty() {
+            return Ok(false);
+        }
+        self.author_loss_batch(
+            device,
+            Arc::clone(author),
+            losses,
+            false,
+            vec![StateInvalidationScope::Space { room_id }],
+            now_ms,
+        )?;
+        Ok(true)
+    }
+
+    /// Whether this device has caught up on each of `channels` of `room_id`
+    /// a loss of a device of `account_id` waits for: its last digest exchange
+    /// with a peer of another account found it holding every head that peer
+    /// held of the channel's topic. Only a channel it reads as `account_id`
+    /// that another account reads too waits so: one only its own account
+    /// reads never gets such a digest, and the device's chain there is the
+    /// account's own to know. A deleted channel is owed no record, so it
+    /// counts for nothing.
+    fn caught_up_on_channels(
+        &self,
+        room_id: RoomId,
+        account_id: AccountId,
+        channels: &BTreeSet<RoomChannelId>,
+    ) -> Result<bool, ScopedRoomError> {
+        let runtime = &self.app.scoped_room_runtime;
+        let space = authoring::space_scope(room_id);
+        for channel_id in channels {
+            let channel = authoring::channel_scope(room_id, *channel_id);
+            let state = authoring::fetch_state(&self.app, room_id, &[space, channel])?;
+            let readers = state.channel_readers(*channel_id);
+            let waits = readers.contains(&account_id)
+                && readers.iter().any(|reader| *reader != account_id)
+                && !state.is_channel_archived(*channel_id);
+            if waits && !runtime.caught_up(room_id, derive_room_scope_id(&channel)?) {
+                return Ok(false);
+            }
+        }
+        Ok(true)
+    }
+
+    /// Records, as `author`'s `device`, every loss of one of its account's
+    /// own devices that a channel it caught up on since has no record of yet
+    /// -- one the loss reached after its batch, say a channel the account
+    /// came to read -- stating that device's chains there as this device's
+    /// store holds them, with any standing, since an account states its own
+    /// devices' chains ([`Self::complete_loss_records`]). Nothing while the
+    /// Space holds no loss of one of the account's devices. The caller holds
+    /// the room lock.
+    fn record_own_device_losses(
+        &self,
+        device: &DeviceKeyBundle,
+        author: &AcceptedRoomAccountAuthority,
+        now_ms: u64,
+    ) -> Result<bool, ScopedRoomError> {
+        let room_id = author.room_id();
+        let account_id = author.account_id();
+        let space = authoring::space_scope(room_id);
+        let state = authoring::fetch_state(&self.app, room_id, &[space])?;
+        if !state
+            .device_losses()
+            .any(|(_, loss)| loss.subject_account_id == account_id)
+        {
+            return Ok(false);
+        }
+        let runtime = &self.app.scoped_room_runtime;
+        let mut recorded = false;
+        for channel_id in projection::known_channel_ids(self.app.store(), room_id)? {
+            let channel = authoring::channel_scope(room_id, channel_id);
+            if !runtime.caught_up(room_id, derive_room_scope_id(&channel)?) {
+                continue;
+            }
+            let state = authoring::fetch_state(&self.app, room_id, &[space, channel])?;
+            let own = own_unrecorded_device_losses(&state, channel_id, account_id);
+            if !own.is_empty() {
+                recorded |=
+                    self.complete_loss_records(device, room_id, channel_id, Some(&own), now_ms)?;
+            }
+        }
+        Ok(recorded)
     }
 
     /// Commits `revocations` -- Space-scope operations `author`'s `device`
@@ -495,9 +730,13 @@ impl ScopedRoomUseCases {
     /// not stand in the channel to author with effect.
     /// Records nothing on a device whose account holds no access to the
     /// channel: it syncs none of the channel's lanes, so its record would cut
-    /// each of them at nothing. Returns whether it committed any; for the
-    /// common channel with nothing unrecorded it costs one registry read and
-    /// one pass over the fold's losses.
+    /// each of them at nothing. For every loss (`None`, the send path), a
+    /// device loss whose account still reads the channel is left to that
+    /// account's own devices (ADR 0055 plan slice S37g), which record their
+    /// device's chains once they caught up on the channel, and which alone
+    /// the reducer lets record it there. Returns whether it committed any;
+    /// for the common channel with nothing unrecorded it costs one registry
+    /// read and one pass over the fold's losses.
     pub(super) fn complete_loss_records(
         &self,
         device: &DeviceKeyBundle,
@@ -507,7 +746,26 @@ impl ScopedRoomUseCases {
         now_ms: u64,
     ) -> Result<bool, ScopedRoomError> {
         let (_, state) = self.fetch_loss_state(room_id, channel_id, revocations, &[])?;
-        if state.unrecorded_losses(channel_id).is_empty() {
+        let unrecorded = state.unrecorded_losses(channel_id);
+        // ADR 0055 plan slice S37g: a device loss whose account still reads
+        // the channel is that account's own devices' to record.
+        let own_account_records = |loss: &(RoomOperationId, AccountId)| {
+            let (revocation_id, subject_account_id) = *loss;
+            state.device_loss(revocation_id).is_some()
+                && state
+                    .channel_lane_basis(channel_id, subject_account_id)
+                    .is_some()
+        };
+        let owed: Option<BTreeSet<RoomOperationId>> =
+            (revocations.is_none() && unrecorded.iter().any(own_account_records)).then(|| {
+                unrecorded
+                    .iter()
+                    .filter(|loss| !own_account_records(*loss))
+                    .map(|(revocation_id, _)| *revocation_id)
+                    .collect()
+            });
+        let revocations = owed.as_ref().or(revocations);
+        if unrecorded.is_empty() || revocations.is_some_and(BTreeSet::is_empty) {
             return Ok(false);
         }
         let local_account_id = self.local_account_id()?;
@@ -647,8 +905,9 @@ impl ScopedRoomUseCases {
 /// from the lane's account ([`hub_room::ScopedSpaceState::loss_incarnations`]);
 /// with `None` -- every loss, which the fold does not list -- each lane
 /// whose account no longer reads the channel under that lane's incarnation,
-/// the subject of a loss of access. Never every lane of the channel unless
-/// every one of them is such a subject's.
+/// the subject of a loss of access, and each lane of an account a device loss
+/// the channel holds no record of names (ADR 0055 plan slice S37g). Never
+/// every lane of the channel unless every one of them is such a subject's.
 fn loss_lanes(
     store: &Store,
     state: &ScopedSpaceState,
@@ -672,11 +931,89 @@ fn loss_lanes(
                         .loss_incarnations(*revocation_id, account_id)
                         .contains(&incarnation)
                 }),
-                None => state.channel_lane_basis(channel_id, account_id) != Some(incarnation),
+                None => {
+                    state.channel_lane_basis(channel_id, account_id) != Some(incarnation)
+                        || unrecorded_device_loss(state, channel_id, account_id)
+                }
             }
         })
         .collect();
     Ok(lanes)
+}
+
+/// Whether `state` holds a device loss of `account_id` with no record in
+/// `channel_id` yet (ADR 0055 plan slice S37g): the loss takes that device's
+/// chains under every incarnation of the account, so a record there states
+/// its lanes whatever still gives the account access.
+fn unrecorded_device_loss(
+    state: &ScopedSpaceState,
+    channel_id: RoomChannelId,
+    account_id: AccountId,
+) -> bool {
+    state.device_losses().any(|(loss_id, loss)| {
+        loss.subject_account_id == account_id
+            && state
+                .revocation_record(loss_id, channel_id, account_id)
+                .is_none()
+    })
+}
+
+/// Every loss of a device of `account_id`, this device's own account, that
+/// `state` -- `channel_id`'s Space and channel fold -- holds with no record
+/// in the channel yet (ADR 0055 plan slice S37g): the ones the account may
+/// owe a record there of its own device's chains, as a leaver states its
+/// own. Reads only the fold's device losses and records, so a channel owing
+/// none costs no loss fold.
+fn own_unrecorded_device_losses(
+    state: &ScopedSpaceState,
+    channel_id: RoomChannelId,
+    account_id: AccountId,
+) -> BTreeSet<RoomOperationId> {
+    state
+        .device_losses()
+        .filter(|(loss_id, loss)| {
+            loss.subject_account_id == account_id
+                && state
+                    .revocation_record(*loss_id, channel_id, account_id)
+                    .is_none()
+        })
+        .map(|(loss_id, _)| loss_id)
+        .collect()
+}
+
+/// Where `device` of `account_id` authored anything this store admitted in
+/// `room_id` (ADR 0055 plan slice S37g): `None` when nowhere -- a device that
+/// never wrote in a Space is owed no loss there -- else the channels it wrote
+/// in, through their authority scope or a writer lane of the account among
+/// `known`, the room's known scopes, empty when it wrote in the Space scope
+/// alone. One point read of the device's chain tip in each scope.
+fn chain_channels(
+    store: &Store,
+    room_id: RoomId,
+    account_id: AccountId,
+    (device_id, generation): (DeviceId, u32),
+    known: &[RoomScopeIdBody],
+) -> Result<Option<BTreeSet<RoomChannelId>>, ScopedRoomError> {
+    let holds = |scope: RoomScopeIdBody| -> Result<bool, ScopedRoomError> {
+        let (_, previous) =
+            authoring::next_author_step(store, scope, account_id, device_id, generation)?;
+        Ok(previous.is_some())
+    };
+    let mut wrote = holds(authoring::space_scope(room_id))?;
+    let mut channels = BTreeSet::new();
+    for scope in known {
+        let channel_scope = scope.kind == RoomScopeKind::CHANNEL_AUTHORITY
+            || (scope.kind == RoomScopeKind::WRITER_LANE
+                && scope.subject_account_id == Some(account_id));
+        let Some(channel_id) = scope.channel_id.filter(|_| channel_scope) else {
+            continue;
+        };
+        if !channels.contains(&channel_id) && holds(*scope)? {
+            wrote = true;
+            channels.insert(channel_id);
+        }
+    }
+    Ok(wrote.then_some(channels))
 }
 
 /// The membership incarnation a `kind` denial of `subject_account_id` by
@@ -786,7 +1123,10 @@ fn require_unprivileged(
 /// operations of `batch` there, since a subject recording its own loss
 /// follows its earlier records, then the subject's writer lane there of
 /// every membership incarnation the loss takes from, as `state`, the Space
-/// and channel fold with the batch, reads them (ADR 0055 plan slice S34b).
+/// and channel fold with the batch, reads them (ADR 0055 plan slice S34b),
+/// from this device's snapshot of the loss (plan slice S46d,
+/// `index::loss_lane_tips`). A device loss's record (plan slice S37g) states
+/// the revoked device's chains alone.
 fn loss_cutoffs(
     store: &Store,
     state: &ScopedSpaceState,
@@ -806,46 +1146,54 @@ fn loss_cutoffs(
         &mut heads,
         channel_operations.iter().chain(batched),
         subject_account_id,
-        None,
     );
     // Only the lanes this loss takes from: an earlier incarnation's lane
     // stays under the cutoff of the denial that ended it.
-    for membership in state.loss_incarnations(revocation_id, subject_account_id) {
-        let lane = authoring::writer_scope(room_id, channel_id, subject_account_id, membership);
-        record_chain_heads(
-            &mut heads,
-            &authoring::fetch_scope_operations(store, lane)?,
-            subject_account_id,
-            Some(membership),
-        );
+    let incarnations = state.loss_incarnations(revocation_id, subject_account_id);
+    let device = state
+        .device_loss(revocation_id)
+        .map(|loss| (loss.device_id, loss.device_generation));
+    let lane_tips = index::loss_lane_tips(
+        store,
+        room_id,
+        revocation_id,
+        channel_id,
+        subject_account_id,
+        &incarnations,
+        device,
+    )?;
+    for (membership, device_id, generation, author_seq, tip) in lane_tips {
+        heads.insert((Some(membership), device_id, generation), (author_seq, tip));
+    }
+    if let Some(device) = device {
+        heads.retain(|(_, device_id, generation), _| (*device_id, *generation) == device);
     }
     chain_cutoffs(heads)
 }
 
 /// Records in `heads` the highest `author_seq` of every chain
-/// `subject_account_id` authored among `operations` -- one scope's admitted
-/// operations, and any of the same batch in it -- filed under
-/// `writer_membership_operation_id`: `None` for the enclosing scope's own
-/// chains, a lane's membership incarnation for a writer lane.
+/// `subject_account_id` authored among `operations` -- one governance
+/// scope's admitted operations, and any of the same batch in it -- and the
+/// operation there, filed as the enclosing scope's own chains (`None`); a
+/// writer lane's chains come from the loss snapshot instead
+/// ([`index::loss_lane_tips`]). Of two operations at one position, which
+/// only a forked chain holds, the one with the greater operation id is the
+/// tip, so every author states the same one.
 fn record_chain_heads<'a>(
     heads: &mut ChainHeads,
     operations: impl IntoIterator<Item = &'a SignedRoomScopedOperation>,
     subject_account_id: AccountId,
-    writer_membership_operation_id: Option<RoomOperationId>,
 ) {
     for operation in operations {
         let body = &operation.unsigned.id_body;
         if body.author_account_id != subject_account_id {
             continue;
         }
-        let head = heads
-            .entry((
-                writer_membership_operation_id,
-                body.author_device_id,
-                body.author_device_generation,
-            ))
-            .or_insert(0);
-        *head = (*head).max(body.author_seq);
+        let tip = (body.author_seq, operation.unsigned.operation_id);
+        heads
+            .entry((None, body.author_device_id, body.author_device_generation))
+            .and_modify(|head| *head = (*head).max(tip))
+            .or_insert(tip);
     }
 }
 
@@ -857,16 +1205,16 @@ fn chain_cutoffs(heads: ChainHeads) -> Result<RoomScopedChainCutoffs, ScopedRoom
     Ok(BoundedVec::new(
         heads
             .into_iter()
-            .map(
-                |((writer_membership_operation_id, device_id, device_generation), author_seq)| {
-                    RoomScopedChainCutoff {
-                        writer_membership_operation_id,
-                        device_id,
-                        device_generation,
-                        author_seq,
-                    }
-                },
-            )
+            .map(|(chain, (author_seq, last_operation_id))| {
+                let (writer_membership_operation_id, device_id, device_generation) = chain;
+                RoomScopedChainCutoff {
+                    writer_membership_operation_id,
+                    device_id,
+                    device_generation,
+                    author_seq,
+                    last_operation_id,
+                }
+            })
             .collect(),
     )?)
 }

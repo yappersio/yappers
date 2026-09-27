@@ -12,7 +12,7 @@
 
 use std::{
     collections::{BTreeMap, BTreeSet},
-    sync::{Arc, Mutex},
+    sync::{Arc, Mutex, PoisonError},
     time::Duration,
 };
 
@@ -201,6 +201,9 @@ struct SessionCore {
     /// Who speaks: every voiced frame this device encodes and each link's
     /// remote sender delivers (plan slice V8).
     activity: Arc<VoiceActivity>,
+    /// Every receiver report this session sends, summed for its media
+    /// handle.
+    receive: Arc<Mutex<super::VoiceReceiveTotals>>,
     links: BTreeMap<VoiceLinkId, SessionLink>,
     finished: Vec<(VoiceLinkId, LinkOutcome)>,
     event_sender: mpsc::Sender<LinkEvent>,
@@ -329,6 +332,7 @@ impl VoiceSession {
                 bitrate,
                 local_device,
                 activity: media.activity(),
+                receive: media.receive_totals(),
                 links: BTreeMap::new(),
                 finished: Vec::new(),
                 event_sender,
@@ -618,7 +622,14 @@ impl SessionCore {
 
     fn send_reports(&mut self) -> Result<(), LiveAudioTransportError> {
         let mut failed = Vec::new();
-        for (link, report) in self.engine.take_receiver_reports() {
+        let reports = self.engine.take_receiver_reports();
+        {
+            let mut totals = self.receive.lock().unwrap_or_else(PoisonError::into_inner);
+            for (_, report) in &reports {
+                totals.observe(*report);
+            }
+        }
+        for (link, report) in reports {
             if let Some(entry) = self.links.get_mut(&link)
                 && let Err(error) = entry.send_report(report)
             {
@@ -678,6 +689,7 @@ impl SessionCore {
         let Some(entry) = self.links.remove(&link) else {
             return Ok(());
         };
+        tracing::debug!(?link, ?end, "voice session: a link ended");
         self.activity.forget(link);
         let receive = match self.engine.remove_link(link) {
             Ok(receive) => receive.unwrap_or_default(),

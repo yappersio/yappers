@@ -491,8 +491,9 @@ fn kick_rotates_every_channel_the_kicked_member_could_read() {
 /// Every remaining member reads what was written before a kick's rotation,
 /// under the epoch it replaced, next to what was written after it, under
 /// the new one: each message binds the epoch its author's device encrypted
-/// it under. A member that receives a message before its epoch holds it
-/// pending until the epoch arrives.
+/// it under. A member that receives a message before its epoch stores it,
+/// held on the epoch (ADR 0055 plan slice S46d), and shows it once the
+/// epoch arrives.
 #[test]
 fn remaining_members_read_messages_from_before_and_after_a_rotation() {
     let owner = TestAccount::create("s32-read-owner");
@@ -516,11 +517,11 @@ fn remaining_members_read_messages_from_before_and_after_a_rotation() {
     let owner_after = send(&owner, room_id, channel_id, "owner after", 3_010);
 
     // Carol receives the owner's lane before the kick and its rotation: the
-    // message written after it waits for its epoch.
+    // message written after it is stored held on its epoch.
     let owner_lane = writer_lane(&owner, room_id, channel_id, &owner);
     let report = import_scope(&owner, &carol, room_id, owner_lane);
     assert!(report.admitted.contains(&owner_before), "{report:?}");
-    assert!(report.pending.contains(&owner_after), "{report:?}");
+    assert!(report.admitted.contains(&owner_after), "{report:?}");
     import_scope(&owner, &carol, room_id, authoring::space_scope(room_id));
     let channel = authoring::channel_scope(room_id, channel_id);
     import_scope(&owner, &carol, room_id, channel);

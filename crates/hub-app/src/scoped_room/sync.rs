@@ -105,7 +105,9 @@
 //!    session also registers with its room's voice presence book
 //!    ([`voice_presence::SessionVoice`]) before its loop reads a frame and,
 //!    right after step 1's heads, asks its peer for the states of every
-//!    voice channel both sides read (`VoiceStateRequest`). A `VoiceState`
+//!    voice channel both sides read (`VoiceStateRequest`), and for each
+//!    further one the peer comes to read while the session runs
+//!    ([`gossip::PeerTopicsWatch`], plan slice S44e). A `VoiceState`
 //!    goes to the book, which validates each state before holding or
 //!    forwarding it; a `VoiceStateRequest` is answered with the channel's
 //!    live states when the peer may read it. Both travel on the control
@@ -123,9 +125,12 @@
 //! 9. **Online presence and typing (plan slices S44e and S45b, ADR 0055
 //!    owner decisions 77 to 83):** every session also registers with its
 //!    Space's presence book ([`space_presence::SessionPresence`]) before
-//!    its loop reads a frame and, right after the voice requests of step 7,
-//!    sends this device's current presence state and -- only while the book
-//!    is cold -- a `PresenceRequest`. A `PresenceState` goes to the book,
+//!    its loop reads a frame and greets its peer once the peer reads the
+//!    Space topic -- right after the voice requests of step 7, or once the
+//!    peer's topics grow to it, as they do for the first session of a
+//!    device joining the Space -- with this device's current presence state
+//!    and, when the book was cold as the session started, a
+//!    `PresenceRequest`. A `PresenceState` goes to the book,
 //!    which validates each state before holding or forwarding it; a
 //!    `PresenceRequest` is answered at most once a minute per peer; a
 //!    `Typing` signal goes to the typing book (`super::typing`), which
@@ -1673,6 +1678,9 @@ enum LoopStep {
     /// [`ScopedSyncHandle`]/[`AttachmentPermitRequester`] this session's
     /// handle was ever cloned into) has been dropped.
     PermitCommand(Option<AttachmentPermitCommand>),
+    /// Plan slice S44e: topics the peer may read now and could not before
+    /// (`gossip::PeerTopicsWatch`).
+    TopicsGained(BTreeSet<RoomScopeId>),
 }
 
 /// Runs the ordinary sync loop to completion over an already-established
@@ -1817,6 +1825,11 @@ async fn run_scoped_sync_loop_body(
     // `reconcile_needed`), never a consumed first tick; this follows that
     // convention instead.
     send_opening_heads(app, room_id, peer_account_id, queue).await?;
+    // Plan slice S44e: the topics the peer comes to read from here on, for
+    // which the voice and presence parts catch up on what they send as the
+    // session starts -- a device joining a Space starts this session before
+    // it holds the Space's state, so its peer reads nothing there yet.
+    let mut peer_topics = gossip.watch_peer_topics();
     // Plan slice V4: the states of every voice channel both sides read.
     voice.request_channels(queue)?;
     // Plan slice S44e: this device's presence state, and a request for the
@@ -1903,6 +1916,9 @@ async fn run_scoped_sync_loop_body(
                 )),
                 _ = interval.tick() => LoopStep::Tick,
                 next = frame_rx.recv() => LoopStep::Frame(next),
+                // Never ready once its watch's sender is gone, which the
+                // watch itself keeps alive, so this arm cannot spin.
+                gained = peer_topics.gained() => LoopStep::TopicsGained(gained),
                 // ADR 0055 plan slice S23c2a: lowest priority among these
                 // arms (last in this `biased` select) is exactly right for a
                 // caller-initiated, non-time-critical command competing
@@ -2009,6 +2025,10 @@ async fn run_scoped_sync_loop_body(
                 // leaving it enabled would spin the loop.
                 None => permit_commands_closed = true,
             },
+            LoopStep::TopicsGained(gained) => {
+                voice.topics_gained(&gained, queue)?;
+                presence.topics_gained(&gained, queue);
+            }
         }
     }
 }
@@ -2224,6 +2244,7 @@ async fn handle_inbound_frame(
                 app,
                 room_id,
                 peer_account_id,
+                device,
                 queue,
                 gossip,
                 answered_digests,
@@ -2759,7 +2780,8 @@ pub(super) fn handle_authority_response_page(
 /// module touches wall-clock time at all (every other admission here works
 /// from the operations' own signed `created_at_ms`, never an observer's
 /// clock), needed only for [`serve_attachment_permit_request`]'s own permit
-/// reservation TTL. Every module in this crate that needs this same small
+/// reservation TTL and the device losses a caught-up device owes
+/// ([`handle_heads_digest`]). Every module in this crate that needs this same small
 /// formula keeps its own copy rather than sharing one (see
 /// `super::authoring::genesis_scope_proof`'s own doc for why); this one
 /// does too, rather than reaching into `super::session_runtime`'s private
@@ -2911,11 +2933,19 @@ fn send_all_digests(
 /// `peer`, so those heads are never taken for a nudge (plan slice P1). An
 /// equal digest is delivery evidence for the local account's writer lanes of
 /// `topic` (plan slice M07e1), read only the first time the session finds it
-/// equal ([`delivery::SessionDelivery::awaits_digest`]).
+/// equal ([`delivery::SessionDelivery::awaits_digest`]). ADR 0055 plan
+/// slice S37g: a digest of a peer of another account, equal or not, is
+/// noted as this device's last exchange on `topic`
+/// ([`super::registry::ScopedRoomRuntime::note_digest_exchange`]), and an
+/// equal one states, as `device`, what its account's revoked devices owe the
+/// room once it caught up on every topic a loss waits for
+/// ([`super::ScopedRoomUseCases::complete_caught_up_device_losses`]), a
+/// failure logged, never ending the session.
 async fn handle_heads_digest(
     app: &Arc<HubApp>,
     room_id: RoomId,
     peer_account_id: AccountId,
+    device: &DeviceKeyBundle,
     queue: &WriterQueue,
     gossip: &gossip::SessionGossip,
     answered_digests: &mut BTreeSet<RoomScopeId>,
@@ -2929,10 +2959,28 @@ async fn handle_heads_digest(
         return Ok(());
     }
     let own = gossip.heads_digest(app.store(), room_id, topic)?;
+    let other_account = app.scoped_rooms().local_account_id().ok() != Some(peer_account_id);
+    if other_account {
+        app.scoped_room_runtime
+            .note_digest_exchange(room_id, topic, own == digest);
+    }
     if own == digest {
         if delivery.awaits_digest(topic, own) {
             let scopes = known_topic_scopes(app.store(), room_id, topic)?;
             note_delivery_evidence(delivery.digest_matched(app, topic, own, &scopes));
+        }
+        if other_account
+            && let Ok(now_ms) = system_now_ms()
+            && let Err(error) = app
+                .scoped_rooms()
+                .complete_caught_up_device_losses(device, room_id, now_ms)
+        {
+            tracing::warn!(
+                room = ?room_id,
+                ?error,
+                "scoped sync: stating the account's device losses failed; the next equal digest \
+                 retries"
+            );
         }
         return Ok(());
     }
@@ -4282,6 +4330,11 @@ fn process_inbound_push(
             // has no room for waits in the mailbox intake; no peer holds
             // anything that would make room.
             admission::ScopedAdmissionPendingReason::FoldCeiling { .. } => {}
+            // ADR 0055 plan slice S37g: a revoked device's loss is an
+            // ordinary Space-scope operation the scope's heads bring, and
+            // another device's operation naming this one releases it; no
+            // peer holds anything else that would.
+            admission::ScopedAdmissionPendingReason::RevokedDeviceUncut { .. } => {}
         }
     }
     if !missing_ids.is_empty() {

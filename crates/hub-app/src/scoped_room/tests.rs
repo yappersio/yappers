@@ -4317,17 +4317,53 @@ fn assert_admission_left_a_hit(
     cached
 }
 
-/// After a batch of messages or of governance, admission leaves the fold of
-/// the batch's scopes in the cache, current for the store: the next fold of
-/// them is a hit and equals a full fold. After a batch of both, the channel's
-/// fold is current for the store once one read has folded the governance in.
+/// Asserts that folding `scopes` in `app` extends the fold cached for them
+/// by what admissions stored since, folding nothing from scratch, and that
+/// it equals a full fold of what the store holds there.
+fn assert_read_extends(
+    app: &Arc<HubApp>,
+    room_id: RoomId,
+    scopes: &[RoomScopeIdBody],
+    context: &str,
+) -> Arc<hub_room::ScopedSpaceReduction> {
+    let cache = app.scoped_room_runtime.reduced_states();
+    let before = cache.counts();
+    let extended = reduced_state_cache::reduce_scopes(cache, app.store(), room_id, scopes).unwrap();
+    let after = cache.counts();
+    assert_eq!(
+        after.extensions,
+        before.extensions + 1,
+        "{context}: extended once"
+    );
+    assert_eq!(
+        after.full_folds, before.full_folds,
+        "{context}: nothing folded from scratch"
+    );
+    assert_eq!(
+        *extended,
+        full_fold(app, room_id, scopes),
+        "{context}: equal to a full fold"
+    );
+    extended
+}
+
+/// ADR 0055 plan slice S46d: admission folds governance alone. After a
+/// batch of governance it leaves the fold of the batch's scopes in the
+/// cache, current for the store, so the next fold of them is a hit and
+/// equals a full fold; a batch of messages it judges by the content index,
+/// folding nothing, and the next read of the channel's content extends its
+/// fold by them. After a batch of both, the channel's content fold is
+/// current for the store once one read has folded the governance in.
 #[test]
-fn admission_leaves_a_fold_equal_to_a_full_one_after_message_governance_and_mixed_batches() {
+fn admission_folds_governance_alone_and_a_read_extends_by_the_content_it_stored() {
     let owner = TestAccount::create("p2-owner-1");
     let importer = TestAccount::create("p2-importer-1");
-    let (room_id, channel_id, scopes) = import_channel_with_messages(&owner, &importer, 2);
+    let (room_id, channel_id, scopes) = import_channel_with_messages(&owner, &importer, 8);
     let space = scopes[0];
-    assert_admission_left_a_hit(&importer.app, room_id, &scopes, "history");
+    let cache = importer.app.scoped_room_runtime.reduced_states();
+    let history =
+        reduced_state_cache::reduce_scopes(cache, importer.app.store(), room_id, &scopes).unwrap();
+    assert_eq!(*history, full_fold(&importer.app, room_id, &scopes));
 
     let mut sent = Vec::new();
     for index in 0..2_u64 {
@@ -4339,15 +4375,30 @@ fn admission_leaves_a_fold_equal_to_a_full_one_after_message_governance_and_mixe
         sent.push(message.operation_id);
     }
     let messages = missing_operations(&owner, &importer, &scopes);
+    // The channel's governance, which the content index judges by.
+    reduced_state_cache::reduce_scopes(cache, importer.app.store(), room_id, &scopes[..2]).unwrap();
+    let before = cache.counts();
     let report = importer
         .app
         .scoped_rooms()
         .admit_batch(room_id, messages, Vec::new())
         .unwrap();
+    let after = cache.counts();
     for operation_id in &sent {
         assert!(report.admitted.contains(operation_id), "{report:?}");
     }
-    assert_admission_left_a_hit(&importer.app, room_id, &scopes, "messages");
+    assert_eq!(
+        after.extensions, before.extensions,
+        "admission extends nothing"
+    );
+    assert_eq!(
+        after.full_folds, before.full_folds,
+        "admission folds nothing"
+    );
+    let extended = assert_read_extends(&importer.app, room_id, &scopes, "messages");
+    for operation_id in &sent {
+        assert!(extended.state().is_admitted(*operation_id));
+    }
 
     let category_id = owner
         .app
@@ -4383,11 +4434,9 @@ fn admission_leaves_a_fold_equal_to_a_full_one_after_message_governance_and_mixe
         .unwrap();
     assert!(report.pending.is_empty(), "{report:?}");
     assert!(report.rejected.is_empty(), "{report:?}");
-    // The message did not need the category, so its channel's fold was not
-    // redone with it under the room's lock (ADR 0055 plan slice S42c's fix):
-    // admission left it current for the revision before the batch, the next
-    // read folds the category in, and the read after that is a hit.
-    let cache = importer.app.scoped_room_runtime.reduced_states();
+    // The channel's content fold was not redone under the room's lock: the
+    // next read folds the category in from scratch, and the read after that
+    // is a hit.
     let before = cache.counts();
     reduced_state_cache::reduce_scopes(cache, importer.app.store(), room_id, &scopes).unwrap();
     assert_eq!(cache.counts().full_folds, before.full_folds + 1);
@@ -4396,17 +4445,19 @@ fn admission_leaves_a_fold_equal_to_a_full_one_after_message_governance_and_mixe
     assert!(cached.state().is_admitted(mixed_message.operation_id));
 }
 
-/// A candidate the fold leaves pending is retracted before the fold goes
-/// back to the cache, since the store does not hold it: the cached fold
-/// equals a full fold of the store both while a message waits for its
-/// predecessor and once the predecessor arrives and the pending buffer
-/// admits it.
+/// ADR 0055 plan slice S46d: a message waiting for its predecessor is
+/// neither stored nor folded: a read of its channel's content while it
+/// waits equals a full fold of the store and holds none of it, and once the
+/// predecessor arrives and the pending buffer admits it, the next read
+/// extends by both.
 #[test]
-fn admission_retracts_pending_candidates_from_the_fold_it_caches() {
+fn a_pending_message_is_neither_stored_nor_folded_until_its_predecessor_arrives() {
     let owner = TestAccount::create("p2-owner-2");
     let importer = TestAccount::create("p2-importer-2");
-    let (room_id, channel_id, scopes) = import_channel_with_messages(&owner, &importer, 2);
+    let (room_id, channel_id, scopes) = import_channel_with_messages(&owner, &importer, 8);
     let writer = scopes[2];
+    let cache = importer.app.scoped_room_runtime.reduced_states();
+    reduced_state_cache::reduce_scopes(cache, importer.app.store(), room_id, &scopes).unwrap();
     let mut sent = Vec::new();
     for index in 0..2_u64 {
         let message = owner
@@ -4430,6 +4481,11 @@ fn admission_retracts_pending_candidates_from_the_fold_it_caches() {
         .unwrap();
     assert!(report.admitted.is_empty(), "{report:?}");
     assert_eq!(report.pending.len(), 1, "{report:?}");
+    assert!(
+        authoring::find_scope_operation(importer.app.store(), writer, second_id)
+            .unwrap()
+            .is_none()
+    );
     let cached = assert_admission_left_a_hit(&importer.app, room_id, &scopes, "pending");
     assert!(!cached.contains(second_id));
 
@@ -4440,15 +4496,15 @@ fn admission_retracts_pending_candidates_from_the_fold_it_caches() {
         .unwrap();
     assert!(report.admitted.contains(&first_id), "{report:?}");
     assert!(report.admitted.contains(&second_id), "{report:?}");
-    let cached = assert_admission_left_a_hit(&importer.app, room_id, &scopes, "released");
-    assert!(cached.state().is_admitted(second_id));
+    let extended = assert_read_extends(&importer.app, room_id, &scopes, "released");
+    assert!(extended.state().is_admitted(second_id));
 }
 
 /// A reader's fold of scopes many admissions grew reads, on its next miss,
 /// only what they gained since its revision -- from the store's admission
 /// log, never their histories -- and extends to a fold equal to a full one.
-/// Every admission of a message meanwhile extends its own batch's fold,
-/// folding nothing from scratch.
+/// No admission of a message meanwhile folds anything (ADR 0055 plan slice
+/// S46d): the content index judges it.
 #[test]
 fn cache_miss_after_many_admissions_reads_only_the_delta() {
     let owner = TestAccount::create("p2-owner-3");
@@ -4480,7 +4536,7 @@ fn cache_miss_after_many_admissions_reads_only_the_delta() {
             .unwrap();
         let after = cache.counts();
         assert_eq!(report.admitted, vec![message.operation_id]);
-        assert_eq!(after.extensions, before.extensions + 1, "admission {index}");
+        assert_eq!(after.extensions, before.extensions, "admission {index}");
         assert_eq!(after.full_folds, before.full_folds, "admission {index}");
     }
 

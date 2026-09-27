@@ -1626,12 +1626,14 @@ dependencies = [
  "hub-net",
  "hub-store",
  "hub-viewbase",
+ "iroh-relay",
  "rpassword",
  "serde",
  "serde_json",
  "tempfile",
  "thiserror 2.0.18",
  "tokio",
+ "tracing-subscriber",
  "zeroize",
 ]
 

@@ -10,6 +10,8 @@
 *.db
 *.db-lock
 *.lock-wal
+# G4 real-network kit results (scripts/g4)
+/g4-results/
 
 .agents/
 .claude/

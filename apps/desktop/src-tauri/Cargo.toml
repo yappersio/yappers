@@ -44,7 +44,7 @@ tauri-plugin-single-instance = { version = "=2.4.3", features = ["deep-link"] }
 [target.'cfg(target_os = "linux")'.dependencies]
 tauri-plugin-wdio-webdriver = { version = "=1.3.0-next.1", optional = true }
 
-[target.'cfg(target_os = "windows")'.dependencies]
+[target.'cfg(any(target_os = "windows", target_os = "macos", target_os = "linux"))'.dependencies]
 hub-audio-platform.workspace = true
 # WebView2's browser accelerator keys off in release builds (owner decision
 # D17); the versions Tauri's runtime already uses.

@@ -1,7 +1,8 @@
 //! Durable scoped admission batch (ADR 0055, plan slice S4):
 //! `Store::commit_room_scoped_admission` and its read APIs
 //! (`room_scoped_heads`, `room_scoped_revision`, `room_scoped_object`,
-//! `room_scoped_key_grant`, `room_scoped_admission_operations`).
+//! `room_scoped_admission_operations`). Every batch carries verified
+//! operation tokens (plan slice S46d).
 //!
 //! Fixture helpers below are copied, minimally and independently, from
 //! `room_scoped_durable_store.rs` (the authorized-account and scoped
@@ -13,9 +14,6 @@ use std::collections::BTreeMap;
 use hub_core::{
     bounded::{BoundedBytes, BoundedVec},
     channel_object::*,
-    channel_object_grant::{
-        ChannelObjectKeyGrant, ChannelObjectKeyGrantAad, ChannelObjectKeyGrantUnsigned,
-    },
     codec::encode_canonical_body,
     content::{
         CONTENT_AEAD_TAG_BYTES, CONTENT_CIPHER_SUITE, CONTENT_CONTAINER_PREFIX_BYTES,
@@ -30,16 +28,17 @@ use hub_core::{
     room_scope::*,
     room_scope_frontier::*,
     room_scoped_operation::*,
-    wire::{ContentKeyCiphertext, Ed25519Signature, HpkeEncapsulation, KeyWrapSuite, WireVersion},
+    room_scoped_support::RoomScopedSupportOperation,
+    wire::{Ed25519Signature, KeyWrapSuite, WireVersion},
 };
 use hub_crypto::{
     AccountMnemonic, DeviceKeyBundle, EntropyError, EntropySource, RootSigningKey,
     channel_object::{MAX_CHANNEL_OBJECT_PLAINTEXT_BYTES, encrypt_channel_object},
 };
-use hub_room::AcceptedRoomAccountAuthority;
+use hub_room::{AcceptedRoomAccountAuthority, verify_scoped_support_signature};
 use hub_store::{
     RoomScopedAdmissionBatch, RoomScopedAdmissionError, RoomScopedAdmissionItem,
-    RoomScopedAdmissionObject, RoomScopedDurableStoreError, Store,
+    RoomScopedAdmissionObject, RoomScopedDurableStoreError, RoomScopedIndexDelta, Store,
 };
 use redb::TableDefinition;
 
@@ -232,55 +231,34 @@ fn channel_object(
     encrypt_channel_object(&identity, b"hello scoped world", &mut Entropy(seed)).unwrap()
 }
 
-/// A structurally valid, shape-only detached key grant (no HPKE sealing or
-/// signature is performed): this store's admission batch checks shape and
-/// referential integrity, never cryptographic authenticity (M05/M10).
-fn key_grant(
-    commitment: &ChannelObjectCommitment,
-    account: &Account,
-    sequence: u64,
-    marker: u8,
-) -> ChannelObjectKeyGrant {
-    let aad = ChannelObjectKeyGrantAad {
-        version: WireVersion::new(),
-        object_commitment_digest: derive_channel_object_commitment_digest(commitment).unwrap(),
-        origin_publication_operation_id: RoomOperationId::from_bytes([marker; 32]),
-        reference_publication_operation_id: RoomOperationId::from_bytes([marker; 32]),
-        grantor_account_id: account.root.account_id(),
-        grantor_device_id: account.device.device_id(),
-        grantor_device_generation: account.device.generation(),
-        grantor_manifest_id: account.manifest.manifest_id,
-        target_account_id: account.root.account_id(),
-        target_device_id: account.device.device_id(),
-        target_device_generation: account.device.generation(),
-        target_manifest_id: account.manifest.manifest_id,
-        target_encryption_key_id: EncryptionKeyId::from_bytes([marker; 32]),
-        recipient_access_grant_operation_id: RoomOperationId::from_bytes([marker; 32]),
-        grant_sequence: sequence,
-    };
-    ChannelObjectKeyGrant {
-        version: WireVersion::new(),
-        unsigned: ChannelObjectKeyGrantUnsigned {
-            version: WireVersion::new(),
-            aad,
-            hpke_enc: HpkeEncapsulation::from_bytes([marker; 32]),
-            wrapped_content_key: ContentKeyCiphertext::from_bytes([marker; 48]),
-        },
-        device_signature: Ed25519Signature::from_bytes([marker; 64]),
-    }
-}
-
+/// `operations`, each verified against its author's authority in
+/// `authorities`, and `objects` as one batch with no index rows.
 fn batch(
+    authorities: &BTreeMap<(RoomId, AccountId), AcceptedRoomAccountAuthority>,
     room_id: RoomId,
     operations: Vec<SignedRoomScopedOperation>,
     objects: Vec<RoomScopedAdmissionObject>,
-    key_grants: Vec<ChannelObjectKeyGrant>,
 ) -> RoomScopedAdmissionBatch {
+    let tokens: Vec<_> = operations
+        .iter()
+        .map(|operation| {
+            let body = &operation.unsigned.id_body;
+            let authority = &authorities[&(body.scope.room_id, body.author_account_id)];
+            let record = RoomScopedSupportOperation {
+                version: WireVersion::new(),
+                scope: body.scope,
+                operation_id: operation.unsigned.operation_id,
+            };
+            verify_scoped_support_signature(&record, operation, authority)
+                .unwrap()
+                .into_owned_token()
+        })
+        .collect();
     RoomScopedAdmissionBatch {
         room_id,
-        operations: BoundedVec::new(operations).unwrap(),
+        operations: BoundedVec::new(tokens).unwrap(),
         objects: BoundedVec::new(objects).unwrap(),
-        key_grants: BoundedVec::new(key_grants).unwrap(),
+        index: RoomScopedIndexDelta::default(),
     }
 }
 
@@ -306,7 +284,7 @@ fn poke_operation_row(
 }
 
 #[test]
-fn admission_commits_operations_heads_objects_grants_and_revision_once() {
+fn admission_commits_operations_heads_objects_and_revision_once() {
     let dir = tempfile::tempdir().unwrap();
     let store = Store::open(Some(dir.path())).unwrap();
     let account = Account::new(FIRST_MNEMONIC, 1, 1);
@@ -321,17 +299,14 @@ fn admission_commits_operations_heads_objects_grants_and_revision_once() {
         commitment: encrypted.commitment.clone(),
         ciphertext: encrypted.ciphertext.clone(),
     };
-    let grant = key_grant(&encrypted.commitment, &account, 1, 50);
 
     let b = batch(
+        &authorities,
         ROOM,
         vec![op1.clone(), op2.clone()],
         vec![object.clone()],
-        vec![grant.clone()],
     );
-    let outcome = store
-        .commit_room_scoped_admission(&b, &authorities, 64)
-        .unwrap();
+    let outcome = store.commit_room_scoped_admission(&b, 64).unwrap();
 
     assert_eq!(outcome.revision, 1);
     assert_eq!(
@@ -342,7 +317,6 @@ fn admission_commits_operations_heads_objects_grants_and_revision_once() {
         ]
     );
     assert_eq!(outcome.objects, vec![RoomScopedAdmissionItem::Inserted]);
-    assert_eq!(outcome.key_grants, vec![RoomScopedAdmissionItem::Inserted]);
 
     let scope_id = derive_room_scope_id(&scope_log_scope(ROOM)).unwrap();
     assert_eq!(outcome.heads.len(), 1);
@@ -363,12 +337,6 @@ fn admission_commits_operations_heads_objects_grants_and_revision_once() {
     let never_admitted_id =
         derive_channel_object_commitment_digest(&never_admitted.commitment).unwrap();
     assert!(!store.room_scoped_object_exists(never_admitted_id).unwrap());
-    assert_eq!(
-        store
-            .room_scoped_key_grant(object_id, account.device.device_id())
-            .unwrap(),
-        Some(grant)
-    );
 
     let mut expected_ops = vec![op1, op2];
     expected_ops.sort_by_key(|operation| operation.unsigned.operation_id);
@@ -388,17 +356,13 @@ fn admission_is_idempotent_for_identical_batch() {
     let authorities =
         BTreeMap::from([((ROOM, account.root.account_id()), account.authority(ROOM))]);
     let operation = account.message(ROOM, 1, None, Vec::new(), 20);
-    let b = batch(ROOM, vec![operation], Vec::new(), Vec::new());
+    let b = batch(&authorities, ROOM, vec![operation], Vec::new());
 
-    let first = store
-        .commit_room_scoped_admission(&b, &authorities, 64)
-        .unwrap();
+    let first = store.commit_room_scoped_admission(&b, 64).unwrap();
     assert_eq!(first.revision, 1);
     assert_eq!(first.operations, vec![RoomScopedAdmissionItem::Inserted]);
 
-    let second = store
-        .commit_room_scoped_admission(&b, &authorities, 64)
-        .unwrap();
+    let second = store.commit_room_scoped_admission(&b, 64).unwrap();
     assert_eq!(
         second.revision, 1,
         "nothing changed on the replay, so the revision must not bump again"
@@ -420,10 +384,8 @@ fn admission_rejects_conflicting_operation_copy() {
     let scope_id = derive_room_scope_id(&scope_log_scope(ROOM)).unwrap();
 
     let store = Store::open(Some(dir.path())).unwrap();
-    let b = batch(ROOM, vec![operation.clone()], Vec::new(), Vec::new());
-    store
-        .commit_room_scoped_admission(&b, &authorities, 64)
-        .unwrap();
+    let b = batch(&authorities, ROOM, vec![operation.clone()], Vec::new());
+    store.commit_room_scoped_admission(&b, 64).unwrap();
     drop(store);
 
     let mut tampered = operation.clone();
@@ -437,7 +399,7 @@ fn admission_rejects_conflicting_operation_copy() {
     );
 
     let store = Store::open(Some(dir.path())).unwrap();
-    let result = store.commit_room_scoped_admission(&b, &authorities, 64);
+    let result = store.commit_room_scoped_admission(&b, 64);
     assert!(matches!(
         result,
         Err(RoomScopedAdmissionError::Durable(
@@ -480,8 +442,13 @@ fn admission_rolls_back_on_mid_batch_failure() {
     );
 
     let store = Store::open(Some(dir.path())).unwrap();
-    let b = batch(ROOM, vec![op1.clone(), op2.clone()], Vec::new(), Vec::new());
-    let result = store.commit_room_scoped_admission(&b, &authorities, 64);
+    let b = batch(
+        &authorities,
+        ROOM,
+        vec![op1.clone(), op2.clone()],
+        Vec::new(),
+    );
+    let result = store.commit_room_scoped_admission(&b, 64);
     assert!(matches!(
         result,
         Err(RoomScopedAdmissionError::Durable(
@@ -526,14 +493,12 @@ fn admission_heads_follow_causal_parents() {
     let op2b = account_b.message(ROOM, 1, None, vec![op1.unsigned.operation_id], 52);
 
     let b = batch(
+        &authorities,
         ROOM,
         vec![op1, op2a.clone(), op2b.clone()],
         Vec::new(),
-        Vec::new(),
     );
-    let outcome = store
-        .commit_room_scoped_admission(&b, &authorities, 64)
-        .unwrap();
+    let outcome = store.commit_room_scoped_admission(&b, 64).unwrap();
 
     let scope_id = derive_room_scope_id(&scope_log_scope(ROOM)).unwrap();
     let mut expected_heads = vec![op2a.unsigned.operation_id, op2b.unsigned.operation_id];
@@ -548,27 +513,6 @@ fn admission_heads_follow_causal_parents() {
             .unwrap(),
         expected_heads
     );
-}
-
-#[test]
-fn admission_rejects_key_grant_for_unknown_object() {
-    let dir = tempfile::tempdir().unwrap();
-    let store = Store::open(Some(dir.path())).unwrap();
-    let account = Account::new(FIRST_MNEMONIC, 7, 7);
-    let authorities =
-        BTreeMap::from([((ROOM, account.root.account_id()), account.authority(ROOM))]);
-
-    let encrypted = channel_object(&account, 60, 60);
-    let object_id = derive_channel_object_commitment_digest(&encrypted.commitment).unwrap();
-    let grant = key_grant(&encrypted.commitment, &account, 1, 61);
-
-    let b = batch(ROOM, Vec::new(), Vec::new(), vec![grant]);
-    let result = store.commit_room_scoped_admission(&b, &authorities, 64);
-    assert!(matches!(
-        result,
-        Err(RoomScopedAdmissionError::UnknownObject { object_id: actual }) if actual == object_id
-    ));
-    assert_eq!(store.room_scoped_revision(ROOM).unwrap(), 0);
 }
 
 #[test]
@@ -588,9 +532,9 @@ fn admission_rejects_oversized_or_mismatched_object() {
         commitment: encrypted.commitment.clone(),
         ciphertext: short,
     };
-    let b = batch(ROOM, Vec::new(), vec![object], Vec::new());
+    let b = batch(&authorities, ROOM, Vec::new(), vec![object]);
     assert!(matches!(
-        store.commit_room_scoped_admission(&b, &authorities, 64),
+        store.commit_room_scoped_admission(&b, 64),
         Err(RoomScopedAdmissionError::ObjectCiphertextLengthMismatch)
     ));
 
@@ -602,9 +546,9 @@ fn admission_rejects_oversized_or_mismatched_object() {
         commitment: encrypted.commitment.clone(),
         ciphertext: wrong,
     };
-    let b = batch(ROOM, Vec::new(), vec![object], Vec::new());
+    let b = batch(&authorities, ROOM, Vec::new(), vec![object]);
     assert!(matches!(
-        store.commit_room_scoped_admission(&b, &authorities, 64),
+        store.commit_room_scoped_admission(&b, 64),
         Err(RoomScopedAdmissionError::ObjectCiphertextHashMismatch)
     ));
 
@@ -653,46 +597,11 @@ fn admission_rejects_oversized_or_mismatched_object() {
         commitment,
         ciphertext: oversized_ciphertext,
     };
-    let b = batch(ROOM, Vec::new(), vec![object], Vec::new());
+    let b = batch(&authorities, ROOM, Vec::new(), vec![object]);
     assert!(matches!(
-        store.commit_room_scoped_admission(&b, &authorities, 64),
+        store.commit_room_scoped_admission(&b, 64),
         Err(RoomScopedAdmissionError::Limit(_))
     ));
-}
-
-#[test]
-fn key_grant_sequence_tracks_the_high_water_mark() {
-    let dir = tempfile::tempdir().unwrap();
-    let store = Store::open(Some(dir.path())).unwrap();
-    let account = Account::new(FIRST_MNEMONIC, 10, 10);
-    let authorities =
-        BTreeMap::from([((ROOM, account.root.account_id()), account.authority(ROOM))]);
-
-    assert_eq!(
-        store
-            .room_scoped_key_grant_sequence(account.device.device_id(), account.device.device_id())
-            .unwrap(),
-        None,
-        "no grant has ever been admitted for this grantor/target pair yet"
-    );
-
-    let encrypted = channel_object(&account, 95, 96);
-    let object = RoomScopedAdmissionObject {
-        commitment: encrypted.commitment.clone(),
-        ciphertext: encrypted.ciphertext.clone(),
-    };
-    let grant = key_grant(&encrypted.commitment, &account, 5, 97);
-    let b = batch(ROOM, Vec::new(), vec![object], vec![grant]);
-    store
-        .commit_room_scoped_admission(&b, &authorities, 64)
-        .unwrap();
-
-    assert_eq!(
-        store
-            .room_scoped_key_grant_sequence(account.device.device_id(), account.device.device_id())
-            .unwrap(),
-        Some(5)
-    );
 }
 
 #[test]
@@ -707,21 +616,18 @@ fn admission_survives_restart() {
         commitment: encrypted.commitment.clone(),
         ciphertext: encrypted.ciphertext.clone(),
     };
-    let grant = key_grant(&encrypted.commitment, &account, 1, 93);
     let object_id = derive_channel_object_commitment_digest(&encrypted.commitment).unwrap();
     let scope_id = derive_room_scope_id(&scope_log_scope(ROOM)).unwrap();
 
     let outcome = {
         let store = Store::open(Some(dir.path())).unwrap();
         let b = batch(
+            &authorities,
             ROOM,
             vec![operation.clone()],
             vec![object.clone()],
-            vec![grant.clone()],
         );
-        store
-            .commit_room_scoped_admission(&b, &authorities, 64)
-            .unwrap()
+        store.commit_room_scoped_admission(&b, 64).unwrap()
     };
 
     let reopened = Store::open(Some(dir.path())).unwrap();
@@ -743,19 +649,13 @@ fn admission_survives_restart() {
         reopened.room_scoped_object(object_id).unwrap(),
         Some(object)
     );
-    assert_eq!(
-        reopened
-            .room_scoped_key_grant(object_id, account.device.device_id())
-            .unwrap(),
-        Some(grant)
-    );
 }
 
 /// Builds one more `MESSAGE`-kind operation exactly like `Account::message`,
-/// except in an explicit `scope` rather than always `scope_log_scope`: the
-/// store's own admission commit verifies signature and historical-manifest
-/// provenance only (`room_scoped_durable::verify_and_stage_operation_row`),
-/// never that an operation's kind matches its scope's kind -- that pairing
+/// except in an explicit `scope` rather than always `scope_log_scope`: an
+/// admission token proves signature and historical-manifest provenance only
+/// (`hub_room::verify_scoped_support_signature`), never that an
+/// operation's kind matches its scope's kind -- that pairing
 /// is `hub_room`'s own S3 reducer concern, not this store layer's -- so this
 /// is enough to register a `CHANNEL_AUTHORITY` scope for the known-scopes
 /// test below without needing a real channel-authority action shape.
@@ -826,16 +726,14 @@ fn known_rooms_and_scopes_follow_admissions() {
     };
     let space_op = account.message(ROOM, 1, None, Vec::new(), 100);
     let channel_op = operation_in_scope(&account, ROOM, channel_scope, 1, None, 101);
-    let b = batch(ROOM, vec![space_op, channel_op], Vec::new(), Vec::new());
-    store
-        .commit_room_scoped_admission(&b, &authorities, 64)
-        .unwrap();
+    let b = batch(&authorities, ROOM, vec![space_op, channel_op], Vec::new());
+    store.commit_room_scoped_admission(&b, 64).unwrap();
 
     // A second room registers only its own space-governance scope.
     let other_space_op = account.message(other_room, 1, None, Vec::new(), 102);
-    let other_batch = batch(other_room, vec![other_space_op], Vec::new(), Vec::new());
+    let other_batch = batch(&authorities, other_room, vec![other_space_op], Vec::new());
     store
-        .commit_room_scoped_admission(&other_batch, &authorities, 64)
+        .commit_room_scoped_admission(&other_batch, 64)
         .unwrap();
 
     let mut rooms = store.room_scoped_known_rooms().unwrap();
@@ -915,14 +813,12 @@ fn admitted_since_reads_what_each_scope_gained_after_a_revision() {
     let space_1 = account.message(ROOM, 1, None, Vec::new(), 120);
     let channel_1 = operation_in_scope(&account, ROOM, channel, 1, None, 121);
     let first = batch(
+        &authorities,
         ROOM,
         vec![space_1.clone(), channel_1.clone()],
         Vec::new(),
-        Vec::new(),
     );
-    store
-        .commit_room_scoped_admission(&first, &authorities, 64)
-        .unwrap();
+    store.commit_room_scoped_admission(&first, 64).unwrap();
     let space_2 = account.message(
         ROOM,
         2,
@@ -932,14 +828,11 @@ fn admitted_since_reads_what_each_scope_gained_after_a_revision() {
     );
     store
         .commit_room_scoped_admission(
-            &batch(ROOM, vec![space_2.clone()], Vec::new(), Vec::new()),
-            &authorities,
+            &batch(&authorities, ROOM, vec![space_2.clone()], Vec::new()),
             64,
         )
         .unwrap();
-    let replay = store
-        .commit_room_scoped_admission(&first, &authorities, 64)
-        .unwrap();
+    let replay = store.commit_room_scoped_admission(&first, 64).unwrap();
     assert_eq!(replay.revision, 2, "a replay changes nothing");
     let channel_2 = operation_in_scope(
         &account,
@@ -951,8 +844,7 @@ fn admitted_since_reads_what_each_scope_gained_after_a_revision() {
     );
     store
         .commit_room_scoped_admission(
-            &batch(ROOM, vec![channel_2.clone()], Vec::new(), Vec::new()),
-            &authorities,
+            &batch(&authorities, ROOM, vec![channel_2.clone()], Vec::new()),
             64,
         )
         .unwrap();
@@ -994,8 +886,7 @@ fn admitted_since_reads_none_past_its_bound() {
         previous = Some(operation.unsigned.operation_id);
         store
             .commit_room_scoped_admission(
-                &batch(ROOM, vec![operation], Vec::new(), Vec::new()),
-                &authorities,
+                &batch(&authorities, ROOM, vec![operation], Vec::new()),
                 64,
             )
             .unwrap();
@@ -1035,15 +926,13 @@ fn admitted_since_reads_relayed_commits_and_survives_reopen() {
         let store = Store::open(Some(dir.path())).unwrap();
         store
             .commit_room_scoped_admission(
-                &batch(ROOM, vec![first.clone()], Vec::new(), Vec::new()),
-                &authorities,
+                &batch(&authorities, ROOM, vec![first.clone()], Vec::new()),
                 64,
             )
             .unwrap();
         store
             .commit_room_scoped_relayed_admission(
-                &batch(ROOM, vec![second.clone()], Vec::new(), Vec::new()),
-                &authorities,
+                &batch(&authorities, ROOM, vec![second.clone()], Vec::new()),
                 64,
             )
             .unwrap();
@@ -1064,8 +953,7 @@ fn admitted_since_reads_relayed_commits_and_survives_reopen() {
     );
     reopened
         .commit_room_scoped_relayed_admission(
-            &batch(ROOM, vec![third.clone()], Vec::new(), Vec::new()),
-            &authorities,
+            &batch(&authorities, ROOM, vec![third.clone()], Vec::new()),
             64,
         )
         .unwrap();
