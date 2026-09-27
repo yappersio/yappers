@@ -253,7 +253,7 @@
 //! of its own author is rejected, and one naming an incarnation without
 //! effect has none either. Access to the channel is not part of the lane's
 //! identity: its operations hold access at their own position (see "Channel
-//! access" below and [`lane_access`]), and wait while nothing gives them any.
+//! access" below and [`lane_standing`]), and wait while nothing gives them any.
 //! A denial ends every lane of the incarnation it ends, cut at that channel's
 //! record, and a member who joins again writes in the lanes of its new
 //! incarnation. Every sealed channel epoch key likewise names its
@@ -423,9 +423,11 @@
 //! loss's cutoff covers, so a fork the device signs below its cutoff has
 //! none; in a channel's authority scope, likewise, only when it lies in the
 //! causal past of every record there of every such loss. In a writer lane
-//! it keeps its effect at or below its chain's cutoff in those records: a
-//! fork below a lane cutoff is not told apart until the record names its
-//! chain's last operation, which is plan slice S46's. A channel operation
+//! it keeps its effect at or below its chain's cutoff in those records: this
+//! fold judges a lane by sequence alone, so it does not tell a fork below a
+//! lane cutoff apart, though every record names its chain's last operation
+//! since plan slice S46b and the lane judge's fork verdict reads that tip's
+//! path (see "Content judge" below). A channel operation
 //! of the device waits while a loss of its device has no record there,
 //! since an unrecorded chain is cut at 0. Concurrent losses of one device
 //! intersect, and so do the records of each in one channel. A loss
@@ -438,6 +440,19 @@
 //! an operation that waits on it. Nothing here reads a manifest: that the
 //! loss's author is active, and the revoked device not, in the manifest the
 //! loss names is the caller's to check, as every signature is.
+//!
+//! # Content judge
+//!
+//! How a writer-lane position stands against final governance (plan slice
+//! S46b) lives in the `judge` module, which reads governance through the
+//! [`GovernanceView`] trait this fold implements; [`lane_standing_at`]
+//! judges one position with missing statements read as keeping or as the
+//! fold reads them. The `profile` module turns those judgments into a lane
+//! chain's segments between statement cutoffs ([`lane_profile`]) and gives a
+//! forked chain's fork verdict ([`LaneChainOperations::forks`]), and the
+//! `fingerprint` module digests what a (channel, account) pair's lanes are
+//! judged against ([`content_fingerprint`]). This fold's own content
+//! judgment is the judge's in the fold's reading.
 
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -488,6 +503,24 @@ use hub_core::{
     },
     room_scoped_operation::{RoomScopedOperationIdBody, SignedRoomScopedOperation},
     room_scoped_writer::decode_room_scoped_writer_opened,
+};
+
+mod fingerprint;
+mod judge;
+mod profile;
+
+pub use fingerprint::content_fingerprint;
+pub use judge::{
+    AccessLevel, AccessSource, ContentNeed, GovernanceView, GrantLoss, GrantLosses, LaneChainId,
+    LanePosition, LaneStanding, StatementReading, lane_standing_at,
+};
+use judge::{
+    ChannelAccess, RecordVerdict, Standing, both, channel_access, lane_device_cut,
+    lane_permission_at,
+};
+pub use profile::{
+    LaneChainOperations, LaneForks, LaneOverlay, LaneProfile, LaneSegment, LaneVerdict,
+    StatementTip, lane_profile,
 };
 
 /// Bounds the number of operations accepted by one [`reduce_scoped_space`]
@@ -721,13 +754,17 @@ struct ScopedPin {
     unpins: BTreeSet<RoomOperationId>,
 }
 
+/// One chain a cutoff names: a writer lane's membership incarnation (`None`
+/// for the enclosing scope's own chain), device and device generation.
+type CutoffChain = (Option<RoomOperationId>, DeviceId, u32);
+
 /// A denial's or a revocation cutoff record's chain cutoffs, keyed by chain
-/// (ADR 0055 owner decisions 28, 31 and 33): a writer lane's membership
-/// incarnation (`None` for the enclosing scope's own chain), device and
-/// device generation, to the chain's last accepted `author_seq`. A chain the
-/// map leaves out has cutoff 0.
+/// (ADR 0055 owner decisions 28, 31 and 33, plan slice S46b): each listed
+/// chain to every `(author_seq, tip)` its intersected statements state, one
+/// per distinct statement. The chain's cutoff is the smallest of those
+/// sequences; a chain the map leaves out has cutoff 0.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct ScopedChainCutoffs(BTreeMap<(Option<RoomOperationId>, DeviceId, u32), u64>);
+pub struct ScopedChainCutoffs(BTreeMap<CutoffChain, BTreeSet<(u64, RoomOperationId)>>);
 
 impl ScopedChainCutoffs {
     fn from_list(cutoffs: &RoomScopedChainCutoffs) -> Self {
@@ -735,7 +772,10 @@ impl ScopedChainCutoffs {
             cutoffs
                 .as_slice()
                 .iter()
-                .map(|cutoff| (cutoff.chain(), cutoff.author_seq))
+                .map(|cutoff| {
+                    let tip = (cutoff.author_seq, cutoff.last_operation_id);
+                    (cutoff.chain(), BTreeSet::from([tip]))
+                })
                 .collect(),
         )
     }
@@ -750,17 +790,38 @@ impl ScopedChainCutoffs {
     ) -> u64 {
         self.0
             .get(&(writer_membership_operation_id, device_id, device_generation))
-            .copied()
-            .unwrap_or(0)
+            .and_then(|tips| tips.first())
+            .map_or(0, |(author_seq, _)| *author_seq)
     }
 
-    /// Concurrent cutoffs intersect: a chain both list keeps the smaller
-    /// cutoff, and a chain either leaves out keeps nothing.
+    /// Every `(author_seq, tip)` stated for one chain, in ascending order:
+    /// none when it is not listed.
+    pub fn tips(
+        &self,
+        writer_membership_operation_id: Option<RoomOperationId>,
+        device_id: DeviceId,
+        device_generation: u32,
+    ) -> impl Iterator<Item = (u64, RoomOperationId)> + '_ {
+        self.0
+            .get(&(writer_membership_operation_id, device_id, device_generation))
+            .into_iter()
+            .flatten()
+            .copied()
+    }
+
+    /// Every listed chain with its stated tips, in ascending chain order.
+    fn chains(&self) -> impl Iterator<Item = (&CutoffChain, &BTreeSet<(u64, RoomOperationId)>)> {
+        self.0.iter()
+    }
+
+    /// Concurrent cutoffs intersect: a chain both list keeps every tip
+    /// either states, so its smaller cutoff, and a chain either leaves out
+    /// keeps nothing.
     fn intersect(&self, other: &Self) -> Self {
         let mut kept = BTreeMap::new();
-        for (chain, author_seq) in &self.0 {
-            if let Some(other_seq) = other.0.get(chain) {
-                kept.insert(*chain, (*author_seq).min(*other_seq));
+        for (chain, tips) in &self.0 {
+            if let Some(other_tips) = other.0.get(chain) {
+                kept.insert(*chain, tips.union(other_tips).copied().collect());
             }
         }
         Self(kept)
@@ -2763,6 +2824,8 @@ pub enum ScopedRejectReason {
     DeviceAlreadyLost,
     #[error("the device's own account records its loss in a channel it reads")]
     DeviceLossRecordNotOwed,
+    #[error("the author device forked its lane chain and no statement's tip keeps the operation")]
+    Equivocation,
 }
 
 /// Error from [`reduce_scoped_space`] or [`extend_scoped_space`] itself,
@@ -3302,7 +3365,7 @@ fn device_cut(
 ) -> Option<ScopedAuthorization> {
     let body = &operation.unsigned.id_body;
     let device = space_chain(body);
-    let (account_id, device_id, generation) = device;
+    let account_id = body.author_account_id;
     let cut = ScopedAuthorization::NoEffect(ScopedRejectReason::DeviceRevoked);
     let Some(channel_id) = body.scope.channel_id else {
         let mut known = state.known_device_losses(device).peekable();
@@ -3311,10 +3374,12 @@ fn device_cut(
         let kept = known.all(|loss| loss.space_past.contains(&operation_id));
         return (!kept).then_some(cut);
     };
-    let lane = match body.scope.kind {
-        RoomScopeKind::WRITER_LANE => body.scope.authority_grant_id,
-        _ => None,
-    };
+    if body.scope.kind == RoomScopeKind::WRITER_LANE
+        && let Some(membership) = body.scope.authority_grant_id
+    {
+        let position = LaneChainId::in_lane(operation, channel_id, membership).at(body.author_seq);
+        return lane_device_cut(state, &position, StatementReading::Kept);
+    }
     let mut missing = false;
     for (loss_id, _) in state.enforced.device_losses.of(device) {
         let Some(record) = state
@@ -3325,13 +3390,10 @@ fn device_cut(
             missing = true;
             continue;
         };
-        let kept = match lane {
-            Some(_) => body.author_seq <= record.cutoffs.cutoff(lane, device_id, generation),
-            None => record
-                .authority_past
-                .contains(&operation.unsigned.operation_id),
-        };
-        if !kept {
+        if !record
+            .authority_past
+            .contains(&operation.unsigned.operation_id)
+        {
             return Some(cut);
         }
     }
@@ -4632,203 +4694,6 @@ fn require_channel_permission(
     )
 }
 
-/// Two requirements' verdicts at once (ADR 0055 plan slice S34c): rejected
-/// when either is, without effect when either has none, waiting when either
-/// waits, admitted when both are; `first` wins a tie.
-fn both(first: ScopedAuthorization, second: ScopedAuthorization) -> ScopedAuthorization {
-    let rank = |verdict: &ScopedAuthorization| match verdict {
-        ScopedAuthorization::Reject(_) => 0,
-        ScopedAuthorization::NoEffect(_) => 1,
-        ScopedAuthorization::Pending { .. } => 2,
-        ScopedAuthorization::Admit => 3,
-    };
-    if rank(&second) < rank(&first) {
-        second
-    } else {
-        first
-    }
-}
-
-/// How far access to a channel goes (ADR 0055 plan slice S34c): ordered, so
-/// the stronger of two sources is their maximum.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
-enum AccessLevel {
-    None,
-    Read,
-    Write,
-}
-
-impl AccessLevel {
-    /// What a grant of `mode` gives.
-    fn of(mode: RoomChannelAccessMode) -> Self {
-        if mode == RoomChannelAccessMode::READ_WRITE {
-            Self::Write
-        } else {
-            Self::Read
-        }
-    }
-
-    /// The mode it reads as, `None` for no access.
-    fn mode(self) -> Option<RoomChannelAccessMode> {
-        match self {
-            Self::None => None,
-            Self::Read => Some(RoomChannelAccessMode::READ_ONLY),
-            Self::Write => Some(RoomChannelAccessMode::READ_WRITE),
-        }
-    }
-}
-
-/// The access to a channel an operation's author holds at the operation's
-/// own position (ADR 0055 plan slice S34c), as [`Standing`] holds its
-/// permission: `kept` for sure, `reach` should every record it waits for keep
-/// it, and `had` before any loss took it.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-struct ChannelAccess {
-    kept: AccessLevel,
-    reach: AccessLevel,
-    had: AccessLevel,
-}
-
-impl ChannelAccess {
-    /// No access there, and never any.
-    const NONE: Self = Self {
-        kept: AccessLevel::None,
-        reach: AccessLevel::None,
-        had: AccessLevel::None,
-    };
-
-    /// The owner's: reading and writing every channel, which it can never
-    /// lose.
-    const OWNER: Self = Self {
-        kept: AccessLevel::Write,
-        reach: AccessLevel::Write,
-        had: AccessLevel::Write,
-    };
-
-    /// Counts one source of access at `level`, whose losses' records judge
-    /// the position as `verdicts` say: a loss whose record cuts it takes the
-    /// source, one without a record in the channel leaves it only within
-    /// reach.
-    fn source(&mut self, level: AccessLevel, verdicts: impl IntoIterator<Item = RecordVerdict>) {
-        self.had = self.had.max(level);
-        let mut missing = false;
-        for verdict in verdicts {
-            match verdict {
-                RecordVerdict::Keeps => {}
-                RecordVerdict::Missing => missing = true,
-                RecordVerdict::Cuts => return,
-            }
-        }
-        self.reach = self.reach.max(level);
-        if !missing {
-            self.kept = self.kept.max(level);
-        }
-    }
-
-    /// Joins `other`, what one membership incarnation gives, which counts
-    /// for sure only when the incarnation is held for sure.
-    fn absorb(&mut self, other: Self, sure: bool) {
-        if sure {
-            self.kept = self.kept.max(other.kept);
-        }
-        self.reach = self.reach.max(other.reach);
-        self.had = self.had.max(other.had);
-    }
-
-    /// `Admit` when it reaches `needed` for sure, `Pending` when only should
-    /// every record it waits for keep it, `NoEffect` when a loss took it,
-    /// else `Reject(denied)`.
-    fn verdict(&self, needed: AccessLevel, denied: ScopedRejectReason) -> ScopedAuthorization {
-        if self.kept >= needed {
-            ScopedAuthorization::Admit
-        } else if self.reach >= needed {
-            ScopedAuthorization::Pending {
-                missing: Vec::new(),
-            }
-        } else if self.had >= needed {
-            ScopedAuthorization::NoEffect(ScopedRejectReason::ChannelAccessRevoked)
-        } else {
-            ScopedAuthorization::Reject(denied)
-        }
-    }
-}
-
-/// Where an operation's author stands at the operation's own position (ADR
-/// 0055 owner decisions 28, 30 and 33): `kept` is the permission it holds
-/// there for sure, `None` for no membership held for sure; `reach` the
-/// permission it holds there should every channel record it waits for keep
-/// it, `None` for no membership even then; and `had` the one it would hold
-/// had `lost` -- a denial of it, or a role or Admin revocation -- not taken
-/// bits away, `None` for an author that never held any. In a channel's scope
-/// or lane `access` is the access to the channel it holds there (plan slice
-/// S34c), none in the Space scope.
-struct Standing {
-    kept: Option<RoomPermissions>,
-    reach: Option<RoomPermissions>,
-    had: Option<RoomPermissions>,
-    lost: ScopedRejectReason,
-    access: ChannelAccess,
-}
-
-impl Standing {
-    /// Neither a member there nor ever one, so `lost` means nothing.
-    const NONE: Self = Self {
-        kept: None,
-        reach: None,
-        had: None,
-        lost: ScopedRejectReason::AfterDenialCutoff,
-        access: ChannelAccess::NONE,
-    };
-
-    /// The owner's: every assignable bit and every channel, which it can
-    /// never lose.
-    const OWNER: Self = Self {
-        kept: Some(RoomPermissions::ALL_ASSIGNABLE),
-        reach: Some(RoomPermissions::ALL_ASSIGNABLE),
-        had: Some(RoomPermissions::ALL_ASSIGNABLE),
-        lost: ScopedRejectReason::AfterDenialCutoff,
-        access: ChannelAccess::OWNER,
-    };
-
-    /// A standing no missing record decides: `kept` there for sure, having
-    /// held `had` before `lost` took bits away, with no channel access.
-    fn settled(
-        kept: Option<RoomPermissions>,
-        had: Option<RoomPermissions>,
-        lost: ScopedRejectReason,
-    ) -> Self {
-        Self {
-            kept,
-            reach: kept,
-            had,
-            lost,
-            access: ChannelAccess::NONE,
-        }
-    }
-
-    /// Whether the author holds every bit of `needed` there for sure.
-    fn holds(&self, needed: RoomPermissions) -> bool {
-        self.kept.is_some_and(|kept| kept.contains(needed))
-    }
-
-    /// `Admit` when the author holds `needed` there, `Pending` when it holds
-    /// it only if every channel record it waits for keeps it, `NoEffect` when
-    /// it had it until something took it away, else `Reject(denied)`.
-    fn verdict(&self, needed: RoomPermissions, denied: ScopedRejectReason) -> ScopedAuthorization {
-        if self.holds(needed) {
-            ScopedAuthorization::Admit
-        } else if self.reach.is_some_and(|reach| reach.contains(needed)) {
-            ScopedAuthorization::Pending {
-                missing: Vec::new(),
-            }
-        } else if self.had.is_some_and(|had| had.contains(needed)) {
-            ScopedAuthorization::NoEffect(self.lost)
-        } else {
-            ScopedAuthorization::Reject(denied)
-        }
-    }
-}
-
 /// How a governance operation's author stands at the operation's own
 /// position (ADR 0055 owner decisions 28, 30 and 33). The owner, who can
 /// never be denied, holds every assignable bit. In a channel's scope any
@@ -5182,74 +5047,6 @@ impl AccountLosses {
     }
 }
 
-/// One role assignment or Admin appointment and the losses that take from
-/// it (see [`ScopedLossIndex`]).
-#[derive(Debug)]
-struct GrantLosses {
-    /// The role it assigns, `None` for an Admin appointment: whose channel
-    /// access it gives (ADR 0055 plan slice S34c).
-    role_id: Option<RoomOperationId>,
-    /// The membership incarnation the grant names, with which it ends.
-    membership_operation_id: RoomOperationId,
-    /// Every bit it gives that no loss took: its role's mask as the role's
-    /// writes resolve it, every assignable bit for an Admin appointment.
-    standing: RoomPermissions,
-    /// Every bit it ever gave: every write of its role's, every assignable
-    /// bit for an Admin appointment.
-    had: RoomPermissions,
-    losses: Vec<GrantLoss>,
-}
-
-/// One role or Admin loss of a grant: its revocation and the bits it takes
-/// -- every bit for an unassignment, an Admin removal or a role deletion --
-/// and whether it is a mask reduction, whose record keeping an operation
-/// gives what it dropped back to that operation.
-#[derive(Debug)]
-struct GrantLoss {
-    revocation_id: RoomOperationId,
-    bits: RoomPermissions,
-    reduction: bool,
-}
-
-/// What one grant gives an operation: the bits it holds for sure, and the
-/// ones it holds should every record it waits for keep it.
-struct GrantBits {
-    kept: RoomPermissions,
-    reach: RoomPermissions,
-}
-
-impl GrantLosses {
-    /// What this grant gives an operation whose losses' records `verdict`
-    /// reads (ADR 0055 owner decision 33): a loss whose record cuts the
-    /// operation takes its bits, one without a record in its channel leaves
-    /// them only within reach, and a mask reduction whose record keeps the
-    /// operation gives back what it dropped, where no other loss takes it.
-    fn bits(&self, verdict: &impl Fn(RoomOperationId) -> RecordVerdict) -> GrantBits {
-        let mut cut = RoomPermissions::NONE;
-        let mut missing = RoomPermissions::NONE;
-        let mut restored = RoomPermissions::NONE;
-        let mut restorable = RoomPermissions::NONE;
-        for loss in &self.losses {
-            match verdict(loss.revocation_id) {
-                RecordVerdict::Keeps if loss.reduction => restored = restored.union(loss.bits),
-                RecordVerdict::Keeps => {}
-                RecordVerdict::Missing => {
-                    missing = missing.union(loss.bits);
-                    if loss.reduction {
-                        restorable = restorable.union(loss.bits);
-                    }
-                }
-                RecordVerdict::Cuts => cut = cut.union(loss.bits),
-            }
-        }
-        let given = self.standing.union(restored);
-        GrantBits {
-            kept: given.difference(cut).difference(missing),
-            reach: given.union(restorable).difference(cut),
-        }
-    }
-}
-
 /// One role's writes and deletions, as grants of it lose bits to them (see
 /// [`ScopedLossIndex`]).
 struct RoleLosses {
@@ -5573,17 +5370,174 @@ impl fmt::Debug for LossIndexCache {
     }
 }
 
-/// How a loss's records in one channel judge one operation of its subject
-/// there (ADR 0055 owner decision 33).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum RecordVerdict {
-    /// A record keeps the operation: it is at or below its chain's cutoff.
-    Keeps,
-    /// The channel holds no record of the loss for the subject yet, which
-    /// cuts nothing until it does.
-    Missing,
-    /// A record cuts the operation: it is above its chain's cutoff.
-    Cuts,
+/// Today's fold as the content judge reads it (ADR 0055 plan slice S46b):
+/// the losses and statements the fold's last governance pass enforced (see
+/// [`ScopedLossIndex`]), which at the end of a fold are its final ones.
+impl GovernanceView for ScopedSpaceState {
+    fn owner(&self) -> Option<AccountId> {
+        self.owner_account_id()
+    }
+
+    fn default_mask(&self) -> RoomPermissions {
+        self.default_member_permissions()
+            .unwrap_or(RoomPermissions::NONE)
+    }
+
+    fn channel_kind(&self, channel_id: RoomChannelId) -> Option<RoomChannelType> {
+        self.channel_type(channel_id)
+    }
+
+    fn account_incarnations(&self, account_id: AccountId) -> impl Iterator<Item = RoomOperationId> {
+        self.loss_index()
+            .accounts
+            .get(&account_id)
+            .into_iter()
+            .flat_map(|losses| losses.incarnations.keys().copied())
+    }
+
+    fn incarnation_effective(&self, account_id: AccountId, membership: RoomOperationId) -> bool {
+        self.incarnations.get(&membership) == Some(&account_id)
+    }
+
+    fn incarnation_denials(
+        &self,
+        account_id: AccountId,
+        membership: RoomOperationId,
+    ) -> impl Iterator<Item = RoomOperationId> {
+        self.loss_index()
+            .accounts
+            .get(&account_id)
+            .and_then(|losses| losses.incarnations.get(&membership))
+            .into_iter()
+            .flatten()
+            .copied()
+    }
+
+    fn incarnation_grants(
+        &self,
+        account_id: AccountId,
+        membership: RoomOperationId,
+    ) -> impl Iterator<Item = &GrantLosses> {
+        self.loss_index()
+            .accounts
+            .get(&account_id)
+            .into_iter()
+            .flat_map(|losses| losses.grants.values())
+            .filter(move |grant| grant.membership_operation_id == membership)
+    }
+
+    /// The incarnation's sources of access (ADR 0055 plan slice S34c, owner
+    /// decision 32): an Admin appointment of it, which reads and writes and
+    /// which an Admin removal takes; a member grant naming it; a role grant
+    /// for each assignment of its role to it, which a revocation of the
+    /// grant takes, and so does the assignment's unassignment or the role's
+    /// deletion; and a grant to everyone. A revocation of a grant takes that
+    /// grant's source. Grants give access from their admission on; losses
+    /// count as the previous pass admitted them (see [`ScopedLossIndex`]).
+    fn access_sources(
+        &self,
+        channel_id: RoomChannelId,
+        account_id: AccountId,
+        membership: RoomOperationId,
+    ) -> Vec<AccessSource> {
+        let index = self.loss_index();
+        let revocations_of = |grant_id: &RoomOperationId| -> Vec<RoomOperationId> {
+            index
+                .grant_revocations
+                .get(grant_id)
+                .cloned()
+                .unwrap_or_default()
+        };
+        let assignments: Vec<&GrantLosses> =
+            self.incarnation_grants(account_id, membership).collect();
+        let mut sources: Vec<AccessSource> = assignments
+            .iter()
+            .filter(|grant| grant.role_id.is_none())
+            .map(|appointment| AccessSource {
+                level: AccessLevel::Write,
+                losses: appointment
+                    .losses
+                    .iter()
+                    .map(|loss| loss.revocation_id)
+                    .collect(),
+            })
+            .collect();
+        let member = RoomChannelAccessGrantee::Member {
+            account_id,
+            membership_operation_id: membership,
+        };
+        let member_grants = self
+            .channel_access_grants
+            .get(&(channel_id, account_id))
+            .into_iter()
+            .flatten();
+        let shared_grants = self
+            .shared_access_grants
+            .get(&channel_id)
+            .into_iter()
+            .flatten();
+        for grant_id in member_grants.chain(shared_grants) {
+            let Some(grant) = self.access_grants.get(grant_id) else {
+                continue;
+            };
+            let level = AccessLevel::of(grant.mode);
+            match grant.grantee {
+                RoomChannelAccessGrantee::Role { role_id } => {
+                    let holders = assignments
+                        .iter()
+                        .filter(|assignment| assignment.role_id == Some(role_id));
+                    for assignment in holders {
+                        let mut losses = revocations_of(grant_id);
+                        let removals = assignment.losses.iter().filter(|loss| !loss.reduction);
+                        losses.extend(removals.map(|loss| loss.revocation_id));
+                        sources.push(AccessSource { level, losses });
+                    }
+                }
+                RoomChannelAccessGrantee::Everyone => sources.push(AccessSource {
+                    level,
+                    losses: revocations_of(grant_id),
+                }),
+                grantee if grantee == member => sources.push(AccessSource {
+                    level,
+                    losses: revocations_of(grant_id),
+                }),
+                RoomChannelAccessGrantee::Member { .. } => {}
+            }
+        }
+        sources
+    }
+
+    fn ineffective_access_grant(
+        &self,
+        channel_id: RoomChannelId,
+        account_id: AccountId,
+        membership: RoomOperationId,
+    ) -> bool {
+        has_ineffective_access_grant(self, channel_id, account_id, membership)
+    }
+
+    fn account_device_losses(
+        &self,
+        account_id: AccountId,
+    ) -> impl Iterator<Item = (RoomOperationId, DeviceId, u32)> {
+        self.enforced
+            .device_losses
+            .iter()
+            .filter(move |(_, loss)| loss.subject_account_id == account_id)
+            .map(|(loss_id, loss)| (loss_id, loss.device_id, loss.device_generation))
+    }
+
+    fn statement(
+        &self,
+        loss_id: RoomOperationId,
+        channel_id: RoomChannelId,
+        account_id: AccountId,
+    ) -> Option<&ScopedChainCutoffs> {
+        self.enforced
+            .records
+            .get(&(loss_id, channel_id, account_id))
+            .map(|record| &record.cutoffs)
+    }
 }
 
 /// Where one operation sits among its author's chains in its channel: what
@@ -5666,89 +5620,6 @@ impl ChainPosition {
     }
 }
 
-/// The access to `channel_id` that `account_id`'s membership incarnation
-/// `membership` holds at one position of it there (ADR 0055 plan slice
-/// S34c, owner decision 32), whose losses' records there `verdict` reads.
-/// Its sources are an Admin appointment of the incarnation, which reads and
-/// writes and which an Admin removal takes; a member grant naming the
-/// incarnation; a role grant for each assignment of its role to the
-/// incarnation, which a revocation of the grant takes, and so does the
-/// assignment's unassignment or the role's deletion; and a grant to
-/// everyone. A revocation of a grant takes that grant's source. Grants give
-/// access from their admission on; losses count as the previous pass
-/// admitted them (see [`ScopedLossIndex`]). The owner's access is none of
-/// these: it holds every channel (see [`Standing::OWNER`]).
-fn incarnation_access(
-    state: &ScopedSpaceState,
-    index: &ScopedLossIndex,
-    channel_id: RoomChannelId,
-    account_id: AccountId,
-    membership: RoomOperationId,
-    verdict: &impl Fn(RoomOperationId) -> RecordVerdict,
-) -> ChannelAccess {
-    let revocations_of = |grant_id: &RoomOperationId| -> Vec<RecordVerdict> {
-        index
-            .grant_revocations
-            .get(grant_id)
-            .into_iter()
-            .flatten()
-            .map(|revocation_id| verdict(*revocation_id))
-            .collect()
-    };
-    let assignments: Vec<&GrantLosses> = index
-        .accounts
-        .get(&account_id)
-        .into_iter()
-        .flat_map(|losses| losses.grants.values())
-        .filter(|grant| grant.membership_operation_id == membership)
-        .collect();
-    let mut access = ChannelAccess::NONE;
-    for appointment in assignments.iter().filter(|grant| grant.role_id.is_none()) {
-        let removals = appointment.losses.iter();
-        access.source(
-            AccessLevel::Write,
-            removals.map(|loss| verdict(loss.revocation_id)),
-        );
-    }
-    let member = RoomChannelAccessGrantee::Member {
-        account_id,
-        membership_operation_id: membership,
-    };
-    let member_grants = state
-        .channel_access_grants
-        .get(&(channel_id, account_id))
-        .into_iter()
-        .flatten();
-    let shared_grants = state
-        .shared_access_grants
-        .get(&channel_id)
-        .into_iter()
-        .flatten();
-    for grant_id in member_grants.chain(shared_grants) {
-        let Some(grant) = state.access_grants.get(grant_id) else {
-            continue;
-        };
-        let level = AccessLevel::of(grant.mode);
-        match grant.grantee {
-            RoomChannelAccessGrantee::Role { role_id } => {
-                let holders = assignments
-                    .iter()
-                    .filter(|assignment| assignment.role_id == Some(role_id));
-                for assignment in holders {
-                    let mut verdicts = revocations_of(grant_id);
-                    let removals = assignment.losses.iter().filter(|loss| !loss.reduction);
-                    verdicts.extend(removals.map(|loss| verdict(loss.revocation_id)));
-                    access.source(level, verdicts);
-                }
-            }
-            RoomChannelAccessGrantee::Everyone => access.source(level, revocations_of(grant_id)),
-            grantee if grantee == member => access.source(level, revocations_of(grant_id)),
-            RoomChannelAccessGrantee::Member { .. } => {}
-        }
-    }
-    access
-}
-
 /// How `operation`'s author, other than the owner, stands in `channel_id`'s
 /// authority scope at the operation's own position (ADR 0055 plan slice
 /// S34a, owner decision 33; see "Losses in channels" in the module
@@ -5764,7 +5635,7 @@ fn incarnation_access(
 /// Space's default member mask and what the role and Admin grants of the
 /// incarnations it holds give it there ([`GrantLosses::bits`]), and its
 /// access to the channel what the sources of those incarnations give it
-/// there (plan slice S34c; see [`incarnation_access`]).
+/// there (plan slice S34c; see [`GovernanceView::access_sources`]).
 fn channel_standing(
     state: &ScopedSpaceState,
     operation: &SignedRoomScopedOperation,
@@ -5802,7 +5673,10 @@ fn channel_standing(
     let position = ChainPosition::of(operation, channel_id, None);
     let verdict = |revocation_id: RoomOperationId| position.verdict(state, revocation_id);
     let access_of = |founding: RoomOperationId| {
-        incarnation_access(state, index, channel_id, author, founding, &verdict)
+        channel_access(
+            &state.access_sources(channel_id, author, founding),
+            &verdict,
+        )
     };
     let lost = || {
         let mut access = ChannelAccess::NONE;
@@ -6757,118 +6631,19 @@ fn writer_lane_context(
     Ok((channel_id, account_id, membership))
 }
 
-/// Whether a content operation of `account_id` in `channel_id`, in the lane
-/// of its incarnation `membership`, holds access to the channel at its own
-/// position (ADR 0055 plan slices S34b and S34c, owner decisions 31 and 32),
-/// where the incarnation's sources give it `access` (see
-/// [`incarnation_access`]). Access is not part of the lane's identity: a
-/// source gives it from its admission on, as every grant gives what it gives,
-/// and a loss of that source ends it only above the loss's record cutoff for
-/// the lane. With access only within reach the operation waits for the
-/// records that decide it, and with access a loss took it has no effect.
-/// Without any source, a member grant without effect naming the incarnation
-/// leaves the operation without effect as well, and with none at all it
-/// waits, since one may still arrive.
-fn lane_access(
-    state: &ScopedSpaceState,
-    channel_id: RoomChannelId,
-    account_id: AccountId,
-    membership: RoomOperationId,
-    access: &ChannelAccess,
-) -> Result<(), ScopedAuthorization> {
-    if access.had != AccessLevel::None {
-        return match access.verdict(AccessLevel::Read, ScopedRejectReason::ChannelAccessDenied) {
-            ScopedAuthorization::Admit => Ok(()),
-            verdict => Err(verdict),
-        };
-    }
-    if has_ineffective_access_grant(state, channel_id, account_id, membership) {
-        return Err(ScopedAuthorization::NoEffect(
-            ScopedRejectReason::IneffectiveReference,
-        ));
-    }
-    Err(ScopedAuthorization::Pending {
-        missing: Vec::new(),
-    })
-}
-
 /// How a content operation stands in its own lane at its own position (ADR
-/// 0055 owner decisions 28, 31, 32 and 33), returning its author's standing
-/// there.
-///
-/// A lane of a membership incarnation without effect has none either. The
-/// owner reads, writes and holds every bit everywhere. A lane belongs to its
-/// author's membership incarnation, which every denial that took it cuts --
-/// each one that ended it or, while none did, each ban of its author in
-/// force: above any of their records' cutoffs for its lane the operation has
-/// no effect. Below them it needs access to the channel ([`lane_access`]),
-/// and it waits (`Pending`, never shown or relayed) until each such denial's
-/// record in this channel is admitted. Otherwise its author holds there the
-/// Space's default member mask and what its incarnation's role and Admin
-/// grants give it at that position (see "Losses in channels" in the module
-/// documentation), and the access its incarnation's sources give it. This
-/// reads only final governance and the operation itself, so a full fold and
-/// an extension judge it alike.
+/// 0055 owner decisions 28, 31, 32 and 33): the content judge's
+/// [`judge::lane_permission_at`] in the `Kept` reading, the fold's own,
+/// returning its author's standing there.
 fn lane_standing(
     state: &ScopedSpaceState,
     operation: &SignedRoomScopedOperation,
     channel_id: RoomChannelId,
     membership: RoomOperationId,
 ) -> Result<Standing, ScopedAuthorization> {
-    if !state.incarnations.contains_key(&membership) {
-        return Err(ScopedAuthorization::NoEffect(
-            ScopedRejectReason::IneffectiveReference,
-        ));
-    }
-    let author = operation.unsigned.id_body.author_account_id;
-    if state.owner_account_id() == Some(author) {
-        return Ok(Standing::OWNER);
-    }
-    let position = ChainPosition::of(operation, channel_id, Some(membership));
-    let verdict = |revocation_id: RoomOperationId| position.verdict(state, revocation_id);
-    let index = state.loss_index();
-    let losses = index.accounts.get(&author);
-    let mut missing = false;
-    let denials = losses.and_then(|losses| losses.incarnations.get(&membership));
-    for denial_id in denials.into_iter().flatten() {
-        match verdict(*denial_id) {
-            RecordVerdict::Keeps => {}
-            RecordVerdict::Missing => missing = true,
-            RecordVerdict::Cuts => {
-                return Err(ScopedAuthorization::NoEffect(
-                    ScopedRejectReason::AfterDenialCutoff,
-                ));
-            }
-        }
-    }
-    let access = incarnation_access(state, index, channel_id, author, membership, &verdict);
-    lane_access(state, channel_id, author, membership, &access)?;
-    if missing {
-        return Err(ScopedAuthorization::Pending {
-            missing: Vec::new(),
-        });
-    }
-    let default = state
-        .default_member_permissions()
-        .unwrap_or(RoomPermissions::NONE);
-    let (mut kept, mut reach, mut had) = (default, default, default);
-    let role_grants = losses
-        .into_iter()
-        .flat_map(|losses| losses.grants.values())
-        .filter(|role_grant| role_grant.membership_operation_id == membership);
-    for role_grant in role_grants {
-        let bits = role_grant.bits(&verdict);
-        kept = kept.union(bits.kept);
-        reach = reach.union(bits.reach);
-        had = had.union(role_grant.had);
-    }
-    Ok(Standing {
-        kept: Some(kept),
-        reach: Some(reach),
-        had: Some(had),
-        lost: ScopedRejectReason::PermissionRevoked,
-        access,
-    })
+    let position = LaneChainId::in_lane(operation, channel_id, membership)
+        .at(operation.unsigned.id_body.author_seq);
+    lane_permission_at(state, &position, StatementReading::Kept)
 }
 
 /// The checks every content operation starts with: its writer lane context,

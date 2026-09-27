@@ -78,7 +78,8 @@
 //!
 //! A revocation states what its author had admitted, chain by chain: each
 //! chain's cutoff is the highest `author_seq` of that chain in this device's
-//! durable store or in the batch before it. A denial lists the subject's
+//! durable store or in the batch before it, with the operation there as its
+//! tip (ADR 0055 plan slice S46b). A denial lists the subject's
 //! Space-scope chains; a channel's record lists the subject's chains in that
 //! channel's authority scope and every writer lane there of a membership
 //! incarnation the loss takes from
@@ -168,11 +169,12 @@ use super::{
 };
 use crate::StateInvalidationScope;
 
-/// The highest admitted `author_seq` of each chain, keyed exactly as
+/// The highest admitted `author_seq` of each chain and the operation there,
+/// its tip (ADR 0055 plan slice S46b), keyed exactly as
 /// [`RoomScopedChainCutoff::chain`] orders a cutoff list -- the enclosing
 /// scope's own chains (`None`) first, then each writer lane by its
 /// membership incarnation -- so iterating it yields a canonical list.
-type ChainHeads = BTreeMap<(Option<RoomOperationId>, DeviceId, u32), u64>;
+type ChainHeads = BTreeMap<(Option<RoomOperationId>, DeviceId, u32), (u64, RoomOperationId)>;
 
 impl ScopedRoomUseCases {
     /// Kicks `subject_account_id` (`GRANT_REVOKED` of its current membership
@@ -1159,9 +1161,12 @@ fn loss_cutoffs(
 
 /// Records in `heads` the highest `author_seq` of every chain
 /// `subject_account_id` authored among `operations` -- one scope's admitted
-/// operations, and any of the same batch in it -- filed under
-/// `writer_membership_operation_id`: `None` for the enclosing scope's own
-/// chains, a lane's membership incarnation for a writer lane.
+/// operations, and any of the same batch in it -- and the operation there,
+/// filed under `writer_membership_operation_id`: `None` for the enclosing
+/// scope's own chains, a lane's membership incarnation for a writer lane. Of
+/// two operations at one position, which only a forked chain holds, the one
+/// with the greater operation id is the tip, so every author states the same
+/// one.
 fn record_chain_heads<'a>(
     heads: &mut ChainHeads,
     operations: impl IntoIterator<Item = &'a SignedRoomScopedOperation>,
@@ -1173,14 +1178,15 @@ fn record_chain_heads<'a>(
         if body.author_account_id != subject_account_id {
             continue;
         }
-        let head = heads
+        let tip = (body.author_seq, operation.unsigned.operation_id);
+        heads
             .entry((
                 writer_membership_operation_id,
                 body.author_device_id,
                 body.author_device_generation,
             ))
-            .or_insert(0);
-        *head = (*head).max(body.author_seq);
+            .and_modify(|head| *head = (*head).max(tip))
+            .or_insert(tip);
     }
 }
 
@@ -1192,16 +1198,16 @@ fn chain_cutoffs(heads: ChainHeads) -> Result<RoomScopedChainCutoffs, ScopedRoom
     Ok(BoundedVec::new(
         heads
             .into_iter()
-            .map(
-                |((writer_membership_operation_id, device_id, device_generation), author_seq)| {
-                    RoomScopedChainCutoff {
-                        writer_membership_operation_id,
-                        device_id,
-                        device_generation,
-                        author_seq,
-                    }
-                },
-            )
+            .map(|(chain, (author_seq, last_operation_id))| {
+                let (writer_membership_operation_id, device_id, device_generation) = chain;
+                RoomScopedChainCutoff {
+                    writer_membership_operation_id,
+                    device_id,
+                    device_generation,
+                    author_seq,
+                    last_operation_id,
+                }
+            })
             .collect(),
     )?)
 }

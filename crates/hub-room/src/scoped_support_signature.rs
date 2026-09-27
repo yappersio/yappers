@@ -33,6 +33,41 @@ impl VerifiedScopedSupportSignature<'_> {
     pub fn account_authority_commitment(&self) -> &ManifestAuthorityCommitment {
         self.authority.commitment()
     }
+
+    /// Detaches this proof from the authority snapshot that produced it
+    /// (ADR 0055 plan slice S46c, design doc §4.1 "one signature check per
+    /// operation"). The borrowed proof above is exact for the one snapshot
+    /// that verified it; this owned token instead carries the account
+    /// authority commitment that snapshot proved, so a later admission
+    /// stage can hold it across a buffered or staged operation's whole
+    /// lifetime without re-verifying the signature against a fresh
+    /// snapshot every time.
+    pub fn into_owned_token(self) -> VerifiedRoomScopedOperation {
+        VerifiedRoomScopedOperation {
+            operation: self.operation.clone(),
+            account_authority_commitment: self.authority.commitment().clone(),
+        }
+    }
+}
+
+/// An owned, self-contained proof that one operation's signature verified
+/// under an anchored historical manifest: [`VerifiedScopedSupportSignature`]
+/// borrows nothing once built. Grants no current device/room permission,
+/// causal admission or freeze exemption, exactly like the borrowed proof it
+/// is built from.
+#[derive(Clone, Debug)]
+pub struct VerifiedRoomScopedOperation {
+    operation: SignedRoomScopedOperation,
+    account_authority_commitment: ManifestAuthorityCommitment,
+}
+
+impl VerifiedRoomScopedOperation {
+    pub fn operation(&self) -> &SignedRoomScopedOperation {
+        &self.operation
+    }
+    pub fn account_authority_commitment(&self) -> &ManifestAuthorityCommitment {
+        &self.account_authority_commitment
+    }
 }
 
 pub fn verify_scoped_support_signature<'a>(

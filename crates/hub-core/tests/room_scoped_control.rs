@@ -43,15 +43,16 @@ use hub_core::{
     },
 };
 
-/// One chain cutoff at device generation 1: `lane` names a writer lane's
-/// membership incarnation by its fill byte, `None` the enclosing scope's own
-/// chain.
+/// One chain cutoff at device generation 1 whose tip is `[31; 32]`: `lane`
+/// names a writer lane's membership incarnation by its fill byte, `None` the
+/// enclosing scope's own chain.
 fn chain(lane: Option<u8>, device: u8, author_seq: u64) -> RoomScopedChainCutoff {
     RoomScopedChainCutoff {
         writer_membership_operation_id: lane.map(|fill| RoomOperationId::from_bytes([fill; 32])),
         device_id: DeviceId::from_bytes([device; 32]),
         device_generation: 1,
         author_seq,
+        last_operation_id: RoomOperationId::from_bytes([31; 32]),
     }
 }
 
@@ -97,7 +98,8 @@ fn scoped_control_matches_independently_assembled_canonical_vectors() {
             false,
         ),
         // The revocation cutoff record keeps the byte layout of the denial
-        // cutoff record it generalizes, so its vectors stand unchanged.
+        // cutoff record it generalizes; since plan slice S46b every chain
+        // cutoff of these vectors ends with its tip, `[31; 32]`.
         (
             "cutoff",
             RoomScopedControlAction::revocation_cutoff(&inherited()).unwrap(),
@@ -695,7 +697,8 @@ fn scoped_control_denials_and_cutoff_records_reject_malformed_shapes() {
     }
 
     // Every cutoff names a nonzero chain and keeps at least one operation of
-    // it, and a list is strictly ascending by chain, so a chain appears once.
+    // it up to a nonzero tip, and a list is strictly ascending by chain, so a
+    // chain appears once.
     for entries in [
         vec![chain(Some(0), 10, 1)],
         vec![chain(None, 0, 1)],
@@ -704,6 +707,10 @@ fn scoped_control_denials_and_cutoff_records_reject_malformed_shapes() {
             ..chain(None, 10, 1)
         }],
         vec![chain(None, 10, 0)],
+        vec![RoomScopedChainCutoff {
+            last_operation_id: RoomOperationId::from_bytes([0; 32]),
+            ..chain(None, 10, 1)
+        }],
         vec![chain(Some(14), 10, 1), chain(None, 10, 1)],
         vec![chain(None, 11, 1), chain(None, 10, 1)],
         vec![chain(None, 10, 1), chain(None, 10, 2)],
@@ -758,13 +765,14 @@ fn scoped_control_denials_and_cutoff_records_reject_malformed_shapes() {
 }
 
 /// A maximal chain cutoff (writer lane, `u32::MAX` generation, `u64::MAX`
-/// sequence) on device `device`.
+/// sequence, a tip) on device `device`.
 fn maximal_chain(device: u8) -> RoomScopedChainCutoff {
     RoomScopedChainCutoff {
         writer_membership_operation_id: Some(RoomOperationId::from_bytes([30; 32])),
         device_id: DeviceId::from_bytes([device; 32]),
         device_generation: u32::MAX,
         author_seq: u64::MAX,
+        last_operation_id: RoomOperationId::from_bytes([31; 32]),
     }
 }
 
@@ -2993,7 +3001,7 @@ fn device_revoked() -> RoomDeviceRevokedAction {
 
 /// The body assembled field by field -- V1 byte, subject, device, generation
 /// varint, revoking manifest, then the cutoff list's length prefix and its
-/// one entry (no writer lane, device, generation, sequence) -- matches the
+/// one entry (no writer lane, device, generation, sequence, tip) -- matches the
 /// golden vector, and its wrapper is V1 byte, kind 34, the body's length
 /// prefix and the body. A maximal body reaches the exact bound.
 #[test]
@@ -3006,6 +3014,7 @@ fn device_revoked_matches_its_golden_vector_at_its_exact_bound() {
     body.extend([0x01, 0x00]);
     body.extend([10; 32]);
     body.extend([0x01, 0x03]);
+    body.extend([31; 32]);
     assert_eq!(body, vector("device_revoked.payload"));
     assert_eq!(encode_canonical_body(&device_revoked()).unwrap(), body);
     assert_eq!(
@@ -3033,6 +3042,7 @@ fn device_revoked_matches_its_golden_vector_at_its_exact_bound() {
             device_id: device,
             device_generation: u32::MAX,
             author_seq: u64::MAX,
+            last_operation_id: RoomOperationId::from_bytes([31; 32]),
         }]),
         ..device_revoked()
     };
@@ -3050,7 +3060,7 @@ fn device_revoked_matches_its_golden_vector_at_its_exact_bound() {
     empty.validate_shape().unwrap();
     assert_eq!(
         encode_canonical_body(&empty).unwrap().len(),
-        body.len() - 35
+        body.len() - 67
     );
 }
 

@@ -1315,7 +1315,9 @@ fn tombstone_operation(
 /// One chain cutoff of a denial's subject (ADR 0055 owner decision 28): its
 /// writer lane under its membership incarnation `membership` (plan slice
 /// S34b), or with `None` its chain in the enclosing scope, for the device
-/// `key` signs with.
+/// `key` signs with. Its tip is a fixed id: the fold judges a chain by
+/// sequence alone (ADR 0055 plan slice S46b), and the lane judge's tip
+/// checks have their own tests.
 fn chain_cutoff(
     membership: Option<RoomOperationId>,
     key: &DeviceKeyBundle,
@@ -1326,6 +1328,7 @@ fn chain_cutoff(
         device_id: key.device_id(),
         device_generation: key.generation(),
         author_seq,
+        last_operation_id: RoomOperationId::from_bytes([0x7e; 32]),
     }
 }
 

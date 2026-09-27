@@ -52,7 +52,7 @@ use hub_room::{
     RoomScopedWriterIndexError, RoomScopedWriterIndexSnapshot,
     RoomScopedWriterIndexStagingDocument, RoomScopedWriterSegmentError,
     RoomScopedWriterSegmentSnapshot, RoomScopedWriterSegmentStagingDocument,
-    ScopedSupportSignatureError, verify_scoped_support_signature,
+    ScopedSupportSignatureError, VerifiedRoomScopedOperation, verify_scoped_support_signature,
 };
 use redb::{ReadableDatabase, ReadableTable};
 use serde::{Deserialize, Serialize};
@@ -430,6 +430,27 @@ pub(crate) fn verify_and_stage_operation_row(
     };
     verify_scoped_support_signature(&record, operation, authority)?;
 
+    let scope_id =
+        derive_room_scope_id(&operation.unsigned.id_body.scope).map_err(|_| corrupt())?;
+    let operation_id = operation.unsigned.operation_id;
+    let encoded = encode_canonical_body(operation).map_err(|_| corrupt())?;
+    Ok((scope_id, operation_id, encoded))
+}
+
+/// [`verify_and_stage_operation_row`]'s counterpart for an operation already
+/// proven by a [`VerifiedRoomScopedOperation`] token (ADR 0055 plan slice
+/// S46c, design doc §4.1 "one signature check per operation"): it trusts the
+/// token's own signature/provenance check instead of re-running
+/// `verify_scoped_support_signature` against a fresh authority snapshot, so
+/// an admission stage that already holds a token pays for the check once.
+/// Not yet called from the commit path -- a later slice wires an admission
+/// stage that carries tokens onto it; [`verify_and_stage_operation_row`]
+/// alone backs every commit today. Performs no I/O of its own.
+#[allow(dead_code)] // Called by S46d's admission stage once it carries tokens; by this module's own test today.
+pub(crate) fn stage_operation_row_from_token(
+    token: &VerifiedRoomScopedOperation,
+) -> Result<(RoomScopeId, RoomOperationId, Vec<u8>), RoomScopedDurableStoreError> {
+    let operation = token.operation();
     let scope_id =
         derive_room_scope_id(&operation.unsigned.id_body.scope).map_err(|_| corrupt())?;
     let operation_id = operation.unsigned.operation_id;

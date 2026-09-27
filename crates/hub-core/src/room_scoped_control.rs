@@ -228,6 +228,11 @@ closed_kind!(
 /// own channel (owner decision 31). A chain a list leaves out has cutoff 0
 /// (nothing of it is accepted), so a listed chain always keeps at least its
 /// first operation and one set of cutoffs has exactly one encoding.
+///
+/// `last_operation_id` names the chain's operation at `author_seq`, the tip
+/// the author had admitted (ADR 0055 plan slice S46b): a device that forks
+/// its chain signs two operations at one position, and only the tip's
+/// predecessor path tells which of them the author kept.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RoomScopedChainCutoff {
     pub writer_membership_operation_id: Option<RoomOperationId>,
@@ -237,6 +242,8 @@ pub struct RoomScopedChainCutoff {
     /// or below it is judged with the permission it had, one above it loses
     /// that permission.
     pub author_seq: u64,
+    /// The chain's operation at `author_seq`, the kept tip.
+    pub last_operation_id: RoomOperationId,
 }
 
 impl RoomScopedChainCutoff {
@@ -257,6 +264,7 @@ impl RoomScopedChainCutoff {
             || self.device_id.as_bytes() == &[0; 32]
             || self.device_generation == 0
             || self.author_seq == 0
+            || self.last_operation_id.as_bytes() == &[0; 32]
         {
             return Err(RoomScopedControlShapeError::InvalidChainCutoffs);
         }

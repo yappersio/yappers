@@ -4,7 +4,7 @@ use redb::{ReadableDatabase, ReadableTable, ReadableTableMetadata, TableHandle};
 
 use crate::{StoreError, StoreResult, repository_usage, schema, source_log};
 
-pub const CURRENT_SCHEMA_VERSION: u64 = 69;
+pub const CURRENT_SCHEMA_VERSION: u64 = 70;
 
 pub(crate) fn initialize(database: &redb::Database) -> StoreResult<()> {
     let fresh = require_current_table_set(database)?;
@@ -146,6 +146,23 @@ fn open_current_tables(write: &redb::WriteTransaction) -> StoreResult<()> {
     write.open_table(schema::ROOM_SCOPED_REACTION_CACHE)?;
     write.open_table(schema::ROOM_SCOPED_LAST_SEEN)?;
     write.open_table(schema::ROOM_SCOPED_ROOM_ORIGIN)?;
+    write.open_table(schema::ROOM_SCOPED_CHAIN_POSITIONS)?;
+    write.open_table(schema::ROOM_SCOPED_CONTENT)?;
+    write.open_table(schema::ROOM_SCOPED_CHAINS)?;
+    write.open_table(schema::ROOM_SCOPED_HELD_CHAINS)?;
+    write.open_table(schema::ROOM_SCOPED_LANES)?;
+    write.open_table(schema::ROOM_SCOPED_TIMELINE)?;
+    write.open_table(schema::ROOM_SCOPED_MESSAGES)?;
+    write.open_table(schema::ROOM_SCOPED_TOUCHES)?;
+    write.open_table(schema::ROOM_SCOPED_CHAIN_TOUCHES)?;
+    write.open_table(schema::ROOM_SCOPED_MESSAGE_IDS)?;
+    write.open_table(schema::ROOM_SCOPED_EPOCH_CONTENT)?;
+    write.open_table(schema::ROOM_SCOPED_KEY_GRANTS)?;
+    write.open_table(schema::ROOM_SCOPED_SEAL_RECIPIENTS)?;
+    write.open_table(schema::ROOM_SCOPED_FINGERPRINTS)?;
+    write.open_table(schema::ROOM_SCOPED_SCOPE_REVISION)?;
+    write.open_table(schema::ROOM_SCOPED_FALLOUT)?;
+    write.open_table(schema::ROOM_SCOPED_INDEX_META)?;
     Ok(())
 }
 

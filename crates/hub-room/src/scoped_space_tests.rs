@@ -14,7 +14,9 @@
 //! test also mixes in device losses and their records (plan slice S37g),
 //! after which the revoked devices go on authoring. The histories build on
 //! what the reducer admits of them so far, never on a guess. Fixtures follow
-//! the integration tests' own.
+//! the integration tests' own. Last come the content judge's tests (plan
+//! slice S46b): statement tips, lane forks, lane profiles against judging
+//! each position alone, and content fingerprints.
 
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -91,10 +93,12 @@ use hub_core::{
 use hub_crypto::{DeviceKeyBundle, EntropyError, EntropySource};
 
 use super::{
-    ScopedAuthorization, ScopedRejectReason, ScopedSpaceReduction, ScopedSpaceState,
-    apply_admitted_operation, apply_ineffective_operation, authorize_scoped_operation,
-    canonical_operation_order, extend_scoped_space, is_message_kind, reduce_scoped_space,
-    reduce_scoped_space_extensible, settle_unadmitted,
+    ContentNeed, GovernanceView, LaneChainId, LaneChainOperations, LanePosition, LaneVerdict,
+    ScopedAuthorization, ScopedChainCutoffs, ScopedRejectReason, ScopedSpaceReduction,
+    ScopedSpaceState, StatementReading, StatementTip, apply_admitted_operation,
+    apply_ineffective_operation, authorize_scoped_operation, canonical_operation_order,
+    content_fingerprint, extend_scoped_space, is_message_kind, lane_profile, lane_standing_at,
+    reduce_scoped_space, reduce_scoped_space_extensible, settle_unadmitted,
 };
 
 const OWNER: AccountId = AccountId::from_bytes([1; 32]);
@@ -1698,6 +1702,7 @@ impl HistoryBuilder<'_> {
                         device_id: cast[device].key.device_id(),
                         device_generation: cast[device].key.generation(),
                         author_seq,
+                        last_operation_id: self.tip_at(&writer, device, author_seq),
                     });
                 }
             }
@@ -1959,6 +1964,7 @@ impl HistoryBuilder<'_> {
                     device_id: chain.0,
                     device_generation: chain.1,
                     author_seq,
+                    last_operation_id: self.tip_at(&scope, device, author_seq),
                 });
             }
         }
@@ -1999,6 +2005,28 @@ impl HistoryBuilder<'_> {
             frontier.extend(body.previous_operation_id);
         }
         positions
+    }
+
+    /// The operation at `author_seq` of `device`'s chain in `scope`, the tip
+    /// a cutoff there names (ADR 0055 plan slice S46b): of two the history
+    /// signed at one position, which only a fork holds, the one with the
+    /// greater id, as authoring states it. Every position up to a chain's
+    /// last one is signed, since each operation follows one of its chain.
+    fn tip_at(&self, scope: &RoomScopeIdBody, device: usize, author_seq: u64) -> RoomOperationId {
+        let key = &self.cast[device].key;
+        self.operations
+            .iter()
+            .map(|operation| &operation.unsigned)
+            .filter(|unsigned| {
+                let body = &unsigned.id_body;
+                body.scope == *scope
+                    && body.author_device_id == key.device_id()
+                    && body.author_device_generation == key.generation()
+                    && body.author_seq == author_seq
+            })
+            .map(|unsigned| unsigned.operation_id)
+            .max()
+            .expect("every position up to a chain's last one is signed")
     }
 
     /// The heads of `scope` among the operations the fold admitted: those no
@@ -2570,4 +2598,241 @@ fn device_losses_fold_order_independently_and_extend_exactly_over_random_histori
         saw_recorded_device_loss,
         "no seed recorded a device loss in a channel"
     );
+}
+
+/// Statements state a tip with every lane cutoff (ADR 0055 plan slice
+/// S46b): a chain keeps each tip its intersected statements state, so its
+/// cutoff is the smallest, and a chain one of them leaves out keeps nothing.
+#[test]
+fn chain_cutoffs_keep_every_stated_tip_and_the_smallest_cutoff() {
+    let id = |fill: u8| RoomOperationId::from_bytes([fill; 32]);
+    let device = DeviceId::from_bytes([10; 32]);
+    let lane = Some(id(14));
+    let cutoff = |membership, author_seq, tip: u8| RoomScopedChainCutoff {
+        writer_membership_operation_id: membership,
+        device_id: device,
+        device_generation: 1,
+        author_seq,
+        last_operation_id: id(tip),
+    };
+    let statement = |entries: Vec<RoomScopedChainCutoff>| {
+        ScopedChainCutoffs::from_list(&BoundedVec::new(entries).unwrap())
+    };
+    let first = statement(vec![cutoff(None, 3, 31), cutoff(lane, 7, 32)]);
+    assert_eq!(first.cutoff(None, device, 1), 3);
+    assert_eq!(first.cutoff(lane, device, 1), 7);
+    assert_eq!(
+        first.tips(lane, device, 1).collect::<Vec<_>>(),
+        vec![(7, id(32))]
+    );
+    assert_eq!(first.cutoff(lane, device, 2), 0);
+
+    // A concurrent statement of the same loss keeps the lane on another tip
+    // and leaves the authority chain out.
+    let second = statement(vec![cutoff(lane, 5, 33)]);
+    let intersected = first.intersect(&second);
+    assert_eq!(intersected, second.intersect(&first));
+    assert_eq!(intersected.cutoff(lane, device, 1), 5);
+    assert_eq!(
+        intersected.tips(lane, device, 1).collect::<Vec<_>>(),
+        vec![(5, id(33)), (7, id(32))]
+    );
+    assert_eq!(intersected.cutoff(None, device, 1), 0);
+    assert_eq!(intersected.tips(None, device, 1).count(), 0);
+}
+
+/// A forked lane chain (ADR 0055 plan slice S46b, design risk T18): from the
+/// lowest position holding two stored operations on, an operation keeps its
+/// effect only on a stored statement tip's predecessor path; below it, and
+/// on a chain that never forked, every one keeps it.
+#[test]
+fn lane_forks_keep_only_a_stored_tip_path_from_the_fork_on() {
+    let id = |fill: u8| RoomOperationId::from_bytes([fill; 32]);
+    let tip = |fill: u8, cutoff: u64| StatementTip {
+        loss_id: id(0x70),
+        cutoff,
+        tip: id(fill),
+        stored: true,
+    };
+    let equivocation = Some(ScopedRejectReason::Equivocation);
+    // 1 <- 2 <- 0x3a <- 0x4a, and a second branch 0x3b <- 0x4b off 2.
+    let mut chain = LaneChainOperations::default();
+    for (fill, author_seq, previous) in [
+        (1, 1, None),
+        (2, 2, Some(1)),
+        (0x3a, 3, Some(2)),
+        (0x4a, 4, Some(0x3a)),
+        (0x3b, 3, Some(2)),
+        (0x4b, 4, Some(0x3b)),
+    ] {
+        chain.insert(id(fill), author_seq, previous.map(id));
+    }
+    assert_eq!(chain.fork_floor(), Some(3));
+    assert!(chain.contains(id(0x4b)));
+
+    // Without a statement, both branches lose their effect from the fork on.
+    let forks = chain.forks(&[]);
+    assert_eq!(forks.floor(), Some(3));
+    assert_eq!(forks.verdict(id(1), 1), None);
+    assert_eq!(forks.verdict(id(2), 2), None);
+    for (fill, author_seq) in [(0x3a, 3), (0x4a, 4), (0x3b, 3), (0x4b, 4)] {
+        assert_eq!(forks.verdict(id(fill), author_seq), equivocation);
+    }
+
+    // A statement naming 0x4a keeps its path, and nothing of the other
+    // branch.
+    let forks = chain.forks(&[tip(0x4a, 4)]);
+    assert_eq!(forks.verdict(id(0x3a), 3), None);
+    assert_eq!(forks.verdict(id(0x4a), 4), None);
+    assert_eq!(forks.verdict(id(0x3b), 3), equivocation);
+    assert_eq!(forks.verdict(id(0x4b), 4), equivocation);
+
+    // A tip at 0x3b keeps 0x3b alone, and a tip the chain does not store
+    // keeps nothing.
+    let forks = chain.forks(&[tip(0x3b, 3), tip(0x5c, 5)]);
+    assert_eq!(forks.verdict(id(0x3b), 3), None);
+    assert_eq!(forks.verdict(id(0x4b), 4), equivocation);
+    assert_eq!(forks.verdict(id(0x3a), 3), equivocation);
+
+    let mut straight = LaneChainOperations::default();
+    straight.insert(id(1), 1, None);
+    straight.insert(id(2), 2, Some(id(1)));
+    assert_eq!(straight.fork_floor(), None);
+    let forks = straight.forks(&[]);
+    assert_eq!(forks.floor(), None);
+    assert_eq!(forks.verdict(id(2), 2), None);
+}
+
+/// Design test 5 (ADR 0055 plan slice S46b) for one history, against any
+/// [`GovernanceView`]: every lane chain's profile equals judging each of its
+/// positions alone, up to one past its last signed one. A segment's
+/// verdicts are the `Reach` judgment of every position it holds, a position
+/// `Reach` admits waits at most in the `Kept` judgment, and a position is
+/// shown exactly where `Kept` admits it and no statement's tip at or above it
+/// is missing. Returns whether some profile has more than one segment.
+fn assert_profile_equals_per_op_judgment<G: GovernanceView>(
+    view: &G,
+    history: &[SignedRoomScopedOperation],
+    seed: u64,
+) -> bool {
+    let stored: BTreeSet<RoomOperationId> = history
+        .iter()
+        .map(|operation| operation.unsigned.operation_id)
+        .collect();
+    let mut chains: BTreeMap<LaneChainId, u64> = BTreeMap::new();
+    for position in history.iter().filter_map(LanePosition::of) {
+        let last = chains.entry(position.chain).or_default();
+        *last = (*last).max(position.author_seq);
+    }
+    let mut split = false;
+    for (chain, last) in chains {
+        let profile = lane_profile(view, chain, |operation_id| stored.contains(&operation_id));
+        split |= profile.segments.len() > 1;
+        for author_seq in 1..=last + 1 {
+            let segment = profile.at(author_seq);
+            let position = chain.at(author_seq);
+            let reach = lane_standing_at(view, &position, StatementReading::Reach);
+            let kept = lane_standing_at(view, &position, StatementReading::Kept);
+            let tip_missing = profile
+                .tips
+                .iter()
+                .any(|tip| !tip.stored && author_seq <= tip.cutoff);
+            for need in ContentNeed::ALL {
+                let context = format!("seed {seed}: {chain:?} at {author_seq}, {need:?}");
+                let expected = match reach.verdict(need) {
+                    ScopedAuthorization::Admit => LaneVerdict::Admit,
+                    ScopedAuthorization::NoEffect(reason) | ScopedAuthorization::Reject(reason) => {
+                        LaneVerdict::NoEffect(*reason)
+                    }
+                    ScopedAuthorization::Pending { .. } => LaneVerdict::NoSource,
+                };
+                assert_eq!(segment.reach[need.index()], expected, "{context}");
+                let kept_verdict = kept.verdict(need);
+                if expected == LaneVerdict::Admit {
+                    assert!(
+                        matches!(
+                            kept_verdict,
+                            ScopedAuthorization::Admit | ScopedAuthorization::Pending { .. }
+                        ),
+                        "{context}: a position reach admits has no effect"
+                    );
+                }
+                let shown = *kept_verdict == ScopedAuthorization::Admit && !tip_missing;
+                assert_eq!(segment.shown(need), shown, "{context}");
+            }
+        }
+    }
+    split
+}
+
+/// Design test 5 over the fold (ADR 0055 plan slice S46b): over random
+/// histories with every loss kind, each lane chain's profile equals judging
+/// each position alone (see [`assert_profile_equals_per_op_judgment`]), and
+/// every content operation the fold admits with effect is shown by its
+/// chain's profile for what it needs. Some seed must split a profile.
+#[test]
+fn profile_equals_per_op_judgment() {
+    let cast = cast();
+    let mut saw_split_profile = false;
+    let mut saw_effective_content = false;
+    for seed in 1..=DEVICE_SEEDS {
+        let (room, history) = random_mixed_history(&cast, seed, true, true, true);
+        let state = reduce_scoped_space(room, &history).unwrap();
+        saw_split_profile |= assert_profile_equals_per_op_judgment(&state, &history, seed);
+        let mut profiles = BTreeMap::new();
+        for operation in &history {
+            let (Some(position), Some(need)) =
+                (LanePosition::of(operation), ContentNeed::of(operation))
+            else {
+                continue;
+            };
+            if !state.is_effective(operation.unsigned.operation_id) {
+                continue;
+            }
+            saw_effective_content = true;
+            let profile = profiles
+                .entry(position.chain)
+                .or_insert_with(|| lane_profile(&state, position.chain, |_| true));
+            assert!(
+                profile.at(position.author_seq).shown(need),
+                "seed {seed}: {position:?} is effective but not shown for {need:?}"
+            );
+        }
+    }
+    assert!(saw_split_profile, "no seed split a lane profile");
+    assert!(
+        saw_effective_content,
+        "no seed admitted content with effect"
+    );
+}
+
+/// Content fingerprints (ADR 0055 plan slice S46b): of a history's first
+/// half and the whole of it, a (channel, account) pair whose fingerprint
+/// stayed the same gives each of its lane chains the same profile, so a
+/// governance change that leaves a fingerprint alone re-judges nothing of
+/// that pair. Some pair must change and some must stay.
+#[test]
+fn equal_content_fingerprints_give_equal_lane_profiles() {
+    let cast = cast();
+    let mut saw_changed = false;
+    let mut saw_unchanged = false;
+    for seed in 1..=DEVICE_SEEDS {
+        let (room, history) = random_mixed_history(&cast, seed, true, true, true);
+        let earlier = reduce_scoped_space(room, &history[..history.len() / 2]).unwrap();
+        let later = reduce_scoped_space(room, &history).unwrap();
+        let chains: BTreeSet<LaneChainId> = history.iter().filter_map(LaneChainId::of).collect();
+        for chain in chains {
+            let fingerprints = [&earlier, &later]
+                .map(|state| content_fingerprint(state, chain.channel_id, chain.account_id));
+            if fingerprints[0] != fingerprints[1] {
+                saw_changed = true;
+                continue;
+            }
+            saw_unchanged = true;
+            let profiles = [&earlier, &later].map(|state| lane_profile(state, chain, |_| true));
+            assert_eq!(profiles[0], profiles[1], "seed {seed}: {chain:?}");
+        }
+    }
+    assert!(saw_changed, "no seed changed a content fingerprint");
+    assert!(saw_unchanged, "no seed kept a content fingerprint");
 }

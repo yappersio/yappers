@@ -43,11 +43,10 @@ mod peer_governance_refresh;
 mod room_scoped_admission;
 pub use room_scoped_admission::{
     MAX_ROOM_SCOPED_ADMISSION_KEY_GRANTS, MAX_ROOM_SCOPED_ADMISSION_OBJECTS,
-    MAX_ROOM_SCOPED_ADMISSION_OPERATIONS, MAX_ROOM_SCOPED_KNOWN_ROOMS,
-    MAX_ROOM_SCOPED_KNOWN_SCOPES, RoomScopedAdmissionBatch, RoomScopedAdmissionError,
-    RoomScopedAdmissionItem, RoomScopedAdmissionObject, RoomScopedAdmissionOutcome,
-    RoomScopedAdmissionScopeHeads, RoomScopedAdmittedSince, RoomScopedAuthorChain,
-    RoomScopedAuthorChainTip,
+    MAX_ROOM_SCOPED_ADMISSION_OPERATIONS, MAX_ROOM_SCOPED_KNOWN_ROOMS, RoomScopedAdmissionBatch,
+    RoomScopedAdmissionError, RoomScopedAdmissionItem, RoomScopedAdmissionObject,
+    RoomScopedAdmissionOutcome, RoomScopedAdmissionScopeHeads, RoomScopedAdmittedSince,
+    RoomScopedAuthorChain, RoomScopedAuthorChainTip,
 };
 mod room_scoped_delivery;
 pub use room_scoped_delivery::{
@@ -56,6 +55,10 @@ pub use room_scoped_delivery::{
 };
 mod room_scoped_durable;
 pub use room_scoped_durable::{RoomScopedDurableDocument, RoomScopedDurableStoreError};
+// ADR 0055 plan slice S46c: additive schema only, no caller yet outside
+// this module's own tests until S46d wires an index writer onto it.
+#[allow(dead_code)]
+mod room_scoped_index;
 mod room_scoped_join_request;
 pub use room_scoped_join_request::{
     MAX_ROOM_SCOPED_JOIN_REQUESTS, MAX_ROOM_SCOPED_JOIN_REQUESTS_PER_ROOM, RoomScopedJoinRequest,

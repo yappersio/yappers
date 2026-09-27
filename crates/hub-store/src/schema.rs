@@ -88,6 +88,45 @@ pub(crate) const ROOM_SCOPED_LAST_SEEN: TableDefinition<&[u8], &[u8]> =
 // each Space and when it first admitted its genesis, by room (schema 69).
 pub(crate) const ROOM_SCOPED_ROOM_ORIGIN: TableDefinition<&[u8], &[u8]> =
     TableDefinition::new("room_scoped_room_origin");
+// ADR 0055 plan slice S46c (schema 70, additive): the unlimited-channel-
+// history design's content index tables. Its governance tables are
+// deferred to a later slice (orchestrator decision: compaction and
+// authored statements move to after the MVP). Nothing reads or writes
+// these yet outside `room_scoped_index`'s own tests; see that module for
+// each table's key encoding.
+pub(crate) const ROOM_SCOPED_CHAIN_POSITIONS: TableDefinition<&[u8], &[u8]> =
+    crate::room_scoped_index::CHAIN_POSITIONS;
+pub(crate) const ROOM_SCOPED_CONTENT: TableDefinition<&[u8], &[u8]> =
+    crate::room_scoped_index::CONTENT;
+pub(crate) const ROOM_SCOPED_CHAINS: TableDefinition<&[u8], &[u8]> =
+    crate::room_scoped_index::CHAINS;
+pub(crate) const ROOM_SCOPED_HELD_CHAINS: TableDefinition<&[u8], &[u8]> =
+    crate::room_scoped_index::HELD_CHAINS;
+pub(crate) const ROOM_SCOPED_LANES: TableDefinition<&[u8], &[u8]> = crate::room_scoped_index::LANES;
+pub(crate) const ROOM_SCOPED_TIMELINE: TableDefinition<&[u8], &[u8]> =
+    crate::room_scoped_index::TIMELINE;
+pub(crate) const ROOM_SCOPED_MESSAGES: TableDefinition<&[u8], &[u8]> =
+    crate::room_scoped_index::MESSAGES;
+pub(crate) const ROOM_SCOPED_TOUCHES: TableDefinition<&[u8], &[u8]> =
+    crate::room_scoped_index::TOUCHES;
+pub(crate) const ROOM_SCOPED_CHAIN_TOUCHES: TableDefinition<&[u8], &[u8]> =
+    crate::room_scoped_index::CHAIN_TOUCHES;
+pub(crate) const ROOM_SCOPED_MESSAGE_IDS: TableDefinition<&[u8], &[u8]> =
+    crate::room_scoped_index::MESSAGE_IDS;
+pub(crate) const ROOM_SCOPED_EPOCH_CONTENT: TableDefinition<&[u8], &[u8]> =
+    crate::room_scoped_index::EPOCH_CONTENT;
+pub(crate) const ROOM_SCOPED_KEY_GRANTS: TableDefinition<&[u8], &[u8]> =
+    crate::room_scoped_index::KEY_GRANTS;
+pub(crate) const ROOM_SCOPED_SEAL_RECIPIENTS: TableDefinition<&[u8], &[u8]> =
+    crate::room_scoped_index::SEAL_RECIPIENTS;
+pub(crate) const ROOM_SCOPED_FINGERPRINTS: TableDefinition<&[u8], &[u8]> =
+    crate::room_scoped_index::FINGERPRINTS;
+pub(crate) const ROOM_SCOPED_SCOPE_REVISION: TableDefinition<&[u8], u64> =
+    crate::room_scoped_index::SCOPE_REVISION;
+pub(crate) const ROOM_SCOPED_FALLOUT: TableDefinition<&[u8], &[u8]> =
+    crate::room_scoped_index::FALLOUT;
+pub(crate) const ROOM_SCOPED_INDEX_META: TableDefinition<&[u8], &[u8]> =
+    crate::room_scoped_index::INDEX_META;
 
 pub(crate) const META: TableDefinition<&str, u64> = TableDefinition::new("meta");
 pub(crate) const LOCAL_SOURCE_LOG: TableDefinition<&[u8], &[u8]> =
@@ -302,7 +341,7 @@ pub(crate) const REPOSITORY_TABLES: [TableDefinition<&[u8], &[u8]>; 34] = [
     HUB_CARD_CURRENT,
 ];
 
-pub(crate) const TABLE_NAMES: [&str; 127] = [
+pub(crate) const TABLE_NAMES: [&str; 144] = [
     "room_support_documents",
     "room_support_selectors",
     "room_support_operations",
@@ -430,6 +469,23 @@ pub(crate) const TABLE_NAMES: [&str; 127] = [
     "message_archive_usage",
     "message_archive_conversation_usage",
     "message_archive_read_cursors",
+    "room_scoped_chain_positions",
+    "room_scoped_content",
+    "room_scoped_chains",
+    "room_scoped_held_chains",
+    "room_scoped_lanes",
+    "room_scoped_timeline",
+    "room_scoped_messages",
+    "room_scoped_touches",
+    "room_scoped_chain_touches",
+    "room_scoped_message_ids",
+    "room_scoped_epoch_content",
+    "room_scoped_key_grants",
+    "room_scoped_seal_recipients",
+    "room_scoped_fingerprints",
+    "room_scoped_scope_revision",
+    "room_scoped_fallout",
+    "room_scoped_index_meta",
 ];
 
 pub(crate) const SCHEMA_VERSION_KEY: &str = "schema_version";

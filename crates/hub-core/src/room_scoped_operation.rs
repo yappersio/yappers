@@ -267,6 +267,21 @@ pub fn derive_room_scoped_operation_id(
     )))
 }
 
+/// The 16-byte digest of one (topic, account) pair's content-judging
+/// governance inputs, as `hub-room`'s fingerprint module encodes them (ADR
+/// 0055 plan slice S46b): local change detection that tells which lanes a
+/// governance change can touch, stored per device and never sent.
+#[must_use]
+pub fn derive_room_scoped_content_fingerprint(inputs: &[u8]) -> [u8; 16] {
+    let digest = blake3::derive_key(
+        IdentifierDomain::RoomScopedContentFingerprint.as_str(),
+        inputs,
+    );
+    let mut fingerprint = [0; 16];
+    fingerprint.copy_from_slice(&digest[..16]);
+    fingerprint
+}
+
 macro_rules! canonical {
     ($body:ty, $name:literal, $limit:ident, $validate:ident) => {
         impl private::Sealed for $body {}

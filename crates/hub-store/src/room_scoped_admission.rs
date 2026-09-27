@@ -257,13 +257,6 @@ const MAX_ROOM_SCOPED_ADMISSION_HEADS: usize = DOCUMENT_SYNC_HEADS;
 /// about, so this is a fresh, deliberately generous MVP ceiling rather than
 /// a reused, unrelated bound.
 pub const MAX_ROOM_SCOPED_KNOWN_ROOMS: usize = 4_096;
-/// Bounds [`Store::room_scoped_known_scopes`]'s result: the number of
-/// distinct scopes registered for one room. Reuses
-/// [`MAX_ROOM_SCOPED_ADMISSION_OPERATIONS`] (the S3 reducer's own per-room
-/// operation ceiling): a room can never register more distinct scopes than
-/// operations it could ever have admitted to canonicalize them in the first
-/// place.
-pub const MAX_ROOM_SCOPED_KNOWN_SCOPES: usize = MAX_ROOM_SCOPED_ADMISSION_OPERATIONS;
 /// G10 keeps channel-object ciphertext transport inline-only for the MVP.
 /// Bounds the exact largest ciphertext
 /// [`hub_crypto::channel_object::encrypt_channel_object`] can ever produce:
@@ -1326,7 +1319,9 @@ impl Store {
 
     /// Every scope this store's `ROOM_SCOPED_ADMISSION_SCOPES` registry has
     /// recorded for `room_id`, in key order (room_id then scope_id bytes).
-    /// Bounded by [`MAX_ROOM_SCOPED_KNOWN_SCOPES`].
+    /// Unbounded (ADR 0055 plan slice S46c, design doc §2.6 class C3, §3.3
+    /// "Kept: the scope registry, without its read cap"): a room may
+    /// register any number of scopes, and every one of them is read back.
     pub fn room_scoped_known_scopes(
         &self,
         room_id: RoomId,
@@ -1350,12 +1345,6 @@ impl Store {
                 decode_canonical_body(value.value()).map_err(|_| corrupt())?;
             if scope.room_id != room_id {
                 return Err(corrupt().into());
-            }
-            if scopes.len() >= MAX_ROOM_SCOPED_KNOWN_SCOPES {
-                return Err(RoomScopedAdmissionError::KnownScopesLimit {
-                    room_id,
-                    limit: MAX_ROOM_SCOPED_KNOWN_SCOPES,
-                });
             }
             scopes.push(scope);
         }
@@ -1852,10 +1841,6 @@ pub enum RoomScopedAdmissionError {
     StableReadMismatch,
     #[error("room scoped admission has more distinct known rooms than the read bound of {limit}")]
     KnownRoomsLimit { limit: usize },
-    #[error(
-        "room scoped admission room {room_id:?} has more known scopes than the read bound of {limit}"
-    )]
-    KnownScopesLimit { room_id: RoomId, limit: usize },
 }
 
 #[cfg(test)]
@@ -1864,7 +1849,7 @@ mod tests {
     use hub_core::{
         bounded::BoundedVec,
         governance::{GovernanceRefs, RootGovernanceEnvelope},
-        ids::{IrohEndpointId, MailboxInboxId},
+        ids::{IrohEndpointId, MailboxInboxId, RoomChannelId},
         manifest::DeviceManifest,
         manifest_authority::ManifestAuthorityCommitment,
         room_operation::RoomOperationKind,
@@ -1874,11 +1859,13 @@ mod tests {
             RoomScopedOperationAuthority, RoomScopedOperationIdBody, RoomScopedOperationUnsigned,
             derive_room_scoped_operation_id,
         },
+        room_scoped_support::RoomScopedSupportOperation,
         wire::WireVersion,
     };
     use hub_crypto::{
         AccountMnemonic, DeviceKeyBundle, EntropyError, EntropySource, RootSigningKey,
     };
+    use hub_room::verify_scoped_support_signature;
 
     const ROOM: RoomId = RoomId::from_bytes([220; 32]);
     const FIRST_MNEMONIC: &str = "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about";
@@ -2672,5 +2659,66 @@ mod tests {
             Some(tip(1, 1)),
             "a device's next generation starts its own chain"
         );
+    }
+
+    /// ADR 0055 plan slice S46c (design doc §2.6 class C3, §3.3 "Kept: the
+    /// scope registry, without its read cap"): [`Store::room_scoped_known_scopes`]
+    /// no longer refuses past the old `MAX_ROOM_SCOPED_ADMISSION_OPERATIONS`
+    /// ceiling -- a room may register more scopes than that and still read
+    /// every one of them back.
+    #[test]
+    fn known_scopes_has_no_read_cap() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(Some(dir.path())).unwrap();
+        let total = MAX_SCOPED_LOG_ACTIONS + 1;
+        let write = store.database().begin_write().unwrap();
+        for index in 0..total {
+            let marker = (index as u32).to_be_bytes();
+            let mut channel_bytes = [0_u8; 32];
+            channel_bytes[..4].copy_from_slice(&marker);
+            channel_bytes[31] |= 1;
+            let scope = RoomScopeIdBody {
+                version: WireVersion::new(),
+                kind: RoomScopeKind::CHANNEL_AUTHORITY,
+                room_id: ROOM,
+                channel_id: Some(RoomChannelId::from_bytes(channel_bytes)),
+                subject_account_id: None,
+                authority_grant_id: None,
+            };
+            let scope_id = derive_room_scope_id(&scope).unwrap();
+            register_scope_in_write(&write, ROOM, scope_id, &scope).unwrap();
+        }
+        write.commit().unwrap();
+
+        let scopes = store.room_scoped_known_scopes(ROOM).unwrap();
+        assert_eq!(scopes.len(), total);
+    }
+
+    /// ADR 0055 plan slice S46c (design doc §4.1 "one signature check per
+    /// operation"): staging an operation through a
+    /// [`hub_room::VerifiedRoomScopedOperation`] token must produce the
+    /// exact same `(scope, operation id, encoded bytes)` tuple as today's
+    /// `verify_and_stage_operation_row`, which re-verifies the signature
+    /// against a fresh authority snapshot every time.
+    #[test]
+    fn token_commit_equals_the_old_commit() {
+        let account = Account::new(FIRST_MNEMONIC, 21, 21);
+        let authority = account.authority(ROOM);
+        let operation = account.message(ROOM, 1, None, 40);
+
+        let old =
+            room_scoped_durable::verify_and_stage_operation_row(&operation, &authority).unwrap();
+
+        let record = RoomScopedSupportOperation {
+            version: WireVersion::new(),
+            scope: operation.unsigned.id_body.scope,
+            operation_id: operation.unsigned.operation_id,
+        };
+        let token = verify_scoped_support_signature(&record, &operation, &authority)
+            .unwrap()
+            .into_owned_token();
+        let new = room_scoped_durable::stage_operation_row_from_token(&token).unwrap();
+
+        assert_eq!(old, new);
     }
 }
