@@ -32,6 +32,8 @@ use super::{
 pub const FRAME_SAMPLES: usize = 960;
 const SAMPLE_RATE_HZ: f64 = 48_000.0;
 const FRAME_DURATION: Duration = Duration::from_millis(20);
+/// Capture time between two frames (hub-audio's `FRAME_TIMESTAMP_STEP_US`).
+const FRAME_TIMESTAMP_STEP_US: u64 = 20_000;
 /// Frames from one host burst's start to the next: two seconds.
 pub const MARKER_INTERVAL_FRAMES: u32 = 100;
 /// Frames in one burst: 400 ms.
@@ -287,9 +289,10 @@ pub async fn run_voice(
                 let burst_frame = (burst_left > 0).then(|| BURST_FRAMES - burst_left);
                 burst_left = burst_left.saturating_sub(1);
                 let pcm = synth.frame(burst_frame);
-                let timestamp_us = u64::try_from(start.elapsed().as_micros())
-                    .unwrap_or(u64::MAX)
-                    .max(1);
+                // Capture time advances exactly one frame per frame, as the desktop's audio
+                // worker stamps it; the receiver's jitter buffer rejects wall-clock jitter.
+                let timestamp_us = FRAME_TIMESTAMP_STEP_US
+                    .saturating_mul(outcome.frames_submitted + outcome.frames_not_queued + 1);
                 let queued = AudioCaptureFrame::new(pcm, timestamp_us)
                     .map(|frame| handle.submit_capture(frame) == MediaQueuePush::Queued);
                 if matches!(queued, Ok(true)) {

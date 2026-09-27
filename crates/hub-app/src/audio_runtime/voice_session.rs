@@ -689,6 +689,7 @@ impl SessionCore {
         let Some(entry) = self.links.remove(&link) else {
             return Ok(());
         };
+        tracing::debug!(?link, ?end, "voice session: a link ended");
         self.activity.forget(link);
         let receive = match self.engine.remove_link(link) {
             Ok(receive) => receive.unwrap_or_default(),

@@ -742,7 +742,20 @@ fn path_checks(plan: &RunPlan, run: &Measured, checks: &mut Vec<Check>) {
         "link_rtt",
         rtt_text(&RttSummary::from_samples(run.samples.link_rtts.clone())),
     ));
-    let outages = timeline.outages();
+    // Once the exchange finished, the peer leaves: an outage still open at the end is its
+    // departure, not a disturbance.
+    let peer_finished = run
+        .host_text
+        .as_ref()
+        .is_some_and(|host| host.end_ack.is_some())
+        || run
+            .joiner_text
+            .as_ref()
+            .is_some_and(|joiner| joiner.done_seen);
+    let outages = match timeline.outages().split_last() {
+        Some((last, earlier)) if peer_finished && last.end_ms.is_none() => earlier,
+        _ => timeline.outages(),
+    };
     if outages.is_empty() {
         if plan.scenario.disturbs_connectivity() {
             checks.push(Check::new(
