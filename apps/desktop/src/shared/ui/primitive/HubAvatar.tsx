@@ -103,8 +103,11 @@ export function HubAvatar({
   const initialsText = initials(initialsSource, userTextLocale(initialsSource));
   const fallbackText = initialsText !== "" ? initialsText : idInitials(seed ?? initialsSource);
 
+  // The caller's props come first: a caller's `data-scope` or `data-part` would drop the root's
+  // styles, and the absolutely placed ring would then cover the caller's row and take its clicks.
   return (
     <span
+      {...props}
       className={["hub-avatar", `hub-avatar-${size}`, className].filter(Boolean).join(" ")}
       role="img"
       aria-label={standalone ? accessibleName : undefined}
@@ -114,7 +117,6 @@ export function HubAvatar({
       data-size={normalizedSize}
       data-legacy-size={isLegacyAvatarSize(size) ? size : undefined}
       data-hub-art
-      {...props}
     >
       {image != null ? (
         <img className="hub-avatar-image" data-scope="avatar" data-part="image" src={image} alt="" draggable={false} decoding="async" />

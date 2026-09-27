@@ -1366,7 +1366,8 @@ div[data-scope="divider"][data-part="root"]::after {
 
 /* ---------------------------------------------------------------------- */
 /* Avatar (6.27): the root never clips, so the speaking ring and the flag
-   badge can overflow it; the image and fallback carry the shape. */
+   badge can overflow it; the image and fallback carry the shape. Both are
+   decoration and never take a click from the row or button around them. */
 
 [data-scope="avatar"][data-part="root"] {
   position: relative;
@@ -1407,6 +1408,7 @@ div[data-scope="divider"][data-part="root"]::after {
   position: absolute;
   inset: -3px;
   z-index: var(--hub-layer-local-raised);
+  pointer-events: none;
   border-radius: var(--hub-radius-avatar);
   box-shadow: 0 0 0 var(--hub-voice-speaking-width, 2px) var(--hub-voice-speaking, transparent);
   opacity: 0;
@@ -1422,6 +1424,7 @@ div[data-scope="divider"][data-part="root"]::after {
   inset-block-end: -2px;
   inset-inline-end: -2px;
   z-index: var(--hub-layer-local-overlay);
+  pointer-events: none;
   display: grid;
   place-items: center;
   inline-size: 14px;

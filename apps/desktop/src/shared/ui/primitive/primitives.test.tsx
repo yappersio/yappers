@@ -394,6 +394,17 @@ describe("HubAvatar", () => {
     const html = renderToStaticMarkup(<HubAvatar label="Ada profile" fallback="Ada" />);
     expect(byRole(html, "img", "Ada profile")).not.toBeNull();
   });
+
+  it("keeps its root scope and part when a caller passes its own", () => {
+    // A lost root scope left the ring's containing block to the row, so the ring covered the
+    // People row and took the Accept button's clicks (multi-client test, 2026-09-27).
+    const html = renderToStaticMarkup(
+      <HubAvatar name="Ada" {...{ "data-scope": "person-row", "data-part": "avatar" }} />,
+    );
+    expect(byRole(html, "img", "Ada")?.attrs["data-scope"]).toBe("avatar");
+    expect(byRole(html, "img", "Ada")?.attrs["data-part"]).toBe("root");
+    expect(hasPart(html, "person-row", "avatar")).toBe(false);
+  });
 });
 
 describe("HubListRow / HubLink / HubSurface", () => {

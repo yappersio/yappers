@@ -5,7 +5,6 @@ import {
   EyeOff,
   MessageCircle,
   MoreHorizontal,
-  UserRound,
 } from "lucide-react";
 import { motion } from "motion/react";
 import {
@@ -282,15 +281,7 @@ export function ContactSection({
               aria-hidden="true"
             />
           ))}
-        <HubAvatar
-          data-scope="person-row"
-          data-part="avatar"
-          label={displayName}
-          fallback={displayName}
-          icon={<UserRound size={18} />}
-          data-avatar-source="neutral"
-          data-connection-kind="person"
-        />
+        <HubAvatar seed={contact.accountId} name={displayName} size="lg" standalone={false} />
         <span data-scope="person-row" data-part="copy">
           <span data-scope="person-row" data-part="name" lang={userTextLang(displayName)}>
             <strong>{displayName}</strong>
