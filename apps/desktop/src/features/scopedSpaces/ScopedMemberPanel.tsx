@@ -184,9 +184,9 @@ export function ScopedMemberPanel({
       hidingSelf: presence !== null && !presence.sharing,
       nowMs,
       onModerate: moderate,
-      onTransfer: transfer,
+      onTransfer: transfer.start,
     }),
-    [moderate, moderation, nowMs, permissions, presence, rolesEntry, spaceId, standing, transfer],
+    [moderate, moderation, nowMs, permissions, presence, rolesEntry, spaceId, standing, transfer.start],
   );
 
   const title =
@@ -343,6 +343,7 @@ export function ScopedMemberPanel({
           onToggle={dialect.collapsible && tally.online !== null ? () => setExpanded((open) => !open) : null}
         />
       )}
+      {transfer.dialog}
     </section>
   );
 }

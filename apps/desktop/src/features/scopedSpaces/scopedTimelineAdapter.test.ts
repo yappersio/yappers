@@ -9,7 +9,7 @@ import {
   groupScopedMessages,
   scopedAttachmentCardState,
   scopedAuthor,
-  scopedBlockedRunOf,
+  scopedBlockedAuthors,
   scopedBlockedRunShown,
   scopedMemberNames,
   scopedDayDetail,
@@ -50,6 +50,20 @@ function message(id: string, author: string, atMs: number, overrides: Partial<Sc
   };
 }
 
+const NONE_BLOCKED: ReadonlySet<string> = new Set();
+
+function contact(accountId: string, state: ContactSnapshot["state"]): ContactSnapshot {
+  return {
+    accountId,
+    state,
+    requestId: null,
+    profile: null,
+    canAccept: false,
+    canIgnore: false,
+    canBlock: state !== "blocked",
+  };
+}
+
 function ids(groups: ReturnType<typeof groupScopedMessages>): string[][] {
   return groups.map((group) => group.messages.map((entry) => entry.messageId));
 }
@@ -62,37 +76,37 @@ describe("groupScopedMessages", () => {
       message("m2", PEER, BASE + MINUTE),
       message("m1", PEER, BASE),
     ];
-    const groups = groupScopedMessages(newestFirst, null);
+    const groups = groupScopedMessages(newestFirst, null, NONE_BLOCKED);
     expect(ids(groups)).toEqual([["m1", "m2"], ["m3"], ["m4"]]);
     expect(groups[0].key).toBe("m1");
   });
 
   it("opens a group of its own at the New messages divider", () => {
     const newestFirst = [message("m2", PEER, BASE + MINUTE), message("m1", PEER, BASE)];
-    expect(ids(groupScopedMessages(newestFirst, "m2"))).toEqual([["m1"], ["m2"]]);
+    expect(ids(groupScopedMessages(newestFirst, "m2", NONE_BLOCKED))).toEqual([["m1"], ["m2"]]);
   });
 
   it("never groups across a calendar day", () => {
     const newestFirst = [message("m2", PEER, BASE + MINUTE), message("m1", PEER, BASE)];
     const dayOf = (timeMs: number) => (timeMs >= BASE + MINUTE ? "day-2" : "day-1");
-    expect(ids(groupScopedMessages(newestFirst, null, dayOf))).toEqual([["m1"], ["m2"]]);
+    expect(ids(groupScopedMessages(newestFirst, null, NONE_BLOCKED, dayOf))).toEqual([["m1"], ["m2"]]);
   });
 });
 
 describe("blocked authors' runs", () => {
   const BLOCKED = "f".repeat(64);
   const OTHER_BLOCKED = "9".repeat(64);
-  const blocked = { blockedAuthor: true };
+  const BLOCKING: ReadonlySet<string> = new Set([BLOCKED, OTHER_BLOCKED]);
 
   it("collapses consecutive blocked messages into one run, whoever wrote them and however far apart", () => {
     const newestFirst = [
       message("m5", PEER, BASE + 40 * MINUTE),
-      message("m4", OTHER_BLOCKED, BASE + 30 * MINUTE, blocked),
-      message("m3", BLOCKED, BASE + 20 * MINUTE, blocked),
-      message("m2", BLOCKED, BASE + MINUTE, blocked),
+      message("m4", OTHER_BLOCKED, BASE + 30 * MINUTE),
+      message("m3", BLOCKED, BASE + 20 * MINUTE),
+      message("m2", BLOCKED, BASE + MINUTE),
       message("m1", PEER, BASE),
     ];
-    const groups = groupScopedMessages(newestFirst, null);
+    const groups = groupScopedMessages(newestFirst, null, BLOCKING);
     expect(ids(groups)).toEqual([["m1"], ["m2", "m3", "m4"], ["m5"]]);
     expect(groups.map((group) => group.blocked === null)).toEqual([true, false, true]);
     const run = groups[1];
@@ -107,37 +121,62 @@ describe("blocked authors' runs", () => {
   });
 
   it("groups a single blocked message as a run of one", () => {
-    const groups = groupScopedMessages([message("m1", BLOCKED, BASE, blocked)], null);
+    const groups = groupScopedMessages([message("m1", BLOCKED, BASE)], null, BLOCKING);
     expect(ids(groups)).toEqual([["m1"]]);
     expect(groups[0].blocked).toHaveLength(1);
   });
 
   it("breaks a run at a calendar day and at the New messages divider", () => {
     const newestFirst = [
-      message("m3", BLOCKED, BASE + 2 * MINUTE, blocked),
-      message("m2", BLOCKED, BASE + MINUTE, blocked),
-      message("m1", BLOCKED, BASE, blocked),
+      message("m3", BLOCKED, BASE + 2 * MINUTE),
+      message("m2", BLOCKED, BASE + MINUTE),
+      message("m1", BLOCKED, BASE),
     ];
     const dayOf = (timeMs: number) => (timeMs >= BASE + 2 * MINUTE ? "day-2" : "day-1");
-    expect(ids(groupScopedMessages(newestFirst, null, dayOf))).toEqual([["m1", "m2"], ["m3"]]);
-    expect(ids(groupScopedMessages(newestFirst, "m2"))).toEqual([["m1"], ["m2", "m3"]]);
+    expect(ids(groupScopedMessages(newestFirst, null, BLOCKING, dayOf))).toEqual([["m1", "m2"], ["m3"]]);
+    expect(ids(groupScopedMessages(newestFirst, "m2", BLOCKING))).toEqual([["m1"], ["m2", "m3"]]);
   });
 
-  it("shows a run once any of its messages is revealed, and finds the run a jump targets", () => {
+  it("follows the contacts, not a cached page's stale blockedAuthor flag", () => {
+    // Read while Yuki was blocked, then unblocked: the cached flags still say blocked.
+    const stale = [message("m2", BLOCKED, BASE + MINUTE, { blockedAuthor: true }), message("m1", PEER, BASE)];
+    const afterUnblock = groupScopedMessages(stale, null, NONE_BLOCKED);
+    expect(afterUnblock.every((group) => group.blocked === null)).toBe(true);
+    // Read before a Block: no flag yet, but the contacts already say blocked.
+    const fresh = [message("m2", BLOCKED, BASE + MINUTE), message("m1", PEER, BASE)];
+    const afterBlock = groupScopedMessages(fresh, null, scopedBlockedAuthors([contact(BLOCKED, "blocked")]));
+    expect(afterBlock.map((group) => group.blocked === null)).toEqual([true, false]);
+  });
+
+  it("lets an arrival join a shown run shown, and a collapsed run collapsed, under the same key", () => {
+    const before = [message("m2", BLOCKED, BASE + MINUTE), message("m1", BLOCKED, BASE)];
+    const after = [message("m3", OTHER_BLOCKED, BASE + 2 * MINUTE), ...before];
+    const [openRun] = groupScopedMessages(before, null, BLOCKING);
+    const [grown] = groupScopedMessages(after, null, BLOCKING);
+    if (openRun === undefined || grown === undefined) throw new Error("no run");
+    expect(grown.key).toBe(openRun.key);
+    expect(grown.messages).toHaveLength(3);
+    // The reader showed the run before the arrival: it stays shown, the new message with it.
+    const shown = withRevealed(new Set(), ["m1", "m2"], true);
+    expect(scopedBlockedRunShown(grown, shown)).toBe(true);
+    // Never shown: it stays collapsed, its count grown.
+    expect(scopedBlockedRunShown(grown, new Set())).toBe(false);
+  });
+
+  it("takes the blocked accounts from the contacts", () => {
+    const contacts = [contact(PEER, "accepted"), contact(BLOCKED, "blocked"), contact(LOCAL, "pending")];
+    expect([...scopedBlockedAuthors(contacts)]).toEqual([BLOCKED]);
+  });
+
+  it("shows a run once any of its messages is revealed", () => {
     const groups = groupScopedMessages(
-      [
-        message("m3", PEER, BASE + 2 * MINUTE),
-        message("m2", BLOCKED, BASE + MINUTE, blocked),
-        message("m1", BLOCKED, BASE, blocked),
-      ],
+      [message("m3", PEER, BASE + 2 * MINUTE), message("m2", BLOCKED, BASE + MINUTE), message("m1", BLOCKED, BASE)],
       null,
+      BLOCKING,
     );
     const run = groups[0];
     expect(scopedBlockedRunShown(run, new Set())).toBe(false);
     expect(scopedBlockedRunShown(run, new Set(["m2"]))).toBe(true);
-    expect(scopedBlockedRunOf(groups, "m2")).toBe(run);
-    expect(scopedBlockedRunOf(groups, "m3")).toBeNull();
-    expect(scopedBlockedRunOf(groups, null)).toBeNull();
   });
 
   it("reveals and hides message ids, keeping the same set when nothing changes", () => {
@@ -170,7 +209,11 @@ describe("scopedNewDividerId", () => {
 
 describe("scopedGroupKeyOf", () => {
   it("finds the group that holds a message, or null", () => {
-    const groups = groupScopedMessages([message("m2", PEER, BASE + MINUTE), message("m1", PEER, BASE)], null);
+    const groups = groupScopedMessages(
+      [message("m2", PEER, BASE + MINUTE), message("m1", PEER, BASE)],
+      null,
+      NONE_BLOCKED,
+    );
     expect(scopedGroupKeyOf(groups, "m2")).toBe("m1");
     expect(scopedGroupKeyOf(groups, "zz")).toBeNull();
     expect(scopedGroupKeyOf(groups, null)).toBeNull();

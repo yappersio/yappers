@@ -19,7 +19,8 @@
   display: grid;
   grid-template-columns: var(--hub-message-avatar) minmax(0, max-content) max-content;
   column-gap: var(--hub-message-gap);
-  align-items: center;
+  align-items: baseline;
+  align-content: center;
   block-size: 28px;
   padding-inline: var(--hub-message-pad-inline);
   color: var(--hub-text-tertiary);
@@ -27,13 +28,16 @@
 
 [data-scope="blocked-messages"][data-part="icon"] {
   display: grid;
+  align-self: center;
   justify-self: center;
   place-items: center;
   color: var(--hub-text-tertiary);
 }
 
+/* Tabular figures: a count that grows keeps the words, and Show after them, in place. */
 [data-scope="blocked-messages"][data-part="label"] {
   min-inline-size: 0;
+  font-variant-numeric: tabular-nums;
   overflow: hidden;
   white-space: nowrap;
   text-overflow: ellipsis;
@@ -50,14 +54,14 @@
 [data-scope="space-search-result"][data-blocked] > [data-scope="blocked-messages"][data-part="bar"] {
   grid-template-columns: max-content minmax(0, 1fr) max-content;
   column-gap: var(--hub-space-2);
-  align-items: start;
+  align-items: baseline;
   block-size: auto;
   min-block-size: 28px;
   padding: var(--hub-space-1-5) var(--hub-space-2-5);
 }
 
-[data-scope="space-search-result"][data-blocked] > [data-scope="blocked-messages"] > [data-part="icon"],
-[data-scope="space-search-result"][data-blocked] > [data-scope="blocked-messages"] > [data-scope="button"] {
+[data-scope="space-search-result"][data-blocked] > [data-scope="blocked-messages"] > [data-part="icon"] {
+  align-self: start;
   min-block-size: 1lh;
 }
 
@@ -128,4 +132,36 @@
 
 [data-scope="space-ownership"][data-part="transfer"] > [data-scope="button"] {
   align-self: flex-start;
+}
+
+/* The transfer dialog's last step: the name to type, quoted as a chip in the prompt. */
+[data-scope="space-transfer"][data-part="type"] {
+  display: grid;
+  gap: var(--hub-space-2);
+}
+
+[data-scope="space-transfer"][data-part="prompt"] {
+  color: var(--hub-text-secondary);
+  font: var(--hub-type-body);
+}
+
+[data-scope="space-transfer"][data-part="chip"] {
+  display: inline-block;
+  padding: 0 var(--hub-space-1-5);
+  border-radius: var(--hub-radius-badge);
+  background: var(--hub-surface-sunken);
+  box-shadow: inset 0 0 0 var(--hub-line-width, 1px) var(--hub-line-default);
+  color: var(--hub-text-primary);
+  font-weight: 600;
+  overflow-wrap: anywhere;
+  user-select: all;
+}
+
+[data-scope="space-ownership"][data-part="you"] {
+  flex: none;
+  color: var(--hub-text-tertiary);
+}
+
+[data-scope="space-ownership"][data-part="owner"]:focus-visible {
+  outline-offset: 2px;
 }

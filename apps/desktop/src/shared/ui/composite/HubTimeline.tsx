@@ -4,7 +4,8 @@
 // skeleton band that reserves their space, scroll anchoring, the date and
 // "New messages" dividers, the jump pill, windowing above 400 messages, the
 // jump to a message with its 2 s highlight, arrival motion and throttled
-// announcements.
+// announcements, and a row the reader toggles (a collapsed run shown or
+// hidden) held exactly where it is through the resize it causes.
 //
 // Groups stay in normal flow in both modes: windowed, spacers stand in for
 // the unmounted groups. Unwindowed, the browser's scroll anchoring
@@ -50,6 +51,7 @@ import {
   findRow,
   firstVisibleRow,
   inView,
+  lastFocusableOf,
   lastRowOf,
   metricsOf,
   scrollElementIntoView,
@@ -195,6 +197,19 @@ export function HubTimeline<G>(props: HubTimelineProps<G>) {
   const [, rerender] = useState(0);
   /** A keyboard jump to the newest message focuses its last row once that group is mounted. */
   const pendingFocus = useRef(false);
+  /** A row the reader toggled, and its offset from the viewport's top then (`holdPosition`). */
+  const held = useRef<{ element: HTMLElement; offset: number } | null>(null);
+  /**
+   * Blank space under the list that a held row needed (a run hidden at the very bottom would
+   * otherwise pull the row down as the scroll position clamps). The reader's scrolling up
+   * consumes it out of view, and an arrival drops it.
+   */
+  const slackRef = useRef<HTMLDivElement>(null);
+  const slack = useRef(0);
+  const setSlack = useCallback((px: number) => {
+    slack.current = px;
+    if (slackRef.current !== null) slackRef.current.style.blockSize = px > 0 ? `${px}px` : "";
+  }, []);
 
   const groupCount = useRef(groups.length);
   groupCount.current = groups.length;
@@ -405,6 +420,11 @@ export function HubTimeline<G>(props: HubTimelineProps<G>) {
     const list = listRef.current;
     // A hidden timeline (Activity, display none) reports 0 and must not lose its place.
     if (viewport === null || list === null || viewport.clientHeight === 0) return;
+    // Slack the reader scrolled away from is out of view: it goes without moving anything.
+    if (slack.current > 0) {
+      const below = distanceFromBottom(metricsOf(viewport));
+      if (below > 0) setSlack(Math.max(0, slack.current - below));
+    }
     const metrics = metricsOf(viewport);
     const wasPinned = stick.current.pinned;
     stick.current = stickOnScroll(stick.current, metrics);
@@ -413,7 +433,51 @@ export function HubTimeline<G>(props: HubTimelineProps<G>) {
     syncPill(stick.current, metrics);
     if (!wasPinned && stick.current.pinned) reachNewest.current?.();
     requestOlder(metrics);
-  }, [syncPill, requestOlder, recordAnchor]);
+  }, [syncPill, requestOlder, recordAnchor, setSlack]);
+
+  /**
+   * Keeps the held row at its offset after a resize (inside the ResizeObserver callback, before
+   * paint): the scroll position follows the row, with slack under the list where the end would
+   * clamp it.
+   */
+  const applyHold = useCallback(
+    (viewport: HTMLDivElement) => {
+      const hold = held.current;
+      if (hold === null || !hold.element.isConnected) return;
+      const drift = hold.element.getBoundingClientRect().top - viewport.getBoundingClientRect().top - hold.offset;
+      if (Math.abs(drift) < 0.5) return;
+      const target = Math.max(0, viewport.scrollTop + drift);
+      const room = target - bottomTop(metricsOf(viewport));
+      if (room > 0) setSlack(slack.current + room);
+      viewport.scrollTop = target;
+      syncEngine(viewport.scrollTop);
+    },
+    [setSlack, syncEngine],
+  );
+
+  /**
+   * A reader's action is about to resize a group (Show or Hide on a collapsed run): the timeline
+   * stops following the newest message, and `element` keeps its place on screen through the
+   * resize, including the engine's measurements over the next two frames.
+   */
+  const holdPosition = useCallback(
+    (element: HTMLElement) => {
+      const viewport = viewportRef.current;
+      if (viewport === null) return;
+      stick.current = stickRelease(stick.current);
+      held.current = {
+        element,
+        offset: element.getBoundingClientRect().top - viewport.getBoundingClientRect().top,
+      };
+      window.requestAnimationFrame(() =>
+        window.requestAnimationFrame(() => {
+          if (held.current?.element === element) held.current = null;
+        }),
+      );
+      syncPill(stick.current, metricsOf(viewport));
+    },
+    [syncPill],
+  );
 
   // After every commit (a scroll-driven range change mounts new rows after the scroll event).
   useLayoutEffect(() => recordAnchor(false));
@@ -431,6 +495,7 @@ export function HubTimeline<G>(props: HubTimelineProps<G>) {
       if (viewport.clientHeight === 0) return;
       const target = stickOnResize(stick.current, metricsOf(viewport));
       if (target !== null) viewport.scrollTop = target;
+      applyHold(viewport);
       syncEngine(viewport.scrollTop);
       setViewportWidth(viewport.clientWidth);
       setListOrigin(list.offsetTop);
@@ -445,7 +510,7 @@ export function HubTimeline<G>(props: HubTimelineProps<G>) {
       syncEngine(viewport.scrollTop);
     }
     return () => observer.disconnect();
-  }, [scrollToBottom, syncEngine]);
+  }, [applyHold, scrollToBottom, syncEngine]);
 
   // Windowing turned on: hand the mounted groups to the engine.
   useLayoutEffect(() => {
@@ -492,6 +557,8 @@ export function HubTimeline<G>(props: HubTimelineProps<G>) {
     if (appliedGroups.current === groups) return;
     appliedGroups.current = groups;
     if (growth.fromOthers === 0 && !growth.own) return;
+    // An arrival lands under the list, never under slack.
+    if (slack.current > 0) setSlack(0);
     const result = stickOnAppend(stick.current, growth);
     stick.current = result.state;
     if (result.follow) scrollToBottom();
@@ -507,7 +574,7 @@ export function HubTimeline<G>(props: HubTimelineProps<G>) {
     syncPill(stick.current, viewport === null ? null : metricsOf(viewport));
     if (stick.current.pinned) reachNewest.current?.();
     announcer.current?.push(growth.fromOthers);
-  }, [groups, tailAccessors, arrival, growth, scrollToBottom, syncPill]);
+  }, [groups, tailAccessors, arrival, growth, scrollToBottom, syncPill, setSlack]);
 
   // A page that did not fill the viewport asks for the next one.
   useEffect(() => {
@@ -637,7 +704,9 @@ export function HubTimeline<G>(props: HubTimelineProps<G>) {
   }
   useLayoutEffect(() => {
     if (!pendingFocus.current || groups.length === 0) return;
-    const row = lastRowOf(elements.current.get(groupKey(groups[groups.length - 1])));
+    const item = elements.current.get(groupKey(groups[groups.length - 1]));
+    // A newest group with no message row (a collapsed run) offers its last control instead.
+    const row = lastRowOf(item) ?? lastFocusableOf(item);
     if (row === null) return;
     pendingFocus.current = false;
     row.focus({ preventScroll: true });
@@ -718,11 +787,13 @@ export function HubTimeline<G>(props: HubTimelineProps<G>) {
                     arrivalToken={arriving === null || arrival === null ? 0 : arrival.token}
                     onArrivalEnd={settleArrival}
                     register={registerItem}
+                    holdPosition={holdPosition}
                   />
                 );
               })}
             </ol>
           </AnchorKeeper>
+          <div ref={slackRef} data-scope="timeline" data-part="slack" aria-hidden="true" />
         </div>
       </div>
       <button

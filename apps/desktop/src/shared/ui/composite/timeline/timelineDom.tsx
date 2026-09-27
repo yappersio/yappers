@@ -33,6 +33,16 @@ export function lastRowOf(item: HTMLElement | undefined): HTMLElement | null {
   return rows.item(rows.length - 1);
 }
 
+const FOCUSABLE_SELECTOR =
+  "button:not([disabled]), a[href], input:not([disabled]), [tabindex]:not([tabindex='-1'])";
+
+/** The last focusable control inside one group's list item (a group with no message row). */
+export function lastFocusableOf(item: HTMLElement | undefined): HTMLElement | null {
+  if (item === undefined) return null;
+  const controls = item.querySelectorAll<HTMLElement>(FOCUSABLE_SELECTOR);
+  return controls.item(controls.length - 1);
+}
+
 export interface RowOffset {
   /** The row and its group; `fromEnd` is filled in by the timeline, which knows the group count. */
   anchor: Omit<ReaderAnchor, "fromEnd"> & { index: number };

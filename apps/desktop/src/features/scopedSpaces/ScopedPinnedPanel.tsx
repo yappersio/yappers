@@ -14,6 +14,7 @@ import { ScopedSearchResultRow, scopedMatchExcerpt } from "./ScopedSearchResultR
 import type { ScopedJumpOutcome } from "./scopedSearchJump";
 import {
   scopedAuthor,
+  scopedBlockedAuthors,
   scopedExcerpt,
   scopedTimeFormat,
   withRevealed,
@@ -79,6 +80,8 @@ export function ScopedPinnedPanel({
   const skeletons = useDelayed(state.status === "loading", SKELETON_DELAY_MS);
   // Blocked authors' pins the reader showed, by message id.
   const [revealed, setRevealed] = useState<ReadonlySet<string>>(NONE_REVEALED);
+  // Who is blocked comes from the contacts (a result keeps the flag it was read with).
+  const blockedAuthors = useMemo(() => scopedBlockedAuthors(naming.contacts), [naming.contacts]);
 
   useEffect(() => {
     let live = true;
@@ -192,7 +195,7 @@ export function ScopedPinnedPanel({
                   onKeepLoading={() => void runJump(message.messageId)}
                   onKeyDown={(event) => moveFocus(index, all.length, event)}
                   blocked={
-                    message.blockedAuthor
+                    blockedAuthors.has(message.authorAccountId)
                       ? {
                           shown: revealed.has(message.messageId),
                           onToggle: () =>

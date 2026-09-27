@@ -1,4 +1,4 @@
-import { Fragment, memo, useCallback, useMemo, useState, type CSSProperties, type ReactNode } from "react";
+import { memo, useCallback, useMemo, type CSSProperties, type ReactNode } from "react";
 
 import type { ContactSnapshot } from "../../bridge/backend";
 import type { ScopedMessage } from "../../bridge/scopedMessageDto";
@@ -12,13 +12,12 @@ import { HubMessageGroup } from "../../shared/ui/composite/HubMessageGroup";
 import { HubTimeline, type OlderStatus, type TimelineGroupInfo } from "../../shared/ui/composite/HubTimeline";
 import { localDayKey } from "../../shared/ui/composite/messageGrouping";
 
-import { ScopedBlockedBar } from "./ScopedBlockedNotice";
+import { ScopedBlockedRun, createRevealedStore } from "./ScopedBlockedNotice";
 import { ScopedMessageRow } from "./ScopedMessageRow";
 import {
   groupScopedMessages,
   scopedAuthor,
-  scopedBlockedRunOf,
-  scopedBlockedRunShown,
+  scopedBlockedAuthors,
   scopedDayDetail,
   scopedDayDetailFormat,
   scopedDayFormat,
@@ -28,12 +27,9 @@ import {
   scopedMemberNames,
   scopedRoleLabel,
   scopedTimeFormat,
-  withRevealed,
   type ScopedMessageGroup,
   type ScopedTimelineGroup,
 } from "./scopedTimelineAdapter";
-
-const NONE_REVEALED: ReadonlySet<string> = new Set();
 
 export interface ScopedChannelTimelineProps {
   spaceId: string;
@@ -109,7 +105,13 @@ export const ScopedChannelTimeline = memo(function ScopedChannelTimeline({
 }: ScopedChannelTimelineProps) {
   const { localeTag, messages } = useI18n();
   const text = messages.scopedSpaces;
-  const groups = useMemo(() => groupScopedMessages(pages, newDividerId), [pages, newDividerId]);
+  // Who is blocked comes from the contacts, current after a Block or an Unblock (cached pages
+  // keep the flag they were read with).
+  const blockedAuthors = useMemo(() => scopedBlockedAuthors(contacts), [contacts]);
+  const groups = useMemo(
+    () => groupScopedMessages(pages, newDividerId, blockedAuthors),
+    [blockedAuthors, pages, newDividerId],
+  );
   const timeFormat = useMemo(() => scopedTimeFormat(localeTag), [localeTag]);
   const dayFormat = useMemo(() => scopedDayFormat(localeTag), [localeTag]);
   const dayDetailFormat = useMemo(() => scopedDayDetailFormat(localeTag), [localeTag]);
@@ -129,18 +131,8 @@ export const ScopedChannelTimeline = memo(function ScopedChannelTimeline({
   const editingGroup = scopedGroupKeyOf(groups, editingId);
   const keepMounted = useMemo(() => (editingGroup === null ? [] : [editingGroup]), [editingGroup]);
 
-  // The blocked messages the reader showed, by id. A jump to one shows its run at once (adjusted
-  // while rendering, so the timeline finds the row it scrolls to).
-  const [revealed, setRevealed] = useState<ReadonlySet<string>>(NONE_REVEALED);
-  const [revealedFor, setRevealedFor] = useState<string | null>(null);
-  if (highlightId !== revealedFor) {
-    setRevealedFor(highlightId);
-    const run = scopedBlockedRunOf(groups, highlightId);
-    if (run !== null) setRevealed((current) => withRevealed(current, messageKeys(run), true));
-  }
-  const toggleRun = useCallback((group: ScopedTimelineGroup, shown: boolean) => {
-    setRevealed((current) => withRevealed(current, messageKeys(group), shown));
-  }, []);
+  // The blocked messages the reader showed in this channel; each run reads it on its own.
+  const revealed = useMemo(() => createRevealedStore(), []);
 
   const renderAuthorGroup = useCallback(
     (group: ScopedMessageGroup, info: TimelineGroupInfo) => {
@@ -204,29 +196,13 @@ export const ScopedChannelTimeline = memo(function ScopedChannelTimeline({
   );
 
   const renderGroup = useCallback(
-    (group: ScopedTimelineGroup, info: TimelineGroupInfo) => {
-      if (group.blocked === null) return renderAuthorGroup(group, info);
-      const shown = scopedBlockedRunShown(group, revealed);
-      const bodyId = `blocked-run-${group.key}`;
-      return (
-        <div data-scope="blocked-messages" data-part="root" data-state={shown ? "open" : "closed"}>
-          <ScopedBlockedBar
-            count={group.messages.length}
-            shown={shown}
-            controls={bodyId}
-            onToggle={() => toggleRun(group, !shown)}
-          />
-          {shown && (
-            <div id={bodyId} data-scope="blocked-messages" data-part="body">
-              {group.blocked.map((authorGroup) => (
-                <Fragment key={authorGroup.key}>{renderAuthorGroup(authorGroup, info)}</Fragment>
-              ))}
-            </div>
-          )}
-        </div>
-      );
-    },
-    [renderAuthorGroup, revealed, toggleRun],
+    (group: ScopedTimelineGroup, info: TimelineGroupInfo) =>
+      group.blocked === null ? (
+        renderAuthorGroup(group, info)
+      ) : (
+        <ScopedBlockedRun group={group} info={info} store={revealed} renderAuthorGroup={renderAuthorGroup} />
+      ),
+    [renderAuthorGroup, revealed],
   );
 
   const isOwn = useCallback(

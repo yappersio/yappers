@@ -86,8 +86,9 @@ describe("runUnblockContact", () => {
     expect(onSnapshot).not.toHaveBeenCalled();
   });
 
-  it("names any other refusal by its code", () => {
-    expect(unblockErrorMessage("backend_unavailable", TEXT)).toBe("Action failed (backend_unavailable).");
+  it("says any other refusal in People's own words", () => {
+    expect(unblockErrorMessage("friend_network_unavailable", TEXT)).toBe("Connection is not ready.");
+    expect(unblockErrorMessage("backend_unavailable", TEXT)).toBe("Action could not be completed.");
   });
 });
 

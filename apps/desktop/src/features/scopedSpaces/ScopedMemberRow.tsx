@@ -58,11 +58,19 @@ export interface MemberRowContext {
   /** A row's element for the list's FLIP moves, by item key (`null` when it unmounts). */
   register(key: string, element: HTMLElement | null): void;
   onModerate(target: ScopedModerationTarget, name: string): void;
-  /** Opens the owner's two-step ownership transfer to this member (S38). */
-  onTransfer(accountId: string, name: string): void;
+  /**
+   * Opens the owner's ownership transfer to this member (S38); focus lands on
+   * `focusTarget` (the member's row) after it, or when its opener is gone.
+   */
+  onTransfer(accountId: string, name: string, focusTarget: () => HTMLElement | null): void;
 }
 
 type SpacesText = ReturnType<typeof useI18n>["messages"]["scopedSpaces"];
+
+/** Whether a key on a member row opens its context menu: the Menu key, or Shift+F10. */
+export function opensContextMenu(key: string, shiftKey: boolean): boolean {
+  return key === "ContextMenu" || (shiftKey && key === "F10");
+}
 
 /**
  * One member in the members panel (design-system 10.4): the avatar with its
@@ -139,7 +147,7 @@ export const ScopedMemberRow = memo(function ScopedMemberRow({
 
   function openMenuFromKeyboard(event: KeyboardEvent<HTMLElement>) {
     if (items.length === 0 || event.target !== event.currentTarget) return;
-    if (event.key !== "ContextMenu" && !(event.shiftKey && event.key === "F10")) return;
+    if (!opensContextMenu(event.key, event.shiftKey)) return;
     event.preventDefault();
     const rect = event.currentTarget.getBoundingClientRect();
     setMenu({ position: { x: rect.left, y: rect.bottom }, anchor: event.currentTarget });
@@ -154,6 +162,7 @@ export const ScopedMemberRow = memo(function ScopedMemberRow({
         data-scope="space-members"
         data-part="row"
         data-key={itemKey}
+        data-account-id={view.accountId}
         data-presence={view.presence}
         data-path={path ?? undefined}
         data-self={view.isLocal ? "" : undefined}
@@ -251,12 +260,19 @@ export const ScopedMemberRow = memo(function ScopedMemberRow({
   );
 });
 
+/** A member's row wherever the list shows it now (a transfer moves it to the Owner section). */
+function memberRowOf(accountId: string): HTMLElement | null {
+  return document.querySelector<HTMLElement>(
+    `[data-scope="space-members"][data-part="row"][data-account-id="${CSS.escape(accountId)}"]`,
+  );
+}
+
 /**
  * What a row's More menu and context menu hold: Leave Space on the reader's
  * own row, else `scopedMemberMenuActions` for this member, each behind its
  * confirmation. Nothing before the reader's standing is known.
  */
-function memberMenuItems(view: MemberView, context: MemberRowContext, text: SpacesText): HubMenuItem[] {
+export function memberMenuItems(view: MemberView, context: MemberRowContext, text: SpacesText): HubMenuItem[] {
   const { moderation, standing, onModerate, onTransfer } = context;
   const member = view.member;
   const items: HubMenuItem[] = [];
@@ -313,7 +329,7 @@ function memberMenuItems(view: MemberView, context: MemberRowContext, text: Spac
           label: text.transferOwnershipEllipsis,
           tone: "danger",
           icon: <Crown aria-hidden="true" size={15} />,
-          onSelect: () => onTransfer(accountId, view.name),
+          onSelect: () => onTransfer(accountId, view.name, () => memberRowOf(accountId)),
         });
         break;
     }

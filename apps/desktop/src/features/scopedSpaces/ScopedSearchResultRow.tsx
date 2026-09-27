@@ -1,4 +1,4 @@
-import { forwardRef, useId, type KeyboardEvent } from "react";
+import { forwardRef, useCallback, useId, useRef, type ForwardedRef, type KeyboardEvent } from "react";
 
 import { useI18n } from "../../i18n/I18nProvider";
 import { userTextLang } from "../../shared/theme/userTextLang";
@@ -94,7 +94,8 @@ export interface ScopedSearchResultRowProps {
  * pages load the row is busy, and a message further back than the loaded
  * history says so in the row's reserved line with "Keep loading". A blocked
  * author's message is the collapsed row alone until the reader shows it;
- * the ref (the list's arrow keys) is then the Show button's.
+ * the ref (the list's arrow keys) is then the Show button's. Shown, Down on
+ * Hide reaches the result itself, and Up on the result reaches Hide.
  */
 export const ScopedSearchResultRow = forwardRef<HTMLButtonElement, ScopedSearchResultRowProps>(
   function ScopedSearchResultRow(
@@ -104,6 +105,15 @@ export const ScopedSearchResultRow = forwardRef<HTMLButtonElement, ScopedSearchR
     const { messages } = useI18n();
     const text = messages.scopedSpaces;
     const bodyId = useId();
+    const hideRef = useRef<HTMLButtonElement>(null);
+    const rowRef = useRef<HTMLButtonElement | null>(null);
+    const setRow = useCallback(
+      (element: HTMLButtonElement | null) => {
+        rowRef.current = element;
+        assignRef(ref, element);
+      },
+      [ref],
+    );
     if (blocked !== null && !blocked.shown) {
       return (
         <li data-scope="space-search-result" data-part="root" data-blocked="">
@@ -126,22 +136,37 @@ export const ScopedSearchResultRow = forwardRef<HTMLButtonElement, ScopedSearchR
       >
         {blocked !== null && (
           <ScopedBlockedBar
+            ref={hideRef}
             count={1}
             shown
             controls={bodyId}
             onToggle={blocked.onToggle}
-            onKeyDown={onKeyDown}
+            onKeyDown={(event) => {
+              if (event.key !== "ArrowDown") {
+                onKeyDown(event);
+                return;
+              }
+              event.preventDefault();
+              rowRef.current?.focus();
+            }}
           />
         )}
         <button
           id={bodyId}
-          ref={ref}
+          ref={setRow}
           type="button"
           data-scope="space-search-result"
           data-part="row"
           aria-busy={busy || undefined}
           onClick={onActivate}
-          onKeyDown={onKeyDown}
+          onKeyDown={(event) => {
+            if (blocked === null || event.key !== "ArrowUp") {
+              onKeyDown(event);
+              return;
+            }
+            event.preventDefault();
+            hideRef.current?.focus();
+          }}
         >
           <span data-scope="space-search-result" data-part="header">
             <span
@@ -184,3 +209,8 @@ export const ScopedSearchResultRow = forwardRef<HTMLButtonElement, ScopedSearchR
     );
   },
 );
+
+function assignRef<T>(ref: ForwardedRef<T>, value: T | null): void {
+  if (typeof ref === "function") ref(value);
+  else if (ref !== null) ref.current = value;
+}

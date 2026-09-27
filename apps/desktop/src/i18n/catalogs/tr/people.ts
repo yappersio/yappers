@@ -38,7 +38,7 @@ export const peopleMessages: MessageCatalog["people"] = {
   unblock: "Engeli kaldır",
   unblockPerson: (name: string) => `${name} kişisinin engelini kaldır`,
   unblockTitle: (name: string) => `${name} kişisinin engeli kaldırılsın mı?`,
-  unblockDetail: "Yeniden arkadaş olmazsınız; yeni bir istek gönderebilirsin.",
+  unblockDetail: "Arkadaşlığınız geri gelmez; istersen yeni bir istek gönderebilirsin.",
   unblockNotBlocked: "Bu kişi artık engelli değil.",
   relationshipError: (code: string) =>
     platformVaultErrorMessage(code) ?? `İşlem başarısız oldu (${code}).`,

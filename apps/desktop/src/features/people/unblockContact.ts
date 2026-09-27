@@ -13,9 +13,9 @@ import { canonicalStore } from "../../state/canonical/canonicalStore";
 
 type PeopleText = MessageCatalog["people"];
 
-/** The words an unblock refusal shows in the confirmation's feedback line. */
+/** The words an unblock refusal shows in the confirmation's feedback line (People's own error copy). */
 export function unblockErrorMessage(code: string, text: PeopleText): string {
-  return code === "contact_not_blocked" ? text.unblockNotBlocked : text.relationshipError(code);
+  return code === "contact_not_blocked" ? text.unblockNotBlocked : text.error(code);
 }
 
 /** Lifts the block and hands the fresh snapshot to `onSnapshot`; a refusal becomes its message. */

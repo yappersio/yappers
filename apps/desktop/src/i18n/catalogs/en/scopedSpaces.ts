@@ -197,7 +197,10 @@ export const scopedSpacesMessages = {
   transferContinue: "Continue",
   transferConfirmTitle: (space: string) => `Hand ${space} over for good?`,
   transferConfirmDetail: (name: string) => `Only ${name} can give ownership back to you.`,
-  transferTypePrompt: (space: string) => `Type ${space} to transfer it.`,
+  // The words before and after the quoted name the owner types (the Space's, else the new owner's).
+  transferTypeBefore: (_kind: "space" | "owner") => "Type",
+  transferTypeAfter: (_kind: "space" | "owner") => "to transfer it.",
+  transferDone: (name: string, space: string) => `${name} now owns ${space}.`,
   transferRejected: "Only the owner can transfer this Space, and only to another member.",
   transferNotMember: (name: string) => `${name} is no longer a member of this Space.`,
   transferStale: "Ownership of this Space changed meanwhile.",

@@ -3,16 +3,23 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { MemoryRouter } from "react-router";
 import { describe, expect, it } from "vitest";
 
+import type { ContactSnapshot } from "../../bridge/backend";
 import type { ScopedMessage } from "../../bridge/scopedMessageDto";
 import type { ScopedVoiceParticipant } from "../../bridge/scopedVoiceBridge";
 import { I18nProvider } from "../../i18n/I18nProvider";
 import { byRole, countRole, hasPart, parseMarkup, textContent } from "../../test/markup";
 
-import { ScopedBlockedBar, ScopedVoiceBlockedTag } from "./ScopedBlockedNotice";
+import {
+  ScopedBlockedBar,
+  ScopedBlockedRun,
+  ScopedVoiceBlockedTag,
+  createRevealedStore,
+} from "./ScopedBlockedNotice";
 import { ScopedChannelTimeline, type ScopedChannelTimelineProps } from "./ScopedChannelTimeline";
 import { ScopedSearchResultRow } from "./ScopedSearchResultRow";
 import { ScopedVoiceParticipantRow } from "./ScopedVoiceChannelItem";
 import { ScopedVoiceListRow, ScopedVoiceTile } from "./ScopedVoiceTile";
+import { groupScopedMessages, scopedBlockedAuthors } from "./scopedTimelineAdapter";
 import { voiceTiles } from "./voiceStageModel";
 
 const SPACE_ID = "a".repeat(64);
@@ -32,6 +39,16 @@ function render(node: ReactElement, locale: "en" | "tr" = "en"): string {
     </MemoryRouter>,
   );
 }
+
+const BLOCKED_CONTACT: ContactSnapshot = {
+  accountId: BLOCKED,
+  state: "blocked",
+  requestId: null,
+  profile: null,
+  canAccept: false,
+  canIgnore: false,
+  canBlock: false,
+};
 
 function message(id: string, author: string, atMs: number, blockedAuthor = false): ScopedMessage {
   return {
@@ -84,7 +101,7 @@ describe("the channel timeline's blocked runs", () => {
         channelName="general"
         localAccountId={LOCAL}
         localName={null}
-        contacts={[]}
+        contacts={[BLOCKED_CONTACT]}
         ownerAccountId={null}
         members={null}
         roles={null}
@@ -123,13 +140,51 @@ describe("the channel timeline's blocked runs", () => {
     expect(html).not.toContain("text of m3");
   });
 
-  it("shows the run in place, under its row, when a jump targets one of its messages", () => {
-    const html = timeline({ highlightId: "m3" });
+  it("collapses nobody once the contacts say nobody is blocked, whatever a cached page's flag says", () => {
+    const html = timeline({ contacts: [] });
+    expect(hasPart(html, "blocked-messages", "bar")).toBe(false);
+    expect(html).toContain("text of m2");
+  });
+});
+
+describe("ScopedBlockedRun", () => {
+  const [run] = groupScopedMessages(
+    [message("m2", BLOCKED, BASE + MINUTE, true), message("m1", BLOCKED, BASE, true)],
+    null,
+    scopedBlockedAuthors([BLOCKED_CONTACT]),
+  );
+
+  function renderRun(highlightedKey: string | null, revealed: readonly string[] = []): string {
+    if (run === undefined) throw new Error("no run");
+    const store = createRevealedStore();
+    store.set(new Set(revealed));
+    return render(
+      <ScopedBlockedRun
+        group={run}
+        info={{ index: 0, highlightedKey, holdPosition: () => {} }}
+        store={store}
+        renderAuthorGroup={(group) => <p>{group.messages.map((entry) => entry.content.kind).join(",")} {group.key}</p>}
+      />,
+    );
+  }
+
+  it("stays collapsed until shown", () => {
+    const html = renderRun(null);
+    expect(byRole(html, "button", "Show")?.attrs["aria-expanded"]).toBe("false");
+    expect(hasPart(html, "blocked-messages", "body")).toBe(false);
+  });
+
+  it("shows its author groups under the row once revealed, with Hide controlling them", () => {
+    const html = renderRun(null, ["m1"]);
     const hide = byRole(html, "button", "Hide");
     expect(hide?.attrs["aria-expanded"]).toBe("true");
     expect(html).toContain(`id="${hide?.attrs["aria-controls"] ?? ""}"`);
-    expect(html).toContain("text of m2");
-    expect(html).toContain("text of m3");
+    expect(html).toContain("available m1");
+  });
+
+  it("shows itself for a jump to one of its messages", () => {
+    const html = renderRun("m2");
+    expect(byRole(html, "button", "Hide")).not.toBeNull();
     expect(hasPart(html, "blocked-messages", "body")).toBe(true);
   });
 });

@@ -20,6 +20,7 @@ import {
 } from "./scopedSearchQuery";
 import {
   scopedAuthor,
+  scopedBlockedAuthors,
   scopedExcerpt,
   scopedTimeFormat,
   withRevealed,
@@ -85,6 +86,8 @@ export function ScopedChannelSearchPanel({
   const skeletons = useDelayed(phase === "loading", SKELETON_DELAY_MS);
   // Blocked authors' results the reader showed, by message id.
   const [revealed, setRevealed] = useState<ReadonlySet<string>>(NONE_REVEALED);
+  // Who is blocked comes from the contacts (a result keeps the flag it was read with).
+  const blockedAuthors = useMemo(() => scopedBlockedAuthors(naming.contacts), [naming.contacts]);
 
   // The count, once per settled result list.
   const settledCount = entry !== null && (entry.status === "ready" || entry.status === "error") ? results.length : null;
@@ -215,7 +218,7 @@ export function ScopedChannelSearchPanel({
                     onKeepLoading={() => void runJump(message.messageId)}
                     onKeyDown={(event) => moveFocus(index, event)}
                     blocked={
-                      message.blockedAuthor
+                      blockedAuthors.has(message.authorAccountId)
                         ? {
                             shown: revealed.has(message.messageId),
                             onToggle: () =>

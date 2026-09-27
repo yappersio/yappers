@@ -40,16 +40,27 @@ export function scopedMessageKey(message: ScopedMessage): string {
 }
 
 /**
+ * The accounts the reader blocked, from the canonical contacts (pure; memoise
+ * it on the contacts). This, not a message's own `blockedAuthor` flag, says
+ * who is blocked: cached pages keep the flag they were read with, so after
+ * a Block or an Unblock only the contacts are current.
+ */
+export function scopedBlockedAuthors(contacts: readonly ContactSnapshot[]): ReadonlySet<string> {
+  return new Set(contacts.filter((contact) => contact.state === "blocked").map((contact) => contact.accountId));
+}
+
+/**
  * Groups a newest-first page list (the store's order) into reading order:
  * the same author within five minutes of the group's first message, never
  * across a calendar day, and never across the "New messages" divider, which
  * opens a group of its own at `dividerBeforeId`. Consecutive messages from
- * blocked authors form one collapsed run instead, whoever of them wrote and
+ * `blockedAuthors` form one collapsed run instead, whoever of them wrote and
  * however far apart, broken only by a day or the divider.
  */
 export function groupScopedMessages(
   newestFirst: readonly ScopedMessage[],
   dividerBeforeId: string | null,
+  blockedAuthors: ReadonlySet<string>,
   dayOf: (timeMs: number) => string = localDayKey,
 ): ScopedTimelineGroup[] {
   const oldestFirst = [...newestFirst].reverse();
@@ -60,17 +71,26 @@ export function groupScopedMessages(
     dayOf,
     breakBefore: (message) => message.messageId === dividerBeforeId,
   };
+  const blocked = (message: ScopedMessage) => blockedAuthors.has(message.authorAccountId);
   const groups: ScopedTimelineGroup[] = [];
   let start = 0;
   while (start < oldestFirst.length) {
     const first = oldestFirst[start];
+    const firstBlocked = blocked(first);
     let end = start + 1;
-    while (end < oldestFirst.length && continuesRun(first, oldestFirst[end], dividerBeforeId, dayOf)) {
+    while (end < oldestFirst.length) {
+      const next = oldestFirst[end];
+      if (blocked(next) !== firstBlocked) break;
+      // A blocked run keeps its day and stops at the divider; ordinary groups break on their own.
+      const breaks =
+        firstBlocked &&
+        (next.messageId === dividerBeforeId || dayOf(next.createdAtMs) !== dayOf(first.createdAtMs));
+      if (breaks) break;
       end += 1;
     }
     const run = oldestFirst.slice(start, end);
     const runGroups = groupMessages(run, accessors);
-    if (first.blockedAuthor) {
+    if (firstBlocked) {
       groups.push({
         key: scopedMessageKey(first),
         author: first.authorAccountId,
@@ -86,18 +106,6 @@ export function groupScopedMessages(
   return groups;
 }
 
-/** Whether `next` joins the run `first` opened: the same blocked standing; a blocked run keeps its day. */
-function continuesRun(
-  first: ScopedMessage,
-  next: ScopedMessage,
-  dividerBeforeId: string | null,
-  dayOf: (timeMs: number) => string,
-): boolean {
-  if (next.blockedAuthor !== first.blockedAuthor) return false;
-  if (!first.blockedAuthor) return true;
-  return next.messageId !== dividerBeforeId && dayOf(next.createdAtMs) === dayOf(first.createdAtMs);
-}
-
 /**
  * Whether a blocked run shows its messages: the reader showed any of them.
  * `revealed` holds message ids, so a run that grows or gains older messages
@@ -105,19 +113,6 @@ function continuesRun(
  */
 export function scopedBlockedRunShown(group: ScopedTimelineGroup, revealed: ReadonlySet<string>): boolean {
   return group.messages.some((message) => revealed.has(message.messageId));
-}
-
-/** The blocked run that holds `messageId`, if loaded (a jump to it shows the run). */
-export function scopedBlockedRunOf(
-  groups: readonly ScopedTimelineGroup[],
-  messageId: string | null,
-): ScopedTimelineGroup | null {
-  if (messageId === null) return null;
-  return (
-    groups.find(
-      (group) => group.blocked !== null && group.messages.some((message) => message.messageId === messageId),
-    ) ?? null
-  );
 }
 
 /** `revealed` with `messageIds` shown or hidden again (pure; the same set when nothing changes). */

@@ -257,6 +257,48 @@ describe("transferScopedOwnershipAction", () => {
     expect(store.getState().entries[scopedModerationKey(SPACE_ID)]).toMatchObject({ kind: "moderation" });
   });
 
+  it("leaves the store saying the reader no longer owns the Space", async () => {
+    vi.mocked(scopedTransferOwnership).mockResolvedValue({ operationId: OPERATION_ID });
+    vi.mocked(scopedSpaceModeration).mockResolvedValue({
+      canKick: true,
+      canBan: true,
+      canUnban: true,
+      canLeave: true,
+      bans: [],
+    });
+    const summary = {
+      spaceId: SPACE_ID,
+      name: "Tokyo Crew",
+      permissions: [],
+      isMember: true,
+      channelCount: 1,
+      avatar: null,
+      archived: false,
+    };
+    const store = createScopedSpaceQueryStore();
+    store.getState().replace(SCOPED_SPACE_LIST_KEY, {
+      kind: "spaceList",
+      status: "ready",
+      requestGeneration: 0,
+      errorCode: null,
+      spaces: [{ ...summary, ownerAccountId: "f".repeat(64), isOwner: true, isAdmin: false }],
+      syncing: [],
+    });
+    vi.mocked(scopedListSpaces).mockResolvedValue({
+      spaces: [{ ...summary, ownerAccountId: ACCOUNT_ID, isOwner: false, isAdmin: true }],
+      syncing: [],
+    });
+
+    await transferScopedOwnershipAction(store, SPACE_ID, ACCOUNT_ID);
+
+    const list = store.getState().entries[SCOPED_SPACE_LIST_KEY];
+    expect(list?.kind === "spaceList" ? list.spaces[0] : null).toMatchObject({
+      isOwner: false,
+      isAdmin: true,
+      ownerAccountId: ACCOUNT_ID,
+    });
+  });
+
   it("surfaces the refusal's own code and refetches nothing", async () => {
     vi.mocked(scopedTransferOwnership).mockRejectedValue({ code: "scoped_not_member" });
     const store = createScopedSpaceQueryStore();

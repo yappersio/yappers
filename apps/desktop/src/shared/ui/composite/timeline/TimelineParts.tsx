@@ -12,6 +12,12 @@ export interface TimelineGroupInfo {
   index: number;
   /** The message key under a jump highlight inside this group, else null. */
   highlightedKey: string | null;
+  /**
+   * Call right before the reader's own action resizes this group (a collapsed run shown or
+   * hidden): `element` stays exactly where it is on screen, and the timeline stops following
+   * the newest message.
+   */
+  holdPosition(element: HTMLElement): void;
 }
 
 // ---------------------------------------------------------------------------
@@ -33,6 +39,7 @@ interface TimelineItemProps<G> {
   arrivalToken: number;
   onArrivalEnd(key: string, token: number): void;
   register(key: string, element: HTMLLIElement | null): void;
+  holdPosition(element: HTMLElement): void;
 }
 
 export const TimelineItem = memo(function TimelineItem<G>({
@@ -49,6 +56,7 @@ export const TimelineItem = memo(function TimelineItem<G>({
   arrivalToken,
   onArrivalEnd,
   register,
+  holdPosition,
 }: TimelineItemProps<G>) {
   const ref = useCallback((element: HTMLLIElement | null) => register(itemKey, element), [register, itemKey]);
   return (
@@ -99,7 +107,7 @@ export const TimelineItem = memo(function TimelineItem<G>({
           </span>
         </div>
       )}
-      {renderGroup(group, { index, highlightedKey })}
+      {renderGroup(group, { index, highlightedKey, holdPosition })}
     </li>
   );
 }) as <G>(props: TimelineItemProps<G> & { key?: string }) => ReactNode;
