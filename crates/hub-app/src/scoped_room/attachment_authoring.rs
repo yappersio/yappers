@@ -114,8 +114,7 @@ use hub_store::{
 };
 
 use super::{
-    ScopedMessageSent, ScopedRoomError, ScopedRoomUseCases, authoring, require_admit,
-    require_text_channel,
+    ScopedMessageSent, ScopedRoomError, ScopedRoomUseCases, authoring, index, require_text_channel,
 };
 use crate::{StateInvalidationScope, content_finalize::supervisor::BlockingContentTask};
 
@@ -498,13 +497,12 @@ impl ScopedRoomUseCases {
         let mut authorities = BTreeMap::new();
         authorities.insert((room_id, account_id), local_authority);
 
-        // ADR 0055 plan slice S42c's fix: every operation below is judged by
-        // the channel's whole content, as every writer-lane operation is
-        // (`authoring::fetch_channel_content`): this lane's heads may be a
-        // reaction or a tombstone naming another lane's create.
+        // ADR 0055 plan slice S46f: every operation below is judged by its
+        // lane position in the content index (`index::require_content`), as
+        // every writer-lane operation is, never by a fold of the channel's
+        // content, so a channel of any length takes attachments.
         let mut attachment_refs = Vec::with_capacity(attachments.len());
         for attachment in &attachments {
-            let state = authoring::fetch_channel_content_state(&self.app, room_id, channel_id)?;
             let (author_seq, previous) = authoring::next_author_step(
                 store,
                 writer,
@@ -542,7 +540,7 @@ impl ScopedRoomUseCases {
                 operation_id: origin_operation_id,
                 id_body,
             })?;
-            require_admit(&state, &signed)?;
+            index::require_content(&self.app, room_id, &signed)?;
             // ADR 0055 plan slice S18: an attachment origin has no
             // projection of its own until a message references it (see
             // `hub_room::scoped_space::authorize_attachment`'s own doc
@@ -561,7 +559,6 @@ impl ScopedRoomUseCases {
             });
         }
 
-        let full_state = authoring::fetch_channel_content_state(&self.app, room_id, channel_id)?;
         let (author_seq, previous) = authoring::next_author_step(
             store,
             writer,
@@ -640,7 +637,7 @@ impl ScopedRoomUseCases {
             operation_id,
             id_body,
         })?;
-        require_admit(&full_state, &signed)?;
+        index::require_content(&self.app, room_id, &signed)?;
 
         let object = RoomScopedAdmissionObject {
             commitment: encrypted.commitment,

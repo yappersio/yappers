@@ -24,8 +24,8 @@
 //!    [`ScopedRoomUseCases::complete_loss_records`]) -- and whose snapshot
 //!    this device took as it first stored the loss was caught up on the
 //!    channel (ADR 0055 plan slice S46d): the record states that snapshot.
-//!    They are found in the channel's loss fold, which holds the writer
-//!    lanes there of those losses' subjects
+//!    They are found from the channel's governance and the writer lanes
+//!    the content index lists there
 //!    ([`ScopedRoomUseCases::fetch_loss_state`]).
 //! 2. **A rotation**, with `manage_channels` and access, when the channel's
 //!    current epoch reached an account that no longer reads it
@@ -75,7 +75,7 @@
 //! room lock, so a record is never authored from a state an admission has
 //! since overtaken; each channel is folded once under it, and again only
 //! after a step committed something, so a sweep that finds everything done
-//! authors nothing and costs one fold per channel, plus the loss fold in a
+//! authors nothing and costs one fold per channel, plus the loss state in a
 //! sweep a loss asked for.
 //!
 //! # Many sweepers
@@ -678,9 +678,9 @@ impl ScopedRoomUseCases {
     /// its standing allows, each against the state the step before left. The
     /// channel is folded once, and again only after a step committed
     /// something, so a sweep that finds nothing to do costs the room lock
-    /// one fold per channel -- beside the loss fold, which only a sweep a
-    /// loss asked for reads, and which holds more than the channel's two
-    /// scopes only where a subject of those losses holds a lane.
+    /// one fold per channel -- beside the loss state, which only a sweep a
+    /// loss asked for reads: the same two scopes and one read of the
+    /// channel's lane rows.
     ///
     /// Step 5 checks the devices of every account in `devices`, or of every
     /// member for `None` (ADR 0055 plan slice S37e), sealing other accounts'
@@ -714,8 +714,16 @@ impl ScopedRoomUseCases {
             .is_some_and(|held| held.contains(RoomPermissions::MANAGE_CHANNELS));
         if manages_channels {
             let unreached = if losses.is_none_or(|losses| !losses.is_empty()) {
-                let (_, loss_state) = self.fetch_loss_state(room_id, channel_id, losses, &[])?;
-                unreached_revocations(self.app.store(), &loss_state, channel_id, &scopes, losses)?
+                let (loss_state, lanes) = self.fetch_loss_state(room_id, channel_id, &[])?;
+                let unrecorded = loss_state.unrecorded_losses_among(channel_id, &lanes);
+                unreached_revocations(
+                    self.app.store(),
+                    &loss_state,
+                    &unrecorded,
+                    channel_id,
+                    &scopes,
+                    losses,
+                )?
             } else {
                 BTreeSet::new()
             };
@@ -861,8 +869,9 @@ impl ScopedRoomUseCases {
     }
 }
 
-/// Every revocation among `losses` (every one for `None`) of a loss
-/// `channel_id` waits on in `state`, its loss fold, whose author could not
+/// Every revocation among `losses` (every one for `None`) of a loss in
+/// `unrecorded` -- those `channel_id` waits on, from `state`, its loss state
+/// (`super::ScopedRoomUseCases::fetch_loss_state`) -- whose author could not
 /// record it there (see the module doc): one whose author neither reads the
 /// channel now nor is the loss's own subject, since a leaver records its own
 /// chains -- but a device loss's (ADR 0055 plan slice S37g) whenever its
@@ -876,12 +885,13 @@ impl ScopedRoomUseCases {
 fn unreached_revocations(
     store: &Store,
     state: &ScopedSpaceState,
+    unrecorded: &BTreeSet<(RoomOperationId, AccountId)>,
     channel_id: RoomChannelId,
     scopes: &[RoomScopeIdBody],
     losses: Option<&BTreeSet<RoomOperationId>>,
 ) -> Result<BTreeSet<RoomOperationId>, ScopedRoomError> {
     let mut unreached = BTreeSet::new();
-    for (revocation_id, subject_account_id) in state.unrecorded_losses(channel_id) {
+    for &(revocation_id, subject_account_id) in unrecorded {
         if losses.is_some_and(|losses| !losses.contains(&revocation_id)) {
             continue;
         }

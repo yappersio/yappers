@@ -39,7 +39,7 @@ use tokio::sync::broadcast::error::TryRecvError;
 use crate::{HubApp, InitialVaultProtector, StateInvalidationScope, UnlockedLocalDevice};
 
 use super::{
-    ScopedChannelNeighbors, ScopedRoomError, authoring,
+    ScopedChannelNeighbors, ScopedRoomError, authoring, index,
     projection::{
         MAX_SCOPED_CHANNEL_UNREAD_COUNT, ScopedMessageContent, ScopedMessageCursor,
         ScopedMessagePageRequest, ScopedProjectionError,
@@ -2625,4 +2625,116 @@ fn channel_created_after_a_join_is_granted_to_every_member_once() {
         .grant_channel_access_to_members(owner.device(), room_id, channel_id, 1_300)
         .unwrap();
     assert!(again.is_empty(), "a second call finds every member granted");
+}
+
+/// ADR 0055 plan slice S46e (design section 3.7, M8; review round 1, M1): the
+/// first catch-up on a channel with no read marker yet writes one at the
+/// newest listed row, so a device that *synced* a long-lived Space from a
+/// sibling starts with a bounded badge rather than every retained message
+/// counting as unread -- but only there: `RoomScopedRoomOrigin::Synced`
+/// gates it, since a Space this account created here has no such backlog to
+/// bound. A create stored only after that catch-up, but whose own position
+/// still sorts before the marker (a `TopicPull` or a digest exchange can
+/// deliver one late), is exactly the case the old floor-by-author-clock/
+/// revision logic missed -- it counts unread here, once, and clears on
+/// mark-read like any other.
+///
+/// Drives `note_channel_caught_up_on_exchange` (the equal-digest trigger
+/// `super::sync`'s own `note_topic_exchange` calls, and what a completed
+/// `TopicPull` also calls) on the device that created the Space, where the
+/// gate must hold; the marker then comes from an explicit read. The Synced
+/// side runs end to end over real sessions in `pull_tests` (by digest and by
+/// pull) and `same_account_tests` (a sibling device).
+#[test]
+fn first_catch_up_bounds_the_badge_and_a_late_arrival_counts_once() {
+    let owner = TestAccount::create("s46e-m8-owner");
+    let (room_id, channel_id) = setup_owned_channel(&owner, 1_000);
+    let topic = index::channel_topic(room_id, channel_id).unwrap();
+    let owner_rooms = owner.app.scoped_rooms();
+    let mut newest = None;
+    for index in 0..20_u64 {
+        let sent = owner_rooms
+            .send_text(
+                owner.device(),
+                room_id,
+                channel_id,
+                &format!("message {index}"),
+                2_000 + index * 10,
+            )
+            .unwrap();
+        newest = Some(sent.operation_id);
+    }
+    let newest = newest.expect("twenty messages sent");
+    let unread_count = || -> u32 {
+        owner_rooms
+            .channels(room_id)
+            .unwrap()
+            .into_iter()
+            .find(|summary| summary.channel_id == channel_id)
+            .expect("channel listed")
+            .unread_count
+    };
+
+    // M1: this Space was created on this device, never synced from a
+    // sibling, so an equal digest on it leaves its marker alone and every
+    // retained message still counts.
+    owner_rooms
+        .note_channel_caught_up_on_exchange(room_id, topic, true)
+        .unwrap();
+    assert_eq!(
+        owner_rooms
+            .channel_read_marker(room_id, channel_id)
+            .unwrap(),
+        None,
+        "a created Space is never auto-caught-up"
+    );
+    assert_eq!(unread_count(), 20);
+
+    // The marker, here from an explicit read of the newest message. A
+    // synced device's first catch-up writes one through real sessions in
+    // `same_account_tests` and `pull_tests`.
+    owner_rooms
+        .mark_channel_read(room_id, channel_id, newest)
+        .unwrap();
+    let marker = owner_rooms
+        .channel_read_marker(room_id, channel_id)
+        .unwrap()
+        .expect("marking read writes a marker");
+    assert_eq!(unread_count(), 0);
+
+    // An equal digest leaves an existing marker where it is.
+    owner_rooms
+        .note_channel_caught_up_on_exchange(room_id, topic, true)
+        .unwrap();
+    assert_eq!(
+        owner_rooms
+            .channel_read_marker(room_id, channel_id)
+            .unwrap(),
+        Some(marker)
+    );
+
+    // A late arrival: created well before the marker's position, but stored
+    // only now, as gossip or a topic pull might deliver one after this
+    // device already read the channel.
+    let late = owner_rooms
+        .send_text(owner.device(), room_id, channel_id, "a late arrival", 2_005)
+        .unwrap();
+    assert!(
+        (2_005_u64, late.operation_id) < (marker.created_at_ms(), marker.operation_id()),
+        "the fixture's late create must sort before the marker"
+    );
+    assert_eq!(
+        unread_count(),
+        1,
+        "the late arrival counts once, though it sorts before the marker"
+    );
+
+    owner_rooms
+        .mark_channel_read(room_id, channel_id, marker.operation_id())
+        .unwrap();
+    assert_eq!(
+        unread_count(),
+        0,
+        "marking read clears the late arrival too"
+    );
 }

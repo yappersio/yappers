@@ -803,3 +803,283 @@ fn a_kicked_members_lane_is_refused_above_its_store_bound() {
         .collect();
     assert_eq!(refused_again, refusals, "{again:?}");
 }
+
+/// The member's writer-lane `OPENED` at `seq`, after `previous`, in its lane
+/// under `membership` in `channel_id`; `nonce` tells it from any other at
+/// that position. A chain of them is a branch a device forges beside its
+/// genuine chain.
+fn forged_opened_at(
+    member: &TestAccount,
+    room_id: RoomId,
+    channel_id: RoomChannelId,
+    membership: RoomOperationId,
+    seq: u64,
+    previous: Option<RoomOperationId>,
+    nonce: u8,
+) -> SignedRoomScopedOperation {
+    let device = member.device();
+    let writer = authoring::writer_scope(room_id, channel_id, member.account_id(), membership);
+    let segment = RoomScopedSegmentIdBody {
+        version: WireVersion::new(),
+        writer_lane: RoomScopedWriterLaneIdBody {
+            version: WireVersion::new(),
+            scope: writer,
+            device_id: device.device_id(),
+            device_generation: device.generation(),
+        },
+        segment_sequence: 1,
+        predecessor_segment_ids: BoundedVec::new(Vec::new()).expect("no predecessor"),
+        branch_nonce: [nonce; 32],
+    };
+    let action = RoomScopedWriterOpenedAction {
+        version: WireVersion::new(),
+        kind: RoomScopedWriterActionKind::OPENED,
+        next_segment: segment,
+    };
+    let manifest_id = member
+        .app
+        .scoped_rooms()
+        .local_account_authority(room_id)
+        .expect("the member's authority")
+        .current_manifest()
+        .manifest_id;
+    let id_body = RoomScopedOperationIdBody {
+        version: WireVersion::new(),
+        scope: writer,
+        author_account_id: member.account_id(),
+        author_device_id: device.device_id(),
+        author_device_generation: device.generation(),
+        author_manifest_id: manifest_id,
+        author_seq: seq,
+        previous_operation_id: previous,
+        causal_parents: BoundedVec::new(Vec::new()).expect("no parent"),
+        authority: authoring::writer_authority(room_id, channel_id, membership)
+            .expect("the lane's authority"),
+        created_at_ms: 1_150 + seq,
+        operation_kind: RoomOperationKind::WRITER_LANE_CONTROL,
+        operation_body: BoundedBytes::new(encode_canonical_body(&action).expect("encode"))
+            .expect("bound the body"),
+    };
+    let operation_id = derive_room_scoped_operation_id(&id_body).expect("derive the id");
+    device
+        .sign_room_scoped_operation(RoomScopedOperationUnsigned {
+            version: WireVersion::new(),
+            operation_id,
+            id_body,
+        })
+        .expect("sign the forged operation")
+}
+
+/// The S46d review's major 1 (ADR 0055 plan slice S46g, design section
+/// 3.2): a statement's cutoff keeps a position above a forked chain's store
+/// bound only on its tip's predecessor path. A kicked member's device forges
+/// a branch from its lane's first position. The reader stores the branch up
+/// to the store bound above the fork, without effect; stores the genuine
+/// chain past the bound, pulled in order while the statement's tip is not
+/// stored yet; and then refuses the forged operation at a position the
+/// genuine path holds, although the cutoff covers it.
+#[test]
+fn a_cutoff_keeps_a_forked_chain_only_on_its_tips_path() {
+    let owner = TestAccount::create("s46g-m1-owner");
+    let member = TestAccount::create("s46g-m1-member");
+    let third = TestAccount::create("s46g-m1-third");
+    let (room_id, channel_id) = room_with_member(&owner, &member, &[&third]);
+    for index in 0..7 {
+        send(&member, room_id, channel_id, "genuine", 1_100 + index);
+    }
+    import_lanes_of(&member, &owner, room_id, channel_id, member.account_id());
+    owner
+        .app
+        .scoped_rooms()
+        .kick_member(owner.device(), room_id, member.account_id(), 2_000)
+        .expect("the owner kicks the member");
+    let mut genuine = lane_operations_of(&member, room_id, channel_id, member.account_id());
+    genuine.sort_by_key(|operation| operation.unsigned.id_body.author_seq);
+    assert_eq!(genuine.len(), 8, "the lane's opening and seven messages");
+    third
+        .app
+        .scoped_room_runtime
+        .index_knobs()
+        .lower_store_bound(2);
+    import_governance(&owner, &third, room_id, channel_id);
+    import(&member, &third, room_id, genuine[..3].to_vec());
+
+    let incarnation = membership(&member, room_id, member.account_id());
+    let mut forged = Vec::new();
+    let mut previous = None;
+    for (seq, nonce) in (1..=4).zip(90_u8..) {
+        let operation = forged_opened_at(
+            &member,
+            room_id,
+            channel_id,
+            incarnation,
+            seq,
+            previous,
+            nonce,
+        );
+        previous = Some(operation.unsigned.operation_id);
+        forged.push(operation);
+    }
+    let equivocation = ContentStanding::NoEffect(ScopedRejectReason::Equivocation);
+    import(&member, &third, room_id, forged[..3].to_vec());
+    for operation in &forged[..3] {
+        assert_eq!(
+            standing(&third, operation.unsigned.operation_id),
+            equivocation
+        );
+    }
+
+    import(&member, &third, room_id, genuine[3..].to_vec());
+    for operation in &genuine {
+        assert_eq!(
+            standing(&third, operation.unsigned.operation_id),
+            ContentStanding::Effective
+        );
+    }
+
+    let off_path = forged[3].unsigned.operation_id;
+    let report = third
+        .app
+        .scoped_rooms()
+        .admit_batch(room_id, vec![forged[3].clone()], Vec::new())
+        .expect("admit the forged operation");
+    assert!(
+        report.rejected.iter().any(|rejection| {
+            rejection.operation_id == off_path
+                && rejection.reason == ScopedAdmissionRejectReason::RefusedAboveCut
+        }),
+        "{report:?}"
+    );
+    assert_eq!(
+        index::stored_standing(third.app.store(), off_path).expect("read the row"),
+        None
+    );
+    assert_index_rebuilds(&third, room_id, "after the refusal");
+}
+
+/// Review round 1, M2: a room whose meta row names any version but
+/// [`index::INDEX_VERSION`] -- simulating one from before this slice, or
+/// before some future version bump -- is rebuilt whole the next time a read
+/// asks for it ([`index::ensure_index_ready`]), and that rebuild reproduces
+/// exactly the core content rows the room's own live, incremental index
+/// already held.
+///
+/// The bug this guards is the review's own: without clearing the room's
+/// late-unread rows first and skipping them during the replay
+/// (`IndexBatch::note_late_arrival_if_needed`'s own `Judging::Rebuild`
+/// guard), `Rows::rebuilding`'s committed-blind reads make every listed
+/// create older than the marker look late all over again, so every channel
+/// with a marker showed 100 unread after any rebuild. The fix's own cost is
+/// documented here too: a rebuild cannot faithfully replay *when* a create
+/// arrived relative to the marker's own advancement in real time -- nothing
+/// durable records that history -- so a late-unread row genuinely earned
+/// before the rebuild does not survive it either; the badge simply resets
+/// to what the marker-bounded timeline scan alone shows, never inflated,
+/// never left stale.
+#[test]
+fn a_stale_meta_row_is_rebuilt_to_match_the_live_index() {
+    let owner = TestAccount::create("s46e-m2-owner");
+    let owner_rooms = owner.app.scoped_rooms();
+    let room_id = owner_rooms
+        .create_space(owner.device(), "Space", 1_000)
+        .expect("create space")
+        .room_id;
+    let channel_id = owner_rooms
+        .create_channel(owner.device(), room_id, "general", 1_010)
+        .expect("create channel");
+    owner_rooms
+        .ensure_writer_lane(owner.device(), room_id, channel_id, 1_020)
+        .expect("open the owner's lane");
+    let mut newest = None;
+    for index in 0..20_u64 {
+        let sent = owner_rooms
+            .send_text(
+                owner.device(),
+                room_id,
+                channel_id,
+                &format!("message {index}"),
+                2_000 + index * 10,
+            )
+            .expect("the owner sends");
+        newest = Some(sent.operation_id);
+    }
+    owner_rooms
+        .mark_channel_read(room_id, channel_id, newest.expect("twenty messages sent"))
+        .expect("mark the channel read");
+    owner_rooms
+        .send_text(owner.device(), room_id, channel_id, "a late arrival", 2_005)
+        .expect("the owner sends a late arrival");
+
+    let unread_count = || -> u32 {
+        owner_rooms
+            .channels(room_id)
+            .expect("list channels")
+            .into_iter()
+            .find(|summary| summary.channel_id == channel_id)
+            .expect("channel listed")
+            .unread_count
+    };
+    assert_eq!(unread_count(), 1, "one late arrival, before any rebuild");
+
+    let store = owner.app.store();
+    let before = index::index_rows(store).expect("read the live index");
+    assert!(!before.is_empty(), "the live index holds rows");
+
+    index::force_stale_for_test(store, room_id).expect("force the meta row stale");
+    index::ensure_index_ready(&owner.app, room_id).expect("rebuild the stale room");
+
+    let after = index::index_rows(store).expect("read the rebuilt index");
+    assert_eq!(
+        before, after,
+        "a rebuild must reproduce the live index's core content rows exactly"
+    );
+    assert_eq!(
+        unread_count(),
+        0,
+        "the rebuild resets late-unread bookkeeping rather than inflating it to the cap"
+    );
+
+    // Idempotent: already `Ready` at the current version, a second call
+    // costs one point read and changes nothing further.
+    index::ensure_index_ready(&owner.app, room_id).expect("a second call is a no-op");
+    assert_eq!(index::index_rows(store).expect("read again"), after);
+}
+
+/// ADR 0055 plan slice S46g (design section 6.1, the S46efg review's
+/// untested paths): content its chain's hold keeps back is not forwarded by
+/// gossip ([`index::gossip_forwards`]) -- it travels by anti-entropy alone
+/// -- until the hold clears; content with effect before the hold, and
+/// without effect after it, is forwarded.
+#[test]
+fn held_content_stays_off_gossip_until_its_hold_clears() {
+    let owner = TestAccount::create("s46g-held-owner");
+    let member = TestAccount::create("s46g-held-member");
+    let third = TestAccount::create("s46g-held-third");
+    let kicked = kicked_member(&owner, &member, &third, 2, 3);
+    let room_id = kicked.room_id;
+    let forwarded = || -> Vec<bool> {
+        kicked
+            .unseen
+            .iter()
+            .map(|operation_id| {
+                index::gossip_forwards(third.app.store(), *operation_id).expect("read the index")
+            })
+            .collect()
+    };
+    assert_eq!(forwarded(), vec![true; 3], "with effect, before the kick");
+
+    import_scope(&owner, &third, room_id, authoring::space_scope(room_id));
+    assert_eq!(
+        forwarded(),
+        vec![false; 3],
+        "held while the record is missing"
+    );
+
+    import_scope(
+        &owner,
+        &third,
+        room_id,
+        authoring::channel_scope(room_id, kicked.channel_id),
+    );
+    assert_eq!(forwarded(), vec![true; 3], "without effect once it arrived");
+}

@@ -43,6 +43,14 @@
 //! ([`crate::room_member_profile_card`]) and a request for the cards a peer
 //! holds. A decoded frame proves that its cards are well formed and belong
 //! to the topic, never that they are signed or from a member.
+//!
+//! ADR 0055 plan slice S46g (the S46 design's section 6.1) adds the streaming
+//! topic pull: a request for one window of a topic's operations above the
+//! requester's chain tips -- its authority part, its writer lanes, both, or
+//! the channel objects of named publications -- and the end of each window.
+//! A decoded request proves that its tips, window and ranges are well
+//! formed, never that the requester may read the topic or holds the chains
+//! it names.
 
 use std::fmt;
 
@@ -74,7 +82,8 @@ use crate::{
         ROOM_SCOPED_SESSION_OBJECT_CIPHERTEXT_BYTES, ROOM_SCOPED_SESSION_OBJECT_FETCH_IDS,
         ROOM_SCOPED_SESSION_OBJECTS_PER_BATCH, ROOM_SCOPED_SESSION_OPS_PUSH_OPERATIONS,
         ROOM_SCOPED_SESSION_PRESENCE_STATES, ROOM_SCOPED_SESSION_PROOF_BYTES,
-        ROOM_SCOPED_SESSION_REQUESTED_SCOPES, ROOM_SCOPED_SESSION_TRANSCRIPT_BYTES,
+        ROOM_SCOPED_SESSION_REQUESTED_SCOPES, ROOM_SCOPED_SESSION_TOPIC_PULL_TIPS,
+        ROOM_SCOPED_SESSION_TOPIC_PULL_WINDOW, ROOM_SCOPED_SESSION_TRANSCRIPT_BYTES,
         ROOM_SCOPED_SESSION_VOICE_STATES, ROOM_SCOPED_SESSION_WANT_OPERATIONS,
     },
     manifest_authority::ManifestAuthorityCommitment,
@@ -1089,6 +1098,137 @@ pub fn derive_room_scoped_heads_digest<'a>(
     RoomScopedHeadsDigest(*hasher.finalize().as_bytes())
 }
 
+/// ADR 0055 plan slice S46g: which part of a topic a
+/// [`RoomScopedFrameKind::TopicPull`] asks for. `AUTHORITY` is the topic's
+/// governance scope -- the Space's, or a channel's authority scope -- and
+/// `LANES` a channel's writer lanes; `ALL` is the authority part and then
+/// the lanes. `OBJECTS` asks for the channel objects of the publications its
+/// tips name, which the requester holds without them.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct RoomScopedTopicPullPart(u16);
+
+impl RoomScopedTopicPullPart {
+    pub const AUTHORITY: Self = Self(1);
+    pub const LANES: Self = Self(2);
+    pub const OBJECTS: Self = Self(3);
+    pub const ALL: Self = Self(4);
+
+    #[must_use]
+    pub const fn code(self) -> u16 {
+        self.0
+    }
+
+    pub const fn from_code(code: u16) -> Result<Self, RoomScopedSessionShapeError> {
+        match code {
+            1..=4 => Ok(Self(code)),
+            _ => Err(RoomScopedSessionShapeError::UnknownTopicPullPart),
+        }
+    }
+}
+
+impl Serialize for RoomScopedTopicPullPart {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_u16(self.0)
+    }
+}
+
+impl<'de> Deserialize<'de> for RoomScopedTopicPullPart {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        Self::from_code(u16::deserialize(deserializer)?).map_err(de::Error::custom)
+    }
+}
+
+/// ADR 0055 plan slice S46g: one position of one author chain a
+/// [`RoomScopedTopicPull`] names -- the chain (its scope's id, the author's
+/// device and that device's generation), a sequence and the operation there.
+/// For every part but `OBJECTS` it is the requester's tip of the chain, what
+/// the responder sends above; for `OBJECTS`, a publication whose object the
+/// requester lacks. Ordered by chain, then sequence, then operation.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+pub struct RoomScopedTopicPullTip {
+    pub chain: RoomScopeId,
+    pub device_id: DeviceId,
+    pub device_generation: u32,
+    pub seq: u64,
+    pub operation_id: RoomOperationId,
+}
+
+/// The tips one [`RoomScopedTopicPull`] names.
+pub type RoomScopedTopicPullTips =
+    BoundedVec<RoomScopedTopicPullTip, ROOM_SCOPED_SESSION_TOPIC_PULL_TIPS>;
+
+/// ADR 0055 plan slice S46g: what one [`RoomScopedFrameKind::TopicPull`]
+/// asks for, bundled so it fits the frame's four slots.
+///
+/// A fresh pull (`continuation` unset) names the requester's tips in pages,
+/// `tips_page` counting from zero and `last_tips_page` set on the last; the
+/// responder answers once the last page is in. A continuation asks for the
+/// next window of the pull the topic already has, and names no tips. At most
+/// `window` operations come back, 1 to
+/// [`ROOM_SCOPED_SESSION_TOPIC_PULL_WINDOW`]. `objects_from` is the earliest
+/// creation time whose channel objects the requester reads: none come with a
+/// publication created before it. An `OBJECTS` pull names its publications
+/// as tips, in one page, at most `window` of them, and the creation times
+/// `objects_from..objects_until` they lie in.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RoomScopedTopicPull {
+    pub topic: RoomScopeId,
+    pub part: RoomScopedTopicPullPart,
+    pub tips: RoomScopedTopicPullTips,
+    pub tips_page: u16,
+    pub last_tips_page: bool,
+    pub window: u16,
+    pub continuation: bool,
+    pub objects_from: Option<u64>,
+    pub objects_until: Option<u64>,
+}
+
+impl RoomScopedTopicPull {
+    pub fn validate_shape(&self) -> Result<(), RoomScopedSessionShapeError> {
+        validate_gossip_topic(&self.topic)?;
+        if self.window == 0 || usize::from(self.window) > ROOM_SCOPED_SESSION_TOPIC_PULL_WINDOW {
+            return Err(RoomScopedSessionShapeError::InvalidTopicPullWindow);
+        }
+        let tips = self.tips.as_slice();
+        if tips.iter().any(|tip| {
+            all_zero(tip.chain.as_bytes())
+                || all_zero(tip.device_id.as_bytes())
+                || all_zero(tip.operation_id.as_bytes())
+                || tip.seq == 0
+        }) || tips.windows(2).any(|pair| pair[0] >= pair[1])
+        {
+            return Err(RoomScopedSessionShapeError::InvalidTopicPullTips);
+        }
+        if self.continuation
+            && (!tips.is_empty()
+                || self.tips_page != 0
+                || !self.last_tips_page
+                || self.objects_from.is_some()
+                || self.objects_until.is_some()
+                || self.part == RoomScopedTopicPullPart::OBJECTS)
+        {
+            return Err(RoomScopedSessionShapeError::InvalidTopicPullContinuation);
+        }
+        if self.part == RoomScopedTopicPullPart::OBJECTS {
+            let ranged = matches!(
+                (self.objects_from, self.objects_until),
+                (Some(from), Some(until)) if from < until
+            );
+            if !ranged
+                || tips.is_empty()
+                || tips.len() > usize::from(self.window)
+                || self.tips_page != 0
+                || !self.last_tips_page
+            {
+                return Err(RoomScopedSessionShapeError::InvalidTopicPullObjectsRange);
+            }
+        } else if self.objects_until.is_some() {
+            return Err(RoomScopedSessionShapeError::InvalidTopicPullObjectsRange);
+        }
+        Ok(())
+    }
+}
+
 /// Closed session-frame tags. Unknown tags are rejected; Serde enum ordinals
 /// are never relied on -- the manual tagged-tuple encoding below matches the
 /// one `room_scoped_support_fetch`'s request/response kinds already use.
@@ -1327,6 +1467,19 @@ pub enum RoomScopedFrameKind {
     /// `topic` names, as a device missing some of them does.
     MemberProfilesRequest {
         topic: RoomScopeId,
+    },
+    /// ADR 0055 plan slice S46g (the S46 design's section 6.1): asks for one
+    /// window of the topic the pull names -- see [`RoomScopedTopicPull`].
+    /// The operations answering it travel in `OpsPush` frames, then one
+    /// `TopicPullEnd`. Nothing here shows that the requester may read the
+    /// topic or holds the chains it names.
+    TopicPull(RoomScopedTopicPull),
+    /// Ends one window of a `TopicPull` of `topic`: `sent` operations came
+    /// before it, and `complete` says that nothing of the pull remains.
+    TopicPullEnd {
+        topic: RoomScopeId,
+        sent: u16,
+        complete: bool,
     },
 }
 
@@ -1593,6 +1746,18 @@ impl RoomScopedFrameKind {
                 validate_member_profile_cards(topic, cards.as_slice())
             }
             Self::MemberProfilesRequest { topic } => validate_gossip_topic(topic),
+            Self::TopicPull(pull) => pull.validate_shape(),
+            Self::TopicPullEnd {
+                topic,
+                sent,
+                complete: _,
+            } => {
+                validate_gossip_topic(topic)?;
+                if usize::from(*sent) > ROOM_SCOPED_SESSION_TOPIC_PULL_WINDOW {
+                    return Err(RoomScopedSessionShapeError::InvalidTopicPullEnd);
+                }
+                Ok(())
+            }
         }
     }
 }
@@ -1872,6 +2037,24 @@ impl Serialize for RoomScopedFrameKind {
                 tuple.serialize_element(topic)?;
                 tuple.serialize_element(&())?;
                 tuple.serialize_element(&())?;
+                tuple.serialize_element(&())?;
+            }
+            Self::TopicPull(pull) => {
+                tuple.serialize_element(&33_u16)?;
+                tuple.serialize_element(pull)?;
+                tuple.serialize_element(&())?;
+                tuple.serialize_element(&())?;
+                tuple.serialize_element(&())?;
+            }
+            Self::TopicPullEnd {
+                topic,
+                sent,
+                complete,
+            } => {
+                tuple.serialize_element(&34_u16)?;
+                tuple.serialize_element(topic)?;
+                tuple.serialize_element(sent)?;
+                tuple.serialize_element(complete)?;
                 tuple.serialize_element(&())?;
             }
         }
@@ -2411,6 +2594,36 @@ impl<'de> Deserialize<'de> for RoomScopedFrameKind {
                         }
                         RoomScopedFrameKind::MemberProfilesRequest { topic }
                     }
+                    33 => {
+                        let pull = sequence
+                            .next_element()?
+                            .ok_or_else(|| de::Error::invalid_length(1, &self))?;
+                        for index in 2..=4 {
+                            sequence
+                                .next_element::<()>()?
+                                .ok_or_else(|| de::Error::invalid_length(index, &self))?;
+                        }
+                        RoomScopedFrameKind::TopicPull(pull)
+                    }
+                    34 => {
+                        let topic = sequence
+                            .next_element()?
+                            .ok_or_else(|| de::Error::invalid_length(1, &self))?;
+                        let sent = sequence
+                            .next_element()?
+                            .ok_or_else(|| de::Error::invalid_length(2, &self))?;
+                        let complete = sequence
+                            .next_element()?
+                            .ok_or_else(|| de::Error::invalid_length(3, &self))?;
+                        sequence
+                            .next_element::<()>()?
+                            .ok_or_else(|| de::Error::invalid_length(4, &self))?;
+                        RoomScopedFrameKind::TopicPullEnd {
+                            topic,
+                            sent,
+                            complete,
+                        }
+                    }
                     _ => return Err(de::Error::custom("unknown room scoped frame tag")),
                 };
                 Ok(value)
@@ -2635,6 +2848,18 @@ pub enum RoomScopedSessionShapeError {
     MemberProfileCardTopicMismatch,
     #[error("room scoped member profile cards must be strictly ascending by account")]
     InvalidMemberProfileCardOrder,
+    #[error("room scoped topic pull part code is unknown")]
+    UnknownTopicPullPart,
+    #[error("room scoped topic pull window must be 1 to 256 operations")]
+    InvalidTopicPullWindow,
+    #[error("room scoped topic pull tips must be nonzero and strictly ascending")]
+    InvalidTopicPullTips,
+    #[error("room scoped topic pull continuation names tips, ranges or objects")]
+    InvalidTopicPullContinuation,
+    #[error("room scoped topic pull objects range is missing, empty or misplaced")]
+    InvalidTopicPullObjectsRange,
+    #[error("room scoped topic pull end counts more operations than a window holds")]
+    InvalidTopicPullEnd,
     #[error(transparent)]
     SupportFetch(#[from] RoomScopedSupportFetchError),
 }

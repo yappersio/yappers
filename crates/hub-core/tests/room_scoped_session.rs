@@ -29,6 +29,8 @@ use hub_core::{
         ROOM_SCOPED_SESSION_OPS_ADMITTED_FRAME_BYTES, ROOM_SCOPED_SESSION_OPS_PUSH_OPERATIONS,
         ROOM_SCOPED_SESSION_PRESENCE_REQUEST_FRAME_BYTES,
         ROOM_SCOPED_SESSION_PRESENCE_STATE_FRAME_BYTES, ROOM_SCOPED_SESSION_PRESENCE_STATES,
+        ROOM_SCOPED_SESSION_TOPIC_PULL_END_FRAME_BYTES, ROOM_SCOPED_SESSION_TOPIC_PULL_FRAME_BYTES,
+        ROOM_SCOPED_SESSION_TOPIC_PULL_TIPS, ROOM_SCOPED_SESSION_TOPIC_PULL_WINDOW,
         ROOM_SCOPED_SESSION_TYPING_FRAME_BYTES, ROOM_SCOPED_SESSION_VOICE_STATE_FRAME_BYTES,
         ROOM_SCOPED_SESSION_VOICE_STATE_REQUEST_FRAME_BYTES, ROOM_SCOPED_SESSION_VOICE_STATES,
     },
@@ -1010,6 +1012,10 @@ fn frame_round_trips_every_tag() {
         RoomScopedFrameKind::JoinAlreadyMember,
         member_profiles_kind(),
         member_profiles_request_kind(),
+        topic_pull_kind(),
+        RoomScopedFrameKind::TopicPull(topic_pull_continuation()),
+        RoomScopedFrameKind::TopicPull(topic_pull_objects()),
+        topic_pull_end_kind(),
     ];
     for kind in kinds {
         let value = frame(kind);
@@ -1738,7 +1744,7 @@ fn gossip_frame_tags_are_nineteen_to_twenty_three() {
         // `version` is the first byte; the frame-kind tag is the next one.
         assert_eq!(encoded[1], tag);
         let mut unknown = encoded;
-        unknown[1] = 33;
+        unknown[1] = 35;
         assert!(decode_canonical_body::<RoomScopedFrame>(&unknown).is_err());
     }
 }
@@ -2051,7 +2057,7 @@ fn voice_frame_tags_are_twenty_four_and_twenty_five() {
         // `version` is the first byte; the frame-kind tag is the next one.
         assert_eq!(encoded[1], tag);
         let mut unknown = encoded;
-        unknown[1] = 33;
+        unknown[1] = 35;
         assert!(decode_canonical_body::<RoomScopedFrame>(&unknown).is_err());
     }
 }
@@ -2202,7 +2208,7 @@ fn ops_admitted_frame_tag_is_twenty_six() {
         value
     );
     let mut unknown = encoded;
-    unknown[1] = 33;
+    unknown[1] = 35;
     assert!(decode_canonical_body::<RoomScopedFrame>(&unknown).is_err());
 }
 
@@ -2309,7 +2315,7 @@ fn presence_and_typing_frame_tags_are_twenty_seven_to_twenty_nine() {
         // `version` is the first byte; the frame-kind tag is the next one.
         assert_eq!(encoded[1], tag);
         let mut unknown = encoded;
-        unknown[1] = 33;
+        unknown[1] = 35;
         assert!(decode_canonical_body::<RoomScopedFrame>(&unknown).is_err());
     }
 }
@@ -2334,7 +2340,7 @@ fn join_already_member_frame_is_tag_thirty_with_no_body() {
     trailing.push(0);
     assert!(decode_canonical_body::<RoomScopedFrame>(&trailing).is_err());
     let mut unknown = encoded;
-    unknown[1] = 33;
+    unknown[1] = 35;
     assert!(decode_canonical_body::<RoomScopedFrame>(&unknown).is_err());
 }
 
@@ -2577,7 +2583,7 @@ fn member_profile_frame_tags_are_thirty_one_and_thirty_two() {
         // `version` is the first byte; the frame-kind tag is the next one.
         assert_eq!(encoded[1], tag);
         let mut unknown = encoded;
-        unknown[1] = 33;
+        unknown[1] = 35;
         assert!(decode_canonical_body::<RoomScopedFrame>(&unknown).is_err());
     }
 
@@ -2700,4 +2706,323 @@ fn member_profile_frames_reject_zero_topics() {
             Err(RoomScopedSessionShapeError::InvalidGossipTopic)
         ));
     }
+}
+
+// ---------------------------------------------------------------------------
+// ADR 0055 plan slice S46g: topic pull frames.
+// ---------------------------------------------------------------------------
+
+/// A tip of the chain `[chain; 32]` of device `[0x0e; 32]`, generation 1,
+/// at `seq`, naming operation `[0x0f; 32]`.
+fn pull_tip(chain: u8, seq: u64) -> RoomScopedTopicPullTip {
+    RoomScopedTopicPullTip {
+        chain: RoomScopeId::from_bytes([chain; 32]),
+        device_id: DeviceId::from_bytes([0x0e; 32]),
+        device_generation: 1,
+        seq,
+        operation_id: RoomOperationId::from_bytes([0x0f; 32]),
+    }
+}
+
+fn pull_tips(tips: Vec<RoomScopedTopicPullTip>) -> RoomScopedTopicPullTips {
+    RoomScopedTopicPullTips::new(tips).unwrap()
+}
+
+/// The vector's pull: the channel topic's lanes above one tip, a full
+/// window, objects from the vector's creation time on.
+fn topic_pull() -> RoomScopedTopicPull {
+    RoomScopedTopicPull {
+        topic: channel_topic(),
+        part: RoomScopedTopicPullPart::LANES,
+        tips: pull_tips(vec![pull_tip(0x0d, 300)]),
+        tips_page: 0,
+        last_tips_page: true,
+        window: 256,
+        continuation: false,
+        objects_from: Some(1_790_000_000_000),
+        objects_until: None,
+    }
+}
+
+fn topic_pull_kind() -> RoomScopedFrameKind {
+    RoomScopedFrameKind::TopicPull(topic_pull())
+}
+
+/// The next window of a pull of the whole channel topic.
+fn topic_pull_continuation() -> RoomScopedTopicPull {
+    RoomScopedTopicPull {
+        part: RoomScopedTopicPullPart::ALL,
+        tips: pull_tips(Vec::new()),
+        continuation: true,
+        objects_from: None,
+        ..topic_pull()
+    }
+}
+
+/// The objects of two publications of one chain, created in `1_000..2_000`.
+fn topic_pull_objects() -> RoomScopedTopicPull {
+    RoomScopedTopicPull {
+        part: RoomScopedTopicPullPart::OBJECTS,
+        tips: pull_tips(vec![pull_tip(0x0d, 3), pull_tip(0x0d, 4)]),
+        window: 2,
+        objects_from: Some(1_000),
+        objects_until: Some(2_000),
+        ..topic_pull()
+    }
+}
+
+/// The vector's end: a full window sent, more to come.
+fn topic_pull_end_kind() -> RoomScopedFrameKind {
+    RoomScopedFrameKind::TopicPullEnd {
+        topic: channel_topic(),
+        sent: 256,
+        complete: false,
+    }
+}
+
+#[test]
+fn topic_pull_frames_match_independent_vectors() {
+    for (kind, name) in [
+        (topic_pull_kind(), "topic_pull.frame"),
+        (topic_pull_end_kind(), "topic_pull_end.frame"),
+    ] {
+        let value = frame(kind);
+        let encoded = encode_canonical_body(&value).unwrap();
+        assert_eq!(encoded, session_vector(name), "{name}");
+        assert_eq!(
+            decode_canonical_body::<RoomScopedFrame>(&encoded).unwrap(),
+            value
+        );
+    }
+}
+
+#[test]
+fn topic_pull_frame_tags_are_thirty_three_and_thirty_four() {
+    for (kind, tag) in [topic_pull_kind(), topic_pull_end_kind()]
+        .into_iter()
+        .zip(33_u8..)
+    {
+        let encoded = encode_canonical_body(&frame(kind)).unwrap();
+        // `version` is the first byte; the frame-kind tag is the next one.
+        assert_eq!(encoded[1], tag);
+        let mut unknown = encoded;
+        unknown[1] = 35;
+        assert!(decode_canonical_body::<RoomScopedFrame>(&unknown).is_err());
+    }
+
+    // The end carries nothing after its complete flag.
+    let mut trailing = session_vector("topic_pull_end.frame");
+    trailing.push(0);
+    assert!(decode_canonical_body::<RoomScopedFrame>(&trailing).is_err());
+}
+
+#[test]
+fn topic_pull_frames_meet_their_exact_bounds() {
+    // 512 tips with every varint at its widest, the widest page, window and
+    // creation time fill the pull frame exactly.
+    let maximal_tip = |index: u64| RoomScopedTopicPullTip {
+        device_generation: u32::MAX,
+        seq: u64::MAX - 1_000 + index,
+        ..pull_tip(0x0d, 1)
+    };
+    let count = u64::try_from(ROOM_SCOPED_SESSION_TOPIC_PULL_TIPS).unwrap();
+    let full: Vec<RoomScopedTopicPullTip> = (0..count).map(maximal_tip).collect();
+    let window = u16::try_from(ROOM_SCOPED_SESSION_TOPIC_PULL_WINDOW).unwrap();
+    let maximal = RoomScopedTopicPull {
+        tips: pull_tips(full.clone()),
+        tips_page: u16::MAX,
+        last_tips_page: false,
+        window,
+        objects_from: Some(u64::MAX),
+        ..topic_pull()
+    };
+    let encoded = encode_canonical_body(&frame(RoomScopedFrameKind::TopicPull(maximal))).unwrap();
+    assert_eq!(encoded.len(), ROOM_SCOPED_SESSION_TOPIC_PULL_FRAME_BYTES);
+    assert_eq!(ROOM_SCOPED_SESSION_TOPIC_PULL_FRAME_BYTES, 56_888);
+    let end = RoomScopedFrameKind::TopicPullEnd {
+        topic: channel_topic(),
+        sent: window,
+        complete: true,
+    };
+    assert_eq!(
+        encode_canonical_body(&frame(end)).unwrap().len(),
+        ROOM_SCOPED_SESSION_TOPIC_PULL_END_FRAME_BYTES
+    );
+    assert_eq!(ROOM_SCOPED_SESSION_TOPIC_PULL_END_FRAME_BYTES, 37);
+
+    // One tip more fails at construction.
+    let mut over = full;
+    over.push(maximal_tip(count));
+    assert!(RoomScopedTopicPullTips::new(over).is_err());
+}
+
+#[test]
+fn topic_pull_refuses_bad_windows_tips_and_ranges() {
+    let refusal = |pull: RoomScopedTopicPull| RoomScopedFrameKind::TopicPull(pull).validate_shape();
+
+    for window in [0_u16, 257] {
+        assert!(matches!(
+            refusal(RoomScopedTopicPull {
+                window,
+                ..topic_pull()
+            }),
+            Err(RoomScopedSessionShapeError::InvalidTopicPullWindow)
+        ));
+    }
+
+    // Tips out of order or repeated, or naming a zero chain, device,
+    // operation or sequence.
+    let zero_chain = RoomScopedTopicPullTip {
+        chain: RoomScopeId::from_bytes([0; 32]),
+        ..pull_tip(0x0d, 1)
+    };
+    let zero_device = RoomScopedTopicPullTip {
+        device_id: DeviceId::from_bytes([0; 32]),
+        ..pull_tip(0x0d, 1)
+    };
+    let zero_operation = RoomScopedTopicPullTip {
+        operation_id: RoomOperationId::from_bytes([0; 32]),
+        ..pull_tip(0x0d, 1)
+    };
+    for tips in [
+        vec![pull_tip(0x0d, 2), pull_tip(0x0d, 1)],
+        vec![pull_tip(0x0d, 1), pull_tip(0x0d, 1)],
+        vec![zero_chain],
+        vec![zero_device],
+        vec![zero_operation],
+        vec![pull_tip(0x0d, 0)],
+    ] {
+        assert!(matches!(
+            refusal(RoomScopedTopicPull {
+                tips: pull_tips(tips),
+                ..topic_pull()
+            }),
+            Err(RoomScopedSessionShapeError::InvalidTopicPullTips)
+        ));
+    }
+
+    // A continuation names no tips, pages or ranges, and never objects.
+    for pull in [
+        RoomScopedTopicPull {
+            tips: pull_tips(vec![pull_tip(0x0d, 1)]),
+            ..topic_pull_continuation()
+        },
+        RoomScopedTopicPull {
+            tips_page: 1,
+            ..topic_pull_continuation()
+        },
+        RoomScopedTopicPull {
+            last_tips_page: false,
+            ..topic_pull_continuation()
+        },
+        RoomScopedTopicPull {
+            objects_from: Some(1),
+            ..topic_pull_continuation()
+        },
+        RoomScopedTopicPull {
+            part: RoomScopedTopicPullPart::OBJECTS,
+            ..topic_pull_continuation()
+        },
+    ] {
+        assert!(matches!(
+            refusal(pull),
+            Err(RoomScopedSessionShapeError::InvalidTopicPullContinuation)
+        ));
+    }
+
+    // An objects pull names a nonempty range and, in one page, at most a
+    // window of publications; no other part names the range's end.
+    for pull in [
+        RoomScopedTopicPull {
+            objects_until: None,
+            ..topic_pull_objects()
+        },
+        RoomScopedTopicPull {
+            objects_from: None,
+            ..topic_pull_objects()
+        },
+        RoomScopedTopicPull {
+            objects_from: Some(2_000),
+            ..topic_pull_objects()
+        },
+        RoomScopedTopicPull {
+            window: 1,
+            ..topic_pull_objects()
+        },
+        RoomScopedTopicPull {
+            tips: pull_tips(Vec::new()),
+            ..topic_pull_objects()
+        },
+        RoomScopedTopicPull {
+            tips_page: 1,
+            ..topic_pull_objects()
+        },
+        RoomScopedTopicPull {
+            objects_until: Some(2_000),
+            ..topic_pull()
+        },
+    ] {
+        assert!(matches!(
+            refusal(pull),
+            Err(RoomScopedSessionShapeError::InvalidTopicPullObjectsRange)
+        ));
+    }
+
+    assert!(matches!(
+        refusal(RoomScopedTopicPull {
+            topic: RoomScopeId::from_bytes([0; 32]),
+            ..topic_pull()
+        }),
+        Err(RoomScopedSessionShapeError::InvalidGossipTopic)
+    ));
+}
+
+#[test]
+fn topic_pull_end_counts_at_most_one_window() {
+    let end = |topic: RoomScopeId, sent: u16| RoomScopedFrameKind::TopicPullEnd {
+        topic,
+        sent,
+        complete: true,
+    };
+    end(channel_topic(), 256).validate_shape().unwrap();
+    assert!(matches!(
+        end(channel_topic(), 257).validate_shape(),
+        Err(RoomScopedSessionShapeError::InvalidTopicPullEnd)
+    ));
+    assert!(matches!(
+        end(RoomScopeId::from_bytes([0; 32]), 1).validate_shape(),
+        Err(RoomScopedSessionShapeError::InvalidGossipTopic)
+    ));
+
+    // The same on decode: the vector's sent count, 256 as `80 02` after the
+    // topic, raised to 257.
+    let mut encoded = session_vector("topic_pull_end.frame");
+    assert_eq!(&encoded[34..36], &[0x80, 0x02]);
+    encoded[34] = 0x81;
+    assert!(decode_canonical_body::<RoomScopedFrame>(&encoded).is_err());
+}
+
+#[test]
+fn topic_pull_part_codes_are_closed() {
+    for (part, code) in [
+        (RoomScopedTopicPullPart::AUTHORITY, 1),
+        (RoomScopedTopicPullPart::LANES, 2),
+        (RoomScopedTopicPullPart::OBJECTS, 3),
+        (RoomScopedTopicPullPart::ALL, 4),
+    ] {
+        assert_eq!(part.code(), code);
+        assert_eq!(RoomScopedTopicPullPart::from_code(code).unwrap(), part);
+    }
+    for code in [0, 5] {
+        assert!(matches!(
+            RoomScopedTopicPullPart::from_code(code),
+            Err(RoomScopedSessionShapeError::UnknownTopicPullPart)
+        ));
+    }
+
+    // On the wire: the vector's part byte, right after the topic, set to 5.
+    let mut encoded = session_vector("topic_pull.frame");
+    assert_eq!(encoded[34], 2);
+    encoded[34] = 5;
+    assert!(decode_canonical_body::<RoomScopedFrame>(&encoded).is_err());
 }

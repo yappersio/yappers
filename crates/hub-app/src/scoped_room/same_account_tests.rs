@@ -27,6 +27,7 @@ use hub_core::{
     channel_publication::decode_scoped_channel_publication,
     ids::{
         AccountId, DeviceId, IrohEndpointId, ManifestId, RoomChannelId, RoomId, RoomOperationId,
+        RoomScopeId,
     },
     limits::ROOM_CHANNEL_KEY_EPOCH_SEALED_GRANTS,
     room_operation::RoomOperationKind,
@@ -36,7 +37,7 @@ use hub_core::{
         decode_room_scoped_control_action,
     },
     room_scoped_operation::{SignedRoomScopedOperation, derive_room_scoped_operation_id},
-    room_scoped_session::ROOM_SCOPED_SESSION_ALPN,
+    room_scoped_session::{ROOM_SCOPED_SESSION_ALPN, RoomScopedTopicPullPart},
 };
 use hub_crypto::{
     AccountMnemonic, DeviceKeyBundle, OsEntropy, RootVaultSession, VaultPassword, VaultRecordKind,
@@ -2457,4 +2458,84 @@ async fn a_loss_waits_on_no_channel_only_its_own_account_reads() {
     }
     assert!(shows_text(&first, room_id, channel_id, "a shared note"));
     assert!(shows_text(&first, room_id, private, "a private note"));
+}
+
+/// Pulls `topic` whole as `device` from `peer`, a device of another
+/// account, as a session would (ADR 0055 plan slice S46g): the pull starts
+/// with two windows in flight, and both end, the last complete.
+fn pull_topic_whole(device: &Device, peer: &Device, room_id: RoomId, topic: RoomScopeId) {
+    let (queue, _frames) = super::sync::WriterQueue::new_for_test();
+    let mut probe = super::sync::PullProbe::default();
+    probe.want(topic, RoomScopedTopicPullPart::ALL);
+    probe
+        .advance(&device.app, room_id, &queue)
+        .expect("start the pull");
+    assert_eq!(probe.running().get(&topic), Some(&2), "two windows");
+    for (sent, complete) in [(1, true), (0, true)] {
+        probe.end(
+            &device.app,
+            room_id,
+            peer.account_id(),
+            &device.device,
+            topic,
+            sent,
+            complete,
+        );
+    }
+    assert!(probe.running().is_empty(), "the pull ended");
+}
+
+/// ADR 0055 plan slice S46g (the S46efg review's B1): a topic pull that
+/// ends complete leaves a device caught up only when nothing of the topic
+/// waits in its pending buffer. A member account's device, whose sibling it
+/// revoked, pulls the Space topic whole from the owner while a third
+/// account's acceptance waits there on an authority no session relayed to
+/// it yet: it notes no catch-up and states no loss. Once that authority
+/// arrived and the acceptance was admitted, the next complete pull does
+/// both.
+#[tokio::test(start_paused = true)]
+async fn a_pull_ending_complete_with_operations_pending_notes_no_catch_up_and_states_no_loss() {
+    let seed = fresh_seed();
+    let owner = Device::create("s46g-b1-owner").await;
+    let a = Device::import("s46g-b1-a", &seed).await;
+    let d = Device::import("s46g-b1-d", &seed).await;
+    let third = Device::create("s46g-b1-third").await;
+    let base = test_now_ms() - 60_000;
+    let (room_id, channel_id, _) = member_account_with_a_writing_sibling(&owner, &a, &d, base);
+    revoke(&a, &d);
+    // The third account holds every Space member's authority before it
+    // joins, so its store admits the Space's history and its acceptance;
+    // `a` alone is left without the third account's.
+    register(&owner, &third, room_id);
+    register(&third, &owner, room_id);
+    register(&third, &a, room_id);
+    admit(&owner, &third, room_id, base + 3_000);
+    import_scope(&owner, &a, room_id, authoring::space_scope(room_id));
+    assert!(
+        !a.app.scoped_room_runtime.peek_pending(room_id).is_empty(),
+        "the third account's acceptance waits on its authority"
+    );
+
+    let runtime = &a.app.scoped_room_runtime;
+    let space = derive_room_scope_id(&authoring::space_scope(room_id)).expect("the Space topic");
+    let channel =
+        derive_room_scope_id(&authoring::channel_scope(room_id, channel_id)).expect("the topic");
+    runtime.note_digest_exchange(room_id, channel, true);
+    let lost = || {
+        space_state(&a, room_id).device_lost(a.account_id(), d.device_id(), d.device.generation())
+    };
+
+    pull_topic_whole(&a, &owner, room_id, space);
+    assert!(!runtime.caught_up(room_id, space), "no catch-up noted");
+    assert!(!lost(), "no loss stated");
+
+    register(&a, &third, room_id);
+    import_scope(&owner, &a, room_id, authoring::space_scope(room_id));
+    assert!(
+        runtime.peek_pending(room_id).is_empty(),
+        "the acceptance was admitted"
+    );
+    pull_topic_whole(&a, &owner, room_id, space);
+    assert!(runtime.caught_up(room_id, space), "the catch-up is noted");
+    assert!(lost(), "the loss is stated");
 }

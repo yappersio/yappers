@@ -286,6 +286,7 @@ use super::{
     EstablishedScopedSession, ScopedAttachmentPermitGrant, ScopedAttachmentPermitRequestError,
     ScopedInviteTicket, ScopedJoinError, ScopedRoomError, ScopedSessionError,
     ScopedSessionVisibility, ScopedSyncHandle, ScopedSyncingState, authoring,
+    derived::ScopedDecryptWorkers,
     establish_and_join_scoped_session,
     join::{
         ScopedJoinLinkAnswer, ScopedJoinLinkRequesterOutcome, establish_and_answer_join_link,
@@ -331,8 +332,9 @@ const SCOPED_SESSION_ESTABLISH_DEADLINE: Duration = Duration::from_secs(20);
 /// Space that still needs sync before it counts as no progress and ends
 /// ([`stop_unproductive_sibling_sessions`]); a sibling session that lived
 /// this long starts its pair's retry clock afresh when it ends. Two
-/// anti-entropy rounds: a sibling holding what the Space needs sends it on
-/// its opening heads round.
+/// anti-entropy rounds: a sibling holding what the Space needs shows it in
+/// its opening round, and the topic pull that follows brings it (ADR 0055
+/// plan slice S46g).
 const SIBLING_SYNC_GRACE: Duration = Duration::from_secs(60);
 /// ADR 0055 plan slice S37f: after how many failed dials, since one last
 /// connected, a Space that needs sync shows no peer reachable
@@ -1611,6 +1613,10 @@ async fn run(
     // or dials a session in, started by the reconcile pass below before the
     // room's first session admits anything (see `super::sweep`).
     let mut sweeps = ScopedSweeps::new(cancel.clone());
+    // ADR 0055 plan slice S46f: one decrypt worker per room the sweeps
+    // watch, deriving reactions and attachment references in the background
+    // with this runtime's device (see `super::derived`).
+    let mut decrypt_workers = ScopedDecryptWorkers::new(cancel.clone());
     // ADR 0055 plan slice S34f: the introductions this account's use cases
     // queue, taken by every reconcile pass while this loop runs.
     let introductions = app.scoped_room_runtime.introductions();
@@ -1777,12 +1783,16 @@ async fn run(
             refresh_session_slots(&sessions, &in_flight, &session_slots);
             // ADR 0055 plan slice S37c: nothing is swept in a hidden Space.
             sweeps.unwatch(plan.hidden.iter().copied());
+            decrypt_workers.unwatch(plan.hidden.iter().copied());
             let rooms = sessions
                 .keys()
                 .map(|slot| slot.0)
                 .chain(in_flight.values().map(|key| key.0));
-            let watched = rooms.filter(|room_id| !plan.hidden.contains(room_id));
-            sweeps.watch(&app, &device, watched);
+            let watched: Vec<RoomId> = rooms
+                .filter(|room_id| !plan.hidden.contains(room_id))
+                .collect();
+            sweeps.watch(&app, &device, watched.iter().copied());
+            decrypt_workers.watch(&app, &device, watched);
             bootstrapping = plan.bootstrapping;
             bootstrap_failures.retain(|room_id, _| bootstrapping.contains(room_id));
             report_bootstraps(
@@ -2265,6 +2275,7 @@ async fn run(
     inbound_accepts.shutdown().await;
     permit_request_tasks.shutdown().await;
     sweeps.shutdown().await;
+    decrypt_workers.shutdown().await;
     let _ = accept_loop_task.await;
     // Plan slice S44e: every session ended; each Space's presence and
     // typing task ends with its books until the next start.

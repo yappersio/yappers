@@ -2571,12 +2571,12 @@ async fn attachment_permit_refuses_after_message_deleted() {
     let _ = owner_handle.stop().await;
 }
 
-/// ADR 0055 plan slice S42c's fix: a permit folds only its origin's channel,
-/// found by point reads, so a room whose channels together pass the
-/// reducer's operation ceiling still grants one, and a channel that passes
-/// it alone is refused as unprovable rather than failing the session.
+/// ADR 0055 plan slice S46f: a permit reads its origin's content row and
+/// this device's attachment references, never a fold of any channel's
+/// content, so a channel whose content passes the reducer's operation
+/// ceiling still grants one: only each channel's governance folds.
 #[tokio::test(start_paused = true)]
-async fn attachment_permit_folds_only_the_origins_channel() {
+async fn attachment_permit_folds_no_channel_content() {
     let owner = TestAccount::create("s42c-permit-owner").await;
     let member = TestAccount::create("s42c-permit-member").await;
     let (room_id, channel_id) = setup_pending_channel(&owner, &member, 1_000);
@@ -2619,15 +2619,22 @@ async fn attachment_permit_folds_only_the_origins_channel() {
     let known = store
         .room_scoped_known_scopes(room_id)
         .expect("known scopes");
+    let space = authoring::space_scope(room_id);
+    let ceiling = [channel_id, busy]
+        .into_iter()
+        .map(|channel| fold_size(&[space, authoring::channel_scope(room_id, channel)]))
+        .max()
+        .expect("two channels");
     let content = authoring::channel_content_scopes(&known, room_id, channel_id);
-    let ceiling = fold_size(content.as_slice());
     assert!(
-        fold_size(known.as_slice()) > ceiling,
-        "the room as a whole passes it"
+        fold_size(content.as_slice()) > ceiling,
+        "the origin's channel's content passes it"
     );
-    let cache = owner.app.scoped_room_runtime.reduced_states();
-
-    cache.lower_operation_ceiling(ceiling);
+    owner
+        .app
+        .scoped_room_runtime
+        .reduced_states()
+        .lower_operation_ceiling(ceiling);
     let outcome = rooms
         .resolve_scoped_attachment_permit(
             room_id,
@@ -2645,20 +2652,6 @@ async fn attachment_permit_folds_only_the_origins_channel() {
             } if granted == channel_id
         ),
         "{outcome:?}"
-    );
-
-    cache.lower_operation_ceiling(ceiling - 1);
-    let outcome = rooms
-        .resolve_scoped_attachment_permit(
-            room_id,
-            member.account_id(),
-            origin_operation_id,
-            Some(owner.device()),
-        )
-        .expect("a channel past the ceiling is refused, not failed");
-    assert_eq!(
-        outcome,
-        ScopedAttachmentPermitOutcome::Refused(RoomScopedAttachmentPermitRefusal::NOT_LIVE)
     );
 }
 

@@ -39,7 +39,7 @@ use hub_core::{
     wire::WireVersion,
 };
 use hub_crypto::DeviceKeyBundle;
-use hub_room::{ScopedRejectReason, ScopedSpaceReduction, ScopedSpaceState};
+use hub_room::{ScopedRejectReason, ScopedSpaceState};
 use hub_store::{RoomScopedAuthorChain, Store};
 
 use super::{ScopedChannelNeighbors, ScopedRoomError, reduced_state_cache, require_admit};
@@ -580,7 +580,9 @@ pub(super) fn causal_parents_excluding(
 /// `writer_scope` alone. [`fetch_channel_content_state`] (the fold behind
 /// every message read) and `super::sync`'s visibility filter both need
 /// exactly this set; the filter reads the registry once for every channel
-/// ([`channel_writer_scopes_in`]).
+/// ([`channel_writer_scopes_in`]). Reads go through the content index since
+/// plan slice S46e, so only tests still collect the set on its own.
+#[cfg(test)]
 pub(super) fn channel_writer_scopes(
     app: &HubApp,
     room_id: RoomId,
@@ -606,6 +608,7 @@ pub(super) fn channel_writer_scopes_in(
 /// The scopes of `channel_id`'s content fold out of `known`, a room's
 /// registry of known scopes the caller already read: its Space and channel
 /// scopes plus every writer lane of it ([`channel_writer_scopes_in`]).
+#[cfg(test)]
 pub(super) fn channel_content_scopes(
     known: &[RoomScopeIdBody],
     room_id: RoomId,
@@ -623,19 +626,21 @@ pub(super) fn channel_content_scopes(
 /// denial's channel record for its lane arrives) or never shows (admitted
 /// without effect), and it folds every edit, tombstone and reaction of it.
 ///
-/// Reads and the reaction and attachment paths fold it; a writer-lane
-/// operation itself is judged by its lane position in the content index
-/// (ADR 0055 plan slice S46d, `super::index`), authored here or admitted
-/// from a peer, never by this fold.
+/// Since plan slices S46e and S46f nothing in production folds it: reads,
+/// reactions and attachments go through the content index (`super::index`),
+/// and a writer-lane operation is judged by its lane position there. Tests
+/// keep it as the oracle the index is compared against, until plan slice
+/// S46h removes it with the fold ceiling.
 ///
 /// Returned as the reduction itself, whose operation count is what
 /// `hub_room::MAX_SCOPED_SPACE_OPERATIONS` bounds (see
 /// [`super::reduced_state_cache::ReducedStateCache::operation_ceiling`]).
+#[cfg(test)]
 pub(super) fn fetch_channel_content(
     app: &HubApp,
     room_id: RoomId,
     channel_id: RoomChannelId,
-) -> Result<Arc<ScopedSpaceReduction>, ScopedRoomError> {
+) -> Result<Arc<hub_room::ScopedSpaceReduction>, ScopedRoomError> {
     let store = app.store();
     let known = store.room_scoped_known_scopes(room_id)?;
     let scopes = channel_content_scopes(&known, room_id, channel_id);
@@ -648,6 +653,7 @@ pub(super) fn fetch_channel_content(
 }
 
 /// The state of [`fetch_channel_content`].
+#[cfg(test)]
 pub(super) fn fetch_channel_content_state(
     app: &HubApp,
     room_id: RoomId,

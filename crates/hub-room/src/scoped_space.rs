@@ -1510,9 +1510,22 @@ impl ScopedSpaceState {
         &self,
         channel_id: RoomChannelId,
     ) -> BTreeSet<(RoomOperationId, AccountId)> {
+        self.unrecorded_losses_among(channel_id, &self.channel_content_lanes(channel_id))
+    }
+
+    /// [`Self::unrecorded_losses`] with `content_lanes` -- every (account,
+    /// membership incarnation) holding content in the channel's writer lanes
+    /// -- given by the caller rather than read from the content this state
+    /// folds: a state of the channel's governance alone judges its losses
+    /// against the lanes a content index lists (ADR 0055 plan slice S46f).
+    #[must_use]
+    pub fn unrecorded_losses_among(
+        &self,
+        channel_id: RoomChannelId,
+        content_lanes: &BTreeSet<(AccountId, RoomOperationId)>,
+    ) -> BTreeSet<(RoomOperationId, AccountId)> {
         let mut unrecorded = BTreeSet::new();
         let mut channel_authors: Option<BTreeSet<AccountId>> = None;
-        let mut content_lanes: Option<BTreeSet<(AccountId, RoomOperationId)>> = None;
         for (account_id, losses) in &self.loss_index().accounts {
             let granted_lanes: BTreeSet<RoomOperationId> = self
                 .channel_access_grants
@@ -1544,10 +1557,9 @@ impl ScopedSpaceState {
                 if taken.is_empty() {
                     continue;
                 }
-                let lanes =
-                    content_lanes.get_or_insert_with(|| self.channel_content_lanes(channel_id));
                 let cuts_lane = taken.iter().any(|founding| {
-                    granted_lanes.contains(founding) || lanes.contains(&(*account_id, *founding))
+                    granted_lanes.contains(founding)
+                        || content_lanes.contains(&(*account_id, *founding))
                 });
                 if !cuts_lane {
                     let authors = channel_authors

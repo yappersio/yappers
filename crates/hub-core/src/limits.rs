@@ -816,6 +816,49 @@ const _: () = assert!(
     "every member profile frame must fit the scoped session frame budget"
 );
 
+/// ADR 0055 plan slice S46g (the S46 design's section 6.1): a `TopicPull`
+/// asks for at most this many operations in one window, the size of a
+/// room's pending buffer, so a window none of whose operations can be
+/// admitted yet still fits it.
+pub const ROOM_SCOPED_SESSION_TOPIC_PULL_WINDOW: usize = 256;
+/// One `TopicPull` names at most this many chain tips (one page of them).
+pub const ROOM_SCOPED_SESSION_TOPIC_PULL_TIPS: usize = 512;
+const _: () = assert!(
+    ROOM_SCOPED_SESSION_TOPIC_PULL_TIPS >= 1 << 7 && ROOM_SCOPED_SESSION_TOPIC_PULL_TIPS < 1 << 14,
+    "a full tip list's length prefix must be exactly a two-byte Postcard varint"
+);
+/// Exact maximum canonical `RoomScopedTopicPullTip`: 32-byte chain scope id +
+/// 32-byte device id + five-byte generation + ten-byte sequence + 32-byte
+/// operation id = 111.
+pub const ROOM_SCOPED_SESSION_TOPIC_PULL_TIP_BYTES: usize = 32 + 32 + 5 + 10 + 32;
+/// Exact maximum canonical `TopicPull` frame: V1 byte + tag byte + 32-byte
+/// topic + part byte + two-byte length prefix and 512 maximal tips +
+/// three-byte tips page + last-page flag byte + two-byte window +
+/// continuation flag byte + an optional ten-byte `objects_from` + the absent
+/// `objects_until`'s byte, which only an `OBJECTS` pull of at most 256 tips
+/// carries = 1 + 1 + 32 + 1 + 2 + 512 * 111 + 3 + 1 + 2 + 1 + 11 + 1 =
+/// 56,888.
+pub const ROOM_SCOPED_SESSION_TOPIC_PULL_FRAME_BYTES: usize = 1
+    + 1
+    + 32
+    + 1
+    + 2
+    + ROOM_SCOPED_SESSION_TOPIC_PULL_TIPS * ROOM_SCOPED_SESSION_TOPIC_PULL_TIP_BYTES
+    + 3
+    + 1
+    + 2
+    + 1
+    + 11
+    + 1;
+/// Exact maximum canonical `TopicPullEnd` frame: V1 byte + tag byte +
+/// 32-byte topic + two-byte sent count + complete flag byte = 37.
+pub const ROOM_SCOPED_SESSION_TOPIC_PULL_END_FRAME_BYTES: usize = 1 + 1 + 32 + 2 + 1;
+const _: () = assert!(
+    ROOM_SCOPED_SESSION_TOPIC_PULL_FRAME_BYTES <= ROOM_SCOPED_SESSION_FRAME_BYTES
+        && ROOM_SCOPED_SESSION_TOPIC_PULL_END_FRAME_BYTES <= ROOM_SCOPED_SESSION_FRAME_BYTES,
+    "every topic pull frame must fit the scoped session frame budget"
+);
+
 /// Plan milestone M12 (ADR 0055 owner decisions 19 and 48): exact maximum
 /// canonical `VoiceLinkHello`: V1 byte + 32-byte room, channel, account and
 /// device ids + five-byte device generation + 32-byte manifest id + 32-byte

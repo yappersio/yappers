@@ -17,3 +17,8 @@ heads_digest.digest=efe614b83b8493b837e858002d0daf712c5f56631b8b0b356fafc409dd3b
 heads_digest.frame=01175d6104e514135619638ea549ec82fc3933d4b133cfbd9c236bdaab8d962f0004efe614b83b8493b837e858002d0daf712c5f56631b8b0b356fafc409dd3b1de401
 # Plan slice S37f: JoinAlreadyMember (tag 30) carries no body; its four slots are empty units.
 join_already_member.frame=011e
+# ADR 0055 plan slice S46g: TopicPull (tag 33) on the channel topic, part LANES, one tip (chain 0x0d.., device
+# 0x0e.., generation 1, seq 300, operation 0x0f..), page 0 and last, window 256, no continuation, objects_from
+# 1790000000000, no objects_until; TopicPullEnd (tag 34) on the channel topic, sent 256, not complete.
+topic_pull.frame=01215d6104e514135619638ea549ec82fc3933d4b133cfbd9c236bdaab8d962f000402010d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e01ac020f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f00018002000180d8c1a28c3400
+topic_pull_end.frame=01225d6104e514135619638ea549ec82fc3933d4b133cfbd9c236bdaab8d962f0004800200

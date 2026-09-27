@@ -28,7 +28,7 @@ use hub_core::{
     wire::WireVersion,
 };
 use hub_crypto::{DeviceKeyBundle, OsEntropy, RootVaultSession, VaultPassword, VaultRecordKind};
-use hub_room::{ScopedRejectReason, ScopedSpaceError};
+use hub_room::ScopedRejectReason;
 use hub_store::{LocalIdentity, RoomScopedAdmissionObject, RoomScopedMailboxIntake, VaultKey};
 use hub_viewbase::{ExternalContactEvidenceCatalog, ManifestCatalog, validate_complete_governance};
 
@@ -39,7 +39,7 @@ use crate::{
 
 use super::{
     ScopedImportReport, ScopedMessageContent, ScopedMessagePageRequest, ScopedMessageView,
-    ScopedProjectionError, ScopedReactionSummary, ScopedRoomError, authoring, reduced_state_cache,
+    ScopedReactionSummary, ScopedRoomError, authoring, reduced_state_cache,
 };
 
 const THUMBS_UP: &str = "\u{1f44d}";
@@ -799,96 +799,6 @@ fn content_past_the_fold_ceiling_is_admitted_whole_and_leaves_the_intake() {
     assert!(report.pending.is_empty(), "{report:?}");
     assert!(report.rejected.is_empty(), "{report:?}");
     assert!(staged_ids(&importer, room_id).is_empty());
-}
-
-/// A channel whose content passes the ceiling leaves the channel list, and
-/// its own reads fail, while the Space list and every other channel stay.
-#[test]
-fn a_channel_past_the_fold_ceiling_leaves_the_channel_list_alone() {
-    let owner = TestAccount::create("s42c-fix-list-owner");
-    let (room_id, first, second) = two_channels(&owner, 6, 1);
-    let governance = [
-        authoring::space_scope(room_id),
-        authoring::channel_scope(room_id, first),
-        authoring::channel_scope(room_id, second),
-    ];
-    let ceiling = fold_size(&owner, room_id, &governance).max(fold_size(
-        &owner,
-        room_id,
-        &content_scopes(&owner, room_id, second),
-    ));
-    assert!(fold_size(&owner, room_id, &content_scopes(&owner, room_id, first)) > ceiling);
-    owner
-        .app
-        .scoped_room_runtime
-        .reduced_states()
-        .lower_operation_ceiling(ceiling);
-
-    let rooms = owner.app.scoped_rooms();
-    let listed: Vec<RoomChannelId> = rooms
-        .channels(room_id)
-        .expect("list the channels")
-        .into_iter()
-        .map(|channel| channel.channel_id)
-        .collect();
-    assert_eq!(listed, vec![second]);
-    assert_eq!(rooms.list_spaces().expect("list the Spaces").len(), 1);
-    let page = ScopedMessagePageRequest {
-        before: None,
-        limit: 10,
-    };
-    assert!(matches!(
-        rooms.messages(owner.device(), room_id, first, page),
-        Err(ScopedProjectionError::Room(ScopedRoomError::ScopedSpace(
-            ScopedSpaceError::OperationLimit { .. }
-        )))
-    ));
-}
-
-/// A reaction is refused once the channel's content fold holds more than
-/// four fifths of the ceiling, before anything is written, and taken again
-/// below it.
-#[test]
-fn a_reaction_is_refused_near_the_fold_ceiling() {
-    let owner = TestAccount::create("s42c-fix-full-owner");
-    let rooms = owner.app.scoped_rooms();
-    let room_id = rooms
-        .create_space(owner.device(), "Space", 1_000)
-        .expect("create space")
-        .room_id;
-    let channel_id = rooms
-        .create_channel(owner.device(), room_id, "general", 1_010)
-        .expect("create channel");
-    let message = send(&owner, room_id, channel_id, "popular", 1_020);
-    let held = fold_size(
-        &owner,
-        room_id,
-        &content_scopes(&owner, room_id, channel_id),
-    );
-    let written = lane_operations(&owner, room_id, channel_id).len();
-    let cache = owner.app.scoped_room_runtime.reduced_states();
-
-    cache.lower_operation_ceiling(held);
-    assert!(matches!(
-        rooms.set_reaction(
-            owner.device(),
-            room_id,
-            channel_id,
-            message.message_id,
-            THUMBS_UP,
-            true,
-            1_100,
-        ),
-        Err(ScopedRoomError::ChannelHistoryFull { channel_id: full, .. }) if full == channel_id
-    ));
-    assert_eq!(lane_operations(&owner, room_id, channel_id).len(), written);
-
-    cache.lower_operation_ceiling(held * 2);
-    react(&owner, message, 1_110);
-    assert_eq!(
-        lane_operations(&owner, room_id, channel_id).len(),
-        written + 1
-    );
 }
 
 /// A read overlapping an admission of the same channel is served by the

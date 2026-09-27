@@ -1857,6 +1857,7 @@ async fn idle_twenty_member_space_sends_only_digests_in_its_rounds() {
         digest_requests: 0,
         ops_admitted: 0,
         presence: written.presence,
+        pulls: 0,
     };
     assert_eq!(
         written, expected,

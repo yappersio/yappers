@@ -130,6 +130,18 @@
 //! on a topic its sender may not read is dropped silently; so is every
 //! gossip frame but a push from a peer out of the topics for being slow.
 //!
+//! ## Held content and channel objects (ADR 0055 plan slice S46g)
+//!
+//! The core takes every operation this device newly stores that it shows or
+//! that has no effect; writer-lane content its index holds back -- on an
+//! epoch not announced yet, or at a position its chain's profile holds --
+//! travels by anti-entropy alone (the S46 design's section 6.1). What
+//! admission refuses is never stored, so never pushed. A push carries an
+//! operation's channel object only to a peer that reads its publication:
+//! a reader whose history of the channel starts at a grant anchor is never
+//! sent the object of a publication created before it
+//! (`super::objects::ObjectEntitlement`).
+//!
 //! ## Slow peers
 //!
 //! A peer whose control frames keep being dropped -- none enqueued since the
@@ -178,6 +190,7 @@ use crate::HubApp;
 use super::{
     ScopedRoomError,
     admission::ScopedAdmissionReport,
+    index, objects,
     registry::{ScopedAdmissionPath, ScopedLiveAdmission},
     sync::{self, ScopedSyncError, WeakWriterQueue, WriterQueue},
 };
@@ -1482,6 +1495,7 @@ impl GossipDriver {
                         .is_some()
             })
         };
+        let app = self.app.upgrade();
         let mut in_hand = InHand::new();
         for live in admission.operations {
             let id = live.operation.unsigned.operation_id;
@@ -1490,6 +1504,11 @@ impl GossipDriver {
             let Ok(Some(topic)) = derive_room_scoped_gossip_topic(&scope) else {
                 continue;
             };
+            // ADR 0055 plan slice S46g (design section 6.1): content its
+            // index holds back travels by anti-entropy alone.
+            if !forwards(app.as_deref(), self.room_id, id) {
+                continue;
+            }
             let fed = match live.path {
                 ScopedAdmissionPath::Broadcast => self.core.broadcast(topic, id, now),
                 ScopedAdmissionPath::Pushed { from, round } => {
@@ -2027,6 +2046,9 @@ impl GossipDriver {
         };
         let store = app.store();
         let scopes = self.readable_scopes(peer, topic);
+        // ADR 0055 plan slice S46g (O3): a channel object goes only to a
+        // peer that reads its publication.
+        let mut entitlement = objects::ObjectEntitlement::new(peer);
         let mut frames = Vec::new();
         let mut frame = PushFrame::default();
         for entry in entries {
@@ -2037,7 +2059,12 @@ impl GossipDriver {
                     None => continue,
                 },
             };
-            let Ok(object) = sync::resolve_object_for_operation(store, &operation) else {
+            let object = match entitlement.sends(&app, self.room_id, &operation) {
+                Ok(true) => sync::resolve_object_for_operation(store, &operation),
+                Ok(false) => Ok(None),
+                Err(error) => Err(error.into()),
+            };
+            let Ok(object) = object else {
                 continue;
             };
             if frame.is_full(object.is_some()) {
@@ -2334,6 +2361,25 @@ fn stored_operation(
 /// Whether the store holds `operation` in one of `scopes`.
 fn holds(store: &Store, scopes: &[RoomScopeId], operation: RoomOperationId) -> bool {
     stored_operation(store, scopes, operation).is_some()
+}
+
+/// ADR 0055 plan slice S46g (design section 6.1): whether the core may take
+/// `operation`, admitted in `room_id`: every operation but writer-lane
+/// content the index holds back ([`index::gossip_forwards`]), which travels
+/// by anti-entropy alone. One whose check fails is taken, as it was before
+/// the check.
+fn forwards(app: Option<&HubApp>, room_id: RoomId, operation: RoomOperationId) -> bool {
+    let Some(app) = app else {
+        return true;
+    };
+    index::gossip_forwards(app.store(), operation).unwrap_or_else(|error| {
+        tracing::debug!(
+            room = ?room_id,
+            ?error,
+            "scoped gossip: whether the index holds an operation back was not read"
+        );
+        true
+    })
 }
 
 fn gossip_frame(kind: RoomScopedFrameKind) -> RoomScopedFrame {

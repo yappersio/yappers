@@ -177,9 +177,9 @@ use hub_room::{
 use hub_store::{RoomScopedAdmissionBatch, RoomScopedAdmissionObject, RoomScopedIndexDelta};
 
 use super::{
-    ScopedRoomError, ScopedRoomUseCases, authoring,
+    ScopedRoomError, ScopedRoomUseCases, authoring, derived,
     index::{self, ContentJudgment},
-    reduced_state_cache, registry,
+    objects, reduced_state_cache, registry,
 };
 use crate::{MAX_STATE_INVALIDATION_SCOPES, StateInvalidationScope};
 
@@ -971,6 +971,7 @@ impl ScopedRoomUseCases {
                     break;
                 }
             }
+            runtime.note_pending_drops(room_id, gone.len());
         });
         runtime.note_stale_expired(room_id, expired);
         Ok(waited_on)
@@ -1613,8 +1614,32 @@ impl ScopedRoomUseCases {
 
         // Step 5b: exactly one atomic commit for everything this call
         // admits, with the content index's rows, then the rest of the
-        // fallout its governance queued.
-        let index_rows = index_batch.finish()?;
+        // fallout its governance queued. ADR 0055 plan slice S46g (O3): the
+        // same transaction lists the publications it stores without their
+        // objects, and unlists those whose objects it stores.
+        // ADR 0055 plan slice S46f: the channels whose content those objects
+        // bring are invalidated once they commit, as a new message's would
+        // be.
+        let mut arriving_channels: BTreeSet<RoomChannelId> = BTreeSet::new();
+        for operation_id in
+            objects::objects_arriving(&admitted_ops, &newly_admitted, &objects_to_commit)
+        {
+            if let Some(channel_id) = admitted_ops
+                .get(&operation_id)
+                .and_then(|operation| operation.unsigned.id_body.scope.channel_id)
+            {
+                arriving_channels.insert(channel_id);
+            }
+            index_batch.derive_again(operation_id)?;
+        }
+        let mut index_rows = index_batch.finish()?;
+        index_rows.extend(objects::objectless_rows(
+            store,
+            room_id,
+            &admitted_ops,
+            &newly_admitted,
+            &objects_to_commit,
+        )?);
         let committed =
             if newly_admitted.is_empty() && objects_to_commit.is_empty() && index_rows.is_empty() {
                 None
@@ -1699,6 +1724,7 @@ impl ScopedRoomUseCases {
             // a batch that turns out to be entirely duplicates or entirely
             // rejected publishes nothing (see the callee's own doc).
             self.publish_admission_invalidations(room_id, &newly_admitted);
+            derived::publish_channels(&self.app, room_id, &arriving_channels);
             // ADR 0055 plan slice S37d: the local account's membership
             // admitted here for the first time records how this device came
             // to hold the Space.
@@ -1763,6 +1789,11 @@ impl ScopedRoomUseCases {
                 uncut,
             });
         }
+        // ADR 0055 plan slice S46g: what this call dropped unadmitted keeps
+        // a topic pull running meanwhile from counting as a catch-up.
+        self.app
+            .scoped_room_runtime
+            .note_pending_drops(room_id, dropped.len());
         self.app
             .scoped_room_runtime
             .set_pending(room_id, pending_entries);

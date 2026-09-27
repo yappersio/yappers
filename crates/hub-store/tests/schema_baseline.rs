@@ -70,7 +70,7 @@ fn schema_snapshot(data_dir: &std::path::Path) -> SchemaSnapshot {
     }
 }
 
-const EXPECTED_TABLES: [&str; 146] = [
+const EXPECTED_TABLES: [&str; 153] = [
     "room_support_documents",
     "room_support_selectors",
     "room_support_operations",
@@ -217,11 +217,18 @@ const EXPECTED_TABLES: [&str; 146] = [
     "room_scoped_index_meta",
     "room_scoped_loss_snapshots",
     "room_scoped_refusals",
+    "room_scoped_decrypt_queue",
+    "room_scoped_reaction_winners",
+    "room_scoped_reaction_chips",
+    "room_scoped_attachment_refs",
+    "room_scoped_message_payload_refs",
+    "room_scoped_objectless",
+    "room_scoped_late_unread",
 ];
 
 #[test]
 fn fresh_baseline_reopens_with_plain_table_names() {
-    assert_eq!(CURRENT_SCHEMA_VERSION, 71);
+    assert_eq!(CURRENT_SCHEMA_VERSION, 72);
     let temp = tempfile::tempdir().unwrap();
     let store = Store::open(Some(temp.path())).unwrap();
     assert_eq!(store.schema_version().unwrap(), CURRENT_SCHEMA_VERSION);
@@ -1229,6 +1236,55 @@ fn baseline_seventy_without_profile_tables_preserves_database_and_vault() {
     ));
     assert_eq!(schema_snapshot(temp.path()), before);
     assert_eq!(std::fs::read(vault).unwrap(), b"schema70-test-vault");
+}
+
+#[test]
+fn baseline_seventy_one_without_decrypt_worker_tables_preserves_database_and_vault() {
+    let temp = tempfile::tempdir().unwrap();
+    let store = Store::open(Some(temp.path())).unwrap();
+    let path = store.database_path();
+    drop(store);
+    std::fs::create_dir_all(temp.path().join("vault")).unwrap();
+    let vault = temp.path().join("vault/device.vault");
+    std::fs::write(&vault, b"schema71-decrypt-test-vault").unwrap();
+    let database = redb::Database::open(path).unwrap();
+    let write = database.begin_write().unwrap();
+    write
+        .open_table(TableDefinition::<&str, u64>::new("meta"))
+        .unwrap()
+        .insert("schema_version", 71)
+        .unwrap();
+    // Schema 71 predates the decrypt worker's queue, reaction winners and
+    // chips and attachment references (ADR 0055 plan slice S46f, schema 72;
+    // its reaction cache kept its name under a new key), and the list of
+    // publications stored without their objects (plan slice S46g).
+    for name in [
+        "room_scoped_decrypt_queue",
+        "room_scoped_reaction_winners",
+        "room_scoped_reaction_chips",
+        "room_scoped_attachment_refs",
+        "room_scoped_message_payload_refs",
+        "room_scoped_objectless",
+        "room_scoped_late_unread",
+    ] {
+        assert!(
+            write
+                .delete_table(TableDefinition::<&[u8], &[u8]>::new(name))
+                .unwrap()
+        );
+    }
+    write.commit().unwrap();
+    drop(database);
+    let before = schema_snapshot(temp.path());
+    assert!(matches!(
+        Store::open(Some(temp.path())),
+        Err(StoreError::TableSetMismatch)
+    ));
+    assert_eq!(schema_snapshot(temp.path()), before);
+    assert_eq!(
+        std::fs::read(vault).unwrap(),
+        b"schema71-decrypt-test-vault"
+    );
 }
 
 fn brace_bounded_function<'a>(source: &'a str, signature: &str) -> &'a str {

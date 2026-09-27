@@ -55,7 +55,7 @@ use hub_store::{LocalIdentity, RoomScopedAdmissionObject};
 use crate::{HubApp, InitialVaultProtector, UnlockedLocalDevice};
 
 use super::{
-    ScopedOutgoingAttachment, ScopedRoomError, authoring,
+    ScopedOutgoingAttachment, ScopedRoomError, authoring, derived, index,
     projection::{
         ScopedAttachmentState, ScopedMessageAttachmentReference, ScopedMessageContent,
         ScopedMessagePageRequest,
@@ -506,6 +506,107 @@ async fn deleting_the_message_hides_its_attachments() {
         .unwrap();
     assert_eq!(page.messages.len(), 1, "{page:?}");
     assert_eq!(page.messages[0].content, ScopedMessageContent::Deleted);
+}
+
+/// ADR 0055 plan slice S46f (design section 3.7): deleting a message drops
+/// every row this device derived from it -- its reactions' cache rows,
+/// winners and chips, and its attachment references -- in the deletion's
+/// own transaction, before any read runs the decrypt worker again, so its
+/// attachment is no longer live.
+#[tokio::test]
+async fn a_tombstoned_message_drops_its_chips_and_references() {
+    let owner = TestAccount::create("s46f-tombstone-owner").await;
+    let (room_id, channel_id) = setup_owned_channel(&owner, 1_000);
+    let source_dir = tempfile::tempdir().unwrap();
+    let attachment = outgoing_attachment(
+        source_dir.path(),
+        "doomed.bin",
+        "application/octet-stream",
+        b"referenced, then deleted",
+    );
+    let scoped = owner.app.scoped_rooms();
+    let sent = scoped
+        .send_with_attachments(
+            owner.device(),
+            &owner.blobs,
+            room_id,
+            channel_id,
+            "going away",
+            vec![attachment],
+            owner.staging_dir(),
+            1_100,
+        )
+        .await
+        .unwrap();
+    scoped
+        .set_reaction(
+            owner.device(),
+            room_id,
+            channel_id,
+            sent.message_id,
+            "\u{1f44d}",
+            true,
+            1_150,
+        )
+        .unwrap();
+    let page = scoped
+        .messages(
+            owner.device(),
+            room_id,
+            channel_id,
+            ScopedMessagePageRequest {
+                before: None,
+                limit: 10,
+            },
+        )
+        .unwrap();
+    let ScopedMessageContent::Available { attachments, .. } = &page.messages[0].content else {
+        panic!(
+            "expected available content, got {:?}",
+            page.messages[0].content
+        );
+    };
+    let origin_operation_id = attachments[0].origin_operation_id;
+    let store = owner.app.store();
+    let topic = index::channel_topic(room_id, channel_id).unwrap();
+    assert_eq!(
+        derived::message_rows(store, topic, sent.operation_id).unwrap(),
+        4,
+        "a reaction's cache row, winner and chip, and the references"
+    );
+    assert_eq!(
+        derived::referencing_creates(store, topic, origin_operation_id).unwrap(),
+        vec![sent.operation_id]
+    );
+    assert!(
+        scoped
+            .channel_has_live_attachment_reference(room_id, channel_id, origin_operation_id, None)
+            .unwrap()
+    );
+
+    scoped
+        .delete_message(
+            owner.device(),
+            room_id,
+            channel_id,
+            sent.operation_id,
+            1_200,
+        )
+        .unwrap();
+    assert_eq!(
+        derived::message_rows(store, topic, sent.operation_id).unwrap(),
+        0
+    );
+    assert!(
+        derived::referencing_creates(store, topic, origin_operation_id)
+            .unwrap()
+            .is_empty()
+    );
+    assert!(
+        !scoped
+            .channel_has_live_attachment_reference(room_id, channel_id, origin_operation_id, None)
+            .unwrap()
+    );
 }
 
 /// ADR 0055 plan slice S23d: the two halves `send_with_attachments` runs

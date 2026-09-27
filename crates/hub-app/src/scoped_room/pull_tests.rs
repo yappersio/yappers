@@ -1,0 +1,1857 @@
+//! In-process tests for ADR 0055 plan slice S46g (the S46 design's sections
+//! 3.7 and 6.1): topic pulls, `WantOps` answered per lane chain, and the
+//! channel objects a reader holds publications without (O3), over
+//! `hub_net::scoped_link::MemoryNetwork` with a paused clock. Two sides of a
+//! session each run the real sync loop, bar the tests that drive one side's
+//! requests by hand (`sync::PullProbe`, `sync::serve_want_ops_for_test`,
+//! and a peer writing frames straight onto the sync stream).
+//!
+//! `TestAccount`, `dial_pair`, `invite_and_join`, `join_space_with_members`,
+//! `handshake_with_owner` and the waits are trimmed copies of
+//! `gossip_tests.rs`'s own helpers, per the convention of copying rather
+//! than sharing across sibling test modules. The sessions' handshakes pass
+//! their own clock, so every test authors against small constants.
+
+use std::{collections::BTreeSet, sync::Arc, time::Duration};
+
+use hub_core::{
+    channel_object::derive_channel_object_commitment_digest,
+    channel_publication::decode_scoped_channel_publication,
+    codec::encode_canonical_body,
+    ids::{AccountId, RoomChannelId, RoomId, RoomOperationId, RoomScopeId},
+    message::MessageType,
+    room_operation::RoomOperationKind,
+    room_permissions::{RoomHistoryEntitlement, RoomPermissions},
+    room_scope::{RoomScopeIdBody, derive_room_scope_id},
+    room_scoped_control::{RoomChannelAccessGrantee, RoomChannelAccessMode},
+    room_scoped_operation::SignedRoomScopedOperation,
+    room_scoped_session::{
+        ROOM_SCOPED_SESSION_ALPN, RoomScopedFrame, RoomScopedFrameKind, RoomScopedTopicPull,
+        RoomScopedTopicPullPart, RoomScopedTopicPullTips,
+    },
+    wire::WireVersion,
+};
+use hub_crypto::{DeviceKeyBundle, VaultPassword};
+use hub_net::{
+    EndpointMode, MemoryNetwork, ScopedDialer, ScopedLink, ScopedListener, write_frame_generic,
+};
+use hub_store::{
+    LANE_CHAIN_KEY_BYTES, LocalIdentity, RoomScopedAdmissionObject, RoomScopedRoomOrigin,
+};
+
+use crate::{HubApp, InitialVaultProtector};
+
+use super::{
+    EstablishedScopedSession, ScopedInviteTicket, ScopedMessageContent, ScopedMessagePageRequest,
+    authoring, index, join, objects, scoped_session_accept, scoped_session_initiate, sync,
+};
+
+/// Bound, in virtual time, on waiting for what a session brings: well past
+/// several anti-entropy rounds, since a widening's objects wait for one.
+const WAIT_BOUND: Duration = Duration::from_secs(600);
+
+/// One locally created account plus its data directory, closed over its own
+/// `HubApp`, with an owned `Arc<DeviceKeyBundle>` moved out of its vault
+/// session by binding one throwaway `LocalOnly` endpoint.
+struct TestAccount {
+    _dir: tempfile::TempDir,
+    app: Arc<HubApp>,
+    identity: LocalIdentity,
+    device: Arc<DeviceKeyBundle>,
+}
+
+impl TestAccount {
+    async fn create(password: &str) -> Self {
+        let dir = tempfile::tempdir().expect("create test data directory");
+        let app = Arc::new(HubApp::open(Some(dir.path())).expect("open app"));
+        let vault_password = VaultPassword::new(password);
+        let outcome = app
+            .create_account(InitialVaultProtector::Password(&vault_password))
+            .expect("create account");
+        let identity = outcome.account().identity();
+        let unlocked = app
+            .unlock_local_device_password(&vault_password, 1)
+            .expect("unlock device");
+        let node = unlocked
+            .bind(EndpointMode::LocalOnly)
+            .await
+            .expect("bind a throwaway endpoint for its device key bundle");
+        let device = node.shared_signing_device();
+        Self {
+            _dir: dir,
+            app,
+            identity,
+            device,
+        }
+    }
+
+    fn account_id(&self) -> AccountId {
+        self.identity.account_id()
+    }
+}
+
+/// Derives a valid Iroh endpoint identity from a byte seed, along with the
+/// raw `hub-core` identity `MemoryNetwork` keys endpoints by.
+fn endpoint_id_from_seed(seed: u8) -> (iroh::EndpointId, hub_core::ids::IrohEndpointId) {
+    let secret = iroh::SecretKey::from_bytes(&[seed; 32]);
+    let public = secret.public();
+    let core_id = hub_core::ids::IrohEndpointId::from_bytes(*public.as_bytes());
+    (public, core_id)
+}
+
+/// One connected pair of `ScopedLink`s over `network`: the dialer's own link
+/// and the link the listener accepted.
+async fn dial_pair(
+    network: &MemoryNetwork,
+    dialer_seed: u8,
+    listener_seed: u8,
+) -> (Arc<dyn ScopedLink>, Arc<dyn ScopedLink>) {
+    let (listener_public, listener_id) = endpoint_id_from_seed(listener_seed);
+    let (_dialer_public, dialer_id) = endpoint_id_from_seed(dialer_seed);
+    let listener = network.listen(listener_id, ROOM_SCOPED_SESSION_ALPN);
+    let dialer = network.dialer(dialer_id);
+    let (dial_result, accept_result) = tokio::join!(
+        dialer.dial(
+            iroh::EndpointAddr::new(listener_public),
+            ROOM_SCOPED_SESSION_ALPN
+        ),
+        listener.accept()
+    );
+    (
+        dial_result.expect("dial scoped link"),
+        accept_result.expect("accept scoped link"),
+    )
+}
+
+/// Registers each of `accounts`' account authority for `room_id` with every
+/// other, as session handshakes would.
+fn register_all(accounts: &[&TestAccount], room_id: RoomId) {
+    for a in accounts {
+        for b in accounts {
+            if a.account_id() == b.account_id() {
+                continue;
+            }
+            a.app.scoped_rooms().register_account_authority(
+                b.app
+                    .scoped_rooms()
+                    .local_account_authority(room_id)
+                    .expect("peer local authority"),
+            );
+        }
+    }
+}
+
+/// Invites `member` into `owner`'s Space and admits its acceptance into
+/// `owner`'s store, `member` importing the Space's history first. Returns
+/// the acceptance's operation id.
+fn invite_and_join(
+    owner: &TestAccount,
+    member: &TestAccount,
+    room_id: RoomId,
+    base_ms: u64,
+) -> RoomOperationId {
+    let ticket = owner
+        .app
+        .scoped_rooms()
+        .invite(&owner.device, room_id, member.account_id(), base_ms + 10)
+        .expect("invite member");
+    import_scope(owner, member, room_id, authoring::space_scope(room_id));
+    let request = member
+        .app
+        .scoped_rooms()
+        .request_join(&member.device, &ticket, base_ms + 20)
+        .expect("build join request");
+    let accept_op = member
+        .app
+        .scoped_rooms()
+        .accept_join(&member.device, &ticket, request, base_ms + 30)
+        .expect("member accepts invite");
+    let report = owner
+        .app
+        .scoped_rooms()
+        .import_operations(room_id, vec![accept_op.clone()], Vec::new())
+        .expect("owner imports acceptance");
+    assert!(report.admitted.contains(&accept_op.unsigned.operation_id));
+    accept_op.unsigned.operation_id
+}
+
+/// One Space and one channel `owner` creates and opens its own writer lane
+/// in, every account of `members` invited, admitted and granted the channel
+/// in `owner`'s store alone: a member holds the Space's history up to its
+/// own join, and nothing of the channel.
+fn join_space_with_members(
+    owner: &TestAccount,
+    members: &[&TestAccount],
+    base_ms: u64,
+) -> (RoomId, RoomChannelId) {
+    let room_id = owner
+        .app
+        .scoped_rooms()
+        .create_space(&owner.device, "Space", base_ms)
+        .expect("create space")
+        .room_id;
+    let mut everyone: Vec<&TestAccount> = vec![owner];
+    everyone.extend(members.iter().copied());
+    register_all(&everyone, room_id);
+    let channel_id = owner
+        .app
+        .scoped_rooms()
+        .create_channel(&owner.device, room_id, "general", base_ms + 10)
+        .expect("create channel");
+    owner
+        .app
+        .scoped_rooms()
+        .ensure_writer_lane(&owner.device, room_id, channel_id, base_ms + 20)
+        .expect("open owner's writer lane");
+    let mut step_ms = base_ms + 100;
+    for member in members {
+        let accept_operation_id = invite_and_join(owner, member, room_id, step_ms);
+        owner
+            .app
+            .scoped_rooms()
+            .grant_channel_access(
+                &owner.device,
+                room_id,
+                channel_id,
+                RoomChannelAccessGrantee::Member {
+                    account_id: member.account_id(),
+                    membership_operation_id: accept_operation_id,
+                },
+                RoomChannelAccessMode::READ_WRITE,
+                step_ms + 40,
+            )
+            .expect("grant member channel access");
+        step_ms += 100;
+    }
+    (room_id, channel_id)
+}
+
+/// Imports `from`'s whole `scope` into `to`, with the channel objects of its
+/// publications, and requires nothing to be rejected.
+fn import_scope(from: &TestAccount, to: &TestAccount, room_id: RoomId, scope: RoomScopeIdBody) {
+    let operations = authoring::fetch_scope_operations(from.app.store(), scope)
+        .expect("read the source scope's operations");
+    let objects = operations
+        .iter()
+        .filter_map(|operation| object_of(from, operation))
+        .collect();
+    let report = to
+        .app
+        .scoped_rooms()
+        .import_operations(room_id, operations, objects)
+        .expect("import the scope");
+    assert!(report.rejected.is_empty(), "import rejected: {report:?}");
+}
+
+/// The channel object `operation`'s publication names, as `holder` holds
+/// it: none for an operation that is no `MESSAGE`, or one `holder` holds
+/// without its object.
+fn object_of(
+    holder: &TestAccount,
+    operation: &SignedRoomScopedOperation,
+) -> Option<RoomScopedAdmissionObject> {
+    if operation.unsigned.id_body.operation_kind != RoomOperationKind::MESSAGE {
+        return None;
+    }
+    let publication = decode_scoped_channel_publication(operation).expect("decode publication");
+    let object_id = derive_channel_object_commitment_digest(&publication.commitment)
+        .expect("derive channel object id");
+    holder
+        .app
+        .store()
+        .room_scoped_object(object_id)
+        .expect("read channel object")
+}
+
+/// The membership incarnation `account_id` holds in `holder`'s Space state.
+fn membership(holder: &TestAccount, room_id: RoomId, account_id: AccountId) -> RoomOperationId {
+    authoring::fetch_state(&holder.app, room_id, &[authoring::space_scope(room_id)])
+        .expect("fold the Space scope")
+        .membership(account_id)
+        .expect("the account is a member")
+}
+
+/// The writer lane `author` writes in `channel_id`, by `observer`'s state.
+fn lane_scope(
+    observer: &TestAccount,
+    room_id: RoomId,
+    channel_id: RoomChannelId,
+    author: AccountId,
+) -> RoomScopeIdBody {
+    let state = authoring::fetch_state(
+        &observer.app,
+        room_id,
+        &[
+            authoring::space_scope(room_id),
+            authoring::channel_scope(room_id, channel_id),
+        ],
+    )
+    .expect("fold space and channel state");
+    let lane = state
+        .channel_lane_basis(channel_id, author)
+        .expect("the author holds access to the channel");
+    authoring::writer_scope(room_id, channel_id, author, lane)
+}
+
+/// The topic a channel's operations travel on: its authority scope's id.
+fn channel_topic(room_id: RoomId, channel_id: RoomChannelId) -> RoomScopeId {
+    derive_room_scope_id(&authoring::channel_scope(room_id, channel_id))
+        .expect("derive the channel's topic")
+}
+
+/// Whether `account` shows a message reading `text` among the newest 50 of
+/// `channel_id`.
+fn has_message_text(
+    account: &TestAccount,
+    room_id: RoomId,
+    channel_id: RoomChannelId,
+    text: &str,
+) -> bool {
+    let Ok(page) = account.app.scoped_rooms().messages(
+        &account.device,
+        room_id,
+        channel_id,
+        ScopedMessagePageRequest {
+            before: None,
+            limit: 50,
+        },
+    ) else {
+        return false;
+    };
+    page.messages.iter().any(|message| {
+        matches!(
+            &message.content,
+            ScopedMessageContent::Available { text: Some(value), .. } if value == text
+        )
+    })
+}
+
+/// Whether `account` holds `operation_id` in `scope_id`.
+fn holds(account: &TestAccount, scope_id: RoomScopeId, operation_id: RoomOperationId) -> bool {
+    account
+        .app
+        .store()
+        .room_scoped_durable_operation(scope_id, operation_id)
+        .ok()
+        .flatten()
+        .is_some()
+}
+
+/// Waits, checking every 10 ms of virtual time, until `condition` holds, for
+/// at most [`WAIT_BOUND`], and fails at once should any of `sessions` end
+/// first. `false` when the bound passes first.
+async fn until(mut condition: impl FnMut() -> bool, sessions: &[&sync::ScopedSyncHandle]) -> bool {
+    let deadline = tokio::time::Instant::now() + WAIT_BOUND;
+    loop {
+        if condition() {
+            return true;
+        }
+        assert!(
+            sessions.iter().all(|session| !session.is_finished()),
+            "a session ended before the condition held"
+        );
+        if tokio::time::Instant::now() >= deadline {
+            return false;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+}
+
+/// Completes a real handshake between `member`, dialing, and `owner` over a
+/// fresh link pair, and starts `owner`'s sync loop. Returns `member`'s link
+/// and established session, and `owner`'s session handle.
+async fn handshake_with_owner(
+    network: &MemoryNetwork,
+    member: &TestAccount,
+    owner: &TestAccount,
+    room_id: RoomId,
+    seeds: (u8, u8),
+) -> (
+    Arc<dyn ScopedLink>,
+    EstablishedScopedSession,
+    sync::ScopedSyncHandle,
+) {
+    let (member_link, owner_link) = dial_pair(network, seeds.0, seeds.1).await;
+    let (initiated, accepted) = tokio::join!(
+        scoped_session_initiate(
+            &member.app,
+            member_link.clone(),
+            room_id,
+            &member.device,
+            2_000
+        ),
+        scoped_session_accept(&owner.app, owner_link.clone(), &owner.device, 2_000),
+    );
+    let owner_session = sync::spawn_scoped_sync(
+        Arc::clone(&owner.app),
+        owner_link,
+        accepted.expect("the owner accepts"),
+        Arc::clone(&owner.device),
+    );
+    (
+        member_link,
+        initiated.expect("the member initiates"),
+        owner_session,
+    )
+}
+
+/// A real session between `member` and `owner`, each side running its own
+/// sync loop; returns `member`'s handle, then `owner`'s.
+async fn session_with_owner(
+    network: &MemoryNetwork,
+    member: &TestAccount,
+    owner: &TestAccount,
+    room_id: RoomId,
+    seeds: (u8, u8),
+) -> (sync::ScopedSyncHandle, sync::ScopedSyncHandle) {
+    let (link, session, owner_session) =
+        handshake_with_owner(network, member, owner, room_id, seeds).await;
+    let member_session = sync::spawn_scoped_sync(
+        Arc::clone(&member.app),
+        link,
+        session,
+        Arc::clone(&member.device),
+    );
+    (member_session, owner_session)
+}
+
+/// `newcomer` joins `room_id` over a session with `owner`, holding nothing
+/// of it but `ticket` (plan slice S11b2's join exchange), and the session
+/// goes on as a member's; returns `newcomer`'s handle, then `owner`'s.
+async fn join_over_session(
+    network: &MemoryNetwork,
+    newcomer: &TestAccount,
+    owner: &TestAccount,
+    room_id: RoomId,
+    ticket: &ScopedInviteTicket,
+    seeds: (u8, u8),
+) -> (sync::ScopedSyncHandle, sync::ScopedSyncHandle) {
+    let (newcomer_link, owner_link) = dial_pair(network, seeds.0, seeds.1).await;
+    let (initiated, accepted) = tokio::join!(
+        scoped_session_initiate(
+            &newcomer.app,
+            newcomer_link.clone(),
+            room_id,
+            &newcomer.device,
+            2_000
+        ),
+        scoped_session_accept(&owner.app, owner_link.clone(), &owner.device, 2_000),
+    );
+    let (joined, admitted) = tokio::join!(
+        join::establish_and_join_scoped_session(
+            Arc::clone(&newcomer.app),
+            newcomer_link,
+            initiated.expect("the newcomer initiates"),
+            Arc::clone(&newcomer.device),
+            Some(ticket),
+            2_100,
+        ),
+        join::establish_and_join_scoped_session(
+            Arc::clone(&owner.app),
+            owner_link,
+            accepted.expect("the owner accepts"),
+            Arc::clone(&owner.device),
+            None,
+            2_100,
+        ),
+    );
+    (
+        joined.expect("the newcomer joins"),
+        admitted.expect("the owner admits the join"),
+    )
+}
+
+/// The greatest position of `lane`'s chains `account` stores.
+fn lane_tip(account: &TestAccount, lane: RoomScopeId) -> Option<(u64, RoomOperationId)> {
+    index::lane_chain_tips(account.app.store(), lane)
+        .expect("read the lane's chains")
+        .into_iter()
+        .map(|tip| (tip.seq, tip.operation_id))
+        .max()
+}
+
+/// ADR 0055 plan slice S46g (design section 6.1, the review's M4): a
+/// `WantOps` for a lane's operation is answered per chain, from the peer's
+/// position on the chain up -- the head it showed of the lane -- at most 64
+/// operations, oldest first, and the lane's heads follow while more
+/// remains; nothing below the peer's position is sent.
+#[tokio::test]
+async fn lane_want_ops_are_answered_per_chain_from_the_peers_position() {
+    const MESSAGES: u64 = 200;
+    let owner = TestAccount::create("s46g-chain-owner").await;
+    let member = TestAccount::create("s46g-chain-member").await;
+    let (room_id, channel_id) = join_space_with_members(&owner, &[&member], 1_000);
+    for index in 0..MESSAGES {
+        owner
+            .app
+            .scoped_rooms()
+            .send_text(
+                &owner.device,
+                room_id,
+                channel_id,
+                &format!("message {index}"),
+                3_000 + index,
+            )
+            .expect("the owner sends");
+    }
+    let lane = lane_scope(&owner, room_id, channel_id, owner.account_id());
+    let mut chain =
+        authoring::fetch_scope_operations(owner.app.store(), lane).expect("read the owner's lane");
+    chain.sort_by_key(|operation| operation.unsigned.id_body.author_seq);
+    let shown = chain[40].unsigned.operation_id;
+    let tip = chain.last().expect("the lane's tip").unsigned.operation_id;
+
+    let (queue, mut frames) = sync::WriterQueue::new_for_test();
+    sync::serve_want_ops_for_test(
+        &owner.app,
+        room_id,
+        member.account_id(),
+        &queue,
+        &[(lane, vec![shown])],
+        &[tip],
+    )
+    .await
+    .expect("answer the want");
+    let mut sent = Vec::new();
+    let mut heads_follow = false;
+    while let Ok(queued) = frames.try_recv() {
+        match queued.frame.kind {
+            RoomScopedFrameKind::OpsPush { ops, .. } => {
+                sent.extend(
+                    ops.as_slice()
+                        .iter()
+                        .map(|operation| operation.unsigned.id_body.author_seq),
+                );
+            }
+            RoomScopedFrameKind::Heads { scope, .. } => heads_follow |= scope == lane,
+            other => panic!("unexpected frame {other:?}"),
+        }
+    }
+    let expected: Vec<u64> = (42..42 + 64).collect();
+    assert_eq!(
+        sent, expected,
+        "the answer goes on from the peer's position"
+    );
+    assert!(heads_follow, "the lane's heads follow an unfinished answer");
+}
+
+/// ADR 0055 plan slice S46g (design section 6.1, budgets): the Space topic
+/// is pulled before any channel's; a pull keeps two windows in flight and
+/// no more; at most four pulls run in one session, the rest waiting; and
+/// the heads of a topic under pull, or waiting for one, are parked until
+/// its last window ends complete.
+#[tokio::test]
+async fn pulls_run_the_space_first_and_at_most_four_with_two_windows_each() {
+    let owner = TestAccount::create("s46g-budget-owner").await;
+    let rooms = owner.app.scoped_rooms();
+    let room_id = rooms
+        .create_space(&owner.device, "Space", 1_000)
+        .expect("create space")
+        .room_id;
+    let mut channels = Vec::new();
+    for index in 0..6_u64 {
+        let channel_id = rooms
+            .create_channel(&owner.device, room_id, &format!("c{index}"), 1_010 + index)
+            .expect("create a channel");
+        channels.push(channel_id);
+    }
+    let space = derive_room_scope_id(&authoring::space_scope(room_id)).expect("the Space topic");
+    let topics: Vec<RoomScopeId> = channels
+        .iter()
+        .map(|channel_id| channel_topic(room_id, *channel_id))
+        .collect();
+    let (queue, mut frames) = sync::WriterQueue::new_for_test();
+    let mut probe = sync::PullProbe::default();
+    let peer = AccountId::from_bytes([0x77; 32]);
+    let pulls_written = |frames: &mut tokio::sync::mpsc::UnboundedReceiver<sync::QueuedFrame>| {
+        let mut pulls = 0;
+        while let Ok(queued) = frames.try_recv() {
+            if matches!(queued.frame.kind, RoomScopedFrameKind::TopicPull(_)) {
+                pulls += 1;
+            }
+        }
+        pulls
+    };
+
+    for topic in &topics {
+        probe.want(*topic, RoomScopedTopicPullPart::ALL);
+    }
+    probe.want(space, RoomScopedTopicPullPart::ALL);
+    let channel_scope = authoring::channel_scope(room_id, channels[0]);
+    assert!(
+        probe
+            .parks(owner.app.store(), &channel_scope)
+            .expect("park")
+    );
+    probe
+        .advance(&owner.app, room_id, &queue)
+        .expect("advance the pulls");
+    let running = probe.running();
+    assert_eq!(running.len(), 1, "the Space's pull runs alone: {running:?}");
+    assert_eq!(running.get(&space), Some(&2), "two windows in flight");
+    assert_eq!(pulls_written(&mut frames), 2);
+
+    probe.end(&owner.app, room_id, peer, &owner.device, space, 256, false);
+    probe
+        .advance(&owner.app, room_id, &queue)
+        .expect("advance the pulls");
+    assert_eq!(
+        probe.running().get(&space),
+        Some(&2),
+        "a window replaces it"
+    );
+    assert_eq!(pulls_written(&mut frames), 1);
+    probe.end(&owner.app, room_id, peer, &owner.device, space, 12, true);
+    probe
+        .advance(&owner.app, room_id, &queue)
+        .expect("advance the pulls");
+    assert_eq!(
+        probe.running().get(&space),
+        Some(&1),
+        "no window follows the last"
+    );
+    assert_eq!(pulls_written(&mut frames), 0);
+    probe.end(&owner.app, room_id, peer, &owner.device, space, 0, true);
+    assert!(
+        probe
+            .parks(owner.app.store(), &channel_scope)
+            .expect("park")
+    );
+
+    probe
+        .advance(&owner.app, room_id, &queue)
+        .expect("advance the pulls");
+    let running = probe.running();
+    assert_eq!(running.len(), 4, "four pulls run at once: {running:?}");
+    assert!(running.values().all(|windows| *windows == 2), "{running:?}");
+    assert!(!running.contains_key(&space));
+    assert_eq!(pulls_written(&mut frames), 8);
+
+    for topic in running.keys() {
+        probe.end(&owner.app, room_id, peer, &owner.device, *topic, 1, true);
+        probe.end(&owner.app, room_id, peer, &owner.device, *topic, 0, true);
+    }
+    probe
+        .advance(&owner.app, room_id, &queue)
+        .expect("advance the pulls");
+    let running = probe.running();
+    assert_eq!(running.len(), 2, "the two waiting pulls start: {running:?}");
+    for (index, topic) in topics.iter().enumerate() {
+        let scope = authoring::channel_scope(room_id, channels[index]);
+        let parked = probe.parks(owner.app.store(), &scope).expect("park");
+        assert_eq!(parked, running.contains_key(topic), "channel {index}");
+    }
+}
+
+/// ADR 0055 plan slice S46g: a served pull takes its tips page by page, in
+/// order; a page that comes before its first is a protocol violation, which
+/// ends the session.
+#[tokio::test(start_paused = true)]
+async fn a_topic_pull_page_before_its_first_ends_the_session() {
+    let owner = TestAccount::create("s46g-page-owner").await;
+    let member = TestAccount::create("s46g-page-member").await;
+    let (room_id, channel_id) = join_space_with_members(&owner, &[&member], 1_000);
+    let network = MemoryNetwork::new();
+    let (link, _session, owner_session) =
+        handshake_with_owner(&network, &member, &owner, room_id, (20, 21)).await;
+    let (mut send, mut recv) = link.open_bi().await.expect("open the sync stream");
+    tokio::spawn(async move {
+        let _ = tokio::io::copy(&mut recv, &mut tokio::io::sink()).await;
+    });
+    let pull = RoomScopedTopicPull {
+        topic: channel_topic(room_id, channel_id),
+        part: RoomScopedTopicPullPart::ALL,
+        tips: RoomScopedTopicPullTips::new(Vec::new()).expect("no tips"),
+        tips_page: 1,
+        last_tips_page: true,
+        window: 16,
+        continuation: false,
+        objects_from: None,
+        objects_until: None,
+    };
+    let frame = RoomScopedFrame {
+        version: WireVersion::new(),
+        kind: RoomScopedFrameKind::TopicPull(pull),
+    };
+    let body = encode_canonical_body(&frame).expect("encode the pull");
+    write_frame_generic(&mut send, MessageType::RoomScoped, &body, WAIT_BOUND)
+        .await
+        .expect("write the pull");
+    let result = tokio::time::timeout(WAIT_BOUND, async {
+        while !owner_session.is_finished() {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await;
+    assert!(result.is_ok(), "the owner's session went on");
+    assert!(matches!(
+        owner_session.stop().await,
+        Err(sync::ScopedSyncError::Protocol(_))
+    ));
+}
+
+/// ADR 0055 plan slice S46g, the end-to-end cold join: a newcomer joins over
+/// a session holding nothing of the Space but its ticket, learns the
+/// channel from the owner's opening round and pulls it -- its authority
+/// part, then the lanes -- in windows, in the same session, until it shows
+/// the newest message.
+#[tokio::test(start_paused = true)]
+async fn a_newcomer_pulls_its_channel_in_windows_over_the_join_session() {
+    const MESSAGES: u64 = 600;
+    let owner = TestAccount::create("s46g-join-owner").await;
+    let newcomer = TestAccount::create("s46g-join-newcomer").await;
+    let rooms = owner.app.scoped_rooms();
+    let room_id = rooms
+        .create_space(&owner.device, "Space", 1_000)
+        .expect("create space")
+        .room_id;
+    let channel_id = rooms
+        .create_channel(&owner.device, room_id, "general", 1_010)
+        .expect("create channel");
+    rooms
+        .ensure_writer_lane(&owner.device, room_id, channel_id, 1_020)
+        .expect("open the owner's lane");
+    for index in 0..MESSAGES {
+        rooms
+            .send_text(
+                &owner.device,
+                room_id,
+                channel_id,
+                &format!("message {index}"),
+                1_100 + index,
+            )
+            .expect("the owner sends");
+    }
+    let ticket = rooms
+        .invite(&owner.device, room_id, newcomer.account_id(), 1_900)
+        .expect("invite the newcomer");
+
+    let network = MemoryNetwork::new();
+    let _ = sync::take_written_frames();
+    let (newcomer_session, owner_session) =
+        join_over_session(&network, &newcomer, &owner, room_id, &ticket, (30, 31)).await;
+    let last = format!("message {}", MESSAGES - 1);
+    let sessions = [&newcomer_session, &owner_session];
+    assert!(
+        until(
+            || has_message_text(&newcomer, room_id, channel_id, &last),
+            &sessions
+        )
+        .await,
+        "the newcomer never showed the newest message"
+    );
+    let written = sync::take_written_frames();
+    assert!(
+        written.pulls >= MESSAGES / 256,
+        "the channel came in windows: {written:?}"
+    );
+
+    let _ = newcomer_session.stop().await;
+    let _ = owner_session.stop().await;
+}
+
+/// Design test 10 (ADR 0055 plan slice S46g): `owner` sends `messages`
+/// messages in a channel a member reads and holds nothing of; one session
+/// later the member holds every one, pulled in windows of at most 256
+/// operations. Prints the rate.
+async fn cold_pull_of(messages: u64, label: &str) {
+    let owner = TestAccount::create(&format!("{label}-owner")).await;
+    let member = TestAccount::create(&format!("{label}-member")).await;
+    let (room_id, channel_id) = join_space_with_members(&owner, &[&member], 1_000);
+    for index in 0..messages {
+        owner
+            .app
+            .scoped_rooms()
+            .send_text(
+                &owner.device,
+                room_id,
+                channel_id,
+                &format!("message {index}"),
+                3_000 + index,
+            )
+            .expect("the owner sends");
+    }
+    let lane = derive_room_scope_id(&lane_scope(&owner, room_id, channel_id, owner.account_id()))
+        .expect("the owner's lane");
+    let tip = lane_tip(&owner, lane).expect("the owner's lane has a tip");
+
+    let network = MemoryNetwork::new();
+    let _ = sync::take_written_frames();
+    let started = std::time::Instant::now();
+    let (member_session, owner_session) =
+        session_with_owner(&network, &member, &owner, room_id, (40, 41)).await;
+    let sessions = [&member_session, &owner_session];
+    assert!(
+        until(|| holds(&member, lane, tip.1), &sessions).await,
+        "the member never pulled the owner's lane"
+    );
+    let elapsed = started.elapsed();
+    let written = sync::take_written_frames();
+    assert_eq!(lane_tip(&member, lane), Some(tip), "every position arrived");
+    assert!(
+        written.pulls >= messages / 256,
+        "the lane came in windows: {written:?}"
+    );
+    let rate = u128::from(messages) * 1_000 / elapsed.as_millis().max(1);
+    println!(
+        "S46G-COLD-PULL messages={messages} ms={} per_s={rate} pulls={}",
+        elapsed.as_millis(),
+        written.pulls
+    );
+
+    let _ = member_session.stop().await;
+    let _ = owner_session.stop().await;
+}
+
+/// Design test 10, debug size: a cold pull of 5,000 messages.
+#[tokio::test(start_paused = true)]
+async fn design_test_10_cold_pull_of_five_thousand_messages() {
+    cold_pull_of(5_000, "s46g-cold-5k").await;
+}
+
+/// Design test 10, release size: a cold pull of 100,000 messages. Run alone,
+/// in release mode:
+///
+/// ```text
+/// cargo test --release -p hub-app --lib -- --ignored --exact --nocapture scoped_room::pull_tests::design_test_10_cold_pull_of_one_hundred_thousand_messages
+/// ```
+#[tokio::test(start_paused = true)]
+#[ignore = "release-mode measurement; run alone with --ignored"]
+async fn design_test_10_cold_pull_of_one_hundred_thousand_messages() {
+    cold_pull_of(100_000, "s46g-cold-100k").await;
+}
+
+/// Design test 10's governance transfer (ADR 0055 plan slice S46g, design
+/// section 6.2): a Space of `members` members besides its owner, whose
+/// governance a newcomer joining over a session with the owner -- holding
+/// nothing of it but its ticket -- receives whole in that session, every
+/// member's authority relayed to it.
+async fn governance_transfer_of(members: usize, label: &str) {
+    let owner = TestAccount::create(&format!("{label}-owner")).await;
+    let mut accounts = Vec::with_capacity(members);
+    for index in 0..members {
+        accounts.push(TestAccount::create(&format!("{label}-member-{index}")).await);
+    }
+    let refs: Vec<&TestAccount> = accounts.iter().collect();
+    let (room_id, _channel_id) = join_space_with_members(&owner, &refs, 1_000);
+    let newcomer = TestAccount::create(&format!("{label}-newcomer")).await;
+    let joined_ms = 1_000 + 100 * u64::try_from(members).expect("a member count") + 500;
+    let ticket = owner
+        .app
+        .scoped_rooms()
+        .invite(&owner.device, room_id, newcomer.account_id(), joined_ms)
+        .expect("invite the newcomer");
+
+    let network = MemoryNetwork::new();
+    let started = std::time::Instant::now();
+    let (newcomer_session, owner_session) =
+        join_over_session(&network, &newcomer, &owner, room_id, &ticket, (50, 51)).await;
+    let sessions = [&newcomer_session, &owner_session];
+    let everyone: BTreeSet<AccountId> = accounts
+        .iter()
+        .map(TestAccount::account_id)
+        .chain([owner.account_id(), newcomer.account_id()])
+        .collect();
+    let transferred = until(
+        || {
+            authoring::fetch_state(&newcomer.app, room_id, &[authoring::space_scope(room_id)])
+                .is_ok_and(|state| everyone.iter().all(|account| state.is_member(*account)))
+        },
+        &sessions,
+    )
+    .await;
+    assert!(transferred, "the newcomer never held every membership");
+    println!(
+        "S46G-GOVERNANCE-TRANSFER members={members} ms={}",
+        started.elapsed().as_millis()
+    );
+
+    let _ = newcomer_session.stop().await;
+    let _ = owner_session.stop().await;
+}
+
+/// Design test 10's governance transfer, debug size: 24 members.
+#[tokio::test(start_paused = true)]
+async fn design_test_10_governance_transfer_of_a_space() {
+    governance_transfer_of(24, "s46g-gov-24").await;
+}
+
+/// Design test 10's governance transfer, release size: a 500-member Space.
+/// Run alone, in release mode:
+///
+/// ```text
+/// cargo test --release -p hub-app --lib -- --ignored --exact --nocapture scoped_room::pull_tests::design_test_10_governance_transfer_of_a_500_member_space
+/// ```
+#[tokio::test(start_paused = true)]
+#[ignore = "release-mode measurement; run alone with --ignored"]
+async fn design_test_10_governance_transfer_of_a_500_member_space() {
+    governance_transfer_of(500, "s46g-gov-500").await;
+}
+
+/// Design test 22, `founding_self_grant_once` (ADR 0055 plan slice S46g,
+/// the r2 review's M6): a member whose role gives it `manage_channels`
+/// founds a private channel, granting itself access in the operation right
+/// after the creation. A member that pulls the channel whole from the owner
+/// recognizes that founding self-grant; once the owner revoked it, the
+/// founder cannot grant itself access again, and the revocation reaches the
+/// puller in the same session.
+#[tokio::test(start_paused = true)]
+async fn founding_self_grant_once() {
+    let owner = TestAccount::create("s46g-founding-owner").await;
+    let founder = TestAccount::create("s46g-founding-founder").await;
+    let observer = TestAccount::create("s46g-founding-observer").await;
+    let (room_id, _general) = join_space_with_members(&owner, &[&founder, &observer], 1_000);
+    let rooms = owner.app.scoped_rooms();
+    let role = rooms
+        .define_role(
+            &owner.device,
+            room_id,
+            "managers",
+            RoomPermissions::MANAGE_CHANNELS,
+            3_000,
+        )
+        .expect("define a role");
+    rooms
+        .assign_role(&owner.device, room_id, role, founder.account_id(), 3_010)
+        .expect("assign the role");
+    import_scope(&owner, &founder, room_id, authoring::space_scope(room_id));
+    let observer_grantee = RoomChannelAccessGrantee::Member {
+        account_id: observer.account_id(),
+        membership_operation_id: membership(&owner, room_id, observer.account_id()),
+    };
+    let founded = founder
+        .app
+        .scoped_rooms()
+        .create_channel_with_access(
+            &founder.device,
+            room_id,
+            "founded",
+            &[(observer_grantee, RoomChannelAccessMode::READ_WRITE)],
+            3_100,
+        )
+        .expect("the founder founds a private channel");
+    let founded_scope = authoring::channel_scope(room_id, founded);
+    import_scope(&founder, &owner, room_id, founded_scope);
+    let self_grant = authoring::fetch_scope_operations(founder.app.store(), founded_scope)
+        .expect("read the channel")
+        .into_iter()
+        .find(|operation| {
+            let body = &operation.unsigned.id_body;
+            body.author_account_id == founder.account_id() && body.author_seq == 2
+        })
+        .expect("the founding self-grant")
+        .unsigned
+        .operation_id;
+
+    let founder_reads = |account: &TestAccount| {
+        authoring::fetch_state(
+            &account.app,
+            room_id,
+            &[authoring::space_scope(room_id), founded_scope],
+        )
+        .is_ok_and(|state| {
+            state
+                .channel_access(founder.account_id(), founded)
+                .is_some()
+        })
+    };
+    let network = MemoryNetwork::new();
+    let (observer_session, owner_session) =
+        session_with_owner(&network, &observer, &owner, room_id, (60, 61)).await;
+    let sessions = [&observer_session, &owner_session];
+    assert!(
+        until(|| founder_reads(&observer), &sessions).await,
+        "the observer never recognized the founding self-grant"
+    );
+
+    rooms
+        .revoke_channel_access(&owner.device, room_id, founded, self_grant, 3_200)
+        .expect("the owner revokes the founding grant");
+    import_scope(&owner, &founder, room_id, founded_scope);
+    let again = founder.app.scoped_rooms().grant_channel_access(
+        &founder.device,
+        room_id,
+        founded,
+        RoomChannelAccessGrantee::Member {
+            account_id: founder.account_id(),
+            membership_operation_id: membership(&founder, room_id, founder.account_id()),
+        },
+        RoomChannelAccessMode::READ_WRITE,
+        3_300,
+    );
+    assert!(again.is_err(), "a second self-grant stood: {again:?}");
+    assert!(
+        until(|| !founder_reads(&observer), &sessions).await,
+        "the revocation never reached the observer"
+    );
+
+    let _ = observer_session.stop().await;
+    let _ = owner_session.stop().await;
+}
+
+/// Design test 22, `objects_pull_on_widening` (ADR 0055 plan slice S46g, the
+/// S46 design's erratum E7, the S46efg review's M6): a reader whose history
+/// of a private channel starts at its grant holds the channel's earlier
+/// publications without their objects -- more of them than one objects-only
+/// pull names. Once the owner appoints it an Admin, which reads the whole
+/// history, its pass of objects-only pulls fetches every object, one pull
+/// past the publications the one before named, and the list empties.
+#[tokio::test(start_paused = true)]
+async fn objects_pull_on_widening() {
+    const EARLY: u64 = 300;
+    let owner = TestAccount::create("s46g-widen-owner").await;
+    let member = TestAccount::create("s46g-widen-member").await;
+    let rooms = owner.app.scoped_rooms();
+    let room_id = rooms
+        .create_space(&owner.device, "Space", 1_000)
+        .expect("create space")
+        .room_id;
+    register_all(&[&owner, &member], room_id);
+    let acceptance = invite_and_join(&owner, &member, room_id, 1_100);
+    let secret = rooms
+        .create_channel_with_access(&owner.device, room_id, "secret", &[], 1_500)
+        .expect("create a private channel");
+    rooms
+        .ensure_writer_lane(&owner.device, room_id, secret, 1_510)
+        .expect("open the owner's lane");
+    for index in 0..EARLY {
+        rooms
+            .send_text(
+                &owner.device,
+                room_id,
+                secret,
+                &format!("early {index}"),
+                2_000 + index,
+            )
+            .expect("the owner sends before the grant");
+    }
+    rooms
+        .grant_channel_access_with_history(
+            &owner.device,
+            room_id,
+            secret,
+            RoomChannelAccessGrantee::Member {
+                account_id: member.account_id(),
+                membership_operation_id: acceptance,
+            },
+            RoomChannelAccessMode::READ_WRITE,
+            Some(RoomHistoryEntitlement::FROM_GRANT),
+            3_000,
+        )
+        .expect("grant the member access from the grant on");
+    rooms
+        .send_text(&owner.device, room_id, secret, "after the grant", 3_100)
+        .expect("the owner sends after the grant");
+    let topic = channel_topic(room_id, secret);
+    let listed = || {
+        objects::objectless_from(member.app.store(), room_id, topic, 0, 1_024)
+            .expect("read the objectless list")
+            .len()
+    };
+    let last_early = format!("early {}", EARLY - 1);
+
+    let network = MemoryNetwork::new();
+    let (member_session, owner_session) =
+        session_with_owner(&network, &member, &owner, room_id, (70, 71)).await;
+    let sessions = [&member_session, &owner_session];
+    let early = usize::try_from(EARLY).expect("a message count");
+    assert!(
+        until(|| listed() == early, &sessions).await,
+        "the member never held every early publication without its object"
+    );
+    assert!(has_message_text(
+        &member,
+        room_id,
+        secret,
+        "after the grant"
+    ));
+    assert!(!has_message_text(&member, room_id, secret, &last_early));
+
+    rooms
+        .appoint_admin(&owner.device, room_id, member.account_id(), 3_200)
+        .expect("appoint the member an Admin");
+    assert!(
+        until(|| listed() == 0, &sessions).await,
+        "the widened history never fetched every object"
+    );
+    assert!(has_message_text(&member, room_id, secret, &last_early));
+
+    let _ = member_session.stop().await;
+    let _ = owner_session.stop().await;
+}
+
+/// ADR 0055 plan slice S46g (O3, the S46 design's section 3.7): a reader
+/// whose history of a private channel starts at its grant pulls the channel
+/// with the objects of what came after the grant alone: a publication from
+/// before it is stored without its object, listed, and never shown. Once
+/// the owner appoints the reader an Admin, which reads the whole history,
+/// its next round fetches that object, and the publication shows.
+#[tokio::test(start_paused = true)]
+async fn a_pre_anchor_publication_is_stored_without_its_object_until_the_history_widens() {
+    let owner = TestAccount::create("s46g-anchor-owner").await;
+    let member = TestAccount::create("s46g-anchor-member").await;
+    let rooms = owner.app.scoped_rooms();
+    let room_id = rooms
+        .create_space(&owner.device, "Space", 1_000)
+        .expect("create space")
+        .room_id;
+    register_all(&[&owner, &member], room_id);
+    let acceptance = invite_and_join(&owner, &member, room_id, 1_100);
+    let secret = rooms
+        .create_channel_with_access(&owner.device, room_id, "secret", &[], 1_500)
+        .expect("create a private channel");
+    rooms
+        .ensure_writer_lane(&owner.device, room_id, secret, 1_510)
+        .expect("open the owner's lane");
+    let before = rooms
+        .send_text(&owner.device, room_id, secret, "before the grant", 1_520)
+        .expect("the owner sends before the grant")
+        .operation_id;
+    rooms
+        .grant_channel_access_with_history(
+            &owner.device,
+            room_id,
+            secret,
+            RoomChannelAccessGrantee::Member {
+                account_id: member.account_id(),
+                membership_operation_id: acceptance,
+            },
+            RoomChannelAccessMode::READ_WRITE,
+            Some(RoomHistoryEntitlement::FROM_GRANT),
+            1_600,
+        )
+        .expect("grant the member access from the grant on");
+    rooms
+        .send_text(&owner.device, room_id, secret, "after the grant", 1_700)
+        .expect("the owner sends after the grant");
+    let lane = lane_scope(&owner, room_id, secret, owner.account_id());
+    let lane_id = derive_room_scope_id(&lane).expect("the owner's lane");
+    let topic = channel_topic(room_id, secret);
+
+    let network = MemoryNetwork::new();
+    let (member_session, owner_session) =
+        session_with_owner(&network, &member, &owner, room_id, (80, 81)).await;
+    let sessions = [&member_session, &owner_session];
+    assert!(
+        until(
+            || has_message_text(&member, room_id, secret, "after the grant"),
+            &sessions
+        )
+        .await,
+        "the member never showed what came after its grant"
+    );
+    assert!(holds(&member, lane_id, before), "the publication is stored");
+    let publication = authoring::find_scope_operation(member.app.store(), lane, before)
+        .expect("read the publication")
+        .expect("the member holds the publication");
+    assert!(
+        object_of(&member, &publication).is_none(),
+        "its object never came"
+    );
+    let listed = || {
+        objects::objectless_from(member.app.store(), room_id, topic, 0, 16)
+            .expect("read the objectless list")
+            .into_iter()
+            .map(|objectless| objectless.tip.operation_id)
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(listed(), vec![before]);
+    assert!(!has_message_text(
+        &member,
+        room_id,
+        secret,
+        "before the grant"
+    ));
+
+    rooms
+        .appoint_admin(&owner.device, room_id, member.account_id(), 1_800)
+        .expect("appoint the member an Admin");
+    assert!(
+        until(
+            || has_message_text(&member, room_id, secret, "before the grant"),
+            &sessions
+        )
+        .await,
+        "the widened history never fetched the object"
+    );
+    assert!(listed().is_empty(), "the list emptied");
+
+    let _ = member_session.stop().await;
+    let _ = owner_session.stop().await;
+}
+
+/// ADR 0055 plan slice S46g (the S46efg review's M5): a session tracks the
+/// lane chain positions of at most 4,096 chains, the least recently used
+/// leaving first, so a chain its peer keeps showing stays tracked however
+/// many others pass through, and a position only rises.
+#[test]
+fn chain_positions_keep_the_most_recently_used_of_more_than_4096_chains() {
+    let chain = |index: u32| {
+        let mut key = [0_u8; LANE_CHAIN_KEY_BYTES];
+        key[..4].copy_from_slice(&index.to_be_bytes());
+        key
+    };
+    let tracked = u32::try_from(sync::SCOPED_SYNC_MAX_TRACKED_CHAINS).expect("a chain count");
+    let last = tracked + 100;
+    let mut positions = sync::ChainPositions::default();
+    positions.raise(chain(0), 7);
+    for index in 1..=last {
+        positions.raise(chain(index), u64::from(index));
+        if index % 1_000 == 0 {
+            assert_eq!(positions.get(&chain(0)), Some(7), "shown again");
+        }
+    }
+    assert_eq!(positions.get(&chain(0)), Some(7), "the chain in use stays");
+    assert_eq!(
+        positions.get(&chain(1)),
+        None,
+        "the least recently used left"
+    );
+    assert_eq!(positions.get(&chain(101)), None);
+    assert_eq!(positions.get(&chain(102)), Some(102));
+    positions.raise(chain(last), 3);
+    assert_eq!(positions.get(&chain(last)), Some(u64::from(last)));
+}
+
+/// ADR 0055 plan slice S46g (the S46efg review's M5): a `WantOps` for
+/// positions of a lane chain the session tracks nothing of is answered from
+/// the least position asked for up to the greatest, never from the chain's
+/// start, and no heads follow an answer sent whole.
+#[tokio::test]
+async fn a_want_of_an_untracked_chain_starts_at_the_least_position_asked_for() {
+    const MESSAGES: u64 = 200;
+    let owner = TestAccount::create("s46g-untracked-owner").await;
+    let member = TestAccount::create("s46g-untracked-member").await;
+    let (room_id, channel_id) = join_space_with_members(&owner, &[&member], 1_000);
+    for index in 0..MESSAGES {
+        owner
+            .app
+            .scoped_rooms()
+            .send_text(
+                &owner.device,
+                room_id,
+                channel_id,
+                &format!("message {index}"),
+                3_000 + index,
+            )
+            .expect("the owner sends");
+    }
+    let lane = lane_scope(&owner, room_id, channel_id, owner.account_id());
+    let mut chain =
+        authoring::fetch_scope_operations(owner.app.store(), lane).expect("read the owner's lane");
+    chain.sort_by_key(|operation| operation.unsigned.id_body.author_seq);
+    let asked = [
+        chain[159].unsigned.operation_id,
+        chain[149].unsigned.operation_id,
+    ];
+
+    let (queue, mut frames) = sync::WriterQueue::new_for_test();
+    sync::serve_want_ops_for_test(
+        &owner.app,
+        room_id,
+        member.account_id(),
+        &queue,
+        &[],
+        &asked,
+    )
+    .await
+    .expect("answer the want");
+    let mut sent = Vec::new();
+    while let Ok(queued) = frames.try_recv() {
+        match queued.frame.kind {
+            RoomScopedFrameKind::OpsPush { ops, .. } => {
+                sent.extend(
+                    ops.as_slice()
+                        .iter()
+                        .map(|operation| operation.unsigned.id_body.author_seq),
+                );
+            }
+            other => panic!("unexpected frame {other:?}"),
+        }
+    }
+    let expected: Vec<u64> = (150..=160).collect();
+    assert_eq!(sent, expected);
+}
+
+/// ADR 0055 plan slice S46g (O3, the S46efg review's untested paths): a
+/// `WantOps` answer to a reader whose history of a private channel starts
+/// at its grant carries every publication asked for, and the channel
+/// objects of those created from the grant on alone.
+#[tokio::test]
+async fn a_want_ops_answer_carries_no_object_from_before_a_from_grant_readers_anchor() {
+    let owner = TestAccount::create("s46g-o3-want-owner").await;
+    let member = TestAccount::create("s46g-o3-want-member").await;
+    let (room_id, secret) = private_channel_read_from_its_grant(&owner, &member);
+    let rooms = owner.app.scoped_rooms();
+    rooms
+        .send_text(&owner.device, room_id, secret, "after the grant", 1_700)
+        .expect("the owner sends after the grant");
+    let lane = lane_scope(&owner, room_id, secret, owner.account_id());
+    let publications: Vec<SignedRoomScopedOperation> =
+        authoring::fetch_scope_operations(owner.app.store(), lane)
+            .expect("read the owner's lane")
+            .into_iter()
+            .filter(|operation| {
+                operation.unsigned.id_body.operation_kind == RoomOperationKind::MESSAGE
+            })
+            .collect();
+    let (before, after): (Vec<_>, Vec<_>) = publications
+        .iter()
+        .partition(|operation| operation.unsigned.id_body.created_at_ms < 1_600);
+    assert_eq!((before.len(), after.len()), (1, 1));
+    let object_id = |operation: &SignedRoomScopedOperation| {
+        let publication =
+            decode_scoped_channel_publication(operation).expect("decode the publication");
+        derive_channel_object_commitment_digest(&publication.commitment)
+            .expect("derive the object id")
+    };
+    let asked: Vec<RoomOperationId> = publications
+        .iter()
+        .map(|operation| operation.unsigned.operation_id)
+        .collect();
+
+    let (queue, mut frames) = sync::WriterQueue::new_for_test();
+    sync::serve_want_ops_for_test(
+        &owner.app,
+        room_id,
+        member.account_id(),
+        &queue,
+        &[],
+        &asked,
+    )
+    .await
+    .expect("answer the want");
+    let mut sent = BTreeSet::new();
+    let mut objects_sent = BTreeSet::new();
+    while let Ok(queued) = frames.try_recv() {
+        if let RoomScopedFrameKind::OpsPush { ops, objects } = queued.frame.kind {
+            sent.extend(
+                ops.as_slice()
+                    .iter()
+                    .map(|operation| operation.unsigned.operation_id),
+            );
+            objects_sent.extend(objects.as_slice().iter().map(|object| {
+                derive_channel_object_commitment_digest(&object.commitment)
+                    .expect("derive the object id")
+            }));
+        }
+    }
+    assert!(asked.iter().all(|operation_id| sent.contains(operation_id)));
+    assert!(!objects_sent.contains(&object_id(before[0])), "O3");
+    assert!(objects_sent.contains(&object_id(after[0])));
+}
+
+/// ADR 0055 plan slice S46g (O3, the S46efg review's untested paths): a
+/// publication a writer created before a reader's grant anchor, which the
+/// owner admits only while the reader's session runs, reaches the reader by
+/// the session's live paths -- gossip, or anti-entropy after it -- without
+/// its object: stored, listed without its object, and never shown.
+#[tokio::test(start_paused = true)]
+async fn a_pre_anchor_publication_admitted_live_reaches_a_from_grant_reader_without_its_object() {
+    let owner = TestAccount::create("s46g-o3-live-owner").await;
+    let member = TestAccount::create("s46g-o3-live-member").await;
+    let writer = TestAccount::create("s46g-o3-live-writer").await;
+    let rooms = owner.app.scoped_rooms();
+    let room_id = rooms
+        .create_space(&owner.device, "Space", 1_000)
+        .expect("create space")
+        .room_id;
+    register_all(&[&owner, &member, &writer], room_id);
+    let member_acceptance = invite_and_join(&owner, &member, room_id, 1_100);
+    let writer_acceptance = invite_and_join(&owner, &writer, room_id, 1_200);
+    let writer_grantee = RoomChannelAccessGrantee::Member {
+        account_id: writer.account_id(),
+        membership_operation_id: writer_acceptance,
+    };
+    let secret = rooms
+        .create_channel_with_access(
+            &owner.device,
+            room_id,
+            "secret",
+            &[(writer_grantee, RoomChannelAccessMode::READ_WRITE)],
+            1_500,
+        )
+        .expect("create a private channel the writer reads");
+    import_scope(&owner, &writer, room_id, authoring::space_scope(room_id));
+    import_scope(
+        &owner,
+        &writer,
+        room_id,
+        authoring::channel_scope(room_id, secret),
+    );
+    let writer_rooms = writer.app.scoped_rooms();
+    writer_rooms
+        .ensure_writer_lane(&writer.device, room_id, secret, 1_540)
+        .expect("open the writer's lane");
+    let early = writer_rooms
+        .send_text(&writer.device, room_id, secret, "written early", 1_550)
+        .expect("the writer sends before the member's grant")
+        .operation_id;
+    rooms
+        .grant_channel_access_with_history(
+            &owner.device,
+            room_id,
+            secret,
+            RoomChannelAccessGrantee::Member {
+                account_id: member.account_id(),
+                membership_operation_id: member_acceptance,
+            },
+            RoomChannelAccessMode::READ_WRITE,
+            Some(RoomHistoryEntitlement::FROM_GRANT),
+            1_600,
+        )
+        .expect("grant the member access from the grant on");
+    rooms
+        .ensure_writer_lane(&owner.device, room_id, secret, 1_650)
+        .expect("open the owner's lane");
+    rooms
+        .send_text(&owner.device, room_id, secret, "after the grant", 1_700)
+        .expect("the owner sends after the grant");
+
+    let network = MemoryNetwork::new();
+    let (member_session, owner_session) =
+        session_with_owner(&network, &member, &owner, room_id, (90, 91)).await;
+    let sessions = [&member_session, &owner_session];
+    assert!(
+        until(
+            || has_message_text(&member, room_id, secret, "after the grant"),
+            &sessions
+        )
+        .await,
+        "the member never showed what came after its grant"
+    );
+    let writer_lane = lane_scope(&writer, room_id, secret, writer.account_id());
+    let writer_lane_id = derive_room_scope_id(&writer_lane).expect("the writer's lane");
+    import_scope(&writer, &owner, room_id, writer_lane);
+    assert!(
+        until(|| holds(&member, writer_lane_id, early), &sessions).await,
+        "the writer's publication never reached the member"
+    );
+    let publication = authoring::find_scope_operation(member.app.store(), writer_lane, early)
+        .expect("read the publication")
+        .expect("the member holds the publication");
+    assert!(object_of(&member, &publication).is_none(), "O3");
+    let listed: Vec<RoomOperationId> = objects::objectless_from(
+        member.app.store(),
+        room_id,
+        channel_topic(room_id, secret),
+        0,
+        16,
+    )
+    .expect("read the objectless list")
+    .into_iter()
+    .map(|objectless| objectless.tip.operation_id)
+    .collect();
+    assert!(listed.contains(&early), "{listed:?}");
+    assert!(!has_message_text(&member, room_id, secret, "written early"));
+
+    let _ = member_session.stop().await;
+    let _ = owner_session.stop().await;
+}
+
+/// ADR 0055 plan slice S46g (the S46efg review's B1): a `TopicPull` of a
+/// channel its peer may not read, and a continuation of a pull this side
+/// does not serve, each end at once, empty and not complete -- nothing was
+/// served -- and send nothing of the channel.
+#[tokio::test]
+async fn a_topic_pull_of_a_channel_the_peer_cannot_read_ends_empty_and_not_complete() {
+    let owner = TestAccount::create("s46g-hidden-owner").await;
+    let member = TestAccount::create("s46g-hidden-member").await;
+    let rooms = owner.app.scoped_rooms();
+    let room_id = rooms
+        .create_space(&owner.device, "Space", 1_000)
+        .expect("create space")
+        .room_id;
+    register_all(&[&owner, &member], room_id);
+    invite_and_join(&owner, &member, room_id, 1_100);
+    let secret = rooms
+        .create_channel_with_access(&owner.device, room_id, "secret", &[], 1_500)
+        .expect("create a private channel");
+    rooms
+        .ensure_writer_lane(&owner.device, room_id, secret, 1_510)
+        .expect("open the owner's lane");
+    rooms
+        .send_text(&owner.device, room_id, secret, "hidden", 1_520)
+        .expect("the owner sends");
+    let topic = channel_topic(room_id, secret);
+    let pull = |continuation: bool| RoomScopedTopicPull {
+        topic,
+        part: RoomScopedTopicPullPart::ALL,
+        tips: RoomScopedTopicPullTips::new(Vec::new()).expect("no tips"),
+        tips_page: 0,
+        last_tips_page: true,
+        window: 16,
+        continuation,
+        objects_from: None,
+        objects_until: None,
+    };
+
+    let (queue, mut frames) = sync::WriterQueue::new_for_test();
+    sync::serve_topic_pulls_for_test(
+        &owner.app,
+        room_id,
+        member.account_id(),
+        &queue,
+        vec![pull(false), pull(true)],
+    )
+    .expect("serve the pulls");
+    let mut ends = Vec::new();
+    while let Ok(queued) = frames.try_recv() {
+        match queued.frame.kind {
+            RoomScopedFrameKind::TopicPullEnd {
+                topic,
+                sent,
+                complete,
+            } => ends.push((topic, sent, complete)),
+            other => panic!("unexpected frame {other:?}"),
+        }
+    }
+    assert_eq!(ends, vec![(topic, 0, false), (topic, 0, false)]);
+}
+
+/// ADR 0055 plan slice S46g (the S46efg review's B1 and its minor): a
+/// window that ends empty and not complete -- a pull its peer does not
+/// serve -- gives the pull up at once, counts as no progress and notes no
+/// catch-up; the heads it parked are free again.
+#[tokio::test]
+async fn an_empty_end_that_is_not_complete_gives_the_pull_up() {
+    let owner = TestAccount::create("s46g-unserved-owner").await;
+    let room_id = owner
+        .app
+        .scoped_rooms()
+        .create_space(&owner.device, "Space", 1_000)
+        .expect("create space")
+        .room_id;
+    let space_scope = authoring::space_scope(room_id);
+    let space = derive_room_scope_id(&space_scope).expect("the Space topic");
+    let (queue, _frames) = sync::WriterQueue::new_for_test();
+    let mut probe = sync::PullProbe::default();
+    let peer = AccountId::from_bytes([0x77; 32]);
+    probe.want(space, RoomScopedTopicPullPart::ALL);
+    probe
+        .advance(&owner.app, room_id, &queue)
+        .expect("start the pull");
+    assert_eq!(probe.running().get(&space), Some(&2));
+    assert!(probe.parks(owner.app.store(), &space_scope).expect("park"));
+
+    probe.end(&owner.app, room_id, peer, &owner.device, space, 0, false);
+    assert!(probe.running().is_empty(), "the pull was given up");
+    assert!(!probe.parks(owner.app.store(), &space_scope).expect("park"));
+    assert!(!owner.app.scoped_room_runtime.caught_up(room_id, space));
+}
+
+/// ADR 0055 plan slice S46g (the S46d review's minor 5): a reaction whose
+/// message this device lacks is stored all the same -- a touch waits for
+/// nothing -- and the message is asked of the peer that brought it, once a
+/// session.
+#[tokio::test]
+async fn a_stored_reaction_asks_once_for_the_message_it_names() {
+    let owner = TestAccount::create("s46g-touch-owner").await;
+    let member = TestAccount::create("s46g-touch-member").await;
+    let third = TestAccount::create("s46g-touch-third").await;
+    let (room_id, channel_id) = join_space_with_members(&owner, &[&member, &third], 1_000);
+    let message = owner
+        .app
+        .scoped_rooms()
+        .send_text(&owner.device, room_id, channel_id, "react to me", 3_000)
+        .expect("the owner sends");
+    for account in [&member, &third] {
+        import_scope(&owner, account, room_id, authoring::space_scope(room_id));
+        import_scope(
+            &owner,
+            account,
+            room_id,
+            authoring::channel_scope(room_id, channel_id),
+        );
+    }
+    let owner_lane = lane_scope(&owner, room_id, channel_id, owner.account_id());
+    import_scope(&owner, &member, room_id, owner_lane);
+    let reaction = member
+        .app
+        .scoped_rooms()
+        .set_reaction(
+            &member.device,
+            room_id,
+            channel_id,
+            message.message_id,
+            "\u{1f44d}",
+            true,
+            3_100,
+        )
+        .expect("the member reacts");
+    let member_lane = lane_scope(&member, room_id, channel_id, member.account_id());
+    let operations = authoring::fetch_scope_operations(member.app.store(), member_lane)
+        .expect("read the member's lane");
+
+    let mut budget = sync::ChaseBudget::default();
+    let outcome = sync::process_inbound_ops_push(
+        &third.app,
+        room_id,
+        member.account_id(),
+        operations.clone(),
+        Vec::new(),
+        &mut budget,
+        |_| true,
+        |_| false,
+    )
+    .expect("admit the member's lane");
+    assert!(
+        outcome
+            .report
+            .newly_admitted
+            .iter()
+            .any(|admitted| admitted.operation_id == reaction),
+        "the reaction is stored"
+    );
+    assert!(outcome.missing.contains(&message.operation_id));
+
+    let again = sync::process_inbound_ops_push(
+        &third.app,
+        room_id,
+        member.account_id(),
+        operations,
+        Vec::new(),
+        &mut budget,
+        |_| true,
+        |_| false,
+    )
+    .expect("admit the member's lane again");
+    assert!(
+        !again.missing.contains(&message.operation_id),
+        "asked once a session"
+    );
+}
+
+/// A Space `owner` creates with a private channel, holding one publication
+/// of the owner's from before `member`'s grant, which reads the channel
+/// from its grant on (`FROM_GRANT`, at 1,600); `member` holds the Space's
+/// history up to its join. Returns the Space and the channel.
+fn private_channel_read_from_its_grant(
+    owner: &TestAccount,
+    member: &TestAccount,
+) -> (RoomId, RoomChannelId) {
+    let rooms = owner.app.scoped_rooms();
+    let room_id = rooms
+        .create_space(&owner.device, "Space", 1_000)
+        .expect("create space")
+        .room_id;
+    register_all(&[owner, member], room_id);
+    let acceptance = invite_and_join(owner, member, room_id, 1_100);
+    let secret = rooms
+        .create_channel_with_access(&owner.device, room_id, "secret", &[], 1_500)
+        .expect("create a private channel");
+    rooms
+        .ensure_writer_lane(&owner.device, room_id, secret, 1_510)
+        .expect("open the owner's lane");
+    rooms
+        .send_text(&owner.device, room_id, secret, "before the grant", 1_520)
+        .expect("the owner sends before the grant");
+    rooms
+        .grant_channel_access_with_history(
+            &owner.device,
+            room_id,
+            secret,
+            RoomChannelAccessGrantee::Member {
+                account_id: member.account_id(),
+                membership_operation_id: acceptance,
+            },
+            RoomChannelAccessMode::READ_WRITE,
+            Some(RoomHistoryEntitlement::FROM_GRANT),
+            1_600,
+        )
+        .expect("grant the member access from the grant on");
+    (room_id, secret)
+}
+
+/// This account's own view of `channel_id`'s unread count, in `room_id`.
+fn unread_count(account: &TestAccount, room_id: RoomId, channel_id: RoomChannelId) -> u32 {
+    account
+        .app
+        .scoped_rooms()
+        .channels(room_id)
+        .expect("list the Space's channels")
+        .into_iter()
+        .find(|summary| summary.channel_id == channel_id)
+        .expect("channel listed")
+        .unread_count
+}
+
+/// ADR 0055 plan slice S46e fix round 1 (review M1): the M8 catch-up marker
+/// must never fire for a Space this device joined or created itself -- only
+/// for one a sibling device synced it into
+/// ([`hub_store::RoomScopedRoomOrigin::Synced`]). A member's ordinary
+/// session with the owner -- which both exchanges an equal digest and pulls
+/// the channel it holds nothing of -- must leave its real unread count
+/// alone either way.
+#[tokio::test(start_paused = true)]
+async fn a_joined_space_keeps_its_unread_counts_through_a_real_session() {
+    let owner = TestAccount::create("s46e-m1-joined-owner").await;
+    let member = TestAccount::create("s46e-m1-joined-member").await;
+    let (room_id, channel_id) = join_space_with_members(&owner, &[&member], 1_000);
+    for (text, now_ms) in [("one", 3_000), ("two", 3_010), ("three", 3_020)] {
+        owner
+            .app
+            .scoped_rooms()
+            .send_text(&owner.device, room_id, channel_id, text, now_ms)
+            .expect("the owner sends");
+    }
+
+    let network = MemoryNetwork::new();
+    let (member_session, owner_session) =
+        session_with_owner(&network, &member, &owner, room_id, (90, 91)).await;
+    let sessions = [&member_session, &owner_session];
+    assert!(
+        until(
+            || has_message_text(&member, room_id, channel_id, "three"),
+            &sessions
+        )
+        .await,
+        "the member never caught up on the channel"
+    );
+
+    let origin = member
+        .app
+        .store()
+        .room_scoped_room_origin(room_id)
+        .expect("read the origin");
+    assert!(
+        origin.is_none_or(|record| record.origin != RoomScopedRoomOrigin::Synced),
+        "an ordinary join is never recorded as Synced"
+    );
+    assert_eq!(
+        unread_count(&member, room_id, channel_id),
+        3,
+        "an equal digest and a completed pull must not mark a joined Space read"
+    );
+
+    let _ = member_session.stop().await;
+    let _ = owner_session.stop().await;
+}
+
+/// ADR 0055 plan slice S46e fix round 1 (review M1): a device that synced a
+/// Space from a sibling ([`hub_store::RoomScopedRoomOrigin::Synced`]) gets
+/// its first-catch-up marker once its `TopicPull` of a channel it holds
+/// nothing of ends complete, bounding its badge instead of counting the
+/// whole backlog it just pulled in. `record_space_origin` stands in for the
+/// sibling device's own account-core sync (design section 3.7): only the
+/// stored origin matters to the gate, not how a real pairing set it -- but
+/// it must land *before* `sibling` ever admits its own join acceptance,
+/// since [`hub_store::Store::record_room_scoped_room_origin`]'s first record
+/// is final, and an ordinary `accept_join` would otherwise record `Joined`
+/// first (this file has no true second-device-of-one-account harness;
+/// `same_account_tests.rs` does, but owns none of the pull machinery this
+/// test also needs).
+///
+/// Review round 1, fix round 2: this also covers the same-account catch-up
+/// fix (`sync.rs`'s `note_topic_exchange` now fires for any peer, not only
+/// another account) end to end, over the pull path, even though `owner` and
+/// `sibling` are technically different accounts here -- the gate under test
+/// is the Synced origin, not the peer's account, and this file has no way
+/// to make them the same account and still drive a real pull between them.
+#[tokio::test(start_paused = true)]
+async fn a_synced_devices_first_pull_bounds_its_badge() {
+    const MESSAGES: u64 = 300;
+    let owner = TestAccount::create("s46e-m1-synced-owner").await;
+    let sibling = TestAccount::create("s46e-m1-synced-sibling").await;
+    let room_id = owner
+        .app
+        .scoped_rooms()
+        .create_space(&owner.device, "Space", 1_000)
+        .expect("create space")
+        .room_id;
+    register_all(&[&owner, &sibling], room_id);
+    // Before any join activity: the first origin record for this room on
+    // `sibling`'s own store, so the ordinary `Joined` record `accept_join`
+    // makes below never lands.
+    sibling
+        .app
+        .scoped_rooms()
+        .record_space_origin(room_id, RoomScopedRoomOrigin::Synced);
+    let channel_id = owner
+        .app
+        .scoped_rooms()
+        .create_channel(&owner.device, room_id, "general", 1_010)
+        .expect("create channel");
+    owner
+        .app
+        .scoped_rooms()
+        .ensure_writer_lane(&owner.device, room_id, channel_id, 1_020)
+        .expect("open the owner's lane");
+    let accepted = invite_and_join(&owner, &sibling, room_id, 1_100);
+    owner
+        .app
+        .scoped_rooms()
+        .grant_channel_access(
+            &owner.device,
+            room_id,
+            channel_id,
+            RoomChannelAccessGrantee::Member {
+                account_id: sibling.account_id(),
+                membership_operation_id: accepted,
+            },
+            RoomChannelAccessMode::READ_WRITE,
+            1_200,
+        )
+        .expect("grant the sibling channel access");
+    let origin = sibling
+        .app
+        .store()
+        .room_scoped_room_origin(room_id)
+        .expect("read the origin")
+        .expect("an origin is recorded");
+    assert_eq!(
+        origin.origin,
+        RoomScopedRoomOrigin::Synced,
+        "the ordinary join must not have overwritten it"
+    );
+    for index in 0..MESSAGES {
+        owner
+            .app
+            .scoped_rooms()
+            .send_text(
+                &owner.device,
+                room_id,
+                channel_id,
+                &format!("message {index}"),
+                3_000 + index,
+            )
+            .expect("the owner sends");
+    }
+
+    let network = MemoryNetwork::new();
+    let (sibling_session, owner_session) =
+        session_with_owner(&network, &sibling, &owner, room_id, (92, 93)).await;
+    let sessions = [&sibling_session, &owner_session];
+    let last = format!("message {}", MESSAGES - 1);
+    assert!(
+        until(
+            || has_message_text(&sibling, room_id, channel_id, &last),
+            &sessions
+        )
+        .await,
+        "the sibling never pulled the channel"
+    );
+    assert!(
+        until(
+            || {
+                sibling
+                    .app
+                    .scoped_rooms()
+                    .channel_read_marker(room_id, channel_id)
+                    .expect("read the marker")
+                    .is_some()
+            },
+            &sessions
+        )
+        .await,
+        "the completed pull never wrote a catch-up marker"
+    );
+    assert_eq!(
+        unread_count(&sibling, room_id, channel_id),
+        0,
+        "the marker lands on the newest pulled row"
+    );
+
+    let _ = sibling_session.stop().await;
+    let _ = owner_session.stop().await;
+}

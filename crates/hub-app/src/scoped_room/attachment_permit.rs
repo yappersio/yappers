@@ -27,9 +27,9 @@
 //!
 //! # The four grant conditions, in the order they are checked
 //!
-//! 1. `origin_operation_id` resolves, on this device's own locally admitted
-//!    state, to an admitted `ATTACHMENT` publication
-//!    (`hub_room::ScopedSpaceState::attachment_origin`) -- otherwise
+//! 1. `origin_operation_id` resolves, in this device's content index, to an
+//!    `ATTACHMENT` publication stored with effect
+//!    (`super::index::indexed_attachment`) -- otherwise
 //!    [`RoomScopedAttachmentPermitRefusal::NOT_AN_ATTACHMENT`].
 //! 2. That publication's own writer scope is among
 //!    [`super::sync::visible_scopes_for_peer`] for `peer_account_id` -- the
@@ -42,22 +42,19 @@
 //!    [`RoomScopedAttachmentPermitRefusal::NOT_CUSTODIED`].
 //! 4. The attachment is still live:
 //!    [`super::projection::ScopedRoomUseCases::channel_has_live_attachment_reference`]
-//!    finds at least one currently admitted, non-deleted message in the
-//!    origin's own channel that still references it -- otherwise
+//!    finds at least one message in the origin's own channel that shows,
+//!    undeleted, and whose current revision still references it -- otherwise
 //!    [`RoomScopedAttachmentPermitRefusal::NOT_LIVE`]. See that method's own
-//!    doc for exactly how it decrypts and what it costs.
+//!    doc for where it reads that from and what it costs.
 //!
 //! Resolving the origin (step 1) looks in *any* channel of this room, not
 //! only the channels `peer_account_id` can see -- otherwise "unknown
 //! anywhere" and "known, but in a channel this peer cannot see" would be
 //! indistinguishable, collapsing steps 1 and 2 into one refusal reason. It
-//! finds the origin by one point read per writer lane this store holds
-//! (ADR 0055 plan slice S42c's fix), then folds only that lane's channel:
-//! its content fold, the one every read and authoring in it shares a cache
-//! entry with. A fold of the whole room would pass the reducer's operation
-//! ceiling (`hub_room::MAX_SCOPED_SPACE_OPERATIONS`) long before any one
-//! channel does. A channel whose own fold passes it cannot prove the
-//! attachment live, so the permit is refused
+//! is one point read of the origin's content row, which names its lane and
+//! channel (ADR 0055 plan slice S46f); nothing folds the channel's content.
+//! A channel whose governance passes the fold's operation ceiling cannot
+//! prove the attachment live, so the permit is refused
 //! ([`RoomScopedAttachmentPermitRefusal::NOT_LIVE`]) rather than failing,
 //! and the session carrying the request goes on.
 
@@ -67,7 +64,6 @@ use hub_core::{
         AccountId, CiphertextBlobHash, ContentId, IrohEndpointId, RoomChannelId, RoomId,
         RoomOperationId,
     },
-    room_scope::{RoomScopeKind, derive_room_scope_id},
     room_scoped_control::{DecodedRoomScopedControlAction, decode_room_scoped_control_action},
     room_scoped_session::{
         RoomScopedAttachmentPermitGrant, RoomScopedAttachmentPermitRefusal,
@@ -79,7 +75,7 @@ use hub_crypto::{DeviceKeyBundle, derive_space_avatar_content_id};
 use hub_net::{SCOPED_ATTACHMENT_PERMIT_TTL_MS, ScopedAttachmentPermitAuthority};
 use hub_store::{MAX_PHYSICAL_BLOB_OWNERS, PhysicalBlobKey, PhysicalBlobOwnerKind};
 
-use super::{ScopedRoomError, ScopedRoomUseCases, authoring, sync};
+use super::{ScopedRoomError, ScopedRoomUseCases, authoring, index, sync};
 
 /// One resolved permit decision (see this module's own doc for the four
 /// conditions behind it). Never itself a wire type: both callers translate
@@ -126,37 +122,9 @@ impl ScopedRoomUseCases {
 
         // Step 1: resolve the origin, room-wide (see the module doc for why
         // this cannot be narrowed to the peer's own visible channels yet):
-        // the lane that holds it, then its channel's content fold.
+        // one point read of its content row.
         let space_scope = authoring::space_scope(room_id);
-        let mut held_in = None;
-        for scope in store.room_scoped_known_scopes(room_id)? {
-            if scope.kind != RoomScopeKind::WRITER_LANE {
-                continue;
-            }
-            let scope_id = derive_room_scope_id(&scope)?;
-            if store
-                .room_scoped_durable_operation(scope_id, origin_operation_id)?
-                .is_some()
-            {
-                held_in = scope.channel_id;
-                break;
-            }
-        }
-        let origin = match held_in {
-            Some(channel_id) => {
-                match authoring::fetch_channel_content_state(&self.app, room_id, channel_id) {
-                    Ok(state) => state.attachment_origin(origin_operation_id),
-                    Err(ScopedRoomError::ScopedSpace(_)) => {
-                        return Ok(ScopedAttachmentPermitOutcome::Refused(
-                            RoomScopedAttachmentPermitRefusal::NOT_LIVE,
-                        ));
-                    }
-                    Err(error) => return Err(error),
-                }
-            }
-            None => None,
-        };
-        let Some(origin) = origin else {
+        let Some(origin) = index::indexed_attachment(store, origin_operation_id)? else {
             // ADR 0055 plan slice S24b, owner decision 22: not an admitted
             // attachment origin at all -- try the Space avatar before
             // falling back to `NOT_AN_ATTACHMENT`.
@@ -178,11 +146,11 @@ impl ScopedRoomUseCases {
         let Some(operation) =
             authoring::find_scope_operation(store, writer_scope, origin_operation_id)?
         else {
-            // Unreachable in practice: `state.attachment_origin` only ever
-            // records an id the same fold's own scopes already admitted an
-            // `ATTACHMENT` publication for, at exactly this writer scope --
-            // kept total, matching this whole crate's convention, rather
-            // than panicking on an invariant this call cannot itself prove.
+            // Unreachable in practice: the content index keeps a row only
+            // for an operation the store holds, in exactly this writer
+            // scope -- kept total, matching this whole crate's convention,
+            // rather than panicking on an invariant this call cannot itself
+            // prove.
             return Ok(ScopedAttachmentPermitOutcome::Refused(
                 RoomScopedAttachmentPermitRefusal::NOT_AN_ATTACHMENT,
             ));
@@ -191,7 +159,7 @@ impl ScopedRoomUseCases {
             hub_core::channel_publication::decode_scoped_channel_publication(&operation)?;
         if publication.kind != ChannelPublicationKind::ATTACHMENT {
             // Also unreachable in practice, for the same reason as above;
-            // `attachment_origin` is recorded only for this exact kind.
+            // the index files only this exact kind as an attachment.
             return Ok(ScopedAttachmentPermitOutcome::Refused(
                 RoomScopedAttachmentPermitRefusal::NOT_AN_ATTACHMENT,
             ));
@@ -231,7 +199,8 @@ impl ScopedRoomUseCases {
         }
 
         // Step 4: liveness -- see that method's own doc for cost and key
-        // material. A channel past the operation ceiling cannot prove it.
+        // material. A channel whose governance passes the operation ceiling
+        // cannot prove it.
         let live = match self.channel_has_live_attachment_reference(
             room_id,
             origin.channel_id,

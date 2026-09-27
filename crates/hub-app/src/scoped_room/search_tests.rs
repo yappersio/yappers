@@ -16,7 +16,7 @@ use std::sync::Arc;
 
 use hub_core::{
     content::ContentFileName,
-    ids::{RoomChannelId, RoomId},
+    ids::{RoomChannelId, RoomId, RoomOperationId},
     wire::ContentType,
 };
 use hub_crypto::{DeviceKeyBundle, VaultPassword};
@@ -26,8 +26,6 @@ use crate::{HubApp, InitialVaultProtector, UnlockedLocalDevice};
 
 use super::{
     ScopedMessageContent, ScopedOutgoingAttachment, ScopedProjectionError, ScopedRoomError,
-    authoring,
-    projection::message_cursor_key,
     search::{
         ScopedMessageSearchCursor, ScopedMessageSearchError, normalize_search_text,
         scan_search_candidates,
@@ -296,7 +294,8 @@ fn inspection_bound_stops_early_and_resuming_finds_the_rest() {
     let use_cases = owner.app.scoped_rooms();
 
     let mut operation_ids = Vec::new();
-    for (index, now_ms) in [2_000_u64, 2_010, 2_020, 2_030].into_iter().enumerate() {
+    let timestamps = [2_000_u64, 2_010, 2_020, 2_030];
+    for (index, now_ms) in timestamps.into_iter().enumerate() {
         let sent = use_cases
             .send_text(
                 owner.device(),
@@ -309,16 +308,14 @@ fn inspection_bound_stops_early_and_resuming_finds_the_rest() {
         operation_ids.push(sent.operation_id);
     }
 
-    let space_scope = authoring::space_scope(room_id);
-    let channel_scope = authoring::channel_scope(room_id, channel_id);
-    let mut scopes = vec![space_scope, channel_scope];
-    scopes.extend(authoring::channel_writer_scopes(&owner.app, room_id, channel_id).unwrap());
-    let state = authoring::fetch_state(&owner.app, room_id, &scopes).unwrap();
-
-    let mut ascending = use_cases
-        .channel_message_operations(room_id, channel_id, &state)
-        .unwrap();
-    ascending.sort_by_key(message_cursor_key);
+    // ADR 0055 plan slice S46e: candidates are now `(created_at_ms, operation_id)`
+    // positions straight from the fixture, matching what
+    // `ScopedRoomUseCases::timeline_scan` itself would return for this
+    // channel (design section 7), rather than a content fold.
+    let ascending: Vec<(u64, RoomOperationId)> = timestamps
+        .into_iter()
+        .zip(operation_ids.iter().copied())
+        .collect();
     assert_eq!(ascending.len(), 4);
 
     // Only two candidates inspected per call: the newest two are opened and
@@ -330,15 +327,19 @@ fn inspection_bound_stops_early_and_resuming_finds_the_rest() {
         1_000_000,
         50,
         "needle",
-        |operation| {
-            use_cases.open_scoped_message_view(owner.device(), room_id, &state, operation, None)
+        |operation_id| {
+            let message = use_cases
+                .resolve_message(room_id, channel_id, operation_id)
+                .unwrap()
+                .expect("the content index shows a create this test just sent");
+            use_cases.open_scoped_message_view(owner.device(), room_id, channel_id, &message, None)
         },
     )
     .unwrap();
     assert_eq!(first_batch.len(), 2, "{first_batch:?}");
     let next = next.expect("older candidates remain");
 
-    let cutoff = ascending.partition_point(|operation| message_cursor_key(operation) < next);
+    let cutoff = ascending.partition_point(|position| *position < next);
     let (second_batch, next_after) = scan_search_candidates(
         &ascending,
         cutoff,
@@ -346,8 +347,12 @@ fn inspection_bound_stops_early_and_resuming_finds_the_rest() {
         1_000_000,
         50,
         "needle",
-        |operation| {
-            use_cases.open_scoped_message_view(owner.device(), room_id, &state, operation, None)
+        |operation_id| {
+            let message = use_cases
+                .resolve_message(room_id, channel_id, operation_id)
+                .unwrap()
+                .expect("the content index shows a create this test just sent");
+            use_cases.open_scoped_message_view(owner.device(), room_id, channel_id, &message, None)
         },
     )
     .unwrap();

@@ -79,6 +79,10 @@ mod delivery;
 mod denial;
 #[cfg(test)]
 mod denial_tests;
+// ADR 0055 plan slice S46f: this device's decrypt worker -- which reactions
+// count and which attachments each message references, derived once from
+// what it decrypts and kept beside the content index.
+mod derived;
 #[cfg(test)]
 mod end_to_end_tests;
 // ADR 0055 plan slice S17b: the issuing device's dialable address a scoped
@@ -145,12 +149,20 @@ mod metrics;
 // ADR 0055 plan slice S36a: the local account's standing to kick, ban, unban
 // and leave, for the desktop's member list.
 mod moderation;
+// ADR 0055 plan slice S46g (O3): the channel objects this device holds
+// publications without, by entitlement or loss, and whose objects a peer
+// may be sent.
+mod objects;
 // ADR 0055 plan slice S42c, owner decision 76: pinning, unpinning and listing
 // a channel's pinned messages.
 mod pins;
 mod projection;
 #[cfg(test)]
 mod projection_tests;
+// ADR 0055 plan slice S46g: topic pulls, `WantOps` per lane chain and the
+// channel objects a reader holds publications without.
+#[cfg(test)]
+mod pull_tests;
 // ADR 0055 plan slice S42c, owner decisions 73 to 75: reacting to a message,
 // its reactors, and the reaction chips and pinned flag every message read
 // carries.
@@ -804,10 +816,8 @@ pub enum ScopedRoomError {
     /// fold may hold (`hub_room::MAX_SCOPED_SPACE_OPERATIONS`), refused
     /// before anything is committed, so this device never writes the
     /// operation past the ceiling that would make the channel unreadable to
-    /// everyone. [`ScopedRoomUseCases::set_reaction`] refuses already once
-    /// the fold holds more than four fifths of it: every reaction stays in
-    /// the channel's history for good, so reactions stop well before
-    /// messages and edits do.
+    /// everyone. Writer-lane content counts for nothing here since ADR 0055
+    /// plan slice S46d, so only the channel's governance can fill it.
     #[error("room {room_id:?} channel {channel_id:?} history is full")]
     ChannelHistoryFull {
         room_id: RoomId,
@@ -855,11 +865,6 @@ pub enum ScopedRoomError {
     /// (`hub_core::channel_reaction::validate_reaction_emoji`).
     #[error(transparent)]
     Reaction(#[from] hub_core::channel_reaction::ChannelReactionError),
-    /// ADR 0055 plan slice S42c: a fault reading or writing this device's
-    /// decrypted reaction cache
-    /// ([`hub_store::Store::room_scoped_reactions`]).
-    #[error(transparent)]
-    ReactionCache(#[from] hub_store::RoomScopedReactionCacheError),
     /// ADR 0055 plan slice S23b2:
     /// [`attachment_export::ScopedRoomUseCases::export_scoped_attachment`]'s
     /// own typed refusal for an `origin_operation_id` this device's local
@@ -3503,6 +3508,10 @@ impl ScopedRoomUseCases {
     /// per-message key grant used to: [`Self::send_text`] and
     /// [`Self::messages`] surface it as
     /// `ChannelEpochKeyUnavailable`/`KeyPending` rather than failing outright.
+    /// ADR 0055 plan slice S46f (the S46 design's section 3.7): a grant that
+    /// fails to open is skipped for the next one sealed to this device for
+    /// the epoch, in operation-id order (`derived`'s
+    /// `open_sealed_epoch_key`); `Ok(None)` when none opens.
     ///
     /// This device's own opened key material is never durably stored raw:
     /// `hub_crypto::ChannelEpochKey` exposes no public accessor for its own
@@ -3528,47 +3537,14 @@ impl ScopedRoomUseCases {
         let space = authoring::space_scope(room_id);
         let channel = authoring::channel_scope(room_id, channel_id);
         let state = authoring::fetch_state(&self.app, room_id, &[space, channel])?;
-        let Some(grant) = state.channel_epoch_key_grant(epoch_id, local_device.device_id()) else {
+        let Some(first) = state.channel_epoch_key_grant(epoch_id, local_device.device_id()) else {
             return Ok(None);
         };
-        let aad = grant.unsigned.aad;
-        let grantor_authority = match self.resolve_authority(room_id, aad.grantor_account_id) {
-            Ok(authority) => authority,
-            Err(ScopedRoomError::AuthorityUnavailable { .. }) => return Ok(None),
-            Err(other) => return Err(other),
-        };
-        // ADR 0055 plan slice S37d: the grantor device is looked up in the
-        // manifest the grant names first, from the grantor account's history,
-        // so a key sealed by a device revoked since, or by one of a manifest
-        // before a later pairing, still opens; else in the current manifest.
-        let grantor_device = grantor_authority
-            .manifests()
-            .active_device(
-                aad.grantor_account_id,
-                aad.grantor_manifest_id,
-                aad.grantor_device_id,
-                aad.grantor_device_generation,
-            )
-            .or_else(|| {
-                grantor_authority
-                    .current_manifest()
-                    .id_body
-                    .active_devices
-                    .as_slice()
-                    .iter()
-                    .find(|entry| {
-                        entry.device_id == aad.grantor_device_id
-                            && entry.device_generation == aad.grantor_device_generation
-                    })
-            });
-        let Some(grantor_device) = grantor_device else {
+        let Some(epoch_key) =
+            self.open_sealed_epoch_key(room_id, channel_id, local_device, &state, first)?
+        else {
             return Ok(None);
         };
-        let epoch_key = hub_crypto::open_channel_epoch_key_grant(
-            local_device,
-            grantor_device.signing_public_key,
-            grant,
-        )?;
         Ok(Some(
             self.app
                 .scoped_room_runtime

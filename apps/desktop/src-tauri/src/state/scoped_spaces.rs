@@ -677,7 +677,6 @@ pub(super) fn scoped_room_error_kind(error: &ScopedRoomError) -> ScopedErrorKind
         | E::PhysicalBlob(_)
         | E::AttachmentPermit(_)
         | E::ContentStaging(_)
-        | E::ReactionCache(_)
         | E::SpaceDirectoryUnavailable
         | E::RoomOrigin(_) => ScopedErrorKind::StorageUnavailable,
         E::Limit(_)
