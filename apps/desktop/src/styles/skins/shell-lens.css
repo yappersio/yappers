@@ -1080,10 +1080,13 @@
   /* ---------------------------------------------------------------------------------------- */
   /* The link map: a constellation of small lenses on the sheet.                               */
 
+  /* Drawn at most at its own box (240 x 200) and centred, so a short box never crops it. */
   [data-scope="link-map"][data-part="drawing"] {
     display: block;
     width: 100%;
+    max-inline-size: 240px;
     height: auto;
+    margin-inline: auto;
   }
 
   [data-scope="link-map"][data-part="edge"] {

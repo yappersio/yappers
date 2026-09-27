@@ -37,7 +37,7 @@ export function LinkMap({ nodes, edges, focusId, layout = "centre" }: DecorSlotP
               key={`${edge.from}-${edge.to}`}
               data-scope="link-map"
               data-part="edge"
-              data-path={edge.path}
+              data-path={edge.path ?? "unknown"}
               d={`M${r1(from.x)} ${r1(from.y)}L${r1(to.x)} ${r1(to.y)}`}
             />
           );
