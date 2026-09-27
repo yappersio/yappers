@@ -231,6 +231,53 @@ impl Cuts {
         self.recompute(graph, &seeds)
     }
 
+    /// Takes `removed`, records leaving the graph, out of the cut graph with
+    /// their edges, and finds the components around every loss they touched
+    /// again. Returns every loss whose component or suppression changed. The
+    /// edges between the losses staying never read a removed record: a
+    /// record naming one leaves with it.
+    pub(super) fn remove(&mut self, graph: &Graph, removed: &BTreeSet<NodeId>) -> BTreeSet<NodeId> {
+        let mut seeds = BTreeSet::new();
+        for node in removed {
+            if !self.losses.remove(node) {
+                continue;
+            }
+            self.rankable.remove(node);
+            for cut in self.edges.remove(node).into_iter().flatten() {
+                if let Some(cutters) = self.reverse.get_mut(&cut) {
+                    cutters.remove(node);
+                }
+                seeds.insert(cut);
+            }
+            for cutter in self.reverse.remove(node).into_iter().flatten() {
+                if let Some(cuts) = self.edges.get_mut(&cutter) {
+                    cuts.remove(node);
+                }
+                seeds.insert(cutter);
+            }
+            if let Some(component) = self.component.remove(node)
+                && let Some(members) = self.components.get(&component)
+            {
+                seeds.extend(members.iter().copied());
+            }
+            self.suppressed.remove(node);
+        }
+        seeds.retain(|node| !removed.contains(node));
+        let emptied: Vec<usize> = self
+            .components
+            .iter()
+            .filter(|(_, members)| members.iter().all(|member| removed.contains(member)))
+            .map(|(component, _)| *component)
+            .collect();
+        for component in emptied {
+            self.components.remove(&component);
+        }
+        if seeds.is_empty() {
+            return BTreeSet::new();
+        }
+        self.recompute(graph, &seeds)
+    }
+
     /// Finds the components around `seeds` again: every loss the cut graph
     /// connects to one of them, either way, loses its component and
     /// suppression, and each rankable one gets the component of the

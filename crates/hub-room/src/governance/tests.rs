@@ -70,7 +70,7 @@ use super::{
 use crate::{
     FUTURE_DATED_MS, Frontier, GovernanceEvaluator, GovernanceInput, GovernanceRefusal,
     GovernanceRejectReason, GovernanceVerdict, GovernanceView, GovernanceWait, REMOVED_CHAIN_BOUND,
-    ScopedRejectReason,
+    ScopedRejectReason, ScopedSpaceChannel, ScopedSpaceRole,
     governance::{action_references, implied_subject_keys},
 };
 
@@ -1275,6 +1275,173 @@ fn subject_model_order_independence() {
                     "{family} seed {seed} round {round}: shuffled insertion differs \
                      (in order, then shuffled):\n{}",
                     differing.join("\n")
+                );
+            }
+        }
+    }
+}
+
+/// What the reads of an evaluator's governance answer: the owner, every
+/// member, ban, role and channel, and each cast account's membership and
+/// permissions.
+type GovernanceReads = (
+    Option<AccountId>,
+    Vec<(AccountId, RoomOperationId)>,
+    Vec<AccountId>,
+    Vec<ScopedSpaceRole>,
+    Vec<(RoomChannelId, ScopedSpaceChannel)>,
+    Vec<(Option<RoomOperationId>, Option<RoomPermissions>)>,
+);
+
+fn governance_reads(evaluator: &GovernanceEvaluator) -> GovernanceReads {
+    let state = evaluator.state();
+    (
+        evaluator.owner(),
+        state.members().collect(),
+        state.banned_accounts().collect(),
+        state.roles().collect(),
+        state
+            .channels()
+            .map(|(channel_id, channel)| (channel_id, channel.clone()))
+            .collect(),
+        [OWNER, MEMBER, THIRD]
+            .iter()
+            .map(|account| {
+                (
+                    evaluator.membership(*account),
+                    evaluator.permission_of(*account),
+                )
+            })
+            .collect(),
+    )
+}
+
+/// A copy of `input`, a record of a history, under a fresh id from `rng`:
+/// a fork of its chain at its position that no record names -- rejected
+/// for its clock when `inflate`, every entry its writes state raised by
+/// five.
+fn forked_copy(input: &GovernanceInput, rng: &mut SplitMix64, inflate: bool) -> GovernanceInput {
+    let mut operation = (*input.operation).clone();
+    let mut id = [0_u8; 32];
+    for chunk in id.chunks_exact_mut(8) {
+        chunk.copy_from_slice(&rng.next_u64().to_le_bytes());
+    }
+    operation.unsigned.operation_id = RoomOperationId::from_bytes(id);
+    let mut header = input.header.clone();
+    if inflate {
+        let writes: Vec<SubjectWrite> = header
+            .writes
+            .as_slice()
+            .iter()
+            .map(|write| {
+                let entries = write
+                    .clock
+                    .entries
+                    .as_slice()
+                    .iter()
+                    .map(|(chain, seq)| (*chain, seq + 5))
+                    .collect();
+                SubjectWrite {
+                    subject: write.subject,
+                    supersedes: write.supersedes.clone(),
+                    clock: SubjectClock {
+                        entries: BoundedVec::new(entries).unwrap(),
+                        truncated: write.clock.truncated,
+                    },
+                }
+            })
+            .collect();
+        header.writes = BoundedVec::new(writes).unwrap();
+    }
+    GovernanceInput {
+        operation: Arc::new(operation),
+        header,
+    }
+}
+
+/// ADR 0055 plan slice S46m (the evaluator's removal): over random
+/// histories of every family, a record no other names -- a fork of one of
+/// the history's records under a fresh id, as it stands or with an inflated
+/// clock, which the evaluator rejects -- inserted among the history's
+/// records in random order and batches, then removed, leaves exactly the
+/// evaluator that never saw it: its verdicts, frontiers, cut components and
+/// reads.
+#[test]
+fn removing_a_record_leaves_the_evaluator_that_never_saw_it() {
+    let cast = cast();
+    for (family, seeds, denials, roles, devices, transfers) in families() {
+        for seed in 1..=seeds.min(6) {
+            // The failing seed shows in the captured output of a panic.
+            println!("{family} seed {seed}");
+            let (room, history) =
+                random_mixed_history(&cast, seed, denials, roles, devices, transfers);
+            let state = reduce_scoped_space(room, &history).unwrap();
+            let derivation = derive(&history, &state);
+            let records = Records::of(&history);
+            let never = evaluate(&derivation.inputs);
+            let expected = outcome(&never);
+            let candidates: Vec<&GovernanceInput> = derivation
+                .inputs
+                .iter()
+                .filter(|input| {
+                    input.operation.unsigned.id_body.author_seq > 1
+                        && !input.header.writes.as_slice().is_empty()
+                })
+                .collect();
+            if candidates.is_empty() {
+                continue;
+            }
+            let mut rng = SplitMix64(seed * 1_000 + 11);
+            for inflate in [false, true] {
+                let original = candidates[rng.below(candidates.len())];
+                let forked = forked_copy(original, &mut rng, inflate);
+                let forked_id = forked.operation.unsigned.operation_id;
+                let mut inputs = derivation.inputs.clone();
+                inputs.push(forked);
+                for index in (1..inputs.len()).rev() {
+                    inputs.swap(index, rng.below(index + 1));
+                }
+                let mut evaluator = GovernanceEvaluator::new(room, NOW_MS);
+                let mut refused = Vec::new();
+                while !inputs.is_empty() {
+                    let size = (1 + rng.below(8)).min(inputs.len());
+                    let batch: Vec<GovernanceInput> = inputs.drain(..size).collect();
+                    refused.extend(evaluator.insert(batch).refused);
+                }
+                if !refused.is_empty() {
+                    // Only the fork may be refused, past its chain's store
+                    // bound; there is nothing to remove then.
+                    assert!(
+                        refused.iter().all(|(id, _)| *id == forked_id),
+                        "{family} seed {seed}: refused {refused:?}"
+                    );
+                    continue;
+                }
+                if inflate {
+                    assert!(
+                        matches!(
+                            evaluator.verdict(forked_id),
+                            Some(GovernanceVerdict::Reject(_))
+                        ),
+                        "{family} seed {seed}: the inflated fork is {:?}",
+                        evaluator.verdict(forked_id)
+                    );
+                }
+                let report = evaluator.remove(&[forked_id]);
+                assert_eq!(report.removed.len(), 1, "{family} seed {seed}");
+                assert!(evaluator.verdict(forked_id).is_none());
+                assert_eq!(evaluator.len(), never.len());
+                let differing = outcome_differences(&records, &expected, &outcome(&evaluator));
+                assert!(
+                    differing.is_empty(),
+                    "{family} seed {seed} inflate {inflate}: removal differs (never seen, then \
+                     removed):\n{}",
+                    differing.join("\n")
+                );
+                assert_eq!(
+                    governance_reads(&evaluator),
+                    governance_reads(&never),
+                    "{family} seed {seed} inflate {inflate}"
                 );
             }
         }

@@ -1308,7 +1308,8 @@ fn content_neutral(operation: &SignedRoomScopedOperation) -> bool {
 }
 
 /// Whether a governance operation is a loss (design section 5.5), which the
-/// transaction first storing it snapshots.
+/// transaction first storing it snapshots: an ownership transfer is its
+/// author's loss of the Space's ownership (ADR 0055 plan slice S38).
 fn is_loss(operation: &SignedRoomScopedOperation) -> bool {
     matches!(
         decode_room_scoped_control_action(operation),
@@ -1318,7 +1319,8 @@ fn is_loss(operation: &SignedRoomScopedOperation) -> bool {
             | DecodedRoomScopedControlAction::RoleUpdated(_)
             | DecodedRoomScopedControlAction::RoleDeleted(_)
             | DecodedRoomScopedControlAction::AdminRemoved(_)
-            | DecodedRoomScopedControlAction::ChannelAccessRevoked(_))
+            | DecodedRoomScopedControlAction::ChannelAccessRevoked(_)
+            | DecodedRoomScopedControlAction::OwnershipTransferred(_))
     )
 }
 
@@ -3826,6 +3828,25 @@ pub(super) fn lane_chain_tips(
         }
     }
     Ok(tips)
+}
+
+/// SR-A1: the tip of one lane chain -- the lane `lane_scope`'s chain of
+/// `device_id` at `device_generation` -- as its greatest stored position and
+/// the operation there: one point read of its chain state, `None` for a
+/// chain this device stores nothing of. A chain is stored contiguously, so
+/// its tip is where a range repair of it goes on from (`super::repair`).
+pub(super) fn lane_chain_tip(
+    store: &Store,
+    lane_scope: RoomScopeId,
+    device_id: DeviceId,
+    device_generation: u32,
+) -> Result<Option<(u64, RoomOperationId)>, ScopedRoomError> {
+    let key = lane_chain_key(lane_scope, device_id, device_generation);
+    let Some(raw) = store.room_scoped_index_get(Table::Chains, &key)? else {
+        return Ok(None);
+    };
+    let (_, chain_state) = ChainState::decode(&key, &raw)?;
+    Ok(chain_state.tip)
 }
 
 /// The stored positions of one lane chain -- the lane `lane_scope`'s chain

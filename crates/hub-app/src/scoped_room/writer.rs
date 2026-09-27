@@ -1,0 +1,990 @@
+//! SYNC-ROBUST (SR-A2, research recommendations 1 and 6): the writer queue of
+//! one scoped sync session (`super::sync`), and the task that owns the
+//! session's send stream. The design principle it serves:
+//!
+//! > Live delivery is best-effort; completeness is guaranteed by
+//! > receiver-paced, resumable pull over per-chain positions; no amount of
+//! > load ever closes a session.
+//!
+//! ## Why a queue at all
+//!
+//! ADR 0055 plan slice S26 found a bidirectional flow-control deadlock: a
+//! session loop that wrote inline stopped reading while a slow peer held one
+//! of its writes, and two such loops stopped each other for good. So the loop
+//! never writes: it hands every frame to a [`WriterQueue`], which never
+//! awaits the network, and one dedicated task ([`WriterQueue::spawn`]) writes
+//! what the queue holds, in the order its classes set, for the rest of the
+//! session.
+//!
+//! ## Classes
+//!
+//! Every frame belongs to one class, and every class declares what happens
+//! when the peer reads slower than this side writes. No class closes the
+//! session.
+//!
+//! - **C0 control** ([`WriterQueue::enqueue_control`]): heads digests, gossip
+//!   announcements, grafts and prunes, the gossip driver's heads nudges,
+//!   delivery evidence and voice states. Never dropped for being behind:
+//!   coalesced instead, one pending frame per kind and topic -- a newer
+//!   digest, graft, prune or nudge replaces the queued one, announcements and
+//!   delivery evidence merge into it while the frame's bounds allow. Only
+//!   what does not coalesce counts against [`SCOPED_SYNC_CONTROL_QUEUE_BUDGET_BYTES`],
+//!   a memory cap no coalesced stream of hints reaches; past it a hint is
+//!   dropped, and the next digest round covers it.
+//! - **C1 requested replies and requests** ([`WriterQueue::enqueue_required`]
+//!   for repair -- heads rounds, `WantOps` and their answers, authority
+//!   relay, permits, pull requests, and member profile cards, which carry
+//!   the names people see -- and [`WriterQueue::enqueue_bulk`] for the
+//!   windows of a topic pull this side serves). Never dropped once
+//!   queued. The peer paces them with its own requests; past
+//!   [`SCOPED_SYNC_QUEUE_HARD_CEILING_BYTES`] of both together, a memory cap
+//!   far above what the pull's windows and `WantOps` rounds hold, a further
+//!   reply is refused before it is queued, and the requester's own patience
+//!   asks again.
+//! - **C2 live pushes** ([`WriterQueue::enqueue_push`]): gossip pushes,
+//!   stamped as they are queued. One still waiting past its deadline --
+//!   [`FORWARDED_PUSH_DEADLINE`] for operations this device forwards,
+//!   [`OWN_PUSH_DEADLINE`] for its own and for a graft's answer -- is dropped
+//!   as the writer reaches it, and its operations are announced to the peer
+//!   instead on the control class, so the peer still grafts, or pulls, what it
+//!   lacks. A peer whose pushes wait past [`SCOPED_SYNC_LIVE_QUEUE_SOFT_BUDGET_BYTES`]
+//!   is congested: every further push to it is refused, and the gossip
+//!   driver announces instead, until its pushes have all been written. A
+//!   graft's answer is taken while it is congested, up to
+//!   [`LIVE_QUEUE_CAP_BYTES`].
+//! - **C3 ephemeral** ([`WriterQueue::enqueue_live`]): presence and typing.
+//!   A newer presence state or typing signal of the same device replaces the
+//!   queued one; past [`EPHEMERAL_QUEUE_BUDGET_BYTES`] the oldest are
+//!   dropped. They are the first thing shed.
+//!
+//! The writer takes C0 first, then C1 repair, then C2, then C1 bulk, then C3
+//! -- except that every [`BULK_SHARE`]th frame goes to bulk while bulk
+//! waits, so a catch-up always moves. Frames of one class keep their order.
+//!
+//! ## Closing
+//!
+//! A close frame ([`WriterQueue::enqueue_close`]) is the session's last: the
+//! live, bulk and ephemeral classes are dropped at once, what waits in C0 and
+//! C1 repair is written, then the close. Once the session drops its queue the
+//! writer drains the same way and ends.
+//!
+//! ## Dead peers
+//!
+//! A session closes only for a protocol or authorization violation, or for a
+//! peer proven dead. The writer takes a peer that accepts no byte of a frame
+//! for [`SCOPED_SYNC_WRITE_STALL_LIMIT`] (30 s) for dead, however long the
+//! whole frame takes while bytes move: a slow reader is slow, not dead.
+
+use std::{
+    collections::{BTreeMap, BTreeSet, VecDeque},
+    sync::{Arc, Mutex, MutexGuard, PoisonError, Weak},
+    time::Duration,
+};
+
+use hub_core::{
+    codec::encode_canonical_body,
+    frame::encode_frame,
+    ids::{AccountId, DeviceId, RoomOperationId, RoomScopeId},
+    limits::{
+        ROOM_SCOPED_SESSION_ADMITTED_OPERATIONS, ROOM_SCOPED_SESSION_GOSSIP_ANNOUNCEMENTS,
+        ROOM_SCOPED_SESSION_OPS_PUSH_BYTES,
+    },
+    message::MessageType,
+    room_scope::derive_room_scope_id,
+    room_scoped_session::{
+        RoomScopedAdmittedOpsList, RoomScopedCloseCode, RoomScopedFrame, RoomScopedFrameKind,
+        RoomScopedGossipAnnouncement, RoomScopedGossipAnnouncements,
+    },
+    wire::WireVersion,
+};
+use hub_net::{GenericFrameIoError, ScopedSendStream};
+use tokio::{
+    io::AsyncWriteExt,
+    sync::{Notify, mpsc},
+    time::Instant,
+};
+
+use super::sync::ScopedSyncError;
+
+/// The C2 bytes one peer's pushes may wait in before it counts as congested
+/// and hears of further operations by announcement only: about a second of
+/// a busy channel's pushes (50 messages a second of about 1.2 KiB each).
+pub(super) const SCOPED_SYNC_LIVE_QUEUE_SOFT_BUDGET_BYTES: usize = 64 * 1024;
+
+/// The most C2 bytes a queue holds at all, graft answers included.
+const LIVE_QUEUE_CAP_BYTES: usize = 4 * SCOPED_SYNC_LIVE_QUEUE_SOFT_BUDGET_BYTES;
+
+/// The memory cap on C1, repair and bulk together: four maximal `OpsPush`
+/// frames, twice what every pull window a peer may have in flight holds
+/// (`super::sync`'s own pull window bytes are derived from it).
+pub(super) const SCOPED_SYNC_QUEUE_HARD_CEILING_BYTES: usize =
+    ROOM_SCOPED_SESSION_OPS_PUSH_BYTES * 4;
+
+/// The memory cap on C0 frames that did not coalesce.
+const SCOPED_SYNC_CONTROL_QUEUE_BUDGET_BYTES: usize = 256 * 1024;
+
+/// The most C3 bytes a queue holds; the oldest leave first. A whole Space's
+/// presence answer at 500 members, 16 frames of 32 states, fits.
+const EPHEMERAL_QUEUE_BUDGET_BYTES: usize = 128 * 1024;
+
+/// How long a push of operations this device forwards may wait for the
+/// writer before it is dropped (rust-libp2p's forward deadline): past it,
+/// the peer most likely has the operation from another neighbour.
+const FORWARDED_PUSH_DEADLINE: Duration = Duration::from_secs(1);
+
+/// How long a push of this device's own operations, or a graft's answer,
+/// may wait (rust-libp2p's publish deadline).
+const OWN_PUSH_DEADLINE: Duration = Duration::from_secs(5);
+
+/// While bulk frames wait, every this-many-th frame the writer takes is one.
+const BULK_SHARE: u32 = 4;
+
+/// How long a peer may accept no byte of a frame before the writer takes it
+/// for dead and ends the session: the QUIC idle timeout's order.
+pub(super) const SCOPED_SYNC_WRITE_STALL_LIMIT: Duration = Duration::from_secs(30);
+
+/// A frame's class (see the module doc's "Classes").
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum FrameClass {
+    Control,
+    Repair,
+    Live,
+    Bulk,
+    Ephemeral,
+}
+
+/// How many classes there are.
+const CLASSES: usize = 5;
+
+impl FrameClass {
+    const fn index(self) -> usize {
+        match self {
+            Self::Control => 0,
+            Self::Repair => 1,
+            Self::Live => 2,
+            Self::Bulk => 3,
+            Self::Ephemeral => 4,
+        }
+    }
+}
+
+/// What a C0 or C3 frame coalesces by: one pending frame per key.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum FrameKey {
+    /// A topic's heads digest.
+    Digest(RoomScopeId),
+    /// A topic's announcements.
+    Announce(RoomScopeId),
+    /// A topic's graft naming nothing, or its prune: which one the tree
+    /// switches to.
+    Tree(RoomScopeId),
+    /// A graft naming one operation.
+    Graft(RoomScopeId, RoomOperationId),
+    /// One heads page of a scope.
+    Heads(RoomScopeId, u16),
+    /// Delivery evidence of one writer lane.
+    Admitted(RoomScopeId),
+    /// A request for a voice channel's states.
+    VoiceRequest(RoomScopeId),
+    /// One device's presence state on a topic.
+    Presence(RoomScopeId, AccountId, DeviceId),
+    /// One device's typing signal on a topic.
+    Typing(RoomScopeId, AccountId, DeviceId),
+}
+
+impl FrameKey {
+    /// What `frame` coalesces by, if anything.
+    fn of(frame: &RoomScopedFrame) -> Option<Self> {
+        match &frame.kind {
+            RoomScopedFrameKind::HeadsDigest { topic, .. } => Some(Self::Digest(*topic)),
+            RoomScopedFrameKind::GossipIHave { topic, .. } => Some(Self::Announce(*topic)),
+            RoomScopedFrameKind::GossipGraft {
+                topic,
+                operation_id: Some(operation_id),
+                ..
+            } => Some(Self::Graft(*topic, *operation_id)),
+            RoomScopedFrameKind::GossipGraft {
+                topic,
+                operation_id: None,
+                ..
+            }
+            | RoomScopedFrameKind::GossipPrune { topic } => Some(Self::Tree(*topic)),
+            RoomScopedFrameKind::Heads { scope, page, .. } => derive_room_scope_id(scope)
+                .ok()
+                .map(|scope_id| Self::Heads(scope_id, *page)),
+            RoomScopedFrameKind::OpsAdmitted { scope, .. } => {
+                derive_room_scope_id(scope).ok().map(Self::Admitted)
+            }
+            RoomScopedFrameKind::VoiceStateRequest { topic } => Some(Self::VoiceRequest(*topic)),
+            RoomScopedFrameKind::PresenceState { topic, states } => match states.as_slice() {
+                [state] => Some(Self::Presence(
+                    *topic,
+                    state.unsigned.account_id,
+                    state.unsigned.device_id,
+                )),
+                _ => None,
+            },
+            RoomScopedFrameKind::Typing { topic, signal } => Some(Self::Typing(
+                *topic,
+                signal.unsigned.account_id,
+                signal.unsigned.device_id,
+            )),
+            _ => None,
+        }
+    }
+}
+
+/// One frame queued for the writer task, with the encoded length charged to
+/// its class until the writer has written it (or given up), and, for a C2
+/// push, when it expires unsent.
+pub(super) struct QueuedFrame {
+    pub(super) frame: RoomScopedFrame,
+    encoded_len: usize,
+    class: FrameClass,
+    key: Option<FrameKey>,
+    expires_at: Option<Instant>,
+}
+
+impl QueuedFrame {
+    fn new(frame: RoomScopedFrame, class: FrameClass) -> Result<Self, ScopedSyncError> {
+        let encoded_len = encode_canonical_body(&frame)?.len();
+        let key = match class {
+            FrameClass::Control | FrameClass::Ephemeral => FrameKey::of(&frame),
+            FrameClass::Repair | FrameClass::Live | FrameClass::Bulk => None,
+        };
+        Ok(Self {
+            frame,
+            encoded_len,
+            class,
+            key,
+            expires_at: None,
+        })
+    }
+}
+
+/// What one queue holds; see the module doc.
+#[derive(Default)]
+struct QueueState {
+    /// Waiting frames, per class, oldest first.
+    queues: [VecDeque<QueuedFrame>; CLASSES],
+    /// Bytes queued and not yet written, per class: a frame the writer took
+    /// counts until it is written.
+    outstanding: [usize; CLASSES],
+    /// C2 went past its soft budget and has not drained since.
+    live_congested: bool,
+    /// The close frame, once the session asked for one.
+    close: Option<QueuedFrame>,
+    /// A close was asked for: nothing more is taken.
+    closing: bool,
+    /// Every handle on the queue is gone: nothing more comes.
+    released: bool,
+    /// The writer took the close frame: it ends.
+    finished: bool,
+    /// Frames the writer took since it last took a bulk one.
+    since_bulk: u32,
+}
+
+impl QueueState {
+    /// Takes `queued` into its class, as the module doc's "Classes" says;
+    /// whether it was taken. `requested` marks a graft's answer.
+    fn admit(&mut self, queued: QueuedFrame, requested: bool) -> bool {
+        if self.closing {
+            return false;
+        }
+        let index = queued.class.index();
+        match queued.class {
+            FrameClass::Control => {
+                if self.coalesce(&queued) {
+                    return true;
+                }
+                if self.outstanding[index] + queued.encoded_len
+                    > SCOPED_SYNC_CONTROL_QUEUE_BUDGET_BYTES
+                {
+                    #[cfg(test)]
+                    record(super::metrics::SessionEvent::ControlDropped);
+                    return false;
+                }
+            }
+            FrameClass::Repair | FrameClass::Bulk => {
+                let replies = self.outstanding[FrameClass::Repair.index()]
+                    + self.outstanding[FrameClass::Bulk.index()];
+                if replies + queued.encoded_len > SCOPED_SYNC_QUEUE_HARD_CEILING_BYTES {
+                    #[cfg(test)]
+                    record(super::metrics::SessionEvent::ReplyRefused);
+                    return false;
+                }
+            }
+            FrameClass::Live => {
+                let waiting = self.outstanding[index];
+                if waiting > SCOPED_SYNC_LIVE_QUEUE_SOFT_BUDGET_BYTES {
+                    self.live_congested = true;
+                }
+                if waiting > LIVE_QUEUE_CAP_BYTES || (self.live_congested && !requested) {
+                    #[cfg(test)]
+                    record(super::metrics::SessionEvent::LiveCongested);
+                    return false;
+                }
+            }
+            FrameClass::Ephemeral => {
+                if self.coalesce(&queued) {
+                    return true;
+                }
+            }
+        }
+        self.outstanding[index] += queued.encoded_len;
+        self.queues[index].push_back(queued);
+        if index == FrameClass::Ephemeral.index() {
+            self.shed_ephemeral();
+        }
+        true
+    }
+
+    /// Coalesces `queued` into the newest waiting frame of its key, when
+    /// there is one and the two merge (module doc "Classes"); whether it
+    /// did.
+    fn coalesce(&mut self, queued: &QueuedFrame) -> bool {
+        let Some(key) = queued.key else {
+            return false;
+        };
+        let index = queued.class.index();
+        let Some(position) = self.queues[index]
+            .iter()
+            .rposition(|waiting| waiting.key == Some(key))
+        else {
+            return false;
+        };
+        let merged = if queued.class == FrameClass::Control {
+            merge_control(&self.queues[index][position].frame, &queued.frame)
+        } else {
+            Some(queued.frame.clone())
+        };
+        let Some(merged) = merged else {
+            return false;
+        };
+        let Ok(merged) = QueuedFrame::new(merged, queued.class) else {
+            return false;
+        };
+        let waiting = &mut self.queues[index][position];
+        self.outstanding[index] -= waiting.encoded_len;
+        self.outstanding[index] += merged.encoded_len;
+        *waiting = merged;
+        true
+    }
+
+    /// Drops the oldest C3 frames while C3 is past its budget, the newest
+    /// always kept.
+    fn shed_ephemeral(&mut self) {
+        let index = FrameClass::Ephemeral.index();
+        while self.outstanding[index] > EPHEMERAL_QUEUE_BUDGET_BYTES
+            && self.queues[index].len() > 1
+            && let Some(oldest) = self.queues[index].pop_front()
+        {
+            self.outstanding[index] -= oldest.encoded_len;
+            #[cfg(test)]
+            record(super::metrics::SessionEvent::EphemeralDropped);
+        }
+    }
+
+    /// The next frame to write at `now`, in the module doc's order; an
+    /// expired push on the way is dropped and announced instead. The close
+    /// frame comes last; `None` when nothing waits.
+    fn take(&mut self, now: Instant) -> Option<QueuedFrame> {
+        const ORDER: [FrameClass; CLASSES] = [
+            FrameClass::Control,
+            FrameClass::Repair,
+            FrameClass::Live,
+            FrameClass::Bulk,
+            FrameClass::Ephemeral,
+        ];
+        loop {
+            let bulk_turn = self.since_bulk + 1 >= BULK_SHARE
+                && !self.queues[FrameClass::Bulk.index()].is_empty();
+            let class = if bulk_turn {
+                Some(FrameClass::Bulk)
+            } else {
+                ORDER
+                    .into_iter()
+                    .find(|class| !self.queues[class.index()].is_empty())
+            };
+            let Some(class) = class else {
+                let close = self.close.take();
+                self.finished |= close.is_some();
+                return close;
+            };
+            let queued = self.queues[class.index()].pop_front()?;
+            self.since_bulk = if class == FrameClass::Bulk {
+                0
+            } else {
+                self.since_bulk.saturating_add(1)
+            };
+            if queued.expires_at.is_some_and(|at| at <= now) {
+                self.expire(queued);
+                continue;
+            }
+            return Some(queued);
+        }
+    }
+
+    /// Drops `queued`, a push past its deadline, and queues the announcement
+    /// of its operations in its place.
+    fn expire(&mut self, queued: QueuedFrame) {
+        self.written(queued.class, queued.encoded_len);
+        #[cfg(test)]
+        record(super::metrics::SessionEvent::LiveExpired);
+        if let Some(announcement) = announcement_of(&queued.frame)
+            && let Ok(announcement) = QueuedFrame::new(announcement, FrameClass::Control)
+        {
+            self.admit(announcement, false);
+        }
+    }
+
+    /// Charges `len` bytes of `class` off once written or given up; a C2
+    /// that drained ends its congestion.
+    fn written(&mut self, class: FrameClass, len: usize) {
+        let index = class.index();
+        self.outstanding[index] = self.outstanding[index].saturating_sub(len);
+        if class == FrameClass::Live && self.outstanding[index] == 0 {
+            self.live_congested = false;
+        }
+    }
+
+    /// Queues the close frame and drops what it makes pointless: the live,
+    /// bulk and ephemeral classes (module doc "Closing").
+    fn close(&mut self, close: QueuedFrame) {
+        if self.closing {
+            return;
+        }
+        self.closing = true;
+        for class in [FrameClass::Live, FrameClass::Bulk, FrameClass::Ephemeral] {
+            self.queues[class.index()].clear();
+            self.outstanding[class.index()] = 0;
+        }
+        self.live_congested = false;
+        self.close = Some(close);
+    }
+}
+
+/// `incoming` coalesced into `queued`, a C0 frame of the same key, or `None`
+/// when they do not merge and `incoming` waits behind it: a newer digest
+/// (asking for heads if either did), graft, prune, nudge or voice request
+/// replaces the queued one; announcements and delivery evidence merge while
+/// the frame's bounds hold them.
+fn merge_control(queued: &RoomScopedFrame, incoming: &RoomScopedFrame) -> Option<RoomScopedFrame> {
+    let kind = match (&queued.kind, &incoming.kind) {
+        (
+            RoomScopedFrameKind::HeadsDigest {
+                request: queued_request,
+                ..
+            },
+            RoomScopedFrameKind::HeadsDigest {
+                topic,
+                digest,
+                request,
+            },
+        ) => RoomScopedFrameKind::HeadsDigest {
+            topic: *topic,
+            digest: *digest,
+            request: *request || *queued_request,
+        },
+        (
+            RoomScopedFrameKind::GossipIHave {
+                announcements: queued_announcements,
+                ..
+            },
+            RoomScopedFrameKind::GossipIHave {
+                topic,
+                announcements,
+            },
+        ) => {
+            let mut merged: BTreeMap<RoomOperationId, u16> = BTreeMap::new();
+            for announcement in queued_announcements
+                .as_slice()
+                .iter()
+                .chain(announcements.as_slice())
+            {
+                merged
+                    .entry(announcement.operation_id)
+                    .or_insert(announcement.round);
+            }
+            if merged.len() > ROOM_SCOPED_SESSION_GOSSIP_ANNOUNCEMENTS {
+                return None;
+            }
+            let merged = merged
+                .into_iter()
+                .map(|(operation_id, round)| RoomScopedGossipAnnouncement {
+                    operation_id,
+                    round,
+                })
+                .collect();
+            RoomScopedFrameKind::GossipIHave {
+                topic: *topic,
+                announcements: RoomScopedGossipAnnouncements::new(merged).ok()?,
+            }
+        }
+        (
+            RoomScopedFrameKind::OpsAdmitted {
+                operation_ids: queued_ids,
+                ..
+            },
+            RoomScopedFrameKind::OpsAdmitted {
+                scope,
+                operation_ids,
+            },
+        ) => {
+            let merged: BTreeSet<RoomOperationId> = queued_ids
+                .as_slice()
+                .iter()
+                .chain(operation_ids.as_slice())
+                .copied()
+                .collect();
+            if merged.len() > ROOM_SCOPED_SESSION_ADMITTED_OPERATIONS {
+                return None;
+            }
+            RoomScopedFrameKind::OpsAdmitted {
+                scope: *scope,
+                operation_ids: RoomScopedAdmittedOpsList::new(merged.into_iter().collect()).ok()?,
+            }
+        }
+        _ => incoming.kind.clone(),
+    };
+    Some(RoomScopedFrame {
+        version: incoming.version,
+        kind,
+    })
+}
+
+/// The announcement of the operations `push`, a gossip push, carried: what
+/// the peer hears of them once the push itself expired.
+fn announcement_of(push: &RoomScopedFrame) -> Option<RoomScopedFrame> {
+    let RoomScopedFrameKind::GossipPush { topic, entries, .. } = &push.kind else {
+        return None;
+    };
+    let announcements: BTreeMap<RoomOperationId, u16> = entries
+        .as_slice()
+        .iter()
+        .map(|entry| (entry.operation.unsigned.operation_id, entry.round))
+        .collect();
+    let announcements = announcements
+        .into_iter()
+        .map(|(operation_id, round)| RoomScopedGossipAnnouncement {
+            operation_id,
+            round,
+        })
+        .collect();
+    Some(RoomScopedFrame {
+        version: WireVersion::new(),
+        kind: RoomScopedFrameKind::GossipIHave {
+            topic: *topic,
+            announcements: RoomScopedGossipAnnouncements::new(announcements).ok()?,
+        },
+    })
+}
+
+/// A queue's state, its writer task's wake-up, and -- in a test's stand-in
+/// queue ([`WriterQueue::new_for_test`]) -- where its frames go instead of a
+/// stream.
+struct QueueShared {
+    state: Mutex<QueueState>,
+    ready: Notify,
+    #[cfg(test)]
+    test_sink: Option<mpsc::UnboundedSender<QueuedFrame>>,
+}
+
+impl QueueShared {
+    fn state(&self) -> MutexGuard<'_, QueueState> {
+        self.state.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Takes `queued` (see [`QueueState::admit`]) and wakes the writer.
+    fn admit(&self, queued: QueuedFrame, requested: bool) -> bool {
+        let admitted = {
+            let mut state = self.state();
+            let admitted = state.admit(queued, requested);
+            #[cfg(test)]
+            self.pump_for_test(&mut state);
+            admitted
+        };
+        self.ready.notify_one();
+        #[cfg(test)]
+        self.observe();
+        admitted
+    }
+
+    /// The next frame to write, once one waits; `None` once the close frame
+    /// was taken, or every handle is gone and nothing waits.
+    async fn next(&self) -> Option<QueuedFrame> {
+        loop {
+            {
+                let mut state = self.state();
+                if state.finished {
+                    return None;
+                }
+                if let Some(queued) = state.take(Instant::now()) {
+                    return Some(queued);
+                }
+                if state.released {
+                    return None;
+                }
+            }
+            // `notify_one` keeps a permit for a wake-up that came between
+            // the look above and this wait.
+            self.ready.notified().await;
+        }
+    }
+
+    /// Charges a written frame off (see [`QueueState::written`]).
+    fn written(&self, class: FrameClass, len: usize) {
+        self.state().written(class, len);
+        #[cfg(test)]
+        self.observe();
+    }
+
+    /// Every handle on the queue is gone.
+    fn release(&self) {
+        self.state().released = true;
+        self.ready.notify_one();
+    }
+
+    /// Test-only: a stand-in queue hands every frame it takes to its test at
+    /// once, still charged until the test writes it.
+    #[cfg(test)]
+    fn pump_for_test(&self, state: &mut QueueState) {
+        let Some(sink) = &self.test_sink else {
+            return;
+        };
+        while let Some(queued) = state.take(Instant::now()) {
+            let _ = sink.send(queued);
+        }
+    }
+
+    /// Test-only (ADR 0055 plan slice M11g): tells the B1 writer-queue watch
+    /// ([`super::metrics::observe_writer_backlog`]) this queue's backlog, and
+    /// whether its pushes are past their soft budget.
+    #[cfg(test)]
+    fn observe(&self) {
+        let (backlog, over_soft) = {
+            let state = self.state();
+            let live = state.outstanding[FrameClass::Live.index()];
+            let backlog: usize = state.outstanding.iter().sum();
+            (
+                backlog,
+                state.live_congested || live > SCOPED_SYNC_LIVE_QUEUE_SOFT_BUDGET_BYTES,
+            )
+        };
+        super::metrics::observe_writer_backlog(std::ptr::from_ref(self).addr(), backlog, over_soft);
+    }
+}
+
+/// The strong half of a queue: once the last one goes, the writer drains
+/// and ends.
+struct QueueHandle {
+    shared: Arc<QueueShared>,
+}
+
+impl Drop for QueueHandle {
+    fn drop(&mut self) {
+        self.shared.release();
+    }
+}
+
+/// One session's writer queue (see the module doc). The session loop
+/// (`super::sync::run_scoped_sync_loop`) owns the one instance for the
+/// session's lifetime, lending it out by reference; the room's gossip driver
+/// and the presence books hold it only as a [`WeakWriterQueue`].
+pub(super) struct WriterQueue {
+    handle: Arc<QueueHandle>,
+}
+
+impl WriterQueue {
+    /// A queue whose writer task owns `send` from now on, reporting its first
+    /// write failure -- a dead peer, or the stream's own -- on `failure_tx`
+    /// and ending there; see the module doc.
+    pub(super) fn spawn(
+        send: ScopedSendStream,
+        failure_tx: mpsc::UnboundedSender<ScopedSyncError>,
+    ) -> (Self, tokio::task::JoinHandle<()>) {
+        let shared = Arc::new(QueueShared {
+            state: Mutex::default(),
+            ready: Notify::new(),
+            #[cfg(test)]
+            test_sink: None,
+        });
+        let task = tokio::spawn(write_queued(send, Arc::clone(&shared), failure_tx));
+        let handle = Arc::new(QueueHandle { shared });
+        (Self { handle }, task)
+    }
+
+    /// A queue with no writer task and no session behind it, so a test can
+    /// call a `queue`-taking function directly and see what it queued: every
+    /// frame reaches the returned receiver as the writer would take it, and
+    /// stays charged to its class until the test hands it to
+    /// [`Self::written_for_test`].
+    #[cfg(test)]
+    pub(super) fn new_for_test() -> (Self, mpsc::UnboundedReceiver<QueuedFrame>) {
+        let (sink, receiver) = mpsc::unbounded_channel();
+        let shared = Arc::new(QueueShared {
+            state: Mutex::default(),
+            ready: Notify::new(),
+            test_sink: Some(sink),
+        });
+        let handle = Arc::new(QueueHandle { shared });
+        (Self { handle }, receiver)
+    }
+
+    fn shared(&self) -> &QueueShared {
+        &self.handle.shared
+    }
+
+    /// Queues a C0 control frame: coalesced with the one waiting for its key,
+    /// if any. `false` only when it did not coalesce and the class is past
+    /// its memory cap, which drops it.
+    pub(super) fn enqueue_control(&self, frame: RoomScopedFrame) -> Result<bool, ScopedSyncError> {
+        let queued = QueuedFrame::new(frame, FrameClass::Control)?;
+        Ok(self.shared().admit(queued, false))
+    }
+
+    /// Queues a C1 repair frame -- a heads round, a `WantOps` or its answer,
+    /// an authority relay page, a permit request, a pull request -- never
+    /// dropped once queued; refused before it is queued only past the reply
+    /// classes' memory cap (module doc "Classes").
+    pub(super) fn enqueue_required(&self, frame: RoomScopedFrame) -> Result<(), ScopedSyncError> {
+        let queued = QueuedFrame::new(frame, FrameClass::Repair)?;
+        self.shared().admit(queued, false);
+        Ok(())
+    }
+
+    /// Queues a C1 bulk frame: one of a topic pull window this side serves,
+    /// or its end. As [`Self::enqueue_required`], behind live pushes but for
+    /// its guaranteed share.
+    pub(super) fn enqueue_bulk(&self, frame: RoomScopedFrame) -> Result<(), ScopedSyncError> {
+        let queued = QueuedFrame::new(frame, FrameClass::Bulk)?;
+        self.shared().admit(queued, false);
+        Ok(())
+    }
+
+    /// Queues a C2 gossip push, stamped with its deadline: a graft's answer
+    /// (`requested`) or a push only of this device's own operations (every
+    /// entry at round 0) gets [`OWN_PUSH_DEADLINE`], a forward
+    /// [`FORWARDED_PUSH_DEADLINE`]. `false` when the peer is congested -- or,
+    /// for a graft's answer, its pushes are past their cap -- and the caller
+    /// announces instead.
+    pub(super) fn enqueue_push(
+        &self,
+        frame: RoomScopedFrame,
+        requested: bool,
+    ) -> Result<bool, ScopedSyncError> {
+        let own = match &frame.kind {
+            RoomScopedFrameKind::GossipPush { entries, .. } => {
+                entries.as_slice().iter().all(|entry| entry.round == 0)
+            }
+            _ => false,
+        };
+        let deadline = if requested || own {
+            OWN_PUSH_DEADLINE
+        } else {
+            FORWARDED_PUSH_DEADLINE
+        };
+        let mut queued = QueuedFrame::new(frame, FrameClass::Live)?;
+        queued.expires_at = Some(Instant::now() + deadline);
+        Ok(self.shared().admit(queued, requested))
+    }
+
+    /// Queues a C3 ephemeral frame -- presence or typing -- replacing the
+    /// one of the same device waiting, and shedding the oldest past the
+    /// class's budget; a member profile card, or a request for them, goes
+    /// on the repair class instead (module doc "Classes"). `true` once
+    /// queued.
+    pub(super) fn enqueue_live(&self, frame: RoomScopedFrame) -> Result<bool, ScopedSyncError> {
+        let class = match frame.kind {
+            RoomScopedFrameKind::MemberProfiles { .. }
+            | RoomScopedFrameKind::MemberProfilesRequest { .. } => FrameClass::Repair,
+            _ => FrameClass::Ephemeral,
+        };
+        let queued = QueuedFrame::new(frame, class)?;
+        Ok(self.shared().admit(queued, false))
+    }
+
+    /// Queues the session's close frame, carrying `code`, its last (module
+    /// doc "Closing"). Only a `BUSY` refusal carries a `retry_after_ms`, and
+    /// no session loop sends one.
+    pub(super) fn enqueue_close(&self, code: RoomScopedCloseCode) {
+        let frame = RoomScopedFrame {
+            version: WireVersion::new(),
+            kind: RoomScopedFrameKind::Close {
+                code,
+                retry_after_ms: None,
+            },
+        };
+        let close = QueuedFrame {
+            frame,
+            encoded_len: 0,
+            class: FrameClass::Control,
+            key: None,
+            expires_at: None,
+        };
+        {
+            let mut state = self.shared().state();
+            state.close(close);
+            #[cfg(test)]
+            self.shared().pump_for_test(&mut state);
+        }
+        self.shared().ready.notify_one();
+    }
+
+    /// Test-only: what the writer task does with `queued` once it has
+    /// written it -- its charge comes off its class -- for a test standing
+    /// in for that task over a queue from [`Self::new_for_test`]. Returns
+    /// the frame.
+    #[cfg(test)]
+    pub(super) fn written_for_test(&self, queued: QueuedFrame) -> RoomScopedFrame {
+        self.shared().written(queued.class, queued.encoded_len);
+        queued.frame
+    }
+
+    /// This queue as the room's gossip driver holds it, without keeping the
+    /// writer task alive.
+    pub(super) fn downgrade(&self) -> WeakWriterQueue {
+        WeakWriterQueue {
+            handle: Arc::downgrade(&self.handle),
+        }
+    }
+}
+
+/// ADR 0055 plan slice M11c: a [`WriterQueue`] held without keeping its
+/// session's writer task alive -- what a session registers with its room's
+/// gossip driver. Once the session drops its own queue, the writer drains
+/// and ends, and [`Self::upgrade`] fails from then on. Cloning it keeps
+/// nothing alive either, so the presence book's pending sends (plan slice
+/// S44e) hold these and upgrade each only as they enqueue.
+#[derive(Clone)]
+pub(super) struct WeakWriterQueue {
+    handle: Weak<QueueHandle>,
+}
+
+impl WeakWriterQueue {
+    /// The queue, while its session still holds it.
+    pub(super) fn upgrade(&self) -> Option<WriterQueue> {
+        Some(WriterQueue {
+            handle: self.handle.upgrade()?,
+        })
+    }
+}
+
+/// The writer task: writes what `shared` hands it, in its order, until the
+/// close frame or the last handle is gone; its first write failure goes to
+/// `failure_tx`, which the session loop races, and ends it.
+async fn write_queued(
+    mut send: ScopedSendStream,
+    shared: Arc<QueueShared>,
+    failure_tx: mpsc::UnboundedSender<ScopedSyncError>,
+) {
+    while let Some(queued) = shared.next().await {
+        let result = write_with_progress(&mut send, &queued.frame).await;
+        #[cfg(test)]
+        count_written(&queued.frame.kind, result.is_ok());
+        shared.written(queued.class, queued.encoded_len);
+        if let Err(error) = result {
+            let _ = failure_tx.send(error);
+            return;
+        }
+    }
+}
+
+/// Writes `frame` to `send`, failing only when the peer accepts no byte of
+/// it for [`SCOPED_SYNC_WRITE_STALL_LIMIT`] (module doc "Dead peers"): each
+/// write that moves bytes starts the limit afresh. A write abandoned at the
+/// limit wrote nothing, so the stream is never left mid-frame by it.
+async fn write_with_progress(
+    send: &mut ScopedSendStream,
+    frame: &RoomScopedFrame,
+) -> Result<(), ScopedSyncError> {
+    let body = encode_canonical_body(frame)?;
+    let bytes = encode_frame(MessageType::RoomScoped, &body).map_err(GenericFrameIoError::Frame)?;
+    let mut written = 0;
+    while written < bytes.len() {
+        let write = send.write(&bytes[written..]);
+        let step = tokio::time::timeout(SCOPED_SYNC_WRITE_STALL_LIMIT, write).await;
+        let error = match step {
+            Ok(Ok(0)) => GenericFrameIoError::Io(std::io::ErrorKind::WriteZero.into()),
+            Ok(Ok(count)) => {
+                written += count;
+                continue;
+            }
+            Ok(Err(error)) => GenericFrameIoError::Io(error),
+            Err(_elapsed) => GenericFrameIoError::WriteTimeout,
+        };
+        return Err(error.into());
+    }
+    Ok(())
+}
+
+/// Test-only: counts one session or writer event for G2
+/// ([`super::metrics::record_session_event`]).
+#[cfg(test)]
+fn record(event: super::metrics::SessionEvent) {
+    super::metrics::record_session_event(event);
+}
+
+/// Test-only (ADR 0055 plan slice M11e): the frames every writer task on
+/// this thread has written, by kind, since the last [`take_written_frames`].
+/// A paused-clock test runs every task it spawns on its own thread, so this
+/// counts exactly that test's sessions, every device of it included.
+#[cfg(test)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(super) struct WrittenFrames {
+    pub(super) total: u64,
+    pub(super) heads: u64,
+    pub(super) digests: u64,
+    /// Of `digests`, those with `request` set.
+    pub(super) digest_requests: u64,
+    /// Plan slice M07e1: `OpsAdmitted` frames.
+    pub(super) ops_admitted: u64,
+    /// Plan slices S44e and S45b: `PresenceState`, `PresenceRequest` and
+    /// `Typing` frames.
+    pub(super) presence: u64,
+    /// ADR 0055 plan slice S46g: `TopicPull` frames.
+    pub(super) pulls: u64,
+    /// `WantOps` frames: anti-entropy asking for operations.
+    pub(super) wants: u64,
+    /// `OpsPush` frames: anti-entropy delivering operations.
+    pub(super) ops_pushes: u64,
+}
+
+#[cfg(test)]
+thread_local! {
+    static WRITTEN_FRAMES: std::cell::Cell<WrittenFrames> =
+        std::cell::Cell::new(WrittenFrames::default());
+}
+
+/// Test-only: counts one frame of `kind` a writer task wrote, when `written`.
+#[cfg(test)]
+fn count_written(kind: &RoomScopedFrameKind, written: bool) {
+    if !written {
+        return;
+    }
+    let mut frames = WRITTEN_FRAMES.get();
+    frames.total += 1;
+    match kind {
+        RoomScopedFrameKind::Heads { .. } => frames.heads += 1,
+        RoomScopedFrameKind::HeadsDigest { request, .. } => {
+            frames.digests += 1;
+            frames.digest_requests += u64::from(*request);
+        }
+        RoomScopedFrameKind::OpsAdmitted { .. } => frames.ops_admitted += 1,
+        RoomScopedFrameKind::PresenceState { .. }
+        | RoomScopedFrameKind::PresenceRequest { .. }
+        | RoomScopedFrameKind::Typing { .. } => frames.presence += 1,
+        RoomScopedFrameKind::TopicPull(_) => frames.pulls += 1,
+        RoomScopedFrameKind::WantOps { .. } => frames.wants += 1,
+        RoomScopedFrameKind::OpsPush { .. } => frames.ops_pushes += 1,
+        _ => {}
+    }
+    WRITTEN_FRAMES.set(frames);
+}
+
+/// Test-only: what [`WrittenFrames`] counted on this thread since the last
+/// call, starting the count afresh.
+#[cfg(test)]
+pub(super) fn take_written_frames() -> WrittenFrames {
+    WRITTEN_FRAMES.take()
+}

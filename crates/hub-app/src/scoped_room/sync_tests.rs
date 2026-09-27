@@ -988,8 +988,11 @@ async fn owner_serves_three_inbound_member_sessions_at_once() {
     }
 }
 
+/// SYNC-ROBUST: a chase past its bounds backs off for the rest of the
+/// anti-entropy interval instead of ending the session, and chases again
+/// once the next interval starts.
 #[tokio::test]
-async fn unknown_reference_rounds_are_bounded() {
+async fn unknown_reference_rounds_back_off_instead_of_closing() {
     let owner = TestAccount::create("s11b1-owner-6").await;
     let importer = TestAccount::create("s11b1-importer-6").await;
     let owner_account = owner.account_id();
@@ -1042,7 +1045,7 @@ async fn unknown_reference_rounds_are_bounded() {
     // admits anything across any round below -- a peer that makes no
     // progress at all -- so `rounds_without_progress` climbs in lockstep
     // with `total_rounds` and the no-progress bound (the smaller of the
-    // two) is what actually ends the session.
+    // two) is what stops the chase.
     let mut chase_budget = sync::ChaseBudget::default();
     // ADR 0055 plan slice S26: `process_inbound_ops_push` now needs the
     // peer this batch is attributed to arriving from -- `owner_account` is
@@ -1085,7 +1088,7 @@ async fn unknown_reference_rounds_are_bounded() {
         assert_eq!(chase_budget.total_rounds(), expected_round);
     }
 
-    let result = sync::process_inbound_ops_push(
+    let outcome = sync::process_inbound_ops_push(
         &importer.app,
         room_id,
         owner_account,
@@ -1094,11 +1097,30 @@ async fn unknown_reference_rounds_are_bounded() {
         &mut chase_budget,
         |_| true,
         |_| false,
+    )
+    .expect("a round past the bound backs off, never an error");
+    assert!(
+        outcome.missing.is_empty(),
+        "past the bound nothing is chased: {outcome:?}"
     );
-    assert!(matches!(
-        result,
-        Err(sync::ScopedSyncError::UnknownReferenceRoundsExceeded)
-    ));
+
+    // The next interval chases again, its counts started afresh.
+    tokio::time::pause();
+    tokio::time::advance(sync::SCOPED_SYNC_ANTI_ENTROPY_INTERVAL).await;
+    let outcome = sync::process_inbound_ops_push(
+        &importer.app,
+        room_id,
+        owner_account,
+        Vec::new(),
+        Vec::new(),
+        &mut chase_budget,
+        |_| true,
+        |_| false,
+    )
+    .expect("the next interval's round stays pending, not an error");
+    assert!(!outcome.missing.is_empty());
+    assert_eq!(chase_budget.rounds_without_progress(), 1);
+    assert_eq!(chase_budget.total_rounds(), 1);
 }
 
 #[tokio::test]

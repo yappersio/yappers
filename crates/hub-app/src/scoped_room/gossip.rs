@@ -46,9 +46,9 @@
 //! broadcast; one that arrived by eager push is forwarded as it was
 //! received; one released from the pending buffer is forwarded with the
 //! sender and round [`GossipSeen`] remembered from its push, if it arrived
-//! by one. A push from a peer that is no neighbour of its topic -- one out
-//! of every topic for being slow (see "Slow peers"), or whose session ended
-//! since -- is broadcast from here instead, so it still spreads. A pulled
+//! by one. A push from a peer that is no neighbour of its topic -- one whose
+//! session ended since -- is broadcast from here instead, so it still
+//! spreads. A pulled
 //! operation is never re-broadcast (see "Pulled operations"). The core
 //! therefore only ever forwards what this device admitted.
 //!
@@ -108,8 +108,10 @@
 //! is never admitted again, and is reported to the core as a duplicate,
 //! which prunes its sender from the tree, only within the core's window
 //! ([`ROOM_GOSSIP_DUPLICATE_WINDOW`], 90 s) after it was admitted here; a
-//! second copy of an operation another session is still admitting waits for
-//! that copy's verdict. Admission's own duplicate check stays as the
+//! second copy of an operation another session is still admitting is handed
+//! to the driver, which reports it once that copy is admitted, within
+//! [`GOSSIP_VERDICT_WAIT`] -- no session ever waits on another's admission
+//! while it could be reading. Admission's own duplicate check stays as the
 //! backstop. The driver consults the same table, then the store, before an
 //! announcement reaches the core, so nothing this device holds, pending
 //! included, is ever grafted. A pull response is sorted the same way before
@@ -122,13 +124,16 @@
 //!
 //! ## Frames
 //!
-//! A push travels as a `GossipPush` on the writer queue's droppable live
-//! class, and one the queue drops is announced to the same peer instead, so
-//! it grafts what it lacks. Announcements, grafts, prunes and pull nudges
-//! travel on the control class. A graft for an operation the core no longer
-//! caches is answered from the store, the way a `WantOps` is. A gossip frame
-//! on a topic its sender may not read is dropped silently; so is every
-//! gossip frame but a push from a peer out of the topics for being slow.
+//! A push travels as a `GossipPush` on the writer queue's live class
+//! (`super::writer`), stamped with its deadline; one the queue refuses, or
+//! drops past its deadline, is announced to the same peer instead, so it
+//! grafts what it lacks. Announcements, grafts, prunes and pull nudges
+//! travel on the control class, which coalesces them. A graft for an
+//! operation the core no longer caches is answered from the store, the way a
+//! `WantOps` is. A gossip frame on a topic its sender may not read is
+//! dropped silently. A session hands the driver the gossip frames it reads
+//! without waiting: one the driver's full inbox cannot take is dropped, as
+//! the live path may drop anything; grafts and anti-entropy recover it.
 //!
 //! ## Held content and channel objects (ADR 0055 plan slice S46g)
 //!
@@ -142,15 +147,24 @@
 //! sent the object of a publication created before it
 //! (`super::objects::ObjectEntitlement`).
 //!
-//! ## Slow peers
+//! ## Congested peers and lagging devices (SYNC-ROBUST)
 //!
-//! A peer whose control frames keep being dropped -- none enqueued since the
-//! first one dropped -- for [`GOSSIP_SLOW_PEER_AFTER`] (5 s), while control
-//! frames still wait in its queue, leaves every topic: nothing is pushed,
-//! announced, grafted or nudged to it any more, and what it pushes is still
-//! admitted and broadcast from here. Its session carries on, anti-entropy
-//! included. Once its whole queue has drained, which the driver checks every
-//! [`GOSSIP_DRAIN_CHECK_INTERVAL`], it rejoins every topic it may read.
+//! Live delivery is best-effort; completeness comes from pull. So nothing
+//! here waits on a slow peer or ends its session:
+//!
+//! - A peer whose pushes wait past its writer queue's soft budget is
+//!   congested: it hears of further operations by announcement only until
+//!   its pushes have drained, and grafts what it lacks. A graft's answer is
+//!   pushed to it all the same.
+//! - A device whose own admissions lag -- [`GOSSIP_LEAF_BACKLOG`] of them
+//!   waiting for the driver, or the broadcast outrunning it -- becomes a
+//!   leaf for [`GOSSIP_LEAF_HOLD`]: it announces what it would forward
+//!   rather than pushing it, so the trees route around it, and asks no
+//!   neighbour for an announced payload, which is most likely waiting in its
+//!   own backlog. Its own operations it still pushes. The session runtime
+//!   rotates no session of a room whose device lags
+//!   ([`ScopedGossipRoom::is_leaf`]): overload changes rates, never
+//!   topology.
 
 use std::{
     cmp::Reverse,
@@ -199,12 +213,13 @@ use super::{
 const GOSSIP_SEEN_CAPACITY: usize = 64 * 1024;
 
 /// Bound on the channel a room's sessions hand the driver their gossip
-/// frames over; a session waits for room rather than dropping one.
+/// frames over; a frame the full channel cannot take is dropped, never
+/// waited for (see the module doc's "Frames").
 const GOSSIP_EVENT_CAPACITY: usize = 256;
 
-/// Bound on a session waiting for another session's verdict on an operation
-/// both received. Past it the second copy is dropped unreported, which
-/// costs at most one prune.
+/// How long the driver keeps a second copy of a pushed operation another
+/// session was still admitting, waiting for that copy's verdict. Past it the
+/// second copy is dropped unreported, which costs at most one prune.
 const GOSSIP_VERDICT_WAIT: Duration = Duration::from_secs(5);
 
 /// How long the driver gathers the scopes pulled operations grew before it
@@ -230,13 +245,15 @@ const GOSSIP_ANNOUNCED_GRACE: Duration = Duration::from_secs(1);
 /// own bound on ids only announced.
 const GOSSIP_RECENT_CAPACITY: usize = 4_096;
 
-/// How long a peer's control frames may keep being dropped before it leaves
-/// every topic (see the module doc's "Slow peers").
-const GOSSIP_SLOW_PEER_AFTER: Duration = Duration::from_secs(5);
+/// SYNC-ROBUST: how many admissions may wait for the driver on the room's
+/// broadcast (an eighth of it) before this device counts as lagging and
+/// becomes a leaf (see the module doc's "Congested peers and lagging
+/// devices").
+const GOSSIP_LEAF_BACKLOG: usize = 32;
 
-/// How often the driver checks whether a peer out of the topics for being
-/// slow has drained its queue.
-const GOSSIP_DRAIN_CHECK_INTERVAL: Duration = Duration::from_millis(250);
+/// SYNC-ROBUST: how long a device stays a leaf after it last lagged: long
+/// enough that the trees settle around it rather than flapping.
+const GOSSIP_LEAF_HOLD: Duration = Duration::from_secs(5);
 
 /// Tells apart the sessions one peer holds with this device at once: a
 /// double dial settling, or a session replacing one that is still ending.
@@ -468,9 +485,9 @@ struct GossipShared {
     /// Plan slice P1: operations this device asked a peer for on that peer's
     /// nudge, kept for [`GOSSIP_PULL_NUDGE_WINDOW`].
     nudge_pulls: Mutex<RecentOperations>,
-    /// Woken whenever a session records verdicts, for a session waiting on
-    /// another's ([`SessionGossip::report_duplicates`]).
-    verdicts: Notify,
+    /// SYNC-ROBUST: until when this device is a leaf, having lagged (see the
+    /// module doc's "Congested peers and lagging devices").
+    leaf_until: Mutex<Option<tokio::time::Instant>>,
     /// The topics each registered peer may read: seeded by each session as
     /// it registers, and kept current by the driver.
     peer_topics: Mutex<BTreeMap<AccountId, BTreeSet<RoomScopeId>>>,
@@ -560,7 +577,7 @@ impl GossipShared {
             digests: Mutex::default(),
             announced: Mutex::new(RecentOperations::new(ROOM_GOSSIP_DUPLICATE_WINDOW)),
             nudge_pulls: Mutex::new(RecentOperations::new(GOSSIP_PULL_NUDGE_WINDOW)),
-            verdicts: Notify::new(),
+            leaf_until: Mutex::new(None),
             peer_topics: Mutex::default(),
             topics_grew: watch::Sender::new(0),
             sessions: Mutex::default(),
@@ -584,6 +601,24 @@ impl GossipShared {
         self.nudge_pulls
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn leaf_until(&self) -> MutexGuard<'_, Option<tokio::time::Instant>> {
+        self.leaf_until
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Whether this device is a leaf now, having lagged within
+    /// [`GOSSIP_LEAF_HOLD`].
+    fn is_leaf(&self) -> bool {
+        self.leaf_until()
+            .is_some_and(|until| tokio::time::Instant::now() < until)
+    }
+
+    /// This device lags now: it is a leaf for [`GOSSIP_LEAF_HOLD`] more.
+    fn lagging(&self) {
+        *self.leaf_until() = Some(tokio::time::Instant::now() + GOSSIP_LEAF_HOLD);
     }
 
     /// Plan slice P1: whether gossip is bringing `operation` to this device
@@ -683,11 +718,13 @@ enum SessionChange {
 /// made of one.
 enum GossipEvent {
     /// `from` pushed on `topic` operations admitted here within the
-    /// duplicate window.
+    /// duplicate window, and, `awaiting`, operations another session was
+    /// still admitting, each with the round `from` pushed it at.
     Duplicates {
         from: AccountId,
         topic: RoomScopeId,
         operations: Vec<RoomOperationId>,
+        awaiting: Vec<(RoomOperationId, u16)>,
     },
     /// `from` announced operations on `topic`.
     IHave {
@@ -748,7 +785,7 @@ impl ScopedGossipRoom {
             timers: BinaryHeap::new(),
             pulled: BTreeMap::new(),
             nudged: BTreeMap::new(),
-            slow_check_at: None,
+            awaiting: AwaitingVerdicts::default(),
         };
         let live = app.scoped_room_runtime.subscribe_live(room_id);
         tokio::spawn(driver.run(live, received));
@@ -758,6 +795,13 @@ impl ScopedGossipRoom {
     /// Whether the room's driver still runs.
     pub(super) fn is_running(&self) -> bool {
         !self.events.is_closed()
+    }
+
+    /// SYNC-ROBUST: whether this device lags on the room's admissions and is
+    /// a leaf for now (see the module doc's "Congested peers and lagging
+    /// devices").
+    pub(super) fn is_leaf(&self) -> bool {
+        self.shared.is_leaf()
     }
 
     /// Test-only: what the room's duplicate table holds for `operation`.
@@ -1116,7 +1160,7 @@ impl SessionGossip {
     /// `in_flight`, the operations this session marked, or of pulled ones
     /// (`in_flight` empty); `None` when that admission failed. An operation
     /// of `in_flight` the report does not name is forgotten rather than left
-    /// in flight. Wakes every session waiting on a verdict.
+    /// in flight.
     pub(super) fn settle(
         &self,
         in_flight: &[RoomOperationId],
@@ -1142,63 +1186,33 @@ impl SessionGossip {
                 }
             }
         }
-        self.room.shared.verdicts.notify_waiters();
     }
 
-    /// Waits, at most [`GOSSIP_VERDICT_WAIT`], for the verdict on each
-    /// operation of `triage` another session was admitting, then reports
-    /// every duplicate the push carried to the room's driver, which prunes
-    /// this session's peer from `topic`'s tree for them.
+    /// Reports every duplicate the push carried to the room's driver, which
+    /// prunes this session's peer from `topic`'s tree for them: those
+    /// admitted here already, and those another session was admitting, which
+    /// the driver reports once their verdict comes (see the module doc's
+    /// "Duplicates before verification"). Never waits.
     pub(super) async fn report_duplicates(&self, topic: RoomScopeId, triage: PushTriage) {
         let PushTriage {
-            mut waiting,
-            mut duplicates,
+            waiting,
+            duplicates,
             ..
         } = triage;
-        let deadline = tokio::time::Instant::now() + GOSSIP_VERDICT_WAIT;
-        while !waiting.is_empty() {
-            // Registered before the table is read, so a verdict recorded in
-            // between still wakes this wait.
-            let verdict = self.room.shared.verdicts.notified();
-            self.collect_verdicts(&mut waiting, &mut duplicates);
-            if !waiting.is_empty() && tokio::time::timeout_at(deadline, verdict).await.is_err() {
-                break;
-            }
+        if duplicates.is_empty() && waiting.is_empty() {
+            return;
         }
-        if !duplicates.is_empty() {
-            let event = GossipEvent::Duplicates {
-                from: self.peer,
-                topic,
-                operations: duplicates,
-            };
-            self.forward(event).await;
-        }
-    }
-
-    /// Moves every operation of `waiting` that has a verdict out of it: into
-    /// `duplicates` when it was admitted within the duplicate window, with
-    /// its arrival noted when it waits pending.
-    fn collect_verdicts(
-        &self,
-        waiting: &mut Vec<(RoomOperationId, GossipArrival)>,
-        duplicates: &mut Vec<RoomOperationId>,
-    ) {
-        let now = gossip_now();
-        let mut seen = self.room.shared.seen();
-        waiting.retain(|(operation_id, arrival)| match seen.peek(operation_id) {
-            Some(SeenState::InFlight) => true,
-            Some(SeenState::Admitted { at }) => {
-                if within_duplicate_window(now, at) {
-                    duplicates.push(*operation_id);
-                }
-                false
-            }
-            Some(SeenState::Pending) => {
-                seen.note_arrival(operation_id, *arrival);
-                false
-            }
-            Some(SeenState::Rejected) | None => false,
-        });
+        let awaiting = waiting
+            .into_iter()
+            .map(|(operation_id, arrival)| (operation_id, arrival.round))
+            .collect();
+        let event = GossipEvent::Duplicates {
+            from: self.peer,
+            topic,
+            operations: duplicates,
+            awaiting,
+        };
+        self.forward(event);
     }
 
     /// Hands the room's driver the operations this session's peer announced
@@ -1233,7 +1247,7 @@ impl SessionGossip {
             topic,
             announcements,
         };
-        self.forward(event).await;
+        self.forward(event);
     }
 
     /// Hands the room's driver a graft this session's peer sent on `topic`.
@@ -1249,7 +1263,7 @@ impl SessionGossip {
             operation,
             round,
         };
-        self.forward(event).await;
+        self.forward(event);
     }
 
     /// Hands the room's driver a prune this session's peer sent on `topic`.
@@ -1258,13 +1272,18 @@ impl SessionGossip {
             from: self.peer,
             topic,
         };
-        self.forward(event).await;
+        self.forward(event);
     }
 
-    /// Sends `event` to the room's driver. One that already ended takes
-    /// nothing more, and this session still admits what its peer pushes.
-    async fn forward(&self, event: GossipEvent) {
-        let _ = self.room.events.send(event).await;
+    /// Hands `event` to the room's driver without waiting (see the module
+    /// doc's "Frames"): one its full inbox cannot take is dropped. One that
+    /// already ended takes nothing more, and this session still admits what
+    /// its peer pushes.
+    fn forward(&self, event: GossipEvent) {
+        if let Err(mpsc::error::TrySendError::Full(_)) = self.room.events.try_send(event) {
+            #[cfg(test)]
+            super::metrics::record_session_event(super::metrics::SessionEvent::GossipEventDropped);
+        }
     }
 }
 
@@ -1275,11 +1294,6 @@ struct GossipPeer {
     sessions: Vec<(u64, WeakWriterQueue)>,
     /// Every scope it may read, by the topic that scope travels on.
     topics: BTreeMap<RoomScopeId, Vec<RoomScopeId>>,
-    /// Since when control frames to it have been dropped, none enqueued
-    /// since the first (see the module doc's "Slow peers").
-    dropping_since: Option<tokio::time::Instant>,
-    /// Out of every topic until its queue drains.
-    demoted: bool,
 }
 
 impl GossipPeer {
@@ -1300,6 +1314,66 @@ struct PulledScope {
     due: tokio::time::Instant,
 }
 
+/// Second copies of pushed operations another session was still admitting
+/// as they arrived, by operation: each copy's topic and arrival, until the
+/// operation's admission prunes their senders or [`GOSSIP_VERDICT_WAIT`]
+/// passes (see the module doc's "Duplicates before verification"). At most
+/// [`GOSSIP_RECENT_CAPACITY`] operations, the oldest leaving first.
+#[derive(Default)]
+struct AwaitingVerdicts {
+    copies: HashMap<RoomOperationId, Vec<(RoomScopeId, GossipArrival)>>,
+    /// Every operation by when it stops waiting, soonest first; one already
+    /// taken is skipped as it comes up.
+    order: VecDeque<(tokio::time::Instant, RoomOperationId)>,
+}
+
+impl AwaitingVerdicts {
+    /// Keeps the copy of `operation` that arrived by `arrival` on `topic`.
+    fn insert(
+        &mut self,
+        operation: RoomOperationId,
+        topic: RoomScopeId,
+        arrival: GossipArrival,
+        now: tokio::time::Instant,
+    ) {
+        match self.copies.entry(operation) {
+            hash_map::Entry::Occupied(mut entry) => entry.get_mut().push((topic, arrival)),
+            hash_map::Entry::Vacant(entry) => {
+                entry.insert(vec![(topic, arrival)]);
+                self.order.push_back((now + GOSSIP_VERDICT_WAIT, operation));
+            }
+        }
+        while self.order.len() > GOSSIP_RECENT_CAPACITY
+            && let Some((_, oldest)) = self.order.pop_front()
+        {
+            self.copies.remove(&oldest);
+        }
+    }
+
+    /// The copies waiting on `operation`'s verdict, which stop waiting.
+    fn take(&mut self, operation: &RoomOperationId) -> Vec<(RoomScopeId, GossipArrival)> {
+        self.copies.remove(operation).unwrap_or_default()
+    }
+
+    /// The copies that waited [`GOSSIP_VERDICT_WAIT`] by `now`, which stop
+    /// waiting.
+    fn expired(
+        &mut self,
+        now: tokio::time::Instant,
+    ) -> Vec<(RoomOperationId, Vec<(RoomScopeId, GossipArrival)>)> {
+        let mut expired = Vec::new();
+        while let Some((until, operation)) = self.order.front().copied()
+            && until <= now
+        {
+            self.order.pop_front();
+            if let Some(copies) = self.copies.remove(&operation) {
+                expired.push((operation, copies));
+            }
+        }
+        expired
+    }
+}
+
 /// One room's gossip driver task (see the module doc).
 struct GossipDriver {
     app: Weak<HubApp>,
@@ -1313,9 +1387,8 @@ struct GossipDriver {
     pulled: BTreeMap<RoomScopeId, PulledScope>,
     /// When each scope was last nudged, for [`GOSSIP_PULL_NUDGE_WINDOW`].
     nudged: BTreeMap<RoomScopeId, tokio::time::Instant>,
-    /// When slow peers are next checked, while a drop streak runs or a peer
-    /// is out of the topics.
-    slow_check_at: Option<tokio::time::Instant>,
+    /// Second copies of pushed operations waiting on their verdict.
+    awaiting: AwaitingVerdicts,
 }
 
 /// One driver loop step, decided inside its `select!` and handled outside
@@ -1352,14 +1425,22 @@ impl GossipDriver {
             // before it happened.
             self.apply_session_changes().await;
             match step {
-                DriverStep::Admission(Ok(admission)) => self.admitted(admission).await,
+                DriverStep::Admission(Ok(admission)) => {
+                    // SYNC-ROBUST: admissions piling up behind this one mean
+                    // this device lags; it becomes a leaf for a while.
+                    if live.len() >= GOSSIP_LEAF_BACKLOG {
+                        self.shared.lagging();
+                    }
+                    self.admitted(admission).await;
+                }
                 DriverStep::Admission(Err(broadcast::error::RecvError::Lagged(_))) => {
                     // The missed admissions travel by anti-entropy alone, but
                     // they may have changed who reads what, and any digest.
+                    self.shared.lagging();
                     self.shared.digests().clear();
                     let mut actions = Vec::new();
                     self.refresh_peers(&mut actions).await;
-                    self.perform(actions, &InHand::new());
+                    self.perform(actions, &InHand::new(), false);
                 }
                 DriverStep::Admission(Err(broadcast::error::RecvError::Closed)) => {
                     live_open = false;
@@ -1406,14 +1487,10 @@ impl GossipDriver {
             .unwrap_or_else(PoisonError::into_inner) = size;
     }
 
-    /// The soonest of the core's timers, the next nudge and the next
-    /// slow-peer check.
+    /// The soonest of the core's timers and the next nudge.
     fn next_wake(&self) -> Option<tokio::time::Instant> {
         let core = self.timers.peek().map(|Reverse((at, _))| *at);
-        [core, self.next_nudge(), self.slow_check_at]
-            .into_iter()
-            .flatten()
-            .min()
+        [core, self.next_nudge()].into_iter().flatten().min()
     }
 
     /// When the next scope's nudge goes out, while any waits.
@@ -1458,7 +1535,7 @@ impl GossipDriver {
                 }
             }
         }
-        self.perform(actions, &InHand::new());
+        self.perform(actions, &InHand::new(), false);
     }
 
     /// Feeds one admission to the core (see the module doc), after
@@ -1499,6 +1576,9 @@ impl GossipDriver {
         };
         let app = self.app.upgrade();
         let mut in_hand = InHand::new();
+        // SYNC-ROBUST: a lagging device announces what it forwards.
+        let leaf = self.shared.is_leaf();
+        self.expire_awaiting();
         for live in admission.operations {
             let id = live.operation.unsigned.operation_id;
             let arrival = self.shared.seen().admitted(id, now);
@@ -1514,13 +1594,15 @@ impl GossipDriver {
             let fed = match live.path {
                 ScopedAdmissionPath::Broadcast => self.core.broadcast(topic, id, now),
                 ScopedAdmissionPath::Pushed { from, round } => {
-                    self.forward_push(topic, from, id, round, now)
+                    let forwards = self.forward_push(topic, from, id, round, now);
+                    announced_only(forwards, leaf)
                 }
                 // Forwarded when it first arrived by eager push; otherwise it
                 // arrived by pull, so it is nudged like one, from no peer.
                 ScopedAdmissionPath::Released => match arrival {
                     Some(GossipArrival { from, round }) => {
-                        self.forward_push(topic, from, id, round, now)
+                        let forwards = self.forward_push(topic, from, id, round, now);
+                        announced_only(forwards, leaf)
                     }
                     None => {
                         if !answers_nudge {
@@ -1538,15 +1620,39 @@ impl GossipDriver {
                 }
             };
             actions.extend(fed);
+            // Second copies that arrived while it was being admitted prune
+            // their senders now, the core having taken the admission.
+            for (copy_topic, copy) in self.awaiting.take(&id) {
+                if self.is_neighbour(copy.from, copy_topic) {
+                    actions.extend(self.core.duplicate_push(copy_topic, copy.from, id, now));
+                }
+            }
             in_hand.insert(id, live.operation);
         }
-        self.perform(actions, &in_hand);
+        self.perform(actions, &in_hand, false);
+    }
+
+    /// Lets go of the second copies that waited [`GOSSIP_VERDICT_WAIT`] in
+    /// vain; one whose operation waits pending is noted as its arrival.
+    fn expire_awaiting(&mut self) {
+        let expired = self.awaiting.expired(tokio::time::Instant::now());
+        if expired.is_empty() {
+            return;
+        }
+        let mut seen = self.shared.seen();
+        for (operation, copies) in expired {
+            if seen.peek(&operation) == Some(SeenState::Pending)
+                && let Some((_, arrival)) = copies.first()
+            {
+                seen.note_arrival(&operation, *arrival);
+            }
+        }
     }
 
     /// Feeds the core `operation`, admitted here after `from` pushed it on
     /// `topic` at `round`: forwarded along the tree, or broadcast from here
-    /// when `from` is no neighbour of `topic` -- out of the topics for being
-    /// slow, or its session ended since -- so it still spreads.
+    /// when `from` is no neighbour of `topic` -- its session ended since --
+    /// so it still spreads.
     fn forward_push(
         &mut self,
         topic: RoomScopeId,
@@ -1562,12 +1668,12 @@ impl GossipDriver {
         }
     }
 
-    /// Whether `peer` is one of `topic`'s neighbours in the core: registered,
-    /// able to read it, and not out of the topics for being slow.
+    /// Whether `peer` is one of `topic`'s neighbours in the core: registered
+    /// and able to read it.
     fn is_neighbour(&self, peer: AccountId, topic: RoomScopeId) -> bool {
         self.peers
             .get(&peer)
-            .is_some_and(|state| !state.demoted && state.topics.contains_key(&topic))
+            .is_some_and(|state| state.topics.contains_key(&topic))
     }
 
     /// Adds `scope`, which the pulled `operation` grew, to its nudge, due
@@ -1613,14 +1719,17 @@ impl GossipDriver {
     }
 
     /// Handles one event a session sent. One from a peer that is no
-    /// neighbour of its topic -- one that may not read it, or one out of the
-    /// topics for being slow -- is ignored, as the core would.
+    /// neighbour of its topic -- one that may not read it -- is ignored, as
+    /// the core would. A graft's answer is pushed to its sender even while
+    /// it is congested (see the module doc's "Congested peers and lagging
+    /// devices").
     fn handle(&mut self, event: GossipEvent) {
         let (sender, sender_topic) = event.sender();
         if !self.is_neighbour(sender, sender_topic) {
             return;
         }
         let now = gossip_now();
+        let requested = matches!(event, GossipEvent::Graft { .. });
         let mut actions = Vec::new();
         let mut in_hand = InHand::new();
         match event {
@@ -1628,9 +1737,26 @@ impl GossipDriver {
                 from,
                 topic,
                 operations,
+                awaiting,
             } => {
                 for id in operations {
                     actions.extend(self.core.duplicate_push(topic, from, id, now));
+                }
+                self.expire_awaiting();
+                let at = tokio::time::Instant::now();
+                for (id, round) in awaiting {
+                    let arrival = GossipArrival { from, round };
+                    let state = self.shared.seen().peek(&id);
+                    match state {
+                        Some(SeenState::InFlight) => self.awaiting.insert(id, topic, arrival, at),
+                        Some(SeenState::Admitted { at: admitted }) => {
+                            if within_duplicate_window(now, admitted) {
+                                actions.extend(self.core.duplicate_push(topic, from, id, now));
+                            }
+                        }
+                        Some(SeenState::Pending) => self.shared.seen().note_arrival(&id, arrival),
+                        Some(SeenState::Rejected) | None => {}
+                    }
                 }
             }
             GossipEvent::IHave {
@@ -1670,15 +1796,13 @@ impl GossipDriver {
                 actions.extend(self.core.prune(topic, from, now));
             }
         }
-        self.perform(actions, &in_hand);
+        self.perform(actions, &in_hand, requested);
     }
 
     /// Makes `peer`'s topics those `visible` spans: it becomes a neighbour of
-    /// each topic it gained and stops being one of each topic it lost, unless
-    /// it is out of the topics for being slow, when it rejoins every one
-    /// only once its queue drains. With `heads_on_growth`, a peer whose
-    /// visible scopes grew also gets a heads round for all of them at once
-    /// -- plan slice S16's check.
+    /// each topic it gained and stops being one of each topic it lost. With
+    /// `heads_on_growth`, a peer whose visible scopes grew also gets a heads
+    /// round for all of them at once -- plan slice S16's check.
     async fn update_peer(
         &mut self,
         peer: AccountId,
@@ -1709,15 +1833,12 @@ impl GossipDriver {
             .collect();
         let readable: BTreeSet<RoomScopeId> = topics.keys().copied().collect();
         state.topics = topics;
-        let in_topics = !state.demoted;
         self.shared.set_peer_topics(peer, readable);
-        if in_topics {
-            for topic in lost {
-                actions.extend(self.core.neighbour_down(topic, peer, now));
-            }
-            for topic in gained {
-                actions.extend(self.core.neighbour_up(topic, peer, now));
-            }
+        for topic in lost {
+            actions.extend(self.core.neighbour_down(topic, peer, now));
+        }
+        for topic in gained {
+            actions.extend(self.core.neighbour_up(topic, peer, now));
         }
         if heads_on_growth && grew {
             self.send_heads(peer, visible).await;
@@ -1783,7 +1904,7 @@ impl GossipDriver {
     }
 
     /// Hands the core every timer whose instant has passed, then sends the
-    /// nudge and checks slow peers when either is due.
+    /// nudge when it is due.
     fn fire_timers(&mut self) {
         let now = tokio::time::Instant::now();
         let mut actions = Vec::new();
@@ -1793,19 +1914,16 @@ impl GossipDriver {
             self.timers.pop();
             actions.extend(self.core.timer_fired(timer, now.into_std()));
         }
-        self.perform(actions, &InHand::new());
+        self.perform(actions, &InHand::new(), false);
         if self.next_nudge().is_some_and(|at| at <= now) {
             self.nudge(now);
         }
-        if self.slow_check_at.is_some_and(|at| at <= now) {
-            self.check_slow_peers(now);
-        }
     }
 
-    /// Sends each registered peer still in the topics the Heads of every
-    /// scope whose nudge is due at `now` that it may read, bar the scopes
-    /// whose pulled operations it is known to hold, on the control class
-    /// (see the module doc's "Pulled operations").
+    /// Sends each registered peer the Heads of every scope whose nudge is due
+    /// at `now` that it may read, bar the scopes whose pulled operations it
+    /// is known to hold, on the control class (see the module doc's "Pulled
+    /// operations").
     fn nudge(&mut self, now: tokio::time::Instant) {
         self.nudged
             .retain(|_, nudged| now.saturating_duration_since(*nudged) < GOSSIP_PULL_NUDGE_WINDOW);
@@ -1843,7 +1961,6 @@ impl GossipDriver {
         let nudges: Vec<(AccountId, Vec<RoomScopedFrame>)> = self
             .peers
             .iter()
-            .filter(|(_, state)| !state.demoted)
             .map(|(peer, state)| {
                 let frames = pulled
                     .iter()
@@ -1868,110 +1985,17 @@ impl GossipDriver {
             .into_iter()
             .flat_map(|peer| self.drop_peer(peer, now))
             .collect();
-        self.perform(actions, &InHand::new());
-    }
-
-    /// Takes out of every topic each peer whose control frames have kept
-    /// being dropped for [`GOSSIP_SLOW_PEER_AFTER`] while control frames
-    /// still wait in its queue, and returns to every topic it may read each
-    /// peer out of them whose queue has drained (see the module doc's "Slow
-    /// peers").
-    fn check_slow_peers(&mut self, now: tokio::time::Instant) {
-        let mut slow = Vec::new();
-        let mut drained = Vec::new();
-        let mut ended = BTreeSet::new();
-        let peers: Vec<AccountId> = self.peers.keys().copied().collect();
-        for peer in peers {
-            let Some(queue) = self.writer(peer) else {
-                ended.insert(peer);
-                continue;
-            };
-            let Some(state) = self.peers.get_mut(&peer) else {
-                continue;
-            };
-            if state.demoted {
-                if queue.is_drained() {
-                    drained.push(peer);
-                }
-            } else if let Some(since) = state.dropping_since
-                && now.saturating_duration_since(since) >= GOSSIP_SLOW_PEER_AFTER
-            {
-                if queue.is_control_drained() {
-                    // Its queue took every control frame after all.
-                    state.dropping_since = None;
-                } else {
-                    slow.push(peer);
-                }
-            }
-        }
-        let at = gossip_now();
-        let mut actions = Vec::new();
-        for peer in slow {
-            actions.extend(self.demote(peer, at));
-        }
-        for peer in drained {
-            actions.extend(self.reinstate(peer, at));
-        }
-        for peer in ended {
-            actions.extend(self.drop_peer(peer, at));
-        }
-        self.perform(actions, &InHand::new());
-        self.slow_check_at = self.next_slow_check(now);
-    }
-
-    /// When slow peers are next checked: when the soonest drop streak turns
-    /// [`GOSSIP_SLOW_PEER_AFTER`] old, or after [`GOSSIP_DRAIN_CHECK_INTERVAL`]
-    /// while a peer is out of the topics; `None` when neither waits.
-    fn next_slow_check(&self, now: tokio::time::Instant) -> Option<tokio::time::Instant> {
-        self.peers
-            .values()
-            .filter_map(|state| {
-                if state.demoted {
-                    Some(now + GOSSIP_DRAIN_CHECK_INTERVAL)
-                } else {
-                    state
-                        .dropping_since
-                        .map(|since| since + GOSSIP_SLOW_PEER_AFTER)
-                }
-            })
-            .min()
-    }
-
-    /// Takes `peer`, whose control frames kept being dropped, out of every
-    /// topic until its queue drains.
-    fn demote(&mut self, peer: AccountId, now: Instant) -> Vec<RoomGossipAction> {
-        let Some(state) = self.peers.get_mut(&peer) else {
-            return Vec::new();
-        };
-        state.demoted = true;
-        state.dropping_since = None;
-        tracing::debug!(
-            room = ?self.room_id,
-            ?peer,
-            "scoped gossip: a peer's control frames kept being dropped; it leaves every topic \
-             until its queue drains"
-        );
-        self.core.peer_down(peer, now)
-    }
-
-    /// Returns `peer`, whose queue drained, to every topic it may read.
-    fn reinstate(&mut self, peer: AccountId, now: Instant) -> Vec<RoomGossipAction> {
-        let Some(state) = self.peers.get_mut(&peer) else {
-            return Vec::new();
-        };
-        state.demoted = false;
-        let topics: Vec<RoomScopeId> = state.topics.keys().copied().collect();
-        topics
-            .into_iter()
-            .flat_map(|topic| self.core.neighbour_up(topic, peer, now))
-            .collect()
+        self.perform(actions, &InHand::new(), false);
     }
 
     /// Performs the core's `actions`, the pushes grouped per peer and topic,
     /// on the newest session of each peer that still has a writer. A peer
     /// none of whose sessions does leaves every topic, and what that asks
-    /// for is performed too.
-    fn perform(&mut self, actions: Vec<RoomGossipAction>, in_hand: &InHand) {
+    /// for is performed too. `requested` marks the pushes as a graft's
+    /// answer. SYNC-ROBUST: a leaf asks no neighbour for an announced
+    /// payload (see the module doc's "Congested peers and lagging devices").
+    fn perform(&mut self, actions: Vec<RoomGossipAction>, in_hand: &InHand, requested: bool) {
+        let leaf = self.shared.is_leaf();
         let mut actions = actions;
         while !actions.is_empty() {
             let mut pushes: BTreeMap<(AccountId, RoomScopeId), Vec<RoomGossipAnnouncement>> =
@@ -1999,6 +2023,9 @@ impl GossipDriver {
                         operation,
                         round,
                     } => {
+                        if leaf && operation.is_some() {
+                            continue;
+                        }
                         let graft = RoomScopedFrameKind::GossipGraft {
                             topic,
                             operation_id: operation,
@@ -2019,7 +2046,7 @@ impl GossipDriver {
                 }
             }
             for ((to, topic), entries) in pushes {
-                self.push(to, topic, entries, in_hand, &mut ended);
+                self.push(to, topic, entries, in_hand, requested, &mut ended);
             }
             let now = gossip_now();
             actions = ended
@@ -2033,14 +2060,16 @@ impl GossipDriver {
     /// their bounds allow. An operation comes from `in_hand` or else from the
     /// scopes of `topic` the peer may read; one found in neither is skipped,
     /// and so is one whose channel object cannot be read. A frame the live
-    /// class drops is announced to the peer instead, so it can still graft
-    /// what it lacks.
+    /// class refuses -- the peer is congested -- is announced to the peer
+    /// instead, so it can still graft what it lacks; a graft's answer
+    /// (`requested`) is taken all the same.
     fn push(
         &mut self,
         peer: AccountId,
         topic: RoomScopeId,
         entries: Vec<RoomGossipAnnouncement>,
         in_hand: &InHand,
+        requested: bool,
         ended: &mut BTreeSet<AccountId>,
     ) {
         let Some(app) = self.app.upgrade() else {
@@ -2090,7 +2119,7 @@ impl GossipDriver {
             let Some(frame) = frame.into_frame(topic) else {
                 continue;
             };
-            match queue.enqueue_live(frame) {
+            match queue.enqueue_push(frame, requested) {
                 Ok(true) => {}
                 // The peer is behind: it hears of them instead, and grafts.
                 Ok(false) => self.announce(peer, topic, &announcements, ended),
@@ -2148,10 +2177,9 @@ impl GossipDriver {
         self.send_control_frame(peer, gossip_frame(kind), ended);
     }
 
-    /// Sends `frame` to `peer` on the control class. One the class drops past
-    /// its budget is lost -- grafts and anti-entropy recover what it carried
-    /// -- and starts the peer's drop streak unless one runs; one it takes
-    /// ends the streak (see the module doc's "Slow peers").
+    /// Sends `frame` to `peer` on the control class, which coalesces it with
+    /// the frame of its kind and topic waiting there. One the class drops
+    /// past its cap is lost; grafts and anti-entropy recover what it carried.
     fn send_control_frame(
         &mut self,
         peer: AccountId,
@@ -2163,12 +2191,12 @@ impl GossipDriver {
             return;
         };
         match queue.enqueue_control(frame) {
-            Ok(true) => {
-                if let Some(state) = self.peers.get_mut(&peer) {
-                    state.dropping_since = None;
-                }
-            }
-            Ok(false) => self.control_dropped(peer),
+            Ok(true) => {}
+            Ok(false) => tracing::debug!(
+                room = ?self.room_id,
+                ?peer,
+                "scoped gossip: a peer's control frames passed their cap; one was dropped"
+            ),
             Err(error) => {
                 tracing::debug!(
                     room = ?self.room_id,
@@ -2178,22 +2206,6 @@ impl GossipDriver {
                 );
             }
         }
-    }
-
-    /// Starts `peer`'s drop streak, unless one runs or it is already out of
-    /// the topics, and has the driver check it once it could be
-    /// [`GOSSIP_SLOW_PEER_AFTER`] old.
-    fn control_dropped(&mut self, peer: AccountId) {
-        let Some(state) = self.peers.get_mut(&peer) else {
-            return;
-        };
-        if state.demoted || state.dropping_since.is_some() {
-            return;
-        }
-        let now = tokio::time::Instant::now();
-        state.dropping_since = Some(now);
-        let due = now + GOSSIP_SLOW_PEER_AFTER;
-        self.slow_check_at = Some(self.slow_check_at.map_or(due, |at| at.min(due)));
     }
 
     /// The writer queue of `peer`'s newest session that still has one,
@@ -2331,6 +2343,32 @@ fn changes_readers(operation: &SignedRoomScopedOperation) -> bool {
         operation.unsigned.id_body.scope.kind,
         RoomScopeKind::SPACE_GOVERNANCE | RoomScopeKind::CHANNEL_AUTHORITY
     )
+}
+
+/// SYNC-ROBUST: `actions`, with every push turned into an announcement of
+/// the same operation to the same peer when `leaf`: a lagging device
+/// forwards nothing eagerly (see the module doc's "Congested peers and
+/// lagging devices").
+fn announced_only(actions: Vec<RoomGossipAction>, leaf: bool) -> Vec<RoomGossipAction> {
+    if !leaf {
+        return actions;
+    }
+    actions
+        .into_iter()
+        .map(|action| match action {
+            RoomGossipAction::Push {
+                topic,
+                to,
+                operation,
+                round,
+            } => RoomGossipAction::IHave {
+                topic,
+                to,
+                announcements: vec![RoomGossipAnnouncement { operation, round }],
+            },
+            other => other,
+        })
+        .collect()
 }
 
 /// Whether `actions` push `operation` to `peer`.

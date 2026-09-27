@@ -204,6 +204,9 @@ mod reduced_state_cache;
 // `pub(crate)`: `HubApp` (crate root) names `registry::ScopedRoomRuntime`
 // directly in its own struct definition; see that type's own doc comment.
 pub(crate) mod registry;
+// SYNC-ROBUST SR-A1: single-flight range repair of what live delivery left
+// out, and one topic pull at a time across a room's sessions.
+mod repair;
 // ADR 0055 plan slice S33b, owner decision 30: defining, assigning and
 // removing roles, and appointing and removing system Admins.
 mod roles;
@@ -280,6 +283,10 @@ mod voice_links_tests;
 mod voice_presence;
 #[cfg(test)]
 mod voice_presence_tests;
+// SYNC-ROBUST (SR-A2): a session's writer queue -- bounded classes with
+// declared overflow actions, none of which closes the session -- and the
+// task that owns its send stream.
+mod writer;
 
 pub use attachment_authoring::{
     SCOPED_ATTACHMENT_MAX_FILE_BYTES, ScopedOutgoingAttachment, ScopedStagedAttachments,

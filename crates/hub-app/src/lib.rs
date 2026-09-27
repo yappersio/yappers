@@ -76,7 +76,6 @@ mod relationship_delivery;
 mod relationship_publication;
 mod relationship_publication_runtime;
 mod retrieve;
-mod retry_schedule;
 mod route_publication_runtime;
 mod scoped_attachment_fetch;
 #[cfg(all(test, windows))]
@@ -248,7 +247,7 @@ pub use friend_packet_outbound::{
 };
 pub use friend_private_decision::{
     FriendPrivateDecisionAuthoring, FriendPrivateDecisionError, FriendPrivateDecisionKind,
-    FriendPrivateDecisionOutcome, FriendPrivateDecisionWrite,
+    FriendPrivateDecisionOutcome, FriendPrivateDecisionWrite, FriendUnblockOutcome,
 };
 pub use friend_request_outbound::{
     FriendControlDelivery, FriendControlOutboundError, FriendDeliveryPath, send_friend_accept,

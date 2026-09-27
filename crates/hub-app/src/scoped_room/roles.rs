@@ -1,5 +1,6 @@
 //! Roles and the system Admin class (ADR 0055 plan slice S33b, owner
-//! decision 30): the app half of plan slice S33a's Space roles.
+//! decision 30): the app half of plan slice S33a's Space roles, and of plan
+//! slice S38's ownership transfer.
 //!
 //! [`ScopedRoomUseCases::define_role`], [`ScopedRoomUseCases::update_role`]
 //! and [`ScopedRoomUseCases::delete_role`] each author one Space-scope role
@@ -50,6 +51,25 @@
 //! account's own permission mask (ADR 0055 plan slice S18); a loss batch
 //! also wakes each channel it records the loss in.
 //!
+//! # Ownership transfer
+//!
+//! [`ScopedRoomUseCases::transfer_ownership`] hands the Space to another
+//! current member (ADR 0055 plan slice S38): one `OWNERSHIP_TRANSFERRED`
+//! naming the new owner's current membership incarnation, whose header names
+//! the author's own ownership record first (`super::governance::sign`
+//! drafts it). The new owner reads every channel's whole retained history,
+//! as an Admin does, so the batch first seals every admitted epoch of every
+//! channel the old owner reads to the new owner's current devices -- while
+//! the old owner still reads each -- and then the transfer. A transfer is
+//! its author's loss of the ownership, so the batch is a loss batch
+//! (`super::denial`'s "Loss batches") with the old owner's record in every
+//! channel it holds a chain in: what it did there before stays the owner's,
+//! and what it did after, not having seen the transfer, stands as a
+//! member's. It rotates nothing: the old owner stays a member, and a
+//! `manage_channels` holder's sweep or send path rotates any private channel
+//! it no longer reads. The batch wakes the Space list, the Space and every
+//! channel, since the owner reads each.
+//!
 //! # Refusals
 //!
 //! Every refusal is decided from local state before anything is signed, in
@@ -68,7 +88,12 @@
 //! owner (`PrivilegedSubject`). What the reducer would admit but that would
 //! change nothing is refused too: [`ScopedRoomError::RoleAlreadyAssigned`],
 //! [`ScopedRoomError::RoleNotAssigned`], [`ScopedRoomError::AlreadyAdmin`]
-//! and [`ScopedRoomError::NotAdmin`]. Each authored operation is then judged
+//! and [`ScopedRoomError::NotAdmin`]. A transfer is refused, with the
+//! reducer's own reason, to anyone but the owner
+//! (`OwnershipTransferNotOwner`) and to the owner itself
+//! (`InvalidOwnershipTransferContext`), and as
+//! [`ScopedRoomError::NotSpaceMember`] naming a new owner that is no current
+//! member. Each authored operation is then judged
 //! by the room's governance, which already holds the ones its batch authored
 //! before it (`super::governance::sign`), and one without effect is refused
 //! as [`ScopedRoomError::Rejected`] with the reason it would lose, so nothing
@@ -84,9 +109,9 @@ use hub_core::{
     room_channel::RoomChannelName,
     room_permissions::RoomPermissions,
     room_scoped_control::{
-        RoomAdminAppointedAction, RoomAdminRemovedAction, RoomRoleAssignedAction,
-        RoomRoleDefinedAction, RoomRoleDeletedAction, RoomRoleUnassignedAction,
-        RoomRoleUpdatedAction, RoomScopedControlAction,
+        RoomAdminAppointedAction, RoomAdminRemovedAction, RoomOwnershipTransferredAction,
+        RoomRoleAssignedAction, RoomRoleDefinedAction, RoomRoleDeletedAction,
+        RoomRoleUnassignedAction, RoomRoleUpdatedAction, RoomScopedControlAction,
     },
     room_scoped_operation::SignedRoomScopedOperation,
     wire::WireVersion,
@@ -323,7 +348,11 @@ impl ScopedRoomUseCases {
         let _guard = owner.lock().unwrap_or_else(PoisonError::into_inner);
 
         let (author, state) = self.role_author_state(room_id)?;
-        require_owner(&state, author.account_id())?;
+        require_owner(
+            &state,
+            author.account_id(),
+            ScopedRejectReason::AdminPermissionDenied,
+        )?;
         let membership = current_membership(&state, room_id, subject_account_id)?;
         if state.owner_account_id() == Some(subject_account_id) {
             return Err(ScopedRoomError::Rejected(
@@ -372,7 +401,11 @@ impl ScopedRoomUseCases {
         let _guard = owner.lock().unwrap_or_else(PoisonError::into_inner);
 
         let (author, state) = self.role_author_state(room_id)?;
-        require_owner(&state, author.account_id())?;
+        require_owner(
+            &state,
+            author.account_id(),
+            ScopedRejectReason::AdminPermissionDenied,
+        )?;
         current_membership(&state, room_id, subject_account_id)?;
         let appointments = state.admin_appointments(subject_account_id);
         if appointments.is_empty() {
@@ -391,6 +424,96 @@ impl ScopedRoomUseCases {
         }
         let rotate = manages_channels(&state, author.account_id());
         self.author_role_removals(device, author, &controls, rotate, now_ms)
+    }
+
+    /// Hands the Space to `new_owner_account_id` (`OWNERSHIP_TRANSFERRED`,
+    /// ADR 0055 plan slice S38), naming its current membership incarnation,
+    /// in one loss batch with the retained keys of every channel this device
+    /// reads sealed to the new owner and the old owner's record in every
+    /// channel (see the module doc's "Ownership transfer"). Owner-only; the
+    /// new owner is a current member other than the owner -- see the module
+    /// doc's refusals. Once the batch commits, the local account is a member
+    /// with the Space's default mask, and the new owner, when a private
+    /// channel opens to it, hears of it at once. Returns the transfer's own
+    /// operation id.
+    pub fn transfer_ownership(
+        &self,
+        device: &DeviceKeyBundle,
+        room_id: RoomId,
+        new_owner_account_id: AccountId,
+        now_ms: u64,
+    ) -> Result<RoomOperationId, ScopedRoomError> {
+        let owner = self.room_owner(room_id)?;
+        let _guard = owner.lock().unwrap_or_else(PoisonError::into_inner);
+
+        let (author, state) = self.role_author_state(room_id)?;
+        let author_account_id = author.account_id();
+        require_owner(
+            &state,
+            author_account_id,
+            ScopedRejectReason::OwnershipTransferNotOwner,
+        )?;
+        if new_owner_account_id == author_account_id {
+            return Err(ScopedRoomError::Rejected(
+                ScopedRejectReason::InvalidOwnershipTransferContext,
+            ));
+        }
+        let membership = current_membership(&state, room_id, new_owner_account_id)?;
+        let action = RoomOwnershipTransferredAction {
+            version: WireVersion::new(),
+            new_owner_account_id,
+            new_owner_membership_operation_id: membership,
+        };
+        let control = RoomScopedControlAction::ownership_transferred(&action)?;
+
+        // The keys first, while the author still reads every channel as the
+        // owner; the transfer then signs after them.
+        let recipients = [(new_owner_account_id, membership)];
+        let channel_ids = projection::known_channel_ids(self.app.store(), room_id)?;
+        let mut batch: Vec<SignedRoomScopedOperation> = Vec::new();
+        for channel_id in &channel_ids {
+            let sealable = !state.is_archived()
+                && !state.is_channel_archived(*channel_id)
+                && state
+                    .channel_lane_basis(*channel_id, author_account_id)
+                    .is_some();
+            if !sealable {
+                continue;
+            }
+            let grants =
+                self.seal_retained_epochs(device, &author, &state, *channel_id, &recipients)?;
+            let channel = authoring::channel_scope(room_id, *channel_id);
+            let sealed = authoring::author_channel_key_epoch_sealed_operations(
+                &self.app, device, &author, channel, &batch, grants, now_ms,
+            )?;
+            batch.extend(sealed);
+        }
+        let space = authoring::space_scope(room_id);
+        let transfer =
+            governance::sign(&self.app, device, space, &author, &control, &batch, now_ms)?;
+        let operation_id = transfer.unsigned.operation_id;
+        let transferred = governance::state(&self.app, room_id)?;
+        let introduce = channel_ids.iter().any(|channel_id| {
+            gains_private_channel(&state, &transferred, new_owner_account_id, *channel_id)
+        });
+        batch.push(transfer);
+
+        let mut invalidations = role_invalidations(room_id);
+        invalidations.extend(channel_ids.iter().map(|channel_id| {
+            StateInvalidationScope::SpaceChannel {
+                room_id,
+                channel_id: *channel_id,
+            }
+        }));
+        self.author_loss_batch(device, author, batch, false, invalidations, now_ms)?;
+        if introduce {
+            self.app.scoped_room_runtime.introductions().request(
+                author_account_id,
+                room_id,
+                vec![new_owner_account_id],
+            );
+        }
+        Ok(operation_id)
     }
 
     /// The local account's authority for `room_id` and the room's
@@ -752,17 +875,19 @@ fn require_grantable(
     Ok(())
 }
 
-/// Refuses anyone but the owner with the reducer's own
-/// `AdminPermissionDenied`: only the owner appoints or removes an Admin.
+/// Refuses anyone but the Space's current owner -- the one its chain of
+/// ownership ends with (ADR 0055 plan slice S38) -- with the reducer's own
+/// `denied` reason: only the owner appoints or removes an Admin
+/// (`AdminPermissionDenied`) or transfers the Space
+/// (`OwnershipTransferNotOwner`).
 fn require_owner(
     state: &GovernanceState,
     author_account_id: AccountId,
+    denied: ScopedRejectReason,
 ) -> Result<(), ScopedRoomError> {
     if state.owner_account_id() == Some(author_account_id) {
         Ok(())
     } else {
-        Err(ScopedRoomError::Rejected(
-            ScopedRejectReason::AdminPermissionDenied,
-        ))
+        Err(ScopedRoomError::Rejected(denied))
     }
 }

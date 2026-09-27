@@ -2444,7 +2444,7 @@ async fn a_loss_waits_on_no_channel_only_its_own_account_reads() {
 /// with two windows in flight, and both end, the last complete.
 fn pull_topic_whole(device: &Device, peer: &Device, room_id: RoomId, topic: RoomScopeId) {
     let (queue, _frames) = super::sync::WriterQueue::new_for_test();
-    let mut probe = super::sync::PullProbe::default();
+    let mut probe = super::sync::PullProbe::new(&device.app, room_id, &queue);
     probe.want(topic, RoomScopedTopicPullPart::ALL);
     probe
         .advance(&device.app, room_id, &queue)

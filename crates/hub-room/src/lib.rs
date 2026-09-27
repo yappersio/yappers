@@ -18,7 +18,7 @@ pub use governance::{
     GovernanceDraftError, GovernanceEvaluator, GovernanceInput, GovernanceLossRecord,
     GovernanceReference, GovernanceRefusal, GovernanceRejectReason, GovernanceSnapshot,
     GovernanceState, GovernanceVerdict, GovernanceWait, HEADER_CLOCK_ENTRY_BUDGET, InsertReport,
-    MAX_VERDICT_CHANGES, REMOVED_CHAIN_BOUND, SubjectHeads, acceptance_header,
+    MAX_VERDICT_CHANGES, REMOVED_CHAIN_BOUND, RemoveReport, SubjectHeads, acceptance_header,
     governance_chain_ref,
 };
 pub use scoped_log_staging::{

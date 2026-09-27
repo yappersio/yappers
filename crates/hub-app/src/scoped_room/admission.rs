@@ -271,8 +271,9 @@ pub enum ScopedAdmissionRejectReason {
     /// ADR 0055 plan slice S37d: the room's pending buffer held more than
     /// [`registry::MAX_PENDING_IMPORT_OPERATIONS`] operations still waiting
     /// after this call, and this was among the oldest of them, dropped to
-    /// make room. Not a verdict on the operation: a later round asks for it
-    /// again once what it waits on has arrived.
+    /// make room. Not a verdict on the operation: SR-A1, the room's repairs
+    /// (`super::repair`) ask for it again, a writer-lane one as its chain's
+    /// range from this device's tip.
     PendingBufferFull,
     /// ADR 0055 plan slice S37d: the operation waits on `missing`, which
     /// this call dropped for a reason of its own -- its author's manifest
@@ -287,6 +288,13 @@ pub enum ScopedAdmissionRejectReason {
     /// refused so before. Never stored; a peer may offer it again once the
     /// chain's store floor moves, which clears the refusal.
     RefusedAboveCut,
+    /// ADR 0055 plan slice S46m: the GOVERNANCE operation came from a peer
+    /// that sent the room more records its governance rejected than
+    /// `governance::REJECTION_BUDGET` allows within
+    /// `governance::REJECTION_WINDOW`, so it was dropped unjudged. Not a
+    /// verdict on the operation: a peer may offer it again once the window
+    /// ends.
+    GovernanceThrottled,
 }
 
 /// ADR 0055 plan slice S37d: how many judgements -- admissions of the room,
@@ -318,6 +326,20 @@ pub struct ScopedNewlyAdmitted {
     pub author_account_id: AccountId,
 }
 
+/// SR-A1: the position of a writer-lane chain one pending operation waits
+/// for -- the one just below its own, which its `previous_operation_id`
+/// names -- what `super::repair` repairs as a range of the chain.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ScopedLaneGap {
+    /// The chain's writer lane.
+    pub scope: RoomScopeIdBody,
+    pub device_id: DeviceId,
+    pub device_generation: u32,
+    /// The missing position, and the operation there.
+    pub seq: u64,
+    pub operation_id: RoomOperationId,
+}
+
 /// Outcome of one [`ScopedRoomUseCases::admit_batch`] call.
 #[derive(Clone, Debug, PartialEq, Eq, Default)]
 pub struct ScopedAdmissionReport {
@@ -327,6 +349,9 @@ pub struct ScopedAdmissionReport {
     /// Of `admitted`, what this call's own commit admitted, never an
     /// operation that was durable already (plan slice M07e1).
     pub newly_admitted: Vec<ScopedNewlyAdmitted>,
+    /// SR-A1: of `pending`, the writer-lane operations waiting for their
+    /// chain's previous position, as the positions they wait for.
+    pub lane_gaps: Vec<ScopedLaneGap>,
 }
 
 /// How a batch handed to [`ScopedRoomUseCases::admit_batch_with_arrival`]
@@ -389,8 +414,8 @@ impl ScopedArrival {
 /// Narrows one [`ScopedAdmissionRejectReason`] down to the S3 reducer's own
 /// [`ScopedRejectReason`], for [`super::ScopedImportReport`]'s source-compatible
 /// return type. `Integrity`, `Signature`, `InvalidHeader`, `Governance`,
-/// `StaleAuthorityExpired`, `RevokedDeviceUncutExpired` and
-/// `RefusedAboveCut` are admission-pipeline stages `import_operations`
+/// `StaleAuthorityExpired`, `RevokedDeviceUncutExpired`, `RefusedAboveCut`
+/// and `GovernanceThrottled` are admission-pipeline stages `import_operations`
 /// never distinguished before S10, so each folds into
 /// [`ScopedRejectReason::InvalidPayload`]; a caller
 /// that needs the precise reason should call
@@ -407,7 +432,8 @@ pub(super) fn legacy_reject_reason(reason: &ScopedAdmissionRejectReason) -> Scop
         | ScopedAdmissionRejectReason::RevokedDeviceUncutExpired { .. }
         | ScopedAdmissionRejectReason::PendingBufferFull
         | ScopedAdmissionRejectReason::DependencyDropped { .. }
-        | ScopedAdmissionRejectReason::RefusedAboveCut => ScopedRejectReason::InvalidPayload,
+        | ScopedAdmissionRejectReason::RefusedAboveCut
+        | ScopedAdmissionRejectReason::GovernanceThrottled => ScopedRejectReason::InvalidPayload,
     }
 }
 
@@ -433,8 +459,9 @@ fn object_for_operation(
 }
 
 /// Whether `action` defines, updates or deletes a role, assigns or unassigns
-/// one, or appoints or removes a system Admin (ADR 0055 plan slice S33a,
-/// owner decision 30): what changes a member's permissions.
+/// one, appoints or removes a system Admin (ADR 0055 plan slice S33a, owner
+/// decision 30), or hands the Space's ownership on (plan slice S38): what
+/// changes a member's permissions.
 fn is_role_action(action: &DecodedRoomScopedControlAction) -> bool {
     matches!(
         action,
@@ -445,6 +472,7 @@ fn is_role_action(action: &DecodedRoomScopedControlAction) -> bool {
             | DecodedRoomScopedControlAction::RoleUnassigned(_)
             | DecodedRoomScopedControlAction::AdminAppointed(_)
             | DecodedRoomScopedControlAction::AdminRemoved(_)
+            | DecodedRoomScopedControlAction::OwnershipTransferred(_)
     )
 }
 
@@ -571,6 +599,47 @@ fn trim_pending(
     report
         .pending
         .retain(|pending| !dropped.contains(&pending.operation_id));
+}
+
+/// SR-A1: the writer-lane operations of `pending_operations` that `report`
+/// leaves waiting on their chain's previous position, as the positions they
+/// wait for ([`ScopedLaneGap`]).
+fn lane_gaps(
+    report: &ScopedAdmissionReport,
+    pending_operations: &[SignedRoomScopedOperation],
+) -> Vec<ScopedLaneGap> {
+    let waiting: BTreeMap<RoomOperationId, &[(RoomScopeIdBody, RoomOperationId)]> = report
+        .pending
+        .iter()
+        .filter_map(|pending| match &pending.reason {
+            ScopedAdmissionPendingReason::MissingReference { missing } => {
+                Some((pending.operation_id, missing.as_slice()))
+            }
+            _ => None,
+        })
+        .collect();
+    pending_operations
+        .iter()
+        .filter_map(|operation| {
+            let body = &operation.unsigned.id_body;
+            if body.scope.kind != RoomScopeKind::WRITER_LANE {
+                return None;
+            }
+            let previous = body.previous_operation_id?;
+            let seq = body.author_seq.checked_sub(1).filter(|seq| *seq > 0)?;
+            let missing = waiting.get(&operation.unsigned.operation_id)?;
+            missing
+                .iter()
+                .any(|(_, operation_id)| *operation_id == previous)
+                .then_some(ScopedLaneGap {
+                    scope: body.scope,
+                    device_id: body.author_device_id,
+                    device_generation: body.author_device_generation,
+                    seq,
+                    operation_id: previous,
+                })
+        })
+        .collect()
 }
 
 /// Whether an operation that has waited `wait` -- on a newer authority of
@@ -1223,7 +1292,13 @@ impl ScopedRoomUseCases {
         let mut changed_epochs = BTreeSet::new();
         let mut governance_admitted = false;
         if !governance_candidates.is_empty() {
-            let admitted = governance::admit(&self.app, room_id, governance_candidates)?;
+            let admitted = governance::admit(
+                &self.app,
+                room_id,
+                governance_candidates,
+                arrival.origin(),
+                &supplied,
+            )?;
             for (operation, outcome) in admitted.outcomes {
                 let operation_id = operation.unsigned.operation_id;
                 match outcome {
@@ -1249,6 +1324,12 @@ impl ScopedRoomUseCases {
                         report.rejected.push(ScopedAdmissionRejection {
                             operation_id,
                             reason: ScopedAdmissionRejectReason::RefusedAboveCut,
+                        });
+                    }
+                    GovernanceOutcome::Throttled => {
+                        report.rejected.push(ScopedAdmissionRejection {
+                            operation_id,
+                            reason: ScopedAdmissionRejectReason::GovernanceThrottled,
                         });
                     }
                 }
@@ -1359,8 +1440,22 @@ impl ScopedRoomUseCases {
             pending_operations.push(operation);
         }
         drop_dependents(&mut report, &mut pending_operations, &staged, &mut dropped);
+        // SR-A1: what the pending buffer's bound drops, with what rests on it,
+        // is repaired once this call commits (`super::repair`), so an overflow
+        // never loses anything for good.
+        let dropped_before_trim = dropped.clone();
         trim_pending(&mut report, &pending_operations, &staged, &mut dropped);
+        let mut overflowed = if dropped.len() > dropped_before_trim.len() {
+            pending_operations.clone()
+        } else {
+            Vec::new()
+        };
         drop_dependents(&mut report, &mut pending_operations, &staged, &mut dropped);
+        overflowed.retain(|operation| {
+            let operation_id = operation.unsigned.operation_id;
+            dropped.contains(&operation_id) && !dropped_before_trim.contains(&operation_id)
+        });
+        report.lane_gaps = lane_gaps(&report, &pending_operations);
 
         // Step 5a: which channel objects this batch may store -- exactly
         // those whose commitment is named by an admitted `MESSAGE`
@@ -1558,6 +1653,13 @@ impl ScopedRoomUseCases {
             // admitted here for the first time records how this device came
             // to hold the Space.
             self.record_admitted_membership_origin(room_id, &newly_admitted);
+            // SR-A1: what this call admitted moves the room's repairs on,
+            // whatever path brought it.
+            self.app.scoped_room_runtime.repairs().admitted(
+                room_id,
+                &newly_admitted,
+                arrival.origin(),
+            );
         }
 
         // ADR 0055 plan slice M07f: a staged operation this call settled
@@ -1623,12 +1725,29 @@ impl ScopedRoomUseCases {
         self.app
             .scoped_room_runtime
             .note_pending_drops(room_id, dropped.len());
-        self.app
-            .scoped_room_runtime
-            .set_pending(room_id, pending_entries);
+        overflowed.extend(
+            self.app
+                .scoped_room_runtime
+                .set_pending(room_id, pending_entries),
+        );
         self.app
             .scoped_room_runtime
             .set_staged_tokens(room_id, staged_tokens);
+        // SR-A1: best-effort, like the publishes above -- the commit has
+        // landed, and a repair not opened here opens again from the room's
+        // next heads round.
+        if let Err(error) = self.app.scoped_room_runtime.repairs().dropped(
+            store,
+            room_id,
+            &overflowed,
+            arrival.origin(),
+        ) {
+            tracing::warn!(
+                room = ?room_id,
+                ?error,
+                "scoped admission: the pending buffer's overflow was not scheduled for repair"
+            );
+        }
 
         Ok(report)
     }
@@ -1797,6 +1916,14 @@ impl ScopedRoomUseCases {
                 Ok(DecodedRoomScopedControlAction::SpaceUpdated(_)) => space_summary_changed = true,
                 Ok(DecodedRoomScopedControlAction::SpaceArchived(_)) => {
                     space_summary_changed = true;
+                    every_channel = true;
+                }
+                // ADR 0055 plan slice S38: the owner reads every channel
+                // whatever a grant says, so a transfer changes who reads each
+                // one, and it holds back what the old owner did in each until
+                // a record there states it, as a denial does.
+                Ok(DecodedRoomScopedControlAction::OwnershipTransferred(_)) => {
+                    roles_changed = true;
                     every_channel = true;
                 }
                 Ok(action) => roles_changed |= is_role_action(&action),

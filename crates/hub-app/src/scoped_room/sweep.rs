@@ -52,7 +52,11 @@
 //! decision 88) asks for a sweep of every channel too, so step 1 records it
 //! in each channel its device's account no longer reads; the account's own
 //! devices record it everywhere else, each once it caught up on the channel
-//! (`super::denial`'s "Device losses").
+//! (`super::denial`'s "Device losses"). So does an ownership transfer (plan
+//! slice S38), its old owner's loss of the ownership: the old owner, who read
+//! every channel, records its own loss in its batch as a leaver does, so step
+//! 1 leaves it be, and step 4 seals every channel's history to the new owner
+//! wherever the transfer's batch could not.
 //!
 //! A channel this device does not read is skipped: it holds no key there and
 //! could state nothing of it in a record. So is a deleted channel, and every
@@ -260,11 +264,12 @@ fn union_of<T: Ord>(ours: Option<BTreeSet<T>>, theirs: Option<BTreeSet<T>>) -> O
 /// floor of every operation the sweep authors, which follows them -- or
 /// `None` when it asks nothing (see the module doc). Only an operation that
 /// arrived from elsewhere asks: a Space-scope denial, role assignment,
-/// unassignment, update or deletion, Admin appointment or removal, or device
-/// loss (ADR 0055 plan slice S37g) asks for every channel, a channel access
-/// grant or revoke for its own channel; each of them that is a loss -- a
-/// denial, an unassignment, an update, a deletion, an Admin removal, a
-/// device loss, a revoke -- also names its loss.
+/// unassignment, update or deletion, Admin appointment or removal, device
+/// loss (ADR 0055 plan slice S37g) or ownership transfer (plan slice S38)
+/// asks for every channel, a channel access grant or revoke for its own
+/// channel; each of them that is a loss -- a denial, an unassignment, an
+/// update, a deletion, an Admin removal, a device loss, a transfer, a
+/// revoke -- also names its loss.
 pub(super) fn sweep_trigger(admission: &ScopedLiveAdmission) -> Option<(SweepTarget, u64)> {
     let mut swept: Option<SweptChannels> = None;
     let mut losses = BTreeSet::new();
@@ -291,7 +296,8 @@ pub(super) fn sweep_trigger(admission: &ScopedLiveAdmission) -> Option<(SweepTar
                 | DecodedRoomScopedControlAction::RoleUpdated(_)
                 | DecodedRoomScopedControlAction::RoleDeleted(_)
                 | DecodedRoomScopedControlAction::AdminRemoved(_)
-                | DecodedRoomScopedControlAction::DeviceRevoked(_),
+                | DecodedRoomScopedControlAction::DeviceRevoked(_)
+                | DecodedRoomScopedControlAction::OwnershipTransferred(_),
                 None,
             ) => (SweptChannels::Every, true),
             (DecodedRoomScopedControlAction::ChannelAccessGranted(_), Some(channel_id)) => {

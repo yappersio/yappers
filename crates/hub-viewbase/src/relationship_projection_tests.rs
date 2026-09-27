@@ -65,6 +65,50 @@ fn active_block_overrides_friendship_and_exact_unblock_restores_it() {
     assert_eq!(restored.contact().unwrap().state, ContactState::ACCEPTED);
 }
 
+/// Plan slice S40b: a block that saw the friendship's request closes it, so
+/// its exact unblock leaves no contact rather than restoring the friendship,
+/// and a later request starts afresh as pending.
+#[test]
+fn unblocking_a_block_that_saw_the_request_leaves_no_contact() {
+    let local = account(1);
+    let peer = account(2);
+    let request = requested(peer, local, 1);
+    let acceptance = accepted(local, peer, &request, 2);
+    let saw_request = policy(
+        local,
+        3,
+        PrivateRelationshipPolicyCode::BLOCK,
+        encode_canonical_body(&ContactBlocked {
+            version: WireVersion::new(),
+            peer_account: peer,
+            request_id: Some(request_id(&request)),
+        })
+        .unwrap(),
+        vec![],
+        vec![event_id(&request)],
+    );
+    let unblock = unblock(local, peer, 4, operation_id(&saw_request));
+    let friends = pair(local, peer, vec![acceptance.clone()], vec![request.clone()]);
+
+    let blocked = project(&friends, policies(local, peer, &[&saw_request], &friends));
+    assert_eq!(blocked.contact().unwrap().state, ContactState::BLOCKED);
+    let unblocked = project(
+        &friends,
+        policies(local, peer, &[&unblock, &saw_request], &friends),
+    );
+    assert_eq!(unblocked.contact(), None);
+
+    let again = requested(local, peer, 5);
+    let renewed = pair(local, peer, vec![acceptance, again.clone()], vec![request]);
+    let pending = project(
+        &renewed,
+        policies(local, peer, &[&unblock, &saw_request], &renewed),
+    );
+    let contact = pending.contact().unwrap();
+    assert_eq!(contact.state, ContactState::PENDING);
+    assert_eq!(contact.request_id, Some(request_id(&again)));
+}
+
 #[test]
 fn unblocking_one_of_two_concurrent_blocks_leaves_other_active() {
     let local = account(1);

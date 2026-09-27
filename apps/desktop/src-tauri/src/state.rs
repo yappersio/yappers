@@ -558,6 +558,8 @@ pub enum DesktopStateError {
     DeviceRevoke,
     DeviceUnlock,
     FriendDecision,
+    /// Plan slice S40b: an unblock of a contact that is not blocked.
+    ContactNotBlocked,
     ProfileTextTooLong,
     ProfileUpdate,
     ProfileRefreshPending,
@@ -1917,7 +1919,7 @@ impl DesktopState {
     /// a fresher condition. Runs under `network_owner_transition` ->
     /// `network`, matching every other transport command's lock order.
     ///
-    /// Shared by `ignore_contact`, `block_contact` (via
+    /// Shared by `ignore_contact`, `block_contact`, `unblock_contact` (via
     /// `commit_contact_mutation`) and `device::revoke_device`.
     async fn refresh_network_after_mutation_for_generation(&self, generation: u64) -> Option<u64> {
         let _transition = self.network_owner_transition.lock().await;
@@ -2036,6 +2038,45 @@ impl DesktopState {
             .await
     }
 
+    /// Plan slice S40b: lifts the local account's block of `peer_account_id`
+    /// (`FriendPrivateDecisionAuthoring::unblock`); no friendship comes back,
+    /// and either side may send a new request. Refused
+    /// `contact_not_blocked` when the contact is not blocked.
+    pub async fn unblock_contact(
+        &self,
+        peer_account_id: String,
+    ) -> Result<AppSnapshot, DesktopStateError> {
+        let peer_account = parse_account_id(&peer_account_id)?;
+        if self.shutting_down.load(Ordering::Acquire) {
+            return Err(DesktopStateError::FriendNetworkUnavailable);
+        }
+        let context = self
+            .capture_network_operation_context(DesktopStateError::FriendNetworkUnavailable)
+            .await?;
+        let device = self
+            .app
+            .unlock_local_device_platform_user()
+            .await
+            .map_err(map_device_unlock_error)?;
+        let (result, mutation_revision) = {
+            let _operation = self.operations.lock().await;
+            if !self.network_operation_is_current(context) {
+                device.lock();
+                return Err(DesktopStateError::FriendNetworkUnavailable);
+            }
+            let result = self
+                .app
+                .friend_private_decisions()
+                .unblock(device.signing_device(), peer_account, now_ms()?)
+                .map(|_| ());
+            device.lock();
+            let mutation_revision = self.revision.fetch_add(1, Ordering::AcqRel) + 1;
+            (result, mutation_revision)
+        };
+        self.commit_contact_mutation(context, result, mutation_revision)
+            .await
+    }
+
     pub async fn approve_pairing(
         &self,
         pairing_code: String,
@@ -2123,10 +2164,11 @@ impl DesktopState {
         })
     }
 
-    /// Finishes an `ignore_contact`/`block_contact` call after its durable
-    /// local mutation has already been attempted (and, on success, already
-    /// stands) under a short `self.operations` acquisition. Runs the network
-    /// refresh outside `self.operations`, then revalidates `context` under a
+    /// Finishes an `ignore_contact`/`block_contact`/`unblock_contact` call
+    /// after its durable local mutation has already been attempted (and, on
+    /// success, already stands) under a short `self.operations` acquisition.
+    /// Runs the network refresh outside `self.operations`, then revalidates
+    /// `context` under a
     /// fresh, final `self.operations` acquisition before publishing a
     /// revision or snapshot. A stale `context` at that point rejects the
     /// result without undoing the mutation, matching the friendship/delivery
@@ -2868,8 +2910,11 @@ pub(super) fn map_device_unlock_error(error: LocalDeviceUnlockError) -> DesktopS
     }
 }
 
-fn map_friend_decision_error(_: FriendPrivateDecisionError) -> DesktopStateError {
-    DesktopStateError::FriendDecision
+fn map_friend_decision_error(error: FriendPrivateDecisionError) -> DesktopStateError {
+    match error {
+        FriendPrivateDecisionError::NotBlocked => DesktopStateError::ContactNotBlocked,
+        _ => DesktopStateError::FriendDecision,
+    }
 }
 
 fn parse_account_id(value: &str) -> Result<AccountId, DesktopStateError> {

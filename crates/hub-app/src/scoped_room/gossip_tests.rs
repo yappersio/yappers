@@ -10,9 +10,10 @@
 //! a real S11a handshake with the owner, whose own session runs the real
 //! sync loop, then frames written straight onto the sync stream and every
 //! frame the owner sends read back, so a test sees exactly what the owner's
-//! gossip driver answers. The slow-peer and digest-cache tests register
+//! gossip driver answers. The congestion and digest-cache tests register
 //! stand-in sessions with the owner's driver directly, over writer queues
-//! they drain themselves. The twenty-member and partition tests run full
+//! they drain themselves, and the push-deadline test drives a real writer
+//! task over a pipe of its own. The twenty-member and partition tests run full
 //! session runtimes instead, bar the idle-digest test, whose members each
 //! hold one session with the owner and nothing else, so no session rotation
 //! adds a heads round to what it counts.
@@ -37,7 +38,6 @@ use hub_core::{
     channel_publication::decode_scoped_channel_publication,
     codec::{decode_canonical_body, encode_canonical_body},
     ids::{AccountId, RoomChannelId, RoomId, RoomOperationId, RoomScopeId},
-    limits::ROOM_SCOPED_SESSION_GOSSIP_ANNOUNCEMENTS,
     message::MessageType,
     room_operation::RoomOperationKind,
     room_scope::{RoomScopeIdBody, derive_room_scope_id},
@@ -1026,7 +1026,10 @@ async fn pending_gossip_push_is_forwarded_once_its_dependency_is_admitted() {
     let mut peer = ManualPeer::connect(&network, &member, &owner, room_id, (52, 53)).await;
     let topic = channel_topic(room_id, channel_id);
     peer.write(push(topic, second, second_objects)).await;
-    // `second` waits on `first`, which the owner asks the member for.
+    // `second` waits on `first`, which the owner asks the member for as the
+    // range of the member's chain from the owner's tip there, `opened`
+    // (SR-A1, `super::repair`): the answer runs from the tip, skipping it
+    // once the member showed or sent it, up to `first`.
     let wanted = peer
         .next_frame(LIVE_BOUND, |kind| match kind {
             RoomScopedFrameKind::WantOps { operation_ids } => {
@@ -1035,7 +1038,9 @@ async fn pending_gossip_push_is_forwarded_once_its_dependency_is_admitted() {
             _ => None,
         })
         .await;
-    assert_eq!(wanted, Some(vec![first_id]));
+    let mut range = vec![opened, first_id];
+    range.sort_unstable();
+    assert_eq!(wanted, Some(range));
     assert_eq!(
         owner
             .app
@@ -1277,99 +1282,175 @@ async fn pulled_operation_nudges_the_rooms_other_sessions() {
     let _ = owner_session.stop().await;
 }
 
-/// ADR 0055 plan slice M11d: a peer whose control frames keep being dropped
-/// for five seconds leaves every topic until its queue drains, while its
-/// session goes on. Two stand-in sessions register with the owner's driver
-/// over writer queues this test writes itself ([`write_queued`]). The
-/// member's stays unwritten while it announces far more operations than the
-/// owner's grafts for them fit the control class in, so grafts are dropped.
-/// Five seconds on, a message the owner sends reaches the third member and
-/// not the member; once the member's queue is written, the next one reaches
-/// it again, on the same registration.
+/// SYNC-ROBUST (research recommendation 6): a peer whose pushes wait past
+/// its writer queue's soft budget is congested -- it hears of further
+/// operations by announcement only, keeping its session and its place in
+/// every topic -- and once its pushes have been written, it is pushed to
+/// again. Two stand-in sessions register with the owner's driver over writer
+/// queues this test writes itself: the third member's as it fills, the
+/// member's only at the end.
 #[tokio::test(start_paused = true)]
-async fn slow_peer_leaves_every_topic_until_its_queue_drains() {
-    const ANNOUNCED: usize = 1_536;
-    let owner = TestAccount::create("m11d-slow-owner").await;
-    let member = TestAccount::create("m11d-slow-member").await;
-    let third = TestAccount::create("m11d-slow-third").await;
+async fn congested_peer_hears_announcements_until_its_pushes_drain() {
+    const MAX_MESSAGES: u64 = 400;
+    let owner = TestAccount::create("sr-a2-congested-owner").await;
+    let member = TestAccount::create("sr-a2-congested-member").await;
+    let third = TestAccount::create("sr-a2-congested-third").await;
     let (room_id, channel_id) = join_space_with_members(&owner, &[&member, &third], 1_000);
-    let member_id = member.account_id();
-    let third_id = third.account_id();
 
     let (member_queue, mut member_frames) = sync::WriterQueue::new_for_test();
+    let member_id = member.account_id();
     let member_session = SessionGossip::join(&owner.app, room_id, member_id, &member_queue)
         .expect("register the member's stand-in session");
     let (third_queue, mut third_frames) = sync::WriterQueue::new_for_test();
+    let third_id = third.account_id();
     let third_session = SessionGossip::join(&owner.app, room_id, third_id, &third_queue)
         .expect("register the third member's stand-in session");
     settle().await;
 
-    // Operations nobody holds, announced on the Space's topic: the owner
-    // grafts each from the member, one control frame apiece, far past the
-    // control class's budget.
-    let space_topic =
-        derive_room_scope_id(&authoring::space_scope(room_id)).expect("derive the Space's topic");
-    let announcements: Vec<RoomScopedGossipAnnouncement> = (0..ANNOUNCED)
-        .map(|index| {
-            let mut id = [0xA5; 32];
-            let index = u64::try_from(index).expect("a small index");
-            id[..8].copy_from_slice(&index.to_le_bytes());
-            RoomScopedGossipAnnouncement {
-                operation_id: RoomOperationId::from_bytes(id),
-                round: 1,
-            }
-        })
-        .collect();
-    for chunk in announcements.chunks(ROOM_SCOPED_SESSION_GOSSIP_ANNOUNCEMENTS) {
-        member_session.announced(space_topic, chunk).await;
+    // The owner sends until the member, whose frames stay unwritten, hears
+    // of a message by announcement alone.
+    let mut unwritten = Vec::new();
+    let mut announced_only = None;
+    for index in 0..MAX_MESSAGES {
+        let sent = owner
+            .app
+            .scoped_rooms()
+            .send_text(
+                &owner.device,
+                room_id,
+                channel_id,
+                &format!("burst {index}"),
+                2_000 + index,
+            )
+            .expect("the owner sends text")
+            .operation_id;
+        settle().await;
+        assert!(
+            write_queued(&third_queue, &mut third_frames)
+                .iter()
+                .any(|kind| pushed_round(kind, sent).is_some()),
+            "message {index} is pushed to the third member, which keeps up"
+        );
+        let (mut pushed, mut announced) = (false, false);
+        while let Ok(queued) = member_frames.try_recv() {
+            pushed |= pushed_round(&queued.frame.kind, sent).is_some();
+            announced |= matches!(queued.frame.kind, RoomScopedFrameKind::GossipIHave { .. })
+                && carries(&queued.frame.kind, sent);
+            unwritten.push(queued);
+        }
+        if announced && !pushed {
+            announced_only = Some(index);
+            break;
+        }
+        assert!(
+            pushed,
+            "message {index} reached the member neither pushed nor announced"
+        );
     }
-    // Past the grafts' timers and five seconds of dropping them.
-    tokio::time::sleep(Duration::from_secs(6)).await;
-
-    let while_slow = owner
-        .app
-        .scoped_rooms()
-        .send_text(&owner.device, room_id, channel_id, "while slow", 2_000)
-        .expect("the owner sends text")
-        .operation_id;
-    settle().await;
     assert!(
-        write_queued(&third_queue, &mut third_frames)
-            .iter()
-            .any(|kind| carries(kind, while_slow)),
-        "the third member hears of the message"
-    );
-    let member_written = write_queued(&member_queue, &mut member_frames);
-    assert!(
-        member_written
-            .iter()
-            .any(|kind| matches!(kind, RoomScopedFrameKind::GossipGraft { .. })),
-        "the owner grafted the announced operations from the member"
-    );
-    assert!(
-        !member_written.iter().any(|kind| carries(kind, while_slow)),
-        "nothing reaches a peer out of the topics for being slow"
+        announced_only.is_some_and(|index| index > 0),
+        "the member never turned congested, or did before its first push"
     );
 
-    // The member's queue is written now: within one drain check it rejoins
-    // every topic it may read, on the same registration.
-    tokio::time::sleep(Duration::from_secs(1)).await;
-    let after_drain = owner
+    // Its pushes written, the member is pushed to again, on the same
+    // registration.
+    for queued in unwritten {
+        member_queue.written_for_test(queued);
+    }
+    let after = owner
         .app
         .scoped_rooms()
-        .send_text(&owner.device, room_id, channel_id, "after the drain", 2_100)
+        .send_text(
+            &owner.device,
+            room_id,
+            channel_id,
+            "after the drain",
+            2_000 + MAX_MESSAGES,
+        )
         .expect("the owner sends text")
         .operation_id;
     settle().await;
     assert!(
         write_queued(&member_queue, &mut member_frames)
             .iter()
-            .any(|kind| carries(kind, after_drain)),
-        "the member rejoins the topics once its queue drains"
+            .any(|kind| pushed_round(kind, after).is_some()),
+        "the member is pushed to once its pushes drained"
     );
 
     drop(member_session);
     drop(third_session);
+}
+
+/// SYNC-ROBUST (research recommendation 6): a push that waits past its
+/// deadline behind a slow write is dropped, and its operation announced to
+/// the peer instead on the control class, while the writer goes on. A real
+/// writer task writes into a one-kilobyte pipe nobody reads at first, so a
+/// two-kilobyte `WantOps` holds it while a forwarded push waits two seconds,
+/// twice its deadline.
+#[tokio::test(start_paused = true)]
+async fn expired_push_is_announced_instead() {
+    let owner = TestAccount::create("sr-a2-expired-owner").await;
+    let (room_id, channel_id) = join_space_with_members(&owner, &[], 1_000);
+    let (operation, objects) = authored(&owner, room_id, channel_id, "too late", 2_000);
+    let operation_id = operation.unsigned.operation_id;
+    let topic = channel_topic(room_id, channel_id);
+
+    let (send, mut recv) = tokio::io::duplex(1_024);
+    let (failure_tx, mut failure_rx) = mpsc::unbounded_channel();
+    let (queue, writer) = sync::WriterQueue::spawn(Box::pin(send), failure_tx);
+    let wanted = (1..=64_u8)
+        .map(|seed| RoomOperationId::from_bytes([seed; 32]))
+        .collect();
+    let want = RoomScopedFrameKind::WantOps {
+        operation_ids: RoomScopedWantOpsList::new(wanted).expect("64 wanted ids"),
+    };
+    queue
+        .enqueue_required(RoomScopedFrame {
+            version: WireVersion::new(),
+            kind: want,
+        })
+        .expect("queue the WantOps");
+    let forwarded = RoomScopedGossipPushEntry {
+        round: 1,
+        operation,
+    };
+    let push = RoomScopedFrameKind::GossipPush {
+        topic,
+        entries: RoomScopedGossipPushEntries::new(vec![forwarded]).expect("one push entry"),
+        objects: RoomScopedObjectBatch::new(objects).expect("bounded objects"),
+    };
+    let queued = queue
+        .enqueue_push(
+            RoomScopedFrame {
+                version: WireVersion::new(),
+                kind: push,
+            },
+            false,
+        )
+        .expect("encode the push");
+    assert!(queued, "a peer with nothing waiting takes the push");
+    tokio::time::sleep(Duration::from_secs(2)).await;
+
+    let mut read = Vec::new();
+    for _ in 0..2 {
+        let frame = read_frame_generic(&mut recv, &[MessageType::RoomScoped], FRAME_BOUND)
+            .await
+            .expect("read a frame");
+        let frame = decode_canonical_body::<RoomScopedFrame>(frame.body()).expect("decode");
+        read.push(frame.kind);
+    }
+    assert!(
+        matches!(read[0], RoomScopedFrameKind::WantOps { .. }),
+        "the WantOps comes first: {read:?}"
+    );
+    assert!(
+        matches!(read[1], RoomScopedFrameKind::GossipIHave { .. })
+            && carries(&read[1], operation_id),
+        "the expired push is announced instead: {read:?}"
+    );
+    assert!(failure_rx.try_recv().is_err(), "the writer goes on");
+    drop(queue);
+    writer.await.expect("the writer task ends cleanly");
 }
 
 /// ADR 0055 plan slice M11d: a twenty-member Space converges through churn.
@@ -2079,32 +2160,37 @@ async fn heads_digest_of_an_unreadable_or_unknown_topic_gets_no_answer() {
         request: false,
     };
     outside.write(differing.clone()).await;
-    let heads = outside
-        .next_frame(LIVE_BOUND, |kind| match kind {
-            RoomScopedFrameKind::Heads { scope, .. } => {
-                (derive_room_scope_id(scope).ok() == Some(space)).then_some(())
-            }
-            _ => None,
-        })
-        .await;
+    // The digest asking for the member's heads travels on the writer's
+    // control class, which goes ahead of the heads (`super::writer`), so
+    // the two may come in either order.
+    let (mut heads, mut request) = (false, false);
+    while !(heads && request) {
+        let next = outside
+            .next_frame(LIVE_BOUND, |kind| match kind {
+                RoomScopedFrameKind::Heads { scope, .. }
+                    if derive_room_scope_id(scope).ok() == Some(space) =>
+                {
+                    Some(true)
+                }
+                RoomScopedFrameKind::HeadsDigest {
+                    topic,
+                    request: true,
+                    ..
+                } if *topic == space => Some(false),
+                _ => None,
+            })
+            .await;
+        match next {
+            Some(true) => heads = true,
+            Some(false) => request = true,
+            None => break,
+        }
+    }
     assert!(
-        heads.is_some(),
+        heads,
         "the owner never answered a differing digest with its heads"
     );
-    let request = outside
-        .next_frame(LIVE_BOUND, |kind| match kind {
-            RoomScopedFrameKind::HeadsDigest {
-                topic,
-                request: true,
-                ..
-            } => (*topic == space).then_some(()),
-            _ => None,
-        })
-        .await;
-    assert!(
-        request.is_some(),
-        "the owner never asked for the member's heads"
-    );
+    assert!(request, "the owner never asked for the member's heads");
     outside.write(differing).await;
     let again = outside
         .next_frame(Duration::from_secs(5), |kind| Some(kind.clone()))

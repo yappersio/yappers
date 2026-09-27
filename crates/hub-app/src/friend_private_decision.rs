@@ -4,7 +4,7 @@ use hub_core::{
     governance::{DomainOperationPayload, OperationIdBody, SignedOpUnsigned, derive_operation_id},
     ids::{AccountId, FriendRequestId, OperationId, RelationshipEventId},
     relationship_policy::{
-        ContactBlocked, PrivateOperationParents, PrivateRelationshipParents,
+        ContactBlocked, ContactUnblocked, PrivateOperationParents, PrivateRelationshipParents,
         PrivateRelationshipPolicyBody, PrivateRelationshipPolicyPayload, RequestIgnored,
     },
     wire::{ContactState, DeviceOperationKind, PrivateRelationshipPolicyCode, WireVersion},
@@ -43,6 +43,15 @@ pub struct FriendPrivateDecisionOutcome {
     pub operation_id: OperationId,
     pub kind: FriendPrivateDecisionKind,
     pub write: FriendPrivateDecisionWrite,
+}
+
+/// What [`FriendPrivateDecisionAuthoring::unblock`] wrote (plan slice S40b):
+/// the unblock's own operation, which names the block it lifts.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct FriendUnblockOutcome {
+    pub peer_account: AccountId,
+    pub operation_id: OperationId,
+    pub blocked_operation_id: OperationId,
 }
 
 #[derive(Clone, Copy)]
@@ -88,6 +97,97 @@ impl<'app> FriendPrivateDecisionAuthoring<'app> {
             FriendPrivateDecisionKind::Blocked,
             created_at_ms,
         )
+    }
+
+    /// Plan slice S40b: lifts the local account's block of `peer_account`,
+    /// durably, as `device`, the way [`Self::block`] wrote it: a signed
+    /// private policy naming the block, published into the account core.
+    /// Like Discord, unblocking restores no friendship: the block closed every
+    /// request it saw (the contact reducer's rule), so the peer then has no
+    /// contact here and either side may send a new request. Every surface
+    /// reading the blocks hears of it -- Space sessions, the blocked-author
+    /// flag, voice, presence and typing -- through the account's state
+    /// invalidation. Refused with [`FriendPrivateDecisionError::NotBlocked`]
+    /// when the contact is not blocked.
+    pub fn unblock(
+        &self,
+        device: &DeviceKeyBundle,
+        peer_account: AccountId,
+        created_at_ms: u64,
+    ) -> Result<FriendUnblockOutcome, FriendPrivateDecisionError> {
+        let identity = self
+            .app
+            .store()
+            .local_identity()?
+            .ok_or(FriendPrivateDecisionError::AccountNotInitialized)?;
+        if identity.device_id() != device.device_id()
+            || identity.device_generation() != device.generation()
+        {
+            return Err(FriendPrivateDecisionError::LocalDeviceMismatch);
+        }
+        let account_id = identity.account_id();
+        for _ in 0..MAX_SOURCE_HEAD_RETRIES {
+            let checkpoint = self.app.rebuild_account_view(account_id)?;
+            let manifest = &checkpoint.snapshot.id_body.manifest;
+            validate_device(manifest, device)?;
+            let blocked_operation_id = existing_block(&checkpoint, peer_account)?
+                .ok_or(FriendPrivateDecisionError::NotBlocked)?;
+            let descriptor = AccountDocumentDescriptor::account_core(account_id)?;
+            let selector = SourceSelector {
+                account_id,
+                device_id: device.device_id(),
+                device_generation: device.generation(),
+            };
+            let expected_head = self.app.store().local_sources().head(selector)?;
+            let payload = PrivateRelationshipPolicyPayload {
+                version: WireVersion::new(),
+                policy_kind: PrivateRelationshipPolicyCode::UNBLOCK,
+                operation_parents: PrivateOperationParents::new(vec![blocked_operation_id])?,
+                relationship_parents: PrivateRelationshipParents::new(Vec::new())?,
+                body: PrivateRelationshipPolicyBody::new(encode_canonical_body(
+                    &ContactUnblocked {
+                        version: WireVersion::new(),
+                        peer_account,
+                        blocked_operation_id,
+                    },
+                )?)?,
+            };
+            let operation = sign_policy_operation(
+                device,
+                manifest.manifest_id,
+                &descriptor,
+                expected_head,
+                &payload,
+                created_at_ms,
+            )?;
+            let local = device.prove_locally_authored(&operation)?;
+            match self.app.local_documents().publish_at_governance_frontier(
+                &local,
+                expected_head,
+                manifest.id_body.governance_heads.as_slice(),
+                descriptor,
+                DocumentActor::new(device.device_id(), device.generation())?,
+                DocumentLimits::production(),
+            ) {
+                Ok(_) => {
+                    let checkpoint = self.app.rebuild_account_view(account_id)?;
+                    if existing_block(&checkpoint, peer_account)? == Some(blocked_operation_id) {
+                        return Err(FriendPrivateDecisionError::OperationRejected);
+                    }
+                    self.app.notify_account_state_changed(account_id);
+                    return Ok(FriendUnblockOutcome {
+                        peer_account,
+                        operation_id: operation.unsigned.operation_id,
+                        blocked_operation_id,
+                    });
+                }
+                Err(PublicationError::Source(SourceStoreError::HeadConflict { .. })) => continue,
+                Err(error) => {
+                    return Err(FriendPrivateDecisionError::Publication(Box::new(error)));
+                }
+            }
+        }
+        Err(FriendPrivateDecisionError::ConcurrentSourceUpdates)
     }
 
     fn apply(
@@ -366,6 +466,26 @@ fn build_operation(
         relationship_parents: PrivateRelationshipParents::new(vec![context.requested_event_id])?,
         body: PrivateRelationshipPolicyBody::new(body)?,
     };
+    sign_policy_operation(
+        device,
+        manifest_id,
+        descriptor,
+        expected_head,
+        &payload,
+        created_at_ms,
+    )
+}
+
+/// `payload` signed as `device`'s next operation on its local account-core
+/// source after `expected_head`, under `manifest_id`.
+fn sign_policy_operation(
+    device: &DeviceKeyBundle,
+    manifest_id: hub_core::ids::ManifestId,
+    descriptor: &AccountDocumentDescriptor,
+    expected_head: Option<SourceHead>,
+    payload: &PrivateRelationshipPolicyPayload,
+    created_at_ms: u64,
+) -> Result<hub_core::governance::SignedOp, FriendPrivateDecisionError> {
     let source_seq = expected_head.map_or(1, |head| head.source_seq.checked_add(1).unwrap_or(0));
     if source_seq == 0 {
         return Err(FriendPrivateDecisionError::SourceSequenceExhausted);
@@ -383,7 +503,7 @@ fn build_operation(
         created_at_ms,
         carrier_kind: DeviceOperationKind::DOMAIN_OPERATION,
         schema_version: 1,
-        payload: DomainOperationPayload::new(encode_canonical_body(&payload)?)?,
+        payload: DomainOperationPayload::new(encode_canonical_body(payload)?)?,
     };
     Ok(device.sign_operation(SignedOpUnsigned {
         version: WireVersion::new(),
@@ -406,6 +526,9 @@ pub enum FriendPrivateDecisionError {
     InboundRequestRequired,
     #[error("friend decision cannot follow the current contact state")]
     InvalidTransition,
+    /// Plan slice S40b: an unblock of a contact that is not blocked.
+    #[error("the contact is not blocked")]
+    NotBlocked,
     #[error("existing private relationship policy is unavailable")]
     ExistingPolicyUnavailable,
     #[error("local source sequence is exhausted")]

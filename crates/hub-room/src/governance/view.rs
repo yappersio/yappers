@@ -82,6 +82,9 @@ impl GovernanceSnapshot {
             .map(|(owner, _)| owner)
             .collect();
         for (node, record) in graph.nodes.iter().enumerate() {
+            if record.removed {
+                continue;
+            }
             let effective = record.verdict.is_effective();
             let channel = record.channel();
             match (&record.action, channel) {

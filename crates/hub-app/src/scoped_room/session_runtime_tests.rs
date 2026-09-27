@@ -64,8 +64,8 @@ use hub_core::{
 };
 use hub_crypto::{DeviceKeyBundle, VaultPassword};
 use hub_net::{
-    EndpointMode, MemoryNetwork, ScopedDialer, ScopedListener, endpoint_addr_from_id,
-    write_frame_generic,
+    EndpointMode, IrohEndpointAddr, MemoryNetwork, ScopedDialer, ScopedLink, ScopedLinkError,
+    ScopedLinkFuture, ScopedListener, endpoint_addr_from_id, write_frame_generic,
 };
 use hub_store::LocalIdentity;
 
@@ -1496,7 +1496,7 @@ async fn wait_for_connected_peer(
 /// graph while scoped sessions held the legacy recovery budget: a device
 /// served at most two member sessions and dialed one member at a time (see
 /// `sync.rs`'s own "Inbound admission control" and `session_runtime.rs`'s
-/// own "Backoff and the establishment deadline").
+/// own "Reconnect discipline").
 ///
 /// Only the owner's store admits every invite, acceptance and grant
 /// ([`join_space_with_members`]), so each member starts out knowing only the
@@ -2118,4 +2118,327 @@ async fn an_issuer_that_blocked_the_invitee_refuses_its_join() {
 
     let _ = owner_runtime.shutdown().await;
     let _ = invitee_runtime.shutdown().await;
+}
+
+/// SYNC-ROBUST: a listener that counts every link it accepts, so a test can
+/// tell which side of a pair dialed.
+struct CountingListener {
+    inner: Arc<dyn ScopedListener>,
+    accepted: Arc<AtomicUsize>,
+}
+
+impl ScopedListener for CountingListener {
+    fn accept(&self) -> ScopedLinkFuture<'_, Result<Arc<dyn ScopedLink>, ScopedLinkError>> {
+        Box::pin(async move {
+            let link = self.inner.accept().await?;
+            self.accepted.fetch_add(1, Ordering::SeqCst);
+            Ok(link)
+        })
+    }
+}
+
+/// SYNC-ROBUST: a dialer that counts every dial it is asked for, whether or
+/// not anything answers.
+struct CountingDialer {
+    inner: Arc<dyn ScopedDialer>,
+    dials: Arc<AtomicUsize>,
+}
+
+impl ScopedDialer for CountingDialer {
+    fn dial<'a>(
+        &'a self,
+        remote: IrohEndpointAddr,
+        alpn: &'a [u8],
+    ) -> ScopedLinkFuture<'a, Result<Arc<dyn ScopedLink>, ScopedLinkError>> {
+        self.dials.fetch_add(1, Ordering::SeqCst);
+        self.inner.dial(remote, alpn)
+    }
+}
+
+/// `account`'s own runtime over `network`, dialing through `dialer`, with a
+/// listener that counts what it accepts in `accepted`.
+fn counted_runtime(
+    network: &MemoryNetwork,
+    account: &TestAccount,
+    dialer: Arc<dyn ScopedDialer>,
+    accepted: &Arc<AtomicUsize>,
+) -> ScopedRoomSessionRuntime {
+    let listener = CountingListener {
+        inner: network.listen(account.endpoint_id(), ROOM_SCOPED_SESSION_ALPN)
+            as Arc<dyn ScopedListener>,
+        accepted: Arc::clone(accepted),
+    };
+    ScopedRoomSessionRuntime::spawn(
+        Arc::clone(&account.app),
+        account.identity,
+        Arc::clone(&account.device),
+        dialer,
+        Arc::new(listener) as Arc<dyn ScopedListener>,
+    )
+}
+
+/// SYNC-ROBUST (research recommendation 3): the node's dial budget holds at
+/// most three dials at once, spends a burst of its outbound target, then
+/// refills one dial a second, never banking more than the burst.
+#[tokio::test(start_paused = true)]
+async fn dial_budget_holds_three_dials_at_once_and_refills_one_a_second() {
+    let start = tokio::time::Instant::now();
+    let mut budget = session_runtime::DialBudget::new(5, start);
+    for in_flight in 0..3 {
+        assert!(
+            budget.take(start, in_flight),
+            "dial {in_flight} of the burst"
+        );
+    }
+    assert!(!budget.take(start, 3), "a fourth dial at once");
+    assert!(budget.take(start, 0), "the burst's fourth dial");
+    assert!(budget.take(start, 0), "the burst's fifth dial");
+    assert!(!budget.take(start, 0), "the burst is spent");
+    assert!(!budget.take(start + Duration::from_millis(999), 0));
+    let refilled = start + Duration::from_secs(1);
+    assert!(budget.take(refilled, 0), "one dial a second");
+    assert!(!budget.take(refilled, 0));
+    let idle = refilled + Duration::from_secs(60);
+    for dial in 0..5 {
+        assert!(budget.take(idle, 0), "the refilled burst's dial {dial}");
+    }
+    assert!(
+        !budget.take(idle, 0),
+        "the bucket banks no more than its burst"
+    );
+}
+
+/// SYNC-ROBUST (research recommendation 3): however many members a device
+/// cannot reach, it dials them within its dial budget -- a burst of its
+/// outbound target, then about one a second -- where each reconcile pass
+/// used to dial up to its whole outbound target again, every second. Eight
+/// members, none of them listening, and ten seconds of passes.
+#[tokio::test(start_paused = true)]
+async fn dials_stay_within_the_node_budget() {
+    const MEMBERS: usize = 8;
+    const WATCHED: Duration = Duration::from_secs(10);
+    let owner = TestAccount::create("sr-a2-budget-owner").await;
+    let mut members = Vec::with_capacity(MEMBERS);
+    for index in 0..MEMBERS {
+        members.push(TestAccount::create(&format!("sr-a2-budget-member-{index}")).await);
+    }
+    let member_refs: Vec<&TestAccount> = members.iter().collect();
+    let _ = join_space_with_members(&owner, &member_refs, test_now_ms());
+
+    let network = MemoryNetwork::new();
+    let dials = Arc::new(AtomicUsize::new(0));
+    let dialer = CountingDialer {
+        inner: network.dialer(owner.endpoint_id()) as Arc<dyn ScopedDialer>,
+        dials: Arc::clone(&dials),
+    };
+    let accepted = Arc::new(AtomicUsize::new(0));
+    let owner_runtime = counted_runtime(&network, &owner, Arc::new(dialer), &accepted);
+
+    tokio::time::sleep(WATCHED).await;
+    let dialed = dials.load(Ordering::SeqCst);
+    let target = session_runtime::ScopedSessionFanout::default().outbound_target_per_room;
+    // The burst, one token a second, and one for the pass at the window's
+    // edge.
+    let budget = target + usize::try_from(WATCHED.as_secs()).expect("a small count") + 1;
+    assert!(
+        dialed >= target,
+        "the owner dialed its unreachable members only {dialed} times"
+    );
+    assert!(
+        dialed <= budget,
+        "the owner dialed {dialed} times in {WATCHED:?}, past its budget of {budget}"
+    );
+
+    let _ = owner_runtime.shutdown().await;
+}
+
+/// SYNC-ROBUST (research recommendation 3): a peer that cannot be reached is
+/// redialed with exponential backoff and full jitter -- about eight dials in
+/// two minutes -- where the old fixed schedule redialed it every second or
+/// so, some seventy times.
+#[tokio::test(start_paused = true)]
+async fn an_unreachable_peer_is_redialed_with_growing_backoff() {
+    const WATCHED: Duration = Duration::from_secs(120);
+    let owner = TestAccount::create("sr-a2-backoff-owner").await;
+    let member = TestAccount::create("sr-a2-backoff-member").await;
+    let _ = join_space(&owner, &member, test_now_ms());
+
+    let network = MemoryNetwork::new();
+    let dials = Arc::new(AtomicUsize::new(0));
+    let dialer = CountingDialer {
+        inner: network.dialer(owner.endpoint_id()) as Arc<dyn ScopedDialer>,
+        dials: Arc::clone(&dials),
+    };
+    let accepted = Arc::new(AtomicUsize::new(0));
+    let owner_runtime = counted_runtime(&network, &owner, Arc::new(dialer), &accepted);
+
+    tokio::time::sleep(WATCHED).await;
+    let dialed = dials.load(Ordering::SeqCst);
+    assert!(
+        dialed >= 3,
+        "the owner stopped redialing after {dialed} dials"
+    );
+    assert!(
+        dialed <= 16,
+        "the owner redialed an unreachable peer {dialed} times in {WATCHED:?}"
+    );
+
+    let _ = owner_runtime.shutdown().await;
+}
+
+/// SYNC-ROBUST (research recommendation 3): one session per pair, and after
+/// a drop only the side whose dial wins the pair -- the lower account id --
+/// redials at once; the other waits, so the two do not dial each other
+/// again. Both run full runtimes, each wanting an outbound session with the
+/// other; every link each accepts is counted.
+#[tokio::test(start_paused = true)]
+async fn a_dropped_session_is_redialed_first_by_the_side_whose_dial_wins() {
+    let owner = TestAccount::create("sr-a2-redial-owner").await;
+    let member = TestAccount::create("sr-a2-redial-member").await;
+    let owner_account = owner.account_id();
+    let member_account = member.account_id();
+    let (room_id, _) = join_space(&owner, &member, test_now_ms());
+
+    let network = MemoryNetwork::new();
+    let owner_accepted = Arc::new(AtomicUsize::new(0));
+    let member_accepted = Arc::new(AtomicUsize::new(0));
+    let owner_dialer = network.dialer(owner.endpoint_id()) as Arc<dyn ScopedDialer>;
+    let owner_runtime = counted_runtime(&network, &owner, owner_dialer, &owner_accepted);
+    let member_dialer = network.dialer(member.endpoint_id()) as Arc<dyn ScopedDialer>;
+    let member_runtime = counted_runtime(&network, &member, member_dialer, &member_accepted);
+    wait_for_connected_peer(&owner_runtime, room_id, member_account).await;
+    wait_for_connected_peer(&member_runtime, room_id, owner_account).await;
+    // A double dial of the first passes settles.
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    let accepted = || {
+        (
+            owner_accepted.load(Ordering::SeqCst),
+            member_accepted.load(Ordering::SeqCst),
+        )
+    };
+    let before = accepted();
+
+    // The partition closes the link at once; the heal lets new dials through.
+    network.partition(owner.endpoint_id(), member.endpoint_id());
+    network.heal(owner.endpoint_id(), member.endpoint_id());
+    wait_for(|| {
+        let now = accepted();
+        now.0 + now.1 > before.0 + before.1
+    })
+    .await;
+    wait_for_connected_peer(&owner_runtime, room_id, member_account).await;
+    wait_for_connected_peer(&member_runtime, room_id, owner_account).await;
+    let after = accepted();
+    let owner_gained = after.0 - before.0;
+    let member_gained = after.1 - before.1;
+    // The winner's dial is accepted by the other side.
+    let (winner_accepted, other_accepted) = if owner_account < member_account {
+        (owner_gained, member_gained)
+    } else {
+        (member_gained, owner_gained)
+    };
+    assert!(
+        other_accepted >= 1,
+        "the side whose dial wins the pair did not redial first"
+    );
+    assert_eq!(
+        winner_accepted, 0,
+        "the side whose dial does not win the pair redialed at once"
+    );
+
+    let _ = owner_runtime.shutdown().await;
+    let _ = member_runtime.shutdown().await;
+}
+
+/// SYNC-ROBUST (research recommendation 1): a slow reader and a burst end no
+/// session. The member reads at 4 KiB/s over 64 KiB stream windows while the
+/// owner sends 200 messages at 50 a second: pushes back up, are announced
+/// instead or expire, and replies that take many seconds to write are
+/// written all the same, so every message reaches the member over the one
+/// session, with no link dialed after the first. A writer that bounded each
+/// frame's write by ten seconds, and closed on it, redialed here.
+#[tokio::test(start_paused = true)]
+async fn sustained_overload_keeps_every_session_open() {
+    const MESSAGES: usize = 200;
+    const DELIVERY_BOUND: Duration = Duration::from_secs(900);
+    let owner = TestAccount::create("sr-a2-overload-owner").await;
+    let member = TestAccount::create("sr-a2-overload-member").await;
+    let owner_account = owner.account_id();
+    let member_account = member.account_id();
+    let (room_id, channel_id) = join_space_with_members(&owner, &[&member], test_now_ms());
+
+    let network = MemoryNetwork::with_stream_window(64 * 1024);
+    network.throttle_reads(member.endpoint_id(), 4 * 1024);
+    let unused = Arc::new(AtomicUsize::new(0));
+    let owner_dialer = network.dialer(owner.endpoint_id()) as Arc<dyn ScopedDialer>;
+    let owner_runtime = counted_runtime(&network, &owner, owner_dialer, &unused);
+    let member_dialer = network.dialer(member.endpoint_id()) as Arc<dyn ScopedDialer>;
+    let member_runtime = counted_runtime(&network, &member, member_dialer, &unused);
+    wait_for_connected_peer(&owner_runtime, room_id, member_account).await;
+    wait_for_connected_peer(&member_runtime, room_id, owner_account).await;
+    // A double dial of the first passes settles.
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    let (dialed_before, _) = network.link_counts();
+
+    let mut sent = Vec::with_capacity(MESSAGES);
+    for index in 0..MESSAGES {
+        let text = format!("burst {index}");
+        let message = owner
+            .app
+            .scoped_rooms()
+            .send_text(&owner.device, room_id, channel_id, &text, test_now_ms())
+            .expect("the owner sends text");
+        sent.push(message.operation_id);
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    let owner_membership = governance::state(&owner.app, room_id)
+        .expect("read the owner's governance")
+        .channel_lane_basis(channel_id, owner_account)
+        .expect("the owner holds access to its own channel");
+    let owner_lane = derive_room_scope_id(&authoring::writer_scope(
+        room_id,
+        channel_id,
+        owner_account,
+        owner_membership,
+    ))
+    .expect("derive the owner's writer lane scope id");
+    let deadline = tokio::time::Instant::now() + DELIVERY_BOUND;
+    loop {
+        let missing = sent
+            .iter()
+            .filter(|operation_id| {
+                member
+                    .app
+                    .store()
+                    .room_scoped_durable_operation(owner_lane, **operation_id)
+                    .ok()
+                    .flatten()
+                    .is_none()
+            })
+            .count();
+        if missing == 0 {
+            break;
+        }
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "{missing} of {MESSAGES} messages never reached the slow member within \
+             {DELIVERY_BOUND:?}"
+        );
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    let (dialed_after, _) = network.link_counts();
+    assert_eq!(
+        dialed_after, dialed_before,
+        "a session closed under the load and was dialed again"
+    );
+    assert!(
+        owner_runtime
+            .connected_peers(room_id)
+            .await
+            .contains(&member_account),
+        "the owner's session with the slow member ended"
+    );
+
+    let _ = owner_runtime.shutdown().await;
+    let _ = member_runtime.shutdown().await;
 }

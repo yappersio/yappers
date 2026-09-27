@@ -1,6 +1,7 @@
 //! Scoped-room desktop commands' state methods for Space roles and the
-//! system Admin class (ADR 0055 plan slice S36b, owner decision 30): beside
-//! `scoped_moderation.rs` rather than folded into it. Reuses
+//! system Admin class (ADR 0055 plan slice S36b, owner decision 30), and the
+//! Space's ownership transfer (plan slice S38): beside `scoped_moderation.rs`
+//! rather than folded into it. Reuses
 //! `scoped_spaces.rs`'s id parsers and its `ScopedRoomError`/
 //! `ScopedProjectionError` mapping, and adds no mapping of its own:
 //! `scoped_room_error_kind` already buckets every refusal these use cases
@@ -9,8 +10,9 @@
 //! already in force (`RoleAlreadyAssigned`, `AlreadyAdmin`) and every refusal
 //! the Space's rules decide -- no `manage_roles`, a bit its author does not
 //! hold, raising one's own permission, the owner or an Admin as subject, an
-//! Admin appointed or removed by anyone but the owner -- are
-//! `scoped_rejected`; a subject or local account that is no member is
+//! Admin appointed or removed, or the Space transferred, by anyone but the
+//! owner, a transfer to the owner itself -- are `scoped_rejected`; a
+//! subject, new owner or local account that is no member is
 //! `scoped_not_member`; and a name over a channel name's bound is
 //! `scoped_invalid_input`.
 //!
@@ -294,6 +296,23 @@ impl DesktopState {
         self.scoped_role_write(|device, now| scoped.remove_admin(device, room_id, account_id, now))
             .await
             .map(scoped_operations_response)
+    }
+
+    /// Owner-only; hands the Space to another current member, which the
+    /// local account then stays a member beside (ADR 0055 plan slice S38).
+    pub async fn scoped_transfer_ownership(
+        &self,
+        space_id: String,
+        account_id: String,
+    ) -> Result<ScopedOperationResponse, DesktopStateError> {
+        let room_id = parse_scoped_room_id(&space_id)?;
+        let account_id = parse_scoped_account_id(&account_id)?;
+        let scoped = self.app.scoped_rooms();
+        self.scoped_role_write(|device, now| {
+            scoped.transfer_ownership(device, room_id, account_id, now)
+        })
+        .await
+        .map(ScopedOperationResponse::new)
     }
 
     /// The writes' shared order (see this module's own doc):
@@ -799,6 +818,89 @@ mod tests {
             owner.scoped_appoint_admin(space_id, "5a".repeat(32)).await,
             ScopedErrorKind::NotMember,
         );
+    }
+
+    /// ADR 0055 plan slice S38: the owner hands the Space to a member, which
+    /// every list then shows as the owner; each refusal maps to its kind --
+    /// the old owner transferring again or a member transferring
+    /// (`scoped_rejected`), a transfer to oneself (`scoped_rejected`), a new
+    /// owner that is no member (`scoped_not_member`) and malformed ids
+    /// (`scoped_invalid_input`).
+    #[tokio::test]
+    async fn the_owner_transfers_the_space_and_each_refusal_maps_to_its_kind() {
+        let (_owner_directory, owner) = ready_state().await;
+        let (_member_directory, member) = ready_state().await;
+        let owner_account_id = account_id_of(&owner);
+        let member_account_id = account_id_of(&member);
+        let space_id = space_with_member(&owner, &member).await;
+
+        assert_refused(
+            owner
+                .scoped_transfer_ownership(space_id.clone(), owner_account_id.clone())
+                .await,
+            ScopedErrorKind::Rejected,
+        );
+        assert_refused(
+            owner
+                .scoped_transfer_ownership(space_id.clone(), "5a".repeat(32))
+                .await,
+            ScopedErrorKind::NotMember,
+        );
+        assert_refused(
+            member
+                .scoped_transfer_ownership(space_id.clone(), owner_account_id.clone())
+                .await,
+            ScopedErrorKind::Rejected,
+        );
+        assert_refused(
+            owner
+                .scoped_transfer_ownership("short".to_owned(), member_account_id.clone())
+                .await,
+            ScopedErrorKind::InvalidInput,
+        );
+        assert_refused(
+            owner
+                .scoped_transfer_ownership(space_id.clone(), "B".repeat(64))
+                .await,
+            ScopedErrorKind::InvalidInput,
+        );
+
+        let transferred = owner
+            .scoped_transfer_ownership(space_id.clone(), member_account_id.clone())
+            .await
+            .unwrap();
+        let transferred = serde_json::to_value(transferred).unwrap();
+        assert_eq!(transferred["operationId"].as_str().unwrap().len(), 64);
+        let row = member_row(&owner, &space_id, &member_account_id).await;
+        assert_eq!(row["isOwner"], true);
+        let row = member_row(&owner, &space_id, &owner_account_id).await;
+        assert_eq!(row["isOwner"], false);
+        let summary = space_summary(&owner, &space_id).await;
+        assert_eq!(summary["isOwner"], false);
+        assert_eq!(summary["ownerAccountId"], member_account_id.as_str());
+
+        import_space_scope(&owner, &member, &space_id);
+        let summary = space_summary(&member, &space_id).await;
+        assert_eq!(summary["isOwner"], true);
+        assert_eq!(summary["permissions"], json!(ALL_PERMISSIONS));
+        assert_refused(
+            owner
+                .scoped_transfer_ownership(space_id.clone(), member_account_id.clone())
+                .await,
+            ScopedErrorKind::Rejected,
+        );
+        assert_refused(
+            owner
+                .scoped_appoint_admin(space_id.clone(), member_account_id)
+                .await,
+            ScopedErrorKind::Rejected,
+        );
+        let appointed = member
+            .scoped_appoint_admin(space_id, owner_account_id)
+            .await
+            .unwrap();
+        let appointed = serde_json::to_value(appointed).unwrap();
+        assert_eq!(appointed["operationId"].as_str().unwrap().len(), 64);
     }
 
     #[tokio::test]

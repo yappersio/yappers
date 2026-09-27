@@ -354,6 +354,9 @@ impl GovernanceState {
                 .insert(genesis.operation_id, genesis.founder_account_id);
         }
         for (node, record) in graph.nodes.iter().enumerate() {
+            if record.removed {
+                continue;
+            }
             state
                 .created
                 .insert(record.id(), record.body().created_at_ms);

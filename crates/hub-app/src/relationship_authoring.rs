@@ -128,11 +128,7 @@ impl<'app> FriendRequestAuthoring<'app> {
             quarantine: RelationshipLaneQuarantine::default(),
         })?;
         require_accepted_event(&reduction, &event)?;
-        let proof = RelationshipLaneProofCarrier::active(RelationshipLaneProof {
-            version: WireVersion::new(),
-            target_event_id: event.unsigned.event_id,
-            events: RelationshipLaneEvents::new(reduction.verified_events().to_vec())?,
-        });
+        let proof = active_lane_proof(&reduction, &event)?;
         let payload = FriendRequestPayload {
             version: WireVersion::new(),
             request_id,
@@ -287,11 +283,7 @@ impl<'app> FriendRequestAuthoring<'app> {
             quarantine: RelationshipLaneQuarantine::default(),
         })?;
         require_accepted_event(&reduction, &event)?;
-        let proof = RelationshipLaneProofCarrier::active(RelationshipLaneProof {
-            version: WireVersion::new(),
-            target_event_id: event.unsigned.event_id,
-            events: RelationshipLaneEvents::new(reduction.verified_events().to_vec())?,
-        });
+        let proof = active_lane_proof(&reduction, &event)?;
         let payload = FriendDecisionPayload {
             version: WireVersion::new(),
             request_id,
@@ -453,6 +445,26 @@ fn next_lane_seq(
             .checked_add(1)
             .ok_or(AcceptFriendRequestError::LaneSequenceExhausted)
     })
+}
+
+/// `event`'s active lane proof: `reduction`'s verified events in the
+/// (lane position, event id) order the proof's shape requires. The reduction
+/// keeps them by event id alone, which differs from that order once the lane
+/// holds two events -- a new request after an accepted one, as after an
+/// unblock (plan slice S40b).
+fn active_lane_proof(
+    reduction: &hub_viewbase::RelationshipLaneReduction,
+    event: &SignedRelationshipEvent,
+) -> Result<RelationshipLaneProofCarrier, AcceptFriendRequestError> {
+    let mut events = reduction.verified_events().to_vec();
+    events.sort_by_key(|event| (event.unsigned.id_body.lane_seq, event.unsigned.event_id));
+    Ok(RelationshipLaneProofCarrier::active(
+        RelationshipLaneProof {
+            version: WireVersion::new(),
+            target_event_id: event.unsigned.event_id,
+            events: RelationshipLaneEvents::new(events)?,
+        },
+    ))
 }
 
 fn require_accepted_event(

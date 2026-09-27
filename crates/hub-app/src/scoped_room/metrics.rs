@@ -366,6 +366,7 @@ pub(super) fn reset() {
     for counter in &COUNTERS {
         counter.reset();
     }
+    reset_session_events();
 }
 
 // ---------------------------------------------------------------------
@@ -465,4 +466,166 @@ pub(super) fn writer_backlog_snapshot() -> WriterBacklogSnapshot {
         max_over_soft: watch.max_over_soft.max(running),
         queues_over_soft: watch.queues_over_soft,
     }
+}
+
+// ---------------------------------------------------------------------
+// Session dials, ends and writer-queue sheds (SYNC-ROBUST SR-A2).
+// ---------------------------------------------------------------------
+
+/// One thing a session runtime (`super::session_runtime`), a session writer
+/// queue (`super::writer`) or a room's gossip driver (`super::gossip`) did
+/// that G2 reports, so a run shows why sessions were dialed and ended and
+/// what the live path shed. Counted process-wide, always, like the phase
+/// timers; [`reset`] zeroes them too.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum SessionEvent {
+    /// An outbound attempt started: a reconcile pass's dial, a targeted one
+    /// or a redemption.
+    Dialed,
+    /// An ordinary attempt ended without a session.
+    DialFailed,
+    /// A reconcile pass left a dial for later: the node's dial budget had no
+    /// token or no free concurrent dial.
+    DialDeferred,
+    /// A session the peer closed cleanly (`DONE`).
+    EndedByPeer,
+    /// A session the peer refused `BUSY`.
+    EndedBusy,
+    /// A session the peer closed `UNAUTHORIZED`.
+    EndedUnauthorized,
+    /// A session closed for a protocol violation, by either side.
+    EndedProtocol,
+    /// A session whose link, stream or task failed: the transport, a peer
+    /// the writer took for dead, or this device.
+    EndedTransport,
+    /// A session this device closed to rotate its neighbours.
+    StoppedRotation,
+    /// A session this device closed to settle a double dial.
+    StoppedDoubleDial,
+    /// A session this device closed by policy: a removal, block, hidden
+    /// Space, revoked device or unproductive sibling.
+    StoppedPolicy,
+    /// A push the writer dropped past its deadline, announced instead.
+    LiveExpired,
+    /// A push refused to a congested peer, announced instead.
+    LiveCongested,
+    /// An ephemeral frame shed past its class's budget.
+    EphemeralDropped,
+    /// A control frame that did not coalesce, dropped past its class's cap.
+    ControlDropped,
+    /// A reply refused past the reply classes' memory cap.
+    ReplyRefused,
+    /// A gossip frame a session could not hand its room's busy driver.
+    GossipEventDropped,
+}
+
+/// Kept in sync with [`SessionEvent`]'s variant count, as [`PHASE_COUNT`] is.
+const SESSION_EVENT_COUNT: usize = 17;
+
+impl SessionEvent {
+    /// Every event, in the fixed order [`SessionEventsSnapshot`] prints them.
+    const ALL: [SessionEvent; SESSION_EVENT_COUNT] = [
+        SessionEvent::Dialed,
+        SessionEvent::DialFailed,
+        SessionEvent::DialDeferred,
+        SessionEvent::EndedByPeer,
+        SessionEvent::EndedBusy,
+        SessionEvent::EndedUnauthorized,
+        SessionEvent::EndedProtocol,
+        SessionEvent::EndedTransport,
+        SessionEvent::StoppedRotation,
+        SessionEvent::StoppedDoubleDial,
+        SessionEvent::StoppedPolicy,
+        SessionEvent::LiveExpired,
+        SessionEvent::LiveCongested,
+        SessionEvent::EphemeralDropped,
+        SessionEvent::ControlDropped,
+        SessionEvent::ReplyRefused,
+        SessionEvent::GossipEventDropped,
+    ];
+
+    const fn index(self) -> usize {
+        match self {
+            SessionEvent::Dialed => 0,
+            SessionEvent::DialFailed => 1,
+            SessionEvent::DialDeferred => 2,
+            SessionEvent::EndedByPeer => 3,
+            SessionEvent::EndedBusy => 4,
+            SessionEvent::EndedUnauthorized => 5,
+            SessionEvent::EndedProtocol => 6,
+            SessionEvent::EndedTransport => 7,
+            SessionEvent::StoppedRotation => 8,
+            SessionEvent::StoppedDoubleDial => 9,
+            SessionEvent::StoppedPolicy => 10,
+            SessionEvent::LiveExpired => 11,
+            SessionEvent::LiveCongested => 12,
+            SessionEvent::EphemeralDropped => 13,
+            SessionEvent::ControlDropped => 14,
+            SessionEvent::ReplyRefused => 15,
+            SessionEvent::GossipEventDropped => 16,
+        }
+    }
+
+    /// A short, stable identifier, as [`Phase::name`] is.
+    const fn name(self) -> &'static str {
+        match self {
+            SessionEvent::Dialed => "dialed",
+            SessionEvent::DialFailed => "dial_failed",
+            SessionEvent::DialDeferred => "dial_deferred",
+            SessionEvent::EndedByPeer => "ended_by_peer",
+            SessionEvent::EndedBusy => "ended_busy",
+            SessionEvent::EndedUnauthorized => "ended_unauthorized",
+            SessionEvent::EndedProtocol => "ended_protocol",
+            SessionEvent::EndedTransport => "ended_transport",
+            SessionEvent::StoppedRotation => "stopped_rotation",
+            SessionEvent::StoppedDoubleDial => "stopped_double_dial",
+            SessionEvent::StoppedPolicy => "stopped_policy",
+            SessionEvent::LiveExpired => "live_expired",
+            SessionEvent::LiveCongested => "live_congested",
+            SessionEvent::EphemeralDropped => "ephemeral_dropped",
+            SessionEvent::ControlDropped => "control_dropped",
+            SessionEvent::ReplyRefused => "reply_refused",
+            SessionEvent::GossipEventDropped => "gossip_event_dropped",
+        }
+    }
+}
+
+/// The session event counters, indexed by [`SessionEvent::index`].
+static SESSION_EVENTS: [AtomicU64; SESSION_EVENT_COUNT] =
+    [const { AtomicU64::new(0) }; SESSION_EVENT_COUNT];
+
+/// Counts one `event`.
+pub(super) fn record_session_event(event: SessionEvent) {
+    SESSION_EVENTS[event.index()].fetch_add(1, Ordering::Relaxed);
+}
+
+fn reset_session_events() {
+    for counter in &SESSION_EVENTS {
+        counter.store(0, Ordering::Relaxed);
+    }
+}
+
+/// Every session event's count at one moment; prints as `name=count` pairs.
+#[derive(Clone, Copy, Debug)]
+pub(super) struct SessionEventsSnapshot([u64; SESSION_EVENT_COUNT]);
+
+impl std::fmt::Display for SessionEventsSnapshot {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        for (position, event) in SessionEvent::ALL.into_iter().enumerate() {
+            if position > 0 {
+                formatter.write_str(" ")?;
+            }
+            write!(formatter, "{}={}", event.name(), self.0[event.index()])?;
+        }
+        Ok(())
+    }
+}
+
+/// The session event counts so far.
+pub(super) fn session_events() -> SessionEventsSnapshot {
+    let mut counts = [0; SESSION_EVENT_COUNT];
+    for event in SessionEvent::ALL {
+        counts[event.index()] = SESSION_EVENTS[event.index()].load(Ordering::Relaxed);
+    }
+    SessionEventsSnapshot(counts)
 }

@@ -2132,6 +2132,7 @@ impl<'a> Ctx<'a> {
         epoch_id: ChannelKeyEpochId,
     ) -> Judged<ChannelKeyEpochIdBody> {
         let mut without_effect = None;
+        let mut held = false;
         for announcement in self.bucket(Watch::EpochId(epoch_id)) {
             let record = self.record(*announcement);
             let Action::ChannelKeyEpoch(action) = &record.action else {
@@ -2145,8 +2146,16 @@ impl<'a> Ctx<'a> {
                     return Err(no_effect(ScopedRejectReason::ChannelKeyEpochMismatch));
                 }
                 GovernanceVerdict::NoEffect(_) => without_effect = Some(action.epoch.channel_id),
+                GovernanceVerdict::Held => held |= action.epoch.channel_id == channel,
                 _ => {}
             }
+        }
+        // An announcement held for a channel record of a loss (plan slice
+        // S38: the old owner's own, of its transfer) holds what rests on it
+        // too, rather than leaving it waiting: that record chains after
+        // those very operations, and a held parent does not keep it waiting.
+        if held {
+            return Err(GovernanceVerdict::Held);
         }
         Err(match without_effect {
             Some(other) if other != channel => {

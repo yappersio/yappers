@@ -8,9 +8,11 @@
 //! (ADR 0055 plan slices M11c and M11d) each room's gossip driver, the only
 //! live fan-out (see `super::gossip`), (plan slice V4) voice presence (see
 //! `super::voice_presence`), (plan slices S44e and S45b) online presence and
-//! typing (see `super::space_presence` and `super::typing`), and (plan slice
+//! typing (see `super::space_presence` and `super::typing`), (plan slice
 //! P3) the accepted-authority cache (see `super::authority_cache`) and the
-//! local account id.
+//! local account id, and (SYNC-ROBUST SR-A1) each room's single-flight
+//! repairs and topic pulls (see `super::repair`), which learn of every drop
+//! the pending buffer makes, so an overflow never loses anything for good.
 //!
 //! None of these maps are durable. The authority and pending-buffer gaps are
 //! deliberate, recorded ones: the real G11 authority exchange
@@ -386,6 +388,13 @@ pub(crate) struct ScopedRoomRuntime {
     /// Plan slice S40: the local account's blocks as last read; see
     /// [`Self::blocks`].
     blocks: super::blocks::ScopedBlocks,
+    /// SR-A1: each room's repairs and topic pulls across its sessions; see
+    /// [`Self::repairs`].
+    repairs: super::repair::Repairs,
+    /// Test-only (SR-A1): per room, the most operations its pending buffer
+    /// held after any admission; see [`Self::pending_peak`].
+    #[cfg(test)]
+    pending_peaks: Mutex<BTreeMap<RoomId, usize>>,
     /// Test-only: how many times arrivals handed each operation to admission
     /// (`super::admission`), what the gossip tests bound per delivered
     /// message.
@@ -612,22 +621,48 @@ impl ScopedRoomRuntime {
     /// bytes across `entries` would exceed
     /// [`MAX_PENDING_IMPORT_OBJECT_BYTES`], the oldest whole entries (in
     /// `entries`' own order) are evicted -- operation and objects together
-    /// -- until back within bound, per that constant's own doc comment.
-    pub(super) fn set_pending(&self, room_id: RoomId, mut entries: Vec<PendingScopedOperation>) {
-        let mut evicted = 0;
+    /// -- until back within bound, per that constant's own doc comment. SR-A1:
+    /// returns the evicted operations, which the caller schedules for repair
+    /// (`super::repair`).
+    pub(super) fn set_pending(
+        &self,
+        room_id: RoomId,
+        mut entries: Vec<PendingScopedOperation>,
+    ) -> Vec<SignedRoomScopedOperation> {
+        let mut evicted = Vec::new();
         while pending_object_bytes(&entries) > MAX_PENDING_IMPORT_OBJECT_BYTES
             && !entries.is_empty()
         {
-            entries.remove(0);
-            evicted += 1;
+            evicted.push(entries.remove(0).operation);
         }
-        self.note_pending_drops(room_id, evicted);
+        self.note_pending_drops(room_id, evicted.len());
+        #[cfg(test)]
+        {
+            let mut peaks = self
+                .pending_peaks
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            let peak = peaks.entry(room_id).or_insert(0);
+            *peak = (*peak).max(entries.len());
+        }
         let mut pending = self.pending.lock().unwrap_or_else(PoisonError::into_inner);
         if entries.is_empty() {
             pending.remove(&room_id);
         } else {
             pending.insert(room_id, entries);
         }
+        evicted
+    }
+
+    /// Test-only (SR-A1): the most operations `room_id`'s pending buffer
+    /// held after any admission.
+    #[cfg(test)]
+    pub(super) fn pending_peak(&self, room_id: RoomId) -> usize {
+        let peaks = self
+            .pending_peaks
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        peaks.get(&room_id).copied().unwrap_or(0)
     }
 
     /// Subscribes to `room_id`'s live-admission broadcast, creating it (with
@@ -833,6 +868,12 @@ impl ScopedRoomRuntime {
         &self.blocks
     }
 
+    /// SR-A1: every room's single-flight repairs and topic pulls
+    /// (`super::repair`).
+    pub(super) const fn repairs(&self) -> &super::repair::Repairs {
+        &self.repairs
+    }
+
     /// ADR 0055 plan slice M11c: `room_id`'s gossip driver, started now when
     /// the room has none running -- for its first session, or the first
     /// after a driver ended.
@@ -879,6 +920,18 @@ impl ScopedRoomRuntime {
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
         admissions.get(&operation_id).copied().unwrap_or(0)
+    }
+
+    /// Test-only (SR-A1): every hand-off to admission counted so far, and
+    /// how many distinct operations they were -- the duplicate admission
+    /// ratio's two sides.
+    #[cfg(test)]
+    pub(super) fn admission_totals(&self) -> (u64, usize) {
+        let admissions = self
+            .admissions
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        (admissions.values().sum(), admissions.len())
     }
 
     /// Test-only: the content index writer's knobs (`super::index`).

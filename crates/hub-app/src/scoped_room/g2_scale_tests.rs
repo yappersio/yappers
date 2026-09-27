@@ -82,6 +82,12 @@
 //!   backlog and longest stretch over their soft budget, the pending
 //!   buffers and the gossip state, sampled every `HUB_G2_SAMPLE_S` seconds,
 //!   with a growth ratio of their last quarter over their second.
+//! - Repair (SYNC-ROBUST SR-A1, [`RepairTally`]): the pending buffers' peak
+//!   and drops, the duplicate admission ratio (hand-offs to admission over
+//!   distinct operations), the repairs opened, their requests and the
+//!   re-requests after a timeout, the live operations dropped for lying far
+//!   past their chain's tip, the repair operations and topic pulls in
+//!   flight at their most, and what `WantOps` answers and pulls brought.
 //!
 //! # What it does not measure
 //!
@@ -317,6 +323,55 @@ async fn g2_smoke() {
             .iter()
             .all(|catch_up| catch_up.missing == 0),
         "every catch-up completed"
+    );
+}
+
+/// SYNC-ROBUST SR-A1's small deterministic check: 20 members, 8 online, a
+/// burst of 25 messages a second over the gate's network profile, then a
+/// quarter of the online members cut off from the rest for 40 seconds while
+/// both sides keep sending, on a paused clock. Asserts that the partitioned
+/// group heals -- its catch-up completes -- with no loss, no duplicate,
+/// equal views and a refused forgery; no timing.
+#[tokio::test(start_paused = true)]
+async fn g2_partitioned_group_heals_after_a_burst() {
+    let scenario = Scenario {
+        name: "g2_partitioned_group_heals_after_a_burst",
+        members: 20,
+        online: 8,
+        channels: 1,
+        rate: 25,
+        phases: vec![
+            PhaseKind::Steady(Duration::from_secs(10)),
+            PhaseKind::Partition {
+                share: 4,
+                length: Duration::from_secs(40),
+            },
+        ],
+        profile: LinkProfile {
+            delay: Duration::from_millis(50),
+            jitter: Duration::from_millis(10),
+            loss: 0.01,
+            loss_effect: MemoryLossEffect::Retransmit(Duration::from_millis(125)),
+            seed: 2,
+            window_bytes: QUIC_STREAM_WINDOW_BYTES,
+        },
+        slow_reader_bps: 0,
+        bounds: Bounds {
+            settle: Duration::from_secs(120),
+            catch_up: Duration::from_secs(300),
+            quiesce: Duration::from_secs(300),
+        },
+        measure_process: false,
+        sample_every: Duration::from_secs(10),
+    };
+    let outcome = run_scenario(&scenario).await;
+    outcome.assert_invariants();
+    assert!(
+        outcome
+            .catch_ups
+            .iter()
+            .all(|catch_up| catch_up.missing == 0),
+        "the partitioned group healed"
     );
 }
 
@@ -2559,6 +2614,7 @@ async fn run_scenario(scenario: &Scenario) -> Outcome {
     };
     harness.wire.start();
     let (dialed_start, _) = harness.network.link_counts();
+    let repair_start = RepairTally::of(&harness.nodes, room_id);
     harness.window_start = Instant::now();
     let window_start = harness.window_start;
     let forged = inject_forged(
@@ -2725,6 +2781,7 @@ async fn run_scenario(scenario: &Scenario) -> Outcome {
         .iter()
         .map(|node| node.account.app.scoped_room_runtime.pending_drops(room_id))
         .sum();
+    let repair = RepairTally::of(&harness.nodes, room_id).since(repair_start);
     let sessions_end = {
         let mut sessions = 0;
         for node in &harness.nodes {
@@ -2847,6 +2904,7 @@ async fn run_scenario(scenario: &Scenario) -> Outcome {
         .num("catch_up_limit_ms", CATCH_UP_LIMIT.as_secs_f64() * 1000.0)
         .raw("wire", wire_json)
         .raw("queues", queues)
+        .raw("repair", repair.to_json(pending_drops))
         .raw(
             "samples",
             json_array(samples.iter().map(|sample| sample.to_json())),
@@ -2908,6 +2966,22 @@ async fn run_scenario(scenario: &Scenario) -> Outcome {
         "G2   wire per peer up={uplink_mean:.0} B/s down={downlink_mean:.0} B/s, links dialed={}",
         dialed_end.saturating_sub(dialed_start)
     );
+    println!(
+        "G2   repair pending peak={} drops={pending_drops} duplicate admissions ratio={:.3} \
+         repairs={} requests={} re-requests after timeout={} live dropped={} in flight peak={} \
+         pulls peak={} pulled={} ops / {} bytes",
+        repair.pending_peak,
+        repair.duplicate_ratio(),
+        repair.opened,
+        repair.requests,
+        repair.timeouts,
+        repair.live_dropped,
+        repair.in_flight_peak,
+        repair.pulls_peak,
+        repair.pulled_operations,
+        repair.pulled_bytes
+    );
+    println!("G2   sessions {}", metrics::session_events());
     if let Some(end) = usage_end {
         println!(
             "G2   process peak rss={:.1} MiB",
@@ -3054,6 +3128,108 @@ fn queues_report(
         .raw("gossip", gossip_json)
         .raw("growth", growth_json)
         .end()
+}
+
+/// SYNC-ROBUST SR-A1: what the online members' repairs, pending buffers and
+/// admissions did (`super::repair`), summed over them, or at the most of any
+/// one for a peak. [`Self::since`] turns the counts into the window's; a
+/// peak is the member's since it started.
+#[derive(Clone, Copy, Debug, Default)]
+struct RepairTally {
+    /// The most operations one member's pending buffer held.
+    pending_peak: usize,
+    /// Hand-offs to admission, and the distinct operations they were.
+    admissions_attempted: u64,
+    admissions_unique: u64,
+    /// Repairs opened, and the `WantOps` frames they sent.
+    opened: u64,
+    requests: u64,
+    /// Requests sent again after one made no progress within its timeout.
+    timeouts: u64,
+    /// Pushed operations dropped for lying too far past their chain's tip.
+    live_dropped: u64,
+    /// The most range-repair operations one member had in flight.
+    in_flight_peak: u64,
+    /// The most topic pulls one member ran at once.
+    pulls_peak: usize,
+    /// What answers to `WantOps` and topic pulls brought, in operations and
+    /// encoded bytes with their channel objects.
+    pulled_operations: u64,
+    pulled_bytes: u64,
+}
+
+impl RepairTally {
+    /// What `nodes` did in `room_id` so far.
+    fn of(nodes: &[Node], room_id: RoomId) -> Self {
+        let mut tally = Self::default();
+        for node in nodes {
+            let runtime = &node.account.app.scoped_room_runtime;
+            let stats = runtime.repairs().stats(room_id);
+            let (attempted, unique) = runtime.admission_totals();
+            tally.pending_peak = tally.pending_peak.max(runtime.pending_peak(room_id));
+            tally.admissions_attempted += attempted;
+            tally.admissions_unique += u64::try_from(unique).unwrap_or(u64::MAX);
+            tally.opened += stats.opened;
+            tally.requests += stats.requests;
+            tally.timeouts += stats.timeouts;
+            tally.live_dropped += stats.live_dropped;
+            tally.in_flight_peak = tally.in_flight_peak.max(stats.in_flight_peak);
+            tally.pulls_peak = tally.pulls_peak.max(stats.pulls_peak);
+            tally.pulled_operations += stats.pulled_operations;
+            tally.pulled_bytes += stats.pulled_bytes;
+        }
+        tally
+    }
+
+    /// The counts since `start`, the peaks as they stand.
+    fn since(self, start: Self) -> Self {
+        Self {
+            pending_peak: self.pending_peak,
+            admissions_attempted: self
+                .admissions_attempted
+                .saturating_sub(start.admissions_attempted),
+            admissions_unique: self
+                .admissions_unique
+                .saturating_sub(start.admissions_unique),
+            opened: self.opened.saturating_sub(start.opened),
+            requests: self.requests.saturating_sub(start.requests),
+            timeouts: self.timeouts.saturating_sub(start.timeouts),
+            live_dropped: self.live_dropped.saturating_sub(start.live_dropped),
+            in_flight_peak: self.in_flight_peak,
+            pulls_peak: self.pulls_peak,
+            pulled_operations: self
+                .pulled_operations
+                .saturating_sub(start.pulled_operations),
+            pulled_bytes: self.pulled_bytes.saturating_sub(start.pulled_bytes),
+        }
+    }
+
+    /// Hand-offs to admission per distinct operation handed off.
+    fn duplicate_ratio(&self) -> f64 {
+        ratio(
+            self.admissions_attempted as f64,
+            usize::try_from(self.admissions_unique).unwrap_or(usize::MAX),
+        )
+    }
+
+    /// The report's `repair` object, with the pending buffers' drops.
+    fn to_json(self, pending_drops: u64) -> String {
+        Json::default()
+            .int("pending_peak", self.pending_peak)
+            .int("pending_drops", pending_drops)
+            .int("admissions_attempted", self.admissions_attempted)
+            .int("admissions_unique", self.admissions_unique)
+            .num("duplicate_admission_ratio", self.duplicate_ratio())
+            .int("repairs_opened", self.opened)
+            .int("repair_requests", self.requests)
+            .int("re_requests_after_timeout", self.timeouts)
+            .int("live_dropped_far_ahead", self.live_dropped)
+            .int("repair_in_flight_peak", self.in_flight_peak)
+            .int("pulls_in_flight_peak", self.pulls_peak)
+            .int("pulled_operations", self.pulled_operations)
+            .int("pulled_bytes", self.pulled_bytes)
+            .end()
+    }
 }
 
 /// Renders one [`metrics::snapshot`] result, keyed by phase name.

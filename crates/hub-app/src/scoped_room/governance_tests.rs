@@ -708,6 +708,89 @@ fn a_rejected_record_leaves_the_evaluator_and_decides_nothing() {
     assert_eq!(view_of(&reloaded, &accounts), view_of(&live, &accounts));
 }
 
+/// The evaluator's removal and the rejection budget (ADR 0055 plan slice
+/// S46m): a member floods the owner, over its session, with 1,000 signed
+/// governance records the owner's evaluator rejects for their clocks. The
+/// first batch is judged, and each rejected record leaves the evaluator with
+/// no reload -- counted through the test hook -- until the member has spent
+/// `governance::REJECTION_BUDGET`; every later batch is dropped unjudged.
+/// Nothing is stored, and the evaluator equals one loaded afresh.
+#[test]
+fn a_flood_of_rejected_records_costs_no_reload() {
+    const FLOOD: usize = 1_000;
+    const BATCH: usize = 50;
+    let owner = TestAccount::create("s46m-flood-owner");
+    let member = TestAccount::create("s46m-flood-member");
+    let room_id = space_with_member(&owner, &member, 1_000);
+    let honest = sign_space(&member, room_id, &[route(&member, 1)], 1_100)
+        .pop()
+        .expect("one route");
+    governance::reload(&member.app, room_id);
+    let flood: Vec<SignedRoomScopedOperation> = (0..FLOOD)
+        .map(|index| {
+            let raise = u64::try_from(index).expect("an index") + 1;
+            resigned(member.device(), &honest, |header| {
+                let mut writes = header.writes.clone().into_inner();
+                for write in &mut writes {
+                    let mut entries = write.clock.entries.clone().into_inner();
+                    for (_, seq) in &mut entries {
+                        *seq += raise;
+                    }
+                    write.clock.entries = BoundedVec::new(entries).expect("bound the clock");
+                }
+                header.writes = BoundedVec::new(writes).expect("bound the writes");
+            })
+        })
+        .collect();
+    let accounts = [owner.account_id(), member.account_id()];
+    let before = view_of(&space_state(&owner, room_id), &accounts);
+    let verdicts = governance::verdicts(&owner.app, room_id).expect("read the verdicts");
+    let loads = governance::loads(&owner.app);
+
+    let rooms = owner.app.scoped_rooms();
+    let (mut judged, mut throttled) = (0, 0);
+    for batch in flood.chunks(BATCH) {
+        let report = rooms
+            .admit_batch_from_peer(room_id, batch.to_vec(), Vec::new(), member.account_id())
+            .expect("admit the batch");
+        assert!(report.admitted.is_empty(), "{report:?}");
+        assert!(report.pending.is_empty(), "{report:?}");
+        assert_eq!(report.rejected.len(), batch.len(), "{report:?}");
+        for rejection in &report.rejected {
+            match &rejection.reason {
+                ScopedAdmissionRejectReason::Governance(_) => judged += 1,
+                ScopedAdmissionRejectReason::GovernanceThrottled => throttled += 1,
+                other => panic!("an unexpected rejection: {other:?}"),
+            }
+        }
+    }
+    assert_eq!(judged, BATCH, "only the first batch is judged");
+    assert_eq!(throttled, FLOOD - BATCH);
+    assert_eq!(
+        governance::loads(&owner.app),
+        loads,
+        "a rejected record costs no reload"
+    );
+    let space = authoring::space_scope(room_id);
+    assert!(
+        flood
+            .iter()
+            .all(|operation| !holds(&owner, space, operation.unsigned.operation_id))
+    );
+    assert_eq!(
+        governance::verdicts(&owner.app, room_id).expect("read the verdicts"),
+        verdicts
+    );
+    assert_eq!(view_of(&space_state(&owner, room_id), &accounts), before);
+
+    governance::reload(&owner.app, room_id);
+    assert_eq!(
+        governance::verdicts(&owner.app, room_id).expect("read the verdicts again"),
+        verdicts
+    );
+    assert_eq!(view_of(&space_state(&owner, room_id), &accounts), before);
+}
+
 /// Design test 12 (design section 3.1.3) over admission: a record that
 /// leaves out a head it had seen is admitted and only concurrent with it --
 /// both stand, both are the subject's heads, and the setting reads by the

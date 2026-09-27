@@ -19,7 +19,9 @@
 //! A loss is a revocation, one subject and what the revocation takes from
 //! it: a denial its subject's membership, an unassignment its subject's
 //! role, an Admin removal its subject's Admin class, a role deletion the
-//! role's bits, a mask reduction the dropped ones from every holder, and a
+//! role's bits, a mask reduction the dropped ones from every holder, an
+//! ownership transfer its own author's ownership (ADR 0055 plan slice S38,
+//! `super::roles`), recorded by that author as a leaver records its leave, and a
 //! channel access revocation ([`ScopedRoomUseCases::revoke_channel_access`],
 //! ADR 0055 plan slice S34d) that grant's access from its subjects, in its
 //! own channel only. A channel's operation cannot show whether a Space revocation had seen it,
@@ -610,14 +612,15 @@ impl ScopedRoomUseCases {
 
     /// Commits `revocations` -- Space-scope operations `author`'s `device`
     /// signed and checked, each after the one before it, or one channel's
-    /// access revocation (ADR 0055 plan slice S34d) -- as one loss batch (see
-    /// the module doc): with, in every channel this device can see, a record
-    /// of each of their losses that the channel waits on
+    /// access revocation (ADR 0055 plan slice S34d), and for an ownership
+    /// transfer (plan slice S38) the keys sealed ahead of it -- as one loss
+    /// batch (see the module doc): with, in every channel this device can
+    /// see, a record of each of their losses that the channel waits on
     /// ([`Self::author_loss_records`]) and then, with `rotate`, the rotation
     /// of every such channel whose current epoch they leave with a device
     /// that lost access ([`Self::rotate_exposed_channel`]). A channel access
     /// revocation is a loss in its own channel only, so that channel is the
-    /// only one it visits. Whether a channel is seen is read from the
+    /// only one it visits; the last of `revocations` is always a loss. Whether a channel is seen is read from the
     /// governance before the batch ([`governance::state_before_authored`]), so
     /// a leaver records the channels it held. A deleted channel is
     /// visited not at all, nor is any channel of a deleted Space, so leaving
@@ -641,7 +644,7 @@ impl ScopedRoomUseCases {
             .map(|revocation| revocation.unsigned.operation_id)
             .collect();
         let channel_ids = match revocations
-            .first()
+            .last()
             .and_then(|revocation| revocation.unsigned.id_body.scope.channel_id)
         {
             Some(channel_id) => vec![channel_id],

@@ -43,8 +43,8 @@ use crate::{HubApp, InitialVaultProtector};
 
 use super::{
     EstablishedScopedSession, ScopedInviteTicket, ScopedMessageContent, ScopedMessagePageRequest,
-    authoring, governance, index, join, objects, scoped_session_accept, scoped_session_initiate,
-    sync,
+    admission::ScopedLaneGap, authoring, governance, index, join, objects, scoped_session_accept,
+    scoped_session_initiate, sync,
 };
 
 /// Bound, in virtual time, on waiting for what a session brings: well past
@@ -563,7 +563,7 @@ async fn pulls_run_the_space_first_and_at_most_four_with_two_windows_each() {
         .map(|channel_id| channel_topic(room_id, *channel_id))
         .collect();
     let (queue, mut frames) = sync::WriterQueue::new_for_test();
-    let mut probe = sync::PullProbe::default();
+    let mut probe = sync::PullProbe::new(&owner.app, room_id, &queue);
     let peer = AccountId::from_bytes([0x77; 32]);
     let pulls_written = |frames: &mut tokio::sync::mpsc::UnboundedReceiver<sync::QueuedFrame>| {
         let mut pulls = 0;
@@ -646,10 +646,11 @@ async fn pulls_run_the_space_first_and_at_most_four_with_two_windows_each() {
 }
 
 /// ADR 0055 plan slice S46g: a served pull takes its tips page by page, in
-/// order; a page that comes before its first is a protocol violation, which
-/// ends the session.
+/// order. SYNC-ROBUST: a page of a pull this side does not serve -- here one
+/// that comes before its first -- ends that pull, empty and not complete,
+/// never the session.
 #[tokio::test(start_paused = true)]
-async fn a_topic_pull_page_before_its_first_ends_the_session() {
+async fn a_topic_pull_page_before_its_first_ends_the_pull_not_the_session() {
     let owner = TestAccount::create("s46g-page-owner").await;
     let member = TestAccount::create("s46g-page-member").await;
     let (room_id, channel_id) = join_space_with_members(&owner, &[&member], 1_000);
@@ -679,17 +680,12 @@ async fn a_topic_pull_page_before_its_first_ends_the_session() {
     write_frame_generic(&mut send, MessageType::RoomScoped, &body, WAIT_BOUND)
         .await
         .expect("write the pull");
-    let result = tokio::time::timeout(WAIT_BOUND, async {
-        while !owner_session.is_finished() {
-            tokio::time::sleep(Duration::from_millis(10)).await;
-        }
-    })
-    .await;
-    assert!(result.is_ok(), "the owner's session went on");
-    assert!(matches!(
-        owner_session.stop().await,
-        Err(sync::ScopedSyncError::Protocol(_))
-    ));
+    tokio::time::sleep(Duration::from_secs(5)).await;
+    assert!(
+        !owner_session.is_finished(),
+        "the owner's session goes on past a page of a pull it does not serve"
+    );
+    assert!(owner_session.stop().await.is_ok());
 }
 
 /// ADR 0055 plan slice S46g, the end-to-end cold join: a newcomer joins over
@@ -1522,7 +1518,7 @@ async fn an_empty_end_that_is_not_complete_gives_the_pull_up() {
     let space_scope = authoring::space_scope(room_id);
     let space = derive_room_scope_id(&space_scope).expect("the Space topic");
     let (queue, _frames) = sync::WriterQueue::new_for_test();
-    let mut probe = sync::PullProbe::default();
+    let mut probe = sync::PullProbe::new(&owner.app, room_id, &queue);
     let peer = AccountId::from_bytes([0x77; 32]);
     probe.want(space, RoomScopedTopicPullPart::ALL);
     probe
@@ -1932,4 +1928,292 @@ async fn a_revoked_founding_self_grant_and_its_seal_settle_in_one_batch() {
             .is_some(),
         "the observer's own grant stands"
     );
+}
+
+/// The owner's writer lane of `channel_id` in `owner`'s store, and its chain
+/// in order.
+fn owner_chain(
+    owner: &TestAccount,
+    room_id: RoomId,
+    channel_id: RoomChannelId,
+) -> (RoomScopeIdBody, Vec<SignedRoomScopedOperation>) {
+    let lane = lane_scope(owner, room_id, channel_id, owner.account_id());
+    let mut chain =
+        authoring::fetch_scope_operations(owner.app.store(), lane).expect("read the owner's lane");
+    chain.sort_by_key(|operation| operation.unsigned.id_body.author_seq);
+    (lane, chain)
+}
+
+/// Imports `operations`, with the channel objects `from` holds of them, into
+/// `to` as they are, whatever admission makes of them.
+fn import_as_is(
+    from: &TestAccount,
+    to: &TestAccount,
+    room_id: RoomId,
+    operations: Vec<SignedRoomScopedOperation>,
+) {
+    let objects = operations
+        .iter()
+        .filter_map(|operation| object_of(from, operation))
+        .collect();
+    to.app
+        .scoped_rooms()
+        .import_operations(room_id, operations, objects)
+        .expect("import the operations");
+}
+
+/// The operation ids of every `WantOps` frame `frames` took since last
+/// drained, frame by frame.
+fn wants_written(
+    frames: &mut tokio::sync::mpsc::UnboundedReceiver<sync::QueuedFrame>,
+) -> Vec<Vec<RoomOperationId>> {
+    let mut wants = Vec::new();
+    while let Ok(queued) = frames.try_recv() {
+        if let RoomScopedFrameKind::WantOps { operation_ids } = queued.frame.kind {
+            wants.push(operation_ids.as_slice().to_vec());
+        }
+    }
+    wants
+}
+
+/// SR-A1: a chain delivered backwards overflows the pending buffer, which
+/// drops what it cannot hold and schedules the chain's range repair; once a
+/// session runs, every message of the chain arrives, nothing lost for good.
+#[tokio::test(start_paused = true)]
+async fn a_pending_buffer_overflow_converges() {
+    const MESSAGES: u64 = 400;
+    let owner = TestAccount::create("sr-a1-overflow-owner").await;
+    let member = TestAccount::create("sr-a1-overflow-member").await;
+    let (room_id, channel_id) = join_space_with_members(&owner, &[&member], 1_000);
+    for index in 0..MESSAGES {
+        owner
+            .app
+            .scoped_rooms()
+            .send_text(
+                &owner.device,
+                room_id,
+                channel_id,
+                &format!("message {index}"),
+                3_000 + index,
+            )
+            .expect("the owner sends");
+    }
+    import_scope(
+        &owner,
+        &member,
+        room_id,
+        authoring::channel_scope(room_id, channel_id),
+    );
+    let (lane, chain) = owner_chain(&owner, room_id, channel_id);
+    // The lane's opening and first message arrive in order, the ten after
+    // them never, and the rest backwards, a hundred at a time, so nothing
+    // lets the buffer drain.
+    import_as_is(&owner, &member, room_id, chain[..2].to_vec());
+    for chunk in chain[12..].rchunks(100) {
+        let mut backwards = chunk.to_vec();
+        backwards.reverse();
+        import_as_is(&owner, &member, room_id, backwards);
+    }
+    let runtime = &member.app.scoped_room_runtime;
+    assert!(
+        runtime.pending_drops(room_id) > 0,
+        "the pending buffer overflowed"
+    );
+    assert!(
+        runtime.repairs().stats(room_id).opened > 0,
+        "what it dropped waits for a repair"
+    );
+
+    let network = MemoryNetwork::new();
+    let (member_session, owner_session) =
+        session_with_owner(&network, &member, &owner, room_id, (40, 41)).await;
+    let lane_id = derive_room_scope_id(&lane).expect("the lane's scope id");
+    let converged = until(
+        || {
+            chain
+                .iter()
+                .all(|operation| holds(&member, lane_id, operation.unsigned.operation_id))
+        },
+        &[&member_session, &owner_session],
+    )
+    .await;
+    assert!(converged, "every message of the chain arrived");
+    let _ = member_session.stop().await;
+    let _ = owner_session.stop().await;
+}
+
+/// SR-A1: a range repair goes to exactly one of the peers that showed they
+/// hold it, the same range wanted again asks nobody more, and a request that
+/// makes no progress within its timeout goes to the next peer. Once the
+/// range lands by another path, nobody is asked again.
+#[tokio::test(start_paused = true)]
+async fn a_range_is_requested_once_and_reassigned_after_a_timeout() {
+    const MESSAGES: u64 = 20;
+    let owner = TestAccount::create("sr-a1-single-flight-owner").await;
+    let member = TestAccount::create("sr-a1-single-flight-member").await;
+    let (room_id, channel_id) = join_space_with_members(&owner, &[&member], 1_000);
+    for index in 0..MESSAGES {
+        owner
+            .app
+            .scoped_rooms()
+            .send_text(
+                &owner.device,
+                room_id,
+                channel_id,
+                &format!("message {index}"),
+                3_000 + index,
+            )
+            .expect("the owner sends");
+    }
+    import_scope(
+        &owner,
+        &member,
+        room_id,
+        authoring::channel_scope(room_id, channel_id),
+    );
+    let (lane, chain) = owner_chain(&owner, room_id, channel_id);
+    import_as_is(&owner, &member, room_id, chain[..3].to_vec());
+    let tip = chain[2].unsigned.operation_id;
+    let wanted = &chain[9].unsigned;
+    let gap = ScopedLaneGap {
+        scope: lane,
+        device_id: wanted.id_body.author_device_id,
+        device_generation: wanted.id_body.author_device_generation,
+        seq: wanted.id_body.author_seq,
+        operation_id: wanted.operation_id,
+    };
+    let mut named = vec![tip, gap.operation_id];
+    named.sort_unstable();
+
+    let repairs = member.app.scoped_room_runtime.repairs();
+    let (first_queue, mut first_frames) = sync::WriterQueue::new_for_test();
+    let (second_queue, mut second_frames) = sync::WriterQueue::new_for_test();
+    let first = repairs.join(
+        room_id,
+        AccountId::from_bytes([0x61; 32]),
+        &first_queue,
+        None,
+    );
+    let second = repairs.join(
+        room_id,
+        AccountId::from_bytes([0x62; 32]),
+        &second_queue,
+        None,
+    );
+    first
+        .want_lanes(member.app.store(), &[&gap], |_| true, |_| false)
+        .expect("want the range");
+    second
+        .want_lanes(member.app.store(), &[&gap], |_| true, |_| false)
+        .expect("want it again");
+    assert_eq!(
+        wants_written(&mut first_frames),
+        vec![named.clone()],
+        "the first peer is asked for the range from the tip, once"
+    );
+    assert!(
+        wants_written(&mut second_frames).is_empty(),
+        "the second peer is not asked while the first is"
+    );
+
+    // Past the first peer's timeout, with nothing arrived.
+    tokio::time::sleep(Duration::from_millis(2_100)).await;
+    assert!(wants_written(&mut first_frames).is_empty());
+    assert_eq!(
+        wants_written(&mut second_frames),
+        vec![named],
+        "the range went to the second peer"
+    );
+    assert_eq!(repairs.stats(room_id).timeouts, 1);
+
+    // The range lands by another path: nobody is asked again.
+    import_as_is(&owner, &member, room_id, chain[3..10].to_vec());
+    tokio::time::sleep(Duration::from_secs(60)).await;
+    assert!(wants_written(&mut first_frames).is_empty());
+    assert!(wants_written(&mut second_frames).is_empty());
+    assert_eq!(
+        repairs.stats(room_id).timeouts,
+        1,
+        "no request timed out again"
+    );
+    drop(first);
+    drop(second);
+}
+
+/// SR-A1: a device that missed a stretch of a chain while away catches up
+/// over one session with little more than it missed -- the head its peer's
+/// heads name, then the chain's range from its own tip, a page at a time --
+/// at most 1.2 times the bytes of what it missed, channel objects included.
+#[tokio::test(start_paused = true)]
+async fn a_returning_peer_catches_up_with_little_more_than_it_missed() {
+    const MISSED: u64 = 200;
+    let owner = TestAccount::create("sr-a1-returning-owner").await;
+    let member = TestAccount::create("sr-a1-returning-member").await;
+    let (room_id, channel_id) = join_space_with_members(&owner, &[&member], 1_000);
+    let channel = authoring::channel_scope(room_id, channel_id);
+    let (lane, _) = owner_chain(&owner, room_id, channel_id);
+    import_scope(&owner, &member, room_id, channel);
+    import_scope(&owner, &member, room_id, lane);
+
+    // Away, the member misses what the owner sends.
+    for index in 0..MISSED {
+        owner
+            .app
+            .scoped_rooms()
+            .send_text(
+                &owner.device,
+                room_id,
+                channel_id,
+                &format!("message {index}"),
+                3_000 + index,
+            )
+            .expect("the owner sends");
+    }
+    let mut missed = Vec::new();
+    for scope in [channel, lane] {
+        let scope_id = derive_room_scope_id(&scope).expect("a scope id");
+        missed.extend(
+            authoring::fetch_scope_operations(owner.app.store(), scope)
+                .expect("read the owner's scope")
+                .into_iter()
+                .filter(|operation| !holds(&member, scope_id, operation.unsigned.operation_id))
+                .map(|operation| (scope_id, operation)),
+        );
+    }
+    assert!(missed.len() >= usize::try_from(MISSED).expect("a count"));
+    let missed_bytes: usize = missed
+        .iter()
+        .map(|(_, operation)| {
+            let encoded = encode_canonical_body(operation).expect("encode an operation");
+            let object = object_of(&owner, operation).map_or(0, |object| object.ciphertext.len());
+            encoded.len() + object
+        })
+        .sum();
+
+    let network = MemoryNetwork::new();
+    let (member_session, owner_session) =
+        session_with_owner(&network, &member, &owner, room_id, (42, 43)).await;
+    let caught_up = until(
+        || {
+            missed.iter().all(|(scope_id, operation)| {
+                holds(&member, *scope_id, operation.unsigned.operation_id)
+            })
+        },
+        &[&member_session, &owner_session],
+    )
+    .await;
+    assert!(caught_up, "the member caught up on everything it missed");
+    let pulled = member
+        .app
+        .scoped_room_runtime
+        .repairs()
+        .stats(room_id)
+        .pulled_bytes;
+    let bound = missed_bytes as f64 * 1.2;
+    assert!(
+        pulled as f64 <= bound,
+        "the member pulled {pulled} bytes for the {missed_bytes} it missed"
+    );
+    let _ = member_session.stop().await;
+    let _ = owner_session.stop().await;
 }

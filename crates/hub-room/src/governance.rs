@@ -126,6 +126,18 @@
 //! clock, so an incremental evaluation equals a from-scratch one in any
 //! arrival order.
 //!
+//! # Removal
+//!
+//! [`GovernanceEvaluator::remove`] takes out records a device does not
+//! store -- rejected, or still waiting -- and every stored record naming one
+//! of them however indirectly, since a device storing a record stores what
+//! it names. Their slots stay, reached by no index: their ids, chains,
+//! buckets, the records they wait for or name, their reads, and their place
+//! in the cut graph go. Exactly the records whose judgments read one of them
+//! -- by id or through a bucket it wrote -- and the losses the cut graph
+//! connected to one are judged again, so the evaluator equals one that
+//! never saw them. It costs what inserting them did, never a reload.
+//!
 //! # Store bound
 //!
 //! A device stores at most [`REMOVED_CHAIN_BOUND`] Space-scope records of a
@@ -337,6 +349,16 @@ pub enum GovernanceRefusal {
     StoreBound,
 }
 
+/// What one [`GovernanceEvaluator::remove`] did.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct RemoveReport {
+    /// Every record it removed, as it held them: those asked for and every
+    /// stored record naming one of them, however indirectly.
+    pub removed: Vec<GovernanceInput>,
+    /// Every remaining record whose verdict changed.
+    pub changed: BTreeSet<RoomOperationId>,
+}
+
 /// What one [`GovernanceEvaluator::insert`] did.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct InsertReport {
@@ -413,6 +435,57 @@ impl GovernanceEvaluator {
         report
     }
 
+    /// Removes `records`, and every stored record naming one of them however
+    /// indirectly, as if they never arrived, judging again only the records
+    /// that read them (see the module documentation). For records a device
+    /// does not store; an id not stored here is ignored.
+    pub fn remove(&mut self, records: &[RoomOperationId]) -> RemoveReport {
+        let roots: Vec<NodeId> = records
+            .iter()
+            .filter_map(|operation_id| self.graph.get(*operation_id))
+            .collect();
+        let removed = self.graph.namer_closure(roots);
+        let mut report = RemoveReport::default();
+        if removed.is_empty() {
+            return report;
+        }
+        // What read a removed record: by id, or through a bucket it wrote
+        // into, which only a present one did.
+        let mut dirty = BTreeSet::new();
+        for node in &removed {
+            let record = &self.graph.nodes[*node];
+            let mut watches = vec![Watch::Id(record.id())];
+            if record.is_present() {
+                watches.extend(self.graph.touched(*node));
+            }
+            for watch in &watches {
+                for reader in self.readers.get(watch).into_iter().flatten() {
+                    if !removed.contains(reader) {
+                        self.mark(&mut dirty, *reader);
+                    }
+                }
+            }
+        }
+        for node in &removed {
+            let record = &self.graph.nodes[*node];
+            report.removed.push(GovernanceInput {
+                operation: Arc::clone(&record.operation),
+                header: record.header.clone(),
+            });
+            self.replace_reads(*node, Vec::new());
+            self.deferred.remove(node);
+            self.graph.remove(*node);
+        }
+        for loss in self.cuts.remove(&self.graph, &removed) {
+            if !removed.contains(&loss) {
+                self.mark(&mut dirty, loss);
+            }
+        }
+        self.propagate(dirty, &mut report.changed);
+        self.snapshot = OnceLock::new();
+        report
+    }
+
     /// Moves the clock future dates are judged against to `now_ms`, judging
     /// again every record waiting on it. Returns every record whose verdict
     /// changed.
@@ -439,13 +512,13 @@ impl GovernanceEvaluator {
     /// The number of stored records.
     #[must_use]
     pub fn len(&self) -> usize {
-        self.graph.nodes.len()
+        self.graph.by_id.len()
     }
 
     /// Whether no record is stored.
     #[must_use]
     pub fn is_empty(&self) -> bool {
-        self.graph.nodes.is_empty()
+        self.graph.by_id.is_empty()
     }
 
     /// A stored record's verdict.

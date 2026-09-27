@@ -10,6 +10,7 @@ import {
   scopedDeleteRole,
   scopedRemoveAdmin,
   scopedSpaceRoles,
+  scopedTransferOwnership,
   scopedUnassignRole,
   scopedUpdateRole,
   type ScopedOperationResponse,
@@ -167,6 +168,12 @@ const SINGLE_WRITES: [string, string, Record<string, string>, SingleWrite][] = [
     { spaceId: SPACE_ID, accountId: ACCOUNT_ID },
     () => scopedAppointAdmin(SPACE_ID, ACCOUNT_ID),
   ],
+  [
+    "scopedTransferOwnership",
+    "scoped_transfer_ownership",
+    { spaceId: SPACE_ID, accountId: ACCOUNT_ID },
+    () => scopedTransferOwnership(SPACE_ID, ACCOUNT_ID),
+  ],
 ];
 
 const SEVERAL_WRITES: [string, string, Record<string, string>, SeveralWrite][] = [
@@ -198,6 +205,12 @@ describe("role and Admin writes", () => {
     );
     await expect(scopedAppointAdmin(SPACE_ID, "short")).rejects.toThrow("accountId is invalid");
     await expect(scopedRemoveAdmin("short", ACCOUNT_ID)).rejects.toThrow("spaceId is invalid");
+    await expect(scopedTransferOwnership("bad", ACCOUNT_ID)).rejects.toThrow(
+      "spaceId is invalid",
+    );
+    await expect(scopedTransferOwnership(SPACE_ID, "short")).rejects.toThrow(
+      "accountId is invalid",
+    );
     expect(invoke).not.toHaveBeenCalled();
   });
 

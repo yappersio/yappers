@@ -24,19 +24,26 @@
 //! chase, without entering the evaluator. What the evaluator admits, with
 //! effect or without, or holds, is stored; one it keeps waiting stays in
 //! the pending buffer. One it rejects is never stored, and leaves the
-//! evaluator at once: the evaluator removes no record, so it is loaded
-//! again from the store and the batch's other candidates inserted again. A
-//! record a waiting one released that is no candidate any more -- dropped
-//! from the pending buffer meanwhile -- is stored too, from the evaluator's
-//! own copy ([`AdmittedGovernance::released`]).
+//! evaluator at once (`hub_room::GovernanceEvaluator::remove`), with any
+//! unstored record the insert made rejected: what read them is judged
+//! again, never the room reloaded. A record a waiting one released that is
+//! no candidate any more -- dropped from the pending buffer meanwhile -- is
+//! stored too, from the evaluator's own copy
+//! ([`AdmittedGovernance::released`]).
+//!
+//! **Rejection budget.** A peer that sends a room more than
+//! [`REJECTION_BUDGET`] governance records the evaluator rejects within
+//! [`REJECTION_WINDOW`] has the rest of what it sends that window dropped
+//! unjudged ([`GovernanceOutcome::Throttled`]), to be pulled again later: a
+//! flood of signed but invalid records costs the room a bounded amount of
+//! judging under its lock.
 //!
 //! **Authoring.** [`sign`] signs a record with the header the evaluator
 //! drafts (`hub_room::GovernanceEvaluator::draft_header`), inserts it, and
 //! refuses it unless it is effective -- what the fold's `require_admit`
-//! checked before. A refused record leaves the evaluator stale: its next
-//! use, by any thread, loads it again from the store, once, with the use
-//! case's records signed before it put back, still uncommitted. Records a
-//! later [`sign`] does not chain after were abandoned, and leave with the
+//! checked before. A refused record leaves the evaluator again at once, the
+//! use case's records signed before it staying, still uncommitted. Records
+//! a later [`sign`] does not chain after were abandoned, and leave with the
 //! evaluator.
 //!
 //! **Store rows.** [`rows`] writes the governance records and positions
@@ -48,13 +55,14 @@ use std::{
     collections::{BTreeMap, BTreeSet},
     sync::{Arc, LockResult, Mutex, MutexGuard, PoisonError, TryLockError, TryLockResult},
     thread::{self, ThreadId},
+    time::{Duration, Instant},
 };
 
 use hub_core::{
     bounded::BoundedBytes,
     channel_key_epoch::derive_channel_key_epoch_id,
     codec::encode_canonical_body,
-    ids::{ChannelKeyEpochId, RoomChannelId, RoomId, RoomOperationId, RoomScopeId},
+    ids::{AccountId, ChannelKeyEpochId, RoomChannelId, RoomId, RoomOperationId, RoomScopeId},
     room_operation::RoomOperationKind,
     room_scope::{RoomScopeIdBody, RoomScopeKind, derive_room_scope_id},
     room_scoped_control::{
@@ -102,9 +110,6 @@ pub(super) struct RoomGovernance {
     /// yet, and every stored record whose standing their insertion changed.
     authored: BTreeMap<RoomOperationId, GovernanceInput>,
     authored_changed: BTreeSet<RoomOperationId>,
-    /// Whether the evaluator holds a record [`sign`] refused: its next use
-    /// loads it again ([`current`]).
-    stale: bool,
 }
 
 /// A writer's changes to a room's evaluator before its commit lands (see
@@ -201,10 +206,17 @@ pub(super) struct RoomGovernances {
     /// Test-only: how many states the rooms built ([`state_builds`]).
     #[cfg(test)]
     builds: Arc<std::sync::atomic::AtomicU64>,
+    /// Each room and peer to the governance records of the peer's the
+    /// room's evaluator rejected in the peer's current window.
+    rejections: Mutex<BTreeMap<(RoomId, AccountId), Rejections>>,
     /// Test-only: the clock admission judges future dates against, set
     /// with [`set_admission_clock`]; unset, nothing a test signs waits.
     #[cfg(test)]
     clock: Mutex<Option<u64>>,
+    /// Test-only: how many times a room's evaluator was loaded from the
+    /// store ([`loads`]).
+    #[cfg(test)]
+    loads: Arc<std::sync::atomic::AtomicU64>,
 }
 
 impl RoomGovernances {
@@ -212,6 +224,64 @@ impl RoomGovernances {
         let mut rooms = self.rooms.lock().unwrap_or_else(PoisonError::into_inner);
         Arc::clone(rooms.entry(room_id).or_default())
     }
+
+    /// Whether `origin` spent its budget of rejected governance records in
+    /// `room_id` for the window running at `now`.
+    fn throttled(&self, room_id: RoomId, origin: AccountId, now: Instant) -> bool {
+        let rejections = self
+            .rejections
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        rejections.get(&(room_id, origin)).is_some_and(|window| {
+            now.duration_since(window.since) < REJECTION_WINDOW && window.count >= REJECTION_BUDGET
+        })
+    }
+
+    /// Counts `count` records of `origin`'s that `room_id`'s evaluator
+    /// rejected at `now` against its budget, logging when that spends it.
+    /// Windows run out as they are met again.
+    fn charge(&self, room_id: RoomId, origin: AccountId, count: u32, now: Instant) {
+        let mut rejections = self
+            .rejections
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        rejections.retain(|_, window| now.duration_since(window.since) < REJECTION_WINDOW);
+        let window = rejections.entry((room_id, origin)).or_insert(Rejections {
+            since: now,
+            count: 0,
+        });
+        let before = window.count;
+        window.count = window.count.saturating_add(count);
+        if before < REJECTION_BUDGET && window.count >= REJECTION_BUDGET {
+            tracing::warn!(
+                room = ?room_id,
+                peer = ?origin,
+                rejected = window.count,
+                "scoped governance: a peer spent its budget of rejected records; what it sends \
+                 is dropped unjudged until its window ends"
+            );
+        }
+    }
+}
+
+/// How many governance records of one peer's a room's evaluator may reject
+/// within [`REJECTION_WINDOW`] before the rest the peer sends that window is
+/// dropped unjudged. An honest device sends none -- a record resting on
+/// another's standing is stored without effect, never rejected -- so any is
+/// a bug or an attack; 32 lets one pull's worth of a broken client's records
+/// be judged and logged whole, while a flood costs the room at most 32
+/// removals a minute per peer on top of judging what it sent before.
+pub(super) const REJECTION_BUDGET: u32 = 32;
+
+/// How long a peer's budget of rejected governance records runs: one
+/// minute, two anti-entropy rounds, so what it drops is pulled again soon
+/// after.
+pub(super) const REJECTION_WINDOW: Duration = Duration::from_secs(60);
+
+/// One peer's rejected governance records in one room's current window.
+struct Rejections {
+    since: Instant,
+    count: u32,
 }
 
 /// A room's lock, which every writer of the room -- an admission or a use
@@ -330,6 +400,31 @@ pub(super) fn state_builds(app: &HubApp) -> u64 {
         .load(std::sync::atomic::Ordering::Relaxed)
 }
 
+/// Test-only: how many times this app loaded a room's evaluator from the
+/// store, every room counted.
+#[cfg(test)]
+pub(super) fn loads(app: &HubApp) -> u64 {
+    app.scoped_room_runtime
+        .governances()
+        .loads
+        .load(std::sync::atomic::Ordering::Relaxed)
+}
+
+/// Test-only: every record `room_id`'s evaluator holds, with its verdict.
+#[cfg(test)]
+pub(super) fn verdicts(
+    app: &HubApp,
+    room_id: RoomId,
+) -> Result<BTreeMap<RoomOperationId, GovernanceVerdict>, ScopedRoomError> {
+    with(app, room_id, |governance| {
+        Ok(governance
+            .evaluator
+            .verdicts()
+            .map(|(operation_id, verdict)| (operation_id, verdict.clone()))
+            .collect())
+    })
+}
+
 /// Test-only: the heads of `subject` in `scope` among the records the
 /// room's evaluator holds, ascending by id.
 #[cfg(test)]
@@ -386,6 +481,11 @@ pub(super) fn frontiers(
 /// `room_id`'s evaluator rebuilt from its stored governance records in one
 /// insert. A stored record that no longer reads is left out, logged.
 fn load(app: &HubApp, room_id: RoomId) -> Result<RoomGovernance, ScopedRoomError> {
+    #[cfg(test)]
+    app.scoped_room_runtime
+        .governances()
+        .loads
+        .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     let store = app.store();
     let rows = store.room_scoped_index_range(
         Table::GovRecords,
@@ -435,53 +535,17 @@ fn load(app: &HubApp, room_id: RoomId) -> Result<RoomGovernance, ScopedRoomError
         uncommitted: None,
         authored: BTreeMap::new(),
         authored_changed: BTreeSet::new(),
-        stale: false,
     })
 }
 
-/// `previous`'s room loaded again from the store, keeping its clock and its
-/// uncommitted changes' earlier state, with the records it authored and has
-/// not committed put back: the evaluator removes no record, so this is how
-/// one leaves it. Loaded afresh, without them, should they not all stand
-/// again.
-fn reloaded(
-    app: &HubApp,
-    room_id: RoomId,
-    previous: RoomGovernance,
-) -> Result<RoomGovernance, ScopedRoomError> {
-    let mut governance = load(app, room_id)?;
-    governance.advance(previous.now_ms);
-    if !previous.authored.is_empty() {
-        let kept: Vec<GovernanceInput> = previous.authored.values().cloned().collect();
-        governance.authored_changed = governance.evaluator.insert(kept).changed;
-        governance.changed();
-        let stands = previous.authored.keys().all(|operation_id| {
-            governance.evaluator.verdict(*operation_id) == Some(&GovernanceVerdict::Effective)
-        });
-        if !stands {
-            return load(app, room_id);
-        }
-        governance.authored = previous.authored;
-    }
-    governance.uncommitted = previous.uncommitted;
-    Ok(governance)
-}
-
-/// The evaluator in `slot`, `room_id`'s: loaded when it is not in memory,
-/// and loaded again when a refusal left it stale.
+/// The evaluator in `slot`, `room_id`'s, loaded when it is not in memory.
 fn current<'slot>(
     app: &HubApp,
     room_id: RoomId,
     slot: &'slot mut Option<RoomGovernance>,
 ) -> Result<&'slot mut RoomGovernance, ScopedRoomError> {
-    match slot.as_ref().map(|governance| governance.stale) {
-        None => *slot = Some(load(app, room_id)?),
-        Some(true) => {
-            if let Some(previous) = slot.take() {
-                *slot = Some(reloaded(app, room_id, previous)?);
-            }
-        }
-        Some(false) => {}
+    if slot.is_none() {
+        *slot = Some(load(app, room_id)?);
     }
     slot.as_mut()
         .ok_or(ScopedRoomError::SpaceNotFound { room_id })
@@ -655,7 +719,9 @@ pub(super) fn sign(
     let verdict = governance.evaluator.verdict(operation_id);
     if !report.refused.is_empty() || verdict != Some(&GovernanceVerdict::Effective) {
         let refusal = authored_refusal(verdict);
-        governance.stale = true;
+        // Nothing names a record just signed, so it leaves alone.
+        governance.evaluator.remove(&[operation_id]);
+        governance.changed();
         return Err(refusal);
     }
     governance.authored.insert(operation_id, input);
@@ -750,6 +816,9 @@ pub(super) enum GovernanceOutcome {
     /// Past the store bound of its removed author's chain (erratum E6):
     /// never stored, pulled again once the bound moves.
     Refused,
+    /// Sent by a peer that spent its budget of rejected records
+    /// ([`REJECTION_BUDGET`]): dropped unjudged, pulled again later.
+    Throttled,
 }
 
 /// Why admission's stage 2 rejected a governance candidate.
@@ -807,12 +876,17 @@ fn storable(verdict: &GovernanceVerdict) -> bool {
 
 /// Whether the store holds `operation_id`, a record the evaluator holds.
 fn durable(app: &HubApp, evaluator: &GovernanceEvaluator, operation_id: RoomOperationId) -> bool {
-    evaluator.stored(operation_id).is_some_and(|input| {
-        derive_room_scope_id(&input.operation.unsigned.id_body.scope).is_ok_and(|scope_id| {
-            app.store()
-                .room_scoped_durable_operation(scope_id, operation_id)
-                .is_ok_and(|stored| stored.is_some())
-        })
+    evaluator
+        .stored(operation_id)
+        .is_some_and(|input| stored_durably(app, &input.operation))
+}
+
+/// Whether the store holds `operation`.
+fn stored_durably(app: &HubApp, operation: &SignedRoomScopedOperation) -> bool {
+    derive_room_scope_id(&operation.unsigned.id_body.scope).is_ok_and(|scope_id| {
+        app.store()
+            .room_scoped_durable_operation(scope_id, operation.unsigned.operation_id)
+            .is_ok_and(|stored| stored.is_some())
     })
 }
 
@@ -854,14 +928,22 @@ fn lacking(
 }
 
 /// Admission's stage 2 for `candidates`, the governance candidates whose
-/// signatures verified (see the module documentation). The caller holds the
-/// room's lock and ends the changes with [`landed`] once its commit lands.
+/// signatures verified (see the module documentation). `supplied` names the
+/// candidates the call carried itself, from `origin`'s session if any, whose
+/// rejections count against that peer's budget; the rest come from the
+/// pending buffer. The caller holds the room's lock and ends the changes
+/// with [`landed`] once its commit lands.
 pub(super) fn admit(
     app: &HubApp,
     room_id: RoomId,
     candidates: Vec<SignedRoomScopedOperation>,
+    origin: Option<AccountId>,
+    supplied: &BTreeSet<RoomOperationId>,
 ) -> Result<AdmittedGovernance, ScopedRoomError> {
-    let slot = app.scoped_room_runtime.governances().slot(room_id);
+    let governances = app.scoped_room_runtime.governances();
+    let now = Instant::now();
+    let throttled = origin.filter(|origin| governances.throttled(room_id, *origin, now));
+    let slot = governances.slot(room_id);
     let mut guard = slot.lock().unwrap_or_else(PoisonError::into_inner);
     if guard
         .as_ref()
@@ -874,8 +956,14 @@ pub(super) fn admit(
     let mut changed = governance.advance(admission_now_ms(app)?);
     let mut outcomes: Vec<(SignedRoomScopedOperation, Option<GovernanceOutcome>)> = Vec::new();
     let mut inputs: BTreeMap<RoomOperationId, GovernanceInput> = BTreeMap::new();
+    let mut dropped = 0_usize;
     for operation in candidates {
         let operation_id = operation.unsigned.operation_id;
+        if throttled.is_some() && supplied.contains(&operation_id) {
+            dropped += 1;
+            outcomes.push((operation, Some(GovernanceOutcome::Throttled)));
+            continue;
+        }
         match GovernanceInput::from_operation(Arc::new(operation.clone())) {
             Ok(input) => {
                 inputs.insert(operation_id, input);
@@ -889,13 +977,25 @@ pub(super) fn admit(
             )),
         }
     }
+    if let Some(origin) = throttled
+        && dropped > 0
+    {
+        tracing::debug!(
+            room = ?room_id,
+            peer = ?origin,
+            dropped,
+            "scoped governance: dropping a throttled peer's governance records unjudged"
+        );
+    }
     // Every candidate the evaluator does not hold yet goes in, in one
     // insert, save those waiting on a record neither it nor the batch holds.
-    // One the evaluator rejects leaves it again: it is loaded again from the
-    // store and every other candidate inserted again, until none is
-    // rejected -- as is any record it does not store that the insert made
-    // rejected.
+    // Every unstored record the insert made rejected leaves again, with
+    // every record naming it: a candidate among those is judged again
+    // without it, and a stored one waits on it again, as after a reload.
+    // Only what read them is judged again; references are acyclic, so the
+    // rounds end.
     let mut rejected: BTreeMap<RoomOperationId, GovernanceRejectReason> = BTreeMap::new();
+    let mut moved = false;
     let (mut missing, report) = loop {
         let Some(governance) = guard.as_mut() else {
             return Err(ScopedRoomError::SpaceNotFound { room_id });
@@ -910,6 +1010,8 @@ pub(super) fn admit(
             .map(|(_, input)| input.clone())
             .collect();
         let report = governance.evaluator.insert(ready);
+        moved |= !report.changed.is_empty();
+        changed.extend(report.changed.iter().copied());
         let evicted: Vec<(RoomOperationId, GovernanceRejectReason)> = report
             .changed
             .iter()
@@ -919,20 +1021,11 @@ pub(super) fn admit(
                     _ => None,
                 },
             )
-            .filter(|(operation_id, _)| {
-                inputs.contains_key(operation_id)
-                    || !durable(app, &governance.evaluator, *operation_id)
-            })
+            .filter(|(operation_id, _)| !durable(app, &governance.evaluator, *operation_id))
             .collect();
         if evicted.is_empty() {
-            if !report.changed.is_empty() {
-                governance.changed();
-            }
             break (missing, report);
         }
-        // A candidate naming another evicted record is judged again without
-        // it. A reload keeps no record that is neither stored nor a
-        // candidate, and references are acyclic, so the rounds end.
         let evicted_ids: BTreeSet<RoomOperationId> = evicted
             .iter()
             .map(|(operation_id, _)| *operation_id)
@@ -948,18 +1041,25 @@ pub(super) fn admit(
                 rejected.insert(operation_id, reason);
             }
         }
-        // Nothing stored changes standing when the room loads again: only
-        // records waiting on the clock move with it, and none is stored.
-        let Some(previous) = guard.take() else {
-            return Err(ScopedRoomError::SpaceNotFound { room_id });
-        };
-        *guard = Some(reloaded(app, room_id, previous)?);
-        changed.clear();
+        let evicted_ids: Vec<RoomOperationId> = evicted_ids.into_iter().collect();
+        let removal = governance.evaluator.remove(&evicted_ids);
+        changed.extend(removal.changed);
+        let stored: Vec<GovernanceInput> = removal
+            .removed
+            .into_iter()
+            .filter(|input| stored_durably(app, &input.operation))
+            .collect();
+        if !stored.is_empty() {
+            changed.extend(governance.evaluator.insert(stored).changed);
+        }
     };
     let Some(governance) = guard.as_mut() else {
         return Err(ScopedRoomError::SpaceNotFound { room_id });
     };
-    changed.extend(report.changed.iter().copied());
+    if moved {
+        governance.changed();
+    }
+    changed.retain(|operation_id| governance.evaluator.verdict(*operation_id).is_some());
     let refused: BTreeMap<RoomOperationId, GovernanceRefusal> =
         report.refused.iter().copied().collect();
     let candidate_ids: BTreeSet<RoomOperationId> = outcomes
@@ -982,6 +1082,19 @@ pub(super) fn admit(
             },
         };
         resolved.push((operation, outcome));
+    }
+    if let Some(origin) = origin {
+        let charged = resolved
+            .iter()
+            .filter(|(operation, outcome)| {
+                matches!(outcome, GovernanceOutcome::Reject(_))
+                    && supplied.contains(&operation.unsigned.operation_id)
+            })
+            .count();
+        if charged > 0 {
+            let charged = u32::try_from(charged).unwrap_or(u32::MAX);
+            governances.charge(room_id, origin, charged, now);
+        }
     }
     let released: Vec<SignedRoomScopedOperation> = changed
         .iter()

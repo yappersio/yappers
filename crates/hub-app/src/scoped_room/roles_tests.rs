@@ -6,7 +6,11 @@
 //! S34a, the channel records every role and Admin revocation carries: what
 //! a demoted moderator did in a channel before and after, an Admin removal
 //! recorded in every channel, and a role loss its author could not see
-//! completed by a `manage_channels` holder's next send.
+//! completed by a `manage_channels` holder's next send -- and, for plan slice
+//! S38, the ownership transfer: its refusals, the new owner appointing an
+//! Admin where the old one cannot, three devices converging on the owner
+//! whatever order they admit the chain of transfers in, and a lagging
+//! moderator's kick of the new owner, which has no effect anywhere.
 //!
 //! Every test moves data between accounts with
 //! [`super::ScopedRoomUseCases::import_operations`], exactly like most of
@@ -1465,4 +1469,215 @@ fn a_manage_channels_holders_next_send_completes_a_role_loss_its_author_could_no
         channel_contents(&owner, room_id, staff),
         vec![available("after")]
     );
+}
+
+/// Whether `account` holds `transfer` with effect and `new_owner` as the
+/// Space's owner, in its governance and in its member list.
+#[track_caller]
+fn assert_owned_by(
+    account: &TestAccount,
+    room_id: RoomId,
+    transfer: RoomOperationId,
+    new_owner: AccountId,
+) {
+    let state = space_state(account, room_id);
+    assert!(state.is_effective(transfer));
+    assert_eq!(state.owner_account_id(), Some(new_owner));
+    assert!(member_of(account, room_id, new_owner).is_owner);
+}
+
+/// ADR 0055 plan slice S38: the owner hands the Space to bob. Refused before
+/// anything is signed are a transfer to the owner itself, to an account that
+/// is no member, and one by a member. The transfer seals the private channel
+/// `quiet` to bob and records the old owner's loss in every channel; bob
+/// then owns the Space on every device, reads and writes `quiet`, and
+/// appoints carol an Admin, while the old owner, a member with the default
+/// mask now, may neither appoint nor remove an Admin, transfer again, nor
+/// kick bob.
+#[test]
+fn a_transfer_hands_the_space_on_and_only_the_new_owner_appoints_admins() {
+    let owner = TestAccount::create("s38-transfer-owner");
+    let bob = TestAccount::create("s38-transfer-bob");
+    let carol = TestAccount::create("s38-transfer-carol");
+    let owner_account = owner.account_id();
+    let bob_account = bob.account_id();
+    let carol_account = carol.account_id();
+    let stranger = AccountId::from_bytes([0x5a; 32]);
+    let (room_id, general) = room_with_members(&owner, &[&bob, &carol], 1_000);
+    let quiet = channel_for(&owner, &[&carol], room_id, "quiet", 1_200);
+    let owner_rooms = owner.app.scoped_rooms();
+    let owner_device = owner.device();
+    let not_owner = ScopedRejectReason::OwnershipTransferNotOwner;
+    import_space(&owner, &carol, room_id);
+    let before = space_operation_count(&owner, room_id);
+    assert!(is_rejected(
+        owner_rooms.transfer_ownership(owner_device, room_id, owner_account, 2_000),
+        ScopedRejectReason::InvalidOwnershipTransferContext
+    ));
+    assert!(is_not_member(
+        owner_rooms.transfer_ownership(owner_device, room_id, stranger, 2_010),
+        stranger
+    ));
+    assert!(is_rejected(
+        carol
+            .app
+            .scoped_rooms()
+            .transfer_ownership(carol.device(), room_id, bob_account, 2_020),
+        not_owner
+    ));
+    assert_eq!(space_operation_count(&owner, room_id), before);
+
+    let transfer = owner_rooms
+        .transfer_ownership(owner_device, room_id, bob_account, 2_100)
+        .expect("the owner hands the Space to bob");
+    assert_owned_by(&owner, room_id, transfer, bob_account);
+    assert!(!member_of(&owner, room_id, owner_account).is_owner);
+    let owner_summary = summary_of(&owner, room_id);
+    assert!(!owner_summary.is_owner);
+    assert_eq!(owner_summary.owner_account_id, Some(bob_account));
+    assert_eq!(
+        owner_summary.permissions,
+        authoring::DEFAULT_MEMBER_PERMISSIONS
+    );
+    let owner_state = space_state(&owner, room_id);
+    for channel_id in [general, quiet] {
+        assert!(
+            owner_state
+                .revocation_record(transfer, channel_id, owner_account)
+                .is_some(),
+            "the old owner records its own loss in every channel"
+        );
+        assert!(unrecorded_losses(&owner, room_id, channel_id).is_empty());
+    }
+
+    import_space(&owner, &bob, room_id);
+    import_scope(
+        &owner,
+        &bob,
+        room_id,
+        authoring::channel_scope(room_id, quiet),
+    );
+    assert_owned_by(&bob, room_id, transfer, bob_account);
+    let bob_summary = summary_of(&bob, room_id);
+    assert!(bob_summary.is_owner);
+    assert_eq!(bob_summary.permissions, RoomPermissions::ALL_ASSIGNABLE);
+    send(&bob, room_id, quiet, "the new owner reads quiet", 3_000);
+    assert_eq!(
+        channel_contents(&bob, room_id, quiet),
+        vec![available("the new owner reads quiet")]
+    );
+
+    import_space(&owner, &carol, room_id);
+    bob.app
+        .scoped_rooms()
+        .appoint_admin(bob.device(), room_id, carol_account, 3_100)
+        .expect("the new owner appoints carol");
+    import_space(&bob, &owner, room_id);
+    assert!(member_of(&owner, room_id, carol_account).is_admin);
+    let before = space_operation_count(&owner, room_id);
+    let owner_only = ScopedRejectReason::AdminPermissionDenied;
+    assert!(is_rejected(
+        owner_rooms.appoint_admin(owner_device, room_id, carol_account, 3_200),
+        owner_only
+    ));
+    assert!(is_rejected(
+        owner_rooms.remove_admin(owner_device, room_id, carol_account, 3_210),
+        owner_only
+    ));
+    assert!(is_rejected(
+        owner_rooms.transfer_ownership(owner_device, room_id, carol_account, 3_220),
+        not_owner
+    ));
+    assert!(is_rejected(
+        owner_rooms.kick_member(owner_device, room_id, bob_account, 3_230),
+        ScopedRejectReason::OwnerCannotBeDenied
+    ));
+    assert_eq!(space_operation_count(&owner, room_id), before);
+}
+
+/// ADR 0055 plan slice S38: the Space goes from its owner to bob and on to
+/// carol. carol's device admits bob's whole Space scope in reverse order,
+/// the owner's bob's scope as it stands: every device ends with both
+/// transfers in effect and carol owning the Space.
+#[test]
+fn every_device_converges_on_the_owner_a_chain_of_transfers_ends_with() {
+    let owner = TestAccount::create("s38-converge-owner");
+    let bob = TestAccount::create("s38-converge-bob");
+    let carol = TestAccount::create("s38-converge-carol");
+    let owner_account = owner.account_id();
+    let bob_account = bob.account_id();
+    let carol_account = carol.account_id();
+    let (room_id, _) = room_with_members(&owner, &[&bob, &carol], 1_000);
+    let first = owner
+        .app
+        .scoped_rooms()
+        .transfer_ownership(owner.device(), room_id, bob_account, 2_000)
+        .expect("the owner hands the Space to bob");
+    import_space(&owner, &bob, room_id);
+    let second = bob
+        .app
+        .scoped_rooms()
+        .transfer_ownership(bob.device(), room_id, carol_account, 2_100)
+        .expect("bob hands the Space to carol");
+
+    let mut operations =
+        authoring::fetch_scope_operations(bob.app.store(), authoring::space_scope(room_id))
+            .expect("read bob's Space scope");
+    operations.reverse();
+    let report = carol
+        .app
+        .scoped_rooms()
+        .import_operations(room_id, operations, Vec::new())
+        .expect("carol imports bob's Space scope");
+    assert!(report.rejected.is_empty(), "{report:?}");
+    import_space(&bob, &owner, room_id);
+    for account in [&owner, &bob, &carol] {
+        assert_owned_by(account, room_id, first, carol_account);
+        assert_owned_by(account, room_id, second, carol_account);
+        for former in [owner_account, bob_account] {
+            assert!(!member_of(account, room_id, former).is_owner);
+        }
+    }
+}
+
+/// ADR 0055 plan slice S38, end to end: carol, a moderator whose role gives
+/// it `kick`, has not seen the owner hand the Space to bob and kicks bob.
+/// Her own device takes the kick at first; once the devices exchange their
+/// Space scopes, every one of them holds it without effect -- it meets the
+/// new owner -- and bob stays a member and the owner.
+#[test]
+fn a_lagging_moderators_kick_of_the_new_owner_has_no_effect() {
+    let owner = TestAccount::create("s38-lagging-owner");
+    let bob = TestAccount::create("s38-lagging-bob");
+    let carol = TestAccount::create("s38-lagging-carol");
+    let bob_account = bob.account_id();
+    let (room_id, _) = room_with_members(&owner, &[&bob, &carol], 1_000);
+    make_moderator(&owner, &carol, room_id, 1_300);
+    let bob_membership = space_state(&owner, room_id)
+        .membership(bob_account)
+        .expect("bob is a member");
+    let transfer = owner
+        .app
+        .scoped_rooms()
+        .transfer_ownership(owner.device(), room_id, bob_account, 2_000)
+        .expect("the owner hands the Space to bob");
+    let kick = carol
+        .app
+        .scoped_rooms()
+        .kick_member(carol.device(), room_id, bob_account, 2_100)
+        .expect("carol, not having seen the transfer, kicks bob");
+    assert!(space_state(&carol, room_id).is_effective(kick));
+
+    import_space(&carol, &owner, room_id);
+    import_space(&owner, &carol, room_id);
+    import_space(&owner, &bob, room_id);
+    for account in [&owner, &bob, &carol] {
+        let state = space_state(account, room_id);
+        assert_eq!(
+            state.ineffective_reason(kick),
+            Some(ScopedRejectReason::OwnerCannotBeDenied)
+        );
+        assert_eq!(state.membership(bob_account), Some(bob_membership));
+        assert_owned_by(account, room_id, transfer, bob_account);
+    }
 }
