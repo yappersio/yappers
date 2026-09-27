@@ -1,0 +1,192 @@
+import { RotateCcw, X } from "lucide-react";
+import { useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent } from "react";
+
+import type { ScopedMessage } from "../../bridge/scopedMessageDto";
+import { scopedPinnedMessages } from "../../bridge/scopedMessagesBridge";
+import { commandErrorCode } from "../../bridge/scopedValidation";
+import { useI18n } from "../../i18n/I18nProvider";
+import { HubButton, HubIconButton } from "../../shared/ui/primitive/HubButton";
+import { HubEmptyState } from "../../shared/ui/primitive/HubEmptyState";
+import { HubSkeleton, HubSkeletonGroup } from "../../shared/ui/primitive/HubSkeleton";
+
+import { useDelayed } from "./ScopedChannelView";
+import { ScopedSearchResultRow, scopedMatchExcerpt } from "./ScopedSearchResultRow";
+import type { ScopedJumpOutcome } from "./scopedSearchJump";
+import { scopedAuthor, scopedExcerpt, scopedTimeFormat, type ScopedAuthorNaming } from "./scopedTimelineAdapter";
+
+const SKELETON_DELAY_MS = 150;
+const SKELETON_ROWS = 4;
+
+type PinnedState =
+  | { status: "loading" }
+  | { status: "ready"; messages: ScopedMessage[] }
+  | { status: "error"; errorCode: string };
+
+type JumpState = {
+  messageId: string;
+  busy: boolean;
+  outcome: Extract<ScopedJumpOutcome, "notLoaded" | "missing" | "failed"> | null;
+};
+
+export interface ScopedPinnedPanelProps {
+  spaceId: string;
+  channelId: string;
+  channelName: string;
+  /** The channel summary's pinned count: a change refetches the list. */
+  pinnedCount: number;
+  naming: ScopedAuthorNaming;
+  onClose(): void;
+  /** Jumps the timeline to a pinned message; resolves with the attempt's outcome. */
+  onJump(messageId: string): Promise<ScopedJumpOutcome>;
+}
+
+/**
+ * A channel's pinned messages in the context column (ADR 0055 plan slice
+ * S42d, owner decision 76), opened from the channel header's Pinned button:
+ * the newest 50 pins, newest first, as `scoped_pinned_messages` reads them.
+ * Each row is the search result's (author, time, the start of the text) and
+ * jumps the timeline to its message; arrow keys move between rows. It
+ * shares the search panel's anatomy (`space-search`, `data-panel="pins"`),
+ * so every look draws it as its own results panel. States: row skeletons
+ * after 150 ms, an error with Retry, the empty list. The list is read again
+ * whenever the channel's pinned count changes.
+ */
+export function ScopedPinnedPanel({
+  spaceId,
+  channelId,
+  channelName,
+  pinnedCount,
+  naming,
+  onClose,
+  onJump,
+}: ScopedPinnedPanelProps) {
+  const { localeTag, messages } = useI18n();
+  const text = messages.scopedSpaces;
+  const [state, setState] = useState<PinnedState>({ status: "loading" });
+  const [attempt, setAttempt] = useState(0);
+  const [jump, setJump] = useState<JumpState | null>(null);
+  const jumpGeneration = useRef(0);
+  const rows = useRef<(HTMLButtonElement | null)[]>([]);
+  const timeFormat = useMemo(() => scopedTimeFormat(localeTag), [localeTag]);
+  const skeletons = useDelayed(state.status === "loading", SKELETON_DELAY_MS);
+
+  useEffect(() => {
+    let live = true;
+    void scopedPinnedMessages(spaceId, channelId).then(
+      (response) => {
+        if (live) setState({ status: "ready", messages: response.messages });
+      },
+      (error: unknown) => {
+        if (live) setState({ status: "error", errorCode: commandErrorCode(error) });
+      },
+    );
+    return () => {
+      live = false;
+    };
+  }, [attempt, channelId, pinnedCount, spaceId]);
+
+  const runJump = useCallback(
+    async (messageId: string) => {
+      jumpGeneration.current += 1;
+      const mine = jumpGeneration.current;
+      setJump({ messageId, busy: true, outcome: null });
+      const outcome = await onJump(messageId);
+      if (mine !== jumpGeneration.current) return;
+      setJump({
+        messageId,
+        busy: false,
+        outcome: outcome === "notLoaded" || outcome === "missing" || outcome === "failed" ? outcome : null,
+      });
+    },
+    [onJump],
+  );
+
+  function moveFocus(index: number, count: number, event: KeyboardEvent<HTMLButtonElement>) {
+    let next: number | null = null;
+    if (event.key === "ArrowDown") next = Math.min(count - 1, index + 1);
+    else if (event.key === "ArrowUp") next = Math.max(0, index - 1);
+    else if (event.key === "Home") next = 0;
+    else if (event.key === "End") next = count - 1;
+    if (next === null) return;
+    event.preventDefault();
+    rows.current[next]?.focus();
+  }
+
+  const titleId = `space-pins-title-${channelId}`;
+  return (
+    <section data-scope="space-search" data-part="root" data-panel="pins" aria-labelledby={titleId}>
+      <header data-scope="space-search" data-part="header">
+        <h2 id={titleId} data-scope="space-search" data-part="title" data-type="panel-title">
+          {text.pinnedPanelTitle(channelName)}
+        </h2>
+        <HubIconButton label={text.pinnedClose} size="sm" icon={<X aria-hidden="true" />} onClick={onClose} />
+      </header>
+
+      <div data-scope="space-search" data-part="body" aria-busy={state.status === "loading" || undefined}>
+        {state.status === "loading" && skeletons && (
+          <HubSkeletonGroup label={text.pinnedLoading}>
+            {Array.from({ length: SKELETON_ROWS }, (_, index) => (
+              <span key={index} data-scope="space-search" data-part="skeleton-row">
+                <HubSkeleton width="short" />
+                <HubSkeleton width="long" />
+              </span>
+            ))}
+          </HubSkeletonGroup>
+        )}
+
+        {state.status === "error" && (
+          <HubEmptyState
+            kind="error"
+            size="panel"
+            title={text.pinnedErrorTitle}
+            description={text.errorMessage(state.errorCode)}
+            actions={
+              <HubButton
+                variant="secondary"
+                size="sm"
+                icon={<RotateCcw aria-hidden="true" size={16} />}
+                onClick={() => {
+                  setState({ status: "loading" });
+                  setAttempt((count) => count + 1);
+                }}
+              >
+                {text.retry}
+              </HubButton>
+            }
+          />
+        )}
+
+        {state.status === "ready" && state.messages.length === 0 && (
+          <HubEmptyState kind="no-results" size="panel" description={text.pinnedEmpty} />
+        )}
+
+        {state.status === "ready" && state.messages.length > 0 && (
+          <ul data-scope="space-search" data-part="list" aria-label={text.pinnedListLabel(channelName)}>
+            {state.messages.map((message, index, all) => {
+              const current = jump?.messageId === message.messageId ? jump : null;
+              return (
+                <ScopedSearchResultRow
+                  key={message.messageId}
+                  ref={(element) => {
+                    rows.current[index] = element;
+                  }}
+                  author={scopedAuthor(message.authorAccountId, naming).name}
+                  time={{
+                    label: timeFormat.format(message.createdAtMs),
+                    dateTime: new Date(message.createdAtMs).toISOString(),
+                  }}
+                  excerpt={scopedMatchExcerpt(scopedExcerpt(message), "")}
+                  busy={current?.busy ?? false}
+                  outcome={current?.outcome ?? null}
+                  onActivate={() => void runJump(message.messageId)}
+                  onKeepLoading={() => void runJump(message.messageId)}
+                  onKeyDown={(event) => moveFocus(index, all.length, event)}
+                />
+              );
+            })}
+          </ul>
+        )}
+      </div>
+    </section>
+  );
+}

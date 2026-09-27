@@ -2,7 +2,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import type { ScopedMemberPresence, ScopedSpacePresence } from "../../bridge/scopedPresenceBridge";
 import type { AppInvalidatedEvent } from "../../bridge/stateEvents";
-import { spaceHeaderFacts, watchSpacePresence } from "./spacePresence";
+import { spaceHeaderFacts, watchSpacePresence, withLocalPresence } from "./spacePresence";
 
 const bridge = vi.hoisted(() => ({
   presence: vi.fn<(spaceId: string) => Promise<ScopedSpacePresence>>(),
@@ -62,6 +62,43 @@ describe("Space header facts", () => {
       online: 4,
       peers: { direct: 1, relayed: 1, unknown: 1 },
     });
+  });
+});
+
+describe("the local account's own presence", () => {
+  it("counts a lone member online once this device's network runs, with no peer session", () => {
+    const alone: ScopedSpacePresence = { members: [member("me", false, null)], sharing: true };
+    expect(spaceHeaderFacts(null, 1, withLocalPresence(alone, "me", false)).online).toBe(0);
+    expect(spaceHeaderFacts(null, 1, withLocalPresence(alone, "me", true))).toEqual({
+      syncing: null,
+      members: 1,
+      online: 1,
+      peers: { direct: 0, relayed: 0, unknown: 0 },
+    });
+  });
+
+  it("never counts the reader who hides its status, and never twice", () => {
+    const hidden: ScopedSpacePresence = { members: [member("me", true, null)], sharing: false };
+    expect(withLocalPresence(hidden, "me", true)?.members).toEqual([
+      { accountId: "me", online: false, lastSeenMs: null, link: null },
+    ]);
+    const shared: ScopedSpacePresence = {
+      members: [member("me", true, "direct"), member("b", true, null)],
+      sharing: true,
+    };
+    expect(spaceHeaderFacts(null, 2, withLocalPresence(shared, "me", true))).toMatchObject({
+      online: 2,
+      peers: { direct: 0, relayed: 0, unknown: 0 },
+    });
+  });
+
+  it("adds the reader's row when presence left it out, and keeps nothing before the first answer", () => {
+    const others: ScopedSpacePresence = { members: [member("b", true, null)], sharing: true };
+    expect(withLocalPresence(others, "me", true)?.members.map((row) => [row.accountId, row.online])).toEqual([
+      ["b", true],
+      ["me", true],
+    ]);
+    expect(withLocalPresence(null, "me", true)).toBeNull();
   });
 });
 

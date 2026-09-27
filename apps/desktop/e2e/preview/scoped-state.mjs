@@ -18,19 +18,9 @@ import {
   spaceId,
 } from "./ids.mjs";
 
-// `add_reactions` (backend-dto-contract.md: "on by default") is not in this
-// list: every one of these names is serialized straight into a Space
-// summary's or a role's `permissions` array, which today's frozen
-// `parseScopedPermissionList` (scopedValidation.ts) validates against its
-// own closed, not-yet-updated enum -- an unknown name throws, same as an
-// unknown key (scoped-state.mjs's own note on `spaceSummary`). Since
-// `add_reactions` has no revocation UI yet either, `scoped_set_reaction`
-// (scoped-messages.mjs) just treats it as unconditional for any member who
-// can read the channel, rather than threading a not-yet-real permission
-// through the shared, serialized set.
-
 /** Every assignable permission, ascending (`SCOPED_PERMISSIONS` in `scopedValidation.ts`). */
 export const ALL_PERMISSIONS = [
+  "add_reactions",
   "ban",
   "delete_others_messages",
   "invite",

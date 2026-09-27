@@ -232,6 +232,10 @@ export const PREPARE_LIMIT_MS = 1_500;
 export const OS_FLIP_INPUT_EVENTS = ["pointerdown", "pointermove", "keydown", "wheel"] as const;
 /** A Windows flip that changes the experience waits for this much input silence. */
 export const OS_FLIP_IDLE_MS = 10_000;
+/** A reported Windows mode applies only once it has held this long (a bounce never lands). */
+export const OS_FLIP_SETTLE_MS = 10_000;
+/** An automatic flip is never undone by the next one sooner than this. */
+export const OS_FLIP_MIN_DWELL_MS = 15 * 60_000;
 /** Palette commands start after the palette's exit. */
 export const PALETTE_EXIT_MS = 140;
 
@@ -344,20 +348,35 @@ export interface OsFlipContext {
   changesExperience: boolean;
   now: number;
   lastInputAt: number;
+  /** When Windows last reported the mode this flip goes to. */
+  reportedAt: number;
+  /** The last automatic flip, and whether this one would undo it; null before the first. */
+  lastFlip: { at: number; reverts: boolean } | null;
 }
 
 export type OsFlipDecision =
   | { kind: "instant" }
   | { kind: "switch" }
   | { kind: "waitForGates" }
-  | { kind: "waitForIdle"; ms: number };
+  | { kind: "waitForIdle"; ms: number }
+  | { kind: "hold"; ms: number };
 
 /**
- * A Windows light or dark change under an `auto` selection (rule 6): at once
- * while hidden; otherwise after modals close and transitions settle, and,
- * when the experience changes, after 10 s without pointer or keyboard input.
+ * A Windows light or dark change under an `auto` selection (rule 6), with
+ * hysteresis: the reported mode applies only once it has held for 10 s, and
+ * an automatic flip is undone no sooner than 15 min after it, so a mode that
+ * flaps never flips the look back and forth. Then: at once while hidden;
+ * otherwise after modals close and transitions settle, and, when the
+ * experience changes, after 10 s without pointer or keyboard input.
  */
 export function decideOsFlip(context: OsFlipContext): OsFlipDecision {
+  const settle = context.reportedAt + OS_FLIP_SETTLE_MS - context.now;
+  const dwell =
+    context.lastFlip !== null && context.lastFlip.reverts
+      ? context.lastFlip.at + OS_FLIP_MIN_DWELL_MS - context.now
+      : 0;
+  const hold = Math.max(settle, dwell);
+  if (hold > 0) return { kind: "hold", ms: hold };
   if (context.hidden) return { kind: "instant" };
   if (context.modalOpen || context.transitionRunning) return { kind: "waitForGates" };
   if (context.changesExperience) {

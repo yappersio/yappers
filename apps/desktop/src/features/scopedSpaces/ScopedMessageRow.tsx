@@ -1,5 +1,5 @@
-import { Copy, Pencil, Trash2 } from "lucide-react";
-import { useCallback, useState, type KeyboardEvent, type MouseEvent, type ReactNode } from "react";
+import { Copy, Pencil, Pin, PinOff, SmilePlus, Trash2 } from "lucide-react";
+import { useCallback, useRef, useState, type KeyboardEvent, type MouseEvent, type ReactNode } from "react";
 
 import type { ScopedMessage } from "../../bridge/scopedMessageDto";
 import { useI18n } from "../../i18n/I18nProvider";
@@ -14,10 +14,13 @@ import { announceMessage } from "../../shared/ui/primitive/liveAnnouncer";
 import type { HubMenuEntry } from "../../shared/ui/primitive/menuModel";
 
 import { ScopedMessageAttachmentView } from "./ScopedMessageAttachmentView";
+import { ScopedReactionBar } from "./ScopedReactionBar";
+import { ScopedReactionPicker } from "./ScopedReactionPicker";
+import { setScopedPinAction, setScopedReactionAction } from "./scopedReactionActions";
 import { deleteScopedMessageAction } from "./scopedSpaceActions";
 import { scopedChannelMessagesKey } from "./scopedSpaceQueryRuntime";
 import { scopedSpaceQueryStore } from "./scopedSpaceQueryStore";
-import { scopedDeliveryTick, scopedMessageMutable } from "./scopedTimelineAdapter";
+import { scopedDeliveryTick, scopedMessageMutable, type ScopedAuthorNaming } from "./scopedTimelineAdapter";
 
 export interface ScopedMessageRowProps {
   spaceId: string;
@@ -29,8 +32,12 @@ export interface ScopedMessageRowProps {
   time: { label: string; dateTime: string };
   editing: boolean;
   highlighted: boolean;
-  /** The reader holds `delete_others_messages`: Delete on other people's messages too. */
+  /** The reader holds `delete_others_messages`: Delete on other people's messages too, Pin and Unpin. */
   canDeleteOthers: boolean;
+  /** The reader holds `add_reactions`: the chips toggle and the picker shows. */
+  canReact: boolean;
+  /** How the reactors tooltip names people (the timeline's naming rule). */
+  naming: ScopedAuthorNaming;
   /** Opens the composer's edit strip for this message; null where editing is not offered (search results). */
   onEdit: ((message: ScopedMessage) => void) | null;
   /** The delivery tick's place: its own column (default) or after the text. */
@@ -43,7 +50,12 @@ export interface ScopedMessageRowProps {
  * double tick on the reader's own messages (never a claim of reading). The
  * hover and focus toolbar and the context menu hold the actions: Edit and
  * Delete on the reader's own messages, Delete on anyone's for a holder of
- * `delete_others_messages`, Copy text on every message with text.
+ * `delete_others_messages`, Copy text on every message with text; Add
+ * reaction (the picker) for a holder of `add_reactions`, and Pin or Unpin
+ * for a holder of `delete_others_messages` (the protocol's pin permission).
+ * A pinned message says so above its body; its reactions show as chips
+ * under it (`ScopedReactionBar`), toggled at once and rolled back when the
+ * backend refuses.
  *
  * Delete asks first ("... as their devices receive the deletion", the honest
  * scope of a peer-to-peer tombstone); Shift+click skips the question (D8).
@@ -60,6 +72,8 @@ export function ScopedMessageRow({
   editing,
   highlighted,
   canDeleteOthers,
+  canReact,
+  naming,
   onEdit,
   metaPlacement = "end",
 }: ScopedMessageRowProps) {
@@ -72,6 +86,57 @@ export function ScopedMessageRow({
   const deletable = message.content.kind !== "deleted" && (own || canDeleteOthers);
   const copyable =
     message.content.kind === "available" && message.content.text !== null && message.content.text.trim().length > 0;
+  const live = message.content.kind !== "deleted";
+  const reactable = canReact && live;
+  const pinnable = canDeleteOthers && live;
+  // A picker the toolbar or the bar opened keeps the toolbar shown; the row, for the menu's Add reaction.
+  const [pickerOpen, setPickerOpen] = useState(false);
+  const rowRef = useRef<HTMLElement | null>(null);
+  const { messageId } = message;
+
+  const toggleReaction = useCallback(
+    async function attempt(emoji: string, present: boolean): Promise<void> {
+      const result = await setScopedReactionAction(
+        scopedSpaceQueryStore,
+        spaceId,
+        channelId,
+        messageId,
+        emoji,
+        present,
+      );
+      if (result.ok) return;
+      toast.show({
+        tone: "danger",
+        title: text.reactionFailed,
+        description: text.errorMessage(result.errorCode),
+        dedupeKey: `scoped-reaction:${messageId}`,
+        action: { label: text.retry, onAction: () => void attempt(emoji, present) },
+      });
+    },
+    [channelId, messageId, spaceId, text],
+  );
+
+  const setPinned = useCallback(
+    async function attempt(pinned: boolean): Promise<void> {
+      const result = await setScopedPinAction(scopedSpaceQueryStore, spaceId, channelId, messageId, pinned);
+      if (result.ok) return;
+      toast.show({
+        tone: "danger",
+        title: pinned ? text.pinFailed : text.unpinFailed,
+        description: text.errorMessage(result.errorCode),
+        dedupeKey: `scoped-pin:${messageId}`,
+        action: { label: text.retry, onAction: () => void attempt(pinned) },
+      });
+    },
+    [channelId, messageId, spaceId, text],
+  );
+
+  // The menu's Add reaction opens the toolbar's picker once the menu has closed and returned focus.
+  const openPickerFromMenu = useCallback(() => {
+    window.requestAnimationFrame(() => {
+      rowRef.current?.querySelector<HTMLButtonElement>('[data-action="react"]')?.click();
+    });
+  }, []);
 
   const runDelete = useCallback(
     async function attempt(): Promise<void> {
@@ -131,6 +196,18 @@ export function ScopedMessageRow({
   }, [message.content, text]);
 
   const toolbarItems: HubToolbarItem[] = [];
+  if (reactable) {
+    toolbarItems.push({
+      id: "react",
+      content: (
+        <ScopedReactionPicker
+          place="toolbar"
+          onPick={(emoji) => void toggleReaction(emoji, true)}
+          onOpenChange={setPickerOpen}
+        />
+      ),
+    });
+  }
   if (mutable && onEdit !== null) {
     toolbarItems.push({
       id: "edit",
@@ -140,6 +217,19 @@ export function ScopedMessageRow({
           size="sm"
           icon={<Pencil aria-hidden="true" />}
           onClick={() => onEdit(message)}
+        />
+      ),
+    });
+  }
+  if (pinnable) {
+    toolbarItems.push({
+      id: "pin",
+      content: (
+        <HubIconButton
+          label={message.pinned ? text.unpinMessage : text.pinMessage}
+          size="sm"
+          icon={message.pinned ? <PinOff aria-hidden="true" /> : <Pin aria-hidden="true" />}
+          onClick={() => void setPinned(!message.pinned)}
         />
       ),
     });
@@ -160,6 +250,14 @@ export function ScopedMessageRow({
   }
 
   const menuItems: HubMenuEntry[] = [];
+  if (reactable) {
+    menuItems.push({
+      id: "react",
+      label: text.addReaction,
+      icon: <SmilePlus aria-hidden="true" />,
+      onSelect: openPickerFromMenu,
+    });
+  }
   if (mutable && onEdit !== null) {
     menuItems.push({
       id: "edit",
@@ -170,6 +268,14 @@ export function ScopedMessageRow({
   }
   if (copyable) {
     menuItems.push({ id: "copy", label: text.copyText, icon: <Copy aria-hidden="true" />, onSelect: copyText });
+  }
+  if (pinnable) {
+    menuItems.push({
+      id: "pin",
+      label: message.pinned ? text.unpinMessage : text.pinMessage,
+      icon: message.pinned ? <PinOff aria-hidden="true" /> : <Pin aria-hidden="true" />,
+      onSelect: () => void setPinned(!message.pinned),
+    });
   }
   if (deletable) {
     if (menuItems.length > 0) menuItems.push({ kind: "separator", id: "danger" });
@@ -196,6 +302,7 @@ export function ScopedMessageRow({
   function openMenuFromPointer(event: MouseEvent<HTMLElement>) {
     if (menuItems.length === 0 || hasTextSelection()) return;
     event.preventDefault();
+    rowRef.current = event.currentTarget;
     event.currentTarget.focus({ preventScroll: true });
     setMenu({ position: { x: event.clientX, y: event.clientY }, anchor: null });
   }
@@ -205,6 +312,7 @@ export function ScopedMessageRow({
     if (event.key !== "ContextMenu" && !(event.shiftKey && event.key === "F10")) return;
     if (event.target !== event.currentTarget) return;
     event.preventDefault();
+    rowRef.current = event.currentTarget;
     const rect = event.currentTarget.getBoundingClientRect();
     setMenu({ position: { x: rect.left, y: rect.bottom }, anchor: event.currentTarget });
   }
@@ -237,6 +345,26 @@ export function ScopedMessageRow({
         metaPlacement={metaPlacement}
         toolbar={
           toolbarItems.length === 0 ? undefined : <HubToolbar items={toolbarItems} label={text.messageActions} />
+        }
+        actionsOpen={pickerOpen}
+        marker={
+          message.pinned && live ? (
+            <>
+              <Pin aria-hidden="true" size={12} data-scope="message-row" data-part="marker-icon" />
+              {text.pinnedMarker}
+            </>
+          ) : undefined
+        }
+        reactions={
+          live ? (
+            <ScopedReactionBar
+              target={{ spaceId, channelId, messageId }}
+              reactions={message.reactions}
+              naming={naming}
+              onToggle={reactable ? (emoji, present) => void toggleReaction(emoji, present) : null}
+              onPickerOpenChange={setPickerOpen}
+            />
+          ) : undefined
         }
         aria-haspopup={menuItems.length === 0 ? undefined : "menu"}
         onContextMenu={openMenuFromPointer}

@@ -253,14 +253,14 @@ describe("Relay Space peek", () => {
 describe("Relay channel origin", () => {
   const props = { channel: { id: "c1", name: "genel" }, space: { id: "tokyo", name: "Tokyo Crew" }, place: defaultSpacePlace("tokyo") };
 
-  it("welcomes to the channel with its name in its own language", () => {
+  it("welcomes to the channel with its name in the document's language (user text never forces English)", () => {
     const en = parseMarkup(render(<ChannelStart {...props} />));
     const title = findAll(en, { "data-scope": "channel-start", "data-part": "title" })[0];
     expect(textContent(title)).toBe("Welcome to #genel");
     const tr = parseMarkup(render(<ChannelStart {...props} />, "tr"));
     const trTitle = findAll(tr, { "data-scope": "channel-start", "data-part": "title" })[0];
     expect(textContent(trTitle)).toBe("#genel kanal\u0131na ho\u015f geldin");
-    expect(trTitle.children.some((child) => child.attrs.lang !== undefined)).toBe(true);
+    expect(trTitle.children.every((child) => child.attrs.lang === undefined)).toBe(true);
     const facts = findAll(en, { "data-scope": "channel-start", "data-part": "facts" })[0];
     expect(textContent(facts)).toBe("E2EEEnd-to-end encrypted. // History lives on members' devices");
   });

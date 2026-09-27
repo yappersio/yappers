@@ -192,6 +192,9 @@ export function AppearanceProvider({ children }: { children: ReactNode }) {
       cleanups.push(() => window.removeEventListener(type, onInput, { capture: true }));
     }
     let pendingDark: boolean | null = null;
+    // When Windows reported `pendingDark`, and the last automatic flip (the mode it left).
+    let reportedAt = 0;
+    let lastFlip: { at: number; fromDark: boolean } | null = null;
     let waitCleanup: (() => void) | null = null;
     const clearWait = () => {
       waitCleanup?.();
@@ -215,11 +218,14 @@ export function AppearanceProvider({ children }: { children: ReactNode }) {
         changesExperience: target.experience !== applied.experience,
         now: performance.now(),
         lastInputAt,
+        reportedAt,
+        lastFlip: lastFlip === null ? null : { at: lastFlip.at, reverts: pendingDark === lastFlip.fromDark },
       });
       switch (decision.kind) {
         case "instant":
         case "switch":
           // Hidden: the switch applies without a transition by itself.
+          lastFlip = { at: performance.now(), fromDark: getAppearanceEnv().prefersDark };
           pendingDark = null;
           void switchForEnvironment(env);
           return;
@@ -235,7 +241,8 @@ export function AppearanceProvider({ children }: { children: ReactNode }) {
           };
           return;
         }
-        case "waitForIdle": {
+        case "waitForIdle":
+        case "hold": {
           const timer = window.setTimeout(handleFlip, decision.ms);
           const onVisibility = () => handleFlip();
           document.addEventListener("visibilitychange", onVisibility);
@@ -249,6 +256,7 @@ export function AppearanceProvider({ children }: { children: ReactNode }) {
     };
     media(MEDIA_QUERIES.dark, () => {
       pendingDark = window.matchMedia(MEDIA_QUERIES.dark).matches;
+      reportedAt = performance.now();
       handleFlip();
     });
     cleanups.push(clearWait);

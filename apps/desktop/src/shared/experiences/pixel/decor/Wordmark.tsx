@@ -20,7 +20,7 @@ export function Wordmark({ size }: { size: "sm" | "md" | "lg" }) {
       <span data-scope="wordmark" data-part="sign" aria-hidden="true">
         {messages.shell.routes.home}
       </span>
-      <HubVisuallyHidden>{messages.common.appName}</HubVisuallyHidden>
+      <HubVisuallyHidden lang="en">{messages.common.appName}</HubVisuallyHidden>
     </span>
   );
 }

@@ -17,7 +17,7 @@ export function Wordmark({ size }: { size: "sm" | "md" | "lg" }) {
   return (
     <span data-scope="wordmark" data-part="root" data-size={size}>
       <House size={GLYPH_PX[size]} aria-hidden="true" data-scope="wordmark" data-part="glyph" />
-      <HubVisuallyHidden>{messages.common.appName}</HubVisuallyHidden>
+      <HubVisuallyHidden lang="en">{messages.common.appName}</HubVisuallyHidden>
     </span>
   );
 }

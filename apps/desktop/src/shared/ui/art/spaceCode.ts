@@ -22,7 +22,7 @@
 // while the name is unchanged, and gives only new or renamed Spaces the first
 // free candidate, in the order of `fnv1a32(spaceId)` (never switcher order).
 
-import { userTextLang } from "../../theme/userTextLang";
+import { userTextLocale } from "../../theme/userTextLang";
 import { fnv1a32, mulberry32 } from "./seed";
 
 export const SPACE_CODE_LENGTH = 3;
@@ -78,7 +78,7 @@ function codeLetters(first: string[], rest: string[], lang: string, length: numb
 /** The code of one name before collisions; "" when the name has no letters. */
 export function baseSpaceCode(
   name: string,
-  lang: string = userTextLang(name),
+  lang: string = userTextLocale(name),
   length: SpaceCodeLength = SPACE_CODE_LENGTH,
 ): string {
   const found = words(name, lang);
@@ -268,7 +268,7 @@ export function spaceCodes(
   }
   fresh.sort((a, b) => fnv1a32(a.id) - fnv1a32(b.id) || (a.id < b.id ? -1 : 1));
   for (const space of fresh) {
-    const code = spaceCode(space.name, userTextLang(space.name), taken, { id: space.id, length });
+    const code = spaceCode(space.name, userTextLocale(space.name), taken, { id: space.id, length });
     taken.add(code);
     codes.set(space.id, code);
   }

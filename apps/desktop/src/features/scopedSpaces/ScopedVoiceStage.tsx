@@ -521,7 +521,7 @@ function VoiceNowSpeaking({
  * The voice stage (design-system 10.3, D9): the voice channel's own screen in
  * the stage, opened by joining and at the channel's route. Reads the stores
  * and hands `ScopedVoiceStageView` what it shows. `onInvite` opens the
- * members panel at its invite section, `null` hides it. Memoized: it renders
+ * Space's invite flow, `null` hides it. Memoized: it renders
  * again only when its props change, so the route passes a stable `onInvite`.
  */
 export const ScopedVoiceStage = memo(function ScopedVoiceStage({

@@ -33,15 +33,22 @@ import {
   assertScopedId,
   exactKeys,
   parseScopedOperationResponse,
+  parseScopedOperationsResponse,
   parseScopedPermissionList,
   record,
   SCOPED_PERMISSIONS,
   U32_MAX,
   type ScopedOperationResponse,
+  type ScopedOperationsResponse,
   type ScopedPermission,
 } from "./scopedValidation";
 
-export { SCOPED_PERMISSIONS, type ScopedOperationResponse, type ScopedPermission };
+export {
+  SCOPED_PERMISSIONS,
+  type ScopedOperationResponse,
+  type ScopedOperationsResponse,
+  type ScopedPermission,
+};
 
 /** `ROOM_CHANNEL_NAME_BYTES` (`crates/hub-core/src/room_channel.rs`): a role name is bounded like a channel name (ADR 0055 owner decision 30). */
 export const SCOPED_ROLE_NAME_MAX_BYTES = 100;
@@ -63,11 +70,6 @@ export interface ScopedSpaceRolesResponse {
 
 export interface ScopedDefineRoleResponse {
   roleId: string;
-}
-
-/** An unassignment's or an Admin removal's own operation ids: one per assignment or appointment of the subject it ended, in the order they were authored, so never empty. */
-export interface ScopedOperationsResponse {
-  operationIds: string[];
 }
 
 /**
@@ -129,21 +131,6 @@ function parseScopedDefineRoleResponse(value: unknown): ScopedDefineRoleResponse
   exactKeys(response, ["roleId"], "Scoped define role response");
   assertScopedId(response.roleId, "roleId");
   return { roleId: response.roleId };
-}
-
-function parseScopedOperationsResponse(value: unknown): ScopedOperationsResponse {
-  const response = record(value, "Scoped operations response");
-  exactKeys(response, ["operationIds"], "Scoped operations response");
-  const operationIds = array(response.operationIds, "Scoped operations response operationIds").map(
-    (operationId) => {
-      assertScopedId(operationId, "operationId");
-      return operationId;
-    },
-  );
-  if (operationIds.length === 0) {
-    throw new Error("Scoped operations response operationIds is invalid");
-  }
-  return { operationIds };
 }
 
 export async function scopedSpaceRoles(spaceId: string): Promise<ScopedSpaceRolesResponse> {

@@ -13,7 +13,7 @@ export function Wordmark({ size }: { size: "sm" | "md" | "lg" }) {
       <svg data-scope="wordmark" data-part="mark" viewBox="0 0 24 24" aria-hidden="true" focusable="false">
         <path d="M1 3h6l4.6 9L7 21H1l4.6-9z M23 3h-6l-4.6 9 4.6 9h6l-4.6-9z" />
       </svg>
-      <span data-scope="wordmark" data-part="name" data-type="brand">
+      <span data-scope="wordmark" data-part="name" data-type="brand" lang="en">
         {messages.common.appName}
       </span>
     </span>

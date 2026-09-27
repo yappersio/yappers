@@ -82,6 +82,15 @@ export const spaceAdminMessages = {
   inviteLinkLabel: "Invite link",
   cancelInviteTitle: "Cancel this invite?",
   cancelInviteDetail: "The invite link stops working.",
+  // The invite flow (the Space header's Invite, the Space menu, the voice stage).
+  inviteDialogDescription: (spaceName: string) => `Bring people into ${spaceName}.`,
+  inviteLinkSection: "Share a join link",
+  inviteByNameSection: "Invite one person",
+  inviteSwitchToLinkDetail:
+    "To share a link, let anyone with a link join: they join right away, without approval. You can change this back in Space settings.",
+  inviteSwitchToLink: "Let anyone with a link join, and create one",
+  inviteSwitchingToLink: "Allowing links…",
+  inviteLinkNeedsManager: "Someone who manages this Space can allow joining by link.",
   // Space settings.
   sectionTitles: {
     space: "Space",

@@ -41,6 +41,8 @@ export interface ScopedChannelTimelineProps {
   members: readonly ScopedSpaceMember[] | null;
   roles: readonly ScopedRoleSummary[] | null;
   canDeleteOthers: boolean;
+  /** The reader holds `add_reactions`. */
+  canReact: boolean;
   /** The store's page list, newest first. */
   messages: readonly ScopedMessage[];
   hasOlder: boolean;
@@ -81,6 +83,7 @@ export const ScopedChannelTimeline = memo(function ScopedChannelTimeline({
   members,
   roles,
   canDeleteOthers,
+  canReact,
   messages: pages,
   hasOlder,
   olderStatus,
@@ -146,6 +149,8 @@ export const ScopedChannelTimeline = memo(function ScopedChannelTimeline({
                 editing={message.messageId === editingId}
                 highlighted={info.highlightedKey === message.messageId}
                 canDeleteOthers={canDeleteOthers}
+                canReact={canReact}
+                naming={naming}
                 onEdit={onEdit}
                 metaPlacement={metaPlacement}
               />
@@ -156,6 +161,7 @@ export const ScopedChannelTimeline = memo(function ScopedChannelTimeline({
     },
     [
       canDeleteOthers,
+      canReact,
       channelId,
       channelName,
       editingId,

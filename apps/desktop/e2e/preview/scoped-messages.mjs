@@ -219,10 +219,9 @@ export function messageHandlers(context) {
     },
     scoped_set_reaction(args) {
       const { space, channel } = readableTextChannel(args);
-      // `add_reactions` is on by default for any member who can read the
-      // channel (backend-dto-contract.md), including a read-only
-      // announcement reader: unconditional here, not a gated permission
-      // (see `ALL_PERMISSIONS`'s own note, scoped-state.mjs).
+      // `add_reactions` is a default permission (backend-dto-contract.md), so
+      // a read-only announcement reader reacts too.
+      context.requirePermission(space, "add_reactions");
       const message = findMessageById(channel, args.messageId);
       if (message.content.kind === "deleted") refuse("scoped_rejected");
       if (

@@ -67,6 +67,8 @@ export interface ScopedChannelViewProps {
   members: readonly ScopedSpaceMember[] | null;
   roles: readonly ScopedRoleSummary[] | null;
   canDeleteOthers: boolean;
+  /** The reader holds `add_reactions`. */
+  canReact: boolean;
   /** A search result to jump to (its message is loaded) and highlight for 2 s. */
   highlightId: string | null;
   onHighlightEnd(messageId: string): void;
@@ -113,6 +115,7 @@ export const ScopedChannelView = memo(function ScopedChannelView({
   members,
   roles,
   canDeleteOthers,
+  canReact,
   highlightId,
   onHighlightEnd,
   composerRef,
@@ -297,6 +300,7 @@ export const ScopedChannelView = memo(function ScopedChannelView({
             members={members}
             roles={roles}
             canDeleteOthers={canDeleteOthers}
+            canReact={canReact}
             messages={pages}
             hasOlder={data?.nextCursor !== null && data?.nextCursor !== undefined}
             olderStatus={entry?.status === "loadingMore" ? "loading" : olderStatus}

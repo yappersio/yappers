@@ -80,6 +80,15 @@ export const spaceAdminMessages: MessageCatalog["spaceAdmin"] = {
   inviteLinkLabel: "Davet bağlantısı",
   cancelInviteTitle: "Bu davet iptal edilsin mi?",
   cancelInviteDetail: "Davet bağlantısı çalışmayı bırakır.",
+  // The invite flow (the Space header's Invite, the Space menu, the voice stage).
+  inviteDialogDescription: (spaceName: string) => `${spaceName} Space'ine insanları getir.`,
+  inviteLinkSection: "Katılma bağlantısı paylaş",
+  inviteByNameSection: "Bir kişiyi davet et",
+  inviteSwitchToLinkDetail:
+    "Bağlantı paylaşmak için katılımı bağlantısı olan herkese aç: onay beklemeden hemen katılırlar. Bunu Space ayarlarından geri alabilirsin.",
+  inviteSwitchToLink: "Bağlantısı olan herkese aç ve bağlantı oluştur",
+  inviteSwitchingToLink: "Bağlantıyla katılım açılıyor…",
+  inviteLinkNeedsManager: "Bu Space'i yöneten biri bağlantıyla katılıma izin verebilir.",
   // Space settings.
   sectionTitles: {
     space: "Space",

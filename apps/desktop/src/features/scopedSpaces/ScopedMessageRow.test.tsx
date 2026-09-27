@@ -43,6 +43,8 @@ function render(props: Partial<ScopedMessageRowProps> = {}, locale: "en" | "tr" 
           editing={false}
           highlighted={false}
           canDeleteOthers={false}
+          canReact={false}
+          naming={{ localAccountId: LOCAL_ACCOUNT_ID, localName: null, youLabel: "You", contacts: [] }}
           onEdit={() => {}}
           {...props}
         />
@@ -183,5 +185,66 @@ describe("ScopedMessageRow delivery (owner decision 57: never a claim of reading
   it("speaks Turkish", () => {
     const html = render({ message: message({ authorAccountId: LOCAL_ACCOUNT_ID, delivery: "sent" }) }, "tr");
     expect(byRole(html, "button", "Mesaj\u0131 d\u00fczenle")).not.toBeNull();
+  });
+});
+
+describe("ScopedMessageRow reactions and pins (S42d)", () => {
+  const FIRE = String.fromCodePoint(0x1f525);
+  const HEART = String.fromCodePoint(0x2764);
+  const reacted = message({
+    reactions: [
+      { emoji: FIRE, count: 2, reactedByMe: true },
+      { emoji: HEART, count: 1, reactedByMe: false },
+    ],
+  });
+
+  it("shows each chip with its count, the reader's own pressed, in the backend's order", () => {
+    const html = render({ message: reacted, canReact: true });
+    const own = byRole(html, "button", `${FIRE} 2 reactions, including yours`);
+    const other = byRole(html, "button", `${HEART} 1 reaction`);
+    expect(own?.attrs["aria-pressed"]).toBe("true");
+    expect(own?.attrs["data-mine"]).toBe("");
+    expect(other?.attrs["aria-pressed"]).toBe("false");
+    expect(html.indexOf(`${FIRE} 2 reactions`)).toBeLessThan(html.indexOf(`${HEART} 1 reaction`));
+    expect(byRole(html, "group", "Reactions")).not.toBeNull();
+  });
+
+  it("offers Add reaction in the toolbar and the bar only to a holder of add_reactions", () => {
+    const html = render({ message: reacted, canReact: true });
+    expect(html.match(/aria-label="Add reaction"/g)).toHaveLength(2);
+    const without = render({ message: reacted, canReact: false });
+    expect(without).not.toContain('aria-label="Add reaction"');
+    const chip = byRole(without, "button", `${FIRE} 2 reactions, including yours`);
+    expect(chip?.attrs["aria-disabled"]).toBe("true");
+  });
+
+  it("marks a pinned message and offers Pin or Unpin to a holder of delete_others_messages", () => {
+    const pinned = render({ message: message({ pinned: true }), canDeleteOthers: true });
+    expect(hasPart(pinned, "message-row", "marker")).toBe(true);
+    expect(pinned).toContain("Pinned");
+    expect(byRole(pinned, "button", "Unpin message")).not.toBeNull();
+    expect(byRole(render({ canDeleteOthers: true }), "button", "Pin message")).not.toBeNull();
+    expect(byRole(render(), "button", "Pin message")).toBeNull();
+    expect(hasPart(render(), "message-row", "marker")).toBe(false);
+  });
+
+  it("gives a deleted message no chips, no marker and no reaction or pin action", () => {
+    const html = render({
+      message: message({ content: { kind: "deleted" }, reactions: [], pinned: false }),
+      canReact: true,
+      canDeleteOthers: true,
+    });
+    expect(hasPart(html, "reaction", "bar")).toBe(false);
+    expect(html).not.toContain('aria-label="Add reaction"');
+    expect(byRole(html, "button", "Pin message")).toBeNull();
+  });
+
+  it("speaks Turkish", () => {
+    const html = render(
+      { message: message({ ...reacted, pinned: true }), canReact: true, canDeleteOthers: true },
+      "tr",
+    );
+    expect(byRole(html, "button", `${FIRE} 2 tepki, seninki dahil`)).not.toBeNull();
+    expect(byRole(html, "button", "Sabitlemeyi kald\u0131r")).not.toBeNull();
   });
 });

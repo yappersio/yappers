@@ -51,7 +51,8 @@ export interface MemberView {
 
 /**
  * Each member of the Space as the panel names and places it (pure). The
- * local account is online by definition on this device: it is here.
+ * local account's row is this device's own (`withLocalPresence`): online
+ * while its network runs and it shares its status.
  */
 export function memberViews(
   members: readonly ScopedSpaceMember[],
@@ -68,7 +69,7 @@ export function memberViews(
       : scopedAuthor(member.accountId, naming);
     const row = byAccount.get(member.accountId);
     let state: MemberPresence = "unknown";
-    if (presence !== null) state = member.isLocal || row?.online === true ? "online" : "offline";
+    if (presence !== null) state = row?.online === true ? "online" : "offline";
     const link = state === "online" && !member.isLocal ? (row?.link ?? null) : null;
     return {
       accountId: member.accountId,

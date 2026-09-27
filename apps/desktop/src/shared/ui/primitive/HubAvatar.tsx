@@ -2,7 +2,7 @@ import type { HTMLAttributes, ReactNode } from "react";
 import { MicOff, Radio, VolumeX } from "lucide-react";
 
 import { useDecor } from "../../theme/decorSlots";
-import { userTextLang } from "../../theme/userTextLang";
+import { userTextLocale } from "../../theme/userTextLang";
 import { idInitials, initials } from "../art/initials";
 import { useAvatarArt } from "../art/useAvatarArt";
 
@@ -73,7 +73,7 @@ function isLegacyAvatarSize(size: HubAvatarSize): size is LegacyAvatarSize {
  * P1D's `useAvatarArt` (a `blob:` URL, or `null` while it is pending or when
  * the pack has no avatar art), seeded by the account id; the avatar shows
  * its initials meanwhile and whenever there is no art. Initials follow the
- * name's own language (`userTextLang`, like Space codes), never the UI
+ * name's own language (`userTextLocale`, like Space codes), never the UI
  * locale, so a cached avatar never changes when the UI language does. The
  * speaking ring is P1A's `SpeakingRing` decor slot.
  */
@@ -100,7 +100,7 @@ export function HubAvatar({
   const artUrl = useAvatarArt({ seed: seed ?? "", name: initialsSource, size: pixelSize });
   const flag = flags?.deafened === true ? "deafened" : flags?.muted === true ? "muted" : flags?.relay === true ? "relay" : null;
 
-  const initialsText = initials(initialsSource, userTextLang(initialsSource));
+  const initialsText = initials(initialsSource, userTextLocale(initialsSource));
   const fallbackText = initialsText !== "" ? initialsText : idInitials(seed ?? initialsSource);
 
   return (

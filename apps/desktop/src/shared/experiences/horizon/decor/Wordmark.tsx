@@ -25,7 +25,7 @@ export function Wordmark({ size }: { size: "sm" | "md" | "lg" }) {
         <path data-part="limb" d="M2.9 14.6c5.6-3.5 12.6-3.5 18.2 0" />
         <circle data-part="sun" cx="12" cy="10.4" r="2.1" />
       </svg>
-      <span data-scope="wordmark" data-part="name">
+      <span data-scope="wordmark" data-part="name" lang="en">
         {messages.common.appName}
       </span>
     </span>

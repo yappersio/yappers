@@ -466,7 +466,8 @@ export function SpaceSwitcher(props: SpaceSwitcherProps) {
               {tag[2]}
             </span>
             <Barcode seed={`relay-doors:${props.accountId}`} width={58} height={16} />
-            <span data-scope="relay-doors" data-part="build">
+            {/* An English-only UI word: "Build" never takes the Turkish dotted capital. */}
+            <span data-scope="relay-doors" data-part="build" lang="en">
               {text.build(BUILD_VERSION)}
             </span>
           </div>

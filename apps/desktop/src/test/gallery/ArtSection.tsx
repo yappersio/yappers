@@ -46,7 +46,7 @@ import { PORTAL_LAYER_ATTRIBUTE } from "../../shared/ui/portal/types";
 import { usePortalArrival } from "../../shared/ui/portal/usePortalArrival";
 import { createWorldHandle, registerPortalWorld } from "../../shared/ui/portal/worldSlots";
 import { HubButton } from "../../shared/ui/primitive/HubButton";
-import { userTextLang } from "../../shared/theme/userTextLang";
+import { userTextLocale } from "../../shared/theme/userTextLang";
 
 const copy = {
   title: "Art foundations",
@@ -343,7 +343,7 @@ function LandmarkTile({ kind }: { kind: LandmarkKind }) {
 
 function AvatarTile({ name, seed }: { name: string; seed: string }) {
   const url = useAvatarArt({ seed, name, size: 48 });
-  const label = initials(name, userTextLang(name)) || idInitials(seed);
+  const label = initials(name, userTextLocale(name)) || idInitials(seed);
   return (
     <figure style={{ ...card, justifyItems: "center", textAlign: "center" }}>
       <span

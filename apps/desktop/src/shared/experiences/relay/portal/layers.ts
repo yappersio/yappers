@@ -232,7 +232,8 @@ function layer(element: HTMLElement): HTMLElement {
 /** A text span in the language of the text itself (3.6). */
 function userText(doc: Document, text: string): HTMLElement {
   const span = doc.createElement("span");
-  span.lang = userTextLang(text);
+  const lang = userTextLang(text);
+  if (lang !== undefined) span.lang = lang;
   span.textContent = text;
   return span;
 }

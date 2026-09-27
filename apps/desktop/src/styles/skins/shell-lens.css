@@ -14,6 +14,8 @@
 /* shadow or gradient.                                                                          */
 
 .hub-look-lens-light {
+  /* .react.is-mine ring */
+  --lens-react-mine-edge: rgba(45, 91, 215, 0.32);
   /* --metal-sheen: the brushed metal of every ring (lenses, avatars, the mark) */
   --lens-metal: conic-gradient(from 190deg, #f7f7f4 0deg, #c8c9c3 42deg, #fbfbf9 96deg, #b3b4ae 152deg, #eeeeeb 204deg,
       #c1c2bc 258deg, #fafaf7 312deg, #f7f7f4 360deg);

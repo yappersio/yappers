@@ -12,6 +12,9 @@
 /* colour, shadow or gradient.                                                                  */
 
 .hub-look-sky-light {
+  /* .react background (--sky-50) and .react.is-mine ring (--sky-300) */
+  --sky-react-bg: #f3f8fd;
+  --sky-react-mine-edge: #a9c8ee;
   /* .glass box-shadow (--shadow-glass) */
   --sky-shadow-glass: inset 0 1px 0 rgba(255, 255, 255, 0.75), 0 6px 18px -8px rgba(12, 32, 64, 0.5);
   /* .glass border (--line-glass) */

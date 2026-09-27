@@ -18,6 +18,8 @@
    PACK TOKENS (plan 6.6): mockup values no look token carries, copied literally.
    ====================================================================== */
 .hub-look-pixel-light {
+  /* .rx.on frame (--sky-400) */
+  --pixel-react-mine-frame: #63a2dc;
   --pixel-ink-500: #566f81; /* --ink-500: .place-meta, .search-plate, the channel start's text */
   --pixel-ink-600: #3f5a6d; /* --ink-600: .kbd, the card's kicker */
   --pixel-ink-200: #cfdbe5; /* --ink-200: .kbd's shelf, the card's empty meter */

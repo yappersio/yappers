@@ -183,7 +183,7 @@ function headerWindow(ctx: PortalContext, zoom: number): SettleTarget["win"] {
 export function engravingText(req: PortalRequest, lang: "en" | "tr"): string {
   const text = (lang === "tr" ? trLens : enLens).portal;
   const facts = req.to.facts ?? {};
-  const parts = [req.to.label.toLocaleUpperCase(userTextLang(req.to.label))];
+  const parts = [req.to.label.toLocaleUpperCase(userTextLang(req.to.label) ?? lang)];
   if (facts.members !== undefined) parts.push(text.members(facts.members));
   if (facts.channels !== undefined) parts.push(text.channels(facts.channels));
   parts.push(text.encrypted);

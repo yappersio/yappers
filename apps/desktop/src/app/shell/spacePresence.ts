@@ -6,6 +6,9 @@
 // `app-state-changed` listener serves every watched Space, and goes when none
 // is watched. A failed fetch keeps the last known presence (`null` before the
 // first answer): the header then shows no online count rather than a guess.
+// The local account's own row is this device's knowledge, never a peer's:
+// online while the network runs and the status is shared, so a lone member
+// counts itself (`withLocalPresence`).
 
 import { useEffect, useMemo, useSyncExternalStore } from "react";
 import type { UnlistenFn } from "@tauri-apps/api/event";
@@ -15,6 +18,8 @@ import type { ScopedSyncingState } from "../../bridge/scopedSpacesBridge";
 import { listenForInvalidations, type AppInvalidatedEvent } from "../../bridge/stateEvents";
 import { SCOPED_SPACE_LIST_KEY, scopedMembersKey } from "../../features/scopedSpaces/scopedSpaceQueryRuntime";
 import { useScopedSpaceQuery } from "../../features/scopedSpaces/scopedSpaceQueryStore";
+import { useCanonicalStore } from "../../state/canonical/canonicalStore";
+import { coarseNetworkState } from "./GlobalStatusEdge";
 
 interface Watch {
   accountId: string;
@@ -93,13 +98,52 @@ function subscribe(subscriber: () => void): () => void {
   return () => subscribers.delete(subscriber);
 }
 
-/** One Space's presence while the calling view is mounted; `null` until the first answer. */
+/**
+ * The presence with the local account's row as this device knows it (pure):
+ * online while this device's network runs and it shares its status, whether
+ * or not a peer has announced it back yet, and never with a link to itself.
+ */
+export function withLocalPresence(
+  presence: ScopedSpacePresence | null,
+  localAccountId: string,
+  networkReady: boolean,
+): ScopedSpacePresence | null {
+  if (presence === null) return null;
+  const online = networkReady && presence.sharing;
+  let found = false;
+  const members = presence.members.map((member) => {
+    if (member.accountId !== localAccountId) return member;
+    found = true;
+    return member.online === online && member.link === null ? member : { ...member, online, link: null };
+  });
+  if (!found) members.push({ accountId: localAccountId, online, lastSeenMs: null, link: null });
+  return { ...presence, members };
+}
+
+/** This device's network is running (the status pill's and the identity strip's "online"). */
+function useNetworkReady(): boolean {
+  return useCanonicalStore(
+    (state) =>
+      state.loadState.kind === "ready" &&
+      coarseNetworkState(state.loadState.snapshot.backend.network.state).tone === "running",
+  );
+}
+
+/**
+ * One Space's presence while the calling view is mounted, the local account's row this device's
+ * own (`withLocalPresence`); `null` until the first answer.
+ */
 export function useSpacePresence(accountId: string, spaceId: string): ScopedSpacePresence | null {
   useEffect(() => watchSpacePresence(accountId, spaceId), [accountId, spaceId]);
-  return useSyncExternalStore(
+  const presence = useSyncExternalStore(
     subscribe,
     () => watches.get(watchKey(accountId, spaceId))?.presence ?? null,
     () => null,
+  );
+  const networkReady = useNetworkReady();
+  return useMemo(
+    () => withLocalPresence(presence, accountId, networkReady),
+    [accountId, networkReady, presence],
   );
 }
 

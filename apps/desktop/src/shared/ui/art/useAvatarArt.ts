@@ -11,7 +11,7 @@ import { useStore } from "zustand";
 import { appliedAppearanceStore } from "../../theme/applyAppearance";
 import { loadPackKits, packKitsStore } from "../../theme/packRegistry";
 import { DEFAULT_ART_KIT } from "../../theme/themePack";
-import { userTextLang } from "../../theme/userTextLang";
+import { userTextLocale } from "../../theme/userTextLang";
 import { AVATAR_CACHE_LIMIT, PICTURE_CACHE_LIMIT, avatarKey, createUrlCache, otherExperience } from "./artCache";
 import { revokeUrl, svgUrl } from "./artRaster";
 import { idInitials, initials } from "./initials";
@@ -53,7 +53,7 @@ export function useAvatarArt({ seed, name, size }: AvatarArtInput): string | nul
   // Initials follow the name's own language, like Space codes, so the cached
   // picture never depends on the UI locale; a name without words falls back
   // to the account id (design-system 11.3).
-  const drawn = initials(name, userTextLang(name)) || idInitials(seed);
+  const drawn = initials(name, userTextLocale(name)) || idInitials(seed);
   return avatarUrls.get(avatarKey(look, seed, drawn, dpr), () =>
     svgUrl(kit.renderAvatar(seed, drawn, look, Math.round(size * dpr))),
   );

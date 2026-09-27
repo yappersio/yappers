@@ -15,9 +15,11 @@ import {
   switchForEnvironment,
   switchLook,
   switchStatusStore,
+  VIEW_TRANSITION_BOUND_MS,
   type SwitchGate,
 } from "./experienceSwitch";
 import type { LookId } from "./experiences";
+import { FEATURES } from "./featureSupport";
 
 // A minimal DOM: the switch runs its no-View-Transition path (FEATURES is
 // detected without a window, so the scrim fallback plays), and every font load
@@ -65,6 +67,7 @@ function installDom(): void {
   };
   const document = {
     visibilityState: "visible",
+    hasFocus: () => true,
     documentElement: root,
     body: fakeElement(),
     getElementById: () => null,
@@ -475,5 +478,87 @@ describe("a re-apply owed to the store survives cancels", () => {
     expect(lookOnScreen()).toBe("relay-dark");
     expect(switchStatusStore.getState().phase).toBe("idle");
     unregister();
+  });
+});
+
+/**
+ * A view transition in a window that renders no frames: `ready` never
+ * settles and the update never runs until the transition is skipped.
+ */
+function stalledTransition(update: () => void, onSkip: () => void) {
+  let rejectReady: (reason: unknown) => void = () => undefined;
+  let finish: () => void = () => undefined;
+  let runUpdate: () => void = () => undefined;
+  const ready = new Promise<void>((_, reject) => {
+    rejectReady = reject;
+  });
+  const finished = new Promise<void>((resolve) => {
+    finish = resolve;
+  });
+  const updateCallbackDone = new Promise<void>((resolve) => {
+    runUpdate = () => {
+      update();
+      resolve();
+    };
+  });
+  return {
+    ready,
+    finished,
+    updateCallbackDone,
+    skipTransition: () => {
+      onSkip();
+      runUpdate();
+      rejectReady(new Error("AbortError"));
+      finish();
+    },
+  };
+}
+
+describe("view transitions in windows that render no frames", () => {
+  let supported = false;
+  beforeEach(() => {
+    supported = FEATURES.viewTransitions;
+    FEATURES.viewTransitions = true;
+  });
+  afterEach(() => {
+    FEATURES.viewTransitions = supported;
+  });
+
+  it("an unfocused window applies the switch at once, without a view transition", async () => {
+    const start = vi.fn();
+    Object.assign(document, { hasFocus: () => false, startViewTransition: start });
+    fonts.open();
+    await switchLook(fixed("night-dark"), { commit: true });
+    expect(start).not.toHaveBeenCalled();
+    expect(lookOnScreen()).toBe("night-dark");
+    expect(switchStatusStore.getState().phase).toBe("idle");
+  });
+
+  it("a view transition that gets no frame is skipped after the bound, and the switch lands", async () => {
+    vi.useFakeTimers();
+    const skip = vi.fn();
+    let startedAt: number | null = null;
+    Object.assign(document, {
+      hasFocus: () => true,
+      startViewTransition: (update: () => void) => {
+        startedAt = Date.now();
+        return stalledTransition(update, skip);
+      },
+    });
+    fonts.open();
+    let done = false;
+    void switchLook(fixed("night-dark"), { commit: true }).then(() => {
+      done = true;
+    });
+    for (let waited = 0; startedAt === null && waited < 2_000; waited += 1) await vi.advanceTimersByTimeAsync(1);
+    expect(startedAt).not.toBeNull();
+    await vi.advanceTimersByTimeAsync((startedAt ?? 0) + VIEW_TRANSITION_BOUND_MS - 1 - Date.now());
+    expect(skip).not.toHaveBeenCalled();
+    expect(lookOnScreen()).toBe("sky-light");
+    await vi.advanceTimersByTimeAsync(1);
+    expect(skip).toHaveBeenCalledTimes(1);
+    expect(lookOnScreen()).toBe("night-dark");
+    expect(done).toBe(true);
+    expect(switchStatusStore.getState().phase).toBe("idle");
   });
 });

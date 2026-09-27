@@ -74,7 +74,7 @@ export interface CommandResult {
   sourceRevision: number;
   safeRecentDestination: boolean;
   /** A user-written name in the title: its own language, for casing (design-system 3.6). */
-  titleLang?: "tr" | "en";
+  titleLang?: "tr";
 }
 
 export interface CommandRecent {

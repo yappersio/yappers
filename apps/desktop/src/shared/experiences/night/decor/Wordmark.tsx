@@ -35,7 +35,7 @@ export function Wordmark({ size }: { size: "sm" | "md" | "lg" }) {
         <circle cx="13" cy="13" r="3.2" style={{ fill: "var(--hub-text-primary)" }} />
         <circle cx="21.3" cy="7.6" r="2.4" style={{ fill: "var(--hub-attention)" }} />
       </svg>
-      <span data-scope="wordmark" data-part="word">
+      <span data-scope="wordmark" data-part="word" lang="en">
         {messages.common.appName}
       </span>
     </span>

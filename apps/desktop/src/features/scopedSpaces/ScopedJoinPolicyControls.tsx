@@ -14,6 +14,16 @@ import { createScopedJoinLinkAction, setScopedJoinPolicyAction } from "./scopedS
 const SCOPED_JOIN_POLICIES: readonly ScopedJoinPolicy[] = ["invite_only", "approval", "open"];
 
 /**
+ * What the invite flow offers under a join policy (pure): the join link
+ * where the policy allows links; under Invite only, switching to links and
+ * creating one for a reader who may change the policy, else who can.
+ */
+export function inviteLinkStep(policy: ScopedJoinPolicy, canManage: boolean): "link" | "switch" | "ask" {
+  if (policy !== "invite_only") return "link";
+  return canManage ? "switch" : "ask";
+}
+
+/**
  * Who can join (design-system 10.5, ADR 0055 plan slice S7b2c, owner
  * decision 23): the policy as choice cards (Invite only, Ask to join, Open)
  * with what each means, saved on choice with its error in the reserved
@@ -22,8 +32,22 @@ const SCOPED_JOIN_POLICIES: readonly ScopedJoinPolicy[] = ["invite_only", "appro
  * (one scalar, read only while settings are open, with no invalidation
  * scope of its own), guarded by a request generation so an answer for an
  * earlier Space never lands.
+ *
+ * The invite flow's variant (`"invite"`) shows no cards: the current policy
+ * in words and the join link; under Invite only, for a holder of
+ * `manage_space` (`canManage`), what Open means and one action that switches
+ * to it and creates the link in the same place.
  */
-export function ScopedJoinPolicyControls({ spaceId }: { spaceId: string }) {
+export function ScopedJoinPolicyControls({
+  spaceId,
+  variant = "settings",
+  canManage = true,
+}: {
+  spaceId: string;
+  variant?: "settings" | "invite";
+  /** The reader may change the policy (`manage_space`); settings show only to those who may. */
+  canManage?: boolean;
+}) {
   const { messages } = useI18n();
   const text = messages.scopedSpaces;
   const admin = messages.spaceAdmin;
@@ -70,6 +94,24 @@ export function ScopedJoinPolicyControls({ spaceId }: { spaceId: string }) {
     setJoinLink(null);
   }
 
+  // Invite only to Open, then the link, in one action (the invite flow).
+  async function allowLinkAndCreate() {
+    if (savingTo !== null || creatingLink) return;
+    const generation = generationRef.current;
+    setSavingTo("open");
+    setSaveErrorCode(null);
+    const result = await setScopedJoinPolicyAction(spaceId, "open");
+    if (generationRef.current !== generation) return;
+    setSavingTo(null);
+    if (!result.ok) {
+      setSaveErrorCode(result.errorCode);
+      return;
+    }
+    setPolicy("open");
+    setJoinLink(null);
+    await createLink();
+  }
+
   async function createLink() {
     if (creatingLink) return;
     const generation = generationRef.current;
@@ -99,6 +141,69 @@ export function ScopedJoinPolicyControls({ spaceId }: { spaceId: string }) {
       </div>
     );
   }
+  const link = (
+    <div data-scope="space-join-policy" data-part="link">
+      {joinLink === null ? (
+        <HubButton type="button" variant="secondary" size="sm" busy={creatingLink} onClick={() => void createLink()}>
+          <Link2 aria-hidden="true" size={14} />
+          {creatingLink ? text.joinLinkCreating : text.joinLinkCreate}
+        </HubButton>
+      ) : (
+        <HubCopyField
+          value={joinLink}
+          label={admin.joinLinkLabel}
+          copyLabel={text.copyLink}
+          copiedLabel={text.copied}
+          failedLabel={text.copyFailed}
+        />
+      )}
+      <p data-scope="space-join-policy" data-part="message" role={linkErrorCode !== null ? "alert" : undefined}>
+        {linkErrorCode !== null ? text.errorMessage(linkErrorCode) : null}
+      </p>
+    </div>
+  );
+
+  if (variant === "invite") {
+    const step = inviteLinkStep(policy, canManage);
+    return (
+      <div data-scope="space-join-policy" data-part="root" data-variant="invite">
+        <p data-scope="space-join-policy" data-part="note">
+          {admin.joinPolicyDescription(policy)}
+        </p>
+        {step === "link" ? (
+          link
+        ) : step === "switch" ? (
+          <div data-scope="space-join-policy" data-part="switch">
+            <p data-scope="space-join-policy" data-part="switch-detail">
+              {admin.inviteSwitchToLinkDetail}
+            </p>
+            <HubButton
+              type="button"
+              variant="secondary"
+              size="sm"
+              busy={savingTo !== null}
+              onClick={() => void allowLinkAndCreate()}
+            >
+              <Link2 aria-hidden="true" size={14} />
+              {savingTo !== null ? admin.inviteSwitchingToLink : admin.inviteSwitchToLink}
+            </HubButton>
+            <p
+              data-scope="space-join-policy"
+              data-part="message"
+              role={saveErrorCode !== null ? "alert" : undefined}
+            >
+              {saveErrorCode !== null ? text.errorMessage(saveErrorCode) : null}
+            </p>
+          </div>
+        ) : (
+          <p data-scope="space-join-policy" data-part="note">
+            {admin.inviteLinkNeedsManager}
+          </p>
+        )}
+      </div>
+    );
+  }
+
   return (
     <div data-scope="space-join-policy" data-part="root">
       <HubChoiceCards
@@ -123,29 +228,7 @@ export function ScopedJoinPolicyControls({ spaceId }: { spaceId: string }) {
           {text.joinLinkUnavailable}
         </p>
       ) : (
-        <div data-scope="space-join-policy" data-part="link">
-          {joinLink === null ? (
-            <HubButton type="button" variant="secondary" size="sm" busy={creatingLink} onClick={() => void createLink()}>
-              <Link2 aria-hidden="true" size={14} />
-              {creatingLink ? text.joinLinkCreating : text.joinLinkCreate}
-            </HubButton>
-          ) : (
-            <HubCopyField
-              value={joinLink}
-              label={admin.joinLinkLabel}
-              copyLabel={text.copyLink}
-              copiedLabel={text.copied}
-              failedLabel={text.copyFailed}
-            />
-          )}
-          <p
-            data-scope="space-join-policy"
-            data-part="message"
-            role={linkErrorCode !== null ? "alert" : undefined}
-          >
-            {linkErrorCode !== null ? text.errorMessage(linkErrorCode) : null}
-          </p>
-        </div>
+        link
       )}
     </div>
   );

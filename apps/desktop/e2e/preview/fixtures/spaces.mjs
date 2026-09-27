@@ -20,9 +20,6 @@ export const DEFAULT_PERMISSIONS = [
   "view_channel",
 ];
 
-// `add_reactions` (backend-dto-contract.md) does not belong in this list --
-// see `ALL_PERMISSIONS`'s own note (scoped-state.mjs).
-
 const open = { kind: "open" };
 
 /** `[person, minutesAgo, flags]` voice participants; `via` is how the local device reaches them once it has media there. */

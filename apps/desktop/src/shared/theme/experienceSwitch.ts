@@ -110,6 +110,12 @@ const NEW_SCALE_FROM = 0.985;
 const ACCENT_MS = 560;
 /** Reduced motion and the prepare-timeout path: a plain crossfade. */
 const PLAIN_FADE_MS = 160;
+/**
+ * The longest a view transition may hold the page. A window that renders no
+ * frames (WebView2 behind other windows) never reaches `ready`, and until the
+ * transition ends every hit test lands on the root, so it is skipped then.
+ */
+export const VIEW_TRANSITION_BOUND_MS = 2_000;
 
 type Mode = "preview" | "commit" | "none";
 
@@ -731,11 +737,18 @@ async function transitionTo(
     await fallbackSwap(apply);
     return;
   }
+  // An unfocused or hidden window may render no frames, so a transition
+  // started there would stall: the change applies at once instead.
+  if (isHidden() || !document.hasFocus()) {
+    flushSync(apply);
+    return;
+  }
   clearSwitchMarks();
   performance.mark(SWITCH_MARKS.start, { detail: looks });
   const started = document.startViewTransition(() => flushSync(apply));
   transition = started;
   request.onCancel = () => started.skipTransition();
+  const bound = window.setTimeout(() => started.skipTransition(), VIEW_TRANSITION_BOUND_MS);
   try {
     started.finished.catch(ignore);
     started.updateCallbackDone.catch(ignore);
@@ -751,6 +764,7 @@ async function transitionTo(
     }
     await animateAndFinish(started, request, accent, plain);
   } finally {
+    window.clearTimeout(bound);
     request.onCancel = null;
   }
 }

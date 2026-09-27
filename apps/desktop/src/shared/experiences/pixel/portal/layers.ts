@@ -234,7 +234,8 @@ function cardElement(doc: Document, text: CardText, to: PlaceRef, area: Area): {
   const kicker = layer(doc, "p", "kicker");
   const from = layer(doc, "span", "from");
   from.textContent = text.from;
-  from.lang = userTextLang(text.from);
+  const fromLang = userTextLang(text.from);
+  if (fromLang !== undefined) from.lang = fromLang;
   const entering = layer(doc, "span", "entering");
   entering.textContent = text.entering;
   kicker.append(from, icon(doc, ARROW), entering);
@@ -252,7 +253,8 @@ function cardElement(doc: Document, text: CardText, to: PlaceRef, area: Area): {
   plate.append(svg);
   const name = layer(doc, "h3", "name");
   name.textContent = text.to;
-  name.lang = userTextLang(text.to);
+  const nameLang = userTextLang(text.to);
+  if (nameLang !== undefined) name.lang = nameLang;
   title.append(plate, name);
   const meter = layer(doc, "div", "meter");
   for (let segment = 0; segment < METER_SEGMENTS; segment += 1) meter.append(layer(doc, "i", "segment"));

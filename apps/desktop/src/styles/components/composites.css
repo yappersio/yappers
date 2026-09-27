@@ -546,7 +546,7 @@
   transition: opacity var(--hub-motion-micro) var(--hub-ease-standard);
 }
 
-[data-scope="message-row"][data-part="row"]:is(:hover, :focus-within) > [data-part="toolbar"] {
+[data-scope="message-row"][data-part="row"]:is(:hover, :focus-within, [data-actions-open]) > [data-part="toolbar"] {
   opacity: 1;
   pointer-events: auto;
 }

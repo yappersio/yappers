@@ -631,7 +631,7 @@ function NodeFoot({ spaceId, spaces }: { spaceId: string; spaces: readonly Scope
   return (
     <footer data-scope="space-members" data-part="foot" data-foot="node">
       <span data-scope="space-members" data-part="foot-node" data-numeric="">
-        <span>{messages.spaceAdmin.relayBrand}</span>
+        <span lang="en">{messages.spaceAdmin.relayBrand}</span>
         {code !== null && (
           <>
             <span data-scope="space-members" data-part="kicker-sep">

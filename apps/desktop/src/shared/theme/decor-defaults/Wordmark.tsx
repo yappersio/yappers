@@ -6,7 +6,7 @@ import { useI18n } from "../../../i18n/I18nProvider";
 export function Wordmark({ size }: { size: "sm" | "md" | "lg" }) {
   const { messages } = useI18n();
   return (
-    <span data-scope="wordmark" data-part="root" data-size={size} data-type="brand">
+    <span data-scope="wordmark" data-part="root" data-size={size} data-type="brand" lang="en">
       {messages.common.appName}
     </span>
   );

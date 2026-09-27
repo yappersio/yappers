@@ -6,7 +6,8 @@
 // meta column holds the delivery tick, both in fixed boxes, so no state
 // change moves the text. With `metaPlacement="inline"` the tick instead
 // follows the text (after the edited marker), as some concepts draw it. Own-message actions live only in the toolbar
-// and the context menu, both supplied by the owner.
+// and the context menu, both supplied by the owner. A marker line above the
+// body (a pinned message) and a reaction bar under it are the owner's too.
 //
 // Accessible name and description, after the article pattern of the APG
 // feed: an article does not take its name from its content, so each row is
@@ -40,6 +41,12 @@ export interface HubMessageRowProps extends Omit<HTMLAttributes<HTMLElement>, "c
   metaPlacement?: "end" | "inline";
   /** A `HubToolbar` of message actions, shown on hover and focus. */
   toolbar?: ReactNode;
+  /** A layer the toolbar opened (a picker) is open: the toolbar stays shown. */
+  actionsOpen?: boolean;
+  /** A line above the body stating the message's standing ("Pinned"). */
+  marker?: ReactNode;
+  /** The reaction bar under the body and attachments. */
+  reactions?: ReactNode;
   /** The message is being edited in the composer (a static ring). */
   editing?: boolean;
   /** A jump-to-message highlight (2 s, owned by the timeline). */
@@ -56,6 +63,9 @@ export function HubMessageRow({
   tick,
   metaPlacement = "end",
   toolbar,
+  actionsOpen = false,
+  marker,
+  reactions,
   editing = false,
   highlighted = false,
   time,
@@ -88,6 +98,7 @@ export function HubMessageRow({
       data-editing={editing ? "" : undefined}
       data-highlighted={highlighted ? "" : undefined}
       data-meta={metaPlacement === "inline" ? "inline" : undefined}
+      data-actions-open={actionsOpen ? "" : undefined}
     >
       <div data-scope="message-row" data-part="gutter">
         {time !== undefined && (
@@ -97,7 +108,13 @@ export function HubMessageRow({
         )}
       </div>
       <div id={mainId} data-scope="message-row" data-part="main">
+        {marker !== undefined && (
+          <p data-scope="message-row" data-part="marker" data-type="meta">
+            {marker}
+          </p>
+        )}
         <MessageRowBody content={content} edited={edited} inlineMeta={inlineMeta} />
+        {reactions}
       </div>
       {metaPlacement === "end" && (
         <div id={metaId} data-scope="message-row" data-part="meta">

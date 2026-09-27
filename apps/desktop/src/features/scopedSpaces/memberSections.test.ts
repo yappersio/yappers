@@ -116,12 +116,17 @@ describe("memberViews", () => {
     expect(views.get(FRIEND)?.roles.map((role) => role.name)).toEqual(["Helpers"]);
   });
 
-  it("counts the reader online on this device, and a member presence leaves out as offline", () => {
-    const presence: ScopedSpacePresence = { sharing: false, members: [row(OWNER, { online: true })] };
+  it("reads the reader from its own row, and a member presence leaves out as offline", () => {
+    const presence: ScopedSpacePresence = {
+      sharing: true,
+      members: [row(OWNER, { online: true }), row(LOCAL, { online: true })],
+    };
     const views = new Map(memberViews(MEMBERS, presence, NAMING, ROLES).map((view) => [view.accountId, view]));
     expect(views.get(LOCAL)?.presence).toBe("online");
     expect(views.get(FRIEND)?.presence).toBe("offline");
     expect(views.get(FRIEND)?.lastSeenMs).toBeNull();
+    const hidden: ScopedSpacePresence = { sharing: false, members: [row(LOCAL)] };
+    expect(memberViews(MEMBERS, hidden, NAMING, ROLES).find((view) => view.isLocal)?.presence).toBe("offline");
   });
 });
 

@@ -320,11 +320,12 @@ export function assertPrefixedLinkText(
  * `scoped_unban_member` and `scoped_leave_space`, and (ADR 0055 plan slice
  * S36b) `scoped_update_role`, `scoped_delete_role`, `scoped_assign_role` and
  * `scoped_appoint_admin`, and (ADR 0055 plan slice S36c)
- * `scoped_grant_channel_access` and `scoped_revoke_channel_access` -- across
- * this bridge's
+ * `scoped_grant_channel_access` and `scoped_revoke_channel_access`, and (ADR
+ * 0055 plan slice S42d) `scoped_set_reaction` and `scoped_pin_message` --
+ * across this bridge's
  * `scopedCategoriesBridge.ts`/`scopedAvatarBridge.ts`/`scopedJoinBridge.ts`/
  * `scopedModerationBridge.ts`/`scopedRolesBridge.ts`/
- * `scopedChannelAccessBridge.ts`. Defined once here
+ * `scopedChannelAccessBridge.ts`/`scopedMessagesBridge.ts`. Defined once here
  * rather than in any one of them so none of those sibling modules has to
  * import a type from another.
  */
@@ -337,4 +338,31 @@ export function parseScopedOperationResponse(value: unknown): ScopedOperationRes
   exactKeys(response, ["operationId"], "Scoped operation response");
   assertScopedId(response.operationId, "operationId");
   return { operationId: response.operationId };
+}
+
+/**
+ * `ScopedOperationsResponse` (`src-tauri/src/state/scoped_roles.rs`): the
+ * operation ids of a write that ends several standings at once -- an
+ * unassignment's or an Admin removal's (`scopedRolesBridge.ts`), one per
+ * assignment or appointment of the subject it ended, and an unpin's
+ * (`scopedMessagesBridge.ts`), one per live pin of the message -- in the
+ * order they were authored, so never empty.
+ */
+export interface ScopedOperationsResponse {
+  operationIds: string[];
+}
+
+export function parseScopedOperationsResponse(value: unknown): ScopedOperationsResponse {
+  const response = record(value, "Scoped operations response");
+  exactKeys(response, ["operationIds"], "Scoped operations response");
+  const operationIds = array(response.operationIds, "Scoped operations response operationIds").map(
+    (operationId) => {
+      assertScopedId(operationId, "operationId");
+      return operationId;
+    },
+  );
+  if (operationIds.length === 0) {
+    throw new Error("Scoped operations response operationIds is invalid");
+  }
+  return { operationIds };
 }

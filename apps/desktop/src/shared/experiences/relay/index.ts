@@ -27,8 +27,11 @@ export const relayPack = definePack({
   },
   decor: () => import("./decor").then((module) => module.relayDecor),
   portals: async () => {
-    const [space, quick, handoff, peer, accent] = await Promise.all([
-      import("./portal/spacePortal"),
+    // The space portal first: the quick portal and the handoff build their
+    // directors from it when they load (vitest's module runner hands a module
+    // that is still loading to a parallel importer).
+    const space = await import("./portal/spacePortal");
+    const [quick, handoff, peer, accent] = await Promise.all([
       import("./portal/quickPortal"),
       import("./portal/handoff"),
       import("./portal/peerAccent"),

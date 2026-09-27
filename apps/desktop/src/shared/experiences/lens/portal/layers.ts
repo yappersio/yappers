@@ -108,7 +108,8 @@ export async function textureCanvas(
 export function nameSpan(doc: Document, text: string): HTMLSpanElement {
   const span = doc.createElement("span");
   span.dataset.part = "name";
-  span.lang = userTextLang(text);
+  const lang = userTextLang(text);
+  if (lang !== undefined) span.lang = lang;
   span.textContent = text;
   return span;
 }

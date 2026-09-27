@@ -2961,3 +2961,183 @@
     }
   }
 }
+
+/* ------------------------------------------------------------------------------------------ */
+/* Reactions (S42d): each concept's chips (.reacts / .rxs) under a message, in any chat surface. */
+/* Horizon's mockup draws none: its chips take the concept's .chip pill.                        */
+
+.hub-exp-sky [data-chat-surface] {
+  /* .reacts: gap 6, margin 6 0 2 */
+  [data-scope="reaction"][data-part="bar"] {
+    margin: 0 0 2px;
+  }
+
+  /* .react: 26 px pill, padding 0 8, gap 5, 13 px, sky-50 on a line-1 ring; b 12/600 in ink-2 */
+  [data-scope="reaction"]:is([data-part="chip"], [data-part="add"]) {
+    padding: 0 8px;
+    border-radius: 999px;
+    background: var(--sky-react-bg, var(--hub-surface-sunken));
+    box-shadow: inset 0 0 0 1px var(--hub-line-subtle);
+    color: var(--hub-text-secondary);
+    font: 600 12px/1 var(--hub-font-ui);
+  }
+
+  [data-scope="reaction"][data-part="emoji"] {
+    font-size: 13px;
+  }
+
+  /* .react.is-mine: sky-100 on a sky-300 ring, the count in sky-700 */
+  [data-scope="reaction"][data-part="chip"][data-mine] {
+    background: var(--hub-accent-soft);
+    box-shadow: inset 0 0 0 1px var(--sky-react-mine-edge, var(--hub-line-accent));
+    color: var(--hub-accent-ink);
+  }
+
+  /* .react--add: padding 0 6 in ink-3 */
+  [data-scope="reaction"][data-part="add"] {
+    padding: 0 6px;
+    color: var(--hub-text-tertiary);
+  }
+}
+
+.hub-exp-night [data-chat-surface] {
+  /* .react: 24 px, radius r-xl 12, padding 0 8 0 7, gap 6, 600 12.5 sign type in text-mid on a hairline-2 ring */
+  [data-scope="reaction"]:is([data-part="chip"], [data-part="add"]) {
+    gap: 6px;
+    block-size: 24px;
+    padding: 0 8px 0 7px;
+    border-radius: 12px;
+    background: var(--night-react-bg, var(--hub-surface-sunken));
+    box-shadow: inset 0 0 0 1px var(--hub-line-default);
+    color: var(--hub-text-secondary);
+    font: 600 12.5px/1 var(--hub-font-label);
+    font-stretch: 87.5%;
+  }
+
+  [data-scope="reaction"]:is([data-part="chip"], [data-part="add"]):hover {
+    background: var(--night-react-hover, var(--hub-surface-hover));
+  }
+
+  /* .react.is-mine: cyan glass, a cyan ring, neon-2 text */
+  [data-scope="reaction"][data-part="chip"][data-mine] {
+    background: var(--night-react-mine-bg, var(--hub-accent-soft));
+    box-shadow: inset 0 0 0 1px var(--night-react-mine-edge, var(--hub-line-accent));
+    color: var(--hub-accent-ink);
+  }
+}
+
+.hub-exp-lens [data-chat-surface] {
+  /* .reacts: margin 8 0 2 */
+  [data-scope="reaction"][data-part="bar"] {
+    margin: 2px 0 2px;
+  }
+
+  /* .react: 26 px, radius 13, padding 0 9 0 7, gap 5, 600 12 in ink-2 on the sheet with a hair-2 ring */
+  [data-scope="reaction"]:is([data-part="chip"], [data-part="add"]) {
+    padding: 0 9px 0 7px;
+    border-radius: 13px;
+    background: var(--hub-surface-raised);
+    box-shadow: 0 0 0 1px var(--hub-line-default);
+    color: var(--hub-text-secondary);
+    font: 600 12px/1 var(--hub-font-ui);
+  }
+
+  /* .react.is-mine: accent-soft, a 32 % accent ring, accent ink */
+  [data-scope="reaction"][data-part="chip"][data-mine] {
+    background: var(--hub-accent-soft);
+    box-shadow: 0 0 0 1px var(--lens-react-mine-edge, var(--hub-line-accent));
+    color: var(--hub-accent-ink);
+  }
+
+  /* .react--add: padding 0 7 in ink-3 */
+  [data-scope="reaction"][data-part="add"] {
+    padding: 0 7px;
+    color: var(--hub-text-tertiary);
+  }
+}
+
+.hub-exp-horizon [data-chat-surface] {
+  /* .chip: 26 px pill, padding 0 10 0 8, gap 5, caption type in text-2 on a 6 % white glass ring */
+  [data-scope="reaction"]:is([data-part="chip"], [data-part="add"]) {
+    padding: 0 10px 0 8px;
+    border-radius: 999px;
+    background: var(--hub-surface-interactive);
+    box-shadow: inset 0 0 0 1px var(--hub-line-subtle);
+    color: var(--hub-text-secondary);
+    font: 400 12px/1 var(--hub-font-ui);
+  }
+
+  [data-scope="reaction"][data-part="chip"][data-mine] {
+    background: var(--hub-accent-soft);
+    box-shadow: inset 0 0 0 1px var(--hub-line-accent);
+    color: var(--hub-accent-ink);
+  }
+}
+
+.hub-exp-pixel [data-chat-surface] {
+  /* .rxs: gap 8, margin-top 8 */
+  [data-scope="reaction"][data-part="bar"] {
+    gap: 8px;
+    margin-block-start: 2px;
+  }
+
+  /* .rx: 24 px, padding 0 7, gap 5, 13 px in ink-700 on the raised surface, a one-unit frame in line-warm */
+  [data-scope="reaction"]:is([data-part="chip"], [data-part="add"]) {
+    --_fc: var(--pixel-line-warm, var(--hub-line-default));
+    block-size: 24px;
+    padding: 0 7px;
+    border-radius: 0;
+    background: var(--hub-surface-raised);
+    box-shadow:
+      0 calc(-1 * var(--hub-px, 2px)) 0 var(--_fc),
+      0 var(--hub-px, 2px) 0 var(--_fc),
+      calc(-1 * var(--hub-px, 2px)) 0 0 var(--_fc),
+      var(--hub-px, 2px) 0 0 var(--_fc);
+    color: var(--hub-text-secondary);
+    font: 400 13px/1 var(--hub-font-ui);
+  }
+
+  /* .rx b: 600 12 sign type, tracked 0.04em */
+  [data-scope="reaction"][data-part="count"] {
+    font: 600 12px/1 var(--hub-font-label);
+    font-stretch: 87.5%;
+    letter-spacing: 0.04em;
+  }
+
+  /* .rx.on: sky-100, sky-800 text, a sky-400 frame */
+  [data-scope="reaction"][data-part="chip"][data-mine] {
+    --_fc: var(--pixel-react-mine-frame, var(--hub-line-accent));
+    background: var(--hub-accent-soft);
+    color: var(--hub-accent-ink);
+  }
+}
+
+.hub-exp-relay [data-chat-surface] {
+  /* .reacts: margin-top 7, gap 6 */
+  [data-scope="reaction"][data-part="bar"] {
+    margin-block-start: 1px;
+  }
+
+  /* .rx: 26 px, square, padding 0 8, gap 6, 500 11 mono in text-2 on ink-3 with a line-1 ring */
+  [data-scope="reaction"]:is([data-part="chip"], [data-part="add"]) {
+    gap: 6px;
+    padding: 0 8px;
+    border-radius: 0;
+    background: var(--hub-surface-raised);
+    box-shadow: inset 0 0 0 1px var(--hub-line-subtle);
+    color: var(--hub-text-secondary);
+    font: 500 11px/1 var(--hub-font-mono);
+  }
+
+  /* .rx:hover: the line-2 ring */
+  [data-scope="reaction"]:is([data-part="chip"], [data-part="add"]):hover {
+    box-shadow: inset 0 0 0 1px var(--hub-line-default);
+  }
+
+  /* .rx.is-mine: lime ghost, a lime ring, lime text */
+  [data-scope="reaction"][data-part="chip"][data-mine] {
+    background: var(--hub-accent-soft);
+    box-shadow: inset 0 0 0 1px var(--relay-line-lime, var(--hub-line-accent));
+    color: var(--hub-accent);
+  }
+}

@@ -481,13 +481,13 @@ function buildCaption(doc: Document, req: PortalRequest, spaceId: string | null,
       boxShadow: `inset 0 0 0 4px ${line}, 0 0 22px color-mix(in srgb, ${line} 70%, transparent)`,
     });
     badge.textContent = code;
-    badge.lang = lang;
+    if (lang !== undefined) badge.lang = lang;
     value.append(badge);
   }
   const name = doc.createElement("span");
   Object.assign(name.style, { minWidth: "0", overflow: "hidden", textOverflow: "ellipsis" });
   name.textContent = req.to.label;
-  name.lang = lang;
+  if (lang !== undefined) name.lang = lang;
   value.append(name);
   caption.append(backdrop, kicker, value);
 

@@ -326,7 +326,8 @@ function stripLayer(doc: Document): HTMLDivElement {
 /** A name in the title card, in its own language (a Turkish name keeps its dotted capitals). */
 function nameSpan(doc: Document, text: string): HTMLSpanElement {
   const span = doc.createElement("span");
-  span.lang = userTextLang(text);
+  const lang = userTextLang(text);
+  if (lang !== undefined) span.lang = lang;
   span.textContent = text;
   return span;
 }

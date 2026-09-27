@@ -11,6 +11,11 @@
  * carries, copied literally; every rule below reads only var(--hub-*) or var(--night-*).
  * ====================================================================================== */
 .hub-look-night-dark {
+  /* .react background and hover, .react.is-mine background and ring */
+  --night-react-bg: rgba(150, 180, 255, 0.06);
+  --night-react-hover: rgba(150, 180, 255, 0.1);
+  --night-react-mine-bg: rgba(69, 227, 255, 0.1);
+  --night-react-mine-edge: rgba(69, 227, 255, 0.42);
   /* :root --text-lo (timestamps, meta, placeholders) */
   --night-text-lo: #7a88a8;
   /* :root --dusk (the brand mark's gradient end) */

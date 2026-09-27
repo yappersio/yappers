@@ -64,7 +64,9 @@ import { ScopedChannelSettingsPanel } from "./ScopedChannelSettingsPanel";
 import { ScopedChannelSidebar } from "./ScopedChannelSidebar";
 import { ScopedChannelLoading, ScopedChannelView } from "./ScopedChannelView";
 import { ScopedCreateChannelDialog } from "./ScopedCreateChannelDialog";
+import { ScopedInviteDialog } from "./ScopedInviteDialog";
 import { ScopedMemberPanel } from "./ScopedMemberPanel";
+import { ScopedPinnedPanel } from "./ScopedPinnedPanel";
 import { ScopedSpaceSettingsPanel } from "./ScopedSpaceSettingsPanel";
 import { ScopedSceneEmpty } from "./ScopedSpacesEmpty";
 import { ScopedVoiceSession, useVoiceContextMode } from "./ScopedVoiceSession";
@@ -107,9 +109,10 @@ export type ScenePanel =
   | { kind: "members" }
   | { kind: "settings" }
   | { kind: "channel"; channelId: string }
-  | { kind: "search"; channelId: string; previous: ScenePanel };
+  | { kind: "search"; channelId: string; previous: ScenePanel }
+  | { kind: "pins"; channelId: string };
 
-export type ResolvedPanel = "none" | "members" | "settings" | "channel" | "search" | "voice";
+export type ResolvedPanel = "none" | "members" | "settings" | "channel" | "search" | "pins" | "voice";
 
 /**
  * What the context column shows for a panel state on a channel of a type
@@ -304,7 +307,9 @@ export const SpaceScene = memo(function SpaceScene({
   const canManageChannels = canManageScopedChannels(permissions);
   const canOpenSettings = isOwner || canManageRoles || permissions.includes("manage_space");
   const canInvite = isOwner || permissions.includes("invite");
+  const canManageSpace = isOwner || permissions.includes("manage_space");
   const canDeleteOthers = permissions.includes("delete_others_messages");
+  const canReact = permissions.includes("add_reactions");
 
   // -- the side panel ---------------------------------------------------------
   const [panel, setPanel] = useState<ScenePanel>({ kind: "auto" });
@@ -325,6 +330,9 @@ export const SpaceScene = memo(function SpaceScene({
     if (panel.kind === "search" && panel.channelId !== shownId) {
       clearScopedSearch(scopedSearchStore, spaceId, panel.channelId);
       setPanel(panel.previous);
+    } else if (panel.kind === "pins" && panel.channelId !== shownId) {
+      // Pins belong to their channel.
+      setPanel({ kind: "auto" });
     } else if (
       panel.kind === "channel" &&
       channelsPhase === "ready" &&
@@ -343,6 +351,16 @@ export const SpaceScene = memo(function SpaceScene({
       contextColumn.reveal();
     }
   }, [contextColumn, membersShown]);
+
+  const pinsShown = panel.kind === "pins" && panel.channelId === shownId && contextColumn.shown;
+  const togglePins = useCallback(() => {
+    if (pinsShown || shownId === null) {
+      setPanel({ kind: "auto" });
+      return;
+    }
+    setPanel({ kind: "pins", channelId: shownId });
+    contextColumn.reveal();
+  }, [contextColumn, pinsShown, shownId]);
 
   // -- search, jump and highlight ------------------------------------------------
   const searchRef = useRef<ScopedChannelSearchFieldHandle>(null);
@@ -493,6 +511,7 @@ export const SpaceScene = memo(function SpaceScene({
   // -- dialogs -------------------------------------------------------------------
   const [createChannelOpen, setCreateChannelOpen] = useState(false);
   const [backdropOpen, setBackdropOpen] = useState(false);
+  const [inviteOpen, setInviteOpen] = useState(false);
 
   // -- stable handlers for the channel list and the channel view ----------------------
   const openChannelSettings = useCallback((target: string) => {
@@ -508,13 +527,21 @@ export const SpaceScene = memo(function SpaceScene({
     [accountId, navigate, spaceId],
   );
   const createChannel = useCallback(() => setCreateChannelOpen(true), []);
-  const openMembers = useCallback(() => setPanel({ kind: "members" }), []);
+  const openInvite = useCallback(() => setInviteOpen(true), []);
   const retryChannels = useCallback(() => {
     void fetchScopedSpaceChannels(scopedSpaceQueryStore, spaceId);
   }, [spaceId]);
 
   // -- region content --------------------------------------------------------------
   const menuEntries: HubMenuEntry[] = [];
+  if (canInvite) {
+    menuEntries.push({
+      id: "invite",
+      label: text.invitePeople,
+      icon: <UserPlus aria-hidden="true" />,
+      onSelect: openInvite,
+    });
+  }
   if (canOpenSettings) {
     menuEntries.push({
       id: "settings",
@@ -566,7 +593,7 @@ export const SpaceScene = memo(function SpaceScene({
             label={text.invitePeople}
             size="md"
             icon={<UserPlus aria-hidden="true" />}
-            onClick={openMembers}
+            onClick={openInvite}
           />
         )}
       </div>
@@ -602,6 +629,8 @@ export const SpaceScene = memo(function SpaceScene({
         place={place}
         membersOpen={membersShown}
         onToggleMembers={toggleMembers}
+        pinsOpen={pinsShown}
+        onTogglePins={togglePins}
         searchOpen={searchOpen}
         onSearchOpenChange={(open) => {
           if (open) setSearchOpenFor(textChannel.channelId);
@@ -650,7 +679,7 @@ export const SpaceScene = memo(function SpaceScene({
         accountId={accountId}
         spaceId={spaceId}
         channelId={channel.channelId}
-        onInvite={canInvite ? openMembers : null}
+        onInvite={canInvite ? openInvite : null}
       />
     ) : null;
   } else if (textChannel !== null) {
@@ -669,6 +698,7 @@ export const SpaceScene = memo(function SpaceScene({
         members={membersEntry?.kind === "members" && membersEntry.status !== "loading" ? membersEntry.members : null}
         roles={rolesEntry?.kind === "roles" && rolesEntry.status !== "loading" ? rolesEntry.roles : null}
         canDeleteOthers={canDeleteOthers}
+        canReact={canReact}
         highlightId={highlight?.channelId === textChannel.channelId ? highlight.messageId : null}
         onHighlightEnd={endHighlight}
         composerRef={composerRef}
@@ -766,6 +796,25 @@ export const SpaceScene = memo(function SpaceScene({
         };
       }
       break;
+    case "pins":
+      if (textChannel !== null) {
+        context = {
+          title: text.pinnedPanelTitle(textChannel.name),
+          node: (
+            <ScopedPinnedPanel
+              key={textChannel.channelId}
+              spaceId={spaceId}
+              channelId={textChannel.channelId}
+              channelName={textChannel.name}
+              pinnedCount={textChannel.pinnedCount}
+              naming={{ localAccountId: accountId, localName, youLabel: text.authorYou, contacts }}
+              onClose={() => setPanel({ kind: "auto" })}
+              onJump={jump}
+            />
+          ),
+        };
+      }
+      break;
     case "voice":
     case "none":
       break;
@@ -787,6 +836,17 @@ export const SpaceScene = memo(function SpaceScene({
         open={backdropOpen}
         onClose={() => setBackdropOpen(false)}
       />
+      {canInvite && (
+        <ScopedInviteDialog
+          spaceId={spaceId}
+          spaceName={name}
+          open={inviteOpen}
+          onClose={() => setInviteOpen(false)}
+          canManageJoinPolicy={canManageSpace}
+          contacts={contacts}
+          onSnapshot={onSnapshot}
+        />
+      )}
     </>
   );
 

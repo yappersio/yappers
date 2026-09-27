@@ -21,7 +21,7 @@ export function Wordmark({ size }: { size: "sm" | "md" | "lg" }) {
           <Aperture size={GLYPH_PX[size]} focusable={false} />
         </span>
       </span>
-      <HubVisuallyHidden>{messages.common.appName}</HubVisuallyHidden>
+      <HubVisuallyHidden lang="en">{messages.common.appName}</HubVisuallyHidden>
     </span>
   );
 }
