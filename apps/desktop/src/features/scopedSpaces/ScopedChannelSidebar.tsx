@@ -3,7 +3,6 @@ import { memo, useMemo, useState, type KeyboardEvent, type MouseEvent } from "re
 import { NavLink } from "react-router";
 
 import { buildSpaceChannelRoute, productLocationState } from "../../app/router/routeDescriptors";
-import type { ContactSnapshot } from "../../bridge/backend";
 import type { ScopedCategorySummary, ScopedChannelSummary } from "../../bridge/scopedSpacesBridge";
 import type { ScopedVoiceParticipant } from "../../bridge/scopedVoiceBridge";
 import { useI18n } from "../../i18n/I18nProvider";
@@ -84,8 +83,6 @@ export interface ScopedChannelSidebarProps {
   onOpenStage(channelId: string): void;
   /** Opens the create-channel dialog (an empty list offers it to those who may create one). */
   onCreateChannel: (() => void) | null;
-  /** For the voice participants' names. */
-  contacts: readonly ContactSnapshot[];
 }
 
 /**
@@ -117,7 +114,6 @@ export function ScopedChannelSidebar({
   onOpenChannelSettings,
   onOpenStage,
   onCreateChannel,
-  contacts,
 }: ScopedChannelSidebarProps) {
   const { messages } = useI18n();
   const text = messages.scopedSpaces;
@@ -128,7 +124,7 @@ export function ScopedChannelSidebar({
   const categories = useMemo(() => data?.categories ?? [], [data]);
   const phase = scopedListPhase(entry, channels.length);
   const groups = useMemo(() => groupScopedChannels(channels, categories), [categories, channels]);
-  const voice = useScopedSidebarVoice(accountId, spaceId, channels, contacts);
+  const voice = useScopedSidebarVoice(accountId, spaceId, channels);
   const skeletons = useDelayed(phase === "loading", SKELETON_DELAY_MS);
 
   return (

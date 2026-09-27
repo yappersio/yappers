@@ -3,6 +3,7 @@ import { describe, expect, it } from "vitest";
 import type { ScopedChannelSummary } from "../../bridge/scopedSpacesBridge";
 import type { ScopedVoiceParticipant } from "../../bridge/scopedVoiceBridge";
 
+import { scopedMemberNames } from "./scopedTimelineAdapter";
 import {
   NO_VOICE_PRESENCE,
   VOICE_SELF_NODE,
@@ -208,21 +209,38 @@ describe("the stage's crowd and counts", () => {
 });
 
 describe("naming", () => {
-  const prefix = (accountId: string) => accountId.slice(0, 12);
+  const friend = {
+    accountId: MERT,
+    state: "accepted" as const,
+    requestId: null,
+    profile: { displayName: "Mert Kaya", about: null, status: null, hasAvatar: false, revision: 1 },
+    canAccept: false,
+    canIgnore: false,
+    canBlock: true,
+  };
+  const naming = (localName: string | null, people: ScopedVoiceParticipant[] = []) => ({
+    localAccountId: LOCAL,
+    localName,
+    youLabel: "You",
+    contacts: [friend],
+    memberNames: scopedMemberNames(people),
+  });
 
-  it("names this account by its profile on any of its devices, a friend by name, anyone else by prefix", () => {
-    const friends = new Map([[MERT, "Mert Kaya"]]);
-    const self = participant(LOCAL, 1, { isLocal: true });
+  it("names this account by its profile on any of its devices, else by its prefix beside the you tag", () => {
+    const self = participant(LOCAL, 1, { isLocal: true, displayName: "Card name" });
     const otherDevice = participant(LOCAL, 1, { deviceId: "second", isLocal: false });
-    expect(voiceParticipantName(self, LOCAL, "Deniz", friends, prefix)).toBe("Deniz");
-    expect(voiceParticipantName(otherDevice, LOCAL, "Deniz", friends, prefix)).toBe("Deniz");
-    expect(voiceParticipantName(self, LOCAL, "  ", friends, prefix)).toBe(LOCAL.slice(0, 12));
-    expect(voiceParticipantName(participant(MERT, 1), LOCAL, null, friends, prefix)).toBe(
-      "Mert Kaya",
-    );
-    expect(voiceParticipantName(participant(LENA, 1), LOCAL, null, friends, prefix)).toBe(
-      LENA.slice(0, 12),
-    );
+    expect(voiceParticipantName(self, naming("Deniz"))).toBe("Deniz");
+    expect(voiceParticipantName(otherDevice, naming("Deniz"))).toBe("Deniz");
+    expect(voiceParticipantName(self, naming("  ", [self]))).toBe(LOCAL.slice(0, 12));
+  });
+
+  it("names a friend by the friend's name, else by the participant's own Space name, else by prefix", () => {
+    const mert = participant(MERT, 1, { displayName: "Mert's own card" });
+    const lena = participant(LENA, 1, { displayName: "Lena V." });
+    const nameless = participant(LENA, 1);
+    expect(voiceParticipantName(mert, naming(null, [mert]))).toBe("Mert Kaya");
+    expect(voiceParticipantName(lena, naming(null, [lena]))).toBe("Lena V.");
+    expect(voiceParticipantName(nameless, naming(null, [nameless]))).toBe(LENA.slice(0, 12));
   });
 
   it("takes a name's first word and shortens a device id to two groups of four", () => {

@@ -5,7 +5,7 @@ import { useStore } from "zustand";
 import { useSpacePresence } from "../../app/shell/spacePresence";
 import type { AppSnapshot, ContactSnapshot } from "../../bridge/backend";
 import type { ScopedPermission } from "../../bridge/scopedRolesBridge";
-import type { ScopedSpaceSummary } from "../../bridge/scopedSpacesBridge";
+import type { ScopedSpaceMember, ScopedSpaceSummary } from "../../bridge/scopedSpacesBridge";
 import { useI18n } from "../../i18n/I18nProvider";
 import { appliedAppearanceStore } from "../../shared/theme/applyAppearance";
 import { useDecor, type LinkEdge, type LinkNode } from "../../shared/theme/decorSlots";
@@ -44,9 +44,11 @@ import { fetchScopedSpaceMembers } from "./scopedSpaceQueries";
 import { SCOPED_SPACE_LIST_KEY } from "./scopedSpaceQueryRuntime";
 import { scopedSpaceQueryStore, useScopedSpaceQuery, type ScopedQueryEntry } from "./scopedSpaceQueryStore";
 import { scopedListPhase } from "./scopedSpaceViewModel";
+import { scopedMemberNames, type ScopedAuthorNaming } from "./scopedTimelineAdapter";
 import { voiceDeviceCode } from "./voiceStageModel";
 
 const NO_CONTACTS: readonly ContactSnapshot[] = [];
+const NO_MEMBERS: readonly ScopedSpaceMember[] = [];
 /** Skeleton rows while the member list loads. */
 const SKELETON_ROWS = 6;
 /** Faces on Open Sky's offline card. */
@@ -129,23 +131,29 @@ export function ScopedMemberPanel({
   const [query, setQuery] = useState("");
 
   const data = entry?.kind === "members" ? entry : null;
-  const members = data?.members ?? [];
+  const members = data?.members ?? NO_MEMBERS;
   const phase = scopedListPhase(entry, members.length);
   const moderationData = moderationEntry?.kind === "moderation" ? moderationEntry : null;
   const moderation = moderationData?.moderation ?? null;
   const roles = useMemo(() => (rolesEntry?.kind === "roles" ? rolesEntry.roles : []), [rolesEntry]);
   const friends = contacts.length > 0 ? contacts : NO_CONTACTS;
+  const memberNames = useMemo(() => scopedMemberNames(members), [members]);
+  const naming = useMemo<ScopedAuthorNaming>(
+    () => ({
+      localAccountId: accountId,
+      localName,
+      youLabel: text.authorYou,
+      contacts: friends,
+      memberNames,
+    }),
+    [accountId, friends, localName, memberNames, text.authorYou],
+  );
 
   const viewsOf = useMemo(() => createMemberViewCache(), []);
   const views = useMemo(
     () =>
-      viewsOf(
-        members,
-        presence,
-        { localAccountId: accountId, localName, youLabel: text.authorYou, contacts: friends },
-        roles,
-      ),
-    [accountId, friends, localName, members, presence, roles, text.authorYou, viewsOf],
+      viewsOf(members, presence, naming, roles),
+    [members, naming, presence, roles, viewsOf],
   );
   const tally = useMemo(() => memberTally(views), [views]);
   const collapsed = dialect.collapsible && !expanded && tally.online !== null;
@@ -311,7 +319,7 @@ export function ScopedMemberPanel({
                   spaceId={spaceId}
                   bans={moderation.bans}
                   metrics={metrics}
-                  naming={{ localAccountId: accountId, localName, youLabel: text.authorYou, contacts: friends }}
+                  naming={naming}
                 />
               )}
             </>

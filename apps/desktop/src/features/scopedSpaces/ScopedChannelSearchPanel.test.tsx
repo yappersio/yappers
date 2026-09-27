@@ -22,7 +22,13 @@ describe("ScopedChannelSearchPanel", () => {
           spaceId={SPACE_ID}
           channelId={CHANNEL_ID}
           channelName="general"
-          naming={{ localAccountId: "c".repeat(64), localName: null, youLabel: "You", contacts: [] }}
+          naming={{
+            localAccountId: "c".repeat(64),
+            localName: null,
+            youLabel: "You",
+            contacts: [],
+            memberNames: new Map(),
+          }}
           onClose={() => {}}
           onJump={async () => "loaded"}
           onReturnToField={() => {}}

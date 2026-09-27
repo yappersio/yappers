@@ -44,7 +44,13 @@ function render(props: Partial<ScopedMessageRowProps> = {}, locale: "en" | "tr" 
           highlighted={false}
           canDeleteOthers={false}
           canReact={false}
-          naming={{ localAccountId: LOCAL_ACCOUNT_ID, localName: null, youLabel: "You", contacts: [] }}
+          naming={{
+            localAccountId: LOCAL_ACCOUNT_ID,
+            localName: null,
+            youLabel: "You",
+            contacts: [],
+            memberNames: new Map(),
+          }}
           onEdit={() => {}}
           {...props}
         />

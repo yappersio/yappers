@@ -69,6 +69,7 @@ const NAMING: ScopedAuthorNaming = {
   localName: null,
   youLabel: "You",
   contacts: [friend(FRIEND, "Aiko Tanaka"), friend(OWNER, "Deniz Aydin")],
+  memberNames: new Map(),
 };
 
 function row(accountId: string, overrides: Partial<ScopedMemberPresence> = {}): ScopedMemberPresence {

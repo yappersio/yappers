@@ -108,7 +108,8 @@ export function createMemberViewCache(): typeof memberViews {
       last.naming.localAccountId === naming.localAccountId &&
       last.naming.localName === naming.localName &&
       last.naming.youLabel === naming.youLabel &&
-      last.naming.contacts === naming.contacts;
+      last.naming.contacts === naming.contacts &&
+      last.naming.memberNames === naming.memberNames;
     const previous = reuse && last !== null ? last.views : new WeakMap<ScopedSpaceMember, MemberView>();
     const fresh = memberViews(
       members.filter((member) => !previous.has(member)),

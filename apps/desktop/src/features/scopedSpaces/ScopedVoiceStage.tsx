@@ -23,7 +23,6 @@ import { useNavigate } from "react-router";
 import { useStore } from "zustand";
 import { createStore } from "zustand/vanilla";
 
-import type { ContactSnapshot } from "../../bridge/backend";
 import type { ScopedChannelSummary } from "../../bridge/scopedSpacesBridge";
 import type {
   ScopedVoiceParticipant,
@@ -54,7 +53,8 @@ import {
   scopedVoiceParticipantsKey,
 } from "./scopedSpaceQueryRuntime";
 import { scopedSpaceQueryStore, useScopedSpaceQuery } from "./scopedSpaceQueryStore";
-import { scopedAccountIdPrefix } from "./scopedSpaceViewModel";
+import { scopedAuthor } from "./scopedTimelineAdapter";
+import { useScopedNaming } from "./useScopedNaming";
 import { joinScopedVoiceChannel, retryScopedVoiceMedia } from "./scopedVoiceActions";
 import { scopedVoiceBindingLabel } from "./scopedVoiceKeyBinding";
 import { scopedVoiceDeviceKey } from "./scopedVoiceModel";
@@ -223,7 +223,6 @@ export function useVoiceSpeaking(spaceId: string, channelId: string, key: string
 // One voice channel as the stage and the voice session show it.
 
 const NO_PARTICIPANTS: readonly ScopedVoiceParticipant[] = [];
-const NO_CONTACTS: readonly ContactSnapshot[] = [];
 const NO_CHANNELS: readonly ScopedChannelSummary[] = [];
 
 /** Whether the channel's participants have loaded, are loading, or failed with nothing to show. */
@@ -262,16 +261,6 @@ export interface VoiceChannelView {
   selfName: string | null;
 }
 
-function friendNamesOf(contacts: readonly ContactSnapshot[]): ReadonlyMap<string, string> {
-  const names = new Map<string, string>();
-  for (const contact of contacts) {
-    if (contact.state === "accepted" && contact.profile !== null) {
-      names.set(contact.accountId, contact.profile.displayName);
-    }
-  }
-  return names;
-}
-
 export function useVoiceChannelView(
   accountId: string,
   spaceId: string,
@@ -286,11 +275,6 @@ export function useVoiceChannelView(
   const voice = useScopedVoiceStore((state) => state.voice);
   const pending = useScopedVoiceStore((state) => state.pending);
   const joiningChannelId = useScopedVoiceStore((state) => state.joiningChannelId);
-  const contacts = useCanonicalStore((state) =>
-    state.loadState.kind === "ready" && state.loadState.snapshot.account.state === "ready"
-      ? state.loadState.snapshot.account.contacts
-      : NO_CONTACTS,
-  );
   const selfName = useCanonicalStore((state) =>
     state.loadState.kind === "ready" && state.loadState.snapshot.account.state === "ready"
       ? (state.loadState.snapshot.account.profile?.displayName ?? null)
@@ -312,7 +296,7 @@ export function useVoiceChannelView(
   const speakingKnown = joined && voice.mediaActive;
   const joining = pending === "join" && joiningChannelId === channelId;
   const presence = useVoicePresence(spaceId, joined, voiceLinkSignature(participants));
-  const friendNames = useMemo(() => friendNamesOf(contacts), [contacts]);
+  const naming = useScopedNaming(spaceId, participants);
   const status: VoiceChannelStatus =
     loaded === null || loaded.status === "loading"
       ? "loading"
@@ -326,24 +310,18 @@ export function useVoiceChannelView(
         participants,
         speakingKnown,
         (participant) =>
-          voiceParticipantName(
-            participant,
-            accountId,
-            selfName,
-            friendNames,
-            scopedAccountIdPrefix,
-          ),
+          voiceParticipantName(participant, naming),
         presence.links,
       ),
-    [participants, speakingKnown, accountId, selfName, friendNames, presence.links],
+    [participants, speakingKnown, naming, presence.links],
   );
   const othersOnline = useMemo(
     () =>
       voiceOthersOnline(presence, participants, accountId).map((member) => ({
         accountId: member,
-        name: friendNames.get(member) ?? scopedAccountIdPrefix(member),
+        name: scopedAuthor(member, naming).name,
       })),
-    [presence, participants, accountId, friendNames],
+    [presence, participants, accountId, naming],
   );
 
   const channels = channelsEntry?.kind === "channels" ? channelsEntry.channels : NO_CHANNELS;

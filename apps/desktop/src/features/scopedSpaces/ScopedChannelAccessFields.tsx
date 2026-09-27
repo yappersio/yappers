@@ -14,6 +14,7 @@ import {
   scopedGranteeName,
   type ScopedChannelAccessKind,
 } from "./scopedChannelAccessModel";
+import { useScopedNaming } from "./useScopedNaming";
 
 const KIND_ICON = { open: UsersRound, private: Lock, announcement: Megaphone } as const;
 
@@ -48,6 +49,7 @@ export function ScopedChannelAccessFields({
 }) {
   const { messages } = useI18n();
   const text = messages.scopedSpaces;
+  const naming = useScopedNaming(null, members);
   const options = scopedCreationGranteeOptions(members, roles);
   const chosenKeys = new Set(chosen.map(scopedGranteeKey));
 
@@ -98,7 +100,7 @@ export function ScopedChannelAccessFields({
                     <span data-scope="channel-access" data-part="grantee">
                       <Icon aria-hidden="true" size={14} />
                       <span data-scope="channel-access" data-part="grantee-name">
-                        {scopedGranteeName(grantee, members, roles, text)}
+                        {scopedGranteeName(grantee, members, roles, text, naming)}
                       </span>
                     </span>
                   }

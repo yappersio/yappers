@@ -17,6 +17,7 @@ import type {
 import type { ScopedPermission } from "../../bridge/scopedValidation";
 
 import { scopedAccountIdPrefix } from "./scopedSpaceViewModel";
+import { scopedAuthor, type ScopedAuthorNaming } from "./scopedTimelineAdapter";
 
 /** A new channel's access choice, in the order the create dialog offers it. */
 export const SCOPED_CHANNEL_ACCESS_KINDS = ["open", "private", "announcement"] as const;
@@ -156,12 +157,17 @@ export interface ScopedGranteeNameText {
   granteeYou(name: string): string;
 }
 
-/** `grantee`'s display name: "Everyone", a role's name, or a member's interim account-id label, marked when it is the local account. */
+/**
+ * `grantee`'s display name: "Everyone", a role's name, or a member named as
+ * every Space view names a person (`scopedAuthor`); the local account by its
+ * profile name, else its id prefix, marked as the reader's.
+ */
 export function scopedGranteeName(
   grantee: ScopedChannelGrantee,
   members: readonly ScopedSpaceMember[],
   roles: readonly ScopedRoleSummary[],
   text: ScopedGranteeNameText,
+  naming: ScopedAuthorNaming,
 ): string {
   switch (grantee.kind) {
     case "everyone":
@@ -169,9 +175,10 @@ export function scopedGranteeName(
     case "role":
       return roles.find((role) => role.roleId === grantee.roleId)?.name ?? text.granteeDeletedRole;
     case "member": {
-      const name = scopedAccountIdPrefix(grantee.accountId);
       const local = members.some((member) => member.isLocal && member.accountId === grantee.accountId);
-      return local ? text.granteeYou(name) : name;
+      if (!local) return scopedAuthor(grantee.accountId, naming).name;
+      const own = naming.localName?.trim() ?? "";
+      return text.granteeYou(own.length > 0 ? own : scopedAccountIdPrefix(grantee.accountId));
     }
   }
 }

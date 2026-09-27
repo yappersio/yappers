@@ -12,7 +12,6 @@ import {
 import { useEffect, useMemo } from "react";
 import { useNavigate } from "react-router";
 
-import type { ContactSnapshot } from "../../bridge/backend";
 import type { ScopedSpaceSummary } from "../../bridge/scopedSpacesBridge";
 import type {
   ScopedVoiceChannel,
@@ -25,7 +24,6 @@ import { userTextLang } from "../../shared/theme/userTextLang";
 import { HubButton, HubIconButton } from "../../shared/ui/primitive/HubButton";
 import { HubKbd } from "../../shared/ui/primitive/HubKbd";
 import { HubTooltip } from "../../shared/ui/primitive/HubTooltip";
-import { useCanonicalStore } from "../../state/canonical/canonicalStore";
 
 import { ScopedVoiceSettingsPopover } from "./ScopedVoiceSettings";
 import { VoiceClock, useVoicePresence, voiceLinkSignature } from "./ScopedVoiceStage";
@@ -34,7 +32,7 @@ import { useVoiceExperience } from "./ScopedVoiceTile";
 import { fetchScopedSpaceChannels } from "./scopedSpaceQueries";
 import { scopedChannelsKey, scopedVoiceParticipantsKey } from "./scopedSpaceQueryRuntime";
 import { scopedSpaceQueryStore, useScopedSpaceQuery } from "./scopedSpaceQueryStore";
-import { scopedAccountIdPrefix } from "./scopedSpaceViewModel";
+import { scopedAuthor } from "./scopedTimelineAdapter";
 import {
   leaveScopedVoiceChannel,
   retryScopedVoiceMedia,
@@ -53,9 +51,9 @@ import {
   voiceTilePath,
   type VoicePeerLink,
 } from "./voiceStageModel";
+import { useScopedNaming } from "./useScopedNaming";
 
 const NO_PARTICIPANTS: readonly ScopedVoiceParticipant[] = [];
-const NO_CONTACTS: readonly ContactSnapshot[] = [];
 
 /** How this device's voice links in its channel stand, as the panel shows them. */
 export interface VoicePanelLinks {
@@ -136,11 +134,6 @@ function ConnectedVoicePanel({
       state.speakers.channelId === channel.channelId &&
       state.speakers.speakers.length > 0,
   );
-  const contacts = useCanonicalStore((state) =>
-    state.loadState.kind === "ready" && state.loadState.snapshot.account.state === "ready"
-      ? state.loadState.snapshot.account.contacts
-      : NO_CONTACTS,
-  );
   const { messages } = useI18n();
   const navigate = useNavigate();
   const channelsEntry = useScopedSpaceQuery(accountId, scopedChannelsKey(channel.spaceId));
@@ -154,19 +147,11 @@ function ConnectedVoicePanel({
       ? participantsEntry.participants
       : NO_PARTICIPANTS;
   const presence = useVoicePresence(channel.spaceId, true, voiceLinkSignature(participants));
-  const links = useMemo(() => {
-    const friends = new Map<string, string>();
-    for (const contact of contacts) {
-      if (contact.state === "accepted" && contact.profile !== null) {
-        friends.set(contact.accountId, contact.profile.displayName);
-      }
-    }
-    return panelLinks(
-      participants,
-      presence.links,
-      (member) => friends.get(member) ?? scopedAccountIdPrefix(member),
-    );
-  }, [participants, presence.links, contacts]);
+  const naming = useScopedNaming(channel.spaceId, participants);
+  const links = useMemo(
+    () => panelLinks(participants, presence.links, (member) => scopedAuthor(member, naming).name),
+    [participants, presence.links, naming],
+  );
 
   useEffect(() => {
     if (!channelsMissing) return;

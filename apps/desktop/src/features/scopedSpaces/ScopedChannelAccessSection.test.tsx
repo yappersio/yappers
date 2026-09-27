@@ -106,13 +106,15 @@ function render(entry: ScopedQueryEntry | null) {
   );
 }
 
+const NAMING = { localAccountId: "", localName: null, youLabel: "You", contacts: [], memberNames: new Map() };
+
 /** The add form's grantee labels for a list of grants. */
 function granteeLabels(grants: ScopedChannelAccessGrant[]): string[] {
   return granteeChoices(
     grants,
     MEMBERS,
     ROLES,
-    (grantee) => scopedGranteeName(grantee, MEMBERS, ROLES, enCatalog.scopedSpaces),
+    (grantee) => scopedGranteeName(grantee, MEMBERS, ROLES, enCatalog.scopedSpaces, NAMING),
     (grantee) => enCatalog.spaceAdmin.granteeKinds[grantee.kind],
   ).map((choice) => choice.label);
 }

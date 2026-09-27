@@ -17,6 +17,8 @@ import type { ScopedChannelSummary } from "../../bridge/scopedSpacesBridge";
 import type { ScopedVoiceParticipant } from "../../bridge/scopedVoiceBridge";
 import type { LinkEdge, LinkNode, LinkPath } from "../../shared/theme/decorSlots";
 
+import { scopedAccountIdPrefix } from "./scopedSpaceViewModel";
+import { scopedAuthor, type ScopedAuthorNaming } from "./scopedTimelineAdapter";
 import { scopedVoiceDeviceKey } from "./scopedVoiceModel";
 
 /**
@@ -272,20 +274,20 @@ export function formatVoiceClock(totalSeconds: number): string {
 }
 
 /**
- * A participant's name: this account's profile name (on any of its
- * devices), an accepted friend's display name, or else the account id's
- * prefix, as the member panel names members.
+ * A tile's name: this account's profile name on any of its devices, else
+ * its id prefix (the tile's own "you" tag says whose it is); anyone else as
+ * every Space view names a person (`scopedAuthor`: a friend's name, the
+ * participant's own Space name, else the id prefix).
  */
 export function voiceParticipantName(
   participant: ScopedVoiceParticipant,
-  localAccountId: string,
-  selfName: string | null,
-  friendNames: ReadonlyMap<string, string>,
-  fallback: (accountId: string) => string,
+  naming: ScopedAuthorNaming,
 ): string {
-  const ownAccount = participant.isLocal || participant.accountId === localAccountId;
-  if (ownAccount && selfName !== null && selfName.trim() !== "") return selfName;
-  return friendNames.get(participant.accountId) ?? fallback(participant.accountId);
+  if (participant.isLocal || participant.accountId === naming.localAccountId) {
+    const own = naming.localName?.trim() ?? "";
+    return own.length > 0 ? own : scopedAccountIdPrefix(participant.accountId);
+  }
+  return scopedAuthor(participant.accountId, naming).name;
 }
 
 /**

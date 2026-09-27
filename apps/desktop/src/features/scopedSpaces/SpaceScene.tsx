@@ -95,6 +95,7 @@ import {
 } from "./scopedSpaceQueryRuntime";
 import { scopedSpaceQueryStore, useScopedSpaceQuery } from "./scopedSpaceQueryStore";
 import { groupScopedChannels, scopedListPhase } from "./scopedSpaceViewModel";
+import { scopedMemberNames, type ScopedAuthorNaming } from "./scopedTimelineAdapter";
 
 const NO_PERMISSIONS: readonly ScopedPermission[] = [];
 
@@ -299,6 +300,12 @@ export const SpaceScene = memo(function SpaceScene({
   const moderationEntry = useScopedSpaceQuery(accountId, scopedModerationKey(spaceId));
   const requestsEntry = useScopedSpaceQuery(accountId, scopedJoinRequestsKey(spaceId));
   const rolesEntry = useScopedSpaceQuery(accountId, scopedRolesKey(spaceId));
+  const loadedMembers = membersEntry?.kind === "members" ? membersEntry.members : null;
+  const memberNames = useMemo(() => scopedMemberNames(loadedMembers ?? []), [loadedMembers]);
+  const naming = useMemo<ScopedAuthorNaming>(
+    () => ({ localAccountId: accountId, localName, youLabel: text.authorYou, contacts, memberNames }),
+    [accountId, contacts, localName, memberNames, text.authorYou],
+  );
 
   const name = space?.name ?? "";
   const isOwner = space?.isOwner ?? false;
@@ -611,7 +618,6 @@ export const SpaceScene = memo(function SpaceScene({
       onOpenChannelSettings={canManageChannels ? openChannelSettings : null}
       onOpenStage={openStage}
       onCreateChannel={canManageChannels ? createChannel : null}
-      contacts={contacts}
     />
   );
 
@@ -787,7 +793,7 @@ export const SpaceScene = memo(function SpaceScene({
               spaceId={spaceId}
               channelId={textChannel.channelId}
               channelName={textChannel.name}
-              naming={{ localAccountId: accountId, localName, youLabel: text.authorYou, contacts }}
+              naming={naming}
               onClose={closeSearch}
               onJump={jump}
               onReturnToField={() => searchRef.current?.focus()}
@@ -807,7 +813,7 @@ export const SpaceScene = memo(function SpaceScene({
               channelId={textChannel.channelId}
               channelName={textChannel.name}
               pinnedCount={textChannel.pinnedCount}
-              naming={{ localAccountId: accountId, localName, youLabel: text.authorYou, contacts }}
+              naming={naming}
               onClose={() => setPanel({ kind: "auto" })}
               onJump={jump}
             />

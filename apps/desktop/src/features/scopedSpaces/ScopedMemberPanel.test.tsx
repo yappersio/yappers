@@ -514,7 +514,13 @@ describe("ScopedMemberSections windowing", () => {
       isAdmin: false,
       roleIds: [],
     }));
-    const naming = { localAccountId: LOCAL_ACCOUNT_ID, localName: null, youLabel: "You", contacts: [] };
+    const naming = {
+      localAccountId: LOCAL_ACCOUNT_ID,
+      localName: null,
+      youLabel: "You",
+      contacts: [],
+      memberNames: new Map(),
+    };
     const items = memberListItems(memberSections(memberViews(members, null, naming, []), "presence", "en"));
     const metrics = MEMBER_METRICS.lens;
     const html = renderToStaticMarkup(

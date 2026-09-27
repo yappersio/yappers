@@ -14,6 +14,7 @@ import { orderedScopedChannelGrants, scopedChannelGrantsPrivate, scopedGranteeNa
 import { fetchScopedChannelAccess } from "./scopedSpaceQueries";
 import { scopedSpaceQueryStore, type ScopedQueryEntry } from "./scopedSpaceQueryStore";
 import { scopedListPhase } from "./scopedSpaceViewModel";
+import { useScopedNaming } from "./useScopedNaming";
 
 /**
  * A channel's Access section (design-system 10.6, ADR 0055 plan slice S36c,
@@ -40,6 +41,7 @@ export function ScopedChannelAccessSection({
 }) {
   const { messages } = useI18n();
   const text = messages.scopedSpaces;
+  const naming = useScopedNaming(null, members);
   const revoke = useScopedRevokeAccess(spaceId, channelId);
   const data = entry?.kind === "channelAccess" ? entry : null;
   const grants = data?.grants ?? [];
@@ -90,7 +92,7 @@ export function ScopedChannelAccessSection({
           </p>
           <ul data-scope="space-channel-access" data-part="list">
             {orderedScopedChannelGrants(grants).map((grant) => {
-              const name = scopedGranteeName(grant.grantee, members, roles, text);
+              const name = scopedGranteeName(grant.grantee, members, roles, text, naming);
               return (
                 <li key={grant.grantId} data-scope="space-channel-access" data-part="row" data-kind={grant.grantee.kind}>
                   <span data-scope="space-channel-access" data-part="grantee">

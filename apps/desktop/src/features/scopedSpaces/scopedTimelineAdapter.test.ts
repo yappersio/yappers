@@ -9,6 +9,7 @@ import {
   groupScopedMessages,
   scopedAttachmentCardState,
   scopedAuthor,
+  scopedMemberNames,
   scopedDayDetail,
   scopedDayDetailFormat,
   scopedDayFormat,
@@ -119,6 +120,7 @@ describe("scopedAuthor", () => {
     localName: "Ada",
     youLabel: "You",
     contacts: [contact(PEER, "accepted", "Grace"), contact("f".repeat(64), "pending", "Mallory")],
+    memberNames: new Map(),
   };
 
   it("names the reader by their profile name, else You", () => {
@@ -130,6 +132,35 @@ describe("scopedAuthor", () => {
     expect(scopedAuthor(PEER, naming)).toEqual({ name: "Grace", kind: "contact" });
     // A pending request's self-chosen name is not trusted as a name.
     expect(scopedAuthor("f".repeat(64), naming)).toEqual({ name: "f".repeat(12), kind: "id" });
+  });
+
+  it("orders You, then the friend's name, then the member's own Space name, then the id prefix (S47)", () => {
+    const STRANGER = "e".repeat(64);
+    const memberNames = scopedMemberNames([
+      { accountId: LOCAL, displayName: "Ada in the Space" },
+      { accountId: PEER, displayName: "Grace H." },
+      { accountId: STRANGER, displayName: "  Bora  " },
+      { accountId: "f".repeat(64), displayName: null },
+    ]);
+    const spaced = { ...naming, memberNames };
+    // The reader's own name wins over its Space card, and "You" stands in without one.
+    expect(scopedAuthor(LOCAL, spaced)).toEqual({ name: "Ada", kind: "self" });
+    expect(scopedAuthor(LOCAL, { ...spaced, localName: null })).toEqual({ name: "You", kind: "self" });
+    // The name the reader knows a friend by wins over the friend's own Space name.
+    expect(scopedAuthor(PEER, spaced)).toEqual({ name: "Grace", kind: "contact" });
+    expect(scopedAuthor(STRANGER, spaced)).toEqual({ name: "Bora", kind: "member" });
+    // A pending contact's name is not trusted; no card and no member entry (left) give the prefix.
+    expect(scopedAuthor("f".repeat(64), spaced)).toEqual({ name: "f".repeat(12), kind: "id" });
+    expect(scopedAuthor("9".repeat(64), spaced)).toEqual({ name: "9".repeat(12), kind: "id" });
+  });
+
+  it("keeps only real Space names, the first per account", () => {
+    const names = scopedMemberNames([
+      { accountId: "a", displayName: " " },
+      { accountId: "b", displayName: "Bora" },
+      { accountId: "b", displayName: "Other device" },
+    ]);
+    expect([...names]).toEqual([["b", "Bora"]]);
   });
 });
 

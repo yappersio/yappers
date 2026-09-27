@@ -72,19 +72,40 @@ export interface ScopedAuthorNaming {
   /** "You": the reader without a profile name. */
   youLabel: string;
   contacts: readonly ContactSnapshot[];
+  /** Members' own Space display names by account id (`scopedMemberNames`); absent until a card arrives. */
+  memberNames: ReadonlyMap<string, string>;
 }
 
-export type ScopedAuthorKind = "self" | "contact" | "id";
+export type ScopedAuthorKind = "self" | "contact" | "member" | "id";
 
 export interface ScopedAuthor {
   name: string;
   kind: ScopedAuthorKind;
 }
 
+/** Anyone the Space names: a member, a voice participant (each with its own Space display name, S47). */
+export interface ScopedNamedPerson {
+  accountId: string;
+  displayName: string | null;
+}
+
+/** The Space display names people carry, by account id (pure); blank and missing names are left out. */
+export function scopedMemberNames(people: readonly ScopedNamedPerson[]): ReadonlyMap<string, string> {
+  const names = new Map<string, string>();
+  for (const person of people) {
+    const name = person.displayName?.trim() ?? "";
+    if (name.length > 0 && !names.has(person.accountId)) names.set(person.accountId, name);
+  }
+  return names;
+}
+
 /**
- * An author's name (design-system 10.2, Appendix B): the reader's own
- * profile name (or "You"), a friend's display name, else the account id's
- * 12-character prefix. Nothing else is known about a member.
+ * A person's name wherever a Space shows one (design-system 10.2, Appendix
+ * B; ADR 0039 as amended by S47), in one order: the reader's own profile
+ * name (or "You"); an accepted friend's display name, the name the reader
+ * knows them by; the member's own signed Space display name; else the
+ * account id's 12-character prefix. An author who left has no member entry
+ * and so falls back to the prefix.
  */
 export function scopedAuthor(accountId: string, naming: ScopedAuthorNaming): ScopedAuthor {
   if (accountId === naming.localAccountId) {
@@ -96,6 +117,8 @@ export function scopedAuthor(accountId: string, naming: ScopedAuthorNaming): Sco
   );
   const display = contact?.profile?.displayName.trim() ?? "";
   if (display.length > 0) return { name: display, kind: "contact" };
+  const member = naming.memberNames.get(accountId);
+  if (member !== undefined) return { name: member, kind: "member" };
   return { name: scopedAccountIdPrefix(accountId), kind: "id" };
 }
 

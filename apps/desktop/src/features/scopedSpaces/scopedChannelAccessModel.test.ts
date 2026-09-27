@@ -14,6 +14,7 @@ import {
   scopedGranteeKey,
   scopedGranteeName,
 } from "./scopedChannelAccessModel";
+import { scopedMemberNames } from "./scopedTimelineAdapter";
 
 function member(byte: string, overrides: Partial<ScopedSpaceMember> = {}): ScopedSpaceMember {
   return {
@@ -177,17 +178,33 @@ describe("scopedChannelGrantsPrivate", () => {
 });
 
 describe("scopedGranteeName", () => {
+  const naming = (localName: string | null, members: readonly ScopedSpaceMember[] = MEMBERS) => ({
+    localAccountId: LOCAL.accountId,
+    localName,
+    youLabel: "You",
+    contacts: [],
+    memberNames: scopedMemberNames(members),
+  });
+
   it("names everyone, a role, a deleted role, a member and the local account", () => {
-    expect(scopedGranteeName({ kind: "everyone" }, MEMBERS, ROLES, TEXT)).toBe("Everyone");
-    expect(scopedGranteeName({ kind: "role", roleId: WRITERS.roleId }, MEMBERS, ROLES, TEXT)).toBe(
-      "Writers",
-    );
-    expect(scopedGranteeName({ kind: "role", roleId: "8".repeat(64) }, MEMBERS, ROLES, TEXT)).toBe(
-      "Deleted role",
-    );
-    expect(scopedGranteeName(memberGrantee(ALICE), MEMBERS, ROLES, TEXT)).toBe("4".repeat(12));
-    expect(scopedGranteeName(memberGrantee(LOCAL), MEMBERS, ROLES, TEXT)).toBe(
+    const plain = naming(null);
+    expect(scopedGranteeName({ kind: "everyone" }, MEMBERS, ROLES, TEXT, plain)).toBe("Everyone");
+    const role = (roleId: string) => scopedGranteeName({ kind: "role", roleId }, MEMBERS, ROLES, TEXT, plain);
+    expect(role(WRITERS.roleId)).toBe("Writers");
+    expect(role("8".repeat(64))).toBe("Deleted role");
+    expect(scopedGranteeName(memberGrantee(ALICE), MEMBERS, ROLES, TEXT, plain)).toBe("4".repeat(12));
+    expect(scopedGranteeName(memberGrantee(LOCAL), MEMBERS, ROLES, TEXT, plain)).toBe(
       `${"2".repeat(12)} (you)`,
+    );
+  });
+
+  it("names a member by their own Space name, and the reader by their profile name (S47)", () => {
+    const named = MEMBERS.map((entry) =>
+      entry.accountId === ALICE.accountId ? { ...entry, displayName: "Alice" } : entry,
+    );
+    expect(scopedGranteeName(memberGrantee(ALICE), named, ROLES, TEXT, naming(null, named))).toBe("Alice");
+    expect(scopedGranteeName(memberGrantee(LOCAL), named, ROLES, TEXT, naming("Deniz", named))).toBe(
+      "Deniz (you)",
     );
   });
 });

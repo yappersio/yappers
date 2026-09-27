@@ -3,12 +3,11 @@
 // channel list shows it, kept current by the channel's own invalidation --
 // the voice channel this device is in there, who speaks in it, and a join
 // that moves this device into another. A participant is named "You" on this
-// device, by an accepted friend's display name, or else by its account id's
-// prefix, as the member panel names members.
+// device, else as every Space view names a person (`scopedAuthor`): a
+// friend's name, the participant's own Space name, else the id prefix.
 
 import { useEffect, useMemo } from "react";
 
-import type { ContactSnapshot } from "../../bridge/backend";
 import type { ScopedChannelSummary } from "../../bridge/scopedSpacesBridge";
 import type { ScopedVoiceParticipant } from "../../bridge/scopedVoiceBridge";
 import { useI18n } from "../../i18n/I18nProvider";
@@ -16,7 +15,8 @@ import { useI18n } from "../../i18n/I18nProvider";
 import type { ScopedSidebarVoice } from "./ScopedChannelSidebar";
 import { scopedVoiceParticipantsKey } from "./scopedSpaceQueryRuntime";
 import { scopedSpaceQueryStore, useScopedSpaceQueries } from "./scopedSpaceQueryStore";
-import { scopedAccountIdPrefix } from "./scopedSpaceViewModel";
+import { scopedAuthor } from "./scopedTimelineAdapter";
+import { useScopedNaming } from "./useScopedNaming";
 import { joinScopedVoiceChannel } from "./scopedVoiceActions";
 import { scopedVoiceSpeakingKeys } from "./scopedVoiceModel";
 import { fetchScopedVoiceParticipants } from "./scopedVoiceParticipantsQuery";
@@ -29,7 +29,6 @@ export function useScopedSidebarVoice(
   accountId: string,
   spaceId: string | null,
   channels: readonly ScopedChannelSummary[],
-  contacts: readonly ContactSnapshot[],
 ): ScopedSidebarVoice {
   const { messages } = useI18n();
   // One string per set of voice channels, so the effects and memos below
@@ -79,15 +78,9 @@ export function useScopedSidebarVoice(
     [speakers, spaceId, connectedChannelId],
   );
 
-  const friendNames = useMemo(() => {
-    const names = new Map<string, string>();
-    for (const contact of contacts) {
-      if (contact.state === "accepted" && contact.profile !== null) {
-        names.set(contact.accountId, contact.profile.displayName);
-      }
-    }
-    return names;
-  }, [contacts]);
+  // Participants carry their own Space names, so a caller with no member list still names them.
+  const people = useMemo(() => Object.values(participants).flat(), [participants]);
+  const naming = useScopedNaming(spaceId, people);
 
   const you = messages.voice.you;
   return useMemo(
@@ -100,13 +93,12 @@ export function useScopedSidebarVoice(
       participantName: (participant: ScopedVoiceParticipant) =>
         participant.isLocal
           ? you
-          : (friendNames.get(participant.accountId) ??
-            scopedAccountIdPrefix(participant.accountId)),
+          : scopedAuthor(participant.accountId, naming).name,
       onJoin: (channelId: string) => {
         if (spaceId === null) return;
         void joinScopedVoiceChannel(scopedVoiceStore, scopedSpaceQueryStore, spaceId, channelId);
       },
     }),
-    [participants, connectedChannelId, joiningChannelId, busy, speaking, friendNames, you, spaceId],
+    [participants, connectedChannelId, joiningChannelId, busy, speaking, naming, you, spaceId],
   );
 }

@@ -177,7 +177,6 @@ describe("ScopedChannelSidebar (rendering a mocked store's channels entry)", () 
             onOpenChannelSettings={null}
             onOpenStage={() => {}}
             onCreateChannel={isOwner ? () => {} : null}
-            contacts={[]}
           />
         </I18nProvider>
       </MemoryRouter>,

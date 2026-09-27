@@ -22,6 +22,7 @@ import {
   scopedDayLabel,
   scopedGroupKeyOf,
   scopedMemberIndex,
+  scopedMemberNames,
   scopedRoleLabel,
   scopedTimeFormat,
   type ScopedMessageGroup,
@@ -104,9 +105,10 @@ export const ScopedChannelTimeline = memo(function ScopedChannelTimeline({
   const dayFormat = useMemo(() => scopedDayFormat(localeTag), [localeTag]);
   const dayDetailFormat = useMemo(() => scopedDayDetailFormat(localeTag), [localeTag]);
   const memberIndex = useMemo(() => scopedMemberIndex(members), [members]);
+  const memberNames = useMemo(() => scopedMemberNames(members ?? []), [members]);
   const naming = useMemo(
-    () => ({ localAccountId, localName, youLabel: text.authorYou, contacts }),
-    [contacts, localAccountId, localName, text.authorYou],
+    () => ({ localAccountId, localName, youLabel: text.authorYou, contacts, memberNames }),
+    [contacts, localAccountId, localName, memberNames, text.authorYou],
   );
   const roleLabels = useMemo(() => ({ owner: text.ownerBadge, admin: text.adminBadge }), [text]);
   // The author's colour in the look's people palette (design-system 11.3), where the look names authors by person.
