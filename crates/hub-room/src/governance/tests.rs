@@ -1,0 +1,2517 @@
+//! Tests of the subject-model governance evaluator (ADR 0055 plan slice
+//! S46k), against today's fold as the oracle. They live beside the fold's own
+//! unit tests (`scoped_space_tests.rs`), whose random history builders they
+//! reuse.
+//!
+//! [`derive`] states, for every governance record of a history, the header an
+//! honest author would sign: the subjects its kind writes and reads, each
+//! superseding the heads in its own causal past with the exact join of their
+//! clocks, and its named authority -- its incarnation and the grants, role
+//! versions and access grants it had seen. Every record the subject model
+//! judges differently from the fold on purpose is marked with its
+//! [`Difference`], and so is everything resting on one; the oracle test
+//! compares all the others.
+//!
+//! Design tests: 1 (`subject_model_order_independence`), 2
+//! (`subject_model_matches_fold`), 5
+//! (`profile_equals_per_op_judgment_over_the_subject_model`), 12 (the
+//! header, clock, frontier and store bound tests), 16
+//! (`subject_model_fixed_point`) and 23 (`derived_frontier_is_deterministic`),
+//! then the regressions of the r4 check (B1, B2, B3, M1, M2, M5, m1).
+
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    sync::Arc,
+};
+
+use hub_core::{
+    bounded::BoundedVec,
+    channel_key_epoch::derive_channel_key_epoch_id,
+    codec::encode_canonical_body,
+    ids::{AccountId, ChainRef, ManifestId, RoomChannelId, RoomId, RoomOperationId},
+    room::RoomName,
+    room_category::derive_room_category_id,
+    room_channel::RoomChannelName,
+    room_document::{RoomChannelIdBody, derive_room_channel_id},
+    room_operation::RoomOperationKind,
+    room_permissions::{RoomHistoryEntitlement, RoomPermissions},
+    room_scope::{RoomScopeIdBody, RoomScopeKind, derive_room_scope_id},
+    room_scoped_control::{
+        DecodedRoomScopedControlAction as Action, RoomChannelAccessGrantedAction,
+        RoomChannelAccessGrantee, RoomChannelAccessMode, RoomChannelCreatedAction,
+        RoomChannelCreatedKind, RoomChannelType, RoomChannelUpdatedAction, RoomDeviceRevokedAction,
+        RoomRevocationCutoffAction, RoomRoleAssignedAction, RoomRoleDefinedAction,
+        RoomRoleDeletedAction, RoomRoleUnassignedAction, RoomScopedChainCutoff,
+        RoomScopedControlAction, RoomScopedDenialAction, RoomScopedDenialKind,
+        RoomScopedGenesisIdBody, RoomSpaceCreatedAction, RoomSpaceCreatedKind,
+        RoomTargetInviteAcceptanceAction, RoomTargetInviteAction,
+        RoomTargetInviteCancellationAction, decode_room_scoped_control_action,
+        default_room_target_invite_expiry, derive_room_scoped_room_id,
+    },
+    room_scoped_governance::{
+        GovernanceHeader, RoomScopedChainRefIdBody, SubjectClock, SubjectKey, SubjectRead,
+        SubjectWrite, derive_room_scoped_chain_ref,
+    },
+    room_scoped_operation::{RoomScopedOperationIdBody, SignedRoomScopedOperation},
+    room_target_join::RoomTargetJoinRequestUnsigned,
+    wire::WireVersion,
+};
+
+use super::super::{ScopedSpaceState, reduce_scoped_space};
+use super::{
+    Author, DENIAL_SEEDS, DEVICE_SEEDS, Draft, HistoryBuilder, MEMBER, MIXED_SEEDS, OWNER,
+    ROLE_SEEDS, SplitMix64, THIRD, assert_profile_equals_per_op_judgment, cast, property_nonce,
+    random_mixed_history,
+};
+use crate::{
+    FUTURE_DATED_MS, Frontier, GovernanceEvaluator, GovernanceInput, GovernanceRefusal,
+    GovernanceRejectReason, GovernanceVerdict, GovernanceWait, REMOVED_CHAIN_BOUND,
+    ScopedRejectReason,
+    governance::{action_references, implied_subject_keys},
+};
+
+/// The clock every evaluation here judges future dates against: far past
+/// every history's own times.
+const NOW_MS: u64 = 1_000_000;
+
+/// How a record stands, as the fold and the subject model both tell it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Class {
+    Effective,
+    NoEffect,
+    NotAdmitted,
+}
+
+fn fold_class(state: &ScopedSpaceState, operation_id: RoomOperationId) -> Class {
+    if state.is_effective(operation_id) {
+        Class::Effective
+    } else if state.is_admitted(operation_id) {
+        Class::NoEffect
+    } else {
+        Class::NotAdmitted
+    }
+}
+
+fn model_class(verdict: Option<&GovernanceVerdict>) -> Class {
+    match verdict {
+        Some(GovernanceVerdict::Effective) => Class::Effective,
+        Some(GovernanceVerdict::NoEffect(_)) => Class::NoEffect,
+        _ => Class::NotAdmitted,
+    }
+}
+
+/// Why the comparison with the fold leaves a record out: each an
+/// intentional difference of the subject model (see the `governance` module
+/// documentation), or a record resting on one.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Difference {
+    /// A source the fold counts is one the record could not name: a grant,
+    /// role version or access grant outside its causal past (or, across
+    /// scopes, signed after it), a role update concurrent with it that adds
+    /// bits, or no incarnation it had seen (difference 1).
+    Unnamed,
+    /// A denial's or channel record's stated cutoff keeps or cuts it where
+    /// that loss's causal past does not (difference 2).
+    Cutoff,
+    /// Its chain forked, or it shares a subject with a record of a forked
+    /// chain in its causal past: the fold reads that chain by ancestry or by
+    /// sequence, a clock by sequence (erratum E1).
+    Fork,
+    /// The fold refuses it for another record's standing -- an invite
+    /// accepted or cancelled already, a live duplicate grant or pin, a
+    /// deleted role, a category archived already, another channel's epoch, a
+    /// loss that takes nothing from its subject, a device loss record still
+    /// owed by the device's account -- which the subject model stores
+    /// without effect, so no verdict depends on arrival order.
+    Refused,
+    /// It is a loss in a cycle of cuts, which ranking settles (difference 3).
+    Ranked,
+    /// An invite, category archive or initial epoch race canonical order
+    /// settles (differences 4 and 5).
+    Race,
+    /// Its author, or an account whose incarnation it names, joined more
+    /// than once: the fold reads every incarnation, or only the latest, where
+    /// a record names one.
+    Rejoined,
+    /// A channel record its own subject authored (erratum E4).
+    OwnRecord,
+    /// Its header would not fit, or its subjects do not derive.
+    Header,
+    /// It rests on a record that differs.
+    Tainted,
+}
+
+/// A history's governance records with the headers an honest author signs
+/// (see the module documentation).
+struct Derivation {
+    inputs: Vec<GovernanceInput>,
+    /// Each governance record's causal past in its own scope.
+    pasts: BTreeMap<RoomOperationId, BTreeSet<RoomOperationId>>,
+    differences: BTreeMap<RoomOperationId, Difference>,
+}
+
+/// A history's governance records, decoded, in signing order.
+struct Records<'h> {
+    list: Vec<(&'h SignedRoomScopedOperation, Action)>,
+    position: BTreeMap<RoomOperationId, usize>,
+}
+
+impl<'h> Records<'h> {
+    fn of(history: &'h [SignedRoomScopedOperation]) -> Self {
+        let list: Vec<(&SignedRoomScopedOperation, Action)> = history
+            .iter()
+            .filter(|operation| {
+                operation.unsigned.id_body.operation_kind == RoomOperationKind::GOVERNANCE
+            })
+            .filter_map(|operation| {
+                Some((
+                    operation,
+                    decode_room_scoped_control_action(operation).ok()?,
+                ))
+            })
+            .collect();
+        let position = list
+            .iter()
+            .enumerate()
+            .map(|(position, (operation, _))| (operation.unsigned.operation_id, position))
+            .collect();
+        Self { list, position }
+    }
+
+    fn action(&self, operation_id: RoomOperationId) -> Option<&Action> {
+        let position = *self.position.get(&operation_id)?;
+        Some(&self.list[position].1)
+    }
+
+    fn operation(&self, operation_id: RoomOperationId) -> Option<&'h SignedRoomScopedOperation> {
+        let position = *self.position.get(&operation_id)?;
+        Some(self.list[position].0)
+    }
+
+    /// Every acceptance by which `account` joined, in signing order.
+    fn acceptances_of(&self, account: AccountId) -> Vec<RoomOperationId> {
+        self.list
+            .iter()
+            .filter(|(operation, action)| {
+                operation.unsigned.id_body.author_account_id == account
+                    && matches!(
+                        action,
+                        Action::TargetInviteAccepted(acceptance)
+                            if acceptance.target_account_id == account
+                    )
+            })
+            .map(|(operation, _)| operation.unsigned.operation_id)
+            .collect()
+    }
+}
+
+/// The chain reference of an operation's device chain in its scope.
+fn chain_ref_of(operation: &SignedRoomScopedOperation) -> ChainRef {
+    let body = &operation.unsigned.id_body;
+    derive_room_scoped_chain_ref(&RoomScopedChainRefIdBody {
+        version: WireVersion::new(),
+        scope: body.scope,
+        account_id: body.author_account_id,
+        device_id: body.author_device_id,
+        device_generation: body.author_device_generation,
+    })
+    .unwrap()
+}
+
+fn parents_of(operation: &SignedRoomScopedOperation) -> Vec<RoomOperationId> {
+    let body = &operation.unsigned.id_body;
+    let mut parents = body.causal_parents.as_slice().to_vec();
+    parents.extend(body.previous_operation_id);
+    parents
+}
+
+/// Of `candidates`, one scope's records, those no other one follows.
+fn maximal(
+    candidates: &[RoomOperationId],
+    pasts: &BTreeMap<RoomOperationId, BTreeSet<RoomOperationId>>,
+) -> Vec<RoomOperationId> {
+    let mut maximal: Vec<RoomOperationId> = candidates
+        .iter()
+        .copied()
+        .filter(|candidate| {
+            !candidates.iter().any(|other| {
+                other != candidate
+                    && pasts
+                        .get(other)
+                        .is_some_and(|past| past.contains(candidate))
+            })
+        })
+        .collect();
+    maximal.sort_unstable();
+    maximal
+}
+
+/// A role write's mask.
+fn role_mask(action: &Action) -> Option<RoomPermissions> {
+    match action {
+        Action::RoleDefined(definition) => Some(definition.permissions),
+        Action::RoleUpdated(update) => Some(update.permissions),
+        _ => None,
+    }
+}
+
+/// Whether `write`, a write of `role`, is one of its writes.
+fn writes_role(write: RoomOperationId, action: &Action, role: RoomOperationId) -> bool {
+    match action {
+        Action::RoleDefined(_) => write == role,
+        Action::RoleUpdated(update) => update.role_id == role,
+        _ => false,
+    }
+}
+
+/// The accounts a loss takes something from, as far as a history's records
+/// tell: what taints their records when the loss differs.
+fn loss_subjects(records: &Records<'_>, action: &Action) -> BTreeSet<AccountId> {
+    let holders = |role: RoomOperationId| -> BTreeSet<AccountId> {
+        records
+            .list
+            .iter()
+            .filter_map(|(_, action)| match action {
+                Action::RoleAssigned(assignment) if assignment.role_id == role => {
+                    Some(assignment.subject_account_id)
+                }
+                _ => None,
+            })
+            .collect()
+    };
+    let grant_account = |grant: RoomOperationId| match records.action(grant) {
+        Some(Action::RoleAssigned(assignment)) => Some(assignment.subject_account_id),
+        Some(Action::AdminAppointed(appointment)) => Some(appointment.subject_account_id),
+        _ => None,
+    };
+    match action {
+        Action::Denial(denial) => BTreeSet::from([denial.subject_account_id]),
+        Action::DeviceRevoked(loss) => BTreeSet::from([loss.subject_account_id]),
+        Action::RevocationCutoff(cutoff) => BTreeSet::from([cutoff.subject_account_id]),
+        Action::RoleUnassigned(unassignment) => grant_account(unassignment.assignment_operation_id)
+            .into_iter()
+            .collect(),
+        Action::AdminRemoved(removal) => grant_account(removal.appointment_operation_id)
+            .into_iter()
+            .collect(),
+        Action::RoleDeleted(deletion) => holders(deletion.role_id),
+        Action::RoleUpdated(update) => holders(update.role_id),
+        Action::ChannelAccessRevoked(revocation) => {
+            match records.action(revocation.grant_operation_id) {
+                Some(Action::ChannelAccessGranted(grant)) => match grant.grantee {
+                    RoomChannelAccessGrantee::Member { account_id, .. } => {
+                        BTreeSet::from([account_id])
+                    }
+                    RoomChannelAccessGrantee::Role { role_id } => holders(role_id),
+                    RoomChannelAccessGrantee::Everyone => [OWNER, MEMBER, THIRD].into(),
+                },
+                _ => BTreeSet::new(),
+            }
+        }
+        _ => BTreeSet::new(),
+    }
+}
+
+/// Every operation id a record names: parents, header and action.
+fn named_by(input: &GovernanceInput, action: &Action) -> Vec<RoomOperationId> {
+    let header = &input.header;
+    let mut named = parents_of(&input.operation);
+    for write in header.writes.as_slice() {
+        named.extend(write.supersedes.as_slice());
+    }
+    for read in header.reads.as_slice() {
+        named.extend(read.seen.as_slice());
+    }
+    named.extend(header.authority.as_slice());
+    named.extend(action_references(action));
+    named
+}
+
+/// The headers `history`'s governance records state (see the module
+/// documentation), and every [`Difference`] the fold `state` of it shows.
+fn derive(history: &[SignedRoomScopedOperation], state: &ScopedSpaceState) -> Derivation {
+    let records = Records::of(history);
+    let (genesis, owner) = records
+        .list
+        .iter()
+        .find_map(|(operation, action)| match action {
+            Action::SpaceCreated(created) => Some((
+                operation.unsigned.operation_id,
+                created.genesis.creator_account_id,
+            )),
+            _ => None,
+        })
+        .expect("every history has a genesis");
+    // A record's causal past includes the records it names, and a Space
+    // record naming no incarnation it had seen names the genesis: the
+    // genesis is in the past of every other Space record.
+    let mut pasts: BTreeMap<RoomOperationId, BTreeSet<RoomOperationId>> = BTreeMap::new();
+    for (operation, _) in &records.list {
+        let scope = operation.unsigned.id_body.scope;
+        let mut past = BTreeSet::new();
+        let space = scope.kind == RoomScopeKind::SPACE_GOVERNANCE;
+        if space && operation.unsigned.operation_id != genesis {
+            past.insert(genesis);
+        }
+        for parent in parents_of(operation) {
+            let same_scope = records
+                .operation(parent)
+                .is_some_and(|parent| parent.unsigned.id_body.scope == scope);
+            if let Some(parent_past) = pasts.get(&parent).filter(|_| same_scope) {
+                past.insert(parent);
+                past.extend(parent_past.iter().copied());
+            }
+        }
+        pasts.insert(operation.unsigned.operation_id, past);
+    }
+    let mut differences: BTreeMap<RoomOperationId, Difference> = BTreeMap::new();
+    let mut clocks: BTreeMap<RoomOperationId, Vec<(SubjectKey, BTreeMap<ChainRef, u64>)>> =
+        BTreeMap::new();
+    let mut inputs = Vec::new();
+    for (position, (operation, action)) in records.list.iter().enumerate() {
+        let operation_id = operation.unsigned.operation_id;
+        let body = &operation.unsigned.id_body;
+        let past = &pasts[&operation_id];
+        let (authority, unnamed) =
+            authority_of(&records, &pasts, state, position, (genesis, owner));
+        if unnamed {
+            differences.insert(operation_id, Difference::Unnamed);
+        }
+        let incarnations = |account: AccountId| {
+            records
+                .acceptances_of(account)
+                .into_iter()
+                .filter(|acceptance| state.is_effective(*acceptance))
+                .count()
+        };
+        // The fold takes only an account's latest incarnation, or one a
+        // denial ended, as a grant's; a record names any of them.
+        let names_rejoined = action_references(action).into_iter().any(|named| {
+            matches!(
+                records.action(named),
+                Some(Action::TargetInviteAccepted(acceptance))
+                    if incarnations(acceptance.target_account_id) > 1
+            )
+        });
+        if incarnations(body.author_account_id) > 1 || names_rejoined {
+            differences.insert(operation_id, Difference::Rejoined);
+        }
+        let keys = implied_subject_keys(
+            operation,
+            action,
+            |named| records.action(named),
+            authority.first().copied(),
+        );
+        let Some(keys) = keys else {
+            differences.insert(operation_id, Difference::Header);
+            continue;
+        };
+        let heads = |subject: &SubjectKey| -> Vec<RoomOperationId> {
+            let candidates: Vec<RoomOperationId> = past
+                .iter()
+                .copied()
+                .filter(|earlier| {
+                    clocks
+                        .get(earlier)
+                        .is_some_and(|written| written.iter().any(|(key, _)| key == subject))
+                })
+                .collect();
+            maximal(&candidates, &pasts)
+        };
+        let join = |ids: &[RoomOperationId], subject: &SubjectKey| {
+            let mut joined: BTreeMap<ChainRef, u64> = BTreeMap::new();
+            for id in ids {
+                let written = clocks.get(id).into_iter().flatten();
+                for (key, clock) in written {
+                    if key != subject {
+                        continue;
+                    }
+                    for (chain, seq) in clock {
+                        let entry = joined.entry(*chain).or_insert(0);
+                        *entry = (*entry).max(*seq);
+                    }
+                }
+            }
+            joined
+        };
+        let clock_of = |entries: BTreeMap<ChainRef, u64>| SubjectClock {
+            entries: BoundedVec::new(entries.into_iter().collect()).unwrap(),
+            truncated: false,
+        };
+        let mut overflow = false;
+        let mut writes = Vec::new();
+        let mut written = Vec::new();
+        for key in &keys {
+            let mut supersedes = heads(key);
+            overflow |= supersedes.len() > 8;
+            supersedes.truncate(8);
+            let mut clock = join(&supersedes, key);
+            clock.insert(chain_ref_of(operation), body.author_seq);
+            written.push((*key, clock.clone()));
+            writes.push(SubjectWrite {
+                subject: *key,
+                supersedes: BoundedVec::new(supersedes).unwrap(),
+                clock: clock_of(clock),
+            });
+        }
+        let mut reads = Vec::new();
+        for key in reads_of(&records, &pasts, operation, action, &authority, genesis) {
+            let mut seen = heads(&key);
+            overflow |= seen.len() > 8;
+            seen.truncate(8);
+            let clock = join(&seen, &key);
+            reads.push(SubjectRead {
+                subject: key,
+                seen: BoundedVec::new(seen).unwrap(),
+                clock: clock_of(clock),
+            });
+        }
+        if overflow {
+            differences.insert(operation_id, Difference::Header);
+        }
+        clocks.insert(operation_id, written);
+        inputs.push(GovernanceInput {
+            operation: Arc::new((*operation).clone()),
+            header: GovernanceHeader {
+                writes: BoundedVec::new(writes).unwrap(),
+                reads: BoundedVec::new(reads).unwrap(),
+                authority: BoundedVec::new(authority).unwrap(),
+            },
+        });
+    }
+    let keys: BTreeMap<RoomOperationId, Vec<SubjectKey>> = inputs
+        .iter()
+        .map(|input| {
+            let header = &input.header;
+            let mut keys: Vec<SubjectKey> = header
+                .writes
+                .as_slice()
+                .iter()
+                .map(|write| write.subject)
+                .collect();
+            keys.extend(header.reads.as_slice().iter().map(|read| read.subject));
+            (input.operation.unsigned.operation_id, keys)
+        })
+        .collect();
+    mark_differences(&records, &pasts, &keys, state, &mut differences);
+    Derivation {
+        inputs,
+        pasts,
+        differences,
+    }
+}
+
+/// The subjects a record's kind reads (see `governance::subject`).
+fn reads_of(
+    records: &Records<'_>,
+    pasts: &BTreeMap<RoomOperationId, BTreeSet<RoomOperationId>>,
+    operation: &SignedRoomScopedOperation,
+    action: &Action,
+    authority: &[RoomOperationId],
+    genesis: RoomOperationId,
+) -> Vec<SubjectKey> {
+    let past = &pasts[&operation.unsigned.operation_id];
+    match action {
+        Action::TargetInviteCreated(invite) => vec![SubjectKey::Member(invite.target_account_id)],
+        Action::Denial(denial) => {
+            let membership = denial.grant_operation_id.or_else(|| {
+                records
+                    .acceptances_of(denial.subject_account_id)
+                    .into_iter()
+                    .rev()
+                    .find(|acceptance| past.contains(acceptance))
+            });
+            membership.map(SubjectKey::Admin).into_iter().collect()
+        }
+        Action::RoleUpdated(update) => authority
+            .first()
+            .filter(|first| **first != genesis)
+            .map(|membership| SubjectKey::Assign {
+                membership_operation_id: *membership,
+                role_id: update.role_id,
+            })
+            .into_iter()
+            .collect(),
+        Action::RoleAssigned(assignment) => vec![
+            SubjectKey::Role(assignment.role_id),
+            SubjectKey::Admin(assignment.subject_membership_operation_id),
+        ],
+        Action::RoleUnassigned(unassignment) => {
+            match records.action(unassignment.assignment_operation_id) {
+                Some(Action::RoleAssigned(assignment)) => {
+                    vec![SubjectKey::Admin(
+                        assignment.subject_membership_operation_id,
+                    )]
+                }
+                _ => Vec::new(),
+            }
+        }
+        _ => Vec::new(),
+    }
+}
+
+/// The authority the record at `position` names, and whether a source the
+/// fold would count is one it cannot name (difference 1): its incarnation
+/// and the grants, role versions and access grants of it the record had
+/// seen -- in its own scope by causal past, across scopes by signing order.
+fn authority_of(
+    records: &Records<'_>,
+    pasts: &BTreeMap<RoomOperationId, BTreeSet<RoomOperationId>>,
+    state: &ScopedSpaceState,
+    position: usize,
+    (genesis, owner): (RoomOperationId, AccountId),
+) -> (Vec<RoomOperationId>, bool) {
+    let (operation, action) = &records.list[position];
+    let operation_id = operation.unsigned.operation_id;
+    let body = &operation.unsigned.id_body;
+    let author = body.author_account_id;
+    // An acceptance proves its right through its invite, and a device loss
+    // or a subject's record of its own leave or device loss needs no
+    // standing at all.
+    let own_record = match action {
+        Action::RevocationCutoff(record) => {
+            let own_chains = match records.action(record.revocation_id) {
+                Some(Action::DeviceRevoked(_)) => true,
+                Some(Action::Denial(denial)) => denial.kind == RoomScopedDenialKind::MEMBER_LEFT,
+                _ => false,
+            };
+            record.subject_account_id == author && own_chains
+        }
+        _ => false,
+    };
+    let needs_no_standing = matches!(
+        action,
+        Action::TargetInviteAccepted(_) | Action::DeviceRevoked(_)
+    ) || own_record;
+    if author == owner || needs_no_standing {
+        return (vec![genesis], false);
+    }
+    let past = &pasts[&operation_id];
+    let channel = body.scope.kind == RoomScopeKind::CHANNEL_AUTHORITY;
+    let before = |other: RoomOperationId| records.position.get(&other) < Some(&position);
+    let visible = |other: RoomOperationId| {
+        let same_scope = records
+            .operation(other)
+            .is_some_and(|other| other.unsigned.id_body.scope == body.scope);
+        if same_scope {
+            past.contains(&other)
+        } else {
+            before(other)
+        }
+    };
+    // The latest incarnation the fold admits, with effect if one has any.
+    let acceptances: Vec<RoomOperationId> = records
+        .acceptances_of(author)
+        .into_iter()
+        .filter(|acceptance| state.is_admitted(*acceptance))
+        .collect();
+    let earlier = acceptances
+        .iter()
+        .copied()
+        .filter(|acceptance| before(*acceptance));
+    let latest = earlier
+        .clone()
+        .filter(|acceptance| state.is_effective(*acceptance))
+        .last()
+        .or_else(|| earlier.last());
+    let Some(incarnation) = latest.filter(|acceptance| visible(*acceptance)) else {
+        return (vec![genesis], !acceptances.is_empty());
+    };
+    let mut unnamed = false;
+    let mut authority = vec![incarnation];
+    let mut roles = Vec::new();
+    for (grant, action) in &records.list {
+        let grant_id = grant.unsigned.operation_id;
+        let (ours, role) = match action {
+            Action::RoleAssigned(assignment) => (
+                assignment.subject_account_id == author
+                    && assignment.subject_membership_operation_id == incarnation,
+                Some(assignment.role_id),
+            ),
+            Action::AdminAppointed(appointment) => (
+                appointment.subject_account_id == author
+                    && appointment.subject_membership_operation_id == incarnation,
+                None,
+            ),
+            _ => (false, None),
+        };
+        if !ours {
+            continue;
+        }
+        if visible(grant_id) {
+            authority.push(grant_id);
+            roles.extend(role);
+        } else if state.is_effective(grant_id) {
+            unnamed = true;
+        }
+    }
+    for role in roles.clone() {
+        let role_writes: Vec<RoomOperationId> = records
+            .list
+            .iter()
+            .filter(|(write, action)| writes_role(write.unsigned.operation_id, action, role))
+            .map(|(write, _)| write.unsigned.operation_id)
+            .collect();
+        let seen: Vec<RoomOperationId> = role_writes
+            .iter()
+            .copied()
+            .filter(|write| visible(*write))
+            .collect();
+        authority.extend(maximal(&seen, pasts));
+        for write in role_writes {
+            let Some(Action::RoleUpdated(update)) = records.action(write) else {
+                continue;
+            };
+            if channel {
+                unnamed = true;
+                continue;
+            }
+            let concurrent = !past.contains(&write)
+                && !pasts
+                    .get(&write)
+                    .is_some_and(|later| later.contains(&operation_id));
+            let heads = maximal(
+                &pasts[&write]
+                    .iter()
+                    .copied()
+                    .filter(|earlier| {
+                        records
+                            .action(*earlier)
+                            .is_some_and(|action| writes_role(*earlier, action, role))
+                    })
+                    .collect::<Vec<_>>(),
+                pasts,
+            );
+            let had = heads
+                .iter()
+                .filter_map(|head| records.action(*head).and_then(role_mask))
+                .reduce(RoomPermissions::intersection)
+                .unwrap_or(RoomPermissions::NONE);
+            if concurrent && !had.contains(update.permissions) {
+                unnamed = true;
+            }
+        }
+    }
+    if channel {
+        for (grant, action) in &records.list {
+            let Action::ChannelAccessGranted(granted) = action else {
+                continue;
+            };
+            let grant_id = grant.unsigned.operation_id;
+            if grant.unsigned.id_body.scope != body.scope {
+                continue;
+            }
+            let reaches = match granted.grantee {
+                RoomChannelAccessGrantee::Member {
+                    account_id,
+                    membership_operation_id,
+                } => account_id == author && membership_operation_id == incarnation,
+                RoomChannelAccessGrantee::Role { role_id } => roles.contains(&role_id),
+                RoomChannelAccessGrantee::Everyone => true,
+            };
+            if !reaches {
+                continue;
+            }
+            if past.contains(&grant_id) {
+                authority.push(grant_id);
+            } else if state.is_effective(grant_id) {
+                unnamed = true;
+            }
+        }
+    }
+    if authority.len() > 8 {
+        authority.truncate(8);
+        unnamed = true;
+    }
+    (authority, unnamed)
+}
+
+/// Marks the differences the fold's final state `state` shows beside the
+/// header's own (see [`Difference`]); [`taint`] then marks what rests on
+/// them.
+fn mark_differences(
+    records: &Records<'_>,
+    pasts: &BTreeMap<RoomOperationId, BTreeSet<RoomOperationId>>,
+    keys: &BTreeMap<RoomOperationId, Vec<SubjectKey>>,
+    state: &ScopedSpaceState,
+    differences: &mut BTreeMap<RoomOperationId, Difference>,
+) {
+    let mut mark = |operation_id: RoomOperationId, difference: Difference| {
+        differences.entry(operation_id).or_insert(difference);
+    };
+    let cutoff = |cutoffs: &[RoomScopedChainCutoff], body: &RoomScopedOperationIdBody| {
+        cutoffs
+            .iter()
+            .find(|cutoff| {
+                cutoff.writer_membership_operation_id.is_none()
+                    && cutoff.device_id == body.author_device_id
+                    && cutoff.device_generation == body.author_device_generation
+            })
+            .map_or(0, |cutoff| cutoff.author_seq)
+    };
+    for (loss, action) in &records.list {
+        let loss_id = loss.unsigned.operation_id;
+        let (subject, stated) = match action {
+            Action::Denial(denial) => (denial.subject_account_id, denial.cutoffs.as_slice()),
+            Action::RevocationCutoff(record) => {
+                let device_loss = matches!(
+                    records.action(record.revocation_id),
+                    Some(Action::DeviceRevoked(_))
+                );
+                if device_loss {
+                    continue;
+                }
+                (record.subject_account_id, record.cutoffs.as_slice())
+            }
+            _ => continue,
+        };
+        if !state.is_effective(loss_id) {
+            continue;
+        }
+        for (judged, _) in &records.list {
+            let body = &judged.unsigned.id_body;
+            let judged_id = judged.unsigned.operation_id;
+            if judged_id == loss_id
+                || body.author_account_id != subject
+                || body.scope != loss.unsigned.id_body.scope
+            {
+                continue;
+            }
+            let by_cutoff = body.author_seq <= cutoff(stated, body);
+            if by_cutoff != pasts[&loss_id].contains(&judged_id) {
+                mark(judged_id, Difference::Cutoff);
+            }
+        }
+    }
+    let mut positions: BTreeMap<(ChainRef, u64), usize> = BTreeMap::new();
+    for (operation, _) in &records.list {
+        let key = (
+            chain_ref_of(operation),
+            operation.unsigned.id_body.author_seq,
+        );
+        *positions.entry(key).or_default() += 1;
+    }
+    let forked: BTreeSet<ChainRef> = positions
+        .iter()
+        .filter(|(_, count)| **count > 1)
+        .map(|((chain, _), _)| *chain)
+        .collect();
+    let mut races: BTreeMap<Vec<u8>, Vec<RoomOperationId>> = BTreeMap::new();
+    for (operation, action) in &records.list {
+        let operation_id = operation.unsigned.operation_id;
+        let body = &operation.unsigned.id_body;
+        let own_keys = keys.get(&operation_id).map_or(&[][..], Vec::as_slice);
+        let shares_forked_subject = pasts[&operation_id].iter().any(|earlier| {
+            records
+                .operation(*earlier)
+                .is_some_and(|earlier| forked.contains(&chain_ref_of(earlier)))
+                && keys
+                    .get(earlier)
+                    .is_some_and(|earlier| earlier.iter().any(|key| own_keys.contains(key)))
+        });
+        if forked.contains(&chain_ref_of(operation)) || shares_forked_subject {
+            mark(operation_id, Difference::Fork);
+        }
+        let refused = matches!(
+            state.rejection_reason(operation_id),
+            Some(
+                ScopedRejectReason::TargetInviteAlreadyAccepted
+                    | ScopedRejectReason::TargetInviteAlreadyCancelled
+                    | ScopedRejectReason::ChannelAccessAlreadyGranted
+                    | ScopedRejectReason::PinAlreadyLive
+                    | ScopedRejectReason::RoleDeleted
+                    | ScopedRejectReason::CategoryAlreadyArchived
+                    | ScopedRejectReason::ChannelKeyEpochMismatch
+                    | ScopedRejectReason::InvalidRevocationCutoffContext
+                    | ScopedRejectReason::DeviceLossRecordNotOwed
+            )
+        );
+        if refused {
+            mark(operation_id, Difference::Refused);
+        }
+        let race = match action {
+            Action::TargetInviteAccepted(acceptance) => {
+                Some([&[1_u8][..], &acceptance.invite_operation_id.as_bytes()[..]].concat())
+            }
+            Action::TargetInviteCancelled(cancellation) => Some(
+                [
+                    &[1_u8][..],
+                    &cancellation.invite_operation_id.as_bytes()[..],
+                ]
+                .concat(),
+            ),
+            Action::CategoryArchived(archive) => {
+                Some([&[2_u8][..], &archive.category_id.as_bytes()[..]].concat())
+            }
+            Action::ChannelKeyEpoch(announcement) if announcement.previous_epoch_id.is_none() => {
+                Some([&[3_u8][..], &announcement.epoch.channel_id.as_bytes()[..]].concat())
+            }
+            _ => None,
+        };
+        if let Some(race) = race {
+            races.entry(race).or_default().push(operation_id);
+        }
+        if let Action::RevocationCutoff(record) = action {
+            let own_chains = matches!(
+                records.action(record.revocation_id),
+                Some(Action::DeviceRevoked(_))
+            ) || matches!(
+                records.action(record.revocation_id),
+                Some(Action::Denial(denial)) if denial.kind == RoomScopedDenialKind::MEMBER_LEFT
+            );
+            if body.author_account_id == record.subject_account_id && !own_chains {
+                mark(operation_id, Difference::OwnRecord);
+            }
+        }
+    }
+    for contenders in races.values().filter(|contenders| contenders.len() > 1) {
+        for contender in contenders {
+            mark(*contender, Difference::Race);
+        }
+    }
+}
+
+/// Taints every record resting on a left-out record whose verdict class
+/// actually differs between the fold and `evaluator` -- through its
+/// parents, header or action -- and every record of an account such a loss
+/// takes something from. A left-out record both judge alike changes nothing
+/// a record resting on it reads, so it taints nothing.
+fn taint(
+    records: &Records<'_>,
+    derivation: &Derivation,
+    state: &ScopedSpaceState,
+    evaluator: &GovernanceEvaluator,
+    differences: &mut BTreeMap<RoomOperationId, Difference>,
+) {
+    let inputs: BTreeMap<RoomOperationId, &GovernanceInput> = derivation
+        .inputs
+        .iter()
+        .map(|input| (input.operation.unsigned.operation_id, input))
+        .collect();
+    let differs = |operation_id: RoomOperationId| {
+        fold_class(state, operation_id) != model_class(evaluator.verdict(operation_id))
+    };
+    let subjects: BTreeMap<RoomOperationId, Vec<SubjectKey>> = derivation
+        .inputs
+        .iter()
+        .map(|input| {
+            let header = &input.header;
+            let mut keys: Vec<SubjectKey> = header
+                .writes
+                .as_slice()
+                .iter()
+                .map(|write| write.subject)
+                .collect();
+            keys.extend(header.reads.as_slice().iter().map(|read| read.subject));
+            (input.operation.unsigned.operation_id, keys)
+        })
+        .collect();
+    loop {
+        let before = differences.len();
+        let mut tainted_accounts = BTreeSet::new();
+        for (operation, action) in &records.list {
+            let operation_id = operation.unsigned.operation_id;
+            if differences.contains_key(&operation_id) {
+                if differs(operation_id) {
+                    tainted_accounts.extend(loss_subjects(records, action));
+                }
+                continue;
+            }
+            let mut named = match inputs.get(&operation_id) {
+                Some(input) => named_by(input, action),
+                None => parents_of(operation),
+            };
+            named.extend(resting_on(
+                records,
+                &derivation.pasts,
+                &subjects,
+                operation,
+                action,
+            ));
+            let rests_on_difference = named
+                .iter()
+                .any(|named| differences.contains_key(named) && differs(*named));
+            if rests_on_difference {
+                differences.insert(operation_id, Difference::Tainted);
+            }
+        }
+        for (operation, _) in &records.list {
+            let body = &operation.unsigned.id_body;
+            if tainted_accounts.contains(&body.author_account_id) {
+                differences
+                    .entry(operation.unsigned.operation_id)
+                    .or_insert(Difference::Tainted);
+            }
+        }
+        if differences.len() == before {
+            return;
+        }
+    }
+}
+
+/// The records a record's verdict reads beyond those it names: every
+/// earlier record of a subject it writes or reads in its causal past, its
+/// channel's creation, its category's creation, and the announcements of
+/// an epoch it names.
+fn resting_on(
+    records: &Records<'_>,
+    pasts: &BTreeMap<RoomOperationId, BTreeSet<RoomOperationId>>,
+    subjects: &BTreeMap<RoomOperationId, Vec<SubjectKey>>,
+    operation: &SignedRoomScopedOperation,
+    action: &Action,
+) -> Vec<RoomOperationId> {
+    let operation_id = operation.unsigned.operation_id;
+    let scope = operation.unsigned.id_body.scope;
+    let own = subjects.get(&operation_id);
+    let mut resting: Vec<RoomOperationId> = pasts
+        .get(&operation_id)
+        .into_iter()
+        .flatten()
+        .copied()
+        .filter(|earlier| {
+            let keys = subjects.get(earlier).into_iter().flatten();
+            own.is_some_and(|own| keys.into_iter().any(|key| own.contains(key)))
+        })
+        .collect();
+    let epoch = match action {
+        Action::ChannelKeyEpoch(announcement) => announcement.previous_epoch_id,
+        Action::ChannelKeyEpochSealed(sealed) => Some(sealed.epoch_id),
+        _ => None,
+    };
+    let category = match action {
+        Action::CategoryUpdated(update) => Some(update.category_id),
+        Action::CategoryArchived(archive) => Some(archive.category_id),
+        _ => None,
+    };
+    for (other, other_action) in &records.list {
+        let other_id = other.unsigned.operation_id;
+        let rests = match other_action {
+            Action::ChannelCreated(_) => {
+                scope.kind == RoomScopeKind::CHANNEL_AUTHORITY
+                    && other.unsigned.id_body.scope == scope
+            }
+            Action::ChannelKeyEpoch(announcement) => {
+                epoch.is_some() && derive_channel_key_epoch_id(&announcement.epoch).ok() == epoch
+            }
+            Action::CategoryCreated(creation) => {
+                category.is_some() && derive_room_category_id(&creation.category).ok() == category
+            }
+            _ => false,
+        };
+        if rests && other_id != operation_id {
+            resting.push(other_id);
+        }
+    }
+    resting
+}
+
+/// Every stored record's verdict, frontier and cut component size.
+type Outcome = (
+    BTreeMap<RoomOperationId, GovernanceVerdict>,
+    BTreeMap<RoomOperationId, Frontier>,
+    BTreeMap<RoomOperationId, usize>,
+);
+
+fn outcome(evaluator: &GovernanceEvaluator) -> Outcome {
+    let verdicts: BTreeMap<RoomOperationId, GovernanceVerdict> = evaluator
+        .verdicts()
+        .map(|(operation_id, verdict)| (operation_id, verdict.clone()))
+        .collect();
+    let frontiers = verdicts
+        .keys()
+        .filter_map(|operation_id| {
+            let frontier = evaluator.frontier(*operation_id)?;
+            Some((*operation_id, frontier.clone()))
+        })
+        .collect();
+    let components = verdicts
+        .keys()
+        .map(|operation_id| (*operation_id, evaluator.cut_component_size(*operation_id)))
+        .collect();
+    (verdicts, frontiers, components)
+}
+
+/// One record, briefly: its kind, its author device and position, its id.
+fn describe(records: &Records<'_>, operation_id: RoomOperationId) -> String {
+    let (Some(operation), Some(action)) = (
+        records.operation(operation_id),
+        records.action(operation_id),
+    ) else {
+        return format!("{operation_id:?}");
+    };
+    let body = &operation.unsigned.id_body;
+    let action = format!("{action:?}");
+    let kind = action.split('(').next().unwrap_or_default();
+    format!(
+        "{kind} by device {:02x?} at seq {} ({:02x?})",
+        &body.author_device_id.as_bytes()[..2],
+        body.author_seq,
+        &operation_id.as_bytes()[..4],
+    )
+}
+
+/// Every record whose verdict, frontier or cut component differs between
+/// two outcomes, described with both.
+fn outcome_differences(records: &Records<'_>, first: &Outcome, second: &Outcome) -> Vec<String> {
+    let ids: BTreeSet<RoomOperationId> = first.0.keys().chain(second.0.keys()).copied().collect();
+    ids.into_iter()
+        .filter_map(|id| {
+            let verdicts = (first.0.get(&id), second.0.get(&id));
+            let frontiers_differ = first.1.get(&id) != second.1.get(&id);
+            let components = (first.2.get(&id), second.2.get(&id));
+            let differs =
+                verdicts.0 != verdicts.1 || frontiers_differ || components.0 != components.1;
+            differs.then(|| {
+                format!(
+                    "{}: verdict {:?} then {:?}; frontiers differ: {frontiers_differ}; \
+                     cut component {:?} then {:?}",
+                    describe(records, id),
+                    verdicts.0,
+                    verdicts.1,
+                    components.0,
+                    components.1,
+                )
+            })
+        })
+        .collect()
+}
+
+/// An evaluator holding `inputs`, inserted in one batch.
+fn evaluate(inputs: &[GovernanceInput]) -> GovernanceEvaluator {
+    let room = inputs[0].operation.unsigned.id_body.scope.room_id;
+    let mut evaluator = GovernanceEvaluator::new(room, NOW_MS);
+    let report = evaluator.insert(inputs.to_vec());
+    assert!(report.refused.is_empty(), "refused {:?}", report.refused);
+    evaluator
+}
+
+/// An evaluator holding `inputs`, shuffled and inserted in random batches of
+/// one to eight records.
+fn evaluate_shuffled(inputs: &[GovernanceInput], rng: &mut SplitMix64) -> GovernanceEvaluator {
+    let mut shuffled = inputs.to_vec();
+    for index in (1..shuffled.len()).rev() {
+        shuffled.swap(index, rng.below(index + 1));
+    }
+    let room = inputs[0].operation.unsigned.id_body.scope.room_id;
+    let mut evaluator = GovernanceEvaluator::new(room, NOW_MS);
+    while !shuffled.is_empty() {
+        let size = (1 + rng.below(8)).min(shuffled.len());
+        let batch: Vec<GovernanceInput> = shuffled.drain(..size).collect();
+        let report = evaluator.insert(batch);
+        assert!(report.refused.is_empty(), "refused {:?}", report.refused);
+    }
+    evaluator
+}
+
+/// The random history families design test 1 runs over, with their seeds.
+fn families() -> Vec<(&'static str, u64, bool, bool, bool)> {
+    vec![
+        ("mixed", MIXED_SEEDS, false, false, false),
+        ("denials", DENIAL_SEEDS, true, false, false),
+        ("roles", ROLE_SEEDS, true, true, false),
+        ("devices", DEVICE_SEEDS, true, true, true),
+    ]
+}
+
+/// Design test 1 (ADR 0055 plan slice S46k): over random histories of every
+/// family, with headers derived from each record's own past, inserting the
+/// records in random orders and random batch splits gives exactly the
+/// verdicts, frontiers and cut components of inserting them at once, and so
+/// does inserting them in reverse.
+#[test]
+fn subject_model_order_independence() {
+    let cast = cast();
+    for (family, seeds, denials, roles, devices) in families() {
+        for seed in 1..=seeds.min(12) {
+            // The failing seed shows in the captured output of a panic.
+            println!("{family} seed {seed}");
+            let (room, history) = random_mixed_history(&cast, seed, denials, roles, devices);
+            let state = reduce_scoped_space(room, &history).unwrap();
+            let derivation = derive(&history, &state);
+            let records = Records::of(&history);
+            let expected = outcome(&evaluate(&derivation.inputs));
+            let mut reversed = derivation.inputs.clone();
+            reversed.reverse();
+            let reversed = outcome(&evaluate(&reversed));
+            let differing = outcome_differences(&records, &expected, &reversed);
+            assert!(
+                differing.is_empty(),
+                "{family} seed {seed}: reversed insertion differs (in order, then reversed):\n{}",
+                differing.join("\n")
+            );
+            let mut rng = SplitMix64(seed * 1_000 + 7);
+            for round in 0..3 {
+                let shuffled = outcome(&evaluate_shuffled(&derivation.inputs, &mut rng));
+                let differing = outcome_differences(&records, &expected, &shuffled);
+                assert!(
+                    differing.is_empty(),
+                    "{family} seed {seed} round {round}: shuffled insertion differs \
+                     (in order, then shuffled):\n{}",
+                    differing.join("\n")
+                );
+            }
+        }
+    }
+}
+
+/// Design test 2 (ADR 0055 plan slice S46k): over random histories of every
+/// family, the subject model's verdict of every governance record the fold
+/// judges alike -- admitted with effect, without, or not at all -- equals
+/// the fold's, but for the records [`Difference`] leaves out. Some records
+/// of every family, with and without effect, are compared.
+#[test]
+fn subject_model_matches_fold() {
+    let cast = cast();
+    let mut mismatches = Vec::new();
+    let mut compared_ineffective = 0;
+    for (family, seeds, denials, roles, devices) in families() {
+        let mut compared = 0;
+        for seed in 1..=seeds {
+            // The failing seed shows in the captured output of a panic.
+            println!("{family} seed {seed}");
+            let (room, history) = random_mixed_history(&cast, seed, denials, roles, devices);
+            let state = reduce_scoped_space(room, &history).unwrap();
+            let derivation = derive(&history, &state);
+            let evaluator = evaluate(&derivation.inputs);
+            let records = Records::of(&history);
+            let mut differences = derivation.differences.clone();
+            for input in &derivation.inputs {
+                let operation_id = input.operation.unsigned.operation_id;
+                if evaluator.cut_component_size(operation_id) > 1 {
+                    differences
+                        .entry(operation_id)
+                        .or_insert(Difference::Ranked);
+                }
+            }
+            taint(&records, &derivation, &state, &evaluator, &mut differences);
+            for (operation, _) in &records.list {
+                let operation_id = operation.unsigned.operation_id;
+                if differences.contains_key(&operation_id) {
+                    continue;
+                }
+                let fold = fold_class(&state, operation_id);
+                let model = model_class(evaluator.verdict(operation_id));
+                compared += 1;
+                if fold == Class::NoEffect {
+                    compared_ineffective += 1;
+                }
+                if fold != model {
+                    mismatches.push(format!(
+                        "{family} seed {seed}: {}: fold {fold:?} ({:?}), model {:?}",
+                        describe(&records, operation_id),
+                        state
+                            .ineffective_reason(operation_id)
+                            .or(state.rejection_reason(operation_id)),
+                        evaluator.verdict(operation_id)
+                    ));
+                }
+            }
+        }
+        assert!(compared > 0, "{family}: no record compared");
+    }
+    assert!(
+        compared_ineffective > 0,
+        "no record without effect compared"
+    );
+    assert!(
+        mismatches.is_empty(),
+        "{} mismatches:\n{}",
+        mismatches.len(),
+        mismatches.join("\n")
+    );
+}
+
+/// Design test 5 over the subject model (ADR 0055 plan slice S46k): the
+/// content judge's lane profiles over the evaluator's view equal judging
+/// each position alone, as they do over the fold's.
+#[test]
+fn profile_equals_per_op_judgment_over_the_subject_model() {
+    let cast = cast();
+    for seed in 1..=DEVICE_SEEDS {
+        // The failing seed shows in the captured output of a panic.
+        println!("devices seed {seed}");
+        let (room, history) = random_mixed_history(&cast, seed, true, true, true);
+        let state = reduce_scoped_space(room, &history).unwrap();
+        let derivation = derive(&history, &state);
+        let snapshot = evaluate(&derivation.inputs).snapshot();
+        assert_profile_equals_per_op_judgment(&*snapshot, &history, seed);
+    }
+}
+
+/// Design test 23 (ADR 0055 plan slice S46k, errata E2 and E3): every loss's
+/// frontier holds, for every chain of its causal past in its own scope,
+/// exactly that chain's maximal operations there -- computed here straight
+/// from the history -- whatever order the records arrived in; and a loss's
+/// causal past holds every record of its scope it names (F1(a)).
+#[test]
+fn derived_frontier_is_deterministic() {
+    let cast = cast();
+    let mut frontiers = 0;
+    for seed in 1..=DEVICE_SEEDS {
+        // The failing seed shows in the captured output of a panic.
+        println!("devices seed {seed}");
+        let (room, history) = random_mixed_history(&cast, seed, true, true, true);
+        let state = reduce_scoped_space(room, &history).unwrap();
+        let derivation = derive(&history, &state);
+        let records = Records::of(&history);
+        let evaluator = evaluate(&derivation.inputs);
+        let shuffled = evaluate_shuffled(&derivation.inputs, &mut SplitMix64(seed));
+        for input in &derivation.inputs {
+            let loss_id = input.operation.unsigned.operation_id;
+            let scope = input.operation.unsigned.id_body.scope;
+            let past = &derivation.pasts[&loss_id];
+            for named in input.header.authority.as_slice() {
+                if *named == loss_id {
+                    continue;
+                }
+                let same_scope = records
+                    .operation(*named)
+                    .is_some_and(|named| named.unsigned.id_body.scope == scope);
+                assert!(
+                    !same_scope || past.contains(named),
+                    "seed {seed}: {loss_id:?} names {named:?} outside its past"
+                );
+            }
+            let Some(frontier) = evaluator.frontier(loss_id) else {
+                continue;
+            };
+            frontiers += 1;
+            let mut expected: BTreeMap<ChainRef, Vec<RoomOperationId>> = BTreeMap::new();
+            let shadowed: BTreeSet<RoomOperationId> = past
+                .iter()
+                .filter_map(|member| {
+                    records
+                        .operation(*member)
+                        .and_then(|operation| operation.unsigned.id_body.previous_operation_id)
+                })
+                .collect();
+            for member in past.iter().filter(|member| !shadowed.contains(member)) {
+                let operation = records.operation(*member).unwrap();
+                expected
+                    .entry(chain_ref_of(operation))
+                    .or_default()
+                    .push(*member);
+            }
+            let actual: BTreeMap<ChainRef, Vec<RoomOperationId>> = frontier
+                .chains()
+                .map(|(chain, maxima)| (*chain, maxima.to_vec()))
+                .collect();
+            for maxima in expected.values_mut() {
+                maxima.sort_unstable();
+            }
+            assert_eq!(actual, expected, "seed {seed}: {loss_id:?}");
+            assert_eq!(
+                shuffled.frontier(loss_id),
+                Some(frontier),
+                "seed {seed}: {loss_id:?} arrived in another order"
+            );
+        }
+    }
+    assert!(frontiers > 0, "no loss had a frontier");
+}
+
+/// A hand-built history (see the scenario tests below): each step signs one
+/// governance record on its author's own chain, one time unit after the
+/// last, naming exactly the parents the step names.
+struct Story<'a> {
+    builder: HistoryBuilder<'a>,
+    genesis: RoomOperationId,
+}
+
+impl<'a> Story<'a> {
+    /// The Space's genesis by `cast[0]`, whose members hold `member_bits`.
+    fn new(cast: &'a [Author], seed: u64, member_bits: RoomPermissions) -> Self {
+        let owner = &cast[0];
+        let genesis = RoomScopedGenesisIdBody {
+            version: WireVersion::new(),
+            creator_account_id: owner.account,
+            creator_device_id: owner.key.device_id(),
+            creator_device_generation: owner.key.generation(),
+            nonce: property_nonce(seed, 0),
+        };
+        let room = derive_room_scoped_room_id(&genesis).unwrap();
+        let mut builder = HistoryBuilder {
+            cast,
+            rng: SplitMix64(seed),
+            seed,
+            step: 0,
+            room,
+            denials: true,
+            roles: true,
+            devices: true,
+            chains: BTreeMap::new(),
+            operations: Vec::new(),
+            state: ScopedSpaceState::empty(room),
+            settled: true,
+            invites: Vec::new(),
+            messages: Vec::new(),
+        };
+        let action = RoomSpaceCreatedAction {
+            version: WireVersion::new(),
+            kind: RoomSpaceCreatedKind::GENESIS,
+            genesis,
+            name: RoomName::new("Story Space".to_string()).unwrap(),
+            default_member_permissions: member_bits,
+        };
+        let control = RoomScopedControlAction::space_created(&action).unwrap();
+        let draft = builder.space_draft(&control);
+        let (genesis, _) = builder.sign_at(
+            0,
+            Draft {
+                name_heads: false,
+                ..draft
+            },
+            (1, None),
+        );
+        Self { builder, genesis }
+    }
+
+    fn room(&self) -> RoomId {
+        self.builder.room
+    }
+
+    fn space(&self) -> RoomScopeIdBody {
+        super::space_scope(self.builder.room)
+    }
+
+    fn history(&self) -> &[SignedRoomScopedOperation] {
+        &self.builder.operations
+    }
+
+    /// Moves time on, so each step has a time and nonce of its own.
+    fn tick(&mut self) {
+        self.builder.step += 2;
+    }
+
+    /// Where `author`'s next operation in `scope` goes: after its last one
+    /// there.
+    fn next(&self, author: usize, scope: &RoomScopeIdBody) -> (u64, Option<RoomOperationId>) {
+        let scope_id = derive_room_scope_id(scope).unwrap();
+        match self.builder.chains.get(&(scope_id, author)) {
+            Some((author_seq, last)) => (author_seq + 1, Some(*last)),
+            None => (1, None),
+        }
+    }
+
+    /// Signs `draft` naming exactly `parents`, at `place` or else next on
+    /// `author`'s chain.
+    fn sign(
+        &mut self,
+        author: usize,
+        draft: Draft,
+        parents: Vec<RoomOperationId>,
+        place: Option<(u64, Option<RoomOperationId>)>,
+    ) -> RoomOperationId {
+        let place = place.unwrap_or_else(|| self.next(author, &draft.scope));
+        let draft = Draft {
+            parents,
+            name_heads: false,
+            ..draft
+        };
+        self.builder.sign_at(author, draft, place).0
+    }
+
+    fn space_record(
+        &mut self,
+        author: usize,
+        control: &RoomScopedControlAction,
+        parents: Vec<RoomOperationId>,
+    ) -> RoomOperationId {
+        let draft = self.builder.space_draft(control);
+        self.sign(author, draft, parents, None)
+    }
+
+    fn invite(
+        &mut self,
+        author: usize,
+        target: AccountId,
+        parents: Vec<RoomOperationId>,
+    ) -> RoomOperationId {
+        self.tick();
+        let action = RoomTargetInviteAction {
+            version: WireVersion::new(),
+            target_account_id: target,
+            invite_nonce: self.builder.nonce(),
+            expires_at_ms: default_room_target_invite_expiry(self.builder.clock()).unwrap(),
+        };
+        let control = RoomScopedControlAction::target_invite_created(&action).unwrap();
+        self.space_record(author, &control, parents)
+    }
+
+    /// `device`'s acceptance of `invite` for its own account.
+    fn accept(
+        &mut self,
+        device: usize,
+        invite: RoomOperationId,
+        parents: Vec<RoomOperationId>,
+    ) -> RoomOperationId {
+        self.tick();
+        let cast = self.builder.cast;
+        let requester = &cast[device];
+        let request = requester
+            .key
+            .sign_room_target_join_request(RoomTargetJoinRequestUnsigned {
+                version: WireVersion::new(),
+                room_id: self.builder.room,
+                invite_operation_id: invite,
+                requester_account_id: requester.account,
+                requester_device_id: requester.key.device_id(),
+                requester_device_generation: requester.key.generation(),
+                requester_manifest_id: requester.manifest,
+                request_nonce: self.builder.nonce(),
+                requested_at_ms: self.builder.clock(),
+            })
+            .unwrap();
+        let action = RoomTargetInviteAcceptanceAction {
+            version: WireVersion::new(),
+            invite_operation_id: invite,
+            target_account_id: requester.account,
+            request,
+        };
+        let control = RoomScopedControlAction::target_invite_accepted(&action).unwrap();
+        self.space_record(device, &control, parents)
+    }
+
+    fn cancel(
+        &mut self,
+        author: usize,
+        invite: RoomOperationId,
+        parents: Vec<RoomOperationId>,
+    ) -> RoomOperationId {
+        self.tick();
+        let action = RoomTargetInviteCancellationAction {
+            version: WireVersion::new(),
+            invite_operation_id: invite,
+        };
+        let control = RoomScopedControlAction::target_invite_cancelled(&action).unwrap();
+        self.space_record(author, &control, parents)
+    }
+
+    /// `subject`'s chains in `scope` cut exactly at what `roots` and their
+    /// past hold -- only `device`'s chain when one is given.
+    fn exact_cutoffs(
+        &self,
+        scope: RoomScopeIdBody,
+        roots: &[RoomOperationId],
+        subject: AccountId,
+        device: Option<usize>,
+    ) -> Vec<RoomScopedChainCutoff> {
+        let held = self.builder.past_positions(roots, subject, scope);
+        let cast = self.builder.cast;
+        let mut cutoffs: Vec<RoomScopedChainCutoff> = self
+            .builder
+            .devices_of(subject)
+            .into_iter()
+            .filter(|index| device.is_none_or(|device| device == *index))
+            .filter_map(|index| {
+                let key = &cast[index].key;
+                let author_seq = *held.get(&(key.device_id(), key.generation()))?;
+                Some(RoomScopedChainCutoff {
+                    writer_membership_operation_id: None,
+                    device_id: key.device_id(),
+                    device_generation: key.generation(),
+                    author_seq,
+                    last_operation_id: self.builder.tip_at(&scope, index, author_seq),
+                })
+            })
+            .collect();
+        cutoffs.sort_by_key(RoomScopedChainCutoff::chain);
+        cutoffs
+    }
+
+    fn deny(
+        &mut self,
+        author: usize,
+        kind: RoomScopedDenialKind,
+        subject: AccountId,
+        membership: Option<RoomOperationId>,
+        parents: Vec<RoomOperationId>,
+    ) -> RoomOperationId {
+        self.tick();
+        let scope = self.space();
+        let (author_seq, previous) = self.next(author, &scope);
+        let mut roots = parents.clone();
+        roots.extend(previous);
+        let cutoffs = self.exact_cutoffs(scope, &roots, subject, None);
+        let action = RoomScopedDenialAction {
+            version: WireVersion::new(),
+            kind,
+            subject_account_id: subject,
+            grant_operation_id: membership,
+            cutoffs: BoundedVec::new(cutoffs).unwrap(),
+        };
+        let control = RoomScopedControlAction::denial(&action).unwrap();
+        let draft = self.builder.space_draft(&control);
+        self.sign(author, draft, parents, Some((author_seq, previous)))
+    }
+
+    /// `author`'s loss of the other device `revoked` of its account.
+    fn revoke_device(
+        &mut self,
+        author: usize,
+        revoked: usize,
+        parents: Vec<RoomOperationId>,
+    ) -> RoomOperationId {
+        self.tick();
+        let scope = self.space();
+        let (author_seq, previous) = self.next(author, &scope);
+        let mut roots = parents.clone();
+        roots.extend(previous);
+        let cast = self.builder.cast;
+        let lost = &cast[revoked];
+        let cutoffs = self.exact_cutoffs(scope, &roots, lost.account, Some(revoked));
+        let action = RoomDeviceRevokedAction {
+            version: WireVersion::new(),
+            subject_account_id: lost.account,
+            device_id: lost.key.device_id(),
+            device_generation: lost.key.generation(),
+            revoking_manifest_id: ManifestId::from_bytes([99; 32]),
+            cutoffs: BoundedVec::new(cutoffs).unwrap(),
+        };
+        let control = RoomScopedControlAction::device_revoked(&action).unwrap();
+        let draft = self.builder.space_draft(&control);
+        self.sign(author, draft, parents, Some((author_seq, previous)))
+    }
+
+    /// A text channel `author` creates, and the creation's id.
+    fn create_channel(&mut self, author: usize) -> (RoomChannelId, RoomOperationId) {
+        self.tick();
+        let channel = RoomChannelIdBody {
+            version: WireVersion::new(),
+            room_id: self.builder.room,
+            nonce: self.builder.nonce(),
+        };
+        let channel_id = derive_room_channel_id(&channel).unwrap();
+        let action = RoomChannelCreatedAction {
+            version: WireVersion::new(),
+            kind: RoomChannelCreatedKind::GENESIS,
+            channel_type: RoomChannelType::TEXT,
+            channel,
+            name: RoomChannelName::new("general".to_string()).unwrap(),
+        };
+        let control = RoomScopedControlAction::channel_created(&action).unwrap();
+        let draft = Draft {
+            scope: super::channel_scope(self.builder.room, channel_id),
+            authority: super::space_authority(self.builder.room),
+            kind: RoomOperationKind::GOVERNANCE,
+            payload: encode_canonical_body(&control).unwrap(),
+            parents: Vec::new(),
+            name_heads: false,
+        };
+        let creation = self.sign(author, draft, Vec::new(), None);
+        (channel_id, creation)
+    }
+
+    fn channel_record(
+        &mut self,
+        author: usize,
+        channel: RoomChannelId,
+        control: &RoomScopedControlAction,
+        parents: Vec<RoomOperationId>,
+    ) -> RoomOperationId {
+        let draft = self.builder.channel_draft(channel, control);
+        self.sign(author, draft, parents, None)
+    }
+
+    fn grant(
+        &mut self,
+        author: usize,
+        channel: RoomChannelId,
+        grantee: RoomChannelAccessGrantee,
+        parents: Vec<RoomOperationId>,
+    ) -> RoomOperationId {
+        self.tick();
+        let action = RoomChannelAccessGrantedAction {
+            version: WireVersion::new(),
+            grantee,
+            history: RoomHistoryEntitlement::ALL_RETAINED,
+            mode: RoomChannelAccessMode::READ_WRITE,
+        };
+        let control = RoomScopedControlAction::channel_access_granted(&action).unwrap();
+        self.channel_record(author, channel, &control, parents)
+    }
+
+    fn rename_channel(
+        &mut self,
+        author: usize,
+        channel: RoomChannelId,
+        parents: Vec<RoomOperationId>,
+    ) -> RoomOperationId {
+        self.tick();
+        let action = RoomChannelUpdatedAction {
+            version: WireVersion::new(),
+            name: Some(RoomChannelName::new(format!("renamed {}", self.builder.step)).unwrap()),
+            topic: None,
+        };
+        let control = RoomScopedControlAction::channel_updated(&action).unwrap();
+        self.channel_record(author, channel, &control, parents)
+    }
+
+    /// `author`'s record in `channel` of `loss` for `subject`, cut exactly at
+    /// what its own past holds.
+    fn record(
+        &mut self,
+        author: usize,
+        channel: RoomChannelId,
+        loss: RoomOperationId,
+        subject: AccountId,
+        parents: Vec<RoomOperationId>,
+    ) -> RoomOperationId {
+        self.tick();
+        let scope = super::channel_scope(self.builder.room, channel);
+        let (author_seq, previous) = self.next(author, &scope);
+        let mut roots = parents.clone();
+        roots.extend(previous);
+        let cutoffs = self.exact_cutoffs(scope, &roots, subject, None);
+        let action = RoomRevocationCutoffAction {
+            version: WireVersion::new(),
+            revocation_id: loss,
+            subject_account_id: subject,
+            cutoffs: BoundedVec::new(cutoffs).unwrap(),
+        };
+        let control = RoomScopedControlAction::revocation_cutoff(&action).unwrap();
+        let draft = self.builder.channel_draft(channel, &control);
+        self.sign(author, draft, parents, Some((author_seq, previous)))
+    }
+
+    fn define_role(
+        &mut self,
+        author: usize,
+        permissions: RoomPermissions,
+        parents: Vec<RoomOperationId>,
+    ) -> RoomOperationId {
+        self.tick();
+        let action = RoomRoleDefinedAction {
+            version: WireVersion::new(),
+            name: RoomChannelName::new(format!("Role {}", self.builder.step)).unwrap(),
+            permissions,
+        };
+        let control = RoomScopedControlAction::role_defined(&action).unwrap();
+        self.space_record(author, &control, parents)
+    }
+
+    fn assign(
+        &mut self,
+        author: usize,
+        role: RoomOperationId,
+        subject: AccountId,
+        membership: RoomOperationId,
+        parents: Vec<RoomOperationId>,
+    ) -> RoomOperationId {
+        self.tick();
+        let action = RoomRoleAssignedAction {
+            version: WireVersion::new(),
+            role_id: role,
+            subject_account_id: subject,
+            subject_membership_operation_id: membership,
+        };
+        let control = RoomScopedControlAction::role_assigned(&action).unwrap();
+        self.space_record(author, &control, parents)
+    }
+
+    fn unassign(
+        &mut self,
+        author: usize,
+        assignment: RoomOperationId,
+        parents: Vec<RoomOperationId>,
+    ) -> RoomOperationId {
+        self.tick();
+        let action = RoomRoleUnassignedAction {
+            version: WireVersion::new(),
+            assignment_operation_id: assignment,
+        };
+        let control = RoomScopedControlAction::role_unassigned(&action).unwrap();
+        self.space_record(author, &control, parents)
+    }
+
+    fn delete_role(
+        &mut self,
+        author: usize,
+        role: RoomOperationId,
+        parents: Vec<RoomOperationId>,
+    ) -> RoomOperationId {
+        self.tick();
+        let action = RoomRoleDeletedAction {
+            version: WireVersion::new(),
+            role_id: role,
+        };
+        let control = RoomScopedControlAction::role_deleted(&action).unwrap();
+        self.space_record(author, &control, parents)
+    }
+
+    /// The history's records with their derived headers.
+    fn inputs(&self) -> Vec<GovernanceInput> {
+        let state = reduce_scoped_space(self.room(), self.history()).unwrap();
+        derive(self.history(), &state).inputs
+    }
+}
+
+/// The default member mask of the scenario tests: members invite, kick and
+/// manage channels.
+fn member_bits() -> RoomPermissions {
+    RoomPermissions::VIEW_CHANNEL
+        .union(RoomPermissions::SEND_MESSAGE)
+        .union(RoomPermissions::INVITE)
+        .union(RoomPermissions::KICK)
+        .union(RoomPermissions::MANAGE_CHANNELS)
+}
+
+fn verdict(evaluator: &GovernanceEvaluator, operation_id: RoomOperationId) -> GovernanceVerdict {
+    evaluator
+        .verdict(operation_id)
+        .cloned()
+        .expect("every record of the story is stored")
+}
+
+fn no_effect(reason: ScopedRejectReason) -> GovernanceVerdict {
+    GovernanceVerdict::NoEffect(reason)
+}
+
+/// MEMBER (devices 2 and 3) and THIRD (device 4) join through the owner's
+/// invites, each acceptance naming its invite. Returns the acceptances.
+fn join_both(story: &mut Story<'_>) -> (RoomOperationId, RoomOperationId) {
+    let genesis = story.genesis;
+    let invite_member = story.invite(0, MEMBER, vec![genesis]);
+    let member = story.accept(2, invite_member, vec![invite_member]);
+    let invite_third = story.invite(0, THIRD, vec![member]);
+    let third = story.accept(4, invite_third, vec![invite_third, member]);
+    (member, third)
+}
+
+/// Design test 16 (ADR 0055 plan slice S46k): peers' mutual kicks, their
+/// records in a channel by every eligible author -- the owner, each kick's
+/// own author, and one whose access came through a grant the other kick's
+/// subject signed -- evaluated from scratch in random orders and in random
+/// incremental splits, all reach one fixed point, in which both kicks are
+/// void (erratum E5).
+#[test]
+fn subject_model_fixed_point() {
+    let cast = cast();
+    let mut story = Story::new(&cast, 16, member_bits());
+    let (member, third) = join_both(&mut story);
+    let (channel, creation) = story.create_channel(0);
+    let everyone = story.grant(
+        0,
+        channel,
+        RoomChannelAccessGrantee::Everyone,
+        vec![creation],
+    );
+    let through_subject = story.grant(
+        4,
+        channel,
+        RoomChannelAccessGrantee::Member {
+            account_id: MEMBER,
+            membership_operation_id: member,
+        },
+        vec![everyone],
+    );
+    let kick_third = story.deny(
+        2,
+        RoomScopedDenialKind::GRANT_REVOKED,
+        THIRD,
+        Some(third),
+        vec![member, third],
+    );
+    let kick_member = story.deny(
+        4,
+        RoomScopedDenialKind::GRANT_REVOKED,
+        MEMBER,
+        Some(member),
+        vec![member, third],
+    );
+    let owner_records = [
+        story.record(0, channel, kick_third, THIRD, vec![through_subject]),
+        story.record(0, channel, kick_member, MEMBER, vec![through_subject]),
+    ];
+    let own_record = story.record(2, channel, kick_third, THIRD, vec![through_subject]);
+    let inputs = story.inputs();
+    let expected = outcome(&evaluate(&inputs));
+    assert_eq!(
+        expected.0[&kick_third],
+        no_effect(ScopedRejectReason::AfterDenialCutoff)
+    );
+    assert_eq!(
+        expected.0[&kick_member],
+        no_effect(ScopedRejectReason::AfterDenialCutoff)
+    );
+    assert_eq!(expected.2[&kick_third], 2);
+    for record in owner_records {
+        assert_eq!(
+            expected.0[&record],
+            no_effect(ScopedRejectReason::IneffectiveReference)
+        );
+    }
+    assert_eq!(
+        expected.0[&own_record],
+        no_effect(ScopedRejectReason::IneffectiveReference)
+    );
+    let mut rng = SplitMix64(16);
+    for round in 0..8 {
+        let shuffled = outcome(&evaluate_shuffled(&inputs, &mut rng));
+        assert!(shuffled == expected, "round {round} differs");
+    }
+}
+
+/// Design test 12 (ADR 0055 plan slice S46k, erratum E2): a record a
+/// kicked member forges below the kick's frontier -- a fork at a sequence
+/// the kick's author had seen -- is no ancestor of what the kick holds, so
+/// it has no effect, where a sequence cutoff would keep it.
+#[test]
+fn forged_record_below_a_frontier_has_no_effect() {
+    let cast = cast();
+    let mut story = Story::new(&cast, 12, member_bits());
+    let (member, _) = join_both(&mut story);
+    let first = story.invite(2, THIRD, vec![]);
+    let second = story.invite(2, THIRD, vec![]);
+    let kick = story.deny(
+        0,
+        RoomScopedDenialKind::GRANT_REVOKED,
+        MEMBER,
+        Some(member),
+        vec![second],
+    );
+    story.tick();
+    let action = RoomTargetInviteAction {
+        version: WireVersion::new(),
+        target_account_id: THIRD,
+        invite_nonce: story.builder.nonce(),
+        expires_at_ms: default_room_target_invite_expiry(story.builder.clock()).unwrap(),
+    };
+    let control = RoomScopedControlAction::target_invite_created(&action).unwrap();
+    let draft = story.builder.space_draft(&control);
+    let second_seq = story
+        .history()
+        .iter()
+        .find(|operation| operation.unsigned.operation_id == second)
+        .unwrap()
+        .unsigned
+        .id_body
+        .author_seq;
+    let forged = story.sign(2, draft, vec![], Some((second_seq, Some(first))));
+    let evaluator = evaluate(&story.inputs());
+    assert_eq!(verdict(&evaluator, kick), GovernanceVerdict::Effective);
+    assert_eq!(verdict(&evaluator, second), GovernanceVerdict::Effective);
+    assert_eq!(
+        verdict(&evaluator, forged),
+        no_effect(ScopedRejectReason::AfterDenialCutoff)
+    );
+}
+
+/// Design test 12 (ADR 0055 design section 3.1.3): a clock stating a chain
+/// beyond the join of the heads the record supersedes is rejected.
+#[test]
+fn inflated_clock_is_rejected() {
+    let cast = cast();
+    let mut story = Story::new(&cast, 13, member_bits());
+    let genesis = story.genesis;
+    let first = story.invite(0, MEMBER, vec![genesis]);
+    let mut inputs = story.inputs();
+    let owner_chain = chain_ref_of(&inputs[0].operation);
+    let input = inputs
+        .iter_mut()
+        .find(|input| input.operation.unsigned.operation_id == first)
+        .unwrap();
+    let write = &input.header.writes.as_slice()[0];
+    let mut entries = write.clock.entries.as_slice().to_vec();
+    let own = entries
+        .iter_mut()
+        .find(|(chain, _)| *chain == owner_chain)
+        .unwrap();
+    own.1 += 5;
+    let inflated = SubjectWrite {
+        subject: write.subject,
+        supersedes: write.supersedes.clone(),
+        clock: SubjectClock {
+            entries: BoundedVec::new(entries).unwrap(),
+            truncated: false,
+        },
+    };
+    input.header.writes = BoundedVec::new(vec![inflated]).unwrap();
+    let evaluator = evaluate(&inputs);
+    assert_eq!(
+        verdict(&evaluator, first),
+        GovernanceVerdict::Reject(GovernanceRejectReason::InvalidClock)
+    );
+}
+
+/// Design test 12 (ADR 0055 design section 3.1.3): a record that leaves out
+/// a head it saw is only concurrent with it. A second access grant to one
+/// grantee superseding the first is a duplicate, stored without effect;
+/// one that omits it, with the first still in its causal past, is
+/// concurrent and stands.
+#[test]
+fn omitted_head_only_makes_a_record_concurrent() {
+    let cast = cast();
+    let mut story = Story::new(&cast, 14, member_bits());
+    let (member, _) = join_both(&mut story);
+    let (channel, creation) = story.create_channel(0);
+    let grantee = RoomChannelAccessGrantee::Member {
+        account_id: MEMBER,
+        membership_operation_id: member,
+    };
+    let first = story.grant(0, channel, grantee, vec![creation]);
+    let naming = story.grant(0, channel, grantee, vec![first]);
+    let omitting = story.grant(1, channel, grantee, vec![first]);
+    let mut inputs = story.inputs();
+    let input = inputs
+        .iter_mut()
+        .find(|input| input.operation.unsigned.operation_id == omitting)
+        .unwrap();
+    let write = &input.header.writes.as_slice()[0];
+    let own: Vec<_> = write
+        .clock
+        .entries
+        .as_slice()
+        .iter()
+        .copied()
+        .filter(|(chain, _)| *chain == chain_ref_of(&input.operation))
+        .collect();
+    let omitted = SubjectWrite {
+        subject: write.subject,
+        supersedes: BoundedVec::new(Vec::new()).unwrap(),
+        clock: SubjectClock {
+            entries: BoundedVec::new(own).unwrap(),
+            truncated: false,
+        },
+    };
+    input.header.writes = BoundedVec::new(vec![omitted]).unwrap();
+    let evaluator = evaluate(&inputs);
+    assert_eq!(verdict(&evaluator, first), GovernanceVerdict::Effective);
+    assert_eq!(
+        verdict(&evaluator, naming),
+        no_effect(ScopedRejectReason::ChannelAccessAlreadyGranted)
+    );
+    assert_eq!(verdict(&evaluator, omitting), GovernanceVerdict::Effective);
+}
+
+/// Design test 12 (erratum E2): a governance chain is continuous -- a
+/// record whose previous operation is not its own chain's operation at
+/// `author_seq - 1` is rejected, whether it skips positions or names another
+/// device's chain.
+#[test]
+fn governance_chain_gap_is_rejected() {
+    let cast = cast();
+    let mut story = Story::new(&cast, 15, member_bits());
+    let genesis = story.genesis;
+    let first = story.invite(0, MEMBER, vec![genesis]);
+    story.tick();
+    let action = RoomTargetInviteAction {
+        version: WireVersion::new(),
+        target_account_id: THIRD,
+        invite_nonce: story.builder.nonce(),
+        expires_at_ms: default_room_target_invite_expiry(story.builder.clock()).unwrap(),
+    };
+    let control = RoomScopedControlAction::target_invite_created(&action).unwrap();
+    let draft = story.builder.space_draft(&control);
+    let gap = story.sign(0, draft, vec![], Some((5, Some(first))));
+    story.tick();
+    let action = RoomTargetInviteAction {
+        version: WireVersion::new(),
+        target_account_id: MEMBER,
+        invite_nonce: story.builder.nonce(),
+        expires_at_ms: default_room_target_invite_expiry(story.builder.clock()).unwrap(),
+    };
+    let control = RoomScopedControlAction::target_invite_created(&action).unwrap();
+    let draft = story.builder.space_draft(&control);
+    let other_chain = story.sign(1, draft, vec![], Some((3, Some(first))));
+    let evaluator = evaluate(&story.inputs());
+    assert_eq!(verdict(&evaluator, first), GovernanceVerdict::Effective);
+    for rejected in [gap, other_chain] {
+        assert_eq!(
+            verdict(&evaluator, rejected),
+            GovernanceVerdict::Reject(GovernanceRejectReason::ChainGap)
+        );
+    }
+}
+
+/// Design test 12 (ADR 0055 design section 3.1.10, erratum E6): a kicked
+/// member's chain stores at most [`REMOVED_CHAIN_BOUND`] records above the
+/// kick's frontier, one by one as they arrive; its rejoin lifts the bound.
+#[test]
+fn removed_member_governance_above_the_bound_is_refused() {
+    let cast = cast();
+    let mut story = Story::new(&cast, 17, member_bits());
+    let (member, _) = join_both(&mut story);
+    let kick = story.deny(
+        0,
+        RoomScopedDenialKind::GRANT_REVOKED,
+        MEMBER,
+        Some(member),
+        vec![member],
+    );
+    let mut above = Vec::new();
+    for _ in 0..=REMOVED_CHAIN_BOUND {
+        above.push(story.invite(2, THIRD, vec![]));
+    }
+    let rejoin_invite = story.invite(0, MEMBER, vec![kick]);
+    let rejoin = story.accept(3, rejoin_invite, vec![rejoin_invite]);
+    let inputs = story.inputs();
+    let above_ids: BTreeSet<RoomOperationId> = above.iter().copied().collect();
+    let (early, later): (Vec<GovernanceInput>, Vec<GovernanceInput>) =
+        inputs.into_iter().partition(|input| {
+            let operation_id = input.operation.unsigned.operation_id;
+            !above_ids.contains(&operation_id)
+                && operation_id != rejoin_invite
+                && operation_id != rejoin
+        });
+    let mut evaluator = GovernanceEvaluator::new(story.room(), NOW_MS);
+    assert!(evaluator.insert(early).refused.is_empty());
+    assert_eq!(verdict(&evaluator, kick), GovernanceVerdict::Effective);
+    let by_id: BTreeMap<RoomOperationId, GovernanceInput> = later
+        .into_iter()
+        .map(|input| (input.operation.unsigned.operation_id, input))
+        .collect();
+    for (index, operation_id) in above.iter().enumerate() {
+        let report = evaluator.insert(vec![by_id[operation_id].clone()]);
+        if index < REMOVED_CHAIN_BOUND {
+            assert!(report.refused.is_empty(), "record {index} refused");
+            assert_eq!(
+                verdict(&evaluator, *operation_id),
+                no_effect(ScopedRejectReason::AfterDenialCutoff)
+            );
+        } else {
+            assert_eq!(
+                report.refused,
+                vec![(*operation_id, GovernanceRefusal::StoreBound)]
+            );
+        }
+    }
+    let refused = above[REMOVED_CHAIN_BOUND];
+    let report = evaluator.insert(vec![by_id[&rejoin_invite].clone(), by_id[&rejoin].clone()]);
+    assert!(report.refused.is_empty());
+    assert_eq!(verdict(&evaluator, rejoin), GovernanceVerdict::Effective);
+    let report = evaluator.insert(vec![by_id[&refused].clone()]);
+    assert!(report.refused.is_empty(), "the rejoin lifts the bound");
+}
+
+/// The future-dated wait (ADR 0055 design section 3.1.6, erratum E13): a
+/// record dated more than five minutes ahead of the supplied clock waits,
+/// so does a record resting on it, and both are judged once the clock
+/// catches up.
+#[test]
+fn future_dated_record_waits_for_the_clock() {
+    let cast = cast();
+    let mut story = Story::new(&cast, 18, member_bits());
+    let genesis = story.genesis;
+    let early = story.invite(0, MEMBER, vec![genesis]);
+    story.builder.step += 1_000_000;
+    let late = story.invite(0, THIRD, vec![early]);
+    let after = story.invite(1, THIRD, vec![late]);
+    let inputs = story.inputs();
+    let late_ms = story
+        .history()
+        .iter()
+        .find(|operation| operation.unsigned.operation_id == late)
+        .unwrap()
+        .unsigned
+        .id_body
+        .created_at_ms;
+    let mut evaluator = GovernanceEvaluator::new(story.room(), late_ms - FUTURE_DATED_MS - 1);
+    assert!(evaluator.insert(inputs).refused.is_empty());
+    assert_eq!(verdict(&evaluator, early), GovernanceVerdict::Effective);
+    assert_eq!(
+        verdict(&evaluator, late),
+        GovernanceVerdict::Pending(GovernanceWait::FutureDated)
+    );
+    assert!(matches!(
+        verdict(&evaluator, after),
+        GovernanceVerdict::Pending(_)
+    ));
+    let changed = evaluator.set_now(late_ms);
+    assert!(changed.contains(&late) && changed.contains(&after));
+    assert_eq!(verdict(&evaluator, late), GovernanceVerdict::Effective);
+    assert_eq!(verdict(&evaluator, after), GovernanceVerdict::Effective);
+}
+
+/// Regression B1 of the r4 check (erratum E1): a device that forks its own
+/// chain voids nothing by that alone -- the invite it signed before the
+/// fork stays valid, and so does the join through it.
+#[test]
+fn forked_old_invite_stays_valid() {
+    let cast = cast();
+    let mut story = Story::new(&cast, 21, member_bits());
+    let genesis = story.genesis;
+    let invite = story.invite(0, MEMBER, vec![genesis]);
+    let after_invite = story.next(0, &story.space());
+    let fork_a = story.invite(0, THIRD, vec![]);
+    story.tick();
+    let action = RoomTargetInviteAction {
+        version: WireVersion::new(),
+        target_account_id: THIRD,
+        invite_nonce: story.builder.nonce(),
+        expires_at_ms: default_room_target_invite_expiry(story.builder.clock()).unwrap(),
+    };
+    let control = RoomScopedControlAction::target_invite_created(&action).unwrap();
+    let draft = story.builder.space_draft(&control);
+    let fork_b = story.sign(0, draft, vec![], Some(after_invite));
+    let joined = story.accept(2, invite, vec![invite, fork_b]);
+    let evaluator = evaluate(&story.inputs());
+    for record in [invite, fork_a, fork_b, joined] {
+        assert_eq!(verdict(&evaluator, record), GovernanceVerdict::Effective);
+    }
+    assert_eq!(evaluator.membership(MEMBER), Some(joined));
+}
+
+/// Regression B2 of the r4 check (erratum E2): a revoked device's fork is
+/// cut exactly as today -- the loss keeps only what its causal past holds,
+/// whatever sequence the fork claims -- what the device signs after the
+/// loss is cut, and a record skipping positions of its chain is rejected.
+#[test]
+fn revoked_device_fork_and_gap_are_cut_as_today() {
+    let cast = cast();
+    let mut story = Story::new(&cast, 22, member_bits());
+    let (member, _) = join_both(&mut story);
+    let first = story.invite(3, THIRD, vec![member]);
+    let second = story.invite(3, THIRD, vec![]);
+    let fork_point = story.next(3, &story.space());
+    let kept = story.invite(3, THIRD, vec![]);
+    story.tick();
+    let action = RoomTargetInviteAction {
+        version: WireVersion::new(),
+        target_account_id: THIRD,
+        invite_nonce: story.builder.nonce(),
+        expires_at_ms: default_room_target_invite_expiry(story.builder.clock()).unwrap(),
+    };
+    let control = RoomScopedControlAction::target_invite_created(&action).unwrap();
+    let draft = story.builder.space_draft(&control);
+    let forked = story.sign(3, draft, vec![], Some(fork_point));
+    let loss = story.revoke_device(2, 3, vec![kept]);
+    let after = story.invite(3, THIRD, vec![]);
+    story.tick();
+    let action = RoomTargetInviteAction {
+        version: WireVersion::new(),
+        target_account_id: THIRD,
+        invite_nonce: story.builder.nonce(),
+        expires_at_ms: default_room_target_invite_expiry(story.builder.clock()).unwrap(),
+    };
+    let control = RoomScopedControlAction::target_invite_created(&action).unwrap();
+    let draft = story.builder.space_draft(&control);
+    let gap = story.sign(3, draft, vec![], Some((110, Some(after))));
+    let evaluator = evaluate(&story.inputs());
+    assert_eq!(verdict(&evaluator, loss), GovernanceVerdict::Effective);
+    for record in [first, second, kept] {
+        assert_eq!(verdict(&evaluator, record), GovernanceVerdict::Effective);
+    }
+    for cut in [forked, after] {
+        assert_eq!(
+            verdict(&evaluator, cut),
+            no_effect(ScopedRejectReason::DeviceRevoked)
+        );
+    }
+    assert_eq!(
+        verdict(&evaluator, gap),
+        GovernanceVerdict::Reject(GovernanceRejectReason::ChainGap)
+    );
+}
+
+/// Regression B3 of the r4 check (erratum E3): a role deletion concurrent
+/// with an unassignment of one of the role's holders gets the same
+/// frontier and verdict whatever arrived first, since its chain set comes
+/// from its causal past alone.
+#[test]
+fn role_deletion_frontier_ignores_admission_order() {
+    let cast = cast();
+    let mut story = Story::new(&cast, 23, member_bits());
+    let (member, third) = join_both(&mut story);
+    let role = story.define_role(0, RoomPermissions::BAN, vec![third]);
+    let to_member = story.assign(0, role, MEMBER, member, vec![role, member]);
+    let to_third = story.assign(0, role, THIRD, third, vec![role, third, to_member]);
+    let unassignment = story.unassign(0, to_member, vec![to_third]);
+    let deletion = story.delete_role(1, role, vec![to_third]);
+    let inputs = story.inputs();
+    let expected = evaluate(&inputs);
+    let frontier = expected.frontier(deletion).cloned().unwrap();
+    assert_eq!(verdict(&expected, deletion), GovernanceVerdict::Effective);
+    assert_eq!(
+        verdict(&expected, unassignment),
+        GovernanceVerdict::Effective
+    );
+    let late: Vec<GovernanceInput> = inputs
+        .iter()
+        .filter(|input| input.operation.unsigned.operation_id == unassignment)
+        .cloned()
+        .collect();
+    let early: Vec<GovernanceInput> = inputs
+        .iter()
+        .filter(|input| input.operation.unsigned.operation_id != unassignment)
+        .cloned()
+        .collect();
+    let mut deletion_first = GovernanceEvaluator::new(story.room(), NOW_MS);
+    deletion_first.insert(early);
+    deletion_first.insert(late);
+    assert_eq!(deletion_first.frontier(deletion), Some(&frontier));
+    assert!(outcome(&deletion_first) == outcome(&expected));
+    let mut rng = SplitMix64(23);
+    for _ in 0..4 {
+        let shuffled = evaluate_shuffled(&inputs, &mut rng);
+        assert_eq!(shuffled.frontier(deletion), Some(&frontier));
+    }
+}
+
+/// Regression M1 of the r4 check (erratum E4): the kicked member's other
+/// device records the kick in a channel with a smaller past than the
+/// owner's record. That record rests on its own subject, so it is judged
+/// against the owner's alone, which does not keep it; it has no effect,
+/// and what the owner's record keeps stays kept.
+#[test]
+fn kicked_member_devices_cannot_keep_each_other() {
+    let cast = cast();
+    let mut story = Story::new(&cast, 24, member_bits());
+    let (member, _) = join_both(&mut story);
+    let (channel, creation) = story.create_channel(0);
+    let grant = story.grant(
+        0,
+        channel,
+        RoomChannelAccessGrantee::Member {
+            account_id: MEMBER,
+            membership_operation_id: member,
+        },
+        vec![creation],
+    );
+    let renamed = story.rename_channel(2, channel, vec![grant]);
+    let kick = story.deny(
+        0,
+        RoomScopedDenialKind::GRANT_REVOKED,
+        MEMBER,
+        Some(member),
+        vec![member],
+    );
+    let owners = story.record(0, channel, kick, MEMBER, vec![renamed]);
+    let own = story.record(3, channel, kick, MEMBER, vec![grant]);
+    let evaluator = evaluate(&story.inputs());
+    assert_eq!(verdict(&evaluator, owners), GovernanceVerdict::Effective);
+    assert_eq!(
+        verdict(&evaluator, own),
+        no_effect(ScopedRejectReason::AfterDenialCutoff)
+    );
+    assert_eq!(verdict(&evaluator, renamed), GovernanceVerdict::Effective);
+}
+
+/// Regression M2 of the r4 check (erratum E5): two members kicking each
+/// other concurrently stand equal, so neither kick stands. Today's fold
+/// keeps whichever its canonical order admits first (`Difference::Ranked`).
+#[test]
+fn peers_kicking_each_other_are_both_void() {
+    let cast = cast();
+    let mut story = Story::new(&cast, 25, member_bits());
+    let (member, third) = join_both(&mut story);
+    let kick_third = story.deny(
+        2,
+        RoomScopedDenialKind::GRANT_REVOKED,
+        THIRD,
+        Some(third),
+        vec![member, third],
+    );
+    let kick_member = story.deny(
+        4,
+        RoomScopedDenialKind::GRANT_REVOKED,
+        MEMBER,
+        Some(member),
+        vec![member, third],
+    );
+    let evaluator = evaluate(&story.inputs());
+    for kick in [kick_third, kick_member] {
+        assert_eq!(
+            verdict(&evaluator, kick),
+            no_effect(ScopedRejectReason::AfterDenialCutoff)
+        );
+        assert_eq!(evaluator.cut_component_size(kick), 2);
+    }
+    assert_eq!(evaluator.membership(MEMBER), Some(member));
+    assert_eq!(evaluator.membership(THIRD), Some(third));
+}
+
+/// Regression M5 of the r4 check (erratum E8): an acceptance beats a
+/// cancellation of its invite outside its own causal past, and a
+/// cancellation after the acceptance has no effect.
+#[test]
+fn acceptance_beats_a_later_cancellation() {
+    let cast = cast();
+    let mut story = Story::new(&cast, 26, member_bits());
+    let genesis = story.genesis;
+    let invite = story.invite(0, MEMBER, vec![genesis]);
+    let accepted = story.accept(2, invite, vec![invite]);
+    let concurrent = story.cancel(1, invite, vec![invite]);
+    let after = story.cancel(0, invite, vec![accepted]);
+    let evaluator = evaluate(&story.inputs());
+    assert_eq!(verdict(&evaluator, accepted), GovernanceVerdict::Effective);
+    assert_eq!(
+        verdict(&evaluator, concurrent),
+        no_effect(ScopedRejectReason::TargetInviteAlreadyAccepted)
+    );
+    assert_eq!(
+        verdict(&evaluator, after),
+        no_effect(ScopedRejectReason::TargetInviteAlreadyAccepted)
+    );
+    assert_eq!(evaluator.membership(MEMBER), Some(accepted));
+}
+
+/// Regression m1 of the r4 check (erratum E9): a leave is a loss of its
+/// own author's incarnation, which it never judges itself by, so it
+/// stands, and ends the membership.
+#[test]
+fn leave_does_not_judge_itself() {
+    let cast = cast();
+    let mut story = Story::new(&cast, 27, member_bits());
+    let (member, _) = join_both(&mut story);
+    let leave = story.deny(
+        2,
+        RoomScopedDenialKind::MEMBER_LEFT,
+        MEMBER,
+        Some(member),
+        vec![member],
+    );
+    let evaluator = evaluate(&story.inputs());
+    assert_eq!(verdict(&evaluator, leave), GovernanceVerdict::Effective);
+    assert_eq!(evaluator.membership(MEMBER), None);
+}
+
+/// Design test 12 (erratum E6) for an author kicked, rejoined and kicked
+/// again: the store bound counts from the frontier of the kick that took
+/// its latest incarnation, so every record the second kick had seen stays
+/// below the floor, and exactly [`REMOVED_CHAIN_BOUND`] records above it
+/// are stored.
+#[test]
+fn removal_floor_follows_the_latest_incarnation() {
+    let cast = cast();
+    let mut story = Story::new(&cast, 28, member_bits());
+    let (member, _) = join_both(&mut story);
+    let first_kick = story.deny(
+        0,
+        RoomScopedDenialKind::GRANT_REVOKED,
+        MEMBER,
+        Some(member),
+        vec![member],
+    );
+    let invite = story.invite(0, MEMBER, vec![first_kick]);
+    let rejoin = story.accept(2, invite, vec![invite]);
+    let mut seen = Vec::new();
+    for _ in 0..10 {
+        seen.push(story.invite(2, THIRD, vec![]));
+    }
+    let second_kick = story.deny(
+        0,
+        RoomScopedDenialKind::GRANT_REVOKED,
+        MEMBER,
+        Some(rejoin),
+        vec![seen[seen.len() - 1]],
+    );
+    let mut above = Vec::new();
+    for _ in 0..=REMOVED_CHAIN_BOUND {
+        above.push(story.invite(2, THIRD, vec![]));
+    }
+    let above_ids: BTreeSet<RoomOperationId> = above.iter().copied().collect();
+    let (early, later): (Vec<GovernanceInput>, Vec<GovernanceInput>) = story
+        .inputs()
+        .into_iter()
+        .partition(|input| !above_ids.contains(&input.operation.unsigned.operation_id));
+    let mut evaluator = GovernanceEvaluator::new(story.room(), NOW_MS);
+    assert!(evaluator.insert(early).refused.is_empty());
+    for record in [rejoin, second_kick] {
+        assert_eq!(verdict(&evaluator, record), GovernanceVerdict::Effective);
+    }
+    let by_id: BTreeMap<RoomOperationId, GovernanceInput> = later
+        .into_iter()
+        .map(|input| (input.operation.unsigned.operation_id, input))
+        .collect();
+    for (index, operation_id) in above.iter().enumerate() {
+        let report = evaluator.insert(vec![by_id[operation_id].clone()]);
+        if index < REMOVED_CHAIN_BOUND {
+            assert!(report.refused.is_empty(), "record {index} refused");
+        } else {
+            assert_eq!(
+                report.refused,
+                vec![(*operation_id, GovernanceRefusal::StoreBound)]
+            );
+        }
+    }
+}
+
+/// Erratum E4 with no independent record: the kicked member's other device
+/// is the only one recording the kick in a channel. Its record rests on its
+/// own subject and is judged with only itself applied, which does not hold
+/// it, so it has no effect, and the member's operation there waits for a
+/// record that keeps it.
+#[test]
+fn own_record_without_an_independent_record_cuts_itself() {
+    let cast = cast();
+    let mut story = Story::new(&cast, 29, member_bits());
+    let (member, _) = join_both(&mut story);
+    let (channel, creation) = story.create_channel(0);
+    let grant = story.grant(
+        0,
+        channel,
+        RoomChannelAccessGrantee::Member {
+            account_id: MEMBER,
+            membership_operation_id: member,
+        },
+        vec![creation],
+    );
+    let renamed = story.rename_channel(2, channel, vec![grant]);
+    let kick = story.deny(
+        0,
+        RoomScopedDenialKind::GRANT_REVOKED,
+        MEMBER,
+        Some(member),
+        vec![member],
+    );
+    let own = story.record(3, channel, kick, MEMBER, vec![renamed]);
+    let evaluator = evaluate(&story.inputs());
+    assert_eq!(verdict(&evaluator, kick), GovernanceVerdict::Effective);
+    assert_eq!(
+        verdict(&evaluator, own),
+        no_effect(ScopedRejectReason::AfterDenialCutoff)
+    );
+    assert_eq!(verdict(&evaluator, renamed), GovernanceVerdict::Held);
+}
+
+/// The shape of the devices seed 8 oscillation (errata E2 and E9): MEMBER
+/// joins through its device 3, and its device 2 states the loss of device
+/// 3 twice at one position -- a fork -- neither loss's causal past holding
+/// the acceptance. Each loss cuts the acceptance, and neither loss's
+/// validity reads it: the account joined, whatever its acceptance's verdict
+/// now. So both losses stand, the acceptance has no effect, and every
+/// arrival order agrees.
+#[test]
+fn device_loss_does_not_rest_on_the_acceptance_it_cuts() {
+    let cast = cast();
+    let mut story = Story::new(&cast, 30, member_bits());
+    let genesis = story.genesis;
+    let invite = story.invite(0, MEMBER, vec![genesis]);
+    let joined = story.accept(3, invite, vec![invite]);
+    let first = story.revoke_device(2, 3, vec![]);
+    story.tick();
+    let lost = &cast[3];
+    let action = RoomDeviceRevokedAction {
+        version: WireVersion::new(),
+        subject_account_id: lost.account,
+        device_id: lost.key.device_id(),
+        device_generation: lost.key.generation(),
+        revoking_manifest_id: ManifestId::from_bytes([98; 32]),
+        cutoffs: BoundedVec::new(Vec::new()).unwrap(),
+    };
+    let control = RoomScopedControlAction::device_revoked(&action).unwrap();
+    let draft = story.builder.space_draft(&control);
+    let second = story.sign(2, draft, vec![], Some((1, None)));
+    let inputs = story.inputs();
+    let expected = evaluate(&inputs);
+    for loss in [first, second] {
+        assert_eq!(verdict(&expected, loss), GovernanceVerdict::Effective);
+    }
+    assert_eq!(
+        verdict(&expected, joined),
+        no_effect(ScopedRejectReason::DeviceRevoked)
+    );
+    let expected = outcome(&expected);
+    let records = Records::of(story.history());
+    let mut reversed = inputs.clone();
+    reversed.reverse();
+    let differing = outcome_differences(&records, &expected, &outcome(&evaluate(&reversed)));
+    assert!(differing.is_empty(), "{}", differing.join("\n"));
+    let mut rng = SplitMix64(30);
+    for _ in 0..4 {
+        let shuffled = outcome(&evaluate_shuffled(&inputs, &mut rng));
+        let differing = outcome_differences(&records, &expected, &shuffled);
+        assert!(differing.is_empty(), "{}", differing.join("\n"));
+    }
+}

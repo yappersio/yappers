@@ -1,0 +1,530 @@
+//! The record store the governance evaluator reads (ADR 0055 plan slice
+//! S46k): records numbered densely as they arrive, their device chains,
+//! which of them are structurally present, and the frontiers walked from a
+//! loss's causal past (errata E2, E3 and E11).
+
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    sync::Arc,
+};
+
+use hub_core::{
+    ids::{AccountId, ChainRef, ChannelKeyEpochId, DeviceId, RoomChannelId, RoomOperationId},
+    room_scope::RoomScopeIdBody,
+    room_scoped_control::DecodedRoomScopedControlAction,
+    room_scoped_governance::{
+        GovernanceHeader, RoomScopedChainRefIdBody, derive_room_scoped_chain_ref,
+    },
+    room_scoped_operation::{RoomScopedOperationIdBody, SignedRoomScopedOperation},
+    wire::WireVersion,
+};
+
+use super::{
+    GovernanceRejectReason, GovernanceVerdict, GovernanceWait,
+    subject::{self, SubjectId},
+};
+use crate::ScopedRejectReason;
+
+/// A record's dense number: its place in arrival order.
+pub(super) type NodeId = usize;
+
+/// What a judgment reads: one record by id, or the bucket of every present
+/// record writing one subject or one family of subjects. A record whose
+/// presence or verdict changes re-judges its readers.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub(super) enum Watch {
+    Id(RoomOperationId),
+    Subject(SubjectId),
+    /// Every `ASSIGN(incarnation, *)`.
+    AssignOf(RoomOperationId),
+    /// Every `ASSIGN(*, role)`.
+    RoleHolders(RoomOperationId),
+    /// Every `RECORD(*, channel, account)`.
+    RecordsFor(RoomChannelId, AccountId),
+    /// Every `DEVICE(account, *, *)`.
+    DevicesOf(AccountId),
+    /// Every `ACCESS(channel, *)`.
+    AccessOf(RoomChannelId),
+    /// Every `EPOCH(*, epoch)`.
+    EpochId(ChannelKeyEpochId),
+}
+
+/// Whether a stored record is present (see the parent module's
+/// documentation).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) enum Presence {
+    /// Waiting for these records to be stored and present.
+    Waiting(Vec<RoomOperationId>),
+    Present,
+    /// Structurally invalid: never present.
+    Refused(GovernanceRejectReason),
+}
+
+/// One stored record.
+pub(super) struct Node {
+    pub(super) operation: Arc<SignedRoomScopedOperation>,
+    pub(super) header: GovernanceHeader,
+    pub(super) action: DecodedRoomScopedControlAction,
+    pub(super) chain: usize,
+    pub(super) presence: Presence,
+    /// `up[k]` is the chain operation `2^k` positions below this one.
+    pub(super) up: Vec<NodeId>,
+    /// One more than the deepest record it depends on -- a parent, or a
+    /// record its header names in any scope: judging in this order judges
+    /// those first.
+    pub(super) depth: u32,
+    pub(super) frontier: Option<Derived>,
+    pub(super) verdict: GovernanceVerdict,
+}
+
+impl Node {
+    pub(super) fn id(&self) -> RoomOperationId {
+        self.operation.unsigned.operation_id
+    }
+
+    pub(super) fn body(&self) -> &RoomScopedOperationIdBody {
+        &self.operation.unsigned.id_body
+    }
+
+    pub(super) fn author(&self) -> AccountId {
+        self.body().author_account_id
+    }
+
+    pub(super) fn seq(&self) -> u64 {
+        self.body().author_seq
+    }
+
+    pub(super) fn channel(&self) -> Option<RoomChannelId> {
+        self.body().scope.channel_id
+    }
+
+    pub(super) fn is_present(&self) -> bool {
+        self.presence == Presence::Present
+    }
+
+    /// The previous operation and causal parents, each once.
+    pub(super) fn parents(&self) -> Vec<RoomOperationId> {
+        let body = self.body();
+        let mut parents = body.causal_parents.as_slice().to_vec();
+        parents.extend(body.previous_operation_id);
+        parents.sort_unstable();
+        parents.dedup();
+        parents
+    }
+
+    /// Every other record the header names: superseded and seen heads, then
+    /// the named authority. The genesis names itself as its authority, which
+    /// it does not wait for.
+    pub(super) fn named(&self) -> Vec<RoomOperationId> {
+        let header = &self.header;
+        let mut named: Vec<RoomOperationId> = header
+            .writes
+            .as_slice()
+            .iter()
+            .flat_map(|write| write.supersedes.as_slice().iter().copied())
+            .collect();
+        for read in header.reads.as_slice() {
+            named.extend(read.seen.as_slice().iter().copied());
+        }
+        named.extend(header.authority.as_slice().iter().copied());
+        named.retain(|named| *named != self.id());
+        named.sort_unstable();
+        named.dedup();
+        named
+    }
+}
+
+/// One device chain: a scope, an account, a device and a generation.
+pub(super) struct Chain {
+    pub(super) chain_ref: ChainRef,
+    pub(super) account: AccountId,
+    pub(super) device: DeviceId,
+    pub(super) generation: u32,
+    pub(super) scope: RoomScopeIdBody,
+    /// Every present record of the chain.
+    pub(super) nodes: Vec<NodeId>,
+}
+
+/// A loss's or channel record's frontier (ADR 0055 design section 3.1.7, errata E2
+/// and E3): every chain its causal past in its own scope holds, to every
+/// maximal operation of that chain there. A record lies inside it exactly
+/// when it is an ancestor-or-self of one of those operations. Derived once,
+/// from signed parents every device holds, so it is the same on every
+/// device.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Frontier {
+    maxima: BTreeMap<ChainRef, Vec<RoomOperationId>>,
+}
+
+impl Frontier {
+    /// Every chain the frontier holds, with its maximal operations in
+    /// ascending id order.
+    pub fn chains(&self) -> impl Iterator<Item = (&ChainRef, &[RoomOperationId])> {
+        self.maxima
+            .iter()
+            .map(|(chain, maxima)| (chain, maxima.as_slice()))
+    }
+
+    /// One chain's maximal operations, none when the frontier does not hold
+    /// it.
+    #[must_use]
+    pub fn maxima(&self, chain: &ChainRef) -> &[RoomOperationId] {
+        self.maxima.get(chain).map_or(&[], Vec::as_slice)
+    }
+}
+
+/// A [`Frontier`] with the evaluator's own index of it: each chain's maximal
+/// operations by record number.
+pub(super) struct Derived {
+    pub(super) public: Frontier,
+    pub(super) maxima: BTreeMap<usize, Vec<NodeId>>,
+}
+
+/// Every stored record, indexed.
+#[derive(Default)]
+pub(super) struct Graph {
+    pub(super) nodes: Vec<Node>,
+    pub(super) by_id: BTreeMap<RoomOperationId, NodeId>,
+    pub(super) chains: Vec<Chain>,
+    chain_by_ref: BTreeMap<ChainRef, usize>,
+    /// Each record id to the stored records waiting for it to be present.
+    waiting: BTreeMap<RoomOperationId, Vec<NodeId>>,
+    /// Each record id to every stored record naming it: as a parent, in its
+    /// header or in its action.
+    pub(super) namers: BTreeMap<RoomOperationId, Vec<NodeId>>,
+    /// Each bucket to its present records, in arrival order.
+    buckets: BTreeMap<Watch, Vec<NodeId>>,
+}
+
+impl Graph {
+    pub(super) fn get(&self, operation_id: RoomOperationId) -> Option<NodeId> {
+        self.by_id.get(&operation_id).copied()
+    }
+
+    /// A bucket's present records.
+    pub(super) fn bucket(&self, watch: Watch) -> &[NodeId] {
+        self.buckets.get(&watch).map_or(&[], Vec::as_slice)
+    }
+
+    /// The chain `operation` belongs to, once one of its records is stored.
+    pub(super) fn chain_of(&self, operation: &SignedRoomScopedOperation) -> Option<usize> {
+        let chain_ref = chain_ref(&operation.unsigned.id_body)?;
+        self.chain_by_ref.get(&chain_ref).copied()
+    }
+
+    /// Stores a record as waiting; `None` when its chain reference does not
+    /// derive.
+    pub(super) fn add(
+        &mut self,
+        operation: Arc<SignedRoomScopedOperation>,
+        header: GovernanceHeader,
+        action: DecodedRoomScopedControlAction,
+    ) -> Option<NodeId> {
+        let body = &operation.unsigned.id_body;
+        let chain_ref = chain_ref(body)?;
+        let chain = match self.chain_by_ref.get(&chain_ref) {
+            Some(chain) => *chain,
+            None => {
+                self.chains.push(Chain {
+                    chain_ref,
+                    account: body.author_account_id,
+                    device: body.author_device_id,
+                    generation: body.author_device_generation,
+                    scope: body.scope,
+                    nodes: Vec::new(),
+                });
+                let chain = self.chains.len() - 1;
+                self.chain_by_ref.insert(chain_ref, chain);
+                chain
+            }
+        };
+        let node = self.nodes.len();
+        let operation_id = operation.unsigned.operation_id;
+        self.nodes.push(Node {
+            operation,
+            header,
+            action,
+            chain,
+            presence: Presence::Waiting(Vec::new()),
+            up: Vec::new(),
+            depth: 0,
+            frontier: None,
+            verdict: GovernanceVerdict::Pending(GovernanceWait::Missing(Vec::new())),
+        });
+        self.by_id.insert(operation_id, node);
+        let mut named = self.nodes[node].parents();
+        named.extend(self.nodes[node].named());
+        named.extend(subject::action_references(&self.nodes[node].action));
+        named.sort_unstable();
+        named.dedup();
+        for id in named {
+            self.namers.entry(id).or_default().push(node);
+        }
+        Some(node)
+    }
+
+    /// Makes present every record of `added`, and every record waiting on
+    /// one, that can be. Returns every record whose presence changed.
+    pub(super) fn settle(&mut self, added: &[NodeId]) -> Vec<NodeId> {
+        let mut changed = Vec::new();
+        let mut queue: Vec<NodeId> = added.iter().rev().copied().collect();
+        while let Some(node) = queue.pop() {
+            if !self.try_present(node) {
+                continue;
+            }
+            changed.push(node);
+            if !self.nodes[node].is_present() {
+                continue;
+            }
+            let operation_id = self.nodes[node].id();
+            if let Some(waiters) = self.waiting.remove(&operation_id) {
+                queue.extend(waiters.into_iter().rev());
+            }
+        }
+        changed
+    }
+
+    /// Checks a waiting record once more; whether its presence changed,
+    /// what it waits for included.
+    fn try_present(&mut self, node: NodeId) -> bool {
+        if !matches!(self.nodes[node].presence, Presence::Waiting(_)) {
+            return false;
+        }
+        match self.check(node) {
+            Ok(()) => {
+                self.make_present(node);
+                true
+            }
+            Err(Presence::Waiting(missing)) => {
+                for id in &missing {
+                    let waiters = self.waiting.entry(*id).or_default();
+                    if !waiters.contains(&node) {
+                        waiters.push(node);
+                    }
+                }
+                let waiting = Presence::Waiting(missing);
+                let changed = self.nodes[node].presence != waiting;
+                self.nodes[node].presence = waiting;
+                changed
+            }
+            Err(refused) => {
+                self.nodes[node].presence = refused;
+                true
+            }
+        }
+    }
+
+    /// Whether a record can be present: `Err(Waiting)` names what it waits
+    /// for, `Err(Refused)` why it never can be.
+    fn check(&self, node: NodeId) -> Result<(), Presence> {
+        let refused = |reason| Err(Presence::Refused(reason));
+        let record = &self.nodes[node];
+        let body = record.body();
+        let mut missing = Vec::new();
+        match (body.author_seq, body.previous_operation_id) {
+            (0, _) | (1, Some(_)) => return refused(GovernanceRejectReason::ChainGap),
+            (_, None) if body.author_seq > 1 => {
+                return refused(GovernanceRejectReason::ChainGap);
+            }
+            (_, Some(previous)) => match self.get(previous) {
+                Some(parent) if self.nodes[parent].is_present() => {
+                    let parent = &self.nodes[parent];
+                    if parent.chain != record.chain || parent.seq() + 1 != body.author_seq {
+                        return refused(GovernanceRejectReason::ChainGap);
+                    }
+                }
+                _ => missing.push(previous),
+            },
+            (_, None) => {}
+        }
+        for parent_id in body.causal_parents.as_slice() {
+            match self.get(*parent_id) {
+                Some(parent) if self.nodes[parent].is_present() => {
+                    if self.nodes[parent].body().scope != body.scope {
+                        return refused(GovernanceRejectReason::Rule(
+                            ScopedRejectReason::CrossScopeDependency,
+                        ));
+                    }
+                }
+                _ => missing.push(*parent_id),
+            }
+        }
+        let mut named = record.named();
+        named.extend(subject::subject_references(&record.action));
+        for named_id in named {
+            let present = self
+                .get(named_id)
+                .is_some_and(|named| self.nodes[named].is_present());
+            if !present {
+                missing.push(named_id);
+            }
+        }
+        if !missing.is_empty() {
+            missing.sort_unstable();
+            missing.dedup();
+            return Err(Presence::Waiting(missing));
+        }
+        subject::check_subjects(self, node).map_err(Presence::Refused)?;
+        subject::check_clocks(self, node, self.chains[record.chain].chain_ref)
+            .map_err(Presence::Refused)
+    }
+
+    /// Makes a checked record present: its jump table, depth, buckets and,
+    /// for a loss or channel record, its frontier.
+    fn make_present(&mut self, node: NodeId) {
+        let previous = self.nodes[node]
+            .body()
+            .previous_operation_id
+            .and_then(|previous| self.get(previous));
+        let mut up = Vec::new();
+        if let Some(previous) = previous {
+            up.push(previous);
+            let mut level = 0;
+            while let Some(next) = self.nodes[up[level]].up.get(level).copied() {
+                up.push(next);
+                level += 1;
+            }
+        }
+        let mut depends = self.nodes[node].parents();
+        depends.extend(self.nodes[node].named());
+        let depth = depends
+            .iter()
+            .filter_map(|parent| self.get(*parent))
+            .map(|parent| self.nodes[parent].depth + 1)
+            .max()
+            .unwrap_or(0);
+        let chain = self.nodes[node].chain;
+        self.nodes[node].up = up;
+        self.nodes[node].depth = depth;
+        self.nodes[node].presence = Presence::Present;
+        self.chains[chain].nodes.push(node);
+        for watch in self.touched(node) {
+            self.buckets.entry(watch).or_default().push(node);
+        }
+        if subject::is_loss(&self.nodes[node].action) {
+            let frontier = self.derive_frontier(node);
+            self.nodes[node].frontier = Some(frontier);
+        }
+    }
+
+    /// The buckets a present record writes into: its written subjects and
+    /// their families.
+    pub(super) fn touched(&self, node: NodeId) -> Vec<Watch> {
+        let record = &self.nodes[node];
+        let mut touched = Vec::new();
+        for write in record.header.writes.as_slice() {
+            let subject = SubjectId::of(&write.subject);
+            touched.push(Watch::Subject(subject));
+            touched.extend(subject.families());
+        }
+        touched
+    }
+
+    /// The records a record's causal past continues through in its own
+    /// scope: its previous operation, its causal parents and every record
+    /// its header names there.
+    fn walk_edges(&self, node: NodeId) -> impl Iterator<Item = NodeId> + '_ {
+        let record = &self.nodes[node];
+        let scope = record.body().scope;
+        let mut ids = record.parents();
+        ids.extend(record.named());
+        ids.into_iter()
+            .filter_map(move |id| self.get(id))
+            .filter(move |other| self.nodes[*other].body().scope == scope)
+    }
+
+    /// Walks a present record's causal past in its own scope once and keeps
+    /// every chain's maximal operations there.
+    fn derive_frontier(&self, node: NodeId) -> Derived {
+        let mut visited = BTreeSet::new();
+        let mut stack: Vec<NodeId> = self.walk_edges(node).collect();
+        let mut past = Vec::new();
+        while let Some(current) = stack.pop() {
+            if !visited.insert(current) {
+                continue;
+            }
+            past.push(current);
+            stack.extend(self.walk_edges(current));
+        }
+        let shadowed: BTreeSet<NodeId> = past
+            .iter()
+            .filter_map(|current| self.nodes[*current].up.first().copied())
+            .collect();
+        let mut maxima: BTreeMap<usize, Vec<NodeId>> = BTreeMap::new();
+        for current in past {
+            if !shadowed.contains(&current) {
+                maxima
+                    .entry(self.nodes[current].chain)
+                    .or_default()
+                    .push(current);
+            }
+        }
+        let mut public = BTreeMap::new();
+        for (chain, nodes) in &mut maxima {
+            nodes.sort_unstable_by_key(|node| self.nodes[*node].id());
+            let ids = nodes.iter().map(|node| self.nodes[*node].id()).collect();
+            public.insert(self.chains[*chain].chain_ref, ids);
+        }
+        Derived {
+            public: Frontier { maxima: public },
+            maxima,
+        }
+    }
+
+    /// Whether `node` lies inside `frontier`: an ancestor-or-self of one of
+    /// its chain's maximal operations there.
+    pub(super) fn contains(&self, frontier: &Derived, node: NodeId) -> bool {
+        let record = &self.nodes[node];
+        let Some(maxima) = frontier.maxima.get(&record.chain) else {
+            return false;
+        };
+        let seq = record.seq();
+        maxima.iter().any(|maximal| {
+            let top = self.nodes[*maximal].seq();
+            top >= seq && self.ancestor(*maximal, top - seq) == Some(node)
+        })
+    }
+
+    /// The chain operation `steps` positions below `node`.
+    fn ancestor(&self, node: NodeId, mut steps: u64) -> Option<NodeId> {
+        let mut current = node;
+        let mut level = 0;
+        while steps > 0 {
+            if steps & 1 == 1 {
+                current = *self.nodes[current].up.get(level)?;
+            }
+            steps >>= 1;
+            level += 1;
+        }
+        Some(current)
+    }
+
+    /// Whether `other` lies in `node`'s causal past in its own scope: the
+    /// fallback for a truncated clock that omits `other`'s chain (erratum
+    /// E10), which walks until it meets `other` or runs out.
+    pub(super) fn in_past(&self, node: NodeId, other: NodeId) -> bool {
+        let mut visited = BTreeSet::new();
+        let mut stack: Vec<NodeId> = self.walk_edges(node).collect();
+        while let Some(current) = stack.pop() {
+            if current == other {
+                return true;
+            }
+            if visited.insert(current) {
+                stack.extend(self.walk_edges(current));
+            }
+        }
+        false
+    }
+}
+
+/// The chain reference of an operation's device chain in its scope.
+fn chain_ref(body: &RoomScopedOperationIdBody) -> Option<ChainRef> {
+    derive_room_scoped_chain_ref(&RoomScopedChainRefIdBody {
+        version: WireVersion::new(),
+        scope: body.scope,
+        account_id: body.author_account_id,
+        device_id: body.author_device_id,
+        device_generation: body.author_device_generation,
+    })
+    .ok()
+}

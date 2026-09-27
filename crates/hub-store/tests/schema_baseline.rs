@@ -70,7 +70,7 @@ fn schema_snapshot(data_dir: &std::path::Path) -> SchemaSnapshot {
     }
 }
 
-const EXPECTED_TABLES: [&str; 144] = [
+const EXPECTED_TABLES: [&str; 146] = [
     "room_support_documents",
     "room_support_selectors",
     "room_support_operations",
@@ -102,6 +102,8 @@ const EXPECTED_TABLES: [&str; 144] = [
     "room_scoped_reaction_cache",
     "room_scoped_last_seen",
     "room_scoped_room_origin",
+    "room_scoped_member_profiles",
+    "profile_card_publications",
     "meta",
     "local_source_log",
     "local_source_heads",
@@ -219,7 +221,7 @@ const EXPECTED_TABLES: [&str; 144] = [
 
 #[test]
 fn fresh_baseline_reopens_with_plain_table_names() {
-    assert_eq!(CURRENT_SCHEMA_VERSION, 70);
+    assert_eq!(CURRENT_SCHEMA_VERSION, 71);
     let temp = tempfile::tempdir().unwrap();
     let store = Store::open(Some(temp.path())).unwrap();
     assert_eq!(store.schema_version().unwrap(), CURRENT_SCHEMA_VERSION);
@@ -1191,6 +1193,42 @@ fn baseline_sixty_nine_without_room_scoped_index_preserves_database_and_vault() 
     ));
     assert_eq!(schema_snapshot(temp.path()), before);
     assert_eq!(std::fs::read(vault).unwrap(), b"schema69-test-vault");
+}
+
+#[test]
+fn baseline_seventy_without_profile_tables_preserves_database_and_vault() {
+    let temp = tempfile::tempdir().unwrap();
+    let store = Store::open(Some(temp.path())).unwrap();
+    let path = store.database_path();
+    drop(store);
+    std::fs::create_dir_all(temp.path().join("vault")).unwrap();
+    let vault = temp.path().join("vault/device.vault");
+    std::fs::write(&vault, b"schema70-test-vault").unwrap();
+    let database = redb::Database::open(path).unwrap();
+    let write = database.begin_write().unwrap();
+    write
+        .open_table(TableDefinition::<&str, u64>::new("meta"))
+        .unwrap()
+        .insert("schema_version", 70)
+        .unwrap();
+    // Schema 70 predates the member profile and profile card publication
+    // tables (plan slices S47a and S47b, schema 71).
+    for name in ["room_scoped_member_profiles", "profile_card_publications"] {
+        assert!(
+            write
+                .delete_table(TableDefinition::<&[u8], &[u8]>::new(name))
+                .unwrap()
+        );
+    }
+    write.commit().unwrap();
+    drop(database);
+    let before = schema_snapshot(temp.path());
+    assert!(matches!(
+        Store::open(Some(temp.path())),
+        Err(StoreError::TableSetMismatch)
+    ));
+    assert_eq!(schema_snapshot(temp.path()), before);
+    assert_eq!(std::fs::read(vault).unwrap(), b"schema70-test-vault");
 }
 
 fn brace_bounded_function<'a>(source: &'a str, signature: &str) -> &'a str {

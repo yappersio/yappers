@@ -60,6 +60,7 @@ function participant(
 ): ScopedVoiceParticipant {
   return {
     accountId,
+    displayName: null,
     deviceId: `${accountId.slice(0, 1)}-device`,
     muted: false,
     deafened: false,

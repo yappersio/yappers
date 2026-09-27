@@ -56,6 +56,7 @@ const MEMBER = {
   accountId: ACCOUNT_ID,
   isOwner: false,
   isLocal: false,
+  displayName: null,
   membershipOperationId: "e".repeat(64),
   isAdmin: false,
   roleIds: [ROLE_ID],

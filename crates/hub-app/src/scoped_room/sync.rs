@@ -137,6 +137,13 @@
 //!    validates it before showing or forwarding it. All three travel on the
 //!    droppable live class, never the gossip control class (see
 //!    `space_presence`'s module doc).
+//! 10. **Member names (plan slice S47b, ADR 0039):** every session also
+//!    greets its peer, once the peer reads the Space topic, with this
+//!    device's signed member profile card and, when it misses cards, a
+//!    `MemberProfilesRequest` ([`member_profiles::SessionMemberProfiles`]). A
+//!    `MemberProfiles` card is verified and stored before it is forwarded;
+//!    a request is answered once per session. Both travel on the droppable
+//!    live class (see `member_profiles`'s module doc).
 //!
 //! ## Writer task: the loop never stops reading while it writes
 //!
@@ -517,7 +524,7 @@ use crate::HubApp;
 
 use super::{
     EstablishedScopedSession, ScopedRoomError, admission, authoring, delivery, gossip,
-    space_presence, voice_presence,
+    member_profiles, space_presence, voice_presence,
 };
 
 /// Re-exchange heads with a connected peer this often, unconditionally,
@@ -1744,10 +1751,17 @@ async fn run_scoped_sync_loop(
                 &gossip,
                 device,
             )?;
-            Ok((gossip, voice, presence))
+            let profiles = member_profiles::SessionMemberProfiles::join(
+                app,
+                room_id,
+                peer_account_id,
+                &gossip,
+                device,
+            )?;
+            Ok((gossip, voice, presence, profiles))
         });
     let (registrations, result) = match joined {
-        Ok((gossip, voice, presence)) => {
+        Ok((gossip, voice, presence, profiles)) => {
             let result = run_scoped_sync_loop_body(
                 app,
                 room_id,
@@ -1762,9 +1776,10 @@ async fn run_scoped_sync_loop(
                 &gossip,
                 &voice,
                 &presence,
+                &profiles,
             )
             .await;
-            (Some((gossip, voice, presence)), result)
+            (Some((gossip, voice, presence, profiles)), result)
         }
         Err(error) => (None, Err(error)),
     };
@@ -1802,6 +1817,7 @@ async fn run_scoped_sync_loop_body(
     gossip: &gossip::SessionGossip,
     voice: &voice_presence::SessionVoice,
     presence: &space_presence::SessionPresence,
+    profiles: &member_profiles::SessionMemberProfiles,
 ) -> Result<(), ScopedSyncError> {
     // ADR 0055 plan slice S23c1: this session's own authenticated peer
     // endpoint, resolved once (the link's own identity never changes for
@@ -1835,6 +1851,9 @@ async fn run_scoped_sync_loop_body(
     // Plan slice S44e: this device's presence state, and a request for the
     // peer's while the Space's book is cold.
     presence.start(queue);
+    // Plan slice S47b: this device's member profile card, and a request for
+    // the cards it misses.
+    profiles.start(queue);
 
     // The first anti-entropy round (ADR 0055 plan slice M11e: digests) is one
     // full interval from now: the heads round immediately above already
@@ -1971,6 +1990,7 @@ async fn run_scoped_sync_loop_body(
                     gossip,
                     voice,
                     presence,
+                    profiles,
                 )
                 .await?;
                 match outcome {
@@ -2028,6 +2048,7 @@ async fn run_scoped_sync_loop_body(
             LoopStep::TopicsGained(gained) => {
                 voice.topics_gained(&gained, queue)?;
                 presence.topics_gained(&gained, queue);
+                profiles.topics_gained(&gained, queue);
             }
         }
     }
@@ -2050,6 +2071,7 @@ async fn handle_inbound_frame(
     gossip: &gossip::SessionGossip,
     voice: &voice_presence::SessionVoice,
     presence: &space_presence::SessionPresence,
+    profiles: &member_profiles::SessionMemberProfiles,
 ) -> Result<LoopControl, ScopedSyncError> {
     match frame.kind {
         RoomScopedFrameKind::Heads {
@@ -2291,6 +2313,15 @@ async fn handle_inbound_frame(
         }
         RoomScopedFrameKind::Typing { topic, signal } => {
             presence.typing(topic, signal);
+            Ok(LoopControl::Continue)
+        }
+        // Plan slice S47b: member names (see the module doc's step 10).
+        RoomScopedFrameKind::MemberProfiles { topic, cards } => {
+            profiles.received(topic, cards.into_inner());
+            Ok(LoopControl::Continue)
+        }
+        RoomScopedFrameKind::MemberProfilesRequest { topic } => {
+            profiles.requested(topic, queue)?;
             Ok(LoopControl::Continue)
         }
         // Plan slice S37f (ADR 0055 owner decision 68): a peer this side

@@ -30,6 +30,7 @@ const HELPERS = "9".repeat(64);
 function member(accountId: string, overrides: Partial<ScopedSpaceMember> = {}): ScopedSpaceMember {
   return {
     accountId,
+    displayName: null,
     isOwner: false,
     isLocal: false,
     membershipOperationId: accountId.slice(0, 2).padEnd(64, "0"),

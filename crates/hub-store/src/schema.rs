@@ -84,6 +84,14 @@ pub(crate) const ROOM_SCOPED_LAST_SEEN: TableDefinition<&[u8], &[u8]> =
 // each Space and when it first admitted its genesis, by room (schema 69).
 pub(crate) const ROOM_SCOPED_ROOM_ORIGIN: TableDefinition<&[u8], &[u8]> =
     TableDefinition::new("room_scoped_room_origin");
+// Plan slice S47b (ADR 0039): each member account's newest verified room
+// member profile card, by room and account (schema 71).
+pub(crate) const ROOM_SCOPED_MEMBER_PROFILES: TableDefinition<&[u8], &[u8]> =
+    TableDefinition::new("room_scoped_member_profiles");
+// Plan slice S47a: the profile card last queued for each accepted contact, by
+// contact account (schema 71).
+pub(crate) const PROFILE_CARD_PUBLICATIONS: TableDefinition<&[u8], &[u8]> =
+    TableDefinition::new("profile_card_publications");
 // ADR 0055 plan slices S46c and S46d (schema 70): the unlimited-channel-
 // history design's content index tables. Its governance tables are
 // deferred to a later slice (orchestrator decision: compaction and
@@ -339,7 +347,7 @@ pub(crate) const REPOSITORY_TABLES: [TableDefinition<&[u8], &[u8]>; 33] = [
     HUB_CARD_CURRENT,
 ];
 
-pub(crate) const TABLE_NAMES: [&str; 144] = [
+pub(crate) const TABLE_NAMES: [&str; 146] = [
     "room_support_documents",
     "room_support_selectors",
     "room_support_operations",
@@ -371,6 +379,8 @@ pub(crate) const TABLE_NAMES: [&str; 144] = [
     "room_scoped_reaction_cache",
     "room_scoped_last_seen",
     "room_scoped_room_origin",
+    "room_scoped_member_profiles",
+    "profile_card_publications",
     "meta",
     "local_source_log",
     "local_source_heads",

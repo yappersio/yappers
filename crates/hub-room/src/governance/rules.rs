@@ -1,0 +1,2787 @@
+//! Each kind's rule in the subject model (ADR 0055 design section 3.1.5 and
+//! section 3.1.9, plan slice S46k): today's rule (`scoped_space`), with every
+//! "had seen" read off a clock both records share or a loss's frontier, and
+//! an author's rights read off the records its header names.
+
+use std::{
+    cell::RefCell,
+    collections::{BTreeMap, BTreeSet},
+};
+
+use hub_core::{
+    channel_key_epoch::{ChannelKeyEpochIdBody, derive_channel_key_epoch_id},
+    ids::{AccountId, ChannelKeyEpochId, DeviceId, RoomCategoryId, RoomChannelId, RoomOperationId},
+    room_category::derive_room_category_id,
+    room_permissions::RoomPermissions,
+    room_scope::RoomScopeKind,
+    room_scoped_control::{
+        DecodedRoomScopedControlAction as Action, RoomChannelAccessGrantee, RoomChannelAccessMode,
+        RoomScopedChainCutoffs, RoomScopedDenialKind, validate_admin_removal_context,
+        validate_category_created_context, validate_channel_access_revocation_context,
+        validate_channel_created_context, validate_channel_key_epoch_context,
+        validate_channel_key_epoch_sealed_context, validate_device_revoked_context,
+        validate_message_unpin_context, validate_revocation_cutoff_context,
+        validate_role_reference_context, validate_role_unassignment_context,
+        validate_scoped_denial_context, validate_space_created_context,
+        validate_target_invite_acceptance_context, validate_target_invite_cancellation_context,
+    },
+};
+
+use super::{
+    FUTURE_DATED_MS, GovernanceRejectReason, GovernanceVerdict, GovernanceWait,
+    cuts::{Cuts, Precedence, named_precedence},
+    graph::{Derived, Graph, Node, NodeId, Presence, Watch},
+    subject::{GranteeId, SubjectId, clock_for, conflict_class, holds},
+};
+use crate::{AccessLevel, ScopedRejectReason};
+
+/// A judgment, or the verdict that ends it early.
+type Judged<T> = Result<T, GovernanceVerdict>;
+
+fn reject(reason: ScopedRejectReason) -> GovernanceVerdict {
+    GovernanceVerdict::Reject(GovernanceRejectReason::Rule(reason))
+}
+
+fn no_effect(reason: ScopedRejectReason) -> GovernanceVerdict {
+    GovernanceVerdict::NoEffect(reason)
+}
+
+fn missing(operation_id: RoomOperationId) -> GovernanceVerdict {
+    GovernanceVerdict::Pending(GovernanceWait::Missing(vec![operation_id]))
+}
+
+fn dependency() -> GovernanceVerdict {
+    GovernanceVerdict::Pending(GovernanceWait::Dependency)
+}
+
+fn unresolved() -> GovernanceVerdict {
+    GovernanceVerdict::Pending(GovernanceWait::Unresolved)
+}
+
+fn invalid_authority() -> GovernanceVerdict {
+    GovernanceVerdict::Reject(GovernanceRejectReason::InvalidAuthority)
+}
+
+/// What one access grant's mode gives.
+fn level_of(mode: RoomChannelAccessMode) -> AccessLevel {
+    if mode == RoomChannelAccessMode::READ_WRITE {
+        AccessLevel::Write
+    } else {
+        AccessLevel::Read
+    }
+}
+
+/// The access level's mode, `None` for no access.
+fn mode_of(level: AccessLevel) -> Option<RoomChannelAccessMode> {
+    match level {
+        AccessLevel::None => None,
+        AccessLevel::Read => Some(RoomChannelAccessMode::READ_ONLY),
+        AccessLevel::Write => Some(RoomChannelAccessMode::READ_WRITE),
+    }
+}
+
+/// Two requirements' verdicts at once: the worse one, `first` on a tie.
+fn both(first: GovernanceVerdict, second: GovernanceVerdict) -> GovernanceVerdict {
+    let rank = |verdict: &GovernanceVerdict| match verdict {
+        GovernanceVerdict::Reject(_) => 0,
+        GovernanceVerdict::NoEffect(_) => 1,
+        GovernanceVerdict::Pending(_) | GovernanceVerdict::Held => 2,
+        GovernanceVerdict::Effective => 3,
+    };
+    if rank(&second) < rank(&first) {
+        second
+    } else {
+        first
+    }
+}
+
+/// How a loss's records in one channel judge one record there.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Kept {
+    Keeps,
+    /// The channel holds no valid record of the loss for the account yet.
+    Missing,
+    Cuts,
+}
+
+/// The access to a channel an author holds at a record (as the content
+/// judge's `ChannelAccess`): `kept` for sure, `reach` should every missing
+/// record keep it, `had` before any loss took it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct Access {
+    pub(super) kept: AccessLevel,
+    pub(super) reach: AccessLevel,
+    pub(super) had: AccessLevel,
+}
+
+impl Access {
+    const NONE: Self = Self {
+        kept: AccessLevel::None,
+        reach: AccessLevel::None,
+        had: AccessLevel::None,
+    };
+
+    const OWNER: Self = Self {
+        kept: AccessLevel::Write,
+        reach: AccessLevel::Write,
+        had: AccessLevel::Write,
+    };
+
+    /// Counts one source at `level` whose losses' records judge the record
+    /// as `verdicts` say.
+    fn source(&mut self, level: AccessLevel, verdicts: impl IntoIterator<Item = Kept>) {
+        self.had = self.had.max(level);
+        let mut missing = false;
+        for verdict in verdicts {
+            match verdict {
+                Kept::Keeps => {}
+                Kept::Missing => missing = true,
+                Kept::Cuts => return,
+            }
+        }
+        self.reach = self.reach.max(level);
+        if !missing {
+            self.kept = self.kept.max(level);
+        }
+    }
+
+    /// `Effective` when it reaches `needed` for sure, `Held` when only
+    /// should every missing record keep it, `NoEffect` when a loss took it,
+    /// else `Reject(denied)`.
+    fn verdict(&self, needed: AccessLevel, denied: ScopedRejectReason) -> GovernanceVerdict {
+        if self.kept >= needed {
+            GovernanceVerdict::Effective
+        } else if self.reach >= needed {
+            GovernanceVerdict::Held
+        } else if self.had >= needed {
+            no_effect(ScopedRejectReason::ChannelAccessRevoked)
+        } else {
+            reject(denied)
+        }
+    }
+}
+
+/// Where an author stands at one record (as the content judge's
+/// `Standing`).
+pub(super) struct Standing {
+    kept: Option<RoomPermissions>,
+    reach: Option<RoomPermissions>,
+    had: Option<RoomPermissions>,
+    lost: ScopedRejectReason,
+    access: Access,
+}
+
+impl Standing {
+    const NONE: Self = Self {
+        kept: None,
+        reach: None,
+        had: None,
+        lost: ScopedRejectReason::AfterDenialCutoff,
+        access: Access::NONE,
+    };
+
+    const OWNER: Self = Self {
+        kept: Some(RoomPermissions::ALL_ASSIGNABLE),
+        reach: Some(RoomPermissions::ALL_ASSIGNABLE),
+        had: Some(RoomPermissions::ALL_ASSIGNABLE),
+        lost: ScopedRejectReason::AfterDenialCutoff,
+        access: Access::OWNER,
+    };
+
+    fn settled(
+        kept: Option<RoomPermissions>,
+        had: Option<RoomPermissions>,
+        lost: ScopedRejectReason,
+    ) -> Self {
+        Self {
+            kept,
+            reach: kept,
+            had,
+            lost,
+            access: Access::NONE,
+        }
+    }
+
+    /// An author whose named incarnation has no effect: what rests on it
+    /// has none either, whatever it needs.
+    fn joined_without_effect(default: RoomPermissions, channel: bool) -> Self {
+        let access = if channel {
+            Access {
+                had: AccessLevel::Write,
+                ..Access::NONE
+            }
+        } else {
+            Access::NONE
+        };
+        Self {
+            access,
+            ..Self::settled(
+                None,
+                Some(default),
+                ScopedRejectReason::IneffectiveReference,
+            )
+        }
+    }
+
+    fn holds(&self, needed: RoomPermissions) -> bool {
+        self.kept.is_some_and(|kept| kept.contains(needed))
+    }
+
+    fn verdict(&self, needed: RoomPermissions, denied: ScopedRejectReason) -> GovernanceVerdict {
+        if self.holds(needed) {
+            GovernanceVerdict::Effective
+        } else if self.reach.is_some_and(|reach| reach.contains(needed)) {
+            GovernanceVerdict::Held
+        } else if self.had.is_some_and(|had| had.contains(needed)) {
+            no_effect(self.lost)
+        } else {
+            reject(denied)
+        }
+    }
+}
+
+/// The records a record's header names as its author's rights beyond its
+/// incarnation.
+struct Named {
+    grants: Vec<NamedGrant>,
+    /// Access grants of the record's own channel.
+    access: Vec<NodeId>,
+}
+
+/// A named role assignment (with the named versions of its role) or Admin
+/// appointment (`role` is `None`).
+struct NamedGrant {
+    node: NodeId,
+    role: Option<RoomOperationId>,
+    versions: Vec<NodeId>,
+}
+
+/// One judgment's view of the store: every read of another record, by id or
+/// through a bucket, is logged, so a change to it re-judges the record.
+pub(super) struct Ctx<'a> {
+    graph: &'a Graph,
+    cuts: &'a Cuts,
+    now_ms: u64,
+    reads: RefCell<BTreeSet<Watch>>,
+}
+
+impl<'a> Ctx<'a> {
+    pub(super) fn new(graph: &'a Graph, cuts: &'a Cuts, now_ms: u64) -> Self {
+        Self {
+            graph,
+            cuts,
+            now_ms,
+            reads: RefCell::new(BTreeSet::new()),
+        }
+    }
+
+    /// Everything the judgments made through this context read.
+    pub(super) fn into_reads(self) -> Vec<Watch> {
+        self.reads.into_inner().into_iter().collect()
+    }
+
+    pub(super) fn graph(&self) -> &'a Graph {
+        self.graph
+    }
+
+    fn read(&self, watch: Watch) {
+        self.reads.borrow_mut().insert(watch);
+    }
+
+    /// A stored record by id.
+    pub(super) fn lookup(&self, operation_id: RoomOperationId) -> Option<NodeId> {
+        self.read(Watch::Id(operation_id));
+        self.graph.get(operation_id)
+    }
+
+    pub(super) fn record(&self, node: NodeId) -> &'a Node {
+        &self.graph.nodes[node]
+    }
+
+    /// A record's verdict, read by id.
+    fn verdict(&self, node: NodeId) -> &'a GovernanceVerdict {
+        let record = self.record(node);
+        self.read(Watch::Id(record.id()));
+        &record.verdict
+    }
+
+    /// A bucket's present records; a change to any of them re-judges the
+    /// reader.
+    pub(super) fn bucket(&self, watch: Watch) -> &'a [NodeId] {
+        self.read(watch);
+        self.graph.bucket(watch)
+    }
+
+    pub(super) fn subject(&self, subject: SubjectId) -> &'a [NodeId] {
+        self.bucket(Watch::Subject(subject))
+    }
+
+    /// The effective records of a bucket.
+    fn effective_in(&self, watch: Watch) -> impl Iterator<Item = NodeId> + use<'a> {
+        let graph = self.graph;
+        self.bucket(watch)
+            .iter()
+            .copied()
+            .filter(move |node| graph.nodes[*node].verdict.is_effective())
+    }
+
+    fn effective_of(&self, subject: SubjectId) -> impl Iterator<Item = NodeId> + use<'a> {
+        self.effective_in(Watch::Subject(subject))
+    }
+
+    /// Whether a present loss's frontier holds `node`.
+    pub(super) fn frontier_contains(&self, loss: NodeId, node: NodeId) -> bool {
+        self.record(loss)
+            .frontier
+            .as_ref()
+            .is_some_and(|frontier| self.graph.contains(frontier, node))
+    }
+
+    /// Whether `node` had seen `other` (ADR 0055 design section 3.1.3): its
+    /// clock for `subject` holds `other`'s dot, and `other`'s does not hold
+    /// its own -- two records each holding the other's dot, as two forks of
+    /// one chain at one position do, are concurrent. A truncated clock that
+    /// omits a chain falls back to the causal past.
+    pub(super) fn dominates(&self, node: NodeId, subject: SubjectId, other: NodeId) -> bool {
+        node != other
+            && self.holds_dot(node, subject, other)
+            && !self.holds_dot(other, subject, node)
+    }
+
+    /// Whether `node`'s clock for `subject` holds `other`'s dot.
+    fn holds_dot(&self, node: NodeId, subject: SubjectId, other: NodeId) -> bool {
+        let Some(clock) = clock_for(self.graph, node, subject) else {
+            return false;
+        };
+        let other_record = self.record(other);
+        let chain = self.graph.chains[other_record.chain].chain_ref;
+        holds(clock, chain, other_record.seq()).unwrap_or_else(|| self.graph.in_past(node, other))
+    }
+
+    /// Whether the loss `loss` takes what `node` relies on at `node`'s own
+    /// position: it is another record, outside `node`'s component of the cut
+    /// graph, whose frontier does not hold `node`.
+    fn takes(&self, node: NodeId, loss: NodeId) -> bool {
+        loss != node && !self.cuts.same_component(node, loss) && !self.frontier_contains(loss, node)
+    }
+
+    // ---- The Space ----------------------------------------------------
+
+    /// The Space's effective genesis.
+    fn genesis(&self) -> Option<NodeId> {
+        self.effective_of(SubjectId::Space).next()
+    }
+
+    /// The Space's genesis, owner and default member mask.
+    fn space(&self) -> Judged<(NodeId, AccountId, RoomPermissions)> {
+        let genesis = self.genesis().ok_or_else(unresolved)?;
+        match &self.record(genesis).action {
+            Action::SpaceCreated(created) => Ok((
+                genesis,
+                created.genesis.creator_account_id,
+                created.default_member_permissions,
+            )),
+            _ => Err(unresolved()),
+        }
+    }
+
+    pub(super) fn owner(&self) -> Option<AccountId> {
+        self.space().ok().map(|(_, owner, _)| owner)
+    }
+
+    pub(super) fn default_mask(&self) -> RoomPermissions {
+        self.space()
+            .map_or(RoomPermissions::NONE, |(_, _, default)| default)
+    }
+
+    /// A channel's effective genesis.
+    pub(super) fn channel_genesis(&self, channel: RoomChannelId) -> Option<NodeId> {
+        self.effective_of(SubjectId::Channel(channel)).next()
+    }
+
+    fn channel_exists(&self, channel: RoomChannelId) -> Judged<()> {
+        self.channel_genesis(channel)
+            .map(|_| ())
+            .ok_or_else(unresolved)
+    }
+
+    // ---- Incarnations and denials -------------------------------------
+
+    fn is_acceptance_of(&self, node: NodeId, account: AccountId) -> bool {
+        matches!(
+            &self.record(node).action,
+            Action::TargetInviteAccepted(acceptance) if acceptance.target_account_id == account
+        )
+    }
+
+    /// Whether `node` founds an incarnation of `account`, with effect or
+    /// without: the genesis for the owner, an acceptance of its own for
+    /// anyone else.
+    fn founds_incarnation(&self, node: NodeId, account: AccountId) -> bool {
+        match &self.record(node).action {
+            Action::SpaceCreated(created) => created.genesis.creator_account_id == account,
+            _ => self.is_acceptance_of(node, account),
+        }
+    }
+
+    /// `account`'s effective incarnations, the genesis for the owner.
+    pub(super) fn incarnations(&self, account: AccountId) -> Vec<NodeId> {
+        let mut incarnations: Vec<NodeId> = self
+            .effective_of(SubjectId::Member(account))
+            .filter(|node| self.is_acceptance_of(*node, account))
+            .collect();
+        if let Ok((genesis, owner, _)) = self.space()
+            && owner == account
+        {
+            incarnations.push(genesis);
+        }
+        incarnations
+    }
+
+    fn denials_of(&self, account: AccountId) -> Vec<NodeId> {
+        self.effective_of(SubjectId::Member(account))
+            .filter(|node| matches!(self.record(*node).action, Action::Denial(_)))
+            .collect()
+    }
+
+    /// Whether the valid denial `denial` ends `incarnation`: a kick or leave
+    /// naming it, or a ban whose causal past holds it while no denial there
+    /// ended it (today's `ban_ended_incarnations`).
+    fn ends(&self, denial: NodeId, incarnation: NodeId) -> bool {
+        let Action::Denial(action) = &self.record(denial).action else {
+            return false;
+        };
+        if let Some(membership) = action.grant_operation_id {
+            return membership == self.record(incarnation).id();
+        }
+        if !self.frontier_contains(denial, incarnation) {
+            return false;
+        }
+        !self
+            .denials_of(action.subject_account_id)
+            .into_iter()
+            .any(|other| {
+                other != denial
+                    && self.frontier_contains(denial, other)
+                    && self.ends(other, incarnation)
+            })
+    }
+
+    /// Whether a valid unban lifts the ban `ban` of `account`.
+    fn lifted(&self, account: AccountId, ban: NodeId) -> bool {
+        let ban_id = self.record(ban).id();
+        self.effective_of(SubjectId::Member(account)).any(|node| {
+            matches!(
+                &self.record(node).action,
+                Action::ObservedUnban(unban) if unban.observed_ban_ids.as_slice().contains(&ban_id)
+            )
+        })
+    }
+
+    fn is_ban(&self, node: NodeId) -> bool {
+        matches!(
+            &self.record(node).action,
+            Action::Denial(denial) if denial.kind == RoomScopedDenialKind::ACCOUNT_BANNED
+        )
+    }
+
+    /// Every valid denial ending `incarnation` of `account`.
+    fn ended_by(&self, account: AccountId, incarnation: NodeId) -> Vec<NodeId> {
+        self.denials_of(account)
+            .into_iter()
+            .filter(|denial| self.ends(*denial, incarnation))
+            .collect()
+    }
+
+    /// Every valid denial taking `incarnation` of `account`, as judgments
+    /// read it: a kick or leave naming it, and a ban the incarnation was not
+    /// founded after (today's `membership_at`: a join after a ban stands only
+    /// as a later incarnation, which that ban then does not take).
+    ///
+    /// This depends on no denial's verdict but each taker's own. Taking a
+    /// ban only while no kick ended the incarnation, or only while no unban
+    /// lifted it, would make a record kept by a kick depend on that kick's
+    /// validity through the ban, while the record may itself cut the kick's
+    /// author: a cycle whose verdicts flip on every pass.
+    pub(super) fn takers(&self, account: AccountId, incarnation: NodeId) -> Vec<NodeId> {
+        let incarnation_id = self.record(incarnation).id();
+        let member = SubjectId::Member(account);
+        self.denials_of(account)
+            .into_iter()
+            .filter(|denial| match &self.record(*denial).action {
+                Action::Denial(action) => match action.grant_operation_id {
+                    Some(membership) => membership == incarnation_id,
+                    None => !self.dominates(incarnation, member, *denial),
+                },
+                _ => false,
+            })
+            .collect()
+    }
+
+    /// Every valid denial taking `incarnation` of `account` as the content
+    /// judge reads it (today's `ScopedLossIndex`): each that ended it and,
+    /// while none did, each ban of the account in force. It reads settled
+    /// verdicts only, when a snapshot is built.
+    pub(super) fn lane_takers(&self, account: AccountId, incarnation: NodeId) -> Vec<NodeId> {
+        let ended = self.ended_by(account, incarnation);
+        if !ended.is_empty() {
+            return ended;
+        }
+        self.denials_of(account)
+            .into_iter()
+            .filter(|denial| self.is_ban(*denial) && !self.lifted(account, *denial))
+            .collect()
+    }
+
+    // ---- Roles and grants ---------------------------------------------
+
+    /// A role write's mask.
+    fn mask_of(&self, write: NodeId) -> RoomPermissions {
+        match &self.record(write).action {
+            Action::RoleDefined(definition) => definition.permissions,
+            Action::RoleUpdated(update) => update.permissions,
+            _ => RoomPermissions::NONE,
+        }
+    }
+
+    fn role_writes(&self, role: RoomOperationId) -> Vec<NodeId> {
+        self.effective_of(SubjectId::Role(role))
+            .filter(|node| {
+                matches!(
+                    self.record(*node).action,
+                    Action::RoleDefined(_) | Action::RoleUpdated(_)
+                )
+            })
+            .collect()
+    }
+
+    fn deletions(&self, role: RoomOperationId) -> Vec<NodeId> {
+        self.effective_of(SubjectId::Role(role))
+            .filter(|node| matches!(self.record(*node).action, Action::RoleDeleted(_)))
+            .collect()
+    }
+
+    /// The role's mask now: its effective writes no other one had seen,
+    /// intersected.
+    pub(super) fn role_mask(&self, role: RoomOperationId) -> RoomPermissions {
+        let writes = self.role_writes(role);
+        writes
+            .iter()
+            .filter(|write| {
+                !writes
+                    .iter()
+                    .any(|other| self.dominates(*other, SubjectId::Role(role), **write))
+            })
+            .map(|write| self.mask_of(*write))
+            .reduce(RoomPermissions::intersection)
+            .unwrap_or(RoomPermissions::NONE)
+    }
+
+    /// Every bit the role's effective writes ever gave.
+    pub(super) fn role_had(&self, role: RoomOperationId) -> RoomPermissions {
+        self.role_writes(role)
+            .into_iter()
+            .fold(RoomPermissions::NONE, |mask, write| {
+                mask.union(self.mask_of(write))
+            })
+    }
+
+    /// The bits an update drops from the mask it had seen: its superseded
+    /// effective writes, intersected.
+    fn removed_bits(&self, update: NodeId) -> RoomPermissions {
+        let record = self.record(update);
+        let Action::RoleUpdated(action) = &record.action else {
+            return RoomPermissions::NONE;
+        };
+        let seen = record
+            .header
+            .writes
+            .as_slice()
+            .iter()
+            .flat_map(|write| write.supersedes.as_slice().iter().copied())
+            .filter_map(|id| self.lookup(id))
+            .filter(|write| {
+                self.verdict(*write).is_effective()
+                    && matches!(
+                        self.record(*write).action,
+                        Action::RoleDefined(_) | Action::RoleUpdated(_)
+                    )
+            })
+            .map(|write| self.mask_of(write))
+            .reduce(RoomPermissions::intersection)
+            .unwrap_or(RoomPermissions::NONE);
+        seen.difference(action.permissions)
+    }
+
+    /// What an update takes from every holder: the bits it drops that no
+    /// later write of the role gives again.
+    pub(super) fn dropped_bits(&self, update: NodeId, role: RoomOperationId) -> RoomPermissions {
+        let given_again = self
+            .role_writes(role)
+            .into_iter()
+            .filter(|write| {
+                *write != update && self.dominates(*write, SubjectId::Role(role), update)
+            })
+            .fold(RoomPermissions::NONE, |mask, write| {
+                mask.union(self.mask_of(write))
+            });
+        self.removed_bits(update).difference(given_again)
+    }
+
+    /// Every reduction of `role` with bits to take, as (update, bits).
+    pub(super) fn reductions(&self, role: RoomOperationId) -> Vec<(NodeId, RoomPermissions)> {
+        self.role_writes(role)
+            .into_iter()
+            .filter(|write| matches!(self.record(*write).action, Action::RoleUpdated(_)))
+            .map(|write| (write, self.dropped_bits(write, role)))
+            .filter(|(_, bits)| *bits != RoomPermissions::NONE)
+            .collect()
+    }
+
+    /// The named versions' masks: intersected, and united.
+    fn version_mask(&self, versions: &[NodeId]) -> (RoomPermissions, RoomPermissions) {
+        let masks: Vec<RoomPermissions> = versions
+            .iter()
+            .filter(|version| self.verdict(**version).is_effective())
+            .map(|version| self.mask_of(*version))
+            .collect();
+        let mask = masks
+            .iter()
+            .copied()
+            .reduce(RoomPermissions::intersection)
+            .unwrap_or(RoomPermissions::NONE);
+        let ever = masks
+            .iter()
+            .fold(RoomPermissions::NONE, |mask, bits| mask.union(*bits));
+        (mask, ever)
+    }
+
+    /// The reductions of `role` none of `versions` had seen.
+    fn unseen_reductions(
+        &self,
+        role: RoomOperationId,
+        versions: &[NodeId],
+    ) -> Vec<(NodeId, RoomPermissions)> {
+        self.reductions(role)
+            .into_iter()
+            .filter(|(update, _)| {
+                !versions.iter().any(|version| {
+                    version == update || self.dominates(*version, SubjectId::Role(role), *update)
+                })
+            })
+            .collect()
+    }
+
+    /// The subject a role assignment or Admin appointment writes.
+    fn grant_subject(&self, grant: NodeId) -> Option<SubjectId> {
+        self.record(grant)
+            .header
+            .writes
+            .as_slice()
+            .first()
+            .map(|write| SubjectId::of(&write.subject))
+    }
+
+    /// Every valid unassignment or Admin removal ending `grant`: of its
+    /// subject, and not one it had seen.
+    pub(super) fn removals(&self, grant: NodeId) -> Vec<NodeId> {
+        let Some(subject) = self.grant_subject(grant) else {
+            return Vec::new();
+        };
+        self.effective_of(subject)
+            .filter(|removal| {
+                matches!(
+                    self.record(*removal).action,
+                    Action::RoleUnassigned(_) | Action::AdminRemoved(_)
+                ) && !self.dominates(grant, subject, *removal)
+            })
+            .collect()
+    }
+
+    /// Whether `grant` had seen the role loss `loss`: through the subject
+    /// they share, or its read of the role.
+    fn grant_saw(&self, grant: NodeId, loss: NodeId, role: Option<RoomOperationId>) -> bool {
+        let shared = self
+            .grant_subject(grant)
+            .is_some_and(|subject| self.dominates(grant, subject, loss));
+        shared || role.is_some_and(|role| self.dominates(grant, SubjectId::Role(role), loss))
+    }
+
+    /// Whether the loss `loss` had seen a denial taking `incarnation` of
+    /// `account`, which ended the grants it would take.
+    fn saw_ending(&self, loss: NodeId, account: AccountId, incarnation: NodeId) -> bool {
+        self.takers(account, incarnation)
+            .into_iter()
+            .any(|denial| self.frontier_contains(loss, denial))
+    }
+
+    /// Every loss of a role assignment or Admin appointment that stands at
+    /// it, as (loss, bits, reduction): its removals, its role's deletions,
+    /// and `reductions`, each unless the grant had seen it or it had seen a
+    /// denial ending the grant's incarnation (today's `ScopedLossIndex`).
+    pub(super) fn grant_losses(
+        &self,
+        grant: NodeId,
+        role: Option<RoomOperationId>,
+        account: AccountId,
+        incarnation: NodeId,
+        reductions: Vec<(NodeId, RoomPermissions)>,
+    ) -> Vec<(NodeId, RoomPermissions, bool)> {
+        let mut losses: Vec<(NodeId, RoomPermissions, bool)> = self
+            .removals(grant)
+            .into_iter()
+            .map(|removal| (removal, RoomPermissions::ALL_ASSIGNABLE, false))
+            .collect();
+        if let Some(role) = role {
+            losses.extend(
+                self.deletions(role)
+                    .into_iter()
+                    .map(|deletion| (deletion, RoomPermissions::ALL_ASSIGNABLE, false)),
+            );
+            losses.extend(
+                reductions
+                    .into_iter()
+                    .map(|(update, bits)| (update, bits, true)),
+            );
+        }
+        losses.retain(|(loss, _, _)| {
+            !self.grant_saw(grant, *loss, role) && !self.saw_ending(*loss, account, incarnation)
+        });
+        losses
+    }
+
+    // ---- Standing -----------------------------------------------------
+
+    /// The records a record's header names beyond its incarnation, each
+    /// checked to be its author's: assignments and appointments of that
+    /// incarnation, role versions, and in a channel access grants of it.
+    fn named_authority(&self, node: NodeId, incarnation: NodeId) -> Judged<Named> {
+        let record = self.record(node);
+        let author = record.author();
+        let incarnation_id = self.record(incarnation).id();
+        let ours = |account: AccountId, membership: RoomOperationId| {
+            account == author && membership == incarnation_id
+        };
+        let mut grants = Vec::new();
+        let mut versions: Vec<(RoomOperationId, NodeId)> = Vec::new();
+        let mut access = Vec::new();
+        let mut missing = Vec::new();
+        for named_id in record.header.authority.as_slice().iter().skip(1) {
+            let Some(named) = self.lookup(*named_id) else {
+                missing.push(*named_id);
+                continue;
+            };
+            let named_record = self.record(named);
+            match &named_record.action {
+                Action::RoleAssigned(assignment)
+                    if ours(
+                        assignment.subject_account_id,
+                        assignment.subject_membership_operation_id,
+                    ) =>
+                {
+                    grants.push(NamedGrant {
+                        node: named,
+                        role: Some(assignment.role_id),
+                        versions: Vec::new(),
+                    });
+                }
+                Action::AdminAppointed(appointment)
+                    if ours(
+                        appointment.subject_account_id,
+                        appointment.subject_membership_operation_id,
+                    ) =>
+                {
+                    grants.push(NamedGrant {
+                        node: named,
+                        role: None,
+                        versions: Vec::new(),
+                    });
+                }
+                Action::RoleDefined(_) => versions.push((*named_id, named)),
+                Action::RoleUpdated(update) => versions.push((update.role_id, named)),
+                Action::ChannelAccessGranted(_)
+                    if record.channel().is_some() && named_record.channel() == record.channel() =>
+                {
+                    access.push(named);
+                }
+                _ => return Err(invalid_authority()),
+            }
+        }
+        if !missing.is_empty() {
+            return Err(GovernanceVerdict::Pending(GovernanceWait::Missing(missing)));
+        }
+        for grant in &mut grants {
+            if let Some(role) = grant.role {
+                grant.versions = versions
+                    .iter()
+                    .filter(|(role_id, _)| *role_id == role)
+                    .map(|(_, version)| *version)
+                    .collect();
+            }
+        }
+        Ok(Named { grants, access })
+    }
+
+    /// Where a record's author stands at the record (today's
+    /// `governance_standing`): through its named incarnation and named
+    /// sources, each kept against the frontiers of the losses that take it.
+    fn standing(&self, node: NodeId) -> Judged<Standing> {
+        let record = self.record(node);
+        let (genesis, owner, default) = self.space()?;
+        let genesis_id = self.record(genesis).id();
+        let first = *record
+            .header
+            .authority
+            .as_slice()
+            .first()
+            .ok_or_else(invalid_authority)?;
+        if record.author() == owner {
+            return if first == genesis_id {
+                Ok(Standing::OWNER)
+            } else {
+                Err(invalid_authority())
+            };
+        }
+        if first == genesis_id {
+            return Ok(Standing::NONE);
+        }
+        let incarnation = self.lookup(first).ok_or_else(|| missing(first))?;
+        if !self.is_acceptance_of(incarnation, record.author()) {
+            return Err(invalid_authority());
+        }
+        match self.verdict(incarnation) {
+            GovernanceVerdict::Effective => {}
+            GovernanceVerdict::NoEffect(_) => {
+                return Ok(Standing::joined_without_effect(
+                    default,
+                    record.channel().is_some(),
+                ));
+            }
+            _ => return Err(dependency()),
+        }
+        let named = self.named_authority(node, incarnation)?;
+        Ok(match record.channel() {
+            None => self.space_standing(node, incarnation, &named, default),
+            Some(channel) => self.channel_standing(node, incarnation, &named, default, channel),
+        })
+    }
+
+    /// A Space-scope record's standing: its incarnation is lost when a valid
+    /// denial taking it does not keep the record, and each named source
+    /// gives its bits unless a loss of it does not keep the record.
+    fn space_standing(
+        &self,
+        node: NodeId,
+        incarnation: NodeId,
+        named: &Named,
+        default: RoomPermissions,
+    ) -> Standing {
+        let author = self.record(node).author();
+        let lost = self
+            .takers(author, incarnation)
+            .into_iter()
+            .any(|denial| self.takes(node, denial));
+        let (mut kept, mut had) = (default, default);
+        for grant in &named.grants {
+            if !self.verdict(grant.node).is_effective() {
+                continue;
+            }
+            let removed = self
+                .removals(grant.node)
+                .into_iter()
+                .any(|removal| self.takes(node, removal));
+            let Some(role) = grant.role else {
+                had = RoomPermissions::ALL_ASSIGNABLE;
+                if !removed {
+                    kept = RoomPermissions::ALL_ASSIGNABLE;
+                }
+                continue;
+            };
+            let (mask, ever) = self.version_mask(&grant.versions);
+            had = had.union(ever);
+            let deleted = self
+                .deletions(role)
+                .into_iter()
+                .any(|deletion| self.takes(node, deletion));
+            if removed || deleted {
+                continue;
+            }
+            let reduced = self
+                .unseen_reductions(role, &grant.versions)
+                .into_iter()
+                .filter(|(update, _)| self.takes(node, *update))
+                .fold(RoomPermissions::NONE, |bits, (_, taken)| bits.union(taken));
+            kept = kept.union(mask.difference(reduced));
+        }
+        if lost {
+            Standing::settled(None, Some(had), ScopedRejectReason::AfterDenialCutoff)
+        } else {
+            Standing::settled(Some(kept), Some(had), ScopedRejectReason::PermissionRevoked)
+        }
+    }
+
+    /// How the valid records of the loss `loss` in `channel` for `account`
+    /// judge `node` (ADR 0055 owner decision 33): it keeps what the loss
+    /// takes only inside every record's frontier, and the channel holding
+    /// none, it waits. A record of the loss authored by its own subject is
+    /// judged against the loss's other records, or only itself where there
+    /// is none (erratum E4); no record judges itself (E9).
+    pub(super) fn record_kept(
+        &self,
+        loss: NodeId,
+        channel: RoomChannelId,
+        account: AccountId,
+        node: NodeId,
+    ) -> Kept {
+        let loss_id = self.record(loss).id();
+        let mut records: Vec<NodeId> = self
+            .effective_of(SubjectId::Record(loss_id, channel, account))
+            .filter(|record| *record != node && !self.cuts.same_component(node, *record))
+            .collect();
+        let judged = self.record(node);
+        let own = judged.author() == account
+            && judged.channel() == Some(channel)
+            && matches!(
+                &judged.action,
+                Action::RevocationCutoff(cutoff)
+                    if cutoff.revocation_id == loss_id && cutoff.subject_account_id == account
+            );
+        if own {
+            records.retain(|record| self.record(*record).author() != account);
+            if records.is_empty() {
+                return Kept::Cuts;
+            }
+        }
+        if records.is_empty() {
+            Kept::Missing
+        } else if records
+            .iter()
+            .all(|record| self.frontier_contains(*record, node))
+        {
+            Kept::Keeps
+        } else {
+            Kept::Cuts
+        }
+    }
+
+    /// Every valid revocation of the access grant `grant`.
+    pub(super) fn access_revocations(&self, channel: RoomChannelId, grant: NodeId) -> Vec<NodeId> {
+        let Action::ChannelAccessGranted(action) = &self.record(grant).action else {
+            return Vec::new();
+        };
+        let grant_id = self.record(grant).id();
+        let subject = SubjectId::Access(channel, GranteeId::of(action.grantee));
+        self.effective_of(subject)
+            .filter(|revocation| {
+                matches!(
+                    &self.record(*revocation).action,
+                    Action::ChannelAccessRevoked(revoked) if revoked.grant_operation_id == grant_id
+                )
+            })
+            .collect()
+    }
+
+    /// A channel-scope record's standing (today's `channel_standing`) through
+    /// its one named incarnation: a denial taking it cuts the record where a
+    /// record of it there does not keep it, and waits where there is none;
+    /// the named grants and access sources give what their losses' records
+    /// there keep.
+    fn channel_standing(
+        &self,
+        node: NodeId,
+        incarnation: NodeId,
+        named: &Named,
+        default: RoomPermissions,
+        channel: RoomChannelId,
+    ) -> Standing {
+        let author = self.record(node).author();
+        let kept_by = |loss: NodeId| {
+            if self.cuts.same_component(node, loss) {
+                Kept::Keeps
+            } else {
+                self.record_kept(loss, channel, author, node)
+            }
+        };
+        let mut had = default;
+        for grant in &named.grants {
+            if self.verdict(grant.node).is_effective() {
+                had = had.union(match grant.role {
+                    None => RoomPermissions::ALL_ASSIGNABLE,
+                    Some(_) => self.version_mask(&grant.versions).1,
+                });
+            }
+        }
+        let mut access = Access::NONE;
+        for (level, losses) in self.access_sources(node, incarnation, named, channel) {
+            access.source(level, losses.into_iter().map(kept_by));
+        }
+        let lost = |access: Access| Standing {
+            access: Access {
+                had: access.had,
+                ..Access::NONE
+            },
+            ..Standing::settled(None, Some(had), ScopedRejectReason::AfterDenialCutoff)
+        };
+        let mut sure = true;
+        for denial in self.takers(author, incarnation) {
+            match kept_by(denial) {
+                Kept::Keeps => {}
+                Kept::Missing => sure = false,
+                Kept::Cuts => return lost(access),
+            }
+        }
+        let (mut kept, mut reach) = (default, default);
+        for grant in &named.grants {
+            if !self.verdict(grant.node).is_effective() {
+                continue;
+            }
+            let (base, reductions) = match grant.role {
+                None => (RoomPermissions::ALL_ASSIGNABLE, Vec::new()),
+                Some(role) => (
+                    self.version_mask(&grant.versions).0,
+                    self.unseen_reductions(role, &grant.versions),
+                ),
+            };
+            let (mut cut, mut missing) = (RoomPermissions::NONE, RoomPermissions::NONE);
+            for (loss, bits, _) in
+                self.grant_losses(grant.node, grant.role, author, incarnation, reductions)
+            {
+                match kept_by(loss) {
+                    Kept::Keeps => {}
+                    Kept::Missing => missing = missing.union(bits),
+                    Kept::Cuts => cut = cut.union(bits),
+                }
+            }
+            if sure {
+                kept = kept.union(base.difference(cut).difference(missing));
+            }
+            reach = reach.union(base.difference(cut));
+        }
+        let held = if sure {
+            access
+        } else {
+            Access {
+                kept: AccessLevel::None,
+                ..access
+            }
+        };
+        Standing {
+            kept: sure.then_some(kept),
+            reach: Some(reach),
+            had: Some(had),
+            lost: ScopedRejectReason::PermissionRevoked,
+            access: held,
+        }
+    }
+
+    /// A channel record's named sources of access, as (level, losses): an
+    /// Admin appointment, a member grant naming its incarnation, a role grant
+    /// for each named assignment of that role, and a grant to everyone.
+    fn access_sources(
+        &self,
+        node: NodeId,
+        incarnation: NodeId,
+        named: &Named,
+        channel: RoomChannelId,
+    ) -> Vec<(AccessLevel, Vec<NodeId>)> {
+        let author = self.record(node).author();
+        let incarnation_id = self.record(incarnation).id();
+        let mut sources = Vec::new();
+        let losses_of = |grant: &NamedGrant| -> Vec<NodeId> {
+            self.grant_losses(grant.node, grant.role, author, incarnation, Vec::new())
+                .into_iter()
+                .map(|(loss, _, _)| loss)
+                .collect()
+        };
+        for grant in &named.grants {
+            if grant.role.is_none() && self.verdict(grant.node).is_effective() {
+                sources.push((AccessLevel::Write, losses_of(grant)));
+            }
+        }
+        for access in &named.access {
+            if !self.verdict(*access).is_effective() {
+                continue;
+            }
+            let Action::ChannelAccessGranted(action) = &self.record(*access).action else {
+                continue;
+            };
+            let level = level_of(action.mode);
+            let revocations = self.access_revocations(channel, *access);
+            match action.grantee {
+                RoomChannelAccessGrantee::Member {
+                    account_id,
+                    membership_operation_id,
+                } => {
+                    if account_id == author && membership_operation_id == incarnation_id {
+                        sources.push((level, revocations));
+                    }
+                }
+                RoomChannelAccessGrantee::Role { role_id } => {
+                    for grant in &named.grants {
+                        if grant.role != Some(role_id) || !self.verdict(grant.node).is_effective() {
+                            continue;
+                        }
+                        let mut losses = revocations.clone();
+                        losses.extend(losses_of(grant));
+                        sources.push((level, losses));
+                    }
+                }
+                RoomChannelAccessGrantee::Everyone => sources.push((level, revocations)),
+            }
+        }
+        sources
+    }
+
+    fn require(
+        &self,
+        node: NodeId,
+        needed: RoomPermissions,
+        denied: ScopedRejectReason,
+    ) -> Judged<GovernanceVerdict> {
+        Ok(self.standing(node)?.verdict(needed, denied))
+    }
+
+    /// [`Ctx::require`] for a channel record, which needs access too.
+    fn require_channel(
+        &self,
+        node: NodeId,
+        needed: RoomPermissions,
+        denied: ScopedRejectReason,
+    ) -> Judged<GovernanceVerdict> {
+        let standing = self.standing(node)?;
+        Ok(both(
+            standing.verdict(needed, denied),
+            standing
+                .access
+                .verdict(AccessLevel::Read, ScopedRejectReason::ChannelAccessDenied),
+        ))
+    }
+
+    /// `manage_roles`, then every bit of `bits` at the record.
+    fn require_grant(&self, node: NodeId, bits: RoomPermissions) -> Judged<GovernanceVerdict> {
+        let standing = self.standing(node)?;
+        let verdict = standing.verdict(
+            RoomPermissions::MANAGE_ROLES,
+            ScopedRejectReason::RolePermissionDenied,
+        );
+        if verdict.is_effective() && !standing.holds(bits) {
+            return Ok(no_effect(ScopedRejectReason::RoleGrantExceedsAuthor));
+        }
+        Ok(verdict)
+    }
+
+    /// How a named record's verdict carries over to a record resting on it.
+    fn rests_on(&self, named: NodeId) -> Judged<()> {
+        match self.verdict(named) {
+            GovernanceVerdict::Effective => Ok(()),
+            GovernanceVerdict::NoEffect(_) => {
+                Err(no_effect(ScopedRejectReason::IneffectiveReference))
+            }
+            _ => Err(dependency()),
+        }
+    }
+
+    // ---- Judgment -----------------------------------------------------
+
+    /// A stored record's verdict (see the parent module's documentation).
+    pub(super) fn judge(&self, node: NodeId) -> GovernanceVerdict {
+        let record = self.record(node);
+        match &record.presence {
+            Presence::Waiting(missing) => {
+                return GovernanceVerdict::Pending(GovernanceWait::Missing(missing.clone()));
+            }
+            Presence::Refused(reason) => return GovernanceVerdict::Reject(*reason),
+            Presence::Present => {}
+        }
+        if record.body().created_at_ms > self.now_ms.saturating_add(FUTURE_DATED_MS) {
+            return GovernanceVerdict::Pending(GovernanceWait::FutureDated);
+        }
+        // A held parent is stored, and its record in a channel may itself
+        // be the one keeping it (erratum E4), so only a parent never admitted
+        // makes a record wait.
+        for parent in record.parents() {
+            let admitted = self.lookup(parent).is_some_and(|parent| {
+                let verdict = self.verdict(parent);
+                verdict.is_admitted() || *verdict == GovernanceVerdict::Held
+            });
+            if !admitted {
+                return dependency();
+            }
+        }
+        let verdict = match self.rule(node) {
+            Ok(verdict) | Err(verdict) => verdict,
+        };
+        let verdict = if verdict.is_effective() {
+            self.device_cut(node).unwrap_or(verdict)
+        } else {
+            verdict
+        };
+        match self.cuts.suppressed(node) {
+            Some(reason) if verdict.is_effective() => no_effect(reason),
+            _ => verdict,
+        }
+    }
+
+    /// How the losses of a record's author device judge a record that would
+    /// otherwise be effective (today's `device_cut`): in the Space scope it
+    /// keeps its effect only inside every loss's frontier; in a channel,
+    /// only where every loss's records there keep it, and it is held while
+    /// one has none.
+    fn device_cut(&self, node: NodeId) -> Option<GovernanceVerdict> {
+        let record = self.record(node);
+        let body = record.body();
+        let device = (body.author_device_id, body.author_device_generation);
+        let losses: Vec<NodeId> = self
+            .effective_in(Watch::DevicesOf(body.author_account_id))
+            .filter(|loss| {
+                *loss != node
+                    && !self.cuts.same_component(node, *loss)
+                    && matches!(
+                        &self.record(*loss).action,
+                        Action::DeviceRevoked(revoked)
+                            if (revoked.device_id, revoked.device_generation) == device
+                    )
+            })
+            .collect();
+        if losses.is_empty() {
+            return None;
+        }
+        let cut = no_effect(ScopedRejectReason::DeviceRevoked);
+        let Some(channel) = record.channel() else {
+            let kept = losses
+                .iter()
+                .all(|loss| self.frontier_contains(*loss, node));
+            return (!kept).then_some(cut);
+        };
+        let mut missing = false;
+        for loss in losses {
+            match self.record_kept(loss, channel, body.author_account_id, node) {
+                Kept::Keeps => {}
+                Kept::Missing => missing = true,
+                Kept::Cuts => return Some(cut),
+            }
+        }
+        missing.then_some(GovernanceVerdict::Held)
+    }
+
+    /// The kind's rule.
+    fn rule(&self, node: NodeId) -> Judged<GovernanceVerdict> {
+        use ScopedRejectReason as Reason;
+        let record = self.record(node);
+        match &record.action {
+            Action::SpaceCreated(_) => self.space_created(node),
+            Action::ChannelCreated(_) => self.channel_created(node),
+            Action::TargetInviteCreated(_) => self.require(
+                node,
+                RoomPermissions::INVITE,
+                Reason::InvitePermissionDenied,
+            ),
+            Action::TargetInviteAccepted(acceptance) => {
+                self.invite_race(node, acceptance.invite_operation_id)
+            }
+            Action::TargetInviteCancelled(cancellation) => {
+                self.invite_race(node, cancellation.invite_operation_id)
+            }
+            Action::ChannelAccessGranted(grant) => self.access_granted(node, grant.grantee),
+            Action::ChannelAccessRevoked(revocation) => {
+                self.access_revoked(node, revocation.grant_operation_id)
+            }
+            Action::ChannelKeyEpoch(announcement) => {
+                self.epoch_announced(node, &announcement.epoch, announcement.previous_epoch_id)
+            }
+            Action::ChannelKeyEpochSealed(sealed) => self.epoch_sealed(node, sealed.epoch_id),
+            Action::CategoryCreated(creation) => {
+                self.category_created(node, derive_room_category_id(&creation.category).ok())
+            }
+            Action::CategoryUpdated(update) => {
+                self.category_changed(node, SubjectId::Category(update.category_id), false)
+            }
+            Action::CategoryArchived(archive) => {
+                self.category_changed(node, SubjectId::Category(archive.category_id), true)
+            }
+            Action::ChannelPlacementSet(_) => {
+                self.channel_setting(node, Reason::ChannelPlacementPermissionDenied)
+            }
+            Action::SpaceAvatarSet(_) => self.require(
+                node,
+                RoomPermissions::MANAGE_SPACE,
+                Reason::SpaceAvatarPermissionDenied,
+            ),
+            Action::SpaceJoinPolicySet(_) => self.require(
+                node,
+                RoomPermissions::MANAGE_SPACE,
+                Reason::SpaceJoinPolicyPermissionDenied,
+            ),
+            Action::SpaceHistoryPolicySet(_) => self.require(
+                node,
+                RoomPermissions::MANAGE_SPACE,
+                Reason::SpaceHistoryPolicyPermissionDenied,
+            ),
+            Action::SpaceUpdated(_) => self.require(
+                node,
+                RoomPermissions::MANAGE_SPACE,
+                Reason::SpaceUpdatePermissionDenied,
+            ),
+            Action::SpaceArchived(_) => {
+                let (_, owner, _) = self.space()?;
+                if record.author() != owner {
+                    return Ok(reject(Reason::SpaceArchiveNotOwner));
+                }
+                self.standing(node).map(|_| GovernanceVerdict::Effective)
+            }
+            Action::ChannelUpdated(_) => {
+                self.channel_setting(node, Reason::ChannelUpdatePermissionDenied)
+            }
+            Action::ChannelArchived(_) => {
+                self.channel_setting(node, Reason::ChannelArchivePermissionDenied)
+            }
+            Action::MessagePinned(pin) => self.pinned(node, pin.message_create_operation_id),
+            Action::MessageUnpinned(unpin) => self.unpinned(node, unpin.pin_operation_id),
+            Action::Denial(denial) => self.denial(
+                node,
+                denial.kind,
+                denial.subject_account_id,
+                denial.grant_operation_id,
+                &denial.cutoffs,
+            ),
+            Action::ObservedUnban(unban) => self.unban(
+                node,
+                unban.subject_account_id,
+                unban.observed_ban_ids.as_slice(),
+            ),
+            Action::RevocationCutoff(cutoff) => self.revocation_record(
+                node,
+                cutoff.revocation_id,
+                cutoff.subject_account_id,
+                &cutoff.cutoffs,
+            ),
+            Action::DeviceRevoked(loss) => self.device_revoked(
+                node,
+                loss.subject_account_id,
+                (loss.device_id, loss.device_generation),
+                &loss.cutoffs,
+            ),
+            Action::RoleDefined(definition) => self.require_grant(node, definition.permissions),
+            Action::RoleUpdated(update) => {
+                self.role_updated(node, update.role_id, update.permissions)
+            }
+            Action::RoleDeleted(deletion) => {
+                self.role_standing(node, deletion.role_id)?;
+                self.require(
+                    node,
+                    RoomPermissions::MANAGE_ROLES,
+                    Reason::RolePermissionDenied,
+                )
+            }
+            Action::RoleAssigned(assignment) => self.role_assigned(
+                node,
+                assignment.role_id,
+                assignment.subject_account_id,
+                assignment.subject_membership_operation_id,
+            ),
+            Action::RoleUnassigned(unassignment) => {
+                self.role_unassigned(node, unassignment.assignment_operation_id)
+            }
+            Action::AdminAppointed(appointment) => self.admin_appointed(
+                node,
+                appointment.subject_account_id,
+                appointment.subject_membership_operation_id,
+            ),
+            Action::AdminRemoved(removal) => {
+                self.admin_removed(node, removal.appointment_operation_id)
+            }
+            Action::SpaceMailboxRoute(_) => self.require(
+                node,
+                RoomPermissions::NONE,
+                Reason::SpaceMailboxRouteNotMember,
+            ),
+        }
+    }
+
+    // ---- Kinds --------------------------------------------------------
+
+    fn space_created(&self, node: NodeId) -> Judged<GovernanceVerdict> {
+        let record = self.record(node);
+        if validate_space_created_context(&record.operation).is_err() {
+            return Ok(reject(ScopedRejectReason::InvalidSpaceCreatedContext));
+        }
+        let earlier = self.subject(SubjectId::Space).iter().any(|other| {
+            let other = self.record(*other);
+            other.id() < record.id() && validate_space_created_context(&other.operation).is_ok()
+        });
+        if earlier {
+            return Ok(reject(ScopedRejectReason::DuplicateSpaceGenesis));
+        }
+        Ok(GovernanceVerdict::Effective)
+    }
+
+    fn channel_created(&self, node: NodeId) -> Judged<GovernanceVerdict> {
+        let record = self.record(node);
+        let body = record.body();
+        let first = body.author_seq == 1
+            && body.previous_operation_id.is_none()
+            && body.causal_parents.is_empty();
+        if validate_channel_created_context(&record.operation).is_err() || !first {
+            return Ok(reject(ScopedRejectReason::InvalidChannelCreatedContext));
+        }
+        let Some(channel) = record.channel() else {
+            return Ok(reject(ScopedRejectReason::InvalidChannelCreatedContext));
+        };
+        let earlier = self
+            .subject(SubjectId::Channel(channel))
+            .iter()
+            .any(|other| {
+                let other = self.record(*other);
+                other.id() < record.id()
+                    && validate_channel_created_context(&other.operation).is_ok()
+            });
+        if earlier {
+            return Ok(reject(ScopedRejectReason::ChannelAlreadyExists));
+        }
+        self.require(
+            node,
+            RoomPermissions::MANAGE_CHANNELS,
+            ScopedRejectReason::ChannelCreatePermissionDenied,
+        )
+    }
+
+    /// An acceptance on its own (today's `authorize_target_invite_accepted`
+    /// and `join_standing`), weighing no other record of its invite: its
+    /// author is the invite's target, the invite has effect, the join
+    /// request binds to it, and the join stands against its account's
+    /// denials.
+    fn acceptance_alone(&self, node: NodeId, invite: NodeId) -> Judged<GovernanceVerdict> {
+        use ScopedRejectReason as Reason;
+        let record = self.record(node);
+        let Action::TargetInviteAccepted(action) = &record.action else {
+            return Ok(reject(Reason::InvalidTargetInviteContext));
+        };
+        if record.author() != action.target_account_id {
+            return Ok(reject(Reason::InvalidTargetInviteContext));
+        }
+        let context = validate_target_invite_acceptance_context(
+            &self.record(invite).operation,
+            &record.operation,
+        );
+        match self.verdict(invite) {
+            GovernanceVerdict::Effective => {}
+            GovernanceVerdict::NoEffect(_) if context.is_ok() => {
+                return Ok(no_effect(Reason::IneffectiveReference));
+            }
+            GovernanceVerdict::NoEffect(_) => {
+                return Ok(reject(Reason::InvalidTargetInviteContext));
+            }
+            _ => return Err(dependency()),
+        }
+        if context.is_err() {
+            return Ok(reject(Reason::InvalidTargetInviteContext));
+        }
+        self.join_standing(node, action.target_account_id, invite)?;
+        Ok(GovernanceVerdict::Effective)
+    }
+
+    /// Whether a join stands against the denials of its account (today's
+    /// `join_standing`): one a denial's frontier holds stands and the denial
+    /// ends it; any other stands only through an invite whose read of the
+    /// account's membership had seen each denial, and for a ban an unban of
+    /// it.
+    fn join_standing(&self, node: NodeId, account: AccountId, invite: NodeId) -> Judged<()> {
+        let subject = SubjectId::Member(account);
+        let (mut stale, mut banned) = (false, false);
+        for denial in self.denials_of(account) {
+            if self.frontier_contains(denial, node) {
+                continue;
+            }
+            if !self.dominates(invite, subject, denial) {
+                stale = true;
+                continue;
+            }
+            if self.is_ban(denial) {
+                let denial_id = self.record(denial).id();
+                let unbanned = self.effective_of(subject).any(|unban| {
+                    matches!(
+                        &self.record(unban).action,
+                        Action::ObservedUnban(action)
+                            if action.observed_ban_ids.as_slice().contains(&denial_id)
+                    ) && self.dominates(invite, subject, unban)
+                });
+                banned |= !unbanned;
+            }
+        }
+        // Every denial is weighed before a reason is chosen, the ban first,
+        // so the reason never depends on the order denials are read in.
+        if banned {
+            return Err(no_effect(ScopedRejectReason::BannedAccountJoin));
+        }
+        if stale {
+            return Err(no_effect(ScopedRejectReason::StaleInviteAfterDenial));
+        }
+        Ok(())
+    }
+
+    /// A record's place in the conflict order (ADR 0055 design section 3.1.4):
+    /// class, named precedence, time, then id.
+    fn conflict_key(&self, node: NodeId) -> (u8, Precedence, u64, RoomOperationId) {
+        let record = self.record(node);
+        let owner = self
+            .space()
+            .ok()
+            .map(|(genesis, owner, _)| (self.record(genesis).id(), owner));
+        (
+            conflict_class(&record.action),
+            named_precedence(self.graph, node, owner),
+            record.body().created_at_ms,
+            record.id(),
+        )
+    }
+
+    /// A cancellation on its own (today's
+    /// `authorize_target_invite_cancelled`), weighing no other record of its
+    /// invite: the invite has effect, the cancellation binds to it, and its
+    /// author holds `invite`.
+    fn cancellation_alone(&self, node: NodeId, invite: NodeId) -> Judged<GovernanceVerdict> {
+        use ScopedRejectReason as Reason;
+        let context = validate_target_invite_cancellation_context(
+            &self.record(invite).operation,
+            &self.record(node).operation,
+        );
+        match self.verdict(invite) {
+            GovernanceVerdict::Effective => {}
+            GovernanceVerdict::NoEffect(_) if context.is_ok() => {
+                return Ok(no_effect(Reason::IneffectiveReference));
+            }
+            GovernanceVerdict::NoEffect(_) => {
+                return Ok(reject(Reason::InvalidTargetInviteContext));
+            }
+            _ => return Err(dependency()),
+        }
+        if context.is_err() {
+            return Ok(reject(Reason::InvalidTargetInviteContext));
+        }
+        self.require(
+            node,
+            RoomPermissions::INVITE,
+            Reason::InvitePermissionDenied,
+        )
+    }
+
+    /// How one acceptance or cancellation of an invite stands against the
+    /// others (the `INVITE` subject, erratum E8), as a pure function of the
+    /// set of them: it never reads another's verdict, only whether each
+    /// stands on its own ([`Ctx::acceptance_alone`],
+    /// [`Ctx::cancellation_alone`]) and which had seen which.
+    ///
+    /// Walking them causally, an acceptance is blocked by a cancellation it
+    /// had seen, and a cancellation by an acceptance or a cancellation it had
+    /// seen. Of the acceptances left, the one the conflict order ranks
+    /// highest among those that had seen none of the others stands, and
+    /// every other has no effect; a cancellation any of them had not seen
+    /// has no effect either, an acceptance outside its causal past beating
+    /// it.
+    fn invite_race(&self, node: NodeId, invite_id: RoomOperationId) -> Judged<GovernanceVerdict> {
+        use ScopedRejectReason as Reason;
+        let invite = self.lookup(invite_id).ok_or_else(|| missing(invite_id))?;
+        let subject = SubjectId::Invite(invite_id);
+        let acceptance =
+            |member: NodeId| matches!(self.record(member).action, Action::TargetInviteAccepted(_));
+        let mut members: Vec<NodeId> = self
+            .subject(subject)
+            .iter()
+            .copied()
+            .filter(|member| {
+                acceptance(*member)
+                    || matches!(
+                        self.record(*member).action,
+                        Action::TargetInviteCancelled(_)
+                    )
+            })
+            .collect();
+        members.sort_unstable_by_key(|member| self.record(*member).id());
+        let mut stands = BTreeSet::new();
+        for member in &members {
+            let alone = if acceptance(*member) {
+                self.acceptance_alone(*member, invite)
+            } else {
+                self.cancellation_alone(*member, invite)
+            };
+            match alone {
+                Ok(GovernanceVerdict::Effective) => {
+                    stands.insert(*member);
+                }
+                verdict if *member == node => return verdict,
+                _ => {}
+            }
+        }
+        if !stands.contains(&node) {
+            return Err(dependency());
+        }
+        let seen: BTreeMap<NodeId, Vec<NodeId>> = members
+            .iter()
+            .map(|member| {
+                let seen = members
+                    .iter()
+                    .copied()
+                    .filter(|other| self.dominates(*member, subject, *other))
+                    .collect();
+                (*member, seen)
+            })
+            .collect();
+        // Causal order: a record had seen more of the others than any record
+        // it had seen.
+        let mut order = members.clone();
+        order.sort_by_key(|member| (seen[member].len(), self.record(*member).id()));
+        let (mut accepted, mut cancelled) = (BTreeSet::new(), BTreeSet::new());
+        for member in order {
+            if !stands.contains(&member) {
+                continue;
+            }
+            let earlier = &seen[&member];
+            if acceptance(member) {
+                if !earlier.iter().any(|other| cancelled.contains(other)) {
+                    accepted.insert(member);
+                }
+            } else if !earlier
+                .iter()
+                .any(|other| accepted.contains(other) || cancelled.contains(other))
+            {
+                cancelled.insert(member);
+            }
+        }
+        let earlier = &seen[&node];
+        if acceptance(node) {
+            if !accepted.contains(&node) {
+                return Ok(no_effect(Reason::TargetInviteAlreadyCancelled));
+            }
+            let winner = accepted
+                .iter()
+                .copied()
+                .filter(|member| !seen[member].iter().any(|other| accepted.contains(other)))
+                .max_by_key(|member| self.conflict_key(*member));
+            return Ok(if winner == Some(node) {
+                GovernanceVerdict::Effective
+            } else {
+                no_effect(Reason::TargetInviteAlreadyAccepted)
+            });
+        }
+        if earlier.iter().any(|other| accepted.contains(other)) {
+            return Ok(no_effect(Reason::TargetInviteAlreadyAccepted));
+        }
+        if !cancelled.contains(&node) {
+            return Ok(no_effect(Reason::TargetInviteAlreadyCancelled));
+        }
+        if !accepted.is_empty() {
+            return Ok(no_effect(Reason::TargetInviteAlreadyAccepted));
+        }
+        Ok(GovernanceVerdict::Effective)
+    }
+
+    /// Whether `membership` founds an incarnation of `account` a grant may
+    /// name (today's `grant_membership`).
+    fn grant_membership(&self, account: AccountId, membership: RoomOperationId) -> Judged<()> {
+        let founding = self.lookup(membership).ok_or_else(|| missing(membership))?;
+        if !self.founds_incarnation(founding, account) {
+            return Err(reject(ScopedRejectReason::MembershipMismatch));
+        }
+        self.rests_on(founding)
+    }
+
+    /// How a role a record names stands for it (today's `role_standing` and
+    /// `granted_role_standing`): a role definition of this room.
+    fn named_role(&self, node: NodeId, role_id: RoomOperationId) -> Judged<NodeId> {
+        let definition = self.lookup(role_id).ok_or_else(|| missing(role_id))?;
+        let context = validate_role_reference_context(
+            &self.record(definition).operation,
+            &self.record(node).operation,
+        );
+        if context.is_err() {
+            return Err(reject(ScopedRejectReason::InvalidRoleContext));
+        }
+        Ok(definition)
+    }
+
+    /// A role update, deletion or assignment's role (today's
+    /// `role_standing`): it had seen the definition, which has effect, and
+    /// no deletion of it (erratum E12: a deletion is final).
+    fn role_standing(&self, node: NodeId, role_id: RoomOperationId) -> Judged<NodeId> {
+        let definition = self.named_role(node, role_id)?;
+        let subject = SubjectId::Role(role_id);
+        if !self.dominates(node, subject, definition) {
+            return Err(reject(ScopedRejectReason::RoleReferenceNotCovered));
+        }
+        self.rests_on(definition)?;
+        let follows_deletion = self
+            .deletions(role_id)
+            .into_iter()
+            .any(|deletion| self.dominates(node, subject, deletion));
+        if follows_deletion {
+            return Err(no_effect(ScopedRejectReason::RoleDeleted));
+        }
+        Ok(definition)
+    }
+
+    /// An access grant (today's `authorize_channel_access_granted`).
+    fn access_granted(
+        &self,
+        node: NodeId,
+        grantee: RoomChannelAccessGrantee,
+    ) -> Judged<GovernanceVerdict> {
+        use ScopedRejectReason as Reason;
+        let record = self.record(node);
+        let Some(channel) = record.channel() else {
+            return Ok(reject(Reason::InvalidPayload));
+        };
+        match grantee {
+            RoomChannelAccessGrantee::Member {
+                account_id,
+                membership_operation_id,
+            } => self.grant_membership(account_id, membership_operation_id)?,
+            RoomChannelAccessGrantee::Role { role_id } => {
+                let definition = self.named_role(node, role_id)?;
+                self.rests_on(definition)?;
+            }
+            RoomChannelAccessGrantee::Everyone => {}
+        }
+        self.channel_exists(channel)?;
+        let subject = SubjectId::Access(channel, GranteeId::of(grantee));
+        let grants: Vec<NodeId> = self
+            .effective_of(subject)
+            .filter(|other| {
+                *other != node
+                    && matches!(self.record(*other).action, Action::ChannelAccessGranted(_))
+            })
+            .collect();
+        for earlier in grants {
+            if !self.dominates(node, subject, earlier) {
+                continue;
+            }
+            let revoked_seen = self
+                .access_revocations(channel, earlier)
+                .into_iter()
+                .any(|revocation| self.dominates(node, subject, revocation));
+            if !revoked_seen {
+                return Ok(no_effect(Reason::ChannelAccessAlreadyGranted));
+            }
+        }
+        let verdict = if self.is_founding_self_grant(node, channel, grantee) {
+            self.require(
+                node,
+                RoomPermissions::MANAGE_CHANNELS,
+                Reason::ChannelAccessGrantPermissionDenied,
+            )?
+        } else {
+            self.require_channel(
+                node,
+                RoomPermissions::MANAGE_CHANNELS,
+                Reason::ChannelAccessGrantPermissionDenied,
+            )?
+        };
+        if !verdict.is_effective() {
+            return Ok(verdict);
+        }
+        let revoked_concurrently = self.effective_of(subject).any(|revocation| {
+            matches!(
+                self.record(revocation).action,
+                Action::ChannelAccessRevoked(_)
+            ) && !self.dominates(revocation, subject, node)
+                && !self.dominates(node, subject, revocation)
+        });
+        if revoked_concurrently {
+            return Ok(no_effect(Reason::ConcurrentRemoval));
+        }
+        Ok(GovernanceVerdict::Effective)
+    }
+
+    /// Whether an access grant is the channel creator's own first grant to
+    /// itself, right after the creation (today's `is_founding_self_grant`).
+    fn is_founding_self_grant(
+        &self,
+        node: NodeId,
+        channel: RoomChannelId,
+        grantee: RoomChannelAccessGrantee,
+    ) -> bool {
+        let record = self.record(node);
+        let body = record.body();
+        let RoomChannelAccessGrantee::Member { account_id, .. } = grantee else {
+            return false;
+        };
+        let Some(genesis) = self.channel_genesis(channel) else {
+            return false;
+        };
+        let creation = self.record(genesis);
+        account_id == record.author()
+            && body.author_seq == 2
+            && body.previous_operation_id == Some(creation.id())
+            && creation.chain == record.chain
+    }
+
+    /// An access revocation (today's `authorize_channel_access_revoked`): it
+    /// had seen the grant it names.
+    fn access_revoked(&self, node: NodeId, grant_id: RoomOperationId) -> Judged<GovernanceVerdict> {
+        use ScopedRejectReason as Reason;
+        let record = self.record(node);
+        let Some(channel) = record.channel() else {
+            return Ok(reject(Reason::InvalidPayload));
+        };
+        self.channel_exists(channel)?;
+        let grant = self.lookup(grant_id).ok_or_else(|| missing(grant_id))?;
+        let grant_record = self.record(grant);
+        if validate_channel_access_revocation_context(&grant_record.operation, &record.operation)
+            .is_err()
+        {
+            return Ok(reject(Reason::InvalidChannelAccessRevocationContext));
+        }
+        let Action::ChannelAccessGranted(action) = &grant_record.action else {
+            return Ok(reject(Reason::InvalidChannelAccessRevocationContext));
+        };
+        let subject = SubjectId::Access(channel, GranteeId::of(action.grantee));
+        if !self.dominates(node, subject, grant) {
+            return Ok(reject(Reason::ChannelAccessGrantNotCovered));
+        }
+        self.rests_on(grant)?;
+        self.require_channel(
+            node,
+            RoomPermissions::MANAGE_CHANNELS,
+            Reason::ChannelAccessRevokePermissionDenied,
+        )
+    }
+
+    /// How an epoch a record names stands for a record of `channel` (today's
+    /// `channel_key_epoch_standing`).
+    fn epoch_standing(
+        &self,
+        channel: RoomChannelId,
+        epoch_id: ChannelKeyEpochId,
+    ) -> Judged<ChannelKeyEpochIdBody> {
+        let mut without_effect = None;
+        for announcement in self.bucket(Watch::EpochId(epoch_id)) {
+            let record = self.record(*announcement);
+            let Action::ChannelKeyEpoch(action) = &record.action else {
+                continue;
+            };
+            match &record.verdict {
+                GovernanceVerdict::Effective if action.epoch.channel_id == channel => {
+                    return Ok(action.epoch);
+                }
+                GovernanceVerdict::Effective => {
+                    return Err(no_effect(ScopedRejectReason::ChannelKeyEpochMismatch));
+                }
+                GovernanceVerdict::NoEffect(_) => without_effect = Some(action.epoch.channel_id),
+                _ => {}
+            }
+        }
+        Err(match without_effect {
+            Some(other) if other != channel => {
+                no_effect(ScopedRejectReason::ChannelKeyEpochMismatch)
+            }
+            Some(_) => no_effect(ScopedRejectReason::IneffectiveReference),
+            None => unresolved(),
+        })
+    }
+
+    /// An epoch announcement (today's `authorize_channel_key_epoch`); a second
+    /// initial one is its own subject and stands (see the parent module's
+    /// differences).
+    fn epoch_announced(
+        &self,
+        node: NodeId,
+        epoch: &ChannelKeyEpochIdBody,
+        previous: Option<ChannelKeyEpochId>,
+    ) -> Judged<GovernanceVerdict> {
+        use ScopedRejectReason as Reason;
+        let record = self.record(node);
+        let Some(channel) = record.channel() else {
+            return Ok(reject(Reason::InvalidPayload));
+        };
+        self.channel_exists(channel)?;
+        let previous_body = match previous {
+            Some(previous) => Some(self.epoch_standing(channel, previous)?),
+            None => None,
+        };
+        if validate_channel_key_epoch_context(&record.operation, previous_body.as_ref()).is_err() {
+            return Ok(reject(Reason::InvalidChannelKeyEpochContext));
+        }
+        let Ok(epoch_id) = derive_channel_key_epoch_id(epoch) else {
+            return Ok(reject(Reason::InvalidPayload));
+        };
+        let repeated = self.bucket(Watch::EpochId(epoch_id)).iter().any(|other| {
+            let other = self.record(*other);
+            other.id() < record.id() && matches!(other.action, Action::ChannelKeyEpoch(_))
+        });
+        if repeated {
+            return Ok(reject(Reason::ChannelKeyEpochAlreadyInitialized));
+        }
+        self.require_channel(
+            node,
+            RoomPermissions::MANAGE_CHANNELS,
+            Reason::ChannelKeyEpochPermissionDenied,
+        )
+    }
+
+    /// Sealed epoch keys (today's `authorize_channel_key_epoch_sealed`).
+    fn epoch_sealed(&self, node: NodeId, epoch_id: ChannelKeyEpochId) -> Judged<GovernanceVerdict> {
+        use ScopedRejectReason as Reason;
+        let record = self.record(node);
+        let Some(channel) = record.channel() else {
+            return Ok(reject(Reason::InvalidPayload));
+        };
+        self.channel_exists(channel)?;
+        if validate_channel_key_epoch_sealed_context(&record.operation).is_err() {
+            return Ok(reject(Reason::InvalidChannelKeyEpochSealedContext));
+        }
+        self.epoch_standing(channel, epoch_id)?;
+        let Action::ChannelKeyEpochSealed(action) = &record.action else {
+            return Ok(reject(Reason::InvalidChannelKeyEpochSealedContext));
+        };
+        for grant in action.grants.as_slice() {
+            let aad = &grant.unsigned.aad;
+            let membership_id = aad.recipient_membership_operation_id;
+            let membership = self
+                .lookup(membership_id)
+                .ok_or_else(|| missing(membership_id))?;
+            if !self.founds_incarnation(membership, aad.target_account_id) {
+                return Ok(reject(Reason::ChannelKeyEpochSealedMembershipMismatch));
+            }
+            if !self.verdict(membership).is_admitted() {
+                return Err(dependency());
+            }
+        }
+        self.require_channel(node, RoomPermissions::NONE, Reason::ChannelAccessDenied)
+    }
+
+    fn category_created(
+        &self,
+        node: NodeId,
+        category_id: Option<RoomCategoryId>,
+    ) -> Judged<GovernanceVerdict> {
+        use ScopedRejectReason as Reason;
+        let record = self.record(node);
+        if validate_category_created_context(&record.operation).is_err() {
+            return Ok(reject(Reason::InvalidCategoryCreatedContext));
+        }
+        let Some(category_id) = category_id else {
+            return Ok(reject(Reason::InvalidPayload));
+        };
+        let repeated = self
+            .subject(SubjectId::Category(category_id))
+            .iter()
+            .any(|other| {
+                let other = self.record(*other);
+                other.id() < record.id() && matches!(other.action, Action::CategoryCreated(_))
+            });
+        if repeated {
+            return Ok(reject(Reason::CategoryAlreadyExists));
+        }
+        self.require(
+            node,
+            RoomPermissions::MANAGE_CHANNELS,
+            Reason::CategoryCreatePermissionDenied,
+        )
+    }
+
+    /// A category update or archive: of an effective category, and an archive
+    /// that had seen another valid archive is refused.
+    fn category_changed(
+        &self,
+        node: NodeId,
+        subject: SubjectId,
+        archive: bool,
+    ) -> Judged<GovernanceVerdict> {
+        use ScopedRejectReason as Reason;
+        let created = self
+            .effective_of(subject)
+            .any(|other| matches!(self.record(other).action, Action::CategoryCreated(_)));
+        if !created {
+            return Err(unresolved());
+        }
+        if !archive {
+            return self.require(
+                node,
+                RoomPermissions::MANAGE_CHANNELS,
+                Reason::CategoryUpdatePermissionDenied,
+            );
+        }
+        let archived_seen = self.effective_of(subject).any(|other| {
+            matches!(self.record(other).action, Action::CategoryArchived(_))
+                && self.dominates(node, subject, other)
+        });
+        if archived_seen {
+            return Ok(no_effect(Reason::CategoryAlreadyArchived));
+        }
+        self.require(
+            node,
+            RoomPermissions::MANAGE_CHANNELS,
+            Reason::CategoryArchivePermissionDenied,
+        )
+    }
+
+    fn channel_setting(
+        &self,
+        node: NodeId,
+        denied: ScopedRejectReason,
+    ) -> Judged<GovernanceVerdict> {
+        let Some(channel) = self.record(node).channel() else {
+            return Ok(reject(ScopedRejectReason::InvalidPayload));
+        };
+        self.channel_exists(channel)?;
+        self.require_channel(node, RoomPermissions::MANAGE_CHANNELS, denied)
+    }
+
+    /// A pin (today's `authorize_message_pinned`): one that had seen a live
+    /// pin of the same message -- one no unpin it had seen ended -- is
+    /// refused.
+    fn pinned(&self, node: NodeId, message: RoomOperationId) -> Judged<GovernanceVerdict> {
+        use ScopedRejectReason as Reason;
+        let Some(channel) = self.record(node).channel() else {
+            return Ok(reject(Reason::InvalidPayload));
+        };
+        self.channel_exists(channel)?;
+        let subject = SubjectId::Pin(channel, message);
+        let follows_live_pin = self.effective_of(subject).any(|pin| {
+            if !matches!(self.record(pin).action, Action::MessagePinned(_))
+                || !self.dominates(node, subject, pin)
+            {
+                return false;
+            }
+            let pin_id = self.record(pin).id();
+            !self.effective_of(subject).any(|unpin| {
+                matches!(
+                    &self.record(unpin).action,
+                    Action::MessageUnpinned(action) if action.pin_operation_id == pin_id
+                ) && self.dominates(node, subject, unpin)
+            })
+        });
+        if follows_live_pin {
+            return Ok(no_effect(Reason::PinAlreadyLive));
+        }
+        self.require_channel(
+            node,
+            RoomPermissions::DELETE_OTHERS_MESSAGES,
+            Reason::PinPermissionDenied,
+        )
+    }
+
+    /// An unpin (today's `authorize_message_unpinned`): of a pin it had seen.
+    fn unpinned(&self, node: NodeId, pin_id: RoomOperationId) -> Judged<GovernanceVerdict> {
+        use ScopedRejectReason as Reason;
+        let record = self.record(node);
+        let Some(channel) = record.channel() else {
+            return Ok(reject(Reason::InvalidPayload));
+        };
+        self.channel_exists(channel)?;
+        let pin = self.lookup(pin_id).ok_or_else(|| missing(pin_id))?;
+        let pin_record = self.record(pin);
+        let Action::MessagePinned(action) = &pin_record.action else {
+            return Ok(reject(Reason::UnknownPin));
+        };
+        let subject = SubjectId::Pin(channel, action.message_create_operation_id);
+        if validate_message_unpin_context(&pin_record.operation, &record.operation).is_err()
+            || !self.dominates(node, subject, pin)
+        {
+            return Ok(reject(Reason::UnknownPin));
+        }
+        self.rests_on(pin)?;
+        self.require_channel(
+            node,
+            RoomPermissions::DELETE_OTHERS_MESSAGES,
+            Reason::PinPermissionDenied,
+        )
+    }
+
+    /// Whether a loss's frontier covers every operation of `subject` (only
+    /// `device`'s, for a device loss) in its causal past at or below the
+    /// cutoffs it states: a cutoff states at least what its author had seen.
+    fn covers(
+        &self,
+        node: NodeId,
+        subject: AccountId,
+        device: Option<(DeviceId, u32)>,
+        cutoffs: &RoomScopedChainCutoffs,
+    ) -> bool {
+        let Some(frontier) = &self.record(node).frontier else {
+            return false;
+        };
+        frontier.maxima.iter().all(|(chain, maxima)| {
+            let chain = &self.graph.chains[*chain];
+            let other_device =
+                device.is_some_and(|device| device != (chain.device, chain.generation));
+            if chain.account != subject || other_device {
+                return true;
+            }
+            let top = maxima
+                .iter()
+                .map(|maximal| self.record(*maximal).seq())
+                .max()
+                .unwrap_or(0);
+            let stated = cutoffs
+                .as_slice()
+                .iter()
+                .find(|cutoff| {
+                    cutoff.writer_membership_operation_id.is_none()
+                        && cutoff.device_id == chain.device
+                        && cutoff.device_generation == chain.generation
+                })
+                .map_or(0, |cutoff| cutoff.author_seq);
+            top <= stated
+        })
+    }
+
+    /// Whether `account` is an Admin to a record reading its incarnation's
+    /// `ADMIN` subject (today's `admin_seen_at`): the record had seen an
+    /// appointment of it, no removal ending it, and -- for a loss, whose
+    /// frontier tells -- no denial ending that incarnation.
+    fn admin_seen(&self, node: NodeId, account: AccountId) -> bool {
+        let record = self.record(node);
+        record.header.reads.as_slice().iter().any(|read| {
+            let SubjectId::Admin(membership) = SubjectId::of(&read.subject) else {
+                return false;
+            };
+            let subject = SubjectId::Admin(membership);
+            self.effective_of(subject).any(|appointment| {
+                let appointed = matches!(
+                    &self.record(appointment).action,
+                    Action::AdminAppointed(action) if action.subject_account_id == account
+                );
+                if !appointed || !self.dominates(node, subject, appointment) {
+                    return false;
+                }
+                let removed_seen = self
+                    .removals(appointment)
+                    .into_iter()
+                    .any(|removal| self.dominates(node, subject, removal));
+                let ended_seen = self.lookup(membership).is_some_and(|incarnation| {
+                    self.ended_by(account, incarnation)
+                        .into_iter()
+                        .any(|denial| self.frontier_contains(node, denial))
+                });
+                !removed_seen && !ended_seen
+            })
+        })
+    }
+
+    /// A kick, ban or leave (today's `authorize_denial`).
+    fn denial(
+        &self,
+        node: NodeId,
+        kind: RoomScopedDenialKind,
+        subject: AccountId,
+        membership: Option<RoomOperationId>,
+        cutoffs: &RoomScopedChainCutoffs,
+    ) -> Judged<GovernanceVerdict> {
+        use ScopedRejectReason as Reason;
+        let record = self.record(node);
+        if validate_scoped_denial_context(&record.operation).is_err() {
+            return Ok(reject(Reason::InvalidDenialContext));
+        }
+        let (_, owner, _) = self.space()?;
+        if owner == subject {
+            return Ok(reject(Reason::OwnerCannotBeDenied));
+        }
+        if let Some(membership) = membership {
+            let founding = self.lookup(membership).ok_or_else(|| missing(membership))?;
+            if !self.is_acceptance_of(founding, subject) {
+                return Ok(reject(Reason::DenialMembershipMismatch));
+            }
+        }
+        if !self.covers(node, subject, None, cutoffs) {
+            return Ok(reject(Reason::DenialCutoffBelowCausalPast));
+        }
+        let (needed, denied) = if kind == RoomScopedDenialKind::GRANT_REVOKED {
+            (RoomPermissions::KICK, Reason::KickPermissionDenied)
+        } else if kind == RoomScopedDenialKind::ACCOUNT_BANNED {
+            (RoomPermissions::BAN, Reason::BanPermissionDenied)
+        } else {
+            (RoomPermissions::NONE, Reason::DenialMembershipMismatch)
+        };
+        let verdict = self.require(node, needed, denied)?;
+        let leave = kind == RoomScopedDenialKind::MEMBER_LEFT;
+        if !verdict.is_effective() || leave || record.author() == owner {
+            return Ok(verdict);
+        }
+        if self.admin_seen(node, subject) {
+            return Ok(no_effect(Reason::PrivilegedSubject));
+        }
+        Ok(verdict)
+    }
+
+    /// An unban (today's `authorize_observed_unban`): of bans of its subject
+    /// it had seen.
+    fn unban(
+        &self,
+        node: NodeId,
+        account: AccountId,
+        bans: &[RoomOperationId],
+    ) -> Judged<GovernanceVerdict> {
+        use ScopedRejectReason as Reason;
+        let subject = SubjectId::Member(account);
+        let mut missing = Vec::new();
+        let mut named = Vec::new();
+        for ban_id in bans {
+            match self.lookup(*ban_id) {
+                None => missing.push(*ban_id),
+                Some(ban) => named.push(ban),
+            }
+        }
+        if !missing.is_empty() {
+            return Err(GovernanceVerdict::Pending(GovernanceWait::Missing(missing)));
+        }
+        for ban in &named {
+            let bans_subject = matches!(
+                &self.record(*ban).action,
+                Action::Denial(denial)
+                    if denial.kind == RoomScopedDenialKind::ACCOUNT_BANNED
+                        && denial.subject_account_id == account
+            );
+            if !bans_subject {
+                return Ok(reject(Reason::InvalidUnbanContext));
+            }
+            if !self.verdict(*ban).is_admitted() {
+                return Err(dependency());
+            }
+        }
+        if named.iter().any(|ban| !self.dominates(node, subject, *ban)) {
+            return Ok(reject(Reason::UnbanDoesNotCoverBan));
+        }
+        self.require(node, RoomPermissions::UNBAN, Reason::UnbanPermissionDenied)
+    }
+
+    /// Whether `account` holds an effective assignment of `role`.
+    fn assigned(&self, role: RoomOperationId, account: AccountId) -> bool {
+        self.effective_in(Watch::RoleHolders(role))
+            .any(|assignment| {
+                matches!(
+                    &self.record(assignment).action,
+                    Action::RoleAssigned(action) if action.subject_account_id == account
+                )
+            })
+    }
+
+    /// Whether `account` ever joined, as a device loss reads it: it owns
+    /// the Space, or an acceptance of its own is present, whatever its
+    /// verdict. A device loss cuts the revoked device's own records, its
+    /// acceptance among them, so it never reads their verdicts: judged by
+    /// them, the loss would stand only while the acceptance it cuts does,
+    /// and flip with it.
+    fn has_joined(&self, account: AccountId) -> bool {
+        self.owner() == Some(account)
+            || self
+                .subject(SubjectId::Member(account))
+                .iter()
+                .any(|node| self.is_acceptance_of(*node, account))
+    }
+
+    /// Whether `account` ever held an effective incarnation.
+    pub(super) fn ever_member(&self, account: AccountId) -> bool {
+        !self.incarnations(account).is_empty()
+    }
+
+    /// Whether the valid loss `loss` takes something from `account` (today's
+    /// `is_loss_of`).
+    fn is_loss_of(&self, loss: NodeId, account: AccountId) -> bool {
+        let record = self.record(loss);
+        if let Action::DeviceRevoked(revoked) = &record.action {
+            return revoked.subject_account_id == account;
+        }
+        if self.owner() == Some(account) {
+            return false;
+        }
+        let grant_account = |grant_id: RoomOperationId| {
+            self.lookup(grant_id)
+                .and_then(|grant| match &self.record(grant).action {
+                    Action::RoleAssigned(action) => Some(action.subject_account_id),
+                    Action::AdminAppointed(action) => Some(action.subject_account_id),
+                    _ => None,
+                })
+        };
+        match &record.action {
+            Action::Denial(denial) => denial.subject_account_id == account,
+            Action::RoleUnassigned(action) => {
+                grant_account(action.assignment_operation_id) == Some(account)
+            }
+            Action::AdminRemoved(action) => {
+                grant_account(action.appointment_operation_id) == Some(account)
+            }
+            Action::RoleDeleted(action) => self.assigned(action.role_id, account),
+            Action::RoleUpdated(action) => {
+                self.removed_bits(loss) != RoomPermissions::NONE
+                    && self.assigned(action.role_id, account)
+            }
+            Action::ChannelAccessRevoked(action) => {
+                let grantee = self
+                    .lookup(action.grant_operation_id)
+                    .and_then(|grant| match &self.record(grant).action {
+                        Action::ChannelAccessGranted(granted) => Some(granted.grantee),
+                        _ => None,
+                    });
+                match grantee {
+                    Some(RoomChannelAccessGrantee::Member { account_id, .. }) => {
+                        account_id == account
+                    }
+                    Some(RoomChannelAccessGrantee::Role { role_id }) => {
+                        self.assigned(role_id, account)
+                    }
+                    Some(RoomChannelAccessGrantee::Everyone) => self.ever_member(account),
+                    None => false,
+                }
+            }
+            _ => false,
+        }
+    }
+
+    /// A channel's record of a loss (today's `authorize_revocation_cutoff`).
+    fn revocation_record(
+        &self,
+        node: NodeId,
+        revocation_id: RoomOperationId,
+        subject: AccountId,
+        cutoffs: &RoomScopedChainCutoffs,
+    ) -> Judged<GovernanceVerdict> {
+        use ScopedRejectReason as Reason;
+        let record = self.record(node);
+        let Some(channel) = record.channel() else {
+            return Ok(reject(Reason::InvalidPayload));
+        };
+        self.channel_exists(channel)?;
+        let revocation = self
+            .lookup(revocation_id)
+            .ok_or_else(|| missing(revocation_id))?;
+        let revocation_record = self.record(revocation);
+        if validate_revocation_cutoff_context(&revocation_record.operation, &record.operation)
+            .is_err()
+        {
+            return Ok(reject(Reason::InvalidRevocationCutoffContext));
+        }
+        self.rests_on(revocation)?;
+        if !self.is_loss_of(revocation, subject) {
+            return Ok(no_effect(Reason::InvalidRevocationCutoffContext));
+        }
+        let device = match &revocation_record.action {
+            Action::DeviceRevoked(revoked) => Some((revoked.device_id, revoked.device_generation)),
+            _ => None,
+        };
+        if !self.covers(node, subject, device, cutoffs) {
+            return Ok(reject(Reason::DenialCutoffBelowCausalPast));
+        }
+        let leave = matches!(
+            &revocation_record.action,
+            Action::Denial(denial) if denial.kind == RoomScopedDenialKind::MEMBER_LEFT
+        );
+        if (leave || device.is_some()) && record.author() == subject {
+            return Ok(GovernanceVerdict::Effective);
+        }
+        let needed = if record.author() == revocation_record.author() {
+            RoomPermissions::NONE
+        } else {
+            RoomPermissions::MANAGE_CHANNELS
+        };
+        let verdict =
+            self.require_channel(node, needed, Reason::RevocationCutoffPermissionDenied)?;
+        let subject_reads =
+            device.is_some() && self.current_channel_access(subject, channel).is_some();
+        if verdict.is_effective() && subject_reads {
+            return Ok(no_effect(Reason::DeviceLossRecordNotOwed));
+        }
+        Ok(verdict)
+    }
+
+    /// A device loss (today's `authorize_device_revoked`): it needs no
+    /// standing, and one that had seen a valid loss of the same device has
+    /// no effect.
+    fn device_revoked(
+        &self,
+        node: NodeId,
+        account: AccountId,
+        device: (DeviceId, u32),
+        cutoffs: &RoomScopedChainCutoffs,
+    ) -> Judged<GovernanceVerdict> {
+        let record = self.record(node);
+        if validate_device_revoked_context(&record.operation).is_err() {
+            return Ok(reject(ScopedRejectReason::InvalidDeviceLossContext));
+        }
+        if !self.has_joined(account) {
+            return Err(unresolved());
+        }
+        if !self.covers(node, account, Some(device), cutoffs) {
+            return Ok(reject(ScopedRejectReason::DenialCutoffBelowCausalPast));
+        }
+        let subject = SubjectId::Device(account, device.0, device.1);
+        let already_lost = self
+            .effective_of(subject)
+            .any(|loss| loss != node && self.dominates(node, subject, loss));
+        if already_lost {
+            return Ok(no_effect(ScopedRejectReason::DeviceAlreadyLost));
+        }
+        Ok(GovernanceVerdict::Effective)
+    }
+
+    /// Whether a role update's author held the role as the update had seen
+    /// it (today's `grant_seen_at`), through its read of the author's
+    /// assignment subject.
+    fn holds_role_seen(&self, node: NodeId, role: RoomOperationId) -> bool {
+        let record = self.record(node);
+        let author = record.author();
+        record.header.reads.as_slice().iter().any(|read| {
+            let SubjectId::Assign(membership, read_role) = SubjectId::of(&read.subject) else {
+                return false;
+            };
+            if read_role != role {
+                return false;
+            }
+            let subject = SubjectId::Assign(membership, role);
+            self.effective_of(subject).any(|assignment| {
+                let ours = matches!(
+                    &self.record(assignment).action,
+                    Action::RoleAssigned(action) if action.subject_account_id == author
+                );
+                if !ours || !self.dominates(node, subject, assignment) {
+                    return false;
+                }
+                let removed_seen = self
+                    .removals(assignment)
+                    .into_iter()
+                    .any(|removal| self.dominates(node, subject, removal));
+                let ended_seen = self.lookup(membership).is_some_and(|incarnation| {
+                    self.ended_by(author, incarnation)
+                        .into_iter()
+                        .any(|denial| self.frontier_contains(node, denial))
+                });
+                !removed_seen && !ended_seen
+            })
+        })
+    }
+
+    /// The role's mask as a record reads it (today's `RoleView::role_mask`):
+    /// its effective writes that had not seen the record, their heads
+    /// intersected.
+    fn mask_at(&self, node: NodeId, role: RoomOperationId) -> RoomPermissions {
+        let subject = SubjectId::Role(role);
+        let unseen: Vec<NodeId> = self
+            .role_writes(role)
+            .into_iter()
+            .filter(|write| {
+                *write != node
+                    && !self.dominates(*write, subject, node)
+                    && !self.frontier_contains(*write, node)
+            })
+            .collect();
+        unseen
+            .iter()
+            .filter(|write| {
+                !unseen
+                    .iter()
+                    .any(|other| self.dominates(*other, subject, **write))
+            })
+            .map(|write| self.mask_of(*write))
+            .reduce(RoomPermissions::intersection)
+            .unwrap_or(RoomPermissions::NONE)
+    }
+
+    fn role_updated(
+        &self,
+        node: NodeId,
+        role: RoomOperationId,
+        permissions: RoomPermissions,
+    ) -> Judged<GovernanceVerdict> {
+        self.role_standing(node, role)?;
+        let verdict = self.require_grant(node, permissions)?;
+        if !verdict.is_effective() {
+            return Ok(verdict);
+        }
+        let adds = !self.mask_at(node, role).contains(permissions);
+        if adds && self.holds_role_seen(node, role) {
+            return Ok(no_effect(ScopedRejectReason::RoleSelfEscalation));
+        }
+        Ok(GovernanceVerdict::Effective)
+    }
+
+    /// A role assignment (today's `authorize_role_assigned`).
+    fn role_assigned(
+        &self,
+        node: NodeId,
+        role: RoomOperationId,
+        account: AccountId,
+        membership: RoomOperationId,
+    ) -> Judged<GovernanceVerdict> {
+        use ScopedRejectReason as Reason;
+        self.role_standing(node, role)?;
+        self.grant_membership(account, membership)?;
+        let verdict = self.require_grant(node, self.mask_at(node, role))?;
+        if !verdict.is_effective() {
+            return Ok(verdict);
+        }
+        let deleted_concurrently = self
+            .deletions(role)
+            .into_iter()
+            .any(|deletion| !self.frontier_contains(deletion, node));
+        let subject = SubjectId::Assign(membership, role);
+        let removed_concurrently = self.effective_of(subject).any(|removal| {
+            matches!(self.record(removal).action, Action::RoleUnassigned(_))
+                && !self.frontier_contains(removal, node)
+                && !self.dominates(node, subject, removal)
+        });
+        if deleted_concurrently || removed_concurrently {
+            return Ok(no_effect(Reason::ConcurrentRemoval));
+        }
+        if self.owner() == Some(account) || self.admin_seen(node, account) {
+            return Ok(no_effect(Reason::PrivilegedSubject));
+        }
+        if account == self.record(node).author() {
+            return Ok(no_effect(Reason::RoleSelfEscalation));
+        }
+        Ok(GovernanceVerdict::Effective)
+    }
+
+    /// A role or Admin removal's grant (today's `removal_standing`): one it
+    /// had seen.
+    fn removal_standing(
+        &self,
+        node: NodeId,
+        grant_id: RoomOperationId,
+        binds: impl Fn(&Node) -> bool,
+    ) -> Judged<NodeId> {
+        let grant = self.lookup(grant_id).ok_or_else(|| missing(grant_id))?;
+        if !binds(self.record(grant)) {
+            return Err(reject(ScopedRejectReason::InvalidRoleContext));
+        }
+        let subject = self
+            .grant_subject(grant)
+            .ok_or_else(|| reject(ScopedRejectReason::InvalidRoleContext))?;
+        if !self.dominates(node, subject, grant) {
+            return Err(reject(ScopedRejectReason::RoleReferenceNotCovered));
+        }
+        self.rests_on(grant)?;
+        Ok(grant)
+    }
+
+    fn role_unassigned(
+        &self,
+        node: NodeId,
+        assignment_id: RoomOperationId,
+    ) -> Judged<GovernanceVerdict> {
+        let record = self.record(node);
+        let assignment = self.removal_standing(node, assignment_id, |assignment| {
+            validate_role_unassignment_context(&assignment.operation, &record.operation).is_ok()
+        })?;
+        let verdict = self.require(
+            node,
+            RoomPermissions::MANAGE_ROLES,
+            ScopedRejectReason::RolePermissionDenied,
+        )?;
+        let Action::RoleAssigned(action) = &self.record(assignment).action else {
+            return Ok(reject(ScopedRejectReason::InvalidRoleContext));
+        };
+        let by_owner = self.owner() == Some(record.author());
+        if verdict.is_effective() && !by_owner && self.admin_seen(node, action.subject_account_id) {
+            return Ok(no_effect(ScopedRejectReason::PrivilegedSubject));
+        }
+        Ok(verdict)
+    }
+
+    fn admin_appointed(
+        &self,
+        node: NodeId,
+        account: AccountId,
+        membership: RoomOperationId,
+    ) -> Judged<GovernanceVerdict> {
+        use ScopedRejectReason as Reason;
+        let (_, owner, _) = self.space()?;
+        if self.record(node).author() != owner {
+            return Ok(reject(Reason::AdminPermissionDenied));
+        }
+        self.standing(node)?;
+        self.grant_membership(account, membership)?;
+        if owner == account {
+            return Ok(no_effect(Reason::PrivilegedSubject));
+        }
+        let subject = SubjectId::Admin(membership);
+        let removed_concurrently = self.effective_of(subject).any(|removal| {
+            matches!(self.record(removal).action, Action::AdminRemoved(_))
+                && !self.frontier_contains(removal, node)
+                && !self.dominates(node, subject, removal)
+        });
+        if removed_concurrently {
+            return Ok(no_effect(Reason::ConcurrentRemoval));
+        }
+        Ok(GovernanceVerdict::Effective)
+    }
+
+    fn admin_removed(
+        &self,
+        node: NodeId,
+        appointment_id: RoomOperationId,
+    ) -> Judged<GovernanceVerdict> {
+        let record = self.record(node);
+        let (_, owner, _) = self.space()?;
+        if record.author() != owner {
+            return Ok(reject(ScopedRejectReason::AdminPermissionDenied));
+        }
+        self.standing(node)?;
+        self.removal_standing(node, appointment_id, |appointment| {
+            validate_admin_removal_context(&appointment.operation, &record.operation).is_ok()
+        })?;
+        Ok(GovernanceVerdict::Effective)
+    }
+
+    // ---- Current state ------------------------------------------------
+
+    /// `account`'s current membership incarnation (today's
+    /// `ScopedSpaceState::membership`): its latest effective one, by time
+    /// then id, unless a denial ended it or a ban holds the account.
+    pub(super) fn current_membership(&self, account: AccountId) -> Option<NodeId> {
+        let (genesis, owner, _) = self.space().ok()?;
+        if account == owner {
+            return Some(genesis);
+        }
+        let latest = self
+            .incarnations(account)
+            .into_iter()
+            .max_by_key(|incarnation| {
+                let record = self.record(*incarnation);
+                (record.body().created_at_ms, record.id())
+            })?;
+        let banned = self
+            .denials_of(account)
+            .into_iter()
+            .any(|denial| self.is_ban(denial) && !self.lifted(account, denial));
+        if banned || !self.ended_by(account, latest).is_empty() {
+            return None;
+        }
+        Some(latest)
+    }
+
+    /// Whether `grant` stands now: effective and no valid removal ended it.
+    fn grant_stands(&self, grant: NodeId) -> bool {
+        self.record(grant).verdict.is_effective() && self.removals(grant).is_empty()
+    }
+
+    pub(super) fn is_admin(&self, account: AccountId) -> bool {
+        let Some(membership) = self.current_membership(account) else {
+            return false;
+        };
+        let membership_id = self.record(membership).id();
+        self.effective_of(SubjectId::Admin(membership_id))
+            .any(|appointment| {
+                matches!(self.record(appointment).action, Action::AdminAppointed(_))
+                    && self.grant_stands(appointment)
+            })
+    }
+
+    /// Every role `account` holds now.
+    pub(super) fn member_roles(&self, account: AccountId) -> BTreeSet<RoomOperationId> {
+        let Some(membership) = self.current_membership(account) else {
+            return BTreeSet::new();
+        };
+        let membership_id = self.record(membership).id();
+        self.effective_in(Watch::AssignOf(membership_id))
+            .filter_map(|assignment| match &self.record(assignment).action {
+                Action::RoleAssigned(action) if self.grant_stands(assignment) => {
+                    Some(action.role_id)
+                }
+                _ => None,
+            })
+            .filter(|role| self.deletions(*role).is_empty())
+            .collect()
+    }
+
+    pub(super) fn permission_of(&self, account: AccountId) -> Option<RoomPermissions> {
+        let (_, owner, default) = self.space().ok()?;
+        self.current_membership(account)?;
+        if account == owner || self.is_admin(account) {
+            return Some(RoomPermissions::ALL_ASSIGNABLE);
+        }
+        Some(
+            self.member_roles(account)
+                .into_iter()
+                .fold(default, |held, role| held.union(self.role_mask(role))),
+        )
+    }
+
+    /// Whether an effective access grant is live: no valid revocation names
+    /// it.
+    pub(super) fn access_live(&self, channel: RoomChannelId, grant: NodeId) -> bool {
+        self.access_revocations(channel, grant).is_empty()
+    }
+
+    /// How `account` may use `channel` now (today's
+    /// `ScopedSpaceState::channel_access`).
+    pub(super) fn current_channel_access(
+        &self,
+        account: AccountId,
+        channel: RoomChannelId,
+    ) -> Option<RoomChannelAccessMode> {
+        self.channel_genesis(channel)?;
+        let membership = self.current_membership(account)?;
+        if self.owner() == Some(account) || self.is_admin(account) {
+            return Some(RoomChannelAccessMode::READ_WRITE);
+        }
+        let membership_id = self.record(membership).id();
+        let roles = self.member_roles(account);
+        let mut level = AccessLevel::None;
+        for grant in self.effective_in(Watch::AccessOf(channel)) {
+            let Action::ChannelAccessGranted(action) = &self.record(grant).action else {
+                continue;
+            };
+            let reaches = match action.grantee {
+                RoomChannelAccessGrantee::Member {
+                    account_id,
+                    membership_operation_id,
+                } => account_id == account && membership_operation_id == membership_id,
+                RoomChannelAccessGrantee::Role { role_id } => roles.contains(&role_id),
+                RoomChannelAccessGrantee::Everyone => true,
+            };
+            if reaches && self.access_live(channel, grant) {
+                level = level.max(level_of(action.mode));
+            }
+        }
+        mode_of(level)
+    }
+
+    /// The frontiers below which a chain's records do not count against the
+    /// store bound: those of the valid losses of its device, or else those of
+    /// the valid denials taking its author's latest incarnation -- the one no
+    /// other incarnation of the author had seen -- while every incarnation
+    /// is taken (erratum E6: a later valid incarnation lifts it). A record
+    /// inside any of them is below the floor. None for a chain of another
+    /// scope, or an author no loss removed.
+    pub(super) fn removal_floor(&self, chain: usize) -> Vec<&'a Derived> {
+        let chain = &self.graph.chains[chain];
+        if chain.scope.kind != RoomScopeKind::SPACE_GOVERNANCE {
+            return Vec::new();
+        }
+        let frontier_of = |loss: NodeId| self.record(loss).frontier.as_ref();
+        let device_losses: Vec<&'a Derived> = self
+            .effective_in(Watch::DevicesOf(chain.account))
+            .filter(|loss| {
+                matches!(
+                    &self.record(*loss).action,
+                    Action::DeviceRevoked(revoked)
+                        if revoked.device_id == chain.device
+                            && revoked.device_generation == chain.generation
+                )
+            })
+            .filter_map(frontier_of)
+            .collect();
+        if !device_losses.is_empty() {
+            return device_losses;
+        }
+        let incarnations = self.incarnations(chain.account);
+        let mut taken = Vec::new();
+        for incarnation in &incarnations {
+            let takers = self.takers(chain.account, *incarnation);
+            if takers.is_empty() {
+                return Vec::new();
+            }
+            taken.push((*incarnation, takers));
+        }
+        let member = SubjectId::Member(chain.account);
+        taken
+            .into_iter()
+            .filter(|(incarnation, _)| {
+                !incarnations
+                    .iter()
+                    .any(|other| self.dominates(*other, member, *incarnation))
+            })
+            .flat_map(|(_, takers)| takers)
+            .filter_map(frontier_of)
+            .collect()
+    }
+}

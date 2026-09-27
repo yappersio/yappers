@@ -7,6 +7,7 @@ use hub_core::{
     content::{
         CONTENT_CIPHER_SUITE, CONTENT_CONTAINER_VERSION, ContentDescriptorBinding, ContentKind,
     },
+    domain::ProfileDisplayName,
     governance::{
         DeviceAuthorizedPayload, GovernanceOpIdBody, GovernanceRefs, RootGovernanceEnvelope,
         RootGovernanceUnsigned, derive_governance_op_id,
@@ -21,9 +22,12 @@ use hub_core::{
         ROOM_SCOPED_SESSION_GOSSIP_ANNOUNCEMENTS, ROOM_SCOPED_SESSION_GOSSIP_GRAFT_FRAME_BYTES,
         ROOM_SCOPED_SESSION_GOSSIP_IHAVE_FRAME_BYTES, ROOM_SCOPED_SESSION_GOSSIP_MAX_ROUND,
         ROOM_SCOPED_SESSION_GOSSIP_PRUNE_FRAME_BYTES, ROOM_SCOPED_SESSION_GOSSIP_PUSH_BYTES,
-        ROOM_SCOPED_SESSION_HEADS_DIGEST_FRAME_BYTES, ROOM_SCOPED_SESSION_OBJECT_CIPHERTEXT_BYTES,
-        ROOM_SCOPED_SESSION_OBJECTS_PER_BATCH, ROOM_SCOPED_SESSION_OPS_ADMITTED_FRAME_BYTES,
-        ROOM_SCOPED_SESSION_OPS_PUSH_OPERATIONS, ROOM_SCOPED_SESSION_PRESENCE_REQUEST_FRAME_BYTES,
+        ROOM_SCOPED_SESSION_HEADS_DIGEST_FRAME_BYTES, ROOM_SCOPED_SESSION_MEMBER_PROFILE_CARDS,
+        ROOM_SCOPED_SESSION_MEMBER_PROFILES_FRAME_BYTES,
+        ROOM_SCOPED_SESSION_MEMBER_PROFILES_REQUEST_FRAME_BYTES,
+        ROOM_SCOPED_SESSION_OBJECT_CIPHERTEXT_BYTES, ROOM_SCOPED_SESSION_OBJECTS_PER_BATCH,
+        ROOM_SCOPED_SESSION_OPS_ADMITTED_FRAME_BYTES, ROOM_SCOPED_SESSION_OPS_PUSH_OPERATIONS,
+        ROOM_SCOPED_SESSION_PRESENCE_REQUEST_FRAME_BYTES,
         ROOM_SCOPED_SESSION_PRESENCE_STATE_FRAME_BYTES, ROOM_SCOPED_SESSION_PRESENCE_STATES,
         ROOM_SCOPED_SESSION_TYPING_FRAME_BYTES, ROOM_SCOPED_SESSION_VOICE_STATE_FRAME_BYTES,
         ROOM_SCOPED_SESSION_VOICE_STATE_REQUEST_FRAME_BYTES, ROOM_SCOPED_SESSION_VOICE_STATES,
@@ -32,6 +36,7 @@ use hub_core::{
     presence_state::{
         PresenceFlags, PresenceIncarnation, PresenceStateUnsigned, SignedPresenceState,
     },
+    room_member_profile_card::{RoomMemberProfileCard, RoomMemberProfileCardUnsigned},
     room_scope::{RoomScopeGenerationIdBody, RoomScopeIdBody, RoomScopeKind, derive_room_scope_id},
     room_scoped_operation::SignedRoomScopedOperation,
     room_scoped_recovery::RoomScopedRecoveryTarget,
@@ -815,6 +820,68 @@ fn typing_kind() -> RoomScopedFrameKind {
 // ---- Plan slice M07e1 delivery evidence fixtures. ----
 
 /// `count` distinct, nonzero, ascending operation ids.
+// ---- Plan slice S47b member profile fixtures. ----
+
+fn member_profile_vector(name: &str) -> Vec<u8> {
+    bytes(
+        include_str!("../../../testdata/wire-v1/room-member-profile-card-vectors.txt"),
+        name,
+    )
+}
+
+/// A well-formed card of `account` in room [1; 32], whose topic is
+/// `space_topic()`.
+fn member_profile_unsigned(account: u8) -> RoomMemberProfileCardUnsigned {
+    RoomMemberProfileCardUnsigned {
+        version: WireVersion::new(),
+        room_id: RoomId::from_bytes([1; 32]),
+        account_id: AccountId::from_bytes([account; 32]),
+        manifest_id: ManifestId::from_bytes([4; 32]),
+        manifest_generation: 1,
+        signer_device_id: DeviceId::from_bytes([5; 32]),
+        signer_device_generation: 1,
+        signer_public_key: Ed25519PublicKey::from_bytes([6; 32]),
+        profile_revision: 1,
+        display_name: ProfileDisplayName::new("Ada".to_owned()).unwrap(),
+        issued_at_ms: 1_790_000_000_000,
+    }
+}
+
+fn member_profile_card_of(unsigned: RoomMemberProfileCardUnsigned) -> RoomMemberProfileCard {
+    RoomMemberProfileCard {
+        version: WireVersion::new(),
+        unsigned,
+        device_signature: Ed25519Signature::from_bytes([9; 64]),
+    }
+}
+
+fn member_profile_card(account: u8) -> RoomMemberProfileCard {
+    member_profile_card_of(member_profile_unsigned(account))
+}
+
+fn member_profiles_kind_of(
+    topic: RoomScopeId,
+    cards: Vec<RoomMemberProfileCard>,
+) -> RoomScopedFrameKind {
+    RoomScopedFrameKind::MemberProfiles {
+        topic,
+        cards: RoomScopedMemberProfileCards::new(cards).unwrap(),
+    }
+}
+
+fn member_profiles_kind() -> RoomScopedFrameKind {
+    member_profiles_kind_of(
+        space_topic(),
+        vec![member_profile_card(3), member_profile_card(4)],
+    )
+}
+
+fn member_profiles_request_kind() -> RoomScopedFrameKind {
+    RoomScopedFrameKind::MemberProfilesRequest {
+        topic: space_topic(),
+    }
+}
+
 fn ascending_operation_ids(count: usize) -> Vec<RoomOperationId> {
     (1..=count)
         .map(|index| {
@@ -941,6 +1008,8 @@ fn frame_round_trips_every_tag() {
         presence_request_kind(false),
         typing_kind(),
         RoomScopedFrameKind::JoinAlreadyMember,
+        member_profiles_kind(),
+        member_profiles_request_kind(),
     ];
     for kind in kinds {
         let value = frame(kind);
@@ -1669,7 +1738,7 @@ fn gossip_frame_tags_are_nineteen_to_twenty_three() {
         // `version` is the first byte; the frame-kind tag is the next one.
         assert_eq!(encoded[1], tag);
         let mut unknown = encoded;
-        unknown[1] = 31;
+        unknown[1] = 33;
         assert!(decode_canonical_body::<RoomScopedFrame>(&unknown).is_err());
     }
 }
@@ -1982,7 +2051,7 @@ fn voice_frame_tags_are_twenty_four_and_twenty_five() {
         // `version` is the first byte; the frame-kind tag is the next one.
         assert_eq!(encoded[1], tag);
         let mut unknown = encoded;
-        unknown[1] = 31;
+        unknown[1] = 33;
         assert!(decode_canonical_body::<RoomScopedFrame>(&unknown).is_err());
     }
 }
@@ -2133,7 +2202,7 @@ fn ops_admitted_frame_tag_is_twenty_six() {
         value
     );
     let mut unknown = encoded;
-    unknown[1] = 31;
+    unknown[1] = 33;
     assert!(decode_canonical_body::<RoomScopedFrame>(&unknown).is_err());
 }
 
@@ -2240,7 +2309,7 @@ fn presence_and_typing_frame_tags_are_twenty_seven_to_twenty_nine() {
         // `version` is the first byte; the frame-kind tag is the next one.
         assert_eq!(encoded[1], tag);
         let mut unknown = encoded;
-        unknown[1] = 31;
+        unknown[1] = 33;
         assert!(decode_canonical_body::<RoomScopedFrame>(&unknown).is_err());
     }
 }
@@ -2265,7 +2334,7 @@ fn join_already_member_frame_is_tag_thirty_with_no_body() {
     trailing.push(0);
     assert!(decode_canonical_body::<RoomScopedFrame>(&trailing).is_err());
     let mut unknown = encoded;
-    unknown[1] = 31;
+    unknown[1] = 33;
     assert!(decode_canonical_body::<RoomScopedFrame>(&unknown).is_err());
 }
 
@@ -2468,6 +2537,164 @@ fn presence_and_typing_frames_reject_zero_topics() {
     };
     let typing = typing_kind_of(zero_topic, typing_signal_unsigned(3));
     for kind in [states, request, typing] {
+        assert!(matches!(
+            kind.validate_shape(),
+            Err(RoomScopedSessionShapeError::InvalidGossipTopic)
+        ));
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Plan slice S47b (ADR 0039): member profile frames.
+// ---------------------------------------------------------------------------
+
+#[test]
+fn member_profile_frames_match_independent_vectors() {
+    let card = decode_canonical_body(&member_profile_vector("card.signed")).unwrap();
+    let cards = frame(member_profiles_kind_of(space_topic(), vec![card]));
+    let encoded = encode_canonical_body(&cards).unwrap();
+    assert_eq!(encoded, member_profile_vector("frame"));
+    assert_eq!(
+        decode_canonical_body::<RoomScopedFrame>(&encoded).unwrap(),
+        cards
+    );
+    let request = frame(member_profiles_request_kind());
+    let encoded = encode_canonical_body(&request).unwrap();
+    assert_eq!(encoded, member_profile_vector("request_frame"));
+    assert_eq!(
+        decode_canonical_body::<RoomScopedFrame>(&encoded).unwrap(),
+        request
+    );
+}
+
+#[test]
+fn member_profile_frame_tags_are_thirty_one_and_thirty_two() {
+    for (kind, tag) in [member_profiles_kind(), member_profiles_request_kind()]
+        .into_iter()
+        .zip(31_u8..)
+    {
+        let encoded = encode_canonical_body(&frame(kind)).unwrap();
+        // `version` is the first byte; the frame-kind tag is the next one.
+        assert_eq!(encoded[1], tag);
+        let mut unknown = encoded;
+        unknown[1] = 33;
+        assert!(decode_canonical_body::<RoomScopedFrame>(&unknown).is_err());
+    }
+
+    // The request carries nothing after its topic.
+    let mut trailing = member_profile_vector("request_frame");
+    trailing.push(0);
+    assert!(decode_canonical_body::<RoomScopedFrame>(&trailing).is_err());
+}
+
+#[test]
+fn member_profile_frames_meet_their_exact_bounds() {
+    // Eight cards with every varint and the name at their widest fill the
+    // frame exactly.
+    let maximal = |account: u8| {
+        member_profile_card_of(RoomMemberProfileCardUnsigned {
+            manifest_generation: u32::MAX,
+            signer_device_generation: u32::MAX,
+            profile_revision: u64::MAX,
+            display_name: ProfileDisplayName::new("a".repeat(128)).unwrap(),
+            issued_at_ms: u64::MAX,
+            ..member_profile_unsigned(account)
+        })
+    };
+    let count = u8::try_from(ROOM_SCOPED_SESSION_MEMBER_PROFILE_CARDS).unwrap();
+    let full: Vec<_> = (1..=count).map(maximal).collect();
+    let mut encoded =
+        encode_canonical_body(&frame(member_profiles_kind_of(space_topic(), full.clone())))
+            .unwrap();
+    assert_eq!(
+        encoded.len(),
+        ROOM_SCOPED_SESSION_MEMBER_PROFILES_FRAME_BYTES
+    );
+    assert_eq!(ROOM_SCOPED_SESSION_MEMBER_PROFILES_FRAME_BYTES, 3_123);
+    assert_eq!(
+        encode_canonical_body(&frame(member_profiles_request_kind()))
+            .unwrap()
+            .len(),
+        ROOM_SCOPED_SESSION_MEMBER_PROFILES_REQUEST_FRAME_BYTES
+    );
+    assert_eq!(ROOM_SCOPED_SESSION_MEMBER_PROFILES_REQUEST_FRAME_BYTES, 34);
+
+    // One card more fails at construction, and at decode: the length prefix
+    // 8 becomes 9, followed by one more maximal card.
+    let mut over = full;
+    over.push(maximal(count + 1));
+    assert!(RoomScopedMemberProfileCards::new(over).is_err());
+    assert_eq!(encoded[34], count);
+    encoded[34] = count + 1;
+    encoded.extend_from_slice(&encode_canonical_body(&maximal(count + 1)).unwrap());
+    assert!(decode_canonical_body::<RoomScopedFrame>(&encoded).is_err());
+}
+
+#[test]
+fn member_profiles_frame_carries_only_valid_cards_of_its_topic() {
+    member_profiles_kind().validate_shape().unwrap();
+    assert!(matches!(
+        member_profiles_kind_of(space_topic(), Vec::new()).validate_shape(),
+        Err(RoomScopedSessionShapeError::EmptyMemberProfileCards)
+    ));
+
+    // A card of another Space, or the right card on a channel's topic,
+    // belongs to another topic: a card never crosses Spaces.
+    let other_room = RoomMemberProfileCardUnsigned {
+        room_id: RoomId::from_bytes([8; 32]),
+        ..member_profile_unsigned(3)
+    };
+    for kind in [
+        member_profiles_kind_of(space_topic(), vec![member_profile_card_of(other_room)]),
+        member_profiles_kind_of(channel_topic(), vec![member_profile_card(3)]),
+    ] {
+        assert!(matches!(
+            kind.validate_shape(),
+            Err(RoomScopedSessionShapeError::MemberProfileCardTopicMismatch)
+        ));
+    }
+
+    // A malformed card: an empty name, or a zero signature.
+    let nameless = RoomMemberProfileCardUnsigned {
+        display_name: ProfileDisplayName::new(String::new()).unwrap(),
+        ..member_profile_unsigned(4)
+    };
+    let mut unsigned_card = member_profile_card(4);
+    unsigned_card.device_signature = Ed25519Signature::from_bytes([0; 64]);
+    for invalid in [member_profile_card_of(nameless), unsigned_card] {
+        assert!(matches!(
+            member_profiles_kind_of(space_topic(), vec![member_profile_card(3), invalid])
+                .validate_shape(),
+            Err(RoomScopedSessionShapeError::InvalidMemberProfileCard)
+        ));
+    }
+
+    // The same on decode: the vector frame with its card's signature zeroed.
+    let mut encoded = member_profile_vector("frame");
+    let signature_at = encoded.len() - 64;
+    encoded[signature_at..].fill(0);
+    assert!(decode_canonical_body::<RoomScopedFrame>(&encoded).is_err());
+}
+
+#[test]
+fn member_profiles_frame_orders_cards_by_account() {
+    for cards in [
+        vec![member_profile_card(4), member_profile_card(3)],
+        vec![member_profile_card(3), member_profile_card(3)],
+    ] {
+        assert!(matches!(
+            member_profiles_kind_of(space_topic(), cards).validate_shape(),
+            Err(RoomScopedSessionShapeError::InvalidMemberProfileCardOrder)
+        ));
+    }
+}
+
+#[test]
+fn member_profile_frames_reject_zero_topics() {
+    let zero_topic = RoomScopeId::from_bytes([0; 32]);
+    let cards = member_profiles_kind_of(zero_topic, vec![member_profile_card(3)]);
+    let request = RoomScopedFrameKind::MemberProfilesRequest { topic: zero_topic };
+    for kind in [cards, request] {
         assert!(matches!(
             kind.validate_shape(),
             Err(RoomScopedSessionShapeError::InvalidGossipTopic)

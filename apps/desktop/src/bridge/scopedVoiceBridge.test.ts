@@ -170,6 +170,7 @@ describe("state commands", () => {
 describe("scopedVoiceParticipants", () => {
   const local = {
     accountId: ACCOUNT_ID,
+    displayName: null,
     deviceId: DEVICE_ID,
     muted: false,
     deafened: false,
@@ -179,6 +180,7 @@ describe("scopedVoiceParticipants", () => {
   };
   const peer = {
     accountId: PEER_ACCOUNT_ID,
+    displayName: null,
     deviceId: PEER_DEVICE_ID,
     muted: true,
     deafened: false,
@@ -198,6 +200,14 @@ describe("scopedVoiceParticipants", () => {
     expect(invoke).toHaveBeenCalledWith("scoped_voice_participants", {
       spaceId: SPACE_ID,
       channelId: CHANNEL_ID,
+    });
+  });
+
+  it("returns a participant's display name", async () => {
+    const named = { ...peer, displayName: "Ada" };
+    vi.mocked(invoke).mockResolvedValue({ participants: [named] });
+    await expect(scopedVoiceParticipants(SPACE_ID, CHANNEL_ID)).resolves.toEqual({
+      participants: [named],
     });
   });
 
@@ -221,6 +231,7 @@ describe("scopedVoiceParticipants", () => {
     ["extra link key", { ...peer, link: { state: "dialing", since: 1 } }],
     ["negative sinceMs", { ...peer, sinceMs: -1 }],
     ["extra participant key", { ...peer, extra: true }],
+    ["non-string displayName", { ...peer, displayName: false }],
   ])("rejects: %s", async (_label, participant) => {
     vi.mocked(invoke).mockResolvedValue({ participants: [participant] });
     await expect(scopedVoiceParticipants(SPACE_ID, CHANNEL_ID)).rejects.toThrow();

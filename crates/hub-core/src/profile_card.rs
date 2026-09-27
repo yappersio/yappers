@@ -10,6 +10,10 @@ use crate::{
     wire::{Ed25519PublicKey, Ed25519Signature, WireVersion},
 };
 
+/// Plan slice S47a: the friend-packet content type a device sends its
+/// current [`ProfileCard`] to each accepted contact under.
+pub const PROFILE_CARD_CONTENT_TYPE: &str = "application/vnd.hub.profile-card.v1";
+
 /// Shareable profile projection. Account Automerge state remains authoritative.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ProfileCardUnsigned {

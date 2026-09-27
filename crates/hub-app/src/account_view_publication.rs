@@ -1,4 +1,7 @@
-use std::collections::{BTreeMap, HashSet};
+use std::{
+    collections::{BTreeMap, HashSet},
+    sync::{Arc, PoisonError},
+};
 
 use hub_core::{
     account_view::{
@@ -124,6 +127,54 @@ impl HubApp {
         run_rebuilt_view_pre_publish_hook(self, account_id);
         let published = self.publish_rebuilt_account_view(prepared)?;
         Ok(published.checkpoint.checkpoint().clone())
+    }
+
+    /// Plan slice S47: `account_id`'s view as it stands now -- the stored
+    /// checkpoint while it matches the current evidence, else one rebuilt and
+    /// published here. Evidence moves without a rebuild whenever a peer's
+    /// governance is stored, as every Space session's handshake does, so a
+    /// reader that presents the account -- its projection, its contacts, its
+    /// own profile -- reads it through this rather than through the stored
+    /// checkpoint alone. Concurrent readers of a stale view share one
+    /// rebuild: each waits behind the account's gate, and every one after the
+    /// first finds the view the first published.
+    pub(crate) fn current_account_view(
+        &self,
+        account_id: AccountId,
+    ) -> Result<hub_core::account_view::AccountViewCheckpoint, RebuildAccountViewError> {
+        if let Some(checkpoint) = self
+            .store()
+            .account_views()
+            .load_current_checkpoint(account_id)?
+        {
+            return Ok(checkpoint);
+        }
+        let gate = Arc::clone(
+            self.account_view_refreshes
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .entry(account_id)
+                .or_default(),
+        );
+        let _refreshing = gate.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(checkpoint) = self
+            .store()
+            .account_views()
+            .load_current_checkpoint(account_id)?
+        {
+            return Ok(checkpoint);
+        }
+        #[cfg(test)]
+        self.account_view_refresh_count
+            .fetch_add(1, std::sync::atomic::Ordering::AcqRel);
+        self.rebuild_account_view(account_id)
+    }
+
+    /// Test-only: how many rebuilds [`Self::current_account_view`] ran.
+    #[cfg(test)]
+    pub(crate) fn account_view_refreshes_for_test(&self) -> u64 {
+        self.account_view_refresh_count
+            .load(std::sync::atomic::Ordering::Acquire)
     }
 
     pub(crate) fn rebuild_account_reduction(

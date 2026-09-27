@@ -22,6 +22,7 @@ const KEY = scopedVoiceParticipantsKey(SPACE_ID, CHANNEL_ID);
 
 const PARTICIPANT: ScopedVoiceParticipant = {
   accountId: "3".repeat(64),
+  displayName: null,
   deviceId: "4".repeat(64),
   muted: false,
   deafened: false,

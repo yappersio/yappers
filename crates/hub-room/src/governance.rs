@@ -1,0 +1,675 @@
+//! The subject-model governance evaluator (ADR 0055 plan slice S46k): every
+//! room-scoped GOVERNANCE operation is a *record* with a header (plan slice
+//! S46j) naming the subjects it writes and reads, their clocks, and the
+//! records that prove its author's right. Its verdict is judged from those
+//! named records and from the *frontiers* of the losses that may take what it
+//! relies on, never by refolding history. Nothing here is wired yet: plan
+//! slice S46m feeds admission through it, and today's fold
+//! (`scoped_space`) stays the oracle it is tested against.
+//!
+//! # Records, presence and verdicts
+//!
+//! [`GovernanceEvaluator::insert`] takes records with their headers, in any
+//! order and any batch split. A record is *present* once every record it
+//! names is present -- its previous operation, its causal parents, every
+//! record its header names, and the record an unassignment, Admin removal,
+//! access revocation or unpin reads its subject off -- and its structure
+//! holds:
+//!
+//! - its chain is continuous (ADR 0055 design erratum E2): `author_seq` 1
+//!   has no previous operation, and any later one names its own chain's
+//!   operation at `author_seq - 1`; a gap is `Reject(ChainGap)`;
+//! - its header writes exactly the subjects its action implies and reads
+//!   only subjects its kind may consult (see `subject`);
+//! - each written clock is the exact join of its superseded records' clocks
+//!   plus its own dot, and each read clock the join of the heads it names;
+//!   a truncated clock (erratum E10) must state every entry it keeps
+//!   exactly, and domination for an omitted chain falls back to the
+//!   causal past.
+//!
+//! `Reject` is only ever self-contained invalidity -- shape, clocks, chain
+//! continuity, a record the action names being of the wrong kind or for
+//! another subject, or a permission its named sources never gave. A record
+//! refused because of another record's standing (an invite accepted or
+//! cancelled already, a live duplicate grant or pin, a deleted role, a
+//! category archived already, another channel's epoch, a loss that takes
+//! nothing from a record's subject, another account's record of a device
+//! loss in a channel the device's account still reads) is stored without
+//! effect instead, so no verdict depends on arrival order.
+//!
+//! A present record's verdict ([`GovernanceVerdict`]) is `Pending` while it
+//! is dated more than [`FUTURE_DATED_MS`] ahead of the supplied clock or a
+//! parent is neither admitted nor held, else its kind's rule: today's rule
+//! (`scoped_space`), with every "had seen" read either off a clock of a
+//! subject both records share or off a loss's frontier. A device fork voids
+//! nothing by itself (erratum E1).
+//!
+//! # Frontiers
+//!
+//! When a loss -- a denial, an unassignment, a role update or deletion, an
+//! Admin removal, a channel access revocation, a device loss -- or a
+//! channel's `REVOCATION_CUTOFF` record becomes present, its causal past in
+//! its own scope is walked once and stored as every maximal operation of
+//! every chain found there ([`Frontier`], errata E2, E3 and E11). A record
+//! lies inside a frontier exactly when it is an ancestor-or-self of one of
+//! those operations, which a jump table over each chain answers in
+//! O(log n). The chain set comes from the past alone, so every device
+//! derives the same frontier whatever it admitted first.
+//!
+//! In the Space scope a record keeps a source a valid loss takes only when
+//! it lies inside that loss's frontier; in a channel, only when it lies
+//! inside the frontier of every valid record of that loss there, and it is
+//! `Held` while there is none. A loss never judges itself (erratum E9), and
+//! a record of a loss authored by the loss's own subject is judged against
+//! the loss's other records, or only itself where there is none (E4).
+//!
+//! # Cuts and ranking
+//!
+//! Losses that cut each other's authors form strongly connected components
+//! of the *cut graph*, rebuilt whenever a loss arrives. Inside one, losses
+//! are ranked by the precedence their named authority claims (owner, Admin,
+//! role holder, member): a loss that a higher-ranked accepted loss cuts is
+//! suppressed, and so is one that a loss of equal standing cuts -- no time
+//! or id tie-break (erratum E5), so peers kicking each other are both void.
+//! An accepted loss ignores the cuts of its own component.
+//!
+//! # Incremental evaluation
+//!
+//! Every evaluation logs what it read: records by id, and the buckets of
+//! records writing a subject or a family of subjects. A record whose
+//! presence or verdict changes re-judges exactly the records that read it.
+//! Evaluation is a pure function of the stored records and the supplied
+//! clock, so an incremental evaluation equals a from-scratch one in any
+//! arrival order.
+//!
+//! # Store bound
+//!
+//! A device stores at most [`REMOVED_CHAIN_BOUND`] Space-scope records of a
+//! chain above the frontier of a valid loss that removed its author or
+//! revoked its device (erratum E6): while no later valid incarnation of the
+//! author exists. For an author removed, rejoined and removed again, the
+//! floor is that of the removal of its latest incarnation. A record another
+//! account's stored record names is exempt. The bound is checked on
+//! insertion against the verdicts held then; a refused record is not stored,
+//! and the device pulls it again later.
+//!
+//! # Costs
+//!
+//! A frontier is walked once, over its loss's causal past. Admitting a loss
+//! checks it against every stored loss once and ranks again only the
+//! component it joins (see `cuts`). Three judgments scan one subject's
+//! records pairwise, O(k^2) in the k records of that subject: an invite's
+//! acceptances and cancellations, a message's pins and unpins, and a role's
+//! writes (its mask and its reductions). Honest subjects hold a handful;
+//! bounding a hot one is T-G13, which plan slice S46i measures. The
+//! [`GovernanceSnapshot`] a content judgment reads is rebuilt whole, O(stored
+//! records), on the first read after any change, which S46m may narrow to
+//! the subjects a change touched.
+//!
+//! # Differences from today's fold
+//!
+//! Each is intentional (design section 3.1.12 and the errata); the oracle test
+//! leaves the records they touch out of its comparison:
+//!
+//! 1. Grants must be named: a use counts only the sources its header names,
+//!    so a grant, role version or access grant it did not name never
+//!    validates it, and a role update it did not see adds no bit.
+//! 2. Keep is set membership in a frontier, not `author_seq <= cutoff`: a
+//!    denial's or record's stated cutoffs only have to cover its causal past.
+//! 3. Mutual cuts are ranked (above), not settled by up to eight passes.
+//! 4. Races are decided by clocks and the conflict order, not canonical
+//!    order: an acceptance beats any cancellation outside its causal past
+//!    (erratum E8), concurrent acceptances of one invite are ordered by
+//!    precedence, time and id, and concurrent archives of one category
+//!    both stand.
+//! 5. A second `INITIAL` epoch announcement of a channel is its own `EPOCH`
+//!    subject and stands.
+//! 6. A reference that names no operation -- a channel, a category, an epoch
+//!    id, the Space's genesis -- waits (`Pending`) instead of being refused,
+//!    since it may still arrive.
+//!
+//! Pins keep today's set semantics and a role deletion stays final (erratum
+//! E12).
+
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    sync::{Arc, OnceLock},
+};
+
+use hub_core::{
+    ids::{AccountId, RoomChannelId, RoomId, RoomOperationId},
+    room_operation::RoomOperationKind,
+    room_permissions::RoomPermissions,
+    room_scoped_control::{RoomChannelAccessMode, decode_room_scoped_control_action},
+    room_scoped_governance::GovernanceHeader,
+    room_scoped_operation::SignedRoomScopedOperation,
+};
+
+use crate::ScopedRejectReason;
+
+mod cuts;
+mod graph;
+mod rules;
+mod subject;
+mod view;
+
+pub use graph::Frontier;
+#[cfg(test)]
+pub(crate) use subject::{action_references, implied_subject_keys};
+pub use view::GovernanceSnapshot;
+
+use cuts::Cuts;
+use graph::{Graph, NodeId, Watch};
+use rules::Ctx;
+
+/// How far ahead of the receiver's clock a record may be dated before it
+/// waits (ADR 0055 design section 3.1.6): five minutes.
+pub const FUTURE_DATED_MS: u64 = 5 * 60 * 1_000;
+
+/// The most Space-scope records of one chain a device stores above the
+/// frontier of a loss that removed its author or revoked its device (ADR
+/// 0055 design section 3.1.10, erratum E6).
+pub const REMOVED_CHAIN_BOUND: usize = 256;
+
+/// How many times one batch lets one record's verdict change before
+/// deferring it to the next batch. Judging in dependency order changes a
+/// verdict about once per dependency that settles after it, and no acyclic
+/// dependency changes one this often, so a debug build asserts it is never
+/// hit: reaching it means a verdict oscillates.
+pub const MAX_VERDICT_CHANGES: u32 = 64;
+
+/// One governance record as the evaluator takes it: the signed operation
+/// and its header. Until plan slice S46m puts the header on the wire, the
+/// caller supplies it beside the operation.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct GovernanceInput {
+    pub operation: Arc<SignedRoomScopedOperation>,
+    pub header: GovernanceHeader,
+}
+
+/// A governance record's verdict (ADR 0055 design section 3.1.5).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum GovernanceVerdict {
+    /// Valid, with effect.
+    Effective,
+    /// Stored as causal evidence without effect: a loss took what it needed,
+    /// or it rests on a record without effect.
+    NoEffect(ScopedRejectReason),
+    /// Stored, but a channel record of a loss it may rest on is missing.
+    Held,
+    /// Not judged yet: see [`GovernanceWait`].
+    Pending(GovernanceWait),
+    /// Never valid; a device does not store it.
+    Reject(GovernanceRejectReason),
+}
+
+impl GovernanceVerdict {
+    /// Whether the record is admitted, with effect or without: what a record
+    /// resting on it needs.
+    #[must_use]
+    pub fn is_admitted(&self) -> bool {
+        matches!(self, Self::Effective | Self::NoEffect(_))
+    }
+
+    /// Whether the record is valid with effect.
+    #[must_use]
+    pub fn is_effective(&self) -> bool {
+        matches!(self, Self::Effective)
+    }
+}
+
+/// Why a record is not judged yet.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum GovernanceWait {
+    /// Records it names are not stored yet, or not present.
+    Missing(Vec<RoomOperationId>),
+    /// A record it rests on is not admitted.
+    Dependency,
+    /// It is dated more than [`FUTURE_DATED_MS`] ahead of the supplied clock.
+    FutureDated,
+    /// Governance it names by something other than an operation id -- a
+    /// channel, a category, an epoch, the Space's genesis -- is not held yet.
+    Unresolved,
+}
+
+/// Why a record is never valid.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum GovernanceRejectReason {
+    /// Today's rule refuses it.
+    Rule(ScopedRejectReason),
+    /// Its header does not write exactly the subjects its action implies, or
+    /// reads one its kind may not consult.
+    SubjectMismatch,
+    /// Its previous operation is not its chain's operation at `author_seq -
+    /// 1` (erratum E2).
+    ChainGap,
+    /// A clock is not the exact join of the heads it names plus its own dot.
+    InvalidClock,
+    /// It supersedes or reads as seen a record that does not write the
+    /// subject.
+    InvalidSupersedes,
+    /// Its named authority is not its author's: the genesis for anyone but
+    /// the owner's, another account's incarnation, or a record of a kind
+    /// that proves no right.
+    InvalidAuthority,
+}
+
+/// Why [`GovernanceEvaluator::insert`] did not store a record.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum GovernanceRefusal {
+    /// It belongs to another room.
+    WrongRoom,
+    /// It is not a GOVERNANCE operation.
+    NotGovernance,
+    /// Its action does not decode, or its chain reference does not derive.
+    Undecodable,
+    /// Its header's shape is invalid.
+    InvalidHeader,
+    /// A record of the same id is stored already.
+    Duplicate,
+    /// Its chain is past [`REMOVED_CHAIN_BOUND`] above a removing loss.
+    StoreBound,
+}
+
+/// What one [`GovernanceEvaluator::insert`] did.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct InsertReport {
+    /// Every record it did not store, and why.
+    pub refused: Vec<(RoomOperationId, GovernanceRefusal)>,
+    /// Every stored record whose verdict changed, new ones included.
+    pub changed: BTreeSet<RoomOperationId>,
+    /// How many records hit [`MAX_VERDICT_CHANGES`] and were deferred to the
+    /// next insert: zero unless a history needs more rounds than the bound.
+    pub capped: usize,
+}
+
+/// The subject-model evaluator of one room's governance records (see the
+/// module documentation).
+pub struct GovernanceEvaluator {
+    room_id: RoomId,
+    now_ms: u64,
+    graph: Graph,
+    cuts: Cuts,
+    /// Each thing a judgment read, to the records whose judgment read it.
+    readers: BTreeMap<Watch, BTreeSet<NodeId>>,
+    /// What each record's last judgment read, by record.
+    reads: Vec<Vec<Watch>>,
+    /// Records a batch stopped re-judging at [`MAX_VERDICT_CHANGES`], judged
+    /// again first thing next time.
+    deferred: BTreeSet<NodeId>,
+    snapshot: OnceLock<Arc<GovernanceSnapshot>>,
+}
+
+impl GovernanceEvaluator {
+    /// An evaluator of `room_id` holding no record, judging future dates
+    /// against `now_ms`.
+    #[must_use]
+    pub fn new(room_id: RoomId, now_ms: u64) -> Self {
+        Self {
+            room_id,
+            now_ms,
+            graph: Graph::default(),
+            cuts: Cuts::default(),
+            readers: BTreeMap::new(),
+            reads: Vec::new(),
+            deferred: BTreeSet::new(),
+            snapshot: OnceLock::new(),
+        }
+    }
+
+    /// Stores `records` and judges every record they change (see the module
+    /// documentation).
+    pub fn insert(&mut self, records: Vec<GovernanceInput>) -> InsertReport {
+        let mut report = InsertReport::default();
+        let mut added = Vec::new();
+        for record in records {
+            let operation_id = record.operation.unsigned.operation_id;
+            match self.store(record) {
+                Ok(node) => added.push(node),
+                Err(refusal) => report.refused.push((operation_id, refusal)),
+            }
+        }
+        if added.is_empty() {
+            return report;
+        }
+        self.reads.resize(self.graph.nodes.len(), Vec::new());
+        let settled = self.graph.settle(&added);
+        let mut dirty = BTreeSet::new();
+        for node in added.iter().chain(&settled) {
+            self.mark(&mut dirty, *node);
+            self.mark_dependents(&mut dirty, *node);
+        }
+        for node in self.cuts.add(&self.graph, &settled) {
+            self.mark(&mut dirty, node);
+        }
+        report.capped = self.propagate(dirty, &mut report.changed);
+        self.snapshot = OnceLock::new();
+        report
+    }
+
+    /// Moves the clock future dates are judged against to `now_ms`, judging
+    /// again every record waiting on it. Returns every record whose verdict
+    /// changed.
+    pub fn set_now(&mut self, now_ms: u64) -> BTreeSet<RoomOperationId> {
+        self.now_ms = now_ms;
+        let mut dirty = BTreeSet::new();
+        let waiting: Vec<NodeId> = (0..self.graph.nodes.len())
+            .filter(|node| {
+                self.graph.nodes[*node].verdict
+                    == GovernanceVerdict::Pending(GovernanceWait::FutureDated)
+            })
+            .collect();
+        for node in waiting {
+            self.mark(&mut dirty, node);
+        }
+        let mut changed = BTreeSet::new();
+        self.propagate(dirty, &mut changed);
+        if !changed.is_empty() {
+            self.snapshot = OnceLock::new();
+        }
+        changed
+    }
+
+    /// The number of stored records.
+    #[must_use]
+    pub fn len(&self) -> usize {
+        self.graph.nodes.len()
+    }
+
+    /// Whether no record is stored.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.graph.nodes.is_empty()
+    }
+
+    /// A stored record's verdict.
+    #[must_use]
+    pub fn verdict(&self, operation_id: RoomOperationId) -> Option<&GovernanceVerdict> {
+        let node = self.graph.get(operation_id)?;
+        Some(&self.graph.nodes[node].verdict)
+    }
+
+    /// Every stored record's verdict, in ascending operation id order.
+    pub fn verdicts(&self) -> impl Iterator<Item = (RoomOperationId, &GovernanceVerdict)> {
+        self.graph
+            .by_id
+            .iter()
+            .map(|(operation_id, node)| (*operation_id, &self.graph.nodes[*node].verdict))
+    }
+
+    /// A present loss's or channel record's frontier.
+    #[must_use]
+    pub fn frontier(&self, operation_id: RoomOperationId) -> Option<&Frontier> {
+        let node = self.graph.get(operation_id)?;
+        self.graph.nodes[node]
+            .frontier
+            .as_ref()
+            .map(|derived| &derived.public)
+    }
+
+    /// How many losses share `operation_id`'s component of the cut graph: 1
+    /// for a record in no cycle of cuts.
+    #[must_use]
+    pub fn cut_component_size(&self, operation_id: RoomOperationId) -> usize {
+        self.graph
+            .get(operation_id)
+            .map_or(1, |node| self.cuts.size(node))
+    }
+
+    /// The Space's owner, once its genesis is effective.
+    #[must_use]
+    pub fn owner(&self) -> Option<AccountId> {
+        self.quiet().owner()
+    }
+
+    /// `account_id`'s current membership incarnation: its latest effective
+    /// one no denial ended, while no ban holds it.
+    #[must_use]
+    pub fn membership(&self, account_id: AccountId) -> Option<RoomOperationId> {
+        let ctx = self.quiet();
+        let node = ctx.current_membership(account_id)?;
+        Some(self.graph.nodes[node].id())
+    }
+
+    /// `account_id`'s current permission mask, as today's
+    /// `ScopedSpaceState::permission_of` reads it.
+    #[must_use]
+    pub fn permission_of(&self, account_id: AccountId) -> Option<RoomPermissions> {
+        self.quiet().permission_of(account_id)
+    }
+
+    /// How `account_id` may use `channel_id` now, as today's
+    /// `ScopedSpaceState::channel_access` reads it.
+    #[must_use]
+    pub fn channel_access(
+        &self,
+        account_id: AccountId,
+        channel_id: RoomChannelId,
+    ) -> Option<RoomChannelAccessMode> {
+        self.quiet().current_channel_access(account_id, channel_id)
+    }
+
+    /// The governance a content judgment reads, built from the current
+    /// verdicts once and shared until the next change.
+    #[must_use]
+    pub fn snapshot(&self) -> Arc<GovernanceSnapshot> {
+        Arc::clone(
+            self.snapshot
+                .get_or_init(|| Arc::new(GovernanceSnapshot::build(&self.quiet()))),
+        )
+    }
+
+    /// A judging context whose reads nobody keeps.
+    fn quiet(&self) -> Ctx<'_> {
+        Ctx::new(&self.graph, &self.cuts, self.now_ms)
+    }
+
+    /// Stores one record, or says why not.
+    fn store(&mut self, record: GovernanceInput) -> Result<NodeId, GovernanceRefusal> {
+        let body = &record.operation.unsigned.id_body;
+        if body.scope.room_id != self.room_id {
+            return Err(GovernanceRefusal::WrongRoom);
+        }
+        if body.operation_kind != RoomOperationKind::GOVERNANCE {
+            return Err(GovernanceRefusal::NotGovernance);
+        }
+        if self
+            .graph
+            .get(record.operation.unsigned.operation_id)
+            .is_some()
+        {
+            return Err(GovernanceRefusal::Duplicate);
+        }
+        if record.header.validate_shape().is_err() {
+            return Err(GovernanceRefusal::InvalidHeader);
+        }
+        let action = decode_room_scoped_control_action(&record.operation)
+            .map_err(|_| GovernanceRefusal::Undecodable)?;
+        if self.bound_refuses(&record.operation) {
+            return Err(GovernanceRefusal::StoreBound);
+        }
+        self.graph
+            .add(record.operation, record.header, action)
+            .ok_or(GovernanceRefusal::Undecodable)
+    }
+
+    /// Whether the store bound refuses `operation` (see the module
+    /// documentation): its chain holds [`REMOVED_CHAIN_BOUND`] records above
+    /// the frontier of a valid loss that removed its author or revoked its
+    /// device, and no stored record of another account names it.
+    fn bound_refuses(&self, operation: &SignedRoomScopedOperation) -> bool {
+        let Some(chain) = self.graph.chain_of(operation) else {
+            return false;
+        };
+        let ctx = self.quiet();
+        let floors = ctx.removal_floor(chain);
+        if floors.is_empty() {
+            return false;
+        }
+        let above = self.graph.chains[chain]
+            .nodes
+            .iter()
+            .filter(|node| {
+                !floors
+                    .iter()
+                    .any(|floor| self.graph.contains(floor, **node))
+            })
+            .count();
+        if above < REMOVED_CHAIN_BOUND {
+            return false;
+        }
+        let author = operation.unsigned.id_body.author_account_id;
+        let named_by_another = self
+            .graph
+            .namers
+            .get(&operation.unsigned.operation_id)
+            .into_iter()
+            .flatten()
+            .any(|namer| self.graph.nodes[*namer].author() != author);
+        !named_by_another
+    }
+
+    /// Queues `node` for judgment, causally earlier records first.
+    fn mark(&self, dirty: &mut BTreeSet<(u32, NodeId)>, node: NodeId) {
+        dirty.insert((self.graph.nodes[node].depth, node));
+    }
+
+    /// Queues every record whose last judgment read `node`: by id, or
+    /// through a bucket `node` writes into.
+    fn mark_dependents(&self, dirty: &mut BTreeSet<(u32, NodeId)>, node: NodeId) {
+        for reader in self.dependents(node) {
+            dirty.insert((self.graph.nodes[reader].depth, reader));
+        }
+    }
+
+    /// Every record whose last judgment read `node`.
+    fn dependents(&self, node: NodeId) -> BTreeSet<NodeId> {
+        let mut watches = vec![Watch::Id(self.graph.nodes[node].id())];
+        watches.extend(self.graph.touched(node));
+        watches
+            .iter()
+            .flat_map(|watch| self.readers.get(watch).into_iter().flatten().copied())
+            .collect()
+    }
+
+    /// One record, briefly, for a diagnostic: its kind, its author device
+    /// and position, its id.
+    fn describe(&self, node: NodeId) -> String {
+        let record = &self.graph.nodes[node];
+        let action = format!("{:?}", record.action);
+        let kind = action.split('(').next().unwrap_or_default();
+        format!(
+            "{kind} by device {:02x?} at seq {} ({:02x?})",
+            &record.body().author_device_id.as_bytes()[..2],
+            record.seq(),
+            &record.id().as_bytes()[..4],
+        )
+    }
+
+    /// Judges every queued record, and every record deferred before, until
+    /// nothing changes any more, queueing the readers of each record whose
+    /// verdict changed. Records are judged in dependency order (depth, then
+    /// arrival), so a record is judged after what it depends on settles. A
+    /// record whose verdict would change more than [`MAX_VERDICT_CHANGES`]
+    /// times in this batch is deferred to the next one; returns how many
+    /// were.
+    fn propagate(
+        &mut self,
+        mut dirty: BTreeSet<(u32, NodeId)>,
+        changed: &mut BTreeSet<RoomOperationId>,
+    ) -> usize {
+        for node in std::mem::take(&mut self.deferred) {
+            self.mark(&mut dirty, node);
+        }
+        let mut changes: BTreeMap<NodeId, u32> = BTreeMap::new();
+        // Each record's last verdicts in this batch, and which records'
+        // changes queued it how often: what an oscillation's report names.
+        let mut history: BTreeMap<NodeId, Vec<GovernanceVerdict>> = BTreeMap::new();
+        let mut causes: BTreeMap<NodeId, BTreeMap<NodeId, u32>> = BTreeMap::new();
+        let mut oscillation = None;
+        while let Some((_, node)) = dirty.pop_first() {
+            if self.deferred.contains(&node) {
+                continue;
+            }
+            let (verdict, reads) = {
+                let ctx = Ctx::new(&self.graph, &self.cuts, self.now_ms);
+                let verdict = ctx.judge(node);
+                (verdict, ctx.into_reads())
+            };
+            self.replace_reads(node, reads);
+            if self.graph.nodes[node].verdict == verdict {
+                continue;
+            }
+            let count = changes.entry(node).or_insert(0);
+            if *count >= MAX_VERDICT_CHANGES {
+                self.deferred.insert(node);
+                if oscillation.is_none() {
+                    oscillation = Some(self.oscillation(node, &history, &causes));
+                }
+                continue;
+            }
+            *count += 1;
+            let recent = history.entry(node).or_default();
+            recent.push(verdict.clone());
+            if recent.len() > 6 {
+                recent.remove(0);
+            }
+            self.graph.nodes[node].verdict = verdict;
+            changed.insert(self.graph.nodes[node].id());
+            for reader in self.dependents(node) {
+                *causes.entry(reader).or_default().entry(node).or_insert(0) += 1;
+                dirty.insert((self.graph.nodes[reader].depth, reader));
+            }
+        }
+        debug_assert!(
+            oscillation.is_none(),
+            "a governance verdict changed more than {MAX_VERDICT_CHANGES} times in one batch: {}",
+            oscillation.unwrap_or_default()
+        );
+        self.deferred.len()
+    }
+
+    /// What an oscillating record's report says: the record, its last
+    /// verdicts, and the records whose changes queued it most often.
+    fn oscillation(
+        &self,
+        node: NodeId,
+        history: &BTreeMap<NodeId, Vec<GovernanceVerdict>>,
+        causes: &BTreeMap<NodeId, BTreeMap<NodeId, u32>>,
+    ) -> String {
+        let mut queued_by: Vec<(u32, NodeId)> = causes
+            .get(&node)
+            .into_iter()
+            .flatten()
+            .map(|(cause, count)| (*count, *cause))
+            .collect();
+        queued_by.sort_unstable_by(|left, right| right.cmp(left));
+        let queued_by: Vec<String> = queued_by
+            .iter()
+            .take(4)
+            .map(|(count, cause)| {
+                let recent = history.get(cause).cloned().unwrap_or_default();
+                format!("{} x{count}, last {recent:?}", self.describe(*cause))
+            })
+            .collect();
+        format!(
+            "{}, last verdicts {:?}; queued by: {}",
+            self.describe(node),
+            history.get(&node).cloned().unwrap_or_default(),
+            queued_by.join("; ")
+        )
+    }
+
+    /// Records what `node`'s last judgment read.
+    fn replace_reads(&mut self, node: NodeId, reads: Vec<Watch>) {
+        for watch in &self.reads[node] {
+            if let Some(readers) = self.readers.get_mut(watch) {
+                readers.remove(&node);
+            }
+        }
+        for watch in &reads {
+            self.readers.entry(*watch).or_default().insert(node);
+        }
+        self.reads[node] = reads;
+    }
+}

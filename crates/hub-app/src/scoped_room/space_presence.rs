@@ -164,7 +164,7 @@ use tokio::sync::{Notify, broadcast};
 use crate::{HubApp, MAX_STATE_INVALIDATION_SCOPES, StateInvalidationScope};
 
 use super::{
-    ScopedProjectionError, ScopedRoomError, ScopedRoomUseCases, authoring, gossip,
+    ScopedProjectionError, ScopedRoomError, ScopedRoomUseCases, authoring, gossip, member_profiles,
     projection::{ScopedMemberPresence, ScopedPeerLink},
     registry::ScopedLiveAdmission,
     sync::{ScopedSyncError, WeakWriterQueue, WriterQueue},
@@ -2125,10 +2125,12 @@ fn load_last_seen(app: &Arc<HubApp>, room_id: RoomId) {
 
 /// Drops at once everything `room_id`'s book holds of accounts that are no
 /// members any more -- a kick, ban or leave removed them -- their last-seen
-/// rows included, and every typing signal whose author lost its standing;
-/// or, when the local account itself is no member any more after the book
-/// saw it one, the Space's whole presence and typing books, which ends its
-/// task (see [`ScopedSpacePresence::note_local_membership`]).
+/// rows and member profile cards (plan slice S47b) included, and every
+/// typing signal whose author lost its standing; or, when the local account
+/// itself is no member any more after the book saw it one, the Space's whole
+/// presence and typing books, which ends its task (see
+/// [`ScopedSpacePresence::note_local_membership`]), and its stored member
+/// profile cards.
 fn drop_lost(app: &Arc<HubApp>, room_id: RoomId) {
     let runtime = &app.scoped_room_runtime;
     let presence = runtime.space_presence();
@@ -2140,8 +2142,10 @@ fn drop_lost(app: &Arc<HubApp>, room_id: RoomId) {
             {
                 effects.apply(app);
                 typing::drop_rooms(app, Some(room_id));
+                member_profiles::clear(app, room_id);
                 return;
             }
+            member_profiles::drop_lost(app, room_id, &state);
             let lost: BTreeSet<AccountId> = presence
                 .accounts(room_id)
                 .into_iter()

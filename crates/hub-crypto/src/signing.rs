@@ -16,6 +16,9 @@ pub use media_key_grant::verify_media_key_grant_signature;
 mod presence_state;
 pub(crate) use presence_state::sign_presence_state;
 pub use presence_state::verify_presence_state_signature;
+mod room_member_profile_card;
+pub(crate) use room_member_profile_card::sign_room_member_profile_card;
+pub use room_member_profile_card::verify_room_member_profile_card;
 pub(crate) use room_target_join::sign_room_target_join_request;
 pub use room_target_join::verify_room_target_join_request_signature;
 pub(crate) use space_mailbox_request::{

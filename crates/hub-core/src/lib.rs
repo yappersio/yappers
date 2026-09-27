@@ -69,6 +69,7 @@ pub mod room_category;
 pub mod room_channel;
 pub mod room_document;
 pub mod room_join;
+pub mod room_member_profile_card;
 pub mod room_metadata;
 pub mod room_operation;
 pub mod room_permissions;

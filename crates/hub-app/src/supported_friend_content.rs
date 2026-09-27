@@ -7,6 +7,7 @@ use hub_core::{
     },
     content::{CONTENT_OFFER_CONTENT_TYPE, CONTENT_VERIFIED_RECEIPT_CONTENT_TYPE},
     content_provider::CONTENT_PROVIDER_CLAIM_CONTENT_TYPE,
+    profile_card::PROFILE_CARD_CONTENT_TYPE,
     stream::{
         STREAM_ACCEPT_CONTENT_TYPE, STREAM_OFFER_CONTENT_TYPE, STREAM_REJECT_CONTENT_TYPE,
         STREAM_STOP_CONTENT_TYPE,
@@ -24,6 +25,7 @@ pub(crate) enum SupportedFriendPacketContent {
     ContentOffer,
     ContentProviderClaim,
     ContentVerifiedReceipt,
+    ProfileCard,
     StreamOffer,
     StreamAccept,
     StreamReject,
@@ -57,6 +59,7 @@ impl SupportedFriendPacketContent {
             CONTENT_OFFER_CONTENT_TYPE => Ok(Self::ContentOffer),
             CONTENT_PROVIDER_CLAIM_CONTENT_TYPE => Ok(Self::ContentProviderClaim),
             CONTENT_VERIFIED_RECEIPT_CONTENT_TYPE => Ok(Self::ContentVerifiedReceipt),
+            PROFILE_CARD_CONTENT_TYPE => Ok(Self::ProfileCard),
             STREAM_OFFER_CONTENT_TYPE => Ok(Self::StreamOffer),
             STREAM_ACCEPT_CONTENT_TYPE => Ok(Self::StreamAccept),
             STREAM_REJECT_CONTENT_TYPE => Ok(Self::StreamReject),
@@ -75,6 +78,7 @@ impl SupportedFriendPacketContent {
             Self::TextPlain
             | Self::ContentProviderClaim
             | Self::ContentVerifiedReceipt
+            | Self::ProfileCard
             | Self::Opaque => PayloadClass::INLINE,
             Self::ContentOffer => PayloadClass::CONTENT_REF,
             Self::StreamOffer
@@ -124,6 +128,11 @@ mod tests {
             (
                 SupportedFriendPacketContent::ContentVerifiedReceipt,
                 CONTENT_VERIFIED_RECEIPT_CONTENT_TYPE,
+                PayloadClass::INLINE,
+            ),
+            (
+                SupportedFriendPacketContent::ProfileCard,
+                PROFILE_CARD_CONTENT_TYPE,
                 PayloadClass::INLINE,
             ),
             (

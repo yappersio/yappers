@@ -133,6 +133,12 @@ pub(crate) mod mailbox_ingress;
 mod mailbox_route;
 #[cfg(test)]
 mod mailbox_route_tests;
+// Plan slice S47b (ADR 0039): the display name each member shows the others
+// of a Space -- redacted, device-signed member profile cards exchanged over
+// the Space's sessions and kept per Space.
+mod member_profiles;
+#[cfg(test)]
+mod member_profiles_tests;
 // ADR 0055 plan slice B1a: test-only phase timers the measurement reads.
 #[cfg(test)]
 mod metrics;
@@ -274,6 +280,7 @@ pub use projection::{
     ScopedPeerLink, ScopedProjectionError, ScopedReactionSummary, ScopedRoleSummary,
     ScopedSpaceAvatarSummary, ScopedSpaceMember, ScopedSpaceSummary, ScopedSyncingSpace,
     ScopedSyncingState, ScopedVoiceLinkRetry, ScopedVoiceLinkState, ScopedVoiceLinkStatus,
+    ScopedVoiceParticipant,
 };
 pub use reactions::{MAX_SCOPED_MESSAGE_REACTORS, MAX_SCOPED_REACTION_CHIPS};
 pub use read_marker::ScopedReadMarkerError;
