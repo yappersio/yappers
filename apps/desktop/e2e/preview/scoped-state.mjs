@@ -297,6 +297,7 @@ export function memberView(space, member, account) {
     accountId: member.accountId,
     isOwner: space.ownerAccountId === member.accountId,
     isLocal: member.accountId === account,
+    displayName: null,
     membershipOperationId: member.membershipOperationId,
     isAdmin: member.isAdmin,
     roleIds: [...member.roleIds],

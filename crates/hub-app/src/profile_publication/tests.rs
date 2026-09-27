@@ -1,0 +1,580 @@
+//! Plan slice S47a over two apps: each friend's card travels as a friend
+//! packet from one app's outbox into the other's ingress, as the outbox's
+//! mailbox copy carries it. The fixture is a trimmed copy of
+//! `search::tests`' own, per the convention of copying rather than sharing
+//! across sibling test modules, extended with the requester's side of the
+//! acceptance so both apps hold the other as an accepted contact.
+
+use std::sync::Arc;
+
+use hub_core::{
+    codec::encode_canonical_body,
+    domain::ProfileDisplayName,
+    friend::{FriendDisplayName, FriendPacketBody},
+    governance::GovernanceRefs,
+    hub_card::HubCardUnsigned,
+    ids::{AccountId, IrohEndpointId, MailboxInboxId},
+    manifest::{DirectAddresses, ManifestProofBytes, RelayUrls},
+    wire::{FriendSubmissionSecret, WireVersion},
+};
+use hub_crypto::{
+    AccountMnemonic, DeviceKeyBundle, EntropyError, EntropySource, IrohEndpointSecret,
+    RootSigningKey, VaultPassword, VaultRecord,
+};
+use hub_net::FriendControlBody;
+use hub_store::{InitialIdentity, OutboxDelivery};
+use hub_viewbase::validate_complete_governance;
+use tempfile::TempDir;
+
+use crate::{
+    AccountContactState, CurrentManifestAuthority, FriendPacketIngress, FriendRequestIngress,
+    HubApp, ProfileTextUpdate,
+};
+
+const ALICE_WORDS: &str =
+    "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about";
+const BOB_WORDS: &str =
+    "legal winner thank year wave sausage worth useful legal winner thank yellow";
+const CAROL_WORDS: &str =
+    "letter advice cage absurd amount doctor acoustic avoid letter advice cage above";
+
+struct PatternEntropy(u8);
+
+impl EntropySource for PatternEntropy {
+    fn fill(&mut self, destination: &mut [u8]) -> Result<(), EntropyError> {
+        destination.fill(self.0);
+        self.0 = self.0.wrapping_add(1);
+        Ok(())
+    }
+}
+
+struct LocalAccount {
+    _directory: TempDir,
+    app: Arc<HubApp>,
+    account_id: AccountId,
+    device: Arc<DeviceKeyBundle>,
+    authority: CurrentManifestAuthority,
+    card: hub_core::hub_card::HubCard,
+}
+
+/// Two apps whose accounts accepted each other, each with a profile.
+struct Friends {
+    alice: LocalAccount,
+    bob: LocalAccount,
+}
+
+/// Alice asks Bob, Bob accepts, and Alice takes Bob's acceptance; each set
+/// its profile first.
+async fn friends() -> Friends {
+    let alice = local_account(ALICE_WORDS, "s47a-alice", 11).await;
+    let bob = local_account(BOB_WORDS, "s47a-bob", 41).await;
+    set_name(&alice, "Alice", 1_100);
+    set_name(&bob, "Bob", 1_100);
+
+    let requested = alice
+        .app
+        .friend_authoring()
+        .request(
+            &*alice.device,
+            alice.authority.clone(),
+            &alice.card,
+            &bob.card,
+            FriendDisplayName::new("Alice".to_owned()).unwrap(),
+            None,
+            1_200,
+            &mut PatternEntropy(90),
+        )
+        .unwrap();
+    let request_authority =
+        finalized_authority(&requested.request.authority, &requested.authority_plan);
+    FriendRequestIngress::new_with_authority(
+        Arc::clone(&bob.app),
+        Arc::clone(&bob.device),
+        bob.authority.clone(),
+    )
+    .unwrap()
+    .receive_from_mailbox_with_finalized_authority(
+        FriendControlBody::Request(requested.request),
+        &request_authority,
+    )
+    .unwrap();
+
+    trust_peer_authority(&bob.app, bob.account_id, &alice.authority);
+    let accepted = bob
+        .app
+        .friend_authoring()
+        .accept(
+            &*bob.device,
+            bob.authority.clone(),
+            &bob.card,
+            alice.account_id,
+            requested.request_id,
+            1_500,
+            &mut PatternEntropy(110),
+        )
+        .unwrap();
+    bob.app.rebuild_account_view(bob.account_id).unwrap();
+
+    trust_peer_authority(&alice.app, alice.account_id, &bob.authority);
+    let decision = FriendControlBody::Decision(accepted.decision);
+    let decision_authority = finalized_authority(decision.authority(), &accepted.authority_plan);
+    FriendRequestIngress::new_with_authority(
+        Arc::clone(&alice.app),
+        Arc::clone(&alice.device),
+        alice.authority.clone(),
+    )
+    .unwrap()
+    .receive_from_mailbox_with_finalized_authority(decision, &decision_authority)
+    .unwrap();
+    alice.app.rebuild_account_view(alice.account_id).unwrap();
+
+    for (local, peer) in [(&alice, &bob), (&bob, &alice)] {
+        assert_eq!(
+            contact_state(local, peer.account_id),
+            Some(AccountContactState::Accepted)
+        );
+    }
+    Friends { alice, bob }
+}
+
+fn set_name(account: &LocalAccount, name: &str, at_ms: u64) {
+    account
+        .app
+        .profile_authoring()
+        .set_text(
+            &account.device,
+            ProfileTextUpdate {
+                display_name: ProfileDisplayName::new(name.to_owned()).unwrap(),
+                about: None,
+                status: None,
+            },
+            at_ms,
+        )
+        .unwrap();
+}
+
+/// Runs `from`'s publication pass at `now_ms`, and the deliveries it queued.
+fn publish(from: &LocalAccount, now_ms: u64) -> Vec<OutboxDelivery> {
+    from.app
+        .profile_publication()
+        .publish(&from.device, now_ms)
+        .unwrap()
+        .queued
+}
+
+/// Hands `delivery`, one of `from`'s, to `to`'s packet ingress as its
+/// mailbox copy arrives.
+fn deliver(from: &LocalAccount, to: &LocalAccount, delivery: &OutboxDelivery) {
+    let authority = from
+        .app
+        .prepare_packet_authority(&delivery.envelope, &from.device)
+        .unwrap();
+    let body = FriendPacketBody {
+        version: WireVersion::new(),
+        authority: authority.carrier,
+        packet: delivery.envelope.clone(),
+    };
+    let finalized = finalized_authority(&body.authority, &authority.page_plan);
+    FriendPacketIngress::new_with_authority(
+        Arc::clone(&to.app),
+        Arc::clone(&to.device),
+        to.authority.clone(),
+    )
+    .unwrap()
+    .receive_from_mailbox_with_finalized_authority(body, &finalized)
+    .unwrap();
+}
+
+/// The name `local`'s account projection shows for its contact `peer`.
+fn contact_name(local: &LocalAccount, peer: AccountId) -> Option<String> {
+    local
+        .app
+        .project_account(local.account_id, 9_000)
+        .unwrap()
+        .contacts
+        .into_iter()
+        .find(|contact| contact.account_id == peer)
+        .and_then(|contact| contact.profile)
+        .map(|profile| profile.display_name)
+}
+
+fn contact_state(local: &LocalAccount, peer: AccountId) -> Option<AccountContactState> {
+    local
+        .app
+        .project_account(local.account_id, 9_000)
+        .unwrap()
+        .contacts
+        .into_iter()
+        .find(|contact| contact.account_id == peer)
+        .map(|contact| contact.state)
+}
+
+/// Plan slice S47a: after the acceptance each side queues its card for the
+/// other, and each contact then shows the other's display name; a second
+/// pass queues nothing, the cards being on their way already.
+#[tokio::test]
+async fn accepted_friends_each_hold_the_other_s_display_name() {
+    let Friends { alice, bob } = friends().await;
+    assert_eq!(contact_name(&alice, bob.account_id), None);
+    assert_eq!(contact_name(&bob, alice.account_id), None);
+
+    let from_alice = publish(&alice, 2_000);
+    let from_bob = publish(&bob, 2_000);
+    assert_eq!(from_alice.len(), 1);
+    assert_eq!(from_bob.len(), 1);
+    assert_eq!(from_alice[0].envelope.to_account, bob.account_id);
+    assert_eq!(from_bob[0].envelope.to_account, alice.account_id);
+    deliver(&alice, &bob, &from_alice[0]);
+    deliver(&bob, &alice, &from_bob[0]);
+
+    assert_eq!(
+        contact_name(&bob, alice.account_id).as_deref(),
+        Some("Alice")
+    );
+    assert_eq!(contact_name(&alice, bob.account_id).as_deref(), Some("Bob"));
+    assert!(publish(&alice, 2_100).is_empty());
+    assert!(publish(&bob, 2_100).is_empty());
+
+    // A repeated card changes nothing.
+    deliver(&alice, &bob, &from_alice[0]);
+    assert_eq!(
+        contact_name(&bob, alice.account_id).as_deref(),
+        Some("Alice")
+    );
+}
+
+/// Plan slice S47a: a new profile revision is queued again and replaces the
+/// name the friend shows.
+#[tokio::test]
+async fn a_profile_change_reaches_the_friend() {
+    let Friends { alice, bob } = friends().await;
+    let first = publish(&alice, 2_000);
+    deliver(&alice, &bob, &first[0]);
+
+    set_name(&alice, "Alice Liddell", 3_000);
+    let renamed = publish(&alice, 3_100);
+    assert_eq!(renamed.len(), 1);
+    deliver(&alice, &bob, &renamed[0]);
+    assert_eq!(
+        contact_name(&bob, alice.account_id).as_deref(),
+        Some("Alice Liddell")
+    );
+
+    // The older card, arriving again, does not bring the old name back.
+    deliver(&alice, &bob, &first[0]);
+    assert_eq!(
+        contact_name(&bob, alice.account_id).as_deref(),
+        Some("Alice Liddell")
+    );
+}
+
+/// Plan slice S47a: a blocked contact is sent no card of a new profile, its
+/// own card is no longer shown, and its publication row is forgotten.
+#[tokio::test]
+async fn a_blocked_contact_receives_no_more_cards() {
+    let Friends { alice, bob } = friends().await;
+    let from_alice = publish(&alice, 2_000);
+    let from_bob = publish(&bob, 2_000);
+    deliver(&alice, &bob, &from_alice[0]);
+    deliver(&bob, &alice, &from_bob[0]);
+    assert!(
+        bob.app
+            .store()
+            .profile_card_publications()
+            .unwrap()
+            .contains_key(&alice.account_id)
+    );
+
+    bob.app
+        .friend_private_decisions()
+        .block(&bob.device, alice.account_id, 3_000)
+        .unwrap();
+    set_name(&bob, "Robert", 3_100);
+    let report = bob
+        .app
+        .profile_publication()
+        .publish(&bob.device, 3_200)
+        .unwrap();
+    assert!(report.queued.is_empty(), "a card went to a blocked contact");
+    assert_eq!(report.forgotten, 1);
+    assert!(
+        bob.app
+            .store()
+            .profile_card_publications()
+            .unwrap()
+            .is_empty()
+    );
+    assert!(
+        bob.app
+            .store()
+            .profile_cache()
+            .get(bob.account_id, alice.account_id)
+            .unwrap()
+            .is_none(),
+        "the blocked contact's card is still cached"
+    );
+}
+
+/// Plan slice S47: a Space session's handshake stores the peer's governance,
+/// which leaves the stored account view stale; the account projection still
+/// shows the account's own profile and its accepted contacts, rebuilding the
+/// view instead of projecting nothing.
+#[tokio::test]
+async fn a_space_peer_s_stored_governance_leaves_the_account_projection_whole() {
+    let Friends { alice, bob } = friends().await;
+    let from_bob = publish(&bob, 2_000);
+    deliver(&bob, &alice, &from_bob[0]);
+    assert_eq!(contact_name(&alice, bob.account_id).as_deref(), Some("Bob"));
+
+    // What `ScopedRoomUseCases::persist_peer_account_authority` writes for a
+    // Space peer that is no contact.
+    let carol = local_account(CAROL_WORDS, "s47-carol", 71).await;
+    trust_peer_authority(&alice.app, alice.account_id, &carol.authority);
+    assert!(
+        alice
+            .app
+            .store()
+            .account_views()
+            .load_current_checkpoint(alice.account_id)
+            .unwrap()
+            .is_none(),
+        "the stored view stays current, so this test proves nothing"
+    );
+
+    let projection = alice.app.project_account(alice.account_id, 9_000).unwrap();
+    assert_eq!(
+        projection
+            .profile
+            .map(|profile| profile.display_name)
+            .as_deref(),
+        Some("Alice")
+    );
+    let bob_contact = projection
+        .contacts
+        .into_iter()
+        .find(|contact| contact.account_id == bob.account_id)
+        .expect("the accepted contact is still listed");
+    assert_eq!(bob_contact.state, AccountContactState::Accepted);
+    assert_eq!(
+        bob_contact
+            .profile
+            .map(|profile| profile.display_name)
+            .as_deref(),
+        Some("Bob")
+    );
+}
+
+/// Plan slice S47: readers racing for a view a Space peer's stored
+/// governance left stale share one rebuild, and every one of them sees the
+/// account's own profile.
+#[tokio::test]
+async fn concurrent_readers_of_a_stale_view_share_one_rebuild() {
+    let Friends { alice, .. } = friends().await;
+    let carol = local_account(CAROL_WORDS, "s47-carol-readers", 73).await;
+    trust_peer_authority(&alice.app, alice.account_id, &carol.authority);
+    let before = alice.app.account_view_refreshes_for_test();
+
+    std::thread::scope(|scope| {
+        let readers: Vec<_> = (0..8)
+            .map(|_| {
+                scope.spawn(|| {
+                    alice
+                        .app
+                        .current_account_view(alice.account_id)
+                        .unwrap()
+                        .snapshot
+                        .id_body
+                        .profile
+                        .map(|profile| profile.display_name.as_str().to_owned())
+                })
+            })
+            .collect();
+        for reader in readers {
+            assert_eq!(reader.join().unwrap().as_deref(), Some("Alice"));
+        }
+    });
+    assert_eq!(
+        alice.app.account_view_refreshes_for_test() - before,
+        1,
+        "every stale reader rebuilt the view on its own"
+    );
+}
+
+fn finalized_authority(
+    carrier: &hub_core::sender_authority::ArtifactAuthorityCarrier,
+    plan: &hub_core::sender_authority::ArtifactAuthorityPagePlan,
+) -> hub_core::sender_authority::FinalizedArtifactAuthorityEvidence {
+    let mut sequence =
+        hub_core::sender_authority::ArtifactAuthorityPageSequence::new(carrier).unwrap();
+    plan.for_each_page(|page| sequence.accept_page(page).unwrap())
+        .unwrap();
+    sequence.accept_eof().unwrap();
+    sequence.finalize().unwrap()
+}
+
+fn trust_peer_authority(
+    app: &HubApp,
+    local_account: AccountId,
+    peer_authority: &CurrentManifestAuthority,
+) {
+    app.store()
+        .peer_governance()
+        .merge_verified_closure(
+            local_account,
+            peer_authority.manifest().id_body.account_id,
+            peer_authority.operations(),
+        )
+        .unwrap();
+    let mut catalog = hub_viewbase::ManifestCatalog::new();
+    catalog
+        .validate_and_insert(peer_authority.manifest(), peer_authority.operations())
+        .unwrap();
+    app.persist_validated_manifest(&catalog, peer_authority.manifest().manifest_id)
+        .unwrap();
+}
+
+async fn local_account(words: &str, password_text: &str, marker: u8) -> LocalAccount {
+    let fixture = AccountFixture::new(words, marker);
+    let temp = tempfile::tempdir().unwrap();
+    let app = Arc::new(HubApp::open(Some(temp.path())).unwrap());
+    install_initial_account(&app, &fixture, words, password_text, marker);
+    let account_id = fixture.root.account_id();
+    let device = Arc::new(fixture.device);
+    let authority = app.current_manifest_authority(account_id).unwrap();
+    let card = hub_card(account_id, &device, &authority, marker);
+    app.install_local_hub_card(&card, 1_000).unwrap();
+    LocalAccount {
+        _directory: temp,
+        app,
+        account_id,
+        device,
+        authority,
+        card,
+    }
+}
+
+fn hub_card(
+    account_id: AccountId,
+    device: &DeviceKeyBundle,
+    authority: &CurrentManifestAuthority,
+    marker: u8,
+) -> hub_core::hub_card::HubCard {
+    let proof = ManifestProofBytes::new(
+        encode_canonical_body(&hub_core::manifest::ManifestGovernanceProof {
+            version: WireVersion::new(),
+            manifest: authority.manifest().clone(),
+            governance_operations: hub_core::manifest::GovernanceProofOperations::new(
+                authority.operations().to_vec(),
+            )
+            .unwrap(),
+            checkpoint: None,
+        })
+        .unwrap(),
+    )
+    .unwrap();
+    let endpoint_secret = IrohEndpointSecret::from_bytes([marker.wrapping_add(7); 32]);
+    let endpoint_id = IrohEndpointId::from_bytes(
+        *hub_net::IrohSecretKey::from_bytes(&endpoint_secret.to_bytes())
+            .public()
+            .as_bytes(),
+    );
+    device
+        .sign_hub_card(HubCardUnsigned {
+            version: WireVersion::new(),
+            account_id,
+            rotation_epoch: 1,
+            signer_device_id: device.device_id(),
+            signer_device_generation: device.generation(),
+            signer_public_key: device.signing_key().public_key(),
+            iroh_endpoint_id: authority.manifest().id_body.active_devices.as_slice()[0]
+                .iroh_endpoint_id,
+            route: None,
+            manifest_id: authority.manifest().manifest_id,
+            manifest_generation: authority.manifest().id_body.generation,
+            inline_manifest_proof: Some(proof),
+            mailbox_service_endpoint_id: endpoint_id,
+            mailbox_service_direct_addresses: DirectAddresses::new(Vec::new()).unwrap(),
+            mailbox_service_relay_urls: RelayUrls::new(Vec::new()).unwrap(),
+            mailbox_inbox_id: MailboxInboxId::from_bytes([marker; 32]),
+            friend_submission_secret: FriendSubmissionSecret::from_bytes([marker; 16]),
+        })
+        .unwrap()
+}
+
+struct AccountFixture {
+    root: RootSigningKey,
+    device: DeviceKeyBundle,
+    authorization: hub_core::governance::RootGovernanceEnvelope,
+    endpoint_secret: IrohEndpointSecret,
+}
+
+impl AccountFixture {
+    fn new(words: &str, marker: u8) -> Self {
+        let root = AccountMnemonic::import(words)
+            .unwrap()
+            .derive_root_signing_key()
+            .unwrap();
+        let device = DeviceKeyBundle::generate(1, &mut PatternEntropy(marker)).unwrap();
+        let endpoint_secret = IrohEndpointSecret::from_bytes([marker.wrapping_add(9); 32]);
+        let endpoint_id = IrohEndpointId::from_bytes(
+            *hub_net::IrohSecretKey::from_bytes(&endpoint_secret.to_bytes())
+                .public()
+                .as_bytes(),
+        );
+        let authorization = root
+            .authorize_device(
+                &device,
+                endpoint_id,
+                MailboxInboxId::from_bytes([marker; 32]),
+                GovernanceRefs::new(Vec::new()).unwrap(),
+                0,
+            )
+            .unwrap();
+        Self {
+            root,
+            device,
+            authorization,
+            endpoint_secret,
+        }
+    }
+}
+
+fn install_initial_account(
+    app: &HubApp,
+    account: &AccountFixture,
+    words: &str,
+    password_text: &str,
+    marker: u8,
+) {
+    let mnemonic = AccountMnemonic::import(words).unwrap();
+    let password = VaultPassword::new(password_text);
+    let root_vault =
+        VaultRecord::seal_root_password(&mnemonic, &password, &mut PatternEntropy(marker + 1))
+            .unwrap();
+    let device_vault = VaultRecord::seal_device_password(
+        account.root.account_id(),
+        &account.device,
+        &account.endpoint_secret,
+        &password,
+        &mut PatternEntropy(marker + 2),
+    )
+    .unwrap();
+    app.store()
+        .install_initial_identity(
+            &InitialIdentity::new(root_vault, device_vault, account.authorization.clone()).unwrap(),
+        )
+        .unwrap();
+    let governance = validate_complete_governance(
+        account.root.account_id(),
+        std::slice::from_ref(&account.authorization),
+    )
+    .unwrap();
+    let manifest = governance.authority_snapshot().unwrap().manifest().clone();
+    let mut catalog = hub_viewbase::ManifestCatalog::new();
+    catalog
+        .validate_and_insert(&manifest, std::slice::from_ref(&account.authorization))
+        .unwrap();
+    app.persist_validated_manifest(&catalog, manifest.manifest_id)
+        .unwrap();
+    app.rebuild_account_view(account.root.account_id()).unwrap();
+}

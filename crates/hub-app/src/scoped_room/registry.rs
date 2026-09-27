@@ -335,6 +335,9 @@ pub(crate) struct ScopedRoomRuntime {
     /// Plan slice S45b (ADR 0055 owner decisions 82 and 83): who is typing
     /// in which text channel, in memory only; see [`Self::typing`].
     typing: super::typing::ScopedTyping,
+    /// Plan slice S47b (ADR 0039): the Spaces this app asked for member
+    /// profile cards in; see [`Self::member_profiles`].
+    member_profiles: super::member_profiles::ScopedMemberProfiles,
     /// ADR 0055 plan slice S37e: see [`Self::authority_changes`].
     authority_changes: ScopedAuthorityChanges,
     /// ADR 0055 plan slices S37c and S37d: see [`Self::membership_changes`].
@@ -686,6 +689,12 @@ impl ScopedRoomRuntime {
     /// Plan slice S45b: this app's typing book (`super::typing`).
     pub(super) const fn typing(&self) -> &super::typing::ScopedTyping {
         &self.typing
+    }
+
+    /// Plan slice S47b: this app's member profile exchange
+    /// (`super::member_profiles`).
+    pub(super) const fn member_profiles(&self) -> &super::member_profiles::ScopedMemberProfiles {
+        &self.member_profiles
     }
 
     /// ADR 0055 plan slice S37e: the authority-change broadcast the sweep

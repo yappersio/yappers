@@ -8,11 +8,11 @@ use hub_core::{
     profile_card::{ProfileCard, ProfileCardUnsigned},
     wire::{ContactState, WireVersion},
 };
-use hub_crypto::verify_profile_card;
+use hub_crypto::{DeviceKeyBundle, verify_profile_card};
 use hub_store::{LocalIdentity, ProfileCachePutOutcome, ProfileCacheSnapshot};
 use hub_viewbase::{ManifestCatalog, ValidatedManifest};
 
-use crate::{HubApp, LocalDeviceNode, rebuild::load_governance};
+use crate::{HubApp, rebuild::load_governance};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct AuthoredProfileCard {
@@ -41,21 +41,25 @@ impl<'app> ProfileSearchUseCases<'app> {
         Self { app }
     }
 
+    /// Signs the local account's current profile as `device`, the local
+    /// device, and caches the card as the account's own; plan slice S47a's
+    /// profile publication sends it to every accepted contact.
     pub fn author_local_profile_card(
         &self,
-        node: &LocalDeviceNode,
+        device: &DeviceKeyBundle,
         now_ms: u64,
     ) -> Result<AuthoredProfileCard, ProfileSearchError> {
-        let identity = require_local_identity(self.app, node.identity().account_id())?;
-        if node.identity() != identity {
-            return Err(ProfileSearchError::LocalIdentityMismatch);
-        }
-        let checkpoint = self
+        let identity = self
             .app
             .store()
-            .account_views()
-            .load_current_checkpoint(identity.account_id())?
-            .ok_or(ProfileSearchError::AccountViewUnavailable)?;
+            .local_identity()?
+            .ok_or(ProfileSearchError::LocalIdentityUnavailable)?;
+        if identity.device_id() != device.device_id()
+            || identity.device_generation() != device.generation()
+        {
+            return Err(ProfileSearchError::LocalIdentityMismatch);
+        }
+        let checkpoint = self.app.current_account_view(identity.account_id())?;
         let profile = checkpoint
             .snapshot
             .id_body
@@ -69,7 +73,7 @@ impl<'app> ProfileSearchUseCases<'app> {
             manifest_generation: manifest.id_body.generation,
             signer_device_id: identity.device_id(),
             signer_device_generation: identity.device_generation(),
-            signer_public_key: node.signing_device().signing_key().public_key(),
+            signer_public_key: device.signing_key().public_key(),
             profile_revision: profile.revision,
             display_name: profile.display_name,
             about: profile.about,
@@ -77,7 +81,7 @@ impl<'app> ProfileSearchUseCases<'app> {
             small_avatar: profile.small_avatar,
             issued_at_ms: now_ms,
         };
-        let card = node.signing_device().sign_profile_card(unsigned)?;
+        let card = device.sign_profile_card(unsigned)?;
         let validated = validate_local_manifest(self.app, &manifest)?;
         let verified = verify_profile_card(&card, validated.manifest())?;
         let cache_outcome = self.app.store().profile_cache().put(
@@ -153,23 +157,17 @@ fn current_visible_profile_accounts(
     app: &HubApp,
     local_account: AccountId,
 ) -> Result<BTreeSet<AccountId>, ProfileSearchError> {
-    let checkpoint = app
-        .store()
-        .account_views()
-        .load_current_checkpoint(local_account)?;
-    Ok(match checkpoint {
-        Some(checkpoint) => visible_profile_accounts(
-            local_account,
-            checkpoint
-                .snapshot
-                .id_body
-                .contacts
-                .as_slice()
-                .iter()
-                .map(|contact| (contact.peer_account, contact.state)),
-        ),
-        None => BTreeSet::from([local_account]),
-    })
+    let checkpoint = app.current_account_view(local_account)?;
+    Ok(visible_profile_accounts(
+        local_account,
+        checkpoint
+            .snapshot
+            .id_body
+            .contacts
+            .as_slice()
+            .iter()
+            .map(|contact| (contact.peer_account, contact.state)),
+    ))
 }
 
 fn visible_profile_accounts(
@@ -190,11 +188,7 @@ fn require_accepted_contact(
     local_account: AccountId,
     peer_account: AccountId,
 ) -> Result<(), ProfileSearchError> {
-    let checkpoint = app
-        .store()
-        .account_views()
-        .load_current_checkpoint(local_account)?
-        .ok_or(ProfileSearchError::AccountViewUnavailable)?;
+    let checkpoint = app.current_account_view(local_account)?;
     let accepted = checkpoint
         .snapshot
         .id_body
@@ -277,7 +271,7 @@ pub enum ProfileSearchError {
     #[error(transparent)]
     Store(#[from] hub_store::StoreError),
     #[error(transparent)]
-    AccountView(#[from] hub_store::AccountViewCheckpointStoreError),
+    AccountView(#[from] crate::RebuildAccountViewError),
     #[error(transparent)]
     Rebuild(#[from] crate::AccountRebuildError),
     #[error(transparent)]
@@ -294,8 +288,6 @@ pub enum ProfileSearchError {
     LocalIdentityUnavailable,
     #[error("local identity does not match the requested account/device")]
     LocalIdentityMismatch,
-    #[error("current account view is unavailable")]
-    AccountViewUnavailable,
     #[error("current account profile is unavailable")]
     ProfileUnavailable,
     #[error("peer profile ingestion requires a different account")]

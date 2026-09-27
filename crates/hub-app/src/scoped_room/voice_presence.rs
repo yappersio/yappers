@@ -917,6 +917,8 @@ impl ScopedVoicePresence {
                     .map_or(unsigned.flags, LocalJoin::flags);
                 ScopedVoiceParticipant {
                     account_id: unsigned.account_id,
+                    // Named by the projection, which reads the Space's cards.
+                    display_name: None,
                     device_id: unsigned.device_id,
                     muted: flags.contains(VoiceStateFlags::SELF_MUTED),
                     deafened: flags.contains(VoiceStateFlags::SELF_DEAFENED),

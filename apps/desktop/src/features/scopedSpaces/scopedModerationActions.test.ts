@@ -56,6 +56,7 @@ const OWNER = {
   accountId: "d".repeat(64),
   isOwner: true,
   isLocal: true,
+  displayName: null,
   membershipOperationId: "e".repeat(64),
   isAdmin: false,
   roleIds: [],

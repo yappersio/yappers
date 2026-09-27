@@ -170,7 +170,10 @@ use hub_room::{
 };
 use hub_store::{RoomScopedRoomOrigin, Store};
 
-use super::{ScopedRoomError, ScopedRoomUseCases, authoring, delivery::ScopedDeliveryWatermarks};
+use super::{
+    ScopedRoomError, ScopedRoomUseCases, authoring, delivery::ScopedDeliveryWatermarks,
+    member_profiles,
+};
 
 /// Bounds one [`ScopedRoomUseCases::messages`] page. A request naming a
 /// larger `limit` is silently clamped down to this, never rejected.
@@ -282,15 +285,20 @@ pub struct ScopedSpaceAvatarSummary {
 /// which already folds it for the S3 reducer's own use; included here
 /// because it is cheap (a map lookup on state this method already folds)
 /// and genuinely useful to a caller (for example, to resolve "when/how did
-/// this member join"). No join timestamp or display metadata exists on the
-/// data model; roles do since ADR 0055 plan slice S33b (owner decision 30),
-/// read from the same fold.
+/// this member join"). No join timestamp exists on the data model; roles do
+/// since ADR 0055 plan slice S33b (owner decision 30), read from the same
+/// fold.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ScopedSpaceMember {
     pub account_id: AccountId,
     pub is_owner: bool,
     /// Whether `account_id` is the local account viewing this list.
     pub is_local: bool,
+    /// The member's display name (plan slice S47b, ADR 0039): the local
+    /// account's from its own profile, another member's from the redacted
+    /// card it signed for this Space; `None` until this device holds one. A
+    /// message author is named by its entry in this list.
+    pub display_name: Option<String>,
     pub membership_operation_id: RoomOperationId,
     /// Whether `account_id` is a system Admin: every assignable permission.
     /// The owner is a class of its own, never an Admin.
@@ -409,9 +417,12 @@ pub struct ScopedChannelSummary {
 /// part as far as this device knows -- the creation time of the first state
 /// of its participation this device held, which is the participation's start
 /// whenever this device heard of it from its first state on.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ScopedVoiceParticipant {
     pub account_id: AccountId,
+    /// The participant's display name, as [`ScopedSpaceMember::display_name`]
+    /// has it (plan slice S47b).
+    pub display_name: Option<String>,
     pub device_id: DeviceId,
     pub muted: bool,
     pub deafened: bool,
@@ -1215,11 +1226,19 @@ impl ScopedRoomUseCases {
             .into());
         }
         super::channel_settings::require_live_channel(&state, channel_id)?;
+        let names =
+            member_profiles::member_display_names(&self.app, room_id, &state, local_account_id);
         Ok(self
             .app
             .scoped_room_runtime
             .voice_presence()
-            .participants(room_id, channel_id))
+            .participants(room_id, channel_id)
+            .into_iter()
+            .map(|participant| ScopedVoiceParticipant {
+                display_name: names.get(&participant.account_id).cloned(),
+                ..participant
+            })
+            .collect())
     }
 
     /// `room_id`'s current Space members (ADR 0055 plan slice S7a): the
@@ -1250,12 +1269,15 @@ impl ScopedRoomUseCases {
             .into());
         }
         let owner_account_id = state.owner_account_id();
+        let names =
+            member_profiles::member_display_names(&self.app, room_id, &state, local_account_id);
         Ok(state
             .members()
             .map(|(account_id, membership_operation_id)| ScopedSpaceMember {
                 account_id,
                 is_owner: owner_account_id == Some(account_id),
                 is_local: account_id == local_account_id,
+                display_name: names.get(&account_id).cloned(),
                 membership_operation_id,
                 is_admin: state.is_admin(account_id),
                 role_ids: state.member_roles(account_id).into_iter().collect(),

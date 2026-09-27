@@ -37,6 +37,12 @@
 //! signal ([`crate::typing_signal`]) per frame. A decoded frame proves that
 //! its states or signal are well formed and belong to the topic, never that
 //! they are signed, current or from a member who may send them.
+//!
+//! Plan slice S47b (ADR 0039) adds member display names on a Space's
+//! governance topic: a frame of device-signed redacted member profile cards
+//! ([`crate::room_member_profile_card`]) and a request for the cards a peer
+//! holds. A decoded frame proves that its cards are well formed and belong
+//! to the topic, never that they are signed or from a member.
 
 use std::fmt;
 
@@ -64,16 +70,17 @@ use crate::{
         ROOM_SCOPED_SESSION_AUTHORITY_PAGE_ENVELOPES, ROOM_SCOPED_SESSION_CONTROL_TTL_MS,
         ROOM_SCOPED_SESSION_FRAME_BYTES, ROOM_SCOPED_SESSION_GOSSIP_ANNOUNCEMENTS,
         ROOM_SCOPED_SESSION_GOSSIP_MAX_ROUND, ROOM_SCOPED_SESSION_HEADS_PER_PAGE,
-        ROOM_SCOPED_SESSION_HELLO_BYTES, ROOM_SCOPED_SESSION_OBJECT_CIPHERTEXT_BYTES,
-        ROOM_SCOPED_SESSION_OBJECT_FETCH_IDS, ROOM_SCOPED_SESSION_OBJECTS_PER_BATCH,
-        ROOM_SCOPED_SESSION_OPS_PUSH_OPERATIONS, ROOM_SCOPED_SESSION_PRESENCE_STATES,
-        ROOM_SCOPED_SESSION_PROOF_BYTES, ROOM_SCOPED_SESSION_REQUESTED_SCOPES,
-        ROOM_SCOPED_SESSION_TRANSCRIPT_BYTES, ROOM_SCOPED_SESSION_VOICE_STATES,
-        ROOM_SCOPED_SESSION_WANT_OPERATIONS,
+        ROOM_SCOPED_SESSION_HELLO_BYTES, ROOM_SCOPED_SESSION_MEMBER_PROFILE_CARDS,
+        ROOM_SCOPED_SESSION_OBJECT_CIPHERTEXT_BYTES, ROOM_SCOPED_SESSION_OBJECT_FETCH_IDS,
+        ROOM_SCOPED_SESSION_OBJECTS_PER_BATCH, ROOM_SCOPED_SESSION_OPS_PUSH_OPERATIONS,
+        ROOM_SCOPED_SESSION_PRESENCE_STATES, ROOM_SCOPED_SESSION_PROOF_BYTES,
+        ROOM_SCOPED_SESSION_REQUESTED_SCOPES, ROOM_SCOPED_SESSION_TRANSCRIPT_BYTES,
+        ROOM_SCOPED_SESSION_VOICE_STATES, ROOM_SCOPED_SESSION_WANT_OPERATIONS,
     },
     manifest_authority::ManifestAuthorityCommitment,
     message::MessageType,
     presence_state::SignedPresenceState,
+    room_member_profile_card::RoomMemberProfileCard,
     room_scope::{RoomScopeGenerationIdBody, RoomScopeIdBody, RoomScopeKind, derive_room_scope_id},
     room_scoped_operation::SignedRoomScopedOperation,
     room_scoped_support_fetch::{
@@ -535,6 +542,36 @@ fn validate_presence_states(
     Ok(())
 }
 
+/// Plan slice S47b: every member profile card must be well formed and belong
+/// to `topic`, its Space's governance topic, and the cards run strictly
+/// ascending by account, so a frame carries at most one card per member.
+fn validate_member_profile_cards(
+    topic: &RoomScopeId,
+    cards: &[RoomMemberProfileCard],
+) -> Result<(), RoomScopedSessionShapeError> {
+    if cards.is_empty() {
+        return Err(RoomScopedSessionShapeError::EmptyMemberProfileCards);
+    }
+    for card in cards {
+        card.validate_shape()
+            .map_err(|_| RoomScopedSessionShapeError::InvalidMemberProfileCard)?;
+        let card_topic = card
+            .unsigned
+            .topic()
+            .map_err(|_| RoomScopedSessionShapeError::InvalidMemberProfileCard)?;
+        if card_topic != *topic {
+            return Err(RoomScopedSessionShapeError::MemberProfileCardTopicMismatch);
+        }
+    }
+    if cards
+        .windows(2)
+        .any(|pair| pair[0].unsigned.account_id >= pair[1].unsigned.account_id)
+    {
+        return Err(RoomScopedSessionShapeError::InvalidMemberProfileCardOrder);
+    }
+    Ok(())
+}
+
 /// The typing signal must be well formed and belong to `topic`, its
 /// channel's topic.
 fn validate_typing_signal(
@@ -973,6 +1010,10 @@ pub type RoomScopedVoiceStates = BoundedVec<SignedVoiceState, ROOM_SCOPED_SESSIO
 /// [`RoomScopedFrameKind::PresenceState`] carries.
 pub type RoomScopedPresenceStates =
     BoundedVec<SignedPresenceState, ROOM_SCOPED_SESSION_PRESENCE_STATES>;
+/// Plan slice S47b: the member profile cards one
+/// [`RoomScopedFrameKind::MemberProfiles`] carries.
+pub type RoomScopedMemberProfileCards =
+    BoundedVec<RoomMemberProfileCard, ROOM_SCOPED_SESSION_MEMBER_PROFILE_CARDS>;
 
 /// ADR 0055 plan slice M11b: what a [`RoomScopedFrameKind::HeadsDigest`]
 /// carries; see [`derive_room_scoped_heads_digest`] for what it covers.
@@ -1273,6 +1314,20 @@ pub enum RoomScopedFrameKind {
     /// link. It carries nothing: the session goes on as an ordinary member
     /// session, and the responder's heads follow it.
     JoinAlreadyMember,
+    /// Plan slice S47b (ADR 0039): 1 to 8 device-signed redacted member
+    /// profile cards on a Space's governance topic, strictly ascending by
+    /// account. A device sends it only to peers that read the Space topic and
+    /// forwards a card only after verifying and admitting it; nothing here
+    /// shows either.
+    MemberProfiles {
+        topic: RoomScopeId,
+        cards: RoomScopedMemberProfileCards,
+    },
+    /// Asks the receiver for the member profile cards it holds for the Space
+    /// `topic` names, as a device missing some of them does.
+    MemberProfilesRequest {
+        topic: RoomScopeId,
+    },
 }
 
 impl RoomScopedFrameKind {
@@ -1533,6 +1588,11 @@ impl RoomScopedFrameKind {
                 validate_typing_signal(topic, signal)
             }
             Self::JoinAlreadyMember => Ok(()),
+            Self::MemberProfiles { topic, cards } => {
+                validate_gossip_topic(topic)?;
+                validate_member_profile_cards(topic, cards.as_slice())
+            }
+            Self::MemberProfilesRequest { topic } => validate_gossip_topic(topic),
         }
     }
 }
@@ -1796,6 +1856,20 @@ impl Serialize for RoomScopedFrameKind {
             Self::JoinAlreadyMember => {
                 tuple.serialize_element(&30_u16)?;
                 tuple.serialize_element(&())?;
+                tuple.serialize_element(&())?;
+                tuple.serialize_element(&())?;
+                tuple.serialize_element(&())?;
+            }
+            Self::MemberProfiles { topic, cards } => {
+                tuple.serialize_element(&31_u16)?;
+                tuple.serialize_element(topic)?;
+                tuple.serialize_element(cards)?;
+                tuple.serialize_element(&())?;
+                tuple.serialize_element(&())?;
+            }
+            Self::MemberProfilesRequest { topic } => {
+                tuple.serialize_element(&32_u16)?;
+                tuple.serialize_element(topic)?;
                 tuple.serialize_element(&())?;
                 tuple.serialize_element(&())?;
                 tuple.serialize_element(&())?;
@@ -2311,6 +2385,32 @@ impl<'de> Deserialize<'de> for RoomScopedFrameKind {
                         }
                         RoomScopedFrameKind::JoinAlreadyMember
                     }
+                    31 => {
+                        let topic = sequence
+                            .next_element()?
+                            .ok_or_else(|| de::Error::invalid_length(1, &self))?;
+                        let cards = sequence
+                            .next_element()?
+                            .ok_or_else(|| de::Error::invalid_length(2, &self))?;
+                        sequence
+                            .next_element::<()>()?
+                            .ok_or_else(|| de::Error::invalid_length(3, &self))?;
+                        sequence
+                            .next_element::<()>()?
+                            .ok_or_else(|| de::Error::invalid_length(4, &self))?;
+                        RoomScopedFrameKind::MemberProfiles { topic, cards }
+                    }
+                    32 => {
+                        let topic = sequence
+                            .next_element()?
+                            .ok_or_else(|| de::Error::invalid_length(1, &self))?;
+                        for index in 2..=4 {
+                            sequence
+                                .next_element::<()>()?
+                                .ok_or_else(|| de::Error::invalid_length(index, &self))?;
+                        }
+                        RoomScopedFrameKind::MemberProfilesRequest { topic }
+                    }
                     _ => return Err(de::Error::custom("unknown room scoped frame tag")),
                 };
                 Ok(value)
@@ -2527,6 +2627,14 @@ pub enum RoomScopedSessionShapeError {
     TypingSignalTopicMismatch,
     #[error("room scoped ops-admitted scope must be a valid writer lane")]
     InvalidOpsAdmittedScope,
+    #[error("room scoped member profiles frame must carry at least one card")]
+    EmptyMemberProfileCards,
+    #[error("room scoped member profile card is malformed")]
+    InvalidMemberProfileCard,
+    #[error("room scoped member profile card does not belong to the frame's topic")]
+    MemberProfileCardTopicMismatch,
+    #[error("room scoped member profile cards must be strictly ascending by account")]
+    InvalidMemberProfileCardOrder,
     #[error(transparent)]
     SupportFetch(#[from] RoomScopedSupportFetchError),
 }

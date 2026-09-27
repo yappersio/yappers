@@ -289,6 +289,7 @@ describe("scopedSpaceMembers", () => {
     accountId: MEMBER_ACCOUNT_ID,
     isOwner: true,
     isLocal: true,
+    displayName: null,
     membershipOperationId: MEMBERSHIP_OPERATION_ID,
     isAdmin: false,
     roleIds: [],
@@ -303,6 +304,12 @@ describe("scopedSpaceMembers", () => {
     expect(response).toEqual({ members: [member] });
   });
 
+  it("returns a member's display name", async () => {
+    const named = { ...member, displayName: "Ada" };
+    vi.mocked(invoke).mockResolvedValue({ members: [named] });
+    await expect(scopedSpaceMembers(SPACE_ID)).resolves.toEqual({ members: [named] });
+  });
+
   it("returns an Admin's flag and every role a member holds", async () => {
     const admin = { ...member, isOwner: false, isLocal: false, isAdmin: true, roleIds: [ROLE_ID] };
     vi.mocked(invoke).mockResolvedValue({ members: [admin] });
@@ -311,6 +318,8 @@ describe("scopedSpaceMembers", () => {
 
   it.each([
     ["extra member key", { members: [{ ...member, extra: true }] }],
+    ["undefined displayName", { members: [{ ...member, displayName: undefined }] }],
+    ["non-string displayName", { members: [{ ...member, displayName: 1 }] }],
     ["bad membershipOperationId", { members: [{ ...member, membershipOperationId: "short" }] }],
     ["non-boolean isOwner", { members: [{ ...member, isOwner: 1 }] }],
     ["non-boolean isAdmin", { members: [{ ...member, isAdmin: null }] }],

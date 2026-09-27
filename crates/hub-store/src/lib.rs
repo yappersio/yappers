@@ -95,6 +95,10 @@ pub use room_scoped_mailbox_intake::{
     MAX_ROOM_SCOPED_MAILBOX_INTAKE, MAX_ROOM_SCOPED_MAILBOX_INTAKE_PER_ROOM,
     RoomScopedMailboxIntake, RoomScopedMailboxIntakeError,
 };
+mod room_scoped_member_profile;
+pub use room_scoped_member_profile::{
+    MAX_ROOM_SCOPED_MEMBER_PROFILES, RoomScopedMemberProfileError, RoomScopedMemberProfilePut,
+};
 mod room_scoped_reaction_cache;
 pub use room_scoped_reaction_cache::{
     MAX_ROOM_SCOPED_REACTION_CACHE, MAX_ROOM_SCOPED_REACTIONS_PER_PUT,
@@ -133,6 +137,7 @@ pub use room_support_staging::{
 mod physical_blobs;
 mod pins;
 mod profile_cache;
+mod profile_card_publication;
 mod relationship;
 mod repository_usage;
 mod room_account_authority_stamp;
@@ -300,6 +305,9 @@ pub use profile_cache::{
     MAX_PROFILE_CACHE_ENTRIES_PER_ACCOUNT, MAX_PROFILE_CACHE_ENTRIES_TOTAL,
     MAX_PROFILE_SEARCH_RESULTS, ProfileCachePutOutcome, ProfileCacheRepository,
     ProfileCacheSnapshot, ProfileCacheStoreError,
+};
+pub use profile_card_publication::{
+    MAX_PROFILE_CARD_PUBLICATIONS, ProfileCardPublication, ProfileCardPublicationError,
 };
 pub use relationship::{
     AuthoredRelationshipPublication, MAX_LANE_QUARANTINE_PER_ACCOUNT,

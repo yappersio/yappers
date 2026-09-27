@@ -38,6 +38,7 @@ function member(overrides: Partial<ScopedSpaceMember> = {}): ScopedSpaceMember {
     accountId: "d".repeat(64),
     isOwner: false,
     isLocal: false,
+    displayName: null,
     membershipOperationId: "e".repeat(64),
     isAdmin: false,
     roleIds: [],

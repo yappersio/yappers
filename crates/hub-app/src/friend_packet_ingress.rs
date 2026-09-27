@@ -12,6 +12,7 @@ use hub_core::{
     content::ContentOffer,
     friend::{FriendPacketBody, ReceiptBody},
     manifest::{DeviceManifest, ManifestProofBytes},
+    profile_card::ProfileCard,
     receipt::ReceiptUnsigned,
     sender_authority::FinalizedArtifactAuthorityEvidence,
     wire::{ReceiptStatus, WireVersion},
@@ -27,7 +28,7 @@ use hub_net::{
 use hub_store::{
     InboxReceiveKind, InboxReceiveOutcome, LocalDiagnosticDirection,
     LocalDiagnosticFriendPacketFailure, LocalDiagnosticObservation, LocalDiagnosticOutcome,
-    LocalDiagnosticProtocol,
+    LocalDiagnosticProtocol, ProfileCachePutOutcome,
 };
 use hub_viewbase::ValidatedArtifactGovernance;
 
@@ -368,6 +369,16 @@ impl FriendPacketIngress {
                             now_ms,
                             build_receipt,
                         )?,
+                    SupportedFriendPacketContent::ProfileCard => self
+                        .app
+                        .store()
+                        .inbox()
+                        .receive_profile_card_with_prepared_authority(
+                            &verified_packet,
+                            &prepared_accepted,
+                            &plaintext,
+                            build_receipt,
+                        )?,
                     SupportedFriendPacketContent::StreamOffer => self
                         .app
                         .store()
@@ -495,7 +506,40 @@ impl FriendPacketIngress {
                 }],
             );
         }
+        if content == SupportedFriendPacketContent::ProfileCard {
+            self.cache_profile_card(envelope.to_account, &plaintext, now_ms);
+        }
         self.prepare_durable_receipt(outcome.receipt)
+    }
+
+    /// Plan slice S47a: caches the profile card a stored packet carried --
+    /// the receipt is durable whatever happens here, so the sender stops
+    /// resending it. A card that is stale, of a contact no longer accepted, or
+    /// that does not verify against the contact's current route is dropped;
+    /// a new one refreshes the account projection, whose contacts show it.
+    fn cache_profile_card(
+        &self,
+        local_account: hub_core::ids::AccountId,
+        plaintext: &[u8],
+        now_ms: u64,
+    ) {
+        // The store decoded this card before it took the packet.
+        let Ok(card) = decode_canonical_body::<ProfileCard>(plaintext) else {
+            return;
+        };
+        match self
+            .app
+            .profile_search()
+            .cache_peer_profile_card(local_account, &card, now_ms)
+        {
+            Ok(ProfileCachePutOutcome::Inserted | ProfileCachePutOutcome::Updated) => {
+                self.app.notify_account_projection_changed(local_account);
+            }
+            Ok(ProfileCachePutOutcome::AlreadyPresent) => {}
+            Err(error) => {
+                tracing::debug!(?error, "friend profile card: the card was not cached");
+            }
+        }
     }
 
     fn prepare_durable_receipt(

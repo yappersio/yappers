@@ -18,6 +18,7 @@ function member(byte: string, overrides: Partial<ScopedSpaceMember> = {}): Scope
     accountId: byte.repeat(64),
     isOwner: false,
     isLocal: false,
+    displayName: null,
     membershipOperationId: "e".repeat(64),
     isAdmin: false,
     roleIds: [],

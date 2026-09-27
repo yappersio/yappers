@@ -68,6 +68,7 @@ function participant(
 ): ScopedVoiceParticipant {
   return {
     accountId,
+    displayName: null,
     deviceId: accountId.replace(/./g, "d"),
     muted: false,
     deafened: false,

@@ -18,6 +18,7 @@ use tokio::sync::mpsc;
 
 use crate::account_recovery_discovery::AccountRecoveryDiscoveryRuntime;
 use crate::inbox_processing_runtime::InboxProcessingRuntime;
+use crate::profile_publication::ProfilePublicationRuntime;
 use crate::route_publication_runtime::{RoutePublicationRuntime, RoutePublicationStartupTargets};
 use crate::scoped_attachment_fetch::{
     ScopedAttachmentFetchError, ScopedAttachmentFetchGuards, ScopedAttachmentFetchOutcome,
@@ -124,6 +125,7 @@ pub enum AccountNetworkChildRuntime {
     AccountRecoveryDiscovery,
     ScopedRoomSessions,
     SpaceMailboxFanout,
+    ProfilePublication,
     AccountSync,
     RoutePublication,
     ManifestRefresh,
@@ -143,6 +145,7 @@ impl AccountNetworkChildRuntime {
             Self::AccountRecoveryDiscovery => "account_recovery_discovery",
             Self::ScopedRoomSessions => "scoped_room_sessions",
             Self::SpaceMailboxFanout => "space_mailbox_fanout",
+            Self::ProfilePublication => "profile_publication",
             Self::AccountSync => "account_sync",
             Self::RoutePublication => "route_publication",
             Self::ManifestRefresh => "manifest_refresh",
@@ -177,6 +180,8 @@ pub struct AccountNetworkRuntime {
     route_publication: RoutePublicationRuntime,
     scoped_room_sessions: ScopedRoomSessionRuntime,
     space_mailbox_fanout: SpaceMailboxFanoutRuntime,
+    /// Plan slice S47a: sends the local profile to contacts and Spaces.
+    profile_publication: ProfilePublicationRuntime,
     relationship_publication: RelationshipPublicationRuntime,
     inbox_processing: InboxProcessingRuntime,
     recovery_discovery: Option<AccountRecoveryDiscoveryRuntime>,
@@ -410,6 +415,7 @@ impl AccountNetworkRuntime {
                     route_publication: backgrounds.route_publication,
                     scoped_room_sessions: backgrounds.scoped_room_sessions,
                     space_mailbox_fanout: backgrounds.space_mailbox_fanout,
+                    profile_publication: backgrounds.profile_publication,
                     inbox_processing,
                     recovery_discovery: backgrounds.recovery_discovery,
                     relationship_publication,
@@ -614,6 +620,13 @@ impl AccountNetworkRuntime {
             Arc::clone(&device),
             endpoint.clone(),
             [mailbox.destination()],
+        ));
+        // Plan slice S47a: the local profile goes to every accepted contact
+        // and, when it changes, to the Space sessions.
+        backgrounds.profile_publication = Some(ProfilePublicationRuntime::spawn(
+            Arc::clone(&app),
+            identity.account_id(),
+            Arc::clone(&device),
         ));
         let inbox = match MailboxInbox::new_with_authority(
             Arc::clone(&app),
@@ -1064,6 +1077,7 @@ impl AccountNetworkRuntime {
             route_publication,
             scoped_room_sessions,
             space_mailbox_fanout,
+            profile_publication,
             relationship_publication,
             inbox_processing,
             recovery_discovery,
@@ -1081,6 +1095,11 @@ impl AccountNetworkRuntime {
             &mut first_failed,
             AccountNetworkChildRuntime::SpaceMailboxFanout,
             space_mailbox_fanout.shutdown().await.is_err(),
+        );
+        observe_child_shutdown(
+            &mut first_failed,
+            AccountNetworkChildRuntime::ProfilePublication,
+            profile_publication.shutdown().await.is_err(),
         );
         // Plan slice N1: the relay map stays as it is for the rest.
         if let Some(relay_fallback) = relay_fallback {
@@ -1403,6 +1422,7 @@ struct AccountNetworkBackgrounds {
     route_publication: RoutePublicationRuntime,
     scoped_room_sessions: ScopedRoomSessionRuntime,
     space_mailbox_fanout: SpaceMailboxFanoutRuntime,
+    profile_publication: ProfilePublicationRuntime,
     recovery_discovery: Option<AccountRecoveryDiscoveryRuntime>,
 }
 
@@ -1414,6 +1434,7 @@ struct StartingBackgrounds {
     route_publication: Option<RoutePublicationRuntime>,
     scoped_room_sessions: Option<ScopedRoomSessionRuntime>,
     space_mailbox_fanout: Option<SpaceMailboxFanoutRuntime>,
+    profile_publication: Option<ProfilePublicationRuntime>,
     recovery_discovery: Option<AccountRecoveryDiscoveryRuntime>,
 }
 
@@ -1427,6 +1448,7 @@ impl StartingBackgrounds {
             route_publication: None,
             scoped_room_sessions: None,
             space_mailbox_fanout: None,
+            profile_publication: None,
             recovery_discovery: None,
         }
     }
@@ -1471,6 +1493,9 @@ impl StartingBackgrounds {
             space_mailbox_fanout: self
                 .space_mailbox_fanout
                 .expect("staged Space mailbox fan-out is present"),
+            profile_publication: self
+                .profile_publication
+                .expect("staged profile publication is present"),
             recovery_discovery: self.recovery_discovery,
         }
     }
@@ -1482,6 +1507,13 @@ impl StartingBackgrounds {
                 &mut first_failed,
                 AccountNetworkChildRuntime::SpaceMailboxFanout,
                 space_mailbox_fanout.shutdown().await.is_err(),
+            );
+        }
+        if let Some(profile_publication) = self.profile_publication {
+            observe_child_shutdown(
+                &mut first_failed,
+                AccountNetworkChildRuntime::ProfilePublication,
+                profile_publication.shutdown().await.is_err(),
             );
         }
         if let Some(mailbox_poll) = self.mailbox_poll {
@@ -1547,6 +1579,7 @@ impl AccountNetworkBackgrounds {
             route_publication,
             scoped_room_sessions,
             space_mailbox_fanout,
+            profile_publication,
             recovery_discovery,
             ..
         } = self;
@@ -1555,6 +1588,11 @@ impl AccountNetworkBackgrounds {
             &mut first_failed,
             AccountNetworkChildRuntime::SpaceMailboxFanout,
             space_mailbox_fanout.shutdown().await.is_err(),
+        );
+        observe_child_shutdown(
+            &mut first_failed,
+            AccountNetworkChildRuntime::ProfilePublication,
+            profile_publication.shutdown().await.is_err(),
         );
         observe_child_shutdown(
             &mut first_failed,

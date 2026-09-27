@@ -8,7 +8,8 @@ use hub_core::{
     wire::{ContactState, RelationshipEventKind},
 };
 use hub_store::{
-    AccountViewCheckpointStoreError, ProfileCacheStoreError, RelationshipStoreError, StoreError,
+    AccountViewCheckpointStoreError, CurrentAccountProjectionSource, ProfileCacheStoreError,
+    RelationshipStoreError, StoreError,
 };
 
 use crate::{AccountDeviceList, DeviceManagementError, HubApp, LocalHubCardError};
@@ -77,10 +78,7 @@ impl HubApp {
         if identity.account_id() != account_id {
             return Err(AccountProjectionError::AccountMismatch);
         }
-        let checkpoint = self
-            .store()
-            .account_views()
-            .load_current_checkpoint(account_id)?;
+        let checkpoint = self.current_projection_source(account_id)?.checkpoint;
         self.project_account_from_checkpoint(account_id, now_ms, checkpoint)
     }
 
@@ -96,10 +94,7 @@ impl HubApp {
         if identity.account_id() != account_id {
             return Err(AccountProjectionError::AccountMismatch);
         }
-        let source = self
-            .store()
-            .account_views()
-            .load_current_projection_source(account_id)?;
+        let source = self.current_projection_source(account_id)?;
         let account =
             self.project_account_from_checkpoint(account_id, now_ms, source.checkpoint)?;
         let devices = self
@@ -117,6 +112,40 @@ impl HubApp {
             return Err(AccountProjectionError::ProjectionSourceMismatch);
         }
         Ok(ReadyAccountProjection { account, devices })
+    }
+
+    /// Plan slice S47: the projection source with the account view as it
+    /// stands now. A stored view goes stale whenever a peer's governance is
+    /// stored -- every Space session's handshake stores one -- and a stale
+    /// view projects as no profile and no contacts, so the view is brought
+    /// current (`HubApp::current_account_view`, one shared rebuild however
+    /// many readers ask) and the source read again. A view that cannot be
+    /// rebuilt, as before the account's first one, leaves the source as it
+    /// was.
+    fn current_projection_source(
+        &self,
+        account_id: AccountId,
+    ) -> Result<CurrentAccountProjectionSource, AccountProjectionError> {
+        let source = self
+            .store()
+            .account_views()
+            .load_current_projection_source(account_id)?;
+        if source.checkpoint.is_some() {
+            return Ok(source);
+        }
+        match self.current_account_view(account_id) {
+            Ok(_) => Ok(self
+                .store()
+                .account_views()
+                .load_current_projection_source(account_id)?),
+            Err(error) => {
+                tracing::debug!(
+                    ?error,
+                    "account projection: the account view did not rebuild"
+                );
+                Ok(source)
+            }
+        }
     }
 
     fn project_account_from_checkpoint(

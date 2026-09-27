@@ -30,6 +30,7 @@ import {
   assertClosedValue,
   assertNonEmptyString,
   assertOptionalScopedId,
+  assertOptionalString,
   assertSafeCount,
   assertScopedId,
   exactKeys,
@@ -112,6 +113,11 @@ export type ScopedVoiceLink =
 
 export interface ScopedVoiceParticipant {
   accountId: string;
+  /**
+   * The member's display name as the Space's member list has it; `null` until this device holds
+   * one.
+   */
+  displayName: string | null;
   deviceId: string;
   muted: boolean;
   deafened: boolean;
@@ -267,10 +273,11 @@ function parseScopedVoiceParticipant(value: unknown): ScopedVoiceParticipant {
   const participant = record(value, "Scoped voice participant");
   exactKeys(
     participant,
-    ["accountId", "deviceId", "muted", "deafened", "sinceMs", "isLocal", "link"],
+    ["accountId", "displayName", "deviceId", "muted", "deafened", "sinceMs", "isLocal", "link"],
     "Scoped voice participant",
   );
   assertScopedId(participant.accountId, "accountId");
+  assertOptionalString(participant.displayName, "Scoped voice participant displayName");
   assertScopedId(participant.deviceId, "deviceId");
   assertBoolean(participant.muted, "Scoped voice participant muted");
   assertBoolean(participant.deafened, "Scoped voice participant deafened");
@@ -279,6 +286,7 @@ function parseScopedVoiceParticipant(value: unknown): ScopedVoiceParticipant {
   const link = participant.link === null ? null : parseScopedVoiceLink(participant.link);
   return {
     accountId: participant.accountId,
+    displayName: participant.displayName,
     deviceId: participant.deviceId,
     muted: participant.muted,
     deafened: participant.deafened,

@@ -9,6 +9,7 @@ use hub_core::{
     content_provider::{CONTENT_PROVIDER_CLAIM_CONTENT_TYPE, ContentProviderClaim},
     ids::{AccountId, DeliveryId, DeviceId, ManifestId, PacketId},
     packet::PacketEnvelope,
+    profile_card::{PROFILE_CARD_CONTENT_TYPE, ProfileCard},
     receipt::Receipt,
     stream::{StreamAccept, StreamOffer, StreamReject, StreamStop},
     wire::{ContactState, PacketKind, PayloadClass},
@@ -880,6 +881,42 @@ impl<'store> InboxRepository<'store> {
                 )?;
                 Ok(())
             },
+        )
+    }
+
+    /// Plan slice S47a: records a profile card packet from an accepted
+    /// contact, processed as it is stored. The card itself goes to the
+    /// profile cache after this commit, by the caller, which verifies it
+    /// against the contact's current route first; this checks only that the
+    /// card is well formed and is the sending account's own.
+    pub fn receive_profile_card_with_prepared_authority<F>(
+        &self,
+        verified: &VerifiedPacket,
+        prepared_authority: &crate::PreparedAcceptedArtifactIngress,
+        plaintext: &[u8],
+        build_receipt: F,
+    ) -> Result<InboxReceiveOutcome, InboxStoreError>
+    where
+        F: FnOnce(InboxReceiveContext<'_>) -> Result<VerifiedReceipt, InboxStoreError>,
+    {
+        if !verified.matches_plaintext(plaintext) {
+            return Err(InboxStoreError::ProfileCardPlaintextMismatch);
+        }
+        let card = decode_canonical_body::<ProfileCard>(plaintext)?;
+        let envelope = verified.envelope();
+        if envelope.kind != PacketKind::GENERIC
+            || envelope.content_type.as_str() != PROFILE_CARD_CONTENT_TYPE
+            || envelope.schema_version != 1
+            || envelope.payload_class != PayloadClass::INLINE
+            || card.unsigned.account_id != envelope.from_account
+        {
+            return Err(InboxStoreError::InvalidProfileCardCarrier);
+        }
+        self.receive_with_prepared_authority_hook(
+            verified,
+            prepared_authority,
+            build_receipt,
+            |_| Ok(()),
         )
     }
 
@@ -2469,6 +2506,10 @@ pub enum InboxStoreError {
     ContentVerifiedPlaintextMismatch,
     #[error("content-verified receipt carrier does not match its signed packet")]
     InvalidContentVerifiedCarrier,
+    #[error("profile card plaintext does not match verified packet")]
+    ProfileCardPlaintextMismatch,
+    #[error("profile card carrier does not match its signed packet")]
+    InvalidProfileCardCarrier,
     #[error("stream control plaintext does not match verified packet")]
     StreamControlPlaintextMismatch,
     #[error("stream control is expired")]

@@ -781,6 +781,41 @@ const _: () = assert!(
     "every presence and typing frame must fit the scoped session frame budget"
 );
 
+/// Plan slice S47b (ADR 0039): exact maximum canonical
+/// `RoomMemberProfileCardUnsigned`: V1 byte + 32-byte room, account and
+/// manifest ids + five-byte manifest generation + 32-byte signer device id +
+/// five-byte signer generation + 32-byte signer key + ten-byte profile
+/// revision + display name (two-byte length prefix and 128 bytes) + ten-byte
+/// issue time = 321.
+pub const ROOM_MEMBER_PROFILE_CARD_UNSIGNED_BYTES: usize =
+    1 + 3 * 32 + 5 + 32 + 5 + 32 + 10 + 2 + DISPLAY_NAME_BYTES + 10;
+/// Exact maximum canonical `RoomMemberProfileCard`: V1 byte + unsigned +
+/// 64-byte device signature = 386.
+pub const ROOM_MEMBER_PROFILE_CARD_BYTES: usize = 1 + ROOM_MEMBER_PROFILE_CARD_UNSIGNED_BYTES + 64;
+/// `MemberProfiles` carries at most this many cards per frame.
+pub const ROOM_SCOPED_SESSION_MEMBER_PROFILE_CARDS: usize = 8;
+const _: () = assert!(
+    ROOM_SCOPED_SESSION_MEMBER_PROFILE_CARDS < 1 << 7,
+    "a full member profile card list's length prefix must be exactly one Postcard varint byte"
+);
+/// A device answers one `MemberProfilesRequest` with at most this many cards,
+/// the member count ADR 0039 bounds one exchange by.
+pub const MEMBER_PROFILES_SNAPSHOT_MAX_CARDS: usize = 1_024;
+/// Exact maximum canonical `MemberProfiles` frame: V1 byte + tag byte +
+/// 32-byte topic + one-byte length prefix + eight maximal cards =
+/// 1 + 1 + 32 + 1 + 8 * 386 = 3,123.
+pub const ROOM_SCOPED_SESSION_MEMBER_PROFILES_FRAME_BYTES: usize =
+    1 + 1 + 32 + 1 + ROOM_SCOPED_SESSION_MEMBER_PROFILE_CARDS * ROOM_MEMBER_PROFILE_CARD_BYTES;
+/// Exact canonical `MemberProfilesRequest` frame: V1 byte + tag byte +
+/// 32-byte topic = 34.
+pub const ROOM_SCOPED_SESSION_MEMBER_PROFILES_REQUEST_FRAME_BYTES: usize = 1 + 1 + 32;
+const _: () = assert!(
+    ROOM_SCOPED_SESSION_MEMBER_PROFILES_FRAME_BYTES <= ROOM_SCOPED_SESSION_FRAME_BYTES
+        && ROOM_SCOPED_SESSION_MEMBER_PROFILES_REQUEST_FRAME_BYTES
+            <= ROOM_SCOPED_SESSION_FRAME_BYTES,
+    "every member profile frame must fit the scoped session frame budget"
+);
+
 /// Plan milestone M12 (ADR 0055 owner decisions 19 and 48): exact maximum
 /// canonical `VoiceLinkHello`: V1 byte + 32-byte room, channel, account and
 /// device ids + five-byte device generation + 32-byte manifest id + 32-byte

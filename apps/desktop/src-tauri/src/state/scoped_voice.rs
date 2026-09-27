@@ -46,7 +46,8 @@ use std::{
 
 use hub_app::{
     HubApp, LiveAudioMediaHandle, LiveAudioTransportError, ScopedVoiceLinkRetry,
-    ScopedVoiceLinkState, ScopedVoiceLinkStatus, ScopedVoiceMediaError, live_audio_media_channel,
+    ScopedVoiceLinkState, ScopedVoiceLinkStatus, ScopedVoiceMediaError, ScopedVoiceParticipant,
+    live_audio_media_channel,
 };
 use hub_core::ids::{AccountId, DeviceId};
 use hub_net::HubTransportPath;
@@ -427,13 +428,16 @@ pub struct ScopedVoiceParticipantsResponse {
     participants: Vec<ScopedVoiceParticipantDto>,
 }
 
-/// One participant device of a voice channel; `link` is this device's voice
-/// link to it, `None` for this device itself and for a channel this device
-/// has no media in.
+/// One participant device of a voice channel; `display_name` is the
+/// member's name as the Space's member list has it, `null` until this device
+/// holds one (plan slice S47b); `link` is this device's voice link to it,
+/// `None` for this device itself and for a channel this device has no media
+/// in.
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 struct ScopedVoiceParticipantDto {
     account_id: String,
+    display_name: Option<String>,
     device_id: String,
     muted: bool,
     deafened: bool,
@@ -499,6 +503,29 @@ fn scoped_voice_device_dto(device: VoiceAudioDevice) -> ScopedVoiceDeviceDto {
         device_id: device.id,
         name: device.name,
         is_default: device.is_default,
+    }
+}
+
+/// One participant as the voice UI shows it: `local` names this device,
+/// `links` this device's voice links.
+fn scoped_voice_participant_dto(
+    participant: ScopedVoiceParticipant,
+    local: (AccountId, DeviceId),
+    links: &[ScopedVoiceLinkStatus],
+) -> ScopedVoiceParticipantDto {
+    let key = (participant.account_id, participant.device_id);
+    ScopedVoiceParticipantDto {
+        account_id: encode_id(participant.account_id.as_bytes()),
+        display_name: participant.display_name,
+        device_id: encode_id(participant.device_id.as_bytes()),
+        muted: participant.muted,
+        deafened: participant.deafened,
+        since_ms: participant.since_ms,
+        is_local: key == local,
+        link: links
+            .iter()
+            .find(|status| (status.account_id, status.device_id) == key)
+            .map(|status| scoped_voice_link_dto(status.state)),
     }
 }
 
@@ -707,21 +734,7 @@ impl DesktopState {
         Ok(ScopedVoiceParticipantsResponse {
             participants: participants
                 .into_iter()
-                .map(|participant| {
-                    let key = (participant.account_id, participant.device_id);
-                    ScopedVoiceParticipantDto {
-                        account_id: encode_id(participant.account_id.as_bytes()),
-                        device_id: encode_id(participant.device_id.as_bytes()),
-                        muted: participant.muted,
-                        deafened: participant.deafened,
-                        since_ms: participant.since_ms,
-                        is_local: key == local,
-                        link: links
-                            .iter()
-                            .find(|status| (status.account_id, status.device_id) == key)
-                            .map(|status| scoped_voice_link_dto(status.state)),
-                    }
-                })
+                .map(|participant| scoped_voice_participant_dto(participant, local, &links))
                 .collect(),
         })
     }
@@ -803,8 +816,8 @@ impl DesktopState {
             ScopedVoiceChannelDto {
                 space_id: encode_id(room_id.as_bytes()),
                 channel_id: encode_id(channel_id.as_bytes()),
-                muted: own.is_some_and(|participant| participant.muted),
-                deafened: own.is_some_and(|participant| participant.deafened),
+                muted: own.as_ref().is_some_and(|participant| participant.muted),
+                deafened: own.as_ref().is_some_and(|participant| participant.deafened),
             }
         });
         ScopedVoiceStateResponse {
@@ -828,6 +841,41 @@ mod tests {
     use super::super::{ScopedChannelAccessChoice, now_ms};
     use super::*;
     use crate::voice_audio::VoiceAudioDevices;
+
+    /// Plan slice S47b: a participant row carries the member's display name,
+    /// and `null` for one this device holds no name of.
+    #[test]
+    fn scoped_voice_participant_dto_carries_the_display_name() {
+        let account_id = AccountId::from_bytes([3; 32]);
+        let device_id = DeviceId::from_bytes([4; 32]);
+        let participant = |display_name: Option<&str>| ScopedVoiceParticipant {
+            account_id,
+            display_name: display_name.map(str::to_owned),
+            device_id,
+            muted: true,
+            deafened: false,
+            since_ms: 7,
+        };
+
+        let named = serde_json::to_value(scoped_voice_participant_dto(
+            participant(Some("Ada")),
+            (account_id, device_id),
+            &[],
+        ))
+        .unwrap();
+        assert_eq!(named["displayName"], "Ada");
+        assert_eq!(named["isLocal"], true);
+        assert_eq!(named["muted"], true);
+        assert!(named["link"].is_null());
+        let unnamed = serde_json::to_value(scoped_voice_participant_dto(
+            participant(None),
+            (AccountId::from_bytes([5; 32]), device_id),
+            &[],
+        ))
+        .unwrap();
+        assert!(unnamed["displayName"].is_null());
+        assert_eq!(unnamed["isLocal"], false);
+    }
 
     /// A voice audio backend with no device: it records what it opened, can
     /// refuse to open, and loses its device on demand as a real one does --

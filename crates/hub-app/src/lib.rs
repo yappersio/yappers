@@ -68,6 +68,7 @@ mod pairing_service;
 mod pairing_session;
 mod peer_governance;
 mod profile_authoring;
+mod profile_publication;
 mod rebuild;
 mod relationship_authoring;
 mod relationship_delivery;
@@ -337,6 +338,9 @@ pub use peer_governance::{
 pub use profile_authoring::{
     ProfileAuthoring, ProfileAuthoringError, ProfileTextUpdate, ProfileWrite, ProfileWriteOutcome,
 };
+pub use profile_publication::{
+    ProfilePublication, ProfilePublicationError, ProfilePublicationReport,
+};
 pub use rebuild::{
     AccountRebuildError, DeferredPersistedSource, DeferredPersistedSourceReason,
     PersistedAccountRebuild, RejectedPersistedManifest, rebuild_account_from_store,
@@ -397,7 +401,7 @@ pub use scoped_room::{
     ScopedSpaceBan, ScopedSpaceCreated, ScopedSpaceMember, ScopedSpaceModeration,
     ScopedSpaceSummary, ScopedStagedAttachments, ScopedSyncError, ScopedSyncHandle,
     ScopedSyncingSpace, ScopedSyncingState, ScopedTypingChange, ScopedVoiceLinkRetry,
-    ScopedVoiceLinkState, ScopedVoiceLinkStatus, ScopedVoiceMediaError,
+    ScopedVoiceLinkState, ScopedVoiceLinkStatus, ScopedVoiceMediaError, ScopedVoiceParticipant,
     establish_and_join_scoped_session, scoped_session_accept, scoped_session_initiate,
     spawn_scoped_sync,
 };
@@ -513,6 +517,13 @@ pub struct HubApp {
     /// Plan slice M07g2: notified whenever an authored operation is queued
     /// for Space mailbox upload, waking the account's fan-out runtime.
     space_mailbox_fanout_wake: tokio::sync::Notify,
+    /// Plan slice S47: per account, the gate its stale account view is
+    /// rebuilt behind, so concurrent readers share one rebuild
+    /// ([`Self::current_account_view`]).
+    account_view_refreshes: Mutex<BTreeMap<hub_core::ids::AccountId, Arc<Mutex<()>>>>,
+    /// Test-only: how many rebuilds [`Self::current_account_view`] ran.
+    #[cfg(test)]
+    account_view_refresh_count: AtomicU64,
 }
 
 const ACCOUNT_STATE_CHANGE_CAPACITY: usize = 64;
@@ -639,6 +650,9 @@ impl HubApp {
             voice_devices: audio_runtime::VoiceDeviceClaims::default(),
             scoped_voice_links: scoped_room::ScopedVoiceLinks::default(),
             space_mailbox_fanout_wake: tokio::sync::Notify::new(),
+            account_view_refreshes: Mutex::new(BTreeMap::new()),
+            #[cfg(test)]
+            account_view_refresh_count: AtomicU64::new(0),
         }
     }
 
@@ -768,6 +782,12 @@ impl HubApp {
     #[must_use]
     pub const fn profile_search(&self) -> ProfileSearchUseCases<'_> {
         ProfileSearchUseCases::new(self)
+    }
+
+    /// Plan slice S47a: sends the local profile card to accepted contacts.
+    #[must_use]
+    pub const fn profile_publication(&self) -> ProfilePublication<'_> {
+        ProfilePublication::new(self)
     }
 
     #[must_use]

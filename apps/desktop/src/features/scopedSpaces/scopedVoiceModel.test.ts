@@ -19,6 +19,7 @@ const DEVICE_ID = "5".repeat(64);
 function participant(overrides: Partial<ScopedVoiceParticipant> = {}): ScopedVoiceParticipant {
   return {
     accountId: ACCOUNT_ID,
+    displayName: null,
     deviceId: DEVICE_ID,
     muted: false,
     deafened: false,

@@ -210,6 +210,7 @@ export function voiceBackend(context) {
       return {
         participants: channel.participants.map((participant) => ({
           accountId: participant.accountId,
+          displayName: null,
           deviceId: participant.deviceId,
           muted: participant.muted,
           deafened: participant.deafened,

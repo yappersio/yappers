@@ -41,6 +41,7 @@ import {
   assertBoolean,
   assertNonEmptyString,
   assertOptionalScopedId,
+  assertOptionalString,
   assertClosedValue,
   assertSafeCount,
   assertScopedId,
@@ -154,6 +155,11 @@ export interface ScopedSpaceMember {
   accountId: string;
   isOwner: boolean;
   isLocal: boolean;
+  /**
+   * The member's display name: the name it signed for this Space, or the local account's own
+   * profile name; `null` until this device holds one. A friend's contact name takes precedence.
+   */
+  displayName: string | null;
   membershipOperationId: string;
   /** Whether the member is a system Admin: every assignable permission. Never the owner. */
   isAdmin: boolean;
@@ -335,12 +341,13 @@ function parseScopedSpaceMember(value: unknown): ScopedSpaceMember {
   const member = record(value, "Scoped space member");
   exactKeys(
     member,
-    ["accountId", "isOwner", "isLocal", "membershipOperationId", "isAdmin", "roleIds"],
+    ["accountId", "isOwner", "isLocal", "displayName", "membershipOperationId", "isAdmin", "roleIds"],
     "Scoped space member",
   );
   assertScopedId(member.accountId, "accountId");
   assertBoolean(member.isOwner, "Scoped space member isOwner");
   assertBoolean(member.isLocal, "Scoped space member isLocal");
+  assertOptionalString(member.displayName, "Scoped space member displayName");
   assertScopedId(member.membershipOperationId, "membershipOperationId");
   assertBoolean(member.isAdmin, "Scoped space member isAdmin");
   const roleIds = array(member.roleIds, "Scoped space member roleIds").map((roleId) => {
@@ -351,6 +358,7 @@ function parseScopedSpaceMember(value: unknown): ScopedSpaceMember {
     accountId: member.accountId,
     isOwner: member.isOwner,
     isLocal: member.isLocal,
+    displayName: member.displayName,
     membershipOperationId: member.membershipOperationId,
     isAdmin: member.isAdmin,
     roleIds,

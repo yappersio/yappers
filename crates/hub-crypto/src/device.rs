@@ -349,6 +349,25 @@ impl DeviceKeyBundle {
         crate::signing::sign_presence_state(&self.signing_key.0, unsigned)
     }
 
+    /// Signs a redacted room member profile card as its signer device (plan
+    /// slice S47b); the card must be well formed and name this device, its
+    /// generation and signing key.
+    pub fn sign_room_member_profile_card(
+        &self,
+        unsigned: hub_core::room_member_profile_card::RoomMemberProfileCardUnsigned,
+    ) -> Result<hub_core::room_member_profile_card::RoomMemberProfileCard, CryptoError> {
+        unsigned
+            .validate_shape()
+            .map_err(|_| CryptoError::InvalidProtocolBody)?;
+        if unsigned.signer_device_id != self.device_id
+            || unsigned.signer_device_generation != self.generation
+            || unsigned.signer_public_key != self.signing_key.public_key()
+        {
+            return Err(CryptoError::SigningIdentityMismatch);
+        }
+        crate::signing::sign_room_member_profile_card(&self.signing_key.0, unsigned)
+    }
+
     /// Signs a typing signal as its author device (plan slice S44a); the
     /// signal must be well formed and name this device and generation.
     pub fn sign_typing_signal(

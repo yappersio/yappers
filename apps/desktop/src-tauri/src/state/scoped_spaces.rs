@@ -270,13 +270,17 @@ struct ScopedCategorySummaryDto {
 }
 
 /// `role_ids` lists every role the member holds, in ascending role id order
-/// (ADR 0055 plan slice S36b).
+/// (ADR 0055 plan slice S36b). `display_name` is the name the member signed
+/// for this Space, or the local account's own profile name; `null` until
+/// this device holds one (plan slice S47b). A friend's contact name takes
+/// precedence where the UI has both.
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 struct ScopedSpaceMemberDto {
     account_id: String,
     is_owner: bool,
     is_local: bool,
+    display_name: Option<String>,
     membership_operation_id: String,
     is_admin: bool,
     role_ids: Vec<String>,
@@ -432,6 +436,7 @@ fn scoped_space_member_dto(member: ScopedSpaceMember) -> ScopedSpaceMemberDto {
         account_id: encode_id(member.account_id.as_bytes()),
         is_owner: member.is_owner,
         is_local: member.is_local,
+        display_name: member.display_name,
         membership_operation_id: encode_id(member.membership_operation_id.as_bytes()),
         is_admin: member.is_admin,
         role_ids: member
@@ -2020,6 +2025,41 @@ mod tests {
 
         let not_own = serde_json::to_value(scoped_message_dto(view_with_delivery(None))).unwrap();
         assert!(not_own["delivery"].is_null());
+    }
+
+    /// Plan slice S47b: a member row carries the member's display name, and
+    /// `null` for a member this device holds no name of.
+    #[test]
+    fn scoped_space_member_dto_carries_the_display_name() {
+        let member = |display_name: Option<&str>| ScopedSpaceMember {
+            account_id: AccountId::from_bytes([3; 32]),
+            is_owner: false,
+            is_local: false,
+            display_name: display_name.map(str::to_owned),
+            membership_operation_id: RoomOperationId::from_bytes([4; 32]),
+            is_admin: false,
+            role_ids: Vec::new(),
+        };
+
+        let named = serde_json::to_value(scoped_space_member_dto(member(Some("Ada")))).unwrap();
+        assert_eq!(named["displayName"], "Ada");
+        assert_eq!(named["accountId"], "03".repeat(32));
+        let unnamed = serde_json::to_value(scoped_space_member_dto(member(None))).unwrap();
+        assert!(unnamed["displayName"].is_null());
+        let mut keys: Vec<&String> = unnamed.as_object().unwrap().keys().collect();
+        keys.sort_unstable();
+        assert_eq!(
+            keys,
+            [
+                "accountId",
+                "displayName",
+                "isAdmin",
+                "isLocal",
+                "isOwner",
+                "membershipOperationId",
+                "roleIds",
+            ]
+        );
     }
 
     #[tokio::test]
