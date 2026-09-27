@@ -8,7 +8,7 @@ use hub_net::{alpn_label, hub_alpns};
 
 use commands::{
     OutputMode, account::AccountCommand, device::DeviceCommand, friend::FriendCommand,
-    hub_key::HubKeyCommand, store::StoreCommand,
+    g4::G4Command, hub_key::HubKeyCommand, store::StoreCommand,
 };
 
 #[derive(Debug, Parser)]
@@ -56,6 +56,12 @@ enum Command {
         /// Fresh root under which node-a and node-b stores are created.
         #[arg(long)]
         data_root: PathBuf,
+    },
+    /// Run the G4 real-network kit: host or join a measured Space, or run
+    /// the kit's local relay.
+    G4 {
+        #[command(subcommand)]
+        command: G4Command,
     },
 }
 
@@ -136,6 +142,12 @@ async fn run() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
                 return Err("direct-spike does not support --json".into());
             }
             Box::pin(direct_spike::run(&data_root)).await?;
+        }
+        Command::G4 { command } => {
+            if output.is_json() {
+                return Err("g4 does not support --json".into());
+            }
+            Box::pin(commands::g4::run(command)).await?;
         }
     }
 

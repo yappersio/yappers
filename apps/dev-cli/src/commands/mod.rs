@@ -3,6 +3,7 @@ use std::io::{self, Write};
 pub mod account;
 pub mod device;
 pub mod friend;
+pub mod g4;
 pub mod hub_key;
 pub mod store;
 

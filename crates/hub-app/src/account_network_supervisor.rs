@@ -288,7 +288,8 @@ impl AccountNetworkSupervisor {
         if !runtime.transport_is_active() {
             return Err(AccountNetworkTransportReadinessError::Closed);
         }
-        if endpoint.bound_sockets().is_empty() {
+        // A relay-only endpoint clears its IP transports, so it binds no socket by design.
+        if self.mode != EndpointMode::RelayOnly && endpoint.bound_sockets().is_empty() {
             return Err(AccountNetworkTransportReadinessError::Unbound);
         }
         if self.mode != EndpointMode::LocalOnly {

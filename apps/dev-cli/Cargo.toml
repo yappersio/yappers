@@ -16,11 +16,12 @@ hub-mailbox = { path = "../hub-mailbox" }
 hub-net.workspace = true
 hub-store.workspace = true
 hub-viewbase.workspace = true
+iroh-relay = { version = "=1.1.0", default-features = false, features = ["server"] }
 rpassword.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true
-tokio.workspace = true
+tokio = { workspace = true, features = ["io-util", "net", "signal"] }
 zeroize.workspace = true
 
 [dev-dependencies]

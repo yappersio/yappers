@@ -1626,6 +1626,7 @@ dependencies = [
  "hub-net",
  "hub-store",
  "hub-viewbase",
+ "iroh-relay",
  "rpassword",
  "serde",
  "serde_json",

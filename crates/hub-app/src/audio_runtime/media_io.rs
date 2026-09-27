@@ -1,12 +1,12 @@
 use std::{
     collections::VecDeque,
     sync::{
-        Arc, Mutex, MutexGuard,
+        Arc, Mutex, MutexGuard, PoisonError,
         atomic::{AtomicBool, Ordering},
     },
 };
 
-use hub_audio::FRAME_SAMPLES_PER_CHANNEL;
+use hub_audio::{FRAME_SAMPLES_PER_CHANNEL, ReceiverReport};
 use tokio::sync::Notify;
 use tokio_util::sync::CancellationToken;
 
@@ -90,6 +90,33 @@ impl std::fmt::Debug for AudioPlayoutFrame {
     }
 }
 
+/// What one voice session's receivers took from every link's remote sender
+/// so far, summed over the receiver reports the session sends: read from
+/// beside the media handle by tools that measure a session, such as the
+/// dev-cli G4 real-network kit.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct VoiceReceiveTotals {
+    pub received_frames: u64,
+    pub lost_frames: u64,
+    pub late_frames: u64,
+    pub max_jitter_ms: u16,
+}
+
+impl VoiceReceiveTotals {
+    pub(crate) fn observe(&mut self, report: ReceiverReport) {
+        self.received_frames = self
+            .received_frames
+            .saturating_add(u64::from(report.received_frames));
+        self.lost_frames = self
+            .lost_frames
+            .saturating_add(u64::from(report.lost_frames));
+        self.late_frames = self
+            .late_frames
+            .saturating_add(u64::from(report.late_frames));
+        self.max_jitter_ms = self.max_jitter_ms.max(report.jitter_ms);
+    }
+}
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 #[must_use]
 pub enum MediaQueuePush {
@@ -105,6 +132,7 @@ pub struct LiveAudioMediaHandle {
     deafened: Arc<AtomicBool>,
     transmit_gate: Arc<Mutex<()>>,
     activity: Arc<VoiceActivity>,
+    receive: Arc<Mutex<VoiceReceiveTotals>>,
     stop: CancellationToken,
 }
 
@@ -120,6 +148,7 @@ pub struct LiveAudioMediaIo {
     transmit_gate: Arc<Mutex<()>>,
     /// Who speaks in the voice session this media feeds (plan slice V8).
     activity: Arc<VoiceActivity>,
+    receive: Arc<Mutex<VoiceReceiveTotals>>,
     stop: CancellationToken,
 }
 
@@ -148,6 +177,7 @@ pub fn live_audio_media_channel() -> (LiveAudioMediaHandle, LiveAudioMediaIo) {
     let deafened = Arc::new(AtomicBool::new(false));
     let transmit_gate = Arc::new(Mutex::new(()));
     let activity = Arc::new(VoiceActivity::default());
+    let receive = Arc::new(Mutex::new(VoiceReceiveTotals::default()));
     let stop = CancellationToken::new();
     (
         LiveAudioMediaHandle {
@@ -157,6 +187,7 @@ pub fn live_audio_media_channel() -> (LiveAudioMediaHandle, LiveAudioMediaIo) {
             deafened: Arc::clone(&deafened),
             transmit_gate: Arc::clone(&transmit_gate),
             activity: Arc::clone(&activity),
+            receive: Arc::clone(&receive),
             stop: stop.clone(),
         },
         LiveAudioMediaIo {
@@ -167,6 +198,7 @@ pub fn live_audio_media_channel() -> (LiveAudioMediaHandle, LiveAudioMediaIo) {
             server_muted: Arc::new(AtomicBool::new(false)),
             transmit_gate,
             activity,
+            receive,
             stop,
         },
     )
@@ -246,6 +278,13 @@ impl LiveAudioMediaHandle {
         self.playout.pop_oldest()
     }
 
+    /// What the voice session's receivers took so far (see
+    /// [`VoiceReceiveTotals`]).
+    #[must_use]
+    pub fn receive_totals(&self) -> VoiceReceiveTotals {
+        *self.receive.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
     #[must_use]
     pub fn is_stopped(&self) -> bool {
         self.stop.is_cancelled()
@@ -307,6 +346,11 @@ impl LiveAudioMediaIo {
     /// Who speaks in the voice session this media feeds.
     pub(crate) fn activity(&self) -> Arc<VoiceActivity> {
         Arc::clone(&self.activity)
+    }
+
+    /// Where the voice session sums what its receivers take.
+    pub(crate) fn receive_totals(&self) -> Arc<Mutex<VoiceReceiveTotals>> {
+        Arc::clone(&self.receive)
     }
 
     pub(crate) fn is_deafened(&self) -> bool {

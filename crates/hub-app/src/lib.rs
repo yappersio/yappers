@@ -164,8 +164,8 @@ pub use audio_runtime::{
     HubLiveAudioResponder, IncomingAudioSession, IncomingAudioSessions, LiveAudioMediaHandle,
     LiveAudioMediaIo, LiveAudioSessionEnd, LiveAudioSessionReport, LiveAudioTransportError,
     MAX_VOICE_GATEWAY_LINKS, MAX_VOICE_PEER_LINKS, MediaQueuePush, PreparedAudioSession,
-    VoiceLinkId, VoiceLinkKind, VoiceSession, VoiceSessionLinks, VoiceSessionReport,
-    incoming_audio_responder, live_audio_media_channel, prepare_audio_session,
+    VoiceLinkId, VoiceLinkKind, VoiceReceiveTotals, VoiceSession, VoiceSessionLinks,
+    VoiceSessionReport, incoming_audio_responder, live_audio_media_channel, prepare_audio_session,
     run_live_audio_session, start_voice_session,
 };
 pub use content_cancel::{

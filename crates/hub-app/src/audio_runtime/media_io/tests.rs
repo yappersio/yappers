@@ -81,3 +81,36 @@ async fn muted_capture_is_not_queued_and_stop_ends_playout_wait() {
     assert!(handle.next_playout().await.is_none());
     assert!(io.transmit_permit().is_none());
 }
+
+#[test]
+fn receive_totals_sum_reports_and_keep_the_worst_jitter() {
+    let (handle, io) = live_audio_media_channel();
+    let report = |received_frames, lost_frames, jitter_ms| hub_audio::ReceiverReport {
+        transport_epoch: 1,
+        highest_sequence: 0,
+        received_frames,
+        lost_frames,
+        late_frames: 1,
+        jitter_ms,
+        queue_frames: 0,
+        send_pressure_drops: 0,
+        rtt_ms: 0,
+        interval_ms: 1_000,
+    };
+    {
+        let sink = io.receive_totals();
+        let mut totals = sink.lock().unwrap();
+        totals.observe(report(50, 2, 30));
+        totals.observe(report(48, 0, 12));
+    }
+
+    assert_eq!(
+        handle.receive_totals(),
+        VoiceReceiveTotals {
+            received_frames: 98,
+            lost_frames: 2,
+            late_frames: 2,
+            max_jitter_ms: 30,
+        }
+    );
+}

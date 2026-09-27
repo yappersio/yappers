@@ -18,7 +18,7 @@ use media_crypto::*;
 pub(crate) use media_io::LiveAudioMediaControls;
 pub use media_io::{
     AudioCaptureFrame, AudioCaptureFrameError, AudioPlayoutFrame, LiveAudioMediaHandle,
-    LiveAudioMediaIo, MediaQueuePush, live_audio_media_channel,
+    LiveAudioMediaIo, MediaQueuePush, VoiceReceiveTotals, live_audio_media_channel,
 };
 pub use responder::{
     HubLiveAudioResponder, IncomingAudioSession, IncomingAudioSessions, incoming_audio_responder,
