@@ -1,107 +1,202 @@
 import { KeyRound, Link2 } from "lucide-react";
+import { useRef, useState } from "react";
 
+import { useSnapshotCoordinator } from "../../app/bootstrap/SnapshotOwner";
+import { ContextSlot, StageHeaderSlot, useContextColumn } from "../../app/shell/RegionSlots";
 import { useI18n } from "../../i18n/I18nProvider";
 import { HubButton } from "../../shared/ui/primitive/HubButton";
+import { HubDisclosure } from "../../shared/ui/primitive/HubDisclosure";
 import { HubEmptyState } from "../../shared/ui/primitive/HubEmptyState";
 import { useUtilityStore } from "../../state/utility/utilityStore";
-import type { DevicesProjection, DeviceTarget } from "./deviceModel";
-import { deviceStateCounts } from "./deviceModel";
-import { DeviceField } from "./DeviceField";
-import { DeviceLedger } from "./DeviceLedger";
+import { DeviceInspector } from "./DeviceInspector";
+import { DeviceMap } from "./DeviceMap";
+import { DevicesNav } from "./DevicesNav";
+import { deviceStateCounts, deviceTargetKey, type DevicesProjection, type DeviceTarget } from "./deviceModel";
 
+/**
+ * Devices (design-system 10.15): the ledger (N, `DevicesNav`), the header
+ * action and device map plus security notes (S), the selected device's
+ * inspector (C). `projection` is `null` when the account snapshot did not
+ * project the device set (finding F-05): a Refresh re-runs the existing
+ * snapshot fetch rather than a blank screen.
+ */
 export function DevicesRoute({
   projection,
 }: {
-  projection: DevicesProjection;
+  projection: DevicesProjection | null;
 }) {
   const { messages } = useI18n();
-  const openInspector = useUtilityStore((state) => state.openInspector);
   const openModal = useUtilityStore((state) => state.openModal);
+  const coordinator = useSnapshotCoordinator();
+  const context = useContextColumn();
+  const [selected, setSelected] = useState<{ target: DeviceTarget; sessionId: number } | null>(null);
+  const [detailsOpen, setDetailsOpen] = useState(false);
+  const nextSessionId = useRef(1);
+
+  if (projection === null) {
+    return (
+      <>
+        <DevicesNav devices={[]} selected={null} onSelect={() => undefined} />
+        <StageHeaderSlot>
+          <div data-scope="devices-header" data-part="root">
+            <h1
+              data-stage-heading=""
+              id="devices-heading"
+              data-scope="devices-header"
+              data-part="title"
+              data-type="channel-title"
+            >
+              {messages.devices.title}
+            </h1>
+          </div>
+        </StageHeaderSlot>
+        <main className="devices-route" aria-labelledby="devices-heading">
+          <HubEmptyState
+            kind="error"
+            size="page"
+            title={messages.devices.unavailableTitle}
+            description={messages.devices.unavailableDescription}
+            actions={
+              <HubButton type="button" onClick={() => void coordinator.refresh()}>
+                {messages.common.retry}
+              </HubButton>
+            }
+          />
+        </main>
+      </>
+    );
+  }
+
   const counts = deviceStateCounts(projection.devices);
   const local = projection.devices.find(
     (device) =>
       device.deviceId === projection.localDeviceId &&
       device.deviceGeneration === projection.localDeviceGeneration,
   );
+  const onlyThisDevice = local !== undefined && projection.devices.length === 1;
 
   function inspect(target: DeviceTarget) {
-    void openInspector({
-      kind: "device-detail",
-      target,
-      origin: "device-trigger",
-    });
+    setSelected({ target, sessionId: nextSessionId.current++ });
+    // Selecting a device shows a hidden docked column; it never re-toggles an open one.
+    context.reveal();
   }
 
+  const primaryAction = projection.isAdmin ? (
+    <HubButton
+      type="button"
+      variant="primary"
+      icon={<Link2 aria-hidden="true" size={16} />}
+      data-focus-origin="device-pair-trigger"
+      onClick={() =>
+        void openModal({
+          kind: "pair-device",
+          target: { accountId: projection.accountId },
+          origin: "device-pair-trigger",
+        })
+      }
+    >
+      {messages.devices.pairDevice}
+    </HubButton>
+  ) : (
+    <HubButton
+      type="button"
+      variant="primary"
+      icon={<KeyRound aria-hidden="true" size={16} />}
+      data-focus-origin="device-admin-trigger"
+      onClick={() =>
+        void openModal({
+          kind: "enable-device-admin",
+          target: { accountId: projection.accountId },
+          origin: "device-admin-trigger",
+        })
+      }
+    >
+      {messages.devices.enableAdmin}
+    </HubButton>
+  );
+
+  const selectedTarget = selected?.target ?? null;
+
   return (
-    <main className="devices-route" aria-labelledby="devices-heading">
-      <header className="devices-authority-header">
-        <h1 className="hub-visually-hidden" id="devices-heading">
-          {messages.devices.title}
-        </h1>
-        {projection.isAdmin ? (
-          <HubButton
-            type="button"
-            variant="primary"
-            data-focus-origin="device-pair-trigger"
-            onClick={() =>
-              void openModal({
-                kind: "pair-device",
-                target: { accountId: projection.accountId },
-                origin: "device-pair-trigger",
-              })
-            }
+    <>
+      <DevicesNav devices={projection.devices} selected={selectedTarget} onSelect={inspect} />
+      <StageHeaderSlot>
+        <div data-scope="devices-header" data-part="root">
+          <h1
+            data-stage-heading=""
+            id="devices-heading"
+            data-scope="devices-header"
+            data-part="title"
+            data-type="channel-title"
           >
-            <Link2 aria-hidden="true" size={16} />
-            {messages.devices.pairDevice}
-          </HubButton>
-        ) : (
-          <HubButton
-            type="button"
-            variant="primary"
-            data-focus-origin="device-admin-trigger"
-            onClick={() =>
-              void openModal({
-                kind: "enable-device-admin",
-                target: { accountId: projection.accountId },
-                origin: "device-admin-trigger",
-              })
-            }
-          >
-            <KeyRound aria-hidden="true" size={16} />
-            {messages.devices.enableAdmin}
-          </HubButton>
-        )}
-      </header>
-
-      <div className="hub-visually-hidden" role="status">
-        <span>{messages.devices.activeCount(counts.active)}</span>
-        <span>{messages.devices.inactiveCount(counts.inactive)}</span>
-        <span>{messages.devices.conflictCount(counts.conflict)}</span>
-        <span>{messages.devices.revokedCount(counts.revoked)}</span>
-      </div>
-
-      {local === undefined || projection.devices.length === 0 ? (
-        <HubEmptyState
-          className="devices-empty"
-          title={messages.devices.emptyTitle}
-          description={messages.devices.emptyDescription}
-          role="status"
-        />
-      ) : (
-        <div className="devices-route-grid">
-          <DeviceField devices={projection.devices} onSelect={inspect} />
-          <DeviceLedger devices={projection.devices} onSelect={inspect} />
+            {messages.devices.title}
+          </h1>
+          <div data-scope="devices-header" data-part="actions">
+            {primaryAction}
+          </div>
         </div>
-      )}
+      </StageHeaderSlot>
 
-      <details className="devices-security-notes">
-        <summary>{messages.devices.securityNotesTitle}</summary>
-        <ul>
-          <li>{messages.devices.rootSeedNote}</li>
-          <li>{messages.devices.pairingNote}</li>
-          <li>{messages.devices.revocationNote}</li>
-        </ul>
-      </details>
-    </main>
+      <main className="devices-route" aria-labelledby="devices-heading">
+        <div className="hub-visually-hidden" role="status">
+          <span>{messages.devices.activeCount(counts.active)}</span>
+          <span>{messages.devices.inactiveCount(counts.inactive)}</span>
+          <span>{messages.devices.conflictCount(counts.conflict)}</span>
+          <span>{messages.devices.revokedCount(counts.revoked)}</span>
+        </div>
+
+        {local === undefined ? (
+          <HubEmptyState
+            className="devices-empty"
+            kind="error"
+            title={messages.devices.emptyTitle}
+            description={messages.devices.emptyDescription}
+            role="status"
+          />
+        ) : onlyThisDevice ? (
+          <HubEmptyState
+            className="devices-empty"
+            kind="only-this-device"
+            size="page"
+            title={messages.devices.onlyThisDeviceTitle}
+            description={messages.devices.onlyThisDeviceDescription}
+            actions={primaryAction}
+          />
+        ) : (
+          <DeviceMap
+            devices={projection.devices}
+            localDeviceId={projection.localDeviceId}
+            localDeviceGeneration={projection.localDeviceGeneration}
+            selected={selectedTarget}
+            onSelect={inspect}
+          />
+        )}
+
+        <HubDisclosure
+          open={detailsOpen}
+          onOpenChange={setDetailsOpen}
+          trigger={messages.devices.securityNotesTitle}
+          className="devices-security-notes"
+        >
+          <ul>
+            <li>{messages.devices.rootSeedNote}</li>
+            <li>{messages.devices.pairingNote}</li>
+            <li>{messages.devices.revocationNote}</li>
+          </ul>
+        </HubDisclosure>
+      </main>
+
+      {selected !== null && (
+        <ContextSlot title={messages.devices.inspectorEyebrow}>
+          <DeviceInspector
+            key={deviceTargetKey(selected.target)}
+            projection={projection}
+            target={selected.target}
+            sessionId={selected.sessionId}
+            onClose={() => setSelected(null)}
+          />
+        </ContextSlot>
+      )}
+    </>
   );
 }

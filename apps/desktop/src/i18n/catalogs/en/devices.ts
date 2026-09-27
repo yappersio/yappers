@@ -5,11 +5,11 @@ import { platformVaultErrorMessage } from "./feedback";
 export const deviceMessages = {
   title: "Devices",
   adminState: "Admin controls",
-  fieldTitle: "Device field",
+  fieldTitle: "Device map",
   fieldDescription: "A spatial view of the same canonical device ledger.",
-  moreDevices: (count: number) => `+${count} more`,
-  moreDeviceCount: (count: number) => `+${count}`,
-  moreLabel: "more",
+  // `showAllDevices` and `hideAllDevices` are kept only for
+  // `features/home/IdentityConstellation.tsx` (P7, deleted when unused);
+  // this device (P8's own map) has no expandable overflow any more.
   showAllDevices: (count: number) => `Show all ${count} devices`,
   hideAllDevices: "Hide full device list",
   archiveTitle: "Revoked generations",
@@ -17,8 +17,6 @@ export const deviceMessages = {
   ledgerDescription:
     "Device generations ordered by local identity and exact backend state.",
   securityNotesTitle: "Authority notes",
-  securityNotesDescription:
-    "The root seed governs account authority. Device state reflects the current manifest; it does not report reachability, synchronization, operating system, or location.",
   rootSeedNote:
     "Root seed controls account authority and is never transferred during pairing.",
   pairingNote:
@@ -28,6 +26,12 @@ export const deviceMessages = {
   emptyTitle: "Device projection unavailable",
   emptyDescription:
     "Hub did not project the local device in the current account snapshot.",
+  unavailableTitle: "Devices aren't available yet",
+  unavailableDescription:
+    "The account snapshot has not projected the device set yet. Refresh to try again.",
+  onlyThisDeviceTitle: "Just this device so far",
+  onlyThisDeviceDescription:
+    "Pair another device to sync Hub across more of your computers.",
   activeCount: (count: number) => `${count} active`,
   inactiveCount: (count: number) => `${count} inactive`,
   conflictCount: (count: number) => `${count} need attention`,
@@ -47,6 +51,10 @@ export const deviceMessages = {
   copyDeviceId: "Copy device id",
   copyEndpointId: "Copy endpoint id",
   copyManifestId: "Copy manifest id",
+  deviceIdCopied: "Device id copied.",
+  deviceIdCopyFailed: "Device id could not be copied.",
+  endpointIdCopied: "Endpoint id copied.",
+  endpointIdCopyFailed: "Endpoint id could not be copied.",
   manifestCopied: "Manifest id copied.",
   manifestCopyFailed: "Manifest id could not be copied.",
   technicalDetails: "Technical details",
@@ -82,46 +90,32 @@ export const deviceMessages = {
   strictFreezeUnseenOperations:
     "Unseen offline operations from this generation may be rejected.",
   confirmRevoke: "Revoke this generation",
+  revokeTypeToConfirm: (name: string) => `Type ${name} to revoke it.`,
   revokeCommittedTitle: "Device authority revoked",
   revokeCommitted: "The root-signed governance change committed.",
   revokeCommittedDegradedTitle: "Authority revoked; refresh needs attention",
   revokeCommittedDegraded:
     "The governance change committed, but some local view or network refresh work did not complete.",
   frozenSequence: "Frozen sequence",
-  activeDevices: (count: number) => `${count} active devices`,
   pairDevice: "Pair device",
-  manageWithSeed: "Manage with seed",
   localDevice: "This device",
   deviceName: (shortDeviceId: string) => `Device ${shortDeviceId}`,
   revokeAccess: "Revoke access",
   enableAdmin: "Enable administration",
   enableAdminSubtitle: "Enter this account's seed words",
   seedWords: "Seed words",
+  seedWordN: (index: number) => `Recovery word ${index}`,
+  showSeedWords: "Show words",
   pairNewDevice: "Pair new device",
   pairNewDeviceSubtitle: "Enter the pairing code shown on the new device",
   pairingCode: "Pairing code",
   pair: "Pair",
-  adminEnabled: "Administration enabled on this device.",
-  pairingStarted: (shortDeviceId: string, generation: number) =>
-    `Device ${shortDeviceId}, generation ${generation}, authorized. Sync started.`,
-  pairingStartedRefreshPending: (
-    shortDeviceId: string,
-    generation: number,
-  ) =>
-    `Device ${shortDeviceId}, generation ${generation}, authorized. Device list refresh is pending.`,
-  revokeConfirmation: (name: string) =>
-    `${name} will be permanently revoked. Unsynced changes from it will be rejected and cannot be recovered. Make sure your devices are synced. Continue?`,
-  revoked: "Device revoked.",
-  revokedLocalRefreshFailed:
-    "Device revoked. The local view could not refresh; restart the app.",
-  revokedNetworkRefreshFailed:
-    "Device revoked. The change will propagate when the network reconnects.",
   status: (status: DeviceSnapshot["status"]): string => {
     switch (status) {
       case "active":
         return "Active";
       case "revoked":
-        return "Revoked";
+        return "Removed";
       case "conflict":
         return "Needs attention";
       case "inactive":

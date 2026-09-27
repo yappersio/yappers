@@ -28,12 +28,14 @@ export const activityMessages = {
   previous: "Previous",
   next: "Next",
   empty: "No activity yet.",
-  providerTitle: "Content transfers",
+  detailsTitle: "Packet detail",
+  openDetails: (peerName: string) => `Open details for ${peerName}`,
   retry: "Retry",
   cancelDelivery: "Cancel delivery",
   confirmCancel: "Cancel this delivery?",
+  confirmCancelDescription: (peerName: string) => `It won't be sent to ${peerName}.`,
+  keep: "Keep",
   retryPending: "Retry request pending.",
-  cancelPending: "Cancellation request pending.",
   retryResult: (delivered: number, deferred: number) => {
     if (delivered > 0) {
       return `Retry requested. ${delivered} verified delivery result${

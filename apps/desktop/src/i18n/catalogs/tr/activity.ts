@@ -29,12 +29,14 @@ export const activityMessages: MessageCatalog["activity"] = {
   previous: "Önceki",
   next: "Sonraki",
   empty: "Henüz etkinlik yok.",
-  providerTitle: "İçerik aktarımları",
+  detailsTitle: "Paket ayrıntısı",
+  openDetails: (peerName: string) => `${peerName} için ayrıntıları aç`,
   retry: "Tekrar dene",
   cancelDelivery: "İletimi iptal et",
   confirmCancel: "Bu iletim iptal edilsin mi?",
+  confirmCancelDescription: (peerName: string) => `${peerName}'a gönderilmeyecek.`,
+  keep: "Sakla",
   retryPending: "Tekrar deneme isteği beklemede.",
-  cancelPending: "İptal isteği beklemede.",
   retryResult: (delivered: number, deferred: number) => {
     if (delivered > 0) {
       return `Tekrar deneme istendi. ${delivered} doğrulanmış iletim sonucu kaydedildi.`;

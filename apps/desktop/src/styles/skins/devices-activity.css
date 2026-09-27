@@ -1,4 +1,205 @@
 /*
  * P8 Devices and Activity skins: one block per experience, nested under .hub-exp-<id>
  * (design-system 2.5); imported into hub.skins by styles/imports/p8.css.
+ *
+ * Neither screen has a mockup, so there is nothing to port pixel for pixel; what each block
+ * carries instead is the per-look art and timing design-system 4.x.1 gives by name for the
+ * pairing motif (the "Pair a device" result) and the Activity header's traffic motif. Both
+ * motifs move only on the compositor (`offset-distance` or `transform`; design-system 5.4 and
+ * the pack performance checklist), loop only while their dialog or route is open, and freeze at
+ * their named rest frame under :root[data-hub-motion="reduced"].
  */
+
+/* -------------------------------------------------------------------------------------------- */
+/* Open Sky: two windows on a dotted flight line; three flight arcs. */
+
+.hub-exp-sky {
+  [data-scope="pairing-motif"][data-look="sky"] [data-part="dot"] {
+    offset-path: path("M 80 60 L 160 60");
+    animation: hub-pairing-travel 2.4s linear infinite;
+  }
+
+  [data-scope="activity-traffic"][data-look="sky"] [data-part="pulse"] {
+    offset-rotate: 0deg;
+  }
+  [data-scope="activity-traffic"][data-look="sky"] [data-part="pulse"][data-slot="0"] {
+    offset-path: path("M 0 40 Q 60 4 120 40");
+  }
+  [data-scope="activity-traffic"][data-look="sky"] [data-part="pulse"][data-slot="1"] {
+    offset-path: path("M 40 44 Q 100 10 160 44");
+  }
+  [data-scope="activity-traffic"][data-look="sky"] [data-part="pulse"][data-slot="2"] {
+    offset-path: path("M 100 40 Q 170 4 240 40");
+  }
+}
+
+/* -------------------------------------------------------------------------------------------- */
+/* Night Transit: a train light between two stations; a rail of station lights. */
+
+.hub-exp-night {
+  [data-scope="pairing-motif"][data-look="night"] [data-part="dot"] {
+    offset-path: path("M 50 60 L 190 60");
+    animation: hub-pairing-travel 1.8s linear infinite;
+  }
+
+  [data-scope="activity-traffic"][data-look="night"] [data-part="pulse"] {
+    offset-path: path("M 0 24 L 240 24");
+    animation: hub-pairing-travel 1.1s linear 1;
+  }
+}
+
+/* -------------------------------------------------------------------------------------------- */
+/* Aperture: two lenses crossfading blurred to sharp; a red index on an engraved scale. */
+
+.hub-exp-lens {
+  [data-scope="pairing-motif"][data-look="lens"] [data-part="lens-blur"] {
+    filter: blur(3px);
+    animation: hub-lens-blur 2s ease-in-out infinite;
+  }
+  [data-scope="pairing-motif"][data-look="lens"] [data-part="lens-sharp"] {
+    animation: hub-lens-sharp 2s ease-in-out infinite;
+  }
+
+  [data-scope="activity-traffic"][data-look="lens"] [data-part="pulse"] {
+    transform: translateX(calc(8px + var(--traffic-slot, 0) * 28px));
+    animation: hub-lens-index-in 360ms var(--hub-ease-settle) 1 both;
+  }
+}
+
+/* -------------------------------------------------------------------------------------------- */
+/* Horizon: a light pulse on an arc between two beacons; a band of small arcs. */
+
+.hub-exp-horizon {
+  [data-scope="pairing-motif"][data-look="horizon"] [data-part="dot"] {
+    offset-path: path("M 24 84 Q 120 12 216 84");
+    animation: hub-pairing-travel 1.6s linear infinite;
+  }
+
+  [data-scope="activity-traffic"][data-look="horizon"] [data-part="pulse"][data-slot="0"] {
+    offset-path: path("M 0 44 Q 40 8 80 44");
+  }
+  [data-scope="activity-traffic"][data-look="horizon"] [data-part="pulse"][data-slot="1"] {
+    offset-path: path("M 80 44 Q 120 8 160 44");
+  }
+  [data-scope="activity-traffic"][data-look="horizon"] [data-part="pulse"][data-slot="2"] {
+    offset-path: path("M 160 44 Q 200 8 240 44");
+  }
+}
+
+/* -------------------------------------------------------------------------------------------- */
+/* Pixel City: a 2x2 block hopping between two sprites; a packet stepping along a wire. */
+
+.hub-exp-pixel {
+  [data-scope="pairing-motif"][data-look="pixel"] [data-part="dot"] {
+    offset-path: path("M 42 58 L 198 58");
+    animation: hub-pairing-travel 1.2s steps(4, jump-none) infinite;
+  }
+
+  [data-scope="activity-traffic"][data-look="pixel"] [data-part="pulse"] {
+    inline-size: 4px;
+    block-size: 4px;
+    border-radius: 0;
+    background: var(--pixel-go);
+    offset-path: path("M 24 20 H 80 V 28 H 160 V 20 H 216");
+    offset-rotate: 0deg;
+    animation: hub-pairing-travel 640ms steps(8, jump-none) 1;
+  }
+
+  [data-scope="activity-traffic"][data-look="pixel"] [data-part="wire"] {
+    stroke-width: 2;
+  }
+
+  [data-scope="activity-traffic"][data-look="pixel"] :is([data-part="junction"], [data-part="device-stand"]) {
+    fill: currentColor;
+    opacity: 0.55;
+  }
+
+  [data-scope="activity-traffic"][data-look="pixel"] [data-part="device-screen"] {
+    fill: none;
+    stroke: currentColor;
+    stroke-width: 2;
+    opacity: 0.7;
+  }
+}
+
+/* -------------------------------------------------------------------------------------------- */
+/* Relay: a packet crossing between two doors; each arrival scans in a lime log tick. */
+
+.hub-exp-relay {
+  [data-scope="pairing-motif"][data-look="relay"] [data-part="dot"] {
+    offset-path: path("M 68 60 L 172 60");
+    animation: hub-pairing-travel 1.4s linear infinite;
+  }
+
+  [data-scope="activity-traffic"][data-look="relay"] [data-part="pulse"] {
+    inset-block-start: 10px;
+    inset-inline-start: calc(4px + var(--traffic-slot, 0) * 29px);
+    inline-size: 24px;
+    block-size: 20px;
+    border-radius: 0;
+    background: var(--hub-accent-strong);
+    transform-origin: left;
+    animation: hub-relay-tick-in 240ms linear 1 both;
+  }
+}
+
+/* -------------------------------------------------------------------------------------------- */
+/* Shared keyframes (design-system 5.4: transform and opacity only). */
+
+@keyframes hub-pairing-travel {
+  from { offset-distance: 0%; }
+  to { offset-distance: 100%; }
+}
+
+@keyframes hub-lens-blur {
+  0%, 100% { opacity: 1; }
+  50% { opacity: 0; }
+}
+
+@keyframes hub-lens-sharp {
+  0%, 100% { opacity: 0; }
+  50% { opacity: 1; }
+}
+
+@keyframes hub-lens-index-in {
+  from { opacity: 0; transform: translateX(calc(8px + var(--traffic-slot, 0) * 28px - 6px)); }
+}
+
+@keyframes hub-relay-tick-in {
+  from { transform: scaleX(0); }
+}
+
+/* -------------------------------------------------------------------------------------------- */
+/* Reduced motion: every motif rests at its named frame (design-system 4.x.1), never mid-flight. */
+
+:root[data-hub-motion="reduced"] [data-scope="pairing-motif"][data-look="sky"] [data-part="dot"],
+:root[data-hub-motion="reduced"] [data-scope="pairing-motif"][data-look="horizon"] [data-part="dot"] {
+  animation: none;
+  offset-distance: 50%;
+}
+
+:root[data-hub-motion="reduced"] [data-scope="pairing-motif"][data-look="night"] [data-part="dot"],
+:root[data-hub-motion="reduced"] [data-scope="pairing-motif"][data-look="pixel"] [data-part="dot"] {
+  animation: none;
+  offset-distance: 0%;
+}
+
+:root[data-hub-motion="reduced"] [data-scope="pairing-motif"][data-look="relay"] [data-part="dot"] {
+  animation: none;
+  offset-distance: 50%;
+}
+
+:root[data-hub-motion="reduced"] [data-scope="pairing-motif"][data-look="lens"] [data-part="lens-blur"] {
+  animation: none;
+  opacity: 0;
+}
+
+:root[data-hub-motion="reduced"] [data-scope="pairing-motif"][data-look="lens"] [data-part="lens-sharp"] {
+  animation: none;
+  opacity: 1;
+}
+
+:root[data-hub-motion="reduced"] [data-scope="activity-traffic"] [data-part="pulse"] {
+  animation: none;
+  offset-distance: 100%;
+}

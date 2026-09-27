@@ -1,58 +1,85 @@
 import { KeyRound } from "lucide-react";
-import { BusyIcon } from "../../shared/ui/icons/HubIcons";
-import { useRef, useState, type FormEvent } from "react";
+import { useId, useRef, useState, type ClipboardEvent, type FormEvent } from "react";
 
-import {
-  commandErrorCode,
-  enableDeviceAdmin,
-  type AppSnapshot,
-} from "../../bridge/backend";
+import { commandErrorCode, enableDeviceAdmin, type AppSnapshot } from "../../bridge/backend";
 import { useI18n } from "../../i18n/I18nProvider";
-import { useModalKeyboard } from "../../shared/hooks/useModalKeyboard";
 import { beginModalAsyncOperation } from "../../shared/utility/modalAsyncOperation";
 import { HubButton } from "../../shared/ui/primitive/HubButton";
-import {
-  GovernanceModalFrame,
-  ModalError,
-} from "./GovernanceModalFrame";
+import { HubSecretField } from "../../shared/ui/primitive/HubSecretField";
+import { HubDialog } from "../../shared/ui/overlay/HubDialog";
+
+const DEFAULT_WORD_COUNT = 12;
+const MAX_WORD_COUNT = 24;
 
 export function AdminEnableModal({
   sessionId,
   accountId,
   onSnapshot,
   onClose,
+  portal,
 }: {
   sessionId: number;
   accountId: string;
   onSnapshot(snapshot: AppSnapshot): void;
   onClose(): void;
+  /** `false`: a static specimen (markup tests), rendered in place, not modal. */
+  portal?: boolean;
 }) {
   const { messages } = useI18n();
-  const [words, setWords] = useState("");
+  const [words, setWords] = useState<string[]>(() => Array(DEFAULT_WORD_COUNT).fill(""));
+  const [revealed, setRevealed] = useState(false);
   const [busy, setBusy] = useState(false);
   const [errorCode, setErrorCode] = useState<string | null>(null);
-  const dialog = useRef<HTMLElement>(null);
-  useModalKeyboard(dialog, onClose, busy);
+  const fields = useRef<(HTMLInputElement | null)[]>([]);
+  const formId = useId();
+  const hasWords = words.some((word) => word.trim() !== "");
+
+  function close() {
+    if (busy) return;
+    setWords(Array(DEFAULT_WORD_COUNT).fill(""));
+    onClose();
+  }
+
+  /** A pasted or typed value carrying more than one word distributes from `index`, growing the grid. */
+  function setWordAt(index: number, value: string) {
+    const typed = value.trim().split(/\s+/).filter(Boolean);
+    setWords((current) => {
+      const next = [...current];
+      if (typed.length <= 1) {
+        next[index] = value;
+        return next;
+      }
+      while (next.length < Math.min(MAX_WORD_COUNT, index + typed.length)) next.push("");
+      typed.forEach((word, offset) => {
+        if (index + offset < next.length) next[index + offset] = word;
+      });
+      return next;
+    });
+  }
+
+  function onPaste(index: number, event: ClipboardEvent<HTMLInputElement>) {
+    const text = event.clipboardData.getData("text");
+    if (!/\s/.test(text.trim())) return;
+    event.preventDefault();
+    setWordAt(index, text);
+  }
 
   async function submit(event: FormEvent) {
     event.preventDefault();
-    const seedWords = words.trim();
+    const seedWords = words.map((word) => word.trim()).filter(Boolean).join(" ");
     if (seedWords === "" || busy) return;
     const operation = beginModalAsyncOperation(sessionId);
     if (operation === null) return;
-    setWords("");
     setBusy(true);
     setErrorCode(null);
     try {
       const snapshot = await enableDeviceAdmin(seedWords);
-      if (
-        snapshot.account.state !== "ready" ||
-        snapshot.account.accountId !== accountId
-      ) {
+      if (snapshot.account.state !== "ready" || snapshot.account.accountId !== accountId) {
         setErrorCode("device_admin_response_target_mismatch");
         operation.invalidate();
         return;
       }
+      setWords(Array(DEFAULT_WORD_COUNT).fill(""));
       onSnapshot(snapshot);
       operation.complete();
     } catch (error) {
@@ -64,54 +91,73 @@ export function AdminEnableModal({
   }
 
   return (
-    <GovernanceModalFrame
-      dialogRef={dialog}
-      titleId="admin-enable-title"
-      title={messages.devices.enableAdmin}
-      subtitle={messages.devices.enableAdminSubtitle}
+    <HubDialog
+      open
+      portal={portal}
+      onClose={close}
+      size="md"
+      dismissLocked={busy}
       busy={busy}
-      onClose={() => {
-        setWords("");
-        onClose();
-      }}
+      closeLabel={messages.common.close}
+      title={messages.devices.enableAdmin}
+      description={messages.devices.enableAdminSubtitle}
+      feedback={
+        errorCode === null ? null : (
+          <p data-scope="dialog" data-part="feedback-notice" data-tone="danger">
+            {messages.devices.error(errorCode)} <code>{errorCode}</code>
+          </p>
+        )
+      }
+      footer={
+        <>
+          <div data-scope="dialog" data-part="footer-secondary">
+            <HubButton type="button" variant="secondary" disabled={busy} onClick={close}>
+              {messages.common.cancel}
+            </HubButton>
+          </div>
+          <HubButton
+            type="submit"
+            form={formId}
+            variant="primary"
+            busy={busy}
+            disabled={!hasWords}
+            icon={<KeyRound aria-hidden="true" size={16} />}
+          >
+            {messages.devices.enableAdmin}
+          </HubButton>
+        </>
+      }
     >
-      <form className="device-governance-form" onSubmit={submit}>
+      <form id={formId} noValidate data-scope="dialog" data-part="form" onSubmit={(event) => void submit(event)}>
         <p>{messages.devices.adminSeedExplanation}</p>
-        <label className="field">
-          <span>{messages.devices.seedWords}</span>
-          <textarea
-            data-hub-initial-focus
-            value={words}
-            onChange={(event) => setWords(event.target.value)}
-            maxLength={512}
-            autoComplete="off"
-            spellCheck={false}
-            aria-describedby={
-              errorCode === null ? undefined : "admin-enable-error"
-            }
-          />
-        </label>
-        {errorCode !== null && (
-          <ModalError id="admin-enable-error" code={errorCode} />
-        )}
-        <HubButton
-          variant="primary"
-          type="submit"
-          busy={busy}
-          disabled={words.trim() === ""}
-        >
-          {busy ? (
-            <BusyIcon
-              className="button-spinner"
-              aria-hidden="true"
-              size={17}
-            />
-          ) : (
-            <KeyRound aria-hidden="true" size={17} />
-          )}
-          {messages.devices.enableAdmin}
-        </HubButton>
+        <fieldset data-scope="admin-seed" data-part="root" aria-describedby={errorCode === null ? undefined : "admin-enable-error"}>
+          <legend data-scope="admin-seed" data-part="legend" data-type="section-label">
+            {messages.devices.seedWords}
+          </legend>
+          <ol data-scope="admin-seed" data-part="grid" data-count={words.length}>
+            {words.map((word, index) => (
+              <li key={index} data-scope="admin-seed" data-part="cell">
+                <span data-scope="admin-seed" data-part="index" data-type="micro" aria-hidden="true">
+                  {index + 1}
+                </span>
+                <HubSecretField
+                  ref={(node) => {
+                    fields.current[index] = node;
+                  }}
+                  value={word}
+                  revealed={revealed}
+                  onRevealedChange={setRevealed}
+                  revealLabel={messages.devices.showSeedWords}
+                  aria-label={messages.devices.seedWordN(index + 1)}
+                  data-hub-initial-focus={index === 0 ? "" : undefined}
+                  onChange={(event) => setWordAt(index, event.target.value)}
+                  onPaste={(event) => onPaste(index, event)}
+                />
+              </li>
+            ))}
+          </ol>
+        </fieldset>
       </form>
-    </GovernanceModalFrame>
+    </HubDialog>
   );
 }

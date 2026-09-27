@@ -1,142 +1,103 @@
-.activity-summary-state {
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-  color: var(--hub-text-subtle-4);
-  font-size: 11px;
-}
+/*
+ * Activity's own detail surfaces (plan 7.14, design-system 10.16): the
+ * selected stream item's details in the context column (`ActivityDetails`)
+ * and the status pill's read-only recent-50 sidebar (`ActivitySidebar`,
+ * still on the Utility Layer, P2A-2), whose rules used to live in the
+ * deleted styles/app/utility-activity-sidebar.css. Imported into
+ * hub.features by styles/imports/p8.css.
+ */
 
-.activity-item time {
-  grid-column: 2 / 4;
-  margin-top: -8px;
-}
+/* ------------------------------------------------------------------ */
+/* Selected item's details (C). */
 
-.activity-state-received .activity-summary-state,
-.activity-state-sent .activity-summary-state {
-  color: var(--hub-legacy-text-accent);
-}
-
-.activity-state-pending .activity-summary-state,
-.activity-state-retrying .activity-summary-state {
-  color: var(--hub-state-pending);
-}
-
-.activity-state-failed .activity-summary-state,
-.activity-state-expired .activity-summary-state,
-.activity-state-blocked .activity-summary-state {
-  color: var(--hub-state-danger);
+.activity-details {
+  display: flex;
+  flex-direction: column;
+  gap: var(--hub-space-4);
 }
 
 .activity-metadata {
-  display: grid;
-  gap: 10px;
+  display: flex;
+  flex-direction: column;
+  gap: var(--hub-space-2);
   margin: 0;
-  padding: 4px 16px 16px 51px;
 }
 
+/* Stacked, not side by side: several of these values are long ids and
+   hashes that a name-value row would push past the panel's edge. */
 .activity-metadata > div {
-  min-width: 0;
-  display: grid;
-  gap: 3px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
 }
 
 .activity-metadata dt {
-  color: var(--hub-text-subtle-2);
-  font-size: 11px;
+  color: var(--hub-text-tertiary);
 }
 
 .activity-metadata dd {
   min-width: 0;
   margin: 0;
   overflow-wrap: anywhere;
-  color: var(--hub-text-subtle-8);
-  font-family: var(--hub-font-body);
-  font-size: 11px;
-  line-height: 1.45;
+  color: var(--hub-text-secondary);
+  font-family: var(--hub-font-mono);
 }
 
-.activity-actions {
-  padding: 0 16px 16px 51px;
+.activity-details-actions {
+  display: flex;
+  gap: var(--hub-space-2);
 }
 
-.activity-actions button {
-  min-height: 32px;
-  display: inline-flex;
+.activity-action-result {
+  padding: var(--hub-space-2) var(--hub-space-3);
+  border-inline-start: var(--hub-line-width) solid currentColor;
+  border-radius: var(--hub-radius-sm);
+  background: var(--hub-surface-sunken);
+}
+
+.activity-action-pending { color: var(--hub-text-tertiary); }
+.activity-action-success { color: var(--hub-text-accent); }
+.activity-action-warning { color: var(--hub-accent-strong); }
+.activity-action-error { color: var(--hub-accent-strong); }
+
+/* ------------------------------------------------------------------ */
+/* The recent-50 sidebar. */
+
+.activity-sidebar-header {
+  display: flex;
   align-items: center;
-  justify-content: center;
-  gap: 7px;
-  border: 1px solid var(--hub-border-interactive);
-  border-radius: var(--hub-radius-technical);
-  background: var(--hub-surface-interactive);
-  color: var(--hub-text-subtle-10);
-  font: inherit;
-  font-size: 12px;
-  cursor: pointer;
+  justify-content: space-between;
+  gap: var(--hub-space-3);
+  padding: var(--hub-space-3) var(--hub-space-4);
 }
 
-.activity-actions button {
-  padding: 6px 10px;
+.activity-sidebar-header h2 {
+  margin: 0;
+  color: var(--hub-text-primary);
 }
 
-.activity-actions button:hover {
-  background: var(--hub-surface-interactive-hover);
+.activity-sidebar-header span {
+  display: block;
+  margin: 0;
+  color: var(--hub-text-tertiary);
 }
 
-.activity-actions .danger-action {
-  color: var(--hub-state-danger-text);
+.activity-sidebar-header-actions {
+  display: flex;
+  gap: var(--hub-space-1);
 }
 
-.activity-actions button:disabled {
-  cursor: default;
-  opacity: 0.55;
+.activity-scroll {
+  min-block-size: 0;
+  overflow-y: auto;
+  padding: var(--hub-space-2) var(--hub-space-3);
 }
 
-.activity-cancel-confirmation {
+.activity-sidebar-error,
+.activity-sidebar-empty {
   display: flex;
   align-items: center;
   gap: var(--hub-space-2);
-  padding: 0 var(--hub-space-4) var(--hub-space-4);
-  color: var(--hub-text-secondary);
-  font-size: var(--hub-type-caption-size);
-}
-
-.activity-cancel-confirmation span {
-  min-width: 0;
-  margin-right: auto;
-}
-
-.activity-cancel-confirmation button {
-  min-height: var(--hub-control-compact);
-  padding-inline: var(--hub-space-2);
-  border: 1px solid var(--hub-border-interactive);
-  border-radius: var(--hub-radius-technical);
-  color: var(--hub-text-primary);
-  background: var(--hub-surface-interactive);
-  white-space: nowrap;
-}
-
-.activity-cancel-confirmation .danger-action {
-  color: var(--hub-state-danger-text);
-}
-
-.empty-list {
-  margin: 0;
-  padding: 18px 8px;
-  color: var(--hub-text-muted);
-  font-size: 13px;
-}
-
-.spinner {
-  width: 24px;
-  height: 24px;
-  border: 2px solid var(--hub-border-interactive);
-  border-top-color: var(--hub-accent-primary);
-  border-radius: 50%;
-  animation: spin var(--hub-motion-spinner) linear infinite;
-}
-
-@keyframes spin {
-  to {
-    transform: rotate(360deg);
-  }
+  padding: var(--hub-space-4);
+  color: var(--hub-text-tertiary);
 }

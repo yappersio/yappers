@@ -3,4 +3,7 @@
  * This package's pre-existing stylesheets are imported into hub.legacy by
  * styles/imports/legacy.css; the rule for leaving it is stated there.
  */
+@import url("../features/devices.css") layer(hub.features);
+@import url("../features/activity.css") layer(hub.features);
+@import url("../features/activity-details.css") layer(hub.features);
 @import url("../skins/devices-activity.css") layer(hub.skins);

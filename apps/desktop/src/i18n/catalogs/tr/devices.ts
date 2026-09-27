@@ -6,11 +6,11 @@ import { platformVaultErrorMessage } from "./feedback";
 export const deviceMessages: MessageCatalog["devices"] = {
   title: "Cihazlar",
   adminState: "Yönetici kontrolleri",
-  fieldTitle: "Cihaz alanı",
+  fieldTitle: "Cihaz haritası",
   fieldDescription: "Aynı asıl cihaz kayıt defterinin uzamsal bir görünümü.",
-  moreDevices: (count: number) => `+${count} daha`,
-  moreDeviceCount: (count: number) => `+${count}`,
-  moreLabel: "daha",
+  // `showAllDevices` ve `hideAllDevices` yalnızca
+  // `features/home/IdentityConstellation.tsx` (P7, kullanılmayınca silinecek)
+  // için tutuluyor; bu cihaz haritasında (P8) artık taşan bir liste yok.
   showAllDevices: (count: number) => `${count} cihazın tümünü göster`,
   hideAllDevices: "Tam cihaz listesini gizle",
   archiveTitle: "İptal edilmiş nesiller",
@@ -18,8 +18,6 @@ export const deviceMessages: MessageCatalog["devices"] = {
   ledgerDescription:
     "Cihaz nesilleri, yerel kimliğe ve tam arka uç durumuna göre sıralanır.",
   securityNotesTitle: "Yetki notları",
-  securityNotesDescription:
-    "Kök tohum, hesap yetkisini yönetir. Cihaz durumu geçerli manifesti yansıtır; ulaşılabilirliği, senkronizasyonu, işletim sistemini veya konumu bildirmez.",
   rootSeedNote:
     "Kök tohum hesap yetkisini denetler ve eşleştirme sırasında asla aktarılmaz.",
   pairingNote:
@@ -29,6 +27,12 @@ export const deviceMessages: MessageCatalog["devices"] = {
   emptyTitle: "Cihaz projeksiyonu kullanılamıyor",
   emptyDescription:
     "Hub, geçerli hesap anlık görüntüsünde yerel cihazı yansıtmadı.",
+  unavailableTitle: "Cihazlar henüz kullanılamıyor",
+  unavailableDescription:
+    "Hesap anlık görüntüsü cihaz kümesini henüz yansıtmadı. Yeniden denemek için yenile.",
+  onlyThisDeviceTitle: "Şimdilik sadece bu cihaz",
+  onlyThisDeviceDescription:
+    "Hub'ı bilgisayarların arasında senkronize etmek için başka bir cihaz eşleştir.",
   activeCount: (count: number) => `${count} etkin`,
   inactiveCount: (count: number) => `${count} pasif`,
   conflictCount: (count: number) => `${count} ilgi bekliyor`,
@@ -48,6 +52,10 @@ export const deviceMessages: MessageCatalog["devices"] = {
   copyDeviceId: "Cihaz kimliğini kopyala",
   copyEndpointId: "Uç nokta kimliğini kopyala",
   copyManifestId: "Manifest kimliğini kopyala",
+  deviceIdCopied: "Cihaz kimliği kopyalandı.",
+  deviceIdCopyFailed: "Cihaz kimliği kopyalanamadı.",
+  endpointIdCopied: "Uç nokta kimliği kopyalandı.",
+  endpointIdCopyFailed: "Uç nokta kimliği kopyalanamadı.",
   manifestCopied: "Manifest kimliği kopyalandı.",
   manifestCopyFailed: "Manifest kimliği kopyalanamadı.",
   technicalDetails: "Teknik ayrıntılar",
@@ -83,43 +91,32 @@ export const deviceMessages: MessageCatalog["devices"] = {
   strictFreezeUnseenOperations:
     "Bu nesilden gelen görülmemiş çevrimdışı işlemler reddedilebilir.",
   confirmRevoke: "Bu nesli iptal et",
+  revokeTypeToConfirm: (name: string) => `İptal etmek için ${name} yaz.`,
   revokeCommittedTitle: "Cihaz yetkisi iptal edildi",
   revokeCommitted: "Kökle imzalanan yönetişim değişikliği uygulandı.",
   revokeCommittedDegradedTitle: "Yetki iptal edildi; yenileme ilgi bekliyor",
   revokeCommittedDegraded:
     "Yönetişim değişikliği uygulandı, ancak bazı yerel görünüm veya ağ yenileme işlemleri tamamlanmadı.",
   frozenSequence: "Dondurulmuş sıra",
-  activeDevices: (count: number) => `${count} etkin cihaz`,
   pairDevice: "Cihaz eşleştir",
-  manageWithSeed: "Tohumla yönet",
   localDevice: "Bu cihaz",
   deviceName: (shortDeviceId: string) => `${shortDeviceId} cihazı`,
   revokeAccess: "Erişimi iptal et",
   enableAdmin: "Yöneticiliği etkinleştir",
   enableAdminSubtitle: "Bu hesabın kurtarma kelimelerini gir",
   seedWords: "Kurtarma kelimeleri",
+  seedWordN: (index: number) => `${index}. kurtarma kelimesi`,
+  showSeedWords: "Kelimeleri göster",
   pairNewDevice: "Yeni cihaz eşleştir",
   pairNewDeviceSubtitle: "Yeni cihazda görünen eşleştirme kodunu gir",
   pairingCode: "Eşleştirme kodu",
   pair: "Eşleştir",
-  adminEnabled: "Bu cihazda yöneticilik etkinleştirildi.",
-  pairingStarted: (shortDeviceId: string, generation: number) =>
-    `${shortDeviceId} cihazı, ${generation}. nesil, yetkilendirildi. Senkronizasyon başladı.`,
-  pairingStartedRefreshPending: (shortDeviceId: string, generation: number) =>
-    `${shortDeviceId} cihazı, ${generation}. nesil, yetkilendirildi. Cihaz listesi yenilemesi beklemede.`,
-  revokeConfirmation: (name: string) =>
-    `${name} kalıcı olarak iptal edilecek. Bu cihazdan gelen senkronize edilmemiş değişiklikler reddedilecek ve kurtarılamayacak. Cihazlarının senkronize olduğundan emin ol. Devam edilsin mi?`,
-  revoked: "Cihaz iptal edildi.",
-  revokedLocalRefreshFailed:
-    "Cihaz iptal edildi. Yerel görünüm yenilenemedi; uygulamayı yeniden başlat.",
-  revokedNetworkRefreshFailed:
-    "Cihaz iptal edildi. Ağ yeniden bağlandığında değişiklik yayılacak.",
   status: (status: DeviceSnapshot["status"]): string => {
     switch (status) {
       case "active":
         return "Etkin";
       case "revoked":
-        return "İptal edildi";
+        return "Kaldırıldı";
       case "conflict":
         return "İlgi bekliyor";
       case "inactive":

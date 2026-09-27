@@ -1,25 +1,27 @@
-import { Filter, Network } from "lucide-react";
 import { AlertIcon } from "../../shared/ui/icons/HubIcons";
 import { useEffect, useMemo, useRef, useState } from "react";
 
-import type {
-  ActivityCursorSnapshot,
-  AppSnapshot,
-  ContactSnapshot,
-} from "../../bridge/backend";
+import { ContextSlot, StageHeaderSlot, StageNoticeSlot, useContextColumn } from "../../app/shell/RegionSlots";
+import { useStageNotices } from "../../app/shell/StageFrame";
+import type { ActivityCursorSnapshot, AppSnapshot, ContactSnapshot } from "../../bridge/backend";
 import { useI18n } from "../../i18n/I18nProvider";
+import { shortId } from "../../shared/format/shortId";
 import { HubButton } from "../../shared/ui/primitive/HubButton";
-import { ActivityBody } from "./ActivitySidebar";
+import { HubCallout } from "../../shared/ui/primitive/HubCallout";
+import { HubEmptyState } from "../../shared/ui/primitive/HubEmptyState";
+import { HubSkeleton, HubSkeletonGroup } from "../../shared/ui/primitive/HubSkeleton";
+import { HubStatus, type HubStatusVariant } from "../../shared/ui/primitive/HubStatus";
+import { ActivityDetails } from "./ActivityDetails";
+import { ActivityFilterPanel } from "./ActivityFilterPanel";
+import { ActivityRow } from "./ActivityItems";
+import { ActivityTraffic } from "./ActivityTraffic";
 import { activityQueryAdapter } from "./ActivityQueryAdapter";
-import {
-  filterLoadedActivity,
-  initialActivityFilters,
-  type ActivityDirectionFilter,
-  type ActivityKindFilter,
-  type ActivityStateFilter,
-} from "./activityFilters";
+import { filterLoadedActivity, initialActivityFilters, activityNeedsAttention } from "./activityFilters";
 import { useActivityStore } from "./activityStore";
-import { TrafficCurrent } from "./TrafficCurrent";
+
+/** design-system 10.1: loading skeletons wait this long before they show. */
+const SKELETON_DELAY_MS = 150;
+const SKELETON_ROWS = 8;
 
 export function ActivityRoute({
   revision,
@@ -31,20 +33,23 @@ export function ActivityRoute({
   networkState: AppSnapshot["backend"]["network"]["state"];
 }) {
   const { messages } = useI18n();
+  const context = useContextColumn();
   const page = useActivityStore((state) => state.page);
   const [cursor, setCursor] = useState<ActivityCursorSnapshot | null>(null);
-  const [backStack, setBackStack] = useState<
-    (ActivityCursorSnapshot | null)[]
-  >([]);
+  const [backStack, setBackStack] = useState<(ActivityCursorSnapshot | null)[]>([]);
   const [filters, setFilters] = useState(initialActivityFilters);
+  const [selectedDeliveryId, setSelectedDeliveryId] = useState<string | null>(null);
   const previousButton = useRef<HTMLButtonElement>(null);
   const nextButton = useRef<HTMLButtonElement>(null);
   const paginationFocus = useRef<"previous" | "next" | null>(null);
   const loadedItems = page.items ?? [];
-  const visibleItems = useMemo(
-    () => filterLoadedActivity(loadedItems, filters),
-    [filters, loadedItems],
+  const visibleItems = useMemo(() => filterLoadedActivity(loadedItems, filters), [filters, loadedItems]);
+  const contactNames = useMemo(
+    () => new Map(contacts.map((contact) => [contact.accountId, contact.profile?.displayName ?? shortId(contact.accountId)])),
+    [contacts],
   );
+
+  useStageNotices(true);
 
   useEffect(() => {
     void activityQueryAdapter.openPage(cursor, revision);
@@ -57,13 +62,19 @@ export function ActivityRoute({
 
   useEffect(() => {
     if (page.status !== "ready" || paginationFocus.current === null) return;
-    const target =
-      paginationFocus.current === "previous"
-        ? previousButton.current
-        : nextButton.current;
+    const target = paginationFocus.current === "previous" ? previousButton.current : nextButton.current;
     paginationFocus.current = null;
     target?.focus({ preventScroll: true });
   }, [page.status, page.responseRevision, cursor]);
+
+  // A stale-target guard (design-system 10.1): a filter or page change that drops the
+  // selected delivery from view closes its details instead of showing a dead panel.
+  useEffect(() => {
+    if (selectedDeliveryId === null) return;
+    if (!visibleItems.some((item) => item.deliveryId === selectedDeliveryId)) {
+      setSelectedDeliveryId(null);
+    }
+  }, [selectedDeliveryId, visibleItems]);
 
   function nextPage() {
     if (page.nextCursor === null) return;
@@ -80,164 +91,161 @@ export function ActivityRoute({
     setCursor(previous);
   }
 
+  const selected = visibleItems.find((item) => item.deliveryId === selectedDeliveryId) ?? null;
+  const shownSkeleton = useDelayed(page.items === null && page.errorCode === null, SKELETON_DELAY_MS);
+
   return (
-    <section className="activity-route" aria-labelledby="activity-route-title">
-      <header className="activity-route-header">
-        <h1 className="hub-visually-hidden" id="activity-route-title">
-          {messages.activity.allActivity}
-        </h1>
-        <TrafficCurrent items={visibleItems} />
-        <div className="activity-network-state">
-          <Network aria-hidden="true" size={18} />
-          <span>{messages.activity.networkState(networkState)}</span>
+    <>
+      <ActivityFilterPanel filters={filters} onChange={setFilters} />
+      <StageHeaderSlot>
+        <div data-scope="activity-header" data-part="root">
+          <h1 data-stage-heading="" id="activity-route-title" data-scope="activity-header" data-part="title" data-type="channel-title">
+            {messages.activity.allActivity}
+          </h1>
+          <div data-scope="activity-header" data-part="status">
+            <ActivityTraffic items={visibleItems} />
+            <HubStatus variant={networkStatusVariant(networkState)}>
+              {messages.activity.networkState(networkState)}
+            </HubStatus>
+          </div>
         </div>
-      </header>
+      </StageHeaderSlot>
+      <StageNoticeSlot>
+        {page.status === "degraded" && page.errorCode !== null && (
+          <HubCallout
+            tone="warning"
+            title={messages.activity.error(page.errorCode)}
+            actions={
+              <HubButton type="button" variant="quiet" size="compact" onClick={() => void activityQueryAdapter.retryPage()}>
+                {messages.common.retry}
+              </HubButton>
+            }
+          >
+            <code>{page.errorCode}</code>
+          </HubCallout>
+        )}
+      </StageNoticeSlot>
 
-      <details className="activity-filter-disclosure">
-        <summary>
-          <Filter aria-hidden="true" size={17} />
-          {messages.activity.filters}
-        </summary>
-        <div
-          className="activity-route-filters"
-          aria-label={messages.activity.filters}
-        >
-          <label>
-            <span>{messages.activity.directionFilter}</span>
-            <select
-              value={filters.direction}
-              onChange={(event) =>
-                setFilters((current) => ({
-                  ...current,
-                  direction: event.target.value as ActivityDirectionFilter,
-                }))
-              }
-            >
-              <option value="all">{messages.activity.filterAll}</option>
-              <option value="incoming">{messages.activity.filterIncoming}</option>
-              <option value="outgoing">{messages.activity.filterOutgoing}</option>
-            </select>
-          </label>
-          <label>
-            <span>{messages.activity.kindFilter}</span>
-            <select
-              value={filters.kind}
-              onChange={(event) =>
-                setFilters((current) => ({
-                  ...current,
-                  kind: event.target.value as ActivityKindFilter,
-                }))
-              }
-            >
-              <option value="all">{messages.activity.filterAll}</option>
-              <option value="delivery">{messages.activity.filterDelivery}</option>
-              <option value="friend-control">
-                {messages.activity.filterFriendControl}
-              </option>
-            </select>
-          </label>
-          <label>
-            <span>{messages.activity.stateFilter}</span>
-            <select
-              value={filters.state}
-              onChange={(event) =>
-                setFilters((current) => ({
-                  ...current,
-                  state: event.target.value as ActivityStateFilter,
-                }))
-              }
-            >
-              <option value="all">{messages.activity.filterAll}</option>
-              {activityStates.map((state) => (
-                <option key={state} value={state}>
-                  {messages.activity.state(state)}
-                </option>
-              ))}
-            </select>
-          </label>
-          <label className="activity-attention-filter">
-            <input
-              type="checkbox"
-              checked={filters.needsAttention}
-              onChange={(event) =>
-                setFilters((current) => ({
-                  ...current,
-                  needsAttention: event.target.checked,
-                }))
-              }
-            />
-            <span>{messages.activity.needsAttention}</span>
-          </label>
-          {filters !== initialActivityFilters && (
-            <HubButton
-              type="button"
-              variant="quiet"
-              size="compact"
-              onClick={() => setFilters(initialActivityFilters)}
-            >
-              {messages.activity.clearFilters}
-            </HubButton>
-          )}
-        </div>
-      </details>
+      <main className="activity-route" aria-labelledby="activity-route-title">
+        {shownSkeleton && (
+          <HubSkeletonGroup label={messages.common.loading} className="activity-stream-skeleton">
+            {Array.from({ length: SKELETON_ROWS }, (_, index) => (
+              <div key={index} className="activity-skeleton-row">
+                <HubSkeleton shape="avatar" />
+                <span className="activity-skeleton-copy" aria-hidden="true">
+                  <HubSkeleton shape="line" width="medium" />
+                  <HubSkeleton shape="line" width="long" />
+                </span>
+              </div>
+            ))}
+          </HubSkeletonGroup>
+        )}
 
-      {page.items !== null && page.items.length > 0 && visibleItems.length === 0 && (
-        <p className="activity-filter-empty">
-          <AlertIcon aria-hidden="true" size={17} />
-          {messages.activity.noFilterMatches}
-        </p>
+        {page.status === "error" && page.errorCode !== null && (
+          <HubEmptyState
+            kind="error"
+            size="page"
+            title={messages.activity.title}
+            description={messages.activity.error(page.errorCode)}
+            actions={
+              <HubButton type="button" onClick={() => void activityQueryAdapter.retryPage()}>
+                {messages.common.retry}
+              </HubButton>
+            }
+          />
+        )}
+
+        {page.items !== null && page.items.length === 0 && page.errorCode === null && (
+          <HubEmptyState kind="no-activity" size="page" description={messages.activity.empty} />
+        )}
+
+        {page.items !== null && page.items.length > 0 && visibleItems.length === 0 && (
+          <p className="activity-filter-empty">
+            <AlertIcon aria-hidden="true" size={17} />
+            {messages.activity.noFilterMatches}
+          </p>
+        )}
+
+        {visibleItems.length > 0 && (
+          <ol className="activity-list activity-stream">
+            {visibleItems.map((item) => {
+              const peerName = contactNames.get(item.peerAccountId) ?? shortId(item.peerAccountId);
+              return (
+                <li key={`${item.deliveryId}:${item.deliveryRevision}`}>
+                  <button
+                    type="button"
+                    className="activity-row-trigger"
+                    aria-label={messages.activity.openDetails(peerName)}
+                    onClick={() => {
+                      setSelectedDeliveryId(item.deliveryId);
+                      // Selecting an item shows a hidden docked column; it never re-toggles an open one.
+                      context.reveal();
+                    }}
+                  >
+                    <ActivityRow
+                      item={item}
+                      peerName={peerName}
+                      selected={item.deliveryId === selectedDeliveryId}
+                      needsAttention={activityNeedsAttention(item)}
+                    />
+                  </button>
+                </li>
+              );
+            })}
+          </ol>
+        )}
+
+        <footer className="activity-route-pagination">
+          <HubButton ref={previousButton} type="button" variant="quiet" onClick={previousPage} disabled={backStack.length === 0}>
+            {messages.activity.previous}
+          </HubButton>
+          <span>{messages.activity.pageNumber(backStack.length + 1)}</span>
+          <HubButton ref={nextButton} type="button" variant="quiet" onClick={nextPage} disabled={page.nextCursor === null}>
+            {messages.activity.next}
+          </HubButton>
+        </footer>
+      </main>
+
+      {selected !== null && (
+        <ContextSlot title={messages.activity.detailsTitle}>
+          <ActivityDetails
+            key={`${selected.deliveryId}:${selected.deliveryRevision}`}
+            item={selected}
+            peerName={contactNames.get(selected.peerAccountId) ?? shortId(selected.peerAccountId)}
+            onChanged={() => void activityQueryAdapter.retryPage()}
+          />
+        </ContextSlot>
       )}
-
-      <div className="activity-route-stream">
-        <ActivityBody
-          items={page.items === null ? null : visibleItems}
-          providerItems={
-            page.items !== null &&
-            page.items.length > 0 &&
-            visibleItems.length === 0
-              ? null
-              : []
-          }
-          errorCode={page.errorCode}
-          contacts={contacts}
-          onChanged={() => void activityQueryAdapter.retryPage()}
-          onRetryLoad={() => void activityQueryAdapter.retryPage()}
-        />
-      </div>
-
-      <footer className="activity-route-pagination">
-        <HubButton
-          ref={previousButton}
-          type="button"
-          variant="quiet"
-          onClick={previousPage}
-          disabled={backStack.length === 0}
-        >
-          {messages.activity.previous}
-        </HubButton>
-        <span>{messages.activity.pageNumber(backStack.length + 1)}</span>
-        <HubButton
-          ref={nextButton}
-          type="button"
-          variant="quiet"
-          onClick={nextPage}
-          disabled={page.nextCursor === null}
-        >
-          {messages.activity.next}
-        </HubButton>
-      </footer>
-    </section>
+    </>
   );
 }
 
-const activityStates = [
-  "sent",
-  "pending",
-  "retrying",
-  "received",
-  "failed",
-  "expired",
-  "unavailable",
-  "ignored",
-  "blocked",
-] as const;
+function networkStatusVariant(state: AppSnapshot["backend"]["network"]["state"]): HubStatusVariant {
+  switch (state) {
+    case "ready":
+      return "success";
+    case "starting":
+    case "waiting_for_account":
+      return "pending";
+    case "error":
+      return "danger";
+    case "stopped":
+      return "offline";
+    case "unconfigured":
+      return "info";
+  }
+}
+
+/** Delayed reveal so a fast round trip never flashes a skeleton (design-system 10.1). */
+function useDelayed(value: boolean, delayMs: number): boolean {
+  const [shown, setShown] = useState(false);
+  useEffect(() => {
+    if (!value) {
+      setShown(false);
+      return;
+    }
+    const timer = window.setTimeout(() => setShown(true), delayMs);
+    return () => window.clearTimeout(timer);
+  }, [value, delayMs]);
+  return value && shown;
+}

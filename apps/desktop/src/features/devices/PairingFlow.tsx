@@ -1,44 +1,47 @@
 import { Link2 } from "lucide-react";
-import { BusyIcon } from "../../shared/ui/icons/HubIcons";
-import { useRef, useState, type FormEvent } from "react";
+import { useId, useRef, useState, type FormEvent } from "react";
 
-import {
-  approvePairing,
-  commandErrorCode,
-  type AppSnapshot,
-} from "../../bridge/backend";
+import { approvePairing, commandErrorCode, type AppSnapshot } from "../../bridge/backend";
 import { useI18n } from "../../i18n/I18nProvider";
 import { shortId } from "../../shared/format/shortId";
-import { useModalKeyboard } from "../../shared/hooks/useModalKeyboard";
+import { useAppearance } from "../../shared/theme/useAppearance";
+import type { ExperienceId } from "../../shared/theme/experiences";
 import { beginModalAsyncOperation } from "../../shared/utility/modalAsyncOperation";
 import { HubButton } from "../../shared/ui/primitive/HubButton";
-import {
-  GovernanceModalFrame,
-  GovernanceResult,
-  ModalError,
-} from "./GovernanceModalFrame";
+import { HubField } from "../../shared/ui/primitive/HubField";
+import { HubTextArea } from "../../shared/ui/primitive/HubTextArea";
+import { HubDialog } from "../../shared/ui/overlay/HubDialog";
 
 export function PairDeviceModal({
   sessionId,
   accountId,
   onSnapshot,
   onClose,
+  portal,
 }: {
   sessionId: number;
   accountId: string;
   onSnapshot(snapshot: AppSnapshot): void;
   onClose(): void;
+  /** `false`: a static specimen (markup tests), rendered in place, not modal. */
+  portal?: boolean;
 }) {
   const { messages } = useI18n();
+  const { effective } = useAppearance();
   const [payload, setPayload] = useState("");
   const [busy, setBusy] = useState(false);
   const [errorCode, setErrorCode] = useState<string | null>(null);
-  const [approved, setApproved] = useState<{
-    deviceId: string;
-    deviceGeneration: number;
-  } | null>(null);
-  const dialog = useRef<HTMLElement>(null);
-  useModalKeyboard(dialog, onClose, busy);
+  const [approved, setApproved] = useState<{ deviceId: string; deviceGeneration: number } | null>(
+    null,
+  );
+  const fieldRef = useRef<HTMLTextAreaElement>(null);
+  const formId = useId();
+
+  function close() {
+    if (busy) return;
+    setPayload("");
+    onClose();
+  }
 
   async function submit(event: FormEvent) {
     event.preventDefault();
@@ -73,65 +76,145 @@ export function PairDeviceModal({
   }
 
   return (
-    <GovernanceModalFrame
-      dialogRef={dialog}
-      titleId="pair-device-title"
-      title={messages.devices.pairNewDevice}
-      subtitle={messages.devices.pairNewDeviceSubtitle}
+    <HubDialog
+      open
+      portal={portal}
+      onClose={close}
+      size="md"
+      dismissLocked={busy}
       busy={busy}
-      onClose={() => {
-        setPayload("");
-        onClose();
-      }}
+      closeLabel={messages.common.close}
+      initialFocus={approved === null ? fieldRef : "close"}
+      title={approved === null ? messages.devices.pairNewDevice : messages.devices.pairingApproved}
+      description={approved === null ? messages.devices.pairNewDeviceSubtitle : undefined}
+      feedback={
+        errorCode === null ? null : (
+          <p data-scope="dialog" data-part="feedback-notice" data-tone="danger">
+            {messages.devices.error(errorCode)} <code>{errorCode}</code>
+          </p>
+        )
+      }
+      footer={
+        approved === null ? (
+          <>
+            <div data-scope="dialog" data-part="footer-secondary">
+              <HubButton type="button" variant="secondary" disabled={busy} onClick={close}>
+                {messages.common.cancel}
+              </HubButton>
+            </div>
+            <HubButton
+              type="submit"
+              form={formId}
+              variant="primary"
+              busy={busy}
+              disabled={payload.trim() === ""}
+              icon={<Link2 aria-hidden="true" size={16} />}
+            >
+              {messages.devices.pair}
+            </HubButton>
+          </>
+        ) : (
+          <HubButton type="button" onClick={onClose}>
+            {messages.common.close}
+          </HubButton>
+        )
+      }
     >
       {approved === null ? (
-        <form className="device-governance-form" onSubmit={submit}>
+        <form id={formId} noValidate data-scope="dialog" data-part="form" onSubmit={(event) => void submit(event)}>
           <p>{messages.devices.pairingAuthorityExplanation}</p>
-          <label className="field">
-            <span>{messages.devices.pairingCode}</span>
-            <textarea
-              data-hub-initial-focus
+          <HubField label={messages.devices.pairingCode}>
+            <HubTextArea
+              ref={fieldRef}
               value={payload}
               onChange={(event) => setPayload(event.target.value)}
               maxLength={2_048}
-              autoComplete="off"
-              spellCheck={false}
-              aria-describedby={
-                errorCode === null ? undefined : "pair-device-error"
-              }
+              rowsMin={3}
+              rowsMax={8}
             />
-          </label>
-          {errorCode !== null && (
-            <ModalError id="pair-device-error" code={errorCode} />
-          )}
-          <HubButton
-            variant="primary"
-            type="submit"
-            busy={busy}
-            disabled={payload.trim() === ""}
-          >
-            {busy ? (
-              <BusyIcon
-                className="button-spinner"
-                aria-hidden="true"
-                size={17}
-              />
-            ) : (
-              <Link2 aria-hidden="true" size={17} />
-            )}
-            {messages.devices.pair}
-          </HubButton>
+          </HubField>
         </form>
       ) : (
-        <GovernanceResult
-          title={messages.devices.pairingApproved}
-          detail={messages.devices.pairingApprovedDetail(
-            shortId(approved.deviceId),
-            approved.deviceGeneration,
-          )}
-          onClose={onClose}
-        />
+        <div className="device-governance-result" role="status">
+          <PairingMotif look={effective.experience} />
+          <p>
+            {messages.devices.pairingApprovedDetail(
+              shortId(approved.deviceId),
+              approved.deviceGeneration,
+            )}
+          </p>
+        </div>
       )}
-    </GovernanceModalFrame>
+    </HubDialog>
+  );
+}
+
+/**
+ * The pairing motif (design-system 4.x.1): two things joined by a path a
+ * light travels, one per look. `offset-distance` is a compositor-friendly
+ * transform (never `stroke-dashoffset`, per the pack performance checklist);
+ * the path and timing are per-look in `styles/skins/devices-activity.css`,
+ * which also freezes the dot under `:root[data-hub-motion="reduced"]`.
+ */
+function PairingMotif({ look }: { look: ExperienceId }) {
+  return (
+    <svg
+      className="pairing-motif"
+      data-scope="pairing-motif"
+      data-part="root"
+      data-look={look}
+      viewBox="0 0 240 120"
+      role="presentation"
+      aria-hidden="true"
+    >
+      {look === "sky" && (
+        <>
+          <circle data-part="node" cx="52" cy="60" r="28" />
+          <circle data-part="node" cx="188" cy="60" r="28" />
+          <path data-part="path" d="M 80 60 L 160 60" />
+          <circle data-part="dot" cx="0" cy="0" r="5" />
+        </>
+      )}
+      {look === "night" && (
+        <>
+          <rect data-part="node" x="30" y="52" width="20" height="16" rx="2" />
+          <rect data-part="node" x="190" y="52" width="20" height="16" rx="2" />
+          <path data-part="path" d="M 50 60 L 190 60" />
+          <rect data-part="dot" x="-9" y="0" width="18" height="6" rx="3" />
+        </>
+      )}
+      {look === "lens" && (
+        <>
+          <circle data-part="lens-blur" cx="60" cy="60" r="32" />
+          <circle data-part="lens-sharp" cx="60" cy="60" r="32" />
+          <circle data-part="lens-blur" cx="180" cy="60" r="32" />
+          <circle data-part="lens-sharp" cx="180" cy="60" r="32" />
+        </>
+      )}
+      {look === "horizon" && (
+        <>
+          <path data-part="path" d="M 24 84 Q 120 12 216 84" />
+          <circle data-part="node" cx="24" cy="84" r="5" />
+          <circle data-part="node" cx="216" cy="84" r="5" />
+          <circle data-part="dot" cx="0" cy="0" r="5" />
+        </>
+      )}
+      {look === "pixel" && (
+        <>
+          <rect data-part="node" x="36" y="52" width="12" height="12" />
+          <rect data-part="node" x="192" y="52" width="12" height="12" />
+          <rect data-part="dot" x="0" y="0" width="8" height="8" />
+        </>
+      )}
+      {look === "relay" && (
+        <>
+          <rect data-part="node" x="36" y="36" width="32" height="48" />
+          <rect data-part="node" x="172" y="36" width="32" height="48" />
+          <path data-part="path" d="M 68 60 L 172 60" />
+          <rect data-part="dot" x="-6" y="-6" width="12" height="12" />
+          <rect data-part="hazard" x="20" y="96" width="200" height="6" />
+        </>
+      )}
+    </svg>
   );
 }
