@@ -1534,6 +1534,11 @@
   stroke-dasharray: 2 3;
 }
 
+/* A link that reports no path (a device): a plain ink line, never lime. */
+.hub-exp-relay [data-scope="link-map"][data-part="edge"][data-path="unknown"] {
+  stroke: var(--hub-text-tertiary);
+}
+
 .hub-exp-relay [data-scope="link-map"] [data-part="square"] {
   fill: var(--relay-node);
 }

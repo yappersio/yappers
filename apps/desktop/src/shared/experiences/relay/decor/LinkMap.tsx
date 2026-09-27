@@ -96,6 +96,8 @@ export function LinkMap({ nodes, edges, focusId, layout = "centre" }: DecorSlotP
   const direct = edges.filter((edge) => edge.path === "direct").length;
   const relayed = edges.filter((edge) => edge.path === "relayed").length;
   const live = edges.some((edge) => edge.live);
+  // Device links report no path: their map shows no path counts at all.
+  const pathsKnown = edges.some((edge) => edge.path !== null);
   const peers = nodes.filter((node) => node.kind !== "self").length;
   const selfId = nodes.find((node) => node.kind === "self")?.id ?? null;
   const self = selfId === null ? null : point(placed, selfId);
@@ -132,7 +134,7 @@ export function LinkMap({ nodes, edges, focusId, layout = "centre" }: DecorSlotP
             key={`${edge.from}-${edge.to}`}
             data-scope="link-map"
             data-part="edge"
-            data-path={edge.path}
+            data-path={edge.path ?? "unknown"}
             points={points.map((spot) => `${spot.x},${spot.y}`).join(" ")}
           />
         ))}
@@ -188,7 +190,7 @@ export function LinkMap({ nodes, edges, focusId, layout = "centre" }: DecorSlotP
             }),
           )}
       </div>
-      {edges.length > 0 && (
+      {pathsKnown && (
         <div data-scope="link-map" data-part="legend" aria-hidden="true">
           <span>
             <i data-path="direct" />
