@@ -417,7 +417,7 @@ fn scoped_join_link_redemption_error_kind(
             ScopedErrorKind::NetworkUnavailable
         }
         E::InvalidEndpointHint(_) => ScopedErrorKind::InvalidInput,
-        E::JoinRefused(_) => ScopedErrorKind::Rejected,
+        E::IssuerBlocked | E::JoinRefused(_) => ScopedErrorKind::Rejected,
         E::ClockUnavailable => ScopedErrorKind::Internal,
     }
 }

@@ -1070,6 +1070,10 @@ async fn contact_commands_reject_malformed_ids_before_unlock() {
         state.block_contact("bad".to_owned()).await,
         Err(DesktopStateError::InvalidAccountId)
     ));
+    assert!(matches!(
+        state.unblock_contact("bad".to_owned()).await,
+        Err(DesktopStateError::InvalidAccountId)
+    ));
 }
 
 #[tokio::test]
@@ -1705,6 +1709,12 @@ async fn account_network_starts_after_onboarding_and_stops_explicitly() {
     assert!(matches!(
         state.ignore_contact("22".repeat(32), "33".repeat(16)).await,
         Err(DesktopStateError::FriendDecision)
+    ));
+    // Plan slice S40b: an unblock of a contact that is not blocked is its own
+    // typed refusal.
+    assert!(matches!(
+        state.unblock_contact("22".repeat(32)).await,
+        Err(DesktopStateError::ContactNotBlocked)
     ));
     assert!(matches!(
         state.snapshot().unwrap().backend.network,

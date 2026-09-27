@@ -51,7 +51,7 @@ use hub_crypto::{ChannelEpochKey, DeviceKeyBundle};
 use hub_net::{CiphertextBlobReader, FilesystemBlobStore};
 use tokio_util::io::SyncIoBridge;
 
-use super::{ScopedRoomError, ScopedRoomUseCases, authoring};
+use super::{ScopedRoomError, ScopedRoomUseCases, authoring, index};
 use crate::content_finalize::supervisor::BlockingContentTask;
 
 /// Result of [`ScopedRoomUseCases::export_scoped_attachment`]: `destination`
@@ -85,10 +85,10 @@ impl ScopedRoomUseCases {
     /// prefix (see this module's own "Staging shape" doc for exactly what
     /// that publish step does and does not reuse from the legacy export
     /// path). Fails with [`ScopedRoomError::AttachmentOriginNotFound`] if
-    /// this device has not admitted `origin_operation_id` as an
-    /// `ATTACHMENT` origin in `channel_id` at all -- the same "resolve
-    /// against local state before doing any work" discipline every other
-    /// lookup-by-id method in this crate already follows.
+    /// this device's content index holds no `ATTACHMENT` origin
+    /// `origin_operation_id` with effect in `channel_id` -- the same
+    /// "resolve against local state before doing any work" discipline every
+    /// other lookup-by-id method in this crate already follows.
     pub async fn export_scoped_attachment(
         &self,
         device: &DeviceKeyBundle,
@@ -105,17 +105,10 @@ impl ScopedRoomUseCases {
                     destination: destination.to_path_buf(),
                 })?;
 
+        // ADR 0055 plan slice S46f: one point read of the origin's content
+        // row, never a fold of the channel's content.
         let store = self.app.store();
-        let space = authoring::space_scope(room_id);
-        let channel = authoring::channel_scope(room_id, channel_id);
-        let mut scopes = vec![space, channel];
-        scopes.extend(authoring::channel_writer_scopes(
-            &self.app, room_id, channel_id,
-        )?);
-        let state = authoring::fetch_state(&self.app, room_id, &scopes)?;
-
-        let origin = state
-            .attachment_origin(origin_operation_id)
+        let origin = index::indexed_attachment(store, origin_operation_id)?
             .filter(|origin| origin.channel_id == channel_id)
             .ok_or(ScopedRoomError::AttachmentOriginNotFound {
                 room_id,

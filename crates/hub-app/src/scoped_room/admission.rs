@@ -45,39 +45,23 @@
 //!    ADR 0055 plan slice S46d) while it waits, in the pending buffer or,
 //!    staged, beside the mailbox intake, so a later admission of it checks
 //!    its signature no more, and the store commits proofs alone.
-//! 3. **Governance** -- the governance operations that passed steps 1-2 are
-//!    grouped by the channel their scope names, the Space's own operations
-//!    forming one group of their own, and each group is folded, together
-//!    with every durably admitted operation of the scopes it names, into
-//!    exactly one reduction (`reduced_state_cache::fold_candidates`, ADR 0055
-//!    plan slices S28b and P2: the scopes' cached reduction extended by what
-//!    they gained since and the candidates whenever
-//!    [`hub_room::extend_scoped_space`] can do so exactly, else one
-//!    [`hub_room::reduce_scoped_space`] call over everything; handed back to
-//!    the cache once step 5 committed, without the candidates it did not
-//!    admit). The reducer's own fixed point admits a group delivered in any
-//!    order in this one fold. A channel's group one of whose candidates
-//!    still waits is folded again with the operations the Space's group
-//!    admitted, since a channel's governance may name them. Until the
-//!    subject model (ADR 0055 plan slice S46m), governance goes through these
-//!    per-scope folds alone; no fold holds a writer lane any more (plan
-//!    slice S46d). A same-scope previous operation or causal parent, or a
-//!    cross-scope reference (a target-invite acceptance, a channel-access
-//!    grant's membership reference) that resolves to nothing admitted
-//!    anywhere in its fold is [`ScopedAdmissionPendingReason::MissingReference`]
-//!    (owner decision 17); anything the reducer rejects outright is
-//!    [`ScopedAdmissionRejectReason::Authorization`].
-//!
-//!    A group whose fold would pass the reducer's operation ceiling,
-//!    `hub_room::MAX_SCOPED_SPACE_OPERATIONS`, stops no other group. When
-//!    what its scopes hold already fits, as many of its candidates as still
-//!    fit are admitted, in each author's chain order; the rest, or the whole
-//!    group when nothing fits, is set aside: a staged one stays in the
-//!    mailbox intake ([`ScopedAdmissionPendingReason::FoldCeiling`]), any
-//!    other is dropped with [`ScopedAdmissionRejectReason::FoldFailed`] and
-//!    never buffered or retried, and so is every candidate waiting on a
-//!    dropped one, so nothing is chased that would only be dropped again. A
-//!    session carrying them goes on.
+//! 3. **Governance** (ADR 0055 plan slice S46m, `super::governance`) --
+//!    the governance operations that passed steps 1-2 go through the room's
+//!    subject-model evaluator together, in one insert, so a batch delivered
+//!    in any order is judged alike. A body carrying no governance header
+//!    that decodes is [`ScopedAdmissionRejectReason::InvalidHeader`]. A
+//!    candidate naming a record neither the evaluator nor the batch holds --
+//!    a parent, a head its header supersedes or reads, its named authority,
+//!    what its action names -- waits outside the evaluator as
+//!    [`ScopedAdmissionPendingReason::MissingReference`] (owner decision
+//!    17), and so does one the evaluator keeps waiting on a parent or on a
+//!    date more than five minutes ahead. What the evaluator admits, with
+//!    effect or without, or holds on a channel record still missing, is
+//!    stored; a rule's refusal is [`ScopedAdmissionRejectReason::Authorization`],
+//!    the evaluator's structural one [`ScopedAdmissionRejectReason::Governance`],
+//!    and a record past the store bound of a removed author's chain
+//!    [`ScopedAdmissionRejectReason::RefusedAboveCut`]. Nothing is folded,
+//!    and no operation count bounds governance.
 //! 4. **Content** (ADR 0055 plan slice S46d, `super::index`) -- every
 //!    writer-lane operation that passed steps 1-2 is judged by its own lane
 //!    position against the governance step 3 leaves, never by a fold of its
@@ -159,7 +143,6 @@ use hub_core::{
     channel_publication::decode_scoped_channel_publication,
     ids::{
         AccountId, ChannelObjectCommitmentDigest, DeviceId, RoomChannelId, RoomId, RoomOperationId,
-        RoomScopeId,
     },
     room_operation::RoomOperationKind,
     room_scope::{RoomScopeIdBody, RoomScopeKind, derive_room_scope_id},
@@ -171,15 +154,16 @@ use hub_core::{
     wire::WireVersion,
 };
 use hub_room::{
-    AcceptedRoomAccountAuthority, ScopedAuthorization, ScopedRejectReason, ScopedSpaceError,
-    ScopedSpaceState, ScopedSupportSignatureError, VerifiedRoomScopedOperation,
+    AcceptedRoomAccountAuthority, GovernanceRejectReason, GovernanceState, ScopedRejectReason,
+    ScopedSupportSignatureError, VerifiedRoomScopedOperation,
 };
 use hub_store::{RoomScopedAdmissionBatch, RoomScopedAdmissionObject, RoomScopedIndexDelta};
 
 use super::{
-    ScopedRoomError, ScopedRoomUseCases, authoring,
+    ScopedRoomError, ScopedRoomUseCases, derived,
+    governance::{self, GovernanceOutcome, GovernanceRejection},
     index::{self, ContentJudgment},
-    reduced_state_cache, registry,
+    objects, registry,
 };
 use crate::{MAX_STATE_INVALIDATION_SCOPES, StateInvalidationScope};
 
@@ -202,10 +186,10 @@ pub enum ScopedAdmissionPendingReason {
     /// a manifest is content-addressed, so the named one either arrives with
     /// a newer authority or never verifies.
     StaleAuthorAuthority { account_id: AccountId },
-    /// [`hub_room::authorize_scoped_operation`] reports evidence this
-    /// operation needs that is not admitted anywhere in this batch or the
-    /// durable store yet: each pair names the scope the missing reference
-    /// belongs to and its exact operation ID.
+    /// The room's governance (step 3) or the content index (step 4) reports
+    /// evidence this operation needs that is not admitted anywhere in this
+    /// batch or the durable store yet: each pair names the scope the missing
+    /// reference belongs to and its exact operation ID.
     MissingReference {
         missing: Vec<(RoomScopeIdBody, RoomOperationId)>,
     },
@@ -221,13 +205,6 @@ pub enum ScopedAdmissionPendingReason {
         device_id: DeviceId,
         device_generation: u32,
     },
-    /// A Space mailbox staged this governance operation, and its group's
-    /// fold -- its channel's governance, or the Space's own scopes when
-    /// `channel_id` is `None` -- has no room left for it under the reducer's
-    /// operation ceiling (`hub_room::MAX_SCOPED_SPACE_OPERATIONS`): it stays
-    /// in the mailbox intake, which bounds and expires it, and nothing is
-    /// asked of any peer for it.
-    FoldCeiling { channel_id: Option<RoomChannelId> },
 }
 
 /// One operation still pending admission; it remains in the room's bounded
@@ -257,21 +234,18 @@ pub enum ScopedAdmissionRejectReason {
     /// manifest the authority lacks,
     /// [`ScopedAdmissionPendingReason::StaleAuthorAuthority`]).
     Signature(ScopedSupportSignatureError),
-    /// The S3 authorization reducer ([`hub_room::authorize_scoped_operation`])
+    /// A rule of the room's governance (step 3) or the content index (step 4)
     /// rejects the operation outright.
     Authorization(ScopedRejectReason),
-    /// The fold of the governance operation's group -- its channel's
-    /// governance, or the Space's own scopes when `channel_id` is `None` --
-    /// has no room for it
-    /// under the operations the reducer folds at once (`error`,
-    /// `hub_room::MAX_SCOPED_SPACE_OPERATIONS`), or it waits on an operation
-    /// dropped so, so this device cannot judge it and drops it rather than
-    /// retrying it with every later call. Not a verdict on the operation: a
-    /// peer may offer it again, and it is judged then as ever.
-    FoldFailed {
-        channel_id: Option<RoomChannelId>,
-        error: ScopedSpaceError,
-    },
+    /// ADR 0055 plan slice S46m: the GOVERNANCE operation's body carries no
+    /// governance header that decodes, or one naming no authority where its
+    /// kind needs one. Never stored.
+    InvalidHeader,
+    /// ADR 0055 plan slice S46m: the subject-model evaluator refuses the
+    /// governance record for its own structure -- its subjects, clocks,
+    /// chain continuity, what it supersedes or its named authority. Never
+    /// stored.
+    Governance(GovernanceRejectReason),
     /// ADR 0055 plan slice S37d: the operation names a manifest no authority
     /// of `account_id`, its author, this device held while it waited
     /// [`SCOPED_STALE_AUTHORITY_ATTEMPTS`] judgements and
@@ -297,8 +271,9 @@ pub enum ScopedAdmissionRejectReason {
     /// ADR 0055 plan slice S37d: the room's pending buffer held more than
     /// [`registry::MAX_PENDING_IMPORT_OPERATIONS`] operations still waiting
     /// after this call, and this was among the oldest of them, dropped to
-    /// make room. Not a verdict on the operation: a later round asks for it
-    /// again once what it waits on has arrived.
+    /// make room. Not a verdict on the operation: SR-A1, the room's repairs
+    /// (`super::repair`) ask for it again, a writer-lane one as its chain's
+    /// range from this device's tip.
     PendingBufferFull,
     /// ADR 0055 plan slice S37d: the operation waits on `missing`, which
     /// this call dropped for a reason of its own -- its author's manifest
@@ -313,6 +288,13 @@ pub enum ScopedAdmissionRejectReason {
     /// refused so before. Never stored; a peer may offer it again once the
     /// chain's store floor moves, which clears the refusal.
     RefusedAboveCut,
+    /// ADR 0055 plan slice S46m: the GOVERNANCE operation came from a peer
+    /// that sent the room more records its governance rejected than
+    /// `governance::REJECTION_BUDGET` allows within
+    /// `governance::REJECTION_WINDOW`, so it was dropped unjudged. Not a
+    /// verdict on the operation: a peer may offer it again once the window
+    /// ends.
+    GovernanceThrottled,
 }
 
 /// ADR 0055 plan slice S37d: how many judgements -- admissions of the room,
@@ -344,6 +326,20 @@ pub struct ScopedNewlyAdmitted {
     pub author_account_id: AccountId,
 }
 
+/// SR-A1: the position of a writer-lane chain one pending operation waits
+/// for -- the one just below its own, which its `previous_operation_id`
+/// names -- what `super::repair` repairs as a range of the chain.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ScopedLaneGap {
+    /// The chain's writer lane.
+    pub scope: RoomScopeIdBody,
+    pub device_id: DeviceId,
+    pub device_generation: u32,
+    /// The missing position, and the operation there.
+    pub seq: u64,
+    pub operation_id: RoomOperationId,
+}
+
 /// Outcome of one [`ScopedRoomUseCases::admit_batch`] call.
 #[derive(Clone, Debug, PartialEq, Eq, Default)]
 pub struct ScopedAdmissionReport {
@@ -353,6 +349,9 @@ pub struct ScopedAdmissionReport {
     /// Of `admitted`, what this call's own commit admitted, never an
     /// operation that was durable already (plan slice M07e1).
     pub newly_admitted: Vec<ScopedNewlyAdmitted>,
+    /// SR-A1: of `pending`, the writer-lane operations waiting for their
+    /// chain's previous position, as the positions they wait for.
+    pub lane_gaps: Vec<ScopedLaneGap>,
 }
 
 /// How a batch handed to [`ScopedRoomUseCases::admit_batch_with_arrival`]
@@ -414,9 +413,9 @@ impl ScopedArrival {
 
 /// Narrows one [`ScopedAdmissionRejectReason`] down to the S3 reducer's own
 /// [`ScopedRejectReason`], for [`super::ScopedImportReport`]'s source-compatible
-/// return type. `Integrity`, `Signature`, `FoldFailed`,
-/// `StaleAuthorityExpired`, `RevokedDeviceUncutExpired` and
-/// `RefusedAboveCut` are admission-pipeline stages `import_operations`
+/// return type. `Integrity`, `Signature`, `InvalidHeader`, `Governance`,
+/// `StaleAuthorityExpired`, `RevokedDeviceUncutExpired`, `RefusedAboveCut`
+/// and `GovernanceThrottled` are admission-pipeline stages `import_operations`
 /// never distinguished before S10, so each folds into
 /// [`ScopedRejectReason::InvalidPayload`]; a caller
 /// that needs the precise reason should call
@@ -427,12 +426,14 @@ pub(super) fn legacy_reject_reason(reason: &ScopedAdmissionRejectReason) -> Scop
         ScopedAdmissionRejectReason::Authorization(reason) => *reason,
         ScopedAdmissionRejectReason::Integrity(_)
         | ScopedAdmissionRejectReason::Signature(_)
-        | ScopedAdmissionRejectReason::FoldFailed { .. }
+        | ScopedAdmissionRejectReason::InvalidHeader
+        | ScopedAdmissionRejectReason::Governance(_)
         | ScopedAdmissionRejectReason::StaleAuthorityExpired { .. }
         | ScopedAdmissionRejectReason::RevokedDeviceUncutExpired { .. }
         | ScopedAdmissionRejectReason::PendingBufferFull
         | ScopedAdmissionRejectReason::DependencyDropped { .. }
-        | ScopedAdmissionRejectReason::RefusedAboveCut => ScopedRejectReason::InvalidPayload,
+        | ScopedAdmissionRejectReason::RefusedAboveCut
+        | ScopedAdmissionRejectReason::GovernanceThrottled => ScopedRejectReason::InvalidPayload,
     }
 }
 
@@ -458,8 +459,9 @@ fn object_for_operation(
 }
 
 /// Whether `action` defines, updates or deletes a role, assigns or unassigns
-/// one, or appoints or removes a system Admin (ADR 0055 plan slice S33a,
-/// owner decision 30): what changes a member's permissions.
+/// one, appoints or removes a system Admin (ADR 0055 plan slice S33a, owner
+/// decision 30), or hands the Space's ownership on (plan slice S38): what
+/// changes a member's permissions.
 fn is_role_action(action: &DecodedRoomScopedControlAction) -> bool {
     matches!(
         action,
@@ -470,6 +472,7 @@ fn is_role_action(action: &DecodedRoomScopedControlAction) -> bool {
             | DecodedRoomScopedControlAction::RoleUnassigned(_)
             | DecodedRoomScopedControlAction::AdminAppointed(_)
             | DecodedRoomScopedControlAction::AdminRemoved(_)
+            | DecodedRoomScopedControlAction::OwnershipTransferred(_)
     )
 }
 
@@ -500,194 +503,34 @@ fn changes_space_summary(
     }
 }
 
-/// Reports each of `candidates`, one group of step 3, by `state`, the
-/// group's fold: admitted (into `admitted_ops` too), rejected, or pending
-/// on what it still misses (into `pending_operations` too). Returns the
-/// admitted ones, in `candidates`' order, for step 5 to commit.
-fn judge_candidates(
-    state: &ScopedSpaceState,
-    candidates: Vec<SignedRoomScopedOperation>,
-    report: &mut ScopedAdmissionReport,
-    admitted_ops: &mut BTreeMap<RoomOperationId, SignedRoomScopedOperation>,
-    pending_operations: &mut Vec<SignedRoomScopedOperation>,
-) -> Vec<SignedRoomScopedOperation> {
-    let mut admitted = Vec::new();
-    for operation in candidates {
-        let operation_id = operation.unsigned.operation_id;
-        if state.is_admitted(operation_id) {
-            report.admitted.push(operation_id);
-            admitted.push(operation.clone());
-            admitted_ops.insert(operation_id, operation);
-        } else if let Some(reason) = state.rejection_reason(operation_id) {
-            report.rejected.push(ScopedAdmissionRejection {
-                operation_id,
-                reason: ScopedAdmissionRejectReason::Authorization(*reason),
-            });
-        } else {
-            let missing = match hub_room::authorize_scoped_operation(state, &operation) {
-                ScopedAuthorization::Pending { missing } => missing,
-                // Unreachable given the reducer's own fixed-point invariant,
-                // extended or not (a leftover operation's final verdict is
-                // always `Pending` or `Reject`, never `Admit` or `NoEffect`);
-                // kept total rather than panicking.
-                ScopedAuthorization::Admit
-                | ScopedAuthorization::NoEffect(_)
-                | ScopedAuthorization::Reject(_) => Vec::new(),
-            };
-            report.pending.push(ScopedAdmissionPending {
-                operation_id,
-                reason: ScopedAdmissionPendingReason::MissingReference { missing },
-            });
-            pending_operations.push(operation);
+/// The typed reason admission reports for a governance candidate the
+/// evaluator never stores (ADR 0055 plan slice S46m): a rule's own reason
+/// as the fold's `Authorization` reported it, the evaluator's structural
+/// reason as it is, and a header that does not decode as such.
+fn rejection_reason(rejection: GovernanceRejection) -> ScopedAdmissionRejectReason {
+    match rejection {
+        GovernanceRejection::InvalidHeader => ScopedAdmissionRejectReason::InvalidHeader,
+        GovernanceRejection::Evaluator(GovernanceRejectReason::Rule(reason)) => {
+            ScopedAdmissionRejectReason::Authorization(reason)
         }
-    }
-    admitted
-}
-
-/// One group of step 3's candidates, folded as far as the reducer's
-/// operation ceiling lets it (`ScopedRoomUseCases::fold_candidate_group`).
-struct GroupFold {
-    /// The fold `fitting` is judged by; `None` when nothing of the group
-    /// fits.
-    fold: Option<reduced_state_cache::CandidateFold>,
-    /// The candidates the fold holds.
-    fitting: Vec<SignedRoomScopedOperation>,
-    /// The candidates past the ceiling, with the reducer's refusal that put
-    /// them there.
-    overflow: Option<(ScopedSpaceError, Vec<SignedRoomScopedOperation>)>,
-}
-
-impl GroupFold {
-    /// Whether a candidate the fold holds is left unadmitted.
-    fn leaves_waiting(&self) -> bool {
-        self.fold.as_ref().is_some_and(|fold| {
-            let state = fold.state();
-            self.fitting
-                .iter()
-                .any(|operation| !state.is_admitted(operation.unsigned.operation_id))
-        })
-    }
-
-    /// Every candidate of the group, folded or not, to fold again.
-    fn into_candidates(self) -> Vec<SignedRoomScopedOperation> {
-        let mut candidates = self.fitting;
-        if let Some((_, overflow)) = self.overflow {
-            candidates.extend(overflow);
-        }
-        candidates
+        GovernanceRejection::Evaluator(reason) => ScopedAdmissionRejectReason::Governance(reason),
     }
 }
 
-/// Where a candidate goes when its group's fold has room for only some: by
-/// its author's chain position, so every device chain keeps a prefix, then
-/// by id.
-fn lane_position(operation: &SignedRoomScopedOperation) -> (u64, RoomOperationId) {
-    (
-        operation.unsigned.id_body.author_seq,
-        operation.unsigned.operation_id,
-    )
-}
-
-/// Folds `context` and `candidates` together over the committed reduction of
-/// `scopes` (`reduced_state_cache::fold_candidates`); the inner `Err` is the
-/// reducer's own refusal to fold that many operations.
-fn fold_group(
-    cache: &reduced_state_cache::ReducedStateCache,
-    store: &hub_store::Store,
-    room_id: RoomId,
-    scopes: &[RoomScopeIdBody],
-    context: &[SignedRoomScopedOperation],
-    candidates: &[SignedRoomScopedOperation],
-) -> Result<Result<reduced_state_cache::CandidateFold, ScopedSpaceError>, ScopedRoomError> {
-    let mut folded = context.to_vec();
-    folded.extend_from_slice(candidates);
-    match reduced_state_cache::fold_candidates(cache, store, room_id, scopes, &folded) {
-        Ok(fold) => Ok(Ok(fold)),
-        Err(ScopedRoomError::ScopedSpace(error)) => Ok(Err(error)),
-        Err(error) => Err(error),
-    }
-}
-
-/// Sets aside `overflow`, the candidates of one group of step 3 -- the
-/// Space's own when `channel_id` is `None` -- its fold had no room for under
-/// the reducer's operation ceiling. One a Space mailbox staged stays in the
-/// intake, pending with [`ScopedAdmissionPendingReason::FoldCeiling`], which
-/// the intake bounds and expires; any other is reported rejected with
-/// [`ScopedAdmissionRejectReason::FoldFailed`] and recorded in `dropped`, so
-/// it is neither buffered nor retried with every later call -- a peer may
-/// offer it again.
-fn set_aside_candidates(
-    room_id: RoomId,
-    channel_id: Option<RoomChannelId>,
-    overflow: Option<(ScopedSpaceError, Vec<SignedRoomScopedOperation>)>,
-    staged: &BTreeSet<RoomOperationId>,
-    report: &mut ScopedAdmissionReport,
-    dropped: &mut BTreeMap<RoomOperationId, DropCause>,
-) {
-    let Some((error, operations)) = overflow else {
-        return;
-    };
-    if operations.is_empty() {
-        return;
-    }
-    tracing::warn!(
-        room = ?room_id,
-        channel = ?channel_id,
-        %error,
-        set_aside = operations.len(),
-        "scoped admission: the fold has no room for these candidates under the operation \
-         ceiling"
-    );
-    for operation in operations {
-        let operation_id = operation.unsigned.operation_id;
-        if staged.contains(&operation_id) {
-            report.pending.push(ScopedAdmissionPending {
-                operation_id,
-                reason: ScopedAdmissionPendingReason::FoldCeiling { channel_id },
-            });
-        } else {
-            report.rejected.push(ScopedAdmissionRejection {
-                operation_id,
-                reason: ScopedAdmissionRejectReason::FoldFailed { channel_id, error },
-            });
-            dropped.insert(operation_id, DropCause::Fold(error));
-        }
-    }
-}
-
-/// Why one admission call dropped an operation, which decides how
-/// [`drop_dependents`] reports the pending operations waiting on it.
-#[derive(Clone, Copy, Debug)]
-enum DropCause {
-    /// Its group's fold had no room for it ([`set_aside_candidates`]), or it
-    /// waits on one dropped so.
-    Fold(ScopedSpaceError),
-    /// ADR 0055 plan slice S37d: its author's manifest never arrived, or the
-    /// pending buffer had no room for it ([`trim_pending`]).
-    Unresolved,
-}
-
-/// Drops, as [`set_aside_candidates`] drops what has no room, every pending
-/// candidate that waits on an operation `dropped` names, directly or through
-/// another it drops: none of them could be admitted before a peer offers the
-/// dropped one again, and asking for it would bring back only what is
-/// dropped once more. One a Space mailbox staged stays in the intake.
+/// Drops every pending candidate that waits on an operation `dropped`
+/// names, directly or through another it drops: none of them could be
+/// admitted before a peer offers the dropped one again, and asking for it
+/// would bring back only what is dropped once more. One a Space mailbox
+/// staged stays in the intake.
 fn drop_dependents(
     report: &mut ScopedAdmissionReport,
     pending_operations: &mut Vec<SignedRoomScopedOperation>,
     staged: &BTreeSet<RoomOperationId>,
-    dropped: &mut BTreeMap<RoomOperationId, DropCause>,
+    dropped: &mut BTreeSet<RoomOperationId>,
 ) {
     if dropped.is_empty() {
         return;
     }
-    let channels: BTreeMap<RoomOperationId, Option<RoomChannelId>> = pending_operations
-        .iter()
-        .map(|operation| {
-            let body = &operation.unsigned.id_body;
-            (operation.unsigned.operation_id, body.scope.channel_id)
-        })
-        .collect();
     loop {
         let mut waiting = Vec::new();
         for pending in &report.pending {
@@ -697,37 +540,29 @@ fn drop_dependents(
             if staged.contains(&pending.operation_id) {
                 continue;
             }
-            let cause = missing.iter().find_map(|(_, operation_id)| {
-                dropped
-                    .get(operation_id)
-                    .map(|cause| (*operation_id, *cause))
-            });
-            if let Some(cause) = cause {
-                waiting.push((pending.operation_id, cause));
+            let cause = missing
+                .iter()
+                .map(|(_, operation_id)| *operation_id)
+                .find(|operation_id| dropped.contains(operation_id));
+            if let Some(missing) = cause {
+                waiting.push((pending.operation_id, missing));
             }
         }
         if waiting.is_empty() {
             break;
         }
-        for (operation_id, (missing, cause)) in waiting {
-            let reason = match cause {
-                DropCause::Fold(error) => ScopedAdmissionRejectReason::FoldFailed {
-                    channel_id: channels.get(&operation_id).copied().flatten(),
-                    error,
-                },
-                DropCause::Unresolved => ScopedAdmissionRejectReason::DependencyDropped { missing },
-            };
-            dropped.insert(operation_id, cause);
+        for (operation_id, missing) in waiting {
+            dropped.insert(operation_id);
             report.rejected.push(ScopedAdmissionRejection {
                 operation_id,
-                reason,
+                reason: ScopedAdmissionRejectReason::DependencyDropped { missing },
             });
         }
         report
             .pending
-            .retain(|pending| !dropped.contains_key(&pending.operation_id));
+            .retain(|pending| !dropped.contains(&pending.operation_id));
     }
-    pending_operations.retain(|operation| !dropped.contains_key(&operation.unsigned.operation_id));
+    pending_operations.retain(|operation| !dropped.contains(&operation.unsigned.operation_id));
 }
 
 /// ADR 0055 plan slice S37d: past [`registry::MAX_PENDING_IMPORT_OPERATIONS`]
@@ -741,7 +576,7 @@ fn trim_pending(
     report: &mut ScopedAdmissionReport,
     pending_operations: &[SignedRoomScopedOperation],
     staged: &BTreeSet<RoomOperationId>,
-    dropped: &mut BTreeMap<RoomOperationId, DropCause>,
+    dropped: &mut BTreeSet<RoomOperationId>,
 ) {
     let buffered: Vec<RoomOperationId> = pending_operations
         .iter()
@@ -755,7 +590,7 @@ fn trim_pending(
         return;
     }
     for operation_id in buffered.into_iter().take(excess) {
-        dropped.insert(operation_id, DropCause::Unresolved);
+        dropped.insert(operation_id);
         report.rejected.push(ScopedAdmissionRejection {
             operation_id,
             reason: ScopedAdmissionRejectReason::PendingBufferFull,
@@ -763,7 +598,48 @@ fn trim_pending(
     }
     report
         .pending
-        .retain(|pending| !dropped.contains_key(&pending.operation_id));
+        .retain(|pending| !dropped.contains(&pending.operation_id));
+}
+
+/// SR-A1: the writer-lane operations of `pending_operations` that `report`
+/// leaves waiting on their chain's previous position, as the positions they
+/// wait for ([`ScopedLaneGap`]).
+fn lane_gaps(
+    report: &ScopedAdmissionReport,
+    pending_operations: &[SignedRoomScopedOperation],
+) -> Vec<ScopedLaneGap> {
+    let waiting: BTreeMap<RoomOperationId, &[(RoomScopeIdBody, RoomOperationId)]> = report
+        .pending
+        .iter()
+        .filter_map(|pending| match &pending.reason {
+            ScopedAdmissionPendingReason::MissingReference { missing } => {
+                Some((pending.operation_id, missing.as_slice()))
+            }
+            _ => None,
+        })
+        .collect();
+    pending_operations
+        .iter()
+        .filter_map(|operation| {
+            let body = &operation.unsigned.id_body;
+            if body.scope.kind != RoomScopeKind::WRITER_LANE {
+                return None;
+            }
+            let previous = body.previous_operation_id?;
+            let seq = body.author_seq.checked_sub(1).filter(|seq| *seq > 0)?;
+            let missing = waiting.get(&operation.unsigned.operation_id)?;
+            missing
+                .iter()
+                .any(|(_, operation_id)| *operation_id == previous)
+                .then_some(ScopedLaneGap {
+                    scope: body.scope,
+                    device_id: body.author_device_id,
+                    device_generation: body.author_device_generation,
+                    seq,
+                    operation_id: previous,
+                })
+        })
+        .collect()
 }
 
 /// Whether an operation that has waited `wait` -- on a newer authority of
@@ -817,26 +693,23 @@ fn signed_by_active_device(
 }
 
 /// Whether `operation` founds the first membership of its own author's
-/// account in the Space `state` folds (ADR 0055 plan slice S37g): the Space's
+/// account in the Space `state` governs (ADR 0055 plan slice S37g): the Space's
 /// genesis while it holds none, which every loss of its device follows and
 /// so keeps, or the account's own acceptance of an invite while the Space
 /// holds no membership of the account, the incarnation every other device of
 /// the account writes under and in whose name a loss of the device is stated
 /// -- neither of which may wait for that loss. An acceptance the device
 /// signed after its revocation is cut once the loss arrives, like anything
-/// else it signed then. `None`, a Space this device cannot fold, holds none.
-fn founds_first_membership(
-    state: Option<&ScopedSpaceState>,
-    operation: &SignedRoomScopedOperation,
-) -> bool {
+/// else it signed then.
+fn founds_first_membership(state: &GovernanceState, operation: &SignedRoomScopedOperation) -> bool {
     let author_account_id = operation.unsigned.id_body.author_account_id;
     match decode_room_scoped_control_action(operation) {
         Ok(DecodedRoomScopedControlAction::SpaceCreated(_)) => {
-            state.is_none_or(|state| state.genesis_operation_id().is_none())
+            state.genesis_operation_id().is_none()
         }
         Ok(DecodedRoomScopedControlAction::TargetInviteAccepted(acceptance)) => {
             acceptance.target_account_id == author_account_id
-                && state.is_none_or(|state| !state.ever_member(author_account_id))
+                && !state.ever_member(author_account_id)
         }
         _ => false,
     }
@@ -971,6 +844,7 @@ impl ScopedRoomUseCases {
                     break;
                 }
             }
+            runtime.note_pending_drops(room_id, gone.len());
         });
         runtime.note_stale_expired(room_id, expired);
         Ok(waited_on)
@@ -1130,7 +1004,7 @@ impl ScopedRoomUseCases {
             BTreeMap::new();
         let mut signature_passed: BTreeMap<RoomOperationId, SignedRoomScopedOperation> =
             BTreeMap::new();
-        let mut dropped: BTreeMap<RoomOperationId, DropCause> = BTreeMap::new();
+        let mut dropped: BTreeSet<RoomOperationId> = BTreeSet::new();
         // ADR 0055 plan slice S37d: what this call drops because its
         // author's manifest never arrived, remembered for the room.
         let mut stale_expired = Vec::new();
@@ -1266,7 +1140,7 @@ impl ScopedRoomUseCases {
                                     account_id: author_account_id,
                                 },
                             });
-                            dropped.insert(operation_id, DropCause::Unresolved);
+                            dropped.insert(operation_id);
                             stale_expired.push(operation_id);
                             continue;
                         }
@@ -1312,19 +1186,12 @@ impl ScopedRoomUseCases {
         // stale author's.
         if !revoked_signers.is_empty() {
             let lost = batch_device_losses(signature_passed.values());
-            let space = [authoring::space_scope(room_id)];
-            let space_state = match authoring::fetch_state(&self.app, room_id, &space) {
-                Ok(state) => Some(state),
-                Err(ScopedRoomError::ScopedSpace(_)) => None,
-                Err(other) => return Err(other),
-            };
+            let space_state = governance::state(&self.app, room_id)?;
             let mut held = BTreeMap::new();
             for operation in revoked_signers {
                 let signer = signer_of(&operation);
-                let lost_here = space_state
-                    .as_ref()
-                    .is_some_and(|state| state.device_lost(signer.0, signer.1, signer.2));
-                let founds = founds_first_membership(space_state.as_deref(), &operation);
+                let lost_here = space_state.device_lost(signer.0, signer.1, signer.2);
+                let founds = founds_first_membership(&space_state, &operation);
                 if lost_here || lost.contains(&signer) || founds {
                     signature_passed.insert(operation.unsigned.operation_id, operation);
                 } else {
@@ -1333,10 +1200,7 @@ impl ScopedRoomUseCases {
             }
             let builds = |operation: &&SignedRoomScopedOperation| {
                 let author = operation.unsigned.id_body.author_account_id;
-                let member = space_state
-                    .as_ref()
-                    .is_some_and(|state| state.is_member(author));
-                member
+                space_state.is_member(author)
                     && resolved_authorities
                         .get(&author)
                         .is_some_and(|authority| signed_by_active_device(authority, operation))
@@ -1395,7 +1259,7 @@ impl ScopedRoomUseCases {
                             device_generation: signer.2,
                         },
                     });
-                    dropped.insert(operation_id, DropCause::Unresolved);
+                    dropped.insert(operation_id);
                     stale_expired.push(operation_id);
                     continue;
                 }
@@ -1415,82 +1279,87 @@ impl ScopedRoomUseCases {
             .scoped_room_runtime
             .note_stale_expired(room_id, stale_expired);
 
-        // Step 3: the surviving governance folded one group at a time -- the
-        // Space's own, then each channel's (see the module doc) -- each group
-        // with every durable operation of the scopes it names. What a
-        // group's fold has no room for under the reducer's operation ceiling
-        // is set aside, and so is whatever waits on an operation set aside;
-        // the other groups go on. Writer-lane operations wait for step 4.
-        let mut groups: BTreeMap<Option<RoomChannelId>, Vec<SignedRoomScopedOperation>> =
-            BTreeMap::new();
-        let mut content = Vec::new();
-        for operation in signature_passed.into_values() {
-            let body = &operation.unsigned.id_body;
-            if body.scope.kind == RoomScopeKind::WRITER_LANE {
-                content.push(operation);
-            } else {
-                groups
-                    .entry(body.scope.channel_id)
-                    .or_default()
-                    .push(operation);
-            }
-        }
+        // Step 3 (ADR 0055 plan slice S46m): the surviving governance goes
+        // through the room's evaluator in one insert, in any order (see the
+        // module doc); writer-lane operations wait for step 4.
+        let (content, governance_candidates): (Vec<_>, Vec<_>) =
+            signature_passed.into_values().partition(|operation| {
+                operation.unsigned.id_body.scope.kind == RoomScopeKind::WRITER_LANE
+            });
         let mut newly_admitted = Vec::new();
-        let mut space_fold = None;
-        if let Some(candidates) = groups.remove(&None) {
-            let group = self.fold_candidate_group(room_id, candidates, &[])?;
-            if let Some(fold) = group.fold {
-                newly_admitted = judge_candidates(
-                    fold.state(),
-                    group.fitting,
-                    &mut report,
-                    &mut admitted_ops,
-                    &mut pending_operations,
-                );
-                space_fold = Some(fold);
-            }
-            set_aside_candidates(
+        let mut stored_governance: Vec<SignedRoomScopedOperation> = Vec::new();
+        let mut governance_changed = BTreeSet::new();
+        let mut changed_epochs = BTreeSet::new();
+        let mut governance_admitted = false;
+        if !governance_candidates.is_empty() {
+            let admitted = governance::admit(
+                &self.app,
                 room_id,
-                None,
-                group.overflow,
-                &staged,
-                &mut report,
-                &mut dropped,
-            );
-        }
-        // A channel's governance may name the Space's this batch admits,
-        // which the store does not hold yet: a channel is folded again with
-        // those only when one of its candidates waits after a fold without
-        // them, since they are governance and a fold holding them starts
-        // from scratch.
-        let space_admitted = newly_admitted.clone();
-        let mut channel_folds = Vec::with_capacity(groups.len());
-        for (channel_id, candidates) in groups {
-            let mut group = self.fold_candidate_group(room_id, candidates, &[])?;
-            let waits = !space_admitted.is_empty() && group.leaves_waiting();
-            if waits {
-                group =
-                    self.fold_candidate_group(room_id, group.into_candidates(), &space_admitted)?;
+                governance_candidates,
+                arrival.origin(),
+                &supplied,
+            )?;
+            for (operation, outcome) in admitted.outcomes {
+                let operation_id = operation.unsigned.operation_id;
+                match outcome {
+                    GovernanceOutcome::Store => {
+                        report.admitted.push(operation_id);
+                        admitted_ops.insert(operation_id, operation.clone());
+                        stored_governance.push(operation);
+                    }
+                    GovernanceOutcome::Pending(missing) => {
+                        report.pending.push(ScopedAdmissionPending {
+                            operation_id,
+                            reason: ScopedAdmissionPendingReason::MissingReference { missing },
+                        });
+                        pending_operations.push(operation);
+                    }
+                    GovernanceOutcome::Reject(rejection) => {
+                        report.rejected.push(ScopedAdmissionRejection {
+                            operation_id,
+                            reason: rejection_reason(rejection),
+                        });
+                    }
+                    GovernanceOutcome::Refused => {
+                        report.rejected.push(ScopedAdmissionRejection {
+                            operation_id,
+                            reason: ScopedAdmissionRejectReason::RefusedAboveCut,
+                        });
+                    }
+                    GovernanceOutcome::Throttled => {
+                        report.rejected.push(ScopedAdmissionRejection {
+                            operation_id,
+                            reason: ScopedAdmissionRejectReason::GovernanceThrottled,
+                        });
+                    }
+                }
             }
-            if let Some(fold) = group.fold {
-                newly_admitted.extend(judge_candidates(
-                    fold.state(),
-                    group.fitting,
-                    &mut report,
-                    &mut admitted_ops,
-                    &mut pending_operations,
-                ));
-                channel_folds.push((fold, waits));
+            // What the evaluator released that the pending buffer dropped
+            // meanwhile is stored from its own copy, its signature checked
+            // once more: the evaluator never holds an admitted record the
+            // store does not.
+            for operation in admitted.released {
+                let operation_id = operation.unsigned.operation_id;
+                let body = &operation.unsigned.id_body;
+                let authority = self.resolve_authority(room_id, body.author_account_id)?;
+                let record = RoomScopedSupportOperation {
+                    version: WireVersion::new(),
+                    scope: body.scope,
+                    operation_id,
+                };
+                let token =
+                    hub_room::verify_scoped_support_signature(&record, &operation, &authority)?
+                        .into_owned_token();
+                tokens.insert(operation_id, token);
+                report.admitted.push(operation_id);
+                admitted_ops.insert(operation_id, operation.clone());
+                stored_governance.push(operation);
             }
-            set_aside_candidates(
-                room_id,
-                channel_id,
-                group.overflow,
-                &staged,
-                &mut report,
-                &mut dropped,
-            );
+            governance_admitted = true;
+            governance_changed = admitted.changed;
+            changed_epochs = admitted.changed_epochs;
         }
+        newly_admitted.extend(stored_governance.iter().cloned());
 
         // Step 4 (ADR 0055 plan slice S46d): the content index first plans
         // what the admitted governance changes of it, then judges every
@@ -1498,7 +1367,9 @@ impl ScopedRoomUseCases {
         // and again while any is stored, so a batch in any order stores what
         // it can.
         let mut index_batch = index::IndexBatch::new(&self.app, room_id);
-        index_batch.plan_governance(&newly_admitted)?;
+        index_batch.plan_governance(&changed_epochs, &stored_governance)?;
+        #[cfg(test)]
+        let _index_timer = super::metrics::Timer::start(super::metrics::Phase::IndexContent);
         let mut waiting = content;
         waiting.sort_by_cached_key(|operation| {
             let body = &operation.unsigned.id_body;
@@ -1556,6 +1427,8 @@ impl ScopedRoomUseCases {
                 break;
             }
         }
+        #[cfg(test)]
+        drop(_index_timer);
         for operation in waiting {
             let operation_id = operation.unsigned.operation_id;
             report.pending.push(ScopedAdmissionPending {
@@ -1567,8 +1440,22 @@ impl ScopedRoomUseCases {
             pending_operations.push(operation);
         }
         drop_dependents(&mut report, &mut pending_operations, &staged, &mut dropped);
+        // SR-A1: what the pending buffer's bound drops, with what rests on it,
+        // is repaired once this call commits (`super::repair`), so an overflow
+        // never loses anything for good.
+        let dropped_before_trim = dropped.clone();
         trim_pending(&mut report, &pending_operations, &staged, &mut dropped);
+        let mut overflowed = if dropped.len() > dropped_before_trim.len() {
+            pending_operations.clone()
+        } else {
+            Vec::new()
+        };
         drop_dependents(&mut report, &mut pending_operations, &staged, &mut dropped);
+        overflowed.retain(|operation| {
+            let operation_id = operation.unsigned.operation_id;
+            dropped.contains(&operation_id) && !dropped_before_trim.contains(&operation_id)
+        });
+        report.lane_gaps = lane_gaps(&report, &pending_operations);
 
         // Step 5a: which channel objects this batch may store -- exactly
         // those whose commitment is named by an admitted `MESSAGE`
@@ -1576,8 +1463,9 @@ impl ScopedRoomUseCases {
         // durable.
         #[cfg(test)]
         let _select_timer = super::metrics::Timer::start(super::metrics::Phase::SelectObjects);
-        let mut admitted_object_digests: BTreeSet<ChannelObjectCommitmentDigest> = BTreeSet::new();
-        for operation in admitted_ops.values() {
+        let mut publication_digests: BTreeMap<RoomOperationId, ChannelObjectCommitmentDigest> =
+            BTreeMap::new();
+        for (operation_id, operation) in &admitted_ops {
             if operation.unsigned.id_body.operation_kind != RoomOperationKind::MESSAGE {
                 continue;
             }
@@ -1588,8 +1476,10 @@ impl ScopedRoomUseCases {
             else {
                 continue;
             };
-            admitted_object_digests.insert(digest);
+            publication_digests.insert(*operation_id, digest);
         }
+        let admitted_object_digests: BTreeSet<ChannelObjectCommitmentDigest> =
+            publication_digests.values().copied().collect();
 
         // Sourced from the full carried pool (this call's own objects plus
         // whatever an earlier call buffered alongside a now-admitted
@@ -1599,13 +1489,23 @@ impl ScopedRoomUseCases {
         // more than once -- under the flood this slice measured, about nine
         // times at fifty members -- and re-storing its object made each
         // duplicate a full write transaction. A batch of nothing but
-        // duplicates now commits nothing at all.
+        // duplicates now commits nothing at all. PERF1: the object of a
+        // publication this batch newly stores is new to the store -- short of
+        // another publication naming the same commitment, whose identical row
+        // the store keeps as it is -- so only a duplicate's is looked up.
+        let newly_stored: BTreeSet<ChannelObjectCommitmentDigest> = newly_admitted
+            .iter()
+            .filter_map(|operation| publication_digests.get(&operation.unsigned.operation_id))
+            .copied()
+            .collect();
         let mut objects_to_commit = Vec::new();
+        let mut committed_digests = BTreeSet::new();
         for (digest, object) in &carried_objects {
             if admitted_object_digests.contains(digest)
-                && !store.room_scoped_object_exists(*digest)?
+                && (newly_stored.contains(digest) || !store.room_scoped_object_exists(*digest)?)
             {
                 objects_to_commit.push(object.clone());
+                committed_digests.insert(*digest);
             }
         }
         #[cfg(test)]
@@ -1613,51 +1513,100 @@ impl ScopedRoomUseCases {
 
         // Step 5b: exactly one atomic commit for everything this call
         // admits, with the content index's rows, then the rest of the
-        // fallout its governance queued.
-        let index_rows = index_batch.finish()?;
-        let committed =
-            if newly_admitted.is_empty() && objects_to_commit.is_empty() && index_rows.is_empty() {
-                None
-            } else {
-                let mut verified = Vec::with_capacity(newly_admitted.len());
-                for operation in &newly_admitted {
-                    let token = tokens.get(&operation.unsigned.operation_id).expect(
-                        "every candidate past step 2 holds the proof its signature verified",
-                    );
-                    verified.push(token.clone());
+        // fallout its governance queued. ADR 0055 plan slice S46g (O3): the
+        // same transaction lists the publications it stores without their
+        // objects, and unlists those whose objects it stores.
+        // ADR 0055 plan slice S46f: the channels whose content those objects
+        // bring are invalidated once they commit, as a new message's would
+        // be.
+        //
+        // PERF1: a batch that newly stores every publication it admits, each
+        // with the object it carries, lists and unlists nothing and brings no
+        // object late, so its objectless bookkeeping is skipped.
+        #[cfg(test)]
+        let _objectless_timer = super::metrics::Timer::start(super::metrics::Phase::Objectless);
+        let every_object_carried = admitted_ops.len() == newly_admitted.len()
+            && publication_digests
+                .values()
+                .all(|digest| committed_digests.contains(digest));
+        let mut arriving_channels: BTreeSet<RoomChannelId> = BTreeSet::new();
+        let mut objectless = None;
+        if !every_object_carried {
+            for operation_id in
+                objects::objects_arriving(&admitted_ops, &newly_admitted, &objects_to_commit)
+            {
+                if let Some(channel_id) = admitted_ops
+                    .get(&operation_id)
+                    .and_then(|operation| operation.unsigned.id_body.scope.channel_id)
+                {
+                    arriving_channels.insert(channel_id);
                 }
-                Some(self.commit_admitted(
-                    room_id,
-                    &arrival,
-                    verified,
-                    objects_to_commit,
-                    index_rows,
-                )?)
-            };
-        index::drain(&self.app, room_id)?;
-
-        // ADR 0055 plan slice P2: the governance folds go back to the cache
-        // before anything below wakes a reader of their scopes. A channel's
-        // fold is current for the commit only when it holds every operation
-        // of the Space's the commit holds -- none, or all of them folded
-        // with it and admitted -- and the commit held nothing else of its
-        // scopes; otherwise it stays current for the revision it was folded
-        // against, and the next fold of its scopes reads the rest from the
-        // admission log, outside the room's lock.
-        #[cfg(test)]
-        let _settle_timer = super::metrics::Timer::start(super::metrics::Phase::SettleFold);
-        let cache = self.app.scoped_room_runtime.reduced_states();
-        if let Some(fold) = space_fold {
-            fold.settle(cache, committed);
-        }
-        for (fold, with_space) in channel_folds {
-            let whole = space_admitted.iter().all(|operation| {
-                with_space && fold.state().is_admitted(operation.unsigned.operation_id)
-            });
-            fold.settle(cache, committed.filter(|_| whole));
+                index_batch.derive_again(operation_id)?;
+            }
+            objectless = Some(objects::objectless_rows(
+                store,
+                room_id,
+                &admitted_ops,
+                &newly_admitted,
+                &objects_to_commit,
+            )?);
         }
         #[cfg(test)]
-        drop(_settle_timer);
+        drop(_objectless_timer);
+        #[cfg(test)]
+        let _fallout_timer = super::metrics::Timer::start(super::metrics::Phase::IndexFallout);
+        let index::IndexFinish {
+            rows: mut index_rows,
+            fallout_left,
+        } = index_batch.finish()?;
+        #[cfg(test)]
+        drop(_fallout_timer);
+        index_rows.extend(objectless.unwrap_or_default());
+        // ADR 0055 plan slice S46m: the governance tables' rows of what this
+        // batch stores and of every stored record whose standing it moved,
+        // at the revision this commit reaches, in the same transaction.
+        if !stored_governance.is_empty() || !governance_changed.is_empty() {
+            #[cfg(test)]
+            let _rows_timer = super::metrics::Timer::start(super::metrics::Phase::GovernanceRows);
+            let order = governance::stored_order(&stored_governance);
+            let revision = store.room_scoped_revision(room_id)?.saturating_add(1);
+            index_rows.extend(governance::rows(
+                &self.app,
+                room_id,
+                &order,
+                &governance_changed,
+                revision,
+            )?);
+        }
+        let committed = if newly_admitted.is_empty()
+            && objects_to_commit.is_empty()
+            && index_rows.is_empty()
+        {
+            None
+        } else {
+            let mut verified = Vec::with_capacity(newly_admitted.len());
+            for operation in &newly_admitted {
+                let token = tokens
+                    .get(&operation.unsigned.operation_id)
+                    .expect("every candidate past step 2 holds the proof its signature verified");
+                verified.push(token.clone());
+            }
+            // One that does not land leaves the evaluator ahead of the
+            // store, which the room's lock drops (`governance::RoomLock`).
+            let committed =
+                self.commit_admitted(room_id, &arrival, verified, objects_to_commit, index_rows);
+            Some(committed?)
+        };
+        if governance_admitted {
+            governance::landed(&self.app, room_id);
+        }
+        // PERF1: the drain reads the fallout queue only when the commit left
+        // any there.
+        if fallout_left {
+            #[cfg(test)]
+            let _drain_timer = super::metrics::Timer::start(super::metrics::Phase::IndexFallout);
+            index::drain(&self.app, room_id)?;
+        }
 
         if committed.is_some() {
             report.newly_admitted = newly_admitted
@@ -1699,10 +1648,18 @@ impl ScopedRoomUseCases {
             // a batch that turns out to be entirely duplicates or entirely
             // rejected publishes nothing (see the callee's own doc).
             self.publish_admission_invalidations(room_id, &newly_admitted);
+            derived::publish_channels(&self.app, room_id, &arriving_channels);
             // ADR 0055 plan slice S37d: the local account's membership
             // admitted here for the first time records how this device came
             // to hold the Space.
             self.record_admitted_membership_origin(room_id, &newly_admitted);
+            // SR-A1: what this call admitted moves the room's repairs on,
+            // whatever path brought it.
+            self.app.scoped_room_runtime.repairs().admitted(
+                room_id,
+                &newly_admitted,
+                arrival.origin(),
+            );
         }
 
         // ADR 0055 plan slice M07f: a staged operation this call settled
@@ -1763,90 +1720,36 @@ impl ScopedRoomUseCases {
                 uncut,
             });
         }
+        // ADR 0055 plan slice S46g: what this call dropped unadmitted keeps
+        // a topic pull running meanwhile from counting as a catch-up.
         self.app
             .scoped_room_runtime
-            .set_pending(room_id, pending_entries);
+            .note_pending_drops(room_id, dropped.len());
+        overflowed.extend(
+            self.app
+                .scoped_room_runtime
+                .set_pending(room_id, pending_entries),
+        );
         self.app
             .scoped_room_runtime
             .set_staged_tokens(room_id, staged_tokens);
+        // SR-A1: best-effort, like the publishes above -- the commit has
+        // landed, and a repair not opened here opens again from the room's
+        // next heads round.
+        if let Err(error) = self.app.scoped_room_runtime.repairs().dropped(
+            store,
+            room_id,
+            &overflowed,
+            arrival.origin(),
+        ) {
+            tracing::warn!(
+                room = ?room_id,
+                ?error,
+                "scoped admission: the pending buffer's overflow was not scheduled for repair"
+            );
+        }
 
         Ok(report)
-    }
-
-    /// Folds one group of step 3's governance candidates -- the Space's own
-    /// or one channel's -- together with `context`, operations this batch
-    /// admitted in an earlier group and commits with it, over the committed
-    /// reduction of every scope they name
-    /// (`reduced_state_cache::fold_candidates`).
-    ///
-    /// A fold past the reducer's operation ceiling folds again, when what
-    /// the scopes hold already fits, only as many candidates as still fit, in
-    /// [`lane_position`] order; the rest, or the whole group when nothing
-    /// fits, is the result's overflow. Anything but the ceiling fails the
-    /// call.
-    fn fold_candidate_group(
-        &self,
-        room_id: RoomId,
-        candidates: Vec<SignedRoomScopedOperation>,
-        context: &[SignedRoomScopedOperation],
-    ) -> Result<GroupFold, ScopedRoomError> {
-        #[cfg(test)]
-        let _fold_timer = super::metrics::Timer::start(super::metrics::Phase::AdmissionFold);
-        let store = self.app.store();
-        let cache = self.app.scoped_room_runtime.reduced_states();
-        let mut scopes_by_id: BTreeMap<RoomScopeId, RoomScopeIdBody> = BTreeMap::new();
-        for operation in context.iter().chain(&candidates) {
-            for scope in authoring::relevant_scopes_for_operation(operation)? {
-                scopes_by_id.insert(derive_room_scope_id(&scope)?, scope);
-            }
-        }
-        let scopes: Vec<RoomScopeIdBody> = scopes_by_id.into_values().collect();
-        let error = match fold_group(cache, store, room_id, &scopes, context, &candidates)? {
-            Ok(fold) => {
-                return Ok(GroupFold {
-                    fold: Some(fold),
-                    fitting: candidates,
-                    overflow: None,
-                });
-            }
-            Err(error) => error,
-        };
-
-        let held = match reduced_state_cache::reduce_scopes(cache, store, room_id, &scopes) {
-            Ok(held) => held.operation_count(),
-            Err(ScopedRoomError::ScopedSpace(_)) => usize::MAX,
-            Err(other) => return Err(other),
-        };
-        let room = cache
-            .operation_ceiling()
-            .saturating_sub(held.saturating_add(context.len()));
-        let mut fitting = candidates;
-        fitting.sort_by_key(lane_position);
-        let overflow = fitting.split_off(room.min(fitting.len()));
-        if fitting.is_empty() {
-            return Ok(GroupFold {
-                fold: None,
-                fitting,
-                overflow: Some((error, overflow)),
-            });
-        }
-        Ok(
-            match fold_group(cache, store, room_id, &scopes, context, &fitting)? {
-                Ok(fold) => GroupFold {
-                    fold: Some(fold),
-                    fitting,
-                    overflow: Some((error, overflow)),
-                },
-                Err(error) => {
-                    fitting.extend(overflow);
-                    GroupFold {
-                        fold: None,
-                        fitting: Vec::new(),
-                        overflow: Some((error, fitting)),
-                    }
-                }
-            },
-        )
     }
 
     /// Step 5's commit of `operations`, the proofs of what this call newly
@@ -1863,6 +1766,12 @@ impl ScopedRoomUseCases {
         objects: Vec<RoomScopedAdmissionObject>,
         index: RoomScopedIndexDelta,
     ) -> Result<u64, ScopedRoomError> {
+        #[cfg(test)]
+        self.app.scoped_room_runtime.index_knobs().note_admission(
+            operations.len(),
+            objects.len(),
+            &index,
+        );
         let batch = RoomScopedAdmissionBatch {
             room_id,
             operations: BoundedVec::new(operations)?,
@@ -1876,7 +1785,7 @@ impl ScopedRoomUseCases {
         let _admission_commit_timer =
             super::metrics::Timer::start(super::metrics::Phase::AdmissionCommit);
         let store = self.app.store();
-        let limit = authoring::SCOPED_ROOM_WORK_LIMIT;
+        let limit = super::authoring::SCOPED_ROOM_WORK_LIMIT;
         // ADR 0055 plan slice P1: operations that arrived from peers are
         // committed without waiting for the disk; the joiner's acceptance
         // the issuer of a join exchange admits stays immediately durable,
@@ -1908,10 +1817,9 @@ impl ScopedRoomUseCases {
     /// written into a `CHANNEL_AUTHORITY` or `WRITER_LANE` scope
     /// (`authoring::channel_scope`/`writer_scope` both set it;
     /// `authoring::space_scope` never does), so reading it straight off the
-    /// operation is enough -- no need for
-    /// `authoring::relevant_scopes_for_operation`, whose wider,
-    /// proof-derived scopes would also name a genesis scope a candidate
-    /// only *depended on* for admission, not one this commit changed. The
+    /// operation is enough: its proofs' wider scopes would also name a
+    /// genesis scope a candidate only *depended on* for admission, not one
+    /// this commit changed. The
     /// one exception (ADR 0055 plan slice S31b) is a Space-scope kick, ban,
     /// leave or unban, or since plan slice S37g a device loss: it carries no
     /// channel, yet it changes what every channel shows (a denial holds its
@@ -2008,6 +1916,14 @@ impl ScopedRoomUseCases {
                 Ok(DecodedRoomScopedControlAction::SpaceUpdated(_)) => space_summary_changed = true,
                 Ok(DecodedRoomScopedControlAction::SpaceArchived(_)) => {
                     space_summary_changed = true;
+                    every_channel = true;
+                }
+                // ADR 0055 plan slice S38: the owner reads every channel
+                // whatever a grant says, so a transfer changes who reads each
+                // one, and it holds back what the old owner did in each until
+                // a record there states it, as a denial does.
+                Ok(DecodedRoomScopedControlAction::OwnershipTransferred(_)) => {
+                    roles_changed = true;
                     every_channel = true;
                 }
                 Ok(action) => roles_changed |= is_role_action(&action),

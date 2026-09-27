@@ -116,6 +116,7 @@ pub fn run() {
             commands::revoke_device,
             commands::ignore_contact,
             commands::block_contact,
+            commands::unblock_contact,
             commands::update_profile,
             #[cfg(not(any(target_os = "android", target_os = "ios")))]
             window_lifecycle::reveal_main_window,
@@ -182,6 +183,7 @@ pub fn run() {
             scoped_role_commands::scoped_unassign_role,
             scoped_role_commands::scoped_appoint_admin,
             scoped_role_commands::scoped_remove_admin,
+            scoped_role_commands::scoped_transfer_ownership,
             scoped_channel_access_commands::scoped_channel_access,
             scoped_channel_access_commands::scoped_grant_channel_access,
             scoped_channel_access_commands::scoped_revoke_channel_access,
@@ -484,8 +486,9 @@ mod tests {
         }
     }
 
-    /// ADR 0055 plan slice S36b: Space roles and the Admin class, registered
-    /// beside the other scoped commands.
+    /// ADR 0055 plan slice S36b: Space roles and the Admin class, and plan
+    /// slice S38's ownership transfer, registered beside the other scoped
+    /// commands.
     #[test]
     fn run_registers_every_scoped_role_command() {
         let source = include_str!("lib.rs");
@@ -503,6 +506,7 @@ mod tests {
             "scoped_role_commands::scoped_unassign_role",
             "scoped_role_commands::scoped_appoint_admin",
             "scoped_role_commands::scoped_remove_admin",
+            "scoped_role_commands::scoped_transfer_ownership",
         ] {
             assert!(
                 handler.contains(command),

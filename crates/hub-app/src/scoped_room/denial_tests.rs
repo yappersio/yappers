@@ -32,7 +32,7 @@ use hub_core::{
 };
 use hub_crypto::{DeviceKeyBundle, VaultPassword};
 use hub_net::{EndpointMode, MemoryNetwork, ScopedDialer, ScopedLink, ScopedListener};
-use hub_room::{ScopedChainCutoffs, ScopedRejectReason, ScopedSpaceState};
+use hub_room::{GovernanceState, ScopedChainCutoffs, ScopedRejectReason, ScopedSpaceState};
 use hub_store::LocalIdentity;
 
 use crate::{HubApp, InitialVaultProtector};
@@ -40,7 +40,8 @@ use crate::{HubApp, InitialVaultProtector};
 use super::{
     ScopedImportReport, ScopedJoinRequestError, ScopedMessageContent, ScopedMessagePageRequest,
     ScopedMessageView, ScopedRoomError, ScopedRoomSessionRuntime, ScopedSessionError, authoring,
-    establish_and_join_scoped_session, scoped_session_accept, scoped_session_initiate, sync,
+    establish_and_join_scoped_session, governance, scoped_session_accept, scoped_session_initiate,
+    sync,
 };
 
 const WAIT_FOR_HARD_BOUND: Duration = Duration::from_secs(120);
@@ -222,9 +223,8 @@ fn room_with_members(
     (room_id, channel_id)
 }
 
-fn space_state(account: &TestAccount, room_id: RoomId) -> Arc<ScopedSpaceState> {
-    authoring::fetch_state(&account.app, room_id, &[authoring::space_scope(room_id)])
-        .expect("fold the Space scope")
+fn space_state(account: &TestAccount, room_id: RoomId) -> Arc<GovernanceState> {
+    governance::state(&account.app, room_id).expect("read the Space's governance")
 }
 
 fn content_state(
@@ -245,17 +245,9 @@ fn current_lane(
     channel_id: RoomChannelId,
     subject: AccountId,
 ) -> RoomOperationId {
-    authoring::fetch_state(
-        &account.app,
-        room_id,
-        &[
-            authoring::space_scope(room_id),
-            authoring::channel_scope(room_id, channel_id),
-        ],
-    )
-    .expect("fold the Space and channel scopes")
-    .channel_lane_basis(channel_id, subject)
-    .expect("the subject holds channel access")
+    space_state(account, room_id)
+        .channel_lane_basis(channel_id, subject)
+        .expect("the subject holds channel access")
 }
 
 /// `device`'s cutoff in `cutoffs`: its chain in the enclosing scope for a
@@ -544,7 +536,7 @@ async fn kick_keeps_messages_at_the_cutoff_and_drops_a_concurrent_one_above_it()
         1,
         "the kick keeps bob's acceptance, the one Space operation of his the owner admitted"
     );
-    let record = content_state(&owner, room_id, channel_id)
+    let record = space_state(&owner, room_id)
         .revocation_record(kick_id, channel_id, bob_account)
         .cloned()
         .expect("the kick's batch carries the channel's cutoff record");
@@ -554,7 +546,7 @@ async fn kick_keeps_messages_at_the_cutoff_and_drops_a_concurrent_one_above_it()
         "bob's lane is cut after his writer lane's OPENED and the kept message"
     );
     assert!(
-        content_state(&owner, room_id, staff_channel_id)
+        space_state(&owner, room_id)
             .revocation_record(kick_id, staff_channel_id, bob_account)
             .is_none(),
         "no record where bob holds no lane"
@@ -848,7 +840,7 @@ async fn leave_ends_the_membership_and_keeps_what_the_leaver_wrote() {
         owner_space.denial(leave_id).map(|leave| leave.kind),
         Some(RoomScopedDenialKind::MEMBER_LEFT)
     );
-    let record = content_state(&owner, room_id, channel_id)
+    let record = space_state(&owner, room_id)
         .revocation_record(leave_id, channel_id, bob_account)
         .cloned()
         .expect("the leaver recorded its own lane");

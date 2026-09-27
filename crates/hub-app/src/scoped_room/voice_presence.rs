@@ -89,7 +89,7 @@
 //! by advancing time.
 
 use std::{
-    collections::{BTreeMap, BTreeSet, btree_map},
+    collections::{BTreeMap, BTreeSet},
     sync::{
         Arc, Mutex, MutexGuard, PoisonError, Weak,
         atomic::{AtomicU64, Ordering},
@@ -109,13 +109,12 @@ use hub_core::{
 };
 use hub_crypto::{DeviceKeyBundle, EntropySource, OsEntropy};
 use hub_net::{ScopedLink, ScopedLinkTransport};
-use hub_room::ScopedSpaceState;
 use tokio::sync::{Notify, broadcast, watch};
 
 use crate::{HubApp, MAX_STATE_INVALIDATION_SCOPES, StateInvalidationScope};
 
 use super::{
-    ScopedRoomError, ScopedRoomUseCases, authoring, gossip,
+    ScopedRoomError, ScopedRoomUseCases, authoring, gossip, governance,
     projection::{self, ScopedVoiceParticipant},
     registry::ScopedLiveAdmission,
     sync::{ScopedSyncError, WeakWriterQueue, WriterQueue},
@@ -923,6 +922,8 @@ impl ScopedVoicePresence {
                     muted: flags.contains(VoiceStateFlags::SELF_MUTED),
                     deafened: flags.contains(VoiceStateFlags::SELF_DEAFENED),
                     since_ms: held.since_ms,
+                    // Flagged by the projection, which reads the blocks.
+                    blocked: false,
                 }
             })
             .collect()
@@ -1119,14 +1120,13 @@ impl SessionVoice {
         queue: &WriterQueue,
         wanted: impl Fn(&RoomScopeId) -> bool,
     ) -> Result<(), ScopedSyncError> {
-        let space = authoring::space_scope(self.room_id);
+        let state = governance::state(&self.app, self.room_id)?;
         for channel_id in projection::known_channel_ids(self.app.store(), self.room_id)? {
             let channel = authoring::channel_scope(self.room_id, channel_id);
             let topic = derive_room_scope_id(&channel)?;
             if !wanted(&topic) || !self.readers.reads(self.peer, &topic) {
                 continue;
             }
-            let state = authoring::fetch_state(&self.app, self.room_id, &[space, channel])?;
             let voice = state.channel_type(channel_id) == Some(RoomChannelType::VOICE);
             if voice && state.channel_access(self.local.0, channel_id).is_some() {
                 queue.enqueue_control(voice_frame(RoomScopedFrameKind::VoiceStateRequest {
@@ -1225,9 +1225,7 @@ impl ScopedRoomUseCases {
         channel_id: RoomChannelId,
     ) -> Result<(), ScopedRoomError> {
         let account_id = self.local_account_id()?;
-        let space = authoring::space_scope(room_id);
-        let channel = authoring::channel_scope(room_id, channel_id);
-        let state = authoring::fetch_state(&self.app, room_id, &[space, channel])?;
+        let state = governance::state(&self.app, room_id)?;
         if state.voice_standing(account_id, channel_id).is_none() {
             return Err(ScopedRoomError::NoVoiceStanding {
                 room_id,
@@ -1376,28 +1374,20 @@ async fn run_room(
 /// leave, revoke or role change took it -- this device's own included.
 fn drop_lost_standing(app: &Arc<HubApp>, room_id: RoomId) {
     let presence = app.scoped_room_runtime.voice_presence();
-    let space = authoring::space_scope(room_id);
-    let mut states: BTreeMap<RoomChannelId, Arc<ScopedSpaceState>> = BTreeMap::new();
+    let state = match governance::state(app, room_id) {
+        Ok(state) => state,
+        Err(error) => {
+            tracing::debug!(
+                room = ?room_id,
+                ?error,
+                "scoped voice presence: reading the Space's state failed; its participants stay \
+                 until the next check"
+            );
+            return;
+        }
+    };
     let mut lost = Vec::new();
     for (account_id, channel_id, join_id) in presence.participations(room_id) {
-        let state = match states.entry(channel_id) {
-            btree_map::Entry::Occupied(entry) => Arc::clone(entry.get()),
-            btree_map::Entry::Vacant(entry) => {
-                let channel = authoring::channel_scope(room_id, channel_id);
-                match authoring::fetch_state(app, room_id, &[space, channel]) {
-                    Ok(state) => Arc::clone(entry.insert(state)),
-                    Err(error) => {
-                        tracing::debug!(
-                            room = ?room_id,
-                            ?error,
-                            "scoped voice presence: folding a voice channel's state failed; its \
-                             participants stay until the next check"
-                        );
-                        continue;
-                    }
-                }
-            }
-        };
         if state.voice_standing(account_id, channel_id).is_none() {
             lost.push((account_id, join_id));
         }
@@ -1445,11 +1435,7 @@ fn signed_by_participant(app: &Arc<HubApp>, state: &SignedVoiceState) -> bool {
 /// Whether `unsigned`'s participant has voice standing in its channel now,
 /// by this device's state.
 fn has_voice_standing(app: &HubApp, unsigned: &VoiceStateUnsigned) -> bool {
-    let scopes = [
-        authoring::space_scope(unsigned.room_id),
-        authoring::channel_scope(unsigned.room_id, unsigned.channel_id),
-    ];
-    authoring::fetch_state(app, unsigned.room_id, &scopes).is_ok_and(|state| {
+    governance::state(app, unsigned.room_id).is_ok_and(|state| {
         state
             .voice_standing(unsigned.account_id, unsigned.channel_id)
             .is_some()

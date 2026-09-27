@@ -1,33 +1,25 @@
 //! The local account's standing over a Space's membership (ADR 0055 plan
 //! slice S36a): what [`ScopedRoomUseCases::space_moderation`] reports, so a
 //! member list offers exactly the kicks, bans, unbans and leave the `denial`
-//! use cases would accept, read from the same Space fold they decide their
+//! use cases would accept, read from the same governance they decide their
 //! refusals from. Nothing here authors anything.
 //!
 //! # Bans
 //!
-//! [`ScopedSpaceState::effective_bans`] answers one account's effective bans
-//! but enumerates no banned accounts, and a ban need not name a member --
-//! [`ScopedRoomUseCases::ban_member`] bans an account that never joined -- so
-//! the candidates are read from the Space scope's own admitted operations:
-//! every one the fold holds as a ban with effect
-//! ([`ScopedSpaceState::denial`]). Each candidate is then asked of the fold,
-//! which leaves out every ban an unban has observed. Only an account that may
-//! unban is shown them -- they are listed to be lifted -- so nobody else pays
-//! for the scan.
-
-use std::collections::BTreeSet;
+//! A ban need not name a member -- [`ScopedRoomUseCases::ban_member`] bans
+//! an account that never joined -- so the banned accounts are the
+//! governance's own list ([`GovernanceState::banned_accounts`]), each with
+//! its effective bans ([`GovernanceState::effective_bans`]), every ban an
+//! unban has observed left out. Only an account that may unban is shown
+//! them: they are listed to be lifted.
 
 use hub_core::{
     ids::{AccountId, RoomId, RoomOperationId},
     room_permissions::RoomPermissions,
-    room_scope::RoomScopeIdBody,
-    room_scoped_control::RoomScopedDenialKind,
 };
-use hub_room::ScopedSpaceState;
-use hub_store::Store;
+use hub_room::GovernanceState;
 
-use super::{ScopedProjectionError, ScopedRoomError, ScopedRoomUseCases, authoring};
+use super::{ScopedProjectionError, ScopedRoomError, ScopedRoomUseCases, governance};
 
 /// What the local account may do about one Space's membership (ADR 0055
 /// plan slice S36a), read from its current permission mask: `can_kick`,
@@ -64,8 +56,7 @@ impl ScopedRoomUseCases {
         room_id: RoomId,
     ) -> Result<ScopedSpaceModeration, ScopedProjectionError> {
         let local_account_id = self.local_account_id()?;
-        let space_scope = authoring::space_scope(room_id);
-        let state = authoring::fetch_state(&self.app, room_id, &[space_scope])?;
+        let state = governance::state(&self.app, room_id)?;
         // `None` exactly when the local account is no current member.
         let Some(held) = state.permission_of(local_account_id) else {
             return Err(ScopedRoomError::NotSpaceMember {
@@ -76,7 +67,7 @@ impl ScopedRoomUseCases {
         };
         let can_unban = held.contains(RoomPermissions::UNBAN);
         let bans = if can_unban {
-            effective_bans(self.app.store(), &state, space_scope)?
+            effective_bans(&state)
         } else {
             Vec::new()
         };
@@ -90,30 +81,16 @@ impl ScopedRoomUseCases {
     }
 }
 
-/// Every effective ban `state` -- the fold of `space_scope` -- holds, by
-/// banned account in ascending order: see the module doc's "Bans".
-fn effective_bans(
-    store: &Store,
-    state: &ScopedSpaceState,
-    space_scope: RoomScopeIdBody,
-) -> Result<Vec<ScopedSpaceBan>, ScopedRoomError> {
-    let banned: BTreeSet<AccountId> = authoring::fetch_scope_operations(store, space_scope)?
-        .iter()
-        .filter_map(|operation| state.denial(operation.unsigned.operation_id))
-        .filter(|denial| denial.kind == RoomScopedDenialKind::ACCOUNT_BANNED)
-        .map(|denial| denial.subject_account_id)
-        .collect();
-    Ok(banned
-        .into_iter()
-        .filter_map(|account_id| {
-            let ban_operation_ids: Vec<RoomOperationId> =
-                state.effective_bans(account_id).collect();
-            (!ban_operation_ids.is_empty()).then_some(ScopedSpaceBan {
-                account_id,
-                ban_operation_ids,
-            })
+/// Every effective ban `state`, the room's governance, holds, by banned
+/// account in ascending order: see the module doc's "Bans".
+fn effective_bans(state: &GovernanceState) -> Vec<ScopedSpaceBan> {
+    state
+        .banned_accounts()
+        .map(|account_id| ScopedSpaceBan {
+            account_id,
+            ban_operation_ids: state.effective_bans(account_id).collect(),
         })
-        .collect())
+        .collect()
 }
 
 #[cfg(test)]
@@ -123,7 +100,7 @@ mod tests {
     use hub_crypto::{DeviceKeyBundle, VaultPassword};
     use hub_store::LocalIdentity;
 
-    use super::*;
+    use super::{super::authoring, *};
     use crate::{HubApp, InitialVaultProtector, UnlockedLocalDevice};
 
     /// One locally created account plus its data directory, closed over its
@@ -293,7 +270,8 @@ mod tests {
         assert_eq!(owner.moderation(room_id).bans, vec![stranger_bans]);
     }
 
-    /// A member without `unban` is shown no bans, even one its own fold holds.
+    /// A member without `unban` is shown no bans, even one its own governance
+    /// holds.
     #[test]
     fn a_member_who_may_not_unban_is_shown_no_bans() {
         let owner = TestAccount::create("s36a-owner-3");
@@ -308,8 +286,7 @@ mod tests {
         import_space_scope(&owner, &member, room_id);
 
         let member_state =
-            authoring::fetch_state(&member.app, room_id, &[authoring::space_scope(room_id)])
-                .expect("fold the member's Space scope");
+            governance::state(&member.app, room_id).expect("read the member's governance");
         assert!(member_state.is_banned(stranger));
         let moderation = member.moderation(room_id);
         assert!(!moderation.can_unban);

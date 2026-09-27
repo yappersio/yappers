@@ -46,16 +46,24 @@
 //! successor of a typing signal taken from its device in the channel; it is
 //! signed by an active device of the author's current manifest; and its
 //! author may write in the text channel
-//! (`hub_room::ScopedSpaceState::typing_standing`). A valid typing signal is
+//! (`hub_room::GovernanceState::typing_standing`). A valid typing signal is
 //! held and forwarded to the newest session of every other peer that reads
 //! the channel, on the writer queue's droppable live class; a `STOPPED` one
 //! is forwarded only when it ended a typer here. A dropped signal is never
 //! forwarded, so the rate limit caps flooding across the whole Space, and a
 //! device's `STOPPED` signals never outnumber its typing ones.
+//!
+//! ## Blocks
+//!
+//! Plan slice S40: an account the local account blocked (`super::blocks`) is
+//! never shown typing -- every list above leaves it out, as it leaves out the
+//! local account -- but its signals are held and forwarded like any other's:
+//! a block is local, and the channel's other readers still see it type. A
+//! block that lands shows in each channel's next change.
 
 use std::{
     cmp::Reverse,
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     sync::{Arc, Mutex, MutexGuard, PoisonError},
 };
 
@@ -74,7 +82,8 @@ use tokio::sync::broadcast;
 use crate::HubApp;
 
 use super::{
-    ScopedRoomError, ScopedRoomUseCases, authoring, gossip, voice_presence::presence_now_ms,
+    ScopedRoomError, ScopedRoomUseCases, blocks, gossip, governance,
+    voice_presence::presence_now_ms,
 };
 
 /// How many typing changes a subscriber may fall behind by before
@@ -186,6 +195,13 @@ fn most_recent_first(typers: &BTreeMap<AccountId, Typer>) -> Vec<AccountId> {
         .into_iter()
         .map(|(account_id, _)| account_id)
         .collect()
+}
+
+/// `typers` as this device shows them: without the accounts of `blocked`,
+/// which the local account blocked (plan slice S40).
+fn shown(mut typers: Vec<AccountId>, blocked: &BTreeSet<AccountId>) -> Vec<AccountId> {
+    typers.retain(|account_id| !blocked.contains(account_id));
+    typers
 }
 
 /// This device's last signal in a channel.
@@ -306,13 +322,14 @@ impl ScopedTyping {
     }
 
     /// Tells the subscribers `room_id`'s `channels` changed, each with its
-    /// typers now, while the setting is on.
+    /// typers now but those of `blocked`, while the setting is on.
     fn announce(
         &self,
         book: &TypingBook,
         room_id: RoomId,
         channels: &[RoomChannelId],
         local_account_id: AccountId,
+        blocked: &BTreeSet<AccountId>,
     ) {
         if !book.enabled {
             return;
@@ -321,7 +338,7 @@ impl ScopedTyping {
             let account_ids = book
                 .rooms
                 .get(&room_id)
-                .map(|room| room.typers(*channel_id, local_account_id))
+                .map(|room| shown(room.typers(*channel_id, local_account_id), blocked))
                 .unwrap_or_default();
             // No subscriber is as unexceptional as a change nobody shows.
             let _ = self.changes.send(ScopedTypingChange {
@@ -344,14 +361,16 @@ impl ScopedTyping {
     }
 
     /// Takes `unsigned`, validated, at `now_ms` when the book still admits
-    /// it, telling the subscribers when its channel's typers changed: `None`
-    /// when refused, else whether it goes on to the channel's other readers.
+    /// it, telling the subscribers when its channel's typers changed, those
+    /// of `blocked` left out: `None` when refused, else whether it goes on to
+    /// the channel's other readers.
     fn accept(
         &self,
         room_id: RoomId,
         unsigned: &TypingSignalUnsigned,
         now_ms: u64,
         local_account_id: AccountId,
+        blocked: &BTreeSet<AccountId>,
     ) -> Option<bool> {
         let mut book = self.state();
         let room = book.rooms.entry(room_id).or_default();
@@ -360,7 +379,8 @@ impl ScopedTyping {
         }
         let taken = room.accept(unsigned, now_ms);
         if taken.changed {
-            self.announce(&book, room_id, &[unsigned.channel_id], local_account_id);
+            let channels = [unsigned.channel_id];
+            self.announce(&book, room_id, &channels, local_account_id, blocked);
         }
         Some(taken.forward)
     }
@@ -381,8 +401,13 @@ impl ScopedTyping {
     }
 
     /// Every channel of every Space holding typers now, each with its
-    /// typers, the local account left out; nothing while the setting is off.
-    fn snapshot(&self, local_account_id: AccountId) -> Vec<ScopedTypingChange> {
+    /// typers, the local account and `blocked` left out; nothing while the
+    /// setting is off.
+    fn snapshot(
+        &self,
+        local_account_id: AccountId,
+        blocked: &BTreeSet<AccountId>,
+    ) -> Vec<ScopedTypingChange> {
         let book = self.state();
         if !book.enabled {
             return Vec::new();
@@ -395,7 +420,7 @@ impl ScopedTyping {
                     .map(move |channel_id| ScopedTypingChange {
                         room_id: *room_id,
                         channel_id: *channel_id,
-                        account_ids: room.typers(*channel_id, local_account_id),
+                        account_ids: shown(room.typers(*channel_id, local_account_id), blocked),
                     })
             })
             .filter(|change| !change.account_ids.is_empty())
@@ -426,11 +451,7 @@ pub(super) fn received(
     let Some(now_ms) = presence_now_ms() else {
         return;
     };
-    let scopes = [
-        authoring::space_scope(room_id),
-        authoring::channel_scope(room_id, unsigned.channel_id),
-    ];
-    let Ok(state) = authoring::fetch_state(app, room_id, &scopes) else {
+    let Ok(state) = governance::state(app, room_id) else {
         return;
     };
     let typing = app.scoped_room_runtime.typing();
@@ -442,7 +463,8 @@ pub(super) fn received(
     {
         return;
     }
-    let Some(forward) = typing.accept(room_id, &unsigned, now_ms, local.0) else {
+    let blocked = blocks::blocked_accounts(app);
+    let Some(forward) = typing.accept(room_id, &unsigned, now_ms, local.0, &blocked) else {
         return;
     };
     if forward {
@@ -463,6 +485,7 @@ pub(super) fn tick(app: &HubApp, room_id: RoomId, now_ms: u64) {
     let Ok(local_account_id) = app.scoped_room_runtime.local_account_id(app.store()) else {
         return;
     };
+    let blocked = blocks::blocked_accounts(app);
     let typing = app.scoped_room_runtime.typing();
     let mut book = typing.state();
     let Some(room) = book.rooms.get_mut(&room_id) else {
@@ -473,7 +496,7 @@ pub(super) fn tick(app: &HubApp, room_id: RoomId, now_ms: u64) {
         && room.watermarks.is_empty()
         && room.accepted.is_empty()
         && room.local.is_empty();
-    typing.announce(&book, room_id, &changed, local_account_id);
+    typing.announce(&book, room_id, &changed, local_account_id, &blocked);
     if empty {
         book.rooms.remove(&room_id);
     }
@@ -485,6 +508,7 @@ pub(super) fn tick(app: &HubApp, room_id: RoomId, now_ms: u64) {
 /// told it has none.
 pub(super) fn drop_rooms(app: &HubApp, room_id: Option<RoomId>) {
     let local_account_id = app.scoped_room_runtime.local_account_id(app.store()).ok();
+    let blocked = blocks::blocked_accounts(app);
     let typing = app.scoped_room_runtime.typing();
     let mut book = typing.state();
     let dropped: Vec<(RoomId, RoomTyping)> = match room_id {
@@ -501,7 +525,7 @@ pub(super) fn drop_rooms(app: &HubApp, room_id: Option<RoomId>) {
     };
     for (room_id, room) in dropped {
         let channels: Vec<RoomChannelId> = room.channels.keys().copied().collect();
-        typing.announce(&book, room_id, &channels, local_account_id);
+        typing.announce(&book, room_id, &channels, local_account_id, &blocked);
     }
 }
 
@@ -524,15 +548,11 @@ pub(super) fn drop_lost_standing(app: &Arc<HubApp>, room_id: RoomId) {
                 .collect()
         })
         .unwrap_or_default();
+    let Ok(state) = governance::state(app, room_id) else {
+        return;
+    };
     let mut lost = Vec::new();
     for (channel_id, accounts) in held {
-        let scopes = [
-            authoring::space_scope(room_id),
-            authoring::channel_scope(room_id, channel_id),
-        ];
-        let Ok(state) = authoring::fetch_state(app, room_id, &scopes) else {
-            continue;
-        };
         // A channel this device may not read any more shows nobody.
         let reads = state.channel_access(local_account_id, channel_id).is_some();
         lost.extend(
@@ -545,6 +565,7 @@ pub(super) fn drop_lost_standing(app: &Arc<HubApp>, room_id: RoomId) {
     if lost.is_empty() {
         return;
     }
+    let blocked = blocks::blocked_accounts(app);
     let mut book = typing.state();
     let Some(room) = book.rooms.get_mut(&room_id) else {
         return;
@@ -561,7 +582,7 @@ pub(super) fn drop_lost_standing(app: &Arc<HubApp>, room_id: RoomId) {
             room.channels.remove(&channel_id);
         }
     }
-    typing.announce(&book, room_id, &changed, local_account_id);
+    typing.announce(&book, room_id, &changed, local_account_id, &blocked);
 }
 
 impl ScopedRoomUseCases {
@@ -587,11 +608,7 @@ impl ScopedRoomUseCases {
         let Some((device, account_id)) = runtime.space_presence().local_device() else {
             return Ok(());
         };
-        let scopes = [
-            authoring::space_scope(room_id),
-            authoring::channel_scope(room_id, channel_id),
-        ];
-        let state = authoring::fetch_state(&self.app, room_id, &scopes)?;
+        let state = governance::state(&self.app, room_id)?;
         if !state.typing_standing(account_id, channel_id) {
             return Ok(());
         }
@@ -662,6 +679,7 @@ impl ScopedRoomUseCases {
         channel_id: RoomChannelId,
     ) -> Result<Vec<AccountId>, ScopedRoomError> {
         let local_account_id = self.local_account_id()?;
+        let blocked = blocks::blocked_accounts(&self.app);
         let book = self.app.scoped_room_runtime.typing().state();
         if !book.enabled {
             return Ok(Vec::new());
@@ -669,7 +687,7 @@ impl ScopedRoomUseCases {
         Ok(book
             .rooms
             .get(&room_id)
-            .map(|room| room.typers(channel_id, local_account_id))
+            .map(|room| shown(room.typers(channel_id, local_account_id), &blocked))
             .unwrap_or_default())
     }
 
@@ -685,11 +703,12 @@ impl ScopedRoomUseCases {
     /// [`Self::channel_typers`] gives them.
     pub fn typing_snapshot(&self) -> Result<Vec<ScopedTypingChange>, ScopedRoomError> {
         let local_account_id = self.local_account_id()?;
+        let blocked = blocks::blocked_accounts(&self.app);
         Ok(self
             .app
             .scoped_room_runtime
             .typing()
-            .snapshot(local_account_id))
+            .snapshot(local_account_id, &blocked))
     }
 
     /// Whether this device sends and shows typing (plan slice S45b, ADR 0055
@@ -706,6 +725,7 @@ impl ScopedRoomUseCases {
     /// own signals end on their peers' deadlines.
     pub fn set_typing_indicators(&self, enabled: bool) {
         let local_account_id = self.local_account_id().ok();
+        let blocked = blocks::blocked_accounts(&self.app);
         let typing = self.app.scoped_room_runtime.typing();
         let mut book = typing.state();
         if book.enabled == enabled {
@@ -723,7 +743,7 @@ impl ScopedRoomUseCases {
             }
             if let Some(local_account_id) = local_account_id {
                 for (room_id, channels) in shown {
-                    typing.announce(&book, room_id, &channels, local_account_id);
+                    typing.announce(&book, room_id, &channels, local_account_id, &blocked);
                 }
             }
         }
@@ -965,5 +985,19 @@ mod tests {
         assert!(!take(&mut room, &first, NOW + TYPING_DISPLAY_MS));
         room.sweep(NOW + TYPING_MAX_AGE_MS);
         assert!(room.watermarks.is_empty());
+    }
+
+    /// Plan slice S40: a typer the local account blocked is left out of what
+    /// is shown, the others kept in order, while the book still holds it.
+    #[test]
+    fn a_blocked_typer_is_not_shown() {
+        let mut room = RoomTyping::default();
+        assert!(take(&mut room, &signal(1, 1, false, NOW), NOW));
+        assert!(take(&mut room, &signal(2, 1, false, NOW + 10), NOW + 10));
+        assert!(take(&mut room, &signal(3, 1, false, NOW + 20), NOW + 20));
+        let blocked = BTreeSet::from([account(2)]);
+        let typers = room.typers(channel(), account(0xEE));
+        assert_eq!(shown(typers, &blocked), vec![account(3), account(1)]);
+        assert_eq!(room.typers(channel(), account(0xEE)).len(), 3);
     }
 }

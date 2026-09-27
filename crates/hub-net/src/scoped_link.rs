@@ -27,17 +27,20 @@ use std::{
         Arc, Mutex as StdMutex,
         atomic::{AtomicU64, Ordering},
     },
-    task::{Context, Poll},
+    task::{Context, Poll, Waker, ready},
     time::Duration,
 };
 
-use hub_core::ids::IrohEndpointId as CoreEndpointId;
+use hub_core::{
+    frame::{FRAME_HEADER_LEN, FrameHeader},
+    ids::IrohEndpointId as CoreEndpointId,
+};
 use iroh::{
     endpoint::{ConnectError, Connection, ConnectionError, VarInt},
     protocol::{AcceptError, ProtocolHandler, Router},
 };
 use tokio::{
-    io::{AsyncRead, AsyncWrite, AsyncWriteExt},
+    io::{AsyncRead, AsyncWrite, AsyncWriteExt, ReadBuf},
     sync::{Mutex as TokioMutex, mpsc, watch},
 };
 
@@ -384,6 +387,11 @@ const MEMORY_EXPORTER_DOMAIN: &[u8] = b"hub-net/scoped-link/memory-network/v1";
 const MEMORY_STREAM_UNBOUNDED_WINDOW_BYTES: usize = usize::MAX;
 const MEMORY_PARTITION_CLOSE_CODE: u32 = 1;
 const MEMORY_PARTITION_CLOSE_REASON: &[u8] = b"partitioned";
+const MEMORY_RESTART_CLOSE_CODE: u32 = 2;
+const MEMORY_RESTART_CLOSE_REASON: &[u8] = b"restarted";
+/// How many reads a second a throttled reader
+/// ([`MemoryNetwork::throttle_reads`]) spreads its rate over.
+const MEMORY_THROTTLE_READS_PER_SECOND: u64 = 20;
 
 /// In-memory transport double for the scoped-protocol seam (plan R4).
 ///
@@ -410,6 +418,16 @@ const MEMORY_PARTITION_CLOSE_REASON: &[u8] = b"partitioned";
 /// holds every byte written on a stream back by a fixed one-way delay, and
 /// [`Self::with_write_tap`] shows a caller every write, by writer and
 /// stream.
+///
+/// The G2 scale and durability harness (plan gate G2) adds more test-only
+/// knobs, none of which changes anything while unset:
+/// [`Self::with_link_jitter`] and [`Self::with_link_loss`] impair every
+/// stream direction, drawing from a deterministic sequence per direction
+/// ([`Self::with_draw_seed`]); [`Self::throttle_reads`] makes one endpoint a
+/// slow reader; [`Self::partition_between`] and [`Self::heal_between`] split
+/// and rejoin two sets of endpoints; [`Self::restart_links`] drops every
+/// link of one endpoint the way a process that dies does; and
+/// [`Self::link_counts`] reports the links dialed and still open.
 #[derive(Clone, Default)]
 pub struct MemoryNetwork {
     state: Arc<StdMutex<MemoryNetworkState>>,
@@ -424,6 +442,42 @@ pub struct MemoryNetwork {
     link_delay: Option<Duration>,
     /// What every stream write is shown to, set by [`Self::with_write_tap`].
     write_tap: Option<MemoryWriteTap>,
+    /// Plan gate G2: the most extra delay one write takes on top of
+    /// `link_delay`, set by [`Self::with_link_jitter`].
+    link_jitter: Option<Duration>,
+    /// Plan gate G2: how frames are lost, set by [`Self::with_link_loss`].
+    link_loss: Option<MemoryLinkLoss>,
+    /// Plan gate G2: what every stream direction's draws start from, set by
+    /// [`Self::with_draw_seed`].
+    draw_seed: u64,
+}
+
+/// Plan gate G2: how a [`MemoryNetwork`] loses frames
+/// ([`MemoryNetwork::with_link_loss`]). Each stream direction follows its
+/// frames -- a [`FRAME_HEADER_LEN`]-byte header naming the body's length,
+/// then the body -- and draws once per frame whether it is lost, so a loss
+/// never splits a frame and the stream stays framed. A stream whose bytes
+/// are not frames loses nothing once its first header fails to decode.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct MemoryLinkLoss {
+    /// The chance, from `0.0` to `1.0`, that one frame is lost.
+    pub probability: f64,
+    /// What a lost frame does.
+    pub effect: MemoryLossEffect,
+}
+
+/// What a lost frame does ([`MemoryLinkLoss`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MemoryLossEffect {
+    /// The frame never reaches its reader, and the stream stays open. No
+    /// real QUIC stream does this -- it retransmits whatever it keeps open
+    /// -- so this is stricter than any network the product runs on.
+    Drop,
+    /// The frame reaches its reader this much later than the line's delay,
+    /// and whatever was written after it on its stream waits behind it:
+    /// how a QUIC stream retransmits a lost packet, head-of-line blocking
+    /// included.
+    Retransmit(Duration),
 }
 
 /// One write on a [`MemoryNetwork`] stream, as its write tap sees it
@@ -432,6 +486,8 @@ pub struct MemoryNetwork {
 pub struct MemoryStreamWrite<'a> {
     /// The endpoint that wrote.
     pub writer: CoreEndpointId,
+    /// The endpoint at the stream's other end, which reads what was written.
+    pub reader: CoreEndpointId,
     /// The link the stream belongs to, unique within its network.
     pub link: u64,
     /// The stream's index on its link, in the order the link's streams were
@@ -455,6 +511,9 @@ struct MemoryNetworkState {
     /// What links between a pair report as their transport, set by
     /// [`MemoryNetwork::set_transport`].
     transports: HashMap<(CoreEndpointId, CoreEndpointId), ScopedLinkTransport>,
+    /// Plan gate G2: the bytes a second each throttled endpoint reads, set
+    /// by [`MemoryNetwork::throttle_reads`].
+    read_rates: HashMap<CoreEndpointId, u64>,
     sequence: u64,
 }
 
@@ -514,6 +573,104 @@ impl MemoryNetwork {
     pub fn with_write_tap(mut self, tap: MemoryWriteTap) -> Self {
         self.write_tap = Some(tap);
         self
+    }
+
+    /// Plan gate G2: holds every write on a stream of a link this network's
+    /// dialers dial back by a further random delay of up to `jitter`, drawn
+    /// per write, on top of [`Self::with_link_delay`]'s. A stream stays in
+    /// order: a write drawn a shorter delay than the one before it waits
+    /// behind it, as bytes on one QUIC stream do.
+    #[must_use]
+    pub fn with_link_jitter(mut self, jitter: Duration) -> Self {
+        self.link_jitter = Some(jitter);
+        self
+    }
+
+    /// Plan gate G2: loses frames on every stream of a link this network's
+    /// dialers dial, as `loss` says ([`MemoryLinkLoss`]).
+    #[must_use]
+    pub fn with_link_loss(mut self, loss: MemoryLinkLoss) -> Self {
+        self.link_loss = Some(loss);
+        self
+    }
+
+    /// Plan gate G2: seeds the draws of [`Self::with_link_jitter`] and
+    /// [`Self::with_link_loss`] (`0` when never set). Each stream direction
+    /// draws its own sequence, derived from `seed`, its link's number, its
+    /// stream's index and its writer, so the same seed and the same dials
+    /// in the same order draw the same losses.
+    #[must_use]
+    pub fn with_draw_seed(mut self, seed: u64) -> Self {
+        self.draw_seed = seed;
+        self
+    }
+
+    /// Plan gate G2: makes `endpoint` read every stream of a link dialed
+    /// from now on at no more than `bytes_per_second`, a slow receiver. Its
+    /// writers then back up: into [`Self::with_stream_window`]'s window, and
+    /// with [`Self::with_link_delay`], jitter or loss also on the line,
+    /// which then holds at most that window's bytes toward it.
+    pub fn throttle_reads(&self, endpoint: CoreEndpointId, bytes_per_second: u64) {
+        self.lock_state()
+            .read_rates
+            .insert(endpoint, bytes_per_second.max(1));
+    }
+
+    /// Plan gate G2: [`Self::partition`] of every pair with one endpoint in
+    /// `a` and the other in `b`.
+    pub fn partition_between(&self, a: &[CoreEndpointId], b: &[CoreEndpointId]) {
+        for left in a {
+            for right in b {
+                self.partition(*left, *right);
+            }
+        }
+    }
+
+    /// Plan gate G2: [`Self::heal`] of every pair with one endpoint in `a`
+    /// and the other in `b`.
+    pub fn heal_between(&self, a: &[CoreEndpointId], b: &[CoreEndpointId]) {
+        for left in a {
+            for right in b {
+                self.heal(*left, *right);
+            }
+        }
+    }
+
+    /// Plan gate G2: force-closes every open link with `endpoint` at either
+    /// end, the way a process that dies takes its connections with it. New
+    /// dials are not refused: `endpoint` comes back by listening and
+    /// dialing again, and until it listens again a dial to it finds no
+    /// listener.
+    pub fn restart_links(&self, endpoint: CoreEndpointId) {
+        let links: Vec<Arc<MemoryLinkShared>> = {
+            let state = self.lock_state();
+            state
+                .links
+                .iter()
+                .filter(|((a, b), _)| *a == endpoint || *b == endpoint)
+                .flat_map(|(_, links)| links.iter().cloned())
+                .collect()
+        };
+        for shared in links {
+            shared.close(
+                MEMORY_RESTART_CLOSE_CODE,
+                MEMORY_RESTART_CLOSE_REASON.to_vec(),
+            );
+        }
+    }
+
+    /// Plan gate G2: how many links this network's dialers have dialed so
+    /// far, and how many of them neither end has closed yet.
+    #[must_use]
+    pub fn link_counts(&self) -> (u64, usize) {
+        let state = self.lock_state();
+        let open = state
+            .links
+            .values()
+            .flatten()
+            .filter(|shared| shared.closed_snapshot().is_none())
+            .count();
+        (state.sequence, open)
     }
 
     /// Registers a listener for `local` accepting `alpn`. Registering again
@@ -627,6 +784,11 @@ impl MemoryNetwork {
                     buffer_bytes: self.stream_buffer_bytes(),
                     delay: self.link_delay,
                     tap: self.write_tap.clone(),
+                    jitter: self.link_jitter,
+                    loss: self.link_loss,
+                    draw_seed: self.draw_seed,
+                    dialer_read_rate: state.read_rates.get(&local).copied(),
+                    acceptor_read_rate: state.read_rates.get(&remote).copied(),
                 },
                 state.transports.get(&pair).copied(),
             ));
@@ -803,6 +965,7 @@ struct MemoryTappedWrite {
     inner: ScopedSendStream,
     tap: MemoryWriteTap,
     writer: CoreEndpointId,
+    reader: CoreEndpointId,
     link: u64,
     stream: u64,
 }
@@ -819,6 +982,7 @@ impl AsyncWrite for MemoryTappedWrite {
         {
             (self.tap)(MemoryStreamWrite {
                 writer: self.writer,
+                reader: self.reader,
                 link: self.link,
                 stream: self.stream,
                 bytes: &buf[..*written],
@@ -849,51 +1013,93 @@ struct DelayedChunk {
 /// it is due, and returns at once; [`deliver_delayed`] hands it to the
 /// reader's side once it is due. Dropping this half lets the delivery task
 /// finish what is queued and then drop the inner half, as dropping an
-/// undelayed half would at once.
+/// undelayed half would at once. Plan gate G2 adds, per write, what
+/// `impairment` draws -- jitter, and loss -- and, toward a throttled reader,
+/// `flight`: a write waits while the line already holds its budget.
 struct MemoryDelayedWrite {
     delay: Duration,
     chunks: mpsc::UnboundedSender<DelayedChunk>,
     finished: bool,
+    impairment: Option<MemoryImpairment>,
+    flight: Option<Arc<MemoryFlight>>,
 }
 
 impl MemoryDelayedWrite {
-    /// Delays `inner` by `delay`, spawning its delivery task on the current
-    /// tokio runtime.
-    fn spawn(inner: tokio::io::WriteHalf<tokio::io::DuplexStream>, delay: Duration) -> Self {
+    /// Delays `inner` by `delay` plus whatever `impairment` draws, bounded
+    /// by `flight`, spawning its delivery task on the current tokio runtime.
+    fn spawn(
+        inner: tokio::io::WriteHalf<tokio::io::DuplexStream>,
+        delay: Duration,
+        impairment: Option<MemoryImpairment>,
+        flight: Option<Arc<MemoryFlight>>,
+    ) -> Self {
         let (chunks, queued) = mpsc::unbounded_channel();
-        tokio::spawn(deliver_delayed(inner, queued));
+        tokio::spawn(deliver_delayed(inner, queued, flight.clone()));
         Self {
             delay,
             chunks,
             finished: false,
+            impairment,
+            flight,
         }
     }
 
-    /// Queues `bytes`, due `delay` from now; a broken pipe once the stream
-    /// is finished or its delivery task has ended on a failed write.
-    fn queue(&self, bytes: Option<Vec<u8>>) -> std::io::Result<()> {
-        let broken = || std::io::Error::from(std::io::ErrorKind::BrokenPipe);
+    /// Queues `bytes`, due `delay` and `extra` from now; a broken pipe once
+    /// the stream is finished or its delivery task has ended on a failed
+    /// write.
+    fn queue(&self, bytes: Option<Vec<u8>>, extra: Duration) -> std::io::Result<()> {
         if self.finished {
-            return Err(broken());
+            return Err(broken_pipe());
         }
         let chunk = DelayedChunk {
-            due: tokio::time::Instant::now() + self.delay,
+            due: tokio::time::Instant::now() + self.delay + extra,
             bytes,
         };
-        self.chunks.send(chunk).map_err(|_| broken())
+        self.chunks.send(chunk).map_err(|_| broken_pipe())
     }
+}
+
+fn broken_pipe() -> std::io::Error {
+    std::io::Error::from(std::io::ErrorKind::BrokenPipe)
 }
 
 impl AsyncWrite for MemoryDelayedWrite {
     fn poll_write(
         self: Pin<&mut Self>,
-        _cx: &mut Context<'_>,
+        cx: &mut Context<'_>,
         buf: &[u8],
     ) -> Poll<std::io::Result<usize>> {
         if buf.is_empty() {
             return Poll::Ready(Ok(0));
         }
-        Poll::Ready(self.queue(Some(buf.to_vec())).map(|()| buf.len()))
+        let this = self.get_mut();
+        if this.finished {
+            return Poll::Ready(Err(broken_pipe()));
+        }
+        // Reserved before anything is drawn, so a write that waits here
+        // draws nothing until it goes.
+        if let Some(flight) = &this.flight {
+            ready!(flight.poll_reserve(cx, buf.len()));
+        }
+        let (bytes, extra) = match &mut this.impairment {
+            Some(impairment) => impairment.pass(buf),
+            None => (buf.to_vec(), Duration::ZERO),
+        };
+        let travels = bytes.len();
+        let queued = if travels == 0 {
+            Ok(())
+        } else {
+            this.queue(Some(bytes), extra)
+        };
+        if let Some(flight) = &this.flight {
+            let never_travel = if queued.is_ok() {
+                buf.len() - travels
+            } else {
+                buf.len()
+            };
+            flight.release(never_travel);
+        }
+        Poll::Ready(queued.map(|()| buf.len()))
     }
 
     fn poll_flush(self: Pin<&mut Self>, _cx: &mut Context<'_>) -> Poll<std::io::Result<()>> {
@@ -904,29 +1110,278 @@ impl AsyncWrite for MemoryDelayedWrite {
         if self.finished {
             return Poll::Ready(Ok(()));
         }
-        let queued = self.queue(None);
+        let queued = self.queue(None, Duration::ZERO);
         self.finished = true;
         Poll::Ready(queued)
     }
 }
 
 /// A delayed stream direction's delivery task: writes each queued chunk to
-/// `inner` once it is due, in order, finishing `inner` at a queued finish.
-/// Ends once every sender is gone and the queue is drained, or on the first
-/// failed write, which fails every later write of its sender.
+/// `inner` once it is due, in order, finishing `inner` at a queued finish,
+/// and frees each chunk's bytes of `flight` once written. Ends once every
+/// sender is gone and the queue is drained, or on the first failed write,
+/// which fails every later write of its sender; either way `flight` stops
+/// holding writes back.
 async fn deliver_delayed(
     mut inner: tokio::io::WriteHalf<tokio::io::DuplexStream>,
     mut queued: mpsc::UnboundedReceiver<DelayedChunk>,
+    flight: Option<Arc<MemoryFlight>>,
 ) {
     while let Some(chunk) = queued.recv().await {
         tokio::time::sleep_until(chunk.due).await;
-        let delivered = match chunk.bytes {
-            Some(bytes) => inner.write_all(&bytes).await,
+        let delivered = match &chunk.bytes {
+            Some(bytes) => inner.write_all(bytes).await,
             None => inner.shutdown().await,
         };
         if delivered.is_err() {
+            break;
+        }
+        if let (Some(flight), Some(bytes)) = (&flight, &chunk.bytes) {
+            flight.release(bytes.len());
+        }
+    }
+    if let Some(flight) = &flight {
+        flight.close();
+    }
+}
+
+/// Plan gate G2: the bytes on one delayed stream direction's line toward a
+/// throttled reader ([`MemoryNetwork::throttle_reads`]), at most `budget`.
+struct MemoryFlight {
+    budget: usize,
+    state: StdMutex<MemoryFlightState>,
+}
+
+#[derive(Default)]
+struct MemoryFlightState {
+    bytes: usize,
+    /// The writer waiting for room, if one is.
+    waker: Option<Waker>,
+    /// Set once the delivery task has ended: nothing waits any more.
+    closed: bool,
+}
+
+impl MemoryFlight {
+    fn new(budget: usize) -> Self {
+        Self {
+            budget,
+            state: StdMutex::new(MemoryFlightState::default()),
+        }
+    }
+
+    fn lock(&self) -> std::sync::MutexGuard<'_, MemoryFlightState> {
+        self.state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    /// Reserves `len` bytes of the line, or waits while it holds the budget
+    /// already. A write larger than the whole budget goes once the line is
+    /// empty.
+    fn poll_reserve(&self, cx: &mut Context<'_>, len: usize) -> Poll<()> {
+        let mut state = self.lock();
+        if !state.closed && state.bytes > 0 && state.bytes.saturating_add(len) > self.budget {
+            state.waker = Some(cx.waker().clone());
+            return Poll::Pending;
+        }
+        state.bytes = state.bytes.saturating_add(len);
+        Poll::Ready(())
+    }
+
+    /// Frees `len` bytes of the line, waking a waiting writer.
+    fn release(&self, len: usize) {
+        if len == 0 {
             return;
         }
+        let waker = {
+            let mut state = self.lock();
+            state.bytes = state.bytes.saturating_sub(len);
+            state.waker.take()
+        };
+        if let Some(waker) = waker {
+            waker.wake();
+        }
+    }
+
+    /// Stops holding writes back for good, waking a waiting writer.
+    fn close(&self) {
+        let waker = {
+            let mut state = self.lock();
+            state.closed = true;
+            state.waker.take()
+        };
+        if let Some(waker) = waker {
+            waker.wake();
+        }
+    }
+}
+
+/// Plan gate G2: what one stream direction draws for its writes --
+/// [`MemoryNetwork::with_link_jitter`]'s jitter and
+/// [`MemoryNetwork::with_link_loss`]'s loss.
+struct MemoryImpairment {
+    draws: MemoryDraws,
+    jitter: Option<Duration>,
+    loss: Option<MemoryLinkLoss>,
+    frames: MemoryFrameLoss,
+}
+
+impl MemoryImpairment {
+    /// What of `buf` travels, and how much later than the line's delay:
+    /// the bytes of a frame lost with [`MemoryLossEffect::Drop`] are left
+    /// out, a write carrying bytes of a frame lost with
+    /// [`MemoryLossEffect::Retransmit`] takes its penalty, and every write
+    /// takes a jitter draw.
+    fn pass(&mut self, buf: &[u8]) -> (Vec<u8>, Duration) {
+        let mut extra = Duration::ZERO;
+        let bytes = match self.loss {
+            None => buf.to_vec(),
+            Some(loss) => {
+                let probability = loss.probability;
+                let mut kept = Vec::with_capacity(buf.len());
+                let mut lost_any = false;
+                let mut rest = buf;
+                while !rest.is_empty() {
+                    let (take, lost) = self.frames.segment(rest, &mut self.draws, probability);
+                    lost_any |= lost;
+                    if !(lost && matches!(loss.effect, MemoryLossEffect::Drop)) {
+                        kept.extend_from_slice(&rest[..take]);
+                    }
+                    rest = &rest[take..];
+                }
+                if lost_any && let MemoryLossEffect::Retransmit(penalty) = loss.effect {
+                    extra += penalty;
+                }
+                kept
+            }
+        };
+        if let Some(jitter) = self.jitter {
+            extra += jitter.mul_f64(self.draws.unit());
+        }
+        (bytes, extra)
+    }
+}
+
+/// Plan gate G2: where one stream direction's bytes stand in its frames,
+/// and whether the current frame is lost ([`MemoryLinkLoss`]).
+#[derive(Default)]
+struct MemoryFrameLoss {
+    /// The current frame's header bytes so far, while it is incomplete.
+    header: Vec<u8>,
+    /// Body bytes of the current frame still to come; `None` while its
+    /// header is.
+    body_left: Option<usize>,
+    /// Whether the current frame is lost, drawn at its first byte.
+    lost: bool,
+    /// Set once a header does not decode: the stream carries no frames,
+    /// and nothing after it is lost.
+    unframed: bool,
+}
+
+impl MemoryFrameLoss {
+    /// How many of `bytes`, the next ones written, belong to the current
+    /// frame, and whether it is lost; draws a new frame's loss from `draws`
+    /// with `probability` at its first byte. Always at least one byte.
+    fn segment(
+        &mut self,
+        bytes: &[u8],
+        draws: &mut MemoryDraws,
+        probability: f64,
+    ) -> (usize, bool) {
+        if self.unframed {
+            return (bytes.len(), false);
+        }
+        if let Some(left) = self.body_left {
+            let take = left.min(bytes.len());
+            self.body_left = (left > take).then_some(left - take);
+            return (take, self.lost);
+        }
+        if self.header.is_empty() {
+            self.lost = draws.chance(probability);
+        }
+        let take = (FRAME_HEADER_LEN - self.header.len()).min(bytes.len());
+        self.header.extend_from_slice(&bytes[..take]);
+        let lost = self.lost;
+        if self.header.len() == FRAME_HEADER_LEN {
+            match FrameHeader::decode(&self.header) {
+                Ok(header) => {
+                    let body_len = usize::try_from(header.body_len()).unwrap_or(usize::MAX);
+                    self.body_left = (body_len > 0).then_some(body_len);
+                }
+                Err(_) => self.unframed = true,
+            }
+            self.header.clear();
+        }
+        (take, lost)
+    }
+}
+
+/// Plan gate G2: one stream direction's deterministic draws, a SplitMix64
+/// sequence.
+struct MemoryDraws(u64);
+
+impl MemoryDraws {
+    fn draw(&mut self) -> u64 {
+        self.0 = self.0.wrapping_add(0x9E37_79B9_7F4A_7C15);
+        let mut mixed = self.0;
+        mixed = (mixed ^ (mixed >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+        mixed = (mixed ^ (mixed >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+        mixed ^ (mixed >> 31)
+    }
+
+    /// A draw from `0.0` up to, not including, `1.0`.
+    fn unit(&mut self) -> f64 {
+        (self.draw() >> 11) as f64 / (1_u64 << 53) as f64
+    }
+
+    /// Whether an event of chance `probability` happens.
+    fn chance(&mut self, probability: f64) -> bool {
+        self.unit() < probability
+    }
+}
+
+/// Plan gate G2: a stream's receive half that reads at no more than
+/// `bytes_per_second` ([`MemoryNetwork::throttle_reads`]): each read takes
+/// at most a [`MEMORY_THROTTLE_READS_PER_SECOND`]th of a second's bytes,
+/// and the next waits as long as those bytes take at the rate.
+struct MemoryThrottledRead {
+    inner: ScopedRecvStream,
+    bytes_per_second: u64,
+    /// The wait before the next read, while one runs.
+    pause: Option<Pin<Box<tokio::time::Sleep>>>,
+    /// What one read lands in before it is handed on.
+    scratch: Vec<u8>,
+}
+
+impl AsyncRead for MemoryThrottledRead {
+    fn poll_read(
+        self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &mut ReadBuf<'_>,
+    ) -> Poll<std::io::Result<()>> {
+        let this = self.get_mut();
+        if let Some(pause) = &mut this.pause {
+            ready!(pause.as_mut().poll(cx));
+            this.pause = None;
+        }
+        let slice = this.bytes_per_second / MEMORY_THROTTLE_READS_PER_SECOND;
+        let slice = usize::try_from(slice).unwrap_or(usize::MAX).max(1);
+        let want = slice.min(buf.remaining());
+        if want == 0 {
+            return Poll::Ready(Ok(()));
+        }
+        this.scratch.resize(want, 0);
+        let mut limited = ReadBuf::new(&mut this.scratch[..want]);
+        ready!(this.inner.as_mut().poll_read(cx, &mut limited))?;
+        let read = limited.filled().len();
+        buf.put_slice(limited.filled());
+        if read > 0 {
+            let read = u128::try_from(read).unwrap_or(u128::MAX);
+            let nanos = read.saturating_mul(1_000_000_000) / u128::from(this.bytes_per_second);
+            let pause = Duration::from_nanos(u64::try_from(nanos).unwrap_or(u64::MAX));
+            this.pause = Some(Box::pin(tokio::time::sleep(pause)));
+        }
+        Poll::Ready(Ok(()))
     }
 }
 
@@ -980,7 +1435,7 @@ impl ScopedLink for MemoryScopedLink {
             let (local, remote) = self.endpoints();
             let local_write = self.shared.send_half(local_write, local, stream);
             let remote_send = self.shared.send_half(remote_write, remote, stream);
-            let remote_recv: ScopedRecvStream = Box::pin(remote_read);
+            let remote_recv = self.shared.recv_half(remote_read, remote);
             // The peer must not see this stream yet: it becomes visible on
             // the opener's first non-empty write or shutdown, not here. See
             // `MemoryVisibilityStream`.
@@ -991,7 +1446,7 @@ impl ScopedLink for MemoryScopedLink {
                 (remote_send, remote_recv),
             );
             let local_send: ScopedSendStream = Box::pin(visible_send);
-            let local_recv: ScopedRecvStream = Box::pin(local_read);
+            let local_recv = self.shared.recv_half(local_read, local);
             Ok((local_send, local_recv))
         })
     }
@@ -1066,6 +1521,16 @@ struct MemoryStreamKnobs {
     delay: Option<Duration>,
     /// ADR 0055 plan slice M11g: see `MemoryNetwork::with_write_tap`.
     tap: Option<MemoryWriteTap>,
+    /// Plan gate G2: see `MemoryNetwork::with_link_jitter`.
+    jitter: Option<Duration>,
+    /// Plan gate G2: see `MemoryNetwork::with_link_loss`.
+    loss: Option<MemoryLinkLoss>,
+    /// Plan gate G2: see `MemoryNetwork::with_draw_seed`.
+    draw_seed: u64,
+    /// Plan gate G2: what the dialer and the acceptor read a second, if
+    /// throttled; see `MemoryNetwork::throttle_reads`.
+    dialer_read_rate: Option<u64>,
+    acceptor_read_rate: Option<u64>,
 }
 
 impl MemoryLinkShared {
@@ -1094,27 +1559,82 @@ impl MemoryLinkShared {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
+    /// The endpoint at the other end of this link from `end`.
+    fn other_end(&self, end: CoreEndpointId) -> CoreEndpointId {
+        if end == self.ends.dialer {
+            self.ends.acceptor
+        } else {
+            self.ends.dialer
+        }
+    }
+
+    /// What `reader` reads a second on this link, if it is throttled.
+    fn read_rate(&self, reader: CoreEndpointId) -> Option<u64> {
+        if reader == self.ends.dialer {
+            self.knobs.dialer_read_rate
+        } else {
+            self.knobs.acceptor_read_rate
+        }
+    }
+
     /// `write`, the half `writer` writes stream `stream` of this link with,
-    /// behind this link's delay and write tap, if it has them.
+    /// behind this link's delay, jitter, loss and write tap, if it has them.
     fn send_half(
         &self,
         write: tokio::io::WriteHalf<tokio::io::DuplexStream>,
         writer: CoreEndpointId,
         stream: u64,
     ) -> ScopedSendStream {
-        let send: ScopedSendStream = match self.knobs.delay {
-            Some(delay) => Box::pin(MemoryDelayedWrite::spawn(write, delay)),
-            None => Box::pin(write),
+        let reader = self.other_end(writer);
+        let knobs = &self.knobs;
+        let impairment = if knobs.jitter.is_some() || knobs.loss.is_some() {
+            let seed = derive_draw_seed(knobs.draw_seed, self.ends.link, stream, writer);
+            Some(MemoryImpairment {
+                draws: MemoryDraws(seed),
+                jitter: knobs.jitter,
+                loss: knobs.loss,
+                frames: MemoryFrameLoss::default(),
+            })
+        } else {
+            None
         };
-        match &self.knobs.tap {
+        let send: ScopedSendStream = if knobs.delay.is_some() || impairment.is_some() {
+            let flight = self
+                .read_rate(reader)
+                .map(|_| Arc::new(MemoryFlight::new(knobs.buffer_bytes)));
+            let delay = knobs.delay.unwrap_or_default();
+            Box::pin(MemoryDelayedWrite::spawn(write, delay, impairment, flight))
+        } else {
+            Box::pin(write)
+        };
+        match &knobs.tap {
             Some(tap) => Box::pin(MemoryTappedWrite {
                 inner: send,
                 tap: Arc::clone(tap),
                 writer,
+                reader,
                 link: self.ends.link,
                 stream,
             }),
             None => send,
+        }
+    }
+
+    /// `read`, the half `reader` reads a stream of this link with, throttled
+    /// if `reader` is ([`MemoryNetwork::throttle_reads`]).
+    fn recv_half(
+        &self,
+        read: tokio::io::ReadHalf<tokio::io::DuplexStream>,
+        reader: CoreEndpointId,
+    ) -> ScopedRecvStream {
+        match self.read_rate(reader) {
+            Some(bytes_per_second) => Box::pin(MemoryThrottledRead {
+                inner: Box::pin(read),
+                bytes_per_second,
+                pause: None,
+                scratch: Vec::new(),
+            }),
+            None => Box::pin(read),
         }
     }
 
@@ -1231,6 +1751,21 @@ fn derive_link_secret(a: CoreEndpointId, b: CoreEndpointId, sequence: u64) -> [u
     *hasher.finalize().as_bytes()
 }
 
+/// Plan gate G2: where one stream direction's draws start
+/// (`MemoryNetwork::with_draw_seed`).
+fn derive_draw_seed(seed: u64, link: u64, stream: u64, writer: CoreEndpointId) -> u64 {
+    let mut hasher = blake3::Hasher::new();
+    hasher.update(MEMORY_EXPORTER_DOMAIN);
+    hasher.update(b"draw-seed");
+    hasher.update(&seed.to_le_bytes());
+    hasher.update(&link.to_le_bytes());
+    hasher.update(&stream.to_le_bytes());
+    hasher.update(writer.as_bytes());
+    let mut start = [0_u8; 8];
+    start.copy_from_slice(&hasher.finalize().as_bytes()[..8]);
+    u64::from_le_bytes(start)
+}
+
 fn derive_export_secret(link_secret: &[u8; 32], label: &[u8], context: &[u8]) -> [u8; 32] {
     let mut hasher = blake3::Hasher::new();
     hasher.update(MEMORY_EXPORTER_DOMAIN);
@@ -1241,4 +1776,117 @@ fn derive_export_secret(link_secret: &[u8; 32], label: &[u8], context: &[u8]) ->
     hasher.update(&(context.len() as u64).to_le_bytes());
     hasher.update(context);
     *hasher.finalize().as_bytes()
+}
+
+#[cfg(test)]
+mod g2_knob_tests {
+    //! Plan gate G2: the draws behind `MemoryNetwork`'s jitter and loss
+    //! knobs, write by write, with no network.
+
+    use std::time::Duration;
+
+    use hub_core::{
+        frame::{FRAME_HEADER_LEN, FrameHeader},
+        message::MessageType,
+    };
+
+    use super::{MemoryDraws, MemoryFrameLoss, MemoryImpairment, MemoryLinkLoss, MemoryLossEffect};
+
+    /// An impairment with `loss` alone, drawing from `seed`.
+    fn lossy(loss: MemoryLinkLoss, seed: u64) -> MemoryImpairment {
+        MemoryImpairment {
+            draws: MemoryDraws(seed),
+            jitter: None,
+            loss: Some(loss),
+            frames: MemoryFrameLoss::default(),
+        }
+    }
+
+    /// `count` frames with distinct bodies, each as its header and then its
+    /// body, the two writes `write_frame_generic` makes of one.
+    fn frame_writes(count: usize) -> Vec<(Vec<u8>, Vec<u8>)> {
+        (0..count)
+            .map(|index| {
+                let body = format!("frame {index}").into_bytes();
+                let header =
+                    FrameHeader::new(MessageType::Receipt, body.len()).expect("frame header");
+                (header.encode().to_vec(), body)
+            })
+            .collect()
+    }
+
+    /// The body of every frame of `stream`, which holds whole frames only.
+    fn bodies(mut stream: &[u8]) -> Vec<Vec<u8>> {
+        let mut bodies = Vec::new();
+        while !stream.is_empty() {
+            let header = FrameHeader::decode(stream).expect("the stream stays framed");
+            let body_len = usize::try_from(header.body_len()).expect("a small body");
+            let end = FRAME_HEADER_LEN + body_len;
+            bodies.push(stream[FRAME_HEADER_LEN..end].to_vec());
+            stream = &stream[end..];
+        }
+        bodies
+    }
+
+    #[test]
+    fn dropped_frames_leave_whole_frames_in_order() {
+        let writes = frame_writes(200);
+        let loss = MemoryLinkLoss {
+            probability: 0.3,
+            effect: MemoryLossEffect::Drop,
+        };
+        let mut impairment = lossy(loss, 7);
+        let mut delivered = Vec::new();
+        for (header, body) in &writes {
+            for write in [header, body] {
+                let (kept, extra) = impairment.pass(write);
+                assert_eq!(extra, Duration::ZERO, "a dropped frame is never late");
+                delivered.extend_from_slice(&kept);
+            }
+        }
+        let arrived = bodies(&delivered);
+        assert!(
+            arrived.len() > 100 && arrived.len() < 190,
+            "about 30% of 200 frames are lost, yet {} arrived",
+            arrived.len()
+        );
+        let mut sent = writes.iter().map(|(_, body)| body);
+        for body in &arrived {
+            assert!(
+                sent.any(|candidate| candidate == body),
+                "frames arrive whole and in order"
+            );
+        }
+    }
+
+    #[test]
+    fn retransmitted_frames_arrive_whole_and_late() {
+        let stream: Vec<u8> = frame_writes(3)
+            .into_iter()
+            .flat_map(|(header, body)| header.into_iter().chain(body))
+            .collect();
+        let penalty = Duration::from_millis(125);
+        let always = MemoryLinkLoss {
+            probability: 1.0,
+            effect: MemoryLossEffect::Retransmit(penalty),
+        };
+        assert_eq!(lossy(always, 7).pass(&stream), (stream.clone(), penalty));
+        let never = MemoryLinkLoss {
+            probability: 0.0,
+            ..always
+        };
+        assert_eq!(lossy(never, 7).pass(&stream), (stream, Duration::ZERO));
+    }
+
+    #[test]
+    fn draws_repeat_for_one_seed_and_differ_across_seeds() {
+        let sequence = |seed| {
+            let mut draws = MemoryDraws(seed);
+            (0..8).map(|_| draws.draw()).collect::<Vec<u64>>()
+        };
+        assert_eq!(sequence(1), sequence(1));
+        assert_ne!(sequence(1), sequence(2));
+        let mut draws = MemoryDraws(3);
+        assert!((0..1_000).all(|_| (0.0..1.0).contains(&draws.unit())));
+    }
 }

@@ -177,6 +177,7 @@ describe("scopedVoiceParticipants", () => {
     sinceMs: 1_700_000_000_000,
     isLocal: true,
     link: null,
+    blocked: false,
   };
   const peer = {
     accountId: PEER_ACCOUNT_ID,
@@ -187,6 +188,7 @@ describe("scopedVoiceParticipants", () => {
     sinceMs: 1_700_000_000_500,
     isLocal: false,
     link: { state: "connected", path: "direct", initiator: true },
+    blocked: false,
   };
 
   it("pre-validates ids and returns participants with their links", async () => {
@@ -211,6 +213,14 @@ describe("scopedVoiceParticipants", () => {
     });
   });
 
+  it("returns a participant the local account blocked, flagged (plan slice S40)", async () => {
+    const blocked = { ...peer, blocked: true };
+    vi.mocked(invoke).mockResolvedValue({ participants: [blocked] });
+    await expect(scopedVoiceParticipants(SPACE_ID, CHANNEL_ID)).resolves.toEqual({
+      participants: [blocked],
+    });
+  });
+
   it.each([
     [{ state: "dialing" }],
     [{ state: "awaiting_peer" }],
@@ -232,6 +242,8 @@ describe("scopedVoiceParticipants", () => {
     ["negative sinceMs", { ...peer, sinceMs: -1 }],
     ["extra participant key", { ...peer, extra: true }],
     ["non-string displayName", { ...peer, displayName: false }],
+    ["non-boolean blocked", { ...peer, blocked: "yes" }],
+    ["missing blocked", (({ blocked: _blocked, ...rest }) => rest)(peer)],
   ])("rejects: %s", async (_label, participant) => {
     vi.mocked(invoke).mockResolvedValue({ participants: [participant] });
     await expect(scopedVoiceParticipants(SPACE_ID, CHANNEL_ID)).rejects.toThrow();

@@ -44,7 +44,7 @@ use tokio::sync::mpsc;
 use crate::{HubApp, InitialVaultProtector};
 
 use super::{
-    EstablishedScopedSession, ScopedInviteTicket, ScopedMemberPresence, authoring, join,
+    EstablishedScopedSession, ScopedInviteTicket, ScopedMemberPresence, authoring, blocks, join,
     scoped_session_accept, scoped_session_initiate, space_presence, sync, voice_presence,
 };
 
@@ -1300,6 +1300,41 @@ async fn the_owner_sees_a_fresh_joiner_online_within_seconds_and_after() {
     // it online.
     tokio::time::sleep(Duration::from_millis(PRESENCE_EXPIRY_MS)).await;
     assert!(sees_joiner(), "the joiner stopped repeating its state");
+
+    let _ = joiner_session.stop().await;
+    let _ = owner_session.stop().await;
+}
+
+/// Plan slice S40: a member the local account blocked reads as one that
+/// hides its status -- not online, no last seen, no link -- while its
+/// presence still arrives, and shows again once the block goes.
+#[tokio::test(start_paused = true)]
+async fn a_blocked_member_reads_as_hiding_its_status() {
+    let owner = TestAccount::create("s40-presence-owner").await;
+    let joiner = TestAccount::create("s40-presence-joiner").await;
+    let (room_id, ticket) = space_inviting(&owner, &joiner);
+
+    let network = MemoryNetwork::new();
+    let (owner_session, joiner_session) =
+        fresh_join(&network, &owner, &joiner, room_id, &ticket, (68, 69)).await;
+    let joiner_id = joiner.account_id();
+    let sees_joiner = || shows_online(&owner, room_id, joiner_id);
+    assert!(
+        eventually(LIVE_BOUND, sees_joiner).await,
+        "the owner never showed the joiner online"
+    );
+
+    blocks::set_blocked_for_test(&owner.app, &[joiner_id]);
+    let hidden = presence_of(&owner, room_id, joiner_id);
+    assert!(!hidden.online, "a blocked member shows online");
+    assert_eq!(
+        hidden.last_seen_ms, None,
+        "a blocked member shows a last seen"
+    );
+    assert_eq!(hidden.link, None, "a blocked member shows a link");
+
+    blocks::set_blocked_for_test(&owner.app, &[]);
+    assert!(sees_joiner(), "the unblocked member does not show online");
 
     let _ = joiner_session.stop().await;
     let _ = owner_session.stop().await;

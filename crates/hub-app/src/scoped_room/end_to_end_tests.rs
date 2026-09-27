@@ -71,7 +71,7 @@ use crate::{HubApp, InitialVaultProtector};
 use super::{
     SCOPED_SYNC_ANTI_ENTROPY_INTERVAL, ScopedEndpointHint, ScopedMemberPresence,
     ScopedMessageContent, ScopedMessagePageRequest, ScopedPeerLink, ScopedRoomSessionRuntime,
-    authoring,
+    authoring, governance,
 };
 
 /// Wall-clock milliseconds, for the one test whose authored state is judged
@@ -634,8 +634,7 @@ async fn invitee_joins_over_the_runtimes_and_receives_history() {
     .expect("member converged on the owner's pre-existing history within 30 virtual seconds");
 
     let member_state =
-        authoring::fetch_state(&member.app, room_id, &[authoring::space_scope(room_id)])
-            .expect("member folds its own space state");
+        governance::state(&member.app, room_id).expect("member reads its own Space's governance");
     assert!(
         member_state.is_member(member_account),
         "member's own store must consider it a Space member after joining"
@@ -1435,12 +1434,8 @@ async fn typing_never_reaches_a_member_outside_a_private_channel() {
         .map(|account| spawn_runtime(&network, account))
         .collect();
     wait_for(|| online_at(&c, room_id, a_id)).await;
-    let scopes = [
-        authoring::space_scope(room_id),
-        authoring::channel_scope(room_id, channel_id),
-    ];
     wait_for(|| {
-        authoring::fetch_state(&a.app, room_id, &scopes)
+        governance::state(&a.app, room_id)
             .is_ok_and(|state| state.typing_standing(a_id, channel_id))
     })
     .await;

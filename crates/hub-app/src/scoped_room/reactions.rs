@@ -13,36 +13,33 @@
 //! too, so the writer lane is opened first, as a moderator's delete opens
 //! its own ([`ScopedRoomUseCases::delete_message`]) -- but only once
 //! everything that would refuse the reaction has been checked against the
-//! channel's content fold, and only when the toggle changes something: the
-//! account's deciding reaction already reading as asked authors nothing.
-//!
-//! Every reaction stays in its channel's history for good, and one fold of
-//! a channel holds at most `hub_room::MAX_SCOPED_SPACE_OPERATIONS`
-//! operations, so a channel whose content fold holds more than four fifths
-//! of that takes no more reactions ([`ScopedRoomError::ChannelHistoryFull`]),
-//! leaving the rest to messages, edits and deletions.
+//! channel's governance and the content index, and only when the toggle
+//! changes something: the account's deciding reaction already reading as
+//! asked authors nothing. A reaction is judged by its lane position like
+//! every writer-lane operation (ADR 0055 plan slice S46d), so a channel
+//! takes reactions however long its history grows.
 //!
 //! # Reading
 //!
-//! Which reactions count is decided on read, after decryption (owner
-//! decision 74): of every reaction the channel's content fold admits with
-//! effect to a message (`hub_room::ScopedSpaceState::reactions`) -- so a
-//! reaction its author wrote above a denial's cutoff never counts -- each
-//! (reacting account, emoji) pair's reaction with the greatest
+//! Which reactions count is decided after decryption (owner decision 74),
+//! by this device's decrypt worker (ADR 0055 plan slice S46f,
+//! `super::derived`): of every reaction the content index gives effect on a
+//! message -- so a reaction its author wrote above a denial's cutoff never
+//! counts -- each (reacting account, emoji) pair's reaction with the greatest
 //! `(created_at_ms, operation_id)` decides whether that account's reaction
-//! with that emoji counts. Only what this device can decrypt counts: a
-//! reaction whose object or epoch key it does not hold yet is left out, as
-//! is one that does not decrypt to a reaction of its own target. A deleted
-//! or held-back message shows none. A message shows at most
-//! [`MAX_SCOPED_REACTION_CHIPS`] distinct emoji, in the order each was
+//! with that emoji counts. Only what this device decrypted counts: a
+//! reaction whose epoch key it does not hold yet counts once the key
+//! arrives, and one that does not decrypt to a reaction of its own target
+//! never does. A deleted or held-back message shows none. A message shows at
+//! most [`MAX_SCOPED_REACTION_CHIPS`] distinct emoji, in the order each was
 //! first presented among the counted reactions.
 //!
-//! A reaction decrypts to the same facts every time, so each one is
-//! decrypted once and kept in the store's reaction cache
-//! (`hub_store::Store::put_room_scoped_reactions`); a page of messages reads
-//! one cache prefix per message and, only for reactions not cached yet,
-//! reads the channel's writer lanes once for the whole page, since a
-//! reaction names no reactor its lane could be found by.
+//! Every read and toggle here runs one chunk of the worker first -- the
+//! session runtime's worker task derives the rest in the background -- then
+//! reads the winners and chips derived so far: one prefix of chips per
+//! message on a page, never the channel's lanes. A reaction not derived yet
+//! does not count; a toggle that finds its account's own reaction not
+//! derived yet authors one, as a device that had not received it would.
 
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -51,33 +48,25 @@ use std::{
 
 use hub_core::{
     bounded::BoundedBytes,
-    channel_object::{
-        ChannelObjectIdentity, ChannelObjectKind, derive_channel_object_commitment_digest,
-    },
-    channel_publication::{
-        ChannelObjectPublication, ChannelPublicationKind, decode_scoped_channel_publication,
-    },
+    channel_object::{ChannelObjectIdentity, ChannelObjectKind},
+    channel_publication::{ChannelObjectPublication, ChannelPublicationKind},
     channel_reaction::{ChannelReactionEmoji, ChannelReactionPayload, validate_reaction_emoji},
-    codec::{decode_canonical_body, encode_canonical_body},
+    codec::encode_canonical_body,
     ids::{AccountId, RoomChannelId, RoomId, RoomMessageId, RoomOperationId},
     room_operation::RoomOperationKind,
     room_permissions::RoomPermissions,
     room_scoped_operation::{
-        RoomScopedOperationIdBody, RoomScopedOperationUnsigned, SignedRoomScopedOperation,
-        derive_room_scoped_operation_id,
+        RoomScopedOperationIdBody, RoomScopedOperationUnsigned, derive_room_scoped_operation_id,
     },
     wire::WireVersion,
 };
 use hub_crypto::{DeviceKeyBundle, EntropySource, OsEntropy};
-use hub_room::{ScopedRejectReason, ScopedSpaceState};
-use hub_store::{
-    MAX_ROOM_SCOPED_REACTIONS_PER_PUT, RoomScopedAdmissionObject, RoomScopedReactionCacheEntry,
-    RoomScopedReactionCacheError,
-};
+use hub_room::{GovernanceState, ScopedRejectReason};
+use hub_store::RoomScopedAdmissionObject;
 
 use super::{
-    ScopedMessageView, ScopedProjectionError, ScopedReactionSummary, ScopedRoomError,
-    ScopedRoomUseCases, authoring, channel_settings, require_admit, require_text_channel,
+    ScopedMessageView, ScopedProjectionError, ScopedRoomError, ScopedRoomUseCases, authoring,
+    channel_settings, derived, governance, index, require_text_channel,
 };
 use crate::StateInvalidationScope;
 
@@ -138,13 +127,11 @@ impl ScopedRoomUseCases {
     /// ([`ScopedRoomError::Rejected`] with `VoiceChannelContent`); an account
     /// that does not read the channel or lacks `add_reactions`
     /// ([`ScopedRoomError::Rejected`] with `ReactionPermissionDenied`); a
-    /// message this device does not show
+    /// message this device does not list
     /// ([`ScopedRoomError::MessageIdNotFound`]), shows as deleted
     /// ([`ScopedRoomError::MessageAlreadyDeleted`]) or holds back
-    /// ([`ScopedRoomError::MessageHeldBack`]); and, once the toggle would
-    /// change something, a channel whose history is nearly as large as one
-    /// fold may be ([`ScopedRoomError::ChannelHistoryFull`]). Returns the
-    /// reaction's own operation id.
+    /// ([`ScopedRoomError::MessageHeldBack`]). Returns the reaction's own
+    /// operation id.
     #[allow(clippy::too_many_arguments)]
     pub fn set_reaction(
         &self,
@@ -182,9 +169,9 @@ impl ScopedRoomUseCases {
         let manifest_id = local_authority.current_manifest().manifest_id;
         let store = self.app.store();
 
-        // The content fold again, now holding the lane this call opened and
-        // any rotation of the channel's epoch; the reducer judges the rest.
-        let state = authoring::fetch_channel_content_state(&self.app, room_id, channel_id)?;
+        // The channel's governance again, now holding any rotation of its
+        // epoch; the content index judges the reaction itself.
+        let state = governance::state(&self.app, room_id)?;
         authoring::require_space_member(&state, room_id, account_id)?;
         require_text_channel(&state, channel_id)?;
         let Some(membership) = state.channel_lane_basis(channel_id, account_id) else {
@@ -275,7 +262,9 @@ impl ScopedRoomUseCases {
             operation_id,
             id_body,
         })?;
-        require_admit(&state, &signed)?;
+        // ADR 0055 plan slice S46d: judged by its lane position in the
+        // content index, never by a fold of the channel's content.
+        index::require_content(&self.app, room_id, &signed)?;
 
         let mut authorities = BTreeMap::new();
         authorities.insert((room_id, account_id), local_authority);
@@ -298,10 +287,11 @@ impl ScopedRoomUseCases {
     }
 
     /// What [`Self::set_reaction`]'s `toggle` changes, judged by the
-    /// channel's content fold before anything is written: every refusal
-    /// that method's doc lists but the emoji's own, in that order, and
-    /// before the history's room whether the local account's deciding
-    /// reaction with the emoji to the message already reads as asked.
+    /// channel's governance and the content index before anything is
+    /// written: every refusal that method's doc lists but the emoji's own,
+    /// in that order, then -- once one chunk of this device's decrypt worker
+    /// has run -- whether the local account's deciding reaction with the
+    /// emoji to the message, as derived so far, already reads as asked.
     fn reaction_change(
         &self,
         device: &DeviceKeyBundle,
@@ -315,10 +305,9 @@ impl ScopedRoomUseCases {
             present,
         } = *toggle;
         let account_id = self.local_account_id()?;
-        let content = authoring::fetch_channel_content(&self.app, room_id, channel_id)?;
-        let state = content.state();
-        authoring::require_space_member(state, room_id, account_id)?;
-        require_text_channel(state, channel_id)?;
+        let state = governance::state(&self.app, room_id)?;
+        authoring::require_space_member(&state, room_id, account_id)?;
+        require_text_channel(&state, channel_id)?;
         if state.channel_lane_basis(channel_id, account_id).is_none() {
             return Err(ScopedRoomError::NoChannelAccess {
                 room_id,
@@ -335,21 +324,21 @@ impl ScopedRoomUseCases {
             ));
         }
         let target = self
-            .visible_message_create(room_id, channel_id, state, account_id, message_id)?
+            .visible_message(room_id, channel_id, &state, account_id, message_id)?
             .ok_or(ScopedRoomError::MessageIdNotFound {
                 room_id,
                 channel_id,
                 message_id,
             })?;
-        let target_id = target.unsigned.operation_id;
-        if state.is_message_deleted(target_id) {
+        let target_id = target.create_operation_id;
+        if target.deleted {
             return Err(ScopedRoomError::MessageAlreadyDeleted {
                 room_id,
                 channel_id,
                 operation_id: target_id,
             });
         }
-        if !state.is_admitted(target_id) {
+        if !target.shown {
             return Err(ScopedRoomError::MessageHeldBack {
                 room_id,
                 channel_id,
@@ -357,14 +346,18 @@ impl ScopedRoomUseCases {
             });
         }
 
-        let known = self.decrypted_reactions(device, room_id, channel_id, state, &[target_id])?;
-        let entries = known.get(&target_id).map_or(&[][..], Vec::as_slice);
-        let own = winning_reactions(entries)
-            .get(&(account_id, emoji.as_str()))
-            .copied();
+        self.run_decrypt_chunk(device, room_id)?;
+        let topic = index::channel_topic(room_id, channel_id)?;
+        let own = derived::winner(
+            self.app.store(),
+            topic,
+            target_id,
+            account_id,
+            emoji.as_str(),
+        )?;
         match own {
-            Some(entry) if entry.present == present => {
-                return Ok(ReactionChange::Unchanged(entry.reaction_operation_id));
+            Some(own) if own.present == present => {
+                return Ok(ReactionChange::Unchanged(own.operation_id));
             }
             None if !present => {
                 return Err(ScopedRoomError::ReactionNotFound {
@@ -375,17 +368,9 @@ impl ScopedRoomUseCases {
             }
             _ => {}
         }
-        let reduced_states = self.app.scoped_room_runtime.reduced_states();
-        let ceiling = reduced_states.operation_ceiling();
-        if content.operation_count().saturating_mul(5) > ceiling.saturating_mul(4) {
-            return Err(ScopedRoomError::ChannelHistoryFull {
-                room_id,
-                channel_id,
-            });
-        }
-        let created_ms = target.unsigned.id_body.created_at_ms;
-        let floor_ms = own.map_or(created_ms, |entry| {
-            created_ms.max(entry.created_at_ms.saturating_add(1))
+        let created_ms = target.created_at_ms;
+        let floor_ms = own.map_or(created_ms, |own| {
+            created_ms.max(own.created_at_ms.saturating_add(1))
         });
         Ok(ReactionChange::Author {
             target_id,
@@ -400,7 +385,7 @@ impl ScopedRoomUseCases {
     /// message. Refused like [`Self::messages`] for an account that does not
     /// read the channel, for a deleted channel or Space, and with
     /// [`ScopedRoomError::MessageIdNotFound`] for a message this device does
-    /// not show.
+    /// not list.
     pub fn message_reactors(
         &self,
         device: &DeviceKeyBundle,
@@ -412,7 +397,7 @@ impl ScopedRoomUseCases {
     ) -> Result<Vec<AccountId>, ScopedProjectionError> {
         let emoji = reaction_emoji(emoji)?;
         let local_account_id = self.local_account_id()?;
-        let state = authoring::fetch_channel_content_state(&self.app, room_id, channel_id)?;
+        let state = governance::state(&self.app, room_id)?;
         if state
             .channel_lane_basis(channel_id, local_account_id)
             .is_none()
@@ -425,207 +410,89 @@ impl ScopedRoomUseCases {
             .into());
         }
         channel_settings::require_live_channel(&state, channel_id)?;
-        let target_id = self
-            .visible_message_create(room_id, channel_id, &state, local_account_id, message_id)?
+        let target = self
+            .visible_message(room_id, channel_id, &state, local_account_id, message_id)?
             .ok_or(ScopedRoomError::MessageIdNotFound {
                 room_id,
                 channel_id,
                 message_id,
-            })?
-            .unsigned
-            .operation_id;
-        if !shows_marks(&state, target_id) {
+            })?;
+        if !target.shown || target.deleted {
             return Ok(Vec::new());
         }
-        let known = self.decrypted_reactions(device, room_id, channel_id, &state, &[target_id])?;
-        let entries = known.get(&target_id).map_or(&[][..], Vec::as_slice);
-        let mut reactors: Vec<&RoomScopedReactionCacheEntry> = winning_reactions(entries)
-            .into_values()
-            .filter(|entry| entry.present && entry.emoji == emoji)
-            .collect();
-        reactors.sort_by_key(|entry| reaction_position(entry));
-        Ok(reactors
-            .into_iter()
-            .take(limit.clamp(1, MAX_SCOPED_MESSAGE_REACTORS))
-            .map(|entry| entry.account_id)
-            .collect())
+        self.run_decrypt_chunk(device, room_id)?;
+        let topic = index::channel_topic(room_id, channel_id)?;
+        Ok(derived::reactors(
+            self.app.store(),
+            topic,
+            target.create_operation_id,
+            emoji.as_str(),
+            limit.clamp(1, MAX_SCOPED_MESSAGE_REACTORS),
+        )?)
     }
 
     /// Fills in each of `views`' reactions and pinned flag (ADR 0055 owner
-    /// decisions 74 and 76) from `state`, `channel_id`'s content fold
-    /// ([`authoring::fetch_channel_content_state`]) the views were opened
-    /// against: a message that shows no content -- deleted, or held back --
-    /// keeps neither. One reaction cache read per message, and one read of
-    /// the channel's writer lanes for the whole page when any reaction is
-    /// not cached yet (see the module doc).
+    /// decisions 74 and 76), the pins from `state`, `channel_id`'s
+    /// governance as the views were read with, once one chunk of this
+    /// device's decrypt worker has run: a message that shows no content --
+    /// deleted, or held back -- keeps neither. One read of the content index
+    /// and one prefix of chips per message (see the module doc).
     pub(super) fn mark_message_views(
         &self,
         device: &DeviceKeyBundle,
         room_id: RoomId,
         channel_id: RoomChannelId,
-        state: &ScopedSpaceState,
+        state: &GovernanceState,
         views: &mut [ScopedMessageView],
     ) -> Result<(), ScopedRoomError> {
+        if views.is_empty() {
+            return Ok(());
+        }
         let local_account_id = self.local_account_id()?;
+        self.run_decrypt_chunk(device, room_id)?;
         let pinned: BTreeSet<RoomOperationId> = state
             .live_pins(channel_id)
             .map(|(_, target)| target)
             .collect();
-        let targets: Vec<RoomOperationId> = views
-            .iter()
-            .map(|view| view.create_operation_id)
-            .filter(|target| shows_marks(state, *target))
-            .collect();
-        let mut reactions =
-            self.decrypted_reactions(device, room_id, channel_id, state, &targets)?;
+        let topic = index::channel_topic(room_id, channel_id)?;
+        let store = self.app.store();
         for view in views.iter_mut() {
             let target = view.create_operation_id;
-            if !shows_marks(state, target) {
+            if !index::shows_marks(&self.app, room_id, channel_id, target)? {
                 continue;
             }
             view.pinned = pinned.contains(&target);
-            view.reactions = reactions
-                .remove(&target)
-                .map(|entries| reaction_summaries(&entries, local_account_id))
-                .unwrap_or_default();
+            view.reactions = derived::chips(
+                store,
+                topic,
+                target,
+                local_account_id,
+                MAX_SCOPED_REACTION_CHIPS,
+            )?;
         }
         Ok(())
     }
 
-    /// Every reaction to each of `targets` the content fold `state` admits
-    /// with effect and this device can decrypt, by target (see the module
-    /// doc): the cached ones read back, the others decrypted and cached. A
-    /// full reaction cache only means the rows are decrypted again next
-    /// time.
-    fn decrypted_reactions(
+    /// The message `message_id` names in `channel_id` as `account_id`'s
+    /// history of the channel shows it (ADR 0055 plan slice S35): any for a
+    /// reader of the whole retained history, only one created from its
+    /// anchor on for one reading from its join or grant on, and none for an
+    /// account without access.
+    fn visible_message(
         &self,
-        device: &DeviceKeyBundle,
         room_id: RoomId,
         channel_id: RoomChannelId,
-        state: &ScopedSpaceState,
-        targets: &[RoomOperationId],
-    ) -> Result<BTreeMap<RoomOperationId, Vec<RoomScopedReactionCacheEntry>>, ScopedRoomError> {
-        let store = self.app.store();
-        let mut decrypted: BTreeMap<RoomOperationId, Vec<RoomScopedReactionCacheEntry>> =
-            BTreeMap::new();
-        let mut missing: BTreeMap<RoomOperationId, RoomOperationId> = BTreeMap::new();
-        for target in targets {
-            let mut effective: BTreeSet<RoomOperationId> = state
-                .reactions(*target)
-                .filter(|reaction_id| state.is_effective(*reaction_id))
-                .collect();
-            if effective.is_empty() {
-                continue;
-            }
-            let cached: Vec<RoomScopedReactionCacheEntry> = store
-                .room_scoped_reactions(room_id, channel_id, *target)?
-                .into_iter()
-                .filter(|entry| effective.remove(&entry.reaction_operation_id))
-                .collect();
-            for reaction_id in effective {
-                missing.insert(reaction_id, *target);
-            }
-            decrypted.insert(*target, cached);
-        }
-        if missing.is_empty() {
-            return Ok(decrypted);
-        }
-        let opened = self.open_reactions(device, room_id, channel_id, &missing)?;
-        for chunk in opened.chunks(MAX_ROOM_SCOPED_REACTIONS_PER_PUT) {
-            match store.put_room_scoped_reactions(room_id, channel_id, chunk) {
-                Ok(()) | Err(RoomScopedReactionCacheError::QuotaExceeded) => {}
-                Err(error) => return Err(error.into()),
-            }
-        }
-        for entry in opened {
-            decrypted
-                .entry(entry.target_create_operation_id)
-                .or_default()
-                .push(entry);
-        }
-        Ok(decrypted)
-    }
-
-    /// Decrypts each reaction `missing` names, to the target it names it
-    /// under, out of `channel_id`'s writer lanes this store holds, read
-    /// once and no further than the last one needed.
-    fn open_reactions(
-        &self,
-        device: &DeviceKeyBundle,
-        room_id: RoomId,
-        channel_id: RoomChannelId,
-        missing: &BTreeMap<RoomOperationId, RoomOperationId>,
-    ) -> Result<Vec<RoomScopedReactionCacheEntry>, ScopedRoomError> {
-        let store = self.app.store();
-        let mut remaining = missing.len();
-        let mut opened = Vec::new();
-        for lane in authoring::channel_writer_scopes(&self.app, room_id, channel_id)? {
-            if remaining == 0 {
-                break;
-            }
-            for operation in authoring::fetch_scope_operations(store, lane)? {
-                let Some(target) = missing.get(&operation.unsigned.operation_id) else {
-                    continue;
-                };
-                remaining = remaining.saturating_sub(1);
-                let entry = self.open_reaction(device, room_id, channel_id, &operation, *target)?;
-                opened.extend(entry);
-            }
-        }
-        Ok(opened)
-    }
-
-    /// `operation`'s decrypted reaction to `target`, or `None` when this
-    /// device cannot count it: its object or epoch key is not here yet, or
-    /// it does not open to a well-formed reaction of `target` -- one bad
-    /// reaction never fails a page.
-    fn open_reaction(
-        &self,
-        device: &DeviceKeyBundle,
-        room_id: RoomId,
-        channel_id: RoomChannelId,
-        operation: &SignedRoomScopedOperation,
-        target: RoomOperationId,
-    ) -> Result<Option<RoomScopedReactionCacheEntry>, ScopedRoomError> {
-        let Ok(publication) = decode_scoped_channel_publication(operation) else {
+        state: &GovernanceState,
+        account_id: AccountId,
+        message_id: RoomMessageId,
+    ) -> Result<Option<index::ListedMessage>, ScopedRoomError> {
+        let Some(history) = state.channel_history(account_id, channel_id) else {
             return Ok(None);
         };
-        if publication.kind != ChannelPublicationKind::REACTION
-            || publication.original_create_operation_id != Some(target)
-        {
-            return Ok(None);
-        }
-        let object_id = derive_channel_object_commitment_digest(&publication.commitment)?;
-        let Some(object) = self.app.store().room_scoped_object(object_id)? else {
-            return Ok(None);
-        };
-        let Some(epoch_key) =
-            self.resolve_channel_epoch_key(room_id, channel_id, device, publication.epoch_id)?
-        else {
-            return Ok(None);
-        };
-        let Ok(plaintext) = hub_crypto::open_channel_object_with_epoch(
-            &epoch_key,
-            &publication.commitment,
-            &object.ciphertext,
-        ) else {
-            return Ok(None);
-        };
-        let Ok(payload) = decode_canonical_body::<ChannelReactionPayload>(&plaintext) else {
-            return Ok(None);
-        };
-        if payload.target_create_operation_id != target {
-            return Ok(None);
-        }
-        let body = &operation.unsigned.id_body;
-        Ok(Some(RoomScopedReactionCacheEntry {
-            target_create_operation_id: target,
-            reaction_operation_id: operation.unsigned.operation_id,
-            account_id: body.author_account_id,
-            emoji: payload.emoji,
-            present: payload.present,
-            created_at_ms: body.created_at_ms,
-        }))
+        Ok(
+            index::listed_message(&self.app, room_id, channel_id, message_id)?
+                .filter(|listed| history.shows(listed.created_at_ms)),
+        )
     }
 }
 
@@ -636,79 +503,4 @@ fn reaction_emoji(emoji: &str) -> Result<ChannelReactionEmoji, ScopedRoomError> 
     let emoji = ChannelReactionEmoji::new(emoji.to_owned())?;
     validate_reaction_emoji(emoji.as_str())?;
     Ok(emoji)
-}
-
-/// Whether the message create `target` shows reactions and a pin in
-/// `state`: admitted with effect and not deleted.
-fn shows_marks(state: &ScopedSpaceState, target: RoomOperationId) -> bool {
-    state.is_effective(target) && !state.is_message_deleted(target)
-}
-
-/// Where a reaction sorts among its reacting account's reactions with the
-/// same emoji to the same message (ADR 0055 owner decision 74).
-fn reaction_position(entry: &RoomScopedReactionCacheEntry) -> (u64, RoomOperationId) {
-    (entry.created_at_ms, entry.reaction_operation_id)
-}
-
-/// Each (reacting account, emoji) pair's deciding reaction among `entries`
-/// (ADR 0055 owner decision 74): its greatest [`reaction_position`].
-fn winning_reactions(
-    entries: &[RoomScopedReactionCacheEntry],
-) -> BTreeMap<(AccountId, &str), &RoomScopedReactionCacheEntry> {
-    let mut winners: BTreeMap<(AccountId, &str), &RoomScopedReactionCacheEntry> = BTreeMap::new();
-    for entry in entries {
-        let key = (entry.account_id, entry.emoji.as_str());
-        let position = reaction_position(entry);
-        let current = winners.get(&key).copied().map(reaction_position);
-        if current.is_none_or(|current| position > current) {
-            winners.insert(key, entry);
-        }
-    }
-    winners
-}
-
-/// One emoji's chip while [`reaction_summaries`] counts it: the position of
-/// its earliest counted reaction, how many accounts' reactions count and
-/// whether the local account's does.
-struct ReactionChip {
-    first: (u64, RoomOperationId),
-    count: u32,
-    reacted_by_me: bool,
-}
-
-/// The chips `entries`, one message's decrypted reactions, show (ADR 0055
-/// owner decision 74): each emoji some account's deciding reaction presents,
-/// with how many accounts' do and whether `local_account_id`'s does, in the
-/// order of each emoji's earliest counted reaction, at most
-/// [`MAX_SCOPED_REACTION_CHIPS`].
-fn reaction_summaries(
-    entries: &[RoomScopedReactionCacheEntry],
-    local_account_id: AccountId,
-) -> Vec<ScopedReactionSummary> {
-    let mut chips: BTreeMap<&str, ReactionChip> = BTreeMap::new();
-    for ((account_id, emoji), entry) in winning_reactions(entries) {
-        if !entry.present {
-            continue;
-        }
-        let position = reaction_position(entry);
-        let chip = chips.entry(emoji).or_insert(ReactionChip {
-            first: position,
-            count: 0,
-            reacted_by_me: false,
-        });
-        chip.first = chip.first.min(position);
-        chip.count = chip.count.saturating_add(1);
-        chip.reacted_by_me |= account_id == local_account_id;
-    }
-    let mut ordered: Vec<(&str, ReactionChip)> = chips.into_iter().collect();
-    ordered.sort_by_key(|(_, chip)| chip.first);
-    ordered
-        .into_iter()
-        .take(MAX_SCOPED_REACTION_CHIPS)
-        .map(|(emoji, chip)| ScopedReactionSummary {
-            emoji: emoji.to_owned(),
-            count: chip.count,
-            reacted_by_me: chip.reacted_by_me,
-        })
-        .collect()
 }

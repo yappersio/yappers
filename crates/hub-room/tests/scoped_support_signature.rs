@@ -8,6 +8,7 @@ use hub_core::{
     room_operation::RoomOperationKind,
     room_scope::*,
     room_scoped_control::{RoomDeviceRevokedAction, RoomScopedControlAction},
+    room_scoped_governance::{GovernanceHeader, GovernanceRecord},
     room_scoped_operation::*,
     room_scoped_support::RoomScopedSupportOperation,
     wire::*,
@@ -29,6 +30,19 @@ fn device(seed: u8, generation: u32) -> DeviceKeyBundle {
     DeviceKeyBundle::generate(generation, &mut Entropy(seed)).unwrap()
 }
 const ROOM: RoomId = RoomId::from_bytes([90; 32]);
+/// `control` as a GOVERNANCE operation's body (ADR 0055 plan slice S46m): a
+/// governance record with the empty header.
+fn governance_body(control: &RoomScopedControlAction) -> Vec<u8> {
+    encode_canonical_body(&GovernanceRecord {
+        header: GovernanceHeader {
+            writes: BoundedVec::new(vec![]).unwrap(),
+            reads: BoundedVec::new(vec![]).unwrap(),
+            authority: BoundedVec::new(vec![]).unwrap(),
+        },
+        action: control.clone(),
+    })
+    .unwrap()
+}
 struct Fixture {
     root: RootSigningKey,
     first: DeviceKeyBundle,
@@ -299,7 +313,7 @@ fn device_loss_provenance_binds_a_revoked_device_and_the_manifest_revoking_it() 
             cutoffs: BoundedVec::new(vec![]).unwrap(),
         };
         let control = RoomScopedControlAction::device_revoked(&action).unwrap();
-        f.operation_with(key, signed_under, encode_canonical_body(&control).unwrap())
+        f.operation_with(key, signed_under, governance_body(&control))
     };
     let account = f.root.account_id();
     let (current, historical) = (f.current.manifest_id, f.historical.manifest_id);
@@ -424,11 +438,7 @@ fn device_loss_provenance_needs_a_manifest_descending_from_the_revocation() {
             cutoffs: BoundedVec::new(vec![]).unwrap(),
         };
         let control = RoomScopedControlAction::device_revoked(&action).unwrap();
-        f.operation_with(
-            &third,
-            signed_under,
-            encode_canonical_body(&control).unwrap(),
-        )
+        f.operation_with(&third, signed_under, governance_body(&control))
     };
     assert_eq!(
         verify_device_loss_provenance(&loss(concurrent.manifest_id), &authority),

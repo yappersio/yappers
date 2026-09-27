@@ -26,9 +26,9 @@
 //! durable table is asked to accept blindly.
 
 use hub_core::ids::{RoomChannelId, RoomId, RoomOperationId};
-use hub_store::{RoomScopedReadMarkerError, RoomScopedReadMarkerPosition};
+use hub_store::{RoomScopedReadMarkerError, RoomScopedReadMarkerPosition, RoomScopedRoomOrigin};
 
-use super::{ScopedMessageCursor, ScopedRoomError, ScopedRoomUseCases, authoring};
+use super::{ScopedMessageCursor, ScopedRoomError, ScopedRoomUseCases, governance, index};
 use crate::StateInvalidationScope;
 
 /// Typed errors for [`ScopedRoomUseCases::mark_channel_read`] and
@@ -85,9 +85,7 @@ impl ScopedRoomUseCases {
     ) -> Result<ScopedMessageCursor, ScopedReadMarkerError> {
         let local_account_id = self.local_account_id()?;
         let store = self.app.store();
-        let space_scope = authoring::space_scope(room_id);
-        let channel_scope = authoring::channel_scope(room_id, channel_id);
-        let state = authoring::fetch_state(&self.app, room_id, &[space_scope, channel_scope])?;
+        let state = governance::state(&self.app, room_id)?;
         if state
             .channel_lane_basis(channel_id, local_account_id)
             .is_none()
@@ -143,6 +141,10 @@ impl ScopedRoomUseCases {
                 ],
             );
         }
+        // ADR 0055 plan slice S46e (design section 3.7, M8): every late
+        // arrival recorded before now necessarily sorts at or before
+        // `selected`, the marker's new position, so all of them clear here.
+        index::clear_late_unread(store, local_account_id, room_id, channel_id)?;
         Ok(ScopedMessageCursor::new(
             selected.created_at_ms,
             selected.operation_id,
@@ -171,5 +173,87 @@ impl ScopedRoomUseCases {
         Ok(position.map(|position| {
             ScopedMessageCursor::new(position.created_at_ms, position.operation_id)
         }))
+    }
+
+    /// Writes `channel_id`'s local read marker at its newest listed row, if
+    /// this device holds none there yet and `room_id` is a Space this
+    /// device *synced* from a sibling device of the same account (design
+    /// section 3.7, M8; review round 1, M1): the "first catch-up on a
+    /// channel" hook `super::registry`'s own catch-up detection calls once
+    /// it finds this device holding every head of a channel topic, and a
+    /// `TopicPull` that ends complete calls the same way. A no-op once a
+    /// marker already exists (one point read), for a channel with nothing
+    /// listed yet (`None` from [`index::newest_listed`]) -- there is
+    /// nothing to mark caught up to until the channel's first listed
+    /// create arrives, after which this same call (repeated at the next
+    /// catch-up) sets it -- and, per the M1 fix, for any Space this device
+    /// did not sync
+    /// ([`hub_store::Store::room_scoped_room_origin`] reads anything but
+    /// [`RoomScopedRoomOrigin::Synced`], including no record at all).
+    ///
+    /// The design's own scenario is a *new device* of an account that
+    /// already has a Space: this catch-up hook exists so that device does
+    /// not badge its whole retained backlog as unread the moment it syncs
+    /// in. A Space this device itself created or joined has no such
+    /// backlog to bound -- every message it has never read really is
+    /// unread -- so an equal digest or a completed pull there must never
+    /// silently mark it read on this device's behalf.
+    ///
+    /// Never fails loudly on a store fault here: called from deep inside
+    /// sync/admission plumbing this slice does not own, so a fault only
+    /// means this device's badge stays at "no marker yet" (every message
+    /// counts unread, bounded the same way as ever) rather than aborting
+    /// whatever caller triggered the catch-up.
+    ///
+    /// Returns whether the channel's first catch-up is settled: a marker
+    /// exists now (written by this call or before). `false` for a Space this
+    /// device did not sync, a channel with nothing listed yet, or a fault.
+    pub(super) fn mark_channel_caught_up(
+        &self,
+        room_id: RoomId,
+        channel_id: RoomChannelId,
+    ) -> bool {
+        self.try_mark_channel_caught_up(room_id, channel_id)
+            .unwrap_or(false)
+    }
+
+    fn try_mark_channel_caught_up(
+        &self,
+        room_id: RoomId,
+        channel_id: RoomChannelId,
+    ) -> Result<bool, ScopedRoomError> {
+        let local_account_id = self.local_account_id()?;
+        let store = self.app.store();
+        if store
+            .room_scoped_read_marker(local_account_id, room_id, channel_id)?
+            .is_some()
+        {
+            return Ok(true);
+        }
+        let synced = store
+            .room_scoped_room_origin(room_id)?
+            .is_some_and(|record| record.origin == RoomScopedRoomOrigin::Synced);
+        if !synced {
+            return Ok(false);
+        }
+        index::ensure_index_ready(&self.app, room_id)?;
+        let Some((created_at_ms, operation_id)) = index::newest_listed(store, room_id, channel_id)?
+        else {
+            return Ok(false);
+        };
+        let candidate = RoomScopedReadMarkerPosition::new(created_at_ms, operation_id);
+        store.advance_room_scoped_read_marker(local_account_id, room_id, channel_id, candidate)?;
+        let _ = self.app.publish_state_invalidation(
+            local_account_id,
+            [
+                StateInvalidationScope::SpaceList,
+                StateInvalidationScope::Space { room_id },
+                StateInvalidationScope::SpaceChannel {
+                    room_id,
+                    channel_id,
+                },
+            ],
+        );
+        Ok(true)
     }
 }

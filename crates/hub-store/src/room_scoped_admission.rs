@@ -515,6 +515,14 @@ pub(crate) fn configure_durable_write(
     configure_write(write, ScopedCommitDurability::Immediate)
 }
 
+/// A write transaction that does not wait for the disk, as a relayed
+/// admission's (see [`ScopedCommitDurability::Deferred`]).
+pub(crate) fn configure_deferred_write(
+    write: &mut redb::WriteTransaction,
+) -> Result<(), RoomScopedAdmissionError> {
+    configure_write(write, ScopedCommitDurability::Deferred)
+}
+
 fn configure_write(
     write: &mut redb::WriteTransaction,
     durability: ScopedCommitDurability,
@@ -1920,6 +1928,40 @@ mod tests {
         assert_eq!(
             take_commit_durabilities(),
             vec![ScopedCommitDurability::Immediate; 2]
+        );
+    }
+
+    /// PERF1: the decrypt worker's index commits leave the disk for later,
+    /// as a relayed admission does, and every later read sees them at once;
+    /// the index writer's other commits stay immediately durable.
+    #[test]
+    fn deferred_index_commits_are_visible_at_once_and_leave_the_disk_for_later() {
+        use crate::room_scoped_index::{RoomScopedIndexDelta, RoomScopedIndexTable};
+
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(Some(dir.path())).unwrap();
+        let _ = take_commit_durabilities();
+        let mut deferred = RoomScopedIndexDelta::default();
+        deferred.put(RoomScopedIndexTable::MessagePayloadRefs, &[1; 32], &[2; 32]);
+        store.commit_room_scoped_index_deferred(&deferred).unwrap();
+        assert_eq!(
+            store
+                .room_scoped_index_get(RoomScopedIndexTable::MessagePayloadRefs, &[1; 32])
+                .unwrap(),
+            Some(vec![2; 32])
+        );
+        let mut durable = RoomScopedIndexDelta::default();
+        durable.delete(RoomScopedIndexTable::MessagePayloadRefs, &[1; 32]);
+        store.commit_room_scoped_index(&durable).unwrap();
+        store
+            .commit_room_scoped_index_deferred(&RoomScopedIndexDelta::default())
+            .unwrap();
+        assert_eq!(
+            take_commit_durabilities(),
+            vec![
+                ScopedCommitDurability::Deferred,
+                ScopedCommitDurability::Immediate,
+            ]
         );
     }
 

@@ -32,6 +32,7 @@ function message(byte: string, createdAtMs: number) {
     delivery: null,
     reactions: [],
     pinned: false,
+    blockedAuthor: false,
   };
 }
 

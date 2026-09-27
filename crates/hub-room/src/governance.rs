@@ -3,8 +3,11 @@
 //! S46j) naming the subjects it writes and reads, their clocks, and the
 //! records that prove its author's right. Its verdict is judged from those
 //! named records and from the *frontiers* of the losses that may take what it
-//! relies on, never by refolding history. Nothing here is wired yet: plan
-//! slice S46m feeds admission through it, and today's fold
+//! relies on, never by refolding history. Since plan slice S46m admission
+//! and authoring go through it: a record's body carries its header
+//! (`input`), an author drafts the header it signs (`author`), every
+//! governance read goes through the [`GovernanceState`] it builds (`state`),
+//! and the store keeps what `store` reads off it. Today's fold
 //! (`scoped_space`) stays the oracle it is tested against.
 //!
 //! # Records, presence and verdicts
@@ -63,12 +66,53 @@
 //! a record of a loss authored by the loss's own subject is judged against
 //! the loss's other records, or only itself where there is none (E4).
 //!
+//! # Ownership
+//!
+//! The Space's ownership is a chain of records (plan slice S38): its
+//! genesis makes the founder owner, and each effective
+//! `OWNERSHIP_TRANSFERRED` naming the record before as its author's
+//! authority hands it on. The transfers of one record write the `OWNER`
+//! subject (`SPACE_FIELD(owner)`), and of those standing on their own --
+//! the author owns the record, and the new owner's named incarnation has
+//! effect and no denial in the transfer's own causal past took it -- one
+//! that had seen another has no effect, its author having handed the Space
+//! over already, and the conflict order picks one of the rest, which are
+//! concurrent: every device picks the same owner. [`GovernanceEvaluator::owner`]
+//! and the snapshot's view report the owner the chain ends with.
+//!
+//! An owner names its ownership record first. It stands at a record while
+//! the transfer handing it over keeps the record: inside the transfer's
+//! frontier in the Space scope, inside the frontiers of its records in a
+//! channel -- a transfer is its author's loss of ownership, and reaches a
+//! channel as every loss does. Where it is taken the author stands as a
+//! member of the incarnation the record names, having held every bit, and
+//! for the content judge the ownership counts as an Admin appointment the
+//! transfer removed. A denial of an owner it faces -- the owner of the
+//! latest link it had seen, or of a later link whose frontier does not hold
+//! it, so a lagging chain's kick of the new owner meets the owner too -- and
+//! a role assigned to the owner the assignment had seen through its read of
+//! `OWNER`, have no effect; Admin appointments and removals and the Space's
+//! deletion need the author's ownership to stand at the record.
+//!
+//! An acceptance also rests on its invite's issuer's right to invite (plan
+//! slice S39): the invite's named sources are judged again at the
+//! acceptance, so a loss taking `invite` from the issuer in the
+//! acceptance's causal past, or concurrent with it and signed no later,
+//! leaves it without effect; one whose frontier holds the acceptance, or a
+//! concurrent one signed after it -- a lagging device's leave or kick --
+//! keeps it. The owner's invite loses effect only through a transfer of its
+//! ownership, when the old owner's member standing lacks `invite`.
+//!
 //! # Cuts and ranking
 //!
 //! Losses that cut each other's authors form strongly connected components
-//! of the *cut graph*, rebuilt whenever a loss arrives. Inside one, losses
-//! are ranked by the precedence their named authority claims (owner, Admin,
-//! role holder, member): a loss that a higher-ranked accepted loss cuts is
+//! of the *cut graph*, rebuilt whenever a loss arrives or a loss's verdict
+//! changes. Only admitted or held losses join one: a pending, future-dated
+//! or refused record never suppresses a loss. Inside one, losses are ranked
+//! by the precedence their named authority proves (owner, Admin, role
+//! holder, member) -- an owner naming the genesis it founded or an effective
+//! transfer to it, an Admin naming an effective appointment of the
+//! incarnation it names: a loss that a higher-ranked accepted loss cuts is
 //! suppressed, and so is one that a loss of equal standing cuts -- no time
 //! or id tie-break (erratum E5), so peers kicking each other are both void.
 //! An accepted loss ignores the cuts of its own component.
@@ -81,6 +125,18 @@
 //! Evaluation is a pure function of the stored records and the supplied
 //! clock, so an incremental evaluation equals a from-scratch one in any
 //! arrival order.
+//!
+//! # Removal
+//!
+//! [`GovernanceEvaluator::remove`] takes out records a device does not
+//! store -- rejected, or still waiting -- and every stored record naming one
+//! of them however indirectly, since a device storing a record stores what
+//! it names. Their slots stay, reached by no index: their ids, chains,
+//! buckets, the records they wait for or name, their reads, and their place
+//! in the cut graph go. Exactly the records whose judgments read one of them
+//! -- by id or through a bucket it wrote -- and the losses the cut graph
+//! connected to one are judged again, so the evaluator equals one that
+//! never saw them. It costs what inserting them did, never a reload.
 //!
 //! # Store bound
 //!
@@ -96,8 +152,9 @@
 //! # Costs
 //!
 //! A frontier is walked once, over its loss's causal past. Admitting a loss
-//! checks it against every stored loss once and ranks again only the
-//! component it joins (see `cuts`). Three judgments scan one subject's
+//! checks it against every stored loss once, and a loss's verdict change
+//! ranks again only the losses the cut graph connects it to (see `cuts`).
+//! Three judgments scan one subject's
 //! records pairwise, O(k^2) in the k records of that subject: an invite's
 //! acceptances and cancellations, a message's pins and unpins, and a role's
 //! writes (its mask and its reductions). Honest subjects hold a handful;
@@ -127,6 +184,17 @@
 //! 6. A reference that names no operation -- a channel, a category, an epoch
 //!    id, the Space's genesis -- waits (`Pending`) instead of being refused,
 //!    since it may still arrive.
+//! 7. Concurrent transfers of one ownership are decided by the conflict
+//!    order, not canonical order (plan slice S38).
+//! 8. An acceptance weighs only the sources its invite names, again
+//!    difference 1: a grant or role write the invite did not name keeps no
+//!    issuer's `invite` right at the acceptance (plan slice S39).
+//! 9. The fold has no ownership chain like this one: it reads the owner of
+//!    whatever its passes admitted, positionally in the Space scope and as
+//!    the final owner in channels (plan slice S38). Plan slice S46h removes
+//!    the fold, so the oracle test leaves histories with transfers out whole
+//!    instead of chasing parity; the evaluator's own order-independence,
+//!    fixed-point and frontier tests still run over them.
 //!
 //! Pins keep today's set semantics and a role deletion stays final (erratum
 //! E12).
@@ -147,13 +215,23 @@ use hub_core::{
 
 use crate::ScopedRejectReason;
 
+mod author;
 mod cuts;
 mod graph;
+mod input;
 mod rules;
+mod state;
+mod store;
 mod subject;
 mod view;
 
+pub use author::{
+    GovernanceDraft, GovernanceDraftError, HEADER_CLOCK_ENTRY_BUDGET, acceptance_header,
+};
 pub use graph::Frontier;
+pub use input::governance_chain_ref;
+pub use state::{GovernanceDenial, GovernanceDeviceLoss, GovernanceLossRecord, GovernanceState};
+pub use store::{GovernanceReference, SubjectHeads};
 #[cfg(test)]
 pub(crate) use subject::{action_references, implied_subject_keys};
 pub use view::GovernanceSnapshot;
@@ -179,8 +257,8 @@ pub const REMOVED_CHAIN_BOUND: usize = 256;
 pub const MAX_VERDICT_CHANGES: u32 = 64;
 
 /// One governance record as the evaluator takes it: the signed operation
-/// and its header. Until plan slice S46m puts the header on the wire, the
-/// caller supplies it beside the operation.
+/// and its header, which since plan slice S46m its body carries
+/// ([`GovernanceInput::from_operation`]).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct GovernanceInput {
     pub operation: Arc<SignedRoomScopedOperation>,
@@ -271,6 +349,16 @@ pub enum GovernanceRefusal {
     StoreBound,
 }
 
+/// What one [`GovernanceEvaluator::remove`] did.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct RemoveReport {
+    /// Every record it removed, as it held them: those asked for and every
+    /// stored record naming one of them, however indirectly.
+    pub removed: Vec<GovernanceInput>,
+    /// Every remaining record whose verdict changed.
+    pub changed: BTreeSet<RoomOperationId>,
+}
+
 /// What one [`GovernanceEvaluator::insert`] did.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct InsertReport {
@@ -347,6 +435,57 @@ impl GovernanceEvaluator {
         report
     }
 
+    /// Removes `records`, and every stored record naming one of them however
+    /// indirectly, as if they never arrived, judging again only the records
+    /// that read them (see the module documentation). For records a device
+    /// does not store; an id not stored here is ignored.
+    pub fn remove(&mut self, records: &[RoomOperationId]) -> RemoveReport {
+        let roots: Vec<NodeId> = records
+            .iter()
+            .filter_map(|operation_id| self.graph.get(*operation_id))
+            .collect();
+        let removed = self.graph.namer_closure(roots);
+        let mut report = RemoveReport::default();
+        if removed.is_empty() {
+            return report;
+        }
+        // What read a removed record: by id, or through a bucket it wrote
+        // into, which only a present one did.
+        let mut dirty = BTreeSet::new();
+        for node in &removed {
+            let record = &self.graph.nodes[*node];
+            let mut watches = vec![Watch::Id(record.id())];
+            if record.is_present() {
+                watches.extend(self.graph.touched(*node));
+            }
+            for watch in &watches {
+                for reader in self.readers.get(watch).into_iter().flatten() {
+                    if !removed.contains(reader) {
+                        self.mark(&mut dirty, *reader);
+                    }
+                }
+            }
+        }
+        for node in &removed {
+            let record = &self.graph.nodes[*node];
+            report.removed.push(GovernanceInput {
+                operation: Arc::clone(&record.operation),
+                header: record.header.clone(),
+            });
+            self.replace_reads(*node, Vec::new());
+            self.deferred.remove(node);
+            self.graph.remove(*node);
+        }
+        for loss in self.cuts.remove(&self.graph, &removed) {
+            if !removed.contains(&loss) {
+                self.mark(&mut dirty, loss);
+            }
+        }
+        self.propagate(dirty, &mut report.changed);
+        self.snapshot = OnceLock::new();
+        report
+    }
+
     /// Moves the clock future dates are judged against to `now_ms`, judging
     /// again every record waiting on it. Returns every record whose verdict
     /// changed.
@@ -373,13 +512,13 @@ impl GovernanceEvaluator {
     /// The number of stored records.
     #[must_use]
     pub fn len(&self) -> usize {
-        self.graph.nodes.len()
+        self.graph.by_id.len()
     }
 
     /// Whether no record is stored.
     #[must_use]
     pub fn is_empty(&self) -> bool {
-        self.graph.nodes.is_empty()
+        self.graph.by_id.is_empty()
     }
 
     /// A stored record's verdict.
@@ -416,7 +555,8 @@ impl GovernanceEvaluator {
             .map_or(1, |node| self.cuts.size(node))
     }
 
-    /// The Space's owner, once its genesis is effective.
+    /// The Space's owner now, once its genesis is effective: the one the
+    /// last record of its chain of ownership makes owner (plan slice S38).
     #[must_use]
     pub fn owner(&self) -> Option<AccountId> {
         self.quiet().owner()
@@ -619,6 +759,13 @@ impl GovernanceEvaluator {
             for reader in self.dependents(node) {
                 *causes.entry(reader).or_default().entry(node).or_insert(0) += 1;
                 dirty.insert((self.graph.nodes[reader].depth, reader));
+            }
+            // Only admitted or held losses are ranked, by the precedence
+            // their named authority proves (see `cuts`): a verdict change
+            // may form, split or rank a component again.
+            for loss in self.cuts.refresh(&self.graph, node) {
+                *causes.entry(loss).or_default().entry(node).or_insert(0) += 1;
+                dirty.insert((self.graph.nodes[loss].depth, loss));
             }
         }
         debug_assert!(

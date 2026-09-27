@@ -16,8 +16,9 @@
 //! device asks for, and [`ScopedRoomUseCases::set_voice_flags`] changes both
 //! at once. A device whose voice standing is Listen is server-muted -- it
 //! sends nothing, whatever its own mute says -- and a peer's frames reach the
-//! jitter buffer only while the peer's standing is Speak; standing is read
-//! from the Space state, never taken from a peer.
+//! jitter buffer only while the peer's standing is Speak and the local
+//! account has not blocked it (see "Blocks"); standing is read from the
+//! Space state, never taken from a peer.
 //!
 //! ## Pairing
 //!
@@ -47,9 +48,19 @@
 //! active device of its account's current manifest, the connection comes
 //! from that device's endpoint, its join id is its account's live
 //! participation in this channel in the presence book, and it holds voice
-//! standing there. Blocks do not affect voice in the MVP (Discord's
-//! default). One link per peer device stands: of two, the one whose initiator
-//! is the lower (account id, device id) stays and the other closes `DONE`.
+//! standing there. One link per peer device stands: of two, the one whose
+//! initiator is the lower (account id, device id) stays and the other closes
+//! `DONE`.
+//!
+//! ## Blocks
+//!
+//! Plan slice S40 (ADR 0055 decision 52): a block never refuses or closes a
+//! link. A member the local account blocked (`super::blocks`) stays in the
+//! channel and linked, but its frames are dropped before they are opened,
+//! as a listener's are -- a local mute, told to nobody -- and the participant
+//! list flags it. A block or an unblock that lands, the local account's
+//! `AccountProjection` invalidation, takes effect on the manager's next
+//! step.
 //!
 //! ## Lifecycle
 //!
@@ -105,14 +116,14 @@ use tokio::{
 use tokio_util::sync::CancellationToken;
 
 use crate::{
-    HubApp, LiveAudioMediaIo, LiveAudioTransportError, VoiceLinkId, VoiceSessionLinks,
-    VoiceSessionReport,
+    HubApp, LiveAudioMediaIo, LiveAudioTransportError, StateInvalidation, VoiceLinkId,
+    VoiceSessionLinks, VoiceSessionReport,
     audio_runtime::{LiveAudioMediaControls, SpaceLinkEnded, SpaceLinkSetup},
     start_voice_session,
 };
 
 use super::{
-    ScopedRoomUseCases, authoring,
+    ScopedRoomUseCases, blocks, governance,
     projection::{ScopedVoiceLinkRetry, ScopedVoiceLinkState, ScopedVoiceLinkStatus},
     registry::ScopedLiveAdmission,
     voice_presence::{self, LocalVoiceParticipation, VoiceParticipation, presence_now_ms},
@@ -135,7 +146,8 @@ const DIAL_DEADLINE: Duration = Duration::from_secs(30);
 type PeerKey = (AccountId, DeviceId);
 
 /// The other participants of this device's channel with voice standing,
-/// each with whether it speaks.
+/// each with whether this device plays its frames: its standing is Speak and
+/// the local account has not blocked it.
 type ChannelPeers = BTreeMap<PeerKey, (VoiceParticipation, bool)>;
 
 /// Why [`ScopedRoomUseCases::attach_voice_media`] refused.
@@ -621,31 +633,23 @@ fn voice_standing(
     channel_id: RoomChannelId,
     account_id: AccountId,
 ) -> Option<ScopedVoiceStanding> {
-    let scopes = [
-        authoring::space_scope(room_id),
-        authoring::channel_scope(room_id, channel_id),
-    ];
-    authoring::fetch_state(app, room_id, &scopes)
+    governance::state(app, room_id)
         .ok()?
         .voice_standing(account_id, channel_id)
 }
 
 /// Whether `local`'s account speaks in its channel, and the channel's other
-/// live participants with voice standing; `None` when the Space state could
-/// not be folded.
+/// live participants with voice standing, each with whether this device
+/// plays it; `None` when the Space state could not be read.
 fn channel_peers(app: &HubApp, local: &LocalVoiceParticipation) -> Option<(bool, ChannelPeers)> {
     let (room_id, channel_id) = (local.room_id, local.channel_id);
-    let scopes = [
-        authoring::space_scope(room_id),
-        authoring::channel_scope(room_id, channel_id),
-    ];
-    let state = match authoring::fetch_state(app, room_id, &scopes) {
+    let state = match governance::state(app, room_id) {
         Ok(state) => state,
         Err(error) => {
             tracing::debug!(
                 room = ?room_id,
                 ?error,
-                "scoped voice links: folding the voice channel's state failed; the links stay \
+                "scoped voice links: reading the voice channel's state failed; the links stay \
                  until the next check"
             );
             return None;
@@ -653,6 +657,7 @@ fn channel_peers(app: &HubApp, local: &LocalVoiceParticipation) -> Option<(bool,
     };
     let local_speaks =
         state.voice_standing(local.account_id, channel_id) == Some(ScopedVoiceStanding::Speak);
+    let blocked = blocks::blocked_accounts(app);
     let peers: ChannelPeers = app
         .scoped_room_runtime
         .voice_presence()
@@ -662,8 +667,9 @@ fn channel_peers(app: &HubApp, local: &LocalVoiceParticipation) -> Option<(bool,
         .filter_map(|participation| {
             let standing = state.voice_standing(participation.account_id, channel_id)?;
             let key = (participation.account_id, participation.device_id);
-            let speaks = standing == ScopedVoiceStanding::Speak;
-            Some((key, (participation, speaks)))
+            let heard = standing == ScopedVoiceStanding::Speak
+                && !blocked.contains(&participation.account_id);
+            Some((key, (participation, heard)))
         })
         .collect();
     Some((local_speaks, peers))
@@ -722,8 +728,9 @@ struct Linked {
     link: Arc<VoiceLink>,
     engine_link: VoiceLinkId,
     initiator: PeerKey,
-    /// The peer's current voice standing is Speak.
-    speaks: Arc<AtomicBool>,
+    /// This device plays the peer's frames: its current voice standing is
+    /// Speak and the local account has not blocked it.
+    heard: Arc<AtomicBool>,
 }
 
 impl Peer {
@@ -804,6 +811,8 @@ enum Step {
     Ended(SpaceLinkEnded),
     Changed,
     Admission(Result<ScopedLiveAdmission, broadcast::error::RecvError>),
+    /// The local account's blocks may have changed (plan slice S40).
+    Blocks(Result<(), broadcast::error::RecvError>),
     Recheck,
     DialDue,
     /// A sender started speaking, this device muted, or a speaker stops
@@ -844,6 +853,7 @@ impl LinkManager {
         let mut changes = app.scoped_room_runtime.voice_presence().subscribe_changes();
         let mut live_room = self.local.room_id;
         let mut live = Some(app.scoped_room_runtime.subscribe_live(live_room));
+        let mut invalidations = Some(app.subscribe_state_invalidations());
         drop(app);
         let mut recheck = interval_at(Instant::now() + RECHECK_INTERVAL, RECHECK_INTERVAL);
         recheck.set_missed_tick_behavior(MissedTickBehavior::Skip);
@@ -862,6 +872,7 @@ impl LinkManager {
                     .map(|app| app.scoped_room_runtime.subscribe_live(live_room));
             }
             let next_dial = self.next_dial_at();
+            let local_account_id = self.local.account_id;
             let step = tokio::select! {
                 biased;
                 session_end = &mut session => {
@@ -877,6 +888,9 @@ impl LinkManager {
                     if changed.is_ok() { Step::Changed } else { Step::Stop }
                 }
                 admission = next_admission(&mut live) => Step::Admission(admission),
+                change = next_blocks_change(&mut invalidations, local_account_id) => {
+                    Step::Blocks(change)
+                }
                 _ = recheck.tick() => Step::Recheck,
                 () = until(next_dial) => Step::DialDue,
                 () = activity.changed() => Step::Speaking,
@@ -908,6 +922,14 @@ impl LinkManager {
                 }
                 Step::Admission(Err(broadcast::error::RecvError::Closed)) => {
                     live = None;
+                    Flow::Continue
+                }
+                // A lagging receiver may have missed a block.
+                Step::Blocks(Ok(()) | Err(broadcast::error::RecvError::Lagged(_))) => {
+                    self.refresh().await
+                }
+                Step::Blocks(Err(broadcast::error::RecvError::Closed)) => {
+                    invalidations = None;
                     Flow::Continue
                 }
                 Step::DialDue => {
@@ -981,13 +1003,13 @@ impl LinkManager {
             self.drop_peer(key).await;
         }
         let local_key = self.local_key();
-        for (key, (participation, speaks)) in desired {
+        for (key, (participation, heard)) in desired {
             let peer = self
                 .peers
                 .entry(key)
                 .or_insert_with(|| Peer::new(participation, local_key < key));
             if let PeerState::Linked(linked) = &peer.state {
-                linked.speaks.store(speaks, Ordering::Release);
+                linked.heard.store(heard, Ordering::Release);
             }
         }
         Flow::Continue
@@ -1189,15 +1211,16 @@ impl LinkManager {
             return Flow::Continue;
         };
         let standing = voice_standing(&app, hello.room_id, hello.channel_id, hello.account_id);
+        let heard = standing == Some(ScopedVoiceStanding::Speak)
+            && !blocks::is_blocked(&app, hello.account_id);
         drop(app);
-        let speaks = standing == Some(ScopedVoiceStanding::Speak);
-        let speaks = Arc::new(AtomicBool::new(speaks));
+        let heard = Arc::new(AtomicBool::new(heard));
         let link = Arc::new(link);
         let setup = SpaceLinkSetup {
             link: Arc::clone(&link),
             local_device: Arc::clone(&self.local.device),
             peer_encryption_public_key: entry.encryption_public_key,
-            peer_speaks: Arc::clone(&speaks),
+            peer_heard: Arc::clone(&heard),
             ended: self.ended.clone(),
         };
         match self.links.add_space_link(setup).await {
@@ -1207,7 +1230,7 @@ impl LinkManager {
                         link,
                         engine_link,
                         initiator,
-                        speaks,
+                        heard,
                     });
                     peer.backoff = RETRY_BACKOFF_FIRST;
                 }
@@ -1339,6 +1362,24 @@ async fn next_admission(
     match live {
         Some(live) => live.recv().await,
         None => std::future::pending().await,
+    }
+}
+
+/// Resolves once an invalidation of `invalidations` may have changed the
+/// blocks of `local_account_id` (`blocks::changes_blocks`), passing over
+/// every other; never without a receiver.
+async fn next_blocks_change(
+    invalidations: &mut Option<broadcast::Receiver<StateInvalidation>>,
+    local_account_id: AccountId,
+) -> Result<(), broadcast::error::RecvError> {
+    let Some(invalidations) = invalidations else {
+        return std::future::pending().await;
+    };
+    loop {
+        let invalidation = invalidations.recv().await?;
+        if blocks::changes_blocks(&invalidation, local_account_id) {
+            return Ok(());
+        }
     }
 }
 

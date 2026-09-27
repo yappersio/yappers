@@ -1,6 +1,7 @@
 //! Scoped-room desktop commands for Space roles and the system Admin class
-//! (ADR 0055 plan slice S36b): beside `scoped_moderation_commands.rs` rather
-//! than folding into that file. Each forwards straight to its `DesktopState`
+//! (ADR 0055 plan slice S36b), and the Space's ownership transfer (plan slice
+//! S38): beside `scoped_moderation_commands.rs` rather than folding into that
+//! file. Each forwards straight to its `DesktopState`
 //! method; see `state/scoped_roles.rs` for the guards, DTOs, permission names
 //! and error mapping.
 
@@ -105,6 +106,18 @@ pub async fn scoped_remove_admin(
 ) -> Result<ScopedOperationsResponse, CommandError> {
     state
         .scoped_remove_admin(space_id, account_id)
+        .await
+        .map_err(Into::into)
+}
+
+#[tauri::command]
+pub async fn scoped_transfer_ownership(
+    space_id: String,
+    account_id: String,
+    state: State<'_, DesktopState>,
+) -> Result<ScopedOperationResponse, CommandError> {
+    state
+        .scoped_transfer_ownership(space_id, account_id)
         .await
         .map_err(Into::into)
 }

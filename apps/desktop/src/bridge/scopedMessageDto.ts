@@ -4,8 +4,9 @@
 // `ScopedMessageContentDto`/`ScopedMessageAttachmentDto`/
 // `ScopedAttachmentStateDto` in `src-tauri/src/state/scoped_spaces.rs`
 // exactly (ADR 0055 plan slice S7b2a), plus that same file's
-// `ScopedMessageDeliveryDto` (ADR 0055 plan slice M07e2, owner decision 57)
-// and `ScopedReactionDto` with the pinned flag (ADR 0055 plan slice S42d).
+// `ScopedMessageDeliveryDto` (ADR 0055 plan slice M07e2, owner decision 57),
+// `ScopedReactionDto` with the pinned flag (ADR 0055 plan slice S42d) and the
+// blocked-author flag (plan slice S40).
 
 import {
   array,
@@ -92,6 +93,8 @@ export interface ScopedMessage {
   reactions: ScopedReaction[];
   /** Whether a live pin names the message; never for a deleted one. */
   pinned: boolean;
+  /** Whether the local account blocked the author; the content is still there, to collapse. */
+  blockedAuthor: boolean;
 }
 
 function parseScopedMessageAttachment(value: unknown): ScopedMessageAttachment {
@@ -208,6 +211,7 @@ export function parseScopedMessage(value: unknown): ScopedMessage {
       "delivery",
       "reactions",
       "pinned",
+      "blockedAuthor",
     ],
     "Scoped message",
   );
@@ -221,6 +225,7 @@ export function parseScopedMessage(value: unknown): ScopedMessage {
   assertOptionalScopedMessageDelivery(message.delivery, "delivery");
   const reactions = parseScopedReactions(message.reactions);
   assertBoolean(message.pinned, "pinned");
+  assertBoolean(message.blockedAuthor, "blockedAuthor");
   return {
     messageId: message.messageId,
     createOperationId: message.createOperationId,
@@ -232,6 +237,7 @@ export function parseScopedMessage(value: unknown): ScopedMessage {
     delivery: message.delivery,
     reactions,
     pinned: message.pinned,
+    blockedAuthor: message.blockedAuthor,
   };
 }
 

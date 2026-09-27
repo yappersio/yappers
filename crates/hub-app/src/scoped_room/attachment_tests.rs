@@ -35,8 +35,8 @@ use hub_core::{
     channel_object::{ChannelObjectIdentity, ChannelObjectKind, RoomScopedMessageIdBody},
     channel_publication::{ChannelObjectPublication, ChannelPublicationKind},
     codec::encode_canonical_body,
-    content::ContentFileName,
-    ids::{RoomChannelId, RoomId},
+    content::{CONTENT_AEAD_TAG_BYTES, CONTENT_CONTAINER_PREFIX_BYTES, ContentFileName},
+    ids::{CiphertextBlobHash, ContentId, RoomChannelId, RoomId, RoomOperationId},
     room_operation::RoomOperationKind,
     room_scope::RoomScopeIdBody,
     room_scoped_control::{
@@ -55,7 +55,7 @@ use hub_store::{LocalIdentity, RoomScopedAdmissionObject};
 use crate::{HubApp, InitialVaultProtector, UnlockedLocalDevice};
 
 use super::{
-    ScopedOutgoingAttachment, ScopedRoomError, authoring,
+    ScopedOutgoingAttachment, ScopedRoomError, authoring, derived, governance, index,
     projection::{
         ScopedAttachmentState, ScopedMessageAttachmentReference, ScopedMessageContent,
         ScopedMessagePageRequest,
@@ -508,6 +508,107 @@ async fn deleting_the_message_hides_its_attachments() {
     assert_eq!(page.messages[0].content, ScopedMessageContent::Deleted);
 }
 
+/// ADR 0055 plan slice S46f (design section 3.7): deleting a message drops
+/// every row this device derived from it -- its reactions' cache rows,
+/// winners and chips, and its attachment references -- in the deletion's
+/// own transaction, before any read runs the decrypt worker again, so its
+/// attachment is no longer live.
+#[tokio::test]
+async fn a_tombstoned_message_drops_its_chips_and_references() {
+    let owner = TestAccount::create("s46f-tombstone-owner").await;
+    let (room_id, channel_id) = setup_owned_channel(&owner, 1_000);
+    let source_dir = tempfile::tempdir().unwrap();
+    let attachment = outgoing_attachment(
+        source_dir.path(),
+        "doomed.bin",
+        "application/octet-stream",
+        b"referenced, then deleted",
+    );
+    let scoped = owner.app.scoped_rooms();
+    let sent = scoped
+        .send_with_attachments(
+            owner.device(),
+            &owner.blobs,
+            room_id,
+            channel_id,
+            "going away",
+            vec![attachment],
+            owner.staging_dir(),
+            1_100,
+        )
+        .await
+        .unwrap();
+    scoped
+        .set_reaction(
+            owner.device(),
+            room_id,
+            channel_id,
+            sent.message_id,
+            "\u{1f44d}",
+            true,
+            1_150,
+        )
+        .unwrap();
+    let page = scoped
+        .messages(
+            owner.device(),
+            room_id,
+            channel_id,
+            ScopedMessagePageRequest {
+                before: None,
+                limit: 10,
+            },
+        )
+        .unwrap();
+    let ScopedMessageContent::Available { attachments, .. } = &page.messages[0].content else {
+        panic!(
+            "expected available content, got {:?}",
+            page.messages[0].content
+        );
+    };
+    let origin_operation_id = attachments[0].origin_operation_id;
+    let store = owner.app.store();
+    let topic = index::channel_topic(room_id, channel_id).unwrap();
+    assert_eq!(
+        derived::message_rows(store, topic, sent.operation_id).unwrap(),
+        4,
+        "a reaction's cache row, winner and chip, and the references"
+    );
+    assert_eq!(
+        derived::referencing_creates(store, topic, origin_operation_id).unwrap(),
+        vec![sent.operation_id]
+    );
+    assert!(
+        scoped
+            .channel_has_live_attachment_reference(room_id, channel_id, origin_operation_id, None)
+            .unwrap()
+    );
+
+    scoped
+        .delete_message(
+            owner.device(),
+            room_id,
+            channel_id,
+            sent.operation_id,
+            1_200,
+        )
+        .unwrap();
+    assert_eq!(
+        derived::message_rows(store, topic, sent.operation_id).unwrap(),
+        0
+    );
+    assert!(
+        derived::referencing_creates(store, topic, origin_operation_id)
+            .unwrap()
+            .is_empty()
+    );
+    assert!(
+        !scoped
+            .channel_has_live_attachment_reference(room_id, channel_id, origin_operation_id, None)
+            .unwrap()
+    );
+}
+
 /// ADR 0055 plan slice S23d: the two halves `send_with_attachments` runs
 /// back to back, called separately, send a message whose attachments open
 /// exactly like one sent in a single call.
@@ -742,9 +843,7 @@ fn build_message_with_attachment_reference(
     let account_id = local_authority.account_id();
     let manifest_id = local_authority.current_manifest().manifest_id;
     let store = owner.app.store();
-    let space = authoring::space_scope(room_id);
-    let channel = authoring::channel_scope(room_id, channel_id);
-    let state = authoring::fetch_state(&owner.app, room_id, &[space, channel]).unwrap();
+    let state = governance::state(&owner.app, room_id).unwrap();
     let membership = state
         .channel_lane_basis(channel_id, account_id)
         .expect("owner holds channel access");
@@ -871,9 +970,7 @@ fn owner_writer_scope(
         .local_account_authority(room_id)
         .unwrap()
         .account_id();
-    let space = authoring::space_scope(room_id);
-    let channel = authoring::channel_scope(room_id, channel_id);
-    let state = authoring::fetch_state(&owner.app, room_id, &[space, channel]).unwrap();
+    let state = governance::state(&owner.app, room_id).unwrap();
     let membership = state
         .channel_lane_basis(channel_id, account_id)
         .expect("owner holds channel access");
@@ -895,24 +992,12 @@ fn rotate_channel_epoch(
     let scoped = owner.app.scoped_rooms();
     let local_authority = scoped.local_account_authority(room_id).unwrap();
     let account_id = local_authority.account_id();
-    let manifest_id = local_authority.current_manifest().manifest_id;
-    let store = owner.app.store();
-    let space = authoring::space_scope(room_id);
     let channel = authoring::channel_scope(room_id, channel_id);
-    let state = authoring::fetch_state(&owner.app, room_id, &[space, channel]).unwrap();
+    let state = governance::state(&owner.app, room_id).unwrap();
     let current = state
         .channel_key_epoch(channel_id)
         .expect("channel has an admitted epoch")
         .epoch_id_body;
-    let (author_seq, previous) = authoring::next_author_step(
-        store,
-        channel,
-        account_id,
-        owner.device().device_id(),
-        owner.device().generation(),
-    )
-    .unwrap();
-    let causal_parents = authoring::causal_parents_excluding(store, channel, previous).unwrap();
 
     let mut nonce = [0_u8; 32];
     OsEntropy.fill(&mut nonce).unwrap();
@@ -932,32 +1017,50 @@ fn rotate_channel_epoch(
         previous_epoch_id: Some(derive_channel_key_epoch_id(&current).unwrap()),
     };
     let control = RoomScopedControlAction::channel_key_epoch(&action).unwrap();
-    let id_body = RoomScopedOperationIdBody {
-        version: WireVersion::new(),
-        scope: channel,
-        author_account_id: account_id,
-        author_device_id: owner.device().device_id(),
-        author_device_generation: owner.device().generation(),
-        author_manifest_id: manifest_id,
-        author_seq,
-        previous_operation_id: previous,
-        causal_parents,
-        authority: authoring::channel_grant_authority(room_id, channel_id).unwrap(),
-        created_at_ms: now_ms,
-        operation_kind: RoomOperationKind::GOVERNANCE,
-        operation_body: BoundedBytes::new(encode_canonical_body(&control).unwrap()).unwrap(),
-    };
-    let operation_id = derive_room_scoped_operation_id(&id_body).unwrap();
-    let signed = owner
-        .device()
-        .sign_room_scoped_operation(RoomScopedOperationUnsigned {
-            version: WireVersion::new(),
-            operation_id,
-            id_body,
-        })
-        .unwrap();
+    // Signed with the header the owner's own evaluator drafts, as every
+    // governance record is (ADR 0055 plan slice S46m).
+    let signed = governance::sign(
+        &owner.app,
+        owner.device(),
+        channel,
+        &local_authority,
+        &control,
+        &[],
+        now_ms,
+    )
+    .unwrap();
+    let operation_id = signed.unsigned.operation_id;
     let report = scoped
         .import_operations(room_id, vec![signed], Vec::new())
         .unwrap();
     assert!(report.admitted.contains(&operation_id), "{report:?}");
+}
+
+/// PERF1: the smallest payload naming an attachment -- no text, and one
+/// reference to a one-byte file with one-letter names -- is no shorter than
+/// the bound below which a revision is never handed to the decrypt worker
+/// (`derived::may_reference_attachments`).
+#[test]
+fn the_smallest_payload_naming_an_attachment_meets_the_derive_bound() {
+    let reference = ChannelMessageAttachmentReference {
+        version: WireVersion::new(),
+        origin_operation_id: RoomOperationId::from_bytes([1; 32]),
+        content_id: ContentId::from_bytes([2; 32]),
+        ciphertext_blob_hash: CiphertextBlobHash::from_bytes([3; 32]),
+        ciphertext_bytes: (CONTENT_CONTAINER_PREFIX_BYTES + 1 + CONTENT_AEAD_TAG_BYTES) as u64,
+        plaintext_bytes: 1,
+        file_name: ContentFileName::new("a".to_owned()).unwrap(),
+        media_type: ContentType::new("a".to_owned()).unwrap(),
+    };
+    let payload = ChannelMessagePayload {
+        version: WireVersion::new(),
+        text: None,
+        attachments: BoundedVec::new(vec![reference]).unwrap(),
+    };
+    let encoded = encode_canonical_body(&payload).unwrap();
+    assert!(
+        encoded.len() as u64 >= derived::MIN_REFERENCING_PAYLOAD_BYTES,
+        "{} bytes",
+        encoded.len()
+    );
 }

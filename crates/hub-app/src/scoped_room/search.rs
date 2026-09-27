@@ -1,17 +1,16 @@
 //! Local message search over the scoped projection (ADR 0055 plan slice
 //! S22): [`ScopedRoomUseCases::search_messages`] is a per-channel, bounded,
-//! newest-first scan of the channel's own `MESSAGE_CREATED` operations the
-//! local account's history there shows (ADR 0055 plan slice S35,
-//! [`super::projection::ScopedRoomUseCases::visible_message_operations`]),
-//! each opened on demand through the exact same
+//! newest-first scan of the channel's own listed creates the local
+//! account's history there shows (ADR 0055 plan slice S35), from the
+//! content index (ADR 0055 plan slice S46e, design section 7,
+//! [`super::index::ScopedRoomUseCases::timeline_scan`]) rather than a
+//! content fold, each opened on demand through the exact same
 //! [`super::projection::ScopedRoomUseCases::open_scoped_message_view`]
 //! [`super::projection::ScopedRoomUseCases::messages`] itself uses -- so an
 //! edit's *current* text is what matches, a deleted message never matches,
-//! a message without effect is never even a candidate and one held back
-//! until a denial's channel record arrives never matches (ADR 0055 plan
-//! slice S31b), and a candidate this device cannot yet decrypt
-//! ([`ScopedMessageContent::KeyPending`]/[`ScopedMessageContent::ContentPending`])
-//! is skipped rather than erroring the whole page. There is no persisted
+//! a message without effect is never even a candidate (it is never in the
+//! index's timeline at all) and one held back by its chain's current
+//! profile never matches (ADR 0055 plan slice S31b). There is no persisted
 //! plaintext index of any kind: every call decrypts only the candidates it
 //! actually inspects, never the whole channel up front, and nothing here
 //! ever writes anything.
@@ -67,16 +66,13 @@
 
 use unicode_normalization::{UnicodeNormalization, char::is_combining_mark};
 
-use hub_core::{
-    ids::{RoomChannelId, RoomId, RoomOperationId},
-    room_scoped_operation::SignedRoomScopedOperation,
-};
+use hub_core::ids::{RoomChannelId, RoomId, RoomOperationId};
 use hub_crypto::DeviceKeyBundle;
 
 use super::{
     ScopedMessageContent, ScopedMessageCursor, ScopedMessageView, ScopedProjectionError,
-    ScopedRoomError, ScopedRoomUseCases, authoring, channel_settings,
-    delivery::ScopedDeliveryWatermarks, projection::message_cursor_key,
+    ScopedRoomError, ScopedRoomUseCases, channel_settings, delivery::ScopedDeliveryWatermarks,
+    governance, index,
 };
 
 /// Bounds one [`ScopedRoomUseCases::search_messages`] page's own result
@@ -256,18 +252,13 @@ impl ScopedRoomUseCases {
             }
         }
 
-        // The same access-gated fold `messages` itself builds: Space plus
-        // this channel plus every writer lane, so `open_scoped_message_view`'s
-        // own edit/delete resolution below answers for real rather than
-        // reporting "never" regardless of what actually happened (ADR 0055
-        // plan slice S21), and a message without effect, or held back until
-        // a denial's channel record arrives, never matches (ADR 0055 plan
-        // slice S31b).
+        // ADR 0055 plan slice S46e: candidates come from the content index
+        // (design section 7), never a content fold; only access, whether
+        // the channel is live and history entitlement stay governance.
         let local_account_id = self
             .local_account_id()
             .map_err(ScopedProjectionError::from)?;
-        let state = authoring::fetch_channel_content_state(&self.app, room_id, channel_id)
-            .map_err(ScopedProjectionError::from)?;
+        let state = governance::state(&self.app, room_id).map_err(ScopedProjectionError::from)?;
         if state
             .channel_lane_basis(channel_id, local_account_id)
             .is_none()
@@ -284,41 +275,68 @@ impl ScopedRoomUseCases {
         // ADR 0055 plan slice S41c: a deleted channel is never searched.
         channel_settings::require_live_channel(&state, channel_id)
             .map_err(ScopedProjectionError::from)?;
+        let history = state
+            .channel_history(local_account_id, channel_id)
+            .ok_or_else(|| {
+                ScopedProjectionError::from(ScopedRoomError::NoChannelAccess {
+                    room_id,
+                    channel_id,
+                    account_id: local_account_id,
+                })
+            })?;
 
-        let mut ascending = self
-            .visible_message_operations(room_id, channel_id, &state, local_account_id)
+        index::ensure_index_ready(&self.app, room_id).map_err(ScopedProjectionError::from)?;
+        let before_position = cursor.map(|cursor| {
+            (
+                cursor.resume_before.created_at_ms(),
+                cursor.resume_before.operation_id(),
+            )
+        });
+        // `timeline_scan`'s own bound (design section 7) already caps how
+        // much this call ever fetches at
+        // `MAX_SCOPED_MESSAGE_SEARCH_INSPECTED_CANDIDATES`; `beyond_fetched`
+        // is this call's own resume position for anything **older than the
+        // whole fetched window** -- distinct from `scan_search_candidates`'s
+        // own resume position for stopping partway *through* it (see below).
+        let (candidates, beyond_fetched) = self
+            .timeline_scan(
+                room_id,
+                channel_id,
+                history,
+                before_position,
+                MAX_SCOPED_MESSAGE_SEARCH_INSPECTED_CANDIDATES,
+            )
             .map_err(ScopedProjectionError::from)?;
-        ascending.sort_by_key(message_cursor_key);
-
-        let end = match cursor {
-            None => ascending.len(),
-            Some(cursor) => ascending.partition_point(|operation| {
-                message_cursor_key(operation)
-                    < (
-                        cursor.resume_before.created_at_ms(),
-                        cursor.resume_before.operation_id(),
-                    )
-            }),
-        };
 
         let limit = limit.clamp(1, MAX_SCOPED_MESSAGE_SEARCH_PAGE_RESULTS);
-        // ADR 0055 plan slice M07e1: the ticks of every candidate this call
-        // may inspect, read at once.
-        let inspectable =
-            &ascending[end.saturating_sub(MAX_SCOPED_MESSAGE_SEARCH_INSPECTED_CANDIDATES)..end];
-        let deliveries =
-            ScopedDeliveryWatermarks::load(self.app.store(), local_account_id, inspectable)
-                .map_err(ScopedProjectionError::from)?;
-        let (mut results, next_position) = scan_search_candidates(
-            &ascending,
-            end,
+        let (mut results, next_within_fetched) = scan_search_candidates(
+            &candidates,
+            candidates.len(),
             MAX_SCOPED_MESSAGE_SEARCH_INSPECTED_CANDIDATES,
             MAX_SCOPED_MESSAGE_SEARCH_NORMALIZED_BYTES,
             limit,
             &normalized_query,
-            |operation| {
-                let delivery = deliveries.delivery(operation);
-                self.open_scoped_message_view(device, room_id, &state, operation, delivery)
+            |operation_id| {
+                // `timeline_scan` just read this exact position from the same
+                // index, so `resolve_message` finding nothing here is a
+                // benign race with a concurrent admission (the row lost
+                // effect, or its create vanished outright, between the scan
+                // and this call), never corrupt data -- skipped silently,
+                // like any other candidate this device cannot currently
+                // show, rather than failing the whole page.
+                let Some(message) = self
+                    .resolve_message(room_id, channel_id, operation_id)
+                    .map_err(ScopedProjectionError::from)?
+                else {
+                    return Ok(None);
+                };
+                let created = [&message.create];
+                let deliveries =
+                    ScopedDeliveryWatermarks::load(self.app.store(), local_account_id, created)
+                        .map_err(ScopedProjectionError::from)?;
+                let delivery = deliveries.delivery(&message.create);
+                self.open_scoped_message_view(device, room_id, channel_id, &message, delivery)
+                    .map(Some)
             },
         )?;
         // ADR 0055 plan slice S42c: a result shows its reactions and pinned
@@ -326,6 +344,10 @@ impl ScopedRoomUseCases {
         self.mark_message_views(device, room_id, channel_id, &state, &mut results)
             .map_err(ScopedProjectionError::from)?;
 
+        // A resume point *within* the fetched window wins when there is one
+        // (candidates this call never even inspected yet); only once that
+        // whole window is exhausted does whatever lies beyond it matter.
+        let next_position = next_within_fetched.or(beyond_fetched);
         let next_cursor =
             next_position.map(|(created_at_ms, operation_id)| ScopedMessageSearchCursor {
                 room_id,
@@ -343,16 +365,25 @@ impl ScopedRoomUseCases {
     }
 }
 
-/// Scans `candidates` (G9-ascending order) from index `end` backwards --
-/// newest first -- opening each with `open` and matching its normalized
-/// text/attachment names against `normalized_query`, until `limit` matches
-/// are collected or either work bound (`max_inspected`/`max_bytes`) is
-/// reached. A private, bounds-as-parameters scan (rather than the real
-/// constants baked in directly) so [`super::search_tests`] can prove the
-/// two work bounds' own stopping/resume behaviour with tiny values and a
-/// handful of real messages, instead of authoring thousands of them; see
-/// this module's own doc for how [`ScopedRoomUseCases::search_messages`]
-/// itself drives this same function with the real bounds.
+/// Scans `candidates` (G9-ascending `(created_at_ms, operation_id)`
+/// positions) from index `end` backwards -- newest first -- opening each
+/// with `open` and matching its normalized text/attachment names against
+/// `normalized_query`, until `limit` matches are collected or either work
+/// bound (`max_inspected`/`max_bytes`) is reached. A private, bounds-as-
+/// parameters scan (rather than the real constants baked in directly) so
+/// [`super::search_tests`] can prove the two work bounds' own
+/// stopping/resume behaviour with tiny values and a handful of real
+/// messages, instead of authoring thousands of them; see this module's own
+/// doc for how [`ScopedRoomUseCases::search_messages`] itself drives this
+/// same function with the real bounds.
+///
+/// `open` returns `Ok(None)` for a candidate that no longer resolves --
+/// review round 1: a benign race between this scan and the position's
+/// resolution, never corrupt data -- which counts as inspected, contributes
+/// no bytes and never matches, exactly like a candidate `open` did resolve
+/// but whose content is not currently `Available`
+/// ([`search_candidate_outcome`]'s own `matched: false` for those); it never
+/// fails the whole call.
 ///
 /// Always inspects at least one candidate when `end != 0` (callers pass
 /// `limit >= 1` and `max_inspected >= 1`): the byte bound only stops a call
@@ -364,21 +395,28 @@ impl ScopedRoomUseCases {
 /// older than the last one actually inspected remain, that last
 /// candidate's own G9 position to resume strictly before.
 pub(super) fn scan_search_candidates(
-    candidates: &[SignedRoomScopedOperation],
+    candidates: &[(u64, RoomOperationId)],
     mut end: usize,
     max_inspected: usize,
     max_bytes: usize,
     limit: usize,
     normalized_query: &str,
-    mut open: impl FnMut(&SignedRoomScopedOperation) -> Result<ScopedMessageView, ScopedProjectionError>,
+    mut open: impl FnMut(RoomOperationId) -> Result<Option<ScopedMessageView>, ScopedProjectionError>,
 ) -> Result<(Vec<ScopedMessageView>, Option<(u64, RoomOperationId)>), ScopedProjectionError> {
     let mut inspected = 0_usize;
     let mut normalized_bytes = 0_usize;
     let mut results = Vec::new();
     while end != 0 && inspected < max_inspected && results.len() < limit {
         let index = end - 1;
-        let view = open(&candidates[index])?;
-        let outcome = search_candidate_outcome(&view, normalized_query);
+        let (_, operation_id) = candidates[index];
+        let opened = open(operation_id)?;
+        let outcome = opened
+            .as_ref()
+            .map(|view| search_candidate_outcome(view, normalized_query))
+            .unwrap_or(SearchCandidateOutcome {
+                matched: false,
+                normalized_bytes: 0,
+            });
         if inspected > 0
             && normalized_bytes
                 .checked_add(outcome.normalized_bytes)
@@ -390,10 +428,10 @@ pub(super) fn scan_search_candidates(
         end = index;
         inspected += 1;
         if outcome.matched {
-            results.push(view);
+            results.push(opened.expect("a match implies open resolved a view"));
         }
     }
-    let next = (end != 0).then(|| message_cursor_key(&candidates[end]));
+    let next = (end != 0).then(|| candidates[end]);
     Ok((results, next))
 }
 

@@ -1,19 +1,31 @@
-//! The room-scoped governance record header (ADR 0055 plan slice S46j).
+//! The room-scoped governance record header (ADR 0055 plan slices S46j and
+//! S46m).
 //!
-//! Wire types only. The GOVERNANCE body's header is optional: absent means
-//! today's record, decoded exactly as before this slice; every constructor
-//! before plan slice S46m builds [`GovernanceRecord::without_header`]. S46m
-//! makes the header required and wires admission through it; plan slice
-//! S46k adds the evaluator that judges a record's named subjects, clocks
-//! and authority against the store. Neither lives here: this module only
-//! encodes, decodes and shape-checks the header's own fields.
+//! Wire types only. Every GOVERNANCE operation's body is a
+//! [`GovernanceRecord`]: its header, required since plan slice S46m, then
+//! today's action unchanged. The evaluator that judges a record's named
+//! subjects, clocks and authority (plan slice S46k, `hub_room`) does not
+//! live here: this module only encodes, decodes and shape-checks the
+//! header's own fields.
+//!
+//! **What a record cannot state.** A record's id is derived from its body,
+//! header included, so a header can never name its own record.
+//! `TARGET_INVITE_CREATED` founds `INVITE(its own id)` and `ROLE_DEFINED`
+//! founds `ROLE(its own id)`: such a record leaves that write out of its
+//! header, since it supersedes nothing and its clock is the record's own dot.
+//! `SPACE_CREATED` is its own authority, the root of every other: its header
+//! names no authority at all. A receiver restores both from the record
+//! alone. A header may therefore write no subject and name no authority;
+//! whether its writes are the ones its action implies, and its authority
+//! the one its kind needs, is the evaluator's check, not a shape one.
 
 use serde::{Deserialize, Serialize};
 
 use crate::{
     bounded::BoundedVec,
     codec::{
-        CanonicalBody, CanonicalShapeError, CanonicalWireError, encode_canonical_body, private,
+        CanonicalBody, CanonicalShapeError, CanonicalWireError, decode_canonical_body,
+        encode_canonical_body, private,
     },
     domains::IdentifierDomain,
     ids::{
@@ -26,21 +38,28 @@ use crate::{
         SUBJECT_CLOCK_BYTES, SUBJECT_CLOCK_ENTRIES, SUBJECT_KEY_BYTES, SUBJECT_READ_BYTES,
         SUBJECT_WRITE_BYTES,
     },
+    room_operation::RoomOperationKind,
     room_scope::RoomScopeIdBody,
-    room_scoped_control::{RoomChannelAccessGrantee, RoomScopedControlAction},
+    room_scoped_control::{
+        RoomChannelAccessGrantee, RoomScopedControlAction, RoomScopedControlDecodeError,
+    },
+    room_scoped_operation::SignedRoomScopedOperation,
     wire::WireVersion,
 };
 
 /// The Space setting a [`SubjectKey::SpaceField`] subject names (ADR 0055
 /// plan slice S46j): `SPACE_UPDATED` writes `Name`, `SPACE_AVATAR_SET`
 /// writes `Avatar`, `SPACE_JOIN_POLICY_SET` writes `JoinPolicy`, and
-/// `SPACE_HISTORY_POLICY_SET` writes `HistoryPolicy`.
+/// `SPACE_HISTORY_POLICY_SET` writes `HistoryPolicy`. Since plan slice S38
+/// `OWNERSHIP_TRANSFERRED` writes `Owner`, the Space's owner after its
+/// genesis, which a role assignment may read.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum SpaceField {
     Name,
     Avatar,
     JoinPolicy,
     HistoryPolicy,
+    Owner,
 }
 
 /// The channel setting a [`SubjectKey::ChannelField`] subject names (ADR
@@ -310,27 +329,25 @@ fn validate_named_ids(ids: &[RoomOperationId]) -> Result<(), RoomScopedGovernanc
 /// writes and reads, and the named authority its author acts under.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct GovernanceHeader {
-    /// The subjects this record creates or updates: one to three; an
-    /// acceptance writes `MEMBER(target)` and `INVITE(id)`.
+    /// The subjects this record creates or updates: at most three; an
+    /// acceptance writes `MEMBER(target)` and `INVITE(id)`. A write of a
+    /// subject keyed by the record's own id is left out (see the module
+    /// documentation).
     pub writes: BoundedVec<SubjectWrite, GOVERNANCE_HEADER_WRITES>,
     /// The subjects a rule consults without writing them.
     pub reads: BoundedVec<SubjectRead, GOVERNANCE_HEADER_READS>,
-    /// `[0]` is the genesis (the owner) or the author's own membership
-    /// incarnation; later entries are the sources of the bits this record
-    /// needs and, in a channel, its access source. Order here is
+    /// `[0]` is the author's ownership -- the genesis for its founder, or
+    /// the transfer that made it owner (plan slice S38) -- or its own
+    /// membership incarnation; later entries are the sources of the bits
+    /// this record needs and, in a channel, its access source. Order here is
     /// positional and meaningful, unlike `supersedes` and `seen` above: it
-    /// is never sorted.
+    /// is never sorted. Empty for the genesis itself (see the module
+    /// documentation).
     pub authority: BoundedVec<RoomOperationId, GOVERNANCE_NAMED_IDS>,
 }
 
 impl GovernanceHeader {
     pub fn validate_shape(&self) -> Result<(), RoomScopedGovernanceShapeError> {
-        if self.writes.is_empty() {
-            return Err(RoomScopedGovernanceShapeError::EmptyWrites);
-        }
-        if self.authority.is_empty() {
-            return Err(RoomScopedGovernanceShapeError::EmptyAuthority);
-        }
         for authority_id in self.authority.as_slice() {
             reject_zero_id(authority_id.as_bytes())?;
         }
@@ -357,37 +374,44 @@ fn duplicate_subject(subjects: impl Iterator<Item = SubjectKey>) -> bool {
         .any(|(index, subject)| subjects[index + 1..].contains(subject))
 }
 
-/// A GOVERNANCE operation's body (ADR 0055 plan slice S46j): the optional
-/// header this slice adds, and today's action unchanged. `MAX_BODY_BYTES`
-/// reuses `ROOM_OPERATION_BODY_BYTES` directly: this is exactly a
-/// GOVERNANCE operation's `operation_body`, so it shares that ceiling
-/// rather than stating a second one.
+/// A GOVERNANCE operation's body (ADR 0055 plan slices S46j and S46m): its
+/// header, required, and today's action unchanged. `MAX_BODY_BYTES` reuses
+/// `ROOM_OPERATION_BODY_BYTES` directly: this is exactly a GOVERNANCE
+/// operation's `operation_body`, so it shares that ceiling rather than
+/// stating a second one.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct GovernanceRecord {
-    pub header: Option<GovernanceHeader>,
+    pub header: GovernanceHeader,
     pub action: RoomScopedControlAction,
 }
 
 impl GovernanceRecord {
-    /// Builds a record with no header: today's shape. Every constructor
-    /// before plan slice S46m calls this one; S46m adds the ones that fill
-    /// a real header and makes the header required.
-    #[must_use]
-    pub fn without_header(action: RoomScopedControlAction) -> Self {
-        Self {
-            header: None,
-            action,
-        }
-    }
-
     pub fn validate_shape(&self) -> Result<(), RoomScopedGovernanceShapeError> {
-        if let Some(header) = &self.header {
-            header.validate_shape()?;
-        }
+        self.header.validate_shape()?;
         self.action
             .validate_shape()
             .map_err(|_| RoomScopedGovernanceShapeError::InvalidAction)
     }
+}
+
+/// Decodes a GOVERNANCE operation's body as its [`GovernanceRecord`] (ADR
+/// 0055 plan slice S46m): the operation's integrity, its kind, and the
+/// record's canonical shape, header and action. What the action names is
+/// checked by [`crate::room_scoped_control::decode_room_scoped_control_action`],
+/// and what the header names by the evaluator.
+pub fn decode_governance_record(
+    operation: &SignedRoomScopedOperation,
+) -> Result<GovernanceRecord, RoomScopedControlDecodeError> {
+    operation
+        .validate_integrity()
+        .map_err(|_| RoomScopedControlDecodeError::InvalidEnvelope)?;
+    let body = &operation.unsigned.id_body;
+    if body.operation_kind != RoomOperationKind::GOVERNANCE {
+        return Err(RoomScopedControlDecodeError::InvalidEnvelope);
+    }
+    Ok(decode_canonical_body::<GovernanceRecord>(
+        body.operation_body.as_slice(),
+    )?)
 }
 
 /// Inputs to one device chain's [`ChainRef`] (ADR 0055 plan slice S46j): the
@@ -433,10 +457,6 @@ pub fn derive_room_scoped_chain_ref(
 pub enum RoomScopedGovernanceShapeError {
     #[error("zero governance identifier")]
     ZeroIdentifier,
-    #[error("a governance record must write at least one subject")]
-    EmptyWrites,
-    #[error("a governance record's named authority must not be empty")]
-    EmptyAuthority,
     #[error("named record ids must be nonzero and strictly ascending")]
     UnsortedIds,
     #[error("a subject clock's entries must be strictly ascending by chain ref")]

@@ -126,6 +126,11 @@ export interface ScopedVoiceParticipant {
   isLocal: boolean;
   /** `null` for this device itself and in a channel this device has no media in. */
   link: ScopedVoiceLink | null;
+  /**
+   * Whether the local account blocked the participant (plan slice S40): it stays in the channel and
+   * linked, but this device plays nothing of it.
+   */
+  blocked: boolean;
 }
 
 export interface ScopedVoiceParticipantsResponse {
@@ -273,7 +278,17 @@ function parseScopedVoiceParticipant(value: unknown): ScopedVoiceParticipant {
   const participant = record(value, "Scoped voice participant");
   exactKeys(
     participant,
-    ["accountId", "displayName", "deviceId", "muted", "deafened", "sinceMs", "isLocal", "link"],
+    [
+      "accountId",
+      "displayName",
+      "deviceId",
+      "muted",
+      "deafened",
+      "sinceMs",
+      "isLocal",
+      "link",
+      "blocked",
+    ],
     "Scoped voice participant",
   );
   assertScopedId(participant.accountId, "accountId");
@@ -284,6 +299,7 @@ function parseScopedVoiceParticipant(value: unknown): ScopedVoiceParticipant {
   assertSafeCount(participant.sinceMs, "Scoped voice participant sinceMs");
   assertBoolean(participant.isLocal, "Scoped voice participant isLocal");
   const link = participant.link === null ? null : parseScopedVoiceLink(participant.link);
+  assertBoolean(participant.blocked, "Scoped voice participant blocked");
   return {
     accountId: participant.accountId,
     displayName: participant.displayName,
@@ -293,6 +309,7 @@ function parseScopedVoiceParticipant(value: unknown): ScopedVoiceParticipant {
     sinceMs: participant.sinceMs,
     isLocal: participant.isLocal,
     link,
+    blocked: participant.blocked,
   };
 }
 

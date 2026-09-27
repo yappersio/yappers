@@ -26,6 +26,7 @@ function participant(overrides: Partial<ScopedVoiceParticipant> = {}): ScopedVoi
     sinceMs: 10,
     isLocal: false,
     link: null,
+    blocked: false,
     ...overrides,
   };
 }

@@ -59,7 +59,7 @@ use super::{
     ScopedMessageAttachmentReference, ScopedMessageContent, ScopedMessageDelivery,
     ScopedMessagePageRequest, ScopedMessageSent, ScopedMessageView, ScopedOutgoingAttachment,
     admission::ScopedNewlyAdmitted, attachment_permit::ScopedAttachmentPermitOutcome, authoring,
-    delivery, scoped_session_accept, scoped_session_initiate, sync,
+    delivery, governance, scoped_session_accept, scoped_session_initiate, sync,
 };
 
 const TEST_TIMEOUT: Duration = Duration::from_secs(5);
@@ -445,15 +445,7 @@ fn channel_lane(
     channel_id: RoomChannelId,
     subject_account_id: AccountId,
 ) -> RoomOperationId {
-    let state = authoring::fetch_state(
-        &account.app,
-        room_id,
-        &[
-            authoring::space_scope(room_id),
-            authoring::channel_scope(room_id, channel_id),
-        ],
-    )
-    .expect("fold space and channel state");
+    let state = governance::state(&account.app, room_id).expect("read the Space's governance");
     state
         .channel_lane_basis(channel_id, subject_account_id)
         .expect("account holds access to the channel")
@@ -996,8 +988,11 @@ async fn owner_serves_three_inbound_member_sessions_at_once() {
     }
 }
 
+/// SYNC-ROBUST: a chase past its bounds backs off for the rest of the
+/// anti-entropy interval instead of ending the session, and chases again
+/// once the next interval starts.
 #[tokio::test]
-async fn unknown_reference_rounds_are_bounded() {
+async fn unknown_reference_rounds_back_off_instead_of_closing() {
     let owner = TestAccount::create("s11b1-owner-6").await;
     let importer = TestAccount::create("s11b1-importer-6").await;
     let owner_account = owner.account_id();
@@ -1050,7 +1045,7 @@ async fn unknown_reference_rounds_are_bounded() {
     // admits anything across any round below -- a peer that makes no
     // progress at all -- so `rounds_without_progress` climbs in lockstep
     // with `total_rounds` and the no-progress bound (the smaller of the
-    // two) is what actually ends the session.
+    // two) is what stops the chase.
     let mut chase_budget = sync::ChaseBudget::default();
     // ADR 0055 plan slice S26: `process_inbound_ops_push` now needs the
     // peer this batch is attributed to arriving from -- `owner_account` is
@@ -1093,7 +1088,7 @@ async fn unknown_reference_rounds_are_bounded() {
         assert_eq!(chase_budget.total_rounds(), expected_round);
     }
 
-    let result = sync::process_inbound_ops_push(
+    let outcome = sync::process_inbound_ops_push(
         &importer.app,
         room_id,
         owner_account,
@@ -1102,11 +1097,30 @@ async fn unknown_reference_rounds_are_bounded() {
         &mut chase_budget,
         |_| true,
         |_| false,
+    )
+    .expect("a round past the bound backs off, never an error");
+    assert!(
+        outcome.missing.is_empty(),
+        "past the bound nothing is chased: {outcome:?}"
     );
-    assert!(matches!(
-        result,
-        Err(sync::ScopedSyncError::UnknownReferenceRoundsExceeded)
-    ));
+
+    // The next interval chases again, its counts started afresh.
+    tokio::time::pause();
+    tokio::time::advance(sync::SCOPED_SYNC_ANTI_ENTROPY_INTERVAL).await;
+    let outcome = sync::process_inbound_ops_push(
+        &importer.app,
+        room_id,
+        owner_account,
+        Vec::new(),
+        Vec::new(),
+        &mut chase_budget,
+        |_| true,
+        |_| false,
+    )
+    .expect("the next interval's round stays pending, not an error");
+    assert!(!outcome.missing.is_empty());
+    assert_eq!(chase_budget.rounds_without_progress(), 1);
+    assert_eq!(chase_budget.total_rounds(), 1);
 }
 
 #[tokio::test]
@@ -1832,14 +1846,7 @@ async fn simultaneous_bursts_converge_under_flow_control_pressure() {
     let caught_up_on_own_access = tokio::time::timeout(
         Duration::from_secs(30),
         wait_for(|| {
-            let Ok(state) = authoring::fetch_state(
-                &member.app,
-                room_id,
-                &[
-                    authoring::space_scope(room_id),
-                    authoring::channel_scope(room_id, channel_id),
-                ],
-            ) else {
+            let Ok(state) = governance::state(&member.app, room_id) else {
                 return false;
             };
             state
@@ -2569,97 +2576,6 @@ async fn attachment_permit_refuses_after_message_deleted() {
     drop(send);
     drop(recv);
     let _ = owner_handle.stop().await;
-}
-
-/// ADR 0055 plan slice S42c's fix: a permit folds only its origin's channel,
-/// found by point reads, so a room whose channels together pass the
-/// reducer's operation ceiling still grants one, and a channel that passes
-/// it alone is refused as unprovable rather than failing the session.
-#[tokio::test(start_paused = true)]
-async fn attachment_permit_folds_only_the_origins_channel() {
-    let owner = TestAccount::create("s42c-permit-owner").await;
-    let member = TestAccount::create("s42c-permit-member").await;
-    let (room_id, channel_id) = setup_pending_channel(&owner, &member, 1_000);
-    let blobs_dir = tempfile::tempdir().unwrap();
-    let blobs = FilesystemBlobStore::load(blobs_dir.path()).await.unwrap();
-    let staging_dir = tempfile::tempdir().unwrap();
-    let sent = send_attachment_message(
-        &owner,
-        &blobs,
-        staging_dir.path(),
-        room_id,
-        channel_id,
-        "a file",
-        b"hello attachment",
-        1_100,
-    )
-    .await;
-    let origin_operation_id =
-        attachment_reference(&owner, room_id, channel_id, sent.operation_id).origin_operation_id;
-    let rooms = owner.app.scoped_rooms();
-    let busy = rooms
-        .create_channel(owner.device(), room_id, "busy", 1_200)
-        .expect("create a second channel");
-    rooms
-        .ensure_writer_lane(owner.device(), room_id, busy, 1_210)
-        .expect("open the owner's lane there");
-    for index in 0..8_u64 {
-        rooms
-            .send_text(owner.device(), room_id, busy, "busy", 1_220 + 10 * index)
-            .expect("send in the second channel");
-    }
-
-    let store = owner.app.store();
-    let unbounded = super::reduced_state_cache::ReducedStateCache::default();
-    let fold_size = |scopes: &[RoomScopeIdBody]| {
-        super::reduced_state_cache::reduce_scopes(&unbounded, store, room_id, scopes)
-            .expect("fold the scopes")
-            .operation_count()
-    };
-    let known = store
-        .room_scoped_known_scopes(room_id)
-        .expect("known scopes");
-    let content = authoring::channel_content_scopes(&known, room_id, channel_id);
-    let ceiling = fold_size(content.as_slice());
-    assert!(
-        fold_size(known.as_slice()) > ceiling,
-        "the room as a whole passes it"
-    );
-    let cache = owner.app.scoped_room_runtime.reduced_states();
-
-    cache.lower_operation_ceiling(ceiling);
-    let outcome = rooms
-        .resolve_scoped_attachment_permit(
-            room_id,
-            member.account_id(),
-            origin_operation_id,
-            Some(owner.device()),
-        )
-        .expect("resolve the permit");
-    assert!(
-        matches!(
-            outcome,
-            ScopedAttachmentPermitOutcome::Granted {
-                channel_id: Some(granted),
-                ..
-            } if granted == channel_id
-        ),
-        "{outcome:?}"
-    );
-
-    cache.lower_operation_ceiling(ceiling - 1);
-    let outcome = rooms
-        .resolve_scoped_attachment_permit(
-            room_id,
-            member.account_id(),
-            origin_operation_id,
-            Some(owner.device()),
-        )
-        .expect("a channel past the ceiling is refused, not failed");
-    assert_eq!(
-        outcome,
-        ScopedAttachmentPermitOutcome::Refused(RoomScopedAttachmentPermitRefusal::NOT_LIVE)
-    );
 }
 
 // ---------------------------------------------------------------------------

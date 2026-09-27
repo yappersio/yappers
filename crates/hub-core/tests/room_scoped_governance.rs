@@ -213,24 +213,24 @@ fn governance_header_matches_vector() {
     );
 }
 
+/// Since plan slice S46m the header is required: a record is its header
+/// then its action, with no option tag before either.
 #[test]
-fn governance_record_matches_vectors_with_and_without_header() {
-    let none = GovernanceRecord::without_header(action_space_archived());
-    assert!(none.header.is_none());
-    assert_eq!(encode_canonical_body(&none).unwrap(), vector("record.none"));
-    assert_eq!(
-        decode_canonical_body::<GovernanceRecord>(&vector("record.none")).unwrap(),
-        none
-    );
-
-    let some = GovernanceRecord {
-        header: Some(header_minimal()),
+fn governance_record_matches_its_vector_header_then_action() {
+    let record = GovernanceRecord {
+        header: header_minimal(),
         action: action_space_archived(),
     };
-    assert_eq!(encode_canonical_body(&some).unwrap(), vector("record.some"));
+    let mut expected = vector("header.minimal");
+    expected.extend(vector("action.space_archived"));
+    assert_eq!(vector("record.minimal"), expected);
     assert_eq!(
-        decode_canonical_body::<GovernanceRecord>(&vector("record.some")).unwrap(),
-        some
+        encode_canonical_body(&record).unwrap(),
+        vector("record.minimal")
+    );
+    assert_eq!(
+        decode_canonical_body::<GovernanceRecord>(&vector("record.minimal")).unwrap(),
+        record
     );
 }
 
@@ -373,30 +373,29 @@ fn subject_write_rejects_unsorted_supersedes() {
     ));
 }
 
+/// A genesis names no authority and an invite or role definition may write
+/// no subject (plan slice S46m): an empty header is shape-valid, and whether
+/// it fits its action is the evaluator's check.
 #[test]
-fn governance_header_rejects_empty_writes() {
+fn governance_header_with_no_writes_reads_or_authority_is_shape_valid() {
     let header = GovernanceHeader {
         writes: BoundedVec::new(vec![]).unwrap(),
         reads: BoundedVec::new(vec![]).unwrap(),
-        authority: BoundedVec::new(vec![RoomOperationId::from_bytes(fid(1))]).unwrap(),
-    };
-    assert!(matches!(
-        header.validate_shape(),
-        Err(RoomScopedGovernanceShapeError::EmptyWrites)
-    ));
-}
-
-#[test]
-fn governance_header_rejects_empty_authority() {
-    let header = GovernanceHeader {
-        writes: BoundedVec::new(vec![write_small()]).unwrap(),
-        reads: BoundedVec::new(vec![]).unwrap(),
         authority: BoundedVec::new(vec![]).unwrap(),
     };
-    assert!(matches!(
-        header.validate_shape(),
-        Err(RoomScopedGovernanceShapeError::EmptyAuthority)
-    ));
+    header.validate_shape().unwrap();
+    assert_eq!(encode_canonical_body(&header).unwrap(), vec![0, 0, 0]);
+    let record = GovernanceRecord {
+        header,
+        action: action_space_archived(),
+    };
+    let mut bytes = vec![0, 0, 0];
+    bytes.extend(vector("action.space_archived"));
+    assert_eq!(encode_canonical_body(&record).unwrap(), bytes);
+    assert_eq!(
+        decode_canonical_body::<GovernanceRecord>(&bytes).unwrap(),
+        record
+    );
 }
 
 #[test]

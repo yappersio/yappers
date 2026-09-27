@@ -771,6 +771,15 @@ export function blockContact(peerAccountId: string): Promise<AppSnapshot> {
   return invoke<AppSnapshot>("block_contact", { peerAccountId });
 }
 
+/**
+ * Lifts the local account's block of a contact (plan slice S40b). No friendship comes back: the
+ * contact is gone, and either side may send a new request. Refused with `contact_not_blocked` when
+ * the contact is not blocked.
+ */
+export function unblockContact(peerAccountId: string): Promise<AppSnapshot> {
+  return invoke<AppSnapshot>("unblock_contact", { peerAccountId });
+}
+
 export function commandErrorCode(error: unknown): string {
   if (typeof error === "object" && error !== null && "code" in error) {
     return String((error as BackendCommandError).code);

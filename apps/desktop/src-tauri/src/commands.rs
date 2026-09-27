@@ -108,6 +108,7 @@ impl From<DesktopStateError> for CommandError {
             DesktopStateError::DeviceRevoke => "device_revoke_failed",
             DesktopStateError::DeviceUnlock => "device_unlock_failed",
             DesktopStateError::FriendDecision => "friend_decision_failed",
+            DesktopStateError::ContactNotBlocked => "contact_not_blocked",
             DesktopStateError::ProfileTextTooLong => "profile_text_too_long",
             DesktopStateError::ProfileUpdate => "profile_update_failed",
             DesktopStateError::ProfileRefreshPending => "profile_refresh_pending",
@@ -822,6 +823,26 @@ pub async fn block_contact(
     state: State<'_, DesktopState>,
 ) -> Result<AppSnapshot, CommandError> {
     let result = state.block_contact(peer_account_id).await;
+    match result {
+        Ok(snapshot) => {
+            emit_revision(&app, snapshot.revision());
+            Ok(snapshot)
+        }
+        Err(error) => {
+            emit_revision(&app, state.revision());
+            Err(error.into())
+        }
+    }
+}
+
+/// Plan slice S40b: lifts the local account's block of a contact.
+#[tauri::command]
+pub async fn unblock_contact(
+    peer_account_id: String,
+    app: AppHandle,
+    state: State<'_, DesktopState>,
+) -> Result<AppSnapshot, CommandError> {
+    let result = state.unblock_contact(peer_account_id).await;
     match result {
         Ok(snapshot) => {
             emit_revision(&app, snapshot.revision());

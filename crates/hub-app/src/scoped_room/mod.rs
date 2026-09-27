@@ -3,8 +3,8 @@
 //! and accept a target, open a device's writer lane, send text and admit
 //! already-signed scoped operations from another store without a network
 //! session. Every authoring method here signs and admits exactly one new
-//! operation locally (through `require_admit` -- or for writer-lane content
-//! `index::require_content` -- and one
+//! operation locally (through `governance::sign` -- or for writer-lane
+//! content `index::require_content` -- and one
 //! `hub_store::Store::commit_room_scoped_authored_admission` call, which
 //! also queues it for Space mailbox upload); already-signed,
 //! externally sourced operations go through
@@ -17,9 +17,10 @@
 //!
 //! `authoring` holds the pure and store-read helpers every method below is
 //! built from (scope/proof construction, per-scope author-chain and
-//! causal-parent derivation, channel-membership enumeration, and the state
-//! fold `fetch_state`, served by `reduced_state_cache`); `registry` holds
-//! the process-local registered authorities, the authority cache
+//! causal-parent derivation and channel-membership enumeration);
+//! `governance` holds each room's governance, which every governance read
+//! and every governance record this device signs goes through; `registry`
+//! holds the process-local registered authorities, the authority cache
 //! (`authority_cache`, ADR 0055 plan slice P3) and the bounded pending
 //! buffer `admit_batch` retries against; `admission` holds the S10 inbound
 //! admission pipeline itself; `index` the content index every writer-lane
@@ -53,6 +54,11 @@ mod authority_cache_tests;
 // hand with `--ignored --exact`, one test at a time.
 #[cfg(test)]
 mod b1_measurement_tests;
+// Plan slice S40: the local account's blocks, as sessions, messages, voice,
+// presence and typing read them.
+mod blocks;
+#[cfg(test)]
+mod blocks_tests;
 // ADR 0055 plan slice S34d: private channels, grants to a member, a role or
 // everyone, revokes, read-only channels and joins without channel grants.
 #[cfg(test)]
@@ -79,6 +85,10 @@ mod delivery;
 mod denial;
 #[cfg(test)]
 mod denial_tests;
+// ADR 0055 plan slice S46f: this device's decrypt worker -- which reactions
+// count and which attachments each message references, derived once from
+// what it decrypts and kept beside the content index.
+mod derived;
 #[cfg(test)]
 mod end_to_end_tests;
 // ADR 0055 plan slice S17b: the issuing device's dialable address a scoped
@@ -89,11 +99,19 @@ mod endpoint_hint;
 mod epoch_rotation;
 #[cfg(test)]
 mod epoch_rotation_tests;
+#[cfg(test)]
+mod g2_scale_tests;
 // ADR 0055 plan slices M11c and M11d, owner decision 36: live fan-out by
 // PlumTree over the room's sessions, the only live fan-out since M11d.
 mod gossip;
 #[cfg(test)]
 mod gossip_tests;
+// ADR 0055 plan slice S46m: each room's governance through the subject-model
+// evaluator -- admission's stage 2, authoring's headers and every
+// governance read.
+mod governance;
+#[cfg(test)]
+mod governance_tests;
 // ADR 0055 plan slice S35: the Space's history policy for new members.
 mod history;
 #[cfg(test)]
@@ -145,12 +163,20 @@ mod metrics;
 // ADR 0055 plan slice S36a: the local account's standing to kick, ban, unban
 // and leave, for the desktop's member list.
 mod moderation;
+// ADR 0055 plan slice S46g (O3): the channel objects this device holds
+// publications without, by entitlement or loss, and whose objects a peer
+// may be sent.
+mod objects;
 // ADR 0055 plan slice S42c, owner decision 76: pinning, unpinning and listing
 // a channel's pinned messages.
 mod pins;
 mod projection;
 #[cfg(test)]
 mod projection_tests;
+// ADR 0055 plan slice S46g: topic pulls, `WantOps` per lane chain and the
+// channel objects a reader holds publications without.
+#[cfg(test)]
+mod pull_tests;
 // ADR 0055 plan slice S42c, owner decisions 73 to 75: reacting to a message,
 // its reactors, and the reaction chips and pinned flag every message read
 // carries.
@@ -170,12 +196,17 @@ mod read_marker;
 // `hub_net::scoped_link::MemoryNetwork` -- see that file's own module doc.
 #[cfg(test)]
 mod real_iroh_tests;
-// ADR 0055 plan slice S28b: the reduced-state cache `authoring::fetch_state`
-// folds through, held by `registry::ScopedRoomRuntime`.
+// ADR 0055 plan slice S28b: the reduced-state cache today's fold goes
+// through, held by `registry::ScopedRoomRuntime`; since plan slice S46m only
+// tests fold, as the oracle.
+#[cfg(test)]
 mod reduced_state_cache;
 // `pub(crate)`: `HubApp` (crate root) names `registry::ScopedRoomRuntime`
 // directly in its own struct definition; see that type's own doc comment.
 pub(crate) mod registry;
+// SYNC-ROBUST SR-A1: single-flight range repair of what live delivery left
+// out, and one topic pull at a time across a room's sessions.
+mod repair;
 // ADR 0055 plan slice S33b, owner decision 30: defining, assigning and
 // removing roles, and appointing and removing system Admins.
 mod roles;
@@ -252,6 +283,10 @@ mod voice_links_tests;
 mod voice_presence;
 #[cfg(test)]
 mod voice_presence_tests;
+// SYNC-ROBUST (SR-A2): a session's writer queue -- bounded classes with
+// declared overflow actions, none of which closes the session -- and the
+// task that owns its send stream.
+mod writer;
 
 pub use attachment_authoring::{
     SCOPED_ATTACHMENT_MAX_FILE_BYTES, ScopedOutgoingAttachment, ScopedStagedAttachments,
@@ -370,6 +405,7 @@ use hub_core::{
         RoomTargetInviteCancellationAction, default_room_target_invite_expiry,
         derive_room_scoped_room_id,
     },
+    room_scoped_governance::GovernanceRecord,
     room_scoped_operation::{
         RoomScopedOperationIdBody, RoomScopedOperationUnsigned, SignedRoomScopedOperation,
         derive_room_scoped_operation_id,
@@ -383,8 +419,8 @@ use hub_core::{
 };
 use hub_crypto::{ChannelEpochKey, DeviceKeyBundle, EntropySource, OsEntropy};
 use hub_room::{
-    AcceptedRoomAccountAuthority, ContentNeed, LaneChainId, ScopedAuthorization,
-    ScopedRejectReason, StatementReading,
+    AcceptedRoomAccountAuthority, ContentNeed, GovernanceInput, GovernanceState, LaneChainId,
+    ScopedAuthorization, ScopedRejectReason, StatementReading,
 };
 use hub_store::{RoomScopedAdmissionBatch, RoomScopedAdmissionObject};
 
@@ -528,7 +564,7 @@ pub enum ScopedRoomError {
         grant_operation_id: RoomOperationId,
     },
     /// ADR 0055 plan slice S7a: the local account is not (or is no longer)
-    /// a member of this Space, per [`hub_room::ScopedSpaceState::is_member`].
+    /// a member of this Space, per [`hub_room::GovernanceState::is_member`].
     /// Used by [`ScopedRoomUseCases::space_members`], the same typed-refusal
     /// shape [`Self::NoChannelAccess`] already gives a channel-level query
     /// with no standing to ask. Since ADR 0055 plan slice S31b also every
@@ -544,7 +580,7 @@ pub enum ScopedRoomError {
         account_id: AccountId,
     },
     /// ADR 0055 plan slice S31b, owner decision 28: an effective ban holds
-    /// `account_id` (`hub_room::ScopedSpaceState::is_banned`) -- refused,
+    /// `account_id` (`hub_room::GovernanceState::is_banned`) -- refused,
     /// before anything is signed, for an invite naming it, its own
     /// acceptance, a join request it makes, and a second ban of it. Only an
     /// unban observing every such ban ([`ScopedRoomUseCases::unban_member`])
@@ -607,7 +643,7 @@ pub enum ScopedRoomError {
     /// Plan slice V4: [`ScopedRoomUseCases::join_voice`]'s refusal, before
     /// anything is signed, when `account_id` has no voice standing in
     /// `channel_id` (ADR 0055 owner decision 43,
-    /// [`hub_room::ScopedSpaceState::voice_standing`]): the channel is no
+    /// [`hub_room::GovernanceState::voice_standing`]): the channel is no
     /// voice channel this device knows, the account does not read it, or it
     /// lacks `join_voice`.
     #[error("room {room_id:?} account {account_id:?} may not join voice channel {channel_id:?}")]
@@ -648,7 +684,7 @@ pub enum ScopedRoomError {
     /// ADR 0055 plan slice S19: [`ScopedRoomUseCases::cancel_invite`]'s own
     /// typed refusal for an `invite_operation_id` this device's local Space
     /// state does not know as an invite at all
-    /// ([`hub_room::ScopedSpaceState::invite`] returns `None`) -- caught
+    /// ([`hub_room::GovernanceState::invite`] returns `None`) -- caught
     /// from local state alone, before anything is authored or signed.
     /// Deliberately distinct from [`Self::Pending`]: the S3 reducer's own
     /// `authorize_target_invite_cancelled` answers `Pending` for an
@@ -804,10 +840,8 @@ pub enum ScopedRoomError {
     /// fold may hold (`hub_room::MAX_SCOPED_SPACE_OPERATIONS`), refused
     /// before anything is committed, so this device never writes the
     /// operation past the ceiling that would make the channel unreadable to
-    /// everyone. [`ScopedRoomUseCases::set_reaction`] refuses already once
-    /// the fold holds more than four fifths of it: every reaction stays in
-    /// the channel's history for good, so reactions stop well before
-    /// messages and edits do.
+    /// everyone. Writer-lane content counts for nothing here since ADR 0055
+    /// plan slice S46d, so only the channel's governance can fill it.
     #[error("room {room_id:?} channel {channel_id:?} history is full")]
     ChannelHistoryFull {
         room_id: RoomId,
@@ -855,11 +889,6 @@ pub enum ScopedRoomError {
     /// (`hub_core::channel_reaction::validate_reaction_emoji`).
     #[error(transparent)]
     Reaction(#[from] hub_core::channel_reaction::ChannelReactionError),
-    /// ADR 0055 plan slice S42c: a fault reading or writing this device's
-    /// decrypted reaction cache
-    /// ([`hub_store::Store::room_scoped_reactions`]).
-    #[error(transparent)]
-    ReactionCache(#[from] hub_store::RoomScopedReactionCacheError),
     /// ADR 0055 plan slice S23b2:
     /// [`attachment_export::ScopedRoomUseCases::export_scoped_attachment`]'s
     /// own typed refusal for an `origin_operation_id` this device's local
@@ -918,6 +947,11 @@ pub enum ScopedRoomError {
     Signature(#[from] hub_room::ScopedSupportSignatureError),
     #[error(transparent)]
     ScopedSpace(#[from] hub_room::ScopedSpaceError),
+    /// ADR 0055 plan slice S46m: the room's governance has no header to
+    /// give a record this device is about to sign -- it names a record this
+    /// device does not hold, or its subjects do not derive.
+    #[error(transparent)]
+    GovernanceDraft(#[from] hub_room::GovernanceDraftError),
     #[error(transparent)]
     Crypto(#[from] hub_crypto::CryptoError),
     #[error(transparent)]
@@ -1037,7 +1071,7 @@ impl ScopedRoomUseCases {
     /// entropy-drawn nonce so no other account can claim the derived room
     /// id (G1/owner decision 13). Default member permissions are view plus
     /// send (G5); the owner itself holds every assignable bit
-    /// (`ScopedSpaceState::permission_of`), not a mask stored here.
+    /// (`GovernanceState::permission_of`), not a mask stored here.
     pub fn create_space(
         &self,
         device: &DeviceKeyBundle,
@@ -1067,7 +1101,6 @@ impl ScopedRoomUseCases {
         let _guard = owner.lock().unwrap_or_else(PoisonError::into_inner);
 
         let local_authority = self.local_account_authority(room_id)?;
-        let manifest_id = local_authority.current_manifest().manifest_id;
 
         let action = RoomSpaceCreatedAction {
             version: WireVersion::new(),
@@ -1077,32 +1110,19 @@ impl ScopedRoomUseCases {
             default_member_permissions: authoring::DEFAULT_MEMBER_PERMISSIONS,
         };
         let control = RoomScopedControlAction::space_created(&action)?;
+        // The Space's first record: an empty store gives it `author_seq` 1
+        // and no parents.
         let scope = authoring::space_scope(room_id);
-        let authority = authoring::space_authority(room_id)?;
-        let id_body = RoomScopedOperationIdBody {
-            version: WireVersion::new(),
+        let signed = governance::sign(
+            &self.app,
+            device,
             scope,
-            author_account_id: account_id,
-            author_device_id: device.device_id(),
-            author_device_generation: device.generation(),
-            author_manifest_id: manifest_id,
-            author_seq: 1,
-            previous_operation_id: None,
-            causal_parents: BoundedVec::new(Vec::new())?,
-            authority,
-            created_at_ms: now_ms,
-            operation_kind: RoomOperationKind::GOVERNANCE,
-            operation_body: BoundedBytes::new(encode_canonical_body(&control)?)?,
-        };
-        let operation_id = derive_room_scoped_operation_id(&id_body)?;
-        let signed = device.sign_room_scoped_operation(RoomScopedOperationUnsigned {
-            version: WireVersion::new(),
-            operation_id,
-            id_body,
-        })?;
-
-        let state = authoring::fetch_state(&self.app, room_id, &[scope])?;
-        require_admit(&state, &signed)?;
+            &local_authority,
+            &control,
+            &[],
+            now_ms,
+        )?;
+        let operation_id = signed.unsigned.operation_id;
 
         let mut authorities = BTreeMap::new();
         authorities.insert((room_id, account_id), local_authority);
@@ -1214,7 +1234,7 @@ impl ScopedRoomUseCases {
     /// 43): exactly [`Self::create_channel_with_access`]'s batch, open or
     /// private by the same rule, for a channel whose type is voice for good.
     /// Its readers take part in it by their voice standing
-    /// ([`hub_room::ScopedSpaceState::voice_standing`], see
+    /// ([`hub_room::GovernanceState::voice_standing`], see
     /// [`Self::join_voice`]), and it carries no messages, edits, attachments
     /// or tombstones, which the content use cases refuse before signing
     /// ([`ScopedRoomError::Rejected`] with `VoiceChannelContent`).
@@ -1252,11 +1272,8 @@ impl ScopedRoomUseCases {
 
         let local_authority = self.local_account_authority(room_id)?;
         let account_id = local_authority.account_id();
-        let manifest_id = local_authority.current_manifest().manifest_id;
-        let store = self.app.store();
 
-        let space = authoring::space_scope(room_id);
-        let space_state = authoring::fetch_state(&self.app, room_id, &[space])?;
+        let space_state = governance::state(&self.app, room_id)?;
         authoring::require_space_member(&space_state, room_id, account_id)?;
         channel_settings::require_live_space(&space_state)?;
         let manages_channels = space_state
@@ -1311,41 +1328,26 @@ impl ScopedRoomUseCases {
             name: RoomChannelName::new(name.to_string())?,
         };
         let control = RoomScopedControlAction::channel_created(&action)?;
+        // The channel's founding operation, the first record of its scope,
+        // carries no channel proof yet (`governance::sign`).
         let channel = authoring::channel_scope(room_id, channel_id);
-        // The channel's founding operation carries no channel proof yet
-        // (`decode_room_scoped_control_action` rejects one), so it reuses
-        // the same authority shape as a Space-governance action.
-        let authority = authoring::space_authority(room_id)?;
-        let id_body = RoomScopedOperationIdBody {
-            version: WireVersion::new(),
-            scope: channel,
-            author_account_id: account_id,
-            author_device_id: device.device_id(),
-            author_device_generation: device.generation(),
-            author_manifest_id: manifest_id,
-            author_seq: 1,
-            previous_operation_id: None,
-            causal_parents: BoundedVec::new(Vec::new())?,
-            authority,
-            created_at_ms: now_ms,
-            operation_kind: RoomOperationKind::GOVERNANCE,
-            operation_body: BoundedBytes::new(encode_canonical_body(&control)?)?,
-        };
-        let operation_id = derive_room_scoped_operation_id(&id_body)?;
-        let creation = device.sign_room_scoped_operation(RoomScopedOperationUnsigned {
-            version: WireVersion::new(),
-            operation_id,
-            id_body,
-        })?;
-        require_admit(&space_state, &creation)?;
+        let creation = governance::sign(
+            &self.app,
+            device,
+            channel,
+            &local_authority,
+            &control,
+            &[],
+            now_ms,
+        )?;
 
         // Each grant follows the one before it in this device's chain, the
         // creator's own first, right after the creation.
         let mut batch = vec![creation];
         for (grantee, mode) in grants {
             let control = access_granted_control(grantee, mode, history)?;
-            let grant = denial::sign_next_governance(
-                store,
+            let grant = governance::sign(
+                &self.app,
                 device,
                 channel,
                 &local_authority,
@@ -1353,11 +1355,9 @@ impl ScopedRoomUseCases {
                 &batch,
                 now_ms,
             )?;
-            let state = authoring::fetch_state_with(&self.app, room_id, &[space, channel], &batch)?;
-            require_admit(&state, &grant)?;
             batch.push(grant);
         }
-        let state = authoring::fetch_state_with(&self.app, room_id, &[space, channel], &batch)?;
+        let state = governance::state(&self.app, room_id)?;
         let epoch = self.author_channel_epoch(
             device,
             &local_authority,
@@ -1392,7 +1392,7 @@ impl ScopedRoomUseCases {
     }
 
     /// [`Self::grant_channel_access_with_history`] reading under the Space's
-    /// history policy ([`hub_room::ScopedSpaceState::history_policy`]).
+    /// history policy ([`hub_room::GovernanceState::history_policy`]).
     pub fn grant_channel_access(
         &self,
         device: &DeviceKeyBundle,
@@ -1463,12 +1463,9 @@ impl ScopedRoomUseCases {
 
         let local_authority = self.local_account_authority(room_id)?;
         let account_id = local_authority.account_id();
-        let manifest_id = local_authority.current_manifest().manifest_id;
-        let store = self.app.store();
 
-        let space = authoring::space_scope(room_id);
         let channel = authoring::channel_scope(room_id, channel_id);
-        let state = authoring::fetch_state(&self.app, room_id, &[space, channel])?;
+        let state = governance::state(&self.app, room_id)?;
         authoring::require_space_member(&state, room_id, account_id)?;
         require_grantee(&state, room_id, grantee)?;
         require_channel_manager(
@@ -1490,8 +1487,8 @@ impl ScopedRoomUseCases {
 
         let history = history.unwrap_or_else(|| state.history_policy());
         let control = access_granted_control(grantee, mode, history)?;
-        let signed = denial::sign_next_governance(
-            store,
+        let signed = governance::sign(
+            &self.app,
             device,
             channel,
             &local_authority,
@@ -1500,14 +1497,8 @@ impl ScopedRoomUseCases {
             now_ms,
         )?;
         let operation_id = signed.unsigned.operation_id;
-        require_admit(&state, &signed)?;
 
-        let granted = authoring::fetch_state_with(
-            &self.app,
-            room_id,
-            &[space, channel],
-            std::slice::from_ref(&signed),
-        )?;
+        let granted = governance::state(&self.app, room_id)?;
         // ADR 0055 plan slice S35: a reader the grant gives the whole history
         // is sealed every retained epoch it lacks, the current one included,
         // and any other reader without a key of the current epoch that one.
@@ -1525,10 +1516,8 @@ impl ScopedRoomUseCases {
         let sealed_operations = authoring::author_channel_key_epoch_sealed_operations(
             &self.app,
             device,
-            room_id,
-            channel_id,
-            account_id,
-            manifest_id,
+            &local_authority,
+            channel,
             std::slice::from_ref(&signed),
             epoch_grants,
             now_ms,
@@ -1604,9 +1593,8 @@ impl ScopedRoomUseCases {
         let local_authority = self.local_account_authority(room_id)?;
         let account_id = local_authority.account_id();
 
-        let space = authoring::space_scope(room_id);
         let channel = authoring::channel_scope(room_id, channel_id);
-        let state = authoring::fetch_state(&self.app, room_id, &[space, channel])?;
+        let state = governance::state(&self.app, room_id)?;
         authoring::require_space_member(&state, room_id, account_id)?;
         require_channel_manager(
             &state,
@@ -1631,8 +1619,8 @@ impl ScopedRoomUseCases {
             grant_operation_id,
         };
         let control = RoomScopedControlAction::channel_access_revoked(&action)?;
-        let revocation = denial::sign_next_governance(
-            self.app.store(),
+        let revocation = governance::sign(
+            &self.app,
             device,
             channel,
             &local_authority,
@@ -1641,14 +1629,8 @@ impl ScopedRoomUseCases {
             now_ms,
         )?;
         let operation_id = revocation.unsigned.operation_id;
-        require_admit(&state, &revocation)?;
 
-        let revoked = authoring::fetch_state_with(
-            &self.app,
-            room_id,
-            &[space, channel],
-            std::slice::from_ref(&revocation),
-        )?;
+        let revoked = governance::state(&self.app, room_id)?;
         let rotate = revoked.channel_access(account_id, channel_id).is_some();
         // ADR 0055 plan slice S18: a revocation changes who reads this
         // channel -- the channel list (`Space`) and this channel's own scope,
@@ -1675,7 +1657,7 @@ impl ScopedRoomUseCases {
     /// of `joiner_account_id`, a member just admitted, under its membership
     /// incarnation, every open channel's keys this device reads that the
     /// joiner's history there gives it
-    /// ([`hub_room::ScopedSpaceState::channel_history`]): every retained
+    /// ([`hub_room::GovernanceState::channel_history`]): every retained
     /// epoch it lacks for the whole history ([`Self::seal_retained_epochs`]),
     /// the current epoch alone for history from its join on. An open
     /// channel's grant to everyone already gives the joiner access, so no
@@ -1700,12 +1682,10 @@ impl ScopedRoomUseCases {
 
         let local_authority = self.local_account_authority(room_id)?;
         let account_id = local_authority.account_id();
-        let manifest_id = local_authority.current_manifest().manifest_id;
-        let space = authoring::space_scope(room_id);
-        let mut operations = Vec::new();
+        // What one channel's seals change touches no other channel.
+        let state = governance::state(&self.app, room_id)?;
+        let mut operations: Vec<SignedRoomScopedOperation> = Vec::new();
         for channel_id in projection::known_channel_ids(self.app.store(), room_id)? {
-            let channel = authoring::channel_scope(room_id, channel_id);
-            let state = authoring::fetch_state(&self.app, room_id, &[space, channel])?;
             let readable = state.channel_access(account_id, channel_id).is_some();
             let deleted = state.is_archived() || state.is_channel_archived(channel_id);
             if state.is_private(channel_id) || !readable || deleted {
@@ -1723,17 +1703,17 @@ impl ScopedRoomUseCases {
             } else {
                 continue;
             };
-            operations.extend(authoring::author_channel_key_epoch_sealed_operations(
+            let channel = authoring::channel_scope(room_id, channel_id);
+            let sealed = authoring::author_channel_key_epoch_sealed_operations(
                 &self.app,
                 device,
-                room_id,
-                channel_id,
-                account_id,
-                manifest_id,
-                &[],
+                &local_authority,
+                channel,
+                &operations,
                 grants,
                 now_ms,
-            )?);
+            )?;
+            operations.extend(sealed);
         }
 
         let mut authorities = BTreeMap::new();
@@ -1762,7 +1742,7 @@ impl ScopedRoomUseCases {
     /// room after it (see that variant's own doc). Fails with
     /// `ScopedRejectReason::CategoryCreatePermissionDenied` (surfaced as
     /// [`ScopedRoomError::Rejected`]) if the caller's account does not hold
-    /// `manage_channels` in the folded Space state.
+    /// `manage_channels` in the room's governance.
     pub fn create_category(
         &self,
         device: &DeviceKeyBundle,
@@ -1775,20 +1755,10 @@ impl ScopedRoomUseCases {
 
         let local_authority = self.local_account_authority(room_id)?;
         let account_id = local_authority.account_id();
-        let manifest_id = local_authority.current_manifest().manifest_id;
-        let store = self.app.store();
 
         let space = authoring::space_scope(room_id);
-        let state = authoring::fetch_state(&self.app, room_id, &[space])?;
+        let state = governance::state(&self.app, room_id)?;
         authoring::require_space_member(&state, room_id, account_id)?;
-        let (author_seq, previous) = authoring::next_author_step(
-            store,
-            space,
-            account_id,
-            device.device_id(),
-            device.generation(),
-        )?;
-        let causal_parents = authoring::causal_parents_excluding(store, space, previous)?;
         let order_key = authoring::next_category_order_key(&state, room_id)?;
 
         let mut entropy = OsEntropy;
@@ -1809,29 +1779,15 @@ impl ScopedRoomUseCases {
             order_key,
         };
         let control = RoomScopedControlAction::category_created(&action)?;
-        let authority = authoring::space_authority(room_id)?;
-        let id_body = RoomScopedOperationIdBody {
-            version: WireVersion::new(),
-            scope: space,
-            author_account_id: account_id,
-            author_device_id: device.device_id(),
-            author_device_generation: device.generation(),
-            author_manifest_id: manifest_id,
-            author_seq,
-            previous_operation_id: previous,
-            causal_parents,
-            authority,
-            created_at_ms: now_ms,
-            operation_kind: RoomOperationKind::GOVERNANCE,
-            operation_body: BoundedBytes::new(encode_canonical_body(&control)?)?,
-        };
-        let operation_id = derive_room_scoped_operation_id(&id_body)?;
-        let signed = device.sign_room_scoped_operation(RoomScopedOperationUnsigned {
-            version: WireVersion::new(),
-            operation_id,
-            id_body,
-        })?;
-        require_admit(&state, &signed)?;
+        let signed = governance::sign(
+            &self.app,
+            device,
+            space,
+            &local_authority,
+            &control,
+            &[],
+            now_ms,
+        )?;
 
         let mut authorities = BTreeMap::new();
         authorities.insert((room_id, account_id), local_authority);
@@ -1862,7 +1818,7 @@ impl ScopedRoomUseCases {
     /// notion of "neighbour" at all). The S3 reducer already has an exact,
     /// permanent, named verdict for an unknown category
     /// (`ScopedRejectReason::UnknownCategory`), so this defers to
-    /// [`require_admit`] rather than second-guessing it. Renaming an
+    /// `governance::sign` rather than second-guessing it. Renaming an
     /// already-archived category is *not* itself
     /// rejected (archival and rename are independent per
     /// `hub_room`'s own reducer); it simply changes a name nothing
@@ -1886,21 +1842,10 @@ impl ScopedRoomUseCases {
 
         let local_authority = self.local_account_authority(room_id)?;
         let account_id = local_authority.account_id();
-        let manifest_id = local_authority.current_manifest().manifest_id;
-        let store = self.app.store();
 
         let space = authoring::space_scope(room_id);
-        let state = authoring::fetch_state(&self.app, room_id, &[space])?;
+        let state = governance::state(&self.app, room_id)?;
         authoring::require_space_member(&state, room_id, account_id)?;
-        let (author_seq, previous) = authoring::next_author_step(
-            store,
-            space,
-            account_id,
-            device.device_id(),
-            device.generation(),
-        )?;
-        let causal_parents = authoring::causal_parents_excluding(store, space, previous)?;
-
         let action = RoomCategoryUpdatedAction {
             version: WireVersion::new(),
             category_id,
@@ -1908,29 +1853,16 @@ impl ScopedRoomUseCases {
             order_key: None,
         };
         let control = RoomScopedControlAction::category_updated(&action)?;
-        let authority = authoring::space_authority(room_id)?;
-        let id_body = RoomScopedOperationIdBody {
-            version: WireVersion::new(),
-            scope: space,
-            author_account_id: account_id,
-            author_device_id: device.device_id(),
-            author_device_generation: device.generation(),
-            author_manifest_id: manifest_id,
-            author_seq,
-            previous_operation_id: previous,
-            causal_parents,
-            authority,
-            created_at_ms: now_ms,
-            operation_kind: RoomOperationKind::GOVERNANCE,
-            operation_body: BoundedBytes::new(encode_canonical_body(&control)?)?,
-        };
-        let operation_id = derive_room_scoped_operation_id(&id_body)?;
-        let signed = device.sign_room_scoped_operation(RoomScopedOperationUnsigned {
-            version: WireVersion::new(),
-            operation_id,
-            id_body,
-        })?;
-        require_admit(&state, &signed)?;
+        let signed = governance::sign(
+            &self.app,
+            device,
+            space,
+            &local_authority,
+            &control,
+            &[],
+            now_ms,
+        )?;
+        let operation_id = signed.unsigned.operation_id;
 
         let mut authorities = BTreeMap::new();
         authorities.insert((room_id, account_id), local_authority);
@@ -1961,7 +1893,7 @@ impl ScopedRoomUseCases {
     /// [`Self::rename_category`]'s own doc explains: the S3 reducer already
     /// answers an unknown or already-archived category with an exact,
     /// permanent `Reject` (`ScopedRejectReason::UnknownCategory`/
-    /// `CategoryAlreadyArchived`), so [`require_admit`] surfaces it rather
+    /// `CategoryAlreadyArchived`), so `governance::sign` surfaces it rather
     /// than this method guessing first. Fails with
     /// `ScopedRejectReason::CategoryArchivePermissionDenied` (surfaced as
     /// [`ScopedRoomError::Rejected`]) if the caller's account does not hold
@@ -1978,49 +1910,25 @@ impl ScopedRoomUseCases {
 
         let local_authority = self.local_account_authority(room_id)?;
         let account_id = local_authority.account_id();
-        let manifest_id = local_authority.current_manifest().manifest_id;
-        let store = self.app.store();
 
         let space = authoring::space_scope(room_id);
-        let state = authoring::fetch_state(&self.app, room_id, &[space])?;
+        let state = governance::state(&self.app, room_id)?;
         authoring::require_space_member(&state, room_id, account_id)?;
-        let (author_seq, previous) = authoring::next_author_step(
-            store,
-            space,
-            account_id,
-            device.device_id(),
-            device.generation(),
-        )?;
-        let causal_parents = authoring::causal_parents_excluding(store, space, previous)?;
-
         let action = RoomCategoryArchivedAction {
             version: WireVersion::new(),
             category_id,
         };
         let control = RoomScopedControlAction::category_archived(&action)?;
-        let authority = authoring::space_authority(room_id)?;
-        let id_body = RoomScopedOperationIdBody {
-            version: WireVersion::new(),
-            scope: space,
-            author_account_id: account_id,
-            author_device_id: device.device_id(),
-            author_device_generation: device.generation(),
-            author_manifest_id: manifest_id,
-            author_seq,
-            previous_operation_id: previous,
-            causal_parents,
-            authority,
-            created_at_ms: now_ms,
-            operation_kind: RoomOperationKind::GOVERNANCE,
-            operation_body: BoundedBytes::new(encode_canonical_body(&control)?)?,
-        };
-        let operation_id = derive_room_scoped_operation_id(&id_body)?;
-        let signed = device.sign_room_scoped_operation(RoomScopedOperationUnsigned {
-            version: WireVersion::new(),
-            operation_id,
-            id_body,
-        })?;
-        require_admit(&state, &signed)?;
+        let signed = governance::sign(
+            &self.app,
+            device,
+            space,
+            &local_authority,
+            &control,
+            &[],
+            now_ms,
+        )?;
+        let operation_id = signed.unsigned.operation_id;
 
         let mut authorities = BTreeMap::new();
         authorities.insert((room_id, account_id), local_authority);
@@ -2049,9 +1957,9 @@ impl ScopedRoomUseCases {
     /// [`hub_core::fractional_index::OrderKey`] -- a UI knows "put this
     /// channel after #general", never a byte string. The fresh key is
     /// generated from the neighbours' own *current* keys
-    /// ([`authoring::resolve_move_order_key`]), read fresh from this call's
-    /// own folded state immediately before signing -- never stale, and
-    /// never supplied by the caller.
+    /// ([`authoring::resolve_move_order_key`]), read fresh from the room's
+    /// governance immediately before signing -- never stale, and never
+    /// supplied by the caller.
     ///
     /// **Neighbour resolution failures** (checked locally, before anything
     /// is authored or signed -- neither is a concept the S3 reducer itself
@@ -2079,7 +1987,7 @@ impl ScopedRoomUseCases {
     ///
     /// **Permission.** Fails with
     /// `ScopedRejectReason::ChannelPlacementPermissionDenied` (surfaced as
-    /// [`ScopedRoomError::Rejected`], through [`require_admit`], exactly
+    /// [`ScopedRoomError::Rejected`], through `governance::sign`, exactly
     /// like every other permission failure in this module) if the caller's
     /// account does not hold `manage_channels`. A `channel_id` this
     /// reduction does not know as an existing channel at all is likewise
@@ -2099,30 +2007,11 @@ impl ScopedRoomUseCases {
 
         let local_authority = self.local_account_authority(room_id)?;
         let account_id = local_authority.account_id();
-        let manifest_id = local_authority.current_manifest().manifest_id;
-        let store = self.app.store();
 
-        let space = authoring::space_scope(room_id);
         let channel = authoring::channel_scope(room_id, channel_id);
-        let mut scopes = vec![space, channel];
-        for neighbor_channel_id in [neighbors.after, neighbors.before].into_iter().flatten() {
-            let neighbor_scope = authoring::channel_scope(room_id, neighbor_channel_id);
-            if !scopes.contains(&neighbor_scope) {
-                scopes.push(neighbor_scope);
-            }
-        }
-        let state = authoring::fetch_state(&self.app, room_id, &scopes)?;
+        let state = governance::state(&self.app, room_id)?;
         authoring::require_space_member(&state, room_id, account_id)?;
         let order_key = authoring::resolve_move_order_key(&state, room_id, category_id, neighbors)?;
-
-        let (author_seq, previous) = authoring::next_author_step(
-            store,
-            channel,
-            account_id,
-            device.device_id(),
-            device.generation(),
-        )?;
-        let causal_parents = authoring::causal_parents_excluding(store, channel, previous)?;
 
         let action = RoomChannelPlacementSetAction {
             version: WireVersion::new(),
@@ -2130,29 +2019,16 @@ impl ScopedRoomUseCases {
             order_key,
         };
         let control = RoomScopedControlAction::channel_placement_set(&action)?;
-        let authority = authoring::channel_grant_authority(room_id, channel_id)?;
-        let id_body = RoomScopedOperationIdBody {
-            version: WireVersion::new(),
-            scope: channel,
-            author_account_id: account_id,
-            author_device_id: device.device_id(),
-            author_device_generation: device.generation(),
-            author_manifest_id: manifest_id,
-            author_seq,
-            previous_operation_id: previous,
-            causal_parents,
-            authority,
-            created_at_ms: now_ms,
-            operation_kind: RoomOperationKind::GOVERNANCE,
-            operation_body: BoundedBytes::new(encode_canonical_body(&control)?)?,
-        };
-        let operation_id = derive_room_scoped_operation_id(&id_body)?;
-        let signed = device.sign_room_scoped_operation(RoomScopedOperationUnsigned {
-            version: WireVersion::new(),
-            operation_id,
-            id_body,
-        })?;
-        require_admit(&state, &signed)?;
+        let signed = governance::sign(
+            &self.app,
+            device,
+            channel,
+            &local_authority,
+            &control,
+            &[],
+            now_ms,
+        )?;
+        let operation_id = signed.unsigned.operation_id;
 
         let mut authorities = BTreeMap::new();
         authorities.insert((room_id, account_id), local_authority);
@@ -2206,11 +2082,9 @@ impl ScopedRoomUseCases {
 
         let local_authority = self.local_account_authority(room_id)?;
         let account_id = local_authority.account_id();
-        let manifest_id = local_authority.current_manifest().manifest_id;
-        let store = self.app.store();
 
         let space = authoring::space_scope(room_id);
-        let state = authoring::fetch_state(&self.app, room_id, &[space])?;
+        let state = governance::state(&self.app, room_id)?;
         authoring::require_space_member(&state, room_id, account_id)?;
         channel_settings::require_live_space(&state)?;
         if state.is_banned(target_account_id) {
@@ -2219,15 +2093,6 @@ impl ScopedRoomUseCases {
                 account_id: target_account_id,
             });
         }
-        let (author_seq, previous) = authoring::next_author_step(
-            store,
-            space,
-            account_id,
-            device.device_id(),
-            device.generation(),
-        )?;
-        let causal_parents = authoring::causal_parents_excluding(store, space, previous)?;
-
         let mut entropy = OsEntropy;
         let mut invite_nonce = [0_u8; 32];
         entropy.fill(&mut invite_nonce)?;
@@ -2240,29 +2105,15 @@ impl ScopedRoomUseCases {
             expires_at_ms,
         };
         let control = RoomScopedControlAction::target_invite_created(&action)?;
-        let authority = authoring::space_authority(room_id)?;
-        let id_body = RoomScopedOperationIdBody {
-            version: WireVersion::new(),
-            scope: space,
-            author_account_id: account_id,
-            author_device_id: device.device_id(),
-            author_device_generation: device.generation(),
-            author_manifest_id: manifest_id,
-            author_seq,
-            previous_operation_id: previous,
-            causal_parents,
-            authority,
-            created_at_ms: now_ms,
-            operation_kind: RoomOperationKind::GOVERNANCE,
-            operation_body: BoundedBytes::new(encode_canonical_body(&control)?)?,
-        };
-        let operation_id = derive_room_scoped_operation_id(&id_body)?;
-        let signed = device.sign_room_scoped_operation(RoomScopedOperationUnsigned {
-            version: WireVersion::new(),
-            operation_id,
-            id_body,
-        })?;
-        require_admit(&state, &signed)?;
+        let signed = governance::sign(
+            &self.app,
+            device,
+            space,
+            &local_authority,
+            &control,
+            &[],
+            now_ms,
+        )?;
 
         let mut authorities = BTreeMap::new();
         authorities.insert((room_id, account_id), local_authority);
@@ -2292,7 +2143,7 @@ impl ScopedRoomUseCases {
 
     /// Issues `TARGET_INVITE_CANCELLED` for `invite_operation_id`, withdrawing
     /// a target invite before it is redeemed (ADR 0055 plan slice S19: the
-    /// carrier, its `hub_room` authorization and `ScopedSpaceState`'s own
+    /// carrier, its `hub_room` authorization and the Space state's own
     /// `cancelled` field already existed; this method is the missing
     /// app-level use case the plan doc calls out).
     ///
@@ -2306,17 +2157,17 @@ impl ScopedRoomUseCases {
     /// `INVITE` may withdraw an invite it did not itself issue. A caller
     /// without `INVITE` is refused with
     /// `ScopedRejectReason::InvitePermissionDenied`, surfaced as
-    /// [`ScopedRoomError::Rejected`] through `require_admit`, exactly like
+    /// [`ScopedRoomError::Rejected`] through `governance::sign`, exactly like
     /// every other permission failure in this module.
     ///
     /// **Body.** `RoomTargetInviteCancellationAction` carries nothing but
-    /// `invite_operation_id` -- [`hub_room::ScopedSpaceState::invite`]'s own
+    /// `invite_operation_id` -- [`hub_room::GovernanceState::invite`]'s own
     /// key -- so there is no other field to source from local state.
     ///
     /// **Refusal is typed per case, not one confusing catch-all:**
-    /// - An `invite_operation_id` this device's own locally folded Space
-    ///   state does not know as an invite at all
-    ///   ([`hub_room::ScopedSpaceState::invite`] returns `None`) is caught
+    /// - An `invite_operation_id` this device's own governance does not know
+    ///   as an invite at all
+    ///   ([`hub_room::GovernanceState::invite`] returns `None`) is caught
     ///   here, before anything is authored or signed, as
     ///   [`ScopedRoomError::InviteNotFound`] -- see that variant's own doc
     ///   for why this needed a new variant rather than reusing `Pending`.
@@ -2356,11 +2207,9 @@ impl ScopedRoomUseCases {
 
         let local_authority = self.local_account_authority(room_id)?;
         let account_id = local_authority.account_id();
-        let manifest_id = local_authority.current_manifest().manifest_id;
-        let store = self.app.store();
 
         let space = authoring::space_scope(room_id);
-        let state = authoring::fetch_state(&self.app, room_id, &[space])?;
+        let state = governance::state(&self.app, room_id)?;
         authoring::require_space_member(&state, room_id, account_id)?;
         state
             .invite(invite_operation_id)
@@ -2369,43 +2218,21 @@ impl ScopedRoomUseCases {
                 invite_operation_id,
             })?;
 
-        let (author_seq, previous) = authoring::next_author_step(
-            store,
-            space,
-            account_id,
-            device.device_id(),
-            device.generation(),
-        )?;
-        let causal_parents = authoring::causal_parents_excluding(store, space, previous)?;
-
         let action = RoomTargetInviteCancellationAction {
             version: WireVersion::new(),
             invite_operation_id,
         };
         let control = RoomScopedControlAction::target_invite_cancelled(&action)?;
-        let authority = authoring::space_authority(room_id)?;
-        let id_body = RoomScopedOperationIdBody {
-            version: WireVersion::new(),
-            scope: space,
-            author_account_id: account_id,
-            author_device_id: device.device_id(),
-            author_device_generation: device.generation(),
-            author_manifest_id: manifest_id,
-            author_seq,
-            previous_operation_id: previous,
-            causal_parents,
-            authority,
-            created_at_ms: now_ms,
-            operation_kind: RoomOperationKind::GOVERNANCE,
-            operation_body: BoundedBytes::new(encode_canonical_body(&control)?)?,
-        };
-        let operation_id = derive_room_scoped_operation_id(&id_body)?;
-        let signed = device.sign_room_scoped_operation(RoomScopedOperationUnsigned {
-            version: WireVersion::new(),
-            operation_id,
-            id_body,
-        })?;
-        require_admit(&state, &signed)?;
+        let signed = governance::sign(
+            &self.app,
+            device,
+            space,
+            &local_authority,
+            &control,
+            &[],
+            now_ms,
+        )?;
+        let operation_id = signed.unsigned.operation_id;
 
         let mut authorities = BTreeMap::new();
         authorities.insert((room_id, account_id), local_authority);
@@ -2482,26 +2309,15 @@ impl ScopedRoomUseCases {
 
         let local_authority = self.local_account_authority(room_id)?;
         let account_id = local_authority.account_id();
-        let manifest_id = local_authority.current_manifest().manifest_id;
-        let store = self.app.store();
 
         let space = authoring::space_scope(room_id);
-        let state = authoring::fetch_state(&self.app, room_id, &[space])?;
+        let state = governance::state(&self.app, room_id)?;
         if state.is_banned(account_id) {
             return Err(ScopedRoomError::AccountBanned {
                 room_id,
                 account_id,
             });
         }
-        let (author_seq, previous) = authoring::next_author_step(
-            store,
-            space,
-            account_id,
-            device.device_id(),
-            device.generation(),
-        )?;
-        let causal_parents = authoring::causal_parents_excluding(store, space, previous)?;
-
         let action = RoomTargetInviteAcceptanceAction {
             version: WireVersion::new(),
             invite_operation_id: ticket.invite_operation.unsigned.operation_id,
@@ -2509,29 +2325,15 @@ impl ScopedRoomUseCases {
             request,
         };
         let control = RoomScopedControlAction::target_invite_accepted(&action)?;
-        let authority = authoring::space_authority(room_id)?;
-        let id_body = RoomScopedOperationIdBody {
-            version: WireVersion::new(),
-            scope: space,
-            author_account_id: account_id,
-            author_device_id: device.device_id(),
-            author_device_generation: device.generation(),
-            author_manifest_id: manifest_id,
-            author_seq,
-            previous_operation_id: previous,
-            causal_parents,
-            authority,
-            created_at_ms: now_ms,
-            operation_kind: RoomOperationKind::GOVERNANCE,
-            operation_body: BoundedBytes::new(encode_canonical_body(&control)?)?,
-        };
-        let operation_id = derive_room_scoped_operation_id(&id_body)?;
-        let signed = device.sign_room_scoped_operation(RoomScopedOperationUnsigned {
-            version: WireVersion::new(),
-            operation_id,
-            id_body,
-        })?;
-        require_admit(&state, &signed)?;
+        let signed = governance::sign(
+            &self.app,
+            device,
+            space,
+            &local_authority,
+            &control,
+            &[],
+            now_ms,
+        )?;
 
         let mut authorities = BTreeMap::new();
         authorities.insert((room_id, account_id), local_authority);
@@ -2563,12 +2365,12 @@ impl ScopedRoomUseCases {
 
     /// Builds and signs the invited account's own `TARGET_INVITE_ACCEPTED`
     /// operation from `ticket` and `request` (G3/owner decision 16: the
-    /// invited account authors its own acceptance), without folding or
+    /// invited account authors its own acceptance), without reading or
     /// mutating any local scoped-room state and without committing
-    /// anything. Unlike [`Self::accept_join`], this never calls
-    /// `require_admit`: this is the S11b2 join exchange's own builder, for a
-    /// joiner that may hold no local Space state to authorize against -- this
-    /// operation's own admission is entirely the issuer's responsibility
+    /// anything. Unlike [`Self::accept_join`], this never goes through
+    /// `governance::sign`: this is the S11b2 join exchange's own builder, for
+    /// a joiner that may hold no local Space state to authorize against --
+    /// this operation's own admission is entirely the issuer's responsibility
     /// (`admit_batch`, over the wire), and this device's own copy is
     /// admitted later, the same way any other catch-up history is, once the
     /// ordinary sync loop delivers it back.
@@ -2614,6 +2416,32 @@ impl ScopedRoomUseCases {
             request,
         };
         let control = RoomScopedControlAction::target_invite_accepted(&action)?;
+        // ADR 0055 plan slice S46m: the acceptance's header comes from its
+        // invite alone, which the joiner holds before anything else of the
+        // Space (`hub_room::acceptance_header`).
+        let invite = GovernanceInput::from_operation(Arc::new(ticket.invite_operation.clone()))
+            .map_err(|_| {
+                ScopedRoomError::Rejected(ScopedRejectReason::InvalidTargetInviteContext)
+            })?;
+        let decoded = control.decode()?;
+        let draft = hub_room::GovernanceDraft {
+            scope: space,
+            author_account_id: account_id,
+            author_device_id: device.device_id(),
+            author_device_generation: device.generation(),
+            author_seq,
+            action: &decoded,
+        };
+        let header = hub_room::acceptance_header(
+            invite_operation_id,
+            &invite.operation.unsigned.id_body,
+            &invite.header,
+            &draft,
+        )?;
+        let record = GovernanceRecord {
+            header,
+            action: control,
+        };
         let id_body = RoomScopedOperationIdBody {
             version: WireVersion::new(),
             scope: space,
@@ -2627,7 +2455,7 @@ impl ScopedRoomUseCases {
             authority: authoring::space_authority(room_id)?,
             created_at_ms: now_ms,
             operation_kind: RoomOperationKind::GOVERNANCE,
-            operation_body: BoundedBytes::new(encode_canonical_body(&control)?)?,
+            operation_body: BoundedBytes::new(encode_canonical_body(&record)?)?,
         };
         let operation_id = derive_room_scoped_operation_id(&id_body)?;
         Ok(
@@ -2670,9 +2498,7 @@ impl ScopedRoomUseCases {
         let manifest_id = local_authority.current_manifest().manifest_id;
         let store = self.app.store();
 
-        let space = authoring::space_scope(room_id);
-        let channel = authoring::channel_scope(room_id, channel_id);
-        let context_state = authoring::fetch_state(&self.app, room_id, &[space, channel])?;
+        let context_state = governance::state(&self.app, room_id)?;
         authoring::require_space_member(&context_state, room_id, account_id)?;
         channel_settings::require_live_channel(&context_state, channel_id)?;
         let membership = context_state
@@ -2821,9 +2647,7 @@ impl ScopedRoomUseCases {
         let manifest_id = local_authority.current_manifest().manifest_id;
         let store = self.app.store();
 
-        let space = authoring::space_scope(room_id);
-        let channel = authoring::channel_scope(room_id, channel_id);
-        let context_state = authoring::fetch_state(&self.app, room_id, &[space, channel])?;
+        let context_state = governance::state(&self.app, room_id)?;
         authoring::require_space_member(&context_state, room_id, account_id)?;
         require_text_channel(&context_state, channel_id)?;
         let membership =
@@ -3015,9 +2839,7 @@ impl ScopedRoomUseCases {
         let manifest_id = local_authority.current_manifest().manifest_id;
         let store = self.app.store();
 
-        let space = authoring::space_scope(room_id);
-        let channel = authoring::channel_scope(room_id, channel_id);
-        let context_state = authoring::fetch_state(&self.app, room_id, &[space, channel])?;
+        let context_state = governance::state(&self.app, room_id)?;
         authoring::require_space_member(&context_state, room_id, account_id)?;
         require_text_channel(&context_state, channel_id)?;
         let membership =
@@ -3207,9 +3029,7 @@ impl ScopedRoomUseCases {
         let manifest_id = local_authority.current_manifest().manifest_id;
         let store = self.app.store();
 
-        let space = authoring::space_scope(room_id);
-        let channel = authoring::channel_scope(room_id, channel_id);
-        let context_state = authoring::fetch_state(&self.app, room_id, &[space, channel])?;
+        let context_state = governance::state(&self.app, room_id)?;
         authoring::require_space_member(&context_state, room_id, account_id)?;
         let membership = context_state
             .channel_lane_basis(channel_id, account_id)
@@ -3306,11 +3126,7 @@ impl ScopedRoomUseCases {
         create_operation_id: RoomOperationId,
     ) -> Result<RoomScopedMessageIdBody, ScopedRoomError> {
         let account_id = self.local_account_id()?;
-        let scopes = [
-            authoring::space_scope(room_id),
-            authoring::channel_scope(room_id, channel_id),
-        ];
-        let state = authoring::fetch_state(&self.app, room_id, &scopes)?;
+        let state = governance::state(&self.app, room_id)?;
         authoring::require_space_member(&state, room_id, account_id)?;
         require_text_channel(&state, channel_id)?;
         let Some(membership) = state.channel_lane_basis(channel_id, account_id) else {
@@ -3490,9 +3306,9 @@ impl ScopedRoomUseCases {
     /// (`registry::ScopedRoomRuntime::cached_channel_epoch_key`) if this
     /// process has already opened it this run, else this device's own
     /// durable self-sealed [`hub_core::channel_epoch_key_grant::ChannelEpochKeyGrant`],
-    /// folded from the channel's admitted `CHANNEL_KEY_EPOCH_SEALED`
+    /// read off the channel's effective `CHANNEL_KEY_EPOCH_SEALED`
     /// operations (ADR 0055 plan slice S27b2, owner decision 26:
-    /// `hub_room::ScopedSpaceState::channel_epoch_key_grant`, never a
+    /// `hub_room::GovernanceState::channel_epoch_key_grant`, never a
     /// detached store row any more), opened fresh with
     /// [`hub_crypto::open_channel_epoch_key_grant`] and cached for the rest
     /// of this process's lifetime.
@@ -3503,6 +3319,10 @@ impl ScopedRoomUseCases {
     /// per-message key grant used to: [`Self::send_text`] and
     /// [`Self::messages`] surface it as
     /// `ChannelEpochKeyUnavailable`/`KeyPending` rather than failing outright.
+    /// ADR 0055 plan slice S46f (the S46 design's section 3.7): a grant that
+    /// fails to open is skipped for the next one sealed to this device for
+    /// the epoch, in operation-id order (`derived`'s
+    /// `open_sealed_epoch_key`); `Ok(None)` when none opens.
     ///
     /// This device's own opened key material is never durably stored raw:
     /// `hub_crypto::ChannelEpochKey` exposes no public accessor for its own
@@ -3525,50 +3345,15 @@ impl ScopedRoomUseCases {
         {
             return Ok(Some(cached));
         }
-        let space = authoring::space_scope(room_id);
-        let channel = authoring::channel_scope(room_id, channel_id);
-        let state = authoring::fetch_state(&self.app, room_id, &[space, channel])?;
-        let Some(grant) = state.channel_epoch_key_grant(epoch_id, local_device.device_id()) else {
+        let state = governance::state(&self.app, room_id)?;
+        let Some(first) = state.channel_epoch_key_grant(epoch_id, local_device.device_id()) else {
             return Ok(None);
         };
-        let aad = grant.unsigned.aad;
-        let grantor_authority = match self.resolve_authority(room_id, aad.grantor_account_id) {
-            Ok(authority) => authority,
-            Err(ScopedRoomError::AuthorityUnavailable { .. }) => return Ok(None),
-            Err(other) => return Err(other),
-        };
-        // ADR 0055 plan slice S37d: the grantor device is looked up in the
-        // manifest the grant names first, from the grantor account's history,
-        // so a key sealed by a device revoked since, or by one of a manifest
-        // before a later pairing, still opens; else in the current manifest.
-        let grantor_device = grantor_authority
-            .manifests()
-            .active_device(
-                aad.grantor_account_id,
-                aad.grantor_manifest_id,
-                aad.grantor_device_id,
-                aad.grantor_device_generation,
-            )
-            .or_else(|| {
-                grantor_authority
-                    .current_manifest()
-                    .id_body
-                    .active_devices
-                    .as_slice()
-                    .iter()
-                    .find(|entry| {
-                        entry.device_id == aad.grantor_device_id
-                            && entry.device_generation == aad.grantor_device_generation
-                    })
-            });
-        let Some(grantor_device) = grantor_device else {
+        let Some(epoch_key) =
+            self.open_sealed_epoch_key(room_id, channel_id, local_device, &state, first)?
+        else {
             return Ok(None);
         };
-        let epoch_key = hub_crypto::open_channel_epoch_key_grant(
-            local_device,
-            grantor_device.signing_public_key,
-            grant,
-        )?;
         Ok(Some(
             self.app
                 .scoped_room_runtime
@@ -3576,23 +3361,20 @@ impl ScopedRoomUseCases {
         ))
     }
 
-    /// `channel_id`'s current epoch id, from this device's own locally
-    /// folded state alone -- no device key material needed, since a
-    /// `CHANNEL_KEY_EPOCH` announcement's id is folded by every member
-    /// identically regardless of who can open any grant for it (only
-    /// [`Self::resolve_channel_epoch_key`] needs a device). Test-only: since
-    /// ADR 0055 plan slice S27b2 no production path needs the id apart from
-    /// the state it is folded from. `Ok(None)` for a channel with no epoch
-    /// admitted yet.
+    /// `channel_id`'s current epoch id, from this device's own governance
+    /// alone -- no device key material needed, since a `CHANNEL_KEY_EPOCH`
+    /// announcement's id reads the same for every member regardless of who
+    /// can open any grant for it (only [`Self::resolve_channel_epoch_key`]
+    /// needs a device). Test-only: since ADR 0055 plan slice S27b2 no
+    /// production path needs the id apart from the state it is read from.
+    /// `Ok(None)` for a channel with no epoch admitted yet.
     #[cfg(test)]
     pub(super) fn channel_current_epoch_id(
         &self,
         room_id: RoomId,
         channel_id: RoomChannelId,
     ) -> Result<Option<ChannelKeyEpochId>, ScopedRoomError> {
-        let space = authoring::space_scope(room_id);
-        let channel = authoring::channel_scope(room_id, channel_id);
-        let state = authoring::fetch_state(&self.app, room_id, &[space, channel])?;
+        let state = governance::state(&self.app, room_id)?;
         Ok(state
             .channel_key_epoch(channel_id)
             .map(|current_epoch| current_epoch.epoch_id))
@@ -3897,54 +3679,15 @@ impl ScopedRoomUseCases {
         Ok(())
     }
 
-    fn room_owner(&self, room_id: RoomId) -> Result<Arc<std::sync::Mutex<()>>, ScopedRoomError> {
-        self.app
+    /// `room_id`'s lock, which every writer of the room takes, paired with
+    /// its governance (ADR 0055 plan slice S46m, `governance::RoomLock`).
+    fn room_owner(&self, room_id: RoomId) -> Result<governance::RoomOwner, ScopedRoomError> {
+        let lock = self
+            .app
             .room_owners
             .owner(room_id)
-            .map_err(|_| ScopedRoomError::RoomLockUnavailable)
-    }
-
-    /// Refuses a local governance write that would take a fold past the
-    /// operations one fold may hold (ADR 0055 plan slice S42c's fix): for
-    /// each channel `operations` govern, that channel's Space and authority
-    /// fold; for the Space's own scopes, the Space scope's fold. A fold that
-    /// already fails counts as full. Past the ceiling nobody could fold the
-    /// channel's governance, or the Space's, any more, and every peer would
-    /// drop what this device wrote there. Writer-lane content is no fold's
-    /// any more (ADR 0055 plan slice S46d), so it counts for nothing here.
-    fn require_fold_room(
-        &self,
-        room_id: RoomId,
-        operations: &[SignedRoomScopedOperation],
-    ) -> Result<(), ScopedRoomError> {
-        let mut added: BTreeMap<Option<RoomChannelId>, usize> = BTreeMap::new();
-        for operation in operations {
-            let scope = &operation.unsigned.id_body.scope;
-            if scope.kind != RoomScopeKind::WRITER_LANE {
-                *added.entry(scope.channel_id).or_default() += 1;
-            }
-        }
-        let cache = self.app.scoped_room_runtime.reduced_states();
-        for (channel_id, count) in added {
-            let mut scopes = vec![authoring::space_scope(room_id)];
-            scopes.extend(channel_id.map(|channel| authoring::channel_scope(room_id, channel)));
-            let store = self.app.store();
-            let held = match reduced_state_cache::reduce_scopes(cache, store, room_id, &scopes) {
-                Ok(held) => held.operation_count(),
-                Err(ScopedRoomError::ScopedSpace(_)) => usize::MAX,
-                Err(error) => return Err(error),
-            };
-            if held.saturating_add(count) > cache.operation_ceiling() {
-                return Err(match channel_id {
-                    Some(channel_id) => ScopedRoomError::ChannelHistoryFull {
-                        room_id,
-                        channel_id,
-                    },
-                    None => ScopedRoomError::SpaceHistoryFull { room_id },
-                });
-            }
-        }
-        Ok(())
+            .map_err(|_| ScopedRoomError::RoomLockUnavailable)?;
+        Ok(governance::room_owner(&self.app, room_id, lock))
     }
 
     /// Commits one freshly authored operation and its companion channel
@@ -4005,8 +3748,11 @@ impl ScopedRoomUseCases {
     /// commit (`operations` empty) is a no-op: nothing is written and
     /// nothing is published.
     ///
-    /// Refused before anything is committed when a fold `operations` add to
-    /// has no room left for them ([`Self::require_fold_room`]).
+    /// ADR 0055 plan slice S46m: the governance records among `operations`
+    /// were signed and judged through the room's governance already
+    /// (`governance::sign`), so they go in as they are, with the governance
+    /// tables' rows in the same transaction; the content index plans their
+    /// fallout against the governance before the first of them.
     ///
     /// ADR 0055 plan slice S46d: each operation is committed as the proof
     /// its signature verified under its author's authority in
@@ -4030,7 +3776,6 @@ impl ScopedRoomUseCases {
         else {
             return Ok(());
         };
-        self.require_fold_room(room_id, &operations)?;
         index::drain(&self.app, room_id)?;
         let mut verified = Vec::with_capacity(operations.len());
         for operation in &operations {
@@ -4051,12 +3796,22 @@ impl ScopedRoomUseCases {
                     .into_owned_token(),
             );
         }
-        let (content, governance): (Vec<_>, Vec<_>) =
+        let (content, authored_governance): (Vec<_>, Vec<_>) =
             operations.iter().cloned().partition(|operation| {
                 operation.unsigned.id_body.scope.kind == RoomScopeKind::WRITER_LANE
             });
+        let revision = self
+            .app
+            .store()
+            .room_scoped_revision(room_id)?
+            .saturating_add(1);
+        let authored = governance::authored(&self.app, room_id, &authored_governance, revision)?;
         let mut index_batch = index::IndexBatch::new(&self.app, room_id);
-        index_batch.plan_governance(&governance)?;
+        let mut governance_rows = None;
+        if let Some(authored) = authored {
+            index_batch.plan_governance(&authored.changed_epochs, &authored_governance)?;
+            governance_rows = Some(authored.rows);
+        }
         for operation in &content {
             match index_batch.judge(operation)? {
                 index::ContentJudgment::Store(row) => index_batch.store(operation, row)?,
@@ -4076,16 +3831,27 @@ impl ScopedRoomUseCases {
                 }
             }
         }
+        let index::IndexFinish {
+            rows: mut index_rows,
+            fallout_left,
+        } = index_batch.finish()?;
+        index_rows.extend(governance_rows.unwrap_or_default());
         let batch = RoomScopedAdmissionBatch {
             room_id,
             operations: BoundedVec::new(verified)?,
             objects: BoundedVec::new(objects)?,
-            index: index_batch.finish()?,
+            index: index_rows,
         };
         // Plan slice M07g1: queued for Space mailbox upload in the same
-        // transaction.
+        // transaction. One that does not land leaves its governance
+        // uncommitted, which the room's lock drops (`governance::RoomLock`).
         self.commit_authored_admission(&batch)?;
-        index::drain(&self.app, room_id)?;
+        governance::committed(&self.app, room_id, &authored_governance);
+        // PERF1: read the fallout queue again only when the commit left any
+        // there, so the broadcast below goes out one read sooner.
+        if fallout_left {
+            index::drain(&self.app, room_id)?;
+        }
         // ADR 0055 plan slice S11b1: fan the freshly committed operations
         // out to every connected sync session live, so they need not wait
         // for the next anti-entropy tick. Authored here, each starts a
@@ -4207,31 +3973,14 @@ fn accepted_authority_with_history(
     }
 }
 
-fn require_admit(
-    state: &hub_room::ScopedSpaceState,
-    operation: &SignedRoomScopedOperation,
-) -> Result<(), ScopedRoomError> {
-    match hub_room::authorize_scoped_operation(state, operation) {
-        ScopedAuthorization::Admit => Ok(()),
-        ScopedAuthorization::Pending { missing } => Err(ScopedRoomError::Pending {
-            missing: missing.len(),
-        }),
-        // An operation that would be admitted without effect is not worth
-        // authoring: refused like a rejection, with the reason it would lose.
-        ScopedAuthorization::NoEffect(reason) | ScopedAuthorization::Reject(reason) => {
-            Err(ScopedRoomError::Rejected(reason))
-        }
-    }
-}
-
 /// Refuses content in a voice channel before anything is signed (plan
-/// milestone M12, ADR 0055 owner decision 43), with the reason the reducer
-/// would reject it with: a voice channel carries no messages, edits,
+/// milestone M12, ADR 0055 owner decision 43), with the reason the content
+/// index would reject it with: a voice channel carries no messages, edits,
 /// attachments, reactions or tombstones. Content in a deleted channel or
 /// Space is refused first (ADR 0055 plan slice S41c,
 /// [`channel_settings::require_live_channel`]).
 fn require_text_channel(
-    state: &hub_room::ScopedSpaceState,
+    state: &GovernanceState,
     channel_id: RoomChannelId,
 ) -> Result<(), ScopedRoomError> {
     channel_settings::require_live_channel(state, channel_id)?;
@@ -4260,13 +4009,13 @@ fn access_granted_control(
 }
 
 /// ADR 0055 plan slice S35: every reader of `channel_id` that reads its
-/// whole retained history in `granted`, the fold with a new channel access
-/// grant, and not in `before`, the fold without it, under the membership
+/// whole retained history in `granted`, the governance with a new channel
+/// access grant, and not in `before`, the one without it, under the membership
 /// incarnation it reads under -- whom the grant's batch seals every retained
 /// epoch it lacks.
 fn gained_history_readers(
-    before: &hub_room::ScopedSpaceState,
-    granted: &hub_room::ScopedSpaceState,
+    before: &GovernanceState,
+    granted: &GovernanceState,
     channel_id: RoomChannelId,
 ) -> Vec<(AccountId, RoomOperationId)> {
     let readers: BTreeSet<AccountId> = epoch_rotation::history_readers(before, channel_id)
@@ -4286,7 +4035,7 @@ fn gained_history_readers(
 /// grantee that does not stand ([`ScopedRoomError::RoleNotFound`]), which
 /// nobody holds.
 fn require_grantee(
-    state: &hub_room::ScopedSpaceState,
+    state: &GovernanceState,
     room_id: RoomId,
     grantee: RoomChannelAccessGrantee,
 ) -> Result<(), ScopedRoomError> {
@@ -4308,13 +4057,13 @@ fn require_grantee(
 }
 
 /// ADR 0055 plan slice S34f: every account that reads `channel_id` in
-/// `granted`, the fold with a new channel access grant, and not in `before`,
-/// the fold without it -- the accounts the authoring device introduces
+/// `granted`, the governance with a new channel access grant, and not in
+/// `before`, the one without it -- the accounts the authoring device introduces
 /// itself to (`session_runtime::ScopedIntroductions`). None when the grant
 /// leaves the channel open: a grant to everyone needs no introduction.
 fn gained_private_readers(
-    before: &hub_room::ScopedSpaceState,
-    granted: &hub_room::ScopedSpaceState,
+    before: &GovernanceState,
+    granted: &GovernanceState,
     channel_id: RoomChannelId,
 ) -> Vec<AccountId> {
     if !granted.is_private(channel_id) {
@@ -4334,7 +4083,7 @@ fn gained_private_readers(
 /// `denied`, and without access to the channel -- or for a channel `state`
 /// does not know -- as [`ScopedRoomError::NoChannelAccess`].
 fn require_channel_manager(
-    state: &hub_room::ScopedSpaceState,
+    state: &GovernanceState,
     room_id: RoomId,
     channel_id: RoomChannelId,
     account_id: AccountId,

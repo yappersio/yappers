@@ -576,6 +576,26 @@ fn project_request_contact(
             });
         }
     }
+    // Plan slice S40b: a block closes every request whose requested event is
+    // in its causal past, the way blocking ends a friendship, and unblocking
+    // never reopens one: an exact unblock leaves no contact for what the
+    // block saw, and only a later request starts a relationship again.
+    for policy in private.values() {
+        let node = NodeId::Private(policy.operation_id);
+        if policy.kind != PrivateRelationshipPolicyKind::Block || inert.contains(&node) {
+            continue;
+        }
+        for requested in requested_ancestors(node, public, parents, inert, traversal_steps)? {
+            let request = public[&requested];
+            requests
+                .entry(RequestKey {
+                    request_id: request.request_id,
+                    requester: request.event_account,
+                })
+                .or_default()
+                .push(RequestEvent::Closed { node, requested });
+        }
+    }
 
     let mut winner: Option<(u8, [u8; 32], RelationshipEventId, RequestKey, ContactView)> = None;
     for (key, events) in requests {
@@ -699,6 +719,39 @@ fn frontier_nodes(
         }
     }
     Ok(candidates.difference(&ancestors).copied().collect())
+}
+
+/// Every live `Requested` public event in the causal past of `node`, a
+/// block, reached through its parents: its relationship parents, its
+/// operation parents and its source's earlier policy.
+fn requested_ancestors(
+    node: NodeId,
+    public: &BTreeMap<RelationshipEventId, &AcceptedPairRelationshipEvent>,
+    parents: &BTreeMap<NodeId, Vec<NodeId>>,
+    inert: &BTreeSet<NodeId>,
+    traversal_steps: &mut usize,
+) -> Result<BTreeSet<RelationshipEventId>, RelationshipContactProjectionError> {
+    let mut requested = BTreeSet::new();
+    let mut pending = parents.get(&node).cloned().unwrap_or_default();
+    let mut visited = BTreeSet::new();
+    while let Some(ancestor) = pending.pop() {
+        if !visited.insert(ancestor) {
+            continue;
+        }
+        bump_traversal(traversal_steps)?;
+        if let NodeId::Public(event_id) = ancestor
+            && !inert.contains(&ancestor)
+            && public
+                .get(&event_id)
+                .is_some_and(|event| event.kind == PublicRelationshipEventKind::Requested)
+        {
+            requested.insert(event_id);
+        }
+        if let Some(ancestor_parents) = parents.get(&ancestor) {
+            pending.extend(ancestor_parents.iter().copied());
+        }
+    }
+    Ok(requested)
 }
 
 fn bump_traversal(traversal_steps: &mut usize) -> Result<(), RelationshipContactProjectionError> {

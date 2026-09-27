@@ -294,6 +294,8 @@ struct ScopedSpaceMemberDto {
 /// reaction chips, at most 20 in the order each emoji was first presented,
 /// counting only what this device decrypts, and `pinned` whether a live pin
 /// names it; a deleted message has neither (ADR 0055 plan slice S42d).
+/// `blocked_author` is whether the local account blocked the author (plan
+/// slice S40): the content is still there, for a UI to collapse.
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(super) struct ScopedMessageDto {
@@ -307,6 +309,7 @@ pub(super) struct ScopedMessageDto {
     delivery: Option<ScopedMessageDeliveryDto>,
     reactions: Vec<ScopedReactionDto>,
     pinned: bool,
+    blocked_author: bool,
 }
 
 /// One emoji's reaction chip on a message (ADR 0055 plan slice S42d).
@@ -463,6 +466,7 @@ pub(super) fn scoped_message_dto(view: ScopedMessageView) -> ScopedMessageDto {
             .map(scoped_reaction_dto)
             .collect(),
         pinned: view.pinned,
+        blocked_author: view.blocked_author,
     }
 }
 
@@ -648,6 +652,7 @@ pub(super) fn scoped_room_error_kind(error: &ScopedRoomError) -> ScopedErrorKind
         | E::SpaceAvatarCrypto(_)
         | E::SpaceAvatarNotDownloaded { .. }
         | E::Signature(_)
+        | E::GovernanceDraft(_)
         | E::ClockUnavailable => ScopedErrorKind::Internal,
         E::Pending { .. }
         | E::Rejected(_)
@@ -677,7 +682,6 @@ pub(super) fn scoped_room_error_kind(error: &ScopedRoomError) -> ScopedErrorKind
         | E::PhysicalBlob(_)
         | E::AttachmentPermit(_)
         | E::ContentStaging(_)
-        | E::ReactionCache(_)
         | E::SpaceDirectoryUnavailable
         | E::RoomOrigin(_) => ScopedErrorKind::StorageUnavailable,
         E::Limit(_)
@@ -779,7 +783,7 @@ fn scoped_invite_redemption_error_kind(error: &ScopedInviteRedemptionError) -> S
         | E::TimedOut
         | E::RuntimeShuttingDown => ScopedErrorKind::NetworkUnavailable,
         E::InvalidEndpointHint(_) => ScopedErrorKind::InvalidInput,
-        E::IssuerMismatch | E::JoinRefused(_) => ScopedErrorKind::Rejected,
+        E::IssuerMismatch | E::IssuerBlocked | E::JoinRefused(_) => ScopedErrorKind::Rejected,
         E::ClockUnavailable => ScopedErrorKind::Internal,
     }
 }
@@ -1712,6 +1716,7 @@ mod tests {
             [
                 "authorAccountId",
                 "authorDeviceId",
+                "blockedAuthor",
                 "content",
                 "createOperationId",
                 "createdAtMs",
@@ -2008,6 +2013,7 @@ mod tests {
                 delivery,
                 reactions: Vec::new(),
                 pinned: false,
+                blocked_author: false,
             }
         }
 
@@ -2025,6 +2031,50 @@ mod tests {
 
         let not_own = serde_json::to_value(scoped_message_dto(view_with_delivery(None))).unwrap();
         assert!(not_own["delivery"].is_null());
+    }
+
+    /// Plan slice S40: the message DTO carries `blockedAuthor` beside every
+    /// other field the bridge's `parseScopedMessage` reads, no more.
+    #[test]
+    fn scoped_message_dto_carries_the_blocked_author_flag() {
+        use hub_core::ids::{DeviceId, RoomMessageId};
+
+        let view = |blocked_author| ScopedMessageView {
+            message_id: RoomMessageId::from_bytes([1; 32]),
+            create_operation_id: RoomOperationId::from_bytes([2; 32]),
+            author_account_id: AccountId::from_bytes([3; 32]),
+            author_device_id: DeviceId::from_bytes([4; 32]),
+            created_at_ms: 0,
+            content: ScopedMessageContent::Deleted,
+            edited: false,
+            delivery: None,
+            reactions: Vec::new(),
+            pinned: false,
+            blocked_author,
+        };
+
+        let blocked = serde_json::to_value(scoped_message_dto(view(true))).unwrap();
+        assert_eq!(blocked["blockedAuthor"], true);
+        let shown = serde_json::to_value(scoped_message_dto(view(false))).unwrap();
+        assert_eq!(shown["blockedAuthor"], false);
+        let mut keys: Vec<&String> = shown.as_object().unwrap().keys().collect();
+        keys.sort_unstable();
+        assert_eq!(
+            keys,
+            [
+                "authorAccountId",
+                "authorDeviceId",
+                "blockedAuthor",
+                "content",
+                "createOperationId",
+                "createdAtMs",
+                "delivery",
+                "edited",
+                "messageId",
+                "pinned",
+                "reactions",
+            ]
+        );
     }
 
     /// Plan slice S47b: a member row carries the member's display name, and

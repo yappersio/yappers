@@ -19,7 +19,7 @@ use hub_core::{
 use hub_crypto::DeviceKeyBundle;
 use hub_room::ScopedRejectReason;
 
-use super::{ScopedRoomError, ScopedRoomUseCases, authoring};
+use super::{ScopedRoomError, ScopedRoomUseCases, governance};
 
 impl ScopedRoomUseCases {
     /// Grants `channel_id` read-write to every current Space member who
@@ -41,14 +41,7 @@ impl ScopedRoomUseCases {
         channel_id: RoomChannelId,
         now_ms: u64,
     ) -> Result<Vec<RoomOperationId>, ScopedRoomError> {
-        let state = authoring::fetch_state(
-            &self.app,
-            room_id,
-            &[
-                authoring::space_scope(room_id),
-                authoring::channel_scope(room_id, channel_id),
-            ],
-        )?;
+        let state = governance::state(&self.app, room_id)?;
         let ungranted: Vec<(AccountId, RoomOperationId)> = state
             .members()
             .filter(|(member, _)| state.channel_access(*member, channel_id).is_none())

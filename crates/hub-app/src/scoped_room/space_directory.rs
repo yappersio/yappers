@@ -76,7 +76,7 @@ use hub_core::{
     wire::{AccountOperationKind, DeviceOperationKind, SpaceDirectoryLeftReason, WireVersion},
 };
 use hub_crypto::{CryptoError, DeviceKeyBundle};
-use hub_room::ScopedSpaceState;
+use hub_room::{GovernanceState, GovernanceView};
 use hub_store::{
     RoomScopedRoomOrigin, RoomScopedRoomOriginRecord, SourceHead, SourceSelector, SourceStoreError,
     StoreError,
@@ -91,7 +91,7 @@ use crate::{
     },
 };
 
-use super::{ScopedRoomError, ScopedRoomUseCases, authoring};
+use super::{ScopedRoomError, ScopedRoomUseCases, authoring, governance};
 
 /// How often authoring the directory's records retries a local source head
 /// another write of the account core moved meanwhile, as profile authoring
@@ -200,7 +200,7 @@ impl From<AccountCoreRecoveryError> for SpaceDirectoryError {
 /// a rejoin on another device shows it again.
 pub(super) fn space_hidden(
     directory: &SpaceDirectoryReduction,
-    state: &ScopedSpaceState,
+    state: &GovernanceState,
     local_account_id: AccountId,
 ) -> bool {
     let room_id = state.room_id();
@@ -212,12 +212,12 @@ pub(super) fn space_hidden(
 
 /// Whether `room_id` needs to be fetched (see the module doc's "Needs
 /// sync"): `directory` lists it under a live incarnation `state`, this
-/// device's fold of its Space scope, has not admitted -- `None`, or a fold
-/// with no genesis, admits nothing.
+/// device's governance of the room, has not admitted -- `None`, or one with
+/// no genesis, admits nothing.
 pub(super) fn space_needs_sync(
     directory: &SpaceDirectoryReduction,
     room_id: RoomId,
-    state: Option<&ScopedSpaceState>,
+    state: Option<&GovernanceState>,
 ) -> bool {
     directory.entries().iter().any(|entry| {
         entry.room_id == room_id
@@ -333,7 +333,7 @@ impl ScopedRoomUseCases {
             {
                 continue;
             }
-            let reason = match self.incarnation_end(room_id, &state, incarnation) {
+            let reason = match self.incarnation_end(&state, incarnation) {
                 Ok(Some(reason)) => reason,
                 Ok(None) => continue,
                 Err(error) => {
@@ -492,10 +492,10 @@ impl ScopedRoomUseCases {
         }
     }
 
-    /// `room_id`'s Space state by this device, or `None` when it cannot be
-    /// folded (logged).
-    fn space_state(&self, room_id: RoomId) -> Option<Arc<ScopedSpaceState>> {
-        match authoring::fetch_state(&self.app, room_id, &[authoring::space_scope(room_id)]) {
+    /// `room_id`'s governance by this device, or `None` when it cannot be
+    /// read (logged).
+    fn space_state(&self, room_id: RoomId) -> Option<Arc<GovernanceState>> {
+        match governance::state(&self.app, room_id) {
             Ok(state) => Some(state),
             Err(error) => {
                 tracing::warn!(
@@ -508,39 +508,26 @@ impl ScopedRoomUseCases {
         }
     }
 
-    /// How the local account's `incarnation` of `room_id` ended by `state`,
-    /// if a denial this device admitted with effect ended it: its own leave,
-    /// or a kick or ban. `None` while nothing here ended it.
+    /// How the local account's `incarnation` ended by `state`, its Space's
+    /// governance, if a denial this device admitted with effect ended it: its
+    /// own leave, or a kick or ban. `None` while nothing here ended it.
     fn incarnation_end(
         &self,
-        room_id: RoomId,
-        state: &ScopedSpaceState,
+        state: &GovernanceState,
         incarnation: RoomOperationId,
     ) -> Result<Option<SpaceDirectoryLeftReason>, ScopedRoomError> {
         let local_account_id = self.local_account_id()?;
-        let operations =
-            authoring::fetch_scope_operations(self.app.store(), authoring::space_scope(room_id))?;
-        for operation in operations {
-            let Ok(DecodedRoomScopedControlAction::Denial(action)) =
-                decode_room_scoped_control_action(&operation)
-            else {
-                continue;
-            };
-            if action.subject_account_id != local_account_id {
-                continue;
+        let ended = state
+            .incarnation_denials(local_account_id, incarnation)
+            .filter_map(|denial_id| state.denial(denial_id))
+            .find(|denial| denial.ended.contains(&incarnation));
+        Ok(ended.map(|denial| {
+            if denial.kind == RoomScopedDenialKind::MEMBER_LEFT {
+                SpaceDirectoryLeftReason::LEFT
+            } else {
+                SpaceDirectoryLeftReason::REMOVED
             }
-            let ended = state
-                .denial(operation.unsigned.operation_id)
-                .is_some_and(|denial| denial.ended.contains(&incarnation));
-            if ended {
-                return Ok(Some(if action.kind == RoomScopedDenialKind::MEMBER_LEFT {
-                    SpaceDirectoryLeftReason::LEFT
-                } else {
-                    SpaceDirectoryLeftReason::REMOVED
-                }));
-            }
-        }
-        Ok(None)
+        }))
     }
 
     /// Up to [`SPACE_DIRECTORY_BOOTSTRAP_HINTS`] current members of `state`'s
@@ -552,7 +539,7 @@ impl ScopedRoomUseCases {
     /// acceptance, or one member's endpoints -- is left out.
     fn bootstrap_hints(
         &self,
-        state: &ScopedSpaceState,
+        state: &GovernanceState,
         incarnation: RoomOperationId,
         recent: &[AccountId],
     ) -> Result<SpaceDirectoryBootstrap, LimitError> {

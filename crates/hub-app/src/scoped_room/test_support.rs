@@ -6,10 +6,17 @@
 //! `crate::sync::room_network::test_support`'s own precedent for exposing a
 //! `scoped_room`-internal, test-only read across that exact boundary.
 
-use hub_core::{ids::RoomId, room_scoped_operation::SignedRoomScopedOperation};
+use std::collections::BTreeSet;
+
+use hub_core::{
+    ids::{AccountId, RoomId},
+    room_scoped_operation::SignedRoomScopedOperation,
+};
 use hub_store::Store;
 
-use super::{ScopedRoomError, authoring};
+use crate::HubApp;
+
+use super::{ScopedRoomError, authoring, blocks};
 
 /// ADR 0055 plan slice S27: `scoped_attachment_fetch_tests`' own targeted-dial
 /// test spawns accept-only runtimes
@@ -29,4 +36,11 @@ pub(crate) fn space_scope_operations_for_tests(
     room_id: RoomId,
 ) -> Result<Vec<SignedRoomScopedOperation>, ScopedRoomError> {
     authoring::fetch_scope_operations(store, authoring::space_scope(room_id))
+}
+
+/// Plan slice S40b: the local account's blocks as every Space surface reads
+/// them (`super::blocks`), for `friend_private_decision`'s unblock tests,
+/// which sit outside `scoped_room`.
+pub(crate) fn blocked_accounts_for_tests(app: &HubApp) -> BTreeSet<AccountId> {
+    blocks::blocked_accounts(app).as_ref().clone()
 }

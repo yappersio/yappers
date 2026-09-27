@@ -20,7 +20,8 @@ use hub_core::{
 
 use super::{
     GovernanceVerdict,
-    graph::{NodeId, Watch},
+    cuts::ownership_of,
+    graph::{Graph, NodeId, Watch},
     rules::Ctx,
     subject::SubjectId,
 };
@@ -39,13 +40,15 @@ struct AccessGrant {
 /// The evaluator's governance as the content judge reads it (see the module
 /// documentation), built from one set of verdicts.
 pub struct GovernanceSnapshot {
-    owner: Option<AccountId>,
+    /// The owner now and the membership incarnation it owns the Space under.
+    owner: Option<(AccountId, RoomOperationId)>,
     default_mask: RoomPermissions,
     channels: BTreeMap<RoomChannelId, RoomChannelType>,
     /// Each account's effective incarnations, to the valid denials taking
     /// each.
     incarnations: BTreeMap<AccountId, BTreeMap<RoomOperationId, Vec<RoomOperationId>>>,
-    /// Each account's effective role assignments and Admin appointments.
+    /// Each account's effective role assignments and Admin appointments,
+    /// and each ownership a transfer took from it (plan slice S38).
     grants: BTreeMap<AccountId, Vec<GrantLosses>>,
     access: BTreeMap<RoomChannelId, Vec<AccessGrant>>,
     /// Every member access grant without effect, as (channel, account,
@@ -60,8 +63,10 @@ pub struct GovernanceSnapshot {
 impl GovernanceSnapshot {
     pub(super) fn build(ctx: &Ctx<'_>) -> Self {
         let graph = ctx.graph();
+        let owner_incarnation = ctx.owner_incarnation().map(|node| graph.nodes[node].id());
+        let chain = ctx.ownership_chain();
         let mut snapshot = Self {
-            owner: ctx.owner(),
+            owner: ctx.owner().zip(owner_incarnation),
             default_mask: ctx.default_mask(),
             channels: BTreeMap::new(),
             incarnations: BTreeMap::new(),
@@ -71,8 +76,15 @@ impl GovernanceSnapshot {
             device_losses: BTreeMap::new(),
             statements: BTreeMap::new(),
         };
-        let mut accounts: BTreeSet<AccountId> = snapshot.owner.into_iter().collect();
+        let mut accounts: BTreeSet<AccountId> = chain
+            .iter()
+            .filter_map(|link| ownership_of(graph, *link))
+            .map(|(owner, _)| owner)
+            .collect();
         for (node, record) in graph.nodes.iter().enumerate() {
+            if record.removed {
+                continue;
+            }
             let effective = record.verdict.is_effective();
             let channel = record.channel();
             match (&record.action, channel) {
@@ -144,7 +156,31 @@ impl GovernanceSnapshot {
             }
             snapshot.incarnations.insert(account, incarnations);
         }
+        snapshot.add_lost_ownerships(graph, &chain);
         snapshot
+    }
+
+    /// Every ownership a transfer took, as an Admin appointment of the
+    /// incarnation it was held under that the transfer removed (plan slice
+    /// S38): until a channel's record of the transfer cuts them, the old
+    /// owner's lanes of that incarnation there hold everything, as they did.
+    fn add_lost_ownerships(&mut self, graph: &Graph, chain: &[NodeId]) {
+        for pair in chain.windows(2) {
+            let Some((account, membership)) = ownership_of(graph, pair[0]) else {
+                continue;
+            };
+            self.grants.entry(account).or_default().push(GrantLosses {
+                role_id: None,
+                membership_operation_id: membership,
+                standing: RoomPermissions::ALL_ASSIGNABLE,
+                had: RoomPermissions::ALL_ASSIGNABLE,
+                losses: vec![GrantLoss {
+                    revocation_id: graph.nodes[pair[1]].id(),
+                    bits: RoomPermissions::ALL_ASSIGNABLE,
+                    reduction: false,
+                }],
+            });
+        }
     }
 
     /// Every effective role assignment and Admin appointment of one
@@ -221,7 +257,7 @@ fn level_of(mode: RoomChannelAccessMode) -> AccessLevel {
 /// S46k): the same reads as today's fold's view, from the evaluator's
 /// verdicts.
 impl GovernanceView for GovernanceSnapshot {
-    fn owner(&self) -> Option<AccountId> {
+    fn owner(&self) -> Option<(AccountId, RoomOperationId)> {
         self.owner
     }
 

@@ -76,7 +76,6 @@ mod relationship_delivery;
 mod relationship_publication;
 mod relationship_publication_runtime;
 mod retrieve;
-mod retry_schedule;
 mod route_publication_runtime;
 mod scoped_attachment_fetch;
 #[cfg(all(test, windows))]
@@ -248,7 +247,7 @@ pub use friend_packet_outbound::{
 };
 pub use friend_private_decision::{
     FriendPrivateDecisionAuthoring, FriendPrivateDecisionError, FriendPrivateDecisionKind,
-    FriendPrivateDecisionOutcome, FriendPrivateDecisionWrite,
+    FriendPrivateDecisionOutcome, FriendPrivateDecisionWrite, FriendUnblockOutcome,
 };
 pub use friend_request_outbound::{
     FriendControlDelivery, FriendControlOutboundError, FriendDeliveryPath, send_friend_accept,
@@ -682,11 +681,18 @@ impl HubApp {
         self.state_invalidations.subscribe()
     }
 
+    /// Publishes `scopes` for `account_id`. An `AccountProjection` scope
+    /// first marks the Space blocks stale (plan slice S40, `scoped_room`'s
+    /// `blocks`), so whoever it wakes reads them anew.
     pub(crate) fn publish_state_invalidation(
         &self,
         account_id: hub_core::ids::AccountId,
         scopes: impl IntoIterator<Item = StateInvalidationScope>,
     ) -> Result<StateInvalidation, StateInvalidationPublishError> {
+        let scopes: Vec<StateInvalidationScope> = scopes.into_iter().collect();
+        if scopes.contains(&StateInvalidationScope::AccountProjection) {
+            self.scoped_room_runtime.blocks().invalidate();
+        }
         self.state_invalidations.publish(account_id, scopes)
     }
 

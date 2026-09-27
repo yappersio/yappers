@@ -24,8 +24,8 @@
 //!    [`ScopedRoomUseCases::complete_loss_records`]) -- and whose snapshot
 //!    this device took as it first stored the loss was caught up on the
 //!    channel (ADR 0055 plan slice S46d): the record states that snapshot.
-//!    They are found in the channel's loss fold, which holds the writer
-//!    lanes there of those losses' subjects
+//!    They are found from the channel's governance and the writer lanes
+//!    the content index lists there
 //!    ([`ScopedRoomUseCases::fetch_loss_state`]).
 //! 2. **A rotation**, with `manage_channels` and access, when the channel's
 //!    current epoch reached an account that no longer reads it
@@ -52,7 +52,11 @@
 //! decision 88) asks for a sweep of every channel too, so step 1 records it
 //! in each channel its device's account no longer reads; the account's own
 //! devices record it everywhere else, each once it caught up on the channel
-//! (`super::denial`'s "Device losses").
+//! (`super::denial`'s "Device losses"). So does an ownership transfer (plan
+//! slice S38), its old owner's loss of the ownership: the old owner, who read
+//! every channel, records its own loss in its batch as a leaver does, so step
+//! 1 leaves it be, and step 4 seals every channel's history to the new owner
+//! wherever the transfer's batch could not.
 //!
 //! A channel this device does not read is skipped: it holds no key there and
 //! could state nothing of it in a record. So is a deleted channel, and every
@@ -73,10 +77,10 @@
 //! first ones authored. Whatever else triggers the room's watcher meanwhile
 //! joins that sweep rather than pushing it back. The whole sweep holds the
 //! room lock, so a record is never authored from a state an admission has
-//! since overtaken; each channel is folded once under it, and again only
-//! after a step committed something, so a sweep that finds everything done
-//! authors nothing and costs one fold per channel, plus the loss fold in a
-//! sweep a loss asked for.
+//! since overtaken; each channel reads the room's governance once under it,
+//! and again only after a step committed something, so a sweep that finds
+//! everything done authors nothing and costs one read of the governance per
+//! channel, plus the channel's lane rows in a sweep a loss asked for.
 //!
 //! # Many sweepers
 //!
@@ -143,7 +147,7 @@ use hub_core::{
     room_scoped_control::{DecodedRoomScopedControlAction, decode_room_scoped_control_action},
 };
 use hub_crypto::{DeviceKeyBundle, EntropySource, OsEntropy};
-use hub_room::{AcceptedRoomAccountAuthority, ScopedSpaceState};
+use hub_room::{AcceptedRoomAccountAuthority, GovernanceState};
 use hub_store::Store;
 use tokio::{
     sync::broadcast::error::RecvError,
@@ -157,7 +161,7 @@ use crate::HubApp;
 use super::{
     SCOPED_SYNC_ANTI_ENTROPY_INTERVAL, ScopedRoomError, ScopedRoomUseCases, authoring,
     epoch_rotation::{self, EpochRefresh},
-    index, projection,
+    governance, index, projection,
     registry::{ScopedAdmissionPath, ScopedLiveAdmission},
     session_runtime::current_time_ms,
 };
@@ -260,11 +264,12 @@ fn union_of<T: Ord>(ours: Option<BTreeSet<T>>, theirs: Option<BTreeSet<T>>) -> O
 /// floor of every operation the sweep authors, which follows them -- or
 /// `None` when it asks nothing (see the module doc). Only an operation that
 /// arrived from elsewhere asks: a Space-scope denial, role assignment,
-/// unassignment, update or deletion, Admin appointment or removal, or device
-/// loss (ADR 0055 plan slice S37g) asks for every channel, a channel access
-/// grant or revoke for its own channel; each of them that is a loss -- a
-/// denial, an unassignment, an update, a deletion, an Admin removal, a
-/// device loss, a revoke -- also names its loss.
+/// unassignment, update or deletion, Admin appointment or removal, device
+/// loss (ADR 0055 plan slice S37g) or ownership transfer (plan slice S38)
+/// asks for every channel, a channel access grant or revoke for its own
+/// channel; each of them that is a loss -- a denial, an unassignment, an
+/// update, a deletion, an Admin removal, a device loss, a transfer, a
+/// revoke -- also names its loss.
 pub(super) fn sweep_trigger(admission: &ScopedLiveAdmission) -> Option<(SweepTarget, u64)> {
     let mut swept: Option<SweptChannels> = None;
     let mut losses = BTreeSet::new();
@@ -291,7 +296,8 @@ pub(super) fn sweep_trigger(admission: &ScopedLiveAdmission) -> Option<(SweepTar
                 | DecodedRoomScopedControlAction::RoleUpdated(_)
                 | DecodedRoomScopedControlAction::RoleDeleted(_)
                 | DecodedRoomScopedControlAction::AdminRemoved(_)
-                | DecodedRoomScopedControlAction::DeviceRevoked(_),
+                | DecodedRoomScopedControlAction::DeviceRevoked(_)
+                | DecodedRoomScopedControlAction::OwnershipTransferred(_),
                 None,
             ) => (SweptChannels::Every, true),
             (DecodedRoomScopedControlAction::ChannelAccessGranted(_), Some(channel_id)) => {
@@ -589,7 +595,7 @@ fn schedule_devices(
 /// Whether `account_id` is a current member of `room_id` by this device's
 /// state; a state it cannot read counts it one, so no check is lost.
 fn room_member(app: &Arc<HubApp>, room_id: RoomId, account_id: AccountId) -> bool {
-    match authoring::fetch_state(app, room_id, &[authoring::space_scope(room_id)]) {
+    match governance::state(app, room_id) {
         Ok(state) => state.is_member(account_id),
         Err(_) => true,
     }
@@ -676,11 +682,9 @@ impl ScopedRoomUseCases {
     /// unless it reads the channel and neither the channel nor its Space is
     /// deleted (ADR 0055 plan slice S41c), then each step the module doc lists that
     /// its standing allows, each against the state the step before left. The
-    /// channel is folded once, and again only after a step committed
-    /// something, so a sweep that finds nothing to do costs the room lock
-    /// one fold per channel -- beside the loss fold, which only a sweep a
-    /// loss asked for reads, and which holds more than the channel's two
-    /// scopes only where a subject of those losses holds a lane.
+    /// room's governance is read once, and again only after a step committed
+    /// something -- beside the loss state, which only a sweep a loss asked
+    /// for reads: that governance and one read of the channel's lane rows.
     ///
     /// Step 5 checks the devices of every account in `devices`, or of every
     /// member for `None` (ADR 0055 plan slice S37e), sealing other accounts'
@@ -702,7 +706,7 @@ impl ScopedRoomUseCases {
             authoring::channel_scope(room_id, channel_id),
         ];
         let local_account_id = author.account_id();
-        let mut state = authoring::fetch_state(&self.app, room_id, &scopes)?;
+        let mut state = governance::state(&self.app, room_id)?;
         let reads = state
             .channel_lane_basis(channel_id, local_account_id)
             .is_some();
@@ -714,8 +718,16 @@ impl ScopedRoomUseCases {
             .is_some_and(|held| held.contains(RoomPermissions::MANAGE_CHANNELS));
         if manages_channels {
             let unreached = if losses.is_none_or(|losses| !losses.is_empty()) {
-                let (_, loss_state) = self.fetch_loss_state(room_id, channel_id, losses, &[])?;
-                unreached_revocations(self.app.store(), &loss_state, channel_id, &scopes, losses)?
+                let (loss_state, lanes) = self.fetch_loss_state(room_id, channel_id)?;
+                let unrecorded = loss_state.unrecorded_losses_among(channel_id, &lanes);
+                unreached_revocations(
+                    self.app.store(),
+                    &loss_state,
+                    &unrecorded,
+                    channel_id,
+                    &scopes,
+                    losses,
+                )?
             } else {
                 BTreeSet::new()
             };
@@ -728,25 +740,25 @@ impl ScopedRoomUseCases {
                     now_ms,
                 )?
             {
-                state = authoring::fetch_state(&self.app, room_id, &scopes)?;
+                state = governance::state(&self.app, room_id)?;
             }
             // A rotation always commits: at least its announcement.
             if epoch_rotation::epoch_refresh(&state, channel_id) == EpochRefresh::Rotate {
                 self.rotate_channel_epoch(device, &state, channel_id, now_ms)?;
-                state = authoring::fetch_state(&self.app, room_id, &scopes)?;
+                state = governance::state(&self.app, room_id)?;
             }
         }
         let unsealed = epoch_rotation::unsealed_readers(&state, channel_id);
         if !unsealed.is_empty() {
             let grants = self.seal_current_epoch(device, author, &state, channel_id, &unsealed)?;
             if self.commit_seals(device, author, channel_id, grants, now_ms)? {
-                state = authoring::fetch_state(&self.app, room_id, &scopes)?;
+                state = governance::state(&self.app, room_id)?;
             }
         }
         let recipients = epoch_rotation::history_readers(&state, channel_id);
         let grants = self.seal_retained_epochs(device, author, &state, channel_id, &recipients)?;
         if self.commit_seals(device, author, channel_id, grants, now_ms)? {
-            state = authoring::fetch_state(&self.app, room_id, &scopes)?;
+            state = governance::state(&self.app, room_id)?;
         }
         let every_member;
         let accounts = match devices {
@@ -769,8 +781,8 @@ impl ScopedRoomUseCases {
         )
     }
 
-    /// Step 5 (ADR 0055 plan slice S37e) for `channel_id`, from `state`, its
-    /// fold after steps 1 to 4: with `manage_channels`, a rotation when the
+    /// Step 5 (ADR 0055 plan slice S37e) for `channel_id`, from `state`, the
+    /// room's governance after steps 1 to 4: with `manage_channels`, a rotation when the
     /// current epoch reached a revoked device of one of `accounts`, then one
     /// batch of every key their active devices lack there -- for another
     /// account's devices only when `seal_others`.
@@ -779,7 +791,7 @@ impl ScopedRoomUseCases {
         &self,
         device: &DeviceKeyBundle,
         author: &AcceptedRoomAccountAuthority,
-        mut state: Arc<ScopedSpaceState>,
+        mut state: Arc<GovernanceState>,
         channel_id: RoomChannelId,
         accounts: &[Arc<AcceptedRoomAccountAuthority>],
         seal_others: bool,
@@ -802,11 +814,7 @@ impl ScopedRoomUseCases {
         });
         if manages_channels && revoked {
             self.rotate_channel_epoch(device, &state, channel_id, now_ms)?;
-            let scopes = [
-                authoring::space_scope(room_id),
-                authoring::channel_scope(room_id, channel_id),
-            ];
-            state = authoring::fetch_state(&self.app, room_id, &scopes)?;
+            state = governance::state(&self.app, room_id)?;
             holders = epoch_rotation::EpochDeviceHolders::of(&state, channel_id);
         }
         let mut grants = Vec::new();
@@ -843,10 +851,8 @@ impl ScopedRoomUseCases {
         let sealed = authoring::author_channel_key_epoch_sealed_operations(
             &self.app,
             device,
-            room_id,
-            channel_id,
-            author.account_id(),
-            author.current_manifest().manifest_id,
+            author,
+            authoring::channel_scope(room_id, channel_id),
             &[],
             grants,
             now_ms,
@@ -861,27 +867,29 @@ impl ScopedRoomUseCases {
     }
 }
 
-/// Every revocation among `losses` (every one for `None`) of a loss
-/// `channel_id` waits on in `state`, its loss fold, whose author could not
+/// Every revocation among `losses` (every one for `None`) of a loss in
+/// `unrecorded` -- those `channel_id` waits on, from `state`, its loss state
+/// (`super::ScopedRoomUseCases::fetch_loss_state`) -- whose author could not
 /// record it there (see the module doc): one whose author neither reads the
 /// channel now nor is the loss's own subject, since a leaver records its own
 /// chains -- but a device loss's (ADR 0055 plan slice S37g) whenever its
 /// author's account, the one whose device it revoked, does not read the
 /// channel. `scopes` are the Space and channel authority scopes the
-/// revocations live in; one this store does not hold, which the fold could
-/// not have reported, is left out. So is one whose snapshot this device took
+/// revocations live in; one this store does not hold, which the governance
+/// could not have reported, is left out. So is one whose snapshot this device took
 /// of the loss in the channel, as it first stored the loss, was not caught
 /// up there (ADR 0055 plan slice S46d, design section 5.9, T19): a sweep
 /// states a loss only from what a caught-up device held.
 fn unreached_revocations(
     store: &Store,
-    state: &ScopedSpaceState,
+    state: &GovernanceState,
+    unrecorded: &BTreeSet<(RoomOperationId, AccountId)>,
     channel_id: RoomChannelId,
     scopes: &[RoomScopeIdBody],
     losses: Option<&BTreeSet<RoomOperationId>>,
 ) -> Result<BTreeSet<RoomOperationId>, ScopedRoomError> {
     let mut unreached = BTreeSet::new();
-    for (revocation_id, subject_account_id) in state.unrecorded_losses(channel_id) {
+    for &(revocation_id, subject_account_id) in unrecorded {
         if losses.is_some_and(|losses| !losses.contains(&revocation_id)) {
             continue;
         }

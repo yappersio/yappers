@@ -1,10 +1,11 @@
 // Scoped-protocol bridge: Space roles and the system Admin class (ADR 0055
-// plan slice S36b, owner decision 30). Mirrors the eight `scoped_*` Tauri
-// commands registered from `src-tauri/src/scoped_role_commands.rs` whose own
-// state methods live in `src-tauri/src/state/scoped_roles.rs`:
-// `scoped_space_roles`, `scoped_define_role`, `scoped_update_role`,
-// `scoped_delete_role`, `scoped_assign_role`, `scoped_unassign_role`,
-// `scoped_appoint_admin` and `scoped_remove_admin`.
+// plan slice S36b, owner decision 30), and the Space's ownership transfer
+// (plan slice S38). Mirrors the nine `scoped_*` Tauri commands registered
+// from `src-tauri/src/scoped_role_commands.rs` whose own state methods live
+// in `src-tauri/src/state/scoped_roles.rs`: `scoped_space_roles`,
+// `scoped_define_role`, `scoped_update_role`, `scoped_delete_role`,
+// `scoped_assign_role`, `scoped_unassign_role`, `scoped_appoint_admin`,
+// `scoped_remove_admin` and `scoped_transfer_ownership`.
 //
 // A permission mask crosses as the list of its names (`ScopedPermission`),
 // never as raw bits: every list this sends is canonical -- names from the
@@ -14,8 +15,9 @@
 // one of the closed `ScopedErrorCode`s: `scoped_rejected` for one the Space's
 // rules decide (no `manage_roles`, a bit the local account does not hold,
 // raising its own permission, the owner or an Admin as subject, an Admin
-// appointed or removed by anyone but the owner, a role already held or an
-// Admin already appointed), `scoped_not_found` for a role, assignment or
+// appointed or removed, or the Space transferred, by anyone but the owner, a
+// transfer to the owner itself, a role already held or an Admin already
+// appointed), `scoped_not_found` for a role, assignment or
 // Admin standing that is not there to act on, `scoped_not_member` for a
 // subject or local account that is no member, and `scoped_invalid_input` for
 // input the backend's own parsers refuse.
@@ -229,5 +231,17 @@ export async function scopedRemoveAdmin(
   assertScopedId(accountId, "accountId");
   return invoke<unknown>("scoped_remove_admin", { spaceId, accountId }).then(
     parseScopedOperationsResponse,
+  );
+}
+
+/** Owner-only: hands the Space to another current member. */
+export async function scopedTransferOwnership(
+  spaceId: string,
+  accountId: string,
+): Promise<ScopedOperationResponse> {
+  assertScopedId(spaceId, "spaceId");
+  assertScopedId(accountId, "accountId");
+  return invoke<unknown>("scoped_transfer_ownership", { spaceId, accountId }).then(
+    parseScopedOperationResponse,
   );
 }

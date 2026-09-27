@@ -41,7 +41,7 @@ use tokio::sync::mpsc;
 use crate::{HubApp, InitialVaultProtector};
 
 use super::{
-    EstablishedScopedSession, ScopedInviteTicket, ScopedRoomError, authoring, join,
+    EstablishedScopedSession, ScopedInviteTicket, ScopedRoomError, authoring, governance, join,
     scoped_session_accept, scoped_session_initiate, sync, voice_presence,
 };
 
@@ -240,12 +240,7 @@ fn channel_topic(room_id: RoomId, channel_id: RoomChannelId) -> RoomScopeId {
 
 /// Whether `account`'s own folded state knows `channel_id`.
 fn knows_channel(account: &TestAccount, room_id: RoomId, channel_id: RoomChannelId) -> bool {
-    let scopes = [
-        authoring::space_scope(room_id),
-        authoring::channel_scope(room_id, channel_id),
-    ];
-    authoring::fetch_state(&account.app, room_id, &scopes)
-        .is_ok_and(|state| state.channel(channel_id).is_some())
+    governance::state(&account.app, room_id).is_ok_and(|state| state.channel(channel_id).is_some())
 }
 
 /// Who `account`'s book shows in `channel_id` now -- a lock and a map walk,

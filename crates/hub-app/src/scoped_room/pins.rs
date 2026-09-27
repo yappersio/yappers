@@ -4,14 +4,20 @@
 //! A channel's pins are an observed-remove set in its authority scope: a
 //! `MESSAGE_PINNED` names a message create, and a `MESSAGE_UNPINNED` ends
 //! one pin it saw. Both need `delete_others_messages` and access to the
-//! channel, which the reducer decides ([`ScopedRoomError::Rejected`] with
-//! `PinPermissionDenied`). Governance never resolves what a pin names, so
-//! the read side does: a channel shows the pins whose messages this device
-//! shows with their content -- in its reader's history, admitted with
-//! effect and not deleted -- as each message's pinned flag
-//! (`super::reactions`), its channel's pinned count (`super::projection`)
-//! and [`ScopedRoomUseCases::pinned_messages`], the newest
+//! channel, which the room's governance decides
+//! ([`ScopedRoomError::Rejected`] with `PinPermissionDenied`). Governance
+//! never resolves what a pin names, so the read side does: a channel shows
+//! the pins whose messages this device shows with their content -- in its
+//! reader's history, admitted with effect (or `EpochUnknown`) and not
+//! deleted -- as each message's pinned flag (`super::reactions`), its
+//! channel's pinned count (`super::projection`) and
+//! [`ScopedRoomUseCases::pinned_messages`], the newest
 //! [`MAX_SCOPED_PINNED_MESSAGES`] of them.
+//!
+//! ADR 0055 plan slice S46e: which messages resolve, show or are deleted
+//! comes from the content index (design section 7, `super::index`), never a
+//! content fold -- the live pin *set* itself is governance
+//! (`hub_room::GovernanceState::live_pins`).
 
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -19,19 +25,18 @@ use std::{
 };
 
 use hub_core::{
-    ids::{RoomChannelId, RoomId, RoomMessageId, RoomOperationId},
+    ids::{AccountId, RoomChannelId, RoomId, RoomMessageId, RoomOperationId},
     room_scoped_control::{
         RoomMessagePinnedAction, RoomMessageUnpinnedAction, RoomScopedControlAction,
     },
-    room_scoped_operation::SignedRoomScopedOperation,
     wire::WireVersion,
 };
 use hub_crypto::DeviceKeyBundle;
-use hub_room::ScopedSpaceState;
+use hub_room::{GovernanceState, ScopedChannelHistory};
 
 use super::{
     ScopedMessageView, ScopedProjectionError, ScopedRoomError, ScopedRoomUseCases, authoring,
-    channel_settings, delivery::ScopedDeliveryWatermarks, denial, require_admit,
+    channel_settings, delivery::ScopedDeliveryWatermarks, governance, index,
 };
 use crate::StateInvalidationScope;
 
@@ -62,10 +67,11 @@ impl ScopedRoomUseCases {
 
         let local_authority = self.local_account_authority(room_id)?;
         let account_id = local_authority.account_id();
-        let state = authoring::fetch_channel_content_state(&self.app, room_id, channel_id)?;
+        let channel = authoring::channel_scope(room_id, channel_id);
+        let state = governance::state(&self.app, room_id)?;
         authoring::require_space_member(&state, room_id, account_id)?;
-        let target = self.pin_target(room_id, channel_id, &state, message_id)?;
-        if state.is_message_deleted(target) {
+        let (target, deleted) = self.pin_target(room_id, channel_id, &state, message_id)?;
+        if deleted {
             return Err(ScopedRoomError::MessageAlreadyDeleted {
                 room_id,
                 channel_id,
@@ -78,17 +84,16 @@ impl ScopedRoomUseCases {
             message_create_operation_id: target,
         };
         let control = RoomScopedControlAction::message_pinned(&action)?;
-        let pin = denial::sign_next_governance(
-            self.app.store(),
+        let pin = governance::sign(
+            &self.app,
             device,
-            authoring::channel_scope(room_id, channel_id),
+            channel,
             &local_authority,
             &control,
             &[],
             now_ms,
         )?;
         let pin_operation_id = pin.unsigned.operation_id;
-        require_admit(&state, &pin)?;
 
         let mut authorities = BTreeMap::new();
         authorities.insert((room_id, account_id), local_authority);
@@ -121,9 +126,10 @@ impl ScopedRoomUseCases {
 
         let local_authority = self.local_account_authority(room_id)?;
         let account_id = local_authority.account_id();
-        let state = authoring::fetch_channel_content_state(&self.app, room_id, channel_id)?;
+        let channel = authoring::channel_scope(room_id, channel_id);
+        let state = governance::state(&self.app, room_id)?;
         authoring::require_space_member(&state, room_id, account_id)?;
-        let target = self.pin_target(room_id, channel_id, &state, message_id)?;
+        let (target, _deleted) = self.pin_target(room_id, channel_id, &state, message_id)?;
         let pins: Vec<RoomOperationId> = state
             .live_pins(channel_id)
             .filter(|(_, pinned)| *pinned == target)
@@ -137,8 +143,6 @@ impl ScopedRoomUseCases {
             });
         }
 
-        let space = authoring::space_scope(room_id);
-        let channel = authoring::channel_scope(room_id, channel_id);
         let mut unpins = Vec::with_capacity(pins.len());
         for pin_operation_id in pins {
             let action = RoomMessageUnpinnedAction {
@@ -146,8 +150,8 @@ impl ScopedRoomUseCases {
                 pin_operation_id,
             };
             let control = RoomScopedControlAction::message_unpinned(&action)?;
-            let unpin = denial::sign_next_governance(
-                self.app.store(),
+            let unpin = governance::sign(
+                &self.app,
                 device,
                 channel,
                 &local_authority,
@@ -155,9 +159,6 @@ impl ScopedRoomUseCases {
                 &unpins,
                 now_ms,
             )?;
-            let checked =
-                authoring::fetch_state_with(&self.app, room_id, &[space, channel], &unpins)?;
-            require_admit(&checked, &unpin)?;
             unpins.push(unpin);
         }
         let unpin_operation_ids = unpins
@@ -190,7 +191,7 @@ impl ScopedRoomUseCases {
         channel_id: RoomChannelId,
     ) -> Result<Vec<ScopedMessageView>, ScopedProjectionError> {
         let local_account_id = self.local_account_id()?;
-        let state = authoring::fetch_channel_content_state(&self.app, room_id, channel_id)?;
+        let state = governance::state(&self.app, room_id)?;
         if state
             .channel_lane_basis(channel_id, local_account_id)
             .is_none()
@@ -203,15 +204,95 @@ impl ScopedRoomUseCases {
             .into());
         }
         channel_settings::require_live_channel(&state, channel_id)?;
+        let history = state.channel_history(local_account_id, channel_id).ok_or(
+            ScopedRoomError::NoChannelAccess {
+                room_id,
+                channel_id,
+                account_id: local_account_id,
+            },
+        )?;
 
-        let visible =
-            self.visible_message_operations(room_id, channel_id, &state, local_account_id)?;
+        index::ensure_index_ready(&self.app, room_id)?;
+        let newest = self.newest_shown_pins(room_id, channel_id, &state, history)?;
         let store = self.app.store();
+        let deliveries = ScopedDeliveryWatermarks::load(
+            store,
+            local_account_id,
+            newest.iter().map(|(_, message)| &message.create),
+        )?;
+        let mut views = Vec::with_capacity(newest.len());
+        for (_, message) in &newest {
+            let delivery = deliveries.delivery(&message.create);
+            views.push(
+                self.open_scoped_message_view(device, room_id, channel_id, message, delivery)?,
+            );
+        }
+        self.mark_message_views(device, room_id, channel_id, &state, &mut views)?;
+        Ok(views)
+    }
+
+    /// How many of `channel_id`'s live pins currently show with their
+    /// content (ADR 0055 owner decision 76, ADR 0055 plan slice S46e):
+    /// [`Self::newest_shown_pins`]'s own count, so this can never disagree
+    /// with what [`Self::pinned_messages`] lists past
+    /// [`MAX_SCOPED_PINNED_MESSAGES`] live pins the way taking an arbitrary
+    /// 50 targets once did (review round 2). `pub(super)`:
+    /// `super::projection::ScopedRoomUseCases::channels` reads this for
+    /// each channel's own pinned count.
+    pub(super) fn shown_pin_count(
+        &self,
+        room_id: RoomId,
+        channel_id: RoomChannelId,
+        local_account_id: AccountId,
+        state: &GovernanceState,
+    ) -> Result<u32, ScopedRoomError> {
+        let Some(history) = state.channel_history(local_account_id, channel_id) else {
+            return Ok(0);
+        };
+        let newest = self.newest_shown_pins(room_id, channel_id, state, history)?;
+        Ok(u32::try_from(newest.len()).unwrap_or(u32::MAX))
+    }
+
+    /// `channel_id`'s live pins that currently show, newest pin first, at
+    /// most [`MAX_SCOPED_PINNED_MESSAGES`] of them (review round 2): the one
+    /// selection both [`Self::pinned_messages`] (which opens and lists
+    /// them) and [`Self::shown_pin_count`] (which only counts them) share,
+    /// so which pins make the cut past that many can never differ between
+    /// the two. Groups live pins by the message they name, resolves each
+    /// target once, drops one that does not show (deleted, held back, or
+    /// outside `history`), then ranks what remains by its own latest live
+    /// pin's `(created_at_ms, operation_id)` -- never by target operation
+    /// id, which carries no pin-recency meaning at all.
+    fn newest_shown_pins(
+        &self,
+        room_id: RoomId,
+        channel_id: RoomChannelId,
+        state: &GovernanceState,
+        history: ScopedChannelHistory,
+    ) -> Result<Vec<((u64, RoomOperationId), index::ResolvedMessage)>, ScopedRoomError> {
         let channel = authoring::channel_scope(room_id, channel_id);
-        let mut newest: Vec<((u64, RoomOperationId), &SignedRoomScopedOperation)> = Vec::new();
-        for (message, pins) in shown_pins(&state, channel_id, &visible) {
+        let store = self.app.store();
+        let mut pins_by_target: BTreeMap<RoomOperationId, BTreeSet<RoomOperationId>> =
+            BTreeMap::new();
+        for (pin_operation_id, target) in state.live_pins(channel_id) {
+            pins_by_target
+                .entry(target)
+                .or_default()
+                .insert(pin_operation_id);
+        }
+        let mut newest: Vec<((u64, RoomOperationId), index::ResolvedMessage)> = Vec::new();
+        for (target, pin_operation_ids) in pins_by_target {
+            let Some(message) = self.resolve_message(room_id, channel_id, target)? else {
+                continue;
+            };
+            if message.deleted || message.current.is_none() {
+                continue;
+            }
+            if !history.shows(message.create.unsigned.id_body.created_at_ms) {
+                continue;
+            }
             let mut latest = None;
-            for pin_operation_id in pins {
+            for pin_operation_id in pin_operation_ids {
                 let pin = authoring::find_scope_operation(store, channel, pin_operation_id)?;
                 let pinned_at_ms = pin.map_or(0, |pin| pin.unsigned.id_body.created_at_ms);
                 latest = latest.max(Some((pinned_at_ms, pin_operation_id)));
@@ -222,39 +303,24 @@ impl ScopedRoomUseCases {
         }
         newest.sort_by(|(a, _), (b, _)| b.cmp(a));
         newest.truncate(MAX_SCOPED_PINNED_MESSAGES);
-
-        let deliveries = ScopedDeliveryWatermarks::load(
-            store,
-            local_account_id,
-            newest.iter().map(|(_, message)| *message),
-        )?;
-        let mut views = Vec::with_capacity(newest.len());
-        for (_, message) in newest {
-            views.push(self.open_scoped_message_view(
-                device,
-                room_id,
-                &state,
-                message,
-                deliveries.delivery(message),
-            )?);
-        }
-        self.mark_message_views(device, room_id, channel_id, &state, &mut views)?;
-        Ok(views)
+        Ok(newest)
     }
 
     /// The message create `message_id` names in `channel_id`, which a pin
-    /// or an unpin acts on, checked against `state`, the channel's content
-    /// fold: refused with [`ScopedRoomError::NoChannelAccess`] when the local
-    /// account does not read the channel, for a deleted channel or Space,
-    /// and with [`ScopedRoomError::MessageIdNotFound`] for a message its
-    /// history does not show.
+    /// or an unpin acts on, and whether it currently shows deleted (design
+    /// section 7, ADR 0055 plan slice S46e; `state` is governance only --
+    /// access and whether the channel is live): refused with
+    /// [`ScopedRoomError::NoChannelAccess`] when the local account does not
+    /// read the channel, for a deleted channel or Space, and with
+    /// [`ScopedRoomError::MessageIdNotFound`] for a message its history does
+    /// not show.
     fn pin_target(
         &self,
         room_id: RoomId,
         channel_id: RoomChannelId,
-        state: &ScopedSpaceState,
+        state: &GovernanceState,
         message_id: RoomMessageId,
-    ) -> Result<RoomOperationId, ScopedRoomError> {
+    ) -> Result<(RoomOperationId, bool), ScopedRoomError> {
         let account_id = self.local_account_id()?;
         if state.channel_lane_basis(channel_id, account_id).is_none() {
             return Err(ScopedRoomError::NoChannelAccess {
@@ -264,43 +330,24 @@ impl ScopedRoomUseCases {
             });
         }
         channel_settings::require_live_channel(state, channel_id)?;
-        let target = self
-            .visible_message_create(room_id, channel_id, state, account_id, message_id)?
+        let history = state.channel_history(account_id, channel_id).ok_or(
+            ScopedRoomError::NoChannelAccess {
+                room_id,
+                channel_id,
+                account_id,
+            },
+        )?;
+        // Pin and unpin call this with the room lock held.
+        index::ensure_index_ready_held(&self.app, room_id)?;
+        let found = index::listed_message(&self.app, room_id, channel_id, message_id)?
+            .filter(|message| history.shows(message.created_at_ms))
             .ok_or(ScopedRoomError::MessageIdNotFound {
                 room_id,
                 channel_id,
                 message_id,
             })?;
-        Ok(target.unsigned.operation_id)
+        Ok((found.create_operation_id, found.deleted))
     }
-}
-
-/// The messages among `visible` -- `channel_id`'s messages its reader's
-/// history shows -- that a live pin names and that show with their content,
-/// admitted with effect and not deleted in `state`, each with every live pin
-/// of it (ADR 0055 owner decision 76): what a channel shows as pinned.
-pub(super) fn shown_pins<'a>(
-    state: &ScopedSpaceState,
-    channel_id: RoomChannelId,
-    visible: &'a [SignedRoomScopedOperation],
-) -> Vec<(&'a SignedRoomScopedOperation, BTreeSet<RoomOperationId>)> {
-    let mut pins: BTreeMap<RoomOperationId, BTreeSet<RoomOperationId>> = BTreeMap::new();
-    for (pin_operation_id, target) in state.live_pins(channel_id) {
-        pins.entry(target).or_default().insert(pin_operation_id);
-    }
-    if pins.is_empty() {
-        return Vec::new();
-    }
-    visible
-        .iter()
-        .filter_map(|message| {
-            let target = message.unsigned.operation_id;
-            if !state.is_effective(target) || state.is_message_deleted(target) {
-                return None;
-            }
-            pins.remove(&target).map(|pins| (message, pins))
-        })
-        .collect()
 }
 
 /// A pin or unpin changes the channel list's pinned count and the pinned

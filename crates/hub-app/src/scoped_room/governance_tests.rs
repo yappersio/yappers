@@ -1,0 +1,1261 @@
+//! In-process tests for governance through the subject model (ADR 0055 plan
+//! slice S46m) over admission: design tests 12 and 23 with records moved
+//! between apps through [`super::ScopedRoomUseCases::admit_batch`], two apps
+//! fed one history in different orders and batch splits reaching the same
+//! verdicts, frontiers and views, the cost guards on the room's governance
+//! state and rows, and the future-dated wait against the admission clock.
+//!
+//! Records are authored by the real use cases, or signed through
+//! `governance::sign` with the header the author's own evaluator drafts and
+//! committed as a use case commits them; a deliberately malformed one is
+//! signed again with its header changed by hand. No session or runtime
+//! runs, so every test authors against small constants. `TestAccount` and
+//! the fixtures are trimmed copies of `channel_access_tests.rs`' own, per
+//! `history_tests.rs`' doc comment about copying rather than sharing helpers
+//! across sibling test modules.
+
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    sync::Arc,
+};
+
+use hub_core::{
+    bounded::{BoundedBytes, BoundedVec},
+    channel_object::derive_channel_object_commitment_digest,
+    channel_publication::decode_scoped_channel_publication,
+    codec::encode_canonical_body,
+    ids::{
+        AccountId, ChainRef, IrohEndpointId, MailboxInboxId, RoomChannelId, RoomId, RoomOperationId,
+    },
+    room_channel::{RoomChannelName, RoomChannelTopic},
+    room_operation::RoomOperationKind,
+    room_permissions::RoomPermissions,
+    room_scope::RoomScopeIdBody,
+    room_scoped_control::{
+        RoomChannelAccessGrantee, RoomChannelAccessMode, RoomChannelUpdatedAction,
+        RoomOwnershipTransferredAction, RoomRoleDefinedAction, RoomScopedControlAction,
+        SpaceMailboxRouteAction,
+    },
+    room_scoped_governance::{
+        ChannelField, GovernanceHeader, SubjectKey, decode_governance_record,
+    },
+    room_scoped_operation::{
+        RoomScopedOperationUnsigned, SignedRoomScopedOperation, derive_room_scoped_operation_id,
+    },
+    wire::{SpaceMailboxIntakeSecret, WireVersion},
+};
+use hub_crypto::{DeviceKeyBundle, VaultPassword};
+use hub_room::{
+    FUTURE_DATED_MS, GovernanceRejectReason, GovernanceState, REMOVED_CHAIN_BOUND,
+    ScopedChannelKeyEpoch, ScopedSpaceChannel, ScopedSpaceRole, governance_chain_ref,
+};
+use hub_store::{LocalIdentity, RoomScopedIndexTable, gov_frontiers_key, gov_records_key};
+
+use crate::{HubApp, InitialVaultProtector, UnlockedLocalDevice};
+
+use super::{
+    admission::{ScopedAdmissionRejectReason, ScopedAdmissionReport},
+    authoring, governance,
+};
+
+/// How many records one authored batch of [`author`] signs and commits.
+const AUTHOR_BATCH: usize = 250;
+
+/// The governance-table rows one stored record writes for itself: its
+/// `GovRecords` and `GovPositions` rows, however long the room's history.
+const RECORD_ROW_BOUND: usize = 2;
+
+/// One locally created account plus its data directory, closed over its own
+/// `HubApp`: `channel_access_tests.rs`' own.
+struct TestAccount {
+    _dir: tempfile::TempDir,
+    app: Arc<HubApp>,
+    identity: LocalIdentity,
+    unlocked: UnlockedLocalDevice,
+}
+
+impl TestAccount {
+    fn create(password: &str) -> Self {
+        let dir = tempfile::tempdir().expect("create test data directory");
+        let app = Arc::new(HubApp::open(Some(dir.path())).expect("open app"));
+        let vault_password = VaultPassword::new(password);
+        let outcome = app
+            .create_account(InitialVaultProtector::Password(&vault_password))
+            .expect("create account");
+        let identity = outcome.account().identity();
+        let unlocked = app
+            .unlock_local_device_password(&vault_password, 1)
+            .expect("unlock device");
+        Self {
+            _dir: dir,
+            app,
+            identity,
+            unlocked,
+        }
+    }
+
+    fn device(&self) -> &DeviceKeyBundle {
+        self.unlocked.signing_device()
+    }
+
+    fn account_id(&self) -> AccountId {
+        self.identity.account_id()
+    }
+}
+
+/// Admits `operations` into `to` through the whole admission pipeline, with
+/// the channel object of every message among them as `from`'s store holds
+/// it, and returns the report.
+fn admit(
+    from: &TestAccount,
+    to: &TestAccount,
+    room_id: RoomId,
+    operations: Vec<SignedRoomScopedOperation>,
+) -> ScopedAdmissionReport {
+    let mut objects = Vec::new();
+    for operation in &operations {
+        if operation.unsigned.id_body.operation_kind != RoomOperationKind::MESSAGE {
+            continue;
+        }
+        let publication = decode_scoped_channel_publication(operation).expect("decode publication");
+        let object_id = derive_channel_object_commitment_digest(&publication.commitment)
+            .expect("derive channel object id");
+        if let Some(object) = from
+            .app
+            .store()
+            .room_scoped_object(object_id)
+            .expect("read channel object")
+        {
+            objects.push(object);
+        }
+    }
+    to.app
+        .scoped_rooms()
+        .admit_batch(room_id, operations, objects)
+        .expect("admit the batch")
+}
+
+/// Admits `from`'s whole `scope` into `to` and requires nothing refused.
+fn import_scope(from: &TestAccount, to: &TestAccount, room_id: RoomId, scope: RoomScopeIdBody) {
+    let operations = authoring::fetch_scope_operations(from.app.store(), scope)
+        .expect("read the source scope's operations");
+    let report = admit(from, to, room_id, operations);
+    assert!(report.rejected.is_empty(), "import rejected: {report:?}");
+}
+
+/// Admits `from`'s whole Space scope into `to`.
+fn import_space(from: &TestAccount, to: &TestAccount, room_id: RoomId) {
+    import_scope(from, to, room_id, authoring::space_scope(room_id));
+}
+
+/// Creates a Space as `owner` and has it and every one of `accounts`
+/// register the others' account authority. Returns the room.
+fn new_space(owner: &TestAccount, accounts: &[&TestAccount], at_ms: u64) -> RoomId {
+    let room_id = owner
+        .app
+        .scoped_rooms()
+        .create_space(owner.device(), "Space", at_ms)
+        .expect("create space")
+        .room_id;
+    let mut everyone: Vec<&TestAccount> = vec![owner];
+    everyone.extend(accounts.iter().copied());
+    for a in &everyone {
+        for b in &everyone {
+            if a.account_id() != b.account_id() {
+                a.app.scoped_rooms().register_account_authority(
+                    b.app
+                        .scoped_rooms()
+                        .local_account_authority(room_id)
+                        .expect("peer local authority"),
+                );
+            }
+        }
+    }
+    room_id
+}
+
+/// Admits `member` into `owner`'s Space: the owner's invite and `member`'s
+/// acceptance, admitted into the owner's store. Consumes
+/// `at_ms ..= at_ms + 20`.
+fn join(owner: &TestAccount, member: &TestAccount, room_id: RoomId, at_ms: u64) {
+    let owner_rooms = owner.app.scoped_rooms();
+    let member_rooms = member.app.scoped_rooms();
+    let ticket = owner_rooms
+        .invite(owner.device(), room_id, member.account_id(), at_ms)
+        .expect("invite member");
+    import_space(owner, member, room_id);
+    let request = member_rooms
+        .request_join(member.device(), &ticket, at_ms + 10)
+        .expect("build join request");
+    let acceptance = member_rooms
+        .accept_join(member.device(), &ticket, request, at_ms + 20)
+        .expect("member accepts the invite");
+    let acceptance_id = acceptance.unsigned.operation_id;
+    let report = admit(member, owner, room_id, vec![acceptance]);
+    assert!(report.admitted.contains(&acceptance_id), "{report:?}");
+}
+
+/// A Space of `owner` that `member` joined, with the owner's Space scope
+/// imported into the member. Consumes `at_ms ..= at_ms + 40`.
+fn space_with_member(owner: &TestAccount, member: &TestAccount, at_ms: u64) -> RoomId {
+    let room_id = new_space(owner, &[member], at_ms);
+    join(owner, member, room_id, at_ms + 20);
+    import_space(owner, member, room_id);
+    room_id
+}
+
+fn space_state(account: &TestAccount, room_id: RoomId) -> Arc<GovernanceState> {
+    governance::state(&account.app, room_id).expect("read the Space's governance")
+}
+
+/// `account`'s Space mailbox route number `index`: a record of the
+/// account's own `ROUTE` subject, which any member may write.
+fn route(account: &TestAccount, index: usize) -> RoomScopedControlAction {
+    let mut secret = [0x5c; 32];
+    secret[..8].copy_from_slice(&u64::try_from(index).expect("an index").to_be_bytes());
+    let action = SpaceMailboxRouteAction {
+        version: WireVersion::new(),
+        mailbox_endpoint_id: IrohEndpointId::from_bytes([0x61; 32]),
+        inbox_id: MailboxInboxId::from_bytes(*account.account_id().as_bytes()),
+        intake_secret: SpaceMailboxIntakeSecret::from_bytes(secret),
+    };
+    RoomScopedControlAction::space_mailbox_route(&action).expect("encode the route")
+}
+
+/// Role number `index`'s definition: a record founding a subject of its own.
+fn role(index: usize) -> RoomScopedControlAction {
+    let action = RoomRoleDefinedAction {
+        version: WireVersion::new(),
+        name: RoomChannelName::new(format!("role {index}")).expect("a role name"),
+        permissions: RoomPermissions::VIEW_CHANNEL,
+    };
+    RoomScopedControlAction::role_defined(&action).expect("encode the role")
+}
+
+/// Signs `controls` in order as `account`'s next records in `room_id`'s
+/// Space scope, each after the one before it, with the headers its own
+/// evaluator drafts (`governance::sign`); none is committed.
+fn sign_space(
+    account: &TestAccount,
+    room_id: RoomId,
+    controls: &[RoomScopedControlAction],
+    at_ms: u64,
+) -> Vec<SignedRoomScopedOperation> {
+    let author = account
+        .app
+        .scoped_rooms()
+        .local_account_authority(room_id)
+        .expect("the local authority");
+    let space = authoring::space_scope(room_id);
+    let mut batch: Vec<SignedRoomScopedOperation> = Vec::with_capacity(controls.len());
+    for control in controls {
+        let signed = governance::sign(
+            &account.app,
+            account.device(),
+            space,
+            &author,
+            control,
+            &batch,
+            at_ms,
+        )
+        .expect("sign the record");
+        batch.push(signed);
+    }
+    batch
+}
+
+/// Commits `operations`, records `account` signed, as a use case commits
+/// what it authored.
+fn commit(account: &TestAccount, room_id: RoomId, operations: Vec<SignedRoomScopedOperation>) {
+    let rooms = account.app.scoped_rooms();
+    let author = rooms
+        .local_account_authority(room_id)
+        .expect("the local authority");
+    let mut authorities = BTreeMap::new();
+    authorities.insert((room_id, author.account_id()), author);
+    rooms
+        .commit_operations(room_id, operations, Vec::new(), &authorities, Vec::new())
+        .expect("commit the records");
+}
+
+/// Authors `controls` as `account`'s Space records, [`AUTHOR_BATCH`] to a
+/// signed and committed batch, and returns them.
+fn author(
+    account: &TestAccount,
+    room_id: RoomId,
+    controls: &[RoomScopedControlAction],
+    at_ms: u64,
+) -> Vec<SignedRoomScopedOperation> {
+    let mut authored = Vec::with_capacity(controls.len());
+    for batch in controls.chunks(AUTHOR_BATCH) {
+        let signed = sign_space(account, room_id, batch, at_ms);
+        commit(account, room_id, signed.clone());
+        authored.extend(signed);
+    }
+    authored
+}
+
+/// `account` advertises its route number `index` in `room_id`: one record
+/// authored and committed.
+fn advertise(
+    account: &TestAccount,
+    room_id: RoomId,
+    index: usize,
+    at_ms: u64,
+) -> SignedRoomScopedOperation {
+    author(account, room_id, &[route(account, index)], at_ms)
+        .pop()
+        .expect("one route")
+}
+
+/// `member`'s first route in `room_id`, then two routes at the next
+/// sequence, both following the first: a fork of its Space chain. The first
+/// and the last are committed; the middle one, signed while the first was
+/// its chain's tip, is not. Returns the three in that order. Consumes
+/// `at_ms ..= at_ms + 20`.
+fn forked_routes(
+    member: &TestAccount,
+    room_id: RoomId,
+    at_ms: u64,
+) -> [SignedRoomScopedOperation; 3] {
+    let first = advertise(member, room_id, 1, at_ms);
+    let forked = sign_space(member, room_id, &[route(member, 2)], at_ms + 10)
+        .pop()
+        .expect("one route");
+    let second = advertise(member, room_id, 3, at_ms + 20);
+    let (forked_body, second_body) = (&forked.unsigned.id_body, &second.unsigned.id_body);
+    assert_eq!(forked_body.author_seq, second_body.author_seq);
+    assert_eq!(
+        forked_body.previous_operation_id,
+        Some(first.unsigned.operation_id)
+    );
+    assert_eq!(
+        second_body.previous_operation_id,
+        Some(first.unsigned.operation_id)
+    );
+    [first, forked, second]
+}
+
+/// `operation`, a governance record `device` signed, signed again with its
+/// header changed by `change`: the same chain position, parents and time
+/// under a new id.
+fn resigned(
+    device: &DeviceKeyBundle,
+    operation: &SignedRoomScopedOperation,
+    change: impl FnOnce(&mut GovernanceHeader),
+) -> SignedRoomScopedOperation {
+    let mut record = decode_governance_record(operation).expect("decode the record");
+    change(&mut record.header);
+    let mut id_body = operation.unsigned.id_body.clone();
+    id_body.operation_body =
+        BoundedBytes::new(encode_canonical_body(&record).expect("encode the record"))
+            .expect("bound the record");
+    let operation_id = derive_room_scoped_operation_id(&id_body).expect("derive the id");
+    device
+        .sign_room_scoped_operation(RoomScopedOperationUnsigned {
+            version: WireVersion::new(),
+            operation_id,
+            id_body,
+        })
+        .expect("sign the record")
+}
+
+/// Whether `account`'s store holds `operation_id` in `scope`.
+fn holds(account: &TestAccount, scope: RoomScopeIdBody, operation_id: RoomOperationId) -> bool {
+    authoring::find_scope_operation(account.app.store(), scope, operation_id)
+        .expect("read the scope")
+        .is_some()
+}
+
+/// The heads of `subject` in `scope` among the records `account` holds.
+fn subject_heads(
+    account: &TestAccount,
+    scope: RoomScopeIdBody,
+    subject: &SubjectKey,
+) -> Vec<RoomOperationId> {
+    governance::subject_heads(&account.app, scope, subject).expect("read the subject's heads")
+}
+
+/// Every governance records row `account` stores for `room_id`.
+fn record_rows(account: &TestAccount, room_id: RoomId) -> Vec<(Vec<u8>, Vec<u8>)> {
+    account
+        .app
+        .store()
+        .room_scoped_index_range(
+            RoomScopedIndexTable::GovRecords,
+            &gov_records_key(room_id, RoomOperationId::from_bytes([0; 32])),
+            &gov_records_key(room_id, RoomOperationId::from_bytes([u8::MAX; 32])),
+            usize::MAX,
+        )
+        .expect("read the records rows")
+}
+
+/// The frontiers `account` holds for `room_id`'s records, `loss`'s alone
+/// when one is named, as governance frontiers rows, ascending by key.
+fn frontier_rows(
+    account: &TestAccount,
+    room_id: RoomId,
+    loss: Option<RoomOperationId>,
+) -> Vec<(Vec<u8>, Vec<u8>)> {
+    let mut rows: Vec<(Vec<u8>, Vec<u8>)> = governance::frontiers(&account.app, room_id, loss)
+        .expect("read the frontiers")
+        .into_iter()
+        .map(|(record, chain, highest, maxima)| {
+            let mut value = highest.to_be_bytes().to_vec();
+            for maximal in maxima {
+                value.extend_from_slice(maximal.as_bytes());
+            }
+            (gov_frontiers_key(record, chain).to_vec(), value)
+        })
+        .collect();
+    rows.sort();
+    rows
+}
+
+fn parents_of(operation: &SignedRoomScopedOperation) -> Vec<RoomOperationId> {
+    let body = &operation.unsigned.id_body;
+    let mut parents = body.causal_parents.as_slice().to_vec();
+    parents.extend(body.previous_operation_id);
+    parents
+}
+
+/// The frontiers rows of `loss`, a record of `history`, one scope's
+/// records, computed straight from the history: for every chain of the
+/// loss's causal past there, the chain's highest sequence and its maximal
+/// operations -- those no other one of the past follows on the chain --
+/// ascending, keyed by chain.
+fn expected_frontier(
+    history: &[SignedRoomScopedOperation],
+    loss: RoomOperationId,
+) -> Vec<(Vec<u8>, Vec<u8>)> {
+    let by_id: BTreeMap<RoomOperationId, &SignedRoomScopedOperation> = history
+        .iter()
+        .map(|operation| (operation.unsigned.operation_id, operation))
+        .collect();
+    let mut past = BTreeSet::new();
+    let mut walk = parents_of(by_id[&loss]);
+    while let Some(operation_id) = walk.pop() {
+        if let Some(operation) = by_id.get(&operation_id)
+            && past.insert(operation_id)
+        {
+            walk.extend(parents_of(operation));
+        }
+    }
+    let shadowed: BTreeSet<RoomOperationId> = past
+        .iter()
+        .filter_map(|member| by_id[member].unsigned.id_body.previous_operation_id)
+        .collect();
+    let mut chains: BTreeMap<ChainRef, (u64, Vec<RoomOperationId>)> = BTreeMap::new();
+    for member in past.iter().filter(|member| !shadowed.contains(member)) {
+        let body = &by_id[member].unsigned.id_body;
+        let chain = governance_chain_ref(body).expect("derive the chain");
+        let (highest, maxima) = chains.entry(chain).or_default();
+        *highest = (*highest).max(body.author_seq);
+        maxima.push(*member);
+    }
+    chains
+        .into_iter()
+        .map(|(chain, (highest, mut maxima))| {
+            maxima.sort_unstable();
+            let mut value = highest.to_be_bytes().to_vec();
+            for maximal in maxima {
+                value.extend_from_slice(maximal.as_bytes());
+            }
+            (gov_frontiers_key(loss, chain).to_vec(), value)
+        })
+        .collect()
+}
+
+/// What the reads of a room's governance answer: members, permissions,
+/// roles, channels, access, epochs and pins.
+#[derive(Debug, PartialEq)]
+struct View {
+    owner: Option<AccountId>,
+    members: Vec<(AccountId, RoomOperationId)>,
+    banned: Vec<AccountId>,
+    permissions: Vec<Option<RoomPermissions>>,
+    roles: Vec<ScopedSpaceRole>,
+    member_roles: Vec<BTreeSet<RoomOperationId>>,
+    channels: Vec<(RoomChannelId, ScopedSpaceChannel)>,
+    access: Vec<Option<RoomChannelAccessMode>>,
+    grants: Vec<BTreeMap<RoomOperationId, (RoomChannelAccessGrantee, RoomChannelAccessMode)>>,
+    epochs: Vec<Option<ScopedChannelKeyEpoch>>,
+    all_epochs: Vec<Vec<ScopedChannelKeyEpoch>>,
+    pins: Vec<Vec<(RoomOperationId, RoomOperationId)>>,
+}
+
+/// `state`'s [`View`], with the per-account reads for `accounts`.
+fn view_of(state: &GovernanceState, accounts: &[AccountId]) -> View {
+    let channels: Vec<(RoomChannelId, ScopedSpaceChannel)> = state
+        .channels()
+        .map(|(channel_id, channel)| (channel_id, channel.clone()))
+        .collect();
+    let ids: Vec<RoomChannelId> = channels.iter().map(|(channel_id, _)| *channel_id).collect();
+    View {
+        owner: state.owner_account_id(),
+        members: state.members().collect(),
+        banned: state.banned_accounts().collect(),
+        permissions: accounts
+            .iter()
+            .map(|account_id| state.permission_of(*account_id))
+            .collect(),
+        roles: state.roles().collect(),
+        member_roles: accounts
+            .iter()
+            .map(|account_id| state.member_roles(*account_id))
+            .collect(),
+        access: ids
+            .iter()
+            .flat_map(|channel_id| {
+                accounts
+                    .iter()
+                    .map(|account_id| state.channel_access(*account_id, *channel_id))
+            })
+            .collect(),
+        grants: ids
+            .iter()
+            .map(|channel_id| state.live_access_grants(*channel_id))
+            .collect(),
+        epochs: ids
+            .iter()
+            .map(|channel_id| state.channel_key_epoch(*channel_id).copied())
+            .collect(),
+        all_epochs: ids
+            .iter()
+            .map(|channel_id| state.channel_key_epochs(*channel_id).copied().collect())
+            .collect(),
+        pins: ids
+            .iter()
+            .map(|channel_id| state.live_pins(*channel_id).collect())
+            .collect(),
+        channels,
+    }
+}
+
+/// Design test 12 (erratum E2) over admission: a record a kicked member
+/// forges below the kick's frontier -- signed by its device at a sequence
+/// the kick's author had seen, forking its own chain -- is admitted without
+/// effect, while the record the kick's author saw at that sequence keeps
+/// its effect.
+#[test]
+fn a_record_forged_below_a_kicks_frontier_is_admitted_without_effect() {
+    let owner = TestAccount::create("s46m-forge-owner");
+    let member = TestAccount::create("s46m-forge-member");
+    let room_id = space_with_member(&owner, &member, 1_000);
+    let [first, forged, second] = forked_routes(&member, room_id, 1_100);
+    let (first_id, second_id) = (first.unsigned.operation_id, second.unsigned.operation_id);
+    let report = admit(&member, &owner, room_id, vec![first, second]);
+    assert!(report.admitted.contains(&first_id), "{report:?}");
+    assert!(report.admitted.contains(&second_id), "{report:?}");
+    let kick = owner
+        .app
+        .scoped_rooms()
+        .kick_member(owner.device(), room_id, member.account_id(), 1_200)
+        .expect("the owner kicks the member");
+
+    let forged_id = forged.unsigned.operation_id;
+    let report = admit(&member, &owner, room_id, vec![forged]);
+    assert_eq!(report.admitted, vec![forged_id], "{report:?}");
+    assert!(holds(&owner, authoring::space_scope(room_id), forged_id));
+    let state = space_state(&owner, room_id);
+    assert!(state.denial(kick).is_some(), "the kick has effect");
+    assert!(
+        state.is_effective(second_id),
+        "the record the kick's author saw keeps its effect"
+    );
+    assert!(state.is_admitted(forged_id));
+    assert!(
+        !state.is_effective(forged_id),
+        "a fork below the kick's frontier keeps nothing"
+    );
+}
+
+/// Design test 12 (design section 3.1.3) over admission: a record whose
+/// header states a clock entry beyond the join of what it supersedes plus
+/// its own dot is refused `Governance(InvalidClock)` and never stored.
+#[test]
+fn an_inflated_clock_is_refused_as_invalid() {
+    let owner = TestAccount::create("s46m-clock-owner");
+    let member = TestAccount::create("s46m-clock-member");
+    let room_id = space_with_member(&owner, &member, 1_000);
+    let honest = sign_space(&owner, room_id, &[route(&owner, 1)], 1_100)
+        .pop()
+        .expect("one route");
+    let inflated = resigned(owner.device(), &honest, |header| {
+        let mut writes = header.writes.clone().into_inner();
+        for write in &mut writes {
+            let mut entries = write.clock.entries.clone().into_inner();
+            for (_, seq) in &mut entries {
+                *seq += 5;
+            }
+            write.clock.entries = BoundedVec::new(entries).expect("bound the clock");
+        }
+        header.writes = BoundedVec::new(writes).expect("bound the writes");
+    });
+    let inflated_id = inflated.unsigned.operation_id;
+
+    let report = admit(&owner, &member, room_id, vec![inflated]);
+    assert!(report.admitted.is_empty(), "{report:?}");
+    assert!(
+        report.rejected.iter().any(|rejection| {
+            rejection.operation_id == inflated_id
+                && rejection.reason
+                    == ScopedAdmissionRejectReason::Governance(GovernanceRejectReason::InvalidClock)
+        }),
+        "{report:?}"
+    );
+    assert!(!holds(
+        &member,
+        authoring::space_scope(room_id),
+        inflated_id
+    ));
+}
+
+/// Erratum-level guard on eviction (ADR 0055 plan slice S46m): a rejected
+/// ownership transfer to a member arrives with a kick of that member naming
+/// it as authority; the transfer is refused and leaves the evaluator, so
+/// the kick waits on it, pending and unstored, as on a device that never
+/// saw the transfer. The owner's own kick of the member arriving later is
+/// effective, and a reload from the store reads the same verdict and view.
+#[test]
+fn a_rejected_record_leaves_the_evaluator_and_decides_nothing() {
+    let owner = TestAccount::create("s46m-evict-owner");
+    let target = TestAccount::create("s46m-evict-target");
+    let receiver = TestAccount::create("s46m-evict-receiver");
+    let room_id = new_space(&owner, &[&target, &receiver], 1_000);
+    join(&owner, &target, room_id, 1_020);
+    join(&owner, &receiver, room_id, 1_060);
+    import_space(&owner, &receiver, room_id);
+    let membership = space_state(&owner, room_id)
+        .membership(target.account_id())
+        .expect("the target's membership");
+    let transfer =
+        RoomScopedControlAction::ownership_transferred(&RoomOwnershipTransferredAction {
+            version: WireVersion::new(),
+            new_owner_account_id: target.account_id(),
+            new_owner_membership_operation_id: membership,
+        })
+        .expect("encode the transfer");
+    let honest = sign_space(&owner, room_id, &[transfer], 1_100)
+        .pop()
+        .expect("one transfer");
+    // The honest transfer is never committed: the owner's evaluator drops it.
+    governance::reload(&owner.app, room_id);
+    let rejected = resigned(owner.device(), &honest, |header| {
+        let mut writes = header.writes.clone().into_inner();
+        for write in &mut writes {
+            let mut entries = write.clock.entries.clone().into_inner();
+            for (_, seq) in &mut entries {
+                *seq += 5;
+            }
+            write.clock.entries = BoundedVec::new(entries).expect("bound the clock");
+        }
+        header.writes = BoundedVec::new(writes).expect("bound the writes");
+    });
+    let rejected_id = rejected.unsigned.operation_id;
+    let kick = owner
+        .app
+        .scoped_rooms()
+        .kick_member(owner.device(), room_id, target.account_id(), 1_200)
+        .expect("the owner kicks the target");
+    let space = authoring::space_scope(room_id);
+    let kick_operation = authoring::find_scope_operation(owner.app.store(), space, kick)
+        .expect("read the owner's Space scope")
+        .expect("the kick");
+    let naming = resigned(owner.device(), &kick_operation, |header| {
+        let mut authority = header.authority.clone().into_inner();
+        authority.push(rejected_id);
+        header.authority = BoundedVec::new(authority).expect("bound the authority");
+    });
+    let naming_id = naming.unsigned.operation_id;
+
+    let report = admit(&owner, &receiver, room_id, vec![rejected, naming]);
+    assert!(report.admitted.is_empty(), "{report:?}");
+    assert!(
+        report.rejected.iter().any(|rejection| {
+            rejection.operation_id == rejected_id
+                && matches!(rejection.reason, ScopedAdmissionRejectReason::Governance(_))
+        }),
+        "{report:?}"
+    );
+    assert!(
+        report
+            .pending
+            .iter()
+            .any(|pending| pending.operation_id == naming_id),
+        "{report:?}"
+    );
+    assert!(!holds(&receiver, space, rejected_id));
+    assert!(!holds(&receiver, space, naming_id));
+
+    let report = admit(&owner, &receiver, room_id, vec![kick_operation]);
+    assert!(report.admitted.contains(&kick), "{report:?}");
+    let live = space_state(&receiver, room_id);
+    assert!(live.is_effective(kick), "the owner's kick has effect");
+    assert!(!live.is_member(target.account_id()));
+    assert!(!live.is_admitted(naming_id));
+
+    let accounts = [
+        owner.account_id(),
+        target.account_id(),
+        receiver.account_id(),
+    ];
+    governance::reload(&receiver.app, room_id);
+    let reloaded = space_state(&receiver, room_id);
+    assert!(!Arc::ptr_eq(&live, &reloaded));
+    assert_eq!(reloaded.is_effective(kick), live.is_effective(kick));
+    assert_eq!(reloaded.denial(kick), live.denial(kick));
+    assert_eq!(view_of(&reloaded, &accounts), view_of(&live, &accounts));
+}
+
+/// The evaluator's removal and the rejection budget (ADR 0055 plan slice
+/// S46m): a member floods the owner, over its session, with 1,000 signed
+/// governance records the owner's evaluator rejects for their clocks. The
+/// first batch is judged, and each rejected record leaves the evaluator with
+/// no reload -- counted through the test hook -- until the member has spent
+/// `governance::REJECTION_BUDGET`; every later batch is dropped unjudged.
+/// Nothing is stored, and the evaluator equals one loaded afresh.
+#[test]
+fn a_flood_of_rejected_records_costs_no_reload() {
+    const FLOOD: usize = 1_000;
+    const BATCH: usize = 50;
+    let owner = TestAccount::create("s46m-flood-owner");
+    let member = TestAccount::create("s46m-flood-member");
+    let room_id = space_with_member(&owner, &member, 1_000);
+    let honest = sign_space(&member, room_id, &[route(&member, 1)], 1_100)
+        .pop()
+        .expect("one route");
+    governance::reload(&member.app, room_id);
+    let flood: Vec<SignedRoomScopedOperation> = (0..FLOOD)
+        .map(|index| {
+            let raise = u64::try_from(index).expect("an index") + 1;
+            resigned(member.device(), &honest, |header| {
+                let mut writes = header.writes.clone().into_inner();
+                for write in &mut writes {
+                    let mut entries = write.clock.entries.clone().into_inner();
+                    for (_, seq) in &mut entries {
+                        *seq += raise;
+                    }
+                    write.clock.entries = BoundedVec::new(entries).expect("bound the clock");
+                }
+                header.writes = BoundedVec::new(writes).expect("bound the writes");
+            })
+        })
+        .collect();
+    let accounts = [owner.account_id(), member.account_id()];
+    let before = view_of(&space_state(&owner, room_id), &accounts);
+    let verdicts = governance::verdicts(&owner.app, room_id).expect("read the verdicts");
+    let loads = governance::loads(&owner.app);
+
+    let rooms = owner.app.scoped_rooms();
+    let (mut judged, mut throttled) = (0, 0);
+    for batch in flood.chunks(BATCH) {
+        let report = rooms
+            .admit_batch_from_peer(room_id, batch.to_vec(), Vec::new(), member.account_id())
+            .expect("admit the batch");
+        assert!(report.admitted.is_empty(), "{report:?}");
+        assert!(report.pending.is_empty(), "{report:?}");
+        assert_eq!(report.rejected.len(), batch.len(), "{report:?}");
+        for rejection in &report.rejected {
+            match &rejection.reason {
+                ScopedAdmissionRejectReason::Governance(_) => judged += 1,
+                ScopedAdmissionRejectReason::GovernanceThrottled => throttled += 1,
+                other => panic!("an unexpected rejection: {other:?}"),
+            }
+        }
+    }
+    assert_eq!(judged, BATCH, "only the first batch is judged");
+    assert_eq!(throttled, FLOOD - BATCH);
+    assert_eq!(
+        governance::loads(&owner.app),
+        loads,
+        "a rejected record costs no reload"
+    );
+    let space = authoring::space_scope(room_id);
+    assert!(
+        flood
+            .iter()
+            .all(|operation| !holds(&owner, space, operation.unsigned.operation_id))
+    );
+    assert_eq!(
+        governance::verdicts(&owner.app, room_id).expect("read the verdicts"),
+        verdicts
+    );
+    assert_eq!(view_of(&space_state(&owner, room_id), &accounts), before);
+
+    governance::reload(&owner.app, room_id);
+    assert_eq!(
+        governance::verdicts(&owner.app, room_id).expect("read the verdicts again"),
+        verdicts
+    );
+    assert_eq!(view_of(&space_state(&owner, room_id), &accounts), before);
+}
+
+/// Design test 12 (design section 3.1.3) over admission: a record that
+/// leaves out a head it had seen is admitted and only concurrent with it --
+/// both stand, both are the subject's heads, and the setting reads by the
+/// conflict order: an Admin's topic that omits the owner's, though written
+/// after it, loses to it on the owner's precedence.
+#[test]
+fn a_record_omitting_a_seen_head_is_only_concurrent_with_it() {
+    let owner = TestAccount::create("s46m-omit-owner");
+    let member = TestAccount::create("s46m-omit-member");
+    let room_id = space_with_member(&owner, &member, 1_000);
+    let rooms = owner.app.scoped_rooms();
+    let channel_id = rooms
+        .create_channel(owner.device(), room_id, "general", 1_100)
+        .expect("create a channel");
+    rooms
+        .appoint_admin(owner.device(), room_id, member.account_id(), 1_110)
+        .expect("appoint the member Admin");
+    let owners = rooms
+        .update_channel(
+            owner.device(),
+            room_id,
+            channel_id,
+            None,
+            Some("the owner's topic"),
+            1_120,
+        )
+        .expect("the owner sets the topic");
+    let channel = authoring::channel_scope(room_id, channel_id);
+    import_space(&owner, &member, room_id);
+    import_scope(&owner, &member, room_id, channel);
+
+    let topic = SubjectKey::ChannelField {
+        channel_id,
+        field: ChannelField::Topic,
+    };
+    let action = RoomChannelUpdatedAction {
+        version: WireVersion::new(),
+        name: None,
+        topic: Some(RoomChannelTopic::new("the Admin's topic".to_owned()).expect("a topic")),
+    };
+    let control = RoomScopedControlAction::channel_updated(&action).expect("encode the update");
+    let author = member
+        .app
+        .scoped_rooms()
+        .local_account_authority(room_id)
+        .expect("the member's authority");
+    let honest = governance::sign(
+        &member.app,
+        member.device(),
+        channel,
+        &author,
+        &control,
+        &[],
+        1_200,
+    )
+    .expect("the Admin sets the topic");
+    let honest_record = decode_governance_record(&honest).expect("decode the record");
+    let honest_write = honest_record
+        .header
+        .writes
+        .as_slice()
+        .iter()
+        .find(|write| write.subject == topic)
+        .expect("the update writes the topic");
+    assert_eq!(honest_write.supersedes.as_slice(), &[owners]);
+    let body = &honest.unsigned.id_body;
+    let own_dot = (
+        governance_chain_ref(body).expect("the Admin's chain"),
+        body.author_seq,
+    );
+    let omitting = resigned(member.device(), &honest, |header| {
+        let mut writes = header.writes.clone().into_inner();
+        for write in writes.iter_mut().filter(|write| write.subject == topic) {
+            write.supersedes = BoundedVec::new(Vec::new()).expect("supersede nothing");
+            write.clock.entries = BoundedVec::new(vec![own_dot]).expect("its own dot");
+        }
+        header.writes = BoundedVec::new(writes).expect("bound the writes");
+    });
+    let omitting_id = omitting.unsigned.operation_id;
+
+    let report = admit(&member, &owner, room_id, vec![omitting]);
+    assert_eq!(report.admitted, vec![omitting_id], "{report:?}");
+    let state = space_state(&owner, room_id);
+    assert!(state.is_effective(owners));
+    assert!(state.is_effective(omitting_id));
+    let mut heads = vec![owners, omitting_id];
+    heads.sort_unstable();
+    assert_eq!(subject_heads(&owner, channel, &topic), heads);
+    let shown = state
+        .channel(channel_id)
+        .and_then(|general| general.topic.as_ref())
+        .map(|text| text.as_str().to_owned());
+    assert_eq!(shown.as_deref(), Some("the owner's topic"));
+}
+
+/// Design test 12 (design section 3.1.10, erratum E6) over admission: a
+/// kicked member's Space-scope records above the kick's frontier are stored,
+/// without effect, up to `hub_room::REMOVED_CHAIN_BOUND`, one by one as they
+/// arrive, and the next is refused `RefusedAboveCut`, never stored.
+#[test]
+fn a_removed_members_records_past_the_store_bound_are_refused() {
+    let owner = TestAccount::create("s46m-bound-owner");
+    let member = TestAccount::create("s46m-bound-member");
+    let room_id = space_with_member(&owner, &member, 1_000);
+    owner
+        .app
+        .scoped_rooms()
+        .kick_member(owner.device(), room_id, member.account_id(), 1_100)
+        .expect("the owner kicks the member");
+    let controls: Vec<RoomScopedControlAction> = (0..=REMOVED_CHAIN_BOUND)
+        .map(|index| route(&member, index))
+        .collect();
+    let routes = author(&member, room_id, &controls, 1_200);
+
+    let space = authoring::space_scope(room_id);
+    let mut stored = Vec::new();
+    for (index, operation) in routes.into_iter().enumerate() {
+        let operation_id = operation.unsigned.operation_id;
+        let report = admit(&member, &owner, room_id, vec![operation]);
+        if index < REMOVED_CHAIN_BOUND {
+            assert_eq!(
+                report.admitted,
+                vec![operation_id],
+                "record {index}: {report:?}"
+            );
+            stored.push(operation_id);
+        } else {
+            assert!(report.admitted.is_empty(), "{report:?}");
+            assert!(
+                report.rejected.iter().any(|rejection| {
+                    rejection.operation_id == operation_id
+                        && rejection.reason == ScopedAdmissionRejectReason::RefusedAboveCut
+                }),
+                "{report:?}"
+            );
+            assert!(!holds(&owner, space, operation_id));
+        }
+    }
+    let state = space_state(&owner, room_id);
+    assert!(
+        stored
+            .iter()
+            .all(|operation_id| state.is_admitted(*operation_id)
+                && !state.is_effective(*operation_id))
+    );
+}
+
+/// Design test 23 (errata E2 and E3) over admission: two apps admitting the
+/// same kick and its causal past -- one in a single batch as stored, the
+/// other newest first, two records at a time -- store identical frontiers
+/// rows for it, and every chain of its causal past is in them with exactly
+/// its maximal operations: two for the member's forked chain.
+#[test]
+fn derived_frontier_is_deterministic() {
+    let owner = TestAccount::create("s46m-frontier-owner");
+    let member = TestAccount::create("s46m-frontier-member");
+    let first = TestAccount::create("s46m-frontier-first");
+    let second = TestAccount::create("s46m-frontier-second");
+    let room_id = new_space(&owner, &[&member, &first, &second], 1_000);
+    join(&owner, &member, room_id, 1_020);
+    import_space(&owner, &member, room_id);
+    let routes = forked_routes(&member, room_id, 1_100).to_vec();
+    let report = admit(&member, &owner, room_id, routes);
+    assert_eq!(report.admitted.len(), 3, "{report:?}");
+    let kick = owner
+        .app
+        .scoped_rooms()
+        .kick_member(owner.device(), room_id, member.account_id(), 1_200)
+        .expect("the owner kicks the member");
+    let space = authoring::space_scope(room_id);
+    let history = authoring::fetch_scope_operations(owner.app.store(), space)
+        .expect("read the owner's Space scope");
+
+    let report = admit(&owner, &first, room_id, history.clone());
+    assert!(report.rejected.is_empty(), "{report:?}");
+    assert!(report.pending.is_empty(), "{report:?}");
+    let mut newest_first = history.clone();
+    newest_first.reverse();
+    for batch in newest_first.chunks(2) {
+        let report = admit(&owner, &second, room_id, batch.to_vec());
+        assert!(report.rejected.is_empty(), "{report:?}");
+    }
+    for receiver in [&first, &second] {
+        assert!(space_state(receiver, room_id).denial(kick).is_some());
+    }
+
+    let rows = frontier_rows(&first, room_id, Some(kick));
+    assert_eq!(frontier_rows(&second, room_id, Some(kick)), rows);
+    let expected = expected_frontier(&history, kick);
+    assert_eq!(rows, expected);
+    assert!(
+        expected.iter().any(|(_, value)| value.len() == 8 + 2 * 32),
+        "the member's forked chain has two maximal records"
+    );
+}
+
+/// Two apps fed the same governance history -- a Space with members, a role
+/// and its assignment, a private channel with access grants, a leave and a
+/// kick -- one in a single batch, the other newest first, three records at
+/// a time, reach equal verdicts (governance records rows), frontiers
+/// (governance frontiers rows) and views (the governance reads).
+#[test]
+fn one_history_in_any_order_gives_equal_verdicts_frontiers_and_views() {
+    let owner = TestAccount::create("s46m-order-owner");
+    let bob = TestAccount::create("s46m-order-bob");
+    let carol = TestAccount::create("s46m-order-carol");
+    let dave = TestAccount::create("s46m-order-dave");
+    let first = TestAccount::create("s46m-order-first");
+    let second = TestAccount::create("s46m-order-second");
+    let room_id = new_space(&owner, &[&bob, &carol, &dave, &first, &second], 1_000);
+    let mut step_ms = 1_020;
+    for member in [&bob, &carol, &dave] {
+        join(&owner, member, room_id, step_ms);
+        step_ms += 40;
+    }
+    let rooms = owner.app.scoped_rooms();
+    let moderators = rooms
+        .define_role(
+            owner.device(),
+            room_id,
+            "moderators",
+            RoomPermissions::MANAGE_CHANNELS,
+            1_200,
+        )
+        .expect("define a role");
+    rooms
+        .assign_role(owner.device(), room_id, moderators, bob.account_id(), 1_210)
+        .expect("assign the role to bob");
+    let grantee = |account: &TestAccount| RoomChannelAccessGrantee::Member {
+        account_id: account.account_id(),
+        membership_operation_id: space_state(&owner, room_id)
+            .membership(account.account_id())
+            .expect("a current member"),
+    };
+    let staff = rooms
+        .create_channel_with_access(
+            owner.device(),
+            room_id,
+            "staff",
+            &[
+                (grantee(&bob), RoomChannelAccessMode::READ_WRITE),
+                (grantee(&carol), RoomChannelAccessMode::READ_ONLY),
+            ],
+            1_220,
+        )
+        .expect("create a private channel");
+    let space = authoring::space_scope(room_id);
+    let channel = authoring::channel_scope(room_id, staff);
+    import_space(&owner, &carol, room_id);
+    import_scope(&owner, &carol, room_id, channel);
+    carol
+        .app
+        .scoped_rooms()
+        .leave_space(carol.device(), room_id, 1_300)
+        .expect("carol leaves");
+    import_space(&carol, &owner, room_id);
+    import_scope(&carol, &owner, room_id, channel);
+    rooms
+        .kick_member(owner.device(), room_id, dave.account_id(), 1_400)
+        .expect("the owner kicks dave");
+
+    let mut history =
+        authoring::fetch_scope_operations(owner.app.store(), space).expect("read the Space");
+    history.extend(
+        authoring::fetch_scope_operations(owner.app.store(), channel).expect("read the channel"),
+    );
+    let report = admit(&owner, &first, room_id, history.clone());
+    assert!(report.rejected.is_empty(), "{report:?}");
+    assert!(report.pending.is_empty(), "{report:?}");
+    let mut newest_first = history.clone();
+    newest_first.reverse();
+    for batch in newest_first.chunks(3) {
+        let report = admit(&owner, &second, room_id, batch.to_vec());
+        assert!(report.rejected.is_empty(), "{report:?}");
+    }
+
+    let verdicts = record_rows(&first, room_id);
+    assert_eq!(verdicts.len(), history.len());
+    assert_eq!(record_rows(&second, room_id), verdicts);
+    let frontiers = frontier_rows(&first, room_id, None);
+    assert!(
+        !frontiers.is_empty(),
+        "the leave and the kick have frontiers"
+    );
+    assert_eq!(frontier_rows(&second, room_id, None), frontiers);
+    let accounts = [
+        owner.account_id(),
+        bob.account_id(),
+        carol.account_id(),
+        dave.account_id(),
+    ];
+    let first_state = space_state(&first, room_id);
+    let view = view_of(&first_state, &accounts);
+    assert_eq!(view_of(&space_state(&second, room_id), &accounts), view);
+    assert!(!first_state.is_member(carol.account_id()));
+    assert!(!first_state.is_member(dave.account_id()));
+    assert!(
+        first_state
+            .member_roles(bob.account_id())
+            .contains(&moderators)
+    );
+    assert_eq!(
+        first_state.channel_access(bob.account_id(), staff),
+        Some(RoomChannelAccessMode::READ_WRITE)
+    );
+}
+
+/// The cost guard on message delivery: in a Space holding 1,500 governance
+/// records, admitting 1,000 messages another member wrote, in batches,
+/// builds no governance state -- counted through the test hook, never by
+/// time -- and admitting one governance record builds it at most once
+/// before the next read returns.
+#[test]
+fn admitting_messages_builds_no_governance_state() {
+    const GOVERNANCE_RECORDS: usize = 1_500;
+    const MESSAGES: u64 = 1_000;
+    const MESSAGE_BATCH: usize = 100;
+    let owner = TestAccount::create("s46m-cost-owner");
+    let member = TestAccount::create("s46m-cost-member");
+    let room_id = space_with_member(&owner, &member, 1_000);
+    let channel_id = owner
+        .app
+        .scoped_rooms()
+        .create_channel(owner.device(), room_id, "general", 1_100)
+        .expect("create a channel");
+    import_space(&owner, &member, room_id);
+    import_scope(
+        &owner,
+        &member,
+        room_id,
+        authoring::channel_scope(room_id, channel_id),
+    );
+    let controls: Vec<RoomScopedControlAction> = (0..GOVERNANCE_RECORDS).map(role).collect();
+    author(&owner, room_id, &controls, 1_200);
+    assert!(space_state(&owner, room_id).roles().count() >= GOVERNANCE_RECORDS);
+    let builds = governance::state_builds(&owner.app);
+
+    let member_rooms = member.app.scoped_rooms();
+    member_rooms
+        .ensure_writer_lane(member.device(), room_id, channel_id, 2_000)
+        .expect("open the member's writer lane");
+    for index in 0..MESSAGES {
+        member_rooms
+            .send_text(member.device(), room_id, channel_id, "hello", 2_001 + index)
+            .expect("send a message");
+    }
+    let membership = space_state(&member, room_id)
+        .channel_lane_basis(channel_id, member.account_id())
+        .expect("the member reads the channel");
+    let lane = authoring::writer_scope(room_id, channel_id, member.account_id(), membership);
+    let mut lane_operations = authoring::fetch_scope_operations(member.app.store(), lane)
+        .expect("read the member's lane");
+    lane_operations.sort_by_key(|operation| operation.unsigned.id_body.author_seq);
+    for batch in lane_operations.chunks(MESSAGE_BATCH) {
+        let report = admit(&member, &owner, room_id, batch.to_vec());
+        assert_eq!(report.admitted.len(), batch.len(), "{report:?}");
+    }
+    assert_eq!(
+        governance::state_builds(&owner.app),
+        builds,
+        "admitting messages built a governance state"
+    );
+
+    let route = advertise(&member, room_id, 1, 3_100);
+    let route_id = route.unsigned.operation_id;
+    let report = admit(&member, &owner, room_id, vec![route]);
+    assert!(report.admitted.contains(&route_id), "{report:?}");
+    assert!(space_state(&owner, room_id).is_effective(route_id));
+    assert!(
+        governance::state_builds(&owner.app) <= builds + 1,
+        "one governance record built the state more than once"
+    );
+}
+
+/// The cost guards on the governance tables: after a history of a few
+/// hundred governance records, admitting one more writes rows for itself
+/// alone -- at most `RECORD_ROW_BOUND` of them, whatever the history -- and
+/// dropping the room's evaluator makes the next read rebuild it from the
+/// governance records rows in one pass, to the same state.
+#[test]
+fn one_more_record_writes_its_own_rows_and_a_reload_rebuilds_the_same_state() {
+    const HISTORY_RECORDS: usize = 300;
+    let owner = TestAccount::create("s46m-rows-owner");
+    let member = TestAccount::create("s46m-rows-member");
+    let room_id = space_with_member(&owner, &member, 1_000);
+    let controls: Vec<RoomScopedControlAction> = (0..HISTORY_RECORDS).map(role).collect();
+    author(&owner, room_id, &controls, 1_100);
+    assert!(record_rows(&owner, room_id).len() > HISTORY_RECORDS);
+
+    let route = advertise(&member, room_id, 1, 2_000);
+    let route_id = route.unsigned.operation_id;
+    let report = admit(&member, &owner, room_id, vec![route]);
+    assert!(report.admitted.contains(&route_id), "{report:?}");
+    let revision = owner
+        .app
+        .store()
+        .room_scoped_revision(room_id)
+        .expect("read the revision");
+    let rows = governance::rows(&owner.app, room_id, &[route_id], &BTreeSet::new(), revision)
+        .expect("the record's rows");
+    assert!(
+        rows.len() <= RECORD_ROW_BOUND,
+        "one record wrote {} rows",
+        rows.len()
+    );
+
+    let accounts = [owner.account_id(), member.account_id()];
+    let before = space_state(&owner, room_id);
+    let builds = governance::state_builds(&owner.app);
+    governance::reload(&owner.app, room_id);
+    let after = space_state(&owner, room_id);
+    assert_eq!(
+        governance::state_builds(&owner.app),
+        builds + 1,
+        "the reload rebuilds the state once"
+    );
+    assert!(!Arc::ptr_eq(&before, &after));
+    assert_eq!(view_of(&after, &accounts), view_of(&before, &accounts));
+    assert!(after.is_effective(route_id));
+}
+
+/// The admission clock (`governance::set_admission_clock`): a record dated
+/// more than `hub_room::FUTURE_DATED_MS` ahead of it waits in the pending
+/// buffer, not stored, and once the clock moves forward and the room's
+/// evaluator reloads, an admission retries it and stores it.
+#[test]
+fn future_dated_governance_waits_for_the_clock() {
+    const CLOCK_MS: u64 = 10_000;
+    let owner = TestAccount::create("s46m-clock-wait-owner");
+    let member = TestAccount::create("s46m-clock-wait-member");
+    governance::set_admission_clock(&member.app, CLOCK_MS);
+    let room_id = space_with_member(&owner, &member, 1_000);
+    let later_ms = CLOCK_MS + FUTURE_DATED_MS + 1;
+    owner
+        .app
+        .scoped_rooms()
+        .create_category(owner.device(), room_id, "Later", later_ms)
+        .expect("create a category dated ahead");
+    let space = authoring::space_scope(room_id);
+    let dated = authoring::fetch_scope_operations(owner.app.store(), space)
+        .expect("read the owner's Space scope")
+        .into_iter()
+        .find(|operation| operation.unsigned.id_body.created_at_ms == later_ms)
+        .expect("the dated record");
+    let dated_id = dated.unsigned.operation_id;
+
+    let report = admit(&owner, &member, room_id, vec![dated]);
+    assert!(report.admitted.is_empty(), "{report:?}");
+    assert!(
+        report
+            .pending
+            .iter()
+            .any(|pending| pending.operation_id == dated_id),
+        "{report:?}"
+    );
+    assert!(!holds(&member, space, dated_id));
+
+    governance::set_admission_clock(&member.app, later_ms);
+    governance::reload(&member.app, room_id);
+    let report = member
+        .app
+        .scoped_rooms()
+        .admit_batch(room_id, Vec::new(), Vec::new())
+        .expect("retry the pending buffer");
+    assert!(report.admitted.contains(&dated_id), "{report:?}");
+    assert!(holds(&member, space, dated_id));
+    assert!(space_state(&member, room_id).is_effective(dated_id));
+}

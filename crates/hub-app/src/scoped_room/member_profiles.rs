@@ -67,13 +67,13 @@ use hub_core::{
     wire::WireVersion,
 };
 use hub_crypto::{DeviceKeyBundle, verify_room_member_profile_card};
-use hub_room::ScopedSpaceState;
+use hub_room::GovernanceState;
 use hub_store::RoomScopedMemberProfilePut;
 
 use crate::{HubApp, StateInvalidationScope};
 
 use super::{
-    ScopedRoomUseCases, authoring, gossip,
+    ScopedRoomUseCases, authoring, gossip, governance,
     sync::{ScopedSyncError, WriterQueue},
     voice_presence::presence_now_ms,
 };
@@ -226,7 +226,7 @@ impl SessionMemberProfiles {
     /// Whether this device lacks the stored card of some current member but
     /// itself; `true` when it cannot tell.
     fn missing_cards(&self) -> bool {
-        let Ok(state) = space_state(&self.app, self.room_id) else {
+        let Ok(state) = governance::state(&self.app, self.room_id) else {
             return true;
         };
         let held: BTreeSet<AccountId> = stored_cards(&self.app, self.room_id)
@@ -249,7 +249,7 @@ impl SessionMemberProfiles {
         if topic != self.topic || !self.readers.reads(self.peer, &topic) {
             return;
         }
-        let mut space: Option<Option<Arc<ScopedSpaceState>>> = None;
+        let mut space: Option<Option<Arc<GovernanceState>>> = None;
         let mut taken = Vec::new();
         for card in cards {
             let unsigned = &card.unsigned;
@@ -257,7 +257,7 @@ impl SessionMemberProfiles {
                 continue;
             }
             let state_of_space =
-                space.get_or_insert_with(|| space_state(&self.app, self.room_id).ok());
+                space.get_or_insert_with(|| governance::state(&self.app, self.room_id).ok());
             if !state_of_space
                 .as_ref()
                 .is_some_and(|state| state.is_member(unsigned.account_id))
@@ -306,7 +306,7 @@ impl SessionMemberProfiles {
         {
             return Ok(());
         }
-        let Ok(state) = space_state(&self.app, self.room_id) else {
+        let Ok(state) = governance::state(&self.app, self.room_id) else {
             return Ok(());
         };
         let mut cards: Vec<RoomMemberProfileCard> = stored_cards(&self.app, self.room_id)
@@ -371,7 +371,7 @@ impl ScopedRoomUseCases {
 pub(super) fn member_display_names(
     app: &HubApp,
     room_id: RoomId,
-    state: &ScopedSpaceState,
+    state: &GovernanceState,
     local_account_id: AccountId,
 ) -> BTreeMap<AccountId, String> {
     let mut names: BTreeMap<AccountId, String> = stored_cards(app, room_id)
@@ -392,7 +392,7 @@ pub(super) fn member_display_names(
 
 /// Drops the stored cards of `room_id`'s accounts that are no members of
 /// `state` any more (see the module doc's "Removal").
-pub(super) fn drop_lost(app: &HubApp, room_id: RoomId, state: &ScopedSpaceState) {
+pub(super) fn drop_lost(app: &HubApp, room_id: RoomId, state: &GovernanceState) {
     let lost: Vec<AccountId> = stored_cards(app, room_id)
         .into_iter()
         .map(|card| card.unsigned.account_id)
@@ -478,14 +478,6 @@ fn signed_by_member(app: &Arc<HubApp>, card: &RoomMemberProfileCard) -> bool {
         .is_ok_and(|authority| {
             verify_room_member_profile_card(card, authority.current_manifest()).is_ok()
         })
-}
-
-fn space_state(app: &HubApp, room_id: RoomId) -> Result<Arc<ScopedSpaceState>, ScopedSyncError> {
-    Ok(authoring::fetch_state(
-        app,
-        room_id,
-        &[authoring::space_scope(room_id)],
-    )?)
 }
 
 /// `room_id`'s stored cards; none when the read fails.

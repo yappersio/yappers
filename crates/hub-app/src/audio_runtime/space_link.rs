@@ -15,9 +15,10 @@
 //! going silent. A path watcher only logs each change; it never closes the
 //! link for the path it is on.
 //!
-//! A frame from a peer whose current voice standing is Listen is dropped
-//! before it is opened, so it never reaches the jitter buffer; who speaks is
-//! read from the Space state by whoever added the link, never from the peer.
+//! A frame from a peer whose current voice standing is Listen, or whose
+//! account the local account blocked (plan slice S40), is dropped before it
+//! is opened, so it never reaches the jitter buffer; both are read by
+//! whoever added the link, never taken from the peer.
 
 use std::sync::{
     Arc,
@@ -50,15 +51,16 @@ const CONTROL_OUTGOING_CAPACITY: usize = 4;
 
 /// What a Space voice link joins a voice session with: the open link, this
 /// device's keys, the peer device's encryption key from its account's
-/// current manifest, whether the peer may speak now, and where to report
+/// current manifest, whether its frames are played now, and where to report
 /// how the link ends.
 pub(crate) struct SpaceLinkSetup {
     pub(crate) link: Arc<VoiceLink>,
     pub(crate) local_device: Arc<DeviceKeyBundle>,
     pub(crate) peer_encryption_public_key: X25519PublicKey,
-    /// The peer's current voice standing is Speak; kept current by whoever
+    /// The peer's frames are played: its current voice standing is Speak
+    /// and the local account has not blocked it; kept current by whoever
     /// added the link.
-    pub(crate) peer_speaks: Arc<AtomicBool>,
+    pub(crate) peer_heard: Arc<AtomicBool>,
     pub(crate) ended: mpsc::UnboundedSender<SpaceLinkEnded>,
 }
 
@@ -84,7 +86,7 @@ pub(super) struct SpaceLink {
     cipher: AudioMediaCipher,
     control_tx: mpsc::Sender<SpaceControl>,
     tasks: LinkTasks,
-    peer_speaks: Arc<AtomicBool>,
+    peer_heard: Arc<AtomicBool>,
     ended: mpsc::UnboundedSender<SpaceLinkEnded>,
     id: VoiceLinkId,
     started: Instant,
@@ -106,7 +108,7 @@ impl SpaceLink {
             link,
             local_device: device,
             peer_encryption_public_key,
-            peer_speaks,
+            peer_heard,
             ended,
         } = setup;
         let local = *link.local_hello();
@@ -153,7 +155,7 @@ impl SpaceLink {
             cipher,
             control_tx,
             tasks,
-            peer_speaks,
+            peer_heard,
             ended,
             id,
             started: Instant::now(),
@@ -181,14 +183,15 @@ impl SpaceLink {
     }
 
     /// Opens one frame from the peer. `None` for a peer that may only
-    /// listen, a duplicate, a frame reordered too far, one under an unknown
-    /// key epoch or a forgery: it never reaches the jitter buffer or decoder.
+    /// listen or that the local account blocked, a duplicate, a frame
+    /// reordered too far, one under an unknown key epoch or a forgery: it
+    /// never reaches the jitter buffer or decoder.
     pub(super) fn open_media(
         &mut self,
         envelope: &EncryptedMediaDatagram,
         now_ms: u64,
     ) -> Result<Option<MediaDatagram>, LiveAudioTransportError> {
-        if !self.peer_speaks.load(Ordering::Acquire) {
+        if !self.peer_heard.load(Ordering::Acquire) {
             return Ok(None);
         }
         let Ok(plaintext) = self.cipher.open_frame(envelope, now_ms) else {

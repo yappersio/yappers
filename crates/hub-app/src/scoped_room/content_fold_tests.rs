@@ -3,14 +3,11 @@
 //! moderator's tombstone naming another lane's create never leaves its own
 //! lane pending, since every writer-lane operation -- authored here or
 //! admitted from a peer -- is judged by its own lane position in the content
-//! index, never by a fold of its channel's content; reads still fold it; and
-//! one channel whose fold passes the reducer's operation ceiling is
-//! contained to that channel. Accounts exchange operations with
-//! [`super::ScopedRoomUseCases::import_operations`] and `admit_batch`, so
-//! every admission step is explicit; no session or runtime runs, so every
-//! test authors against small constants. The ceiling is lowered per test
-//! (`ReducedStateCache::lower_operation_ceiling`) so that a few operations
-//! reach it. `TestAccount` and the fixtures are trimmed copies of
+//! index, never by a fold of its channel's content. Accounts exchange
+//! operations with [`super::ScopedRoomUseCases::import_operations`] and
+//! `admit_batch`, so every admission step is explicit; no session or runtime
+//! runs, so every test authors against small constants. `TestAccount` and
+//! the fixtures are trimmed copies of
 //! `reactions_tests.rs`' and `session_tests.rs`' own, per `history_tests.rs`'
 //! doc comment about copying rather than sharing helpers across sibling test
 //! modules.
@@ -28,8 +25,8 @@ use hub_core::{
     wire::WireVersion,
 };
 use hub_crypto::{DeviceKeyBundle, OsEntropy, RootVaultSession, VaultPassword, VaultRecordKind};
-use hub_room::{ScopedRejectReason, ScopedSpaceError};
-use hub_store::{LocalIdentity, RoomScopedAdmissionObject, RoomScopedMailboxIntake, VaultKey};
+use hub_room::ScopedRejectReason;
+use hub_store::{LocalIdentity, RoomScopedAdmissionObject, VaultKey};
 use hub_viewbase::{ExternalContactEvidenceCatalog, ManifestCatalog, validate_complete_governance};
 
 use crate::{
@@ -39,7 +36,7 @@ use crate::{
 
 use super::{
     ScopedImportReport, ScopedMessageContent, ScopedMessagePageRequest, ScopedMessageView,
-    ScopedProjectionError, ScopedReactionSummary, ScopedRoomError, authoring, reduced_state_cache,
+    ScopedReactionSummary, ScopedRoomError, authoring, governance,
 };
 
 const THUMBS_UP: &str = "\u{1f44d}";
@@ -325,29 +322,6 @@ fn authored(
         .expect("the author holds the operation")
 }
 
-/// How many operations `holder` folds for `scopes`, folded apart from its
-/// own reduced-state cache, whose ceiling a test lowers.
-fn fold_size(holder: &TestAccount, room_id: RoomId, scopes: &[RoomScopeIdBody]) -> usize {
-    let unbounded = reduced_state_cache::ReducedStateCache::default();
-    reduced_state_cache::reduce_scopes(&unbounded, holder.app.store(), room_id, scopes)
-        .expect("fold the scopes")
-        .operation_count()
-}
-
-/// The scopes of `channel_id`'s content fold as `holder` holds them.
-fn content_scopes(
-    holder: &TestAccount,
-    room_id: RoomId,
-    channel_id: RoomChannelId,
-) -> Vec<RoomScopeIdBody> {
-    let known = holder
-        .app
-        .store()
-        .room_scoped_known_scopes(room_id)
-        .expect("read the known scopes");
-    authoring::channel_content_scopes(&known, room_id, channel_id)
-}
-
 /// One message of one channel, as a test names it.
 #[derive(Clone, Copy)]
 struct Message {
@@ -613,10 +587,10 @@ fn a_moderator_deletes_another_members_message_then_sends() {
     assert_eq!(view_of(&member, after).content, text("carrying on"));
 }
 
-/// ADR 0055 plan slice S46d: a send folds none of its channel's content,
-/// whatever that content gained since: after a first send, the next one
-/// reads only its channel's governance, served from the reduced-state cache
-/// as it is, and extends or folds nothing.
+/// ADR 0055 plan slices S46d and S46m: a send folds none of its channel's
+/// content, whatever that content gained since: after a first send, the
+/// next one reads only the room's governance as the evaluator last built
+/// it, and reads, extends or folds nothing of the reduced-state cache.
 #[test]
 fn a_send_folds_none_of_its_channels_content() {
     let owner = TestAccount::create("s42c-fix-cache-owner");
@@ -632,303 +606,17 @@ fn a_send_folds_none_of_its_channels_content() {
 
     let cache = member.app.scoped_room_runtime.reduced_states();
     let before = cache.counts();
+    let builds = governance::state_builds(&member.app);
     member_rooms
         .send_text(member.device(), room_id, channel_id, "served", 1_220)
         .expect("the next send");
     let after = cache.counts();
-    assert_eq!(after.full_folds, before.full_folds, "nothing folded anew");
-    assert_eq!(after.extensions, before.extensions, "nothing extended");
-    assert!(after.hits > before.hits, "{before:?} -> {after:?}");
-}
-
-/// A Space `owner` created with two open channels, `first_messages`
-/// messages in the first and `second_messages` in the second. Consumes
-/// `1_000 ..= 1_020` and `1_100` onwards.
-fn two_channels(
-    owner: &TestAccount,
-    first_messages: u64,
-    second_messages: u64,
-) -> (RoomId, RoomChannelId, RoomChannelId) {
-    let rooms = owner.app.scoped_rooms();
-    let room_id = rooms
-        .create_space(owner.device(), "Space", 1_000)
-        .expect("create space")
-        .room_id;
-    let first = rooms
-        .create_channel(owner.device(), room_id, "first", 1_010)
-        .expect("create the first channel");
-    let second = rooms
-        .create_channel(owner.device(), room_id, "second", 1_020)
-        .expect("create the second channel");
-    for (channel_id, messages) in [(first, first_messages), (second, second_messages)] {
-        for index in 0..messages {
-            send(owner, room_id, channel_id, "history", 1_100 + 10 * index);
-        }
-    }
-    (room_id, first, second)
-}
-
-/// Has `importer` hold `owner`'s Space scope and both channels' authority
-/// scopes, but none of their lanes.
-fn import_governance(
-    owner: &TestAccount,
-    importer: &TestAccount,
-    room_id: RoomId,
-    channels: [RoomChannelId; 2],
-) {
-    register_each_other(owner, importer, room_id);
-    import_scope(owner, importer, room_id, authoring::space_scope(room_id));
-    for channel_id in channels {
-        import_scope(
-            owner,
-            importer,
-            room_id,
-            authoring::channel_scope(room_id, channel_id),
-        );
-    }
-}
-
-/// One admission carrying two channels folds each on its own: with a ceiling
-/// each channel's content fits under but the two together do not, all of it
-/// is admitted.
-#[test]
-fn one_admission_of_two_channels_folds_each_channel_on_its_own() {
-    let owner = TestAccount::create("s42c-fix-split-owner");
-    let importer = TestAccount::create("s42c-fix-split-importer");
-    let (room_id, first, second) = two_channels(&owner, 3, 3);
-    import_governance(&owner, &importer, room_id, [first, second]);
-    let first_content = content_scopes(&owner, room_id, first);
-    let second_content = content_scopes(&owner, room_id, second);
-    let ceiling =
-        fold_size(&owner, room_id, &first_content).max(fold_size(&owner, room_id, &second_content));
-    let mut together = first_content;
-    together.extend(second_content);
-    assert!(fold_size(&owner, room_id, &together) > ceiling);
-
-    importer
-        .app
-        .scoped_room_runtime
-        .reduced_states()
-        .lower_operation_ceiling(ceiling);
-    let mut operations = lane_operations(&owner, room_id, first);
-    operations.extend(lane_operations(&owner, room_id, second));
-    let expected = operations.len();
-    let report = importer
-        .app
-        .scoped_rooms()
-        .admit_batch(room_id, operations, Vec::new())
-        .expect("admit both channels' lanes");
-    assert_eq!(report.admitted.len(), expected, "{report:?}");
-    assert!(report.pending.is_empty(), "{report:?}");
-    assert!(report.rejected.is_empty(), "{report:?}");
-}
-
-/// Stages every operation of `owner`'s lanes of `channel_id` in
-/// `importer`'s mailbox intake, as a Space mailbox delivers them.
-fn stage_lanes(
-    owner: &TestAccount,
-    importer: &TestAccount,
-    room_id: RoomId,
-    channel_id: RoomChannelId,
-) {
-    let staged: Vec<RoomScopedMailboxIntake> = lane_operations(owner, room_id, channel_id)
-        .into_iter()
-        .map(|operation| RoomScopedMailboxIntake {
-            object: object_of(owner, &operation),
-            operation,
-            expires_at_ms: u64::MAX,
-        })
-        .collect();
-    importer
-        .app
-        .store()
-        .stage_room_scoped_mailbox_intake(room_id, &staged)
-        .expect("stage the lanes");
-}
-
-/// `importer`'s staged operations of `room_id`, by id.
-fn staged_ids(importer: &TestAccount, room_id: RoomId) -> Vec<RoomOperationId> {
-    importer
-        .app
-        .store()
-        .room_scoped_mailbox_intake(room_id)
-        .expect("read the intake")
-        .into_iter()
-        .map(|intake| intake.operation.unsigned.operation_id)
-        .collect()
-}
-
-/// ADR 0055 plan slice S46d: content is judged by the content index, never
-/// by a fold, so no fold ceiling bounds its admission: with a ceiling the
-/// second channel's content fold reaches, the first channel's longer lane,
-/// staged in the mailbox intake, is admitted whole beside the second's, and
-/// leaves the intake.
-#[test]
-fn content_past_the_fold_ceiling_is_admitted_whole_and_leaves_the_intake() {
-    let owner = TestAccount::create("s46d-staged-owner");
-    let importer = TestAccount::create("s46d-staged-importer");
-    let (room_id, first, second) = two_channels(&owner, 6, 1);
-    import_governance(&owner, &importer, room_id, [first, second]);
-    let ceiling = fold_size(&owner, room_id, &content_scopes(&owner, room_id, second));
-    assert!(fold_size(&owner, room_id, &content_scopes(&owner, room_id, first)) > ceiling);
-    importer
-        .app
-        .scoped_room_runtime
-        .reduced_states()
-        .lower_operation_ceiling(ceiling);
-
-    // The first channel's lane arrives through the mailbox intake, the
-    // second's in the call itself.
-    stage_lanes(&owner, &importer, room_id, first);
-    let second_lane = lane_operations(&owner, room_id, second);
-    let mut expected: Vec<RoomOperationId> = lane_operations(&owner, room_id, first)
-        .iter()
-        .chain(&second_lane)
-        .map(|operation| operation.unsigned.operation_id)
-        .collect();
-    expected.sort_unstable();
-
-    let report = importer
-        .app
-        .scoped_rooms()
-        .admit_batch(room_id, second_lane, Vec::new())
-        .expect("admit both channels' content");
-    let mut admitted = report.admitted.clone();
-    admitted.sort_unstable();
-    assert_eq!(admitted, expected, "{report:?}");
-    assert!(report.pending.is_empty(), "{report:?}");
-    assert!(report.rejected.is_empty(), "{report:?}");
-    assert!(staged_ids(&importer, room_id).is_empty());
-}
-
-/// A channel whose content passes the ceiling leaves the channel list, and
-/// its own reads fail, while the Space list and every other channel stay.
-#[test]
-fn a_channel_past_the_fold_ceiling_leaves_the_channel_list_alone() {
-    let owner = TestAccount::create("s42c-fix-list-owner");
-    let (room_id, first, second) = two_channels(&owner, 6, 1);
-    let governance = [
-        authoring::space_scope(room_id),
-        authoring::channel_scope(room_id, first),
-        authoring::channel_scope(room_id, second),
-    ];
-    let ceiling = fold_size(&owner, room_id, &governance).max(fold_size(
-        &owner,
-        room_id,
-        &content_scopes(&owner, room_id, second),
-    ));
-    assert!(fold_size(&owner, room_id, &content_scopes(&owner, room_id, first)) > ceiling);
-    owner
-        .app
-        .scoped_room_runtime
-        .reduced_states()
-        .lower_operation_ceiling(ceiling);
-
-    let rooms = owner.app.scoped_rooms();
-    let listed: Vec<RoomChannelId> = rooms
-        .channels(room_id)
-        .expect("list the channels")
-        .into_iter()
-        .map(|channel| channel.channel_id)
-        .collect();
-    assert_eq!(listed, vec![second]);
-    assert_eq!(rooms.list_spaces().expect("list the Spaces").len(), 1);
-    let page = ScopedMessagePageRequest {
-        before: None,
-        limit: 10,
-    };
-    assert!(matches!(
-        rooms.messages(owner.device(), room_id, first, page),
-        Err(ScopedProjectionError::Room(ScopedRoomError::ScopedSpace(
-            ScopedSpaceError::OperationLimit { .. }
-        )))
-    ));
-}
-
-/// A reaction is refused once the channel's content fold holds more than
-/// four fifths of the ceiling, before anything is written, and taken again
-/// below it.
-#[test]
-fn a_reaction_is_refused_near_the_fold_ceiling() {
-    let owner = TestAccount::create("s42c-fix-full-owner");
-    let rooms = owner.app.scoped_rooms();
-    let room_id = rooms
-        .create_space(owner.device(), "Space", 1_000)
-        .expect("create space")
-        .room_id;
-    let channel_id = rooms
-        .create_channel(owner.device(), room_id, "general", 1_010)
-        .expect("create channel");
-    let message = send(&owner, room_id, channel_id, "popular", 1_020);
-    let held = fold_size(
-        &owner,
-        room_id,
-        &content_scopes(&owner, room_id, channel_id),
-    );
-    let written = lane_operations(&owner, room_id, channel_id).len();
-    let cache = owner.app.scoped_room_runtime.reduced_states();
-
-    cache.lower_operation_ceiling(held);
-    assert!(matches!(
-        rooms.set_reaction(
-            owner.device(),
-            room_id,
-            channel_id,
-            message.message_id,
-            THUMBS_UP,
-            true,
-            1_100,
-        ),
-        Err(ScopedRoomError::ChannelHistoryFull { channel_id: full, .. }) if full == channel_id
-    ));
-    assert_eq!(lane_operations(&owner, room_id, channel_id).len(), written);
-
-    cache.lower_operation_ceiling(held * 2);
-    react(&owner, message, 1_110);
+    assert_eq!(after, before, "the reduced-state cache is not read");
     assert_eq!(
-        lane_operations(&owner, room_id, channel_id).len(),
-        written + 1
+        governance::state_builds(&member.app),
+        builds,
+        "the governance is read as it was built"
     );
-}
-
-/// A read overlapping an admission of the same channel is served by the
-/// reduction from before the batch: admission extends a copy of the cached
-/// entry, which stays readable until the fold is settled.
-#[test]
-fn a_read_during_an_admission_is_served_by_the_reduction_before_it() {
-    let owner = TestAccount::create("s42c-fix-overlap-owner");
-    let member = TestAccount::create("s42c-fix-overlap-member");
-    let (room_id, channel_id) = room_with_member(&owner, &member, 1_000);
-    send(&owner, room_id, channel_id, "hello", 1_100);
-    import_lanes_of(&owner, &member, room_id, channel_id, owner.account_id());
-    send(&member, room_id, channel_id, "first", 1_200);
-    import_lanes_of(&member, &owner, room_id, channel_id, member.account_id());
-    let later = send(&member, room_id, channel_id, "later", 1_210);
-    let candidate = authored(&member, room_id, channel_id, later.create_operation_id);
-
-    let cache = owner.app.scoped_room_runtime.reduced_states();
-    let before_batch = authoring::fetch_channel_content(&owner.app, room_id, channel_id)
-        .expect("fold the channel's content");
-    let scopes = content_scopes(&owner, room_id, channel_id);
-    let fold = reduced_state_cache::fold_candidates(
-        cache,
-        owner.app.store(),
-        room_id,
-        &scopes,
-        std::slice::from_ref(&candidate),
-    )
-    .expect("fold the candidate");
-    assert!(fold.state().is_admitted(later.create_operation_id));
-
-    let before = cache.counts();
-    let overlapping = authoring::fetch_channel_content(&owner.app, room_id, channel_id)
-        .expect("read while the admission is folded");
-    let after = cache.counts();
-    assert_eq!(after.hits, before.hits + 1, "served as a hit");
-    assert_eq!(after.full_folds, before.full_folds, "nothing folded anew");
-    assert!(Arc::ptr_eq(&overlapping, &before_batch));
-    assert!(!overlapping.state().is_admitted(later.create_operation_id));
-    fold.settle(cache, None);
 }
 
 /// A delete the account may not make is refused before its writer lane is
@@ -968,40 +656,4 @@ fn a_refused_delete_opens_no_writer_lane() {
         Err(ScopedRoomError::MessageNotFound { .. })
     ));
     assert!(lanes_of(&member, room_id, channel_id, member.account_id()).is_empty());
-}
-
-/// One channel whose own authority fold passes the ceiling costs the Space
-/// list and the channel list only that channel: each channel is folded
-/// apart, never the whole room at once.
-#[test]
-fn one_channel_past_the_ceiling_leaves_only_itself_out_of_the_lists() {
-    let owner = TestAccount::create("s42c-fix-lists-owner");
-    let (room_id, first, second) = two_channels(&owner, 0, 0);
-    let rooms = owner.app.scoped_rooms();
-    for (topic, at_ms) in [("one", 1_200), ("two", 1_210), ("three", 1_220)] {
-        rooms
-            .update_channel(owner.device(), room_id, first, None, Some(topic), at_ms)
-            .expect("set the first channel's topic");
-    }
-    let space = authoring::space_scope(room_id);
-    let first_fold = [space, authoring::channel_scope(room_id, first)];
-    let second_fold = [space, authoring::channel_scope(room_id, second)];
-    let ceiling = fold_size(&owner, room_id, &second_fold);
-    assert!(fold_size(&owner, room_id, &first_fold) > ceiling);
-    owner
-        .app
-        .scoped_room_runtime
-        .reduced_states()
-        .lower_operation_ceiling(ceiling);
-
-    let spaces = rooms.list_spaces().expect("list the Spaces");
-    assert_eq!(spaces.len(), 1);
-    assert_eq!(spaces[0].channel_count, 1);
-    let listed: Vec<RoomChannelId> = rooms
-        .channels(room_id)
-        .expect("list the channels")
-        .into_iter()
-        .map(|channel| channel.channel_id)
-        .collect();
-    assert_eq!(listed, vec![second]);
 }

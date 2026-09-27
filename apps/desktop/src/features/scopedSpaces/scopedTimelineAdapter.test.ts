@@ -42,6 +42,7 @@ function message(id: string, author: string, atMs: number, overrides: Partial<Sc
     delivery: null,
     reactions: [],
     pinned: false,
+    blockedAuthor: false,
     ...overrides,
   };
 }

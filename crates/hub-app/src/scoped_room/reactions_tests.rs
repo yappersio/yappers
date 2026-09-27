@@ -5,7 +5,9 @@
 //! is explicit; no session or runtime runs, so every test authors against
 //! small constants. `TestAccount` and the fixtures are trimmed copies of
 //! `history_tests.rs`' own, per its doc comment about copying rather than
-//! sharing helpers across sibling test modules.
+//! sharing helpers across sibling test modules. Since ADR 0055 plan slice
+//! S46f reactions count once this device's decrypt worker derives them
+//! (`super::derived`); the tests at the end cover the worker itself.
 
 use std::sync::Arc;
 
@@ -13,24 +15,38 @@ use hub_core::{
     channel_object::derive_channel_object_commitment_digest,
     channel_publication::decode_scoped_channel_publication,
     channel_reaction::ChannelReactionError,
-    ids::{AccountId, RoomChannelId, RoomId, RoomMessageId},
+    content::ContentFileName,
+    ids::{AccountId, RoomChannelId, RoomId, RoomMessageId, RoomOperationId},
     room_operation::RoomOperationKind,
+    room_permissions::RoomHistoryEntitlement,
     room_scope::RoomScopeIdBody,
-    room_scoped_control::{RoomChannelAccessGrantee, RoomChannelAccessMode},
+    room_scoped_control::{
+        DecodedRoomScopedControlAction, RoomChannelAccessGrantee, RoomChannelAccessMode,
+        decode_room_scoped_control_action,
+    },
+    wire::{ContentKeyCiphertext, ContentType},
 };
 use hub_crypto::{DeviceKeyBundle, VaultPassword};
+use hub_net::FilesystemBlobStore;
 use hub_room::ScopedRejectReason;
 use hub_store::LocalIdentity;
 
 use crate::{HubApp, InitialVaultProtector, UnlockedLocalDevice};
 
 use super::{
-    ScopedImportReport, ScopedMessageContent, ScopedMessagePageRequest, ScopedMessageView,
-    ScopedReactionSummary, ScopedRoomError, authoring,
+    MAX_SCOPED_PINNED_MESSAGES, ScopedImportReport, ScopedMessageContent, ScopedMessagePageRequest,
+    ScopedMessageView, ScopedOutgoingAttachment, ScopedReactionSummary, ScopedRoomError, authoring,
+    derived, governance, index,
 };
 
 const THUMBS_UP: &str = "\u{1f44d}";
 const HEART: &str = "\u{2764}\u{fe0f}";
+
+/// A text long enough that its message's payload could name an attachment,
+/// so the decrypt worker is handed its revision (PERF1,
+/// `derived::may_reference_attachments`); a shorter one is never queued.
+const LONG_TEXT: &str = "a message long enough that its payload could name an attachment, \
+                         so the decrypt worker is handed its revision to derive references";
 
 /// One locally created account plus its data directory, closed over its own
 /// `HubApp`.
@@ -189,6 +205,7 @@ struct Message {
     room_id: RoomId,
     channel_id: RoomChannelId,
     message_id: RoomMessageId,
+    create_operation_id: RoomOperationId,
 }
 
 /// Sends `text` in `channel_id` as `author`, opening its writer lane first.
@@ -210,6 +227,7 @@ fn send(
         room_id,
         channel_id,
         message_id: sent.message_id,
+        create_operation_id: sent.operation_id,
     }
 }
 
@@ -236,6 +254,7 @@ fn view_of(account: &TestAccount, message: Message) -> ScopedMessageView {
         room_id,
         channel_id,
         message_id,
+        ..
     } = message;
     let page = ScopedMessagePageRequest {
         before: None,
@@ -455,10 +474,24 @@ fn a_deleted_message_shows_no_reactions_and_no_pin() {
     let view = view_of(&owner, message);
     assert!(view.pinned);
     assert_eq!(pinned_count(&owner, room_id, channel_id), 1);
+    let store = owner.app.store();
+    let topic = index::channel_topic(room_id, channel_id).expect("the channel's topic");
+    assert_eq!(
+        derived::message_rows(store, topic, view.create_operation_id)
+            .expect("count the message's derived rows"),
+        3,
+        "the reaction's cache row, winner and chip"
+    );
 
     rooms
         .delete_message(device, room_id, channel_id, view.create_operation_id, 1_050)
         .expect("delete the message");
+    assert_eq!(
+        derived::message_rows(store, topic, view.create_operation_id)
+            .expect("count the message's derived rows"),
+        0,
+        "the deletion drops every row derived from the message"
+    );
     let view = view_of(&owner, message);
     assert_eq!(view.content, ScopedMessageContent::Deleted);
     assert!(view.reactions.is_empty());
@@ -542,6 +575,73 @@ fn pins_list_newest_first_and_an_unpin_ends_the_messages_pin() {
             ScopedRejectReason::PinPermissionDenied
         ))
     ));
+}
+
+/// Review round 2: past [`MAX_SCOPED_PINNED_MESSAGES`] live pins,
+/// `shown_pin_count` and `pinned_messages` must still agree on which pins
+/// made the cut -- both rank by the same newest-pin-first order, never by
+/// an arbitrary target id, so the count is never a different 50 than the
+/// list shows.
+#[test]
+fn pinned_count_matches_pinned_messages_past_the_cap() {
+    let owner = TestAccount::create("s42c-pins-cap-owner");
+    let rooms = owner.app.scoped_rooms();
+    let room_id = rooms
+        .create_space(owner.device(), "Space", 1_000)
+        .expect("create space")
+        .room_id;
+    let channel_id = rooms
+        .create_channel(owner.device(), room_id, "general", 1_010)
+        .expect("create channel");
+
+    let total = MAX_SCOPED_PINNED_MESSAGES + 1;
+    let mut message_ids = Vec::with_capacity(total);
+    for index in 0..total {
+        let now_ms = 2_000 + (index as u64) * 10;
+        let message = send(
+            &owner,
+            room_id,
+            channel_id,
+            &format!("message {index}"),
+            now_ms,
+        );
+        rooms
+            .pin_message(
+                owner.device(),
+                room_id,
+                channel_id,
+                message.message_id,
+                now_ms + 1,
+            )
+            .expect("pin the message");
+        message_ids.push(message.message_id);
+    }
+
+    let count = pinned_count(&owner, room_id, channel_id);
+    let listed: Vec<RoomMessageId> = rooms
+        .pinned_messages(owner.device(), room_id, channel_id)
+        .expect("list the pinned messages")
+        .into_iter()
+        .map(|view| view.message_id)
+        .collect();
+    assert_eq!(
+        count as usize,
+        listed.len(),
+        "the count must match what pinned_messages actually lists"
+    );
+    assert_eq!(
+        listed.len(),
+        MAX_SCOPED_PINNED_MESSAGES,
+        "capped at the display limit, with one more live pin than that"
+    );
+    // Newest pin first; the very first (oldest) pin is the one past the cap,
+    // for both the count and the list.
+    let mut expected: Vec<RoomMessageId> = message_ids[1..].to_vec();
+    expected.reverse();
+    assert_eq!(
+        listed, expected,
+        "the count and the list must agree on which pins made the cut"
+    );
 }
 
 #[test]
@@ -715,4 +815,462 @@ fn a_refused_reaction_opens_no_writer_lane() {
 
     react(&member, kept, HEART, true, 1_220);
     assert_eq!(member_lanes(), 1);
+}
+
+// ---------------------------------------------------------------------------
+// ADR 0055 plan slice S46f: the decrypt worker (`super::derived`).
+// ---------------------------------------------------------------------------
+
+/// The state byte of each of `account`'s decrypt queue rows of `room_id`:
+/// 0 queued, 1 waiting for its key, 2 an epoch's release marker.
+fn queue_states(account: &TestAccount, room_id: RoomId) -> Vec<u8> {
+    derived::queue_rows(account.app.store(), room_id)
+        .expect("read the decrypt queue")
+        .into_iter()
+        .map(|(state, _, _)| state)
+        .collect()
+}
+
+/// The operations `account`'s decrypt queue of `room_id` names.
+fn queued_operations(account: &TestAccount, room_id: RoomId) -> Vec<RoomOperationId> {
+    derived::queue_rows(account.app.store(), room_id)
+        .expect("read the decrypt queue")
+        .into_iter()
+        .map(|(_, _, operation_id)| operation_id)
+        .collect()
+}
+
+/// A Space `owner` created with one open channel, a message in it that
+/// `owner` reacted to, and `late` joined after both, holding everything but
+/// the channel's key. Consumes `1_000 ..= 1_120`.
+fn reaction_before_a_late_join(owner: &TestAccount, late: &TestAccount) -> (RoomId, Message) {
+    let rooms = owner.app.scoped_rooms();
+    let room_id = rooms
+        .create_space(owner.device(), "Space", 1_000)
+        .expect("create space")
+        .room_id;
+    register_each_other(owner, late, room_id);
+    let channel_id = rooms
+        .create_channel(owner.device(), room_id, "general", 1_010)
+        .expect("create channel");
+    let message = send(owner, room_id, channel_id, LONG_TEXT, 1_020);
+    react(owner, message, THUMBS_UP, true, 1_030);
+    // Nothing seals the channel's key to `late` at its join.
+    join(owner, late, room_id, 1_100);
+    catch_up(owner, late, room_id, channel_id);
+    (room_id, message)
+}
+
+/// Design section 3.7: a reaction whose epoch key this device cannot open
+/// waits under its epoch -- read once, never again -- until a key sealed
+/// for the epoch is stored; that admission releases the epoch, and the next
+/// read counts the reaction.
+#[test]
+fn a_reaction_whose_key_arrives_later_counts_once_its_grant_is_effective() {
+    let owner = TestAccount::create("s46f-key-later-owner");
+    let late = TestAccount::create("s46f-key-later-late");
+    let (room_id, message) = reaction_before_a_late_join(&owner, &late);
+    assert_eq!(
+        queue_states(&late, room_id),
+        [0, 0],
+        "the create and the reaction"
+    );
+
+    assert!(view_of(&late, message).reactions.is_empty());
+    assert_eq!(
+        queue_states(&late, room_id),
+        [1, 1],
+        "both wait for the key"
+    );
+    assert!(view_of(&late, message).reactions.is_empty());
+    assert_eq!(
+        queue_states(&late, room_id),
+        [1, 1],
+        "a read leaves them waiting"
+    );
+
+    owner
+        .app
+        .scoped_rooms()
+        .seal_open_channels(owner.device(), room_id, late.account_id(), 1_200)
+        .expect("seal the channel's key to the late member");
+    catch_up(&owner, &late, room_id, message.channel_id);
+    assert_eq!(
+        queue_states(&late, room_id),
+        [1, 1, 2],
+        "the sealed key releases the epoch"
+    );
+    assert_eq!(
+        view_of(&late, message).reactions,
+        vec![chip(THUMBS_UP, 1, false)]
+    );
+    assert!(queue_states(&late, room_id).is_empty());
+}
+
+/// Design section 3.7 (and the S46 review's M5): a key grant that fails to
+/// open is skipped for the next one sealed to the device for the epoch, in
+/// operation-id order. The owner seals the late member's key twice, the
+/// second time with a broken wrapped key under a smaller operation id, so
+/// the fold keeps the broken one.
+#[test]
+fn a_grant_that_fails_to_open_is_skipped_for_the_next() {
+    let owner = TestAccount::create("s46f-bad-grant-owner");
+    let late = TestAccount::create("s46f-bad-grant-late");
+    let (room_id, message) = reaction_before_a_late_join(&owner, &late);
+    let channel_id = message.channel_id;
+    assert!(view_of(&late, message).reactions.is_empty());
+
+    let rooms = owner.app.scoped_rooms();
+    rooms
+        .seal_open_channels(owner.device(), room_id, late.account_id(), 1_200)
+        .expect("seal the channel's key to the late member");
+    let channel = authoring::channel_scope(room_id, channel_id);
+    let (good_id, good) = authoring::fetch_scope_operations(owner.app.store(), channel)
+        .expect("read the channel scope")
+        .into_iter()
+        .find_map(|operation| {
+            let Ok(DecodedRoomScopedControlAction::ChannelKeyEpochSealed(action)) =
+                decode_room_scoped_control_action(&operation)
+            else {
+                return None;
+            };
+            let grant =
+                action.grants.into_inner().into_iter().find(|grant| {
+                    grant.unsigned.aad.target_device_id == late.device().device_id()
+                })?;
+            Some((operation.unsigned.operation_id, grant))
+        })
+        .expect("the late member's grant");
+    let mut broken = good.clone();
+    let mut wrapped = *good.unsigned.wrapped_content_key.as_bytes();
+    wrapped[0] ^= 1;
+    broken.unsigned.wrapped_content_key = ContentKeyCiphertext::from_bytes(wrapped);
+
+    let author = rooms
+        .local_account_authority(room_id)
+        .expect("the owner's authority");
+    let bad = (0..64_u64)
+        .find_map(|attempt| {
+            let sealed = authoring::author_channel_key_epoch_sealed_operations(
+                &owner.app,
+                owner.device(),
+                &author,
+                channel,
+                &[],
+                vec![broken.clone()],
+                1_210 + attempt,
+            )
+            .expect("seal the broken grant")
+            .remove(0);
+            (sealed.unsigned.operation_id < good_id).then_some(sealed)
+        })
+        .expect("a broken seal sorting before the good one");
+    let report = rooms
+        .import_operations(room_id, vec![bad], Vec::new())
+        .expect("the owner admits the broken seal");
+    assert!(report.rejected.is_empty(), "{report:?}");
+    catch_up(&owner, &late, room_id, channel_id);
+
+    let state = governance::state(&late.app, room_id).expect("read the late member's governance");
+    let epoch_id = good.unsigned.aad.epoch_id;
+    assert_eq!(
+        state.channel_epoch_key_grant(epoch_id, late.device().device_id()),
+        Some(&broken),
+        "the fold keeps the broken grant"
+    );
+    assert_eq!(
+        view_of(&late, message).reactions,
+        vec![chip(THUMBS_UP, 1, false)]
+    );
+    assert_eq!(
+        view_of(&late, message).content,
+        ScopedMessageContent::Available {
+            text: Some(LONG_TEXT.to_owned()),
+            attachments: Vec::new(),
+        }
+    );
+}
+
+/// Design section 3.7, O3: a reader whose history of the channel starts at
+/// its join (`FROM_GRANT`) never queues content created before it; what
+/// follows its join is queued. Both messages are long enough to be queued
+/// otherwise (PERF1).
+#[test]
+fn a_from_grant_reader_queues_nothing_before_its_anchor() {
+    let owner = TestAccount::create("s46f-anchor-owner");
+    let member = TestAccount::create("s46f-anchor-member");
+    let rooms = owner.app.scoped_rooms();
+    let room_id = rooms
+        .create_space(owner.device(), "Space", 1_000)
+        .expect("create space")
+        .room_id;
+    register_each_other(&owner, &member, room_id);
+    rooms
+        .set_history_policy(
+            owner.device(),
+            room_id,
+            RoomHistoryEntitlement::FROM_GRANT,
+            1_010,
+        )
+        .expect("show new members only what follows their join");
+    let channel_id = rooms
+        .create_channel(owner.device(), room_id, "general", 1_020)
+        .expect("create channel");
+    let before = send(&owner, room_id, channel_id, LONG_TEXT, 1_100);
+    react(&owner, before, THUMBS_UP, true, 1_110);
+    join(&owner, &member, room_id, 1_200);
+    let after = send(&owner, room_id, channel_id, LONG_TEXT, 1_300);
+    catch_up(&owner, &member, room_id, channel_id);
+
+    assert_eq!(
+        queued_operations(&member, room_id),
+        vec![after.create_operation_id]
+    );
+}
+
+/// A message of `owner`'s carrying one attachment, sent in `channel_id`
+/// with a blob store of its own under `dir`. Consumes `now_ms`.
+async fn send_attachment(
+    owner: &TestAccount,
+    room_id: RoomId,
+    channel_id: RoomChannelId,
+    dir: &std::path::Path,
+    now_ms: u64,
+) -> Message {
+    let blobs = FilesystemBlobStore::load(dir.join("blobs"))
+        .await
+        .expect("load blob store");
+    let source = dir.join("file.bin");
+    std::fs::write(&source, b"an attachment").expect("write the attachment");
+    let attachment = ScopedOutgoingAttachment {
+        source_path: source,
+        file_name: ContentFileName::new("file.bin".to_owned()).expect("file name"),
+        media_type: ContentType::new("application/octet-stream".to_owned()).expect("media type"),
+    };
+    let staging = dir.join("staging");
+    std::fs::create_dir_all(&staging).expect("create the staging directory");
+    let sent = owner
+        .app
+        .scoped_rooms()
+        .send_with_attachments(
+            owner.device(),
+            &blobs,
+            room_id,
+            channel_id,
+            "with a file",
+            vec![attachment],
+            &staging,
+            now_ms,
+        )
+        .await
+        .expect("send a message with an attachment");
+    Message {
+        room_id,
+        channel_id,
+        message_id: sent.message_id,
+        create_operation_id: sent.operation_id,
+    }
+}
+
+/// Design test 7 for the per-device views: two devices holding the same
+/// content and keys derive equal reaction caches, winners, chips and
+/// attachment references, whatever order the content arrived in -- the
+/// owner stores its messages first and the reactions after, the observer
+/// the reactions first.
+#[tokio::test]
+async fn two_stores_fed_in_different_orders_derive_equal_rows() {
+    let owner = TestAccount::create("s46f-order-owner");
+    let member = TestAccount::create("s46f-order-member");
+    let observer = TestAccount::create("s46f-order-observer");
+    let rooms = owner.app.scoped_rooms();
+    let room_id = rooms
+        .create_space(owner.device(), "Space", 1_000)
+        .expect("create space")
+        .room_id;
+    register_each_other(&owner, &member, room_id);
+    register_each_other(&owner, &observer, room_id);
+    join(&owner, &member, room_id, 1_010);
+    // The observer admits the member's acceptance with the Space scope, so
+    // it needs the member's authority before its own join.
+    register_each_other(&member, &observer, room_id);
+    join(&owner, &observer, room_id, 1_040);
+    let channel_id = rooms
+        .create_channel(owner.device(), room_id, "general", 1_100)
+        .expect("create channel");
+    let first = send(&owner, room_id, channel_id, "first", 1_200);
+    let dir = tempfile::tempdir().expect("create a blob directory");
+    let with_file = send_attachment(&owner, room_id, channel_id, dir.path(), 1_210).await;
+    react(&owner, first, HEART, true, 1_220);
+    catch_up(&owner, &member, room_id, channel_id);
+    react(&member, first, THUMBS_UP, true, 1_300);
+    react(&member, first, HEART, true, 1_310);
+    react(&member, with_file, THUMBS_UP, true, 1_320);
+    react(&member, first, THUMBS_UP, false, 1_330);
+
+    let member_lanes = |account: &TestAccount| {
+        authoring::channel_writer_scopes(&member.app, room_id, channel_id)
+            .expect("list the member's lanes")
+            .into_iter()
+            .filter(|lane| lane.subject_account_id == Some(member.account_id()))
+            .for_each(|lane| {
+                import_scope(&member, account, room_id, lane);
+            });
+    };
+    member_lanes(&owner);
+    import_scope(&owner, &observer, room_id, authoring::space_scope(room_id));
+    import_scope(
+        &owner,
+        &observer,
+        room_id,
+        authoring::channel_scope(room_id, channel_id),
+    );
+    member_lanes(&observer);
+    catch_up(&owner, &observer, room_id, channel_id);
+
+    assert_eq!(
+        view_of(&observer, first).reactions,
+        vec![chip(HEART, 2, false)]
+    );
+    assert_eq!(view_of(&owner, first).reactions, vec![chip(HEART, 2, true)]);
+    let owner_rows = derived::derived_rows(owner.app.store()).expect("the owner's rows");
+    let observer_rows = derived::derived_rows(observer.app.store()).expect("the observer's rows");
+    assert_eq!(owner_rows, observer_rows);
+    let topic = index::channel_topic(room_id, channel_id).expect("the channel's topic");
+    assert_eq!(
+        derived::message_rows(owner.app.store(), topic, with_file.create_operation_id)
+            .expect("count the attachment message's rows"),
+        4,
+        "a reaction's cache row, winner and chip, and the references"
+    );
+    assert!(queue_states(&owner, room_id).is_empty());
+    assert!(queue_states(&observer, room_id).is_empty());
+}
+
+/// Design section 3.7 and the review's M3: a read after a large backlog --
+/// a catch-up of many messages and reactions -- runs one worker transaction
+/// of at most the chunk's items and returns without draining the rest,
+/// which the worker derives in further transactions of the same bound.
+#[test]
+fn a_read_after_a_backlog_runs_one_chunk_and_leaves_the_rest() {
+    let owner = TestAccount::create("s46f-backlog-owner");
+    let member = TestAccount::create("s46f-backlog-member");
+    let (room_id, channel_id) = room_with_member(&owner, &member, 1_000);
+    let mut last = None;
+    for index in 0..5_u64 {
+        let message = send(&owner, room_id, channel_id, LONG_TEXT, 1_100 + 10 * index);
+        react(&owner, message, THUMBS_UP, true, 1_105 + 10 * index);
+        last = Some(message);
+    }
+    let last = last.expect("five messages");
+    catch_up(&owner, &member, room_id, channel_id);
+    assert_eq!(queue_states(&member, room_id), [0; 10]);
+
+    let knobs = member.app.scoped_room_runtime.index_knobs();
+    knobs.lower_derive_chunk(3);
+    let _ = knobs.take_derives();
+    let rooms = member.app.scoped_rooms();
+    rooms
+        .message_reactors(
+            member.device(),
+            room_id,
+            channel_id,
+            last.message_id,
+            THUMBS_UP,
+            10,
+        )
+        .expect("list the reactors");
+    assert_eq!(
+        knobs.take_derives(),
+        (3, 1),
+        "one transaction of three items"
+    );
+    assert_eq!(
+        queue_states(&member, room_id).len(),
+        7,
+        "the rest stays queued"
+    );
+
+    let mut chunks = 0;
+    while !rooms
+        .run_decrypt_chunk(member.device(), room_id)
+        .expect("run a worker transaction")
+        .emptied
+    {
+        chunks += 1;
+        assert!(chunks < 10, "the worker makes progress");
+    }
+    let (largest, derives) = knobs.take_derives();
+    assert!(largest <= 3, "a worker transaction took {largest} items");
+    assert!(derives >= 3, "seven items took {derives} transactions");
+    assert!(queue_states(&member, room_id).is_empty());
+    let reactors = rooms
+        .message_reactors(
+            member.device(),
+            room_id,
+            channel_id,
+            last.message_id,
+            THUMBS_UP,
+            10,
+        )
+        .expect("list the reactors");
+    assert_eq!(reactors, vec![owner.account_id()]);
+}
+
+/// The review's M7: a publication first stored without its object -- here
+/// a message and a reaction whose lane arrives with no objects -- derives
+/// nothing; once the objects arrive, the admission storing them queues the
+/// content again and invalidates its channel, and the next read counts the
+/// reaction.
+#[test]
+fn an_objects_refill_re_derives_and_invalidates() {
+    let owner = TestAccount::create("s46f-refill-owner");
+    let member = TestAccount::create("s46f-refill-member");
+    let (room_id, channel_id) = room_with_member(&owner, &member, 1_000);
+    let message = send(&owner, room_id, channel_id, LONG_TEXT, 1_100);
+    react(&owner, message, THUMBS_UP, true, 1_110);
+    import_scope(&owner, &member, room_id, authoring::space_scope(room_id));
+    import_scope(
+        &owner,
+        &member,
+        room_id,
+        authoring::channel_scope(room_id, channel_id),
+    );
+    let lanes = authoring::channel_writer_scopes(&owner.app, room_id, channel_id)
+        .expect("list the channel's lanes");
+    let operations: Vec<_> = lanes
+        .iter()
+        .flat_map(|lane| {
+            authoring::fetch_scope_operations(owner.app.store(), *lane).expect("read the lane")
+        })
+        .collect();
+    let report = member
+        .app
+        .scoped_rooms()
+        .import_operations(room_id, operations, Vec::new())
+        .expect("import the lanes without their objects");
+    assert!(report.rejected.is_empty(), "{report:?}");
+    assert!(view_of(&member, message).reactions.is_empty());
+    assert!(queue_states(&member, room_id).is_empty(), "nothing to open");
+
+    let mut invalidations = member.app.subscribe_state_invalidations();
+    for lane in lanes {
+        import_scope(&owner, &member, room_id, lane);
+    }
+    assert_eq!(queue_states(&member, room_id).len(), 2, "queued again");
+    let mut invalidated = false;
+    while let Ok(invalidation) = invalidations.try_recv() {
+        invalidated |=
+            invalidation
+                .scopes
+                .as_slice()
+                .contains(&crate::StateInvalidationScope::SpaceChannel {
+                    room_id,
+                    channel_id,
+                });
+    }
+    assert!(invalidated, "the channel is invalidated");
+    assert_eq!(
+        view_of(&member, message).reactions,
+        vec![chip(THUMBS_UP, 1, false)]
+    );
 }

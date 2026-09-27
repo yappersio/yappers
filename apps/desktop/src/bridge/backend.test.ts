@@ -16,6 +16,7 @@ import {
   resumeAccountBackup,
   resumeDevicePairing,
   cancelDevicePairing,
+  unblockContact,
   type AccountBackupResponse,
   type ContactSnapshot,
   type ConversationPageResponse,
@@ -117,6 +118,10 @@ describe("desktop bridge contact contract", () => {
     });
     await blockContact("peer-id");
     expect(invoke).toHaveBeenLastCalledWith("block_contact", {
+      peerAccountId: "peer-id",
+    });
+    await unblockContact("peer-id");
+    expect(invoke).toHaveBeenLastCalledWith("unblock_contact", {
       peerAccountId: "peer-id",
     });
   });

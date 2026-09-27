@@ -30,6 +30,7 @@ const message = {
   delivery: null,
   reactions: [],
   pinned: false,
+  blockedAuthor: false,
 };
 
 beforeEach(() => {

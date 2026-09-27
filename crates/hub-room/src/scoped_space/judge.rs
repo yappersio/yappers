@@ -36,8 +36,9 @@ use super::{CutoffChain, ScopedAuthorization, ScopedChainCutoffs, ScopedRejectRe
 /// from, device losses, and each channel's statements of those losses. Every
 /// read is a point read of final governance; nothing here walks history.
 pub trait GovernanceView {
-    /// The Space's owner, `None` before its genesis.
-    fn owner(&self) -> Option<AccountId>;
+    /// The Space's owner now and the membership incarnation it owns the
+    /// Space under (ADR 0055 plan slice S38), `None` before its genesis.
+    fn owner(&self) -> Option<(AccountId, RoomOperationId)>;
 
     /// The Space's default member mask, no bit before its genesis.
     fn default_mask(&self) -> RoomPermissions;
@@ -387,11 +388,14 @@ fn record_verdict<G: GovernanceView>(
 /// there.
 ///
 /// A lane of a membership incarnation without effect has none either. The
-/// owner reads, writes and holds every bit everywhere. A lane belongs to its
-/// author's membership incarnation, which every denial that took it cuts --
-/// each one that ended it or, while none did, each ban of its author in
-/// force: above any of their statements' cutoffs for its lane the operation
-/// has no effect. Below them it needs access to the channel ([`lane_access`]),
+/// owner's lanes of the incarnation it owns the Space under read, write and
+/// hold every bit everywhere; an old owner's hold what the ownership a
+/// transfer took gives them, as an Admin appointment would (plan slice S38).
+/// A lane belongs to its author's membership incarnation, which every denial
+/// that took it cuts -- each one that ended it or, while none did, each ban
+/// of its author in force: above any of their statements' cutoffs for its
+/// lane the operation has no effect. Below them it needs access to the
+/// channel ([`lane_access`]),
 /// and it waits (`Pending`, never shown or relayed) until each such denial's
 /// statement in this channel is admitted -- in the `Kept` reading; `Reach`
 /// reads a missing statement as keeping. Otherwise its author holds there
@@ -411,7 +415,7 @@ pub(super) fn lane_permission_at<G: GovernanceView>(
             ScopedRejectReason::IneffectiveReference,
         ));
     }
-    if view.owner() == Some(chain.account_id) {
+    if view.owner() == Some((chain.account_id, chain.membership)) {
         return Ok(Standing::OWNER);
     }
     let verdict = |loss_id: RoomOperationId| record_verdict(view, position, loss_id, reading);
@@ -611,8 +615,8 @@ impl ChannelAccess {
         had: AccessLevel::None,
     };
 
-    /// The owner's: reading and writing every channel, which it can never
-    /// lose.
+    /// The owner's: reading and writing every channel, for as long as it
+    /// owns the Space.
     const OWNER: Self = Self {
         kept: AccessLevel::Write,
         reach: AccessLevel::Write,
@@ -698,8 +702,8 @@ impl Standing {
         access: ChannelAccess::NONE,
     };
 
-    /// The owner's: every assignable bit and every channel, which it can
-    /// never lose.
+    /// The owner's: every assignable bit and every channel, for as long as
+    /// it owns the Space.
     pub(super) const OWNER: Self = Self {
         kept: Some(RoomPermissions::ALL_ASSIGNABLE),
         reach: Some(RoomPermissions::ALL_ASSIGNABLE),

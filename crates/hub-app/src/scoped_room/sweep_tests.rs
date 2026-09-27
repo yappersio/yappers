@@ -28,13 +28,13 @@ use hub_core::{
     room_scoped_control::{RoomChannelAccessGrantee, RoomChannelAccessMode},
 };
 use hub_crypto::{DeviceKeyBundle, VaultPassword};
-use hub_room::ScopedSpaceState;
+use hub_room::GovernanceState;
 use hub_store::LocalIdentity;
 
 use crate::{HubApp, InitialVaultProtector, UnlockedLocalDevice};
 
 use super::{
-    ScopedMessageContent, ScopedMessagePageRequest, authoring, epoch_rotation,
+    ScopedMessageContent, ScopedMessagePageRequest, authoring, epoch_rotation, governance,
     registry::{ScopedAdmissionPath, ScopedLiveAdmission, ScopedLiveOperation},
     sweep::{SweepTarget, SweptChannels, sweep_trigger},
 };
@@ -133,7 +133,7 @@ fn import_channel(
 /// Imports into `to` the writer lane `author` writes under in `channel_id`,
 /// as `author`'s own store holds it.
 fn import_lane(author: &TestAccount, to: &TestAccount, room_id: RoomId, channel_id: RoomChannelId) {
-    let membership = channel_state(author, room_id, channel_id)
+    let membership = space_state(author, room_id)
         .channel_lane_basis(channel_id, author.account_id())
         .expect("the author reads the channel");
     let lane = authoring::writer_scope(room_id, channel_id, author.account_id(), membership);
@@ -190,20 +190,8 @@ fn space_with_members(owner: &TestAccount, members: &[&TestAccount], at_ms: u64)
     room_id
 }
 
-fn channel_state(
-    account: &TestAccount,
-    room_id: RoomId,
-    channel_id: RoomChannelId,
-) -> Arc<ScopedSpaceState> {
-    authoring::fetch_state(
-        &account.app,
-        room_id,
-        &[
-            authoring::space_scope(room_id),
-            authoring::channel_scope(room_id, channel_id),
-        ],
-    )
-    .expect("fold the Space and channel scopes")
+fn space_state(account: &TestAccount, room_id: RoomId) -> Arc<GovernanceState> {
+    governance::state(&account.app, room_id).expect("read the Space's governance")
 }
 
 /// `subject`'s current membership incarnation as `owner` sees it, as a
@@ -214,11 +202,9 @@ fn member_grantee(
     subject: &TestAccount,
 ) -> RoomChannelAccessGrantee {
     let account_id = subject.account_id();
-    let membership_operation_id =
-        authoring::fetch_state(&owner.app, room_id, &[authoring::space_scope(room_id)])
-            .expect("fold the Space scope")
-            .membership(account_id)
-            .expect("a current member");
+    let membership_operation_id = space_state(owner, room_id)
+        .membership(account_id)
+        .expect("a current member");
     RoomChannelAccessGrantee::Member {
         account_id,
         membership_operation_id,
@@ -299,7 +285,7 @@ fn current_epoch(
 }
 
 /// The accounts an admitted sealed key of `epoch_id` reached in `state`.
-fn sealed_accounts(state: &ScopedSpaceState, epoch_id: ChannelKeyEpochId) -> BTreeSet<AccountId> {
+fn sealed_accounts(state: &GovernanceState, epoch_id: ChannelKeyEpochId) -> BTreeSet<AccountId> {
     state
         .channel_epoch_key_grants(epoch_id)
         .map(|grant| grant.unsigned.aad.target_account_id)
@@ -332,7 +318,7 @@ fn lane_cutoff(
     revocation_id: RoomOperationId,
     subject: &TestAccount,
 ) -> u64 {
-    let state = channel_state(owner, room_id, channel_id);
+    let state = space_state(owner, room_id);
     let membership = state.membership(subject.account_id());
     let record = state
         .revocation_record(revocation_id, channel_id, subject.account_id())
@@ -344,13 +330,15 @@ fn lane_cutoff(
         .cutoff(membership, device.device_id(), device.generation())
 }
 
-/// Whether `account`'s whole content fold of `channel_id`, every writer lane
-/// included, waits on no loss record.
+/// Whether `account` holds no loss unrecorded in `channel_id`, every writer
+/// lane its store holds there included (`fetch_loss_state`).
 fn nothing_unrecorded(account: &TestAccount, room_id: RoomId, channel_id: RoomChannelId) -> bool {
-    authoring::fetch_channel_content_state(&account.app, room_id, channel_id)
-        .expect("fold the channel's content")
-        .unrecorded_losses(channel_id)
-        .is_empty()
+    let (state, lanes) = account
+        .app
+        .scoped_rooms()
+        .fetch_loss_state(room_id, channel_id)
+        .expect("read the channel's loss state");
+    state.unrecorded_losses_among(channel_id, &lanes).is_empty()
 }
 
 /// An Admin reads a private channel's whole retained history (ADR 0055
@@ -382,7 +370,7 @@ fn an_appointed_admin_reads_a_private_channels_whole_history() {
         .expect("create a private channel for carol and dave");
     send(&owner, room_id, staff, "first", 2_100);
     let first_epoch = current_epoch(&owner, room_id, staff);
-    let dave_grant = channel_state(&owner, room_id, staff)
+    let dave_grant = space_state(&owner, room_id)
         .live_access_grants(staff)
         .into_iter()
         .find(|(_, (grantee, _))| *grantee == dave_grantee)
@@ -398,7 +386,7 @@ fn an_appointed_admin_reads_a_private_channels_whole_history() {
     owner_rooms
         .appoint_admin(owner.device(), room_id, bob_account, 3_000)
         .expect("appoint bob");
-    let owner_staff = channel_state(&owner, room_id, staff);
+    let owner_staff = space_state(&owner, room_id);
     for epoch_id in [first_epoch, second_epoch] {
         assert!(
             sealed_accounts(&owner_staff, epoch_id).contains(&bob_account),
@@ -453,7 +441,7 @@ fn a_removed_admin_stops_reading_a_private_channel_after_its_record_and_rotation
     let removal = owner_rooms
         .remove_admin(owner.device(), room_id, bob_account, 3_000)
         .expect("remove bob's appointment")[0];
-    let owner_staff = channel_state(&owner, room_id, staff);
+    let owner_staff = space_state(&owner, room_id);
     assert_eq!(owner_staff.channel_access(bob_account, staff), None);
     assert!(
         owner_staff
@@ -534,13 +522,13 @@ fn a_role_assignment_seals_the_subject_the_channels_key_in_its_batch() {
         .expect("grant the role the channel");
     send(&owner, room_id, staff, "before", 2_100);
     let epoch = current_epoch(&owner, room_id, staff);
-    let granted = channel_state(&owner, room_id, staff);
+    let granted = space_state(&owner, room_id);
     assert!(!sealed_accounts(&granted, epoch).contains(&bob_account));
 
     owner_rooms
         .assign_role(owner.device(), room_id, role_id, bob_account, 3_000)
         .expect("assign the role to bob");
-    let owner_staff = channel_state(&owner, room_id, staff);
+    let owner_staff = space_state(&owner, room_id);
     assert_eq!(
         owner_staff.channel_access(bob_account, staff),
         Some(READ_WRITE)
@@ -660,7 +648,7 @@ fn another_members_sweep_completes_a_role_assignment_by_a_member_outside_the_cha
 
     import_space(&manager, &owner, room_id);
     let epoch = current_epoch(&owner, room_id, staff);
-    let before_sweep = channel_state(&owner, room_id, staff);
+    let before_sweep = space_state(&owner, room_id);
     assert_eq!(
         before_sweep.channel_access(carol_account, staff),
         Some(READ_WRITE)
@@ -668,7 +656,7 @@ fn another_members_sweep_completes_a_role_assignment_by_a_member_outside_the_cha
     assert!(!sealed_accounts(&before_sweep, epoch).contains(&carol_account));
 
     sweep(&owner, room_id, 3_100);
-    let swept = channel_state(&owner, room_id, staff);
+    let swept = space_state(&owner, room_id);
     assert!(
         sealed_accounts(&swept, epoch).contains(&carol_account),
         "the owner's sweep seals the current epoch to carol"
@@ -724,7 +712,7 @@ fn two_sweeping_devices_converge_on_one_current_epoch() {
     for sweeper in [&owner, &bob] {
         import_space(&carol, sweeper, room_id);
         assert_eq!(
-            epoch_rotation::epoch_refresh(&channel_state(sweeper, room_id, staff), staff),
+            epoch_rotation::epoch_refresh(&space_state(sweeper, room_id), staff),
             epoch_rotation::EpochRefresh::Rotate,
             "the leave leaves staff's key with carol"
         );
@@ -746,7 +734,7 @@ fn two_sweeping_devices_converge_on_one_current_epoch() {
     assert_eq!(current_epoch(&bob, room_id, staff), converged);
     assert!([owner_rotation, bob_rotation].contains(&converged));
     assert_eq!(
-        sealed_accounts(&channel_state(&owner, room_id, staff), converged),
+        sealed_accounts(&space_state(&owner, room_id), converged),
         BTreeSet::from([owner.account_id(), bob_account])
     );
 
@@ -813,7 +801,7 @@ fn an_unassigned_role_holders_messages_stay_readable_after_its_record() {
         .unassign_role(owner.device(), room_id, staff_role, bob_account, 3_000)
         .expect("take the role from bob")[0];
     assert_eq!(
-        channel_state(&owner, room_id, staff).channel_access(bob_account, staff),
+        space_state(&owner, room_id).channel_access(bob_account, staff),
         None
     );
     assert_eq!(
@@ -822,7 +810,7 @@ fn an_unassigned_role_holders_messages_stay_readable_after_its_record() {
         "bob's lane is cut after its OPENED and his message"
     );
     assert!(
-        channel_state(&owner, room_id, general)
+        space_state(&owner, room_id)
             .revocation_record(unassignment, general, bob_account)
             .is_none(),
         "no record where bob holds no lane"
@@ -838,7 +826,7 @@ fn an_unassigned_role_holders_messages_stay_readable_after_its_record() {
         "the unassignment's batch rotates the key"
     );
     assert_eq!(
-        sealed_accounts(&channel_state(&owner, room_id, staff), rotated),
+        sealed_accounts(&space_state(&owner, room_id), rotated),
         BTreeSet::from([owner.account_id()])
     );
 }
@@ -882,7 +870,7 @@ fn revoking_a_role_grant_records_its_holders_lane() {
     import_channel(&owner, &bob, room_id, staff);
     send(&bob, room_id, staff, "from bob", 2_100);
     import_lane(&bob, &owner, room_id, staff);
-    let role_grant = channel_state(&owner, room_id, staff)
+    let role_grant = space_state(&owner, room_id)
         .live_access_grants(staff)
         .into_iter()
         .find(|(_, (grantee, _))| *grantee == role_grantee)
@@ -893,7 +881,7 @@ fn revoking_a_role_grant_records_its_holders_lane() {
         .revoke_channel_access(owner.device(), room_id, staff, role_grant, 3_000)
         .expect("revoke the role's grant");
     assert_eq!(
-        channel_state(&owner, room_id, staff).channel_access(bob_account, staff),
+        space_state(&owner, room_id).channel_access(bob_account, staff),
         None
     );
     assert_eq!(

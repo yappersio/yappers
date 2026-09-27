@@ -61,6 +61,7 @@ describe("ScopedComposer", () => {
       delivery: "sent",
       reactions: [],
       pinned: false,
+      blockedAuthor: false,
     };
     const html = render({ editing });
     expect(html).toContain("Editing message");

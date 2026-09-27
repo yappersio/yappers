@@ -72,10 +72,6 @@ pub(crate) const ROOM_SCOPED_MAILBOX_CANCEL_RECIPIENTS: TableDefinition<&[u8], &
     TableDefinition::new("room_scoped_mailbox_cancel_recipients");
 pub(crate) const ROOM_SCOPED_MAILBOX_CANCEL_PENDING: TableDefinition<&[u8], &[u8]> =
     TableDefinition::new("room_scoped_mailbox_cancel_pending");
-// ADR 0055 plan slice S42s: this device's decrypted reactions, by room,
-// channel, target message create and reaction (schema 69).
-pub(crate) const ROOM_SCOPED_REACTION_CACHE: TableDefinition<&[u8], &[u8]> =
-    TableDefinition::new("room_scoped_reaction_cache");
 // ADR 0055 plan slice S44c, owner decision 79: each member account's
 // last-seen evidence, by room and account (schema 69).
 pub(crate) const ROOM_SCOPED_LAST_SEEN: TableDefinition<&[u8], &[u8]> =
@@ -134,6 +130,43 @@ pub(crate) const ROOM_SCOPED_LOSS_SNAPSHOTS: TableDefinition<&[u8], &[u8]> =
     crate::room_scoped_index::LOSS_SNAPSHOTS;
 pub(crate) const ROOM_SCOPED_REFUSALS: TableDefinition<&[u8], &[u8]> =
     crate::room_scoped_index::REFUSALS;
+// ADR 0055 plan slice S46e (schema 72, design section 3.7, M8): this device's
+// own late-unread record, by account, room and channel.
+pub(crate) const ROOM_SCOPED_LATE_UNREAD: TableDefinition<&[u8], &[u8]> =
+    crate::room_scoped_index::LATE_UNREAD;
+// ADR 0055 plan slice S46f (schema 72): this device's decrypt worker's
+// queue and what it derived -- the reaction cache (re-keyed by topic, target,
+// account and emoji), winners and chips, and the attachment references.
+pub(crate) const ROOM_SCOPED_DECRYPT_QUEUE: TableDefinition<&[u8], &[u8]> =
+    crate::room_scoped_index::DECRYPT_QUEUE;
+pub(crate) const ROOM_SCOPED_REACTION_CACHE: TableDefinition<&[u8], &[u8]> =
+    crate::room_scoped_index::REACTION_CACHE;
+pub(crate) const ROOM_SCOPED_REACTION_WINNERS: TableDefinition<&[u8], &[u8]> =
+    crate::room_scoped_index::REACTION_WINNERS;
+pub(crate) const ROOM_SCOPED_REACTION_CHIPS: TableDefinition<&[u8], &[u8]> =
+    crate::room_scoped_index::REACTION_CHIPS;
+pub(crate) const ROOM_SCOPED_ATTACHMENT_REFS: TableDefinition<&[u8], &[u8]> =
+    crate::room_scoped_index::ATTACHMENT_REFS;
+pub(crate) const ROOM_SCOPED_MESSAGE_PAYLOAD_REFS: TableDefinition<&[u8], &[u8]> =
+    crate::room_scoped_index::MESSAGE_PAYLOAD_REFS;
+// ADR 0055 plan slice S46g (schema 72): the publications this device stores
+// without their channel objects, by room, topic and creation time.
+pub(crate) const ROOM_SCOPED_OBJECTLESS: TableDefinition<&[u8], &[u8]> =
+    crate::room_scoped_index::OBJECTLESS;
+// ADR 0055 plan slice S46m (schema 73): the subject model's governance
+// tables, written beside every stored governance record.
+pub(crate) const ROOM_SCOPED_GOV_RECORDS: TableDefinition<&[u8], &[u8]> =
+    crate::room_scoped_index::GOV_RECORDS;
+pub(crate) const ROOM_SCOPED_GOV_POSITIONS: TableDefinition<&[u8], &[u8]> =
+    crate::room_scoped_index::GOV_POSITIONS;
+pub(crate) const ROOM_SCOPED_GOV_SUBJECTS: TableDefinition<&[u8], &[u8]> =
+    crate::room_scoped_index::GOV_SUBJECTS;
+pub(crate) const ROOM_SCOPED_GOV_DEPENDENTS: TableDefinition<&[u8], &[u8]> =
+    crate::room_scoped_index::GOV_DEPENDENTS;
+pub(crate) const ROOM_SCOPED_GOV_FRONTIERS: TableDefinition<&[u8], &[u8]> =
+    crate::room_scoped_index::GOV_FRONTIERS;
+pub(crate) const ROOM_SCOPED_GOV_CHAINS: TableDefinition<&[u8], &[u8]> =
+    crate::room_scoped_index::GOV_CHAINS;
 
 pub(crate) const META: TableDefinition<&str, u64> = TableDefinition::new("meta");
 pub(crate) const LOCAL_SOURCE_LOG: TableDefinition<&[u8], &[u8]> =
@@ -347,7 +380,7 @@ pub(crate) const REPOSITORY_TABLES: [TableDefinition<&[u8], &[u8]>; 33] = [
     HUB_CARD_CURRENT,
 ];
 
-pub(crate) const TABLE_NAMES: [&str; 146] = [
+pub(crate) const TABLE_NAMES: [&str; 159] = [
     "room_support_documents",
     "room_support_selectors",
     "room_support_operations",
@@ -494,6 +527,19 @@ pub(crate) const TABLE_NAMES: [&str; 146] = [
     "room_scoped_index_meta",
     "room_scoped_loss_snapshots",
     "room_scoped_refusals",
+    "room_scoped_late_unread",
+    "room_scoped_decrypt_queue",
+    "room_scoped_reaction_winners",
+    "room_scoped_reaction_chips",
+    "room_scoped_attachment_refs",
+    "room_scoped_message_payload_refs",
+    "room_scoped_objectless",
+    "room_scoped_gov_records",
+    "room_scoped_gov_positions",
+    "room_scoped_gov_subjects",
+    "room_scoped_gov_dependents",
+    "room_scoped_gov_frontiers",
+    "room_scoped_gov_chains",
 ];
 
 pub(crate) const SCHEMA_VERSION_KEY: &str = "schema_version";

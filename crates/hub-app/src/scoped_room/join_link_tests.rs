@@ -28,7 +28,7 @@ use crate::{HubApp, InitialVaultProtector, ScopedJoinLink};
 
 use super::{
     ScopedJoinLinkRedemption, ScopedJoinLinkRedemptionError, ScopedMessageContent,
-    ScopedMessagePageRequest, ScopedRoomSessionRuntime, ScopedSessionError, authoring,
+    ScopedMessagePageRequest, ScopedRoomSessionRuntime, ScopedSessionError, authoring, governance,
 };
 
 const WAIT_FOR_HARD_BOUND: Duration = Duration::from_secs(120);
@@ -274,9 +274,8 @@ async fn approval_policy_stores_then_joins_after_the_owner_approves() {
 
     wait_for(|| has_message_text(&requester, room_id, channel_id, "before you joined")).await;
 
-    let requester_state =
-        authoring::fetch_state(&requester.app, room_id, &[authoring::space_scope(room_id)])
-            .expect("requester folds its own space state");
+    let requester_state = governance::state(&requester.app, room_id)
+        .expect("requester reads its own Space's governance");
     assert!(
         requester_state.is_member(requester_account),
         "requester's own store must consider it a Space member after joining"

@@ -133,7 +133,6 @@ impl Store {
         }
         crate::message_archive::audit(&store.database)?;
         crate::room_scoped_read_marker::audit(&store.database)?;
-        crate::room_scoped_reaction_cache::audit(&store.database)?;
         crate::room_scoped_last_seen::audit(&store.database)?;
         crate::room_scoped_room_origin::audit(&store.database)?;
         crate::room_scoped_member_profile::audit(&store.database)?;

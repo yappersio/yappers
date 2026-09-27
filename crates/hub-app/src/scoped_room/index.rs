@@ -55,6 +55,16 @@
 //! subjects in each channel, and whether this device was caught up there:
 //! what a statement of that loss states later (`super::denial`), and the
 //! only statements a sweep may author (`super::sweep`).
+//!
+//! # Derived views
+//!
+//! What this device derives from content it decrypts -- reaction chips and
+//! attachment references (ADR 0055 plan slice S46f, `super::derived`) --
+//! follows the same flips: the transaction that makes a reaction or a
+//! message's current revision count queues it for the device's decrypt
+//! worker -- a revision only when it is long enough to name an attachment
+//! (PERF1) -- and the one that makes it stop counting drops what was derived
+//! from it.
 
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -62,7 +72,6 @@ use std::{
 };
 
 use hub_core::{
-    channel_key_epoch::derive_channel_key_epoch_id,
     channel_object::{RoomScopedMessageIdBody, derive_room_scoped_message_id},
     channel_publication::{
         ChannelPublicationKind, decode_scoped_channel_publication,
@@ -81,18 +90,23 @@ use hub_core::{
     room_scoped_writer::decode_room_scoped_writer_opened,
 };
 use hub_room::{
-    ContentNeed, GovernanceView, LaneChainId, LaneChainOperations, LaneForks, LaneOverlay,
-    LaneProfile, LaneSegment, LaneVerdict, ScopedAuthorization, ScopedRejectReason,
-    ScopedSpaceState, StatementTip, content_fingerprint, lane_profile,
+    ContentNeed, GovernanceState, GovernanceView, LaneChainId, LaneChainOperations, LaneForks,
+    LaneOverlay, LaneProfile, LaneSegment, LaneVerdict, ScopedAuthorization, ScopedChannelHistory,
+    ScopedRejectReason, StatementTip, content_fingerprint, lane_profile,
 };
 use hub_store::{
-    LANE_CHAIN_KEY_BYTES, RoomScopedIndexDelta, RoomScopedIndexTable, Store, chain_positions_key,
-    chain_touches_key, content_key, epoch_content_key, fallout_key, fingerprints_key,
-    held_chains_key, index_meta_key, lane_chain_key, lanes_key, loss_snapshots_key,
-    message_ids_key, messages_key, refusals_key, timeline_key, touches_key,
+    LANE_CHAIN_KEY_BYTES, RoomScopedIndexDelta, RoomScopedIndexTable, RoomScopedReadMarkerPosition,
+    Store, chain_positions_key, chain_touches_key, content_key, epoch_content_key, fallout_key,
+    fingerprints_key, held_chains_key, index_meta_key, lane_chain_key, lanes_key, late_unread_key,
+    late_unread_range, loss_snapshots_key, message_ids_key, messages_key, refusals_key,
+    timeline_key, touches_key,
 };
 
-use super::{ScopedRoomError, ScopedRoomUseCases, authoring, projection};
+use super::{
+    ScopedRoomError, ScopedRoomUseCases, authoring,
+    derived::{self, DeriveItem, DerivedKind},
+    governance, projection,
+};
 use crate::HubApp;
 
 /// How many operations a lane chain stores above its store floor (design
@@ -113,6 +127,18 @@ const MAX_RECOMPUTE_ROWS: usize = 5;
 /// How many chain positions or epoch rows one fallout step reads at once.
 const FALLOUT_READ_ROWS: usize = 64;
 
+/// The content index's own version (design section 3.3, "index version
+/// stamp", ADR 0055 plan slice S46e): bumped whenever a change to the lane
+/// profile, the content fingerprint or the content judge would make an index
+/// built under an older version read differently. A room whose meta row
+/// names any other version, or none, rebuilds before this device serves
+/// another read of it ([`ensure_index_ready`]).
+const INDEX_VERSION: u32 = 1;
+
+/// How many of one (account, room, channel)'s late unread arrivals this
+/// device keeps (design section 3.7, M8), the oldest dropped past it.
+const MAX_LATE_UNREAD_PER_CHANNEL: usize = 100;
+
 const ZERO_ID: [u8; 32] = [0; 32];
 const MAX_ID: [u8; 32] = [u8::MAX; 32];
 
@@ -123,7 +149,7 @@ fn corrupt() -> ScopedRoomError {
 }
 
 /// The topic of `channel_id`: its authority scope's id.
-fn channel_topic(
+pub(super) fn channel_topic(
     room_id: RoomId,
     channel_id: RoomChannelId,
 ) -> Result<RoomScopeId, ScopedRoomError> {
@@ -885,6 +911,107 @@ fn after(key: &[u8]) -> Vec<u8> {
     next
 }
 
+/// The key right before `key`, for the same fixed-width keys [`after`] documents: an inclusive
+/// range ending here reads everything strictly less than `key` (ADR 0055 plan slice S46e).
+/// Decrementing the last byte, borrowing leftward, is exact for a fixed-width key space: no
+/// shorter or longer key can ever fall strictly between the result and `key`.
+fn before(key: &[u8]) -> Vec<u8> {
+    let mut previous = key.to_vec();
+    for byte in previous.iter_mut().rev() {
+        if *byte == 0 {
+            *byte = u8::MAX;
+        } else {
+            *byte -= 1;
+            break;
+        }
+    }
+    previous
+}
+
+/// One room's content-index meta row (design section 3.3): its version,
+/// plus the fallout task numbering [`IndexBatch::enqueue`] already kept
+/// there before this slice -- unrelated to the version, kept in the same row
+/// since both are cheap, single-row, per-room facts.
+///
+/// Review round 1 (M2): the design's own schema left room here for a
+/// `Rebuilding { cursor }` state, for a chunked rebuild that resumes after a
+/// crash. This slice's rebuild is one transaction, never chunked (see
+/// [`rebuild_content_index`]'s own doc), so it has no partial state to ever
+/// resume from; that state is removed rather than kept and left unused. A
+/// room whose meta row does not decode, or names any version but
+/// [`INDEX_VERSION`], is rebuilt whole the next time a read asks for it; a
+/// room with no meta row was indexed from its first admission (see
+/// `index_ready`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct IndexMeta {
+    version: u32,
+    fallout_seqno: u64,
+}
+
+impl IndexMeta {
+    const fn ready(fallout_seqno: u64) -> Self {
+        Self {
+            version: INDEX_VERSION,
+            fallout_seqno,
+        }
+    }
+
+    /// A meta row that reads as needing a rebuild whatever [`INDEX_VERSION`]
+    /// is or ever becomes: version 0 names no real version this or any past
+    /// slice ever wrote at [`Self::ready`] (`INDEX_VERSION` starts at 1 and
+    /// only grows). [`IndexBatch::enqueue`]'s own fallback uses this instead
+    /// of [`Self::ready`] for a meta row it cannot read back as this
+    /// format (review round 1, M2): that row's very presence, undecodable,
+    /// means real pre-existing content-index rows may already be here from
+    /// before this slice, which `enqueue`'s own fast path has no way to
+    /// audit -- claiming `Ready` there would let ordinary admission alone
+    /// carry a stale room past [`ensure_index_ready`] forever, since every
+    /// read after that first `enqueue` would find the meta row already
+    /// "ready" and never rebuild it.
+    const fn stale(fallout_seqno: u64) -> Self {
+        Self {
+            version: 0,
+            fallout_seqno,
+        }
+    }
+
+    fn encode(&self) -> Vec<u8> {
+        let mut out = RowWriter::default();
+        out.u32(self.version);
+        out.u64(self.fallout_seqno);
+        out.finish()
+    }
+
+    /// Decodes a meta row this slice wrote. A row from before this slice (a
+    /// bare `u64` fallout counter, no version at all) either fails this
+    /// exact decode outright or, unluckily, decodes into some other
+    /// `version`; either way [`read_index_meta`] and [`index_ready`] treat
+    /// anything but exactly [`INDEX_VERSION`] as "needs a rebuild", so a
+    /// misread stale row costs one needless rebuild, never a wrongly
+    /// accepted stale one.
+    fn decode(bytes: &[u8]) -> Result<Self, ScopedRoomError> {
+        let mut input = RowReader(bytes);
+        let version = input.u32()?;
+        let fallout_seqno = input.u64()?;
+        input.finish()?;
+        Ok(Self {
+            version,
+            fallout_seqno,
+        })
+    }
+}
+
+/// `room_id`'s index meta row, decoded; `None` for a room with none yet, or
+/// whose row does not decode as this slice's own format (design section
+/// 3.3, ADR 0055 plan slice S46e) -- both read as "needs a rebuild" by
+/// [`ensure_index_ready`], never as a hard error.
+fn read_index_meta(store: &Store, room_id: RoomId) -> Option<IndexMeta> {
+    let raw = store
+        .room_scoped_index_get(Table::IndexMeta, &index_meta_key(room_id))
+        .ok()??;
+    IndexMeta::decode(&raw).ok()
+}
+
 /// Every need whose `Reach` verdict differs between `old` and `new`, with
 /// the positions it differs over, as `(lo, hi, needs)`; `None` when none
 /// does.
@@ -911,6 +1038,30 @@ fn reach_changes(old: &LaneProfile, new: &LaneProfile) -> Option<(u64, u64, u8)>
                 Some((lo, _, needs)) => (lo, to_seq, needs | bit),
                 None => (*from_seq, to_seq, bit),
             });
+        }
+    }
+    changed
+}
+
+/// The positions over which `need` is held in one of `old` and `new` and
+/// not in the other, as `(lo, hi)`; `None` when its holds are equal (ADR
+/// 0055 plan slice S46f: what a reaction's derived rows follow).
+fn held_changes(old: &LaneProfile, new: &LaneProfile, need: ContentNeed) -> Option<(u64, u64)> {
+    let points: BTreeSet<u64> = old
+        .segments
+        .iter()
+        .chain(&new.segments)
+        .map(|segment| segment.from_seq)
+        .collect();
+    let points: Vec<u64> = points.into_iter().collect();
+    let mut changed: Option<(u64, u64)> = None;
+    for (index, from_seq) in points.iter().enumerate() {
+        let to_seq = points
+            .get(index + 1)
+            .map_or(u64::MAX, |next| next.saturating_sub(1));
+        let held = |profile: &LaneProfile| profile.at(*from_seq).held[need.index()].is_some();
+        if held(old) != held(new) {
+            changed = Some(changed.map_or((*from_seq, to_seq), |(lo, _)| (lo, to_seq)));
         }
     }
     changed
@@ -1017,15 +1168,17 @@ enum Judging {
     /// waits, and the store bound refuses.
     Admission,
     /// One the store holds already, rebuilt: it is stored whatever its
-    /// standing, with a lost source as `ChannelAccessDenied`.
-    #[cfg(test)]
+    /// standing, with a lost source as `ChannelAccessDenied`. Used by the
+    /// test-only whole-room [`rebuild`] and by [`ensure_index_ready`]'s own
+    /// production rebuild alike.
     Rebuild,
 }
 
 /// The index rows one batch reads and writes: the store's committed rows,
 /// or for a rebuild none but this device's loss snapshots, under the
-/// batch's own writes.
-struct Rows<'a> {
+/// batch's own writes. `super::derived` writes this device's derived rows
+/// through it, in the batch that changes what they derive from.
+pub(super) struct Rows<'a> {
     /// The store's committed index, `None` for a rebuild from the stored
     /// operations alone.
     index: Option<&'a Store>,
@@ -1048,8 +1201,8 @@ impl<'a> Rows<'a> {
     }
 
     /// The rows of a rebuild: none of the committed index but this
-    /// device's loss snapshots.
-    #[cfg(test)]
+    /// device's loss snapshots. Used by the test-only whole-room [`rebuild`]
+    /// and by [`ensure_index_ready`]'s own production rebuild alike.
     fn rebuilding(store: &'a Store) -> Self {
         Self {
             index: None,
@@ -1066,7 +1219,7 @@ impl<'a> Rows<'a> {
         }
     }
 
-    fn get(&self, table: Table, key: &[u8]) -> Result<Option<Vec<u8>>, ScopedRoomError> {
+    pub(super) fn get(&self, table: Table, key: &[u8]) -> Result<Option<Vec<u8>>, ScopedRoomError> {
         if let Some(written) = self.writes.get(&(table, key.to_vec())) {
             return Ok(written.clone());
         }
@@ -1080,7 +1233,7 @@ impl<'a> Rows<'a> {
     /// the store's under this batch's writes. A row this batch deleted can
     /// leave fewer than `limit` although more follow; a caller reads on
     /// from its last key.
-    fn range(
+    pub(super) fn range(
         &self,
         table: Table,
         start: &[u8],
@@ -1109,12 +1262,12 @@ impl<'a> Rows<'a> {
         Ok(rows.into_iter().take(limit).collect())
     }
 
-    fn put(&mut self, table: Table, key: &[u8], value: Vec<u8>) {
+    pub(super) fn put(&mut self, table: Table, key: &[u8], value: Vec<u8>) {
         self.writes.insert((table, key.to_vec()), Some(value));
         self.written += 1;
     }
 
-    fn delete(&mut self, table: Table, key: &[u8]) {
+    pub(super) fn delete(&mut self, table: Table, key: &[u8]) {
         self.writes.insert((table, key.to_vec()), None);
         self.written += 1;
     }
@@ -1155,7 +1308,8 @@ fn content_neutral(operation: &SignedRoomScopedOperation) -> bool {
 }
 
 /// Whether a governance operation is a loss (design section 5.5), which the
-/// transaction first storing it snapshots.
+/// transaction first storing it snapshots: an ownership transfer is its
+/// author's loss of the Space's ownership (ADR 0055 plan slice S38).
 fn is_loss(operation: &SignedRoomScopedOperation) -> bool {
     matches!(
         decode_room_scoped_control_action(operation),
@@ -1165,28 +1319,9 @@ fn is_loss(operation: &SignedRoomScopedOperation) -> bool {
             | DecodedRoomScopedControlAction::RoleUpdated(_)
             | DecodedRoomScopedControlAction::RoleDeleted(_)
             | DecodedRoomScopedControlAction::AdminRemoved(_)
-            | DecodedRoomScopedControlAction::ChannelAccessRevoked(_))
+            | DecodedRoomScopedControlAction::ChannelAccessRevoked(_)
+            | DecodedRoomScopedControlAction::OwnershipTransferred(_))
     )
-}
-
-/// The epoch ids the `CHANNEL_KEY_EPOCH` announcements among `operations`
-/// announce for `channel_id`.
-fn announced_epochs(
-    operations: &[SignedRoomScopedOperation],
-    channel_id: RoomChannelId,
-) -> BTreeSet<ChannelKeyEpochId> {
-    operations
-        .iter()
-        .filter(|operation| operation.unsigned.id_body.scope.channel_id == Some(channel_id))
-        .filter_map(
-            |operation| match decode_room_scoped_control_action(operation) {
-                Ok(DecodedRoomScopedControlAction::ChannelKeyEpoch(action)) => {
-                    derive_channel_key_epoch_id(&action.epoch).ok()
-                }
-                _ => None,
-            },
-        )
-        .collect()
 }
 
 /// The fallout budgets a test lowers (see [`IndexTestKnobs`]).
@@ -1218,6 +1353,15 @@ fn store_bound(app: &HubApp) -> u64 {
     STORE_BOUND
 }
 
+/// What [`IndexBatch::finish`] hands the commit: the rows its transaction
+/// writes, and whether fallout is left queued once it commits, for
+/// [`drain`] to apply -- none left, the drain after the commit reads nothing
+/// and is skipped (PERF1).
+pub(super) struct IndexFinish {
+    pub(super) rows: RoomScopedIndexDelta,
+    pub(super) fallout_left: bool,
+}
+
 /// One batch of index reads and writes: an admission's or an authored
 /// commit's content rows and fallout, one drain transaction, a rebuild, or
 /// the read-only judgment an authoring check makes.
@@ -1226,17 +1370,20 @@ pub(super) struct IndexBatch<'a> {
     room_id: RoomId,
     rows: Rows<'a>,
     judging: Judging,
-    /// The governance operations this batch stores, which the governance
-    /// its content is judged by holds.
-    governance: Vec<SignedRoomScopedOperation>,
-    /// Each channel's governance, as its content is judged by.
-    states: BTreeMap<RoomChannelId, Arc<ScopedSpaceState>>,
+    /// The room's governance its content is judged by (ADR 0055 plan slice
+    /// S46m), read once per batch: every governance record the batch stores
+    /// is in it already.
+    state: Option<Arc<GovernanceState>>,
     /// Chain states read or computed, as last written.
     chains: BTreeMap<IndexChain, ChainState>,
     /// Fork verdicts of forked chains.
     forks: BTreeMap<IndexChain, LaneForks>,
     /// The writer-lane operations this batch stores.
     stored: BTreeMap<RoomOperationId, SignedRoomScopedOperation>,
+    /// The local account's read marker of each channel a stored create's
+    /// late-unread check read (PERF1), `None` for a channel without one:
+    /// read once per batch.
+    read_markers: BTreeMap<RoomChannelId, Option<RoomScopedReadMarkerPosition>>,
 }
 
 impl<'a> IndexBatch<'a> {
@@ -1246,62 +1393,23 @@ impl<'a> IndexBatch<'a> {
             room_id,
             rows: Rows::new(app.store()),
             judging: Judging::Admission,
-            governance: Vec::new(),
-            states: BTreeMap::new(),
+            state: None,
             chains: BTreeMap::new(),
             forks: BTreeMap::new(),
             stored: BTreeMap::new(),
+            read_markers: BTreeMap::new(),
         }
     }
 
-    /// `channel_id`'s governance as this batch's content is judged by: the
-    /// Space and channel fold with the governance this batch stores.
-    fn state(
-        &mut self,
-        channel_id: RoomChannelId,
-    ) -> Result<Arc<ScopedSpaceState>, ScopedRoomError> {
-        if let Some(state) = self.states.get(&channel_id) {
+    /// The room's governance as this batch's content is judged by
+    /// (`super::governance`), read on first need.
+    fn state(&mut self) -> Result<Arc<GovernanceState>, ScopedRoomError> {
+        if let Some(state) = &self.state {
             return Ok(Arc::clone(state));
         }
-        let scopes = [
-            authoring::space_scope(self.room_id),
-            authoring::channel_scope(self.room_id, channel_id),
-        ];
-        let extra: Vec<SignedRoomScopedOperation> = self
-            .governance
-            .iter()
-            .filter(|operation| {
-                let channel = operation.unsigned.id_body.scope.channel_id;
-                channel.is_none_or(|channel| channel == channel_id)
-            })
-            .cloned()
-            .collect();
-        let state = authoring::fetch_state_with(self.app, self.room_id, &scopes, &extra)?;
-        self.states.insert(channel_id, Arc::clone(&state));
+        let state = governance::state(self.app, self.room_id)?;
+        self.state = Some(Arc::clone(&state));
         Ok(state)
-    }
-
-    /// [`Self::state`], or `None` -- logged -- for a channel whose
-    /// governance passes the fold's operation ceiling (the S46 design's
-    /// T-G9, until the subject model): its content is neither judged nor
-    /// re-judged while it does not fold, and waits.
-    fn folded_state(
-        &mut self,
-        channel_id: RoomChannelId,
-    ) -> Result<Option<Arc<ScopedSpaceState>>, ScopedRoomError> {
-        match self.state(channel_id) {
-            Ok(state) => Ok(Some(state)),
-            Err(ScopedRoomError::ScopedSpace(error)) => {
-                tracing::warn!(
-                    room = ?self.room_id,
-                    channel = ?channel_id,
-                    %error,
-                    "content index: the channel's governance does not fold; its content waits"
-                );
-                Ok(None)
-            }
-            Err(other) => Err(other),
-        }
     }
 
     /// A content row, if stored.
@@ -1335,7 +1443,7 @@ impl<'a> IndexBatch<'a> {
     fn profile(
         &self,
         chain: &IndexChain,
-        state: &ScopedSpaceState,
+        state: &GovernanceState,
     ) -> Result<LaneProfile, ScopedRoomError> {
         let named = lane_profile(state, chain.lane, |_| true);
         let mut stored = BTreeSet::new();
@@ -1377,7 +1485,7 @@ impl<'a> IndexBatch<'a> {
     /// one); `None` when none of them applies.
     fn store_floor(
         &self,
-        state: &ScopedSpaceState,
+        state: &GovernanceState,
         chain: &IndexChain,
         fork_floor: Option<u64>,
     ) -> Result<Option<u64>, ScopedRoomError> {
@@ -1416,7 +1524,7 @@ impl<'a> IndexBatch<'a> {
     fn chain_state(
         &mut self,
         chain: IndexChain,
-        state: &ScopedSpaceState,
+        state: &GovernanceState,
     ) -> Result<ChainState, ScopedRoomError> {
         if let Some(chain_state) = self.chains.get(&chain) {
             return Ok(chain_state.clone());
@@ -1494,7 +1602,7 @@ impl<'a> IndexBatch<'a> {
     #[allow(clippy::too_many_arguments)]
     fn standing(
         &mut self,
-        state: &ScopedSpaceState,
+        state: &GovernanceState,
         chain: IndexChain,
         chain_state: &ChainState,
         seq: u64,
@@ -1582,15 +1690,18 @@ impl<'a> IndexBatch<'a> {
         }
     }
 
-    /// The store floor refusing position `seq` of `chain` (design section
-    /// 3.2): its chain's refusal marker covers it, or it lies more than the
-    /// store bound above the chain's store floor where no statement's cutoff
-    /// keeps it; `None` when it is within the bound.
+    /// The store floor refusing `operation_id` at position `seq` of `chain`
+    /// (design section 3.2): its chain's refusal marker covers it, or it
+    /// lies more than the store bound above the chain's store floor where no
+    /// statement's cutoff keeps it -- a cutoff keeps a position only on its
+    /// tip's predecessor path ([`Self::off_tip_path`], the S46d review's
+    /// major 1); `None` when it is within the bound.
     fn refusal_floor(
-        &self,
+        &mut self,
         chain: &IndexChain,
         chain_state: &ChainState,
         seq: u64,
+        operation_id: RoomOperationId,
     ) -> Result<Option<u64>, ScopedRoomError> {
         let Some(store_floor) = chain_state.store_floor else {
             return Ok(None);
@@ -1605,9 +1716,60 @@ impl<'a> IndexBatch<'a> {
         {
             return Ok(Some(store_floor));
         }
-        let kept = chain_state.profile.tips.iter().any(|tip| seq <= tip.cutoff);
         let above = seq > store_floor.saturating_add(store_bound(self.app));
-        Ok((above && !kept).then_some(store_floor))
+        if !above {
+            return Ok(None);
+        }
+        let covered = chain_state.profile.tips.iter().any(|tip| seq <= tip.cutoff);
+        let kept = covered && !self.off_tip_path(chain, chain_state, seq, operation_id)?;
+        Ok((!kept).then_some(store_floor))
+    }
+
+    /// Whether `operation_id`, not stored yet, at position `seq` of `chain`
+    /// provably lies off every statement tip's predecessor path: the chain
+    /// forked at or below `seq`, and the stored operations the fork verdicts
+    /// ([`Self::forks`]) keep at `seq` -- or whose predecessor lies at `seq`,
+    /// one position up -- name another operation there. Where no kept
+    /// operation shows the path near `seq` yet -- its tip, or what lies
+    /// between, is not stored -- it counts as on the path, so a chain pulled
+    /// in order is never refused below a cutoff. An operation a statement
+    /// names as its tip is on its path.
+    fn off_tip_path(
+        &mut self,
+        chain: &IndexChain,
+        chain_state: &ChainState,
+        seq: u64,
+        operation_id: RoomOperationId,
+    ) -> Result<bool, ScopedRoomError> {
+        let Some(fork_floor) = chain_state.fork_floor else {
+            return Ok(false);
+        };
+        let named = chain_state
+            .profile
+            .tips
+            .iter()
+            .any(|tip| tip.tip == operation_id);
+        if seq < fork_floor || named {
+            return Ok(false);
+        }
+        let forks = self.forks(*chain, chain_state)?;
+        let (start, end) = chain.positions(seq, seq.saturating_add(1));
+        let mut on_path = BTreeSet::new();
+        for (key, value) in self
+            .rows
+            .range(Table::ChainPositions, &start, &end, usize::MAX)?
+        {
+            let (position, stored) = position_of(&key)?;
+            if forks.verdict(stored, position).is_some() {
+                continue;
+            }
+            if position == seq {
+                on_path.insert(stored);
+            } else if let (_, Some(previous)) = decode_position(&value)? {
+                on_path.insert(previous);
+            }
+        }
+        Ok(!on_path.is_empty() && !on_path.contains(&operation_id))
     }
 
     /// Stage 3 of admission (design section 4.1) for one writer-lane operation:
@@ -1638,9 +1800,7 @@ impl<'a> IndexBatch<'a> {
             Ok(parsed) => parsed,
             Err(reason) => return Ok(ContentJudgment::Reject(reason)),
         };
-        let Some(state) = self.folded_state(lane.channel_id)? else {
-            return Ok(ContentJudgment::Pending(Vec::new()));
-        };
+        let state = self.state()?;
         if !state.is_admitted(lane.membership) {
             return Ok(ContentJudgment::Pending(vec![(
                 body.authority.space_proof.scope,
@@ -1660,7 +1820,8 @@ impl<'a> IndexBatch<'a> {
         // operation after a refused one is refused with it, never left
         // waiting on it (design section 3.2).
         if self.judging == Judging::Admission
-            && let Some(store_floor) = self.refusal_floor(&chain, &chain_state, seq)?
+            && let Some(store_floor) =
+                self.refusal_floor(&chain, &chain_state, seq, operation.unsigned.operation_id)?
         {
             return Ok(ContentJudgment::Refused { store_floor });
         }
@@ -1728,7 +1889,7 @@ impl<'a> IndexBatch<'a> {
         self.rows
             .put(Table::Content, &content_key(operation_id), row.encode());
 
-        let state = self.state(chain.lane.channel_id)?;
+        let state = self.state()?;
         let first_of_chain = self.rows.get(Table::Chains, &chain.key())?.is_none();
         if first_of_chain {
             self.lane_stored(&chain, &state)?;
@@ -1777,7 +1938,7 @@ impl<'a> IndexBatch<'a> {
     fn lane_stored(
         &mut self,
         chain: &IndexChain,
-        state: &ScopedSpaceState,
+        state: &GovernanceState,
     ) -> Result<(), ScopedRoomError> {
         let lane = &chain.lane;
         let topic = channel_topic(self.room_id, lane.channel_id)?;
@@ -1813,7 +1974,7 @@ impl<'a> IndexBatch<'a> {
         chain: IndexChain,
         old: &ChainState,
         updated: ChainState,
-        state: &ScopedSpaceState,
+        state: &GovernanceState,
     ) -> Result<(), ScopedRoomError> {
         let profile = self.profile(&chain, state)?;
         let store_floor = self.store_floor(state, &chain, updated.fork_floor)?;
@@ -1824,6 +1985,13 @@ impl<'a> IndexBatch<'a> {
         };
         if let Some((lo, hi, needs)) = reach_changes(&old.profile, &recomputed.profile) {
             self.enqueue_chain(&chain, lo, hi, needs)?;
+        }
+        // ADR 0055 plan slice S46f: a reaction counts only while its
+        // position is not held, so a hold placed or released re-judges what
+        // this device derived from the chain's reactions there.
+        let reacting = ContentKind::Reaction.need();
+        if let Some((lo, hi)) = held_changes(&old.profile, &recomputed.profile, reacting) {
+            self.enqueue_chain(&chain, lo, hi, 1 << reacting.index())?;
         }
         if let Some(fork_floor) = recomputed.fork_floor
             && (old.fork_floor != recomputed.fork_floor
@@ -1891,7 +2059,9 @@ impl<'a> IndexBatch<'a> {
                 RoomOperationId::from_bytes(MAX_ID),
             ),
         );
-        for (key, _) in self.rows.range(Table::Touches, &start, &end, usize::MAX)? {
+        let touches = self.rows.range(Table::Touches, &start, &end, usize::MAX)?;
+        let touched = !touches.is_empty();
+        for (key, _) in touches {
             let (_, _, touch_id) = touch_of(&key)?;
             let touch = self.content(touch_id)?.ok_or_else(corrupt)?;
             let joined = self.join(touch_id, &touch, operation_id, row)?;
@@ -1902,8 +2072,116 @@ impl<'a> IndexBatch<'a> {
                 TouchRow { joined, effect }.encode(&touch),
             );
         }
-        self.aggregate(operation_id, ContentKind::Edit)?;
-        self.aggregate(operation_id, ContentKind::Tombstone)
+        if touched {
+            self.aggregate(operation_id, ContentKind::Edit)?;
+            self.aggregate(operation_id, ContentKind::Tombstone)?;
+            self.derive_message(operation_id, false)?;
+        } else if derives(row.standing, 0) {
+            // PERF1: a create nothing touches yet aggregates nothing and has
+            // no reactions, so its own revision is all it derives -- what
+            // `derive_message` would find, without reading the touches of
+            // each kind again.
+            self.derive(operation_id)?;
+        }
+        self.note_late_arrival_if_needed(row, operation_id)
+    }
+
+    /// Design section 3.7 (M8): when `row` is listed and this device's
+    /// local account already holds a read marker for its channel that
+    /// `operation_id` sorts before, remembers it in `room_scoped_late_unread`
+    /// -- at most [`MAX_LATE_UNREAD_PER_CHANNEL`] per channel, the oldest
+    /// dropped -- so an unread badge counts it once even though the
+    /// marker-bounded timeline scan never reaches it. A channel with no
+    /// marker yet has nothing "late" to record: everything there already
+    /// counts as unread from the scan alone, and an account not yet
+    /// resolved locally (an import before this device has one) records
+    /// nothing either.
+    fn note_late_arrival_if_needed(
+        &mut self,
+        row: &ContentRow,
+        operation_id: RoomOperationId,
+    ) -> Result<(), ScopedRoomError> {
+        if self.judging == Judging::Rebuild {
+            // Review round 1, M2: a rebuild replays every writer-lane operation the store
+            // already durably holds, from scratch, so this is not a new arrival to notice --
+            // it is history the rebuild is reproducing. `Rows::rebuilding`'s reads are
+            // committed-blind for this table exactly like every other (`Rows::base_store`), so
+            // this pass could never see, and so never dedup against, whatever late rows already
+            // exist either: every listed create older than the marker would be re-recorded on
+            // every single rebuild, up to the cap. `rebuild_content_index` clears this room's
+            // late-unread rows once, before replaying, instead; nothing here re-populates them.
+            return Ok(());
+        }
+        if !row.listed() {
+            return Ok(());
+        }
+        #[cfg(test)]
+        let _timer = super::metrics::Timer::start(super::metrics::Phase::LateUnread);
+        let Ok(local_account_id) = self
+            .app
+            .scoped_room_runtime
+            .local_account_id(self.app.store())
+        else {
+            return Ok(());
+        };
+        let channel_id = row.chain.lane.channel_id;
+        let marker = match self.read_markers.get(&channel_id) {
+            Some(marker) => *marker,
+            None => {
+                let marker = self.app.store().room_scoped_read_marker(
+                    local_account_id,
+                    self.room_id,
+                    channel_id,
+                )?;
+                self.read_markers.insert(channel_id, marker);
+                marker
+            }
+        };
+        let Some(marker) = marker else {
+            return Ok(());
+        };
+        if (row.created_at_ms, operation_id) >= (marker.created_at_ms, marker.operation_id) {
+            return Ok(());
+        }
+        // A create from before this device's own history entitlement (a
+        // `FROM_GRANT` anchor) never shows at all, so it is never late
+        // either -- only what the local account's history actually shows
+        // can inflate its badge.
+        let state = self.state()?;
+        if state
+            .channel_history(local_account_id, channel_id)
+            .is_some_and(|history| !history.shows(row.created_at_ms))
+        {
+            return Ok(());
+        }
+        let (start, end) = late_unread_range(local_account_id, self.room_id, channel_id);
+        let existing = self
+            .rows
+            .range(Table::LateUnread, &start, &end, usize::MAX)?;
+        // Never twice for the same create: a re-store this device's rebuild replays (design
+        // section 3.3's index version stamp) must not inflate its badge.
+        if existing
+            .iter()
+            .any(|(_, value)| value.as_slice() == operation_id.as_bytes())
+        {
+            return Ok(());
+        }
+        let next_rev = existing
+            .last()
+            .map(|(key, _)| late_unread_rev(key))
+            .transpose()?
+            .map_or(0, |rev| rev.saturating_add(1));
+        self.rows.put(
+            Table::LateUnread,
+            &late_unread_key(local_account_id, self.room_id, channel_id, next_rev),
+            operation_id.as_bytes().to_vec(),
+        );
+        if existing.len() + 1 > MAX_LATE_UNREAD_PER_CHANNEL
+            && let Some((oldest_key, _)) = existing.first()
+        {
+            self.rows.delete(Table::LateUnread, oldest_key);
+        }
+        Ok(())
     }
 
     /// A stored edit's, reaction's or tombstone's rows: its touch under the
@@ -1945,6 +2223,7 @@ impl<'a> IndexBatch<'a> {
         );
         if effect {
             self.aggregate(target, row.kind)?;
+            self.derive_reaction(operation_id, row, true)?;
         }
         Ok(())
     }
@@ -2047,9 +2326,22 @@ impl<'a> IndexBatch<'a> {
             // Touch keys ascend by `(created_at, op)`: the last one wins.
             message.edit = effective.last().copied();
         }
-        if message != before {
-            self.rows
-                .put(Table::Messages, &messages_key(target), message.encode());
+        if message == before {
+            return Ok(());
+        }
+        self.rows
+            .put(Table::Messages, &messages_key(target), message.encode());
+        let derived_before = derives(create.standing, before.tombstones);
+        if kind == ContentKind::Tombstone {
+            return self.derive_message(target, derived_before);
+        }
+        // Another edit wins: the references of the one that won before
+        // leave until the new winner's are derived.
+        if derived_before {
+            let topic = channel_topic(self.room_id, create.chain.lane.channel_id)?;
+            derived::forget_references(&mut self.rows, topic, target)?;
+            let revision = message.edit.map_or(target, |(_, edit)| edit);
+            self.derive(revision)?;
         }
         Ok(())
     }
@@ -2061,9 +2353,7 @@ impl<'a> IndexBatch<'a> {
         let Some(mut row) = self.content(operation_id)? else {
             return Ok(());
         };
-        let Some(state) = self.folded_state(row.chain.lane.channel_id)? else {
-            return Ok(());
-        };
+        let state = self.state()?;
         let chain_state = self.chain_state(row.chain, &state)?;
         let standing = self.standing(
             &state,
@@ -2088,6 +2378,7 @@ impl<'a> IndexBatch<'a> {
         match row.kind {
             ContentKind::Create => {
                 let mut message = self.message(operation_id, &row)?;
+                let derived_before = derives(message.standing, message.tombstones);
                 message.standing = standing;
                 self.rows.put(
                     Table::Messages,
@@ -2101,6 +2392,7 @@ impl<'a> IndexBatch<'a> {
                     (true, false) => self.rows.delete(Table::Timeline, &key),
                     _ => {}
                 }
+                self.derive_message(operation_id, derived_before)?;
             }
             ContentKind::Edit | ContentKind::Reaction | ContentKind::Tombstone => {
                 self.recompute_touch(operation_id, &row)?;
@@ -2141,26 +2433,38 @@ impl<'a> IndexBatch<'a> {
             }
             .encode(row),
         );
-        self.aggregate(target, row.kind)
+        self.aggregate(target, row.kind)?;
+        self.derive_reaction(operation_id, row, effect)
     }
 
     /// Queues one fallout task of `topic` (design section 5.8), numbered after
     /// the room's last.
     fn enqueue(&mut self, topic: RoomScopeId, task: &FalloutTask) -> Result<(), ScopedRoomError> {
         let meta_key = index_meta_key(self.room_id);
-        let seqno = match self.rows.get(Table::IndexMeta, &meta_key)? {
-            Some(raw) => {
-                let mut input = RowReader(&raw);
-                let seqno = input.u64()?;
-                input.finish()?;
-                seqno
-            }
-            None => 0,
+        // [`Self::enqueue`] runs from within ordinary admission, never from
+        // a rebuild's own read-nothing batch, so an already-`Ready` row's
+        // version is left exactly as it was (design section 3.3, ADR 0055
+        // plan slice S46e). A row this exact format cannot read back
+        // defaults to [`IndexMeta::stale`], never [`IndexMeta::ready`]
+        // (review round 1, M2): claiming `Ready` for a room `enqueue`
+        // cannot itself audit would let ordinary admission alone carry it
+        // past [`ensure_index_ready`] forever. An absent row is a room
+        // indexed from its first admission, and stays ready.
+        let meta = match self.rows.get(Table::IndexMeta, &meta_key)? {
+            Some(raw) => IndexMeta::decode(&raw).unwrap_or(IndexMeta::stale(0)),
+            // A room with no meta row yet was indexed from its first admission (see
+            // `index_ready`), so its first fallout task starts it at this version.
+            None => IndexMeta::ready(0),
         };
+        let seqno = meta.fallout_seqno;
         self.rows.put(
             Table::IndexMeta,
             &meta_key,
-            seqno.saturating_add(1).to_be_bytes().to_vec(),
+            IndexMeta {
+                fallout_seqno: seqno.saturating_add(1),
+                ..meta
+            }
+            .encode(),
         );
         self.rows.put(
             Table::Fallout,
@@ -2188,21 +2492,26 @@ impl<'a> IndexBatch<'a> {
         self.enqueue(topic, &task)
     }
 
-    /// Records `operations`, the governance this batch stores -- newly
-    /// admitted, or authored here -- and plans what it changes of the
-    /// content index (design section 5.1 and section 5.2): in every channel it may touch
+    /// Plans what `operations`, the governance this batch stores -- newly
+    /// admitted, or authored here -- change of the content index (design
+    /// section 5.1 and section 5.2), the room's evaluator holding them
+    /// already (ADR 0055 plan slice S46m): in every channel they may touch
     /// -- every channel for a Space-scope operation, else its own -- each
     /// (channel, account) pair with lanes whose fingerprint moved has its
-    /// chains re-judged, and every epoch whose standing moved queues the
-    /// content bound to it. Content-neutral operations plan nothing. Call
-    /// before judging the batch's content, which is judged against them.
+    /// chains re-judged, and every epoch of `changed_epochs`, those whose
+    /// announcement's standing the batch moved, queues the content bound to
+    /// it. Content-neutral operations plan nothing, and a batch storing no
+    /// governance reads no governance at all. Call before judging the
+    /// batch's content, which is judged against them.
     pub(super) fn plan_governance(
         &mut self,
+        changed_epochs: &BTreeSet<(RoomChannelId, ChannelKeyEpochId)>,
         operations: &[SignedRoomScopedOperation],
     ) -> Result<(), ScopedRoomError> {
         if operations.is_empty() {
             return Ok(());
         }
+        derived::release_sealed(&mut self.rows, self.room_id, operations)?;
         let planned: Vec<&SignedRoomScopedOperation> = operations
             .iter()
             .filter(|operation| !content_neutral(operation))
@@ -2222,32 +2531,22 @@ impl<'a> IndexBatch<'a> {
                 .iter()
                 .filter_map(|operation| operation.unsigned.id_body.scope.channel_id),
         );
-        let mut before = BTreeMap::new();
-        for channel_id in channels {
-            if let Some(earlier) = self.folded_state(channel_id)? {
-                before.insert(channel_id, earlier);
-            }
-        }
-        self.governance.extend_from_slice(operations);
-        self.states.clear();
+        channels.extend(changed_epochs.iter().map(|(channel_id, _)| *channel_id));
+        self.state = None;
         self.snapshot_losses(operations)?;
-        for (channel_id, earlier) in before {
-            self.plan_channel(channel_id, &earlier, operations)?;
+        for channel_id in channels {
+            self.plan_channel(channel_id, changed_epochs)?;
         }
         Ok(())
     }
 
-    /// [`Self::plan_governance`] for one channel, whose governance was
-    /// `earlier` before the batch.
+    /// [`Self::plan_governance`] for one channel.
     fn plan_channel(
         &mut self,
         channel_id: RoomChannelId,
-        earlier: &ScopedSpaceState,
-        operations: &[SignedRoomScopedOperation],
+        changed_epochs: &BTreeSet<(RoomChannelId, ChannelKeyEpochId)>,
     ) -> Result<(), ScopedRoomError> {
-        let Some(state) = self.folded_state(channel_id)? else {
-            return Ok(());
-        };
+        let state = self.state()?;
         let topic = channel_topic(self.room_id, channel_id)?;
         let lanes = self.rows.range(
             Table::Lanes,
@@ -2295,22 +2594,16 @@ impl<'a> IndexBatch<'a> {
                 }
             }
         }
-        let mut epochs: BTreeSet<ChannelKeyEpochId> = earlier
-            .channel_key_epochs(channel_id)
-            .chain(state.channel_key_epochs(channel_id))
-            .map(|epoch| epoch.epoch_id)
-            .collect();
-        epochs.extend(announced_epochs(operations, channel_id));
+        let epochs = changed_epochs
+            .iter()
+            .filter(|(epoch_channel, _)| *epoch_channel == channel_id)
+            .map(|(_, epoch)| *epoch);
         for epoch in epochs {
-            if earlier.channel_key_epoch_verdict(channel_id, epoch)
-                != state.channel_key_epoch_verdict(channel_id, epoch)
-            {
-                let task = FalloutTask::Epoch {
-                    epoch,
-                    cursor: None,
-                };
-                self.enqueue(topic, &task)?;
-            }
+            let task = FalloutTask::Epoch {
+                epoch,
+                cursor: None,
+            };
+            self.enqueue(topic, &task)?;
         }
         Ok(())
     }
@@ -2360,9 +2653,7 @@ impl<'a> IndexBatch<'a> {
         loss_id: RoomOperationId,
         channel_id: RoomChannelId,
     ) -> Result<(), ScopedRoomError> {
-        let Some(state) = self.folded_state(channel_id)? else {
-            return Ok(());
-        };
+        let state = self.state()?;
         let topic = channel_topic(self.room_id, channel_id)?;
         let caught_up = self.app.scoped_room_runtime.caught_up(self.room_id, topic);
         let device = state
@@ -2549,6 +2840,7 @@ impl<'a> IndexBatch<'a> {
                 };
                 if let Some(operation_id) = operation_id {
                     self.recompute(operation_id)?;
+                    self.rederive_reaction(operation_id)?;
                 }
                 progressed = true;
                 done = Some(row_key);
@@ -2584,11 +2876,14 @@ impl<'a> IndexBatch<'a> {
     /// Everything this batch writes, with the first [`FIRST_CHUNK_ROWS`]
     /// rows of fallout applied: what its
     /// admission's or authored commit's transaction writes beside the
-    /// operations.
-    pub(super) fn finish(mut self) -> Result<RoomScopedIndexDelta, ScopedRoomError> {
+    /// operations, and whether fallout is left for [`drain`].
+    pub(super) fn finish(mut self) -> Result<IndexFinish, ScopedRoomError> {
         let budget = first_chunk_rows(self.app);
-        self.run_fallout(budget)?;
-        Ok(self.rows.into_delta())
+        let fallout_left = !self.run_fallout(budget)?;
+        Ok(IndexFinish {
+            rows: self.rows.into_delta(),
+            fallout_left,
+        })
     }
 
     /// Why an operation this device authors, judged as `row`, would not be
@@ -2603,7 +2898,7 @@ impl<'a> IndexBatch<'a> {
             ContentStanding::EpochUnknown => return Err(ScopedRoomError::Pending { missing: 0 }),
             ContentStanding::Effective => {}
         }
-        let state = self.state(row.chain.lane.channel_id)?;
+        let state = self.state()?;
         let chain_state = self.chain_state(row.chain, &state)?;
         let segment = chain_state.profile.at(row.seq);
         if segment.held[row.kind.need().index()].is_some() {
@@ -2658,6 +2953,251 @@ impl<'a> IndexBatch<'a> {
             ContentKind::Opened | ContentKind::Create | ContentKind::Attachment => {}
         }
         Ok(())
+    }
+}
+
+/// Whether a create stored as `standing`, with `tombstones` tombstones with
+/// effect, shows undeleted, as what this device's decrypt worker derives
+/// from it requires (ADR 0055 plan slice S46f, `super::derived`).
+fn derives(standing: ContentStanding, tombstones: u32) -> bool {
+    standing == ContentStanding::Effective && tombstones == 0
+}
+
+/// What this device's decrypt worker is handed (ADR 0055 plan slice S46f,
+/// `super::derived`): the content each flip makes count is queued, the rows
+/// derived from what stops counting leave, and the worker judges each item
+/// again before it derives it.
+impl<'a> IndexBatch<'a> {
+    /// The rows this batch reads and writes, for the worker's own.
+    pub(super) fn rows(&mut self) -> &mut Rows<'a> {
+        &mut self.rows
+    }
+
+    /// Everything this batch writes, with no fallout applied: a worker
+    /// transaction's.
+    pub(super) fn into_delta(self) -> RoomScopedIndexDelta {
+        self.rows.into_delta()
+    }
+
+    /// Queues `operation_id` for the worker again: stored content whose
+    /// object this batch's admission brings only now (ADR 0055 plan slice
+    /// S46g's objects-only pull), which the worker dropped while it was
+    /// missing. The worker judges it afresh before it derives anything.
+    pub(super) fn derive_again(
+        &mut self,
+        operation_id: RoomOperationId,
+    ) -> Result<(), ScopedRoomError> {
+        self.derive(operation_id)
+    }
+
+    /// Queues `operation_id`, stored content that came to count on its
+    /// message, for the worker -- unless the local account's history of its
+    /// channel starts at an anchor after it was created (`FROM_GRANT`, the
+    /// S46 design's O3), whose content this device never derives, or it is
+    /// a revision too short to reference an attachment.
+    fn derive(&mut self, operation_id: RoomOperationId) -> Result<(), ScopedRoomError> {
+        #[cfg(test)]
+        let _timer = super::metrics::Timer::start(super::metrics::Phase::DeriveQueue);
+        let Some(row) = self.content(operation_id)? else {
+            return Ok(());
+        };
+        let Some(epoch) = row.epoch else {
+            return Ok(());
+        };
+        // PERF1: a revision too short to name an attachment derives no
+        // references (`derived::may_reference_attachments`).
+        if matches!(row.kind, ContentKind::Create | ContentKind::Edit)
+            && self
+                .operation(row.chain.lane_scope, operation_id)?
+                .is_some_and(|operation| !derived::may_reference_attachments(&operation))
+        {
+            return Ok(());
+        }
+        let channel_id = row.chain.lane.channel_id;
+        let state = self.state()?;
+        let local_account_id = self
+            .app
+            .scoped_room_runtime
+            .local_account_id(self.app.store())?;
+        if state
+            .channel_history(local_account_id, channel_id)
+            .is_some_and(|history| !history.shows(row.created_at_ms))
+        {
+            return Ok(());
+        }
+        derived::queue(&mut self.rows, self.room_id, epoch, operation_id)
+    }
+
+    /// The create `target`, whose derived rows stood as `before` says, now
+    /// shows undeleted or not as its content and message rows say: newly,
+    /// its current revision and every reaction taking effect on it are
+    /// queued; no longer, every row derived from it leaves.
+    fn derive_message(
+        &mut self,
+        target: RoomOperationId,
+        before: bool,
+    ) -> Result<(), ScopedRoomError> {
+        let Some(create) = self
+            .content(target)?
+            .filter(|create| create.kind == ContentKind::Create)
+        else {
+            return Ok(());
+        };
+        let message = self.message(target, &create)?;
+        let now = derives(create.standing, message.tombstones);
+        if now == before {
+            return Ok(());
+        }
+        if !now {
+            let topic = channel_topic(self.room_id, create.chain.lane.channel_id)?;
+            return derived::forget_message(&mut self.rows, topic, target);
+        }
+        self.derive(message.edit.map_or(target, |(_, edit)| edit))?;
+        let reaction = ContentKind::Reaction.code();
+        let (start, end) = (
+            touches_key(target, reaction, 0, RoomOperationId::from_bytes(ZERO_ID)),
+            touches_key(
+                target,
+                reaction,
+                u64::MAX,
+                RoomOperationId::from_bytes(MAX_ID),
+            ),
+        );
+        for (key, value) in self.rows.range(Table::Touches, &start, &end, usize::MAX)? {
+            if TouchRow::decode(&value)?.effect {
+                let (_, _, reaction_id) = touch_of(&key)?;
+                self.derive(reaction_id)?;
+            }
+        }
+        Ok(())
+    }
+
+    /// The touch `operation_id`, stored as `row`, takes effect on its
+    /// message or not, as `effect` says: a reaction taking effect on a
+    /// message that shows undeleted is queued, and one no longer taking
+    /// effect leaves the derived rows. Any other touch derives nothing.
+    fn derive_reaction(
+        &mut self,
+        operation_id: RoomOperationId,
+        row: &ContentRow,
+        effect: bool,
+    ) -> Result<(), ScopedRoomError> {
+        if row.kind != ContentKind::Reaction {
+            return Ok(());
+        }
+        let target = row.target.ok_or_else(corrupt)?;
+        if !effect {
+            let topic = channel_topic(self.room_id, row.chain.lane.channel_id)?;
+            return derived::forget_reaction(
+                &mut self.rows,
+                topic,
+                target,
+                row.chain.lane.account_id,
+                operation_id,
+            );
+        }
+        let Some(create) = self
+            .content(target)?
+            .filter(|create| create.kind == ContentKind::Create)
+        else {
+            return Ok(());
+        };
+        if derives(create.standing, self.message(target, &create)?.tombstones) {
+            self.derive(operation_id)?;
+        }
+        Ok(())
+    }
+
+    /// Whether `row`'s position is held for what it needs: its chain's
+    /// profile holds it on a missing statement, device statement or tip.
+    fn held(&mut self, row: &ContentRow) -> Result<bool, ScopedRoomError> {
+        let state = self.state()?;
+        let chain_state = self.chain_state(row.chain, &state)?;
+        Ok(chain_state.profile.at(row.seq).held[row.kind.need().index()].is_some())
+    }
+
+    /// Re-judges what this device derived from `operation_id` when it is a
+    /// reaction whose standing, join or hold a fallout re-judged: queued
+    /// again while it counts ([`Self::derivable`]), else dropped from the
+    /// derived rows. Any other operation derives nothing here.
+    fn rederive_reaction(&mut self, operation_id: RoomOperationId) -> Result<(), ScopedRoomError> {
+        let Some(row) = self
+            .content(operation_id)?
+            .filter(|row| row.kind == ContentKind::Reaction)
+        else {
+            return Ok(());
+        };
+        if self.derivable(operation_id)?.is_some() {
+            return self.derive(operation_id);
+        }
+        let topic = channel_topic(self.room_id, row.chain.lane.channel_id)?;
+        derived::forget_reaction(
+            &mut self.rows,
+            topic,
+            row.target.ok_or_else(corrupt)?,
+            row.chain.lane.account_id,
+            operation_id,
+        )
+    }
+
+    /// What the worker derives from `operation_id`, judged now: a reaction
+    /// taking effect, at a position not held, on a message that shows
+    /// undeleted, or the current revision of such a message; `None` for
+    /// anything else, which leaves the queue underived.
+    pub(super) fn derivable(
+        &mut self,
+        operation_id: RoomOperationId,
+    ) -> Result<Option<DeriveItem>, ScopedRoomError> {
+        let Some(row) = self.content(operation_id)? else {
+            return Ok(None);
+        };
+        let Some(epoch) = row.epoch else {
+            return Ok(None);
+        };
+        let (kind, target) = match row.kind {
+            ContentKind::Reaction => {
+                let target = row.target.ok_or_else(corrupt)?;
+                let key = touches_key(target, row.kind.code(), row.created_at_ms, operation_id);
+                let Some(raw) = self.rows.get(Table::Touches, &key)? else {
+                    return Ok(None);
+                };
+                if !TouchRow::decode(&raw)?.effect || self.held(&row)? {
+                    return Ok(None);
+                }
+                (DerivedKind::Reaction, target)
+            }
+            ContentKind::Create => (DerivedKind::Revision, operation_id),
+            ContentKind::Edit => (DerivedKind::Revision, row.target.ok_or_else(corrupt)?),
+            ContentKind::Opened | ContentKind::Attachment | ContentKind::Tombstone => {
+                return Ok(None);
+            }
+        };
+        let Some(create) = self
+            .content(target)?
+            .filter(|create| create.kind == ContentKind::Create)
+        else {
+            return Ok(None);
+        };
+        let message = self.message(target, &create)?;
+        if !derives(create.standing, message.tombstones) {
+            return Ok(None);
+        }
+        if kind == DerivedKind::Revision
+            && message.edit.map_or(target, |(_, edit)| edit) != operation_id
+        {
+            return Ok(None);
+        }
+        let channel_id = row.chain.lane.channel_id;
+        Ok(Some(DeriveItem {
+            kind,
+            channel_id,
+            topic: channel_topic(self.room_id, channel_id)?,
+            lane_scope: row.chain.lane_scope,
+            epoch,
+            target,
+            account_id: row.chain.lane.account_id,
+            created_at_ms: row.created_at_ms,
+        }))
     }
 }
 
@@ -2716,6 +3256,16 @@ fn refusal_from(bytes: &[u8]) -> Result<u64, ScopedRoomError> {
     let from_seq = input.u64()?;
     input.finish()?;
     Ok(from_seq)
+}
+
+/// The `rev` a [`hub_store::late_unread_key`] key ends with (design section
+/// 3.7, M8): its last 8 bytes, big-endian.
+fn late_unread_rev(key: &[u8]) -> Result<u64, ScopedRoomError> {
+    let bytes: [u8; 8] = key
+        .get(key.len().saturating_sub(8)..)
+        .and_then(|tail| tail.try_into().ok())
+        .ok_or_else(corrupt)?;
+    Ok(u64::from_be_bytes(bytes))
 }
 
 /// One chain of this device's snapshot of a loss (design section 5.9): the
@@ -2907,7 +3457,7 @@ impl ScopedRoomUseCases {
         {
             return Ok(None);
         }
-        let state = batch.state(channel_id)?;
+        let state = batch.state()?;
         let chain_state = batch.chain_state(create.chain, &state)?;
         if chain_state.profile.at(create.seq).held[ContentKind::Create.need().index()].is_some() {
             return Ok(None);
@@ -2926,6 +3476,173 @@ impl ScopedRoomUseCases {
             deleted: message.tombstones > 0,
         }))
     }
+}
+
+/// One message of a channel as a reader names it (ADR 0055 plan slice
+/// S46f): its create, that create's creation time, whether it shows --
+/// stored with effect and not held -- and whether a tombstone with effect
+/// deletes it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct ListedMessage {
+    pub(super) create_operation_id: RoomOperationId,
+    pub(super) created_at_ms: u64,
+    pub(super) shown: bool,
+    pub(super) deleted: bool,
+}
+
+impl IndexBatch<'_> {
+    /// The create `create_operation_id`, stored as `create`, as a reader
+    /// lists it.
+    fn listing(
+        &mut self,
+        create_operation_id: RoomOperationId,
+        create: &ContentRow,
+    ) -> Result<ListedMessage, ScopedRoomError> {
+        let shown = if create.standing == ContentStanding::Effective {
+            let state = self.state()?;
+            let chain_state = self.chain_state(create.chain, &state)?;
+            chain_state.profile.at(create.seq).held[ContentKind::Create.need().index()].is_none()
+        } else {
+            false
+        };
+        let message = self.message(create_operation_id, create)?;
+        Ok(ListedMessage {
+            create_operation_id,
+            created_at_ms: create.created_at_ms,
+            shown,
+            deleted: message.tombstones > 0,
+        })
+    }
+}
+
+/// The message `message_id` names in `channel_id` (ADR 0055 plan slice
+/// S46f): of the creates stored with that id and not without effect -- two
+/// share one only when their author reused a nonce -- the first by
+/// `(created_at, op)`; `None` when this device stores none. A few point
+/// reads, however long the channel's history.
+pub(super) fn listed_message(
+    app: &HubApp,
+    room_id: RoomId,
+    channel_id: RoomChannelId,
+    message_id: RoomMessageId,
+) -> Result<Option<ListedMessage>, ScopedRoomError> {
+    let topic = channel_topic(room_id, channel_id)?;
+    let (start, end) = (
+        message_ids_key(topic, message_id, 0, RoomOperationId::from_bytes(ZERO_ID)),
+        message_ids_key(
+            topic,
+            message_id,
+            u64::MAX,
+            RoomOperationId::from_bytes(MAX_ID),
+        ),
+    );
+    let mut batch = IndexBatch::new(app, room_id);
+    for (key, _) in batch
+        .rows
+        .range(Table::MessageIds, &start, &end, usize::MAX)?
+    {
+        let create_operation_id = RoomOperationId::from_bytes(
+            key.get(72..104)
+                .and_then(|bytes| bytes.try_into().ok())
+                .ok_or_else(corrupt)?,
+        );
+        let Some(create) = batch.content(create_operation_id)? else {
+            continue;
+        };
+        if create.kind == ContentKind::Create
+            && !matches!(create.standing, ContentStanding::NoEffect(_))
+        {
+            return batch.listing(create_operation_id, &create).map(Some);
+        }
+    }
+    Ok(None)
+}
+
+/// Whether the create `create_operation_id` of `channel_id` carries its
+/// reactions and pin, and keeps its attachments live (ADR 0055 plan slice
+/// S46f): it shows and is not deleted. `false` for any other operation.
+pub(super) fn shows_marks(
+    app: &HubApp,
+    room_id: RoomId,
+    channel_id: RoomChannelId,
+    create_operation_id: RoomOperationId,
+) -> Result<bool, ScopedRoomError> {
+    let mut batch = IndexBatch::new(app, room_id);
+    let Some(create) = batch.content(create_operation_id)? else {
+        return Ok(false);
+    };
+    if create.kind != ContentKind::Create || create.chain.lane.channel_id != channel_id {
+        return Ok(false);
+    }
+    let listed = batch.listing(create_operation_id, &create)?;
+    Ok(listed.shown && !listed.deleted)
+}
+
+/// One attachment origin this device stores with effect (ADR 0055 plan
+/// slice S46f, design section 7 "Attachments"): the writer lane it lies in.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct IndexedAttachment {
+    pub(super) channel_id: RoomChannelId,
+    pub(super) account_id: AccountId,
+    pub(super) membership_operation_id: RoomOperationId,
+}
+
+/// Every (account, membership incarnation) whose writer lane in
+/// `channel_id` holds an operation this device stores (ADR 0055 plan slice
+/// S46f, `room_scoped_lanes`): the lanes a loss's record in the channel
+/// states, read without folding any of their content. One range read of the
+/// channel's lane rows.
+pub(super) fn channel_lanes(
+    store: &Store,
+    room_id: RoomId,
+    channel_id: RoomChannelId,
+) -> Result<BTreeSet<(AccountId, RoomOperationId)>, ScopedRoomError> {
+    let topic = channel_topic(room_id, channel_id)?;
+    let (start, end) = (
+        lanes_key(
+            topic,
+            AccountId::from_bytes(ZERO_ID),
+            RoomOperationId::from_bytes(ZERO_ID),
+        ),
+        lanes_key(
+            topic,
+            AccountId::from_bytes(MAX_ID),
+            RoomOperationId::from_bytes(MAX_ID),
+        ),
+    );
+    let mut lanes = BTreeSet::new();
+    for (key, _) in store.room_scoped_index_range(Table::Lanes, &start, &end, usize::MAX)? {
+        let mut key_input = RowReader(&key);
+        key_input.id()?;
+        let account_id = AccountId::from_bytes(key_input.id()?);
+        let membership = RoomOperationId::from_bytes(key_input.id()?);
+        key_input.finish()?;
+        lanes.insert((account_id, membership));
+    }
+    Ok(lanes)
+}
+
+/// The attachment origin `origin_operation_id`, when this device stores it
+/// with effect: one point read of its content row. `None` for any other
+/// operation.
+pub(super) fn indexed_attachment(
+    store: &Store,
+    origin_operation_id: RoomOperationId,
+) -> Result<Option<IndexedAttachment>, ScopedRoomError> {
+    let Some(raw) =
+        store.room_scoped_index_get(Table::Content, &content_key(origin_operation_id))?
+    else {
+        return Ok(None);
+    };
+    let row = ContentRow::decode(&raw)?;
+    if row.kind != ContentKind::Attachment || row.standing != ContentStanding::Effective {
+        return Ok(None);
+    }
+    Ok(Some(IndexedAttachment {
+        channel_id: row.chain.lane.channel_id,
+        account_id: row.chain.lane.account_id,
+        membership_operation_id: row.chain.lane.membership,
+    }))
 }
 
 /// The chains of `subject_account_id`'s lanes in `channel_id` a statement
@@ -3031,6 +3748,599 @@ pub(super) fn snapshot_caught_up(
         .is_some_and(|raw| raw == [1]))
 }
 
+/// Where one stored writer-lane operation lies, as sync reads it (ADR 0055
+/// plan slice S46g, design section 6.1): its chain, its position and, for
+/// an edit, reaction or tombstone, the create it names.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct ContentPlace {
+    pub(super) lane_scope: RoomScopeId,
+    pub(super) device_id: DeviceId,
+    pub(super) device_generation: u32,
+    pub(super) seq: u64,
+    pub(super) target: Option<RoomOperationId>,
+}
+
+impl ContentPlace {
+    /// Its chain's key (`hub_store::lane_chain_key`).
+    pub(super) fn chain_key(&self) -> [u8; LANE_CHAIN_KEY_BYTES] {
+        lane_chain_key(self.lane_scope, self.device_id, self.device_generation)
+    }
+}
+
+/// Where the stored writer-lane operation `operation_id` lies: one point
+/// read of its content row, `None` for any other operation.
+pub(super) fn content_place(
+    store: &Store,
+    operation_id: RoomOperationId,
+) -> Result<Option<ContentPlace>, ScopedRoomError> {
+    let Some(raw) = store.room_scoped_index_get(Table::Content, &content_key(operation_id))? else {
+        return Ok(None);
+    };
+    let row = ContentRow::decode(&raw)?;
+    Ok(Some(ContentPlace {
+        lane_scope: row.chain.lane_scope,
+        device_id: row.chain.lane.device_id,
+        device_generation: row.chain.lane.device_generation,
+        seq: row.seq,
+        target: row.target.filter(|_| row.kind.touches()),
+    }))
+}
+
+/// The create `operation`, a writer-lane operation, touches -- an edit's,
+/// reaction's or tombstone's -- read off the operation itself: what
+/// [`content_place`] names as its target once it is stored. `None` for any
+/// other content, and for content that does not decode.
+pub(super) fn touch_target(operation: &SignedRoomScopedOperation) -> Option<RoomOperationId> {
+    let parsed = ParsedContent::of(operation).ok()?;
+    parsed.target.filter(|_| parsed.kind.touches())
+}
+
+/// One chain of a writer lane and its greatest stored position (ADR 0055
+/// plan slice S46g).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct LaneChainTip {
+    pub(super) device_id: DeviceId,
+    pub(super) device_generation: u32,
+    pub(super) seq: u64,
+    pub(super) operation_id: RoomOperationId,
+}
+
+/// Every chain of the writer lane `lane_scope` this device stores an
+/// operation of, with its tip: one range read of the lane's chain states.
+pub(super) fn lane_chain_tips(
+    store: &Store,
+    lane_scope: RoomScopeId,
+) -> Result<Vec<LaneChainTip>, ScopedRoomError> {
+    let (start, end) = (
+        lane_chain_key(lane_scope, DeviceId::from_bytes(ZERO_ID), 0),
+        lane_chain_key(lane_scope, DeviceId::from_bytes(MAX_ID), u32::MAX),
+    );
+    let mut tips = Vec::new();
+    for (key, value) in store.room_scoped_index_range(Table::Chains, &start, &end, usize::MAX)? {
+        let (chain, chain_state) = ChainState::decode(&key, &value)?;
+        if let Some((seq, operation_id)) = chain_state.tip {
+            tips.push(LaneChainTip {
+                device_id: chain.lane.device_id,
+                device_generation: chain.lane.device_generation,
+                seq,
+                operation_id,
+            });
+        }
+    }
+    Ok(tips)
+}
+
+/// SR-A1: the tip of one lane chain -- the lane `lane_scope`'s chain of
+/// `device_id` at `device_generation` -- as its greatest stored position and
+/// the operation there: one point read of its chain state, `None` for a
+/// chain this device stores nothing of. A chain is stored contiguously, so
+/// its tip is where a range repair of it goes on from (`super::repair`).
+pub(super) fn lane_chain_tip(
+    store: &Store,
+    lane_scope: RoomScopeId,
+    device_id: DeviceId,
+    device_generation: u32,
+) -> Result<Option<(u64, RoomOperationId)>, ScopedRoomError> {
+    let key = lane_chain_key(lane_scope, device_id, device_generation);
+    let Some(raw) = store.room_scoped_index_get(Table::Chains, &key)? else {
+        return Ok(None);
+    };
+    let (_, chain_state) = ChainState::decode(&key, &raw)?;
+    Ok(chain_state.tip)
+}
+
+/// The stored positions of one lane chain -- the lane `lane_scope`'s chain
+/// of `device_id` at `device_generation` -- from `from_seq` through
+/// `to_seq`, ascending, at most `limit` of them: every operation at each,
+/// both sides of a fork included (ADR 0055 plan slice S46g).
+pub(super) fn chain_positions(
+    store: &Store,
+    lane_scope: RoomScopeId,
+    device_id: DeviceId,
+    device_generation: u32,
+    from_seq: u64,
+    to_seq: u64,
+    limit: usize,
+) -> Result<Vec<(u64, RoomOperationId)>, ScopedRoomError> {
+    if from_seq > to_seq {
+        return Ok(Vec::new());
+    }
+    let chain = |seq: u64, id: [u8; 32]| {
+        chain_positions_key(
+            lane_scope,
+            device_id,
+            device_generation,
+            seq,
+            RoomOperationId::from_bytes(id),
+        )
+    };
+    let (start, end) = (chain(from_seq, ZERO_ID), chain(to_seq, MAX_ID));
+    store
+        .room_scoped_index_range(Table::ChainPositions, &start, &end, limit)?
+        .iter()
+        .map(|(key, _)| position_of(key))
+        .collect()
+}
+
+/// Whether gossip forwards the stored operation `operation_id` (ADR 0055
+/// plan slice S46g, design section 6.1): every one but a writer-lane
+/// operation this device holds back -- one on an epoch not announced yet,
+/// or at a position its chain's profile holds -- which travels by
+/// anti-entropy alone. An operation without effect is forwarded.
+pub(super) fn gossip_forwards(
+    store: &Store,
+    operation_id: RoomOperationId,
+) -> Result<bool, ScopedRoomError> {
+    let Some(raw) = store.room_scoped_index_get(Table::Content, &content_key(operation_id))? else {
+        return Ok(true);
+    };
+    let row = ContentRow::decode(&raw)?;
+    match row.standing {
+        ContentStanding::EpochUnknown => return Ok(false),
+        ContentStanding::NoEffect(_) => return Ok(true),
+        ContentStanding::Effective => {}
+    }
+    let chain_key = row.chain.key();
+    let Some(raw) = store.room_scoped_index_get(Table::Chains, &chain_key)? else {
+        return Ok(true);
+    };
+    let (_, chain_state) = ChainState::decode(&chain_key, &raw)?;
+    Ok(chain_state.profile.at(row.seq).held[row.kind.need().index()].is_none())
+}
+
+/// The lock every admission and [`ensure_index_ready`]'s own rebuild take for `room_id`, so
+/// neither ever runs while the other does (mirrors `ScopedRoomUseCases::room_owner`, which a free
+/// function taking `&HubApp` cannot reach directly).
+fn room_owner(app: &HubApp, room_id: RoomId) -> Result<Arc<std::sync::Mutex<()>>, ScopedRoomError> {
+    app.room_owners
+        .owner(room_id)
+        .map_err(|_| ScopedRoomError::RoomLockUnavailable)
+}
+
+/// Whether `room_id`'s content index is ready to read at [`INDEX_VERSION`] (design section 3.3).
+/// A room with no meta row at all is: schema 72 started every store empty and every admission
+/// since has indexed what it stored, so only a row naming another version, or one that does not
+/// decode, means a rebuild is due.
+fn index_ready(store: &Store, room_id: RoomId) -> bool {
+    match store.room_scoped_index_get(Table::IndexMeta, &index_meta_key(room_id)) {
+        Ok(None) => true,
+        Ok(Some(raw)) => matches!(
+            IndexMeta::decode(&raw),
+            Ok(IndexMeta {
+                version: INDEX_VERSION,
+                ..
+            })
+        ),
+        Err(_) => false,
+    }
+}
+
+/// Runs `room_id`'s content-index rebuild to completion if its meta row names any version but
+/// [`INDEX_VERSION`] (design section 3.3's index version stamp, ADR 0055 plan slice S46e): every
+/// read this slice adds calls this first. A room already `Ready` at the current version costs one
+/// point read; a rebuild runs under the room lock, so no admission of `room_id` ever observes a
+/// partly rebuilt index.
+///
+/// **Scope of the rebuild this slice ships.** It clears the room's own late-unread rows, then
+/// replays every stored writer-lane operation fresh, in one transaction (design section 8.1, I7;
+/// the same algorithm the test-only [`rebuild`] proves against ordinary admission). Review round
+/// 1 (M2): this covers every room this slice can actually reach today, not only an empty one --
+/// [`IndexBatch::enqueue`]'s own fallback ([`IndexMeta::stale`]) guarantees a room with real
+/// pre-existing content but an unreadable meta row (from before this slice, or any other version)
+/// reads as needing this rebuild until it gets one, however much ordinary admission alone touches
+/// it first. A single transaction, replaying the whole room's writer-lane history in memory under
+/// the room lock, is accepted here as an MVP cost (documented in this slice's report) rather than
+/// chunked across transactions with a persisted cursor: the design's own schema left room for a
+/// `Rebuilding { cursor }` state to resume one after a crash, but nothing in this slice ever
+/// writes a partial rebuild to resume, so that state is removed rather than kept and left unused
+/// (see [`IndexMeta`]'s own doc). A future version bump expecting a much larger room, or a crash
+/// mid-rebuild to matter, should add chunking (and the cursor state back) then.
+///
+/// Takes the room lock itself: a caller that already holds it calls [`ensure_index_ready_held`]
+/// instead, since the lock is not reentrant.
+pub(super) fn ensure_index_ready(app: &HubApp, room_id: RoomId) -> Result<(), ScopedRoomError> {
+    if index_ready(app.store(), room_id) {
+        return Ok(());
+    }
+    let owner = room_owner(app, room_id)?;
+    let _guard = owner
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    // Another call may have finished it while this one waited for the lock.
+    ensure_index_ready_held(app, room_id)
+}
+
+/// [`ensure_index_ready`] for a caller that already holds `room_id`'s room lock.
+pub(super) fn ensure_index_ready_held(
+    app: &HubApp,
+    room_id: RoomId,
+) -> Result<(), ScopedRoomError> {
+    if index_ready(app.store(), room_id) {
+        return Ok(());
+    }
+    rebuild_content_index(app, room_id)
+}
+
+/// [`ensure_index_ready`]'s own rebuild, run under the room lock.
+fn rebuild_content_index(app: &HubApp, room_id: RoomId) -> Result<(), ScopedRoomError> {
+    // Any fallout a previous admission or drain left pending is fully applied first, in its own
+    // ordinary (committed-visible) transactions, so the replay below starts its own fallout-task
+    // numbering on empty ground and can never collide with, or silently drop, a real pending one.
+    drain(app, room_id)?;
+
+    let store = app.store();
+    // Review round 1, M2: cleared before the replay, in its own committed transaction, and never
+    // repopulated by it (`note_late_arrival_if_needed`'s own `Judging::Rebuild` guard) --
+    // `Rows::rebuilding`'s reads are committed-blind for this table exactly like every other
+    // (`Rows::base_store`), so the replay below could never see, and so never dedup against,
+    // whatever this room already held here; left alone, every listed create older than the
+    // marker would be re-recorded as late on every single rebuild. Committing this ahead of the
+    // main rebuild transaction, rather than folding it into the same one, costs nothing extra a
+    // crash between the two could not already cost: `index_ready` still reads this room as
+    // needing a rebuild until the main transaction below also commits, so a crash here simply
+    // means the next call starts over (clearing an already-empty table, harmlessly) rather than
+    // leaving the room half migrated.
+    if let Ok(local_account_id) = app.scoped_room_runtime.local_account_id(store) {
+        for channel_id in projection::known_channel_ids(store, room_id)? {
+            clear_late_unread(store, local_account_id, room_id, channel_id)?;
+        }
+    }
+
+    let mut operations = Vec::new();
+    for scope in store.room_scoped_known_scopes(room_id)? {
+        if scope.kind == RoomScopeKind::WRITER_LANE {
+            operations.extend(authoring::fetch_scope_operations(store, scope)?);
+        }
+    }
+    // A writer-lane operation's dependencies are always within its own lane (a cross-lane one is
+    // rejected at admission, `IndexBatch::dependencies`'s `CrossScopeDependency`), and every
+    // dependency here is already durable regardless of index state, so this single ascending
+    // order already presents each operation after what it rests on -- no retry-to-fixpoint
+    // needed.
+    operations.sort_by_key(|operation| {
+        (
+            operation.unsigned.id_body.author_seq,
+            operation.unsigned.operation_id,
+        )
+    });
+
+    let mut batch = IndexBatch {
+        rows: Rows::rebuilding(store),
+        judging: Judging::Rebuild,
+        ..IndexBatch::new(app, room_id)
+    };
+    for operation in &operations {
+        if let ContentJudgment::Store(row) = batch.judge(operation)? {
+            batch.store(operation, row)?;
+        }
+    }
+    batch.run_fallout(usize::MAX)?;
+
+    let fallout_seqno = read_index_meta(store, room_id).map_or(0, |meta| meta.fallout_seqno);
+    batch.rows.put(
+        Table::IndexMeta,
+        &index_meta_key(room_id),
+        IndexMeta::ready(fallout_seqno).encode(),
+    );
+    store.commit_room_scoped_index(&batch.rows.into_delta())?;
+    Ok(())
+}
+
+/// One create's resolved view (design section 7): its own operation, the operation whose object
+/// carries its current text -- itself, or its winning edit's -- when it shows, and whether an
+/// effective tombstone names it.
+pub(super) struct ResolvedMessage {
+    pub(super) create: SignedRoomScopedOperation,
+    /// `None` while the current revision does not show yet: held by its chain's current
+    /// profile, or on an epoch not announced yet. Render as pending; more evidence may still
+    /// resolve it.
+    pub(super) current: Option<SignedRoomScopedOperation>,
+    pub(super) deleted: bool,
+}
+
+impl ScopedRoomUseCases {
+    /// [`ResolvedMessage`] for the create `create_operation_id` in `channel_id`: `None` when this
+    /// device does not store a create with that id there at all, or stores it without effect.
+    /// Reuses [`IndexBatch::listing`]'s exact shown/deleted computation, adding only which
+    /// operation's object is the create's current revision.
+    pub(super) fn resolve_message(
+        &self,
+        room_id: RoomId,
+        channel_id: RoomChannelId,
+        create_operation_id: RoomOperationId,
+    ) -> Result<Option<ResolvedMessage>, ScopedRoomError> {
+        let mut batch = IndexBatch::new(&self.app, room_id);
+        let Some(create_row) = batch.content(create_operation_id)? else {
+            return Ok(None);
+        };
+        if create_row.kind != ContentKind::Create || create_row.chain.lane.channel_id != channel_id
+        {
+            return Ok(None);
+        }
+        if matches!(create_row.standing, ContentStanding::NoEffect(_)) {
+            return Ok(None);
+        }
+        let create = batch
+            .operation(create_row.chain.lane_scope, create_operation_id)?
+            .ok_or_else(corrupt)?;
+        let listed = batch.listing(create_operation_id, &create_row)?;
+        if !listed.shown {
+            return Ok(Some(ResolvedMessage {
+                create,
+                current: None,
+                deleted: listed.deleted,
+            }));
+        }
+        let message = batch.message(create_operation_id, &create_row)?;
+        let current = match message.edit {
+            Some((_, edit_id)) => batch.operation(create_row.chain.lane_scope, edit_id)?,
+            None => Some(create.clone()),
+        };
+        Ok(Some(ResolvedMessage {
+            create,
+            current,
+            deleted: listed.deleted,
+        }))
+    }
+
+    /// Design section 7 ("Page (S29)" and "Search"): `channel_id`'s listed creates (`Effective`
+    /// or `EpochUnknown`, whatever a chain's current profile holds), scanned newest first from
+    /// `before_position` (exclusive, `None` for the newest), floored to what `history` shows,
+    /// until `limit` are collected or none older remain locally. Returns them **oldest first**
+    /// -- ready for a caller that opens each in G9 order -- with the resume position to page
+    /// strictly before, `None` once nothing older remains. Cost: one bounded reverse range read.
+    pub(super) fn timeline_scan(
+        &self,
+        room_id: RoomId,
+        channel_id: RoomChannelId,
+        history: ScopedChannelHistory,
+        before_position: Option<(u64, RoomOperationId)>,
+        limit: usize,
+    ) -> Result<(Vec<(u64, RoomOperationId)>, Option<(u64, RoomOperationId)>), ScopedRoomError>
+    {
+        let topic = channel_topic(room_id, channel_id)?;
+        let floor = match history {
+            ScopedChannelHistory::AllRetained => {
+                timeline_key(topic, 0, RoomOperationId::from_bytes(ZERO_ID))
+            }
+            ScopedChannelHistory::FromAnchor(anchor) => timeline_key(
+                topic,
+                anchor.created_at_ms,
+                RoomOperationId::from_bytes(ZERO_ID),
+            ),
+        };
+        let ceiling = match before_position {
+            Some((created_at_ms, operation_id)) => {
+                before(&timeline_key(topic, created_at_ms, operation_id))
+            }
+            None => timeline_key(topic, u64::MAX, RoomOperationId::from_bytes(MAX_ID)).to_vec(),
+        };
+        if ceiling.as_slice() < floor.as_slice() {
+            return Ok((Vec::new(), None));
+        }
+        let rows = self.app.store().room_scoped_index_range_reverse(
+            Table::Timeline,
+            &floor,
+            &ceiling,
+            limit.saturating_add(1),
+        )?;
+        let mut positions: Vec<(u64, RoomOperationId)> = rows
+            .iter()
+            .map(|(key, _)| timeline_position(key))
+            .collect::<Result<_, _>>()?;
+        let has_more = positions.len() > limit;
+        positions.truncate(limit);
+        let next_before = if has_more {
+            positions.last().copied()
+        } else {
+            None
+        };
+        positions.reverse();
+        Ok((positions, next_before))
+    }
+
+    /// Design section 7 ("Unread badge") and 3.7 (M8): `local_account_id`'s unread count for
+    /// `channel_id` -- shown creates (design section 7: effective and not currently held, the
+    /// same [`IndexBatch::listing`] a page itself reads; an `EpochUnknown` row never counts here,
+    /// even though a page still lists it as pending) newer than its local read marker and within
+    /// `history` (design section 3.7's floor is the later of the two: a pre-anchor create this
+    /// account's history does not even show can never be unread), stopping at
+    /// [`super::projection::MAX_SCOPED_CHANNEL_UNREAD_COUNT`] counted or
+    /// [`UNREAD_BADGE_SCAN_ROWS`] scanned -- plus every late arrival this device recorded for the
+    /// channel that still shows the same way (design section 3.7: each sorts at or before the
+    /// marker by construction, so the two counts never overlap;
+    /// [`IndexBatch::note_late_arrival_if_needed`] applies this same history floor when it
+    /// records one), saturating at the same cap. No read
+    /// marker at all counts every shown, in-history create as unread, still bounded by the same
+    /// two scan limits, never a fold of the channel's whole history. The old floor by author
+    /// clock or local revision is gone: only position relative to the marker, history
+    /// entitlement, and the late list, decide.
+    pub(super) fn unread_badge(
+        &self,
+        room_id: RoomId,
+        channel_id: RoomChannelId,
+        local_account_id: AccountId,
+        history: ScopedChannelHistory,
+    ) -> Result<u32, ScopedRoomError> {
+        let store = self.app.store();
+        let marker = store.room_scoped_read_marker(local_account_id, room_id, channel_id)?;
+        let topic = channel_topic(room_id, channel_id)?;
+        let marker_floor = match marker {
+            Some(marker) => after(&timeline_key(
+                topic,
+                marker.created_at_ms,
+                marker.operation_id,
+            )),
+            None => timeline_key(topic, 0, RoomOperationId::from_bytes(ZERO_ID)).to_vec(),
+        };
+        let history_floor = match history {
+            ScopedChannelHistory::AllRetained => {
+                timeline_key(topic, 0, RoomOperationId::from_bytes(ZERO_ID)).to_vec()
+            }
+            ScopedChannelHistory::FromAnchor(anchor) => timeline_key(
+                topic,
+                anchor.created_at_ms,
+                RoomOperationId::from_bytes(ZERO_ID),
+            )
+            .to_vec(),
+        };
+        let floor = marker_floor.max(history_floor);
+        let ceiling = timeline_key(topic, u64::MAX, RoomOperationId::from_bytes(MAX_ID));
+        let rows = store.room_scoped_index_range_reverse(
+            Table::Timeline,
+            &floor,
+            &ceiling,
+            UNREAD_BADGE_SCAN_ROWS,
+        )?;
+        let cap = projection::MAX_SCOPED_CHANNEL_UNREAD_COUNT;
+        let mut batch = IndexBatch::new(&self.app, room_id);
+        let mut counted: u32 = 0;
+        for (key, _) in &rows {
+            if counted >= cap {
+                break;
+            }
+            let (_, operation_id) = timeline_position(key)?;
+            let Some(create_row) = batch.content(operation_id)? else {
+                continue;
+            };
+            if batch.listing(operation_id, &create_row)?.shown {
+                counted = counted.saturating_add(1);
+            }
+        }
+        let late = late_unread_count(&mut batch, store, local_account_id, room_id, channel_id)?;
+        Ok(counted.saturating_add(late).min(cap))
+    }
+}
+
+/// How many of a channel's timeline rows newer than the read marker
+/// [`ScopedRoomUseCases::unread_badge`] scans at most (design section 7): the design's own
+/// "1,024 scanned" bound.
+const UNREAD_BADGE_SCAN_ROWS: usize = 1_024;
+
+/// The position a `room_scoped_timeline` key names: its `created_at_ms` and operation id, after
+/// the leading topic.
+fn timeline_position(key: &[u8]) -> Result<(u64, RoomOperationId), ScopedRoomError> {
+    let mut input = RowReader(key);
+    input.take(32)?;
+    let created_at_ms = input.u64()?;
+    let operation_id = RoomOperationId::from_bytes(input.id()?);
+    input.finish()?;
+    Ok((created_at_ms, operation_id))
+}
+
+/// Design section 3.7 (M8): `channel_id`'s newest listed row in `room_id`, `None` for an empty or
+/// unknown channel. One bounded reverse range read.
+pub(super) fn newest_listed(
+    store: &Store,
+    room_id: RoomId,
+    channel_id: RoomChannelId,
+) -> Result<Option<(u64, RoomOperationId)>, ScopedRoomError> {
+    let topic = channel_topic(room_id, channel_id)?;
+    let (start, end) = (
+        timeline_key(topic, 0, RoomOperationId::from_bytes(ZERO_ID)),
+        timeline_key(topic, u64::MAX, RoomOperationId::from_bytes(MAX_ID)),
+    );
+    let rows = store.room_scoped_index_range_reverse(Table::Timeline, &start, &end, 1)?;
+    rows.first()
+        .map(|(key, _)| timeline_position(key))
+        .transpose()
+}
+
+/// Design section 3.7 (M8): how many of the late-unread rows this device holds for
+/// `account_id`'s `channel_id` still show (review round 1: a late arrival is never re-checked
+/// once recorded, so one whose create has since been deleted or lost effect must be skipped
+/// here instead -- the same [`IndexBatch::listing`] test [`ScopedRoomUseCases::unread_badge`]'s
+/// own scan applies) -- among at most [`MAX_LATE_UNREAD_PER_CHANNEL`] rows read.
+fn late_unread_count(
+    batch: &mut IndexBatch<'_>,
+    store: &Store,
+    account_id: AccountId,
+    room_id: RoomId,
+    channel_id: RoomChannelId,
+) -> Result<u32, ScopedRoomError> {
+    let (start, end) = late_unread_range(account_id, room_id, channel_id);
+    let rows = store.room_scoped_index_range(
+        Table::LateUnread,
+        &start,
+        &end,
+        MAX_LATE_UNREAD_PER_CHANNEL,
+    )?;
+    let mut count: u32 = 0;
+    for (_, value) in &rows {
+        let bytes: [u8; 32] = value.as_slice().try_into().map_err(|_| corrupt())?;
+        let operation_id = RoomOperationId::from_bytes(bytes);
+        let Some(create_row) = batch.content(operation_id)? else {
+            continue;
+        };
+        let listed = batch.listing(operation_id, &create_row)?;
+        if listed.shown && !listed.deleted {
+            count = count.saturating_add(1);
+        }
+    }
+    Ok(count)
+}
+
+/// Design section 3.7 (M8): clears every late-unread row this device holds for `account_id`'s
+/// `channel_id` -- called once a mark-read advances that channel's read marker, since every late
+/// arrival recorded before now necessarily sorts at or before the new marker.
+pub(super) fn clear_late_unread(
+    store: &Store,
+    account_id: AccountId,
+    room_id: RoomId,
+    channel_id: RoomChannelId,
+) -> Result<(), ScopedRoomError> {
+    let (start, end) = late_unread_range(account_id, room_id, channel_id);
+    let rows = store.room_scoped_index_range(Table::LateUnread, &start, &end, usize::MAX)?;
+    if rows.is_empty() {
+        return Ok(());
+    }
+    let mut delta = RoomScopedIndexDelta::default();
+    for (key, _) in rows {
+        delta.delete(Table::LateUnread, &key);
+    }
+    store.commit_room_scoped_index(&delta)?;
+    Ok(())
+}
+
+/// Test-only: the rows one admission's commit wrote (PERF1's cost guard):
+/// its operations, its channel objects, and its index rows by table. The
+/// store adds its own heads, chain tip, revision and admission-log rows.
+#[cfg(test)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(super) struct AdmissionRows {
+    pub(super) operations: usize,
+    pub(super) objects: usize,
+    pub(super) index: BTreeMap<RoomScopedIndexTable, usize>,
+}
+
+#[cfg(test)]
+impl AdmissionRows {
+    /// Every row counted: operations, objects and index rows.
+    pub(super) fn total(&self) -> usize {
+        self.operations + self.objects + self.index.values().sum::<usize>()
+    }
+}
+
 /// Test-only knobs of the index writer: lowered fallout budgets, so a few
 /// operations reach them, and a drain that stops after a number of
 /// transactions, as a crash would. Each is unset while zero.
@@ -3046,6 +4356,14 @@ pub(super) struct IndexTestKnobs {
     /// transactions wrote any, since the last [`Self::take_drains`].
     drain_rows: std::sync::atomic::AtomicUsize,
     drains: std::sync::atomic::AtomicUsize,
+    /// The items one decrypt worker transaction derives
+    /// (`super::derived`), and the most one derived and how many derived
+    /// any since the last [`Self::take_derives`].
+    derive_chunk_items: std::sync::atomic::AtomicUsize,
+    derive_items: std::sync::atomic::AtomicUsize,
+    derives: std::sync::atomic::AtomicUsize,
+    /// The rows the last admission's commit wrote (PERF1).
+    admission_rows: std::sync::Mutex<Option<AdmissionRows>>,
 }
 
 #[cfg(test)]
@@ -3105,6 +4423,66 @@ impl IndexTestKnobs {
         self.drain_chunk_rows.store(drain_chunk_rows, Relaxed);
     }
 
+    pub(super) fn derive_chunk_items(&self) -> Option<usize> {
+        Self::read(&self.derive_chunk_items)
+    }
+
+    pub(super) fn note_derive(&self, items: usize) {
+        use std::sync::atomic::Ordering::Relaxed;
+        if items > 0 {
+            self.derive_items.fetch_max(items, Relaxed);
+            self.derives.fetch_add(1, Relaxed);
+        }
+    }
+
+    /// The most items one decrypt worker transaction derived and how many
+    /// worker transactions derived any, starting the count afresh.
+    pub(super) fn take_derives(&self) -> (usize, usize) {
+        use std::sync::atomic::Ordering::Relaxed;
+        (
+            self.derive_items.swap(0, Relaxed),
+            self.derives.swap(0, Relaxed),
+        )
+    }
+
+    /// Records the rows one admission's commit writes (PERF1): `operations`
+    /// operations, `objects` channel objects and `index`.
+    pub(super) fn note_admission(
+        &self,
+        operations: usize,
+        objects: usize,
+        index: &RoomScopedIndexDelta,
+    ) {
+        let mut tables = BTreeMap::new();
+        for (table, _, _) in index.writes() {
+            *tables.entry(table).or_insert(0) += 1;
+        }
+        let rows = AdmissionRows {
+            operations,
+            objects,
+            index: tables,
+        };
+        *self
+            .admission_rows
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(rows);
+    }
+
+    /// The rows the last admission's commit wrote, if one committed since
+    /// the last call.
+    pub(super) fn take_admission_rows(&self) -> Option<AdmissionRows> {
+        self.admission_rows
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .take()
+    }
+
+    /// Lowers the items one decrypt worker transaction derives.
+    pub(super) fn lower_derive_chunk(&self, items: usize) {
+        self.derive_chunk_items
+            .store(items, std::sync::atomic::Ordering::Relaxed);
+    }
+
     /// Stops every drain after `transactions` transactions, or never for
     /// `None`.
     pub(super) fn stop_drains_after(&self, transactions: Option<usize>) {
@@ -3112,6 +4490,25 @@ impl IndexTestKnobs {
         self.drain_transactions
             .store(value, std::sync::atomic::Ordering::Relaxed);
     }
+}
+
+/// Test-only (review round 1, M2): overwrites `room_id`'s index meta row
+/// with [`IndexMeta::stale`], preserving its current fallout counter --
+/// simulating a room whose on-disk meta row predates a version bump, or
+/// this slice entirely, without needing one actually stored in that old
+/// format. The next call to [`ensure_index_ready`] then rebuilds it for
+/// real, exactly as it would for a genuinely stale room.
+#[cfg(test)]
+pub(super) fn force_stale_for_test(store: &Store, room_id: RoomId) -> Result<(), ScopedRoomError> {
+    let fallout_seqno = read_index_meta(store, room_id).map_or(0, |meta| meta.fallout_seqno);
+    let mut delta = RoomScopedIndexDelta::default();
+    delta.put(
+        Table::IndexMeta,
+        &index_meta_key(room_id),
+        &IndexMeta::stale(fallout_seqno).encode(),
+    );
+    store.commit_room_scoped_index(&delta)?;
+    Ok(())
 }
 
 /// The tables a rebuild from the stored operations fills: every shared
@@ -3234,7 +4631,7 @@ pub(super) fn current_standing(
     let Some(row) = batch.content(operation_id)? else {
         return Ok(None);
     };
-    let state = batch.state(row.chain.lane.channel_id)?;
+    let state = batch.state()?;
     let chain_state = batch.chain_state(row.chain, &state)?;
     let standing = batch.standing(
         &state,

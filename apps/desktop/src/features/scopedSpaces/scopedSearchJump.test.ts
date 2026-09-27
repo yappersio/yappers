@@ -27,6 +27,7 @@ function message(id: string): ScopedMessage {
     delivery: null,
     reactions: [],
     pinned: false,
+    blockedAuthor: false,
   };
 }
 

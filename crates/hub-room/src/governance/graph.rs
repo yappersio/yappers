@@ -75,6 +75,9 @@ pub(super) struct Node {
     pub(super) depth: u32,
     pub(super) frontier: Option<Derived>,
     pub(super) verdict: GovernanceVerdict,
+    /// Whether the record was removed ([`Graph::remove`]): its slot stays,
+    /// but no index reaches it.
+    pub(super) removed: bool,
 }
 
 impl Node {
@@ -250,17 +253,89 @@ impl Graph {
             depth: 0,
             frontier: None,
             verdict: GovernanceVerdict::Pending(GovernanceWait::Missing(Vec::new())),
+            removed: false,
         });
         self.by_id.insert(operation_id, node);
-        let mut named = self.nodes[node].parents();
-        named.extend(self.nodes[node].named());
-        named.extend(subject::action_references(&self.nodes[node].action));
-        named.sort_unstable();
-        named.dedup();
-        for id in named {
+        for id in self.references(node) {
             self.namers.entry(id).or_default().push(node);
         }
         Some(node)
+    }
+
+    /// Every record `node` names, each once: as a parent, in its header or
+    /// in its action.
+    fn references(&self, node: NodeId) -> Vec<RoomOperationId> {
+        let record = &self.nodes[node];
+        let mut named = record.parents();
+        named.extend(record.named());
+        named.extend(subject::action_references(&record.action));
+        named.sort_unstable();
+        named.dedup();
+        named
+    }
+
+    /// `roots` and every stored record naming one of them, however
+    /// indirectly: what cannot stay stored once they go.
+    pub(super) fn namer_closure(
+        &self,
+        roots: impl IntoIterator<Item = NodeId>,
+    ) -> BTreeSet<NodeId> {
+        let mut closure = BTreeSet::new();
+        let mut stack: Vec<NodeId> = roots.into_iter().collect();
+        while let Some(node) = stack.pop() {
+            if !closure.insert(node) {
+                continue;
+            }
+            let namers = self
+                .namers
+                .get(&self.nodes[node].id())
+                .into_iter()
+                .flatten();
+            stack.extend(namers.copied().filter(|namer| !closure.contains(namer)));
+        }
+        closure
+    }
+
+    /// Takes `node` out of every index -- its id, its chain, its buckets, the
+    /// records it names and waits for -- as if it never arrived. Its slot
+    /// stays, reached by nothing. Every record naming it must go with it
+    /// ([`Graph::namer_closure`]): no frontier, jump table or presence of a
+    /// record staying reads it.
+    pub(super) fn remove(&mut self, node: NodeId) {
+        let operation_id = self.nodes[node].id();
+        self.by_id.remove(&operation_id);
+        if self.nodes[node].is_present() {
+            let chain = self.nodes[node].chain;
+            self.chains[chain].nodes.retain(|other| *other != node);
+            for watch in self.touched(node) {
+                if let Some(bucket) = self.buckets.get_mut(&watch) {
+                    bucket.retain(|other| *other != node);
+                    if bucket.is_empty() {
+                        self.buckets.remove(&watch);
+                    }
+                }
+            }
+        }
+        self.waiting.retain(|_, waiters| {
+            waiters.retain(|waiter| *waiter != node);
+            !waiters.is_empty()
+        });
+        self.waiting.remove(&operation_id);
+        for id in self.references(node) {
+            if let Some(namers) = self.namers.get_mut(&id) {
+                namers.retain(|namer| *namer != node);
+                if namers.is_empty() {
+                    self.namers.remove(&id);
+                }
+            }
+        }
+        self.namers.remove(&operation_id);
+        let record = &mut self.nodes[node];
+        record.removed = true;
+        record.presence = Presence::Waiting(Vec::new());
+        record.up = Vec::new();
+        record.frontier = None;
+        record.verdict = GovernanceVerdict::Pending(GovernanceWait::Missing(Vec::new()));
     }
 
     /// Makes present every record of `added`, and every record waiting on

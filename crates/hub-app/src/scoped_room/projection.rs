@@ -1,9 +1,9 @@
 //! Scoped message projection and query use cases (ADR 0055 plan slice S7,
 //! first half): read-only views over already-admitted scoped state --
 //! Spaces, channels and channel messages -- built on the exact store reads
-//! [`super::authoring`] already exposes and the same S3 reducer
-//! ([`hub_room::reduce_scoped_space`]) [`super`]'s authoring paths fold
-//! before authorizing a new operation. Nothing here authors, signs or
+//! [`super::authoring`] already exposes, the room's governance
+//! (`super::governance::state`) [`super`]'s authoring paths decide from, and
+//! the content index (`super::index`). Nothing here authors, signs or
 //! commits anything.
 //!
 //! # Category grouping and order (ADR 0055 plan slice S20)
@@ -55,9 +55,9 @@
 //! [`hub_store::Store::commit_room_scoped_admission`] already populates as a
 //! side effect of admitting anything for a scope. A channel's ID is read
 //! back out of its `CHANNEL_AUTHORITY`-kind known scope. Every summary this
-//! module returns is still re-derived fresh from the reducer on top of that
-//! discovery, never trusted on its own: a room the local account is not a
-//! member of, or a channel the reducer does not confirm exists, is silently
+//! module returns is still re-derived fresh from the governance on top of
+//! that discovery, never trusted on its own: a room the local account is not
+//! a member of, or a channel the governance does not confirm exists, is silently
 //! omitted rather than reported as a foreign or empty entry (see the
 //! per-method docs).
 //!
@@ -66,34 +66,33 @@
 //! [`ScopedRoomUseCases::space_members`] is the desktop's other missing
 //! query (alongside local read markers, [`super::read_marker`]): a Space's
 //! current member list. It is a view over exactly the membership
-//! [`hub_room::ScopedSpaceState`] already folds
-//! ([`hub_room::ScopedSpaceState::members`]), not new protocol, so an
+//! [`hub_room::GovernanceState`] already holds
+//! ([`hub_room::GovernanceState::members`]), not new protocol, so an
 //! account a kick, ban or leave removed (ADR 0055 plan slice S31b) is simply
 //! no longer listed. Since ADR 0055 plan slice S33b each member also carries
 //! the roles it holds and whether it is a system Admin, and
 //! [`ScopedRoomUseCases::space_roles`] lists the roles themselves, from the
-//! same fold.
+//! same governance.
 //!
 //! # Denied content (ADR 0055 plan slice S31b)
 //!
 //! A channel's messages are read from every writer lane of it this store
 //! holds -- one per (account, membership incarnation), ADR 0055 plan slices
 //! S34b and S34d ([`super::authoring::channel_writer_scopes`]) -- a removed
-//! member's included, and judged against the channel's whole
-//! content fold ([`super::authoring::fetch_channel_content_state`]). A
-//! message that fold admits with effect shows as ever, with its author; one
-//! it admits without effect -- written above its lane's cutoff, or resting
-//! on something without effect -- is never listed, counted or searched. One
-//! the fold holds back, because a denial ended its lane's membership
-//! incarnation and that channel's cutoff record has not arrived yet, is
-//! listed as [`ScopedMessageContent::ContentPending`] (not yet available)
+//! member's included, and judged by the content index (`super::index`, ADR
+//! 0055 plan slice S46e). A message it stores with effect shows as ever,
+//! with its author; one it stores without effect -- written above its lane's
+//! cutoff, or resting on something without effect -- is never listed,
+//! counted or searched. One it holds back, because a denial ended its lane's
+//! membership incarnation and that channel's cutoff record has not arrived
+//! yet, is listed as [`ScopedMessageContent::ContentPending`] (not yet available)
 //! rather than vanishing, is never counted unread and never matches a
 //! search, and shows again or disappears once the record decides it.
 //!
 //! # History entitlement (ADR 0055 plan slice S35)
 //!
 //! What the local account reads of a channel's history is its
-//! [`hub_room::ScopedSpaceState::channel_history`] there. Reading from its
+//! [`hub_room::GovernanceState::channel_history`] there. Reading from its
 //! join or grant on (`FROM_GRANT`), it is shown only the messages signed from
 //! that anchor on ([`hub_room::ScopedChannelHistory::shows`]): an earlier
 //! message stays admitted -- other messages' dependencies need it, and peers
@@ -142,7 +141,7 @@
 //! Every message read carries the message's reaction chips and pinned flag
 //! (`super::reactions`, `super::pins`).
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 
 use hub_core::{
     channel_message_payload::{ChannelMessageAttachmentReference, ChannelMessagePayload},
@@ -156,23 +155,18 @@ use hub_core::{
     },
     room::RoomName,
     room_channel::{RoomChannelName, RoomChannelTopic},
-    room_operation::RoomOperationKind,
     room_permissions::RoomPermissions,
     room_scope::RoomScopeKind,
     room_scoped_control::{RoomChannelAccessGrantee, RoomChannelAccessMode, RoomChannelType},
-    room_scoped_operation::{RoomScopedOperationIdBody, SignedRoomScopedOperation},
 };
 use hub_crypto::DeviceKeyBundle;
 use hub_net::HubTransportPath;
-use hub_room::{
-    ScopedRejectReason, ScopedSpaceMailboxRoute, ScopedSpaceRole, ScopedSpaceState,
-    ScopedVoiceStanding,
-};
-use hub_store::{RoomScopedRoomOrigin, Store};
+use hub_room::{ScopedRejectReason, ScopedSpaceMailboxRoute, ScopedSpaceRole, ScopedVoiceStanding};
+use hub_store::Store;
 
 use super::{
-    ScopedRoomError, ScopedRoomUseCases, authoring, delivery::ScopedDeliveryWatermarks,
-    member_profiles,
+    ScopedRoomError, ScopedRoomUseCases, authoring, blocks, delivery::ScopedDeliveryWatermarks,
+    derived, governance, index, member_profiles,
 };
 
 /// Bounds one [`ScopedRoomUseCases::messages`] page. A request naming a
@@ -200,12 +194,12 @@ pub const MAX_SCOPED_CHANNEL_UNREAD_COUNT: u32 = MAX_SCOPED_MESSAGE_PAGE_MESSAGE
 /// display name (ADR 0055 plan slice S41c: its latest rename, else its
 /// genesis name), owner (when the genesis is admitted), and whether the
 /// local account is the owner or a member. `channel_count` counts only
-/// channels the reducer's own fold could confirm exist, are not deleted and
+/// channels the room's governance could confirm exist, are not deleted and
 /// the local account reads (ADR 0055 plan slices S34d and S41c), never the
 /// raw count of known `CHANNEL_AUTHORITY` scopes discovery found, and none
 /// at all in a deleted Space. `avatar` is `None` for both
 /// "never set" and "explicitly cleared", the same contract
-/// `hub_room::ScopedSpaceState::space_avatar` itself already has (ADR 0055
+/// `hub_room::GovernanceState::space_avatar` itself already has (ADR 0055
 /// plan slice S24b, owner decision 22).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ScopedSpaceSummary {
@@ -217,7 +211,7 @@ pub struct ScopedSpaceSummary {
     /// The local account's own permission mask (ADR 0055 plan slice S33b,
     /// owner decision 30): the Space's default member mask united with its
     /// roles', every assignable bit for the owner and for an Admin
-    /// (`hub_room::ScopedSpaceState::permission_of`), empty for a
+    /// (`hub_room::GovernanceState::permission_of`), empty for a
     /// non-member.
     pub permissions: RoomPermissions,
     /// Whether the local account is a system Admin of the Space.
@@ -266,7 +260,7 @@ pub struct ScopedSyncingSpace {
 /// attachment, folded to a plain `bool` here because an avatar has no
 /// `Pending`/`Invalid` case to distinguish -- unlike an attachment
 /// reference, its own admission *is* its liveness (see
-/// [`hub_room::ScopedSpaceState::space_avatar`]'s own doc).
+/// [`hub_room::GovernanceState::space_avatar`]'s own doc).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ScopedSpaceAvatarSummary {
     pub operation_id: RoomOperationId,
@@ -281,13 +275,13 @@ pub struct ScopedSpaceAvatarSummary {
 /// plan slice S7a). `membership_operation_id` is the exact operation that
 /// admitted this account -- the Space genesis (`SPACE_CREATED`) for the
 /// owner, or that account's own `TARGET_INVITE_ACCEPTED` for anyone else --
-/// read straight back out of [`hub_room::ScopedSpaceState::membership`],
-/// which already folds it for the S3 reducer's own use; included here
-/// because it is cheap (a map lookup on state this method already folds)
+/// read straight back out of [`hub_room::GovernanceState::membership`],
+/// which already holds it for the governance's own use; included here
+/// because it is cheap (a map lookup on state this method already reads)
 /// and genuinely useful to a caller (for example, to resolve "when/how did
 /// this member join"). No join timestamp exists on the data model; roles do
 /// since ADR 0055 plan slice S33b (owner decision 30), read from the same
-/// fold.
+/// governance.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ScopedSpaceMember {
     pub account_id: AccountId,
@@ -362,10 +356,10 @@ pub struct ScopedChannelSummary {
     pub pinned_count: u32,
     /// Whether the channel is private: no live grant to everyone reaches it
     /// (ADR 0055 plan slice S36c, owner decision 32;
-    /// [`hub_room::ScopedSpaceState::is_private`]).
+    /// [`hub_room::GovernanceState::is_private`]).
     pub is_private: bool,
     /// How the local account may use the channel (ADR 0055 plan slice S34d,
-    /// owner decision 32; [`hub_room::ScopedSpaceState::channel_access`]):
+    /// owner decision 32; [`hub_room::GovernanceState::channel_access`]):
     /// read-write, or read-only, where
     /// [`super::ScopedRoomUseCases::send_text`] refuses to post.
     pub mode: RoomChannelAccessMode,
@@ -373,7 +367,7 @@ pub struct ScopedChannelSummary {
     /// text or voice, the one its creation named for good.
     pub channel_type: RoomChannelType,
     /// How the local account may take part in a voice channel now
-    /// ([`hub_room::ScopedSpaceState::voice_standing`]): listen, or speak
+    /// ([`hub_room::GovernanceState::voice_standing`]): listen, or speak
     /// too. `None` for a text channel, and for an account without
     /// `join_voice`, which may see the channel but not join it.
     pub voice_standing: Option<ScopedVoiceStanding>,
@@ -400,9 +394,8 @@ pub struct ScopedChannelSummary {
     /// This channel's own fractional-index position within `category_id`
     /// (or within the uncategorised bucket, when `category_id` is `None`).
     /// A channel with no admitted placement at all seeds at
-    /// [`OrderKey::first`], the same default
-    /// `hub_room::ScopedSpaceState::channel_placement`'s own doc comment
-    /// describes for "never placed". Two channels can legitimately carry
+    /// [`OrderKey::first`], the default for "never placed"
+    /// (`authoring::resolved_channel_bucket`). Two channels can legitimately carry
     /// the identical key (concurrent moves to the same spot, or two
     /// never-placed channels both defaulting here); [`ScopedRoomUseCases::channels`]'s
     /// own returned order always tie-breaks an equal key by `channel_id`,
@@ -427,6 +420,10 @@ pub struct ScopedVoiceParticipant {
     pub muted: bool,
     pub deafened: bool,
     pub since_ms: u64,
+    /// Whether the local account blocked the participant (plan slice S40,
+    /// ADR 0055 decision 52): it stays in the channel and linked, but this
+    /// device plays none of its frames, and a UI shows why.
+    pub blocked: bool,
 }
 
 /// One Space member's online presence (plan slice S44e, ADR 0055 owner
@@ -627,7 +624,7 @@ pub enum ScopedMessageContent {
     /// single variant covering every combination needs no reshape to add
     /// attachment-only or text-plus-attachment messages later. `attachments`
     /// here is exactly what the payload claims -- never checked against
-    /// `hub_room::ScopedSpaceState::attachment_origin`, or against whether
+    /// the content index's attachment origins, or against whether
     /// this device can actually fetch and decrypt the referenced blob; that
     /// resolution is ADR 0055 plan slice S23b2's job (see the module's own
     /// "Pending content, not errors" section and
@@ -649,9 +646,8 @@ pub enum ScopedMessageContent {
     /// the message stays is not decided yet (see the module doc's "Denied
     /// content"). Either way more evidence arriving resolves it.
     ContentPending,
-    /// This message has an admitted tombstone
-    /// (`hub_room::ScopedSpaceState::is_message_deleted`, ADR 0055 plan
-    /// slice S21). Deliberately not "content that happens to be empty":
+    /// This message has an admitted tombstone (ADR 0055 plan slice S21; the
+    /// content index's, `super::index`). Deliberately not "content that happens to be empty":
     /// this device never fetches the channel object, resolves the
     /// channel's epoch key, or attempts decryption for a deleted message at
     /// all -- deletion short-circuits content resolution entirely, the
@@ -729,9 +725,9 @@ pub struct ScopedMessageAttachmentReference {
     /// The account that authored the attachment's admitted `ATTACHMENT`
     /// origin -- the one member certain to hold its ciphertext, whom a fetch
     /// no connected peer can serve dials directly (ADR 0055 plan slice S27).
-    /// `None` while this fold has no such origin, which is every state but
-    /// [`ScopedAttachmentState::Available`]/`NotDownloaded` and an origin in
-    /// another channel.
+    /// `None` while the content index has no such origin, which is every
+    /// state but [`ScopedAttachmentState::Available`]/`NotDownloaded` and an
+    /// origin in another channel.
     pub origin_account_id: Option<AccountId>,
     /// Whether this reference actually resolves to something usable (ADR
     /// 0055 plan slice S23b2). See [`ScopedAttachmentState`]'s own doc
@@ -822,10 +818,9 @@ pub struct ScopedMessageView {
     /// slice S21) -- the flag a desktop rendering this view needs to show
     /// "(edited)" next to a message. Always `false` once `content` is
     /// [`ScopedMessageContent::Deleted`]: delete beats edit
-    /// unconditionally (`hub_room::ScopedSpaceState::is_message_deleted`
-    /// wins over `message_edit` regardless of which order the two were
-    /// admitted in), so a deleted message never also reports its last
-    /// edit.
+    /// unconditionally (the content index's tombstone wins over the current
+    /// edit regardless of which order the two were admitted in), so a
+    /// deleted message never also reports its last edit.
     pub edited: bool,
     /// The message's ticks (ADR 0055 plan slice M07e1): `None` for a message
     /// another account authored, else whether a device of another account is
@@ -840,6 +835,9 @@ pub struct ScopedMessageView {
     /// Whether a live pin names the message (ADR 0055 plan slice S42c, owner
     /// decision 76); never for a deleted or held-back message.
     pub pinned: bool,
+    /// Whether the local account blocked the message's author (plan slice
+    /// S40, `super::blocks`). The content stays readable; a UI collapses it.
+    pub blocked_author: bool,
 }
 
 /// One emoji's reaction chip on a message (ADR 0055 plan slice S42c, owner
@@ -875,10 +873,9 @@ pub enum ScopedProjectionError {
     #[error(transparent)]
     Publication(#[from] hub_core::channel_publication::ChannelPublicationError),
     /// An admitted `MESSAGE` operation's publication carried no message
-    /// identity. Unreachable for any operation `authorize_scoped_operation`
-    /// actually admitted (`decode_scoped_channel_publication`'s own shape
-    /// validation requires one for a `WRITER_LANE`-scope `MESSAGE_REVISION`
-    /// object), kept as a typed refusal rather than a panic or a silent skip
+    /// identity. Unreachable for any operation admission actually admitted
+    /// (`decode_scoped_channel_publication`'s own shape validation requires
+    /// one for a `WRITER_LANE`-scope `MESSAGE_REVISION` object), kept as a typed refusal rather than a panic or a silent skip
     /// in case that invariant is ever violated by a future change.
     #[error("admitted message operation carries no message identity")]
     MissingMessageIdentity,
@@ -897,12 +894,8 @@ impl ScopedRoomUseCases {
     /// leave it, but its owner, who cannot leave, has nothing left to do
     /// with it.
     ///
-    /// Each Space is folded from its Space scope and each channel from that
-    /// and its own authority scope, the folds authoring keeps warm, never
-    /// the whole room at once: a Space, or a channel, whose fold holds more
-    /// operations than the reducer folds at once
-    /// (`hub_room::MAX_SCOPED_SPACE_OPERATIONS`) is left out, or not
-    /// counted, rather than failing the list.
+    /// Each Space and its channels are read off the room's governance
+    /// (`super::governance::state`), which every authoring shares.
     ///
     /// ADR 0055 plan slice S37c: a Space whose current incarnation the local
     /// account's directory lists as left -- a leave or removal another device
@@ -918,11 +911,7 @@ impl ScopedRoomUseCases {
         let directory = self.space_directory().ok();
         let mut summaries = Vec::new();
         for room_id in room_ids {
-            let space = [authoring::space_scope(room_id)];
-            let folded = authoring::fetch_state(&self.app, room_id, &space);
-            let Some(state) = unless_past_ceiling(folded, room_id, None)? else {
-                continue;
-            };
+            let state = governance::state(&self.app, room_id)?;
             let Some(name) = state.name() else {
                 continue;
             };
@@ -945,18 +934,8 @@ impl ScopedRoomUseCases {
                 if archived {
                     break;
                 }
-                let folded = authoring::fetch_state(
-                    &self.app,
-                    room_id,
-                    &[space[0], authoring::channel_scope(room_id, channel_id)],
-                );
-                let Some(channel) = unless_past_ceiling(folded, room_id, Some(channel_id))? else {
-                    continue;
-                };
-                let counts = !channel.is_channel_archived(channel_id)
-                    && channel
-                        .channel_access(local_account_id, channel_id)
-                        .is_some();
+                let counts = !state.is_channel_archived(channel_id)
+                    && state.channel_access(local_account_id, channel_id).is_some();
                 channel_count += usize::from(counts);
             }
             let avatar = match state.space_avatar() {
@@ -1014,14 +993,10 @@ impl ScopedRoomUseCases {
                 listed.since_ms = listed.since_ms.min(entry.joined_at_ms);
                 continue;
             }
-            let space = [authoring::space_scope(room_id)];
-            let folded = authoring::fetch_state(&self.app, room_id, &space);
-            let state = unless_past_ceiling(folded, room_id, None)?;
-            let shown = state.as_deref().is_some_and(|state| {
-                state.genesis_operation_id().is_some() && state.is_member(local_account_id)
-            });
+            let state = governance::state(&self.app, room_id)?;
+            let shown = state.genesis_operation_id().is_some() && state.is_member(local_account_id);
             let needs_sync =
-                super::space_directory::space_needs_sync(&directory, room_id, state.as_deref());
+                super::space_directory::space_needs_sync(&directory, room_id, Some(&state));
             if shown || !needs_sync {
                 continue;
             }
@@ -1055,8 +1030,7 @@ impl ScopedRoomUseCases {
         &self,
         room_id: RoomId,
     ) -> Result<Vec<ScopedCategorySummary>, ScopedProjectionError> {
-        let space_scope = authoring::space_scope(room_id);
-        let state = authoring::fetch_state(&self.app, room_id, &[space_scope])?;
+        let state = governance::state(&self.app, room_id)?;
         let mut categories: Vec<ScopedCategorySummary> = state
             .categories()
             .filter(|(_, category)| !category.archived)
@@ -1076,14 +1050,10 @@ impl ScopedRoomUseCases {
 
     /// Every channel of `room_id` this store has locally admitted a
     /// `CHANNEL_AUTHORITY` scope for
-    /// ([`hub_store::Store::room_scoped_known_scopes`]) that the reducer's
-    /// own fold confirms actually exists, with whether the local account
+    /// ([`hub_store::Store::room_scoped_known_scopes`]) that the room's
+    /// governance confirms actually exists, with whether the local account
     /// currently holds access to each. A deleted channel, and every channel
-    /// of a deleted Space, is left out (ADR 0055 plan slice S41c), and so is
-    /// a channel whose authority or content fold holds more operations than
-    /// the reducer folds at once (`hub_room::MAX_SCOPED_SPACE_OPERATIONS`):
-    /// its own reads fail, the list does not. Each channel is folded apart,
-    /// from the Space scope and its own.
+    /// of a deleted Space, is left out (ADR 0055 plan slice S41c).
     ///
     /// **Order (ADR 0055 plan slice S20).** The returned list is grouped and
     /// sorted, never merely filtered: first by category bucket, then within
@@ -1096,16 +1066,16 @@ impl ScopedRoomUseCases {
     /// section pinned above named groups, never interleaved with or below
     /// them) rather than inventing a bespoke placement ADR 0055 does not
     /// pin down. A category's own bucket position is its current
-    /// `hub_room::ScopedSpaceCategory::order_key`, read fresh from this
-    /// call's own folded state -- never cached, so a concurrent
+    /// `hub_room::ScopedSpaceCategory::order_key`, read fresh from the
+    /// governance this call reads -- never cached, so a concurrent
     /// [`Self::categories`] and `channels` call can never disagree about
     /// where a category sits.
     ///
     /// **Uncategorised resolution.** A channel reads as uncategorised
     /// (`category_id: None`) when it has never been placed at all, or its
-    /// placement names a category this reduction does not resolve to a
+    /// placement names a category the governance does not resolve to a
     /// current, *active* one -- unknown locally, or archived. `hub_room`'s
-    /// S20a reducer deliberately admits such a placement rather than
+    /// S20a rules deliberately admit such a placement rather than
     /// stalling it (a channel's visibility must never depend on unrelated
     /// Space-governance timing); this is that rule's read half, applied
     /// identically here via [`authoring::resolved_channel_bucket`], the same
@@ -1117,21 +1087,13 @@ impl ScopedRoomUseCases {
     ) -> Result<Vec<ScopedChannelSummary>, ScopedProjectionError> {
         let store = self.app.store();
         let local_account_id = self.local_account_id()?;
-        let space = authoring::space_scope(room_id);
+        let state = governance::state(&self.app, room_id)?;
         // ADR 0055 plan slice S41c: a deleted Space lists no channel.
-        if authoring::fetch_state(&self.app, room_id, &[space])?.is_archived() {
+        if state.is_archived() {
             return Ok(Vec::new());
         }
         let mut entries: Vec<(ChannelSortKey, ScopedChannelSummary)> = Vec::new();
         for channel_id in known_channel_ids(store, room_id)? {
-            // Each channel is folded with the Space scope alone, as every
-            // authoring in it folds its governance, so one channel past the
-            // reducer's operation ceiling leaves only itself out.
-            let channel_scope = authoring::channel_scope(room_id, channel_id);
-            let folded = authoring::fetch_state(&self.app, room_id, &[space, channel_scope]);
-            let Some(state) = unless_past_ceiling(folded, room_id, Some(channel_id))? else {
-                continue;
-            };
             let Some(channel) = state.channel(channel_id) else {
                 continue;
             };
@@ -1145,18 +1107,19 @@ impl ScopedRoomUseCases {
             let Some(mode) = state.channel_access(local_account_id, channel_id) else {
                 continue;
             };
-            // One channel whose content passes the reducer's operation
-            // ceiling fails only its own reads, never the list: it is left
-            // out, as the channel summary has no state to show it by.
-            let folded = authoring::fetch_channel_content_state(&self.app, room_id, channel_id);
-            let Some(content) = unless_past_ceiling(folded, room_id, Some(channel_id))? else {
+            // `channel_history` resolves exactly when `channel_access` does
+            // (`GovernanceState::channel_history`'s own contract), just
+            // confirmed above.
+            let Some(history) = state.channel_history(local_account_id, channel_id) else {
                 continue;
             };
-            let visible =
-                self.visible_message_operations(room_id, channel_id, &content, local_account_id)?;
-            let unread_count =
-                self.channel_unread_count(channel_id, local_account_id, &content, &visible)?;
-            let pinned = super::pins::shown_pins(&content, channel_id, &visible).len();
+            // ADR 0055 plan slice S46e: unread and pinned counts come from
+            // the content index (design section 7), never a content fold --
+            // the whole point of the index is that neither cost depends on
+            // how long the channel's history has grown.
+            index::ensure_index_ready(&self.app, room_id)?;
+            let unread_count = self.unread_badge(room_id, channel_id, local_account_id, history)?;
+            let pinned = self.shown_pin_count(room_id, channel_id, local_account_id, &state)?;
             let (category_id, order_key) = authoring::resolved_channel_bucket(&state, channel_id);
             let category_bucket = category_id.map(|category_id| {
                 let category_order_key = state
@@ -1183,7 +1146,7 @@ impl ScopedRoomUseCases {
                     channel_id,
                     name: channel.name.clone(),
                     topic: channel.topic.clone(),
-                    pinned_count: u32::try_from(pinned).unwrap_or(u32::MAX),
+                    pinned_count: pinned,
                     is_private: state.is_private(channel_id),
                     mode,
                     channel_type: channel.channel_type,
@@ -1212,11 +1175,7 @@ impl ScopedRoomUseCases {
         channel_id: RoomChannelId,
     ) -> Result<Vec<ScopedVoiceParticipant>, ScopedProjectionError> {
         let local_account_id = self.local_account_id()?;
-        let scopes = [
-            authoring::space_scope(room_id),
-            authoring::channel_scope(room_id, channel_id),
-        ];
-        let state = authoring::fetch_state(&self.app, room_id, &scopes)?;
+        let state = governance::state(&self.app, room_id)?;
         if state.channel_access(local_account_id, channel_id).is_none() {
             return Err(ScopedRoomError::NoChannelAccess {
                 room_id,
@@ -1228,6 +1187,7 @@ impl ScopedRoomUseCases {
         super::channel_settings::require_live_channel(&state, channel_id)?;
         let names =
             member_profiles::member_display_names(&self.app, room_id, &state, local_account_id);
+        let blocked = blocks::blocked_accounts(&self.app);
         Ok(self
             .app
             .scoped_room_runtime
@@ -1236,6 +1196,7 @@ impl ScopedRoomUseCases {
             .into_iter()
             .map(|participant| ScopedVoiceParticipant {
                 display_name: names.get(&participant.account_id).cloned(),
+                blocked: blocked.contains(&participant.account_id),
                 ..participant
             })
             .collect())
@@ -1259,8 +1220,7 @@ impl ScopedRoomUseCases {
         room_id: RoomId,
     ) -> Result<Vec<ScopedSpaceMember>, ScopedProjectionError> {
         let local_account_id = self.local_account_id()?;
-        let space_scope = authoring::space_scope(room_id);
-        let state = authoring::fetch_state(&self.app, room_id, &[space_scope])?;
+        let state = governance::state(&self.app, room_id)?;
         if !state.is_member(local_account_id) {
             return Err(ScopedRoomError::NotSpaceMember {
                 room_id,
@@ -1297,8 +1257,7 @@ impl ScopedRoomUseCases {
         room_id: RoomId,
     ) -> Result<Vec<ScopedRoleSummary>, ScopedProjectionError> {
         let local_account_id = self.local_account_id()?;
-        let space_scope = authoring::space_scope(room_id);
-        let state = authoring::fetch_state(&self.app, room_id, &[space_scope])?;
+        let state = governance::state(&self.app, room_id)?;
         if !state.is_member(local_account_id) {
             return Err(ScopedRoomError::NotSpaceMember {
                 room_id,
@@ -1316,18 +1275,17 @@ impl ScopedRoomUseCases {
                 *member_counts.entry(role_id).or_default() += 1;
             }
         }
-        // The fold keeps no clock of a role's definition, so each is read off
-        // the Space scope's own admitted operations, which hold every one.
-        let role_ids: BTreeSet<RoomOperationId> = roles.iter().map(|role| role.role_id).collect();
-        let space_operations = authoring::fetch_scope_operations(self.app.store(), space_scope)?;
-        let defined_at_ms: BTreeMap<RoomOperationId, u64> = space_operations
-            .iter()
-            .filter(|operation| role_ids.contains(&operation.unsigned.operation_id))
-            .map(|operation| {
-                let body = &operation.unsigned.id_body;
-                (operation.unsigned.operation_id, body.created_at_ms)
-            })
-            .collect();
+        // The governance keeps no clock of a role's definition, so each is
+        // read off its own defining operation, one point read per role.
+        let space_scope = authoring::space_scope(room_id);
+        let mut defined_at_ms: BTreeMap<RoomOperationId, u64> = BTreeMap::new();
+        for role in &roles {
+            let defined =
+                authoring::find_scope_operation(self.app.store(), space_scope, role.role_id)?;
+            if let Some(operation) = defined {
+                defined_at_ms.insert(role.role_id, operation.unsigned.id_body.created_at_ms);
+            }
+        }
         let mut listed: Vec<((u64, RoomOperationId), ScopedRoleSummary)> = roles
             .into_iter()
             .map(|role| {
@@ -1349,7 +1307,7 @@ impl ScopedRoomUseCases {
     /// `room_id`'s live Space mailbox routes (plan slice M07d, owner decision
     /// 41): every current member's latest route of its current membership
     /// incarnation, keyed by account, as
-    /// [`hub_room::ScopedSpaceState::mailbox_routes`] states them -- the
+    /// [`hub_room::GovernanceState::mailbox_routes`] states them -- the
     /// hosted mailboxes a Space mailbox entry reaches a member at while it is
     /// offline. A member that advertises none, as one whose only mailbox is
     /// embedded never does, is left out. Requires the local account to
@@ -1360,8 +1318,7 @@ impl ScopedRoomUseCases {
         room_id: RoomId,
     ) -> Result<BTreeMap<AccountId, ScopedSpaceMailboxRoute>, ScopedProjectionError> {
         let local_account_id = self.local_account_id()?;
-        let space_scope = authoring::space_scope(room_id);
-        let state = authoring::fetch_state(&self.app, room_id, &[space_scope])?;
+        let state = governance::state(&self.app, room_id)?;
         if !state.is_member(local_account_id) {
             return Err(ScopedRoomError::NotSpaceMember {
                 room_id,
@@ -1379,7 +1336,7 @@ impl ScopedRoomUseCases {
     /// 32): every live access grant of the channel -- one no revocation with
     /// effect names -- with its grantee and mode, keyed by the grant's own
     /// operation id, the one [`Self::revoke_channel_access`] names, as
-    /// [`hub_room::ScopedSpaceState::live_access_grants`] states them. Only
+    /// [`hub_room::GovernanceState::live_access_grants`] states them. Only
     /// for an account that could change the list, refused as a typed
     /// [`ScopedRoomError`]: a local account that is no member
     /// ([`ScopedRoomError::NotSpaceMember`], as [`Self::space_members`]
@@ -1396,9 +1353,7 @@ impl ScopedRoomUseCases {
         ScopedProjectionError,
     > {
         let local_account_id = self.local_account_id()?;
-        let space = authoring::space_scope(room_id);
-        let channel = authoring::channel_scope(room_id, channel_id);
-        let state = authoring::fetch_state(&self.app, room_id, &[space, channel])?;
+        let state = governance::state(&self.app, room_id)?;
         if !state.is_member(local_account_id) {
             return Err(ScopedRoomError::NotSpaceMember {
                 room_id,
@@ -1440,17 +1395,13 @@ impl ScopedRoomUseCases {
     ) -> Result<ScopedMessagePage, ScopedProjectionError> {
         let local_account_id = self.local_account_id()?;
 
-        // ADR 0055 plan slice S21: folded over every writer lane too, not
-        // just Space and channel -- `is_message_deleted`/`message_edit`
-        // below are folded from `MODERATION`/`MESSAGE_EDITED` operations
-        // that live in a writer lane, so the narrower fold every other read
-        // in this module uses would never see them (a tombstone's own lane
-        // routinely belongs to a *different* member than the message's
-        // author -- see `hub_room::scoped_space::authorize_moderation`'s own
-        // doc comment). ADR 0055 plan slice S31b: the same fold decides
-        // which messages show at all (see the module doc's "Denied
-        // content").
-        let state = authoring::fetch_channel_content_state(&self.app, room_id, channel_id)?;
+        // ADR 0055 plan slice S46e: content standing (which create shows,
+        // which edit or tombstone currently takes effect on it) comes from
+        // the content index (design section 7), never a content fold -- see
+        // the module doc's "Denied content", now index-backed. Only channel
+        // access, whether the channel is live and history entitlement stay
+        // governance, which the room's governance state answers.
+        let state = governance::state(&self.app, room_id)?;
         if state
             .channel_lane_basis(channel_id, local_account_id)
             .is_none()
@@ -1463,42 +1414,45 @@ impl ScopedRoomUseCases {
             .into());
         }
         super::channel_settings::require_live_channel(&state, channel_id)?;
-
-        let mut ascending =
-            self.visible_message_operations(room_id, channel_id, &state, local_account_id)?;
-        ascending.sort_by_key(message_cursor_key);
-
-        let limit = page.limit.clamp(1, MAX_SCOPED_MESSAGE_PAGE_MESSAGES);
-        let cutoff = match page.before {
-            None => ascending.len(),
-            Some(cursor) => ascending.partition_point(|operation| {
-                message_cursor_key(operation) < (cursor.created_at_ms, cursor.operation_id)
-            }),
-        };
-        let window = &ascending[..cutoff];
-        let start = window.len().saturating_sub(limit);
-        let next_cursor = if start > 0 {
-            let (created_at_ms, operation_id) = message_cursor_key(&window[start]);
-            Some(ScopedMessageCursor {
-                created_at_ms,
-                operation_id,
-            })
-        } else {
-            None
-        };
-
-        let page_operations = &window[start..];
-        let deliveries =
-            ScopedDeliveryWatermarks::load(self.app.store(), local_account_id, page_operations)?;
-        let mut messages = Vec::with_capacity(page_operations.len());
-        for operation in page_operations.iter().rev() {
-            messages.push(self.open_scoped_message_view(
-                device,
+        // `channel_lane_basis` just confirmed access, so a history always
+        // resolves too (`GovernanceState::channel_history`'s own contract).
+        let history = state.channel_history(local_account_id, channel_id).ok_or(
+            ScopedRoomError::NoChannelAccess {
                 room_id,
-                &state,
-                operation,
-                deliveries.delivery(operation),
-            )?);
+                channel_id,
+                account_id: local_account_id,
+            },
+        )?;
+
+        index::ensure_index_ready(&self.app, room_id)?;
+        let limit = page.limit.clamp(1, MAX_SCOPED_MESSAGE_PAGE_MESSAGES);
+        let before_position = page
+            .before
+            .map(|cursor| (cursor.created_at_ms, cursor.operation_id));
+        let (window, next_position) =
+            self.timeline_scan(room_id, channel_id, history, before_position, limit)?;
+        let next_cursor = next_position.map(|(created_at_ms, operation_id)| ScopedMessageCursor {
+            created_at_ms,
+            operation_id,
+        });
+
+        let mut resolved = Vec::with_capacity(window.len());
+        for (_, operation_id) in &window {
+            if let Some(message) = self.resolve_message(room_id, channel_id, *operation_id)? {
+                resolved.push(message);
+            }
+        }
+        let deliveries = ScopedDeliveryWatermarks::load(
+            self.app.store(),
+            local_account_id,
+            resolved.iter().map(|message| &message.create),
+        )?;
+        let mut messages = Vec::with_capacity(resolved.len());
+        for message in resolved.iter().rev() {
+            let delivery = deliveries.delivery(&message.create);
+            messages.push(
+                self.open_scoped_message_view(device, room_id, channel_id, message, delivery)?,
+            );
         }
         self.mark_message_views(device, room_id, channel_id, &state, &mut messages)?;
 
@@ -1512,9 +1466,9 @@ impl ScopedRoomUseCases {
 
     /// ADR 0055 plan slice S23c2b, owner decision 21: resolves exactly one
     /// message's current view by its own create operation id -- the same
-    /// fold [`Self::messages`] itself builds from (channel access required,
-    /// every writer lane included so `is_message_deleted`/`message_edit`
-    /// answer for real), but without paging through that
+    /// reads [`Self::messages`] itself builds from (channel access required,
+    /// every writer lane included so its tombstone and current edit answer
+    /// for real), but without paging through that
     /// method's own newest-first list to find one specific message. This is
     /// what lets the attachment fetch use case
     /// (`crate::scoped_attachment_fetch::fetch_scoped_attachment_ciphertext`,
@@ -1546,7 +1500,7 @@ impl ScopedRoomUseCases {
     ) -> Result<Option<ScopedMessageView>, ScopedProjectionError> {
         let local_account_id = self.local_account_id()?;
 
-        let state = authoring::fetch_channel_content_state(&self.app, room_id, channel_id)?;
+        let state = governance::state(&self.app, room_id)?;
         if state
             .channel_lane_basis(channel_id, local_account_id)
             .is_none()
@@ -1559,23 +1513,26 @@ impl ScopedRoomUseCases {
             .into());
         }
         super::channel_settings::require_live_channel(&state, channel_id)?;
+        let history = state.channel_history(local_account_id, channel_id).ok_or(
+            ScopedRoomError::NoChannelAccess {
+                room_id,
+                channel_id,
+                account_id: local_account_id,
+            },
+        )?;
 
-        let Some(operation) = self
-            .visible_message_operations(room_id, channel_id, &state, local_account_id)?
-            .into_iter()
-            .find(|operation| operation.unsigned.operation_id == create_operation_id)
-        else {
+        index::ensure_index_ready(&self.app, room_id)?;
+        let Some(message) = self.resolve_message(room_id, channel_id, create_operation_id)? else {
             return Ok(None);
         };
+        if !history.shows(message.create.unsigned.id_body.created_at_ms) {
+            return Ok(None);
+        }
         let deliveries =
-            ScopedDeliveryWatermarks::load(self.app.store(), local_account_id, [&operation])?;
-        let mut view = [self.open_scoped_message_view(
-            device,
-            room_id,
-            &state,
-            &operation,
-            deliveries.delivery(&operation),
-        )?];
+            ScopedDeliveryWatermarks::load(self.app.store(), local_account_id, [&message.create])?;
+        let delivery = deliveries.delivery(&message.create);
+        let mut view =
+            [self.open_scoped_message_view(device, room_id, channel_id, &message, delivery)?];
         self.mark_message_views(device, room_id, channel_id, &state, &mut view)?;
         let [view] = view;
         Ok(Some(view))
@@ -1597,170 +1554,15 @@ impl ScopedRoomUseCases {
             .local_account_id(self.app.store())
     }
 
-    /// Every durably admitted `MESSAGE_CREATED` operation in `channel_id`,
-    /// across every writer lane [`authoring::channel_writer_scopes`] names,
-    /// in no particular order -- callers that need G9 order sort or compare
-    /// explicitly. The one "walk every member's writer lane" scan behind
-    /// [`Self::messages`] (which sorts and pages it),
-    /// [`Self::channel_message_cursor`] (which searches it for one exact id)
-    /// and [`Self::channel_unread_count`] (which compares each entry's
-    /// position against the local read marker), kept in this one place
-    /// rather than copied three times. Does not itself check channel access
-    /// -- every caller here already has, or deliberately skips, that check
-    /// on its own terms (see each caller's own doc).
-    ///
-    /// **Without effect, never listed (ADR 0055 plan slice S31b).** `state`
-    /// -- the channel's content fold,
-    /// [`authoring::fetch_channel_content_state`] -- decides each create's
-    /// standing: one it admits without effect (written above its lane's
-    /// cutoff, or resting on something without effect) is left out here,
-    /// so nothing downstream shows, counts or searches it. One it holds
-    /// back (durable, but not admitted until a denial's channel record
-    /// arrives) stays in: [`Self::open_scoped_message_view`] shows it as
-    /// not yet available, and [`Self::channel_unread_count`] does not count
-    /// it.
-    ///
-    /// **Creates only (ADR 0055 plan slice S21; ADR 0055 plan slice S23).**
-    /// A `MESSAGE`-kind operation can carry any of three publication kinds,
-    /// and this function keeps only `MESSAGE_CREATED`, for two different
-    /// reasons:
-    ///
-    /// - `MESSAGE_EDITED` is, structurally, also a `MESSAGE`-kind operation
-    ///   in the exact same writer lane its own create lives in -- so
-    ///   without this filter, every edit would surface here as a *second*,
-    ///   separate "message" alongside the create it actually revises, and
-    ///   [`Self::messages`] would list it as such. Every one of this
-    ///   function's own callers wants exactly "the channel's messages",
-    ///   each counted once at its create's own G9 position:
-    ///   [`Self::open_scoped_message_view`] folds a create's current edit
-    ///   onto it (via `hub_room::ScopedSpaceState::message_edit`) rather
-    ///   than this function ever surfacing the edit as its own entry, and
-    ///   [`Self::channel_message_cursor`]/[`Self::channel_unread_count`]
-    ///   both need a message's *position*, which an edit never changes
-    ///   (G9).
-    /// - `ATTACHMENT` (ADR 0055 plan slice S23, owner decision 21): an
-    ///   attachment origin is its own immutable publication, admitted on
-    ///   exactly the same terms as a message create
-    ///   (`hub_room::scoped_space::authorize_attachment`), but it is not
-    ///   itself a message -- `ChannelObjectIdentity::validate_shape`'s own
-    ///   `ATTACHMENT` branch requires `message: None`, always -- and it is
-    ///   shown only through whichever message's own payload later
-    ///   references it (ADR 0055 plan slice S23b2's job, not this
-    ///   function's). Before this arm excluded it, an admitted attachment
-    ///   origin reached [`Self::open_scoped_message_view`] exactly like a
-    ///   create would, which unconditionally reads `identity.message` for
-    ///   every operation it is handed and failed [`Self::messages`]'s
-    ///   *entire* page with [`ScopedProjectionError::MissingMessageIdentity`]
-    ///   the moment it found `None` there -- any channel member, being
-    ///   authorized to publish an attachment origin at all, could break
-    ///   every other member's view of that channel this way. Excluding it
-    ///   here also keeps it out of [`Self::channel_message_cursor`] (its
-    ///   own operation id is not a message position to mark read against)
-    ///   and [`Self::channel_unread_count`] (not a message to badge as
-    ///   unread).
-    ///
-    /// A publication that fails to decode here is let through rather than
-    /// silently dropped -- unreachable in practice, since admission itself
-    /// already decoded it once (`hub_room::scoped_space::authorize_message`),
-    /// but if that invariant is ever violated, the exact same error still
-    /// surfaces downstream from [`Self::open_scoped_message_view`]'s own
-    /// re-decode, exactly as it did before this function started
-    /// filtering by kind.
-    pub(super) fn channel_message_operations(
-        &self,
-        room_id: RoomId,
-        channel_id: RoomChannelId,
-        state: &ScopedSpaceState,
-    ) -> Result<Vec<SignedRoomScopedOperation>, ScopedRoomError> {
-        let store = self.app.store();
-        let mut operations = Vec::new();
-        for writer_scope in authoring::channel_writer_scopes(&self.app, room_id, channel_id)? {
-            for operation in authoring::fetch_scope_operations(store, writer_scope)? {
-                if operation.unsigned.id_body.operation_kind != RoomOperationKind::MESSAGE {
-                    continue;
-                }
-                let is_excluded_kind = matches!(
-                    hub_core::channel_publication::decode_scoped_channel_publication(&operation),
-                    Ok(publication) if publication.kind != ChannelPublicationKind::MESSAGE_CREATED
-                );
-                let without_effect = state
-                    .ineffective_reason(operation.unsigned.operation_id)
-                    .is_some();
-                if !is_excluded_kind && !without_effect {
-                    operations.push(operation);
-                }
-            }
-        }
-        Ok(operations)
-    }
-
-    /// [`Self::channel_message_operations`] narrowed to what `account_id`'s
-    /// history of the channel shows (ADR 0055 plan slice S35; see the module
-    /// doc's "History entitlement"): every one for a reader of the whole
-    /// retained history, only those signed from its anchor on for one
-    /// reading from its join or grant on, and none for an account without
-    /// access. What every read of the channel's messages lists, counts,
-    /// marks or searches; serving a message's content to a peer is judged
-    /// without it.
-    pub(super) fn visible_message_operations(
-        &self,
-        room_id: RoomId,
-        channel_id: RoomChannelId,
-        state: &ScopedSpaceState,
-        account_id: AccountId,
-    ) -> Result<Vec<SignedRoomScopedOperation>, ScopedRoomError> {
-        let Some(history) = state.channel_history(account_id, channel_id) else {
-            return Ok(Vec::new());
-        };
-        let mut operations = self.channel_message_operations(room_id, channel_id, state)?;
-        operations.retain(|operation| history.shows(operation.unsigned.id_body.created_at_ms));
-        Ok(operations)
-    }
-
-    /// The `MESSAGE_CREATED` of `message_id` among
-    /// [`Self::visible_message_operations`] -- the message a reader names by
-    /// the id its view carries, for a reaction, pin or unpin (ADR 0055 plan
-    /// slice S42c) -- or `None` when `account_id`'s history of the channel
-    /// shows no such message. Two creates share one message id only when
-    /// their author reused a nonce; the first of them in G9 order is the
-    /// message then.
-    pub(super) fn visible_message_create(
-        &self,
-        room_id: RoomId,
-        channel_id: RoomChannelId,
-        state: &ScopedSpaceState,
-        account_id: AccountId,
-        message_id: RoomMessageId,
-    ) -> Result<Option<SignedRoomScopedOperation>, ScopedRoomError> {
-        let mut found: Option<SignedRoomScopedOperation> = None;
-        for operation in self.visible_message_operations(room_id, channel_id, state, account_id)? {
-            let publication =
-                hub_core::channel_publication::decode_scoped_channel_publication(&operation)?;
-            let Some(identity) = publication.commitment.identity.message else {
-                continue;
-            };
-            let position = message_cursor_key(&operation);
-            let earlier = found
-                .as_ref()
-                .map(message_cursor_key)
-                .is_none_or(|first| position < first);
-            if earlier && derive_room_scoped_message_id(&identity)? == message_id {
-                found = Some(operation);
-            }
-        }
-        Ok(found)
-    }
-
     /// `channel_id`'s exact `(created_at_ms, operation_id)` position (G9)
     /// for the admitted `MESSAGE` operation whose id is `operation_id`, or
-    /// `None` if no such operation is locally admitted in this channel at
-    /// all -- the local store genuinely does not have it, as opposed to
-    /// having it but not yet being able to decrypt it. This walk only ever
-    /// reads each candidate operation's own header (never its content or
-    /// any key material -- see the module's own "Pending content, not
-    /// errors" section), so it can never itself report
-    /// `KeyPending`/`ContentPending`; marking a message read never needs to
-    /// resolve its text.
+    /// `None` when this device does not store it there with effect or
+    /// `EpochUnknown` at all (ADR 0055 plan slice S46e: from the content
+    /// index, design section 7) -- the local store genuinely
+    /// does not have it, as opposed to having it but not yet being able to
+    /// decrypt it. Never resolves content or key material (see the
+    /// module's own "Pending content, not errors" section): marking a
+    /// message read never needs to resolve its text.
     ///
     /// `pub(super)` for [`super::read_marker::ScopedRoomUseCases::mark_channel_read`],
     /// which needs exactly this "does the local store hold this message,
@@ -1772,108 +1574,48 @@ impl ScopedRoomUseCases {
         operation_id: RoomOperationId,
     ) -> Result<Option<ScopedMessageCursor>, ScopedRoomError> {
         let local_account_id = self.local_account_id()?;
-        let state = authoring::fetch_channel_content_state(&self.app, room_id, channel_id)?;
-        let operations =
-            self.visible_message_operations(room_id, channel_id, &state, local_account_id)?;
-        Ok(operations.into_iter().find_map(|operation| {
-            (operation.unsigned.operation_id == operation_id).then(|| {
-                ScopedMessageCursor::new(operation.unsigned.id_body.created_at_ms, operation_id)
-            })
-        }))
-    }
-
-    /// Counts `channel_id`'s messages admitted with effect strictly newer
-    /// (G9) than `local_account_id`'s current read marker
-    /// ([`hub_store::Store::room_scoped_read_marker`]), saturating at
-    /// [`MAX_SCOPED_CHANNEL_UNREAD_COUNT`] -- see that constant's own doc
-    /// for why 100 is the right place to stop. No read marker at all counts
-    /// every such message as unread: a channel this device has never opened
-    /// has everything in it still unread. A message held back until a
-    /// denial's channel record arrives is not counted, and one without
-    /// effect is not even listed (ADR 0055 plan slice S31b; see
-    /// [`Self::channel_message_operations`]). `state` is the channel's
-    /// content fold ([`authoring::fetch_channel_content_state`]) and
-    /// `operations` what [`Self::visible_message_operations`] lists from it,
-    /// which [`Self::channels`] also counts the channel's pins in.
-    ///
-    /// ADR 0055 plan slice S37d, owner decision 67: in a Space this device
-    /// obtained by syncing it from the account's devices or a member, rather
-    /// than by creating or joining it, every message created before this
-    /// device first admitted the local account's membership there counts as
-    /// read (`hub_store::Store::room_scoped_room_origin`): its account read
-    /// or skipped it elsewhere. The floor compares the author's clock with
-    /// this device's, so a message from an author whose clock lags behind by
-    /// more than the time since that admission counts as read too.
-    fn channel_unread_count(
-        &self,
-        channel_id: RoomChannelId,
-        local_account_id: AccountId,
-        state: &ScopedSpaceState,
-        operations: &[SignedRoomScopedOperation],
-    ) -> Result<u32, ScopedRoomError> {
-        let store = self.app.store();
-        let marker =
-            store.room_scoped_read_marker(local_account_id, state.room_id(), channel_id)?;
-        let read_before_ms = match store.room_scoped_room_origin(state.room_id())? {
-            Some(record) if record.origin == RoomScopedRoomOrigin::Synced => {
-                record.first_admitted_ms
-            }
-            _ => 0,
+        let state = governance::state(&self.app, room_id)?;
+        let Some(history) = state.channel_history(local_account_id, channel_id) else {
+            return Ok(None);
         };
-        let mut count: u32 = 0;
-        for operation in operations {
-            if !state.is_effective(operation.unsigned.operation_id)
-                || operation.unsigned.id_body.created_at_ms < read_before_ms
-            {
-                continue;
-            }
-            let position = message_cursor_key(operation);
-            let is_unread = match marker {
-                Some(marker) => position > (marker.created_at_ms, marker.operation_id),
-                None => true,
-            };
-            if is_unread {
-                count = count.saturating_add(1);
-                if count >= MAX_SCOPED_CHANNEL_UNREAD_COUNT {
-                    return Ok(MAX_SCOPED_CHANNEL_UNREAD_COUNT);
-                }
-            }
+        index::ensure_index_ready(&self.app, room_id)?;
+        let Some(message) = self.resolve_message(room_id, channel_id, operation_id)? else {
+            return Ok(None);
+        };
+        let created_at_ms = message.create.unsigned.id_body.created_at_ms;
+        if !history.shows(created_at_ms) {
+            return Ok(None);
         }
-        Ok(count)
+        Ok(Some(ScopedMessageCursor::new(created_at_ms, operation_id)))
     }
 
-    /// Builds one message's view from its `MESSAGE_CREATED` operation
-    /// (`operation`) and `state` -- already folded over this channel's
-    /// every writer lane by [`Self::messages`]'s own caller, so
-    /// `hub_room::ScopedSpaceState::is_message_deleted`/`message_edit`
-    /// answer for real rather than reporting "never" regardless of what
-    /// actually happened (ADR 0055 plan slice S21).
-    ///
-    /// Deletion is checked first and wins unconditionally: a deleted
-    /// message's `content` is [`ScopedMessageContent::Deleted`] and
-    /// `edited` is `false`, whatever `message_edit` separately reports for
-    /// the same create (see that state accessor's own doc, and
-    /// [`ScopedMessageView::edited`]'s, for why -- a delete admitted
-    /// before or after an edit reads identically either way). Otherwise, a
-    /// current edit's own object -- looked up by its exact operation id,
-    /// in this create's own writer lane (`authoring::find_scope_operation`;
-    /// an edit always lives in its create's own lane, since only the
-    /// original author ever edits) -- supplies `content` instead of the
-    /// create's own object, and `edited` is `true`. `delivery` is the
-    /// message's ticks, which the caller read for its whole page
-    /// (`super::delivery::ScopedDeliveryWatermarks`).
+    /// Builds one message's view from its [`index::ResolvedMessage`]
+    /// (ADR 0055 plan slice S46e, design section 7): a deleted message's
+    /// `content` is [`ScopedMessageContent::Deleted`] and `edited` is
+    /// `false` unconditionally, whatever its own current revision otherwise
+    /// resolves to (see [`ScopedMessageView::edited`]'s own doc for why --
+    /// a delete admitted before or after an edit reads identically either
+    /// way); one whose current revision does not show yet (held, or on an
+    /// epoch not announced) is [`ScopedMessageContent::ContentPending`];
+    /// otherwise the current revision's own object -- the create's, or an
+    /// edit's -- resolves the content, and `edited` is whether that
+    /// revision is the create itself. `delivery` is the message's ticks,
+    /// which the caller reads for its whole page
+    /// (`super::delivery::ScopedDeliveryWatermarks`). Every view -- a page's,
+    /// a search result's, a pinned item's -- says whether the local account
+    /// blocked its author (plan slice S40), from the cached set.
     pub(super) fn open_scoped_message_view(
         &self,
         device: &DeviceKeyBundle,
         room_id: RoomId,
-        state: &ScopedSpaceState,
-        operation: &SignedRoomScopedOperation,
+        channel_id: RoomChannelId,
+        message: &index::ResolvedMessage,
         delivery: Option<ScopedMessageDelivery>,
     ) -> Result<ScopedMessageView, ScopedProjectionError> {
-        let body = &operation.unsigned.id_body;
-        let create_operation_id = operation.unsigned.operation_id;
+        let body = &message.create.unsigned.id_body;
+        let create_operation_id = message.create.unsigned.operation_id;
         let publication =
-            hub_core::channel_publication::decode_scoped_channel_publication(operation)?;
+            hub_core::channel_publication::decode_scoped_channel_publication(&message.create)?;
         let message_id_body = publication
             .commitment
             .identity
@@ -1881,8 +1623,9 @@ impl ScopedRoomUseCases {
             .ok_or(ScopedProjectionError::MissingMessageIdentity)?;
         let message_id =
             derive_room_scoped_message_id(&message_id_body).map_err(ScopedRoomError::from)?;
+        let blocked_author = blocks::is_blocked(&self.app, body.author_account_id);
 
-        if state.is_message_deleted(create_operation_id) {
+        if message.deleted {
             return Ok(ScopedMessageView {
                 message_id,
                 create_operation_id,
@@ -1894,12 +1637,10 @@ impl ScopedRoomUseCases {
                 delivery,
                 reactions: Vec::new(),
                 pinned: false,
+                blocked_author,
             });
         }
-        // ADR 0055 plan slice S31b: durable here, but held back by the fold
-        // until a denial's channel record decides it -- not yet available,
-        // never read (see the module doc's "Denied content").
-        if !state.is_admitted(create_operation_id) {
+        let Some(current) = &message.current else {
             return Ok(ScopedMessageView {
                 message_id,
                 create_operation_id,
@@ -1911,45 +1652,14 @@ impl ScopedRoomUseCases {
                 delivery,
                 reactions: Vec::new(),
                 pinned: false,
+                blocked_author,
             });
-        }
-
-        let (content, edited) = match state.message_edit(create_operation_id) {
-            Some(edit_operation_id) => {
-                let store = self.app.store();
-                match authoring::find_scope_operation(store, body.scope, edit_operation_id)? {
-                    Some(edit_operation) => {
-                        let edit_body = &edit_operation.unsigned.id_body;
-                        let edit_publication =
-                            hub_core::channel_publication::decode_scoped_channel_publication(
-                                &edit_operation,
-                            )?;
-                        let content = self.open_scoped_message_content(
-                            device,
-                            room_id,
-                            state,
-                            edit_body,
-                            &edit_publication,
-                        )?;
-                        (content, true)
-                    }
-                    // Unreachable in practice: `state` folded this exact
-                    // edit operation into `message_edit` from this same
-                    // scope's own durable history (see this function's own
-                    // doc), so a fresh read of that scope always finds it
-                    // too. Kept total rather than panicking, matching this
-                    // whole module's convention of reporting evidence that
-                    // is merely not-yet-resolved as pending content rather
-                    // than a hard error.
-                    None => (ScopedMessageContent::ContentPending, true),
-                }
-            }
-            None => {
-                let content =
-                    self.open_scoped_message_content(device, room_id, state, body, &publication)?;
-                (content, false)
-            }
         };
+        let edited = current.unsigned.operation_id != create_operation_id;
+        let current_publication =
+            hub_core::channel_publication::decode_scoped_channel_publication(current)?;
+        let content =
+            self.open_scoped_message_content(device, room_id, channel_id, &current_publication)?;
 
         Ok(ScopedMessageView {
             message_id,
@@ -1962,6 +1672,7 @@ impl ScopedRoomUseCases {
             delivery,
             reactions: Vec::new(),
             pinned: false,
+            blocked_author,
         })
     }
 
@@ -1988,11 +1699,11 @@ impl ScopedRoomUseCases {
     /// readable to every device that holds its epoch, and one written after
     /// it stays `KeyPending` on a device that lost access.
     ///
-    /// ADR 0055 plan slice S21: `body`/`publication` name whichever
-    /// operation's own object this call should resolve -- the message's
-    /// original create, or (for a message with a current edit) the edit
-    /// itself -- decided by [`Self::open_scoped_message_view`], the only
-    /// caller. Both kinds decrypt identically (an edit's object is a
+    /// ADR 0055 plan slice S21: `publication` names whichever operation's
+    /// own object this call should resolve -- the message's original
+    /// create, or (for a message with a current edit) the edit itself --
+    /// decided by [`Self::open_scoped_message_view`], the only caller. Both
+    /// kinds decrypt identically (an edit's object is a
     /// `ChannelObjectKind::MESSAGE_REVISION` exactly like a create's own,
     /// with an independent content key from its own fresh object nonce --
     /// see [`hub_crypto::derive_channel_message_key`]), so this function's
@@ -2002,8 +1713,7 @@ impl ScopedRoomUseCases {
         &self,
         device: &DeviceKeyBundle,
         room_id: RoomId,
-        state: &ScopedSpaceState,
-        body: &RoomScopedOperationIdBody,
+        channel_id: RoomChannelId,
         publication: &ChannelObjectPublication,
     ) -> Result<ScopedMessageContent, ScopedProjectionError> {
         if !matches!(
@@ -2030,19 +1740,8 @@ impl ScopedRoomUseCases {
             return Ok(ScopedMessageContent::ContentPending);
         };
 
-        let Some(channel_id) = body.scope.channel_id else {
-            // Never reachable for an admitted `MESSAGE` (its `WRITER_LANE`
-            // scope always carries one), kept total rather than panicking.
-            return Ok(ScopedMessageContent::KeyPending);
-        };
         // The epoch this object binds, whatever the channel's current one is
-        // now (ADR 0055 plan slice S32). `state` is the caller's own broader
-        // fold (`Self::messages` folds every current writer lane alongside
-        // Space/channel, ADR 0055 plan slice S21's own requirement so
-        // `is_message_deleted`/`message_edit` answer for real), reused below
-        // because ADR 0055 plan slice S23b2's own attachment resolution needs
-        // this exact fold's `attachment_origin`/`is_admitted` accessors,
-        // which a Space+channel-only fold would not carry.
+        // now (ADR 0055 plan slice S32).
         let Some(epoch_key) =
             self.resolve_channel_epoch_key(room_id, channel_id, device, publication.epoch_id)?
         else {
@@ -2055,14 +1754,15 @@ impl ScopedRoomUseCases {
             &object.ciphertext,
         )
         .map_err(ScopedRoomError::from)?;
-        self.decode_message_payload_content(state, channel_id, &plaintext)
+        self.decode_message_payload_content(channel_id, &plaintext)
     }
 
     /// Decodes a message's decrypted plaintext (already identity-prefix-
     /// stripped by `hub_crypto::channel_object::open_channel_object`) as a
     /// framed [`ChannelMessagePayload`] (ADR 0055 plan slice S23, owner
-    /// decision 21), resolving each attachment reference against `state`
-    /// (ADR 0055 plan slice S23b2, [`Self::resolve_scoped_message_attachment`]).
+    /// decision 21), resolving each attachment reference against
+    /// `channel_id` (ADR 0055 plan slice S23b2,
+    /// [`Self::resolve_scoped_message_attachment`]).
     ///
     /// This is the one place that draws the line
     /// [`ScopedMessageContent::Malformed`]'s own doc comment describes: a
@@ -2081,7 +1781,6 @@ impl ScopedRoomUseCases {
     /// module's own top-level doc section already draws.
     fn decode_message_payload_content(
         &self,
-        state: &ScopedSpaceState,
         channel_id: RoomChannelId,
         plaintext: &[u8],
     ) -> Result<ScopedMessageContent, ScopedProjectionError> {
@@ -2090,7 +1789,7 @@ impl ScopedRoomUseCases {
         };
         let mut attachments = Vec::with_capacity(payload.attachments.as_slice().len());
         for reference in payload.attachments.into_inner() {
-            attachments.push(self.resolve_scoped_message_attachment(state, channel_id, reference)?);
+            attachments.push(self.resolve_scoped_message_attachment(channel_id, reference)?);
         }
         Ok(ScopedMessageContent::Available {
             text: payload.text.map(|text| text.into_inner()),
@@ -2099,51 +1798,51 @@ impl ScopedRoomUseCases {
     }
 
     /// Resolves one attachment reference's [`ScopedAttachmentState`] (ADR
-    /// 0055 plan slice S23b2) against `state` -- the same fold
-    /// [`Self::decode_message_payload_content`] already has in hand, which
-    /// must already include `channel_id`'s own writer lanes for
-    /// `attachment_origin`/`is_admitted` to see an admitted `ATTACHMENT`
-    /// origin at all (see [`Self::messages`]'s own fold).
+    /// 0055 plan slice S23b2) against the content index (ADR 0055 plan
+    /// slice S46e, [`index::indexed_attachment`]): one point read of its
+    /// content row, rather than a content fold.
     ///
-    /// `state.attachment_origin` alone cannot distinguish "not yet seen"
-    /// from "will never be an attachment" -- both read `None`, since it only
-    /// ever records operations admission actually folded as `ATTACHMENT`
-    /// publications (`hub_room::scoped_space::apply_admitted_message`). This
-    /// checks `state.is_admitted` as the tie-breaker: an id admitted within
-    /// this fold as *something else* is [`ScopedAttachmentState::Invalid`]
-    /// forever (an operation's own kind and scope never change once
-    /// admitted); an id this fold has not admitted anything for at all is
-    /// still [`ScopedAttachmentState::Pending`], since it may simply not
-    /// have synced yet.
+    /// [`index::indexed_attachment`] answers `Some` only for an operation
+    /// this device stores as an `ATTACHMENT` origin with effect; it does not
+    /// itself distinguish "stored as something else" from "not stored at
+    /// all" (both read `None` there), so both read [`ScopedAttachmentState::Pending`]
+    /// here -- a narrower answer than the content fold this replaces once
+    /// gave for "admitted as something else", which is [`ScopedAttachmentState::Invalid`]
+    /// forever; the practical difference is only how a reference to a
+    /// forged origin id displays, never whether it can resolve to
+    /// `Available` or `NotDownloaded`.
     ///
-    /// The fold covers only `channel_id`'s own scopes, so an origin admitted
-    /// in *another* channel is not in it and reads `Pending` too, the same
-    /// as a reference to an id that exists nowhere. Telling those apart
-    /// would need a lookup across every channel's lanes, and it would not
-    /// change the outcome that matters: nothing outside this channel's fold
-    /// can ever resolve to `Available` or `NotDownloaded`. The `Some` arm
-    /// for another channel below is kept for a caller that folds more
-    /// broadly, not because this caller reaches it.
+    /// An origin stored in *another* channel also reads
+    /// [`ScopedAttachmentState::Pending`], its author left out too (review
+    /// round 1, fix round 2): nothing outside `channel_id`'s own channel can
+    /// ever resolve to `Available` or `NotDownloaded`, but a reference to one
+    /// must never read differently from one this device has simply not
+    /// indexed yet -- either telling the two apart would tell a reader
+    /// something about a channel it cannot read, whether an origin exists
+    /// there at all or who posted it.
     fn resolve_scoped_message_attachment(
         &self,
-        state: &ScopedSpaceState,
         channel_id: RoomChannelId,
         reference: ChannelMessageAttachmentReference,
     ) -> Result<ScopedMessageAttachmentReference, ScopedProjectionError> {
-        let origin = state.attachment_origin(reference.origin_operation_id);
-        let attachment_state = match origin {
+        let origin = index::indexed_attachment(self.app.store(), reference.origin_operation_id)?;
+        // Review round 1, fix round 2: a reference to an origin in another channel must resolve
+        // exactly like one this device has not indexed at all -- `Pending`, never `Invalid` --
+        // and without its author either. Either one, told apart from the other, would tell a
+        // reader something about a channel it cannot read: that an origin exists there at all,
+        // or who posted it. This restores what this slice's own earlier "Invalid vs Pending"
+        // simplification had dropped.
+        let (attachment_state, origin_account_id) = match origin {
             Some(origin) if origin.channel_id == channel_id => {
-                if self.scoped_attachment_blob_is_local(reference.ciphertext_blob_hash)? {
-                    ScopedAttachmentState::Available
-                } else {
-                    ScopedAttachmentState::NotDownloaded
-                }
+                let state =
+                    if self.scoped_attachment_blob_is_local(reference.ciphertext_blob_hash)? {
+                        ScopedAttachmentState::Available
+                    } else {
+                        ScopedAttachmentState::NotDownloaded
+                    };
+                (state, Some(origin.account_id))
             }
-            Some(_origin_in_another_channel) => ScopedAttachmentState::Invalid,
-            None if state.is_admitted(reference.origin_operation_id) => {
-                ScopedAttachmentState::Invalid
-            }
-            None => ScopedAttachmentState::Pending,
+            Some(_) | None => (ScopedAttachmentState::Pending, None),
         };
         Ok(ScopedMessageAttachmentReference {
             origin_operation_id: reference.origin_operation_id,
@@ -2153,7 +1852,7 @@ impl ScopedRoomUseCases {
             plaintext_bytes: reference.plaintext_bytes,
             file_name: reference.file_name.into_inner(),
             media_type: reference.media_type.into_inner(),
-            origin_account_id: origin.map(|origin| origin.account_id),
+            origin_account_id,
             state: attachment_state,
         })
     }
@@ -2180,59 +1879,38 @@ impl ScopedRoomUseCases {
     }
 
     /// ADR 0055 plan slice S23c1, owner decision 21: whether at least one
-    /// currently admitted, non-deleted message in `channel_id` references
-    /// `origin_operation_id` from inside its own encrypted payload -- the
-    /// exact fact a permit grant's "the attachment is still live" condition
-    /// needs (`super::attachment_permit::ScopedRoomUseCases::resolve_scoped_attachment_permit`,
+    /// message in `channel_id` that shows, undeleted, references
+    /// `origin_operation_id` from inside its current revision's encrypted
+    /// payload -- the exact fact a permit grant's "the attachment is still
+    /// live" condition needs
+    /// (`super::attachment_permit::ScopedRoomUseCases::resolve_scoped_attachment_permit`,
     /// this method's only caller). A tombstoned message's reference no
     /// longer counts, matching this ADR's own text: "A tombstone disables
     /// the message's references" -- exactly what a user means by deleting a
-    /// message with a file in it. Neither does a message the channel's
-    /// content fold holds back or admits without effect (ADR 0055 plan
-    /// slice S31b): what no member is shown is nothing to serve.
+    /// message with a file in it. Neither does a message the content index
+    /// holds back or stores without effect (ADR 0055 plan slice S31b): what
+    /// no member is shown is nothing to serve.
     ///
-    /// **Cost.** One pass over every admitted `MESSAGE_CREATED` in this
-    /// channel, decrypting each non-deleted one's *current* (edit-aware)
-    /// object to read its plaintext attachment references -- essentially
-    /// [`Self::open_scoped_message_view`]'s own create/edit resolution,
-    /// without building the full view list [`Self::messages`] renders. This
-    /// runs once per inbound permit request, not once per served byte; a
-    /// channel with heavy attachment traffic pays it on every request. An
-    /// index keyed by origin operation id would make this O(1), but staying
-    /// correct would need it to react to *any* later edit (references can
-    /// change) or delete (a reference disappears) landing on *any* message
-    /// in the channel, not only the one a request happens to name -- the
-    /// durable, admission-time bookkeeping this slice's own reducer
-    /// deliberately does not do (`hub_room::scoped_space::authorize_attachment`'s
-    /// own doc: an attachment origin is "not itself a message... shown only
-    /// through whichever message's own payload later references it"). A
-    /// linear scan needs none of that extra machinery to stay correct: it
-    /// is always exactly as correct as `Self::messages` itself already is,
-    /// for free.
+    /// **Cost.** ADR 0055 plan slice S46f: one prefix of this device's
+    /// attachment references (`room_scoped_attachment_refs`, which its
+    /// decrypt worker derives from each message's current revision, see
+    /// `super::derived`) and one content index read per message it names --
+    /// never a pass over the channel's messages.
     ///
-    /// **Key material.** ADR 0055 plan slice S23c2a closed this method's own
-    /// original limit: `local_device` -- `Some` whenever the caller actually
-    /// has one to give (`super::sync`'s own sync loop, as of S23c2a, always
-    /// does; see that module's "Attachment permit requests" section) --
-    /// resolves the epoch key exactly the way [`Self::open_scoped_message_content`]
-    /// does, through [`Self::resolve_channel_epoch_key`]: this process's own
-    /// already-warmed cache first, falling back to opening (and caching)
-    /// this device's own durable, restart-safe self-sealed grant when the
-    /// cache is cold. `None` -- `crate::content_serve`'s own serve-time
-    /// revalidation, which still has no device key to give (see that
-    /// module's own doc for why widening its own wiring for this one read
-    /// did not carry its own weight) -- keeps this method's original
-    /// cache-only behaviour, which stays exactly correct there: revalidation
-    /// only ever runs against a permit this same process already granted
-    /// moments earlier, and granting is exactly what just warmed the cache
-    /// for this same epoch, through the `Some` branch above, so revalidation
-    /// never actually observes a cold one. Either way, a cache miss simply
-    /// finds no live reference here -- refused by this method's caller
-    /// exactly as a genuinely deleted reference is, never served on an
-    /// unverified guess: the direction this can still be wrong in is
-    /// "refuses a still-live attachment" (only ever reachable through the
-    /// `None` branch's own narrower guarantee above), never "serves a
-    /// deleted one".
+    /// **Key material.** `local_device` -- `Some` whenever the caller has one
+    /// to give (`super::sync`'s own sync loop always does, ADR 0055 plan
+    /// slice S23c2a) -- first runs one chunk of this device's decrypt worker
+    /// ([`Self::run_decrypt_chunk`]); the session runtime's worker task
+    /// derives the rest in the background. `None` -- `crate::content_serve`'s
+    /// own serve-time
+    /// revalidation, which has no device key to give -- reads the
+    /// references as the worker last left them, which stays exactly correct
+    /// there: revalidation only ever runs against a permit this same process
+    /// granted moments earlier, through the `Some` branch, and a reference
+    /// leaves in the same transaction as the tombstone or flip that ends it.
+    /// The direction this can still be wrong in is "refuses a still-live
+    /// attachment" (a reference not derived yet), never "serves a deleted
+    /// one".
     pub(super) fn channel_has_live_attachment_reference(
         &self,
         room_id: RoomId,
@@ -2240,84 +1918,19 @@ impl ScopedRoomUseCases {
         origin_operation_id: RoomOperationId,
         local_device: Option<&DeviceKeyBundle>,
     ) -> Result<bool, ScopedRoomError> {
-        let store = self.app.store();
-        let state = authoring::fetch_channel_content_state(&self.app, room_id, channel_id)?;
+        let state = governance::state(&self.app, room_id)?;
         // ADR 0055 plan slice S41c: nothing of a deleted channel is served.
         if state.is_archived() || state.is_channel_archived(channel_id) {
             return Ok(false);
         }
-
-        for create_operation in self.channel_message_operations(room_id, channel_id, &state)? {
-            let create_operation_id = create_operation.unsigned.operation_id;
-            if !state.is_effective(create_operation_id)
-                || state.is_message_deleted(create_operation_id)
-            {
-                continue;
-            }
-            let scope = create_operation.unsigned.id_body.scope;
-            let current_operation = match state.message_edit(create_operation_id) {
-                Some(edit_operation_id) => {
-                    match authoring::find_scope_operation(store, scope, edit_operation_id)? {
-                        Some(edit_operation) => edit_operation,
-                        // Unreachable in practice -- see
-                        // `Self::open_scoped_message_view`'s own identical
-                        // case; kept total rather than panicking.
-                        None => continue,
-                    }
-                }
-                None => create_operation,
-            };
-            let publication = hub_core::channel_publication::decode_scoped_channel_publication(
-                &current_operation,
-            )?;
-            if !matches!(
-                publication.kind,
-                ChannelPublicationKind::MESSAGE_CREATED | ChannelPublicationKind::MESSAGE_EDITED
-            ) {
-                continue;
-            }
-            let object_id = derive_channel_object_commitment_digest(&publication.commitment)
-                .map_err(ScopedRoomError::from)?;
-            let Some(object) = store
-                .room_scoped_object(object_id)
-                .map_err(ScopedRoomError::from)?
-            else {
-                continue;
-            };
-            // ADR 0055 plan slice S32: the epoch this object binds.
-            let epoch_id = publication.epoch_id;
-            // ADR 0055 plan slice S23c2a: with a device, resolve exactly the
-            // way an ordinary read does (durable fallback on a cold cache);
-            // without one, stay cache-only -- see this method's own "Key
-            // material" doc for why each caller gets the treatment it does.
-            let epoch_key = match local_device {
-                Some(device) => {
-                    self.resolve_channel_epoch_key(room_id, channel_id, device, epoch_id)?
-                }
-                None => self
-                    .app
-                    .scoped_room_runtime
-                    .cached_channel_epoch_key(epoch_id),
-            };
-            let Some(epoch_key) = epoch_key else {
-                continue;
-            };
-            let Ok(plaintext) = hub_crypto::open_channel_object_with_epoch(
-                &epoch_key,
-                &publication.commitment,
-                &object.ciphertext,
-            ) else {
-                continue;
-            };
-            let Ok(payload) = decode_canonical_body::<ChannelMessagePayload>(&plaintext) else {
-                continue;
-            };
-            if payload
-                .attachments
-                .as_slice()
-                .iter()
-                .any(|reference| reference.origin_operation_id == origin_operation_id)
-            {
+        if let Some(device) = local_device {
+            self.run_decrypt_chunk(device, room_id)?;
+        }
+        let topic = index::channel_topic(room_id, channel_id)?;
+        for create_operation_id in
+            derived::referencing_creates(self.app.store(), topic, origin_operation_id)?
+        {
+            if index::shows_marks(&self.app, room_id, channel_id, create_operation_id)? {
                 return Ok(true);
             }
         }
@@ -2332,35 +1945,11 @@ impl ScopedRoomUseCases {
 /// this never silently drops a channel for lacking one; it exists only to
 /// turn `room_scoped_known_scopes`'s general scope listing into exactly the
 /// IDs [`ScopedRoomUseCases::list_spaces`] and [`ScopedRoomUseCases::channels`]
-/// need to fold state for.
+/// need to read state for.
 ///
 /// `pub(super)`: `super::sync` (ADR 0055 plan slice S11b1) reuses this exact
 /// discovery to build its own G12 visibility filter over every locally known
 /// channel, rather than re-deriving the same registry scan.
-/// `folded`, a fold for a list, or `None` with a warning when the reducer
-/// refused to fold that many operations
-/// (`hub_room::MAX_SCOPED_SPACE_OPERATIONS`): a list leaves out the one
-/// Space or channel past the ceiling rather than failing for every other.
-fn unless_past_ceiling<T>(
-    folded: Result<T, ScopedRoomError>,
-    room_id: RoomId,
-    channel_id: Option<RoomChannelId>,
-) -> Result<Option<T>, ScopedRoomError> {
-    match folded {
-        Ok(folded) => Ok(Some(folded)),
-        Err(ScopedRoomError::ScopedSpace(error)) => {
-            tracing::warn!(
-                room = ?room_id,
-                channel = ?channel_id,
-                %error,
-                "scoped lists: the fold passes the operation ceiling; it is left out"
-            );
-            Ok(None)
-        }
-        Err(error) => Err(error),
-    }
-}
-
 pub(super) fn known_channel_ids(
     store: &Store,
     room_id: RoomId,
@@ -2371,11 +1960,4 @@ pub(super) fn known_channel_ids(
         .filter(|scope| scope.kind == RoomScopeKind::CHANNEL_AUTHORITY)
         .filter_map(|scope| scope.channel_id)
         .collect())
-}
-
-pub(super) fn message_cursor_key(operation: &SignedRoomScopedOperation) -> (u64, RoomOperationId) {
-    (
-        operation.unsigned.id_body.created_at_ms,
-        operation.unsigned.operation_id,
-    )
 }

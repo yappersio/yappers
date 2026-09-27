@@ -15,7 +15,7 @@
 //! - **On start**, and again every [`RECONCILE_TICK`], it lists every Space
 //!   this store knows about ([`hub_store::Store::room_scoped_known_rooms`])
 //!   that the local account is a current member of, and every *other*
-//!   current member of each (`hub_room::ScopedSpaceState::members`, so an
+//!   current member of each (`hub_room::GovernanceState::members`, so an
 //!   account a kick, ban or leave removed is never dialed -- ADR 0055 plan
 //!   slice S31b). A room authored or joined after this runtime
 //!   already started is picked up on the very next tick, with no separate
@@ -101,42 +101,62 @@
 //! cadence retry, instead of a dedicated failure path, already gives for
 //! free.
 //!
-//! ## Backoff and the establishment deadline
+//! ## Reconnect discipline (SYNC-ROBUST, research recommendation 3)
 //!
-//! Nothing gates a dial but the fan-out target itself (ADR 0055 plan slice
-//! S27c): [`reconcile_targets`] already counts attempts in flight toward a
-//! room's [`ScopedSessionFanout::outbound_target_per_room`], so a room may
-//! have as many attempts in flight at once as its remaining target allows,
-//! and one slow or unreachable peer never holds up that room's other dials.
+//! > Live delivery is best-effort; completeness is guaranteed by
+//! > receiver-paced, resumable pull over per-chain positions; no amount of
+//! > load ever closes a session.
+//!
+//! A session ends only for a protocol or authorization violation, a peer
+//! proven dead (`super::writer`'s "Dead peers"), or this device's own
+//! decision -- a rotation, a double dial, a removal, a block. What follows
+//! keeps the ends that remain from turning into dial storms, which throw
+//! away progress and re-run handshakes exactly when there is no capacity to
+//! spare.
+//!
+//! - **Dial only to refill or to serve.** A pass dials only toward its
+//!   outbound target -- the active view -- the private-channel cover, a
+//!   sibling, an introduction or a Space being fetched;
+//!   [`ScopedRoomSessionRuntime::ensure_session_with`] serves one specific
+//!   fetch.
+//! - **A node-wide dial budget** ([`DialBudget`]): at most
+//!   [`MAX_CONCURRENT_DIALS`] attempts in flight, and a token bucket that
+//!   refills one dial per [`DIAL_TOKEN_INTERVAL`] up to a burst of the
+//!   outbound target. A pass's dials past it wait for a later pass, and a
+//!   rotation waits for a token before it closes anything. Dials asked for
+//!   once -- a redemption, a targeted fetch, an introduction -- skip the
+//!   bucket, though they count as in flight.
+//! - **Per-pair backoff with full jitter** ([`schedule_retry`]): the n-th
+//!   retry of a pair waits a uniformly random delay up to
+//!   min([`REDIAL_BACKOFF_CAP`], [`REDIAL_BACKOFF_BASE`] x 2^n), for a dial
+//!   that failed -- no endpoint, a dial or handshake error, the deadline --
+//!   as for a session that ended. A session that ran [`HEALTHY_SESSION`]
+//!   starts its pair's count afresh; one that ended sooner goes on with it,
+//!   so a pair that keeps ending right after it connects backs off as a
+//!   failing dial does. How the session ended sets a floor ([`SessionEnd`]):
+//!   the peer's clean close [`PEER_DONE_RETRY`], so a rotation is not undone
+//!   at once; a `BUSY` refusal its own `retry_after_ms`; `UNAUTHORIZED`
+//!   [`UNAUTHORIZED_RETRY`]; a protocol violation [`PROTOCOL_RETRY`]; a
+//!   transport failure none. A peer's `BUSY` close arrives after the S11a
+//!   handshake succeeded, so the session was installed, and its task ends
+//!   almost at once with [`super::ScopedSyncError::ClosedByPeer`] (see
+//!   [`super::sync`]'s own "Inbound admission control"), which
+//!   [`reap_finished_sessions`] reads. Every end but a transport failure
+//!   also takes the pair out of the recently-sessioned members
+//!   [`reconcile_targets`] prefers.
+//! - **One session per pair.** Both members of a pair run this exact
+//!   reconciliation independently, so both may dial each other at roughly
+//!   the same moment, which leaves two links, one each way.
+//!   [`install_session`] keeps the one the lower id dialed ([`dials_first`]),
+//!   on both ends alike -- see its own doc for why a rule based on local
+//!   role alone can never agree with itself across both sides. After a drop,
+//!   only that side redials at once: the other waits at least
+//!   [`REDIAL_YIELD`], so the two do not dial each other again.
+//!
 //! Each attempt's dial and S11a handshake -- and, for an invite or join-link
 //! redemption, the join exchange that follows -- is bounded by its own
-//! [`SCOPED_SESSION_ESTABLISH_DEADLINE`].
-//!
-//! A pair that fails to connect -- no endpoint, a dial error, a handshake
-//! error, the deadline, or a session that connected and then ended -- gets
-//! its next attempt scheduled through [`crate::sync::RoomRecoveryRetrySchedule`],
-//! the exact jitter-then-cooldown policy `room_recovery_budget.rs` already
-//! defines, rather than a bespoke backoff invented here. A peer's `BUSY`
-//! close is the last of these from here: the S11a handshake already
-//! succeeded, so [`super::spawn_scoped_sync`] already returned a handle and
-//! the session was installed, and that handle's task then ends almost at
-//! once, failing with [`super::ScopedSyncError::ClosedByPeer`] as soon as
-//! its loop reads the close (see [`super::sync`]'s own "Inbound admission
-//! control"). [`reap_finished_sessions`] reads that result: the pair's next
-//! attempt then waits at least the close's own `retry_after_ms`, and the
-//! pair leaves the recently-sessioned members [`reconcile_targets`]
-//! prefers, since a refusal is not a session this device completed.
-//!
-//! ## Same-pair double dial
-//!
-//! Both members of a pair run this exact reconciliation independently, so
-//! nothing stops both from dialing each other at roughly the same moment
-//! (each sees the other as a peer with no session yet). That produces two
-//! independent links, each with one end on each side: this side's own
-//! outbound session and, separately, an inbound session accepted from the
-//! peer's own dial. [`install_session`] resolves that conflict the same way
-//! on both ends -- see its own doc for exactly how and why a rule based on
-//! local role alone can never agree with itself across both sides.
+//! [`SCOPED_SESSION_ESTABLISH_DEADLINE`], so one slow or unreachable peer
+//! never holds up a room's other dials.
 //!
 //! ## Invite redemption
 //!
@@ -145,7 +165,7 @@
 //! self-scheduled loop. A person who has just accepted an out-of-band
 //! [`super::ScopedInviteTicket`] (G15) has, by construction, no local Space
 //! state yet -- [`reconcile_targets`] only ever proposes a pairing this
-//! store already folds as a current member of an already-known room, so it
+//! store already holds as a current member of an already-known room, so it
 //! can never be the thing that discovers an invite's issuer. `redeem_invite`
 //! sends a [`RuntimeCommand`] into this exact loop over a small channel and
 //! awaits a `oneshot` reply, so the attempt it starts is spawned onto this
@@ -177,7 +197,7 @@
 //! link's own hint the same way.
 //!
 //! The one deliberate asymmetry with every other failure mode in this file:
-//! a failed redemption is never scheduled onto [`RoomRecoveryRetrySchedule`].
+//! a failed redemption is never scheduled for a retry ([`schedule_retry`]).
 //! See [`ScopedInviteRedemptionError`]'s own doc and `redeem_invite`'s.
 //! Redeeming an invite is a one-off decision a person made; its own typed
 //! failure is reported straight back to them over the `oneshot`, and
@@ -247,6 +267,24 @@
 //! sweep watchers, which then check the account's devices (plan slice
 //! S37e), and ends every session with a device it shows revoked, as a
 //! member's changed authority does for that member's sessions.
+//!
+//! ## Blocks (plan slice S40)
+//!
+//! No device of an account the local account blocked (`super::blocks`) gets
+//! a session here: no pass, rotation, introduction or targeted dial names
+//! it; its inbound handshake is refused as a stranger's to the Space is
+//! (`super::session::scoped_session_accept`), whatever it came for, so a
+//! join exchange with a blocked joiner never starts; an invite whose issuer is
+//! blocked is refused before anything is dialed, and a join link whose
+//! device answers for a blocked account right after the handshake. A block
+//! landing -- the local account's `AccountProjection` invalidation -- ends
+//! every live session with the account's devices at once
+//! ([`stop_blocked_member_sessions`]), with no retry; every pass checks
+//! again, so a session a dial in flight installs meanwhile ends on the next.
+//! After an unblock the account is an ordinary candidate from the next pass
+//! on. Every check reads the cached set, never the store. Nothing about a
+//! Space's sync changes: the other members relay the blocked account's
+//! operations and carry everyone else's to it.
 
 use std::{
     cmp::Reverse,
@@ -258,13 +296,14 @@ use std::{
 use hub_core::{
     ALPN_ROOM_SCOPED_SESSION,
     ids::{AccountId, DeviceId, IrohEndpointId, RoomId, RoomOperationId},
+    room_scoped_session::RoomScopedCloseCode,
 };
 use hub_crypto::{DeviceKeyBundle, EntropySource, OsEntropy};
 use hub_net::{
     EndpointHintError, IrohEndpointAddr, ScopedDialer, ScopedLink, ScopedLinkError, ScopedListener,
     endpoint_addr_from_device_route,
 };
-use hub_room::ScopedSpaceState;
+use hub_room::GovernanceState;
 use hub_store::{LocalIdentity, RoomAccountAuthorityStamp};
 use hub_viewbase::SpaceDirectoryReduction;
 use tokio::{
@@ -278,15 +317,14 @@ use tokio::{
 };
 use tokio_util::sync::CancellationToken;
 
-use crate::{
-    HubApp, ScopedJoinLink, StateInvalidationScope, retry_schedule::RoomRecoveryRetrySchedule,
-};
+use crate::{HubApp, ScopedJoinLink, StateInvalidationScope};
 
 use super::{
     EstablishedScopedSession, ScopedAttachmentPermitGrant, ScopedAttachmentPermitRequestError,
     ScopedInviteTicket, ScopedJoinError, ScopedRoomError, ScopedSessionError,
-    ScopedSessionVisibility, ScopedSyncHandle, ScopedSyncingState, authoring,
-    establish_and_join_scoped_session,
+    ScopedSessionVisibility, ScopedSyncHandle, ScopedSyncingState, blocks,
+    derived::ScopedDecryptWorkers,
+    establish_and_join_scoped_session, governance,
     join::{
         ScopedJoinLinkAnswer, ScopedJoinLinkRequesterOutcome, establish_and_answer_join_link,
         establish_and_redeem_join_link, serve_removal_notice,
@@ -320,8 +358,8 @@ const INBOUND_LINK_CHANNEL_CAPACITY: usize = 1;
 const COMMAND_CHANNEL_CAPACITY: usize = 8;
 /// Bound on one outbound attempt's dial and S11a handshake -- and, for an
 /// invite or join-link redemption, the join exchange that follows (ADR 0055
-/// plan slice S27c; see the module doc's "Backoff and the establishment
-/// deadline"). Scoped dials used to share the legacy recovery flow's 125 s
+/// plan slice S27c; see the module doc's "Reconnect discipline"). Scoped
+/// dials used to share the legacy recovery flow's 125 s
 /// total deadline, so one dead peer could stall a room's dialing for two
 /// minutes; a live peer finishes all of this in well under a second. Sized
 /// to the handshake's own Hello lifetime (`session.rs`'s
@@ -329,10 +367,10 @@ const COMMAND_CHANNEL_CAPACITY: usize = 8;
 const SCOPED_SESSION_ESTABLISH_DEADLINE: Duration = Duration::from_secs(20);
 /// ADR 0055 plan slice S37d: how long a session with a sibling may run in a
 /// Space that still needs sync before it counts as no progress and ends
-/// ([`stop_unproductive_sibling_sessions`]); a sibling session that lived
-/// this long starts its pair's retry clock afresh when it ends. Two
-/// anti-entropy rounds: a sibling holding what the Space needs sends it on
-/// its opening heads round.
+/// ([`stop_unproductive_sibling_sessions`]), its pair's backoff going on.
+/// Two anti-entropy rounds: a sibling holding what the Space needs shows it in
+/// its opening round, and the topic pull that follows brings it (ADR 0055
+/// plan slice S46g).
 const SIBLING_SYNC_GRACE: Duration = Duration::from_secs(60);
 /// ADR 0055 plan slice S37f: after how many failed dials, since one last
 /// connected, a Space that needs sync shows no peer reachable
@@ -343,6 +381,34 @@ const BOOTSTRAP_UNREACHABLE_FAILURES: u32 = 3;
 /// its removal notice, or refused one -- so it does not redial a member
 /// every few seconds.
 const UNAUTHORIZED_RETRY: Duration = Duration::from_secs(600);
+/// SYNC-ROBUST: the most outbound attempts this device runs at once,
+/// caller-driven ones included (see the module doc's "Reconnect
+/// discipline"): enough that one unreachable peer never stalls the rest,
+/// few enough that concurrent handshakes cannot starve each other.
+const MAX_CONCURRENT_DIALS: usize = 3;
+/// SYNC-ROBUST: the dial budget's refill, one dial token per this long.
+const DIAL_TOKEN_INTERVAL: Duration = Duration::from_secs(1);
+/// SYNC-ROBUST: the full-jitter ceiling of a pair's first retry; each
+/// further retry doubles it.
+const REDIAL_BACKOFF_BASE: Duration = Duration::from_secs(1);
+/// SYNC-ROBUST: the most a retry's full-jitter ceiling grows to.
+const REDIAL_BACKOFF_CAP: Duration = Duration::from_secs(60);
+/// SYNC-ROBUST: how long a session runs before its end starts its pair's
+/// backoff afresh.
+const HEALTHY_SESSION: Duration = Duration::from_secs(30);
+/// SYNC-ROBUST: the least the side whose dial does not win a pair waits to
+/// redial it after their session dropped. The winning side redials within
+/// [`REDIAL_BACKOFF_BASE`] and a reconcile tick of the drop, so its dial
+/// arrives first.
+const REDIAL_YIELD: Duration = Duration::from_secs(5);
+/// SYNC-ROBUST: the least a pair waits to redial after the peer closed their
+/// session cleanly -- it rotated this side away, stopped, or removed or
+/// blocked it -- one anti-entropy interval, so a rotation is not undone at
+/// once.
+const PEER_DONE_RETRY: Duration = Duration::from_secs(30);
+/// SYNC-ROBUST: the least a pair waits to redial after a protocol violation,
+/// found by either side: the backoff's cap.
+const PROTOCOL_RETRY: Duration = REDIAL_BACKOFF_CAP;
 
 /// Bounds on how many members of a Space this device keeps sessions with,
 /// per room (ADR 0055 plan slice S27, owner decision 24 -- read
@@ -556,25 +622,22 @@ impl PrivateChannelCover {
 
     /// `room_id`'s cover by this device's state: every channel of the room's
     /// registry of known scopes that is private and that `local_account_id`
-    /// reads, folded with `space`, the room's Space state. The owner and
-    /// Admins are read only when there is such a channel.
+    /// reads, by `space`, the room's governance. The owner and Admins are
+    /// read only when there is such a channel.
     fn load(
         app: &HubApp,
         room_id: RoomId,
         local_account_id: AccountId,
-        space: &ScopedSpaceState,
+        space: &GovernanceState,
     ) -> Result<Self, ScopedRoomError> {
-        let space_scope = authoring::space_scope(room_id);
         let mut channels = Vec::new();
         for channel_id in super::projection::known_channel_ids(app.store(), room_id)? {
-            let channel_scope = authoring::channel_scope(room_id, channel_id);
-            let state = authoring::fetch_state(app, room_id, &[space_scope, channel_scope])?;
-            if !state.is_private(channel_id)
-                || state.channel_access(local_account_id, channel_id).is_none()
+            if !space.is_private(channel_id)
+                || space.channel_access(local_account_id, channel_id).is_none()
             {
                 continue;
             }
-            let mut readers = state.channel_readers(channel_id);
+            let mut readers = space.channel_readers(channel_id);
             readers.remove(&local_account_id);
             channels.push(readers);
         }
@@ -729,6 +792,10 @@ pub enum ScopedInviteRedemptionError {
     /// attempt.
     #[error("the endpoint answered as a different account than the ticket's issuer")]
     IssuerMismatch,
+    /// Plan slice S40: the local account blocked the account that signed
+    /// this ticket's invite, so nothing was dialed (`super::blocks`).
+    #[error("the invite's issuer is blocked")]
+    IssuerBlocked,
     /// The S11b2 join exchange itself did not complete: see [`super::join`]'s
     /// own "Failure handling" for the exact reasons (an unknown, cancelled,
     /// already-accepted or expired invite reference; a structural protocol
@@ -798,6 +865,11 @@ pub enum ScopedJoinLinkRedemptionError {
     /// `INVITE_ONLY`.
     #[error("the handshake with the link device failed: {0}")]
     HandshakeFailed(#[from] ScopedSessionError),
+    /// Plan slice S40: the link device answered for an account the local
+    /// account blocked; the link was closed right after the handshake
+    /// (`super::blocks`).
+    #[error("the join link's issuer is blocked")]
+    IssuerBlocked,
     /// The S25b2 join-link exchange itself did not complete: see
     /// `join.rs`'s own `run_link_issuer_join`/`run_link_requester_join` for
     /// the exact reasons, including a typed `ScopedJoinError::LinkRefused`
@@ -996,7 +1068,7 @@ impl ScopedRoomSessionRuntime {
     /// Redeems an out-of-band [`ScopedInviteTicket`] this account was
     /// handed (G15), joining the Space it names -- ADR 0055 plan slice S15,
     /// the piece nothing before it wired up: [`reconcile_targets`] only
-    /// ever dials a peer this store already folds as a current member of an
+    /// ever dials a peer this store already holds as a current member of an
     /// already-known room, and neither of this crate's own calls into
     /// [`establish_and_join_scoped_session`] (this file's `run_inbound_accept`,
     /// and the join exchange's own issuer/invitee split in `join.rs`) had a
@@ -1214,10 +1286,123 @@ impl ScopedRoomSessionRuntime {
     }
 }
 
+/// One pair's redial backoff (see the module doc's "Reconnect discipline").
 #[derive(Clone, Copy)]
 struct RetryState {
-    consecutive_retries: u32,
+    /// Retries scheduled since the pair's last healthy session.
+    attempts: u32,
     next_attempt_at: Instant,
+}
+
+/// SYNC-ROBUST (research recommendation 3): this device's budget for the
+/// dials its reconcile passes start: at most [`MAX_CONCURRENT_DIALS`]
+/// attempts in flight, and a token bucket refilling one dial per
+/// [`DIAL_TOKEN_INTERVAL`] up to a burst -- the outbound target, the active
+/// view's size -- so a device that lost its sessions refills its view at
+/// once, and one whose dials keep failing dials about once a second,
+/// however many rooms and members it has.
+#[derive(Debug)]
+pub(super) struct DialBudget {
+    /// The dial credit banked, one [`DIAL_TOKEN_INTERVAL`] per token.
+    credit: Duration,
+    /// The most credit the bucket banks.
+    burst: Duration,
+    refilled_at: Instant,
+}
+
+impl DialBudget {
+    /// A full bucket of `burst` tokens at `now`.
+    pub(super) fn new(burst: usize, now: Instant) -> Self {
+        let tokens = u32::try_from(burst.max(1)).unwrap_or(u32::MAX);
+        let burst = DIAL_TOKEN_INTERVAL.saturating_mul(tokens);
+        Self {
+            credit: burst,
+            burst,
+            refilled_at: now,
+        }
+    }
+
+    /// Whether a dial may start at `now` while `in_flight` attempts run.
+    pub(super) fn allows(&mut self, now: Instant, in_flight: usize) -> bool {
+        let elapsed = now.saturating_duration_since(self.refilled_at);
+        self.credit = self.credit.saturating_add(elapsed).min(self.burst);
+        self.refilled_at = now;
+        in_flight < MAX_CONCURRENT_DIALS && self.credit >= DIAL_TOKEN_INTERVAL
+    }
+
+    /// Takes one dial's token at `now` when [`Self::allows`] one.
+    pub(super) fn take(&mut self, now: Instant, in_flight: usize) -> bool {
+        let allowed = self.allows(now, in_flight);
+        if allowed {
+            self.credit -= DIAL_TOKEN_INTERVAL;
+        }
+        allowed
+    }
+}
+
+/// SYNC-ROBUST: how a session this device did not stop itself ended, which
+/// sets its pair's backoff floor (see the module doc's "Reconnect
+/// discipline").
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum SessionEnd {
+    /// The peer closed it cleanly (`DONE`): it rotated this side away,
+    /// stopped, or removed or blocked it.
+    PeerDone,
+    /// The peer refused it `BUSY`, asking for this long before a redial.
+    Busy(Duration),
+    /// The peer closed it `UNAUTHORIZED`.
+    Unauthorized,
+    /// A protocol violation, found by either side.
+    Protocol,
+    /// The link, the stream or the session task failed: the transport, a
+    /// peer the writer took for dead, or this device.
+    Transport,
+}
+
+impl SessionEnd {
+    fn of(result: &Result<(), sync::ScopedSyncError>) -> Self {
+        let Err(error) = result else {
+            return Self::PeerDone;
+        };
+        if let Some(retry_after) = error.busy_retry_after() {
+            return Self::Busy(retry_after);
+        }
+        if error.closed_unauthorized() {
+            return Self::Unauthorized;
+        }
+        match error {
+            sync::ScopedSyncError::ClosedByPeer { .. }
+            | sync::ScopedSyncError::Protocol(_)
+            | sync::ScopedSyncError::Canonical(_) => Self::Protocol,
+            _ => Self::Transport,
+        }
+    }
+
+    /// The least the pair waits before its next dial. A sibling's refusal
+    /// is its state lagging the account's own, which the next session with
+    /// it may already mend.
+    fn floor(self, sibling: bool) -> Option<Duration> {
+        match self {
+            Self::PeerDone => Some(PEER_DONE_RETRY),
+            Self::Busy(retry_after) => Some(retry_after),
+            Self::Unauthorized if sibling => None,
+            Self::Unauthorized => Some(UNAUTHORIZED_RETRY),
+            Self::Protocol => Some(PROTOCOL_RETRY),
+            Self::Transport => None,
+        }
+    }
+
+    /// Test-only: the G2 counter this end counts toward.
+    #[cfg(test)]
+    fn event(self) -> super::metrics::SessionEvent {
+        match self {
+            Self::PeerDone => super::metrics::SessionEvent::EndedByPeer,
+            Self::Busy(_) => super::metrics::SessionEvent::EndedBusy,
+            Self::Unauthorized => super::metrics::SessionEvent::EndedUnauthorized,
+            Self::Protocol => super::metrics::SessionEvent::EndedProtocol,
+            Self::Transport => super::metrics::SessionEvent::EndedTransport,
+        }
+    }
 }
 
 /// Who one session or dial of a room is with (ADR 0055 plan slice S37d): an
@@ -1595,6 +1780,9 @@ async fn run(
     let mut ensure_session_replies: HashMap<tokio::task::Id, Vec<oneshot::Sender<bool>>> =
         HashMap::new();
     let mut retries: BTreeMap<SessionKey, RetryState> = BTreeMap::new();
+    // SYNC-ROBUST: the reconcile passes' dial budget (see the module doc's
+    // "Reconnect discipline").
+    let mut dial_budget = DialBudget::new(fanout.outbound_target_per_room, Instant::now());
     let mut outbound_attempts: JoinSet<OutboundAttemptOutcome> = JoinSet::new();
     let mut inbound_accepts: JoinSet<Option<InboundEstablished>> = JoinSet::new();
     // ADR 0055 plan slice S23c2a: forwarded `RequestAttachmentPermit`
@@ -1611,6 +1799,10 @@ async fn run(
     // or dials a session in, started by the reconcile pass below before the
     // room's first session admits anything (see `super::sweep`).
     let mut sweeps = ScopedSweeps::new(cancel.clone());
+    // ADR 0055 plan slice S46f: one decrypt worker per room the sweeps
+    // watch, deriving reactions and attachment references in the background
+    // with this runtime's device (see `super::derived`).
+    let mut decrypt_workers = ScopedDecryptWorkers::new(cancel.clone());
     // ADR 0055 plan slice S34f: the introductions this account's use cases
     // queue, taken by every reconcile pass while this loop runs.
     let introductions = app.scoped_room_runtime.introductions();
@@ -1675,9 +1867,20 @@ async fn run(
                 .clone();
             let local_changed =
                 note_local_authority_change(&app, local_account_id, &mut local_stamp);
-            reap_finished_sessions(local_account_id, &mut sessions, &mut retries, &mut recent)
-                .await;
+            reap_finished_sessions(
+                local_account_id,
+                device.device_id(),
+                &mut sessions,
+                &mut retries,
+                &mut recent,
+            )
+            .await;
             stop_removed_member_sessions(&app, local_account_id, &mut sessions).await;
+            // Plan slice S40: no device of a blocked account keeps a
+            // session, and none is dialed below.
+            let blocked = blocks::blocked_accounts(&app);
+            stop_blocked_member_sessions(local_account_id, &blocked, &mut sessions, &mut recent)
+                .await;
             stop_hidden_space_sessions(
                 &app,
                 local_account_id,
@@ -1707,12 +1910,15 @@ async fn run(
             .await;
             let mut in_flight_keys: BTreeSet<SessionKey> = in_flight.values().copied().collect();
             // ADR 0055 plan slice M11h: a rotation's dial goes first, and
-            // the rest of this pass counts it as in flight.
-            let mut targets = if rotation_due {
+            // the rest of this pass counts it as in flight. SYNC-ROBUST: a
+            // rotation waits for a dial token before it closes anything.
+            let rotating = rotation_due && dial_budget.allows(Instant::now(), in_flight.len());
+            let mut targets = if rotating {
                 rotation_due = false;
                 rotate_sessions(
                     &app,
                     local_account_id,
+                    &blocked,
                     &mut sessions,
                     &mut recent,
                     &in_flight_keys,
@@ -1731,10 +1937,12 @@ async fn run(
             let introduced = introduction_dials(
                 introductions.take(local_account_id),
                 local_account_id,
+                &blocked,
                 &session_keys,
                 &in_flight_keys,
             );
             in_flight_keys.extend(introduced.iter().copied());
+            let introduced_keys: BTreeSet<SessionKey> = introduced.iter().copied().collect();
             targets.extend(introduced);
             let outbound_session_keys: BTreeSet<SessionKey> = sessions
                 .iter()
@@ -1745,6 +1953,7 @@ async fn run(
                 &app,
                 local_account_id,
                 (device.device_id(), device.generation()),
+                &blocked,
                 current_directory.as_deref(),
                 &session_keys,
                 &outbound_session_keys,
@@ -1763,7 +1972,18 @@ async fn run(
                 .lock()
                 .unwrap_or_else(PoisonError::into_inner)
                 .take_dial_slots(targets, fanout.inbound_limit_per_room);
+            // SYNC-ROBUST: each dial takes a token of the node's dial
+            // budget; what it has no token for waits for a later pass. An
+            // introduction, asked for once, skips it as a targeted dial does.
             for key in targets {
+                let budgeted = !introduced_keys.contains(&key);
+                if budgeted && !dial_budget.take(Instant::now(), in_flight.len()) {
+                    #[cfg(test)]
+                    super::metrics::record_session_event(
+                        super::metrics::SessionEvent::DialDeferred,
+                    );
+                    continue;
+                }
                 let abort_handle = outbound_attempts.spawn(ordinary_attempt_outcome(
                     Arc::clone(&app),
                     Arc::clone(&dialer),
@@ -1773,16 +1993,22 @@ async fn run(
                     plan.hints.get(&key).copied(),
                 ));
                 in_flight.insert(abort_handle.id(), key);
+                #[cfg(test)]
+                super::metrics::record_session_event(super::metrics::SessionEvent::Dialed);
             }
             refresh_session_slots(&sessions, &in_flight, &session_slots);
             // ADR 0055 plan slice S37c: nothing is swept in a hidden Space.
             sweeps.unwatch(plan.hidden.iter().copied());
+            decrypt_workers.unwatch(plan.hidden.iter().copied());
             let rooms = sessions
                 .keys()
                 .map(|slot| slot.0)
                 .chain(in_flight.values().map(|key| key.0));
-            let watched = rooms.filter(|room_id| !plan.hidden.contains(room_id));
-            sweeps.watch(&app, &device, watched);
+            let watched: Vec<RoomId> = rooms
+                .filter(|room_id| !plan.hidden.contains(room_id))
+                .collect();
+            sweeps.watch(&app, &device, watched.iter().copied());
+            decrypt_workers.watch(&app, &device, watched);
             bootstrapping = plan.bootstrapping;
             bootstrap_failures.retain(|room_id, _| bootstrapping.contains(room_id));
             report_bootstraps(
@@ -1803,6 +2029,11 @@ async fn run(
                 match maybe_command {
                     Some(RuntimeCommand::RedeemInvite { ticket, reply }) => {
                         let issuer = invite_issuer_account_id(&ticket);
+                        // Plan slice S40: a blocked issuer is never dialed.
+                        if blocks::is_blocked(&app, issuer) {
+                            let _ = reply.send(Err(ScopedInviteRedemptionError::IssuerBlocked));
+                            continue;
+                        }
                         let key = (ticket.room_id, SessionPeer::Member(issuer));
                         let abort_handle = outbound_attempts.spawn(redemption_attempt_outcome(
                             Arc::clone(&app),
@@ -1813,6 +2044,10 @@ async fn run(
                         in_flight.insert(abort_handle.id(), key);
                         redemption_replies.insert(abort_handle.id(), reply);
                         refresh_session_slots(&sessions, &in_flight, &session_slots);
+                        #[cfg(test)]
+                        super::metrics::record_session_event(
+                            super::metrics::SessionEvent::Dialed,
+                        );
                     }
                     Some(RuntimeCommand::RedeemJoinLink {
                         join_link,
@@ -1874,7 +2109,8 @@ async fn run(
                     // exact same `in_flight`/`outbound_attempts` bookkeeping
                     // an ordinary attempt does, so its completion is handled
                     // by the exact same arm below. The local account itself
-                    // is no member to fetch from.
+                    // is no member to fetch from, and a blocked account's
+                    // devices are dialed for nothing (plan slice S40).
                     Some(RuntimeCommand::EnsureSession {
                         room_id,
                         peer_account_id,
@@ -1886,7 +2122,9 @@ async fn run(
                             .iter()
                             .find(|(_, in_flight_key)| **in_flight_key == key)
                             .map(|(task_id, _)| *task_id);
-                        if peer_account_id == local_account_id {
+                        if peer_account_id == local_account_id
+                            || blocks::is_blocked(&app, peer_account_id)
+                        {
                             let _ = reply.send(false);
                         } else if already_live {
                             let _ = reply.send(true);
@@ -1904,6 +2142,10 @@ async fn run(
                             in_flight.insert(abort_handle.id(), key);
                             ensure_session_replies.insert(abort_handle.id(), vec![reply]);
                             refresh_session_slots(&sessions, &in_flight, &session_slots);
+                            #[cfg(test)]
+                            super::metrics::record_session_event(
+                                super::metrics::SessionEvent::Dialed,
+                            );
                         }
                     }
                     // Test-only (ADR 0055 plan slice S27): see
@@ -2002,9 +2244,6 @@ async fn run(
                                             true,
                                         )
                                         .await;
-                                        if !peer.is_sibling() {
-                                            retries.remove(&key);
-                                        }
                                         ScopedJoinLinkRedemption::Joined(room_id)
                                     }
                                     None => ScopedJoinLinkRedemption::RequestPending(room_id),
@@ -2065,13 +2304,14 @@ async fn run(
                                         true,
                                     )
                                     .await;
-                                    if !key.1.is_sibling() {
-                                        retries.remove(&key);
-                                    }
                                     bootstrap_failures.remove(&room_id);
                                 }
                             }
                             Some(OutboundAttemptOutcome::Ordinary(None)) => {
+                                #[cfg(test)]
+                                super::metrics::record_session_event(
+                                    super::metrics::SessionEvent::DialFailed,
+                                );
                                 schedule_retry(&mut retries, key, Instant::now(), None);
                                 if bootstrapping.contains(&key.0) {
                                     *bootstrap_failures.entry(key.0).or_insert(0) += 1;
@@ -2095,7 +2335,6 @@ async fn run(
                                     true,
                                 )
                                 .await;
-                                retries.remove(&installed);
                                 if let Some(redemption_reply) = redemption_reply {
                                     let _ = redemption_reply.send(Ok(key.0));
                                 }
@@ -2152,9 +2391,6 @@ async fn run(
                     let peer =
                         SessionPeer::of(peer_account_id, handle.peer_device_id(), local_account_id);
                     let key = (room_id, peer);
-                    if !peer.is_sibling() {
-                        retries.remove(&key);
-                    }
                     install_session(
                         &mut sessions,
                         &mut recent,
@@ -2188,19 +2424,22 @@ async fn run(
             // sibling among what may have -- so the directory is due on the
             // next pass. A burst takes one pass; a lagging receiver cannot
             // tell what it missed, so it marks the directory due too; a
-            // closed one only disables this arm.
+            // closed one only disables this arm. Plan slice S40: the same
+            // change may be a block, whose sessions end here and now.
             received = invalidations.recv(), if !invalidations_closed => {
+                let mut blocks_changed = false;
                 let mut received = Some(received);
                 while let Some(next) = received.take() {
                     match next {
                         Ok(event) => {
-                            let relevant = event.account_id == local_account_id
-                                && event.scopes.as_slice().iter().any(|scope| {
-                                    matches!(scope, StateInvalidationScope::AccountProjection)
-                                });
+                            let relevant = blocks::changes_blocks(&event, local_account_id);
                             directory_due |= relevant;
+                            blocks_changed |= relevant;
                         }
-                        Err(RecvError::Lagged(_)) => directory_due = true,
+                        Err(RecvError::Lagged(_)) => {
+                            directory_due = true;
+                            blocks_changed = true;
+                        }
                         Err(RecvError::Closed) => {
                             invalidations_closed = true;
                             break;
@@ -2212,6 +2451,17 @@ async fn run(
                         Err(TryRecvError::Lagged(skipped)) => Some(Err(RecvError::Lagged(skipped))),
                         Err(TryRecvError::Closed) => Some(Err(RecvError::Closed)),
                     };
+                }
+                if blocks_changed {
+                    let blocked = blocks::blocked_accounts(&app);
+                    stop_blocked_member_sessions(
+                        local_account_id,
+                        &blocked,
+                        &mut sessions,
+                        &mut recent,
+                    )
+                    .await;
+                    refresh_session_slots(&sessions, &in_flight, &session_slots);
                 }
             }
             // ADR 0055 plan slice S37d: an account's authority changed; the
@@ -2265,6 +2515,7 @@ async fn run(
     inbound_accepts.shutdown().await;
     permit_request_tasks.shutdown().await;
     sweeps.shutdown().await;
+    decrypt_workers.shutdown().await;
     let _ = accept_loop_task.await;
     // Plan slice S44e: every session ended; each Space's presence and
     // typing task ends with its books until the next start.
@@ -2390,6 +2641,8 @@ async fn stop_hidden_space_sessions(
                 "scoped session runtime: the account's directory hides the Space; ending its \
                  session"
             );
+            #[cfg(test)]
+            super::metrics::record_session_event(super::metrics::SessionEvent::StoppedPolicy);
             let _ = entry.handle.stop().await;
         }
     }
@@ -2405,7 +2658,7 @@ fn space_hidden_here(
     room_id: RoomId,
     directory: &SpaceDirectoryReduction,
 ) -> bool {
-    authoring::fetch_state(app, room_id, &[authoring::space_scope(room_id)])
+    governance::state(app, room_id)
         .is_ok_and(|state| space_directory::space_hidden(directory, &state, local_account_id))
 }
 
@@ -2457,6 +2710,8 @@ async fn stop_inactive_device_sessions(
                 peer = ?key.1,
                 "scoped session runtime: the peer's device is no longer active; ending its session"
             );
+            #[cfg(test)]
+            super::metrics::record_session_event(super::metrics::SessionEvent::StoppedPolicy);
             let _ = entry.handle.stop().await;
         }
     }
@@ -2487,7 +2742,7 @@ async fn stop_unproductive_sibling_sessions(
             continue;
         }
         let room_id = key.0;
-        let state = authoring::fetch_state(app, room_id, &[authoring::space_scope(room_id)]).ok();
+        let state = governance::state(app, room_id).ok();
         if space_directory::space_needs_sync(directory, room_id, state.as_deref()) {
             unproductive.push(*key);
         }
@@ -2501,6 +2756,8 @@ async fn stop_unproductive_sibling_sessions(
                 "scoped session runtime: a session with a sibling brought nothing the Space \
                  needs; ending it"
             );
+            #[cfg(test)]
+            super::metrics::record_session_event(super::metrics::SessionEvent::StoppedPolicy);
             let _ = entry.handle.stop().await;
             schedule_retry(retries, slot_key(&key), now, None);
         }
@@ -2557,9 +2814,10 @@ fn report_bootstraps(
 /// Installs `handle` as the session for `key`, resolving a same-tick
 /// conflict with an already-active session of the *other* direction (both
 /// ends of a pair dialed each other at roughly the same moment; see the
-/// module doc's "Same-pair double dial") by keeping whichever direction the
-/// *smaller* of the two ids initiated -- account ids for a member, device
-/// ids for a sibling, whose account is the local account on both ends:
+/// module doc's "Reconnect discipline") by keeping whichever direction the
+/// *smaller* of the two ids initiated ([`dials_first`]) -- account ids for a
+/// member, device ids for a sibling, whose account is the local account on
+/// both ends:
 /// this side's own outbound dial was initiated by this side, the inbound
 /// one by the peer, so the two ends always compare the very same two ids --
 /// just from each side's own "local vs peer" view -- and always agree on
@@ -2594,11 +2852,7 @@ async fn install_session(
         && !existing.handle.is_finished()
         && existing.outbound != outbound
     {
-        let smaller_id_is_outbound = match key.1 {
-            SessionPeer::Sibling(peer_device_id) => local_device_id < peer_device_id,
-            SessionPeer::Member(peer_account_id) => local_account_id < peer_account_id,
-        };
-        let keep_new = outbound == smaller_id_is_outbound;
+        let keep_new = outbound == dials_first(local_account_id, local_device_id, key.1);
         tracing::debug!(
             account = ?local_account_id,
             room = ?key.0,
@@ -2608,6 +2862,8 @@ async fn install_session(
             keep_new,
             "scoped session runtime: resolving a same-pair double dial"
         );
+        #[cfg(test)]
+        super::metrics::record_session_event(super::metrics::SessionEvent::StoppedDoubleDial);
         if !keep_new {
             let _ = handle.stop().await;
             return;
@@ -2629,6 +2885,17 @@ async fn install_session(
     // own doc), and every one of those should count equally. The caller
     // refreshes the inbound cap's own count ([`refresh_session_slots`]).
     recent.insert(key, Instant::now());
+}
+
+/// Whether this device's dial wins its pair with `peer` (see the module doc's
+/// "Reconnect discipline"): the lower id's -- account ids for a member,
+/// device ids for a sibling, whose account is the local account on both
+/// ends -- so both ends of a pair always agree on it.
+fn dials_first(local_account_id: AccountId, local_device_id: DeviceId, peer: SessionPeer) -> bool {
+    match peer {
+        SessionPeer::Sibling(peer_device_id) => local_device_id < peer_device_id,
+        SessionPeer::Member(peer_account_id) => local_account_id < peer_account_id,
+    }
 }
 
 /// Recomputes [`RoomSessionSlots::tracked`] from `sessions` -- live entries
@@ -2669,19 +2936,17 @@ fn refresh_session_slots(
 /// Awaiting `stop()` here never actually waits on live work: the handle
 /// already finished on its own, so this only drains its already-computed
 /// result (see [`super::ScopedSyncHandle::stop`]'s own doc for why
-/// cancelling an already-finished task is a harmless no-op). A session the
-/// peer ended with a `BUSY` close (ADR 0055 plan slice S27c; see the module
-/// doc's "Backoff and the establishment deadline") holds its pair's next
-/// attempt back for at least the close's own `retry_after_ms`, and one it
-/// ended `UNAUTHORIZED` -- a removed account's device served its removal
-/// notice, plan slice S37f -- for [`UNAUTHORIZED_RETRY`]; either leaves
-/// `recent`: a refusal is not a session this device completed. A sibling
-/// session that ran [`SIBLING_SYNC_GRACE`] or longer starts its retry clock
-/// afresh; one ended sooner goes on with it, so a pair that keeps ending
-/// right after it connects backs off as a failing dial does (ADR 0055 plan
-/// slice S37d).
+/// cancelling an already-finished task is a harmless no-op). How it ended
+/// ([`SessionEnd`]) sets the retry's floor, and every end but a transport
+/// failure takes the pair out of `recent`: a refusal or a close is not a
+/// session this device completed. A session that ran [`HEALTHY_SESSION`]
+/// starts its pair's backoff afresh; one that ended sooner goes on with it.
+/// After a drop the side whose dial does not win the pair ([`dials_first`])
+/// waits at least [`REDIAL_YIELD`] (see the module doc's "Reconnect
+/// discipline").
 async fn reap_finished_sessions(
     local_account_id: AccountId,
+    local_device_id: DeviceId,
     sessions: &mut BTreeMap<SessionSlot, SessionEntry>,
     retries: &mut BTreeMap<SessionKey, RetryState>,
     recent: &mut BTreeMap<SessionKey, Instant>,
@@ -2695,26 +2960,27 @@ async fn reap_finished_sessions(
         let key = slot_key(&slot);
         if let Some(entry) = sessions.remove(&slot) {
             let result = entry.handle.stop().await;
-            let error = result.as_ref().err();
-            let busy_retry_after = error.and_then(sync::ScopedSyncError::busy_retry_after);
-            let unauthorized = error.is_some_and(sync::ScopedSyncError::closed_unauthorized);
-            // A sibling's refusal is its state lagging the account's own,
-            // which the next session with it may already mend.
-            let unauthorized = unauthorized && !key.1.is_sibling();
-            let floor = busy_retry_after.or(unauthorized.then_some(UNAUTHORIZED_RETRY));
+            let end = SessionEnd::of(&result);
+            #[cfg(test)]
+            super::metrics::record_session_event(end.event());
+            let mut floor = end.floor(key.1.is_sibling());
+            if !dials_first(local_account_id, local_device_id, key.1) {
+                floor = Some(floor.map_or(REDIAL_YIELD, |floor| floor.max(REDIAL_YIELD)));
+            }
             tracing::debug!(
                 account = ?local_account_id,
                 room = ?key.0,
                 peer = ?key.1,
                 outbound = entry.outbound,
                 ?result,
+                ?end,
                 ?floor,
                 "scoped session runtime: session ended; scheduling a retry"
             );
-            if floor.is_some() {
+            if end != SessionEnd::Transport {
                 recent.remove(&key);
             }
-            if key.1.is_sibling() && entry.established.elapsed() >= SIBLING_SYNC_GRACE {
+            if entry.established.elapsed() >= HEALTHY_SESSION {
                 retries.remove(&key);
             }
             schedule_retry(retries, key, Instant::now(), floor);
@@ -2725,7 +2991,7 @@ async fn reap_finished_sessions(
 /// Stops every tracked session whose peer this device's own state says a
 /// kick, ban or leave removed from the session's Space (ADR 0055 plan slice
 /// S31b) -- an account that joined there
-/// (`hub_room::ScopedSpaceState::has_joined`) and is no current member -- so a
+/// (`hub_room::GovernanceState::has_joined`) and is no current member -- so a
 /// denied member stops receiving anything within one [`RECONCILE_TICK`] of
 /// this device admitting its denial; [`reconcile_targets`] never dials it
 /// again. The stop is the session's own clean `DONE` close, and the pair
@@ -2764,20 +3030,56 @@ async fn stop_removed_member_sessions(
                 peer = ?key.1,
                 "scoped session runtime: the peer is no longer a member; ending its session"
             );
+            #[cfg(test)]
+            super::metrics::record_session_event(super::metrics::SessionEvent::StoppedPolicy);
             let _ = entry.handle.stop().await;
         }
     }
 }
 
+/// Plan slice S40: stops every tracked session with a device of an account
+/// of `blocked`, the local account's blocks (`super::blocks`) -- a clean
+/// `DONE` close, with no retry, and the pair leaves `recent`: no pass dials
+/// it while the block stands, and its device's own dials are refused.
+async fn stop_blocked_member_sessions(
+    local_account_id: AccountId,
+    blocked: &BTreeSet<AccountId>,
+    sessions: &mut BTreeMap<SessionSlot, SessionEntry>,
+    recent: &mut BTreeMap<SessionKey, Instant>,
+) {
+    if blocked.is_empty() {
+        return;
+    }
+    let ended: Vec<SessionSlot> = sessions
+        .keys()
+        .filter(|slot| slot.1.member().is_some_and(|peer| blocked.contains(&peer)))
+        .copied()
+        .collect();
+    for slot in ended {
+        if let Some(entry) = sessions.remove(&slot) {
+            tracing::debug!(
+                account = ?local_account_id,
+                room = ?slot.0,
+                peer = ?slot.1,
+                "scoped session runtime: the local account blocked the peer; ending its session"
+            );
+            #[cfg(test)]
+            super::metrics::record_session_event(super::metrics::SessionEvent::StoppedPolicy);
+            let _ = entry.handle.stop().await;
+        }
+        recent.remove(&slot_key(&slot));
+    }
+}
+
 /// Every member session in `room_id` whose peer joined that Space and is no
 /// current member of it, per this device's own state: see
-/// [`stop_removed_member_sessions`], read off one cached fold.
+/// [`stop_removed_member_sessions`], read off the room's governance.
 fn removed_member_sessions(
     app: &Arc<HubApp>,
     room_id: RoomId,
     sessions: &BTreeMap<SessionSlot, SessionEntry>,
 ) -> Result<Vec<SessionSlot>, ScopedRoomError> {
-    let state = authoring::fetch_state(app, room_id, &[authoring::space_scope(room_id)])?;
+    let state = governance::state(app, room_id)?;
     Ok(sessions
         .keys()
         .filter(|slot| slot.0 == room_id)
@@ -2834,11 +3136,15 @@ fn removed_member_sessions(
 /// needs sync, held here or not, is dialed at the members its directory
 /// record hints at, their endpoints into the plan's hints, once every
 /// sibling was tried and nothing in it is live.
+///
+/// Plan slice S40: no account of `blocked`, the local account's blocks, is
+/// ever a candidate or a hinted dial.
 #[allow(clippy::too_many_arguments)]
 fn reconcile_targets(
     app: &Arc<HubApp>,
     local_account_id: AccountId,
     local_device: (DeviceId, u32),
+    blocked: &BTreeSet<AccountId>,
     directory: Option<&SpaceDirectoryReduction>,
     sessions: &BTreeSet<SessionKey>,
     outbound_sessions: &BTreeSet<SessionKey>,
@@ -2872,8 +3178,7 @@ fn reconcile_targets(
     let mut known = BTreeSet::new();
     for room_id in room_ids {
         known.insert(room_id);
-        let space_scope = authoring::space_scope(room_id);
-        let state = match authoring::fetch_state(app, room_id, &[space_scope]) {
+        let state = match governance::state(app, room_id) {
             Ok(state) => state,
             Err(error) => {
                 tracing::warn!(
@@ -2913,6 +3218,7 @@ fn reconcile_targets(
                 room_id,
                 directory,
                 local_account_id,
+                blocked,
                 sessions,
                 in_flight,
                 &idle,
@@ -2924,9 +3230,10 @@ fn reconcile_targets(
         }
         let mut candidates = Vec::new();
         // Current members only (ADR 0055 plan slice S31b): an account a
-        // kick, ban or leave removed is never dialed again.
+        // kick, ban or leave removed is never dialed again, and neither is
+        // a blocked one (plan slice S40).
         for (peer_account_id, _) in state.members() {
-            if peer_account_id == local_account_id {
+            if peer_account_id == local_account_id || blocked.contains(&peer_account_id) {
                 continue;
             }
             let key = (room_id, SessionPeer::Member(peer_account_id));
@@ -3012,6 +3319,7 @@ fn reconcile_targets(
             room_id,
             directory,
             local_account_id,
+            blocked,
             sessions,
             in_flight,
             &idle,
@@ -3080,12 +3388,14 @@ fn sibling_dial(
 /// bootstrapping in `plan`, and dials the members its directory records
 /// hint at, at the endpoints they name, once no sibling is left to try --
 /// each waits out a retry, or the account has none -- and no session of the
-/// Space is live or being dialed.
+/// Space is live or being dialed. A hinted member of `blocked` is never
+/// dialed (plan slice S40).
 #[allow(clippy::too_many_arguments)]
 fn bootstrap_hint_dials(
     room_id: RoomId,
     directory: Option<&SpaceDirectoryReduction>,
     local_account_id: AccountId,
+    blocked: &BTreeSet<AccountId>,
     sessions: &BTreeSet<SessionKey>,
     in_flight: &BTreeSet<SessionKey>,
     idle: &impl Fn(&SessionKey) -> bool,
@@ -3113,7 +3423,11 @@ fn bootstrap_hint_dials(
     {
         for (account_id, endpoint_id) in entry.bootstrap.as_slice() {
             let key = (room_id, SessionPeer::Member(*account_id));
-            if *account_id == local_account_id || !idle(&key) || plan.targets.contains(&key) {
+            if *account_id == local_account_id
+                || blocked.contains(account_id)
+                || !idle(&key)
+                || plan.targets.contains(&key)
+            {
                 continue;
             }
             plan.hints.insert(key, *endpoint_id);
@@ -3124,14 +3438,16 @@ fn bootstrap_hint_dials(
 
 /// ADR 0055 plan slice S34f: the dials `introductions` asks for, in order
 /// (see [`ScopedIntroductions`]): of each introduction's accounts, the first
-/// [`MAX_INTRODUCTIONS_PER_OPERATION`] that are not the local account and
-/// that this device holds no session with (`sessions`) and is not dialing
-/// already (`in_flight`, or an earlier introduction of this pass). A room's
-/// session cap applies to them afterwards, as to every dial of the pass;
-/// retry cooldowns and the outbound target do not.
+/// [`MAX_INTRODUCTIONS_PER_OPERATION`] that are neither the local account
+/// nor of `blocked` (plan slice S40) and that this device holds no session
+/// with (`sessions`) and is not dialing already (`in_flight`, or an earlier
+/// introduction of this pass). A room's session cap applies to them
+/// afterwards, as to every dial of the pass; retry cooldowns and the
+/// outbound target do not.
 fn introduction_dials(
     introductions: Vec<Introduction>,
     local_account_id: AccountId,
+    blocked: &BTreeSet<AccountId>,
     sessions: &BTreeSet<SessionKey>,
     in_flight: &BTreeSet<SessionKey>,
 ) -> Vec<SessionKey> {
@@ -3144,6 +3460,7 @@ fn introduction_dials(
             }
             let key = (room_id, SessionPeer::Member(peer_account_id));
             if peer_account_id == local_account_id
+                || blocked.contains(&peer_account_id)
                 || sessions.contains(&key)
                 || in_flight.contains(&key)
                 || dials.contains(&key)
@@ -3172,11 +3489,15 @@ fn introduction_dials(
 /// random graph, and a split heals within a few rotations. `run` calls this
 /// once every [`rotation_delay`], before the pass's other dials, which count
 /// the returned ones as in flight. Sessions with siblings are no member
-/// sessions (ADR 0055 plan slice S37d): never rotated, never counted.
+/// sessions (ADR 0055 plan slice S37d): never rotated, never counted. No
+/// account of `blocked` is drawn (plan slice S40). SYNC-ROBUST: a room this
+/// device lags on (`super::gossip::ScopedGossipRoom::is_leaf`) rotates
+/// nothing, and `run` rotates only with a dial token in hand.
 #[allow(clippy::too_many_arguments)]
 async fn rotate_sessions(
     app: &Arc<HubApp>,
     local_account_id: AccountId,
+    blocked: &BTreeSet<AccountId>,
     sessions: &mut BTreeMap<SessionSlot, SessionEntry>,
     recent: &mut BTreeMap<SessionKey, Instant>,
     in_flight: &BTreeSet<SessionKey>,
@@ -3211,8 +3532,16 @@ async fn rotate_sessions(
         if !rotation_allowed(peers_of(&room_sessions), outbound_held, outbound_target) {
             continue;
         }
-        let space_scope = authoring::space_scope(room_id);
-        let state = match authoring::fetch_state(app, room_id, &[space_scope]) {
+        // SYNC-ROBUST: overload changes rates, never topology -- a device
+        // lagging on the room's admissions rotates nothing there.
+        let lagging = app
+            .scoped_room_runtime
+            .gossip_room(app, room_id)
+            .is_ok_and(|room| room.is_leaf());
+        if lagging {
+            continue;
+        }
+        let state = match governance::state(app, room_id) {
             Ok(state) => state,
             Err(error) => {
                 tracing::warn!(
@@ -3233,6 +3562,7 @@ async fn rotate_sessions(
             .filter(|peer_account_id| {
                 let key = (room_id, SessionPeer::Member(*peer_account_id));
                 *peer_account_id != local_account_id
+                    && !blocked.contains(peer_account_id)
                     && live_session(&*sessions, key).is_none()
                     && !in_flight.contains(&key)
                     && !retries
@@ -3277,6 +3607,8 @@ async fn rotate_sessions(
                     "scoped session runtime: rotating the oldest outbound session to a random \
                      member"
                 );
+                #[cfg(test)]
+                super::metrics::record_session_event(super::metrics::SessionEvent::StoppedRotation);
                 let _ = entry.handle.stop().await;
             }
         }
@@ -3373,45 +3705,48 @@ fn shuffle_randomly<T>(items: &mut [T]) {
     }
 }
 
-/// Records `key`'s next attempt time via [`RoomRecoveryRetrySchedule`],
-/// drawing jitter from OS entropy (production's own convention for this
-/// schedule -- see that type's doc comment -- rather than a deterministic
-/// test seed: every test here asserts a *bound* on the resulting delay,
-/// never an exact value). `floor` -- the `retry_after_ms` of the `BUSY`
-/// close that ended the pair's last session (ADR 0055 plan slice S27c), or
-/// [`UNAUTHORIZED_RETRY`] after an `UNAUTHORIZED` one (plan slice S37f) --
-/// is a floor on the delay: the next attempt waits for whichever of it and
-/// the schedule's own delay is longer.
+/// Records `key`'s next attempt time (see the module doc's "Reconnect
+/// discipline"): full jitter over a ceiling of [`REDIAL_BACKOFF_BASE`]
+/// doubled for every retry the pair already took, at most
+/// [`REDIAL_BACKOFF_CAP`], drawn from OS entropy -- every test here asserts
+/// a bound on the delay, never an exact value. `floor` -- what the pair's
+/// last session's end asks for ([`SessionEnd::floor`]), or [`REDIAL_YIELD`]
+/// -- is a floor on the delay: the next attempt waits for whichever of it
+/// and the drawn delay is longer.
 fn schedule_retry(
     retries: &mut BTreeMap<SessionKey, RetryState>,
     key: SessionKey,
     now: Instant,
     floor: Option<Duration>,
 ) {
-    let schedule = RoomRecoveryRetrySchedule;
-    let consecutive_retries = retries
-        .get(&key)
-        .map_or(0, |retry| retry.consecutive_retries);
-    let mut jitter = |max_ms: u64| -> u64 {
-        if max_ms == 0 {
-            return 0;
-        }
-        let mut entropy = OsEntropy;
-        let mut bytes = [0_u8; 8];
-        if entropy.fill(&mut bytes).is_err() {
-            return 0;
-        }
-        u64::from_le_bytes(bytes) % (max_ms + 1)
-    };
-    let (delay, next_consecutive_retries) = schedule.next_delay(consecutive_retries, &mut jitter);
+    let attempts = retries.get(&key).map_or(0, |retry| retry.attempts);
+    let doubling = 1_u32.checked_shl(attempts).unwrap_or(u32::MAX);
+    let ceiling = REDIAL_BACKOFF_BASE
+        .saturating_mul(doubling)
+        .min(REDIAL_BACKOFF_CAP);
+    let delay = full_jitter(ceiling);
     let delay = floor.map_or(delay, |floor| delay.max(floor));
     retries.insert(
         key,
         RetryState {
-            consecutive_retries: next_consecutive_retries,
+            attempts: attempts.saturating_add(1),
             next_attempt_at: now + delay,
         },
     );
+}
+
+/// A uniformly random delay from zero to `ceiling`, drawn from OS entropy:
+/// full jitter, so pairs that dropped together do not redial in lockstep.
+/// `ceiling` itself should drawing fail (practically unreachable -- see
+/// [`OsEntropy`]'s own doc), the conservative way to fall back.
+fn full_jitter(ceiling: Duration) -> Duration {
+    let ceiling_ms = u64::try_from(ceiling.as_millis()).unwrap_or(u64::MAX);
+    let mut entropy = OsEntropy;
+    let mut bytes = [0_u8; 8];
+    if entropy.fill(&mut bytes).is_err() {
+        return ceiling;
+    }
+    Duration::from_millis(u64::from_le_bytes(bytes) % ceiling_ms.saturating_add(1))
 }
 
 /// One outbound attempt: resolve the peer's endpoints, dial and handshake
@@ -3752,6 +4087,11 @@ async fn redeem_join_link_over_dial(
     let room_id = join_link.room_id();
     let session = scoped_session_initiate(app, Arc::clone(&link), room_id, &device, now_ms).await?;
     let peer_account_id = session.peer_account_id;
+    // Plan slice S40: no join exchange with a device of a blocked account.
+    if blocks::is_blocked(app, peer_account_id) {
+        link.close(u32::from(RoomScopedCloseCode::UNAUTHORIZED.code()), b"");
+        return Err(ScopedJoinLinkRedemptionError::IssuerBlocked);
+    }
     let outcome = establish_and_redeem_join_link(
         Arc::clone(app),
         link,

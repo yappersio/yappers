@@ -7,14 +7,22 @@
 //! batch's own transaction or into [`Store::commit_room_scoped_index`] alone,
 //! and [`Store::room_scoped_index_get`] / [`Store::room_scoped_index_range`]
 //! read rows back. Values are opaque bytes here: the writer owns their
-//! encoding.
+//! encoding. Slice S46f (schema 72) adds the per-device tables of the decrypt
+//! worker -- its queue, the reaction cache (re-keyed), winners and chips, and
+//! the attachment references -- which the same writer reads and writes, and
+//! slice S46g the per-device list of publications stored without their
+//! channel objects, which admission writes beside them.
 //!
-//! **Governance tables deferred.** Section 3.3's governance tables
-//! (`room_scoped_gov_records`, `_gov_subjects`, `_gov_dependents`,
-//! `_gov_statements`, `_gov_chains`, `_gov_trie`) are out of scope by
-//! orchestrator decision: compaction and authored statements move to after
-//! the MVP, and a later governance slice will define their tables against
-//! whatever shape that redesign settles on.
+//! **Governance tables (schema 73).** Plan slice S46m adds the subject
+//! model's six governance tables (the design's section 3.3, revision 4):
+//! every governance record this device stores ([`GOV_RECORDS`]), its chain
+//! position ([`GOV_POSITIONS`]), each subject's heads ([`GOV_SUBJECTS`]),
+//! who names whom ([`GOV_DEPENDENTS`]), each loss's and channel record's
+//! derived frontier ([`GOV_FRONTIERS`]) and each governance chain's tip
+//! ([`GOV_CHAINS`]). Admission writes them in its own transaction beside the
+//! records; nothing is ever dropped from them in the MVP. Where the design
+//! keys a table by operation or chain alone, the room or topic comes first
+//! here, so a room's records and a topic's chains are each one range.
 //!
 //! Keys are fixed-width, integers big-endian, ids 32 bytes (matching every
 //! existing scoped table's convention, see `room_scoped_admission`'s own key
@@ -30,13 +38,16 @@
 use std::collections::BTreeMap;
 
 use hub_core::ids::{
-    AccountId, ChannelKeyEpochId, DeviceId, RoomId, RoomMessageId, RoomOperationId, RoomScopeId,
+    AccountId, ChainRef, ChannelKeyEpochId, DeviceId, RoomChannelId, RoomId, RoomMessageId,
+    RoomOperationId, RoomScopeId,
 };
 use redb::{ReadableDatabase, TableDefinition};
 
 use crate::{
     Store, StoreError,
-    room_scoped_admission::{RoomScopedAdmissionError, configure_durable_write},
+    room_scoped_admission::{
+        RoomScopedAdmissionError, configure_deferred_write, configure_durable_write,
+    },
 };
 
 /// One lane chain component's length: lane scope(32) ++ device(32) ++
@@ -392,6 +403,303 @@ pub fn refusals_key(
     lane_chain_key(lane_scope, device, generation)
 }
 
+pub(crate) const LATE_UNREAD: TableDefinition<&[u8], &[u8]> =
+    TableDefinition::new("room_scoped_late_unread");
+/// One [`LATE_UNREAD`] key's length: account(32) ++ room(32) ++ channel(32) ++
+/// rev(8).
+pub const LATE_UNREAD_KEY_BYTES: usize = 32 + 32 + 32 + 8;
+/// `account(32) ++ room(32) ++ channel(32) ++ rev(8, big-endian)` (design
+/// section 3.7, M8, ADR 0055 plan slice S46e): a create stored sorting before
+/// this device's local read marker for its channel goes here, at most 100 per
+/// channel with the oldest dropped. `rev` is a per-(account, room, channel)
+/// counter this table's own writer assigns in insertion order -- never
+/// `created_at_ms` or an operation id, which the value already carries.
+/// Written by admission and rebuild when a late create is stored; read by
+/// unread badges and cleared by mark-read.
+pub fn late_unread_key(
+    account: AccountId,
+    room: RoomId,
+    channel: RoomChannelId,
+    rev: u64,
+) -> [u8; LATE_UNREAD_KEY_BYTES] {
+    let mut key = [0_u8; LATE_UNREAD_KEY_BYTES];
+    key[..32].copy_from_slice(account.as_bytes());
+    key[32..64].copy_from_slice(room.as_bytes());
+    key[64..96].copy_from_slice(channel.as_bytes());
+    key[96..].copy_from_slice(&rev.to_be_bytes());
+    key
+}
+/// The first and last possible [`LATE_UNREAD`] keys of one (account, room,
+/// channel), spanning every `rev`.
+pub fn late_unread_range(
+    account: AccountId,
+    room: RoomId,
+    channel: RoomChannelId,
+) -> ([u8; LATE_UNREAD_KEY_BYTES], [u8; LATE_UNREAD_KEY_BYTES]) {
+    (
+        late_unread_key(account, room, channel, 0),
+        late_unread_key(account, room, channel, u64::MAX),
+    )
+}
+
+// ---------------------------------------------------------------------
+// Per-device derived views (ADR 0055 plan slice S46f, design doc sections
+// 3.3 and 3.7): what this device's decrypt worker derived from content it
+// decrypted, never another device's.
+// ---------------------------------------------------------------------
+
+pub(crate) const DECRYPT_QUEUE: TableDefinition<&[u8], &[u8]> =
+    TableDefinition::new("room_scoped_decrypt_queue");
+/// One [`DECRYPT_QUEUE`] key's length: room(32) ++ state(1) ++ epoch(32) ++
+/// op(32).
+pub const DECRYPT_QUEUE_KEY_BYTES: usize = 32 + 1 + 32 + 32;
+/// `room(32) ++ state(1) ++ epoch(32) ++ op(32)`. The state leads the epoch
+/// so the worker seeks the content it can work on without reading what
+/// waits for a key. Written when content becomes shown and by the worker;
+/// read by the worker.
+pub fn decrypt_queue_key(
+    room: RoomId,
+    state: u8,
+    epoch: ChannelKeyEpochId,
+    op: RoomOperationId,
+) -> [u8; DECRYPT_QUEUE_KEY_BYTES] {
+    let mut key = [0_u8; DECRYPT_QUEUE_KEY_BYTES];
+    key[..32].copy_from_slice(room.as_bytes());
+    key[32] = state;
+    key[33..65].copy_from_slice(epoch.as_bytes());
+    key[65..].copy_from_slice(op.as_bytes());
+    key
+}
+
+/// The length of the emoji hash the reaction tables key an emoji by.
+pub const EMOJI_HASH_BYTES: usize = 16;
+
+pub(crate) const REACTION_CACHE: TableDefinition<&[u8], &[u8]> =
+    TableDefinition::new("room_scoped_reaction_cache");
+/// One [`REACTION_CACHE`] key's length: topic(32) ++ target(32) ++
+/// account(32) ++ emoji hash(16) ++ created_at(8) ++ op(32).
+pub const REACTION_CACHE_KEY_BYTES: usize = 32 + 32 + 32 + EMOJI_HASH_BYTES + 8 + 32;
+/// `topic(32) ++ target(32, the create reacted to) ++ account(32) ++ emoji
+/// hash(16) ++ created_at_ms(8, big-endian) ++ op(32)`: one decrypted
+/// reaction. One account's reactions with one emoji to one message ascend
+/// by `(created_at_ms, op)`. Written by the worker; read when a reaction
+/// leaves.
+pub fn reaction_cache_key(
+    topic: RoomScopeId,
+    target: RoomOperationId,
+    account: AccountId,
+    emoji_hash: [u8; EMOJI_HASH_BYTES],
+    created_at_ms: u64,
+    op: RoomOperationId,
+) -> [u8; REACTION_CACHE_KEY_BYTES] {
+    let mut key = [0_u8; REACTION_CACHE_KEY_BYTES];
+    key[..32].copy_from_slice(topic.as_bytes());
+    key[32..64].copy_from_slice(target.as_bytes());
+    key[64..96].copy_from_slice(account.as_bytes());
+    key[96..112].copy_from_slice(&emoji_hash);
+    key[112..120].copy_from_slice(&created_at_ms.to_be_bytes());
+    key[120..].copy_from_slice(op.as_bytes());
+    key
+}
+
+pub(crate) const REACTION_WINNERS: TableDefinition<&[u8], &[u8]> =
+    TableDefinition::new("room_scoped_reaction_winners");
+/// One [`REACTION_WINNERS`] key's length: topic(32) ++ target(32) ++ emoji
+/// hash(16) ++ account(32).
+pub const REACTION_WINNERS_KEY_BYTES: usize = 32 + 32 + EMOJI_HASH_BYTES + 32;
+/// `topic(32) ++ target(32) ++ emoji hash(16) ++ account(32)`: each
+/// (account, emoji) pair's deciding reaction to one message. Written by the
+/// worker; read for chips, reactors and a toggle.
+pub fn reaction_winners_key(
+    topic: RoomScopeId,
+    target: RoomOperationId,
+    emoji_hash: [u8; EMOJI_HASH_BYTES],
+    account: AccountId,
+) -> [u8; REACTION_WINNERS_KEY_BYTES] {
+    let mut key = [0_u8; REACTION_WINNERS_KEY_BYTES];
+    key[..32].copy_from_slice(topic.as_bytes());
+    key[32..64].copy_from_slice(target.as_bytes());
+    key[64..80].copy_from_slice(&emoji_hash);
+    key[80..].copy_from_slice(account.as_bytes());
+    key
+}
+
+pub(crate) const REACTION_CHIPS: TableDefinition<&[u8], &[u8]> =
+    TableDefinition::new("room_scoped_reaction_chips");
+/// One [`REACTION_CHIPS`] key's length: topic(32) ++ target(32) ++ emoji
+/// hash(16).
+pub const REACTION_CHIPS_KEY_BYTES: usize = 32 + 32 + EMOJI_HASH_BYTES;
+/// `topic(32) ++ target(32) ++ emoji hash(16)`: one emoji's chip on one
+/// message. Written by the worker; read for pages.
+pub fn reaction_chips_key(
+    topic: RoomScopeId,
+    target: RoomOperationId,
+    emoji_hash: [u8; EMOJI_HASH_BYTES],
+) -> [u8; REACTION_CHIPS_KEY_BYTES] {
+    let mut key = [0_u8; REACTION_CHIPS_KEY_BYTES];
+    key[..32].copy_from_slice(topic.as_bytes());
+    key[32..64].copy_from_slice(target.as_bytes());
+    key[64..].copy_from_slice(&emoji_hash);
+    key
+}
+
+pub(crate) const ATTACHMENT_REFS: TableDefinition<&[u8], &[u8]> =
+    TableDefinition::new("room_scoped_attachment_refs");
+/// One [`ATTACHMENT_REFS`] key's length: topic(32) ++ origin(32) ++
+/// create(32).
+pub const ATTACHMENT_REFS_KEY_BYTES: usize = 32 + 32 + 32;
+/// `topic(32) ++ origin(32, the attachment origin's operation id) ++
+/// create(32)`: a message whose current revision references an attachment.
+/// Written by the worker; read for attachment liveness.
+pub fn attachment_refs_key(
+    topic: RoomScopeId,
+    origin: RoomOperationId,
+    create: RoomOperationId,
+) -> [u8; ATTACHMENT_REFS_KEY_BYTES] {
+    let mut key = [0_u8; ATTACHMENT_REFS_KEY_BYTES];
+    key[..32].copy_from_slice(topic.as_bytes());
+    key[32..64].copy_from_slice(origin.as_bytes());
+    key[64..].copy_from_slice(create.as_bytes());
+    key
+}
+
+pub(crate) const MESSAGE_PAYLOAD_REFS: TableDefinition<&[u8], &[u8]> =
+    TableDefinition::new("room_scoped_message_payload_refs");
+/// One [`MESSAGE_PAYLOAD_REFS`] key's length: the create's own id.
+pub const MESSAGE_PAYLOAD_REFS_KEY_BYTES: usize = 32;
+/// `create(32)`: the attachment origins its current revision references.
+/// Written by the worker; read when its revision or standing changes.
+pub fn message_payload_refs_key(create: RoomOperationId) -> [u8; MESSAGE_PAYLOAD_REFS_KEY_BYTES] {
+    *create.as_bytes()
+}
+
+// ---------------------------------------------------------------------
+// Objects held without (ADR 0055 plan slice S46g, the design's O3 and its
+// erratum E7): per device, the publications it stores without their
+// channel objects.
+// ---------------------------------------------------------------------
+
+pub(crate) const OBJECTLESS: TableDefinition<&[u8], &[u8]> =
+    TableDefinition::new("room_scoped_objectless");
+/// One [`OBJECTLESS`] key's length: room(32) ++ topic(32) ++ created_at(8)
+/// ++ op(32).
+pub const OBJECTLESS_KEY_BYTES: usize = 32 + 32 + 8 + 32;
+/// `room(32) ++ topic(32) ++ created_at_ms(8, big-endian) ++ op(32)`: a
+/// publication this device stores without its channel object -- one
+/// created before the history it reads began, or whose object never came.
+/// A topic's rows ascend by creation time. Written by the admission that
+/// stores the publication and removed by the one that stores its object;
+/// read when this device's history widens.
+pub fn objectless_key(
+    room: RoomId,
+    topic: RoomScopeId,
+    created_at_ms: u64,
+    op: RoomOperationId,
+) -> [u8; OBJECTLESS_KEY_BYTES] {
+    let mut key = [0_u8; OBJECTLESS_KEY_BYTES];
+    key[..32].copy_from_slice(room.as_bytes());
+    key[32..64].copy_from_slice(topic.as_bytes());
+    key[64..72].copy_from_slice(&created_at_ms.to_be_bytes());
+    key[72..].copy_from_slice(op.as_bytes());
+    key
+}
+
+// ---------------------------------------------------------------------
+// Governance tables (ADR 0055 plan slice S46m, schema 73, the design's
+// section 3.3): a function of the stored governance records.
+// ---------------------------------------------------------------------
+
+pub(crate) const GOV_RECORDS: TableDefinition<&[u8], &[u8]> =
+    TableDefinition::new("room_scoped_gov_records");
+/// One [`GOV_RECORDS`] key's length: room(32) ++ op(32).
+pub const GOV_RECORDS_KEY_BYTES: usize = 32 + 32;
+/// `room(32) ++ op(32)`: one stored governance record, its scope, chain,
+/// position, kind, subjects and standing. Written by the admission or
+/// authored commit that stores it and whenever its standing moves; read
+/// when a room's governance is rebuilt at open.
+pub fn gov_records_key(room: RoomId, op: RoomOperationId) -> [u8; GOV_RECORDS_KEY_BYTES] {
+    let mut key = [0_u8; GOV_RECORDS_KEY_BYTES];
+    key[..32].copy_from_slice(room.as_bytes());
+    key[32..].copy_from_slice(op.as_bytes());
+    key
+}
+
+pub(crate) const GOV_POSITIONS: TableDefinition<&[u8], &[u8]> =
+    TableDefinition::new("room_scoped_gov_positions");
+/// One [`GOV_POSITIONS`] key's length: topic(32) ++ chain(32) ++ seq(8) ++
+/// op(32).
+pub const GOV_POSITIONS_KEY_BYTES: usize = 32 + 32 + 8 + 32;
+/// `topic(32) ++ chain ref(32) ++ seq(8, big-endian) ++ op(32)`: a
+/// governance record's place on its device chain, its value the room
+/// revision and position it was stored at. Read by a topic pull's
+/// Authority part, chain by chain above the tips it names.
+pub fn gov_positions_key(
+    topic: RoomScopeId,
+    chain: ChainRef,
+    seq: u64,
+    op: RoomOperationId,
+) -> [u8; GOV_POSITIONS_KEY_BYTES] {
+    let mut key = [0_u8; GOV_POSITIONS_KEY_BYTES];
+    key[..32].copy_from_slice(topic.as_bytes());
+    key[32..64].copy_from_slice(chain.as_bytes());
+    key[64..72].copy_from_slice(&seq.to_be_bytes());
+    key[72..].copy_from_slice(op.as_bytes());
+    key
+}
+
+pub(crate) const GOV_SUBJECTS: TableDefinition<&[u8], &[u8]> =
+    TableDefinition::new("room_scoped_gov_subjects");
+/// One [`GOV_SUBJECTS`] key's length: topic(32) ++ subject digest(32).
+pub const GOV_SUBJECTS_KEY_BYTES: usize = 32 + 32;
+/// `topic(32) ++ subject digest(32)`: one subject's heads, the digest of
+/// what they merge to and their joined clock. The digest is the writer's
+/// fixed-width name for the subject key.
+pub fn gov_subjects_key(topic: RoomScopeId, subject: [u8; 32]) -> [u8; GOV_SUBJECTS_KEY_BYTES] {
+    let mut key = [0_u8; GOV_SUBJECTS_KEY_BYTES];
+    key[..32].copy_from_slice(topic.as_bytes());
+    key[32..].copy_from_slice(&subject);
+    key
+}
+
+pub(crate) const GOV_DEPENDENTS: TableDefinition<&[u8], &[u8]> =
+    TableDefinition::new("room_scoped_gov_dependents");
+/// One [`GOV_DEPENDENTS`] key's length: named op(32) ++ dependent op(32).
+pub const GOV_DEPENDENTS_KEY_BYTES: usize = 32 + 32;
+/// `named op(32) ++ dependent op(32)`: a stored record naming another, its
+/// value how it names it.
+pub fn gov_dependents_key(
+    named: RoomOperationId,
+    dependent: RoomOperationId,
+) -> [u8; GOV_DEPENDENTS_KEY_BYTES] {
+    let mut key = [0_u8; GOV_DEPENDENTS_KEY_BYTES];
+    key[..32].copy_from_slice(named.as_bytes());
+    key[32..].copy_from_slice(dependent.as_bytes());
+    key
+}
+
+pub(crate) const GOV_FRONTIERS: TableDefinition<&[u8], &[u8]> =
+    TableDefinition::new("room_scoped_gov_frontiers");
+/// One [`GOV_FRONTIERS`] key's length: loss or record op(32) ++ chain(32).
+pub const GOV_FRONTIERS_KEY_BYTES: usize = 32 + 32;
+/// `loss or record op(32) ++ chain ref(32)`: the chain's highest sequence
+/// and maximal operations in the loss's or channel record's derived
+/// frontier.
+pub fn gov_frontiers_key(op: RoomOperationId, chain: ChainRef) -> [u8; GOV_FRONTIERS_KEY_BYTES] {
+    let mut key = [0_u8; GOV_FRONTIERS_KEY_BYTES];
+    key[..32].copy_from_slice(op.as_bytes());
+    key[32..].copy_from_slice(chain.as_bytes());
+    key
+}
+
+pub(crate) const GOV_CHAINS: TableDefinition<&[u8], &[u8]> =
+    TableDefinition::new("room_scoped_gov_chains");
+/// One [`GOV_CHAINS`] key's length: the chain ref alone.
+pub const GOV_CHAINS_KEY_BYTES: usize = 32;
+/// `chain ref(32)`: a governance chain's tip sequence and fork floor.
+pub fn gov_chains_key(chain: ChainRef) -> [u8; GOV_CHAINS_KEY_BYTES] {
+    *chain.as_bytes()
+}
+
 /// One table of the content index an index writer outside this crate reads
 /// and writes (ADR 0055 plan slice S46d).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -412,6 +720,22 @@ pub enum RoomScopedIndexTable {
     IndexMeta,
     LossSnapshots,
     Refusals,
+    /// ADR 0055 plan slice S46e (design section 3.7, M8): [`LATE_UNREAD`].
+    LateUnread,
+    DecryptQueue,
+    ReactionCache,
+    ReactionWinners,
+    ReactionChips,
+    AttachmentRefs,
+    MessagePayloadRefs,
+    Objectless,
+    /// ADR 0055 plan slice S46m (schema 73): [`GOV_RECORDS`].
+    GovRecords,
+    GovPositions,
+    GovSubjects,
+    GovDependents,
+    GovFrontiers,
+    GovChains,
 }
 
 impl RoomScopedIndexTable {
@@ -433,6 +757,20 @@ impl RoomScopedIndexTable {
             Self::IndexMeta => INDEX_META,
             Self::LossSnapshots => LOSS_SNAPSHOTS,
             Self::Refusals => REFUSALS,
+            Self::LateUnread => LATE_UNREAD,
+            Self::DecryptQueue => DECRYPT_QUEUE,
+            Self::ReactionCache => REACTION_CACHE,
+            Self::ReactionWinners => REACTION_WINNERS,
+            Self::ReactionChips => REACTION_CHIPS,
+            Self::AttachmentRefs => ATTACHMENT_REFS,
+            Self::MessagePayloadRefs => MESSAGE_PAYLOAD_REFS,
+            Self::Objectless => OBJECTLESS,
+            Self::GovRecords => GOV_RECORDS,
+            Self::GovPositions => GOV_POSITIONS,
+            Self::GovSubjects => GOV_SUBJECTS,
+            Self::GovDependents => GOV_DEPENDENTS,
+            Self::GovFrontiers => GOV_FRONTIERS,
+            Self::GovChains => GOV_CHAINS,
         }
     }
 }
@@ -567,6 +905,36 @@ impl Store {
         Ok(found)
     }
 
+    /// Every row of `table` whose key k has start <= k <= end (byte order),
+    /// **descending**, at most `limit` of them (ADR 0055 plan slice S46e,
+    /// design section 7): the page and unread-badge reads that scan a
+    /// channel's timeline newest first from a cursor, without reading
+    /// everything older than it just to find the tail.
+    pub fn room_scoped_index_range_reverse(
+        &self,
+        table: RoomScopedIndexTable,
+        start: &[u8],
+        end: &[u8],
+        limit: usize,
+    ) -> Result<Vec<(Vec<u8>, Vec<u8>)>, RoomScopedAdmissionError> {
+        if limit == 0 || start > end {
+            return Ok(Vec::new());
+        }
+        let read = self.database().begin_read().map_err(StoreError::from)?;
+        let rows = read
+            .open_table(table.definition())
+            .map_err(StoreError::from)?;
+        let mut found = Vec::new();
+        for entry in rows.range(start..=end).map_err(StoreError::from)?.rev() {
+            let (key, value) = entry.map_err(StoreError::from)?;
+            found.push((key.value().to_vec(), value.value().to_vec()));
+            if found.len() == limit {
+                break;
+            }
+        }
+        Ok(found)
+    }
+
     /// Applies `delta` alone in one immediately durable write transaction
     /// (the index writer's drain and rebuild transactions); an empty delta
     /// writes nothing.
@@ -579,15 +947,42 @@ impl Store {
         }
         let mut write = self.database().begin_write().map_err(StoreError::from)?;
         configure_durable_write(&mut write)?;
-        match apply_index_delta_in_write(&write, delta) {
-            Ok(()) => {
-                write.commit().map_err(StoreError::from)?;
-                Ok(())
-            }
-            Err(error) => {
-                write.abort().map_err(StoreError::from)?;
-                Err(error)
-            }
+        apply_index_delta_alone(write, delta)
+    }
+
+    /// [`Self::commit_room_scoped_index`] without waiting for the disk, as
+    /// a relayed admission commits (ADR 0055 plan slice P1): every later
+    /// read sees `delta` at once, but it reaches the disk only with the next
+    /// immediately durable commit to this store. For rows a crash may lose
+    /// because they are derived again -- the decrypt worker's, whose queue
+    /// rows a lost commit removed come back with it, in commit order.
+    pub fn commit_room_scoped_index_deferred(
+        &self,
+        delta: &RoomScopedIndexDelta,
+    ) -> Result<(), RoomScopedAdmissionError> {
+        if delta.is_empty() {
+            return Ok(());
+        }
+        let mut write = self.database().begin_write().map_err(StoreError::from)?;
+        configure_deferred_write(&mut write)?;
+        apply_index_delta_alone(write, delta)
+    }
+}
+
+/// Applies `delta` in `write`, configured already, and commits it; aborts
+/// on a failure.
+fn apply_index_delta_alone(
+    write: redb::WriteTransaction,
+    delta: &RoomScopedIndexDelta,
+) -> Result<(), RoomScopedAdmissionError> {
+    match apply_index_delta_in_write(&write, delta) {
+        Ok(()) => {
+            write.commit().map_err(StoreError::from)?;
+            Ok(())
+        }
+        Err(error) => {
+            write.abort().map_err(StoreError::from)?;
+            Err(error)
         }
     }
 }
@@ -607,6 +1002,7 @@ mod tests {
     const OP2: RoomOperationId = RoomOperationId::from_bytes([6; 32]);
     const MESSAGE: RoomMessageId = RoomMessageId::from_bytes([10; 32]);
     const EPOCH: ChannelKeyEpochId = ChannelKeyEpochId::from_bytes([8; 32]);
+    const CHANNEL: RoomChannelId = RoomChannelId::from_bytes([11; 32]);
 
     /// Every fixed-width key builder produces exactly the byte length its
     /// design-doc table row states (design doc section 3.3).
@@ -644,6 +1040,65 @@ mod tests {
             196
         );
         assert_eq!(refusals_key(LANE, DEVICE, GENERATION).len(), 68);
+        assert_eq!(late_unread_key(ACCOUNT, ROOM, CHANNEL, 1).len(), 104);
+        assert_eq!(decrypt_queue_key(ROOM, 1, EPOCH, OP).len(), 97);
+        let hash = [7; EMOJI_HASH_BYTES];
+        assert_eq!(
+            reaction_cache_key(TOPIC, OP, ACCOUNT, hash, 1, OP2).len(),
+            152
+        );
+        assert_eq!(reaction_winners_key(TOPIC, OP, hash, ACCOUNT).len(), 112);
+        assert_eq!(reaction_chips_key(TOPIC, OP, hash).len(), 80);
+        assert_eq!(attachment_refs_key(TOPIC, OP, OP2).len(), 96);
+        assert_eq!(message_payload_refs_key(OP).len(), 32);
+        assert_eq!(objectless_key(ROOM, TOPIC, 1, OP).len(), 104);
+        let chain = ChainRef::from_bytes([13; 32]);
+        assert_eq!(gov_records_key(ROOM, OP).len(), 64);
+        assert_eq!(gov_positions_key(TOPIC, chain, 1, OP).len(), 104);
+        assert_eq!(gov_subjects_key(TOPIC, [14; 32]).len(), 64);
+        assert_eq!(gov_dependents_key(OP, OP2).len(), 64);
+        assert_eq!(gov_frontiers_key(OP, chain).len(), 64);
+        assert_eq!(gov_chains_key(chain).len(), 32);
+    }
+
+    /// ADR 0055 plan slice S46m: a room's governance records share its
+    /// prefix, and one topic's chain positions ascend by sequence within
+    /// the chain's prefix, so a rebuild and an Authority pull each read one
+    /// range.
+    #[test]
+    fn governance_keys_order_within_their_room_and_chain_prefixes() {
+        let record = gov_records_key(ROOM, OP);
+        assert!(record.starts_with(ROOM.as_bytes()));
+        let other_room = gov_records_key(RoomId::from_bytes([2; 32]), OP);
+        assert!(!other_room.starts_with(ROOM.as_bytes()));
+        let chain = ChainRef::from_bytes([13; 32]);
+        let mut prefix = Vec::new();
+        prefix.extend_from_slice(TOPIC.as_bytes());
+        prefix.extend_from_slice(chain.as_bytes());
+        let low = gov_positions_key(TOPIC, chain, 1, OP2);
+        let high = gov_positions_key(TOPIC, chain, 2, OP);
+        assert!(low < high);
+        assert!(low.starts_with(prefix.as_slice()));
+        assert!(high.starts_with(prefix.as_slice()));
+        let other_chain = gov_positions_key(TOPIC, ChainRef::from_bytes([14; 32]), 1, OP);
+        assert!(!other_chain.starts_with(prefix.as_slice()));
+    }
+
+    /// ADR 0055 plan slice S46f: the decrypt queue's rows of one room and
+    /// state share their prefix, so the worker reads the content it can
+    /// work on without the content that waits for a key; one account's
+    /// reactions with one emoji to one message ascend by creation time.
+    #[test]
+    fn derived_keys_order_by_state_and_by_creation_time() {
+        let queued = decrypt_queue_key(ROOM, 0, EPOCH, OP2);
+        let waiting = decrypt_queue_key(ROOM, 1, EPOCH, OP);
+        assert!(queued < waiting);
+        assert_eq!(queued[..33], decrypt_queue_key(ROOM, 0, EPOCH, OP)[..33]);
+        let hash = [7; EMOJI_HASH_BYTES];
+        let earlier = reaction_cache_key(TOPIC, OP, ACCOUNT, hash, 10, OP2);
+        let later = reaction_cache_key(TOPIC, OP, ACCOUNT, hash, 20, OP);
+        assert!(earlier < later);
+        assert_eq!(earlier[..112], later[..112]);
     }
 
     /// A held chain's key ends with the lane chain it holds, after its room
@@ -708,6 +1163,33 @@ mod tests {
 
         let other_target = touches_key(OP2, 1, 10, OP2);
         assert!(!other_target.starts_with(prefix));
+    }
+
+    /// [`LATE_UNREAD`] keys of one (account, room, channel) ascend by `rev`,
+    /// sharing that triple's exact byte prefix, and [`late_unread_range`]
+    /// spans exactly that prefix's own keys (ADR 0055 plan slice S46e, design
+    /// section 3.7, M8's "at most 100 per channel, oldest dropped").
+    #[test]
+    fn late_unread_key_orders_by_rev_within_its_account_room_channel_prefix() {
+        let mut prefix = Vec::new();
+        prefix.extend_from_slice(ACCOUNT.as_bytes());
+        prefix.extend_from_slice(ROOM.as_bytes());
+        prefix.extend_from_slice(CHANNEL.as_bytes());
+        let low = late_unread_key(ACCOUNT, ROOM, CHANNEL, 1);
+        let high = late_unread_key(ACCOUNT, ROOM, CHANNEL, 2);
+        assert!(low < high);
+        assert!(low.starts_with(prefix.as_slice()));
+        assert!(high.starts_with(prefix.as_slice()));
+
+        let other_channel = RoomChannelId::from_bytes([12; 32]);
+        let other = late_unread_key(ACCOUNT, ROOM, other_channel, 1);
+        assert!(!other.starts_with(prefix.as_slice()));
+
+        let (start, end) = late_unread_range(ACCOUNT, ROOM, CHANNEL);
+        assert!(start <= low && low <= end);
+        assert!(start <= high && high <= end);
+        assert!(start.starts_with(prefix.as_slice()));
+        assert!(end.starts_with(prefix.as_slice()));
     }
 
     /// [`CHAIN_TOUCHES`] keys are read back over a chain's sequence range
@@ -777,7 +1259,7 @@ mod tests {
     }
 
     /// Every table constant's own name round-trips through redb's table
-    /// naming (guards against a copy-paste duplicate among the 19 tables
+    /// naming (guards against a copy-paste duplicate among the 31 tables
     /// this module declares).
     #[test]
     fn table_names_are_unique() {
@@ -801,6 +1283,20 @@ mod tests {
             INDEX_META.name().to_owned(),
             LOSS_SNAPSHOTS.name().to_owned(),
             REFUSALS.name().to_owned(),
+            LATE_UNREAD.name().to_owned(),
+            DECRYPT_QUEUE.name().to_owned(),
+            REACTION_CACHE.name().to_owned(),
+            REACTION_WINNERS.name().to_owned(),
+            REACTION_CHIPS.name().to_owned(),
+            ATTACHMENT_REFS.name().to_owned(),
+            MESSAGE_PAYLOAD_REFS.name().to_owned(),
+            OBJECTLESS.name().to_owned(),
+            GOV_RECORDS.name().to_owned(),
+            GOV_POSITIONS.name().to_owned(),
+            GOV_SUBJECTS.name().to_owned(),
+            GOV_DEPENDENTS.name().to_owned(),
+            GOV_FRONTIERS.name().to_owned(),
+            GOV_CHAINS.name().to_owned(),
         ];
         let unique: std::collections::BTreeSet<_> = names.iter().collect();
         assert_eq!(unique.len(), names.len());
@@ -989,6 +1485,57 @@ mod tests {
         assert!(
             store
                 .room_scoped_index_range(RoomScopedIndexTable::Timeline, &start, &end, 0)
+                .unwrap()
+                .is_empty()
+        );
+    }
+
+    /// [`Store::room_scoped_index_range_reverse`] reads the same inclusive
+    /// bounds as [`Store::room_scoped_index_range`] but descending, and its
+    /// `limit` keeps the *newest* rows rather than the oldest (ADR 0055 plan
+    /// slice S46e, design section 7's page and unread-badge scans);
+    /// inverted bounds or a zero limit read nothing, matching the forward
+    /// method.
+    #[test]
+    fn index_range_reverse_reads_newest_first_and_honours_its_bounds_and_limit() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(Some(dir.path())).unwrap();
+        let mut delta = RoomScopedIndexDelta::default();
+        for created_at_ms in 1..=5_u64 {
+            delta.put(
+                RoomScopedIndexTable::Timeline,
+                &timeline_key(TOPIC, created_at_ms, OP),
+                &created_at_ms.to_be_bytes(),
+            );
+        }
+        store.commit_room_scoped_index(&delta).unwrap();
+
+        let values = |rows: Vec<(Vec<u8>, Vec<u8>)>| -> Vec<u64> {
+            rows.into_iter()
+                .map(|(_, value)| u64::from_be_bytes(value.try_into().unwrap()))
+                .collect()
+        };
+        let start = timeline_key(TOPIC, 2, OP);
+        let end = timeline_key(TOPIC, 4, OP);
+        let within = store
+            .room_scoped_index_range_reverse(RoomScopedIndexTable::Timeline, &start, &end, 8)
+            .unwrap();
+        assert_eq!(values(within), vec![4, 3, 2]);
+
+        let limited = store
+            .room_scoped_index_range_reverse(RoomScopedIndexTable::Timeline, &start, &end, 2)
+            .unwrap();
+        assert_eq!(values(limited), vec![4, 3], "limit keeps the newest rows");
+
+        assert!(
+            store
+                .room_scoped_index_range_reverse(RoomScopedIndexTable::Timeline, &end, &start, 8)
+                .unwrap()
+                .is_empty()
+        );
+        assert!(
+            store
+                .room_scoped_index_range_reverse(RoomScopedIndexTable::Timeline, &start, &end, 0)
                 .unwrap()
                 .is_empty()
         );

@@ -17,7 +17,9 @@
 //! (`profile_equals_per_op_judgment_over_the_subject_model`), 12 (the
 //! header, clock, frontier and store bound tests), 16
 //! (`subject_model_fixed_point`) and 23 (`derived_frontier_is_deterministic`),
-//! then the regressions of the r4 check (B1, B2, B3, M1, M2, M5, m1).
+//! then the regressions of the r4 check (B1, B2, B3, M1, M2, M5, m1), and
+//! last ownership transfers (plan slice S38) and invites whose issuer lost
+//! the right to invite (plan slice S39).
 
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -27,7 +29,6 @@ use std::{
 use hub_core::{
     bounded::BoundedVec,
     channel_key_epoch::derive_channel_key_epoch_id,
-    codec::encode_canonical_body,
     ids::{AccountId, ChainRef, ManifestId, RoomChannelId, RoomId, RoomOperationId},
     room::RoomName,
     room_category::derive_room_category_id,
@@ -37,36 +38,39 @@ use hub_core::{
     room_permissions::{RoomHistoryEntitlement, RoomPermissions},
     room_scope::{RoomScopeIdBody, RoomScopeKind, derive_room_scope_id},
     room_scoped_control::{
-        DecodedRoomScopedControlAction as Action, RoomChannelAccessGrantedAction,
-        RoomChannelAccessGrantee, RoomChannelAccessMode, RoomChannelCreatedAction,
-        RoomChannelCreatedKind, RoomChannelType, RoomChannelUpdatedAction, RoomDeviceRevokedAction,
+        DecodedRoomScopedControlAction as Action, RoomAdminAppointedAction,
+        RoomChannelAccessGrantedAction, RoomChannelAccessGrantee, RoomChannelAccessMode,
+        RoomChannelCreatedAction, RoomChannelCreatedKind, RoomChannelType,
+        RoomChannelUpdatedAction, RoomDeviceRevokedAction, RoomOwnershipTransferredAction,
         RoomRevocationCutoffAction, RoomRoleAssignedAction, RoomRoleDefinedAction,
-        RoomRoleDeletedAction, RoomRoleUnassignedAction, RoomScopedChainCutoff,
-        RoomScopedControlAction, RoomScopedDenialAction, RoomScopedDenialKind,
-        RoomScopedGenesisIdBody, RoomSpaceCreatedAction, RoomSpaceCreatedKind,
-        RoomTargetInviteAcceptanceAction, RoomTargetInviteAction,
+        RoomRoleDeletedAction, RoomRoleUnassignedAction, RoomRoleUpdatedAction,
+        RoomScopedChainCutoff, RoomScopedControlAction, RoomScopedDenialAction,
+        RoomScopedDenialKind, RoomScopedGenesisIdBody, RoomSpaceCreatedAction,
+        RoomSpaceCreatedKind, RoomTargetInviteAcceptanceAction, RoomTargetInviteAction,
         RoomTargetInviteCancellationAction, decode_room_scoped_control_action,
         default_room_target_invite_expiry, derive_room_scoped_room_id,
     },
     room_scoped_governance::{
-        GovernanceHeader, RoomScopedChainRefIdBody, SubjectClock, SubjectKey, SubjectRead,
-        SubjectWrite, derive_room_scoped_chain_ref,
+        GovernanceHeader, RoomScopedChainRefIdBody, SpaceField, SubjectClock, SubjectKey,
+        SubjectRead, SubjectWrite, derive_room_scoped_chain_ref,
     },
     room_scoped_operation::{RoomScopedOperationIdBody, SignedRoomScopedOperation},
     room_target_join::RoomTargetJoinRequestUnsigned,
     wire::WireVersion,
 };
 
+use hub_crypto::DeviceKeyBundle;
+
 use super::super::{ScopedSpaceState, reduce_scoped_space};
 use super::{
-    Author, DENIAL_SEEDS, DEVICE_SEEDS, Draft, HistoryBuilder, MEMBER, MIXED_SEEDS, OWNER,
-    ROLE_SEEDS, SplitMix64, THIRD, assert_profile_equals_per_op_judgment, cast, property_nonce,
-    random_mixed_history,
+    Author, DENIAL_SEEDS, DEVICE_SEEDS, Draft, Entropy, HistoryBuilder, MEMBER, MIXED_SEEDS, OWNER,
+    OWNERSHIP_SEEDS, ROLE_SEEDS, SplitMix64, THIRD, assert_profile_equals_per_op_judgment, cast,
+    governance_payload, property_nonce, random_mixed_history,
 };
 use crate::{
     FUTURE_DATED_MS, Frontier, GovernanceEvaluator, GovernanceInput, GovernanceRefusal,
-    GovernanceRejectReason, GovernanceVerdict, GovernanceWait, REMOVED_CHAIN_BOUND,
-    ScopedRejectReason,
+    GovernanceRejectReason, GovernanceVerdict, GovernanceView, GovernanceWait, REMOVED_CHAIN_BOUND,
+    ScopedRejectReason, ScopedSpaceChannel, ScopedSpaceRole,
     governance::{action_references, implied_subject_keys},
 };
 
@@ -265,8 +269,14 @@ fn writes_role(write: RoomOperationId, action: &Action, role: RoomOperationId) -
 }
 
 /// The accounts a loss takes something from, as far as a history's records
-/// tell: what taints their records when the loss differs.
-fn loss_subjects(records: &Records<'_>, action: &Action) -> BTreeSet<AccountId> {
+/// tell: what taints their records when the loss differs. A transfer takes
+/// the ownership of its author and gives it to its new owner (plan slice
+/// S38), whose records it changes either way.
+fn loss_subjects(
+    records: &Records<'_>,
+    operation: &SignedRoomScopedOperation,
+    action: &Action,
+) -> BTreeSet<AccountId> {
     let holders = |role: RoomOperationId| -> BTreeSet<AccountId> {
         records
             .list
@@ -288,6 +298,10 @@ fn loss_subjects(records: &Records<'_>, action: &Action) -> BTreeSet<AccountId> 
         Action::Denial(denial) => BTreeSet::from([denial.subject_account_id]),
         Action::DeviceRevoked(loss) => BTreeSet::from([loss.subject_account_id]),
         Action::RevocationCutoff(cutoff) => BTreeSet::from([cutoff.subject_account_id]),
+        Action::OwnershipTransferred(transfer) => BTreeSet::from([
+            operation.unsigned.id_body.author_account_id,
+            transfer.new_owner_account_id,
+        ]),
         Action::RoleUnassigned(unassignment) => grant_account(unassignment.assignment_operation_id)
             .into_iter()
             .collect(),
@@ -331,7 +345,7 @@ fn named_by(input: &GovernanceInput, action: &Action) -> Vec<RoomOperationId> {
 /// documentation), and every [`Difference`] the fold `state` of it shows.
 fn derive(history: &[SignedRoomScopedOperation], state: &ScopedSpaceState) -> Derivation {
     let records = Records::of(history);
-    let (genesis, owner) = records
+    let (genesis, founder) = records
         .list
         .iter()
         .find_map(|(operation, action)| match action {
@@ -367,15 +381,26 @@ fn derive(history: &[SignedRoomScopedOperation], state: &ScopedSpaceState) -> De
     let mut differences: BTreeMap<RoomOperationId, Difference> = BTreeMap::new();
     let mut clocks: BTreeMap<RoomOperationId, Vec<(SubjectKey, BTreeMap<ChainRef, u64>)>> =
         BTreeMap::new();
+    // Each transfer to the ownership record it names first (plan slice S38).
+    let mut froms: BTreeMap<RoomOperationId, RoomOperationId> = BTreeMap::new();
     let mut inputs = Vec::new();
     for (position, (operation, action)) in records.list.iter().enumerate() {
         let operation_id = operation.unsigned.operation_id;
         let body = &operation.unsigned.id_body;
         let past = &pasts[&operation_id];
-        let (authority, unnamed) =
-            authority_of(&records, &pasts, state, position, (genesis, owner));
+        let (authority, unnamed) = authority_of(
+            &records,
+            &pasts,
+            state,
+            position,
+            (genesis, founder),
+            &froms,
+        );
         if unnamed {
             differences.insert(operation_id, Difference::Unnamed);
+        }
+        if matches!(action, Action::OwnershipTransferred(_)) {
+            froms.insert(operation_id, authority[0]);
         }
         let incarnations = |account: AccountId| {
             records
@@ -493,7 +518,7 @@ fn derive(history: &[SignedRoomScopedOperation], state: &ScopedSpaceState) -> De
             (input.operation.unsigned.operation_id, keys)
         })
         .collect();
-    mark_differences(&records, &pasts, &keys, state, &mut differences);
+    mark_differences(&records, &pasts, &keys, &froms, state, &mut differences);
     Derivation {
         inputs,
         pasts,
@@ -535,6 +560,7 @@ fn reads_of(
         Action::RoleAssigned(assignment) => vec![
             SubjectKey::Role(assignment.role_id),
             SubjectKey::Admin(assignment.subject_membership_operation_id),
+            SubjectKey::SpaceField(SpaceField::Owner),
         ],
         Action::RoleUnassigned(unassignment) => {
             match records.action(unassignment.assignment_operation_id) {
@@ -551,27 +577,30 @@ fn reads_of(
 }
 
 /// The authority the record at `position` names, and whether a source the
-/// fold would count is one it cannot name (difference 1): its incarnation
-/// and the grants, role versions and access grants of it the record had
-/// seen -- in its own scope by causal past, across scopes by signing order.
+/// fold would count is one it cannot name (difference 1): the ownership its
+/// author holds, or held, under its incarnation in the record's view (plan
+/// slice S38, see [`ownership_in_view`]) or else that incarnation, then the
+/// grants, role versions and access grants of it the record had seen -- in
+/// its own scope by causal past, across scopes by signing order.
 fn authority_of(
     records: &Records<'_>,
     pasts: &BTreeMap<RoomOperationId, BTreeSet<RoomOperationId>>,
     state: &ScopedSpaceState,
     position: usize,
-    (genesis, owner): (RoomOperationId, AccountId),
+    (genesis, founder): (RoomOperationId, AccountId),
+    froms: &BTreeMap<RoomOperationId, RoomOperationId>,
 ) -> (Vec<RoomOperationId>, bool) {
     let (operation, action) = &records.list[position];
     let operation_id = operation.unsigned.operation_id;
     let body = &operation.unsigned.id_body;
     let author = body.author_account_id;
     // An acceptance proves its right through its invite, and a device loss
-    // or a subject's record of its own leave or device loss needs no
-    // standing at all.
+    // or a subject's record of its own leave, transfer or device loss needs
+    // no standing at all.
     let own_record = match action {
         Action::RevocationCutoff(record) => {
             let own_chains = match records.action(record.revocation_id) {
-                Some(Action::DeviceRevoked(_)) => true,
+                Some(Action::DeviceRevoked(_) | Action::OwnershipTransferred(_)) => true,
                 Some(Action::Denial(denial)) => denial.kind == RoomScopedDenialKind::MEMBER_LEFT,
                 _ => false,
             };
@@ -583,7 +612,7 @@ fn authority_of(
         action,
         Action::TargetInviteAccepted(_) | Action::DeviceRevoked(_)
     ) || own_record;
-    if author == owner || needs_no_standing {
+    if needs_no_standing {
         return (vec![genesis], false);
     }
     let past = &pasts[&operation_id];
@@ -614,11 +643,32 @@ fn authority_of(
         .filter(|acceptance| state.is_effective(*acceptance))
         .last()
         .or_else(|| earlier.last());
-    let Some(incarnation) = latest.filter(|acceptance| visible(*acceptance)) else {
-        return (vec![genesis], !acceptances.is_empty());
+    let incarnation = match latest.filter(|acceptance| visible(*acceptance)) {
+        Some(acceptance) => acceptance,
+        None if author == founder => genesis,
+        None => return (vec![genesis], !acceptances.is_empty()),
     };
-    let mut unnamed = false;
-    let mut authority = vec![incarnation];
+    let ownership = ownership_in_view(
+        records,
+        state,
+        froms,
+        &visible,
+        (genesis, founder),
+        (author, incarnation),
+    );
+    // In a channel the fold reads the owner its last pass enforced, which
+    // the record names only if it sees the transfer that made it owner.
+    let latest = ownership_in_view(
+        records,
+        state,
+        froms,
+        &|_| true,
+        (genesis, founder),
+        (author, incarnation),
+    );
+    let mut unnamed = channel && state.owner_account_id() == Some(author) && ownership != latest;
+    let first = ownership.unwrap_or(incarnation);
+    let mut authority = vec![first];
     let mut roles = Vec::new();
     for (grant, action) in &records.list {
         let grant_id = grant.unsigned.operation_id;
@@ -726,6 +776,47 @@ fn authority_of(
     (authority, unnamed)
 }
 
+/// The latest link of the chain of ownership a record sees through
+/// `visible` that makes `author` owner under `incarnation` (plan slice S38):
+/// the genesis for the founder under it, then each transfer handing over
+/// the link before, the one the fold admitted with effect. `None` when no
+/// link it sees ever made the author owner under that incarnation.
+fn ownership_in_view(
+    records: &Records<'_>,
+    state: &ScopedSpaceState,
+    froms: &BTreeMap<RoomOperationId, RoomOperationId>,
+    visible: &dyn Fn(RoomOperationId) -> bool,
+    (genesis, founder): (RoomOperationId, AccountId),
+    (author, incarnation): (AccountId, RoomOperationId),
+) -> Option<RoomOperationId> {
+    let mut owned = (author == founder && incarnation == genesis).then_some(genesis);
+    let mut link = genesis;
+    loop {
+        let next = records.list.iter().find_map(|(operation, action)| {
+            let transfer_id = operation.unsigned.operation_id;
+            match action {
+                Action::OwnershipTransferred(transfer)
+                    if froms.get(&transfer_id) == Some(&link)
+                        && visible(transfer_id)
+                        && state.is_effective(transfer_id) =>
+                {
+                    Some((transfer_id, transfer))
+                }
+                _ => None,
+            }
+        });
+        let Some((transfer_id, transfer)) = next else {
+            return owned;
+        };
+        if transfer.new_owner_account_id == author
+            && transfer.new_owner_membership_operation_id == incarnation
+        {
+            owned = Some(transfer_id);
+        }
+        link = transfer_id;
+    }
+}
+
 /// Marks the differences the fold's final state `state` shows beside the
 /// header's own (see [`Difference`]); [`taint`] then marks what rests on
 /// them.
@@ -733,6 +824,7 @@ fn mark_differences(
     records: &Records<'_>,
     pasts: &BTreeMap<RoomOperationId, BTreeSet<RoomOperationId>>,
     keys: &BTreeMap<RoomOperationId, Vec<SubjectKey>>,
+    froms: &BTreeMap<RoomOperationId, RoomOperationId>,
     state: &ScopedSpaceState,
     differences: &mut BTreeMap<RoomOperationId, Difference>,
 ) {
@@ -846,6 +938,12 @@ fn mark_differences(
             Action::ChannelKeyEpoch(announcement) if announcement.previous_epoch_id.is_none() => {
                 Some([&[3_u8][..], &announcement.epoch.channel_id.as_bytes()[..]].concat())
             }
+            // Plan slice S38: the transfers of one ownership, which canonical
+            // order settles in the fold and the conflict order in the
+            // subject model.
+            Action::OwnershipTransferred(_) => froms
+                .get(&operation_id)
+                .map(|from| [&[4_u8][..], &from.as_bytes()[..]].concat()),
             _ => None,
         };
         if let Some(race) = race {
@@ -854,7 +952,7 @@ fn mark_differences(
         if let Action::RevocationCutoff(record) = action {
             let own_chains = matches!(
                 records.action(record.revocation_id),
-                Some(Action::DeviceRevoked(_))
+                Some(Action::DeviceRevoked(_) | Action::OwnershipTransferred(_))
             ) || matches!(
                 records.action(record.revocation_id),
                 Some(Action::Denial(denial)) if denial.kind == RoomScopedDenialKind::MEMBER_LEFT
@@ -869,13 +967,26 @@ fn mark_differences(
             mark(*contender, Difference::Race);
         }
     }
+    // Plan slice S39: an acceptance judges its invite's sources again, so it
+    // differs wherever they do.
+    for (operation, action) in &records.list {
+        let Action::TargetInviteAccepted(acceptance) = action else {
+            continue;
+        };
+        if let Some(difference) = differences.get(&acceptance.invite_operation_id).copied() {
+            differences
+                .entry(operation.unsigned.operation_id)
+                .or_insert(difference);
+        }
+    }
 }
 
 /// Taints every record resting on a left-out record whose verdict class
 /// actually differs between the fold and `evaluator` -- through its
 /// parents, header or action -- and every record of an account such a loss
-/// takes something from. A left-out record both judge alike changes nothing
-/// a record resting on it reads, so it taints nothing.
+/// takes something from, and every acceptance of an invite that account
+/// issued (plan slice S39). A left-out record both judge alike changes
+/// nothing a record resting on it reads, so it taints nothing.
 fn taint(
     records: &Records<'_>,
     derivation: &Derivation,
@@ -913,7 +1024,7 @@ fn taint(
             let operation_id = operation.unsigned.operation_id;
             if differences.contains_key(&operation_id) {
                 if differs(operation_id) {
-                    tainted_accounts.extend(loss_subjects(records, action));
+                    tainted_accounts.extend(loss_subjects(records, operation, action));
                 }
                 continue;
             }
@@ -935,9 +1046,18 @@ fn taint(
                 differences.insert(operation_id, Difference::Tainted);
             }
         }
-        for (operation, _) in &records.list {
+        for (operation, action) in &records.list {
             let body = &operation.unsigned.id_body;
-            if tainted_accounts.contains(&body.author_account_id) {
+            // Plan slice S39: an acceptance rests on its invite's issuer's
+            // standing at the acceptance, which such a loss changes too.
+            let issued_by_tainted = matches!(
+                action,
+                Action::TargetInviteAccepted(acceptance)
+                    if records.operation(acceptance.invite_operation_id).is_some_and(|invite| {
+                        tainted_accounts.contains(&invite.unsigned.id_body.author_account_id)
+                    })
+            );
+            if tainted_accounts.contains(&body.author_account_id) || issued_by_tainted {
                 differences
                     .entry(operation.unsigned.operation_id)
                     .or_insert(Difference::Tainted);
@@ -1103,13 +1223,19 @@ fn evaluate_shuffled(inputs: &[GovernanceInput], rng: &mut SplitMix64) -> Govern
     evaluator
 }
 
-/// The random history families design test 1 runs over, with their seeds.
-fn families() -> Vec<(&'static str, u64, bool, bool, bool)> {
+/// One random history family: its name, its seeds, and whether its steps
+/// also deny, use roles, lose devices and transfer the Space.
+type Family = (&'static str, u64, bool, bool, bool, bool);
+
+/// The random history families design tests 1 and 2 run over, with their
+/// seeds.
+fn families() -> Vec<Family> {
     vec![
-        ("mixed", MIXED_SEEDS, false, false, false),
-        ("denials", DENIAL_SEEDS, true, false, false),
-        ("roles", ROLE_SEEDS, true, true, false),
-        ("devices", DEVICE_SEEDS, true, true, true),
+        ("mixed", MIXED_SEEDS, false, false, false, false),
+        ("denials", DENIAL_SEEDS, true, false, false, false),
+        ("roles", ROLE_SEEDS, true, true, false, false),
+        ("devices", DEVICE_SEEDS, true, true, true, false),
+        ("owners", OWNERSHIP_SEEDS, true, true, true, true),
     ]
 }
 
@@ -1121,11 +1247,12 @@ fn families() -> Vec<(&'static str, u64, bool, bool, bool)> {
 #[test]
 fn subject_model_order_independence() {
     let cast = cast();
-    for (family, seeds, denials, roles, devices) in families() {
+    for (family, seeds, denials, roles, devices, transfers) in families() {
         for seed in 1..=seeds.min(12) {
             // The failing seed shows in the captured output of a panic.
             println!("{family} seed {seed}");
-            let (room, history) = random_mixed_history(&cast, seed, denials, roles, devices);
+            let (room, history) =
+                random_mixed_history(&cast, seed, denials, roles, devices, transfers);
             let state = reduce_scoped_space(room, &history).unwrap();
             let derivation = derive(&history, &state);
             let records = Records::of(&history);
@@ -1154,22 +1281,197 @@ fn subject_model_order_independence() {
     }
 }
 
+/// What the reads of an evaluator's governance answer: the owner, every
+/// member, ban, role and channel, and each cast account's membership and
+/// permissions.
+type GovernanceReads = (
+    Option<AccountId>,
+    Vec<(AccountId, RoomOperationId)>,
+    Vec<AccountId>,
+    Vec<ScopedSpaceRole>,
+    Vec<(RoomChannelId, ScopedSpaceChannel)>,
+    Vec<(Option<RoomOperationId>, Option<RoomPermissions>)>,
+);
+
+fn governance_reads(evaluator: &GovernanceEvaluator) -> GovernanceReads {
+    let state = evaluator.state();
+    (
+        evaluator.owner(),
+        state.members().collect(),
+        state.banned_accounts().collect(),
+        state.roles().collect(),
+        state
+            .channels()
+            .map(|(channel_id, channel)| (channel_id, channel.clone()))
+            .collect(),
+        [OWNER, MEMBER, THIRD]
+            .iter()
+            .map(|account| {
+                (
+                    evaluator.membership(*account),
+                    evaluator.permission_of(*account),
+                )
+            })
+            .collect(),
+    )
+}
+
+/// A copy of `input`, a record of a history, under a fresh id from `rng`:
+/// a fork of its chain at its position that no record names -- rejected
+/// for its clock when `inflate`, every entry its writes state raised by
+/// five.
+fn forked_copy(input: &GovernanceInput, rng: &mut SplitMix64, inflate: bool) -> GovernanceInput {
+    let mut operation = (*input.operation).clone();
+    let mut id = [0_u8; 32];
+    for chunk in id.chunks_exact_mut(8) {
+        chunk.copy_from_slice(&rng.next_u64().to_le_bytes());
+    }
+    operation.unsigned.operation_id = RoomOperationId::from_bytes(id);
+    let mut header = input.header.clone();
+    if inflate {
+        let writes: Vec<SubjectWrite> = header
+            .writes
+            .as_slice()
+            .iter()
+            .map(|write| {
+                let entries = write
+                    .clock
+                    .entries
+                    .as_slice()
+                    .iter()
+                    .map(|(chain, seq)| (*chain, seq + 5))
+                    .collect();
+                SubjectWrite {
+                    subject: write.subject,
+                    supersedes: write.supersedes.clone(),
+                    clock: SubjectClock {
+                        entries: BoundedVec::new(entries).unwrap(),
+                        truncated: write.clock.truncated,
+                    },
+                }
+            })
+            .collect();
+        header.writes = BoundedVec::new(writes).unwrap();
+    }
+    GovernanceInput {
+        operation: Arc::new(operation),
+        header,
+    }
+}
+
+/// ADR 0055 plan slice S46m (the evaluator's removal): over random
+/// histories of every family, a record no other names -- a fork of one of
+/// the history's records under a fresh id, as it stands or with an inflated
+/// clock, which the evaluator rejects -- inserted among the history's
+/// records in random order and batches, then removed, leaves exactly the
+/// evaluator that never saw it: its verdicts, frontiers, cut components and
+/// reads.
+#[test]
+fn removing_a_record_leaves_the_evaluator_that_never_saw_it() {
+    let cast = cast();
+    for (family, seeds, denials, roles, devices, transfers) in families() {
+        for seed in 1..=seeds.min(6) {
+            // The failing seed shows in the captured output of a panic.
+            println!("{family} seed {seed}");
+            let (room, history) =
+                random_mixed_history(&cast, seed, denials, roles, devices, transfers);
+            let state = reduce_scoped_space(room, &history).unwrap();
+            let derivation = derive(&history, &state);
+            let records = Records::of(&history);
+            let never = evaluate(&derivation.inputs);
+            let expected = outcome(&never);
+            let candidates: Vec<&GovernanceInput> = derivation
+                .inputs
+                .iter()
+                .filter(|input| {
+                    input.operation.unsigned.id_body.author_seq > 1
+                        && !input.header.writes.as_slice().is_empty()
+                })
+                .collect();
+            if candidates.is_empty() {
+                continue;
+            }
+            let mut rng = SplitMix64(seed * 1_000 + 11);
+            for inflate in [false, true] {
+                let original = candidates[rng.below(candidates.len())];
+                let forked = forked_copy(original, &mut rng, inflate);
+                let forked_id = forked.operation.unsigned.operation_id;
+                let mut inputs = derivation.inputs.clone();
+                inputs.push(forked);
+                for index in (1..inputs.len()).rev() {
+                    inputs.swap(index, rng.below(index + 1));
+                }
+                let mut evaluator = GovernanceEvaluator::new(room, NOW_MS);
+                let mut refused = Vec::new();
+                while !inputs.is_empty() {
+                    let size = (1 + rng.below(8)).min(inputs.len());
+                    let batch: Vec<GovernanceInput> = inputs.drain(..size).collect();
+                    refused.extend(evaluator.insert(batch).refused);
+                }
+                if !refused.is_empty() {
+                    // Only the fork may be refused, past its chain's store
+                    // bound; there is nothing to remove then.
+                    assert!(
+                        refused.iter().all(|(id, _)| *id == forked_id),
+                        "{family} seed {seed}: refused {refused:?}"
+                    );
+                    continue;
+                }
+                if inflate {
+                    assert!(
+                        matches!(
+                            evaluator.verdict(forked_id),
+                            Some(GovernanceVerdict::Reject(_))
+                        ),
+                        "{family} seed {seed}: the inflated fork is {:?}",
+                        evaluator.verdict(forked_id)
+                    );
+                }
+                let report = evaluator.remove(&[forked_id]);
+                assert_eq!(report.removed.len(), 1, "{family} seed {seed}");
+                assert!(evaluator.verdict(forked_id).is_none());
+                assert_eq!(evaluator.len(), never.len());
+                let differing = outcome_differences(&records, &expected, &outcome(&evaluator));
+                assert!(
+                    differing.is_empty(),
+                    "{family} seed {seed} inflate {inflate}: removal differs (never seen, then \
+                     removed):\n{}",
+                    differing.join("\n")
+                );
+                assert_eq!(
+                    governance_reads(&evaluator),
+                    governance_reads(&never),
+                    "{family} seed {seed} inflate {inflate}"
+                );
+            }
+        }
+    }
+}
+
 /// Design test 2 (ADR 0055 plan slice S46k): over random histories of every
 /// family, the subject model's verdict of every governance record the fold
 /// judges alike -- admitted with effect, without, or not at all -- equals
 /// the fold's, but for the records [`Difference`] leaves out. Some records
-/// of every family, with and without effect, are compared.
+/// of every family, with and without effect, are compared. The owners
+/// family is left out whole (difference 9 of the `governance` module): the
+/// fold has no ownership chain like the subject model's, and every record
+/// of a history with transfers may rest on one; design tests 1, 16 and 23
+/// still run the evaluator over transfers.
 #[test]
 fn subject_model_matches_fold() {
     let cast = cast();
     let mut mismatches = Vec::new();
     let mut compared_ineffective = 0;
-    for (family, seeds, denials, roles, devices) in families() {
+    let compared_families = families()
+        .into_iter()
+        .filter(|(_, _, _, _, _, transfers)| !transfers);
+    for (family, seeds, denials, roles, devices, transfers) in compared_families {
         let mut compared = 0;
         for seed in 1..=seeds {
             // The failing seed shows in the captured output of a panic.
             println!("{family} seed {seed}");
-            let (room, history) = random_mixed_history(&cast, seed, denials, roles, devices);
+            let (room, history) =
+                random_mixed_history(&cast, seed, denials, roles, devices, transfers);
             let state = reduce_scoped_space(room, &history).unwrap();
             let derivation = derive(&history, &state);
             let evaluator = evaluate(&derivation.inputs);
@@ -1230,7 +1532,7 @@ fn profile_equals_per_op_judgment_over_the_subject_model() {
     for seed in 1..=DEVICE_SEEDS {
         // The failing seed shows in the captured output of a panic.
         println!("devices seed {seed}");
-        let (room, history) = random_mixed_history(&cast, seed, true, true, true);
+        let (room, history) = random_mixed_history(&cast, seed, true, true, true, false);
         let state = reduce_scoped_space(room, &history).unwrap();
         let derivation = derive(&history, &state);
         let snapshot = evaluate(&derivation.inputs).snapshot();
@@ -1242,15 +1544,20 @@ fn profile_equals_per_op_judgment_over_the_subject_model() {
 /// frontier holds, for every chain of its causal past in its own scope,
 /// exactly that chain's maximal operations there -- computed here straight
 /// from the history -- whatever order the records arrived in; and a loss's
-/// causal past holds every record of its scope it names (F1(a)).
+/// causal past holds every record of its scope it names (F1(a)). It runs
+/// over the devices family and, with ownership transfers among the losses
+/// (plan slice S38), the owners family.
 #[test]
 fn derived_frontier_is_deterministic() {
     let cast = cast();
     let mut frontiers = 0;
-    for seed in 1..=DEVICE_SEEDS {
+    let runs = (1..=DEVICE_SEEDS)
+        .map(|seed| ("devices", seed, false))
+        .chain((1..=OWNERSHIP_SEEDS).map(|seed| ("owners", seed, true)));
+    for (family, seed, transfers) in runs {
         // The failing seed shows in the captured output of a panic.
-        println!("devices seed {seed}");
-        let (room, history) = random_mixed_history(&cast, seed, true, true, true);
+        println!("{family} seed {seed}");
+        let (room, history) = random_mixed_history(&cast, seed, true, true, true, transfers);
         let state = reduce_scoped_space(room, &history).unwrap();
         let derivation = derive(&history, &state);
         let records = Records::of(&history);
@@ -1339,6 +1646,7 @@ impl<'a> Story<'a> {
             denials: true,
             roles: true,
             devices: true,
+            transfers: true,
             chains: BTreeMap::new(),
             operations: Vec::new(),
             state: ScopedSpaceState::empty(room),
@@ -1594,7 +1902,7 @@ impl<'a> Story<'a> {
             scope: super::channel_scope(self.builder.room, channel_id),
             authority: super::space_authority(self.builder.room),
             kind: RoomOperationKind::GOVERNANCE,
-            payload: encode_canonical_body(&control).unwrap(),
+            payload: governance_payload(&control),
             parents: Vec::new(),
             name_heads: false,
         };
@@ -1736,6 +2044,60 @@ impl<'a> Story<'a> {
             role_id: role,
         };
         let control = RoomScopedControlAction::role_deleted(&action).unwrap();
+        self.space_record(author, &control, parents)
+    }
+
+    fn update_role(
+        &mut self,
+        author: usize,
+        role: RoomOperationId,
+        permissions: RoomPermissions,
+        parents: Vec<RoomOperationId>,
+    ) -> RoomOperationId {
+        self.tick();
+        let action = RoomRoleUpdatedAction {
+            version: WireVersion::new(),
+            role_id: role,
+            name: RoomChannelName::new(format!("Role {}", self.builder.step)).unwrap(),
+            permissions,
+        };
+        let control = RoomScopedControlAction::role_updated(&action).unwrap();
+        self.space_record(author, &control, parents)
+    }
+
+    fn appoint(
+        &mut self,
+        author: usize,
+        subject: AccountId,
+        membership: RoomOperationId,
+        parents: Vec<RoomOperationId>,
+    ) -> RoomOperationId {
+        self.tick();
+        let action = RoomAdminAppointedAction {
+            version: WireVersion::new(),
+            subject_account_id: subject,
+            subject_membership_operation_id: membership,
+        };
+        let control = RoomScopedControlAction::admin_appointed(&action).unwrap();
+        self.space_record(author, &control, parents)
+    }
+
+    /// `author`'s transfer of the Space to `subject` under its incarnation
+    /// `membership` (plan slice S38).
+    fn transfer(
+        &mut self,
+        author: usize,
+        subject: AccountId,
+        membership: RoomOperationId,
+        parents: Vec<RoomOperationId>,
+    ) -> RoomOperationId {
+        self.tick();
+        let action = RoomOwnershipTransferredAction {
+            version: WireVersion::new(),
+            new_owner_account_id: subject,
+            new_owner_membership_operation_id: membership,
+        };
+        let control = RoomScopedControlAction::ownership_transferred(&action).unwrap();
         self.space_record(author, &control, parents)
     }
 
@@ -2514,4 +2876,622 @@ fn device_loss_does_not_rest_on_the_acceptance_it_cuts() {
         let differing = outcome_differences(&records, &expected, &shuffled);
         assert!(differing.is_empty(), "{}", differing.join("\n"));
     }
+}
+
+// ---- Plan slices S38 and S39: ownership transfer, and invites whose issuer
+// lost the right to invite -------------------------------------------------
+
+/// Evaluates `story` at once, and asserts that reversed and shuffled
+/// insertion in random batch splits gives the same verdicts, frontiers and
+/// cut components (design test 1 over one story).
+fn assert_order_independent(story: &Story<'_>, seed: u64) -> GovernanceEvaluator {
+    let inputs = story.inputs();
+    let evaluator = evaluate(&inputs);
+    let expected = outcome(&evaluator);
+    let records = Records::of(story.history());
+    let mut reversed = inputs.clone();
+    reversed.reverse();
+    let differing = outcome_differences(&records, &expected, &outcome(&evaluate(&reversed)));
+    assert!(differing.is_empty(), "{}", differing.join("\n"));
+    let mut rng = SplitMix64(seed);
+    for _ in 0..6 {
+        let shuffled = outcome(&evaluate_shuffled(&inputs, &mut rng));
+        let differing = outcome_differences(&records, &expected, &shuffled);
+        assert!(differing.is_empty(), "{}", differing.join("\n"));
+    }
+    evaluator
+}
+
+/// The fold of `story`'s history.
+fn fold(story: &Story<'_>) -> ScopedSpaceState {
+    reduce_scoped_space(story.room(), story.history()).unwrap()
+}
+
+/// Plan slice S38: the owner hands the Space to a member, which becomes the
+/// owner the evaluator and its view report, holding everything under the
+/// incarnation the transfer names, while the founder stays a member of its
+/// genesis with the default mask. The fold agrees.
+#[test]
+fn owner_transfers_the_space() {
+    let cast = cast();
+    let mut story = Story::new(&cast, 40, member_bits());
+    let (member, third) = join_both(&mut story);
+    let transfer = story.transfer(0, MEMBER, member, vec![member, third]);
+    let evaluator = assert_order_independent(&story, 40);
+    assert_eq!(verdict(&evaluator, transfer), GovernanceVerdict::Effective);
+    assert_eq!(evaluator.owner(), Some(MEMBER));
+    assert_eq!(evaluator.membership(MEMBER), Some(member));
+    assert_eq!(
+        evaluator.permission_of(MEMBER),
+        Some(RoomPermissions::ALL_ASSIGNABLE)
+    );
+    assert_eq!(evaluator.membership(OWNER), Some(story.genesis));
+    assert_eq!(evaluator.permission_of(OWNER), Some(member_bits()));
+    assert_eq!(evaluator.snapshot().owner(), Some((MEMBER, member)));
+    let state = fold(&story);
+    assert!(state.is_effective(transfer));
+    assert_eq!(state.owner_account_id(), Some(MEMBER));
+    assert_eq!(state.permission_of(OWNER), Some(member_bits()));
+}
+
+/// Plan slice S38: only the owner transfers. A member naming its own
+/// incarnation claims no ownership, so its transfer is refused.
+#[test]
+fn non_owner_cannot_transfer() {
+    let cast = cast();
+    let mut story = Story::new(&cast, 41, member_bits());
+    let (_, third) = join_both(&mut story);
+    let by_member = story.transfer(2, THIRD, third, vec![third]);
+    let evaluator = assert_order_independent(&story, 41);
+    assert_eq!(
+        verdict(&evaluator, by_member),
+        GovernanceVerdict::Reject(GovernanceRejectReason::Rule(
+            ScopedRejectReason::OwnershipTransferNotOwner
+        ))
+    );
+    assert_eq!(evaluator.owner(), Some(OWNER));
+    let state = fold(&story);
+    assert_eq!(
+        state.rejection_reason(by_member),
+        Some(&ScopedRejectReason::OwnershipTransferNotOwner)
+    );
+    assert_eq!(state.owner_account_id(), Some(OWNER));
+}
+
+/// Plan slice S38: the new owner must be a member at the transfer. A
+/// transfer to a member its author had seen kicked has no effect, in the
+/// evaluator and in the fold; a kick the transfer had not seen meets the new
+/// owner instead (see [`new_owner_cannot_be_denied`]).
+#[test]
+fn transfer_to_a_non_member_fails() {
+    let cast = cast();
+    let mut story = Story::new(&cast, 42, member_bits());
+    let (_, third) = join_both(&mut story);
+    let kick = story.deny(
+        0,
+        RoomScopedDenialKind::GRANT_REVOKED,
+        THIRD,
+        Some(third),
+        vec![third],
+    );
+    let after_kick = story.transfer(0, THIRD, third, vec![kick]);
+    let evaluator = assert_order_independent(&story, 42);
+    assert_eq!(verdict(&evaluator, kick), GovernanceVerdict::Effective);
+    assert_eq!(
+        verdict(&evaluator, after_kick),
+        no_effect(ScopedRejectReason::OwnershipTargetNotMember)
+    );
+    assert_eq!(evaluator.owner(), Some(OWNER));
+    let state = fold(&story);
+    assert_eq!(
+        state.ineffective_reason(after_kick),
+        Some(&ScopedRejectReason::OwnershipTargetNotMember)
+    );
+}
+
+/// Plan slice S38: the owner's two devices hand the Space to two members
+/// concurrently. The conflict order picks the later transfer, whatever the
+/// arrival order and batch split, and the other has no effect; the fold,
+/// which lets canonical order decide, keeps exactly one of them too.
+#[test]
+fn concurrent_transfers_pick_one_owner_in_every_order() {
+    let cast = cast();
+    let mut story = Story::new(&cast, 44, member_bits());
+    let (member, third) = join_both(&mut story);
+    let to_member = story.transfer(0, MEMBER, member, vec![member, third]);
+    let to_third = story.transfer(1, THIRD, third, vec![member, third]);
+    let evaluator = assert_order_independent(&story, 44);
+    assert_eq!(verdict(&evaluator, to_third), GovernanceVerdict::Effective);
+    assert_eq!(
+        verdict(&evaluator, to_member),
+        no_effect(ScopedRejectReason::ConcurrentOwnershipTransfer)
+    );
+    assert_eq!(evaluator.owner(), Some(THIRD));
+    assert_eq!(evaluator.cut_component_size(to_member), 1);
+    let state = fold(&story);
+    assert_ne!(state.is_effective(to_member), state.is_effective(to_third));
+    let expected = if state.is_effective(to_member) {
+        MEMBER
+    } else {
+        THIRD
+    };
+    assert_eq!(state.owner_account_id(), Some(expected));
+}
+
+/// Plan slice S38: the new owner appoints an Admin; the old owner cannot,
+/// whether after the transfer or concurrently with it. The fold agrees.
+#[test]
+fn new_owner_appoints_admins_and_the_old_one_cannot() {
+    let cast = cast();
+    let mut story = Story::new(&cast, 45, member_bits());
+    let (member, third) = join_both(&mut story);
+    let transfer = story.transfer(0, MEMBER, member, vec![member, third]);
+    let by_new = story.appoint(2, THIRD, third, vec![transfer]);
+    let by_old = story.appoint(0, THIRD, third, vec![transfer]);
+    let concurrent = story.appoint(1, THIRD, third, vec![third]);
+    let evaluator = assert_order_independent(&story, 45);
+    assert_eq!(verdict(&evaluator, by_new), GovernanceVerdict::Effective);
+    for old in [by_old, concurrent] {
+        assert_eq!(
+            verdict(&evaluator, old),
+            no_effect(ScopedRejectReason::AdminPermissionDenied)
+        );
+    }
+    assert_eq!(
+        evaluator.permission_of(THIRD),
+        Some(RoomPermissions::ALL_ASSIGNABLE)
+    );
+    let state = fold(&story);
+    assert!(state.is_effective(by_new));
+    for old in [by_old, concurrent] {
+        assert_eq!(
+            state.ineffective_reason(old),
+            Some(&ScopedRejectReason::AdminPermissionDenied)
+        );
+    }
+    assert!(state.is_admin(THIRD));
+}
+
+/// Plan slice S38 (wave-2 review M1): a kick of the new owner has no effect,
+/// whether its author had seen the transfer or its chain lagged and never
+/// saw it -- the transfer counts only a denial in its own causal past, so
+/// the lagging kick meets the new owner -- while the old owner, now a plain
+/// member, can be kicked. The fold agrees.
+#[test]
+fn new_owner_cannot_be_denied() {
+    let cast = cast();
+    let mut story = Story::new(&cast, 46, member_bits());
+    let (member, third) = join_both(&mut story);
+    let transfer = story.transfer(0, MEMBER, member, vec![member, third]);
+    let lagging = story.deny(
+        4,
+        RoomScopedDenialKind::GRANT_REVOKED,
+        MEMBER,
+        Some(member),
+        vec![member, third],
+    );
+    let kick_new = story.deny(
+        4,
+        RoomScopedDenialKind::GRANT_REVOKED,
+        MEMBER,
+        Some(member),
+        vec![transfer],
+    );
+    let genesis = story.genesis;
+    let kick_old = story.deny(
+        4,
+        RoomScopedDenialKind::GRANT_REVOKED,
+        OWNER,
+        Some(genesis),
+        vec![kick_new],
+    );
+    let evaluator = assert_order_independent(&story, 46);
+    assert_eq!(verdict(&evaluator, transfer), GovernanceVerdict::Effective);
+    for kick in [lagging, kick_new] {
+        assert_eq!(
+            verdict(&evaluator, kick),
+            no_effect(ScopedRejectReason::OwnerCannotBeDenied)
+        );
+    }
+    assert_eq!(verdict(&evaluator, kick_old), GovernanceVerdict::Effective);
+    assert_eq!(evaluator.owner(), Some(MEMBER));
+    assert_eq!(evaluator.membership(MEMBER), Some(member));
+    assert_eq!(evaluator.membership(OWNER), None);
+    let state = fold(&story);
+    assert!(state.is_effective(transfer));
+    for kick in [lagging, kick_new] {
+        assert_eq!(
+            state.ineffective_reason(kick),
+            Some(&ScopedRejectReason::OwnerCannotBeDenied)
+        );
+    }
+    assert!(state.is_effective(kick_old));
+    assert_eq!(state.owner_account_id(), Some(MEMBER));
+    assert!(state.is_member(MEMBER));
+    assert!(!state.is_member(OWNER));
+}
+
+/// Plan slice S38: the Space goes from its founder to MEMBER and on to
+/// THIRD. The founder, having handed it over, transfers no more, nor does
+/// MEMBER appoint after its own transfer; THIRD owns it and appoints the
+/// founder an Admin. The fold agrees.
+#[test]
+fn chained_transfers_hand_the_space_on() {
+    let cast = cast();
+    let mut story = Story::new(&cast, 47, member_bits());
+    let (member, third) = join_both(&mut story);
+    let first = story.transfer(0, MEMBER, member, vec![member, third]);
+    let second = story.transfer(2, THIRD, third, vec![first]);
+    let again = story.transfer(0, THIRD, third, vec![first]);
+    let genesis = story.genesis;
+    let by_middle = story.appoint(2, OWNER, genesis, vec![second]);
+    let by_last = story.appoint(4, OWNER, genesis, vec![second]);
+    let evaluator = assert_order_independent(&story, 47);
+    for transfer in [first, second] {
+        assert_eq!(verdict(&evaluator, transfer), GovernanceVerdict::Effective);
+    }
+    assert_eq!(
+        verdict(&evaluator, again),
+        no_effect(ScopedRejectReason::OwnershipTransferNotOwner)
+    );
+    assert_eq!(
+        verdict(&evaluator, by_middle),
+        no_effect(ScopedRejectReason::AdminPermissionDenied)
+    );
+    assert_eq!(verdict(&evaluator, by_last), GovernanceVerdict::Effective);
+    assert_eq!(evaluator.owner(), Some(THIRD));
+    assert_eq!(
+        evaluator.permission_of(OWNER),
+        Some(RoomPermissions::ALL_ASSIGNABLE)
+    );
+    let state = fold(&story);
+    for transfer in [first, second, by_last] {
+        assert!(state.is_effective(transfer));
+    }
+    assert_eq!(
+        state.ineffective_reason(again),
+        Some(&ScopedRejectReason::OwnershipTransferNotOwner)
+    );
+    assert_eq!(
+        state.ineffective_reason(by_middle),
+        Some(&ScopedRejectReason::AdminPermissionDenied)
+    );
+    assert_eq!(state.owner_account_id(), Some(THIRD));
+    assert!(state.is_admin(OWNER));
+}
+
+/// MEMBER joins through the owner's invite and invites THIRD; returns
+/// MEMBER's acceptance and its invite.
+fn member_invites_third(story: &mut Story<'_>) -> (RoomOperationId, RoomOperationId) {
+    let genesis = story.genesis;
+    let invite_member = story.invite(0, MEMBER, vec![genesis]);
+    let member = story.accept(2, invite_member, vec![invite_member]);
+    let invite = story.invite(2, THIRD, vec![member]);
+    (member, invite)
+}
+
+/// Plan slice S39: an acceptance of an invite whose issuer was kicked
+/// before it -- outside the kick's frontier -- has no effect; one the kick
+/// had seen keeps its effect. The fold agrees.
+#[test]
+fn invite_used_after_its_issuers_kick_has_no_effect() {
+    let cast = cast();
+    let mut story = Story::new(&cast, 48, member_bits());
+    let (member, invite) = member_invites_third(&mut story);
+    let kick = story.deny(
+        0,
+        RoomScopedDenialKind::GRANT_REVOKED,
+        MEMBER,
+        Some(member),
+        vec![invite],
+    );
+    let used = story.accept(4, invite, vec![invite, kick]);
+    let evaluator = assert_order_independent(&story, 48);
+    assert_eq!(verdict(&evaluator, invite), GovernanceVerdict::Effective);
+    assert_eq!(
+        verdict(&evaluator, used),
+        no_effect(ScopedRejectReason::InviteIssuerLostRight)
+    );
+    assert_eq!(evaluator.membership(THIRD), None);
+    let state = fold(&story);
+    assert_eq!(
+        state.ineffective_reason(used),
+        Some(&ScopedRejectReason::InviteIssuerLostRight)
+    );
+    assert!(!state.is_member(THIRD));
+
+    let mut story = Story::new(&cast, 49, member_bits());
+    let (member, invite) = member_invites_third(&mut story);
+    let used = story.accept(4, invite, vec![invite]);
+    let kick = story.deny(
+        0,
+        RoomScopedDenialKind::GRANT_REVOKED,
+        MEMBER,
+        Some(member),
+        vec![used],
+    );
+    let evaluator = assert_order_independent(&story, 49);
+    assert_eq!(verdict(&evaluator, kick), GovernanceVerdict::Effective);
+    assert_eq!(verdict(&evaluator, used), GovernanceVerdict::Effective);
+    assert_eq!(evaluator.membership(THIRD), Some(used));
+    let state = fold(&story);
+    assert!(state.is_effective(used));
+    assert_eq!(state.membership(THIRD), Some(used));
+}
+
+/// Plan slice S39: MEMBER invites through a role giving `invite`, which the
+/// default mask lacks, and the owner then drops `invite` from the role. An
+/// acceptance the update had seen keeps its effect; one after it, or
+/// concurrent with it, has none. The fold agrees.
+#[test]
+fn role_update_dropping_invite_voids_later_uses_only() {
+    let cast = cast();
+    let bits = member_bits().difference(RoomPermissions::INVITE);
+    for (seed, order) in [(50, 0), (51, 1), (52, 2)] {
+        let mut story = Story::new(&cast, seed, bits);
+        let genesis = story.genesis;
+        let invite_member = story.invite(0, MEMBER, vec![genesis]);
+        let member = story.accept(2, invite_member, vec![invite_member]);
+        let role = story.define_role(0, RoomPermissions::INVITE, vec![member]);
+        let assignment = story.assign(0, role, MEMBER, member, vec![role, member]);
+        let invite = story.invite(2, THIRD, vec![assignment]);
+        let (used, update) = match order {
+            // The update had seen the acceptance.
+            0 => {
+                let used = story.accept(4, invite, vec![invite]);
+                let update = story.update_role(0, role, RoomPermissions::NONE, vec![used]);
+                (used, update)
+            }
+            // The acceptance follows the update.
+            1 => {
+                let update = story.update_role(0, role, RoomPermissions::NONE, vec![invite]);
+                (story.accept(4, invite, vec![invite, update]), update)
+            }
+            // Neither had seen the other.
+            _ => {
+                let update = story.update_role(0, role, RoomPermissions::NONE, vec![invite]);
+                (story.accept(4, invite, vec![invite]), update)
+            }
+        };
+        let evaluator = assert_order_independent(&story, seed);
+        assert_eq!(verdict(&evaluator, invite), GovernanceVerdict::Effective);
+        assert_eq!(verdict(&evaluator, update), GovernanceVerdict::Effective);
+        let state = fold(&story);
+        if order == 0 {
+            assert_eq!(verdict(&evaluator, used), GovernanceVerdict::Effective);
+            assert!(state.is_effective(used));
+        } else {
+            assert_eq!(
+                verdict(&evaluator, used),
+                no_effect(ScopedRejectReason::InviteIssuerLostRight),
+                "order {order}"
+            );
+            assert_eq!(
+                state.ineffective_reason(used),
+                Some(&ScopedRejectReason::InviteIssuerLostRight),
+                "order {order}"
+            );
+        }
+    }
+}
+
+/// Plan slice S39, as decided for the owner: its invite loses effect only
+/// through a transfer of its ownership that does not keep the acceptance,
+/// and then only when the old owner's member standing lacks `invite`. The
+/// fold agrees.
+#[test]
+fn owner_invite_loses_effect_only_through_a_transfer() {
+    let cast = cast();
+    let lacking = member_bits().difference(RoomPermissions::INVITE);
+    for (seed, bits) in [(53, lacking), (54, member_bits())] {
+        let mut story = Story::new(&cast, seed, bits);
+        let genesis = story.genesis;
+        let invite_member = story.invite(0, MEMBER, vec![genesis]);
+        let member = story.accept(2, invite_member, vec![invite_member]);
+        let invite = story.invite(0, THIRD, vec![member]);
+        let transfer = story.transfer(0, MEMBER, member, vec![invite]);
+        let used = story.accept(4, invite, vec![invite, transfer]);
+        let evaluator = assert_order_independent(&story, seed);
+        assert_eq!(verdict(&evaluator, transfer), GovernanceVerdict::Effective);
+        let state = fold(&story);
+        if bits.contains(RoomPermissions::INVITE) {
+            assert_eq!(verdict(&evaluator, used), GovernanceVerdict::Effective);
+            assert!(state.is_effective(used));
+        } else {
+            assert_eq!(
+                verdict(&evaluator, used),
+                no_effect(ScopedRejectReason::InviteIssuerLostRight)
+            );
+            assert_eq!(
+                state.ineffective_reason(used),
+                Some(&ScopedRejectReason::InviteIssuerLostRight)
+            );
+        }
+    }
+}
+
+/// Wave-2 review B1: a loss never judged valid ranks nowhere. THIRD's
+/// refused transfer to MEMBER, and MEMBER's kick of the owner naming it as
+/// its ownership -- pending for good, since the record it names is refused
+/// -- cut the owner's concurrent kick of MEMBER and are cut by it; but only
+/// an admitted or held loss joins a component, and only an effective
+/// ownership record proves the owner's precedence. The owner's kick stays
+/// effective in every order, and every verdict equals a fresh evaluation
+/// without the two.
+#[test]
+fn refused_ownership_claim_suppresses_no_loss() {
+    let cast = cast();
+    let mut story = Story::new(&cast, 55, member_bits());
+    let (member, third) = join_both(&mut story);
+    let kick = story.deny(
+        0,
+        RoomScopedDenialKind::GRANT_REVOKED,
+        MEMBER,
+        Some(member),
+        vec![third],
+    );
+    let forged = story.transfer(4, MEMBER, member, vec![third]);
+    let genesis = story.genesis;
+    let claim = story.deny(
+        2,
+        RoomScopedDenialKind::GRANT_REVOKED,
+        OWNER,
+        Some(genesis),
+        vec![forged],
+    );
+    let mut inputs = story.inputs();
+    let input = inputs
+        .iter_mut()
+        .find(|input| input.operation.unsigned.operation_id == claim)
+        .unwrap();
+    input.header.authority = BoundedVec::new(vec![forged]).unwrap();
+    let evaluator = evaluate(&inputs);
+    let expected = outcome(&evaluator);
+    let records = Records::of(story.history());
+    let mut rng = SplitMix64(55);
+    for _ in 0..6 {
+        let shuffled = outcome(&evaluate_shuffled(&inputs, &mut rng));
+        let differing = outcome_differences(&records, &expected, &shuffled);
+        assert!(differing.is_empty(), "{}", differing.join("\n"));
+    }
+    assert_eq!(verdict(&evaluator, kick), GovernanceVerdict::Effective);
+    assert_eq!(evaluator.cut_component_size(kick), 1);
+    assert_eq!(
+        verdict(&evaluator, forged),
+        GovernanceVerdict::Reject(GovernanceRejectReason::Rule(
+            ScopedRejectReason::OwnershipTransferNotOwner
+        ))
+    );
+    assert!(
+        evaluator
+            .verdict(claim)
+            .is_none_or(|verdict| !verdict.is_admitted())
+    );
+    let without: Vec<GovernanceInput> = inputs
+        .iter()
+        .filter(|input| ![forged, claim].contains(&input.operation.unsigned.operation_id))
+        .cloned()
+        .collect();
+    let fresh = evaluate(&without);
+    for input in &without {
+        let operation_id = input.operation.unsigned.operation_id;
+        assert_eq!(
+            verdict(&evaluator, operation_id),
+            verdict(&fresh, operation_id),
+            "{}",
+            describe(&records, operation_id)
+        );
+    }
+}
+
+/// Plan slice S39 (wave-2 review M2): an issuer's loss counts against an
+/// acceptance of its invite only in the acceptance's causal past, or
+/// concurrent with it and signed no later. The owner's kick of MEMBER, and
+/// MEMBER's own leave from its other, stale device, each void an acceptance
+/// signed after them that never saw them, and keep one signed before them.
+/// The fold agrees.
+#[test]
+fn issuer_loss_voids_only_acceptances_signed_after_it() {
+    let cast = cast();
+    for (seed, leave, loss_first) in [
+        (56, false, true),
+        (57, false, false),
+        (58, true, true),
+        (59, true, false),
+    ] {
+        let mut story = Story::new(&cast, seed, member_bits());
+        let (member, invite) = member_invites_third(&mut story);
+        let (author, kind) = if leave {
+            (3, RoomScopedDenialKind::MEMBER_LEFT)
+        } else {
+            (0, RoomScopedDenialKind::GRANT_REVOKED)
+        };
+        let (loss, used) = if loss_first {
+            let loss = story.deny(author, kind, MEMBER, Some(member), vec![invite]);
+            (loss, story.accept(4, invite, vec![invite]))
+        } else {
+            let used = story.accept(4, invite, vec![invite]);
+            (
+                story.deny(author, kind, MEMBER, Some(member), vec![invite]),
+                used,
+            )
+        };
+        let evaluator = assert_order_independent(&story, seed);
+        assert_eq!(verdict(&evaluator, invite), GovernanceVerdict::Effective);
+        assert_eq!(
+            verdict(&evaluator, loss),
+            GovernanceVerdict::Effective,
+            "seed {seed}"
+        );
+        let state = fold(&story);
+        assert!(state.is_effective(loss), "seed {seed}");
+        if loss_first {
+            assert_eq!(
+                verdict(&evaluator, used),
+                no_effect(ScopedRejectReason::InviteIssuerLostRight),
+                "seed {seed}"
+            );
+            assert_eq!(
+                state.ineffective_reason(used),
+                Some(&ScopedRejectReason::InviteIssuerLostRight),
+                "seed {seed}"
+            );
+        } else {
+            assert_eq!(
+                verdict(&evaluator, used),
+                GovernanceVerdict::Effective,
+                "seed {seed}"
+            );
+            assert_eq!(evaluator.membership(THIRD), Some(used));
+            assert_eq!(state.membership(THIRD), Some(used));
+        }
+    }
+}
+
+/// A fourth account beside the random histories' cast, authoring as its
+/// sixth device.
+const FOURTH: AccountId = AccountId::from_bytes([8; 32]);
+
+/// [`cast`] and FOURTH's device (device 5).
+fn cast_with_fourth() -> Vec<Author> {
+    let mut cast = cast();
+    cast.push(Author {
+        key: DeviceKeyBundle::generate(1, &mut Entropy(8)).unwrap(),
+        account: FOURTH,
+        manifest: ManifestId::from_bytes([81; 32]),
+    });
+    cast
+}
+
+/// Plan slice S39 (wave-2 review M2): an Admin's kick of an invite's issuer
+/// from a lagging chain, signed after an acceptance of the invite it never
+/// saw, leaves that older join standing. The fold agrees.
+#[test]
+fn lagging_admins_kick_does_not_void_an_older_join() {
+    let cast = cast_with_fourth();
+    let mut story = Story::new(&cast, 60, member_bits());
+    let (member, third) = join_both(&mut story);
+    let appointment = story.appoint(0, THIRD, third, vec![third]);
+    let invite = story.invite(2, FOURTH, vec![appointment]);
+    let used = story.accept(5, invite, vec![invite]);
+    let kick = story.deny(
+        4,
+        RoomScopedDenialKind::GRANT_REVOKED,
+        MEMBER,
+        Some(member),
+        vec![invite],
+    );
+    let evaluator = assert_order_independent(&story, 60);
+    assert_eq!(
+        verdict(&evaluator, appointment),
+        GovernanceVerdict::Effective
+    );
+    assert_eq!(verdict(&evaluator, kick), GovernanceVerdict::Effective);
+    assert_eq!(verdict(&evaluator, used), GovernanceVerdict::Effective);
+    assert_eq!(evaluator.membership(FOURTH), Some(used));
+    assert_eq!(evaluator.membership(MEMBER), None);
+    let state = fold(&story);
+    assert!(state.is_effective(kick));
+    assert!(state.is_effective(used));
+    assert_eq!(state.membership(FOURTH), Some(used));
 }

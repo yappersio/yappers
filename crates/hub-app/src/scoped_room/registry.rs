@@ -3,14 +3,16 @@
 //! importing into, a small bounded pending buffer for
 //! [`super::ScopedRoomUseCases::import_operations`], and (K2b, owner
 //! decision 20) a process-local cache of this device's own already-opened
-//! channel epoch keys, (ADR 0055 plan slice S28b) the reduced-state cache
-//! behind `authoring::fetch_state` (see `super::reduced_state_cache`), and
+//! channel epoch keys, (ADR 0055 plan slice S46m) each room's governance
+//! evaluator (see `super::governance`), and
 //! (ADR 0055 plan slices M11c and M11d) each room's gossip driver, the only
 //! live fan-out (see `super::gossip`), (plan slice V4) voice presence (see
 //! `super::voice_presence`), (plan slices S44e and S45b) online presence and
-//! typing (see `super::space_presence` and `super::typing`), and (plan slice
+//! typing (see `super::space_presence` and `super::typing`), (plan slice
 //! P3) the accepted-authority cache (see `super::authority_cache`) and the
-//! local account id.
+//! local account id, and (SYNC-ROBUST SR-A1) each room's single-flight
+//! repairs and topic pulls (see `super::repair`), which learn of every drop
+//! the pending buffer makes, so an overflow never loses anything for good.
 //!
 //! None of these maps are durable. The authority and pending-buffer gaps are
 //! deliberate, recorded ones: the real G11 authority exchange
@@ -34,14 +36,15 @@ use std::{
 
 use hub_core::{
     ids::{AccountId, ChannelKeyEpochId, RoomId, RoomOperationId, RoomScopeId},
+    room_scope::derive_room_scope_id,
     room_scoped_operation::SignedRoomScopedOperation,
 };
 use hub_crypto::ChannelEpochKey;
 use hub_room::{AcceptedRoomAccountAuthority, VerifiedRoomScopedOperation};
-use hub_store::{RoomScopedAdmissionObject, Store};
+use hub_store::{RoomScopedAdmissionObject, RoomScopedRoomOrigin, Store};
 use tokio::sync::{broadcast, watch};
 
-use super::{ScopedRoomError, gossip};
+use super::{ScopedRoomError, ScopedRoomUseCases, authoring, gossip, index, projection};
 use crate::HubApp;
 
 /// Bounds the combined pending buffer (already-buffered plus newly supplied)
@@ -300,6 +303,17 @@ pub(crate) struct ScopedRoomRuntime {
     /// reference, rebuild only where required" shape `authorities` above
     /// already uses for its own non-`Clone` secret-bearing value.
     channel_epoch_keys: Mutex<BTreeMap<ChannelKeyEpochId, Arc<ChannelEpochKey>>>,
+    /// ADR 0055 plan slice S46f: the epochs none of whose grants to this
+    /// device opened, until their channel's governance changes; see
+    /// [`Self::epoch_key_failures`].
+    epoch_key_failures: super::derived::EpochKeyFailures,
+    /// ADR 0055 plan slice S46e (the S46 design's M8): the channel topics
+    /// of a synced Space whose first catch-up this device has settled -- a
+    /// read marker written or found -- so an equal digest on every
+    /// anti-entropy tick costs one set lookup there, not a read of every
+    /// known scope; see
+    /// [`super::ScopedRoomUseCases::note_channel_caught_up_on_exchange`].
+    caught_up_topics: Mutex<BTreeSet<(RoomId, RoomScopeId)>>,
     /// ADR 0055 plan slice S23c1, owner decision 21: one-use permits this
     /// device has granted for a scoped `ATTACHMENT` Blob GET, memory-only
     /// and TTL-bound. Kept here -- reached through `HubApp` (via
@@ -315,10 +329,14 @@ pub(crate) struct ScopedRoomRuntime {
     /// never needs replacing, only cloning out to a caller that wants its
     /// own handle.
     attachment_permits: hub_net::ScopedAttachmentPermitBook,
-    /// ADR 0055 plan slice S28b: this app's reduced Space states, one per
-    /// (room, exact scope set) folded -- a pure performance amortization
-    /// like `channel_epoch_keys`, never the record of anything: every entry
-    /// is a fold of operations the store holds durably.
+    /// ADR 0055 plan slice S46m: each room's subject-model governance, its
+    /// evaluator loaded on first use from the store; see
+    /// [`Self::governances`].
+    governances: super::governance::RoomGovernances,
+    /// ADR 0055 plan slice S28b: the reduced Space states of today's fold,
+    /// which since plan slice S46m only tests read, as the oracle the
+    /// subject model and the content index are compared against.
+    #[cfg(test)]
     reduced_states: super::reduced_state_cache::ReducedStateCache,
     /// ADR 0055 plan slice M11c: each room's gossip driver, started by the
     /// room's first session; see [`Self::gossip_room`].
@@ -352,6 +370,9 @@ pub(crate) struct ScopedRoomRuntime {
     /// exchange with a peer of another account found this device holding
     /// every head the peer held; see [`Self::note_digest_exchange`].
     caught_up: Mutex<BTreeMap<RoomId, BTreeSet<RoomScopeId>>>,
+    /// ADR 0055 plan slice S46g: per room, how many operations its pending
+    /// buffer ever dropped unadmitted; see [`Self::pending_drops`].
+    pending_drops: Mutex<BTreeMap<RoomId, u64>>,
     /// ADR 0055 plan slice S46d: per room, the proofs of the staged mailbox
     /// intake's operations whose signature verified while they still wait;
     /// see [`Self::take_staged_tokens`].
@@ -364,6 +385,16 @@ pub(crate) struct ScopedRoomRuntime {
     /// how the session runtime is getting on with it; see
     /// [`Self::bootstrap_state`].
     bootstraps: Mutex<BTreeMap<RoomId, super::ScopedSyncingState>>,
+    /// Plan slice S40: the local account's blocks as last read; see
+    /// [`Self::blocks`].
+    blocks: super::blocks::ScopedBlocks,
+    /// SR-A1: each room's repairs and topic pulls across its sessions; see
+    /// [`Self::repairs`].
+    repairs: super::repair::Repairs,
+    /// Test-only (SR-A1): per room, the most operations its pending buffer
+    /// held after any admission; see [`Self::pending_peak`].
+    #[cfg(test)]
+    pending_peaks: Mutex<BTreeMap<RoomId, usize>>,
     /// Test-only: how many times arrivals handed each operation to admission
     /// (`super::admission`), what the gossip tests bound per delivered
     /// message.
@@ -492,6 +523,33 @@ impl ScopedRoomRuntime {
             .is_some_and(|remembered| remembered.contains(&operation_id))
     }
 
+    /// ADR 0055 plan slice S46g: counts `count` more operations `room_id`'s
+    /// pending buffer dropped unadmitted -- trimmed past its bound, expired,
+    /// or dropped with what they wait on.
+    pub(super) fn note_pending_drops(&self, room_id: RoomId, count: usize) {
+        if count == 0 {
+            return;
+        }
+        let mut drops = self
+            .pending_drops
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        let dropped = drops.entry(room_id).or_insert(0);
+        *dropped = dropped.saturating_add(u64::try_from(count).unwrap_or(u64::MAX));
+    }
+
+    /// ADR 0055 plan slice S46g: how many operations `room_id`'s pending
+    /// buffer dropped unadmitted so far ([`Self::note_pending_drops`]). A
+    /// topic pull counts as a catch-up only when this did not grow while it
+    /// ran (`super::sync`'s "Topic pulls").
+    pub(super) fn pending_drops(&self, room_id: RoomId) -> u64 {
+        let drops = self
+            .pending_drops
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        drops.get(&room_id).copied().unwrap_or(0)
+    }
+
     /// ADR 0055 plan slice S37g: remembers how this device's last digest
     /// exchange on `topic` of `room_id` with a peer of another account ended:
     /// `equal`, it held every head the peer held of the topic, which a device
@@ -563,12 +621,29 @@ impl ScopedRoomRuntime {
     /// bytes across `entries` would exceed
     /// [`MAX_PENDING_IMPORT_OBJECT_BYTES`], the oldest whole entries (in
     /// `entries`' own order) are evicted -- operation and objects together
-    /// -- until back within bound, per that constant's own doc comment.
-    pub(super) fn set_pending(&self, room_id: RoomId, mut entries: Vec<PendingScopedOperation>) {
+    /// -- until back within bound, per that constant's own doc comment. SR-A1:
+    /// returns the evicted operations, which the caller schedules for repair
+    /// (`super::repair`).
+    pub(super) fn set_pending(
+        &self,
+        room_id: RoomId,
+        mut entries: Vec<PendingScopedOperation>,
+    ) -> Vec<SignedRoomScopedOperation> {
+        let mut evicted = Vec::new();
         while pending_object_bytes(&entries) > MAX_PENDING_IMPORT_OBJECT_BYTES
             && !entries.is_empty()
         {
-            entries.remove(0);
+            evicted.push(entries.remove(0).operation);
+        }
+        self.note_pending_drops(room_id, evicted.len());
+        #[cfg(test)]
+        {
+            let mut peaks = self
+                .pending_peaks
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            let peak = peaks.entry(room_id).or_insert(0);
+            *peak = (*peak).max(entries.len());
         }
         let mut pending = self.pending.lock().unwrap_or_else(PoisonError::into_inner);
         if entries.is_empty() {
@@ -576,6 +651,18 @@ impl ScopedRoomRuntime {
         } else {
             pending.insert(room_id, entries);
         }
+        evicted
+    }
+
+    /// Test-only (SR-A1): the most operations `room_id`'s pending buffer
+    /// held after any admission.
+    #[cfg(test)]
+    pub(super) fn pending_peak(&self, room_id: RoomId) -> usize {
+        let peaks = self
+            .pending_peaks
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        peaks.get(&room_id).copied().unwrap_or(0)
     }
 
     /// Subscribes to `room_id`'s live-admission broadcast, creating it (with
@@ -650,6 +737,29 @@ impl ScopedRoomRuntime {
             .clone()
     }
 
+    /// ADR 0055 plan slice S46f: the epochs whose sealed grants all failed
+    /// to open on this device (`super::derived::EpochKeyFailures`).
+    pub(super) const fn epoch_key_failures(&self) -> &super::derived::EpochKeyFailures {
+        &self.epoch_key_failures
+    }
+
+    /// Whether `topic` of `room_id` had its first catch-up settled (see
+    /// `caught_up_topics`).
+    pub(super) fn topic_caught_up(&self, room_id: RoomId, topic: RoomScopeId) -> bool {
+        self.caught_up_topics
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .contains(&(room_id, topic))
+    }
+
+    /// Records that `topic` of `room_id` had its first catch-up settled.
+    pub(super) fn note_topic_caught_up(&self, room_id: RoomId, topic: RoomScopeId) {
+        self.caught_up_topics
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .insert((room_id, topic));
+    }
+
     /// ADR 0055 plan slice S23c1: this device's own scoped attachment
     /// permit book (see this field's own doc comment for why it lives
     /// here). `pub(crate)`, unlike every other accessor on this type --
@@ -660,8 +770,15 @@ impl ScopedRoomRuntime {
         &self.attachment_permits
     }
 
-    /// ADR 0055 plan slice S28b: the reduced-state cache
-    /// `authoring::fetch_state` folds through.
+    /// ADR 0055 plan slice S46m: every room's governance
+    /// (`super::governance`).
+    pub(super) const fn governances(&self) -> &super::governance::RoomGovernances {
+        &self.governances
+    }
+
+    /// ADR 0055 plan slice S28b: the reduced-state cache the test-only fold
+    /// oracle folds through.
+    #[cfg(test)]
     pub(super) const fn reduced_states(&self) -> &super::reduced_state_cache::ReducedStateCache {
         &self.reduced_states
     }
@@ -745,6 +862,18 @@ impl ScopedRoomRuntime {
         *bootstraps = states;
     }
 
+    /// Plan slice S40: the local account's blocks (`super::blocks`).
+    /// `pub(crate)`: `HubApp::publish_state_invalidation` marks them stale.
+    pub(crate) const fn blocks(&self) -> &super::blocks::ScopedBlocks {
+        &self.blocks
+    }
+
+    /// SR-A1: every room's single-flight repairs and topic pulls
+    /// (`super::repair`).
+    pub(super) const fn repairs(&self) -> &super::repair::Repairs {
+        &self.repairs
+    }
+
     /// ADR 0055 plan slice M11c: `room_id`'s gossip driver, started now when
     /// the room has none running -- for its first session, or the first
     /// after a driver ended.
@@ -793,6 +922,18 @@ impl ScopedRoomRuntime {
         admissions.get(&operation_id).copied().unwrap_or(0)
     }
 
+    /// Test-only (SR-A1): every hand-off to admission counted so far, and
+    /// how many distinct operations they were -- the duplicate admission
+    /// ratio's two sides.
+    #[cfg(test)]
+    pub(super) fn admission_totals(&self) -> (u64, usize) {
+        let admissions = self
+            .admissions
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        (admissions.values().sum(), admissions.len())
+    }
+
     /// Test-only: the content index writer's knobs (`super::index`).
     #[cfg(test)]
     pub(super) const fn index_knobs(&self) -> &super::index::IndexTestKnobs {
@@ -813,5 +954,58 @@ impl ScopedRoomRuntime {
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
         rooms.get(&room_id)?.seen(operation_id)
+    }
+}
+
+impl ScopedRoomUseCases {
+    /// ADR 0055 plan slice S46e (design section 3.7, M8; review round 1,
+    /// fix round 2): the first time a *channel* topic's exchange with ANY
+    /// peer -- a sibling device of the same account included -- is `equal`
+    /// (an equal digest, or a `TopicPull` that ends complete), writes this
+    /// device's local read marker at that channel's newest listed row, if
+    /// it holds none there yet and `room_id` is a Space this device
+    /// *synced* ([`super::read_marker`]'s own `mark_channel_caught_up`,
+    /// gated on `RoomScopedRoomOrigin::Synced`, review round 1's M1). A
+    /// Space-topic exchange, or one that is not `equal`, is a no-op.
+    ///
+    /// Deliberately *not* [`ScopedRoomRuntime::note_digest_exchange`]'s own
+    /// in-memory S37g record, nor the device-loss statements that record
+    /// depends on: those stay other-account-only, since a sibling's own
+    /// digest can never itself evidence a device loss (a fresh sibling
+    /// device can be as far behind as this one) -- exactly the opposite of
+    /// this marker, whose own design scenario *is* a sibling syncing a
+    /// Space. `super::sync`'s own `note_topic_exchange` calls this for
+    /// every peer, at both of its own two triggers, and calls
+    /// [`ScopedRoomRuntime::note_digest_exchange`] directly, still gated on
+    /// another account, alongside it; see this slice's report.
+    pub(super) fn note_channel_caught_up_on_exchange(
+        &self,
+        room_id: RoomId,
+        topic: RoomScopeId,
+        equal: bool,
+    ) -> Result<(), ScopedRoomError> {
+        let runtime = &self.app.scoped_room_runtime;
+        if !equal || runtime.topic_caught_up(room_id, topic) {
+            return Ok(());
+        }
+        // Cheap checks before any read of the room's known scopes, which
+        // hold a writer lane per member and channel: only a synced Space's
+        // channel topics are ever marked (M1), never its Space topic.
+        let store = self.app.store();
+        let synced = store
+            .room_scoped_room_origin(room_id)?
+            .is_some_and(|record| record.origin == RoomScopedRoomOrigin::Synced);
+        if !synced || topic == derive_room_scope_id(&authoring::space_scope(room_id))? {
+            return Ok(());
+        }
+        for channel_id in projection::known_channel_ids(store, room_id)? {
+            if index::channel_topic(room_id, channel_id)? == topic {
+                if self.mark_channel_caught_up(room_id, channel_id) {
+                    runtime.note_topic_caught_up(room_id, topic);
+                }
+                break;
+            }
+        }
+        Ok(())
     }
 }

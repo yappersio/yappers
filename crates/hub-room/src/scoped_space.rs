@@ -66,7 +66,9 @@
 //! channel and Space names, topics and deletion, pins and reactions (plan
 //! slices S41b and S42b): see "Channel and Space settings", "Pins" and
 //! "Reactions" below. So are device losses (plan slice S37g, owner decision
-//! 88): see "Device losses" below.
+//! 88): see "Device losses" below. So are ownership transfers and invites
+//! whose issuer lost the right to invite (plan slices S38 and S39): see
+//! "Ownership" below.
 //!
 //! # Two phases
 //!
@@ -441,6 +443,49 @@
 //! loss's author is active, and the revoked device not, in the manifest the
 //! loss names is the caller's to check, as every signature is.
 //!
+//! # Ownership
+//!
+//! The owner hands the Space to another member with an
+//! `OWNERSHIP_TRANSFERRED` naming the new owner and the membership
+//! incarnation that makes it one (ADR 0055 plan slice S38). The Space's
+//! ownership is a chain: its genesis makes the founder owner, and each
+//! transfer with effect hands over the link before it. Every rule that says
+//! "owner" reads that chain, never the genesis author: the owner now
+//! ([`ScopedSpaceState::owner_account_id`]) holds every bit, reads and
+//! writes every channel, appoints and removes Admins and deletes the Space.
+//!
+//! An operation of the Space scope stands as the owner's where its author
+//! owns a link it had seen that no transfer the fold knows hands over
+//! without having seen the operation, as a revocation takes a grant (see
+//! "Roles and the Admin class"). Only the owner transfers, never to itself,
+//! and only to an incarnation of the new owner that no denial the transfer
+//! had seen took; of two concurrent transfers of one link, canonical order
+//! admits the first, whose loss then takes the link from the other. The old
+//! owner stays a member of its incarnation -- the genesis for the founder --
+//! with no Admin appointment unless one exists, and an operation it signed
+//! without having been owner there, or after a transfer took the ownership,
+//! stands as a member's that had held every bit. A denial of an owner it
+//! faces has no effect -- the owner of the latest link it had seen, or of a
+//! later link that had not seen the denial, so a lagging kick of the new
+//! owner meets the owner too (see [`ScopedSpaceState::owner_facing`]) -- and
+//! so has a role assigned to the owner the assignment had seen.
+//!
+//! A transfer reaches a channel as every other loss does, through a record
+//! there naming it (see "Losses in channels"): the ownership it took counts
+//! there, and for the content judge, as an Admin appointment of the old
+//! owner's incarnation that the transfer removed. The old owner records its
+//! own transfer with no standing, as a leaver records its leave.
+//!
+//! An acceptance also rests on its invite's issuer's right to invite (plan
+//! slice S39): a denial of the issuer that had seen the invite, a role or
+//! Admin revocation, or a transfer of the issuer's ownership leaves the
+//! acceptance without effect when it takes `invite` from the issuer there
+//! and lies in the acceptance's causal past, or is concurrent with it and
+//! signed no later -- a lagging device's leave or kick signed after the
+//! acceptance keeps it. An invite the owner issued thus loses effect only
+//! through a transfer, and only when the old owner's member standing lacks
+//! `invite`.
+//!
 //! # Content judge
 //!
 //! How a writer-lane position stands against final governance (plan slice
@@ -487,19 +532,20 @@ use hub_core::{
         RoomChannelAccessGrantedAction, RoomChannelAccessGrantee, RoomChannelAccessMode,
         RoomChannelAccessRevokedAction, RoomChannelPlacementSetAction, RoomChannelType,
         RoomDeviceRevokedAction, RoomMessagePinnedAction, RoomMessageUnpinnedAction,
-        RoomObservedUnbanAction, RoomRevocationCutoffAction, RoomRoleAssignedAction,
-        RoomRoleDefinedAction, RoomRoleDeletedAction, RoomRoleUnassignedAction,
-        RoomRoleUpdatedAction, RoomScopedChainCutoffs, RoomScopedDenialAction,
-        RoomScopedDenialKind, RoomScopedJoinPolicy, RoomScopedSpaceAvatar,
+        RoomObservedUnbanAction, RoomOwnershipTransferredAction, RoomRevocationCutoffAction,
+        RoomRoleAssignedAction, RoomRoleDefinedAction, RoomRoleDeletedAction,
+        RoomRoleUnassignedAction, RoomRoleUpdatedAction, RoomScopedChainCutoffs,
+        RoomScopedDenialAction, RoomScopedDenialKind, RoomScopedJoinPolicy, RoomScopedSpaceAvatar,
         RoomTargetInviteAcceptanceAction, RoomTargetInviteCancellationAction,
         SpaceMailboxRouteAction, decode_room_scoped_control_action, validate_admin_removal_context,
         validate_category_created_context, validate_channel_access_revocation_context,
         validate_channel_created_context, validate_channel_key_epoch_context,
         validate_channel_key_epoch_sealed_context, validate_device_revoked_context,
-        validate_message_unpin_context, validate_revocation_cutoff_context,
-        validate_role_reference_context, validate_role_unassignment_context,
-        validate_scoped_denial_context, validate_space_created_context,
-        validate_target_invite_acceptance_context, validate_target_invite_cancellation_context,
+        validate_message_unpin_context, validate_ownership_transfer_context,
+        validate_revocation_cutoff_context, validate_role_reference_context,
+        validate_role_unassignment_context, validate_scoped_denial_context,
+        validate_space_created_context, validate_target_invite_acceptance_context,
+        validate_target_invite_cancellation_context,
     },
     room_scoped_operation::{RoomScopedOperationIdBody, SignedRoomScopedOperation},
     room_scoped_writer::decode_room_scoped_writer_opened,
@@ -531,11 +577,13 @@ pub use profile::{
 /// as one scope-log document's own action limit.
 pub const MAX_SCOPED_SPACE_OPERATIONS: usize = crate::MAX_SCOPED_LOG_ACTIONS;
 
-/// The Space's immutable founding facts: its owner, display name and the
-/// permission mask every current member holds beside its roles.
+/// The Space's immutable founding facts: its founder -- its first owner,
+/// which a transfer may hand the Space on from (ADR 0055 plan slice S38) --
+/// display name and the permission mask every current member holds beside
+/// its roles.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ScopedSpaceGenesis {
-    pub owner_account_id: AccountId,
+    pub founder_account_id: AccountId,
     pub name: RoomName,
     pub default_member_permissions: RoomPermissions,
     pub operation_id: RoomOperationId,
@@ -840,10 +888,11 @@ pub struct ScopedSpaceDenial {
     /// a kick or a leave names; for a ban, every incarnation of its subject
     /// founded in the ban's causal past that no denial there already ended.
     pub ended: BTreeSet<RoomOperationId>,
-    /// The denial's own chain and position in the Space scope, which tell
-    /// whether a later revocation had seen it (ADR 0055 plan slice S34a).
-    chain: SpaceChain,
-    author_seq: u64,
+    /// Where the denial stands in the Space scope, which tells whether a
+    /// later revocation had seen it (ADR 0055 plan slice S34a), and whether
+    /// it had seen a transfer to its subject or an acceptance of its
+    /// subject's invite (plan slices S38 and S39).
+    place: ScopedSpacePlace,
 }
 
 /// One admitted device loss with effect (ADR 0055 plan slice S37g, owner
@@ -940,6 +989,40 @@ pub struct ScopedSpaceRole {
     pub permissions: RoomPermissions,
 }
 
+/// One ownership transfer with effect (ADR 0055 plan slice S38): the
+/// ownership record it hands over -- the genesis, or the transfer that made
+/// its author owner -- the new owner, the membership incarnation it hands
+/// the Space over under, and where it stands, which tells what it had seen.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct ScopedOwnershipTransfer {
+    from: RoomOperationId,
+    new_owner: AccountId,
+    membership_operation_id: RoomOperationId,
+    place: ScopedSpacePlace,
+}
+
+/// One link of the Space's chain of ownership (ADR 0055 plan slice S38):
+/// its genesis, or a transfer with effect handing over the link before;
+/// whom it makes owner under which membership incarnation, and, for a
+/// transfer, where it stands.
+struct ScopedOwnership<'a> {
+    record: RoomOperationId,
+    owner: AccountId,
+    membership_operation_id: RoomOperationId,
+    place: Option<&'a ScopedSpacePlace>,
+}
+
+/// Why the Space's ownership does not stand for a Space-scope operation's
+/// author at the operation's own position (ADR 0055 plan slice S38).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Unowned {
+    /// A transfer that had not seen the operation took every link the
+    /// author owned there.
+    Lost,
+    /// The author owned no link it had seen there.
+    Never,
+}
+
 /// One Space-scope author chain: account, device and device generation.
 type SpaceChain = (AccountId, DeviceId, u32);
 
@@ -954,6 +1037,9 @@ struct ScopedSpacePlace {
     chain: SpaceChain,
     author_seq: u64,
     seen: Arc<BTreeMap<SpaceChain, u64>>,
+    /// The operation's own signing time: what orders a loss concurrent with
+    /// an acceptance against it (plan slice S39, see [`RoleView`]).
+    created_at_ms: u64,
 }
 
 impl ScopedSpacePlace {
@@ -963,6 +1049,7 @@ impl ScopedSpacePlace {
             chain: space_chain(body),
             author_seq: body.author_seq,
             seen: Arc::new(space_positions(state, operation)),
+            created_at_ms: body.created_at_ms,
         }
     }
 
@@ -1086,11 +1173,12 @@ struct ScopedAccessRevocation {
 }
 
 /// Denials, revocation cutoff records, role updates and deletions, role and
-/// Admin removals, channel access revocations and device losses an earlier
-/// pass of the same governance phase admitted with effect, enforced from the
-/// start of the next pass (see "Denials", "Roles and the Admin class",
-/// "Losses in channels", "Channel access" and "Device losses" in the module
-/// documentation and [`admit_enforcing`]).
+/// Admin removals, channel access revocations, device losses and ownership
+/// transfers an earlier pass of the same governance phase admitted with
+/// effect, enforced from the start of the next pass (see "Denials", "Roles
+/// and the Admin class", "Losses in channels", "Channel access", "Device
+/// losses" and "Ownership" in the module documentation and
+/// [`admit_enforcing`]).
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 struct ScopedEnforcement {
     denials: BTreeMap<RoomOperationId, ScopedSpaceDenial>,
@@ -1099,6 +1187,7 @@ struct ScopedEnforcement {
     role_removals: BTreeMap<RoomOperationId, ScopedRoleRemoval>,
     access_revocations: BTreeMap<RoomOperationId, ScopedAccessRevocation>,
     device_losses: DeviceLosses,
+    transfers: BTreeMap<RoomOperationId, ScopedOwnershipTransfer>,
 }
 
 /// Which revocation cutoff record: its revocation, channel and subject.
@@ -1114,7 +1203,7 @@ pub struct ScopedSpaceState {
     room_id: RoomId,
     genesis: Option<ScopedSpaceGenesis>,
     /// Account to its latest membership incarnation: the genesis operation
-    /// for the owner, the accepting `TARGET_INVITE_ACCEPTED` operation for
+    /// for the founder, the accepting `TARGET_INVITE_ACCEPTED` operation for
     /// every other member. An incarnation a denial ended, or an account an
     /// effective ban holds, is no current membership (see
     /// [`ScopedSpaceState::membership`]).
@@ -1253,6 +1342,9 @@ pub struct ScopedSpaceState {
     /// Every role unassignment and Admin removal with effect, keyed by its
     /// own operation id.
     role_removals: BTreeMap<RoomOperationId, ScopedRoleRemoval>,
+    /// Every ownership transfer with effect, keyed by its own operation id
+    /// (ADR 0055 plan slice S38).
+    transfers: BTreeMap<RoomOperationId, ScopedOwnershipTransfer>,
     /// What the governance phase enforced ahead of admission in its last
     /// pass (see [`admit_enforcing`]).
     enforced: Arc<ScopedEnforcement>,
@@ -1321,6 +1413,7 @@ impl ScopedSpaceState {
             roles: BTreeMap::new(),
             role_grants: BTreeMap::new(),
             role_removals: BTreeMap::new(),
+            transfers: BTreeMap::new(),
             enforced: Arc::default(),
             losses: LossIndexCache::default(),
             waiting_channel_authors: BTreeSet::new(),
@@ -1336,11 +1429,157 @@ impl ScopedSpaceState {
         self.room_id
     }
 
+    /// The Space's owner now (ADR 0055 plan slice S38): its founder, or the
+    /// new owner of the latest ownership transfer with effect. `None` before
+    /// genesis.
     #[must_use]
     pub fn owner_account_id(&self) -> Option<AccountId> {
-        self.genesis
-            .as_ref()
-            .map(|genesis| genesis.owner_account_id)
+        self.ownership_chain(self.transfers.iter())
+            .last()
+            .map(|link| link.owner)
+    }
+
+    /// The Space's chain of ownership over `transfers` (ADR 0055 plan slice
+    /// S38): its genesis, then the transfer handing over each link -- the
+    /// one of least id, should several.
+    fn ownership_chain<'a>(
+        &'a self,
+        transfers: impl Iterator<Item = (&'a RoomOperationId, &'a ScopedOwnershipTransfer)>,
+    ) -> Vec<ScopedOwnership<'a>> {
+        let Some(genesis) = self.genesis.as_ref() else {
+            return Vec::new();
+        };
+        let mut handing: BTreeMap<RoomOperationId, (RoomOperationId, &ScopedOwnershipTransfer)> =
+            BTreeMap::new();
+        for (transfer_id, transfer) in transfers {
+            let kept = handing
+                .entry(transfer.from)
+                .or_insert((*transfer_id, transfer));
+            if *transfer_id < kept.0 {
+                *kept = (*transfer_id, transfer);
+            }
+        }
+        let mut chain = vec![ScopedOwnership {
+            record: genesis.operation_id,
+            owner: genesis.founder_account_id,
+            membership_operation_id: genesis.operation_id,
+            place: None,
+        }];
+        while let Some((transfer_id, transfer)) =
+            chain.last().and_then(|last| handing.remove(&last.record))
+        {
+            chain.push(ScopedOwnership {
+                record: transfer_id,
+                owner: transfer.new_owner,
+                membership_operation_id: transfer.membership_operation_id,
+                place: Some(&transfer.place),
+            });
+        }
+        chain
+    }
+
+    /// Every ownership transfer a governance authorization knows of: the
+    /// ones admitted so far and, ahead of their own admission, the ones the
+    /// previous pass admitted (see [`admit_enforcing`]).
+    fn known_transfers(
+        &self,
+    ) -> impl Iterator<Item = (&RoomOperationId, &ScopedOwnershipTransfer)> {
+        let admitted = &self.transfers;
+        let enforced = self
+            .enforced
+            .transfers
+            .iter()
+            .filter(move |(operation_id, _)| !admitted.contains_key(*operation_id));
+        admitted.iter().chain(enforced)
+    }
+
+    /// The owner of the chain the previous pass enforced, and the
+    /// incarnation it owns the Space under: whom a channel and the content
+    /// judge read as the owner, as they read every loss the previous pass
+    /// admitted (see [`ScopedLossIndex`]).
+    fn enforced_owner(&self) -> Option<(AccountId, RoomOperationId)> {
+        self.ownership_chain(self.enforced.transfers.iter())
+            .last()
+            .map(|link| (link.owner, link.membership_operation_id))
+    }
+
+    /// The link of the chain the fold knows through which `operation`'s
+    /// author owns the Space at the operation's own position, a Space-scope
+    /// one (ADR 0055 plan slice S38): one making it owner that the operation
+    /// had seen -- the genesis always -- and that no transfer hands over
+    /// without having seen the operation, the operation itself aside.
+    fn owned_link(
+        &self,
+        operation: &SignedRoomScopedOperation,
+    ) -> Result<RoomOperationId, Unowned> {
+        let body = &operation.unsigned.id_body;
+        let chain = self.ownership_chain(self.known_transfers());
+        let mut place = None;
+        let mut unowned = Unowned::Never;
+        for (index, link) in chain.iter().enumerate() {
+            if link.owner != body.author_account_id {
+                continue;
+            }
+            let seen = match link.place {
+                None => true,
+                Some(link_place) => place
+                    .get_or_insert_with(|| ScopedSpacePlace::of(self, operation))
+                    .has_seen(link_place),
+            };
+            if !seen {
+                continue;
+            }
+            let kept = chain.get(index + 1).is_none_or(|next| {
+                next.record == operation.unsigned.operation_id
+                    || next.place.is_some_and(|next| next.has_seen_operation(body))
+            });
+            if kept {
+                return Ok(link.record);
+            }
+            unowned = Unowned::Lost;
+        }
+        Err(unowned)
+    }
+
+    /// Whether the denial at `place` faces `account` as the Space's owner
+    /// (ADR 0055 plan slice S38), judged against the chain the fold knows:
+    /// `account` owns the latest link the denial had seen, or a later one
+    /// that had not seen the denial -- a denial from a chain that never saw a
+    /// transfer to its subject meets the new owner all the same.
+    fn owner_facing(&self, place: &ScopedSpacePlace, account: AccountId) -> bool {
+        let chain = self.ownership_chain(self.known_transfers());
+        let seen = chain
+            .iter()
+            .rposition(|link| {
+                link.place
+                    .is_none_or(|link_place| place.has_seen(link_place))
+            })
+            .unwrap_or(0);
+        chain
+            .iter()
+            .enumerate()
+            .skip(seen)
+            .take_while(|(index, link)| {
+                *index == seen
+                    || link
+                        .place
+                        .is_none_or(|link_place| !link_place.has_seen(place))
+            })
+            .any(|(_, link)| link.owner == account)
+    }
+
+    /// Whom the operation at `place` had seen own the Space (ADR 0055 plan
+    /// slice S38): the owner the latest link of the chain the fold knows
+    /// that it had seen makes, the founder while it had seen no transfer.
+    fn owner_seen_at(&self, place: &ScopedSpacePlace) -> Option<AccountId> {
+        self.ownership_chain(self.known_transfers())
+            .iter()
+            .rev()
+            .find(|link| {
+                link.place
+                    .is_none_or(|link_place| place.has_seen(link_place))
+            })
+            .map(|link| link.owner)
     }
 
     /// The Space's current name (ADR 0055 plan slice S41b): the one the fold
@@ -1510,9 +1749,22 @@ impl ScopedSpaceState {
         &self,
         channel_id: RoomChannelId,
     ) -> BTreeSet<(RoomOperationId, AccountId)> {
+        self.unrecorded_losses_among(channel_id, &self.channel_content_lanes(channel_id))
+    }
+
+    /// [`Self::unrecorded_losses`] with `content_lanes` -- every (account,
+    /// membership incarnation) holding content in the channel's writer lanes
+    /// -- given by the caller rather than read from the content this state
+    /// folds: a state of the channel's governance alone judges its losses
+    /// against the lanes a content index lists (ADR 0055 plan slice S46f).
+    #[must_use]
+    pub fn unrecorded_losses_among(
+        &self,
+        channel_id: RoomChannelId,
+        content_lanes: &BTreeSet<(AccountId, RoomOperationId)>,
+    ) -> BTreeSet<(RoomOperationId, AccountId)> {
         let mut unrecorded = BTreeSet::new();
         let mut channel_authors: Option<BTreeSet<AccountId>> = None;
-        let mut content_lanes: Option<BTreeSet<(AccountId, RoomOperationId)>> = None;
         for (account_id, losses) in &self.loss_index().accounts {
             let granted_lanes: BTreeSet<RoomOperationId> = self
                 .channel_access_grants
@@ -1544,10 +1796,9 @@ impl ScopedSpaceState {
                 if taken.is_empty() {
                     continue;
                 }
-                let lanes =
-                    content_lanes.get_or_insert_with(|| self.channel_content_lanes(channel_id));
                 let cuts_lane = taken.iter().any(|founding| {
-                    granted_lanes.contains(founding) || lanes.contains(&(*account_id, *founding))
+                    granted_lanes.contains(founding)
+                        || content_lanes.contains(&(*account_id, *founding))
                 });
                 if !cuts_lane {
                     let authors = channel_authors
@@ -1669,7 +1920,7 @@ impl ScopedSpaceState {
         if !self.is_member(account_id) {
             return None;
         }
-        if account_id == genesis.owner_account_id || self.is_admin(account_id) {
+        if self.owner_account_id() == Some(account_id) || self.is_admin(account_id) {
             return Some(RoomPermissions::ALL_ASSIGNABLE);
         }
         let mut held = genesis.default_member_permissions;
@@ -2214,8 +2465,11 @@ impl ScopedSpaceState {
     /// or mask reduction of a role it was assigned with effect, a revocation
     /// of a channel access grant naming it, a role it was assigned with
     /// effect, or everyone while it ever was a member (plan slice S34c), or a
-    /// loss of one of its devices (plan slice S37g). Nothing but a device loss
-    /// is a loss of the owner, whom no denial or grant reaches.
+    /// loss of one of its devices (plan slice S37g), or its own transfer of
+    /// the Space's ownership (plan slice S38). Nothing else is a loss of the
+    /// owner -- the one the previous pass enforced (see
+    /// [`ScopedSpaceState::enforced_owner`]) -- whom no denial or grant
+    /// reaches.
     fn is_loss_of(&self, revocation: &SignedRoomScopedOperation, subject: AccountId) -> bool {
         let revocation_id = revocation.unsigned.operation_id;
         // A device loss is its own account's, the owner's included (ADR 0055
@@ -2223,7 +2477,13 @@ impl ScopedSpaceState {
         if let Some(loss) = self.device_losses.get(revocation_id) {
             return loss.subject_account_id == subject;
         }
-        if self.owner_account_id() == Some(subject) {
+        if self.transfers.contains_key(&revocation_id) {
+            return revocation.unsigned.id_body.author_account_id == subject;
+        }
+        if self
+            .enforced_owner()
+            .is_some_and(|(owner, _)| owner == subject)
+        {
             return false;
         }
         let assigned = |role_id: RoomOperationId| {
@@ -2756,7 +3016,7 @@ pub enum ScopedRejectReason {
     MessageDeletePermissionDenied,
     #[error("issuer lacks send_message permission")]
     SendMessagePermissionDenied,
-    #[error("the Space owner can be neither kicked nor banned, and cannot leave")]
+    #[error("the owner the denial had seen can be neither kicked nor banned, nor leave")]
     OwnerCannotBeDenied,
     #[error("denial author and subject do not bind as a kick, ban or leave")]
     InvalidDenialContext,
@@ -2852,6 +3112,16 @@ pub enum ScopedRejectReason {
     DeviceLossRecordNotOwed,
     #[error("the author device forked its lane chain and no statement's tip keeps the operation")]
     Equivocation,
+    #[error("ownership transfer names its own author as the new owner")]
+    InvalidOwnershipTransferContext,
+    #[error("only the Space owner hands over its ownership, and only once")]
+    OwnershipTransferNotOwner,
+    #[error("the new owner's named membership was no current membership at the transfer")]
+    OwnershipTargetNotMember,
+    #[error("a concurrent transfer of the same ownership wins the conflict order")]
+    ConcurrentOwnershipTransfer,
+    #[error("the invite's issuer lost the right to invite before or while it was accepted")]
+    InviteIssuerLostRight,
 }
 
 /// Error from [`reduce_scoped_space`] or [`extend_scoped_space`] itself,
@@ -3205,6 +3475,7 @@ fn admit_enforcing(
             role_removals: attempt.role_removals.clone(),
             access_revocations: attempt.access_revocations.clone(),
             device_losses: attempt.device_losses.clone(),
+            transfers: attempt.transfers.clone(),
         };
         passes.push(enforcement);
         if passes.contains(&admitted) || passes.len() == MAX_ENFORCEMENT_PASSES {
@@ -3549,6 +3820,9 @@ fn authorize_governance(
         DecodedRoomScopedControlAction::DeviceRevoked(action) => {
             authorize_device_revoked(state, operation, &action)
         }
+        DecodedRoomScopedControlAction::OwnershipTransferred(action) => {
+            authorize_ownership_transferred(state, operation, &action)
+        }
     }
 }
 
@@ -3708,7 +3982,65 @@ fn authorize_target_invite_accepted(
     if let Err(verdict) = join_standing(state, operation, invitation) {
         return verdict;
     }
+    if !issuer_invites_at(state, invitation, operation) {
+        return ScopedAuthorization::NoEffect(ScopedRejectReason::InviteIssuerLostRight);
+    }
     ScopedAuthorization::Admit
+}
+
+/// Whether an invite's issuer still holds `invite` at an acceptance of it
+/// (ADR 0055 plan slice S39; see "Ownership" in the module documentation),
+/// each loss counting only as [`RoleView::at_acceptance`] says: through the
+/// ownership it held at the invite while no transfer the fold knows took it
+/// there, else as a member there -- no denial of it that had seen the
+/// invite and takes the incarnation the invite was issued under (see
+/// [`route_incarnation`]) counts, and its default mask and the grants the
+/// fold knows, as the revocations that count leave them (see
+/// [`granted_at`]), hold `invite`.
+fn issuer_invites_at(
+    state: &ScopedSpaceState,
+    invitation: &SignedRoomScopedOperation,
+    acceptance: &SignedRoomScopedOperation,
+) -> bool {
+    let invite = &invitation.unsigned.id_body;
+    let view = RoleView::at_acceptance(state, acceptance);
+    if let Ok(link) = state.owned_link(invitation) {
+        let chain = state.ownership_chain(state.known_transfers());
+        let taker = chain
+            .iter()
+            .position(|owned| owned.record == link)
+            .and_then(|index| chain.get(index + 1));
+        let kept =
+            taker.is_none_or(|taker| taker.place.is_some_and(|taker| !view.revoked_by(taker)));
+        if kept {
+            return true;
+        }
+    }
+    let denials = state.denials_of(invite.author_account_id);
+    // The incarnation the invite was issued under: a denial takes the right
+    // only from it -- a kick or leave ending it, or a ban.
+    let incarnation = (!denials.is_empty())
+        .then(|| route_incarnation(state, invitation))
+        .flatten();
+    let takes = |denial: &ScopedSpaceDenial| {
+        denial.kind == RoomScopedDenialKind::ACCOUNT_BANNED
+            || incarnation.is_none_or(|incarnation| denial.ended.contains(&incarnation))
+    };
+    if denials.iter().any(|(_, denial)| {
+        takes(*denial) && denial.place.has_seen_operation(invite) && view.revoked_by(&denial.place)
+    }) {
+        return false;
+    }
+    // The incarnations the invite's own past had ended before it: a denial
+    // taking the invite's own incarnation counted above, or does not count.
+    let ended: BTreeSet<RoomOperationId> = denials
+        .iter()
+        .filter(|(_, denial)| denial.place.has_seen_operation(invite) && !takes(denial))
+        .flat_map(|(_, denial)| denial.ended.iter().copied())
+        .collect();
+    granted_at(state, invite.author_account_id, &view, &ended)
+        .kept
+        .contains(RoomPermissions::INVITE)
 }
 
 /// Whether a join may found a membership despite earlier denials of the
@@ -4500,17 +4832,93 @@ fn authorize_space_updated(
 }
 
 /// Deletes the Space (ADR 0055 plan slice S41b): owner-only, checked like an
-/// Admin appointment ([`authorize_admin_appointed`]), since the owner can
-/// never lose its standing. Terminal and idempotent: a second deletion is
-/// admitted as a no-op and the first one the fold applies is kept.
+/// Admin appointment ([`authorize_admin_appointed`]). Terminal and
+/// idempotent: a second deletion is admitted as a no-op and the first one
+/// the fold applies is kept.
 fn authorize_space_archived(
     state: &ScopedSpaceState,
     operation: &SignedRoomScopedOperation,
 ) -> ScopedAuthorization {
-    if state.owner_account_id() != Some(operation.unsigned.id_body.author_account_id) {
-        return ScopedAuthorization::Reject(ScopedRejectReason::SpaceArchiveNotOwner);
+    if let Err(unowned) = state.owned_link(operation) {
+        return not_owner(unowned, ScopedRejectReason::SpaceArchiveNotOwner);
     }
     ScopedAuthorization::Admit
+}
+
+/// The verdict of an owner-only operation whose author the Space's ownership
+/// does not stand for at its position (ADR 0055 plan slice S38): without
+/// effect when a transfer took an ownership it had held, refused when it
+/// never owned the Space there.
+fn not_owner(unowned: Unowned, reason: ScopedRejectReason) -> ScopedAuthorization {
+    match unowned {
+        Unowned::Lost => ScopedAuthorization::NoEffect(reason),
+        Unowned::Never => ScopedAuthorization::Reject(reason),
+    }
+}
+
+/// Hands the Space over (ADR 0055 plan slice S38; see "Ownership" in the
+/// module documentation): never to its own author, which must own the Space
+/// at the transfer's position (see [`not_owner`]), and to a membership
+/// incarnation a grant may name ([`grant_membership`]) that no denial the
+/// transfer had seen took; one it had not seen meets the new owner instead
+/// (see [`ScopedSpaceState::owner_facing`]). Of two concurrent transfers of
+/// one link, canonical order admits the first, whose loss takes the link
+/// from the other.
+fn authorize_ownership_transferred(
+    state: &ScopedSpaceState,
+    operation: &SignedRoomScopedOperation,
+    action: &RoomOwnershipTransferredAction,
+) -> ScopedAuthorization {
+    if validate_ownership_transfer_context(operation).is_err() {
+        return ScopedAuthorization::Reject(ScopedRejectReason::InvalidOwnershipTransferContext);
+    }
+    if let Err(unowned) = state.owned_link(operation) {
+        return not_owner(unowned, ScopedRejectReason::OwnershipTransferNotOwner);
+    }
+    let subject = action.new_owner_account_id;
+    let membership = action.new_owner_membership_operation_id;
+    if let Err(verdict) = grant_membership(state, operation, subject, membership) {
+        return verdict;
+    }
+    if new_owner_removed(state, operation, subject, membership) {
+        return ScopedAuthorization::NoEffect(ScopedRejectReason::OwnershipTargetNotMember);
+    }
+    ScopedAuthorization::Admit
+}
+
+/// Whether a denial the transfer `operation` had seen took the incarnation
+/// `membership` of its new owner `subject` (ADR 0055 plan slice S38): a kick
+/// or leave ending it, or a ban it was not founded after.
+fn new_owner_removed(
+    state: &ScopedSpaceState,
+    operation: &SignedRoomScopedOperation,
+    subject: AccountId,
+    membership: RoomOperationId,
+) -> bool {
+    let mut place = None;
+    let mut founding_past = None;
+    state
+        .denials_of(subject)
+        .into_iter()
+        .any(|(denial_id, denial)| {
+            let seen = place
+                .get_or_insert_with(|| ScopedSpacePlace::of(state, operation))
+                .has_seen(&denial.place);
+            if !seen {
+                return false;
+            }
+            if denial.kind != RoomScopedDenialKind::ACCOUNT_BANNED {
+                return denial.ended.contains(&membership);
+            }
+            let past = founding_past.get_or_insert_with(|| {
+                state
+                    .admitted
+                    .get(&membership)
+                    .map(|founding| causal_past(state, founding))
+                    .unwrap_or_default()
+            });
+            !past.contains(&denial_id)
+        })
 }
 
 /// Pins a message of its own channel (ADR 0055 plan slice S41b; see "Pins"
@@ -4649,18 +5057,20 @@ fn authorize_space_mailbox_route(
 }
 
 /// The membership incarnation a `SPACE_MAILBOX_ROUTE` belongs to (plan slice
-/// M07d): the Space genesis for the owner; for any other author the latest of
-/// its effective incarnations in the route's causal past -- the one none of
-/// the others follows, the greatest id should several qualify. `None` when
-/// the route follows none of them. A member that joined once, as nearly every
-/// one has, costs a walk down the route's past only as far as its join.
+/// M07d): the Space genesis for a founder that never joined again; for any
+/// other author the latest of its effective incarnations in the route's
+/// causal past -- the one none of the others follows, the greatest id should
+/// several qualify. `None` when the route follows none of them. A member
+/// that joined once, as nearly every one has, costs a walk down the route's
+/// past only as far as its join.
 fn route_incarnation(
     state: &ScopedSpaceState,
     operation: &SignedRoomScopedOperation,
 ) -> Option<RoomOperationId> {
     let author = operation.unsigned.id_body.author_account_id;
-    if state.owner_account_id() == Some(author) {
-        return state.genesis_operation_id();
+    let genesis = state.genesis_operation_id();
+    if genesis.is_some() && state.memberships.get(&author) == genesis.as_ref() {
+        return genesis;
     }
     let founded: BTreeSet<RoomOperationId> = state
         .incarnations
@@ -4721,14 +5131,18 @@ fn require_channel_permission(
 }
 
 /// How a governance operation's author stands at the operation's own
-/// position (ADR 0055 owner decisions 28, 30 and 33). The owner, who can
-/// never be denied, holds every assignable bit. In a channel's scope any
-/// other author stands as its losses' records there say (see
-/// [`channel_standing`]). In the Space scope its membership there is judged
-/// against its denials first (see [`membership_at`]), and a member's
-/// permission there is then the Space's default member mask united with what
-/// its role assignments and Admin appointments give it there (see
-/// [`granted_at`]).
+/// position (ADR 0055 owner decisions 28, 30 and 33). The owner holds every
+/// assignable bit: in a channel's scope the owner of the chain the previous
+/// pass enforced, in the Space scope an author the ownership stands for at
+/// the operation (plan slice S38, see [`ScopedSpaceState::owned_link`]). In
+/// a channel's scope any other author stands as its losses' records there
+/// say (see [`channel_standing`]), an ownership a transfer took counting as
+/// an Admin appointment the transfer removed. In the Space scope its
+/// membership there is judged against its denials first (see
+/// [`membership_at`]), and a member's permission there is then the Space's
+/// default member mask united with what its role assignments and Admin
+/// appointments give it there (see [`granted_at`]), having held every bit
+/// where a transfer took its ownership.
 fn governance_standing(
     state: &ScopedSpaceState,
     operation: &SignedRoomScopedOperation,
@@ -4737,13 +5151,22 @@ fn governance_standing(
         return Standing::NONE;
     };
     let body = &operation.unsigned.id_body;
-    if body.author_account_id == genesis.owner_account_id {
-        return Standing::OWNER;
-    }
+    let author = body.author_account_id;
     if let Some(channel_id) = body.scope.channel_id {
+        if state
+            .enforced_owner()
+            .is_some_and(|(owner, _)| owner == author)
+        {
+            return Standing::OWNER;
+        }
         return channel_standing(state, operation, channel_id);
     }
-    match membership_at(state, operation) {
+    let lost_ownership = match state.owned_link(operation) {
+        Ok(_) => return Standing::OWNER,
+        Err(unowned) => unowned == Unowned::Lost,
+    };
+    let view = RoleView::new(state, operation);
+    let standing = match membership_at(state, operation) {
         MembershipAt::None => Standing::NONE,
         MembershipAt::JoinedWithoutEffect => Standing::settled(
             None,
@@ -4752,23 +5175,31 @@ fn governance_standing(
         ),
         MembershipAt::Lost => Standing::settled(
             None,
-            Some(granted_at(state, operation, &BTreeSet::new()).had),
+            Some(granted_at(state, author, &view, &BTreeSet::new()).had),
             ScopedRejectReason::AfterDenialCutoff,
         ),
         MembershipAt::Member(ended) => {
-            let granted = granted_at(state, operation, &ended);
+            let granted = granted_at(state, author, &view, &ended);
             Standing::settled(
                 Some(granted.kept),
                 Some(granted.had),
                 ScopedRejectReason::PermissionRevoked,
             )
         }
+    };
+    if lost_ownership {
+        Standing {
+            had: Some(RoomPermissions::ALL_ASSIGNABLE),
+            ..standing
+        }
+    } else {
+        standing
     }
 }
 
 /// A Space-scope governance operation's author's membership at the
-/// operation's own position (ADR 0055 owner decision 28), for an author other
-/// than the owner.
+/// operation's own position (ADR 0055 owner decision 28), for an author the
+/// ownership does not stand for there.
 enum MembershipAt {
     /// No effective membership, there or ever.
     None,
@@ -4854,19 +5285,20 @@ struct Granted {
     had: RoomPermissions,
 }
 
-/// What `operation`'s author holds at a Space-scope operation's own position
-/// (ADR 0055 plan slice S33a, owner decision 30): the Space's default member
+/// What `author` holds at the Space-scope operation `view` judges at (ADR
+/// 0055 plan slice S33a, owner decision 30): the Space's default member
 /// mask, every assignable bit for an Admin appointment, and a role's mask
-/// there (see [`RoleView::role_mask`]) for a role assignment -- counting
-/// only grants of its incarnations outside `ended`. `had` counts every such
+/// there (see [`RoleView::role_mask`]) for a role assignment -- counting only
+/// grants of its incarnations outside `ended`. `had` counts every such
 /// grant, `kept` leaves out each one a revocation the fold knows of takes
-/// away there.
+/// away there. `author` is the operation's own, or (plan slice S39) the
+/// issuer of the invite the operation accepts.
 fn granted_at(
     state: &ScopedSpaceState,
-    operation: &SignedRoomScopedOperation,
+    author: AccountId,
+    view: &RoleView<'_>,
     ended: &BTreeSet<RoomOperationId>,
 ) -> Granted {
-    let author = operation.unsigned.id_body.author_account_id;
     let default = state
         .default_member_permissions()
         .unwrap_or(RoomPermissions::NONE);
@@ -4874,7 +5306,6 @@ fn granted_at(
         kept: default,
         had: default,
     };
-    let view = RoleView::new(state, operation);
     for grant in state.role_grants.values() {
         if grant.account_id != author || ended.contains(&grant.membership_operation_id) {
             continue;
@@ -4913,6 +5344,9 @@ fn granted_at(
 struct RoleView<'a> {
     state: &'a ScopedSpaceState,
     operation: &'a RoomScopedOperationIdBody,
+    /// Where the operation stands when it is an acceptance judging its
+    /// invite's issuer (see [`RoleView::at_acceptance`]).
+    acceptance: Option<ScopedSpacePlace>,
 }
 
 impl<'a> RoleView<'a> {
@@ -4920,13 +5354,34 @@ impl<'a> RoleView<'a> {
         Self {
             state,
             operation: &operation.unsigned.id_body,
+            acceptance: None,
         }
     }
 
-    /// Whether the revocation at `place` takes a grant away here: its own
-    /// author had not seen this operation.
+    /// The view an acceptance judges its invite's issuer through (ADR 0055
+    /// plan slice S39): a loss or role write counts there only when it lies
+    /// in the acceptance's causal past, or is concurrent with it and signed
+    /// no later, so a lagging device's loss signed after the acceptance
+    /// never voids it.
+    fn at_acceptance(
+        state: &'a ScopedSpaceState,
+        acceptance: &'a SignedRoomScopedOperation,
+    ) -> Self {
+        Self {
+            acceptance: Some(ScopedSpacePlace::of(state, acceptance)),
+            ..Self::new(state, acceptance)
+        }
+    }
+
+    /// Whether the revocation or role write at `place` counts here: its own
+    /// author had not seen this operation, and at an acceptance it is one
+    /// [`RoleView::at_acceptance`] counts.
     fn revoked_by(&self, place: &ScopedSpacePlace) -> bool {
         !place.has_seen_operation(self.operation)
+            && self
+                .acceptance
+                .as_ref()
+                .is_none_or(|at| place.created_at_ms <= at.created_at_ms || at.has_seen(place))
     }
 
     /// Whether an unassignment or Admin removal the fold knows of ends
@@ -4948,7 +5403,7 @@ impl<'a> RoleView<'a> {
         let unseen: Vec<(RoomOperationId, &ScopedRoleWrite)> = role
             .writes
             .iter()
-            .filter(|(_, write)| !write.place.has_seen_operation(self.operation))
+            .filter(|(_, write)| self.revoked_by(&write.place))
             .map(|(operation_id, write)| (*operation_id, write))
             .collect();
         frontier_mask(&unseen)
@@ -4959,7 +5414,7 @@ impl<'a> RoleView<'a> {
     fn role_mask_had(&self, role: &ScopedRoleRecord) -> RoomPermissions {
         role.writes
             .values()
-            .filter(|write| !write.place.has_seen_operation(self.operation))
+            .filter(|write| self.revoked_by(&write.place))
             .fold(RoomPermissions::NONE, |mask, write| {
                 mask.union(write.permissions)
             })
@@ -5226,9 +5681,7 @@ impl ScopedLossIndex {
             // grant's incarnation.
             let stands_at = |place: &ScopedSpacePlace| {
                 !grant.place.has_seen(place)
-                    && !enders
-                        .iter()
-                        .any(|denial| holds_position(&place.seen, denial.chain, denial.author_seq))
+                    && !enders.iter().any(|denial| place.has_seen(&denial.place))
             };
             let mut losses = Vec::new();
             for (removal_id, removal) in &enforced.role_removals {
@@ -5282,11 +5735,36 @@ impl ScopedLossIndex {
             );
         }
 
+        // An ownership a transfer took counts as an Admin appointment of the
+        // incarnation it was held under that the transfer removed (ADR 0055
+        // plan slice S38).
+        let chain = state.ownership_chain(enforced.transfers.iter());
+        for pair in chain.windows(2) {
+            let (held, taker) = (&pair[0], &pair[1]);
+            let Some(account) = accounts.get_mut(&held.owner) else {
+                continue;
+            };
+            account.grants.insert(
+                held.record,
+                GrantLosses {
+                    role_id: None,
+                    membership_operation_id: held.membership_operation_id,
+                    standing: RoomPermissions::ALL_ASSIGNABLE,
+                    had: RoomPermissions::ALL_ASSIGNABLE,
+                    losses: vec![GrantLoss {
+                        revocation_id: taker.record,
+                        bits: RoomPermissions::ALL_ASSIGNABLE,
+                        reduction: false,
+                    }],
+                },
+            );
+        }
+
         // A channel access revocation takes its grant's access from every
         // incarnation the grant reached: a member grant's, those assigned a
         // role grant's role, and every one for a grant to everyone -- but the
         // owner's, which reads every channel whatever a grant says.
-        let owner = state.owner_account_id();
+        let owner = state.enforced_owner().map(|(owner, _)| owner);
         let mut grant_revocations: BTreeMap<RoomOperationId, Vec<RoomOperationId>> =
             BTreeMap::new();
         for (revocation_id, revocation) in &enforced.access_revocations {
@@ -5400,8 +5878,8 @@ impl fmt::Debug for LossIndexCache {
 /// the losses and statements the fold's last governance pass enforced (see
 /// [`ScopedLossIndex`]), which at the end of a fold are its final ones.
 impl GovernanceView for ScopedSpaceState {
-    fn owner(&self) -> Option<AccountId> {
-        self.owner_account_id()
+    fn owner(&self) -> Option<(AccountId, RoomOperationId)> {
+        self.enforced_owner()
     }
 
     fn default_mask(&self) -> RoomPermissions {
@@ -6027,10 +6505,12 @@ fn has_ineffective_access_grant(
 /// in the Space scope (ADR 0055 owner decision 28).
 ///
 /// A kick or ban is authored by someone other than its subject, a leave by
-/// its subject ([`validate_scoped_denial_context`]); the owner is never
-/// denied. A kick or leave names one of its subject's membership
-/// incarnations -- `Pending` until that acceptance is admitted -- and ends
-/// exactly that one; a ban names none (see [`ScopedSpaceDenial::ended`]).
+/// its subject ([`validate_scoped_denial_context`]); one of an owner it faces
+/// has no effect (plan slice S38, see [`ScopedSpaceState::owner_facing`]). A
+/// kick or leave names one of its
+/// subject's membership incarnations -- `Pending` until that acceptance is
+/// admitted, the genesis for the founder -- and ends exactly that one; a ban
+/// names none (see [`ScopedSpaceDenial::ended`]).
 /// The cutoffs must keep every Space-scope operation of the subject in the
 /// denial's own causal past. A kick needs `kick`, a ban `ban`, and a leave
 /// only its author's membership at that position; a denial whose author lost
@@ -6048,16 +6528,13 @@ fn authorize_denial(
     if validate_scoped_denial_context(operation).is_err() {
         return ScopedAuthorization::Reject(ScopedRejectReason::InvalidDenialContext);
     }
-    if state.owner_account_id() == Some(action.subject_account_id) {
-        return ScopedAuthorization::Reject(ScopedRejectReason::OwnerCannotBeDenied);
-    }
     if let Some(membership) = action.grant_operation_id {
-        let Some(founding) = state.admitted.get(&membership) else {
+        if !state.admitted.contains_key(&membership) {
             return ScopedAuthorization::Pending {
                 missing: vec![(body.authority.space_proof.scope, membership)],
             };
-        };
-        if !is_acceptance_of(founding, action.subject_account_id) {
+        }
+        if !is_incarnation_of(state, membership, action.subject_account_id) {
             return ScopedAuthorization::Reject(ScopedRejectReason::DenialMembershipMismatch);
         }
     }
@@ -6081,14 +6558,23 @@ fn authorize_denial(
         ),
     };
     let verdict = require_permission(state, operation, needed, denied);
-    let by_owner = state.owner_account_id() == Some(body.author_account_id);
+    if !matches!(
+        verdict,
+        ScopedAuthorization::Admit | ScopedAuthorization::NoEffect(_)
+    ) {
+        return verdict;
+    }
+    let place = ScopedSpacePlace::of(state, operation);
+    if state.owner_facing(&place, action.subject_account_id) {
+        return ScopedAuthorization::NoEffect(ScopedRejectReason::OwnerCannotBeDenied);
+    }
+    let by_owner = state.owned_link(operation).is_ok();
     if verdict != ScopedAuthorization::Admit
         || action.kind == RoomScopedDenialKind::MEMBER_LEFT
         || by_owner
     {
         return verdict;
     }
-    let place = ScopedSpacePlace::of(state, operation);
     if admin_seen_at(state, &place, action.subject_account_id) {
         return ScopedAuthorization::NoEffect(ScopedRejectReason::PrivilegedSubject);
     }
@@ -6158,12 +6644,14 @@ fn authorize_observed_unban(
 /// its subject's operations pending there; either needs access to the
 /// channel as well (plan slice S34c), having nothing of the channel to state
 /// otherwise; and so does, for a leave, the leaving member itself, with no
-/// access needed, and for a device loss (plan slice S37g) any other device of
-/// the account whose device it revoked, the same way -- whose cutoffs then
-/// state that device's chains alone, and must keep that device's operations
-/// in its own causal past -- while a `manage_channels` holder of another
-/// account records a device loss only in a channel that account no longer
-/// reads. A record of a revocation without effect has none either.
+/// access needed, for an ownership transfer (plan slice S38) the old owner
+/// that authored it, the same way, and for a device loss (plan slice S37g)
+/// any other device of the account whose device it revoked, the same way --
+/// whose cutoffs then state that device's chains alone, and must keep that
+/// device's operations in its own causal past -- while a `manage_channels`
+/// holder of another account records a device loss only in a channel that
+/// account no longer reads. A record of a revocation without effect has
+/// none either.
 fn authorize_revocation_cutoff(
     state: &ScopedSpaceState,
     operation: &SignedRoomScopedOperation,
@@ -6208,7 +6696,8 @@ fn authorize_revocation_cutoff(
         .denials
         .get(&action.revocation_id)
         .is_some_and(|denial| denial.kind == RoomScopedDenialKind::MEMBER_LEFT);
-    let own_chains = leaves || device.is_some();
+    let transfers = state.transfers.contains_key(&action.revocation_id);
+    let own_chains = leaves || transfers || device.is_some();
     if own_chains && body.author_account_id == action.subject_account_id {
         return ScopedAuthorization::Admit;
     }
@@ -6358,8 +6847,9 @@ fn authorize_role_deleted(
 /// position; when a deletion of the role, or an unassignment of it from the
 /// subject, is concurrent with it, since removal beats a concurrent
 /// addition; when it assigns to the owner or to an Admin its author had
-/// seen; and when it assigns to its own author, which could keep bits for
-/// the author through the loss of whatever else gave them.
+/// seen (plan slice S38: the owner its author had seen own the Space); and
+/// when it assigns to its own author, which could keep bits for the author
+/// through the loss of whatever else gave them.
 fn authorize_role_assigned(
     state: &ScopedSpaceState,
     operation: &SignedRoomScopedOperation,
@@ -6387,7 +6877,7 @@ fn authorize_role_assigned(
     if deleted_concurrently || removed_concurrently(state, &place, Some(action.role_id), subject) {
         return ScopedAuthorization::NoEffect(ScopedRejectReason::ConcurrentRemoval);
     }
-    if state.owner_account_id() == Some(subject) || admin_seen_at(state, &place, subject) {
+    if state.owner_seen_at(&place) == Some(subject) || admin_seen_at(state, &place, subject) {
         return ScopedAuthorization::NoEffect(ScopedRejectReason::PrivilegedSubject);
     }
     if subject == operation.unsigned.id_body.author_account_id {
@@ -6428,7 +6918,7 @@ fn authorize_role_unassigned(
         RoomPermissions::MANAGE_ROLES,
         ScopedRejectReason::RolePermissionDenied,
     );
-    let by_owner = state.owner_account_id() == Some(operation.unsigned.id_body.author_account_id);
+    let by_owner = state.owned_link(operation).is_ok();
     if verdict == ScopedAuthorization::Admit
         && !by_owner
         && admin_seen_at(state, &place, grant.account_id)
@@ -6439,24 +6929,24 @@ fn authorize_role_unassigned(
 }
 
 /// Appoints an Admin (ADR 0055 plan slice S33a, owner decision 30):
-/// owner-only, naming a membership an appointment may name (see
-/// [`grant_membership`]), and without effect when it names the owner, or
-/// when an Admin removal of its subject is concurrent with it.
+/// owner-only (see [`not_owner`]), naming a membership an appointment may
+/// name (see [`grant_membership`]), and without effect when it names the
+/// owner, its own author, or when an Admin removal of its subject is
+/// concurrent with it.
 fn authorize_admin_appointed(
     state: &ScopedSpaceState,
     operation: &SignedRoomScopedOperation,
     action: &RoomAdminAppointedAction,
 ) -> ScopedAuthorization {
-    let owner = state.owner_account_id();
-    if owner != Some(operation.unsigned.id_body.author_account_id) {
-        return ScopedAuthorization::Reject(ScopedRejectReason::AdminPermissionDenied);
+    if let Err(unowned) = state.owned_link(operation) {
+        return not_owner(unowned, ScopedRejectReason::AdminPermissionDenied);
     }
     let subject = action.subject_account_id;
     let membership = action.subject_membership_operation_id;
     if let Err(verdict) = grant_membership(state, operation, subject, membership) {
         return verdict;
     }
-    if owner == Some(subject) {
+    if subject == operation.unsigned.id_body.author_account_id {
         return ScopedAuthorization::NoEffect(ScopedRejectReason::PrivilegedSubject);
     }
     let place = ScopedSpacePlace::of(state, operation);
@@ -6467,9 +6957,10 @@ fn authorize_admin_appointed(
 }
 
 /// Removes an Admin (ADR 0055 plan slice S33a, owner decision 30):
-/// owner-only, naming the appointment it had seen -- `Pending` until that is
-/// admitted, rejected when it is no appointment of this room or the removal
-/// had not seen it, and without effect when the appointment has none. It
+/// owner-only (see [`not_owner`]), naming the appointment it had seen --
+/// `Pending` until that is admitted, rejected when it is no appointment of
+/// this room or the removal had not seen it, and without effect when the
+/// appointment has none. It
 /// ends every appointment of that subject it does not causally precede (see
 /// [`ScopedRoleRemoval::ends`]).
 fn authorize_admin_removed(
@@ -6477,8 +6968,8 @@ fn authorize_admin_removed(
     operation: &SignedRoomScopedOperation,
     action: &RoomAdminRemovedAction,
 ) -> ScopedAuthorization {
-    if state.owner_account_id() != Some(operation.unsigned.id_body.author_account_id) {
-        return ScopedAuthorization::Reject(ScopedRejectReason::AdminPermissionDenied);
+    if let Err(unowned) = state.owned_link(operation) {
+        return not_owner(unowned, ScopedRejectReason::AdminPermissionDenied);
     }
     let appointment_id = action.appointment_operation_id;
     let binds = |appointment: &SignedRoomScopedOperation| {
@@ -7365,7 +7856,7 @@ fn apply_admitted_governance(
                 .incarnations
                 .insert(operation_id, action.genesis.creator_account_id);
             state.genesis = Some(ScopedSpaceGenesis {
-                owner_account_id: action.genesis.creator_account_id,
+                founder_account_id: action.genesis.creator_account_id,
                 name: action.name,
                 default_member_permissions: action.default_member_permissions,
                 operation_id,
@@ -7599,6 +8090,7 @@ fn apply_admitted_governance(
                 Some(membership) => BTreeSet::from([membership]),
                 None => ban_ended_incarnations(state, operation, action.subject_account_id),
             };
+            let place = ScopedSpacePlace::of(state, operation);
             state.denials.insert(
                 operation_id,
                 ScopedSpaceDenial {
@@ -7606,8 +8098,7 @@ fn apply_admitted_governance(
                     subject_account_id: action.subject_account_id,
                     cutoffs: ScopedChainCutoffs::from_list(&action.cutoffs),
                     ended,
-                    chain: space_chain(body),
-                    author_seq: body.author_seq,
+                    place,
                 },
             );
         }
@@ -7764,6 +8255,19 @@ fn apply_admitted_governance(
         }
         DecodedRoomScopedControlAction::AdminRemoved(action) => {
             record_role_removal(state, operation, action.appointment_operation_id);
+        }
+        // The link its authorization found its author to own is the one it
+        // hands over.
+        DecodedRoomScopedControlAction::OwnershipTransferred(action) => {
+            if let Ok(from) = state.owned_link(operation) {
+                let transfer = ScopedOwnershipTransfer {
+                    from,
+                    new_owner: action.new_owner_account_id,
+                    membership_operation_id: action.new_owner_membership_operation_id,
+                    place: ScopedSpacePlace::of(state, operation),
+                };
+                state.transfers.insert(operation_id, transfer);
+            }
         }
         // Plain overwrite per incarnation, like `SpaceAvatarSet`: a route is
         // applied after everything it follows, and canonical order decides

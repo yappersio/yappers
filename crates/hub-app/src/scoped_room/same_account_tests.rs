@@ -27,6 +27,7 @@ use hub_core::{
     channel_publication::decode_scoped_channel_publication,
     ids::{
         AccountId, DeviceId, IrohEndpointId, ManifestId, RoomChannelId, RoomId, RoomOperationId,
+        RoomScopeId,
     },
     limits::ROOM_CHANNEL_KEY_EPOCH_SEALED_GRANTS,
     room_operation::RoomOperationKind,
@@ -36,7 +37,7 @@ use hub_core::{
         decode_room_scoped_control_action,
     },
     room_scoped_operation::{SignedRoomScopedOperation, derive_room_scoped_operation_id},
-    room_scoped_session::ROOM_SCOPED_SESSION_ALPN,
+    room_scoped_session::{ROOM_SCOPED_SESSION_ALPN, RoomScopedTopicPullPart},
 };
 use hub_crypto::{
     AccountMnemonic, DeviceKeyBundle, OsEntropy, RootVaultSession, VaultPassword, VaultRecordKind,
@@ -45,7 +46,7 @@ use hub_net::{
     EndpointMode, MemoryNetwork, ScopedDialer, ScopedLink, ScopedListener,
     scoped_link::{MemoryStreamWrite, MemoryWriteTap},
 };
-use hub_room::{ScopedRejectReason, ScopedSpaceState};
+use hub_room::{GovernanceState, ScopedRejectReason};
 use hub_store::{LocalIdentity, RoomScopedRoomOrigin, SourceSelector, VaultKey};
 use hub_viewbase::{ExternalContactEvidenceCatalog, ManifestCatalog, validate_complete_governance};
 
@@ -57,7 +58,7 @@ use crate::{
 
 use super::{
     ScopedEndpointHint, ScopedInviteTicket, ScopedMessagePageRequest, ScopedRoomSessionRuntime,
-    ScopedSessionError, ScopedSyncingState, admission, authoring, projection,
+    ScopedSessionError, ScopedSyncingState, admission, authoring, governance, projection,
     scoped_session_accept, scoped_session_initiate,
     session_runtime::ScopedJoinLinkRedemption,
     sweep::{SweepTarget, SweptChannels},
@@ -484,7 +485,7 @@ fn send(device: &Device, room_id: RoomId, channel_id: RoomChannelId, text: &str,
 /// what came before stays readable only to the devices the earlier epoch
 /// reached.
 fn rotate(device: &Device, room_id: RoomId, channel_id: RoomChannelId, now_ms: u64) {
-    let state = channel_state(device, room_id, channel_id);
+    let state = space_state(device, room_id);
     device
         .app
         .scoped_rooms()
@@ -492,25 +493,8 @@ fn rotate(device: &Device, room_id: RoomId, channel_id: RoomChannelId, now_ms: u
         .expect("rotate the channel's epoch");
 }
 
-fn channel_state(
-    device: &Device,
-    room_id: RoomId,
-    channel_id: RoomChannelId,
-) -> Arc<ScopedSpaceState> {
-    authoring::fetch_state(
-        &device.app,
-        room_id,
-        &[
-            authoring::space_scope(room_id),
-            authoring::channel_scope(room_id, channel_id),
-        ],
-    )
-    .expect("fold the Space and channel scopes")
-}
-
-fn space_state(device: &Device, room_id: RoomId) -> Arc<ScopedSpaceState> {
-    authoring::fetch_state(&device.app, room_id, &[authoring::space_scope(room_id)])
-        .expect("fold the Space scope")
+fn space_state(device: &Device, room_id: RoomId) -> Arc<GovernanceState> {
+    governance::state(&device.app, room_id).expect("read the Space's governance")
 }
 
 /// Every device the current epoch of `channel_id` reached, as `device` sees
@@ -520,7 +504,7 @@ fn current_epoch_devices(
     room_id: RoomId,
     channel_id: RoomChannelId,
 ) -> BTreeSet<DeviceId> {
-    let state = channel_state(device, room_id, channel_id);
+    let state = space_state(device, room_id);
     let Some(current) = state.channel_key_epoch(channel_id) else {
         return BTreeSet::new();
     };
@@ -565,7 +549,7 @@ fn lists_space(device: &Device, room_id: RoomId) -> bool {
 /// Whether `device`'s state shows its account a member of `room_id` under
 /// `incarnation`. Never panics.
 fn member_under(device: &Device, room_id: RoomId, incarnation: RoomOperationId) -> bool {
-    authoring::fetch_state(&device.app, room_id, &[authoring::space_scope(room_id)])
+    governance::state(&device.app, room_id)
         .is_ok_and(|state| state.membership(device.account_id()) == Some(incarnation))
 }
 
@@ -1969,7 +1953,7 @@ async fn a_sibling_states_the_loss_in_a_space_its_revoking_device_does_not_hold(
     for round in 0..2 {
         catch_up(&b, room_id, base + 4_000 + round);
     }
-    let state = channel_state(&b, room_id, channel_id);
+    let state = space_state(&b, room_id);
     let losses_of = |lost: &Device| -> Vec<RoomOperationId> {
         state
             .device_losses()
@@ -2201,12 +2185,8 @@ async fn a_recovered_device_states_its_old_devices_loss_only_once_caught_up() {
     merge_governance(&recovered, &old);
     revoke(&recovered, &old);
     let account_id = recovered.account_id();
-    let scopes = [
-        authoring::space_scope(room_id),
-        authoring::channel_scope(room_id, channel_id),
-    ];
     let lost = |holder: &Device| {
-        let Ok(state) = authoring::fetch_state(&holder.app, room_id, &scopes) else {
+        let Ok(state) = governance::state(&holder.app, room_id) else {
             return false;
         };
         let mut losses = state.device_losses().filter(|(_, loss)| {
@@ -2444,7 +2424,7 @@ async fn a_loss_waits_on_no_channel_only_its_own_account_reads() {
 
     let account_id = first.account_id();
     for channel in [channel_id, private] {
-        let state = channel_state(&first, room_id, channel);
+        let state = space_state(&first, room_id);
         let (loss_id, _) = state
             .device_losses()
             .find(|(_, loss)| loss.device_id == second.device_id())
@@ -2457,4 +2437,84 @@ async fn a_loss_waits_on_no_channel_only_its_own_account_reads() {
     }
     assert!(shows_text(&first, room_id, channel_id, "a shared note"));
     assert!(shows_text(&first, room_id, private, "a private note"));
+}
+
+/// Pulls `topic` whole as `device` from `peer`, a device of another
+/// account, as a session would (ADR 0055 plan slice S46g): the pull starts
+/// with two windows in flight, and both end, the last complete.
+fn pull_topic_whole(device: &Device, peer: &Device, room_id: RoomId, topic: RoomScopeId) {
+    let (queue, _frames) = super::sync::WriterQueue::new_for_test();
+    let mut probe = super::sync::PullProbe::new(&device.app, room_id, &queue);
+    probe.want(topic, RoomScopedTopicPullPart::ALL);
+    probe
+        .advance(&device.app, room_id, &queue)
+        .expect("start the pull");
+    assert_eq!(probe.running().get(&topic), Some(&2), "two windows");
+    for (sent, complete) in [(1, true), (0, true)] {
+        probe.end(
+            &device.app,
+            room_id,
+            peer.account_id(),
+            &device.device,
+            topic,
+            sent,
+            complete,
+        );
+    }
+    assert!(probe.running().is_empty(), "the pull ended");
+}
+
+/// ADR 0055 plan slice S46g (the S46efg review's B1): a topic pull that
+/// ends complete leaves a device caught up only when nothing of the topic
+/// waits in its pending buffer. A member account's device, whose sibling it
+/// revoked, pulls the Space topic whole from the owner while a third
+/// account's acceptance waits there on an authority no session relayed to
+/// it yet: it notes no catch-up and states no loss. Once that authority
+/// arrived and the acceptance was admitted, the next complete pull does
+/// both.
+#[tokio::test(start_paused = true)]
+async fn a_pull_ending_complete_with_operations_pending_notes_no_catch_up_and_states_no_loss() {
+    let seed = fresh_seed();
+    let owner = Device::create("s46g-b1-owner").await;
+    let a = Device::import("s46g-b1-a", &seed).await;
+    let d = Device::import("s46g-b1-d", &seed).await;
+    let third = Device::create("s46g-b1-third").await;
+    let base = test_now_ms() - 60_000;
+    let (room_id, channel_id, _) = member_account_with_a_writing_sibling(&owner, &a, &d, base);
+    revoke(&a, &d);
+    // The third account holds every Space member's authority before it
+    // joins, so its store admits the Space's history and its acceptance;
+    // `a` alone is left without the third account's.
+    register(&owner, &third, room_id);
+    register(&third, &owner, room_id);
+    register(&third, &a, room_id);
+    admit(&owner, &third, room_id, base + 3_000);
+    import_scope(&owner, &a, room_id, authoring::space_scope(room_id));
+    assert!(
+        !a.app.scoped_room_runtime.peek_pending(room_id).is_empty(),
+        "the third account's acceptance waits on its authority"
+    );
+
+    let runtime = &a.app.scoped_room_runtime;
+    let space = derive_room_scope_id(&authoring::space_scope(room_id)).expect("the Space topic");
+    let channel =
+        derive_room_scope_id(&authoring::channel_scope(room_id, channel_id)).expect("the topic");
+    runtime.note_digest_exchange(room_id, channel, true);
+    let lost = || {
+        space_state(&a, room_id).device_lost(a.account_id(), d.device_id(), d.device.generation())
+    };
+
+    pull_topic_whole(&a, &owner, room_id, space);
+    assert!(!runtime.caught_up(room_id, space), "no catch-up noted");
+    assert!(!lost(), "no loss stated");
+
+    register(&a, &third, room_id);
+    import_scope(&owner, &a, room_id, authoring::space_scope(room_id));
+    assert!(
+        runtime.peek_pending(room_id).is_empty(),
+        "the acceptance was admitted"
+    );
+    pull_topic_whole(&a, &owner, room_id, space);
+    assert!(runtime.caught_up(room_id, space), "the catch-up is noted");
+    assert!(lost(), "the loss is stated");
 }

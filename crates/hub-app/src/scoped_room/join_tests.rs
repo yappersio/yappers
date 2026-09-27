@@ -43,7 +43,7 @@ use crate::{HubApp, InitialVaultProtector};
 
 use super::{
     ScopedMessageContent, ScopedMessagePageRequest, ScopedSessionError, ScopedSessionVisibility,
-    authoring, join, scoped_session_accept, scoped_session_initiate,
+    authoring, governance, join, scoped_session_accept, scoped_session_initiate,
 };
 
 const TEST_TIMEOUT: Duration = Duration::from_secs(5);
@@ -282,8 +282,7 @@ async fn invitee_joins_over_session_and_receives_history() {
     .expect("member converged on the owner's pre-existing history within 30 virtual seconds");
 
     let member_state =
-        authoring::fetch_state(&member.app, room_id, &[authoring::space_scope(room_id)])
-            .expect("member folds its own space state");
+        governance::state(&member.app, room_id).expect("member reads its own Space's governance");
     assert!(
         member_state.is_member(member_account),
         "member's own store must consider it a Space member after joining"
@@ -438,8 +437,8 @@ async fn expired_invite_join_is_refused() {
         other => panic!("expected ClosedByPeer(UNAUTHORIZED), got {other:?}"),
     }
 
-    let state = authoring::fetch_state(&owner.app, room_id, &[authoring::space_scope(room_id)])
-        .expect("owner folds its own space state");
+    let state =
+        governance::state(&owner.app, room_id).expect("owner reads its own Space's governance");
     assert!(
         !state.is_member(member_account),
         "nothing must be admitted for a refused join"
@@ -544,8 +543,8 @@ async fn cancelled_invite_join_is_refused() {
         other => panic!("expected ClosedByPeer(UNAUTHORIZED), got {other:?}"),
     }
 
-    let state = authoring::fetch_state(&owner.app, room_id, &[authoring::space_scope(room_id)])
-        .expect("owner folds its own space state");
+    let state =
+        governance::state(&owner.app, room_id).expect("owner reads its own Space's governance");
     assert!(
         !state.is_member(member_account),
         "nothing must be admitted for a refused join"
@@ -781,16 +780,16 @@ async fn issuer_with_invite_but_not_manage_channels_completes_a_join() {
         .seal_open_channels(owner.device(), room_id, greeter_account, 1_120)
         .expect("seal the channel's key to the greeter");
     let channel_scope = authoring::channel_scope(room_id, channel_id);
-    let owner_membership = authoring::fetch_state(&owner.app, room_id, &[space_scope])
-        .expect("fold the owner's Space scope")
+    let owner_membership = governance::state(&owner.app, room_id)
+        .expect("read the owner's governance")
         .membership(owner_account)
         .expect("the owner is a member");
     let owner_lane = authoring::writer_scope(room_id, channel_id, owner_account, owner_membership);
     for scope in [space_scope, channel_scope, owner_lane] {
         import_scope(&owner, &greeter, room_id, scope);
     }
-    let greeter_permission = authoring::fetch_state(&greeter.app, room_id, &[space_scope])
-        .expect("fold the greeter's Space scope")
+    let greeter_permission = governance::state(&greeter.app, room_id)
+        .expect("read the greeter's governance")
         .permission_of(greeter_account)
         .expect("the greeter is a member");
     assert!(greeter_permission.contains(RoomPermissions::INVITE));
@@ -834,9 +833,8 @@ async fn issuer_with_invite_but_not_manage_channels_completes_a_join() {
     let joiner_handle = joiner_result.expect("joiner joins over the session");
     let greeter_handle = greeter_result.expect("the greeter completes the join");
 
-    let scopes = [space_scope, channel_scope];
-    let greeter_channel = authoring::fetch_state(&greeter.app, room_id, &scopes)
-        .expect("fold the greeter's channel state");
+    let greeter_channel =
+        governance::state(&greeter.app, room_id).expect("read the greeter's governance");
     let epoch = greeter_channel
         .channel_key_epoch(channel_id)
         .expect("the channel has an epoch")

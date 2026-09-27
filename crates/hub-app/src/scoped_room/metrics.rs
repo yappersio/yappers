@@ -2,13 +2,14 @@
 //! and profile): a process-wide registry of per-phase call counts, total
 //! elapsed nanoseconds and the slowest single call's elapsed nanoseconds,
 //! used by [`super::b1_measurement_tests`] to show where `admit_batch`
-//! (`super::admission`) and the read-side folds (`super::authoring`)
-//! actually spend their time, ahead of S28's "stop refolding" redesign.
+//! (`super::admission`) and the reads (`super::authoring`) actually spend
+//! their time, ahead of S28's "stop refolding" redesign.
 //!
 //! This whole module is compiled only under `#[cfg(test)]` (see
 //! `scoped_room/mod.rs`'s own `#[cfg(test)] mod metrics;`), and every call
-//! site in `admission.rs`/`authoring.rs`/`reduced_state_cache.rs` that
-//! records into it is itself wrapped in `#[cfg(test)]` (two lines: a
+//! site in `admission.rs`/`authoring.rs`/`reduced_state_cache.rs`, and since
+//! PERF1 `index.rs`/`gossip.rs`/`derived.rs`, that records into it is itself
+//! wrapped in `#[cfg(test)]` (two lines: a
 //! `Timer::start` binding, dropped at the end of its own tight scope), so a
 //! non-test build carries zero cost -- no atomics, no [`Instant::now`], not
 //! even this module's own code exists in that build -- and no unused-import
@@ -21,9 +22,9 @@
 //! test binary process, shared by every account and every store in it. Rust's
 //! default test harness runs `#[test]`/`#[tokio::test]` functions
 //! concurrently on a thread pool, so a B1 test sharing a process with any
-//! other test that also exercises `admit_batch`/`authoring::fetch_state`
-//! would have its [`snapshot`] polluted by that other test's timings, and two
-//! B1 tests running at once would corrupt each other's per-round [`reset`].
+//! other test that also exercises `admit_batch` or a read would have its
+//! [`snapshot`] polluted by that other test's timings, and two B1 tests
+//! running at once would corrupt each other's per-round [`reset`].
 //! Both B1 tests are already `#[ignore]`, so an ordinary `cargo test` run
 //! never touches this registry at all; the coordinator runs each one alone,
 //! one process invocation per test:
@@ -44,13 +45,13 @@
 //! Most sites are already tight (the timer *is* the whole function, or the
 //! last statement before a `?`-propagated return); a site where an
 //! unrelated, non-trivial call would otherwise share the same scope
-//! (`admission.rs`'s commit step, followed by the fold's settling and the
-//! publishes in the same `if` block, or its candidate pooling and checks,
-//! followed by the rest of `admit_batch`) drops the guard explicitly with
+//! (`admission.rs`'s commit step, followed by the publishes in the same
+//! `if` block, or its candidate pooling and checks, followed by the rest of
+//! `admit_batch`) drops the guard explicitly with
 //! `drop(_timer)` right after what it measures, rather than letting it fall
 //! out at the block's end. A couple of sites let a few adjacent,
 //! genuinely cheap statements (a `BTreeMap` insert, a handful of lookups
-//! against an already-folded state) share the timer's tail; see each call
+//! against an already-built state) share the timer's tail; see each call
 //! site's own comment for exactly what it brackets.
 //!
 //! # Writer-queue backlog watch
@@ -81,15 +82,12 @@ pub(super) enum Phase {
     /// authoring/read call that reads a scope's whole history.
     FetchScopeOperations,
     /// Every full reduction: a `reduced_state_cache` fold from scratch --
-    /// no entry, a delta it cannot extend, admission step 3 with a
-    /// governance candidate -- or `authoring::fetch_state_with`'s own
-    /// fallback.
+    /// no entry, or a delta it cannot extend -- which only tests run since
+    /// plan slice S46m.
     ReduceScopedSpace,
     /// Every `hub_room::extend_scoped_space` call (ADR 0055 plan slice
     /// S28b): a `reduced_state_cache` entry extended by the operations its
-    /// scopes gained, together with admission's candidates (plan slice P2),
-    /// or `authoring::fetch_state_with` extending a cached state by
-    /// operations not committed yet.
+    /// scopes gained.
     ExtendScopedSpace,
     /// The per-operation historical signature check in `admit_batch`
     /// (`hub_room::verify_scoped_support_signature`).
@@ -112,15 +110,8 @@ pub(super) enum Phase {
     /// author per batch: since ADR 0055 plan slice P3 mostly a stamp read and
     /// an authority-cache hit (`super::authority_cache`).
     ResolveAuthority,
-    /// `admit_batch`'s step 3 as a whole: the scopes the candidates touch,
-    /// their fold (`reduced_state_cache::fold_candidates`) and every
-    /// candidate's verdict.
-    AdmissionFold,
     /// `admit_batch` choosing the channel objects its commit stores.
     SelectObjects,
-    /// `admit_batch` handing its candidates' fold back to the reduced-state
-    /// cache (`reduced_state_cache::CandidateFold::settle`).
-    SettleFold,
     /// `admit_batch` publishing what it admitted: the live admission and the
     /// state invalidations.
     PublishAdmission,
@@ -128,14 +119,43 @@ pub(super) enum Phase {
     /// still pending.
     SettlePending,
     /// The whole `admit_batch` call, start to finish -- the umbrella every
-    /// admission phase above is a sub-interval of.
+    /// `admit_batch` phase is a sub-interval of.
     AdmitBatch,
+    /// `admit_batch`'s step 4: the content index judging and storing its
+    /// writer-lane candidates (`super::index::IndexBatch::judge` and
+    /// `store`), the derive queue and late-unread steps below included.
+    IndexContent,
+    /// `admit_batch`'s fallout: the first chunk the index applies in the
+    /// admission's own transaction (`super::index::IndexBatch::finish`), and
+    /// the drain after the commit when that left any.
+    IndexFallout,
+    /// The content index deciding whether stored content goes to the
+    /// decrypt worker, and queueing it (`super::index::IndexBatch`'s
+    /// `derive`), wherever an index batch runs.
+    DeriveQueue,
+    /// The content index's late-unread check of a stored create (design
+    /// section 3.7, M8), wherever an index batch runs.
+    LateUnread,
+    /// `admit_batch`'s objectless bookkeeping (ADR 0055 plan slice S46g,
+    /// `super::objects`): the publications stored without their objects,
+    /// and those whose objects arrive now.
+    Objectless,
+    /// `admit_batch` writing the governance tables' rows of what it stores
+    /// (ADR 0055 plan slice S46m, `super::governance::rows`).
+    GovernanceRows,
+    /// The room's gossip driver taking one admission off the live broadcast
+    /// and handing its forwards to the sessions' writer queues
+    /// (`super::gossip`).
+    GossipForward,
+    /// One transaction of the decrypt worker (`super::derived`), under the
+    /// room lock, its commit included.
+    DecryptChunk,
 }
 
 /// Kept in sync with [`Phase`]'s own variant count; a mismatch here is a
 /// compile error at [`COUNTERS`]'s definition (array length vs
 /// [`Phase::ALL`]'s length), never a silent truncation.
-const PHASE_COUNT: usize = 15;
+const PHASE_COUNT: usize = 21;
 
 impl Phase {
     /// Every phase, in the fixed order [`snapshot`] reports them.
@@ -149,12 +169,18 @@ impl Phase {
         Phase::GatherCandidates,
         Phase::CandidateChecks,
         Phase::ResolveAuthority,
-        Phase::AdmissionFold,
         Phase::SelectObjects,
-        Phase::SettleFold,
         Phase::PublishAdmission,
         Phase::SettlePending,
         Phase::AdmitBatch,
+        Phase::IndexContent,
+        Phase::IndexFallout,
+        Phase::DeriveQueue,
+        Phase::LateUnread,
+        Phase::Objectless,
+        Phase::GovernanceRows,
+        Phase::GossipForward,
+        Phase::DecryptChunk,
     ];
 
     const fn index(self) -> usize {
@@ -168,12 +194,18 @@ impl Phase {
             Phase::GatherCandidates => 6,
             Phase::CandidateChecks => 7,
             Phase::ResolveAuthority => 8,
-            Phase::AdmissionFold => 9,
-            Phase::SelectObjects => 10,
-            Phase::SettleFold => 11,
-            Phase::PublishAdmission => 12,
-            Phase::SettlePending => 13,
-            Phase::AdmitBatch => 14,
+            Phase::SelectObjects => 9,
+            Phase::PublishAdmission => 10,
+            Phase::SettlePending => 11,
+            Phase::AdmitBatch => 12,
+            Phase::IndexContent => 13,
+            Phase::IndexFallout => 14,
+            Phase::DeriveQueue => 15,
+            Phase::LateUnread => 16,
+            Phase::Objectless => 17,
+            Phase::GovernanceRows => 18,
+            Phase::GossipForward => 19,
+            Phase::DecryptChunk => 20,
         }
     }
 
@@ -192,12 +224,18 @@ impl Phase {
             Phase::GatherCandidates => "gather_candidates",
             Phase::CandidateChecks => "candidate_checks",
             Phase::ResolveAuthority => "resolve_authority",
-            Phase::AdmissionFold => "admission_fold",
             Phase::SelectObjects => "select_objects",
-            Phase::SettleFold => "settle_fold",
             Phase::PublishAdmission => "publish_admission",
             Phase::SettlePending => "settle_pending",
             Phase::AdmitBatch => "admit_batch",
+            Phase::IndexContent => "index_content",
+            Phase::IndexFallout => "index_fallout",
+            Phase::DeriveQueue => "derive_queue",
+            Phase::LateUnread => "late_unread",
+            Phase::Objectless => "objectless",
+            Phase::GovernanceRows => "governance_rows",
+            Phase::GossipForward => "gossip_forward",
+            Phase::DecryptChunk => "decrypt_chunk",
         }
     }
 }
@@ -328,6 +366,7 @@ pub(super) fn reset() {
     for counter in &COUNTERS {
         counter.reset();
     }
+    reset_session_events();
 }
 
 // ---------------------------------------------------------------------
@@ -427,4 +466,166 @@ pub(super) fn writer_backlog_snapshot() -> WriterBacklogSnapshot {
         max_over_soft: watch.max_over_soft.max(running),
         queues_over_soft: watch.queues_over_soft,
     }
+}
+
+// ---------------------------------------------------------------------
+// Session dials, ends and writer-queue sheds (SYNC-ROBUST SR-A2).
+// ---------------------------------------------------------------------
+
+/// One thing a session runtime (`super::session_runtime`), a session writer
+/// queue (`super::writer`) or a room's gossip driver (`super::gossip`) did
+/// that G2 reports, so a run shows why sessions were dialed and ended and
+/// what the live path shed. Counted process-wide, always, like the phase
+/// timers; [`reset`] zeroes them too.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum SessionEvent {
+    /// An outbound attempt started: a reconcile pass's dial, a targeted one
+    /// or a redemption.
+    Dialed,
+    /// An ordinary attempt ended without a session.
+    DialFailed,
+    /// A reconcile pass left a dial for later: the node's dial budget had no
+    /// token or no free concurrent dial.
+    DialDeferred,
+    /// A session the peer closed cleanly (`DONE`).
+    EndedByPeer,
+    /// A session the peer refused `BUSY`.
+    EndedBusy,
+    /// A session the peer closed `UNAUTHORIZED`.
+    EndedUnauthorized,
+    /// A session closed for a protocol violation, by either side.
+    EndedProtocol,
+    /// A session whose link, stream or task failed: the transport, a peer
+    /// the writer took for dead, or this device.
+    EndedTransport,
+    /// A session this device closed to rotate its neighbours.
+    StoppedRotation,
+    /// A session this device closed to settle a double dial.
+    StoppedDoubleDial,
+    /// A session this device closed by policy: a removal, block, hidden
+    /// Space, revoked device or unproductive sibling.
+    StoppedPolicy,
+    /// A push the writer dropped past its deadline, announced instead.
+    LiveExpired,
+    /// A push refused to a congested peer, announced instead.
+    LiveCongested,
+    /// An ephemeral frame shed past its class's budget.
+    EphemeralDropped,
+    /// A control frame that did not coalesce, dropped past its class's cap.
+    ControlDropped,
+    /// A reply refused past the reply classes' memory cap.
+    ReplyRefused,
+    /// A gossip frame a session could not hand its room's busy driver.
+    GossipEventDropped,
+}
+
+/// Kept in sync with [`SessionEvent`]'s variant count, as [`PHASE_COUNT`] is.
+const SESSION_EVENT_COUNT: usize = 17;
+
+impl SessionEvent {
+    /// Every event, in the fixed order [`SessionEventsSnapshot`] prints them.
+    const ALL: [SessionEvent; SESSION_EVENT_COUNT] = [
+        SessionEvent::Dialed,
+        SessionEvent::DialFailed,
+        SessionEvent::DialDeferred,
+        SessionEvent::EndedByPeer,
+        SessionEvent::EndedBusy,
+        SessionEvent::EndedUnauthorized,
+        SessionEvent::EndedProtocol,
+        SessionEvent::EndedTransport,
+        SessionEvent::StoppedRotation,
+        SessionEvent::StoppedDoubleDial,
+        SessionEvent::StoppedPolicy,
+        SessionEvent::LiveExpired,
+        SessionEvent::LiveCongested,
+        SessionEvent::EphemeralDropped,
+        SessionEvent::ControlDropped,
+        SessionEvent::ReplyRefused,
+        SessionEvent::GossipEventDropped,
+    ];
+
+    const fn index(self) -> usize {
+        match self {
+            SessionEvent::Dialed => 0,
+            SessionEvent::DialFailed => 1,
+            SessionEvent::DialDeferred => 2,
+            SessionEvent::EndedByPeer => 3,
+            SessionEvent::EndedBusy => 4,
+            SessionEvent::EndedUnauthorized => 5,
+            SessionEvent::EndedProtocol => 6,
+            SessionEvent::EndedTransport => 7,
+            SessionEvent::StoppedRotation => 8,
+            SessionEvent::StoppedDoubleDial => 9,
+            SessionEvent::StoppedPolicy => 10,
+            SessionEvent::LiveExpired => 11,
+            SessionEvent::LiveCongested => 12,
+            SessionEvent::EphemeralDropped => 13,
+            SessionEvent::ControlDropped => 14,
+            SessionEvent::ReplyRefused => 15,
+            SessionEvent::GossipEventDropped => 16,
+        }
+    }
+
+    /// A short, stable identifier, as [`Phase::name`] is.
+    const fn name(self) -> &'static str {
+        match self {
+            SessionEvent::Dialed => "dialed",
+            SessionEvent::DialFailed => "dial_failed",
+            SessionEvent::DialDeferred => "dial_deferred",
+            SessionEvent::EndedByPeer => "ended_by_peer",
+            SessionEvent::EndedBusy => "ended_busy",
+            SessionEvent::EndedUnauthorized => "ended_unauthorized",
+            SessionEvent::EndedProtocol => "ended_protocol",
+            SessionEvent::EndedTransport => "ended_transport",
+            SessionEvent::StoppedRotation => "stopped_rotation",
+            SessionEvent::StoppedDoubleDial => "stopped_double_dial",
+            SessionEvent::StoppedPolicy => "stopped_policy",
+            SessionEvent::LiveExpired => "live_expired",
+            SessionEvent::LiveCongested => "live_congested",
+            SessionEvent::EphemeralDropped => "ephemeral_dropped",
+            SessionEvent::ControlDropped => "control_dropped",
+            SessionEvent::ReplyRefused => "reply_refused",
+            SessionEvent::GossipEventDropped => "gossip_event_dropped",
+        }
+    }
+}
+
+/// The session event counters, indexed by [`SessionEvent::index`].
+static SESSION_EVENTS: [AtomicU64; SESSION_EVENT_COUNT] =
+    [const { AtomicU64::new(0) }; SESSION_EVENT_COUNT];
+
+/// Counts one `event`.
+pub(super) fn record_session_event(event: SessionEvent) {
+    SESSION_EVENTS[event.index()].fetch_add(1, Ordering::Relaxed);
+}
+
+fn reset_session_events() {
+    for counter in &SESSION_EVENTS {
+        counter.store(0, Ordering::Relaxed);
+    }
+}
+
+/// Every session event's count at one moment; prints as `name=count` pairs.
+#[derive(Clone, Copy, Debug)]
+pub(super) struct SessionEventsSnapshot([u64; SESSION_EVENT_COUNT]);
+
+impl std::fmt::Display for SessionEventsSnapshot {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        for (position, event) in SessionEvent::ALL.into_iter().enumerate() {
+            if position > 0 {
+                formatter.write_str(" ")?;
+            }
+            write!(formatter, "{}={}", event.name(), self.0[event.index()])?;
+        }
+        Ok(())
+    }
+}
+
+/// The session event counts so far.
+pub(super) fn session_events() -> SessionEventsSnapshot {
+    let mut counts = [0; SESSION_EVENT_COUNT];
+    for event in SessionEvent::ALL {
+        counts[event.index()] = SESSION_EVENTS[event.index()].load(Ordering::Relaxed);
+    }
+    SessionEventsSnapshot(counts)
 }

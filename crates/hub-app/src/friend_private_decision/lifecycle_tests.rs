@@ -17,7 +17,7 @@ use hub_core::{
         DirectAddresses, GovernanceProofOperations, ManifestGovernanceProof, ManifestProofBytes,
         RelayUrls,
     },
-    wire::{ContentType, FriendSubmissionSecret, WireVersion},
+    wire::{ContactState, ContentType, FriendSubmissionSecret, WireVersion},
 };
 use hub_crypto::{
     AccountMnemonic, DeviceKeyBundle, EntropyError, EntropySource, IrohEndpointSecret,
@@ -33,9 +33,10 @@ use iroh::protocol::Router;
 use tokio::{sync::oneshot, task::JoinHandle};
 
 use crate::{
-    DeliveryRetryError, DeliveryRetryReport, DeliveryRetryTarget, FriendPrivateDecisionWrite,
-    FriendRequestIngress, HubApp, RelationshipDeliveryClosed, RelationshipDeliveryKey,
-    sync::AccountDocumentDescriptor,
+    DeliveryRetryError, DeliveryRetryReport, DeliveryRetryTarget, FriendPrivateDecisionError,
+    FriendPrivateDecisionWrite, FriendRequestIngress, HubApp, RelationshipDeliveryClosed,
+    RelationshipDeliveryKey, StateInvalidationScope,
+    scoped_room::test_support::blocked_accounts_for_tests, sync::AccountDocumentDescriptor,
 };
 
 const LOCAL_MNEMONIC: &str =
@@ -562,6 +563,130 @@ async fn failed_block_publication_releases_intent_for_fresh_real_retry() {
     let stalled = fixture.start_stalled_retry().await;
     assert_eq!(stalled.accepts.load(Ordering::Acquire), 1);
     stalled.shutdown().await;
+}
+
+/// The local account's contact of `peer` in `app`'s current account view,
+/// `None` when it has none.
+fn contact_state(app: &HubApp, local: AccountId, peer: AccountId) -> Option<ContactState> {
+    app.current_account_view(local)
+        .unwrap()
+        .snapshot
+        .id_body
+        .contacts
+        .as_slice()
+        .iter()
+        .find(|contact| contact.peer_account == peer)
+        .map(|contact| contact.state)
+}
+
+/// Plan slice S40b: unblocking a blocked friend restores no friendship --
+/// the peer has no contact left, as on Discord -- lifts the block from the
+/// blocks every Space surface reads, and announces it with the account's
+/// `AccountProjection` invalidation, which the Space session runtime and the
+/// voice links follow.
+#[tokio::test]
+async fn unblock_lifts_the_block_without_restoring_the_friendship() {
+    let fixture = AcceptedFixture::new();
+    let (local, peer) = (fixture.local.account_id(), fixture.peer.account_id());
+    let app = &fixture.app;
+    assert_eq!(
+        contact_state(app, local, peer),
+        Some(ContactState::ACCEPTED)
+    );
+    assert!(blocked_accounts_for_tests(app).is_empty());
+
+    let blocked = app
+        .friend_private_decisions()
+        .block(&fixture.local.devices[0], peer, 3_500)
+        .unwrap();
+    assert_eq!(contact_state(app, local, peer), Some(ContactState::BLOCKED));
+    assert!(blocked_accounts_for_tests(app).contains(&peer));
+
+    let mut invalidations = app.subscribe_state_invalidations();
+    let unblocked = app
+        .friend_private_decisions()
+        .unblock(&fixture.local.devices[0], peer, 3_600)
+        .unwrap();
+    assert_eq!(unblocked.peer_account, peer);
+    assert_eq!(unblocked.blocked_operation_id, blocked.operation_id);
+    assert_eq!(contact_state(app, local, peer), None);
+    assert!(!blocked_accounts_for_tests(app).contains(&peer));
+    let mut announced = false;
+    while let Ok(invalidation) = invalidations.try_recv() {
+        announced |= invalidation.account_id == local
+            && invalidation
+                .scopes
+                .as_slice()
+                .contains(&StateInvalidationScope::AccountProjection);
+    }
+    assert!(
+        announced,
+        "the unblock was not announced to the Space surfaces"
+    );
+}
+
+/// Plan slice S40b: once unblocked, the two may become friends again -- a
+/// new request goes out and shows pending.
+#[tokio::test]
+async fn an_unblocked_person_can_be_sent_a_friend_request_again() {
+    let fixture = AcceptedFixture::new();
+    let (local, peer) = (fixture.local.account_id(), fixture.peer.account_id());
+    let app = &fixture.app;
+    let decisions = app.friend_private_decisions();
+    let device = &fixture.local.devices[0];
+    decisions.block(device, peer, 3_500).unwrap();
+    decisions.unblock(device, peer, 3_600).unwrap();
+
+    let requested = app
+        .friend_authoring()
+        .request(
+            fixture.local.device(0),
+            app.current_manifest_authority(local).unwrap(),
+            &fixture.local.card(),
+            &fixture.peer.card(),
+            FriendDisplayName::new("Local".to_owned()).unwrap(),
+            None,
+            3_700,
+            &mut PatternEntropy(171),
+        )
+        .unwrap();
+    assert_eq!(contact_state(app, local, peer), Some(ContactState::PENDING));
+    let checkpoint = app.current_account_view(local).unwrap();
+    let contact = checkpoint
+        .snapshot
+        .id_body
+        .contacts
+        .as_slice()
+        .iter()
+        .find(|contact| contact.peer_account == peer)
+        .unwrap();
+    assert_eq!(contact.request_id, Some(requested.request_id));
+}
+
+/// Plan slice S40b: unblocking a contact that is not blocked -- a friend, or
+/// one already unblocked -- is refused with a typed error, and writes
+/// nothing.
+#[tokio::test]
+async fn unblock_of_a_contact_that_is_not_blocked_is_refused() {
+    let fixture = AcceptedFixture::new();
+    let (local, peer) = (fixture.local.account_id(), fixture.peer.account_id());
+    let decisions = fixture.app.friend_private_decisions();
+    let device = &fixture.local.devices[0];
+    assert!(matches!(
+        decisions.unblock(device, peer, 3_400),
+        Err(FriendPrivateDecisionError::NotBlocked)
+    ));
+    assert_eq!(
+        contact_state(&fixture.app, local, peer),
+        Some(ContactState::ACCEPTED)
+    );
+
+    decisions.block(device, peer, 3_500).unwrap();
+    decisions.unblock(device, peer, 3_600).unwrap();
+    assert!(matches!(
+        decisions.unblock(device, peer, 3_700),
+        Err(FriendPrivateDecisionError::NotBlocked)
+    ));
 }
 
 fn install_initial_account(
