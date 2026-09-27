@@ -15,6 +15,7 @@ import { HubTooltip } from "../../shared/ui/primitive/HubTooltip";
 import { HubVisuallyHidden } from "../../shared/ui/primitive/HubVisuallyHidden";
 import { useCanonicalStore } from "../../state/canonical/canonicalStore";
 
+import { ScopedVoiceBlockedTag } from "./ScopedBlockedNotice";
 import { scopedVoiceDeviceKey, scopedVoiceLinkNotice } from "./scopedVoiceModel";
 import { VoiceClock, useEarliestSeen } from "./ScopedVoiceStage";
 import { voiceChannelLiveSince, voiceFirstName, voiceJoinOrder } from "./voiceStageModel";
@@ -206,7 +207,8 @@ export function ScopedVoiceChannelItem({
  * and the first word some dialects print), "(you)" on this device, its mute
  * and deafen flags, and how this device's voice link to it stands. Only a
  * relayed link warns, with a tooltip saying why; a link still connecting or
- * reconnecting shows a quiet dot. `last` marks the list's last row (Night
+ * reconnecting shows a quiet dot. Someone the reader blocked carries the
+ * Blocked notice by the name. `last` marks the list's last row (Night
  * Transit's branch ends there).
  */
 export const ScopedVoiceParticipantRow = memo(function ScopedVoiceParticipantRow({
@@ -276,6 +278,7 @@ export const ScopedVoiceParticipantRow = memo(function ScopedVoiceParticipantRow
             {text.youTag}
           </span>
         )}
+        {participant.blocked && <ScopedVoiceBlockedTag />}
       </span>
       {speaking && <HubVisuallyHidden>{text.speaking}</HubVisuallyHidden>}
       <span data-scope="voice-participant" data-part="flags">

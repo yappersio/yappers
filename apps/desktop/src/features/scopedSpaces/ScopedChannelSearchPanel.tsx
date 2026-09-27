@@ -18,7 +18,15 @@ import {
   searchScopedChannelMessages,
   useScopedSearchQuery,
 } from "./scopedSearchQuery";
-import { scopedAuthor, scopedExcerpt, scopedTimeFormat, type ScopedAuthorNaming } from "./scopedTimelineAdapter";
+import {
+  scopedAuthor,
+  scopedExcerpt,
+  scopedTimeFormat,
+  withRevealed,
+  type ScopedAuthorNaming,
+} from "./scopedTimelineAdapter";
+
+const NONE_REVEALED: ReadonlySet<string> = new Set();
 
 /** Loading skeletons appear only after this long (design-system 10.1). */
 const SKELETON_DELAY_MS = 150;
@@ -51,7 +59,8 @@ export interface ScopedChannelSearchPanelProps {
  * empty result with the query quoted, and the results -- an arrow-key list
  * the field's Down enters -- with More results at the end, which keeps
  * focus while the next page appends above it, and "No more results" once
- * the cursor ends. The count goes to the polite live region.
+ * the cursor ends. The count goes to the polite live region. A blocked
+ * author's result stays collapsed until the reader shows it.
  */
 export function ScopedChannelSearchPanel({
   spaceId,
@@ -74,6 +83,8 @@ export function ScopedChannelSearchPanel({
   const [jump, setJump] = useState<JumpState | null>(null);
   const jumpGeneration = useRef(0);
   const skeletons = useDelayed(phase === "loading", SKELETON_DELAY_MS);
+  // Blocked authors' results the reader showed, by message id.
+  const [revealed, setRevealed] = useState<ReadonlySet<string>>(NONE_REVEALED);
 
   // The count, once per settled result list.
   const settledCount = entry !== null && (entry.status === "ready" || entry.status === "error") ? results.length : null;
@@ -203,6 +214,17 @@ export function ScopedChannelSearchPanel({
                     onActivate={() => void runJump(message.messageId)}
                     onKeepLoading={() => void runJump(message.messageId)}
                     onKeyDown={(event) => moveFocus(index, event)}
+                    blocked={
+                      message.blockedAuthor
+                        ? {
+                            shown: revealed.has(message.messageId),
+                            onToggle: () =>
+                              setRevealed((current) =>
+                                withRevealed(current, [message.messageId], !current.has(message.messageId)),
+                              ),
+                          }
+                        : null
+                    }
                   />
                 );
               })}

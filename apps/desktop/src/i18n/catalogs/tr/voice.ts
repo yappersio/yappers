@@ -24,6 +24,8 @@ export const voiceMessages: MessageCatalog["voice"] = {
   linkReconnecting: "Yeniden bağlanıyor…",
   linkRelayed: (name: string) =>
     `${name} ile doğrudan değil, bir aktarıcı üzerinden bağlısın; ses gecikebilir.`,
+  blocked: "Engellendi",
+  blockedHint: "Onu engelledin, bu yüzden sesini duymazsın.",
 
   // Voice stage.
   stageMeta: (count: number) => `Ses · ${count} bağlı`,

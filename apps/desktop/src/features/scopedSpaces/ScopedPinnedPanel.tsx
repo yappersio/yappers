@@ -12,10 +12,17 @@ import { HubSkeleton, HubSkeletonGroup } from "../../shared/ui/primitive/HubSkel
 import { useDelayed } from "./ScopedChannelView";
 import { ScopedSearchResultRow, scopedMatchExcerpt } from "./ScopedSearchResultRow";
 import type { ScopedJumpOutcome } from "./scopedSearchJump";
-import { scopedAuthor, scopedExcerpt, scopedTimeFormat, type ScopedAuthorNaming } from "./scopedTimelineAdapter";
+import {
+  scopedAuthor,
+  scopedExcerpt,
+  scopedTimeFormat,
+  withRevealed,
+  type ScopedAuthorNaming,
+} from "./scopedTimelineAdapter";
 
 const SKELETON_DELAY_MS = 150;
 const SKELETON_ROWS = 4;
+const NONE_REVEALED: ReadonlySet<string> = new Set();
 
 type PinnedState =
   | { status: "loading" }
@@ -47,7 +54,8 @@ export interface ScopedPinnedPanelProps {
  * Each row is the search result's (author, time, the start of the text) and
  * jumps the timeline to its message; arrow keys move between rows. It
  * shares the search panel's anatomy (`space-search`, `data-panel="pins"`),
- * so every look draws it as its own results panel. States: row skeletons
+ * so every look draws it as its own results panel; a blocked author's pin
+ * stays collapsed until the reader shows it. States: row skeletons
  * after 150 ms, an error with Retry, the empty list. The list is read again
  * whenever the channel's pinned count changes.
  */
@@ -69,6 +77,8 @@ export function ScopedPinnedPanel({
   const rows = useRef<(HTMLButtonElement | null)[]>([]);
   const timeFormat = useMemo(() => scopedTimeFormat(localeTag), [localeTag]);
   const skeletons = useDelayed(state.status === "loading", SKELETON_DELAY_MS);
+  // Blocked authors' pins the reader showed, by message id.
+  const [revealed, setRevealed] = useState<ReadonlySet<string>>(NONE_REVEALED);
 
   useEffect(() => {
     let live = true;
@@ -181,6 +191,17 @@ export function ScopedPinnedPanel({
                   onActivate={() => void runJump(message.messageId)}
                   onKeepLoading={() => void runJump(message.messageId)}
                   onKeyDown={(event) => moveFocus(index, all.length, event)}
+                  blocked={
+                    message.blockedAuthor
+                      ? {
+                          shown: revealed.has(message.messageId),
+                          onToggle: () =>
+                            setRevealed((current) =>
+                              withRevealed(current, [message.messageId], !current.has(message.messageId)),
+                            ),
+                        }
+                      : null
+                  }
                 />
               );
             })}

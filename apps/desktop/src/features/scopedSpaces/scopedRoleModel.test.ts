@@ -8,6 +8,7 @@ import {
   canAppointScopedAdmin,
   canManageScopedMemberRoles,
   canModerateScopedMember,
+  canTransferScopedOwnership,
   holdsScopedPermissions,
   SCOPED_PERMISSION_DISPLAY_ORDER,
   SCOPED_PERMISSION_GROUPS,
@@ -130,6 +131,19 @@ describe("member row controls", () => {
     expect(canAppointScopedAdmin(ROLE_MANAGER, member())).toBe(false);
   });
 
+  it("offers Transfer ownership to the owner only, on every other member's row", () => {
+    expect(canTransferScopedOwnership(OWNER, member())).toBe(true);
+    expect(canTransferScopedOwnership(OWNER, member({ isAdmin: true }))).toBe(true);
+    expect(canTransferScopedOwnership(OWNER, member({ isOwner: true, isLocal: true }))).toBe(false);
+    expect(canTransferScopedOwnership(ROLE_MANAGER, member())).toBe(false);
+    expect(canTransferScopedOwnership({ isOwner: false, permissions: SCOPED_PERMISSIONS }, member())).toBe(
+      false,
+    );
+    expect(scopedMemberMenuActions(ROLE_MANAGER, FULL_MODERATION, member())).not.toContain(
+      "transferOwnership",
+    );
+  });
+
   it("lets only the owner kick or ban an Admin, and nobody the owner", () => {
     expect(canModerateScopedMember(ROLE_MANAGER, member())).toBe(true);
     expect(canModerateScopedMember(ROLE_MANAGER, member({ isAdmin: true }))).toBe(false);
@@ -142,11 +156,13 @@ describe("member row controls", () => {
       "kick",
       "ban",
       "appointAdmin",
+      "transferOwnership",
     ]);
     expect(scopedMemberMenuActions(OWNER, FULL_MODERATION, member({ isAdmin: true }))).toEqual([
       "kick",
       "ban",
       "removeAdmin",
+      "transferOwnership",
     ]);
     expect(
       scopedMemberMenuActions(ROLE_MANAGER, FULL_MODERATION, member({ isAdmin: true })),

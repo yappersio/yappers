@@ -35,6 +35,7 @@ export function PeopleList({
   onSelect,
   onAction,
   onBlock,
+  onUnblock,
   onMessage,
   friendInviteActionAvailable,
   onAddUsingInvite,
@@ -54,6 +55,7 @@ export function PeopleList({
   onSelect(accountId: string | null): void;
   onAction(contact: ContactSnapshot, action: "accept" | "ignore"): void;
   onBlock(contact: ContactSnapshot): void;
+  onUnblock(contact: ContactSnapshot): void;
   onMessage(contact: ContactSnapshot): void;
   friendInviteActionAvailable: boolean;
   onAddUsingInvite(): void;
@@ -237,6 +239,7 @@ export function PeopleList({
             onSelect={onSelect}
             onAction={onAction}
             onBlock={onBlock}
+            onUnblock={onUnblock}
             onMessage={onMessage}
           />
         )}
@@ -256,6 +259,7 @@ function CollectionSection({
   onSelect,
   onAction,
   onBlock,
+  onUnblock,
   onMessage,
 }: {
   collection: PeopleCollection;
@@ -268,6 +272,7 @@ function CollectionSection({
   onSelect(accountId: string | null): void;
   onAction(contact: ContactSnapshot, action: "accept" | "ignore"): void;
   onBlock(contact: ContactSnapshot): void;
+  onUnblock(contact: ContactSnapshot): void;
   onMessage(contact: ContactSnapshot): void;
 }) {
   const { messages } = useI18n();
@@ -346,6 +351,7 @@ function CollectionSection({
           onSelect={onSelect}
           onAction={onAction}
           onBlock={onBlock}
+          onUnblock={onUnblock}
         />
       );
   }

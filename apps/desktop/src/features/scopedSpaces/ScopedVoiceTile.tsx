@@ -9,6 +9,7 @@ import { userTextLang } from "../../shared/theme/userTextLang";
 import { HubAvatar } from "../../shared/ui/primitive/HubAvatar";
 import { HubTooltip } from "../../shared/ui/primitive/HubTooltip";
 
+import { ScopedVoiceBlockedTag } from "./ScopedBlockedNotice";
 import {
   voiceDeviceCode,
   voiceTileState,
@@ -109,7 +110,8 @@ function Meter({ bars }: { bars: number }) {
  * (in full, and the first word some dialects print; "(you)" for this
  * device), the state chip (Speaking, Muted, Deafened, Listening) and the
  * path line (This device, Direct, Through a relay, Connecting...,
- * Reconnecting...), with the relay note on a relayed tile. Everything shown
+ * Reconnecting...), with the relay note on a relayed tile, and the Blocked
+ * notice by the name of someone the reader blocked. Everything shown
  * comes from voice events and presence; the parts only a few dialects draw
  * (the corner line, the device code, the "You" tag, the ripples and the
  * level bar) are decoration beside words that carry the same facts, so they
@@ -251,6 +253,7 @@ export const ScopedVoiceTile = memo(function ScopedVoiceTile({
             {text.youTag}
           </span>
         )}
+        {tile.blocked && <ScopedVoiceBlockedTag />}
       </span>
       <span data-scope="voice-tile" data-part="state" data-state={state}>
         {stateIcon(state)}
@@ -317,6 +320,7 @@ export const ScopedVoiceListRow = memo(function ScopedVoiceListRow({
             {text.youSuffix}
           </small>
         )}
+        {tile.blocked && <ScopedVoiceBlockedTag />}
       </span>
       <span data-scope="voice-list-row" data-part="state" data-state={state}>
         {stateIcon(state)}

@@ -541,6 +541,7 @@ describe("ScopedMemberSections windowing", () => {
             hidingSelf: false,
             nowMs: 0,
             onModerate: () => {},
+            onTransfer: () => {},
           }}
         />
       </I18nProvider>,

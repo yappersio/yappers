@@ -30,17 +30,21 @@ export function ScopedSpaceSettingsPanel({
   spaceId,
   spaceName,
   avatar,
+  ownerAccountId,
   isOwner,
   permissions,
   channels,
   categories,
   requestsEntry,
   rolesEntry,
+  membersEntry,
   onClose,
 }: {
   spaceId: string;
   spaceName: string;
   avatar: ScopedSpaceAvatarSummary | null;
+  /** The Space summary's owner, until the member list names one. */
+  ownerAccountId: string | null;
   isOwner: boolean;
   /** The local account's own permissions in this Space. */
   permissions: readonly ScopedPermission[];
@@ -48,6 +52,7 @@ export function ScopedSpaceSettingsPanel({
   categories: readonly ScopedCategorySummary[];
   requestsEntry: ScopedQueryEntry | null;
   rolesEntry: ScopedQueryEntry | null;
+  membersEntry: ScopedQueryEntry | null;
   onClose(): void;
 }) {
   const { messages } = useI18n();
@@ -87,12 +92,14 @@ export function ScopedSpaceSettingsPanel({
         spaceId={spaceId}
         spaceName={spaceName}
         avatar={avatar}
+        ownerAccountId={ownerAccountId}
         isOwner={isOwner}
         permissions={permissions}
         channels={channels}
         categories={categories}
         requestsEntry={requestsEntry}
         rolesEntry={rolesEntry}
+        membersEntry={membersEntry}
       />
     </HubSheet>
   );

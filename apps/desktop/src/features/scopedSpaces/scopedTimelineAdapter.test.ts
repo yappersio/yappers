@@ -9,6 +9,8 @@ import {
   groupScopedMessages,
   scopedAttachmentCardState,
   scopedAuthor,
+  scopedBlockedRunOf,
+  scopedBlockedRunShown,
   scopedMemberNames,
   scopedDayDetail,
   scopedDayDetailFormat,
@@ -22,6 +24,7 @@ import {
   scopedNewDividerId,
   scopedRoleLabel,
   scopedTimeFormat,
+  withRevealed,
   type ScopedAuthorNaming,
 } from "./scopedTimelineAdapter";
 
@@ -73,6 +76,77 @@ describe("groupScopedMessages", () => {
     const newestFirst = [message("m2", PEER, BASE + MINUTE), message("m1", PEER, BASE)];
     const dayOf = (timeMs: number) => (timeMs >= BASE + MINUTE ? "day-2" : "day-1");
     expect(ids(groupScopedMessages(newestFirst, null, dayOf))).toEqual([["m1"], ["m2"]]);
+  });
+});
+
+describe("blocked authors' runs", () => {
+  const BLOCKED = "f".repeat(64);
+  const OTHER_BLOCKED = "9".repeat(64);
+  const blocked = { blockedAuthor: true };
+
+  it("collapses consecutive blocked messages into one run, whoever wrote them and however far apart", () => {
+    const newestFirst = [
+      message("m5", PEER, BASE + 40 * MINUTE),
+      message("m4", OTHER_BLOCKED, BASE + 30 * MINUTE, blocked),
+      message("m3", BLOCKED, BASE + 20 * MINUTE, blocked),
+      message("m2", BLOCKED, BASE + MINUTE, blocked),
+      message("m1", PEER, BASE),
+    ];
+    const groups = groupScopedMessages(newestFirst, null);
+    expect(ids(groups)).toEqual([["m1"], ["m2", "m3", "m4"], ["m5"]]);
+    expect(groups.map((group) => group.blocked === null)).toEqual([true, false, true]);
+    const run = groups[1];
+    expect(run.key).toBe("m2");
+    expect(run.startedAtMs).toBe(BASE + MINUTE);
+    // Once shown, the run's messages keep the usual author groups.
+    expect(run.blocked?.map((group) => group.messages.map((entry) => entry.messageId))).toEqual([
+      ["m2"],
+      ["m3"],
+      ["m4"],
+    ]);
+  });
+
+  it("groups a single blocked message as a run of one", () => {
+    const groups = groupScopedMessages([message("m1", BLOCKED, BASE, blocked)], null);
+    expect(ids(groups)).toEqual([["m1"]]);
+    expect(groups[0].blocked).toHaveLength(1);
+  });
+
+  it("breaks a run at a calendar day and at the New messages divider", () => {
+    const newestFirst = [
+      message("m3", BLOCKED, BASE + 2 * MINUTE, blocked),
+      message("m2", BLOCKED, BASE + MINUTE, blocked),
+      message("m1", BLOCKED, BASE, blocked),
+    ];
+    const dayOf = (timeMs: number) => (timeMs >= BASE + 2 * MINUTE ? "day-2" : "day-1");
+    expect(ids(groupScopedMessages(newestFirst, null, dayOf))).toEqual([["m1", "m2"], ["m3"]]);
+    expect(ids(groupScopedMessages(newestFirst, "m2"))).toEqual([["m1"], ["m2", "m3"]]);
+  });
+
+  it("shows a run once any of its messages is revealed, and finds the run a jump targets", () => {
+    const groups = groupScopedMessages(
+      [
+        message("m3", PEER, BASE + 2 * MINUTE),
+        message("m2", BLOCKED, BASE + MINUTE, blocked),
+        message("m1", BLOCKED, BASE, blocked),
+      ],
+      null,
+    );
+    const run = groups[0];
+    expect(scopedBlockedRunShown(run, new Set())).toBe(false);
+    expect(scopedBlockedRunShown(run, new Set(["m2"]))).toBe(true);
+    expect(scopedBlockedRunOf(groups, "m2")).toBe(run);
+    expect(scopedBlockedRunOf(groups, "m3")).toBeNull();
+    expect(scopedBlockedRunOf(groups, null)).toBeNull();
+  });
+
+  it("reveals and hides message ids, keeping the same set when nothing changes", () => {
+    const none: ReadonlySet<string> = new Set();
+    const shown = withRevealed(none, ["m1", "m2"], true);
+    expect([...shown]).toEqual(["m1", "m2"]);
+    expect(withRevealed(shown, ["m1"], true)).toBe(shown);
+    expect([...withRevealed(shown, ["m1", "m2"], false)]).toEqual([]);
+    expect(withRevealed(none, ["m1"], false)).toBe(none);
   });
 });
 

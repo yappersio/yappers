@@ -26,6 +26,7 @@ import { ScopedInvitePanel } from "./ScopedInvitePanel";
 import type { MemberRowContext } from "./ScopedMemberRow";
 import { ScopedMemberSections } from "./ScopedMemberSections";
 import { useScopedModeration } from "./ScopedModerationDialog";
+import { useScopedOwnershipTransfer } from "./ScopedOwnershipTransfer";
 import {
   createMemberViewCache,
   filterMemberViews,
@@ -76,8 +77,10 @@ function pad2(count: number): string {
  *
  * The rows (`ScopedMemberSections`) window above `LIST_ANIMATE_MAX`. A row's
  * tools follow ADR 0055 plan slices S36a and S36b: Manage roles, and More
- * with remove, ban and the owner's Admin changes, or Leave Space on the
- * reader's own row, each behind its confirmation (`useScopedModeration`);
+ * with remove, ban, the owner's Admin changes and ownership transfer, or
+ * Leave Space on the reader's own row, each behind its confirmation
+ * (`useScopedModeration`, `useScopedOwnershipTransfer`), also as the row's
+ * context menu;
  * nothing before the reader's standing is known. An account that may unban
  * sees the banned list after the members; the owner invites from the
  * header (`ScopedInvitePanel` in a popover) where the concept draws that
@@ -126,6 +129,7 @@ export function ScopedMemberPanel({
   const spaces = list?.kind === "spaceList" ? list.spaces : null;
   const spaceName = spaces?.find((space) => space.spaceId === spaceId)?.name ?? "";
   const moderate = useScopedModeration(spaceId);
+  const transfer = useScopedOwnershipTransfer(spaceId, spaceName);
   const [expanded, setExpanded] = useState(false);
   const [finding, setFinding] = useState(false);
   const [query, setQuery] = useState("");
@@ -180,8 +184,9 @@ export function ScopedMemberPanel({
       hidingSelf: presence !== null && !presence.sharing,
       nowMs,
       onModerate: moderate,
+      onTransfer: transfer,
     }),
-    [moderate, moderation, nowMs, permissions, presence, rolesEntry, spaceId, standing],
+    [moderate, moderation, nowMs, permissions, presence, rolesEntry, spaceId, standing, transfer],
   );
 
   const title =

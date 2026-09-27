@@ -1,9 +1,10 @@
 // The Space channel's timeline adapter (design-system 6.46, 6.47, 10.2):
 // pure functions that turn the store's newest-first message pages into what
-// P1E's `HubTimeline` and its rows take -- groups in reading order, author
-// names, role labels, day keys and labels, the "New messages" divider's
-// place, attachment card states and delivery ticks. No React, no store: the
-// timeline component composes these, and the tests cover them directly.
+// P1E's `HubTimeline` and its rows take -- groups in reading order, the
+// collapsed runs of blocked authors' messages, author names, role labels,
+// day keys and labels, the "New messages" divider's place, attachment card
+// states and delivery ticks. No React, no store: the timeline component
+// composes these, and the tests cover them directly.
 
 import type { ContactSnapshot } from "../../bridge/backend";
 import type { ScopedAttachmentState, ScopedMessage } from "../../bridge/scopedMessageDto";
@@ -11,11 +12,27 @@ import type { ScopedRoleSummary } from "../../bridge/scopedRolesBridge";
 import type { ScopedSpaceMember } from "../../bridge/scopedSpacesBridge";
 import type { AttachmentCardState } from "../../shared/ui/composite/HubAttachmentCard";
 import { spaceDeliveryTick, type DeliveryTickState } from "../../shared/ui/composite/deliveryTickModel";
-import { groupMessages, localDayKey, type MessageGroup } from "../../shared/ui/composite/messageGrouping";
+import {
+  groupMessages,
+  localDayKey,
+  type GroupingAccessors,
+  type MessageGroup,
+} from "../../shared/ui/composite/messageGrouping";
 
 import { scopedAccountIdPrefix } from "./scopedSpaceViewModel";
 
 export type ScopedMessageGroup = MessageGroup<ScopedMessage>;
+
+/**
+ * One item of the channel's timeline: an ordinary message group (`blocked`
+ * null), or a run of consecutive messages whose authors the reader blocked
+ * (plan slice S40), which collapses into one row the way Discord does;
+ * `blocked` holds the run's own author groups, shown once the reader asks.
+ * A run's key is its first message's, like every group's.
+ */
+export interface ScopedTimelineGroup extends ScopedMessageGroup {
+  blocked: ScopedMessageGroup[] | null;
+}
 
 /** A message's timeline key: its id, stable across edits and deletion. */
 export function scopedMessageKey(message: ScopedMessage): string {
@@ -26,21 +43,96 @@ export function scopedMessageKey(message: ScopedMessage): string {
  * Groups a newest-first page list (the store's order) into reading order:
  * the same author within five minutes of the group's first message, never
  * across a calendar day, and never across the "New messages" divider, which
- * opens a group of its own at `dividerBeforeId`.
+ * opens a group of its own at `dividerBeforeId`. Consecutive messages from
+ * blocked authors form one collapsed run instead, whoever of them wrote and
+ * however far apart, broken only by a day or the divider.
  */
 export function groupScopedMessages(
   newestFirst: readonly ScopedMessage[],
   dividerBeforeId: string | null,
   dayOf: (timeMs: number) => string = localDayKey,
-): ScopedMessageGroup[] {
+): ScopedTimelineGroup[] {
   const oldestFirst = [...newestFirst].reverse();
-  return groupMessages(oldestFirst, {
+  const accessors: GroupingAccessors<ScopedMessage> = {
     keyOf: scopedMessageKey,
     authorOf: (message) => message.authorAccountId,
     timeOf: (message) => message.createdAtMs,
     dayOf,
     breakBefore: (message) => message.messageId === dividerBeforeId,
-  });
+  };
+  const groups: ScopedTimelineGroup[] = [];
+  let start = 0;
+  while (start < oldestFirst.length) {
+    const first = oldestFirst[start];
+    let end = start + 1;
+    while (end < oldestFirst.length && continuesRun(first, oldestFirst[end], dividerBeforeId, dayOf)) {
+      end += 1;
+    }
+    const run = oldestFirst.slice(start, end);
+    const runGroups = groupMessages(run, accessors);
+    if (first.blockedAuthor) {
+      groups.push({
+        key: scopedMessageKey(first),
+        author: first.authorAccountId,
+        startedAtMs: first.createdAtMs,
+        messages: run,
+        blocked: runGroups,
+      });
+    } else {
+      for (const group of runGroups) groups.push({ ...group, blocked: null });
+    }
+    start = end;
+  }
+  return groups;
+}
+
+/** Whether `next` joins the run `first` opened: the same blocked standing; a blocked run keeps its day. */
+function continuesRun(
+  first: ScopedMessage,
+  next: ScopedMessage,
+  dividerBeforeId: string | null,
+  dayOf: (timeMs: number) => string,
+): boolean {
+  if (next.blockedAuthor !== first.blockedAuthor) return false;
+  if (!first.blockedAuthor) return true;
+  return next.messageId !== dividerBeforeId && dayOf(next.createdAtMs) === dayOf(first.createdAtMs);
+}
+
+/**
+ * Whether a blocked run shows its messages: the reader showed any of them.
+ * `revealed` holds message ids, so a run that grows or gains older messages
+ * keeps its state.
+ */
+export function scopedBlockedRunShown(group: ScopedTimelineGroup, revealed: ReadonlySet<string>): boolean {
+  return group.messages.some((message) => revealed.has(message.messageId));
+}
+
+/** The blocked run that holds `messageId`, if loaded (a jump to it shows the run). */
+export function scopedBlockedRunOf(
+  groups: readonly ScopedTimelineGroup[],
+  messageId: string | null,
+): ScopedTimelineGroup | null {
+  if (messageId === null) return null;
+  return (
+    groups.find(
+      (group) => group.blocked !== null && group.messages.some((message) => message.messageId === messageId),
+    ) ?? null
+  );
+}
+
+/** `revealed` with `messageIds` shown or hidden again (pure; the same set when nothing changes). */
+export function withRevealed(
+  revealed: ReadonlySet<string>,
+  messageIds: readonly string[],
+  shown: boolean,
+): ReadonlySet<string> {
+  if (messageIds.every((id) => revealed.has(id) === shown)) return revealed;
+  const next = new Set(revealed);
+  for (const id of messageIds) {
+    if (shown) next.add(id);
+    else next.delete(id);
+  }
+  return next;
 }
 
 /**

@@ -1,9 +1,10 @@
-import { forwardRef, type KeyboardEvent } from "react";
+import { forwardRef, useId, type KeyboardEvent } from "react";
 
 import { useI18n } from "../../i18n/I18nProvider";
 import { userTextLang } from "../../shared/theme/userTextLang";
 import { HubButton } from "../../shared/ui/primitive/HubButton";
 
+import { ScopedBlockedBar } from "./ScopedBlockedNotice";
 import type { ScopedJumpOutcome } from "./scopedSearchJump";
 
 /** How many user-perceived characters an excerpt keeps before the first match. */
@@ -78,6 +79,12 @@ export interface ScopedSearchResultRowProps {
   onActivate(): void;
   onKeepLoading(): void;
   onKeyDown(event: KeyboardEvent<HTMLButtonElement>): void;
+  /**
+   * The message's author is someone the reader blocked (plan slice S40): the
+   * row collapses to "1 message from someone you blocked" until shown; null
+   * for anyone else.
+   */
+  blocked: { shown: boolean; onToggle(): void } | null;
 }
 
 /**
@@ -85,15 +92,49 @@ export interface ScopedSearchResultRowProps {
  * rule), time in the meta role, and at most two lines of excerpt with the
  * match drawn as `<mark>`. Activating it jumps the timeline; while older
  * pages load the row is busy, and a message further back than the loaded
- * history says so in the row's reserved line with "Keep loading".
+ * history says so in the row's reserved line with "Keep loading". A blocked
+ * author's message is the collapsed row alone until the reader shows it;
+ * the ref (the list's arrow keys) is then the Show button's.
  */
 export const ScopedSearchResultRow = forwardRef<HTMLButtonElement, ScopedSearchResultRowProps>(
-  function ScopedSearchResultRow({ author, time, excerpt, busy, outcome, onActivate, onKeepLoading, onKeyDown }, ref) {
+  function ScopedSearchResultRow(
+    { author, time, excerpt, busy, outcome, onActivate, onKeepLoading, onKeyDown, blocked },
+    ref,
+  ) {
     const { messages } = useI18n();
     const text = messages.scopedSpaces;
+    const bodyId = useId();
+    if (blocked !== null && !blocked.shown) {
+      return (
+        <li data-scope="space-search-result" data-part="root" data-blocked="">
+          <ScopedBlockedBar
+            ref={ref}
+            count={1}
+            shown={false}
+            onToggle={blocked.onToggle}
+            onKeyDown={onKeyDown}
+          />
+        </li>
+      );
+    }
     return (
-      <li data-scope="space-search-result" data-part="root" data-busy={busy ? "" : undefined}>
+      <li
+        data-scope="space-search-result"
+        data-part="root"
+        data-busy={busy ? "" : undefined}
+        data-blocked={blocked === null ? undefined : ""}
+      >
+        {blocked !== null && (
+          <ScopedBlockedBar
+            count={1}
+            shown
+            controls={bodyId}
+            onToggle={blocked.onToggle}
+            onKeyDown={onKeyDown}
+          />
+        )}
         <button
+          id={bodyId}
           ref={ref}
           type="button"
           data-scope="space-search-result"

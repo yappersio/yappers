@@ -72,6 +72,8 @@ export interface VoiceTileModel {
   rttMs: number | null;
   /** Since when it takes part as far as this device knows, in Unix milliseconds. */
   sinceMs: number;
+  /** The local account blocked it (plan slice S40): shown with a notice, never played. */
+  blocked: boolean;
 }
 
 /** Beyond this many participants the stage lists them compactly instead of drawing tiles (10.3). */
@@ -171,6 +173,7 @@ export function voiceTiles(
       path,
       rttMs,
       sinceMs: participant.sinceMs,
+      blocked: participant.blocked,
     };
   });
 }

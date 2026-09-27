@@ -17,6 +17,7 @@ import {
 import { useI18n } from "../../i18n/I18nProvider";
 import { shortId } from "../../shared/format/shortId";
 import { useDecor } from "../../shared/theme/decorSlots";
+import { useConfirm } from "../../shared/ui/overlay/useConfirm";
 import { useCanonicalStore } from "../../state/canonical/canonicalStore";
 import {
   utilityStore,
@@ -32,13 +33,15 @@ import {
   usePeopleSessionStore,
   type RelationshipMutationSession,
 } from "./peopleSessionStore";
+import { isContactBlocked, runUnblockContact, unblockContactRequest } from "./unblockContact";
 
 /**
  * People (design-system 9.6, 10.11): `PeopleNav` (collections, invite block)
  * in the nav column, the search and the active collection's rows on the
  * stage (`PeopleList`), and the `ContextCard` slot followed by the selected
  * person (`PersonCard`) in the context column; while nobody is selected, the
- * row a pointer or focus rests on previews there.
+ * row a pointer or focus rests on previews there. Unblock asks first
+ * (`unblockContact.ts`) and refreshes the lists from the snapshot it returns.
  */
 export function PeopleLibrary({
   accountId,
@@ -67,6 +70,7 @@ export function PeopleLibrary({
   const relationship = usePeopleSessionStore((state) => state.relationship);
   const requestSession = sessionAccountId === accountId ? storedRequestSession : initialFriendRequestSession;
   const openModal = useUtilityStore((state) => state.openModal);
+  const confirm = useConfirm();
   const library = useMemo(() => buildPeopleLibrary(contacts, query), [contacts, query]);
   const friendInviteProposal = isFriendInvite(query.trim());
   const friendInviteActionAvailable = friendInviteProposal && profile !== null;
@@ -142,6 +146,21 @@ export function PeopleLibrary({
     });
   }
 
+  function requestUnblock(contact: ContactSnapshot) {
+    if (contact.state !== "blocked") return;
+    const peerAccountId = contact.accountId;
+    const text = messages.people;
+    void confirm(
+      unblockContactRequest(
+        peerAccountId,
+        contact.profile?.displayName ?? shortId(peerAccountId),
+        text,
+        () => runUnblockContact(peerAccountId, onSnapshot, text),
+        () => isContactBlocked(peerAccountId),
+      ),
+    );
+  }
+
   function openAddFriend() {
     setErrorCode(null);
     void openModal({ kind: "friend-request", target: { accountId }, origin: "add-person-trigger" });
@@ -197,6 +216,7 @@ export function PeopleLibrary({
         onSelect={selectContact}
         onAction={(contact, action) => void runRelationshipAction(contact, action)}
         onBlock={openBlockContact}
+        onUnblock={requestUnblock}
         onMessage={(contact) => executeMessagesContactIntent(accountId, contact.accountId, navigate)}
         friendInviteActionAvailable={friendInviteActionAvailable}
         onAddUsingInvite={addUsingInvite}
@@ -212,6 +232,7 @@ export function PeopleLibrary({
           relationship={relationship}
           onAction={(contact, action) => void runRelationshipAction(contact, action)}
           onBlock={openBlockContact}
+          onUnblock={requestUnblock}
         />
       </ContextSlot>
     </>
@@ -224,12 +245,14 @@ function PeopleContext({
   relationship,
   onAction,
   onBlock,
+  onUnblock,
 }: {
   accountId: string;
   shown: ContactSnapshot | null;
   relationship: RelationshipMutationSession;
   onAction(contact: ContactSnapshot, action: "accept" | "ignore"): void;
   onBlock(contact: ContactSnapshot): void;
+  onUnblock(contact: ContactSnapshot): void;
 }) {
   const { messages } = useI18n();
   const ContextCard = useDecor("ContextCard");
@@ -276,6 +299,7 @@ function PeopleContext({
           relationship={relationship}
           onAction={onAction}
           onBlock={onBlock}
+          onUnblock={onUnblock}
         />
       )}
     </div>

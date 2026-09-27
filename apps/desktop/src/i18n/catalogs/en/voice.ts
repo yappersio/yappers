@@ -30,6 +30,9 @@ export const voiceMessages = {
   linkReconnecting: "Reconnecting\u2026",
   linkRelayed: (name: string) =>
     `Connected to ${name} through a relay, not directly; audio may lag.`,
+  // A participant the local account blocked (plan slice S40): still in the channel, never played.
+  blocked: "Blocked",
+  blockedHint: "You blocked them, so you don't hear them.",
 
   // Voice stage.
   stageMeta: (count: number) => `Voice \u00b7 ${count} connected`,

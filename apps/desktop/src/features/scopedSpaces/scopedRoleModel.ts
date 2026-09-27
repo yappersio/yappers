@@ -132,15 +132,28 @@ export function canModerateScopedMember(
   return !member.isOwner && (!member.isAdmin || standing.isOwner);
 }
 
-export type ScopedMemberMenuAction = "kick" | "ban" | "appointAdmin" | "removeAdmin";
+/** Whether a member row offers "Transfer ownership" (S38): only the owner hands the Space over, to another member. */
+export function canTransferScopedOwnership(
+  standing: ScopedLocalStanding,
+  member: ScopedSpaceMember,
+): boolean {
+  return standing.isOwner && !member.isLocal && !member.isOwner;
+}
+
+export type ScopedMemberMenuAction =
+  | "kick"
+  | "ban"
+  | "appointAdmin"
+  | "removeAdmin"
+  | "transferOwnership";
 
 /**
  * What another member's row menu offers the local account, in menu order:
  * a kick and a ban where its moderation standing allows them and
  * `canModerateScopedMember` lets them reach this row, then the owner's "Make
- * Admin" or "Remove Admin". Nothing on the local account's own row or the
- * owner's, and nothing before the standing is known (`moderation` null) --
- * S36a's own rule for the member panel.
+ * Admin" or "Remove Admin" and "Transfer ownership". Nothing on the local
+ * account's own row or the owner's, and nothing before the standing is known
+ * (`moderation` null) -- S36a's own rule for the member panel.
  */
 export function scopedMemberMenuActions(
   standing: ScopedLocalStanding,
@@ -156,6 +169,7 @@ export function scopedMemberMenuActions(
   if (canAppointScopedAdmin(standing, member)) {
     actions.push(member.isAdmin ? "removeAdmin" : "appointAdmin");
   }
+  if (canTransferScopedOwnership(standing, member)) actions.push("transferOwnership");
   return actions;
 }
 

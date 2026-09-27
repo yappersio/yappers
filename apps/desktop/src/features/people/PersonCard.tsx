@@ -1,4 +1,4 @@
-import { Ban, Check, EyeOff, MessageCircle } from "lucide-react";
+import { Ban, Check, EyeOff, MessageCircle, Undo2 } from "lucide-react";
 import { useNavigate } from "react-router";
 
 import { executeMessagesContactIntent } from "../../app/targets/messagesContactHandoff";
@@ -14,7 +14,8 @@ import type { RelationshipMutationSession } from "./peopleSessionStore";
 /**
  * The People context column's selected person (design-system 9.6, 10.11):
  * avatar, name, status, about and account id, with Message and Block for an
- * accepted friend, or Accept and Ignore for a pending request.
+ * accepted friend, Accept and Ignore for a pending request, or Unblock for a
+ * blocked person.
  */
 export function PersonCard({
   accountId,
@@ -22,12 +23,14 @@ export function PersonCard({
   relationship,
   onAction,
   onBlock,
+  onUnblock,
 }: {
   accountId: string;
   contact: ContactSnapshot;
   relationship: RelationshipMutationSession;
   onAction(contact: ContactSnapshot, action: "accept" | "ignore"): void;
   onBlock(contact: ContactSnapshot): void;
+  onUnblock(contact: ContactSnapshot): void;
 }) {
   const { messages } = useI18n();
   const text = messages.people;
@@ -109,6 +112,17 @@ export function PersonCard({
               </HubButton>
             )}
           </>
+        )}
+        {contact.state === "blocked" && (
+          <HubButton
+            type="button"
+            variant="secondary"
+            size="sm"
+            icon={<Undo2 aria-hidden="true" />}
+            onClick={() => onUnblock(contact)}
+          >
+            {text.unblock}
+          </HubButton>
         )}
         {contact.state === "pending" && (
           <>

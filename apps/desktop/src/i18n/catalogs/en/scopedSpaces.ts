@@ -188,6 +188,19 @@ export const scopedSpacesMessages = {
   removeAdminDetail:
     "They keep only the permissions their roles and this Space's defaults give them.",
   removingAdmin: "Removing…",
+  // Ownership transfer (S38): the owner hands the Space to another member.
+  transferOwnership: "Transfer ownership",
+  transferOwnershipEllipsis: "Transfer ownership…",
+  transferOwnershipTitle: (space: string, name: string) => `Transfer ${space} to ${name}?`,
+  transferOwnershipDetail: (name: string) =>
+    `You lose your owner rights. ${name} becomes the owner and can remove your Admin status.`,
+  transferContinue: "Continue",
+  transferConfirmTitle: (space: string) => `Hand ${space} over for good?`,
+  transferConfirmDetail: (name: string) => `Only ${name} can give ownership back to you.`,
+  transferTypePrompt: (space: string) => `Type ${space} to transfer it.`,
+  transferRejected: "Only the owner can transfer this Space, and only to another member.",
+  transferNotMember: (name: string) => `${name} is no longer a member of this Space.`,
+  transferStale: "Ownership of this Space changed meanwhile.",
   rolesHeading: "Roles",
   rolesLoading: "Loading roles…",
   rolesEmpty: "No roles yet.",
@@ -499,6 +512,11 @@ export const scopedSpacesMessages = {
   searchKeepLoading: "Keep loading",
   searchJumpMissing: "This message is no longer in the channel's history.",
   searchJumpFailed: "Couldn't load older messages. Try again.",
+  // Messages from someone the reader blocked (plan slice S40): collapsed until shown.
+  blockedMessages: (count: number) =>
+    count === 1 ? "1 message from someone you blocked" : `${count} messages from someone you blocked`,
+  blockedShow: "Show",
+  blockedHide: "Hide",
   spaceMenuUnnamed: "Space menu",
   channelMoved: (channelName: string) => `Moved #${channelName}`,
   emptyChannelWelcome: (channelName: string) => `Welcome to #${channelName}`,

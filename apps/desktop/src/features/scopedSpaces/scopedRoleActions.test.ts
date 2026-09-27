@@ -7,9 +7,11 @@ import {
   scopedDeleteRole,
   scopedRemoveAdmin,
   scopedSpaceRoles,
+  scopedTransferOwnership,
   scopedUnassignRole,
   scopedUpdateRole,
 } from "../../bridge/scopedRolesBridge";
+import { scopedSpaceModeration } from "../../bridge/scopedModerationBridge";
 import { scopedListSpaces, scopedSpaceMembers } from "../../bridge/scopedSpacesBridge";
 
 import {
@@ -18,9 +20,15 @@ import {
   deleteScopedRoleAction,
   removeScopedAdminAction,
   setScopedMemberRoleAction,
+  transferScopedOwnershipAction,
   updateScopedRoleAction,
 } from "./scopedRoleActions";
-import { SCOPED_SPACE_LIST_KEY, scopedMembersKey, scopedRolesKey } from "./scopedSpaceQueryRuntime";
+import {
+  SCOPED_SPACE_LIST_KEY,
+  scopedMembersKey,
+  scopedModerationKey,
+  scopedRolesKey,
+} from "./scopedSpaceQueryRuntime";
 import { createScopedSpaceQueryStore } from "./scopedSpaceQueryStore";
 
 vi.mock("../../bridge/scopedRolesBridge", () => ({
@@ -32,6 +40,10 @@ vi.mock("../../bridge/scopedRolesBridge", () => ({
   scopedUnassignRole: vi.fn(),
   scopedAppointAdmin: vi.fn(),
   scopedRemoveAdmin: vi.fn(),
+  scopedTransferOwnership: vi.fn(),
+}));
+vi.mock("../../bridge/scopedModerationBridge", () => ({
+  scopedSpaceModeration: vi.fn(),
 }));
 vi.mock("../../bridge/scopedSpacesBridge", () => ({
   scopedListSpaces: vi.fn(),
@@ -71,6 +83,8 @@ beforeEach(() => {
   vi.mocked(scopedUnassignRole).mockReset();
   vi.mocked(scopedAppointAdmin).mockReset();
   vi.mocked(scopedRemoveAdmin).mockReset();
+  vi.mocked(scopedTransferOwnership).mockReset();
+  vi.mocked(scopedSpaceModeration).mockReset();
   vi.mocked(scopedListSpaces).mockReset();
   vi.mocked(scopedSpaceMembers).mockReset();
   vi.mocked(scopedSpaceRoles).mockResolvedValue({ roles: [MODERATORS] });
@@ -217,5 +231,42 @@ describe("appointScopedAdminAction/removeScopedAdminAction", () => {
       ok: false,
       errorCode: "scoped_rejected",
     });
+  });
+});
+
+describe("transferScopedOwnershipAction", () => {
+  it("transfers, then refetches the member rows, the Space list and moderation", async () => {
+    vi.mocked(scopedTransferOwnership).mockResolvedValue({ operationId: OPERATION_ID });
+    vi.mocked(scopedSpaceModeration).mockResolvedValue({
+      canKick: true,
+      canBan: true,
+      canUnban: true,
+      canLeave: true,
+      bans: [],
+    });
+    const store = createScopedSpaceQueryStore();
+
+    await expect(transferScopedOwnershipAction(store, SPACE_ID, ACCOUNT_ID)).resolves.toEqual({ ok: true });
+
+    expect(scopedTransferOwnership).toHaveBeenCalledWith(SPACE_ID, ACCOUNT_ID);
+    expect(scopedSpaceMembers).toHaveBeenCalledWith(SPACE_ID);
+    expect(scopedListSpaces).toHaveBeenCalledTimes(1);
+    expect(scopedSpaceModeration).toHaveBeenCalledWith(SPACE_ID);
+    expect(store.getState().entries[scopedMembersKey(SPACE_ID)]).toMatchObject({ kind: "members" });
+    expect(store.getState().entries[SCOPED_SPACE_LIST_KEY]).toMatchObject({ kind: "spaceList" });
+    expect(store.getState().entries[scopedModerationKey(SPACE_ID)]).toMatchObject({ kind: "moderation" });
+  });
+
+  it("surfaces the refusal's own code and refetches nothing", async () => {
+    vi.mocked(scopedTransferOwnership).mockRejectedValue({ code: "scoped_not_member" });
+    const store = createScopedSpaceQueryStore();
+
+    await expect(transferScopedOwnershipAction(store, SPACE_ID, ACCOUNT_ID)).resolves.toEqual({
+      ok: false,
+      errorCode: "scoped_not_member",
+    });
+    expect(scopedSpaceMembers).not.toHaveBeenCalled();
+    expect(scopedListSpaces).not.toHaveBeenCalled();
+    expect(store.getState().entries).toEqual({});
   });
 });

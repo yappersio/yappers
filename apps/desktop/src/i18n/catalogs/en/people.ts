@@ -35,6 +35,11 @@ export const peopleMessages = {
     `Block ${name}? Future contact requests and messages from this person will be rejected.`,
   blockContactBoundary:
     "This does not erase retained local message history.",
+  unblock: "Unblock",
+  unblockPerson: (name: string) => `Unblock ${name}`,
+  unblockTitle: (name: string) => `Unblock ${name}?`,
+  unblockDetail: "You won't be friends again; you can send a new request.",
+  unblockNotBlocked: "This person isn't blocked anymore.",
   relationshipError: (code: string) =>
     platformVaultErrorMessage(code) ?? `Action failed (${code}).`,
   noPending: "No pending relationships.",

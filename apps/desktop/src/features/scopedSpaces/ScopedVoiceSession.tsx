@@ -12,6 +12,7 @@ import { HubAvatar } from "../../shared/ui/primitive/HubAvatar";
 import { HubCallout } from "../../shared/ui/primitive/HubCallout";
 import { useCanonicalStore } from "../../state/canonical/canonicalStore";
 
+import { ScopedVoiceBlockedTag } from "./ScopedBlockedNotice";
 import { ScopedVoiceSettings } from "./ScopedVoiceSettings";
 import { useVoiceChannelView, useVoiceSpeaking } from "./ScopedVoiceStage";
 import { useVoiceExperience, voicePathLabel } from "./ScopedVoiceTile";
@@ -243,6 +244,7 @@ const VoiceSessionPeer = memo(function VoiceSessionPeer({
         <span data-truncate="" lang={userTextLang(tile.name)}>
           {tile.name}
         </span>
+        {tile.blocked && <ScopedVoiceBlockedTag />}
       </span>
       <span data-scope="voice-session" data-part="peer-path" data-path={tile.path} data-numeric="">
         {tile.path === "relayed" && <TriangleAlert size={12} aria-hidden="true" />}

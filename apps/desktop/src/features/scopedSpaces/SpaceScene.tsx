@@ -752,12 +752,14 @@ export const SpaceScene = memo(function SpaceScene({
               spaceId={spaceId}
               spaceName={space.name}
               avatar={space.avatar}
+              ownerAccountId={space.ownerAccountId}
               isOwner={space.isOwner}
               permissions={permissions}
               channels={channels}
               categories={categories}
               requestsEntry={requestsEntry}
               rolesEntry={rolesEntry}
+              membersEntry={membersEntry}
               onClose={() => setPanel({ kind: "auto" })}
             />
           ),

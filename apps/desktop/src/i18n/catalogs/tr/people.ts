@@ -35,6 +35,11 @@ export const peopleMessages: MessageCatalog["people"] = {
   blockContactDetail: (name: string) =>
     `${name} engellensin mi? Bu kişiden gelecek ileriki bağlantı istekleri ve mesajlar reddedilecek.`,
   blockContactBoundary: "Bu, saklanan yerel mesaj geçmişini silmez.",
+  unblock: "Engeli kaldır",
+  unblockPerson: (name: string) => `${name} kişisinin engelini kaldır`,
+  unblockTitle: (name: string) => `${name} kişisinin engeli kaldırılsın mı?`,
+  unblockDetail: "Yeniden arkadaş olmazsınız; yeni bir istek gönderebilirsin.",
+  unblockNotBlocked: "Bu kişi artık engelli değil.",
   relationshipError: (code: string) =>
     platformVaultErrorMessage(code) ?? `İşlem başarısız oldu (${code}).`,
   noPending: "Bekleyen ilişki yok.",

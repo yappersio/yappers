@@ -11,7 +11,10 @@
 // should the local account hold the role, its own permissions (the Space
 // list); its deletion both and the member rows, whose roles it ends. An
 // assignment or unassignment changes a member row and the role's member
-// count, and an Admin appointment or removal only a member row.
+// count, and an Admin appointment or removal only a member row. An ownership
+// transfer (S38) changes the member rows (the Owner and Admin standings), the
+// Space list (who owns it, and the local account's own standing) and the
+// moderation standing that rides on it.
 
 import {
   scopedAppointAdmin,
@@ -19,6 +22,7 @@ import {
   scopedDefineRole,
   scopedDeleteRole,
   scopedRemoveAdmin,
+  scopedTransferOwnership,
   scopedUnassignRole,
   scopedUpdateRole,
   type ScopedPermission,
@@ -29,6 +33,7 @@ import type { ScopedActionResult } from "./scopedSpaceActions";
 import {
   fetchScopedSpaceList,
   fetchScopedSpaceMembers,
+  fetchScopedSpaceModeration,
   fetchScopedSpaceRoles,
 } from "./scopedSpaceQueries";
 import type { ScopedSpaceQueryStore } from "./scopedSpaceQueryStore";
@@ -128,6 +133,24 @@ export async function removeScopedAdminAction(
   try {
     await scopedRemoveAdmin(spaceId, accountId);
     await fetchScopedSpaceMembers(store, spaceId);
+    return { ok: true };
+  } catch (error) {
+    return { ok: false, errorCode: commandErrorCode(error) };
+  }
+}
+
+export async function transferScopedOwnershipAction(
+  store: ScopedSpaceQueryStore,
+  spaceId: string,
+  accountId: string,
+): Promise<ScopedActionResult> {
+  try {
+    await scopedTransferOwnership(spaceId, accountId);
+    await Promise.all([
+      fetchScopedSpaceMembers(store, spaceId),
+      fetchScopedSpaceList(store),
+      fetchScopedSpaceModeration(store, spaceId),
+    ]);
     return { ok: true };
   } catch (error) {
     return { ok: false, errorCode: commandErrorCode(error) };

@@ -81,18 +81,24 @@ describe("spaceSettingsSections", () => {
       "requests",
       "history",
       "roles",
+      "members",
     ]);
   });
 
-  it("gives a member holding manage_roles only the Space's backdrop and Roles", () => {
+  it("gives a member holding manage_roles only the Space's backdrop, Roles and Members", () => {
     expect(spaceSettingsSections(false, ["manage_roles", "send_message", "view_channel"])).toEqual([
       "space",
       "roles",
+      "members",
     ]);
   });
 
   it("gives a manage_space holder the history switch, and no Roles without manage_roles", () => {
-    expect(spaceSettingsSections(false, ["manage_space", "send_message"])).toEqual(["space", "history"]);
-    expect(spaceSettingsSections(false, ["send_message", "view_channel"])).toEqual(["space"]);
+    expect(spaceSettingsSections(false, ["manage_space", "send_message"])).toEqual([
+      "space",
+      "history",
+      "members",
+    ]);
+    expect(spaceSettingsSections(false, ["send_message", "view_channel"])).toEqual(["space", "members"]);
   });
 });

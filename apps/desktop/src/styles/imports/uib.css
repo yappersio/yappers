@@ -1,0 +1,6 @@
+/*
+ * UI package B import manifest (design-system 2.5): blocked authors, Unblock and the ownership
+ * transfer. The package has no pre-existing stylesheets.
+ */
+@import url("../features/blocked-ownership.css") layer(hub.features);
+@import url("../skins/blocked-ownership.css") layer(hub.skins);

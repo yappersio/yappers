@@ -1,4 +1,4 @@
-import { FolderTree, History, ImageIcon, Inbox, LogIn, ShieldCheck } from "lucide-react";
+import { Crown, FolderTree, History, ImageIcon, Inbox, LogIn, ShieldCheck } from "lucide-react";
 import { useState, type ReactNode } from "react";
 
 import type { ScopedPermission } from "../../bridge/scopedRolesBridge";
@@ -15,26 +15,36 @@ import { ScopedCategoryManagerDialog } from "./ScopedCategoryManagerDialog";
 import { ScopedHistoryPolicyControls } from "./ScopedHistoryPolicyControls";
 import { ScopedJoinPolicyControls } from "./ScopedJoinPolicyControls";
 import { ScopedJoinRequestsList } from "./ScopedJoinRequestsList";
+import { ScopedSpaceMembersSection } from "./ScopedOwnershipTransfer";
 import { ScopedRolesSection } from "./ScopedRolesSection";
 import { ScopedSpaceAvatarEditor } from "./ScopedSpaceAvatarEditor";
 import { SpaceBackdropDialog } from "./SpaceBackdropDialog";
 import type { ScopedQueryEntry } from "./scopedSpaceQueryStore";
 
-export type SpaceSettingsSectionId = "space" | "categories" | "joining" | "requests" | "history" | "roles";
+export type SpaceSettingsSectionId =
+  | "space"
+  | "categories"
+  | "joining"
+  | "requests"
+  | "history"
+  | "roles"
+  | "members";
 
 /**
  * The Space settings sections an account may open, in order (pure,
  * design-system 10.5; the gating of ADR 0055 plan slices S7b2c, S35d and
  * S36b): the owner's Space (avatar, backdrop), Categories, Joining and Join
  * requests; History for the owner or a `manage_space` holder; Roles for a
- * `manage_roles` holder. Anyone else sees only Space's device-local
- * backdrop.
+ * `manage_roles` holder; Members (who owns the Space, and the owner's
+ * transfer, S38) for everyone. Anyone else sees Space's device-local
+ * backdrop and Members.
  */
 export function spaceSettingsSections(isOwner: boolean, permissions: readonly ScopedPermission[]): SpaceSettingsSectionId[] {
   const sections: SpaceSettingsSectionId[] = ["space"];
   if (isOwner) sections.push("categories", "joining", "requests");
   if (isOwner || permissions.includes("manage_space")) sections.push("history");
   if (permissions.includes("manage_roles")) sections.push("roles");
+  sections.push("members");
   return sections;
 }
 
@@ -45,6 +55,7 @@ const SECTION_ICONS: Record<SpaceSettingsSectionId, ReactNode> = {
   requests: <Inbox aria-hidden="true" size={16} />,
   history: <History aria-hidden="true" size={16} />,
   roles: <ShieldCheck aria-hidden="true" size={16} />,
+  members: <Crown aria-hidden="true" size={16} />,
 };
 
 /**
@@ -52,28 +63,33 @@ const SECTION_ICONS: Record<SpaceSettingsSectionId, ReactNode> = {
  * number open at once, Space open first: the avatar editor and the
  * device-local backdrop; "Manage categories" opening the category manager;
  * the join policy cards and the join link; the pending join requests; the
- * history switch; the roles with their dialogs.
+ * history switch; the roles with their dialogs; the owner and the ownership
+ * transfer.
  */
 export function ScopedSpaceSettingsSections({
   spaceId,
   spaceName,
   avatar,
+  ownerAccountId,
   isOwner,
   permissions,
   channels,
   categories,
   requestsEntry,
   rolesEntry,
+  membersEntry,
 }: {
   spaceId: string;
   spaceName: string;
   avatar: ScopedSpaceAvatarSummary | null;
+  ownerAccountId: string | null;
   isOwner: boolean;
   permissions: readonly ScopedPermission[];
   channels: readonly ScopedChannelSummary[];
   categories: readonly ScopedCategorySummary[];
   requestsEntry: ScopedQueryEntry | null;
   rolesEntry: ScopedQueryEntry | null;
+  membersEntry: ScopedQueryEntry | null;
 }) {
   const { messages } = useI18n();
   const text = messages.scopedSpaces;
@@ -113,6 +129,15 @@ export function ScopedSpaceSettingsSections({
     requests: <ScopedJoinRequestsList spaceId={spaceId} entry={requestsEntry} />,
     history: <ScopedHistoryPolicyControls spaceId={spaceId} isOwner={isOwner} permissions={permissions} />,
     roles: <ScopedRolesSection spaceId={spaceId} entry={rolesEntry} held={permissions} />,
+    members: (
+      <ScopedSpaceMembersSection
+        spaceId={spaceId}
+        spaceName={spaceName}
+        ownerAccountId={ownerAccountId}
+        isOwner={isOwner}
+        membersEntry={membersEntry}
+      />
+    ),
   };
 
   const items: HubAccordionItem[] = spaceSettingsSections(isOwner, permissions).map((id) => ({

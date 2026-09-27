@@ -1,0 +1,131 @@
+/*
+ * UI package B (2026-09-28): blocked authors, Unblock and the ownership transfer. Imported into
+ * hub.features by styles/imports/uib.css; the per-experience values live in
+ * styles/skins/blocked-ownership.css. Every rule reads look tokens only.
+ */
+
+/* ------------------------------------------------------------------------------------------ */
+/* The collapsed row of blocked authors' messages (plan slice S40): one line of a fixed        */
+/* height in the timeline's avatar and text columns, so showing or hiding never moves it.     */
+
+[data-scope="blocked-messages"][data-part="root"] {
+  --hub-message-avatar: var(--hub-layout-msg-avatar);
+  --hub-message-gap: var(--hub-layout-msg-gap);
+  --hub-message-pad-inline: var(--hub-space-4);
+  padding-block-start: var(--hub-space-2);
+}
+
+[data-scope="blocked-messages"][data-part="bar"] {
+  display: grid;
+  grid-template-columns: var(--hub-message-avatar) minmax(0, max-content) max-content;
+  column-gap: var(--hub-message-gap);
+  align-items: center;
+  block-size: 28px;
+  padding-inline: var(--hub-message-pad-inline);
+  color: var(--hub-text-tertiary);
+}
+
+[data-scope="blocked-messages"][data-part="icon"] {
+  display: grid;
+  justify-self: center;
+  place-items: center;
+  color: var(--hub-text-tertiary);
+}
+
+[data-scope="blocked-messages"][data-part="label"] {
+  min-inline-size: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+/* The shown messages keep the timeline's own group anatomy and spacing. */
+[data-scope="blocked-messages"][data-part="body"] {
+  display: grid;
+}
+
+/* In the search and pinned panels: the result row's own insets and no avatar column; the
+   narrow column wraps the words rather than cutting them (the row's height stays the same in
+   every state). */
+[data-scope="space-search-result"][data-blocked] > [data-scope="blocked-messages"][data-part="bar"] {
+  grid-template-columns: max-content minmax(0, 1fr) max-content;
+  column-gap: var(--hub-space-2);
+  align-items: start;
+  block-size: auto;
+  min-block-size: 28px;
+  padding: var(--hub-space-1-5) var(--hub-space-2-5);
+}
+
+[data-scope="space-search-result"][data-blocked] > [data-scope="blocked-messages"] > [data-part="icon"],
+[data-scope="space-search-result"][data-blocked] > [data-scope="blocked-messages"] > [data-scope="button"] {
+  min-block-size: 1lh;
+}
+
+[data-scope="space-search-result"][data-blocked] > [data-scope="blocked-messages"] > [data-part="label"] {
+  overflow: visible;
+  white-space: normal;
+  text-overflow: clip;
+}
+
+/* ------------------------------------------------------------------------------------------ */
+/* The voice notice beside a blocked participant's name.                                      */
+
+[data-scope="voice-blocked"][data-part="root"] {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  align-self: center;
+  gap: 3px;
+  block-size: 16px;
+  padding-inline: 5px;
+  border-radius: var(--hub-radius-badge);
+  background: var(--hub-danger-soft);
+  color: var(--hub-danger-ink);
+  white-space: nowrap;
+}
+
+[data-scope="voice-blocked"][data-part="root"] > svg {
+  flex: none;
+  inline-size: 11px;
+  block-size: 11px;
+}
+
+[data-scope="voice-blocked"][data-part="label"] {
+  line-height: 1;
+}
+
+/* ------------------------------------------------------------------------------------------ */
+/* Space settings > Members: the owner, and the owner's transfer (plan slice S38).             */
+
+[data-scope="space-ownership"][data-part="owner"] {
+  display: flex;
+  align-items: center;
+  gap: var(--hub-space-2);
+  min-inline-size: 0;
+  margin-block-start: var(--hub-space-1);
+  color: var(--hub-text-primary);
+  font: var(--hub-type-body);
+}
+
+[data-scope="space-ownership"][data-part="owner-name"] {
+  min-inline-size: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+[data-scope="space-ownership"][data-part="hint"] {
+  margin: 0;
+  color: var(--hub-text-tertiary);
+  font: var(--hub-type-caption);
+}
+
+[data-scope="space-ownership"][data-part="transfer"] {
+  display: flex;
+  flex-direction: column;
+  gap: var(--hub-space-3);
+}
+
+[data-scope="space-ownership"][data-part="transfer"] > [data-scope="button"] {
+  align-self: flex-start;
+}

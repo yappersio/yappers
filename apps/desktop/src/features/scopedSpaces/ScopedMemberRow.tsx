@@ -1,5 +1,6 @@
 import {
   Ban,
+  Crown,
   LogOut,
   MoreHorizontal,
   ShieldMinus,
@@ -7,14 +8,19 @@ import {
   TriangleAlert,
   UserMinus,
 } from "lucide-react";
-import { memo, useCallback } from "react";
+import { memo, useCallback, useState, type KeyboardEvent, type MouseEvent } from "react";
 
 import type { ScopedSpaceModeration } from "../../bridge/scopedModerationBridge";
 import type { ScopedPermission } from "../../bridge/scopedRolesBridge";
 import { useI18n } from "../../i18n/I18nProvider";
 import { userTextLang } from "../../shared/theme/userTextLang";
 import { HubAvatar } from "../../shared/ui/primitive/HubAvatar";
-import { HubMenu, type HubMenuItem } from "../../shared/ui/primitive/HubMenu";
+import {
+  HubContextMenuLayer,
+  HubMenu,
+  type ContextMenuPosition,
+  type HubMenuItem,
+} from "../../shared/ui/primitive/HubMenu";
 
 import { ScopedMemberRolesControl } from "./ScopedMemberRolesControl";
 import { lastSeenAgo, type MemberView } from "./memberSections";
@@ -52,7 +58,11 @@ export interface MemberRowContext {
   /** A row's element for the list's FLIP moves, by item key (`null` when it unmounts). */
   register(key: string, element: HTMLElement | null): void;
   onModerate(target: ScopedModerationTarget, name: string): void;
+  /** Opens the owner's two-step ownership transfer to this member (S38). */
+  onTransfer(accountId: string, name: string): void;
 }
+
+type SpacesText = ReturnType<typeof useI18n>["messages"]["scopedSpaces"];
 
 /**
  * One member in the members panel (design-system 10.4): the avatar with its
@@ -61,8 +71,10 @@ export interface MemberRowContext {
  * line saying what presence proved (this device, online, when they were
  * last seen) with this device's path and round trip where a live session
  * exists, the same path as the end column some dialects print, and the row's
- * tools: Manage roles and More (remove, ban, Admin; Leave Space on your own
- * row), shown on hover and focus. Every part renders in every experience;
+ * tools: Manage roles and More (remove, ban, Admin, the owner's Transfer
+ * ownership; Leave Space on your own row), shown on hover and focus; More's
+ * items open as a context menu too (right click, the Menu key or Shift+F10
+ * on the row). Every part renders in every experience;
  * each skin shows the ones its mockup draws. The row is one stop of the
  * list's roving focus (`tabbable`); its tools join it only while it is the
  * list's active row. Memoized: the list re-renders only rows that changed.
@@ -90,6 +102,11 @@ export const ScopedMemberRow = memo(function ScopedMemberRow({
   const admin = messages.spaceAdmin;
   const register = context.register;
   const ref = useCallback((element: HTMLElement | null) => register(itemKey, element), [itemKey, register]);
+  const [menu, setMenu] = useState<{
+    position: ContextMenuPosition;
+    anchor: HTMLElement | null;
+  } | null>(null);
+  const items = memberMenuItems(view, context, text);
   const tag = view.isOwner
     ? { kind: "owner", label: text.ownerBadge }
     : view.isAdmin
@@ -113,110 +130,135 @@ export const ScopedMemberRow = memo(function ScopedMemberRow({
   const path = view.path === "direct" || view.path === "relayed" ? view.path : null;
   const tabIndex = tabbable ? 0 : -1;
 
+  function openMenuFromPointer(event: MouseEvent<HTMLElement>) {
+    if (items.length === 0) return;
+    event.preventDefault();
+    event.currentTarget.focus({ preventScroll: true });
+    setMenu({ position: { x: event.clientX, y: event.clientY }, anchor: null });
+  }
+
+  function openMenuFromKeyboard(event: KeyboardEvent<HTMLElement>) {
+    if (items.length === 0 || event.target !== event.currentTarget) return;
+    if (event.key !== "ContextMenu" && !(event.shiftKey && event.key === "F10")) return;
+    event.preventDefault();
+    const rect = event.currentTarget.getBoundingClientRect();
+    setMenu({ position: { x: rect.left, y: rect.bottom }, anchor: event.currentTarget });
+  }
+
   return (
-    <div
-      ref={ref}
-      role="listitem"
-      tabIndex={tabIndex}
-      data-scope="space-members"
-      data-part="row"
-      data-key={itemKey}
-      data-presence={view.presence}
-      data-path={path ?? undefined}
-      data-self={view.isLocal ? "" : undefined}
-      style={
-        offset === undefined
-          ? { height }
-          : { position: "absolute", top: 0, insetInline: 0, height, transform: `translateY(${offset}px)` }
-      }
-    >
-      <span data-scope="space-members" data-part="avatar" data-size={avatar}>
-        <HubAvatar seed={view.accountId} name={view.name} size={avatar === 24 ? "md" : "lg"} standalone={false} />
-        {view.presence !== "unknown" && (
-          <span data-scope="space-members" data-part="presence" data-presence={view.presence} aria-hidden="true" />
-        )}
-      </span>
-      <span data-scope="space-members" data-part="text">
-        <span data-scope="space-members" data-part="name">
-          <span
-            data-scope="space-members"
-            data-part="name-text"
-            data-name-kind={view.nameKind}
-            lang={userTextLang(view.name)}
-          >
-            {view.name}
-          </span>
-          {view.isLocal && (
-            <span data-scope="space-members" data-part="you">
-              {admin.youSuffix}
-            </span>
+    <>
+      <div
+        ref={ref}
+        role="listitem"
+        tabIndex={tabIndex}
+        data-scope="space-members"
+        data-part="row"
+        data-key={itemKey}
+        data-presence={view.presence}
+        data-path={path ?? undefined}
+        data-self={view.isLocal ? "" : undefined}
+        onContextMenu={openMenuFromPointer}
+        onKeyDown={openMenuFromKeyboard}
+        style={
+          offset === undefined
+            ? { height }
+            : { position: "absolute", top: 0, insetInline: 0, height, transform: `translateY(${offset}px)` }
+        }
+      >
+        <span data-scope="space-members" data-part="avatar" data-size={avatar}>
+          <HubAvatar seed={view.accountId} name={view.name} size={avatar === 24 ? "md" : "lg"} standalone={false} />
+          {view.presence !== "unknown" && (
+            <span data-scope="space-members" data-part="presence" data-presence={view.presence} aria-hidden="true" />
           )}
-          {view.isLocal && (
-            <span data-scope="space-members" data-part="you-tag" aria-hidden="true">
-              {admin.youTag}
-            </span>
-          )}
-          {tag !== null && (
+        </span>
+        <span data-scope="space-members" data-part="text">
+          <span data-scope="space-members" data-part="name">
             <span
               data-scope="space-members"
-              data-part="role"
-              data-role={tag.kind}
-              lang={tag.kind === "role" ? userTextLang(tag.label) : undefined}
+              data-part="name-text"
+              data-name-kind={view.nameKind}
+              lang={userTextLang(view.name)}
             >
-              {tag.label}
+              {view.name}
+            </span>
+            {view.isLocal && (
+              <span data-scope="space-members" data-part="you">
+                {admin.youSuffix}
+              </span>
+            )}
+            {view.isLocal && (
+              <span data-scope="space-members" data-part="you-tag" aria-hidden="true">
+                {admin.youTag}
+              </span>
+            )}
+            {tag !== null && (
+              <span
+                data-scope="space-members"
+                data-part="role"
+                data-role={tag.kind}
+                lang={tag.kind === "role" ? userTextLang(tag.label) : undefined}
+              >
+                {tag.label}
+              </span>
+            )}
+          </span>
+          {status !== "" && (
+            <span data-scope="space-members" data-part="sub">
+              <span data-scope="space-members" data-part="sub-status">
+                {status}
+              </span>
+              {path !== null && (
+                <span data-scope="space-members" data-part="sub-path" data-path={path}>
+                  {path === "relayed" && <TriangleAlert aria-hidden="true" size={12} />}
+                  {path === "direct" ? admin.pathDirect : admin.pathRelayed}
+                </span>
+              )}
+              {path !== null && view.rttMs !== null && (
+                <span data-scope="space-members" data-part="sub-rtt" data-numeric="">
+                  {admin.rtt(view.rttMs)}
+                </span>
+              )}
             </span>
           )}
         </span>
-        {status !== "" && (
-          <span data-scope="space-members" data-part="sub">
-            <span data-scope="space-members" data-part="sub-status">
-              {status}
-            </span>
-            {path !== null && (
-              <span data-scope="space-members" data-part="sub-path" data-path={path}>
-                {path === "relayed" && <TriangleAlert aria-hidden="true" size={12} />}
-                {path === "direct" ? admin.pathDirect : admin.pathRelayed}
+        <span data-scope="space-members" data-part="link" data-path={path ?? undefined} aria-hidden="true">
+          {view.isLocal ? (
+            <b data-scope="space-members" data-part="link-you">
+              {admin.youTag}
+            </b>
+          ) : path !== null ? (
+            <>
+              {path === "relayed" && <TriangleAlert size={12} />}
+              <span data-scope="space-members" data-part="link-text">
+                <b>{path === "direct" ? admin.linkDirect : admin.linkRelay}</b>
+                {view.rttMs !== null && <span data-numeric="">{admin.rtt(view.rttMs)}</span>}
               </span>
-            )}
-            {path !== null && view.rttMs !== null && (
-              <span data-scope="space-members" data-part="sub-rtt" data-numeric="">
-                {admin.rtt(view.rttMs)}
-              </span>
-            )}
-          </span>
-        )}
-      </span>
-      <span data-scope="space-members" data-part="link" data-path={path ?? undefined} aria-hidden="true">
-        {view.isLocal ? (
-          <b data-scope="space-members" data-part="link-you">
-            {admin.youTag}
-          </b>
-        ) : path !== null ? (
-          <>
-            {path === "relayed" && <TriangleAlert size={12} />}
-            <span data-scope="space-members" data-part="link-text">
-              <b>{path === "direct" ? admin.linkDirect : admin.linkRelay}</b>
-              {view.rttMs !== null && <span data-numeric="">{admin.rtt(view.rttMs)}</span>}
-            </span>
-          </>
-        ) : null}
-      </span>
-      <MemberTools view={view} tabIndex={tabIndex} context={context} />
-    </div>
+            </>
+          ) : null}
+        </span>
+        <MemberTools view={view} items={items} tabIndex={tabIndex} context={context} />
+      </div>
+      {menu !== null && (
+        <HubContextMenuLayer
+          label={text.memberActions(view.name)}
+          items={items}
+          position={menu.position}
+          anchor={menu.anchor}
+          onClose={() => setMenu(null)}
+        />
+      )}
+    </>
   );
 });
 
 /**
- * A row's tools: Manage roles where `canManageScopedMemberRoles` allows it,
- * and More with `scopedMemberMenuActions` on another member's row, or Leave
- * Space on the reader's own. Nothing before the reader's standing is known.
+ * What a row's More menu and context menu hold: Leave Space on the reader's
+ * own row, else `scopedMemberMenuActions` for this member, each behind its
+ * confirmation. Nothing before the reader's standing is known.
  */
-function MemberTools({ view, tabIndex, context }: { view: MemberView; tabIndex: number; context: MemberRowContext }) {
-  const { messages } = useI18n();
-  const text = messages.scopedSpaces;
-  const { moderation, standing, onModerate } = context;
+function memberMenuItems(view: MemberView, context: MemberRowContext, text: SpacesText): HubMenuItem[] {
+  const { moderation, standing, onModerate, onTransfer } = context;
   const member = view.member;
-  const roles = canManageScopedMemberRoles(standing, member);
   const items: HubMenuItem[] = [];
   if (moderation !== null && member.isLocal && !member.isOwner && moderation.canLeave) {
     items.push({
@@ -265,8 +307,39 @@ function MemberTools({ view, tabIndex, context }: { view: MemberView; tabIndex: 
           onSelect: () => onModerate({ kind: "removeAdmin", accountId }, view.name),
         });
         break;
+      case "transferOwnership":
+        items.push({
+          id: action,
+          label: text.transferOwnershipEllipsis,
+          tone: "danger",
+          icon: <Crown aria-hidden="true" size={15} />,
+          onSelect: () => onTransfer(accountId, view.name),
+        });
+        break;
     }
   }
+  return items;
+}
+
+/**
+ * A row's tools: Manage roles where `canManageScopedMemberRoles` allows it,
+ * and More with the row's menu items (`memberMenuItems`).
+ */
+function MemberTools({
+  view,
+  items,
+  tabIndex,
+  context,
+}: {
+  view: MemberView;
+  items: readonly HubMenuItem[];
+  tabIndex: number;
+  context: MemberRowContext;
+}) {
+  const { messages } = useI18n();
+  const text = messages.scopedSpaces;
+  const member = view.member;
+  const roles = canManageScopedMemberRoles(context.standing, member);
   if (!roles && items.length === 0) return null;
   const menuLabel = text.memberActions(view.name);
   return (

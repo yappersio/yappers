@@ -5,6 +5,7 @@ import {
   EyeOff,
   MessageCircle,
   MoreHorizontal,
+  Undo2,
 } from "lucide-react";
 import { motion } from "motion/react";
 import {
@@ -93,7 +94,8 @@ export function personRowIntent(
 /**
  * One People collection's rows (design-system 10.11): avatar, name (with a
  * short id suffix for duplicate names), about, and Message / Accept / a
- * "More" menu (Ignore, Block); the same actions as a context menu. A click,
+ * "More" menu (Ignore, Block; Unblock in the Blocked collection); the same
+ * actions as a context menu. A click,
  * Enter or Space selects a row (`personRowIntent`); pointer and focus only
  * preview it. Up to `LIST_ANIMATE_MAX` rows render in flow and share one
  * travelling hover highlight (a `layoutId`'d overlay); above that the rows
@@ -116,6 +118,7 @@ export function ContactSection({
   messageOwnerAccountId,
   onAction,
   onBlock,
+  onUnblock,
   onMessage,
   searchResult = false,
 }: {
@@ -134,6 +137,8 @@ export function ContactSection({
   messageOwnerAccountId?: string;
   onAction(contact: ContactSnapshot, action: "accept" | "ignore"): void;
   onBlock(contact: ContactSnapshot): void;
+  /** The Blocked collection's Unblock (a confirmation first). */
+  onUnblock?(contact: ContactSnapshot): void;
   onMessage?(contact: ContactSnapshot): void;
   searchResult?: boolean;
 }) {
@@ -267,6 +272,15 @@ export function ContactSection({
         onSelect: () => onBlock(contact),
       });
     }
+    if (contact.state === "blocked" && onUnblock !== undefined) {
+      secondaryItems.push({
+        id: "unblock",
+        label: messages.people.unblock,
+        icon: <Undo2 aria-hidden="true" size={16} />,
+        disabled: busy,
+        onSelect: () => onUnblock(contact),
+      });
+    }
     const content = (
       <>
         {highlightedContactId === contact.accountId &&
@@ -317,6 +331,19 @@ export function ContactSection({
               ) : (
                 <Check aria-hidden="true" size={16} />
               )}
+            </button>
+          )}
+          {contact.state === "blocked" && onUnblock !== undefined && (
+            <button
+              data-scope="person-row"
+              data-part="action"
+              data-action="unblock"
+              type="button"
+              onClick={() => onUnblock(contact)}
+              aria-label={messages.people.unblockPerson(displayName)}
+              disabled={busy}
+            >
+              <Undo2 aria-hidden="true" size={16} />
             </button>
           )}
           {secondaryItems.length > 0 && (
