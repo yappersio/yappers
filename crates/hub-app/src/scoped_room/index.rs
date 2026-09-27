@@ -62,7 +62,8 @@
 //! attachment references (ADR 0055 plan slice S46f, `super::derived`) --
 //! follows the same flips: the transaction that makes a reaction or a
 //! message's current revision count queues it for the device's decrypt
-//! worker, and the one that makes it stop counting drops what was derived
+//! worker -- a revision only when it is long enough to name an attachment
+//! (PERF1) -- and the one that makes it stop counting drops what was derived
 //! from it.
 
 use std::{
@@ -71,7 +72,6 @@ use std::{
 };
 
 use hub_core::{
-    channel_key_epoch::derive_channel_key_epoch_id,
     channel_object::{RoomScopedMessageIdBody, derive_room_scoped_message_id},
     channel_publication::{
         ChannelPublicationKind, decode_scoped_channel_publication,
@@ -90,21 +90,22 @@ use hub_core::{
     room_scoped_writer::decode_room_scoped_writer_opened,
 };
 use hub_room::{
-    ContentNeed, GovernanceView, LaneChainId, LaneChainOperations, LaneForks, LaneOverlay,
-    LaneProfile, LaneSegment, LaneVerdict, ScopedAuthorization, ScopedChannelHistory,
-    ScopedRejectReason, ScopedSpaceState, StatementTip, content_fingerprint, lane_profile,
+    ContentNeed, GovernanceState, GovernanceView, LaneChainId, LaneChainOperations, LaneForks,
+    LaneOverlay, LaneProfile, LaneSegment, LaneVerdict, ScopedAuthorization, ScopedChannelHistory,
+    ScopedRejectReason, StatementTip, content_fingerprint, lane_profile,
 };
 use hub_store::{
-    LANE_CHAIN_KEY_BYTES, RoomScopedIndexDelta, RoomScopedIndexTable, Store, chain_positions_key,
-    chain_touches_key, content_key, epoch_content_key, fallout_key, fingerprints_key,
-    held_chains_key, index_meta_key, lane_chain_key, lanes_key, late_unread_key, late_unread_range,
-    loss_snapshots_key, message_ids_key, messages_key, refusals_key, timeline_key, touches_key,
+    LANE_CHAIN_KEY_BYTES, RoomScopedIndexDelta, RoomScopedIndexTable, RoomScopedReadMarkerPosition,
+    Store, chain_positions_key, chain_touches_key, content_key, epoch_content_key, fallout_key,
+    fingerprints_key, held_chains_key, index_meta_key, lane_chain_key, lanes_key, late_unread_key,
+    late_unread_range, loss_snapshots_key, message_ids_key, messages_key, refusals_key,
+    timeline_key, touches_key,
 };
 
 use super::{
     ScopedRoomError, ScopedRoomUseCases, authoring,
     derived::{self, DeriveItem, DerivedKind},
-    projection,
+    governance, projection,
 };
 use crate::HubApp;
 
@@ -1321,26 +1322,6 @@ fn is_loss(operation: &SignedRoomScopedOperation) -> bool {
     )
 }
 
-/// The epoch ids the `CHANNEL_KEY_EPOCH` announcements among `operations`
-/// announce for `channel_id`.
-fn announced_epochs(
-    operations: &[SignedRoomScopedOperation],
-    channel_id: RoomChannelId,
-) -> BTreeSet<ChannelKeyEpochId> {
-    operations
-        .iter()
-        .filter(|operation| operation.unsigned.id_body.scope.channel_id == Some(channel_id))
-        .filter_map(
-            |operation| match decode_room_scoped_control_action(operation) {
-                Ok(DecodedRoomScopedControlAction::ChannelKeyEpoch(action)) => {
-                    derive_channel_key_epoch_id(&action.epoch).ok()
-                }
-                _ => None,
-            },
-        )
-        .collect()
-}
-
 /// The fallout budgets a test lowers (see [`IndexTestKnobs`]).
 fn first_chunk_rows(app: &HubApp) -> usize {
     #[cfg(test)]
@@ -1370,6 +1351,15 @@ fn store_bound(app: &HubApp) -> u64 {
     STORE_BOUND
 }
 
+/// What [`IndexBatch::finish`] hands the commit: the rows its transaction
+/// writes, and whether fallout is left queued once it commits, for
+/// [`drain`] to apply -- none left, the drain after the commit reads nothing
+/// and is skipped (PERF1).
+pub(super) struct IndexFinish {
+    pub(super) rows: RoomScopedIndexDelta,
+    pub(super) fallout_left: bool,
+}
+
 /// One batch of index reads and writes: an admission's or an authored
 /// commit's content rows and fallout, one drain transaction, a rebuild, or
 /// the read-only judgment an authoring check makes.
@@ -1378,17 +1368,20 @@ pub(super) struct IndexBatch<'a> {
     room_id: RoomId,
     rows: Rows<'a>,
     judging: Judging,
-    /// The governance operations this batch stores, which the governance
-    /// its content is judged by holds.
-    governance: Vec<SignedRoomScopedOperation>,
-    /// Each channel's governance, as its content is judged by.
-    states: BTreeMap<RoomChannelId, Arc<ScopedSpaceState>>,
+    /// The room's governance its content is judged by (ADR 0055 plan slice
+    /// S46m), read once per batch: every governance record the batch stores
+    /// is in it already.
+    state: Option<Arc<GovernanceState>>,
     /// Chain states read or computed, as last written.
     chains: BTreeMap<IndexChain, ChainState>,
     /// Fork verdicts of forked chains.
     forks: BTreeMap<IndexChain, LaneForks>,
     /// The writer-lane operations this batch stores.
     stored: BTreeMap<RoomOperationId, SignedRoomScopedOperation>,
+    /// The local account's read marker of each channel a stored create's
+    /// late-unread check read (PERF1), `None` for a channel without one:
+    /// read once per batch.
+    read_markers: BTreeMap<RoomChannelId, Option<RoomScopedReadMarkerPosition>>,
 }
 
 impl<'a> IndexBatch<'a> {
@@ -1398,62 +1391,23 @@ impl<'a> IndexBatch<'a> {
             room_id,
             rows: Rows::new(app.store()),
             judging: Judging::Admission,
-            governance: Vec::new(),
-            states: BTreeMap::new(),
+            state: None,
             chains: BTreeMap::new(),
             forks: BTreeMap::new(),
             stored: BTreeMap::new(),
+            read_markers: BTreeMap::new(),
         }
     }
 
-    /// `channel_id`'s governance as this batch's content is judged by: the
-    /// Space and channel fold with the governance this batch stores.
-    fn state(
-        &mut self,
-        channel_id: RoomChannelId,
-    ) -> Result<Arc<ScopedSpaceState>, ScopedRoomError> {
-        if let Some(state) = self.states.get(&channel_id) {
+    /// The room's governance as this batch's content is judged by
+    /// (`super::governance`), read on first need.
+    fn state(&mut self) -> Result<Arc<GovernanceState>, ScopedRoomError> {
+        if let Some(state) = &self.state {
             return Ok(Arc::clone(state));
         }
-        let scopes = [
-            authoring::space_scope(self.room_id),
-            authoring::channel_scope(self.room_id, channel_id),
-        ];
-        let extra: Vec<SignedRoomScopedOperation> = self
-            .governance
-            .iter()
-            .filter(|operation| {
-                let channel = operation.unsigned.id_body.scope.channel_id;
-                channel.is_none_or(|channel| channel == channel_id)
-            })
-            .cloned()
-            .collect();
-        let state = authoring::fetch_state_with(self.app, self.room_id, &scopes, &extra)?;
-        self.states.insert(channel_id, Arc::clone(&state));
+        let state = governance::state(self.app, self.room_id)?;
+        self.state = Some(Arc::clone(&state));
         Ok(state)
-    }
-
-    /// [`Self::state`], or `None` -- logged -- for a channel whose
-    /// governance passes the fold's operation ceiling (the S46 design's
-    /// T-G9, until the subject model): its content is neither judged nor
-    /// re-judged while it does not fold, and waits.
-    fn folded_state(
-        &mut self,
-        channel_id: RoomChannelId,
-    ) -> Result<Option<Arc<ScopedSpaceState>>, ScopedRoomError> {
-        match self.state(channel_id) {
-            Ok(state) => Ok(Some(state)),
-            Err(ScopedRoomError::ScopedSpace(error)) => {
-                tracing::warn!(
-                    room = ?self.room_id,
-                    channel = ?channel_id,
-                    %error,
-                    "content index: the channel's governance does not fold; its content waits"
-                );
-                Ok(None)
-            }
-            Err(other) => Err(other),
-        }
     }
 
     /// A content row, if stored.
@@ -1487,7 +1441,7 @@ impl<'a> IndexBatch<'a> {
     fn profile(
         &self,
         chain: &IndexChain,
-        state: &ScopedSpaceState,
+        state: &GovernanceState,
     ) -> Result<LaneProfile, ScopedRoomError> {
         let named = lane_profile(state, chain.lane, |_| true);
         let mut stored = BTreeSet::new();
@@ -1529,7 +1483,7 @@ impl<'a> IndexBatch<'a> {
     /// one); `None` when none of them applies.
     fn store_floor(
         &self,
-        state: &ScopedSpaceState,
+        state: &GovernanceState,
         chain: &IndexChain,
         fork_floor: Option<u64>,
     ) -> Result<Option<u64>, ScopedRoomError> {
@@ -1568,7 +1522,7 @@ impl<'a> IndexBatch<'a> {
     fn chain_state(
         &mut self,
         chain: IndexChain,
-        state: &ScopedSpaceState,
+        state: &GovernanceState,
     ) -> Result<ChainState, ScopedRoomError> {
         if let Some(chain_state) = self.chains.get(&chain) {
             return Ok(chain_state.clone());
@@ -1646,7 +1600,7 @@ impl<'a> IndexBatch<'a> {
     #[allow(clippy::too_many_arguments)]
     fn standing(
         &mut self,
-        state: &ScopedSpaceState,
+        state: &GovernanceState,
         chain: IndexChain,
         chain_state: &ChainState,
         seq: u64,
@@ -1844,9 +1798,7 @@ impl<'a> IndexBatch<'a> {
             Ok(parsed) => parsed,
             Err(reason) => return Ok(ContentJudgment::Reject(reason)),
         };
-        let Some(state) = self.folded_state(lane.channel_id)? else {
-            return Ok(ContentJudgment::Pending(Vec::new()));
-        };
+        let state = self.state()?;
         if !state.is_admitted(lane.membership) {
             return Ok(ContentJudgment::Pending(vec![(
                 body.authority.space_proof.scope,
@@ -1935,7 +1887,7 @@ impl<'a> IndexBatch<'a> {
         self.rows
             .put(Table::Content, &content_key(operation_id), row.encode());
 
-        let state = self.state(chain.lane.channel_id)?;
+        let state = self.state()?;
         let first_of_chain = self.rows.get(Table::Chains, &chain.key())?.is_none();
         if first_of_chain {
             self.lane_stored(&chain, &state)?;
@@ -1984,7 +1936,7 @@ impl<'a> IndexBatch<'a> {
     fn lane_stored(
         &mut self,
         chain: &IndexChain,
-        state: &ScopedSpaceState,
+        state: &GovernanceState,
     ) -> Result<(), ScopedRoomError> {
         let lane = &chain.lane;
         let topic = channel_topic(self.room_id, lane.channel_id)?;
@@ -2020,7 +1972,7 @@ impl<'a> IndexBatch<'a> {
         chain: IndexChain,
         old: &ChainState,
         updated: ChainState,
-        state: &ScopedSpaceState,
+        state: &GovernanceState,
     ) -> Result<(), ScopedRoomError> {
         let profile = self.profile(&chain, state)?;
         let store_floor = self.store_floor(state, &chain, updated.fork_floor)?;
@@ -2105,7 +2057,9 @@ impl<'a> IndexBatch<'a> {
                 RoomOperationId::from_bytes(MAX_ID),
             ),
         );
-        for (key, _) in self.rows.range(Table::Touches, &start, &end, usize::MAX)? {
+        let touches = self.rows.range(Table::Touches, &start, &end, usize::MAX)?;
+        let touched = !touches.is_empty();
+        for (key, _) in touches {
             let (_, _, touch_id) = touch_of(&key)?;
             let touch = self.content(touch_id)?.ok_or_else(corrupt)?;
             let joined = self.join(touch_id, &touch, operation_id, row)?;
@@ -2116,9 +2070,17 @@ impl<'a> IndexBatch<'a> {
                 TouchRow { joined, effect }.encode(&touch),
             );
         }
-        self.aggregate(operation_id, ContentKind::Edit)?;
-        self.aggregate(operation_id, ContentKind::Tombstone)?;
-        self.derive_message(operation_id, false)?;
+        if touched {
+            self.aggregate(operation_id, ContentKind::Edit)?;
+            self.aggregate(operation_id, ContentKind::Tombstone)?;
+            self.derive_message(operation_id, false)?;
+        } else if derives(row.standing, 0) {
+            // PERF1: a create nothing touches yet aggregates nothing and has
+            // no reactions, so its own revision is all it derives -- what
+            // `derive_message` would find, without reading the touches of
+            // each kind again.
+            self.derive(operation_id)?;
+        }
         self.note_late_arrival_if_needed(row, operation_id)
     }
 
@@ -2151,6 +2113,8 @@ impl<'a> IndexBatch<'a> {
         if !row.listed() {
             return Ok(());
         }
+        #[cfg(test)]
+        let _timer = super::metrics::Timer::start(super::metrics::Phase::LateUnread);
         let Ok(local_account_id) = self
             .app
             .scoped_room_runtime
@@ -2159,11 +2123,19 @@ impl<'a> IndexBatch<'a> {
             return Ok(());
         };
         let channel_id = row.chain.lane.channel_id;
-        let Some(marker) =
-            self.app
-                .store()
-                .room_scoped_read_marker(local_account_id, self.room_id, channel_id)?
-        else {
+        let marker = match self.read_markers.get(&channel_id) {
+            Some(marker) => *marker,
+            None => {
+                let marker = self.app.store().room_scoped_read_marker(
+                    local_account_id,
+                    self.room_id,
+                    channel_id,
+                )?;
+                self.read_markers.insert(channel_id, marker);
+                marker
+            }
+        };
+        let Some(marker) = marker else {
             return Ok(());
         };
         if (row.created_at_ms, operation_id) >= (marker.created_at_ms, marker.operation_id) {
@@ -2173,7 +2145,7 @@ impl<'a> IndexBatch<'a> {
         // `FROM_GRANT` anchor) never shows at all, so it is never late
         // either -- only what the local account's history actually shows
         // can inflate its badge.
-        let state = self.state(channel_id)?;
+        let state = self.state()?;
         if state
             .channel_history(local_account_id, channel_id)
             .is_some_and(|history| !history.shows(row.created_at_ms))
@@ -2379,9 +2351,7 @@ impl<'a> IndexBatch<'a> {
         let Some(mut row) = self.content(operation_id)? else {
             return Ok(());
         };
-        let Some(state) = self.folded_state(row.chain.lane.channel_id)? else {
-            return Ok(());
-        };
+        let state = self.state()?;
         let chain_state = self.chain_state(row.chain, &state)?;
         let standing = self.standing(
             &state,
@@ -2520,16 +2490,20 @@ impl<'a> IndexBatch<'a> {
         self.enqueue(topic, &task)
     }
 
-    /// Records `operations`, the governance this batch stores -- newly
-    /// admitted, or authored here -- and plans what it changes of the
-    /// content index (design section 5.1 and section 5.2): in every channel it may touch
+    /// Plans what `operations`, the governance this batch stores -- newly
+    /// admitted, or authored here -- change of the content index (design
+    /// section 5.1 and section 5.2), the room's evaluator holding them
+    /// already (ADR 0055 plan slice S46m): in every channel they may touch
     /// -- every channel for a Space-scope operation, else its own -- each
     /// (channel, account) pair with lanes whose fingerprint moved has its
-    /// chains re-judged, and every epoch whose standing moved queues the
-    /// content bound to it. Content-neutral operations plan nothing. Call
-    /// before judging the batch's content, which is judged against them.
+    /// chains re-judged, and every epoch of `changed_epochs`, those whose
+    /// announcement's standing the batch moved, queues the content bound to
+    /// it. Content-neutral operations plan nothing, and a batch storing no
+    /// governance reads no governance at all. Call before judging the
+    /// batch's content, which is judged against them.
     pub(super) fn plan_governance(
         &mut self,
+        changed_epochs: &BTreeSet<(RoomChannelId, ChannelKeyEpochId)>,
         operations: &[SignedRoomScopedOperation],
     ) -> Result<(), ScopedRoomError> {
         if operations.is_empty() {
@@ -2555,32 +2529,22 @@ impl<'a> IndexBatch<'a> {
                 .iter()
                 .filter_map(|operation| operation.unsigned.id_body.scope.channel_id),
         );
-        let mut before = BTreeMap::new();
-        for channel_id in channels {
-            if let Some(earlier) = self.folded_state(channel_id)? {
-                before.insert(channel_id, earlier);
-            }
-        }
-        self.governance.extend_from_slice(operations);
-        self.states.clear();
+        channels.extend(changed_epochs.iter().map(|(channel_id, _)| *channel_id));
+        self.state = None;
         self.snapshot_losses(operations)?;
-        for (channel_id, earlier) in before {
-            self.plan_channel(channel_id, &earlier, operations)?;
+        for channel_id in channels {
+            self.plan_channel(channel_id, changed_epochs)?;
         }
         Ok(())
     }
 
-    /// [`Self::plan_governance`] for one channel, whose governance was
-    /// `earlier` before the batch.
+    /// [`Self::plan_governance`] for one channel.
     fn plan_channel(
         &mut self,
         channel_id: RoomChannelId,
-        earlier: &ScopedSpaceState,
-        operations: &[SignedRoomScopedOperation],
+        changed_epochs: &BTreeSet<(RoomChannelId, ChannelKeyEpochId)>,
     ) -> Result<(), ScopedRoomError> {
-        let Some(state) = self.folded_state(channel_id)? else {
-            return Ok(());
-        };
+        let state = self.state()?;
         let topic = channel_topic(self.room_id, channel_id)?;
         let lanes = self.rows.range(
             Table::Lanes,
@@ -2628,22 +2592,16 @@ impl<'a> IndexBatch<'a> {
                 }
             }
         }
-        let mut epochs: BTreeSet<ChannelKeyEpochId> = earlier
-            .channel_key_epochs(channel_id)
-            .chain(state.channel_key_epochs(channel_id))
-            .map(|epoch| epoch.epoch_id)
-            .collect();
-        epochs.extend(announced_epochs(operations, channel_id));
+        let epochs = changed_epochs
+            .iter()
+            .filter(|(epoch_channel, _)| *epoch_channel == channel_id)
+            .map(|(_, epoch)| *epoch);
         for epoch in epochs {
-            if earlier.channel_key_epoch_verdict(channel_id, epoch)
-                != state.channel_key_epoch_verdict(channel_id, epoch)
-            {
-                let task = FalloutTask::Epoch {
-                    epoch,
-                    cursor: None,
-                };
-                self.enqueue(topic, &task)?;
-            }
+            let task = FalloutTask::Epoch {
+                epoch,
+                cursor: None,
+            };
+            self.enqueue(topic, &task)?;
         }
         Ok(())
     }
@@ -2693,9 +2651,7 @@ impl<'a> IndexBatch<'a> {
         loss_id: RoomOperationId,
         channel_id: RoomChannelId,
     ) -> Result<(), ScopedRoomError> {
-        let Some(state) = self.folded_state(channel_id)? else {
-            return Ok(());
-        };
+        let state = self.state()?;
         let topic = channel_topic(self.room_id, channel_id)?;
         let caught_up = self.app.scoped_room_runtime.caught_up(self.room_id, topic);
         let device = state
@@ -2918,11 +2874,14 @@ impl<'a> IndexBatch<'a> {
     /// Everything this batch writes, with the first [`FIRST_CHUNK_ROWS`]
     /// rows of fallout applied: what its
     /// admission's or authored commit's transaction writes beside the
-    /// operations.
-    pub(super) fn finish(mut self) -> Result<RoomScopedIndexDelta, ScopedRoomError> {
+    /// operations, and whether fallout is left for [`drain`].
+    pub(super) fn finish(mut self) -> Result<IndexFinish, ScopedRoomError> {
         let budget = first_chunk_rows(self.app);
-        self.run_fallout(budget)?;
-        Ok(self.rows.into_delta())
+        let fallout_left = !self.run_fallout(budget)?;
+        Ok(IndexFinish {
+            rows: self.rows.into_delta(),
+            fallout_left,
+        })
     }
 
     /// Why an operation this device authors, judged as `row`, would not be
@@ -2937,7 +2896,7 @@ impl<'a> IndexBatch<'a> {
             ContentStanding::EpochUnknown => return Err(ScopedRoomError::Pending { missing: 0 }),
             ContentStanding::Effective => {}
         }
-        let state = self.state(row.chain.lane.channel_id)?;
+        let state = self.state()?;
         let chain_state = self.chain_state(row.chain, &state)?;
         let segment = chain_state.profile.at(row.seq);
         if segment.held[row.kind.need().index()].is_some() {
@@ -3032,16 +2991,28 @@ impl<'a> IndexBatch<'a> {
     /// Queues `operation_id`, stored content that came to count on its
     /// message, for the worker -- unless the local account's history of its
     /// channel starts at an anchor after it was created (`FROM_GRANT`, the
-    /// S46 design's O3), whose content this device never derives.
+    /// S46 design's O3), whose content this device never derives, or it is
+    /// a revision too short to reference an attachment.
     fn derive(&mut self, operation_id: RoomOperationId) -> Result<(), ScopedRoomError> {
+        #[cfg(test)]
+        let _timer = super::metrics::Timer::start(super::metrics::Phase::DeriveQueue);
         let Some(row) = self.content(operation_id)? else {
             return Ok(());
         };
         let Some(epoch) = row.epoch else {
             return Ok(());
         };
+        // PERF1: a revision too short to name an attachment derives no
+        // references (`derived::may_reference_attachments`).
+        if matches!(row.kind, ContentKind::Create | ContentKind::Edit)
+            && self
+                .operation(row.chain.lane_scope, operation_id)?
+                .is_some_and(|operation| !derived::may_reference_attachments(&operation))
+        {
+            return Ok(());
+        }
         let channel_id = row.chain.lane.channel_id;
-        let state = self.state(channel_id)?;
+        let state = self.state()?;
         let local_account_id = self
             .app
             .scoped_room_runtime
@@ -3138,7 +3109,7 @@ impl<'a> IndexBatch<'a> {
     /// Whether `row`'s position is held for what it needs: its chain's
     /// profile holds it on a missing statement, device statement or tip.
     fn held(&mut self, row: &ContentRow) -> Result<bool, ScopedRoomError> {
-        let state = self.state(row.chain.lane.channel_id)?;
+        let state = self.state()?;
         let chain_state = self.chain_state(row.chain, &state)?;
         Ok(chain_state.profile.at(row.seq).held[row.kind.need().index()].is_some())
     }
@@ -3484,7 +3455,7 @@ impl ScopedRoomUseCases {
         {
             return Ok(None);
         }
-        let state = batch.state(channel_id)?;
+        let state = batch.state()?;
         let chain_state = batch.chain_state(create.chain, &state)?;
         if chain_state.profile.at(create.seq).held[ContentKind::Create.need().index()].is_some() {
             return Ok(None);
@@ -3526,7 +3497,7 @@ impl IndexBatch<'_> {
         create: &ContentRow,
     ) -> Result<ListedMessage, ScopedRoomError> {
         let shown = if create.standing == ContentStanding::Effective {
-            let state = self.state(create.chain.lane.channel_id)?;
+            let state = self.state()?;
             let chain_state = self.chain_state(create.chain, &state)?;
             chain_state.profile.at(create.seq).held[ContentKind::Create.need().index()].is_none()
         } else {
@@ -3811,6 +3782,15 @@ pub(super) fn content_place(
         seq: row.seq,
         target: row.target.filter(|_| row.kind.touches()),
     }))
+}
+
+/// The create `operation`, a writer-lane operation, touches -- an edit's,
+/// reaction's or tombstone's -- read off the operation itself: what
+/// [`content_place`] names as its target once it is stored. `None` for any
+/// other content, and for content that does not decode.
+pub(super) fn touch_target(operation: &SignedRoomScopedOperation) -> Option<RoomOperationId> {
+    let parsed = ParsedContent::of(operation).ok()?;
+    parsed.target.filter(|_| parsed.kind.touches())
 }
 
 /// One chain of a writer lane and its greatest stored position (ADR 0055
@@ -4159,18 +4139,21 @@ impl ScopedRoomUseCases {
     }
 
     /// Design section 7 ("Unread badge") and 3.7 (M8): `local_account_id`'s unread count for
-    /// `channel_id` -- listed, not-currently-held creates newer than its local read marker and
-    /// within `history` (design section 3.7's floor is the later of the two: a pre-anchor create
-    /// this account's history does not even show can never be unread), stopping at
+    /// `channel_id` -- shown creates (design section 7: effective and not currently held, the
+    /// same [`IndexBatch::listing`] a page itself reads; an `EpochUnknown` row never counts here,
+    /// even though a page still lists it as pending) newer than its local read marker and within
+    /// `history` (design section 3.7's floor is the later of the two: a pre-anchor create this
+    /// account's history does not even show can never be unread), stopping at
     /// [`super::projection::MAX_SCOPED_CHANNEL_UNREAD_COUNT`] counted or
     /// [`UNREAD_BADGE_SCAN_ROWS`] scanned -- plus every late arrival this device recorded for the
-    /// channel (design section 3.7: each sorts at or before the marker by construction, so the
-    /// two counts never overlap; [`IndexBatch::note_late_arrival_if_needed`] applies this same
-    /// history floor when it records one), saturating at the same cap. No read marker at all
-    /// counts every listed, in-history create as unread, still bounded by the same two scan
-    /// limits, never a fold of the channel's whole history. The old floor by author clock or
-    /// local revision is gone: only position relative to the marker, history entitlement, and the
-    /// late list, decide.
+    /// channel that still shows the same way (design section 3.7: each sorts at or before the
+    /// marker by construction, so the two counts never overlap;
+    /// [`IndexBatch::note_late_arrival_if_needed`] applies this same history floor when it
+    /// records one), saturating at the same cap. No read
+    /// marker at all counts every shown, in-history create as unread, still bounded by the same
+    /// two scan limits, never a fold of the channel's whole history. The old floor by author
+    /// clock or local revision is gone: only position relative to the marker, history
+    /// entitlement, and the late list, decide.
     pub(super) fn unread_badge(
         &self,
         room_id: RoomId,
@@ -4210,21 +4193,20 @@ impl ScopedRoomUseCases {
         )?;
         let cap = projection::MAX_SCOPED_CHANNEL_UNREAD_COUNT;
         let mut batch = IndexBatch::new(&self.app, room_id);
-        let state = batch.state(channel_id)?;
         let mut counted: u32 = 0;
-        for (_, value) in &rows {
+        for (key, _) in &rows {
             if counted >= cap {
                 break;
             }
-            let (chain, seq) = timeline_chain(value, channel_id)?;
-            let chain_state = batch.chain_state(chain, &state)?;
-            let held =
-                chain_state.profile.at(seq).held[ContentKind::Create.need().index()].is_some();
-            if !held {
+            let (_, operation_id) = timeline_position(key)?;
+            let Some(create_row) = batch.content(operation_id)? else {
+                continue;
+            };
+            if batch.listing(operation_id, &create_row)?.shown {
                 counted = counted.saturating_add(1);
             }
         }
-        let late = late_unread_count(store, local_account_id, room_id, channel_id)?;
+        let late = late_unread_count(&mut batch, store, local_account_id, room_id, channel_id)?;
         Ok(counted.saturating_add(late).min(cap))
     }
 }
@@ -4245,34 +4227,6 @@ fn timeline_position(key: &[u8]) -> Result<(u64, RoomOperationId), ScopedRoomErr
     Ok((created_at_ms, operation_id))
 }
 
-/// The lane chain and position a [`timeline_value`] row names, as a placeholder [`IndexChain`]
-/// whose membership field is unused: [`IndexChain::key`] (so [`IndexBatch::chain_state`]'s point
-/// read of `room_scoped_chains`) never reads it, and a position already in the timeline always
-/// has a stored chain state, decoding the real membership back out of the row itself.
-fn timeline_chain(
-    value: &[u8],
-    channel_id: RoomChannelId,
-) -> Result<(IndexChain, u64), ScopedRoomError> {
-    let mut input = RowReader(value);
-    let lane_scope = RoomScopeId::from_bytes(input.id()?);
-    let device_id = DeviceId::from_bytes(input.id()?);
-    let device_generation = input.u32()?;
-    let seq = input.u64()?;
-    let account_id = AccountId::from_bytes(input.id()?);
-    input.finish()?;
-    let chain = IndexChain {
-        lane: LaneChainId {
-            channel_id,
-            account_id,
-            membership: RoomOperationId::from_bytes(ZERO_ID),
-            device_id,
-            device_generation,
-        },
-        lane_scope,
-    };
-    Ok((chain, seq))
-}
-
 /// Design section 3.7 (M8): `channel_id`'s newest listed row in `room_id`, `None` for an empty or
 /// unknown channel. One bounded reverse range read.
 pub(super) fn newest_listed(
@@ -4291,9 +4245,13 @@ pub(super) fn newest_listed(
         .transpose()
 }
 
-/// Design section 3.7 (M8): how many late-unread rows this device holds for `account_id`'s
-/// `channel_id` -- at most [`MAX_LATE_UNREAD_PER_CHANNEL`].
+/// Design section 3.7 (M8): how many of the late-unread rows this device holds for
+/// `account_id`'s `channel_id` still show (review round 1: a late arrival is never re-checked
+/// once recorded, so one whose create has since been deleted or lost effect must be skipped
+/// here instead -- the same [`IndexBatch::listing`] test [`ScopedRoomUseCases::unread_badge`]'s
+/// own scan applies) -- among at most [`MAX_LATE_UNREAD_PER_CHANNEL`] rows read.
 fn late_unread_count(
+    batch: &mut IndexBatch<'_>,
     store: &Store,
     account_id: AccountId,
     room_id: RoomId,
@@ -4306,7 +4264,19 @@ fn late_unread_count(
         &end,
         MAX_LATE_UNREAD_PER_CHANNEL,
     )?;
-    Ok(u32::try_from(rows.len()).unwrap_or(u32::MAX))
+    let mut count: u32 = 0;
+    for (_, value) in &rows {
+        let bytes: [u8; 32] = value.as_slice().try_into().map_err(|_| corrupt())?;
+        let operation_id = RoomOperationId::from_bytes(bytes);
+        let Some(create_row) = batch.content(operation_id)? else {
+            continue;
+        };
+        let listed = batch.listing(operation_id, &create_row)?;
+        if listed.shown && !listed.deleted {
+            count = count.saturating_add(1);
+        }
+    }
+    Ok(count)
 }
 
 /// Design section 3.7 (M8): clears every late-unread row this device holds for `account_id`'s
@@ -4331,6 +4301,25 @@ pub(super) fn clear_late_unread(
     Ok(())
 }
 
+/// Test-only: the rows one admission's commit wrote (PERF1's cost guard):
+/// its operations, its channel objects, and its index rows by table. The
+/// store adds its own heads, chain tip, revision and admission-log rows.
+#[cfg(test)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(super) struct AdmissionRows {
+    pub(super) operations: usize,
+    pub(super) objects: usize,
+    pub(super) index: BTreeMap<RoomScopedIndexTable, usize>,
+}
+
+#[cfg(test)]
+impl AdmissionRows {
+    /// Every row counted: operations, objects and index rows.
+    pub(super) fn total(&self) -> usize {
+        self.operations + self.objects + self.index.values().sum::<usize>()
+    }
+}
+
 /// Test-only knobs of the index writer: lowered fallout budgets, so a few
 /// operations reach them, and a drain that stops after a number of
 /// transactions, as a crash would. Each is unset while zero.
@@ -4352,6 +4341,8 @@ pub(super) struct IndexTestKnobs {
     derive_chunk_items: std::sync::atomic::AtomicUsize,
     derive_items: std::sync::atomic::AtomicUsize,
     derives: std::sync::atomic::AtomicUsize,
+    /// The rows the last admission's commit wrote (PERF1).
+    admission_rows: std::sync::Mutex<Option<AdmissionRows>>,
 }
 
 #[cfg(test)]
@@ -4431,6 +4422,38 @@ impl IndexTestKnobs {
             self.derive_items.swap(0, Relaxed),
             self.derives.swap(0, Relaxed),
         )
+    }
+
+    /// Records the rows one admission's commit writes (PERF1): `operations`
+    /// operations, `objects` channel objects and `index`.
+    pub(super) fn note_admission(
+        &self,
+        operations: usize,
+        objects: usize,
+        index: &RoomScopedIndexDelta,
+    ) {
+        let mut tables = BTreeMap::new();
+        for (table, _, _) in index.writes() {
+            *tables.entry(table).or_insert(0) += 1;
+        }
+        let rows = AdmissionRows {
+            operations,
+            objects,
+            index: tables,
+        };
+        *self
+            .admission_rows
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(rows);
+    }
+
+    /// The rows the last admission's commit wrote, if one committed since
+    /// the last call.
+    pub(super) fn take_admission_rows(&self) -> Option<AdmissionRows> {
+        self.admission_rows
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .take()
     }
 
     /// Lowers the items one decrypt worker transaction derives.
@@ -4587,7 +4610,7 @@ pub(super) fn current_standing(
     let Some(row) = batch.content(operation_id)? else {
         return Ok(None);
     };
-    let state = batch.state(row.chain.lane.channel_id)?;
+    let state = batch.state()?;
     let chain_state = batch.chain_state(row.chain, &state)?;
     let standing = batch.standing(
         &state,

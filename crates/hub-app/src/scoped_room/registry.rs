@@ -3,8 +3,8 @@
 //! importing into, a small bounded pending buffer for
 //! [`super::ScopedRoomUseCases::import_operations`], and (K2b, owner
 //! decision 20) a process-local cache of this device's own already-opened
-//! channel epoch keys, (ADR 0055 plan slice S28b) the reduced-state cache
-//! behind `authoring::fetch_state` (see `super::reduced_state_cache`), and
+//! channel epoch keys, (ADR 0055 plan slice S46m) each room's governance
+//! evaluator (see `super::governance`), and
 //! (ADR 0055 plan slices M11c and M11d) each room's gossip driver, the only
 //! live fan-out (see `super::gossip`), (plan slice V4) voice presence (see
 //! `super::voice_presence`), (plan slices S44e and S45b) online presence and
@@ -327,10 +327,14 @@ pub(crate) struct ScopedRoomRuntime {
     /// never needs replacing, only cloning out to a caller that wants its
     /// own handle.
     attachment_permits: hub_net::ScopedAttachmentPermitBook,
-    /// ADR 0055 plan slice S28b: this app's reduced Space states, one per
-    /// (room, exact scope set) folded -- a pure performance amortization
-    /// like `channel_epoch_keys`, never the record of anything: every entry
-    /// is a fold of operations the store holds durably.
+    /// ADR 0055 plan slice S46m: each room's subject-model governance, its
+    /// evaluator loaded on first use from the store; see
+    /// [`Self::governances`].
+    governances: super::governance::RoomGovernances,
+    /// ADR 0055 plan slice S28b: the reduced Space states of today's fold,
+    /// which since plan slice S46m only tests read, as the oracle the
+    /// subject model and the content index are compared against.
+    #[cfg(test)]
     reduced_states: super::reduced_state_cache::ReducedStateCache,
     /// ADR 0055 plan slice M11c: each room's gossip driver, started by the
     /// room's first session; see [`Self::gossip_room`].
@@ -379,6 +383,9 @@ pub(crate) struct ScopedRoomRuntime {
     /// how the session runtime is getting on with it; see
     /// [`Self::bootstrap_state`].
     bootstraps: Mutex<BTreeMap<RoomId, super::ScopedSyncingState>>,
+    /// Plan slice S40: the local account's blocks as last read; see
+    /// [`Self::blocks`].
+    blocks: super::blocks::ScopedBlocks,
     /// Test-only: how many times arrivals handed each operation to admission
     /// (`super::admission`), what the gossip tests bound per delivered
     /// message.
@@ -728,8 +735,15 @@ impl ScopedRoomRuntime {
         &self.attachment_permits
     }
 
-    /// ADR 0055 plan slice S28b: the reduced-state cache
-    /// `authoring::fetch_state` folds through.
+    /// ADR 0055 plan slice S46m: every room's governance
+    /// (`super::governance`).
+    pub(super) const fn governances(&self) -> &super::governance::RoomGovernances {
+        &self.governances
+    }
+
+    /// ADR 0055 plan slice S28b: the reduced-state cache the test-only fold
+    /// oracle folds through.
+    #[cfg(test)]
     pub(super) const fn reduced_states(&self) -> &super::reduced_state_cache::ReducedStateCache {
         &self.reduced_states
     }
@@ -811,6 +825,12 @@ impl ScopedRoomRuntime {
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
         *bootstraps = states;
+    }
+
+    /// Plan slice S40: the local account's blocks (`super::blocks`).
+    /// `pub(crate)`: `HubApp::publish_state_invalidation` marks them stale.
+    pub(crate) const fn blocks(&self) -> &super::blocks::ScopedBlocks {
+        &self.blocks
     }
 
     /// ADR 0055 plan slice M11c: `room_id`'s gossip driver, started now when

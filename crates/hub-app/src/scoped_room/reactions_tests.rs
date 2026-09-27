@@ -34,13 +34,19 @@ use hub_store::LocalIdentity;
 use crate::{HubApp, InitialVaultProtector, UnlockedLocalDevice};
 
 use super::{
-    ScopedImportReport, ScopedMessageContent, ScopedMessagePageRequest, ScopedMessageView,
-    ScopedOutgoingAttachment, ScopedReactionSummary, ScopedRoomError, authoring, derived, index,
-    reduced_state_cache,
+    MAX_SCOPED_PINNED_MESSAGES, ScopedImportReport, ScopedMessageContent, ScopedMessagePageRequest,
+    ScopedMessageView, ScopedOutgoingAttachment, ScopedReactionSummary, ScopedRoomError, authoring,
+    derived, governance, index,
 };
 
 const THUMBS_UP: &str = "\u{1f44d}";
 const HEART: &str = "\u{2764}\u{fe0f}";
+
+/// A text long enough that its message's payload could name an attachment,
+/// so the decrypt worker is handed its revision (PERF1,
+/// `derived::may_reference_attachments`); a shorter one is never queued.
+const LONG_TEXT: &str = "a message long enough that its payload could name an attachment, \
+                         so the decrypt worker is handed its revision to derive references";
 
 /// One locally created account plus its data directory, closed over its own
 /// `HubApp`.
@@ -571,6 +577,73 @@ fn pins_list_newest_first_and_an_unpin_ends_the_messages_pin() {
     ));
 }
 
+/// Review round 2: past [`MAX_SCOPED_PINNED_MESSAGES`] live pins,
+/// `shown_pin_count` and `pinned_messages` must still agree on which pins
+/// made the cut -- both rank by the same newest-pin-first order, never by
+/// an arbitrary target id, so the count is never a different 50 than the
+/// list shows.
+#[test]
+fn pinned_count_matches_pinned_messages_past_the_cap() {
+    let owner = TestAccount::create("s42c-pins-cap-owner");
+    let rooms = owner.app.scoped_rooms();
+    let room_id = rooms
+        .create_space(owner.device(), "Space", 1_000)
+        .expect("create space")
+        .room_id;
+    let channel_id = rooms
+        .create_channel(owner.device(), room_id, "general", 1_010)
+        .expect("create channel");
+
+    let total = MAX_SCOPED_PINNED_MESSAGES + 1;
+    let mut message_ids = Vec::with_capacity(total);
+    for index in 0..total {
+        let now_ms = 2_000 + (index as u64) * 10;
+        let message = send(
+            &owner,
+            room_id,
+            channel_id,
+            &format!("message {index}"),
+            now_ms,
+        );
+        rooms
+            .pin_message(
+                owner.device(),
+                room_id,
+                channel_id,
+                message.message_id,
+                now_ms + 1,
+            )
+            .expect("pin the message");
+        message_ids.push(message.message_id);
+    }
+
+    let count = pinned_count(&owner, room_id, channel_id);
+    let listed: Vec<RoomMessageId> = rooms
+        .pinned_messages(owner.device(), room_id, channel_id)
+        .expect("list the pinned messages")
+        .into_iter()
+        .map(|view| view.message_id)
+        .collect();
+    assert_eq!(
+        count as usize,
+        listed.len(),
+        "the count must match what pinned_messages actually lists"
+    );
+    assert_eq!(
+        listed.len(),
+        MAX_SCOPED_PINNED_MESSAGES,
+        "capped at the display limit, with one more live pin than that"
+    );
+    // Newest pin first; the very first (oldest) pin is the one past the cap,
+    // for both the count and the list.
+    let mut expected: Vec<RoomMessageId> = message_ids[1..].to_vec();
+    expected.reverse();
+    assert_eq!(
+        listed, expected,
+        "the count and the list must agree on which pins made the cut"
+    );
+}
+
 #[test]
 fn a_reaction_is_refused_for_a_bad_emoji_an_unknown_message_and_a_voice_channel() {
     let owner = TestAccount::create("s42c-refused-owner");
@@ -780,7 +853,7 @@ fn reaction_before_a_late_join(owner: &TestAccount, late: &TestAccount) -> (Room
     let channel_id = rooms
         .create_channel(owner.device(), room_id, "general", 1_010)
         .expect("create channel");
-    let message = send(owner, room_id, channel_id, "before you", 1_020);
+    let message = send(owner, room_id, channel_id, LONG_TEXT, 1_020);
     react(owner, message, THUMBS_UP, true, 1_030);
     // Nothing seals the channel's key to `late` at its join.
     join(owner, late, room_id, 1_100);
@@ -873,20 +946,16 @@ fn a_grant_that_fails_to_open_is_skipped_for_the_next() {
     wrapped[0] ^= 1;
     broken.unsigned.wrapped_content_key = ContentKeyCiphertext::from_bytes(wrapped);
 
-    let manifest_id = rooms
+    let author = rooms
         .local_account_authority(room_id)
-        .expect("the owner's authority")
-        .current_manifest()
-        .manifest_id;
+        .expect("the owner's authority");
     let bad = (0..64_u64)
         .find_map(|attempt| {
             let sealed = authoring::author_channel_key_epoch_sealed_operations(
                 &owner.app,
                 owner.device(),
-                room_id,
-                channel_id,
-                owner.account_id(),
-                manifest_id,
+                &author,
+                channel,
                 &[],
                 vec![broken.clone()],
                 1_210 + attempt,
@@ -902,12 +971,7 @@ fn a_grant_that_fails_to_open_is_skipped_for_the_next() {
     assert!(report.rejected.is_empty(), "{report:?}");
     catch_up(&owner, &late, room_id, channel_id);
 
-    let state = authoring::fetch_state(
-        &late.app,
-        room_id,
-        &[authoring::space_scope(room_id), channel],
-    )
-    .expect("fold the late member's channel governance");
+    let state = governance::state(&late.app, room_id).expect("read the late member's governance");
     let epoch_id = good.unsigned.aad.epoch_id;
     assert_eq!(
         state.channel_epoch_key_grant(epoch_id, late.device().device_id()),
@@ -921,7 +985,7 @@ fn a_grant_that_fails_to_open_is_skipped_for_the_next() {
     assert_eq!(
         view_of(&late, message).content,
         ScopedMessageContent::Available {
-            text: Some("before you".to_owned()),
+            text: Some(LONG_TEXT.to_owned()),
             attachments: Vec::new(),
         }
     );
@@ -929,7 +993,8 @@ fn a_grant_that_fails_to_open_is_skipped_for_the_next() {
 
 /// Design section 3.7, O3: a reader whose history of the channel starts at
 /// its join (`FROM_GRANT`) never queues content created before it; what
-/// follows its join is queued.
+/// follows its join is queued. Both messages are long enough to be queued
+/// otherwise (PERF1).
 #[test]
 fn a_from_grant_reader_queues_nothing_before_its_anchor() {
     let owner = TestAccount::create("s46f-anchor-owner");
@@ -951,10 +1016,10 @@ fn a_from_grant_reader_queues_nothing_before_its_anchor() {
     let channel_id = rooms
         .create_channel(owner.device(), room_id, "general", 1_020)
         .expect("create channel");
-    let before = send(&owner, room_id, channel_id, "before you", 1_100);
+    let before = send(&owner, room_id, channel_id, LONG_TEXT, 1_100);
     react(&owner, before, THUMBS_UP, true, 1_110);
     join(&owner, &member, room_id, 1_200);
-    let after = send(&owner, room_id, channel_id, "after you", 1_300);
+    let after = send(&owner, room_id, channel_id, LONG_TEXT, 1_300);
     catch_up(&owner, &member, room_id, channel_id);
 
     assert_eq!(
@@ -1081,50 +1146,6 @@ async fn two_stores_fed_in_different_orders_derive_equal_rows() {
     assert!(queue_states(&observer, room_id).is_empty());
 }
 
-/// The fold ceiling's four-fifths refusal is gone (design section 2.6): a
-/// channel whose content fold holds as many operations as the ceiling still
-/// takes a reaction, since nothing folds its content any more.
-#[test]
-fn a_channel_past_four_fifths_of_the_old_ceiling_still_takes_reactions() {
-    let owner = TestAccount::create("s46f-ceiling-owner");
-    let rooms = owner.app.scoped_rooms();
-    let room_id = rooms
-        .create_space(owner.device(), "Space", 1_000)
-        .expect("create space")
-        .room_id;
-    let channel_id = rooms
-        .create_channel(owner.device(), room_id, "general", 1_010)
-        .expect("create channel");
-    let message = send(&owner, room_id, channel_id, "popular", 1_020);
-    let store = owner.app.store();
-    let known = store
-        .room_scoped_known_scopes(room_id)
-        .expect("read the known scopes");
-    let content = authoring::channel_content_scopes(&known, room_id, channel_id);
-    let unbounded = reduced_state_cache::ReducedStateCache::default();
-    let held = reduced_state_cache::reduce_scopes(&unbounded, store, room_id, &content)
-        .expect("fold the channel's content")
-        .operation_count();
-    owner
-        .app
-        .scoped_room_runtime
-        .reduced_states()
-        .lower_operation_ceiling(held);
-
-    react(&owner, message, THUMBS_UP, true, 1_100);
-    let reactors = rooms
-        .message_reactors(
-            owner.device(),
-            room_id,
-            channel_id,
-            message.message_id,
-            THUMBS_UP,
-            10,
-        )
-        .expect("list the reactors");
-    assert_eq!(reactors, vec![owner.account_id()]);
-}
-
 /// Design section 3.7 and the review's M3: a read after a large backlog --
 /// a catch-up of many messages and reactions -- runs one worker transaction
 /// of at most the chunk's items and returns without draining the rest,
@@ -1136,7 +1157,7 @@ fn a_read_after_a_backlog_runs_one_chunk_and_leaves_the_rest() {
     let (room_id, channel_id) = room_with_member(&owner, &member, 1_000);
     let mut last = None;
     for index in 0..5_u64 {
-        let message = send(&owner, room_id, channel_id, "busy", 1_100 + 10 * index);
+        let message = send(&owner, room_id, channel_id, LONG_TEXT, 1_100 + 10 * index);
         react(&owner, message, THUMBS_UP, true, 1_105 + 10 * index);
         last = Some(message);
     }
@@ -1205,7 +1226,7 @@ fn an_objects_refill_re_derives_and_invalidates() {
     let owner = TestAccount::create("s46f-refill-owner");
     let member = TestAccount::create("s46f-refill-member");
     let (room_id, channel_id) = room_with_member(&owner, &member, 1_000);
-    let message = send(&owner, room_id, channel_id, "react to me", 1_100);
+    let message = send(&owner, room_id, channel_id, LONG_TEXT, 1_100);
     react(&owner, message, THUMBS_UP, true, 1_110);
     import_scope(&owner, &member, room_id, authoring::space_scope(room_id));
     import_scope(

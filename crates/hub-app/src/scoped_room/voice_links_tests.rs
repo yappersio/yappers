@@ -52,8 +52,8 @@ use crate::{
 };
 
 use super::{
-    EstablishedScopedSession, ScopedInviteTicket, authoring, join, scoped_session_accept,
-    scoped_session_initiate, sync, voice_links, voice_presence,
+    EstablishedScopedSession, ScopedInviteTicket, authoring, blocks, governance, join,
+    scoped_session_accept, scoped_session_initiate, sync, voice_links, voice_presence,
 };
 
 /// Bound on waiting for what the live path delivers.
@@ -267,12 +267,7 @@ fn open_voice_channel(
 
 /// Whether `account`'s own folded state knows `channel_id`.
 fn knows_channel(account: &TestAccount, room_id: RoomId, channel_id: RoomChannelId) -> bool {
-    let scopes = [
-        authoring::space_scope(room_id),
-        authoring::channel_scope(room_id, channel_id),
-    ];
-    authoring::fetch_state(&account.app, room_id, &scopes)
-        .is_ok_and(|state| state.channel(channel_id).is_some())
+    governance::state(&account.app, room_id).is_ok_and(|state| state.channel(channel_id).is_some())
 }
 
 /// Waits until `done` holds, checking every 10 ms of virtual time for at most
@@ -1246,5 +1241,87 @@ async fn an_owner_and_a_fresh_joiner_in_voice_link_within_seconds() {
     assert!(fully_linked(&pair), "the link did not stay");
 
     let _ = joiner_session.stop().await;
+    let _ = owner_session.stop().await;
+}
+
+/// Plan slice S40, ADR 0055 decision 52: a member the local account blocked
+/// stays in the voice channel and linked, but this device plays nothing it
+/// says -- a local mute its participant row flags -- while the blocked
+/// member, told nothing, still hears this device; an unblock plays it again
+/// over the same link.
+#[tokio::test(start_paused = true)]
+async fn a_blocked_member_stays_linked_and_is_muted_locally() {
+    let owner = TestAccount::create("s40-voice-owner").await;
+    let member = TestAccount::create("s40-voice-member").await;
+    let (room_id, _) = space_with_members(&owner, &[&member], 1_000);
+    let voice = open_voice_channel(&owner, room_id, "lounge", 1_500);
+
+    let network = MemoryNetwork::new();
+    let (member_session, owner_session) =
+        session_with_owner(&network, &member, &owner, room_id, (110, 111)).await;
+    let sessions = [&member_session, &owner_session];
+    wait_known(&[&member], &sessions, room_id, voice).await;
+
+    let voice_network = MemoryVoiceNetwork::new();
+    let everyone = [&owner, &member];
+    for account in everyone {
+        attach_transport(&voice_network, account);
+    }
+    let [owner_media, member_media] =
+        everyone.map(|account| join_with_media(account, room_id, voice));
+    assert!(
+        eventually(LINK_BOUND, &sessions, || fully_linked(&everyone)).await,
+        "the two devices never linked"
+    );
+    let flagged = |account: &TestAccount, peer: &TestAccount| {
+        account
+            .app
+            .scoped_rooms()
+            .voice_participants(room_id, voice)
+            .expect("list the voice channel's participants")
+            .into_iter()
+            .find(|participant| participant.account_id == peer.account_id())
+            .map(|participant| participant.blocked)
+    };
+    assert_eq!(flagged(&owner, &member), Some(false));
+
+    blocks::set_blocked_for_test(&owner.app, &[member.account_id()]);
+    settle().await;
+    assert_eq!(
+        flagged(&owner, &member),
+        Some(true),
+        "the blocked participant is not flagged"
+    );
+    assert_eq!(flagged(&member, &owner), Some(false));
+    let playing = [&owner_media, &member_media];
+    quiet(&playing).await;
+    speak(&member_media).await;
+    assert!(
+        !hears(&owner_media).await,
+        "the owner played a member it blocked"
+    );
+    assert!(
+        fully_linked(&everyone),
+        "the block took the blocked member's link down"
+    );
+    quiet(&playing).await;
+    speak(&owner_media).await;
+    assert!(
+        hears(&member_media).await,
+        "the blocked member stopped hearing the owner"
+    );
+
+    blocks::set_blocked_for_test(&owner.app, &[]);
+    settle().await;
+    assert_eq!(flagged(&owner, &member), Some(false));
+    quiet(&playing).await;
+    speak(&member_media).await;
+    assert!(
+        hears(&owner_media).await,
+        "the owner never played the member again after the unblock"
+    );
+    assert!(fully_linked(&everyone), "the link did not stay");
+
+    let _ = member_session.stop().await;
     let _ = owner_session.stop().await;
 }

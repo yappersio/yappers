@@ -71,8 +71,8 @@ use hub_crypto::DeviceKeyBundle;
 
 use super::{
     ScopedMessageContent, ScopedMessageCursor, ScopedMessageView, ScopedProjectionError,
-    ScopedRoomError, ScopedRoomUseCases, authoring, channel_settings,
-    delivery::ScopedDeliveryWatermarks, index,
+    ScopedRoomError, ScopedRoomUseCases, channel_settings, delivery::ScopedDeliveryWatermarks,
+    governance, index,
 };
 
 /// Bounds one [`ScopedRoomUseCases::search_messages`] page's own result
@@ -258,10 +258,7 @@ impl ScopedRoomUseCases {
         let local_account_id = self
             .local_account_id()
             .map_err(ScopedProjectionError::from)?;
-        let space = authoring::space_scope(room_id);
-        let channel = authoring::channel_scope(room_id, channel_id);
-        let state = authoring::fetch_state(&self.app, room_id, &[space, channel])
-            .map_err(ScopedProjectionError::from)?;
+        let state = governance::state(&self.app, room_id).map_err(ScopedProjectionError::from)?;
         if state
             .channel_lane_basis(channel_id, local_account_id)
             .is_none()
@@ -322,24 +319,24 @@ impl ScopedRoomUseCases {
             |operation_id| {
                 // `timeline_scan` just read this exact position from the same
                 // index, so `resolve_message` finding nothing here is a
-                // benign race with a concurrent admission, never corrupt
-                // data -- surfaced as a typed refusal like any other "this
-                // device no longer shows it" case, rather than a panic.
-                let message = self
+                // benign race with a concurrent admission (the row lost
+                // effect, or its create vanished outright, between the scan
+                // and this call), never corrupt data -- skipped silently,
+                // like any other candidate this device cannot currently
+                // show, rather than failing the whole page.
+                let Some(message) = self
                     .resolve_message(room_id, channel_id, operation_id)
                     .map_err(ScopedProjectionError::from)?
-                    .ok_or(ScopedRoomError::MessageNotFound {
-                        room_id,
-                        channel_id,
-                        operation_id,
-                    })
-                    .map_err(ScopedProjectionError::from)?;
+                else {
+                    return Ok(None);
+                };
                 let created = [&message.create];
                 let deliveries =
                     ScopedDeliveryWatermarks::load(self.app.store(), local_account_id, created)
                         .map_err(ScopedProjectionError::from)?;
                 let delivery = deliveries.delivery(&message.create);
                 self.open_scoped_message_view(device, room_id, channel_id, &message, delivery)
+                    .map(Some)
             },
         )?;
         // ADR 0055 plan slice S42c: a result shows its reactions and pinned
@@ -380,6 +377,14 @@ impl ScopedRoomUseCases {
 /// doc for how [`ScopedRoomUseCases::search_messages`] itself drives this
 /// same function with the real bounds.
 ///
+/// `open` returns `Ok(None)` for a candidate that no longer resolves --
+/// review round 1: a benign race between this scan and the position's
+/// resolution, never corrupt data -- which counts as inspected, contributes
+/// no bytes and never matches, exactly like a candidate `open` did resolve
+/// but whose content is not currently `Available`
+/// ([`search_candidate_outcome`]'s own `matched: false` for those); it never
+/// fails the whole call.
+///
 /// Always inspects at least one candidate when `end != 0` (callers pass
 /// `limit >= 1` and `max_inspected >= 1`): the byte bound only stops a call
 /// *after* its first candidate, never before it. That is what keeps a
@@ -396,7 +401,7 @@ pub(super) fn scan_search_candidates(
     max_bytes: usize,
     limit: usize,
     normalized_query: &str,
-    mut open: impl FnMut(RoomOperationId) -> Result<ScopedMessageView, ScopedProjectionError>,
+    mut open: impl FnMut(RoomOperationId) -> Result<Option<ScopedMessageView>, ScopedProjectionError>,
 ) -> Result<(Vec<ScopedMessageView>, Option<(u64, RoomOperationId)>), ScopedProjectionError> {
     let mut inspected = 0_usize;
     let mut normalized_bytes = 0_usize;
@@ -404,8 +409,14 @@ pub(super) fn scan_search_candidates(
     while end != 0 && inspected < max_inspected && results.len() < limit {
         let index = end - 1;
         let (_, operation_id) = candidates[index];
-        let view = open(operation_id)?;
-        let outcome = search_candidate_outcome(&view, normalized_query);
+        let opened = open(operation_id)?;
+        let outcome = opened
+            .as_ref()
+            .map(|view| search_candidate_outcome(view, normalized_query))
+            .unwrap_or(SearchCandidateOutcome {
+                matched: false,
+                normalized_bytes: 0,
+            });
         if inspected > 0
             && normalized_bytes
                 .checked_add(outcome.normalized_bytes)
@@ -417,7 +428,7 @@ pub(super) fn scan_search_candidates(
         end = index;
         inspected += 1;
         if outcome.matched {
-            results.push(view);
+            results.push(opened.expect("a match implies open resolved a view"));
         }
     }
     let next = (end != 0).then(|| candidates[end]);

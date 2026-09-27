@@ -682,11 +682,18 @@ impl HubApp {
         self.state_invalidations.subscribe()
     }
 
+    /// Publishes `scopes` for `account_id`. An `AccountProjection` scope
+    /// first marks the Space blocks stale (plan slice S40, `scoped_room`'s
+    /// `blocks`), so whoever it wakes reads them anew.
     pub(crate) fn publish_state_invalidation(
         &self,
         account_id: hub_core::ids::AccountId,
         scopes: impl IntoIterator<Item = StateInvalidationScope>,
     ) -> Result<StateInvalidation, StateInvalidationPublishError> {
+        let scopes: Vec<StateInvalidationScope> = scopes.into_iter().collect();
+        if scopes.contains(&StateInvalidationScope::AccountProjection) {
+            self.scoped_room_runtime.blocks().invalidate();
+        }
         self.state_invalidations.publish(account_id, scopes)
     }
 

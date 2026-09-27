@@ -75,6 +75,7 @@ function participant(
     sinceMs: 1,
     isLocal: false,
     link: { state: "connected", path: "direct", initiator: true },
+    blocked: false,
     ...overrides,
   };
 }

@@ -114,7 +114,8 @@ use hub_store::{
 };
 
 use super::{
-    ScopedMessageSent, ScopedRoomError, ScopedRoomUseCases, authoring, index, require_text_channel,
+    ScopedMessageSent, ScopedRoomError, ScopedRoomUseCases, authoring, governance, index,
+    require_text_channel,
 };
 use crate::{StateInvalidationScope, content_finalize::supervisor::BlockingContentTask};
 
@@ -298,9 +299,7 @@ impl ScopedRoomUseCases {
         // room lock before it signs anything.
         self.refresh_channel_epoch_under_room_lock(device, room_id, channel_id, now_ms)?;
         let account_id = self.local_account_authority(room_id)?.account_id();
-        let space = authoring::space_scope(room_id);
-        let channel = authoring::channel_scope(room_id, channel_id);
-        let context_state = authoring::fetch_state(&self.app, room_id, &[space, channel])?;
+        let context_state = governance::state(&self.app, room_id)?;
         authoring::require_space_member(&context_state, room_id, account_id)?;
         require_text_channel(&context_state, channel_id)?;
         let membership =
@@ -467,9 +466,7 @@ impl ScopedRoomUseCases {
         let account_id = local_authority.account_id();
         let manifest_id = local_authority.current_manifest().manifest_id;
         let store = self.app.store();
-        let space = authoring::space_scope(room_id);
-        let channel = authoring::channel_scope(room_id, channel_id);
-        let context_state = authoring::fetch_state(&self.app, room_id, &[space, channel])?;
+        let context_state = governance::state(&self.app, room_id)?;
         authoring::require_space_member(&context_state, room_id, account_id)?;
         require_text_channel(&context_state, channel_id)?;
         let current_membership =

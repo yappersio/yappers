@@ -36,8 +36,8 @@ use tokio::sync::{broadcast::error::TryRecvError, mpsc};
 use crate::{HubApp, InitialVaultProtector};
 
 use super::{
-    EstablishedScopedSession, authoring, scoped_session_accept, scoped_session_initiate, sync,
-    typing::TYPING_REPEAT_DUE_MS, voice_presence,
+    EstablishedScopedSession, authoring, governance, scoped_session_accept,
+    scoped_session_initiate, sync, typing::TYPING_REPEAT_DUE_MS, voice_presence,
 };
 
 /// Bound on waiting for what the live path delivers: well inside a
@@ -692,11 +692,10 @@ async fn losing_read_access_clears_a_channel_s_typers() {
     let channel_id = rooms
         .create_channel_with_access(&owner.device, room_id, "private", &[], 1_500)
         .expect("create a private channel");
-    let membership =
-        authoring::fetch_state(&owner.app, room_id, &[authoring::space_scope(room_id)])
-            .expect("fold the Space")
-            .membership(member_id)
-            .expect("the member's membership");
+    let membership = governance::state(&owner.app, room_id)
+        .expect("read the Space's governance")
+        .membership(member_id)
+        .expect("the member's membership");
     let grantee = RoomChannelAccessGrantee::Member {
         account_id: member_id,
         membership_operation_id: membership,

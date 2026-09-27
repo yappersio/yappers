@@ -35,8 +35,8 @@ use hub_core::{
     channel_object::{ChannelObjectIdentity, ChannelObjectKind, RoomScopedMessageIdBody},
     channel_publication::{ChannelObjectPublication, ChannelPublicationKind},
     codec::encode_canonical_body,
-    content::ContentFileName,
-    ids::{RoomChannelId, RoomId},
+    content::{CONTENT_AEAD_TAG_BYTES, CONTENT_CONTAINER_PREFIX_BYTES, ContentFileName},
+    ids::{CiphertextBlobHash, ContentId, RoomChannelId, RoomId, RoomOperationId},
     room_operation::RoomOperationKind,
     room_scope::RoomScopeIdBody,
     room_scoped_control::{
@@ -55,7 +55,7 @@ use hub_store::{LocalIdentity, RoomScopedAdmissionObject};
 use crate::{HubApp, InitialVaultProtector, UnlockedLocalDevice};
 
 use super::{
-    ScopedOutgoingAttachment, ScopedRoomError, authoring, derived, index,
+    ScopedOutgoingAttachment, ScopedRoomError, authoring, derived, governance, index,
     projection::{
         ScopedAttachmentState, ScopedMessageAttachmentReference, ScopedMessageContent,
         ScopedMessagePageRequest,
@@ -843,9 +843,7 @@ fn build_message_with_attachment_reference(
     let account_id = local_authority.account_id();
     let manifest_id = local_authority.current_manifest().manifest_id;
     let store = owner.app.store();
-    let space = authoring::space_scope(room_id);
-    let channel = authoring::channel_scope(room_id, channel_id);
-    let state = authoring::fetch_state(&owner.app, room_id, &[space, channel]).unwrap();
+    let state = governance::state(&owner.app, room_id).unwrap();
     let membership = state
         .channel_lane_basis(channel_id, account_id)
         .expect("owner holds channel access");
@@ -972,9 +970,7 @@ fn owner_writer_scope(
         .local_account_authority(room_id)
         .unwrap()
         .account_id();
-    let space = authoring::space_scope(room_id);
-    let channel = authoring::channel_scope(room_id, channel_id);
-    let state = authoring::fetch_state(&owner.app, room_id, &[space, channel]).unwrap();
+    let state = governance::state(&owner.app, room_id).unwrap();
     let membership = state
         .channel_lane_basis(channel_id, account_id)
         .expect("owner holds channel access");
@@ -996,24 +992,12 @@ fn rotate_channel_epoch(
     let scoped = owner.app.scoped_rooms();
     let local_authority = scoped.local_account_authority(room_id).unwrap();
     let account_id = local_authority.account_id();
-    let manifest_id = local_authority.current_manifest().manifest_id;
-    let store = owner.app.store();
-    let space = authoring::space_scope(room_id);
     let channel = authoring::channel_scope(room_id, channel_id);
-    let state = authoring::fetch_state(&owner.app, room_id, &[space, channel]).unwrap();
+    let state = governance::state(&owner.app, room_id).unwrap();
     let current = state
         .channel_key_epoch(channel_id)
         .expect("channel has an admitted epoch")
         .epoch_id_body;
-    let (author_seq, previous) = authoring::next_author_step(
-        store,
-        channel,
-        account_id,
-        owner.device().device_id(),
-        owner.device().generation(),
-    )
-    .unwrap();
-    let causal_parents = authoring::causal_parents_excluding(store, channel, previous).unwrap();
 
     let mut nonce = [0_u8; 32];
     OsEntropy.fill(&mut nonce).unwrap();
@@ -1033,32 +1017,50 @@ fn rotate_channel_epoch(
         previous_epoch_id: Some(derive_channel_key_epoch_id(&current).unwrap()),
     };
     let control = RoomScopedControlAction::channel_key_epoch(&action).unwrap();
-    let id_body = RoomScopedOperationIdBody {
-        version: WireVersion::new(),
-        scope: channel,
-        author_account_id: account_id,
-        author_device_id: owner.device().device_id(),
-        author_device_generation: owner.device().generation(),
-        author_manifest_id: manifest_id,
-        author_seq,
-        previous_operation_id: previous,
-        causal_parents,
-        authority: authoring::channel_grant_authority(room_id, channel_id).unwrap(),
-        created_at_ms: now_ms,
-        operation_kind: RoomOperationKind::GOVERNANCE,
-        operation_body: BoundedBytes::new(encode_canonical_body(&control).unwrap()).unwrap(),
-    };
-    let operation_id = derive_room_scoped_operation_id(&id_body).unwrap();
-    let signed = owner
-        .device()
-        .sign_room_scoped_operation(RoomScopedOperationUnsigned {
-            version: WireVersion::new(),
-            operation_id,
-            id_body,
-        })
-        .unwrap();
+    // Signed with the header the owner's own evaluator drafts, as every
+    // governance record is (ADR 0055 plan slice S46m).
+    let signed = governance::sign(
+        &owner.app,
+        owner.device(),
+        channel,
+        &local_authority,
+        &control,
+        &[],
+        now_ms,
+    )
+    .unwrap();
+    let operation_id = signed.unsigned.operation_id;
     let report = scoped
         .import_operations(room_id, vec![signed], Vec::new())
         .unwrap();
     assert!(report.admitted.contains(&operation_id), "{report:?}");
+}
+
+/// PERF1: the smallest payload naming an attachment -- no text, and one
+/// reference to a one-byte file with one-letter names -- is no shorter than
+/// the bound below which a revision is never handed to the decrypt worker
+/// (`derived::may_reference_attachments`).
+#[test]
+fn the_smallest_payload_naming_an_attachment_meets_the_derive_bound() {
+    let reference = ChannelMessageAttachmentReference {
+        version: WireVersion::new(),
+        origin_operation_id: RoomOperationId::from_bytes([1; 32]),
+        content_id: ContentId::from_bytes([2; 32]),
+        ciphertext_blob_hash: CiphertextBlobHash::from_bytes([3; 32]),
+        ciphertext_bytes: (CONTENT_CONTAINER_PREFIX_BYTES + 1 + CONTENT_AEAD_TAG_BYTES) as u64,
+        plaintext_bytes: 1,
+        file_name: ContentFileName::new("a".to_owned()).unwrap(),
+        media_type: ContentType::new("a".to_owned()).unwrap(),
+    };
+    let payload = ChannelMessagePayload {
+        version: WireVersion::new(),
+        text: None,
+        attachments: BoundedVec::new(vec![reference]).unwrap(),
+    };
+    let encoded = encode_canonical_body(&payload).unwrap();
+    assert!(
+        encoded.len() as u64 >= derived::MIN_REFERENCING_PAYLOAD_BYTES,
+        "{} bytes",
+        encoded.len()
+    );
 }

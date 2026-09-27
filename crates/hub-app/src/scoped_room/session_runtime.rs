@@ -15,7 +15,7 @@
 //! - **On start**, and again every [`RECONCILE_TICK`], it lists every Space
 //!   this store knows about ([`hub_store::Store::room_scoped_known_rooms`])
 //!   that the local account is a current member of, and every *other*
-//!   current member of each (`hub_room::ScopedSpaceState::members`, so an
+//!   current member of each (`hub_room::GovernanceState::members`, so an
 //!   account a kick, ban or leave removed is never dialed -- ADR 0055 plan
 //!   slice S31b). A room authored or joined after this runtime
 //!   already started is picked up on the very next tick, with no separate
@@ -145,7 +145,7 @@
 //! self-scheduled loop. A person who has just accepted an out-of-band
 //! [`super::ScopedInviteTicket`] (G15) has, by construction, no local Space
 //! state yet -- [`reconcile_targets`] only ever proposes a pairing this
-//! store already folds as a current member of an already-known room, so it
+//! store already holds as a current member of an already-known room, so it
 //! can never be the thing that discovers an invite's issuer. `redeem_invite`
 //! sends a [`RuntimeCommand`] into this exact loop over a small channel and
 //! awaits a `oneshot` reply, so the attempt it starts is spawned onto this
@@ -247,6 +247,24 @@
 //! sweep watchers, which then check the account's devices (plan slice
 //! S37e), and ends every session with a device it shows revoked, as a
 //! member's changed authority does for that member's sessions.
+//!
+//! ## Blocks (plan slice S40)
+//!
+//! No device of an account the local account blocked (`super::blocks`) gets
+//! a session here: no pass, rotation, introduction or targeted dial names
+//! it; its inbound handshake is refused as a stranger's to the Space is
+//! (`super::session::scoped_session_accept`), whatever it came for, so a
+//! join exchange with a blocked joiner never starts; an invite whose issuer is
+//! blocked is refused before anything is dialed, and a join link whose
+//! device answers for a blocked account right after the handshake. A block
+//! landing -- the local account's `AccountProjection` invalidation -- ends
+//! every live session with the account's devices at once
+//! ([`stop_blocked_member_sessions`]), with no retry; every pass checks
+//! again, so a session a dial in flight installs meanwhile ends on the next.
+//! After an unblock the account is an ordinary candidate from the next pass
+//! on. Every check reads the cached set, never the store. Nothing about a
+//! Space's sync changes: the other members relay the blocked account's
+//! operations and carry everyone else's to it.
 
 use std::{
     cmp::Reverse,
@@ -258,13 +276,14 @@ use std::{
 use hub_core::{
     ALPN_ROOM_SCOPED_SESSION,
     ids::{AccountId, DeviceId, IrohEndpointId, RoomId, RoomOperationId},
+    room_scoped_session::RoomScopedCloseCode,
 };
 use hub_crypto::{DeviceKeyBundle, EntropySource, OsEntropy};
 use hub_net::{
     EndpointHintError, IrohEndpointAddr, ScopedDialer, ScopedLink, ScopedLinkError, ScopedListener,
     endpoint_addr_from_device_route,
 };
-use hub_room::ScopedSpaceState;
+use hub_room::GovernanceState;
 use hub_store::{LocalIdentity, RoomAccountAuthorityStamp};
 use hub_viewbase::SpaceDirectoryReduction;
 use tokio::{
@@ -285,9 +304,9 @@ use crate::{
 use super::{
     EstablishedScopedSession, ScopedAttachmentPermitGrant, ScopedAttachmentPermitRequestError,
     ScopedInviteTicket, ScopedJoinError, ScopedRoomError, ScopedSessionError,
-    ScopedSessionVisibility, ScopedSyncHandle, ScopedSyncingState, authoring,
+    ScopedSessionVisibility, ScopedSyncHandle, ScopedSyncingState, blocks,
     derived::ScopedDecryptWorkers,
-    establish_and_join_scoped_session,
+    establish_and_join_scoped_session, governance,
     join::{
         ScopedJoinLinkAnswer, ScopedJoinLinkRequesterOutcome, establish_and_answer_join_link,
         establish_and_redeem_join_link, serve_removal_notice,
@@ -558,25 +577,22 @@ impl PrivateChannelCover {
 
     /// `room_id`'s cover by this device's state: every channel of the room's
     /// registry of known scopes that is private and that `local_account_id`
-    /// reads, folded with `space`, the room's Space state. The owner and
-    /// Admins are read only when there is such a channel.
+    /// reads, by `space`, the room's governance. The owner and Admins are
+    /// read only when there is such a channel.
     fn load(
         app: &HubApp,
         room_id: RoomId,
         local_account_id: AccountId,
-        space: &ScopedSpaceState,
+        space: &GovernanceState,
     ) -> Result<Self, ScopedRoomError> {
-        let space_scope = authoring::space_scope(room_id);
         let mut channels = Vec::new();
         for channel_id in super::projection::known_channel_ids(app.store(), room_id)? {
-            let channel_scope = authoring::channel_scope(room_id, channel_id);
-            let state = authoring::fetch_state(app, room_id, &[space_scope, channel_scope])?;
-            if !state.is_private(channel_id)
-                || state.channel_access(local_account_id, channel_id).is_none()
+            if !space.is_private(channel_id)
+                || space.channel_access(local_account_id, channel_id).is_none()
             {
                 continue;
             }
-            let mut readers = state.channel_readers(channel_id);
+            let mut readers = space.channel_readers(channel_id);
             readers.remove(&local_account_id);
             channels.push(readers);
         }
@@ -731,6 +747,10 @@ pub enum ScopedInviteRedemptionError {
     /// attempt.
     #[error("the endpoint answered as a different account than the ticket's issuer")]
     IssuerMismatch,
+    /// Plan slice S40: the local account blocked the account that signed
+    /// this ticket's invite, so nothing was dialed (`super::blocks`).
+    #[error("the invite's issuer is blocked")]
+    IssuerBlocked,
     /// The S11b2 join exchange itself did not complete: see [`super::join`]'s
     /// own "Failure handling" for the exact reasons (an unknown, cancelled,
     /// already-accepted or expired invite reference; a structural protocol
@@ -800,6 +820,11 @@ pub enum ScopedJoinLinkRedemptionError {
     /// `INVITE_ONLY`.
     #[error("the handshake with the link device failed: {0}")]
     HandshakeFailed(#[from] ScopedSessionError),
+    /// Plan slice S40: the link device answered for an account the local
+    /// account blocked; the link was closed right after the handshake
+    /// (`super::blocks`).
+    #[error("the join link's issuer is blocked")]
+    IssuerBlocked,
     /// The S25b2 join-link exchange itself did not complete: see
     /// `join.rs`'s own `run_link_issuer_join`/`run_link_requester_join` for
     /// the exact reasons, including a typed `ScopedJoinError::LinkRefused`
@@ -998,7 +1023,7 @@ impl ScopedRoomSessionRuntime {
     /// Redeems an out-of-band [`ScopedInviteTicket`] this account was
     /// handed (G15), joining the Space it names -- ADR 0055 plan slice S15,
     /// the piece nothing before it wired up: [`reconcile_targets`] only
-    /// ever dials a peer this store already folds as a current member of an
+    /// ever dials a peer this store already holds as a current member of an
     /// already-known room, and neither of this crate's own calls into
     /// [`establish_and_join_scoped_session`] (this file's `run_inbound_accept`,
     /// and the join exchange's own issuer/invitee split in `join.rs`) had a
@@ -1684,6 +1709,11 @@ async fn run(
             reap_finished_sessions(local_account_id, &mut sessions, &mut retries, &mut recent)
                 .await;
             stop_removed_member_sessions(&app, local_account_id, &mut sessions).await;
+            // Plan slice S40: no device of a blocked account keeps a
+            // session, and none is dialed below.
+            let blocked = blocks::blocked_accounts(&app);
+            stop_blocked_member_sessions(local_account_id, &blocked, &mut sessions, &mut recent)
+                .await;
             stop_hidden_space_sessions(
                 &app,
                 local_account_id,
@@ -1719,6 +1749,7 @@ async fn run(
                 rotate_sessions(
                     &app,
                     local_account_id,
+                    &blocked,
                     &mut sessions,
                     &mut recent,
                     &in_flight_keys,
@@ -1737,6 +1768,7 @@ async fn run(
             let introduced = introduction_dials(
                 introductions.take(local_account_id),
                 local_account_id,
+                &blocked,
                 &session_keys,
                 &in_flight_keys,
             );
@@ -1751,6 +1783,7 @@ async fn run(
                 &app,
                 local_account_id,
                 (device.device_id(), device.generation()),
+                &blocked,
                 current_directory.as_deref(),
                 &session_keys,
                 &outbound_session_keys,
@@ -1813,6 +1846,11 @@ async fn run(
                 match maybe_command {
                     Some(RuntimeCommand::RedeemInvite { ticket, reply }) => {
                         let issuer = invite_issuer_account_id(&ticket);
+                        // Plan slice S40: a blocked issuer is never dialed.
+                        if blocks::is_blocked(&app, issuer) {
+                            let _ = reply.send(Err(ScopedInviteRedemptionError::IssuerBlocked));
+                            continue;
+                        }
                         let key = (ticket.room_id, SessionPeer::Member(issuer));
                         let abort_handle = outbound_attempts.spawn(redemption_attempt_outcome(
                             Arc::clone(&app),
@@ -1884,7 +1922,8 @@ async fn run(
                     // exact same `in_flight`/`outbound_attempts` bookkeeping
                     // an ordinary attempt does, so its completion is handled
                     // by the exact same arm below. The local account itself
-                    // is no member to fetch from.
+                    // is no member to fetch from, and a blocked account's
+                    // devices are dialed for nothing (plan slice S40).
                     Some(RuntimeCommand::EnsureSession {
                         room_id,
                         peer_account_id,
@@ -1896,7 +1935,9 @@ async fn run(
                             .iter()
                             .find(|(_, in_flight_key)| **in_flight_key == key)
                             .map(|(task_id, _)| *task_id);
-                        if peer_account_id == local_account_id {
+                        if peer_account_id == local_account_id
+                            || blocks::is_blocked(&app, peer_account_id)
+                        {
                             let _ = reply.send(false);
                         } else if already_live {
                             let _ = reply.send(true);
@@ -2198,19 +2239,22 @@ async fn run(
             // sibling among what may have -- so the directory is due on the
             // next pass. A burst takes one pass; a lagging receiver cannot
             // tell what it missed, so it marks the directory due too; a
-            // closed one only disables this arm.
+            // closed one only disables this arm. Plan slice S40: the same
+            // change may be a block, whose sessions end here and now.
             received = invalidations.recv(), if !invalidations_closed => {
+                let mut blocks_changed = false;
                 let mut received = Some(received);
                 while let Some(next) = received.take() {
                     match next {
                         Ok(event) => {
-                            let relevant = event.account_id == local_account_id
-                                && event.scopes.as_slice().iter().any(|scope| {
-                                    matches!(scope, StateInvalidationScope::AccountProjection)
-                                });
+                            let relevant = blocks::changes_blocks(&event, local_account_id);
                             directory_due |= relevant;
+                            blocks_changed |= relevant;
                         }
-                        Err(RecvError::Lagged(_)) => directory_due = true,
+                        Err(RecvError::Lagged(_)) => {
+                            directory_due = true;
+                            blocks_changed = true;
+                        }
                         Err(RecvError::Closed) => {
                             invalidations_closed = true;
                             break;
@@ -2222,6 +2266,17 @@ async fn run(
                         Err(TryRecvError::Lagged(skipped)) => Some(Err(RecvError::Lagged(skipped))),
                         Err(TryRecvError::Closed) => Some(Err(RecvError::Closed)),
                     };
+                }
+                if blocks_changed {
+                    let blocked = blocks::blocked_accounts(&app);
+                    stop_blocked_member_sessions(
+                        local_account_id,
+                        &blocked,
+                        &mut sessions,
+                        &mut recent,
+                    )
+                    .await;
+                    refresh_session_slots(&sessions, &in_flight, &session_slots);
                 }
             }
             // ADR 0055 plan slice S37d: an account's authority changed; the
@@ -2416,7 +2471,7 @@ fn space_hidden_here(
     room_id: RoomId,
     directory: &SpaceDirectoryReduction,
 ) -> bool {
-    authoring::fetch_state(app, room_id, &[authoring::space_scope(room_id)])
+    governance::state(app, room_id)
         .is_ok_and(|state| space_directory::space_hidden(directory, &state, local_account_id))
 }
 
@@ -2498,7 +2553,7 @@ async fn stop_unproductive_sibling_sessions(
             continue;
         }
         let room_id = key.0;
-        let state = authoring::fetch_state(app, room_id, &[authoring::space_scope(room_id)]).ok();
+        let state = governance::state(app, room_id).ok();
         if space_directory::space_needs_sync(directory, room_id, state.as_deref()) {
             unproductive.push(*key);
         }
@@ -2736,7 +2791,7 @@ async fn reap_finished_sessions(
 /// Stops every tracked session whose peer this device's own state says a
 /// kick, ban or leave removed from the session's Space (ADR 0055 plan slice
 /// S31b) -- an account that joined there
-/// (`hub_room::ScopedSpaceState::has_joined`) and is no current member -- so a
+/// (`hub_room::GovernanceState::has_joined`) and is no current member -- so a
 /// denied member stops receiving anything within one [`RECONCILE_TICK`] of
 /// this device admitting its denial; [`reconcile_targets`] never dials it
 /// again. The stop is the session's own clean `DONE` close, and the pair
@@ -2780,15 +2835,47 @@ async fn stop_removed_member_sessions(
     }
 }
 
+/// Plan slice S40: stops every tracked session with a device of an account
+/// of `blocked`, the local account's blocks (`super::blocks`) -- a clean
+/// `DONE` close, with no retry, and the pair leaves `recent`: no pass dials
+/// it while the block stands, and its device's own dials are refused.
+async fn stop_blocked_member_sessions(
+    local_account_id: AccountId,
+    blocked: &BTreeSet<AccountId>,
+    sessions: &mut BTreeMap<SessionSlot, SessionEntry>,
+    recent: &mut BTreeMap<SessionKey, Instant>,
+) {
+    if blocked.is_empty() {
+        return;
+    }
+    let ended: Vec<SessionSlot> = sessions
+        .keys()
+        .filter(|slot| slot.1.member().is_some_and(|peer| blocked.contains(&peer)))
+        .copied()
+        .collect();
+    for slot in ended {
+        if let Some(entry) = sessions.remove(&slot) {
+            tracing::debug!(
+                account = ?local_account_id,
+                room = ?slot.0,
+                peer = ?slot.1,
+                "scoped session runtime: the local account blocked the peer; ending its session"
+            );
+            let _ = entry.handle.stop().await;
+        }
+        recent.remove(&slot_key(&slot));
+    }
+}
+
 /// Every member session in `room_id` whose peer joined that Space and is no
 /// current member of it, per this device's own state: see
-/// [`stop_removed_member_sessions`], read off one cached fold.
+/// [`stop_removed_member_sessions`], read off the room's governance.
 fn removed_member_sessions(
     app: &Arc<HubApp>,
     room_id: RoomId,
     sessions: &BTreeMap<SessionSlot, SessionEntry>,
 ) -> Result<Vec<SessionSlot>, ScopedRoomError> {
-    let state = authoring::fetch_state(app, room_id, &[authoring::space_scope(room_id)])?;
+    let state = governance::state(app, room_id)?;
     Ok(sessions
         .keys()
         .filter(|slot| slot.0 == room_id)
@@ -2845,11 +2932,15 @@ fn removed_member_sessions(
 /// needs sync, held here or not, is dialed at the members its directory
 /// record hints at, their endpoints into the plan's hints, once every
 /// sibling was tried and nothing in it is live.
+///
+/// Plan slice S40: no account of `blocked`, the local account's blocks, is
+/// ever a candidate or a hinted dial.
 #[allow(clippy::too_many_arguments)]
 fn reconcile_targets(
     app: &Arc<HubApp>,
     local_account_id: AccountId,
     local_device: (DeviceId, u32),
+    blocked: &BTreeSet<AccountId>,
     directory: Option<&SpaceDirectoryReduction>,
     sessions: &BTreeSet<SessionKey>,
     outbound_sessions: &BTreeSet<SessionKey>,
@@ -2883,8 +2974,7 @@ fn reconcile_targets(
     let mut known = BTreeSet::new();
     for room_id in room_ids {
         known.insert(room_id);
-        let space_scope = authoring::space_scope(room_id);
-        let state = match authoring::fetch_state(app, room_id, &[space_scope]) {
+        let state = match governance::state(app, room_id) {
             Ok(state) => state,
             Err(error) => {
                 tracing::warn!(
@@ -2924,6 +3014,7 @@ fn reconcile_targets(
                 room_id,
                 directory,
                 local_account_id,
+                blocked,
                 sessions,
                 in_flight,
                 &idle,
@@ -2935,9 +3026,10 @@ fn reconcile_targets(
         }
         let mut candidates = Vec::new();
         // Current members only (ADR 0055 plan slice S31b): an account a
-        // kick, ban or leave removed is never dialed again.
+        // kick, ban or leave removed is never dialed again, and neither is
+        // a blocked one (plan slice S40).
         for (peer_account_id, _) in state.members() {
-            if peer_account_id == local_account_id {
+            if peer_account_id == local_account_id || blocked.contains(&peer_account_id) {
                 continue;
             }
             let key = (room_id, SessionPeer::Member(peer_account_id));
@@ -3023,6 +3115,7 @@ fn reconcile_targets(
             room_id,
             directory,
             local_account_id,
+            blocked,
             sessions,
             in_flight,
             &idle,
@@ -3091,12 +3184,14 @@ fn sibling_dial(
 /// bootstrapping in `plan`, and dials the members its directory records
 /// hint at, at the endpoints they name, once no sibling is left to try --
 /// each waits out a retry, or the account has none -- and no session of the
-/// Space is live or being dialed.
+/// Space is live or being dialed. A hinted member of `blocked` is never
+/// dialed (plan slice S40).
 #[allow(clippy::too_many_arguments)]
 fn bootstrap_hint_dials(
     room_id: RoomId,
     directory: Option<&SpaceDirectoryReduction>,
     local_account_id: AccountId,
+    blocked: &BTreeSet<AccountId>,
     sessions: &BTreeSet<SessionKey>,
     in_flight: &BTreeSet<SessionKey>,
     idle: &impl Fn(&SessionKey) -> bool,
@@ -3124,7 +3219,11 @@ fn bootstrap_hint_dials(
     {
         for (account_id, endpoint_id) in entry.bootstrap.as_slice() {
             let key = (room_id, SessionPeer::Member(*account_id));
-            if *account_id == local_account_id || !idle(&key) || plan.targets.contains(&key) {
+            if *account_id == local_account_id
+                || blocked.contains(account_id)
+                || !idle(&key)
+                || plan.targets.contains(&key)
+            {
                 continue;
             }
             plan.hints.insert(key, *endpoint_id);
@@ -3135,14 +3234,16 @@ fn bootstrap_hint_dials(
 
 /// ADR 0055 plan slice S34f: the dials `introductions` asks for, in order
 /// (see [`ScopedIntroductions`]): of each introduction's accounts, the first
-/// [`MAX_INTRODUCTIONS_PER_OPERATION`] that are not the local account and
-/// that this device holds no session with (`sessions`) and is not dialing
-/// already (`in_flight`, or an earlier introduction of this pass). A room's
-/// session cap applies to them afterwards, as to every dial of the pass;
-/// retry cooldowns and the outbound target do not.
+/// [`MAX_INTRODUCTIONS_PER_OPERATION`] that are neither the local account
+/// nor of `blocked` (plan slice S40) and that this device holds no session
+/// with (`sessions`) and is not dialing already (`in_flight`, or an earlier
+/// introduction of this pass). A room's session cap applies to them
+/// afterwards, as to every dial of the pass; retry cooldowns and the
+/// outbound target do not.
 fn introduction_dials(
     introductions: Vec<Introduction>,
     local_account_id: AccountId,
+    blocked: &BTreeSet<AccountId>,
     sessions: &BTreeSet<SessionKey>,
     in_flight: &BTreeSet<SessionKey>,
 ) -> Vec<SessionKey> {
@@ -3155,6 +3256,7 @@ fn introduction_dials(
             }
             let key = (room_id, SessionPeer::Member(peer_account_id));
             if peer_account_id == local_account_id
+                || blocked.contains(&peer_account_id)
                 || sessions.contains(&key)
                 || in_flight.contains(&key)
                 || dials.contains(&key)
@@ -3183,11 +3285,13 @@ fn introduction_dials(
 /// random graph, and a split heals within a few rotations. `run` calls this
 /// once every [`rotation_delay`], before the pass's other dials, which count
 /// the returned ones as in flight. Sessions with siblings are no member
-/// sessions (ADR 0055 plan slice S37d): never rotated, never counted.
+/// sessions (ADR 0055 plan slice S37d): never rotated, never counted. No
+/// account of `blocked` is drawn (plan slice S40).
 #[allow(clippy::too_many_arguments)]
 async fn rotate_sessions(
     app: &Arc<HubApp>,
     local_account_id: AccountId,
+    blocked: &BTreeSet<AccountId>,
     sessions: &mut BTreeMap<SessionSlot, SessionEntry>,
     recent: &mut BTreeMap<SessionKey, Instant>,
     in_flight: &BTreeSet<SessionKey>,
@@ -3222,8 +3326,7 @@ async fn rotate_sessions(
         if !rotation_allowed(peers_of(&room_sessions), outbound_held, outbound_target) {
             continue;
         }
-        let space_scope = authoring::space_scope(room_id);
-        let state = match authoring::fetch_state(app, room_id, &[space_scope]) {
+        let state = match governance::state(app, room_id) {
             Ok(state) => state,
             Err(error) => {
                 tracing::warn!(
@@ -3244,6 +3347,7 @@ async fn rotate_sessions(
             .filter(|peer_account_id| {
                 let key = (room_id, SessionPeer::Member(*peer_account_id));
                 *peer_account_id != local_account_id
+                    && !blocked.contains(peer_account_id)
                     && live_session(&*sessions, key).is_none()
                     && !in_flight.contains(&key)
                     && !retries
@@ -3763,6 +3867,11 @@ async fn redeem_join_link_over_dial(
     let room_id = join_link.room_id();
     let session = scoped_session_initiate(app, Arc::clone(&link), room_id, &device, now_ms).await?;
     let peer_account_id = session.peer_account_id;
+    // Plan slice S40: no join exchange with a device of a blocked account.
+    if blocks::is_blocked(app, peer_account_id) {
+        link.close(u32::from(RoomScopedCloseCode::UNAUTHORIZED.code()), b"");
+        return Err(ScopedJoinLinkRedemptionError::IssuerBlocked);
+    }
     let outcome = establish_and_redeem_join_link(
         Arc::clone(app),
         link,

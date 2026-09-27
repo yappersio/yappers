@@ -54,15 +54,14 @@
 //! 4. **Issuer, locally:** checks the acceptance's author against this
 //!    session's authenticated peer (an operation genuinely signed by a
 //!    *different* account must never be admitted just because a connected
-//!    peer relayed it), checks that the reducer would admit it with effect
-//!    against this side's own Space state (ADR 0055 plan slice S31b: a join
-//!    through an invite that predates a denial of the joiner, or a ban it
-//!    does not follow an unban of, is refused here rather than stored as
-//!    evidence without effect), then runs it through the full inbound
-//!    admission pipeline ([`super::ScopedRoomUseCases::admit_batch`]) exactly
-//!    as any other inbound operation. On success, seals the keys of every
-//!    open channel this device reads that the new member's history entitles
-//!    it to, to its own devices
+//!    peer relayed it), then runs it through the full inbound admission
+//!    pipeline ([`super::ScopedRoomUseCases::admit_batch`]) exactly as any
+//!    other inbound operation, and requires the room's governance to find it
+//!    effective (ADR 0055 plan slice S31b: a join through an invite that
+//!    predates a denial of the joiner, or a ban it does not follow an unban
+//!    of, is stored as evidence without effect, and refused). On success,
+//!    seals the keys of every open channel this device reads that the new
+//!    member's history entitles it to, to its own devices
 //!    (`super::ScopedRoomUseCases::seal_open_channels`) -- see "Issuer-side
 //!    sealing rule" below.
 //! 5. **Issuer -> invitee:** [`RoomScopedFrameKind::JoinAccepted`] again,
@@ -131,16 +130,14 @@
 //! an unknown, cancelled, already-accepted or expired invite reference; a
 //! joiner under an effective ban (ADR 0055 plan slice S31b); a join request
 //! or acceptance whose claimed identity does not match this session's own
-//! authenticated peer; an acceptance the reducer would not admit with
-//! effect; or an acceptance `admit_batch` itself does not admit -- closes
-//! the session with `UNAUTHORIZED`
-//! ([`ScopedJoinError::Unauthorized`]) and never proceeds to the ordinary
-//! sync loop. The invitee observes this as
-//! [`ScopedJoinError::ClosedByPeer`] carrying that same code. Neither side
-//! admits anything in this case: the issuer never calls `admit_batch` at
-//! all when step 2's cheap pre-check already fails, and even when it does
-//! (an acceptance that fails admission for some other reason), nothing is
-//! committed because nothing was admitted.
+//! authenticated peer; an acceptance `admit_batch` itself does not admit;
+//! or one it admits without effect -- closes the session with
+//! `UNAUTHORIZED` ([`ScopedJoinError::Unauthorized`]) and never proceeds to
+//! the ordinary sync loop. The invitee observes this as
+//! [`ScopedJoinError::ClosedByPeer`] carrying that same code. The issuer
+//! never calls `admit_batch` at all when step 2's cheap pre-check already
+//! fails; an acceptance it admits without effect stays stored as evidence,
+//! founding no membership.
 //!
 //! An invitee that sends any frame other than `JoinRequest` first, or any
 //! frame other than `JoinAccepted` right after, is a structural
@@ -186,9 +183,10 @@ use std::{
 
 use hub_core::{
     codec::{CanonicalWireError, decode_canonical_body, encode_canonical_body},
-    ids::{AccountId, RoomId, RoomOperationId},
+    ids::{AccountId, RoomId, RoomOperationId, RoomScopeId},
     limits::ROOM_SCOPED_SESSION_OPS_PUSH_OPERATIONS,
     message::MessageType,
+    room_scope::derive_room_scope_id,
     room_scoped_control::{DecodedRoomScopedControlAction, decode_room_scoped_control_action},
     room_scoped_operation::SignedRoomScopedOperation,
     room_scoped_session::{
@@ -200,14 +198,15 @@ use hub_core::{
 };
 use hub_crypto::DeviceKeyBundle;
 use hub_net::{GenericFrameIoError, ScopedLink, ScopedRecvStream, ScopedSendStream};
-use hub_room::{ScopedAuthorization, ScopedRejectReason};
+use hub_room::ScopedRejectReason;
+use hub_store::Store;
 
 use crate::HubApp;
 
 use super::{
     EstablishedScopedSession, ScopedInviteTicket, ScopedJoinRequestError,
     ScopedJoinRequestRecorded, ScopedRoomError, ScopedSessionVisibility, ScopedSyncHandle,
-    admission, authoring, session, sync,
+    admission, authoring, governance, session, sync,
 };
 
 /// Bound on reading each join-phase frame. Matches the handshake's own
@@ -509,49 +508,30 @@ async fn serve_notice(
     peer_account_id: AccountId,
     opening: Option<RoomScopedFrame>,
 ) -> Result<NoticeEnd, ScopedJoinError> {
-    let space = authoring::space_scope(room_id);
-    let state = authoring::fetch_state(app, room_id, &[space])?;
+    let state = governance::state(app, room_id)?;
     if state.is_member(peer_account_id) {
         return Ok(NoticeEnd::Served);
     }
-    let store = app.store();
-    let operations = authoring::fetch_scope_operations(store, space)?;
-    let mut denials: Vec<&SignedRoomScopedOperation> = operations
-        .iter()
-        .filter(|operation| {
-            let names_peer = matches!(
-                decode_room_scoped_control_action(operation),
-                Ok(DecodedRoomScopedControlAction::Denial(action))
-                    if action.subject_account_id == peer_account_id
-            );
-            names_peer
-                && state
-                    .denial(operation.unsigned.operation_id)
-                    .is_some_and(|denial| !denial.ended.is_empty())
-        })
+    let mut denials: Vec<(u64, RoomOperationId)> = state
+        .denials_of(peer_account_id)
+        .filter(|(_, denial)| !denial.ended.is_empty())
+        .map(|(operation_id, _)| (state.created_at(operation_id).unwrap_or(0), operation_id))
         .collect();
     if denials.is_empty() {
         return Ok(NoticeEnd::Served);
     }
-    denials.sort_by_key(|operation| {
-        std::cmp::Reverse((
-            operation.unsigned.id_body.created_at_ms,
-            operation.unsigned.operation_id,
-        ))
-    });
+    denials.sort_by_key(|denial| std::cmp::Reverse(*denial));
     denials.truncate(SCOPED_REMOVAL_NOTICE_DENIALS);
     let denial_ids: Vec<RoomOperationId> = denials
         .iter()
-        .map(|operation| operation.unsigned.operation_id)
+        .map(|(_, operation_id)| *operation_id)
         .collect();
-    let by_id: BTreeMap<RoomOperationId, &SignedRoomScopedOperation> = operations
-        .iter()
-        .map(|operation| (operation.unsigned.operation_id, operation))
-        .collect();
-    let closure = ancestors_within(&by_id, denial_ids.iter().copied());
-    let authors: BTreeSet<AccountId> = closure
-        .iter()
-        .filter_map(|operation_id| by_id.get(operation_id))
+    let space = authoring::space_scope(room_id);
+    let store = app.store();
+    let space_id = derive_room_scope_id(&space).map_err(ScopedRoomError::from)?;
+    let past = past_of(store, space_id, denial_ids.iter().copied())?;
+    let authors: BTreeSet<AccountId> = past
+        .values()
         .map(|operation| operation.unsigned.id_body.author_account_id)
         .collect();
 
@@ -584,14 +564,11 @@ async fn serve_notice(
             _ => {}
         }
     }
-    let held = ancestors_within(&by_id, held_heads.unwrap_or_default());
-    let missing: BTreeMap<RoomOperationId, SignedRoomScopedOperation> = closure
+    let held = held_of(store, space_id, &past, held_heads.unwrap_or_default())?;
+    let missing: BTreeMap<RoomOperationId, SignedRoomScopedOperation> = past
         .iter()
-        .filter(|operation_id| !held.contains(*operation_id))
-        .filter_map(|operation_id| {
-            let operation = by_id.get(operation_id)?;
-            Some((*operation_id, (*operation).clone()))
-        })
+        .filter(|(operation_id, _)| !held.contains(*operation_id))
+        .map(|(operation_id, operation)| (*operation_id, operation.clone()))
         .collect();
     let mut push: Vec<SignedRoomScopedOperation> = Vec::new();
     for operation_id in sync::oldest_first(&missing, &denial_ids)
@@ -622,9 +599,8 @@ async fn serve_notice(
                 let wanted = operation_ids
                     .as_slice()
                     .iter()
-                    .filter(|operation_id| closure.contains(*operation_id))
-                    .filter_map(|operation_id| by_id.get(operation_id))
-                    .map(|operation| (*operation).clone())
+                    .filter_map(|operation_id| past.get(operation_id))
+                    .cloned()
                     .collect();
                 sync::ops_push_frames(store, wanted)?
             }
@@ -658,27 +634,73 @@ async fn serve_notice(
     Ok(NoticeEnd::Served)
 }
 
-/// Every operation of `by_id`, one Space scope's operations, reachable from
-/// `roots` through same-scope parents, the roots included when present.
-fn ancestors_within(
-    by_id: &BTreeMap<RoomOperationId, &SignedRoomScopedOperation>,
+/// Every operation of the Space scope `space_id` reachable from `roots`
+/// through same-scope parents, the roots included when stored: one durable
+/// point read each (ADR 0055 plan slice S46m), never the scope's history.
+fn past_of(
+    store: &Store,
+    space_id: RoomScopeId,
     roots: impl IntoIterator<Item = RoomOperationId>,
-) -> BTreeSet<RoomOperationId> {
-    let mut reached = BTreeSet::new();
+) -> Result<BTreeMap<RoomOperationId, SignedRoomScopedOperation>, ScopedRoomError> {
+    let mut past = BTreeMap::new();
     let mut walk: Vec<RoomOperationId> = roots.into_iter().collect();
     while let Some(operation_id) = walk.pop() {
-        if reached.contains(&operation_id) {
+        if past.contains_key(&operation_id) {
             continue;
         }
-        let Some(operation) = by_id.get(&operation_id) else {
+        let Some(operation) = store.room_scoped_durable_operation(space_id, operation_id)? else {
             continue;
         };
-        reached.insert(operation_id);
-        let body = &operation.unsigned.id_body;
-        walk.extend(body.previous_operation_id);
-        walk.extend(body.causal_parents.as_slice().iter().copied());
+        walk.extend(parents_of(&operation));
+        past.insert(operation_id, operation);
     }
-    reached
+    Ok(past)
+}
+
+/// Of `past`, what a peer holding `heads` of the Space scope `space_id`
+/// holds: every operation of it reachable from them through same-scope
+/// parents. Operations outside `past` on the way are read from the store,
+/// at most [`SCOPED_REMOVAL_NOTICE_PUSH`] of them; past that bound what they
+/// lead to counts as lacking, which at worst pushes some of it again.
+fn held_of(
+    store: &Store,
+    space_id: RoomScopeId,
+    past: &BTreeMap<RoomOperationId, SignedRoomScopedOperation>,
+    heads: Vec<RoomOperationId>,
+) -> Result<BTreeSet<RoomOperationId>, ScopedRoomError> {
+    let mut held = BTreeSet::new();
+    let mut outside = BTreeSet::new();
+    let mut walk = heads;
+    while let Some(operation_id) = walk.pop() {
+        let parents = match past.get(&operation_id) {
+            Some(operation) => {
+                if !held.insert(operation_id) {
+                    continue;
+                }
+                parents_of(operation)
+            }
+            None => {
+                if outside.len() >= SCOPED_REMOVAL_NOTICE_PUSH || !outside.insert(operation_id) {
+                    continue;
+                }
+                match store.room_scoped_durable_operation(space_id, operation_id)? {
+                    Some(operation) => parents_of(&operation),
+                    None => continue,
+                }
+            }
+        };
+        walk.extend(parents);
+    }
+    Ok(held)
+}
+
+/// An operation's same-scope parents: its previous operation and its causal
+/// parents.
+fn parents_of(operation: &SignedRoomScopedOperation) -> Vec<RoomOperationId> {
+    let body = &operation.unsigned.id_body;
+    let mut parents = body.causal_parents.as_slice().to_vec();
+    parents.extend(body.previous_operation_id);
+    parents
 }
 
 /// Whether `peer_account_id` joined `room_id` once and is no member of it
@@ -689,7 +711,7 @@ fn removed_from_space(
     room_id: RoomId,
     peer_account_id: AccountId,
 ) -> Result<bool, ScopedRoomError> {
-    let state = authoring::fetch_state(app, room_id, &[authoring::space_scope(room_id)])?;
+    let state = governance::state(app, room_id)?;
     Ok(!state.is_member(peer_account_id) && state.has_joined(peer_account_id))
 }
 
@@ -860,17 +882,6 @@ async fn finish_ticket_join(
     if operation.unsigned.id_body.author_account_id != peer_account_id {
         return Err(abort(send, ScopedJoinError::Unauthorized).await);
     }
-    // ADR 0055 plan slice S31b: only a join that founds a membership is
-    // admitted here. The reducer would still admit, without effect, one
-    // through an invite that predates a kick, ban or leave of the joiner (or
-    // a ban it follows no unban of) -- refused instead, before anything is
-    // stored, and so is one still missing evidence.
-    let space_state = authoring::fetch_state(app, room_id, &[authoring::space_scope(room_id)])?;
-    let verdict = hub_room::authorize_scoped_operation(&space_state, &operation);
-    if verdict != ScopedAuthorization::Admit {
-        return Err(abort(send, ScopedJoinError::Unauthorized).await);
-    }
-
     let use_cases = app.scoped_rooms();
     // ADR 0055 plan slice S26: this session's own authenticated peer is
     // exactly who this acceptance arrived from, so it is attributed to it --
@@ -885,7 +896,16 @@ async fn finish_ticket_join(
         Vec::new(),
         arrival,
     )?;
-    if !report.admitted.contains(&operation_id) {
+    // ADR 0055 plan slice S31b: only a join that founds a membership
+    // completes. `validate_join_request` refused an invite predating a
+    // denial of the joiner already; the room's governance may still admit an
+    // acceptance without effect -- its issuer lost the right to invite, say
+    // -- or hold one missing evidence pending: both are refused. It judges a
+    // record only as it inserts it, so such an acceptance is stored as
+    // evidence first (plan slice S46m).
+    let founded = report.admitted.contains(&operation_id)
+        && governance::state(app, room_id)?.is_effective(operation_id);
+    if !founded {
         return Err(abort(send, ScopedJoinError::Unauthorized).await);
     }
 
@@ -915,7 +935,11 @@ async fn finish_ticket_join(
 /// device's own locally admitted Space state -- never the wire ticket --
 /// and cross-checks every identity involved against `peer_account_id`,
 /// this session's own cryptographically authenticated peer. A peer under an
-/// effective ban is refused whatever it presents (ADR 0055 plan slice S31b).
+/// effective ban is refused whatever it presents (ADR 0055 plan slice S31b),
+/// and so is one whose invite predates a kick, ban or leave of it the
+/// invite's read had not seen (`GovernanceState::open_invites_to`): its
+/// acceptance would have no effect, so none is signed or stored, however
+/// often it retries (plan slice S46m).
 fn validate_join_request(
     app: &Arc<HubApp>,
     room_id: RoomId,
@@ -927,19 +951,14 @@ fn validate_join_request(
     if request.unsigned.requester_account_id != peer_account_id {
         return Err(ScopedJoinError::Unauthorized);
     }
-    let space_scope = authoring::space_scope(room_id);
-    let state = authoring::fetch_state(app, room_id, &[space_scope])?;
+    let state = governance::state(app, room_id)?;
     if state.is_banned(peer_account_id) {
         return Err(ScopedJoinError::Unauthorized);
     }
-    let Some(invite) = state.invite(invite_operation_id) else {
-        return Err(ScopedJoinError::Unauthorized);
-    };
-    if invite.target_account_id != peer_account_id
-        || invite.cancelled
-        || invite.accepted_by.is_some()
-        || now_ms >= invite.expires_at_ms
-    {
+    let open = state
+        .open_invites_to(peer_account_id, now_ms)
+        .any(|(operation_id, _)| operation_id == invite_operation_id);
+    if !open {
         return Err(ScopedJoinError::Unauthorized);
     }
     Ok(())

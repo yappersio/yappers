@@ -1,5 +1,5 @@
 use hub_core::{
-    bounded::BoundedBytes,
+    bounded::{BoundedBytes, BoundedVec},
     codec::{decode_canonical_body, encode_canonical_body},
     domains::{SignatureDomain, signature_preimage},
     ids::{AccountId, RoomChannelId, RoomOperationId},
@@ -10,6 +10,7 @@ use hub_core::{
         RoomChannelAccessMode, RoomChannelAccessRevokedAction, RoomScopedControlAction,
         decode_room_scoped_control_action,
     },
+    room_scoped_governance::{GovernanceHeader, GovernanceRecord},
     room_scoped_operation::{
         RoomScopedOperationUnsigned, SignedRoomScopedOperation, derive_room_scoped_operation_id,
     },
@@ -35,6 +36,20 @@ fn vector(name: &str) -> Vec<u8> {
 
 fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|byte| format!("{byte:02x}")).collect()
+}
+
+/// `action` as a GOVERNANCE operation's body (ADR 0055 plan slice S46m): a
+/// governance record whose header is empty, as in the shared vectors.
+fn governance_body(action: &RoomScopedControlAction) -> Vec<u8> {
+    encode_canonical_body(&GovernanceRecord {
+        header: GovernanceHeader {
+            writes: BoundedVec::new(vec![]).unwrap(),
+            reads: BoundedVec::new(vec![]).unwrap(),
+            authority: BoundedVec::new(vec![]).unwrap(),
+        },
+        action: action.clone(),
+    })
+    .unwrap()
 }
 
 struct FixedEntropy;
@@ -153,7 +168,7 @@ fn target_invite_decision_signatures_and_linked_request_bind_exact_context() {
                 _ => panic!("decision vector"),
             };
             changed.unsigned.id_body.operation_body =
-                BoundedBytes::new(encode_canonical_body(&action).unwrap()).unwrap();
+                BoundedBytes::new(governance_body(&action)).unwrap();
             changed.unsigned.operation_id =
                 derive_room_scoped_operation_id(&changed.unsigned.id_body).unwrap();
             decode_room_scoped_control_action(&changed).unwrap();
@@ -203,7 +218,7 @@ fn channel_access_signatures_bind_grantee_history_mode_grant_and_channel() {
             .unwrap();
             let mut changed = signed.clone();
             changed.unsigned.id_body.operation_body =
-                BoundedBytes::new(encode_canonical_body(&action).unwrap()).unwrap();
+                BoundedBytes::new(governance_body(&action)).unwrap();
             changed.unsigned.operation_id =
                 derive_room_scoped_operation_id(&changed.unsigned.id_body).unwrap();
             rejects(&changed);
@@ -306,13 +321,9 @@ fn target_invite_signatures_bind_actor_target_nonce_window_and_permission_proof(
             }
             _ => unreachable!(),
         }
-        changed.unsigned.id_body.operation_body = BoundedBytes::new(
-            encode_canonical_body(
-                &RoomScopedControlAction::target_invite_created(&invite).unwrap(),
-            )
-            .unwrap(),
-        )
-        .unwrap();
+        let action = RoomScopedControlAction::target_invite_created(&invite).unwrap();
+        changed.unsigned.id_body.operation_body =
+            BoundedBytes::new(governance_body(&action)).unwrap();
         changed.unsigned.operation_id =
             derive_room_scoped_operation_id(&changed.unsigned.id_body).unwrap();
         decode_room_scoped_control_action(&changed).unwrap();
@@ -404,13 +415,14 @@ fn scoped_control_signature_rejects_rebound_denial_subject_cutoffs_and_observed_
                 | DecodedRoomScopedControlAction::SpaceArchived(_)
                 | DecodedRoomScopedControlAction::MessagePinned(_)
                 | DecodedRoomScopedControlAction::MessageUnpinned(_)
-                | DecodedRoomScopedControlAction::DeviceRevoked(_) => {
+                | DecodedRoomScopedControlAction::DeviceRevoked(_)
+                | DecodedRoomScopedControlAction::OwnershipTransferred(_) => {
                     unreachable!("this regression selects only denial vectors")
                 }
             };
             let mut rebound = signed.clone();
             rebound.unsigned.id_body.operation_body =
-                BoundedBytes::new(encode_canonical_body(&changed).unwrap()).unwrap();
+                BoundedBytes::new(governance_body(&changed)).unwrap();
             rebound.unsigned.operation_id =
                 derive_room_scoped_operation_id(&rebound.unsigned.id_body).unwrap();
             decode_room_scoped_control_action(&rebound).unwrap();
@@ -472,7 +484,7 @@ fn role_and_admin_signatures_bind_their_mask_subject_and_reference() {
         };
         let mut rebound = signed.clone();
         rebound.unsigned.id_body.operation_body =
-            BoundedBytes::new(encode_canonical_body(&changed).unwrap()).unwrap();
+            BoundedBytes::new(governance_body(&changed)).unwrap();
         rebound.unsigned.operation_id =
             derive_room_scoped_operation_id(&rebound.unsigned.id_body).unwrap();
         decode_room_scoped_control_action(&rebound).unwrap();
@@ -486,20 +498,19 @@ fn role_and_admin_signatures_bind_their_mask_subject_and_reference() {
 
 /// Regenerates the `invite_accept.*` lines for the shared vectors file after
 /// `RoomTargetInviteAcceptanceAction` moved from a request digest to the
-/// complete inline signed join request. Every input below except the inline
-/// request itself is hard-coded from the retired `invite_accept.unsigned`
-/// and `invite_accept.payload` vectors (same actor, device, manifest,
-/// generation, causal parent, grant and `created_at_ms` as before) rather
-/// than read from those lines, since this generator must still work once
-/// they are overwritten with this test's own output.
+/// complete inline signed join request. Every input below except the
+/// invite's id and the inline request, both read from their own vectors, is
+/// hard-coded from the retired `invite_accept.unsigned` and
+/// `invite_accept.payload` vectors (same actor, device, manifest,
+/// generation, grant and `created_at_ms` as before) rather than read from
+/// those lines, since this generator must still work once they are
+/// overwritten with this test's own output. Since plan slice S46m the
+/// operation body is a governance record with the empty header.
 #[test]
 #[ignore = "vector generator: run with --ignored --exact --nocapture and paste its output over the invite_accept.* lines"]
 fn generate_invite_accept_vectors() {
-    let invite_operation_id = RoomOperationId::from_bytes([
-        0x15, 0xed, 0xef, 0xa6, 0xab, 0xa7, 0x45, 0x5f, 0x9f, 0xc7, 0x54, 0x47, 0x15, 0xe7, 0x2b,
-        0x8a, 0xfd, 0xe0, 0x01, 0xac, 0xb3, 0x14, 0x27, 0x44, 0x91, 0x76, 0x36, 0x2b, 0x71, 0x88,
-        0x50, 0x68,
-    ]);
+    let invite_operation_id =
+        RoomOperationId::from_bytes(vector("invite.operation_id").try_into().unwrap());
     let target_account_id = AccountId::from_bytes([8; 32]);
     let request: hub_core::room_target_join::SignedRoomTargetJoinRequest =
         decode_canonical_body(&vector("invite_request.signed")).unwrap();
@@ -512,8 +523,7 @@ fn generate_invite_accept_vectors() {
     };
     let action = RoomScopedControlAction::target_invite_accepted(&accepted).unwrap();
     let payload_hex = hex(&encode_canonical_body(&accepted).unwrap());
-    let wrapper_bytes = encode_canonical_body(&action).unwrap();
-    let wrapper_hex = hex(&wrapper_bytes);
+    let wrapper_hex = hex(&encode_canonical_body(&action).unwrap());
 
     let scope = hub_core::room_scope::RoomScopeIdBody {
         version: hub_core::wire::WireVersion::new(),
@@ -551,7 +561,7 @@ fn generate_invite_accept_vectors() {
         },
         created_at_ms: 1002,
         operation_kind: hub_core::room_operation::RoomOperationKind::GOVERNANCE,
-        operation_body: BoundedBytes::new(wrapper_bytes).unwrap(),
+        operation_body: BoundedBytes::new(governance_body(&action)).unwrap(),
     };
     let body_hex = hex(&encode_canonical_body(&id_body).unwrap());
     let operation_id = derive_room_scoped_operation_id(&id_body).unwrap();

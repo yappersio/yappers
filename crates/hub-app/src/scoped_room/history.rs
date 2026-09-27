@@ -3,7 +3,7 @@
 //! `SPACE_HISTORY_POLICY_SET`, and [`ScopedRoomUseCases::history_policy`]
 //! reads the policy in force. A join reads the policy in its own acceptance's
 //! causal past and a private channel grant carries its own
-//! (`hub_room::ScopedSpaceState::channel_history`); the keys that follow are
+//! (`hub_room::GovernanceState::channel_history`); the keys that follow are
 //! sealed by `super::epoch_rotation`'s callers, and what a member is shown
 //! of a channel is `super::projection`'s.
 
@@ -17,7 +17,7 @@ use hub_core::{
 };
 use hub_crypto::DeviceKeyBundle;
 
-use super::{ScopedRoomError, ScopedRoomUseCases, authoring, denial, require_admit};
+use super::{ScopedRoomError, ScopedRoomUseCases, authoring, governance};
 use crate::StateInvalidationScope;
 
 impl ScopedRoomUseCases {
@@ -47,7 +47,7 @@ impl ScopedRoomUseCases {
         let local_authority = self.local_account_authority(room_id)?;
         let account_id = local_authority.account_id();
         let space = authoring::space_scope(room_id);
-        let state = authoring::fetch_state(&self.app, room_id, &[space])?;
+        let state = governance::state(&self.app, room_id)?;
         authoring::require_space_member(&state, room_id, account_id)?;
 
         let action = RoomSpaceHistoryPolicySetAction {
@@ -55,8 +55,8 @@ impl ScopedRoomUseCases {
             history,
         };
         let control = RoomScopedControlAction::space_history_policy_set(&action)?;
-        let signed = denial::sign_next_governance(
-            self.app.store(),
+        let signed = governance::sign(
+            &self.app,
             device,
             space,
             &local_authority,
@@ -65,7 +65,6 @@ impl ScopedRoomUseCases {
             now_ms,
         )?;
         let operation_id = signed.unsigned.operation_id;
-        require_admit(&state, &signed)?;
 
         let mut authorities = BTreeMap::new();
         authorities.insert((room_id, account_id), local_authority);
@@ -82,7 +81,7 @@ impl ScopedRoomUseCases {
     }
 
     /// The history a member joining the Space now reads (ADR 0055 plan slice
-    /// S35; [`hub_room::ScopedSpaceState::history_policy`]). Requires the
+    /// S35; [`hub_room::GovernanceState::history_policy`]). Requires the
     /// local account to currently be a Space member, the standing
     /// [`Self::join_policy`] requires ([`ScopedRoomError::NotSpaceMember`]).
     pub fn history_policy(
@@ -90,8 +89,7 @@ impl ScopedRoomUseCases {
         room_id: RoomId,
     ) -> Result<RoomHistoryEntitlement, ScopedRoomError> {
         let local_account_id = self.local_account_id()?;
-        let space = authoring::space_scope(room_id);
-        let state = authoring::fetch_state(&self.app, room_id, &[space])?;
+        let state = governance::state(&self.app, room_id)?;
         if !state.is_member(local_account_id) {
             return Err(ScopedRoomError::NotSpaceMember {
                 room_id,

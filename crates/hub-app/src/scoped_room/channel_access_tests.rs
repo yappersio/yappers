@@ -32,14 +32,14 @@ use hub_core::{
 };
 use hub_crypto::{DeviceKeyBundle, VaultPassword};
 use hub_net::FilesystemBlobStore;
-use hub_room::{ScopedRejectReason, ScopedSpaceState};
+use hub_room::{GovernanceState, ScopedRejectReason};
 use hub_store::LocalIdentity;
 
 use crate::{HubApp, InitialVaultProtector, UnlockedLocalDevice};
 
 use super::{
     ScopedMessageContent, ScopedMessagePageRequest, ScopedOutgoingAttachment,
-    ScopedProjectionError, ScopedRoomError, authoring, sync,
+    ScopedProjectionError, ScopedRoomError, authoring, governance, sync,
 };
 
 const READ_WRITE: RoomChannelAccessMode = RoomChannelAccessMode::READ_WRITE;
@@ -137,7 +137,7 @@ fn import_channel(
 /// Imports into `to` the writer lane `author` writes under in `channel_id`,
 /// as `author`'s own store holds it.
 fn import_lane(author: &TestAccount, to: &TestAccount, room_id: RoomId, channel_id: RoomChannelId) {
-    let membership = channel_state(author, room_id, channel_id)
+    let membership = space_state(author, room_id)
         .channel_lane_basis(channel_id, author.account_id())
         .expect("the author reads the channel");
     let lane = authoring::writer_scope(room_id, channel_id, author.account_id(), membership);
@@ -209,25 +209,8 @@ fn space_with_members(owner: &TestAccount, members: &[&TestAccount], at_ms: u64)
     room_id
 }
 
-fn space_state(account: &TestAccount, room_id: RoomId) -> Arc<ScopedSpaceState> {
-    authoring::fetch_state(&account.app, room_id, &[authoring::space_scope(room_id)])
-        .expect("fold the Space scope")
-}
-
-fn channel_state(
-    account: &TestAccount,
-    room_id: RoomId,
-    channel_id: RoomChannelId,
-) -> Arc<ScopedSpaceState> {
-    authoring::fetch_state(
-        &account.app,
-        room_id,
-        &[
-            authoring::space_scope(room_id),
-            authoring::channel_scope(room_id, channel_id),
-        ],
-    )
-    .expect("fold the Space and channel scopes")
+fn space_state(account: &TestAccount, room_id: RoomId) -> Arc<GovernanceState> {
+    governance::state(&account.app, room_id).expect("read the Space's governance")
 }
 
 /// `subject`'s current membership incarnation as `owner` sees it, as a
@@ -349,11 +332,26 @@ fn current_epoch(
 }
 
 /// The accounts an admitted sealed key of `epoch_id` reached in `state`.
-fn sealed_accounts(state: &ScopedSpaceState, epoch_id: ChannelKeyEpochId) -> BTreeSet<AccountId> {
+fn sealed_accounts(state: &GovernanceState, epoch_id: ChannelKeyEpochId) -> BTreeSet<AccountId> {
     state
         .channel_epoch_key_grants(epoch_id)
         .map(|grant| grant.unsigned.aad.target_account_id)
         .collect()
+}
+
+/// Every loss `account` holds with no record in `channel_id` yet, as the
+/// loss records' own path decides it (`fetch_loss_state`).
+fn unrecorded_losses(
+    account: &TestAccount,
+    room_id: RoomId,
+    channel_id: RoomChannelId,
+) -> BTreeSet<(RoomOperationId, AccountId)> {
+    let (state, lanes) = account
+        .app
+        .scoped_rooms()
+        .fetch_loss_state(room_id, channel_id)
+        .expect("read the channel's loss state");
+    state.unrecorded_losses_among(channel_id, &lanes)
 }
 
 /// Whether `result` is a refusal with the reducer's own `reason`.
@@ -474,7 +472,7 @@ fn a_role_holder_reads_the_channel_once_the_role_grant_seals_it_the_key() {
             2_100,
         )
         .expect("grant the role the channel");
-    let owner_staff = channel_state(&owner, room_id, staff);
+    let owner_staff = space_state(&owner, room_id);
     assert_eq!(
         sealed_accounts(&owner_staff, epoch),
         BTreeSet::from([owner.account_id(), bob.account_id()]),
@@ -529,7 +527,7 @@ fn a_grant_to_everyone_gives_a_joiner_the_channel_without_a_member_grant() {
     owner_rooms
         .seal_open_channels(owner.device(), room_id, bob_account, 1_200)
         .expect("the issuer seals the open channels to the joiner");
-    let owner_general = channel_state(&owner, room_id, general);
+    let owner_general = space_state(&owner, room_id);
     let epoch = current_epoch(&owner, room_id, general);
     let sealed = sealed_accounts(&owner_general, epoch);
     assert!(sealed.contains(&bob_account));
@@ -597,7 +595,7 @@ fn revoking_a_member_grant_records_the_loss_and_rotates_the_key() {
         .membership(bob_account)
         .expect("bob is a member");
     let replaced = current_epoch(&owner, room_id, staff);
-    let bob_grant = channel_state(&owner, room_id, staff)
+    let bob_grant = space_state(&owner, room_id)
         .live_access_grants(staff)
         .into_iter()
         .find(|(_, (grantee, _))| *grantee == bob_grantee)
@@ -607,7 +605,7 @@ fn revoking_a_member_grant_records_the_loss_and_rotates_the_key() {
     let revocation = owner_rooms
         .revoke_channel_access(owner.device(), room_id, staff, bob_grant, 3_000)
         .expect("revoke bob's grant");
-    let owner_staff = channel_state(&owner, room_id, staff);
+    let owner_staff = space_state(&owner, room_id);
     assert_eq!(owner_staff.channel_access(bob_account, staff), None);
     let record = owner_staff
         .revocation_record(revocation, staff, bob_account)
@@ -623,7 +621,7 @@ fn revoking_a_member_grant_records_the_loss_and_rotates_the_key() {
         2,
         "bob's lane is cut after its OPENED and his message"
     );
-    assert!(owner_staff.unrecorded_losses(staff).is_empty());
+    assert!(unrecorded_losses(&owner, room_id, staff).is_empty());
     let rotated = current_epoch(&owner, room_id, staff);
     assert_ne!(rotated, replaced, "the revoke's batch rotates the key");
     assert_eq!(

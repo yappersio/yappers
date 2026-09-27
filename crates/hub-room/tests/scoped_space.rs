@@ -60,6 +60,7 @@ use hub_core::{
         RoomTargetInviteAction, RoomTargetInviteCancellationAction, SpaceMailboxRouteAction,
         default_room_target_invite_expiry, derive_room_scoped_room_id,
     },
+    room_scoped_governance::{GovernanceHeader, GovernanceRecord},
     room_scoped_operation::{
         RoomScopeProofReference, RoomScopedGrantKind, RoomScopedGrantReference,
         RoomScopedOperationAuthority, RoomScopedOperationIdBody, RoomScopedOperationUnsigned,
@@ -213,6 +214,20 @@ fn writer_authority(
     }
 }
 
+/// `control` as a GOVERNANCE operation's body (ADR 0055 plan slice S46m): a
+/// governance record with the empty header, which the fold never reads.
+fn governance_body(control: &RoomScopedControlAction) -> Vec<u8> {
+    encode_canonical_body(&GovernanceRecord {
+        header: GovernanceHeader {
+            writes: BoundedVec::new(vec![]).unwrap(),
+            reads: BoundedVec::new(vec![]).unwrap(),
+            authority: BoundedVec::new(vec![]).unwrap(),
+        },
+        action: control.clone(),
+    })
+    .unwrap()
+}
+
 fn build_operation(
     scope: RoomScopeIdBody,
     key: &DeviceKeyBundle,
@@ -299,7 +314,7 @@ fn genesis_operation_with_member_permissions(
         space_authority(room),
         1_000,
         RoomOperationKind::GOVERNANCE,
-        encode_canonical_body(&control).unwrap(),
+        governance_body(&control),
     );
     (operation, room)
 }
@@ -359,7 +374,7 @@ fn typed_channel_created_operation(
         space_authority(room),
         created_at_ms,
         RoomOperationKind::GOVERNANCE,
-        encode_canonical_body(&control).unwrap(),
+        governance_body(&control),
     );
     (operation, channel_id)
 }
@@ -442,7 +457,7 @@ fn invite_operation_by(
         space_authority(room),
         issued_at_ms,
         RoomOperationKind::GOVERNANCE,
-        encode_canonical_body(&control).unwrap(),
+        governance_body(&control),
     )
 }
 
@@ -473,7 +488,7 @@ fn cancellation_operation(
         space_authority(room),
         created_at_ms,
         RoomOperationKind::GOVERNANCE,
-        encode_canonical_body(&control).unwrap(),
+        governance_body(&control),
     )
 }
 
@@ -596,7 +611,7 @@ fn acceptance_operation_at(
         space_authority(room),
         accepted_at_ms,
         RoomOperationKind::GOVERNANCE,
-        encode_canonical_body(&control).unwrap(),
+        governance_body(&control),
     )
 }
 
@@ -630,7 +645,7 @@ fn grant_operation(
         channel_grant_authority(room, channel),
         created_at_ms,
         RoomOperationKind::GOVERNANCE,
-        encode_canonical_body(&control).unwrap(),
+        governance_body(&control),
     )
 }
 
@@ -686,7 +701,7 @@ fn channel_key_epoch_operation(
         channel_grant_authority(room, channel),
         created_at_ms,
         RoomOperationKind::GOVERNANCE,
-        encode_canonical_body(&control).unwrap(),
+        governance_body(&control),
     )
 }
 
@@ -728,7 +743,7 @@ fn category_created_operation(
         space_authority(room),
         created_at_ms,
         RoomOperationKind::GOVERNANCE,
-        encode_canonical_body(&control).unwrap(),
+        governance_body(&control),
     );
     (operation, category_id)
 }
@@ -764,7 +779,7 @@ fn category_updated_operation(
         space_authority(room),
         created_at_ms,
         RoomOperationKind::GOVERNANCE,
-        encode_canonical_body(&control).unwrap(),
+        governance_body(&control),
     )
 }
 
@@ -794,7 +809,7 @@ fn category_archived_operation(
         space_authority(room),
         created_at_ms,
         RoomOperationKind::GOVERNANCE,
-        encode_canonical_body(&control).unwrap(),
+        governance_body(&control),
     )
 }
 
@@ -828,7 +843,7 @@ fn channel_placement_set_operation(
         channel_grant_authority(room, channel),
         created_at_ms,
         RoomOperationKind::GOVERNANCE,
-        encode_canonical_body(&control).unwrap(),
+        governance_body(&control),
     )
 }
 
@@ -892,7 +907,7 @@ fn space_avatar_set_operation(
         space_authority(room),
         created_at_ms,
         RoomOperationKind::GOVERNANCE,
-        encode_canonical_body(&control).unwrap(),
+        governance_body(&control),
     )
 }
 
@@ -923,7 +938,7 @@ fn space_join_policy_set_operation(
         space_authority(room),
         created_at_ms,
         RoomOperationKind::GOVERNANCE,
-        encode_canonical_body(&control).unwrap(),
+        governance_body(&control),
     )
 }
 
@@ -1001,7 +1016,7 @@ fn channel_key_epoch_sealed_operation(
         channel_grant_authority(room, channel),
         created_at_ms,
         RoomOperationKind::GOVERNANCE,
-        encode_canonical_body(&control).unwrap(),
+        governance_body(&control),
     )
 }
 
@@ -1377,7 +1392,7 @@ fn denial_operation(
         space_authority(room),
         created_at_ms,
         RoomOperationKind::GOVERNANCE,
-        encode_canonical_body(&control).unwrap(),
+        governance_body(&control),
     )
 }
 
@@ -1414,7 +1429,7 @@ fn unban_operation(
         space_authority(room),
         created_at_ms,
         RoomOperationKind::GOVERNANCE,
-        encode_canonical_body(&control).unwrap(),
+        governance_body(&control),
     )
 }
 
@@ -1457,7 +1472,7 @@ fn revocation_record_operation(
         channel_grant_authority(room, channel),
         created_at_ms,
         RoomOperationKind::GOVERNANCE,
-        encode_canonical_body(&control).unwrap(),
+        governance_body(&control),
     )
 }
 
@@ -2576,7 +2591,7 @@ fn governance_depending_on_content_is_never_admitted() {
         space_authority(world.room),
         1_090,
         RoomOperationKind::GOVERNANCE,
-        encode_canonical_body(&control).unwrap(),
+        governance_body(&control),
     );
     let invite_id = invite.unsigned.operation_id;
 
@@ -3966,7 +3981,7 @@ fn space_avatar_set_rejects_non_space_scope() {
         channel_grant_authority(room, channel),
         1_020,
         RoomOperationKind::GOVERNANCE,
-        encode_canonical_body(&control).unwrap(),
+        governance_body(&control),
     );
     assert_eq!(
         authorize_scoped_operation(&state, &wrong_scope),
@@ -4637,7 +4652,7 @@ fn join_policy_set_rejects_non_space_scope() {
         channel_grant_authority(room, channel),
         1_020,
         RoomOperationKind::GOVERNANCE,
-        encode_canonical_body(&control).unwrap(),
+        governance_body(&control),
     );
     assert_eq!(
         authorize_scoped_operation(&state, &wrong_scope),
@@ -7046,7 +7061,9 @@ fn rejoined_member_writes_in_a_new_lane_while_its_old_lane_stays_cut() {
 }
 
 /// The Space owner can be neither kicked nor banned, and cannot leave (ADR
-/// 0055 owner decision 28), even by a member holding kick and ban.
+/// 0055 owner decision 28), even by a member holding kick and ban: since plan
+/// slice S38 such a denial, of the owner it had seen, is admitted without
+/// effect, since a later transfer may make its subject a plain member.
 #[test]
 fn owner_can_be_neither_kicked_nor_banned_nor_leave() {
     let bits = RoomPermissions::KICK.bits() | RoomPermissions::BAN.bits();
@@ -7102,7 +7119,7 @@ fn owner_can_be_neither_kicked_nor_banned_nor_leave() {
     for denial in [&kick, &ban, &leave] {
         assert_eq!(
             authorize_scoped_operation(&state, denial),
-            ScopedAuthorization::Reject(ScopedRejectReason::OwnerCannotBeDenied)
+            ScopedAuthorization::NoEffect(ScopedRejectReason::OwnerCannotBeDenied)
         );
     }
 
@@ -7117,7 +7134,7 @@ fn owner_can_be_neither_kicked_nor_banned_nor_leave() {
     );
     for denial_id in denial_ids {
         assert_eq!(
-            state.rejection_reason(denial_id),
+            state.ineffective_reason(denial_id),
             Some(&ScopedRejectReason::OwnerCannotBeDenied)
         );
     }
@@ -7306,7 +7323,10 @@ fn concurrent_cutoffs_intersect() {
 /// owner decision 28): MEMBER's invite, concurrent with MEMBER's kick, is
 /// admitted without effect, and so is the join through it and whatever the
 /// joiner builds on that join, however canonical order folds them. Had the
-/// kicker admitted the invite, all three would keep their effect.
+/// kicker admitted the invite but not the join, the invite would keep its
+/// effect while the join, used concurrently with the loss of its issuer's
+/// right to invite, would not (plan slice S39); had it admitted the join
+/// too, all three would keep their effect.
 #[test]
 fn a_kicked_members_invite_after_its_cutoff_has_no_effect_nor_a_join_through_it() {
     let space = build_small_space(member_permissions(RoomPermissions::INVITE.bits()));
@@ -7399,11 +7419,30 @@ fn a_kicked_members_invite_after_its_cutoff_has_no_effect_nor_a_join_through_it(
     assert!(state.is_member(THIRD));
 
     // Had the kicker admitted MEMBER's invite, the kick would cut MEMBER's
-    // Space chain after it.
+    // Space chain after it, and the join, which the kick had not seen and
+    // which was signed after it, would still have no effect.
     let seeing_kick = kick(2, vec![invite_id, third_accept_id]);
     let mut ops = space.operations();
-    ops.extend([invite, join, outsider_invite]);
+    ops.extend([invite.clone(), join.clone(), outsider_invite.clone()]);
     ops.push(seeing_kick);
+    let state = reduce_scoped_space(space.room, &ops).unwrap();
+    assert!(!state.is_member(MEMBER));
+    assert!(state.is_effective(invite_id));
+    assert!(!state.is_member(OUTSIDER));
+    assert_eq!(
+        state.ineffective_reason(join_id),
+        Some(&ScopedRejectReason::InviteIssuerLostRight)
+    );
+    assert_eq!(
+        state.ineffective_reason(outsider_invite_id),
+        Some(&ScopedRejectReason::IneffectiveReference)
+    );
+
+    // Had it admitted the join too, all three would keep their effect.
+    let later_kick = kick(2, vec![join_id, third_accept_id]);
+    let mut ops = space.operations();
+    ops.extend([invite, join, outsider_invite]);
+    ops.push(later_kick);
     let state = reduce_scoped_space(space.room, &ops).unwrap();
     assert!(!state.is_member(MEMBER));
     assert!(state.is_effective(invite_id));
@@ -8054,7 +8093,7 @@ fn space_control_operation(
         space_authority(room),
         created_at_ms,
         RoomOperationKind::GOVERNANCE,
-        encode_canonical_body(control).unwrap(),
+        governance_body(control),
     )
 }
 
@@ -9071,7 +9110,7 @@ fn placement_operation_by(
         channel_grant_authority(room, channel),
         created_at_ms,
         RoomOperationKind::GOVERNANCE,
-        encode_canonical_body(&control).unwrap(),
+        governance_body(&control),
     )
 }
 
@@ -9894,7 +9933,7 @@ fn channel_control_operation(
         channel_grant_authority(room, channel),
         created_at_ms,
         RoomOperationKind::GOVERNANCE,
-        encode_canonical_body(control).unwrap(),
+        governance_body(control),
     )
 }
 
@@ -11312,7 +11351,7 @@ fn a_channels_type_is_fixed_by_its_creation() {
         space_authority(space.room),
         1_060,
         RoomOperationKind::GOVERNANCE,
-        encode_canonical_body(&voice).unwrap(),
+        governance_body(&voice),
     );
     let state = reduce_scoped_space(space.room, &fixture.with(&[&later])).unwrap();
     assert_eq!(
@@ -11464,7 +11503,7 @@ fn a_mailbox_route_lives_in_the_space_scope_only() {
         channel_grant_authority(world.room, world.channel),
         1_100,
         RoomOperationKind::GOVERNANCE,
-        encode_canonical_body(&control).unwrap(),
+        governance_body(&control),
     );
     let in_channel_id = in_channel.unsigned.operation_id;
     let state = reduce_scoped_space(world.room, &world.with(&[&in_channel])).unwrap();

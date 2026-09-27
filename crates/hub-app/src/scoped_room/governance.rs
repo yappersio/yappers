@@ -1,0 +1,1192 @@
+//! Each room's governance through the subject model (ADR 0055 plan slice
+//! S46m, the S46 design's sections 3.1, 4.1 and 3.3).
+//!
+//! **One evaluator per room.** A room's [`GovernanceEvaluator`] lives in
+//! memory, loaded on first use from the room's stored governance records
+//! (`room_scoped_gov_records`, one pass). It holds the stored records and
+//! the records still waiting to be judged, never one it rejected: nothing
+//! unstored ever decides another record's verdict. Every governance read
+//! goes through the [`GovernanceState`] it builds, shared behind an `Arc`
+//! until the next change ([`state`]); nothing folds a scope.
+//!
+//! **Uncommitted changes.** A writer -- an admission or a use case, holding
+//! the room's lock ([`RoomOwner`]) -- changes the evaluator before its
+//! commit lands. Until then every other thread reads the state from before
+//! the writer's first change; the writer itself reads its own. A commit
+//! that lands ends that ([`landed`], [`committed`]); a writer that lets go
+//! of the room's lock first, on any error, drops the evaluator, so the next
+//! use reloads it from the store ([`RoomLock`]).
+//!
+//! **Admission (stage 2).** [`admit`] decodes each governance candidate's
+//! header off its body -- a body without one is refused -- and inserts every
+//! candidate whose named records this device holds or the batch carries;
+//! one naming a record neither holds waits on it, fetched by the WantOps
+//! chase, without entering the evaluator. What the evaluator admits, with
+//! effect or without, or holds, is stored; one it keeps waiting stays in
+//! the pending buffer. One it rejects is never stored, and leaves the
+//! evaluator at once: the evaluator removes no record, so it is loaded
+//! again from the store and the batch's other candidates inserted again. A
+//! record a waiting one released that is no candidate any more -- dropped
+//! from the pending buffer meanwhile -- is stored too, from the evaluator's
+//! own copy ([`AdmittedGovernance::released`]).
+//!
+//! **Authoring.** [`sign`] signs a record with the header the evaluator
+//! drafts (`hub_room::GovernanceEvaluator::draft_header`), inserts it, and
+//! refuses it unless it is effective -- what the fold's `require_admit`
+//! checked before. A refused record leaves the evaluator stale: its next
+//! use, by any thread, loads it again from the store, once, with the use
+//! case's records signed before it put back, still uncommitted. Records a
+//! later [`sign`] does not chain after were abandoned, and leave with the
+//! evaluator.
+//!
+//! **Store rows.** [`rows`] writes the governance records and positions
+//! rows of the records a commit stores, and the records rows of every stored
+//! record whose standing it changes, in the commit's own transaction: O(those
+//! records), never the scope. The other governance tables wait for a reader.
+
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    sync::{Arc, LockResult, Mutex, MutexGuard, PoisonError, TryLockError, TryLockResult},
+    thread::{self, ThreadId},
+};
+
+use hub_core::{
+    bounded::BoundedBytes,
+    channel_key_epoch::derive_channel_key_epoch_id,
+    codec::encode_canonical_body,
+    ids::{ChannelKeyEpochId, RoomChannelId, RoomId, RoomOperationId, RoomScopeId},
+    room_operation::RoomOperationKind,
+    room_scope::{RoomScopeIdBody, RoomScopeKind, derive_room_scope_id},
+    room_scoped_control::{
+        DecodedRoomScopedControlAction, RoomScopedControlAction, RoomScopedControlKind,
+        decode_room_scoped_control_action,
+    },
+    room_scoped_governance::GovernanceRecord,
+    room_scoped_operation::{
+        RoomScopedOperationIdBody, RoomScopedOperationUnsigned, SignedRoomScopedOperation,
+        derive_room_scoped_operation_id,
+    },
+    wire::WireVersion,
+};
+use hub_crypto::DeviceKeyBundle;
+use hub_room::{
+    AcceptedRoomAccountAuthority, FUTURE_DATED_MS, GovernanceDraft, GovernanceEvaluator,
+    GovernanceInput, GovernanceReference, GovernanceRefusal, GovernanceRejectReason,
+    GovernanceState, GovernanceVerdict, GovernanceWait, ScopedRejectReason, governance_chain_ref,
+};
+use hub_store::{
+    RoomScopedIndexDelta, RoomScopedIndexTable as Table, gov_positions_key, gov_records_key,
+};
+
+use super::{ScopedRoomError, authoring};
+use crate::HubApp;
+
+/// One room's evaluator, and what its readers and writers share.
+pub(super) struct RoomGovernance {
+    evaluator: GovernanceEvaluator,
+    /// The clock the evaluator judges future dates against, which only
+    /// ever moves forward.
+    now_ms: u64,
+    /// The room's governance revision: moves exactly when a record admitted
+    /// or authored here, or the clock, changes a verdict.
+    revision: u64,
+    /// The state readers share, with the revision it was built at: built
+    /// once per revision, never for content.
+    state: Option<(u64, Arc<GovernanceState>)>,
+    /// Test-only: how many states this app built, across reloads.
+    #[cfg(test)]
+    builds: Arc<std::sync::atomic::AtomicU64>,
+    /// The writer whose changes have not landed yet, if any.
+    uncommitted: Option<Uncommitted>,
+    /// The records this device authored and inserted but has not committed
+    /// yet, and every stored record whose standing their insertion changed.
+    authored: BTreeMap<RoomOperationId, GovernanceInput>,
+    authored_changed: BTreeSet<RoomOperationId>,
+    /// Whether the evaluator holds a record [`sign`] refused: its next use
+    /// loads it again ([`current`]).
+    stale: bool,
+}
+
+/// A writer's changes to a room's evaluator before its commit lands (see
+/// the module documentation).
+struct Uncommitted {
+    /// The thread holding the room's lock that made them.
+    writer: ThreadId,
+    /// The state before the first of them, which every other thread reads
+    /// meanwhile and the content index plans an authored batch's fallout
+    /// against.
+    before: Arc<GovernanceState>,
+}
+
+impl RoomGovernance {
+    /// The state at the current revision: the one built at it, else built
+    /// now, once (O(stored records)).
+    fn state(&mut self) -> Arc<GovernanceState> {
+        if let Some((revision, state)) = &self.state
+            && *revision == self.revision
+        {
+            return Arc::clone(state);
+        }
+        #[cfg(test)]
+        self.builds
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let state = Arc::new(self.evaluator.state());
+        self.state = Some((self.revision, Arc::clone(&state)));
+        state
+    }
+
+    /// The state this thread reads: the one from before a writer's
+    /// uncommitted changes unless this thread is that writer.
+    fn read(&mut self) -> Arc<GovernanceState> {
+        if let Some(uncommitted) = &self.uncommitted
+            && uncommitted.writer != thread::current().id()
+        {
+            return Arc::clone(&uncommitted.before);
+        }
+        self.state()
+    }
+
+    /// Opens this thread's uncommitted changes, unless open already: the
+    /// state now is what other threads read until they land.
+    fn begin(&mut self) {
+        if self.uncommitted.is_none() {
+            let before = self.state();
+            self.uncommitted = Some(Uncommitted {
+                writer: thread::current().id(),
+                before,
+            });
+        }
+    }
+
+    /// Whether a writer other than this thread left changes that never
+    /// landed: only one that did not hold the room's lock could.
+    fn foreign(&self) -> bool {
+        self.uncommitted
+            .as_ref()
+            .is_some_and(|uncommitted| uncommitted.writer != thread::current().id())
+    }
+
+    /// Records that the writer's changes landed.
+    fn land(&mut self) {
+        self.uncommitted = None;
+        self.authored.clear();
+        self.authored_changed.clear();
+    }
+
+    /// Records that verdicts changed: the next read builds a new state.
+    fn changed(&mut self) {
+        self.revision = self.revision.wrapping_add(1);
+    }
+
+    /// Moves the evaluator's clock to `now_ms` if that is later, returning
+    /// every record whose verdict that changed.
+    fn advance(&mut self, now_ms: u64) -> BTreeSet<RoomOperationId> {
+        if now_ms <= self.now_ms {
+            return BTreeSet::new();
+        }
+        self.now_ms = now_ms;
+        let changed = self.evaluator.set_now(now_ms);
+        if !changed.is_empty() {
+            self.changed();
+        }
+        changed
+    }
+}
+
+/// Every room's governance, each loaded on first use (see the module
+/// documentation). Held by `registry::ScopedRoomRuntime`.
+#[derive(Default)]
+pub(super) struct RoomGovernances {
+    rooms: Mutex<BTreeMap<RoomId, Arc<Mutex<Option<RoomGovernance>>>>>,
+    /// Test-only: how many states the rooms built ([`state_builds`]).
+    #[cfg(test)]
+    builds: Arc<std::sync::atomic::AtomicU64>,
+    /// Test-only: the clock admission judges future dates against, set
+    /// with [`set_admission_clock`]; unset, nothing a test signs waits.
+    #[cfg(test)]
+    clock: Mutex<Option<u64>>,
+}
+
+impl RoomGovernances {
+    fn slot(&self, room_id: RoomId) -> Arc<Mutex<Option<RoomGovernance>>> {
+        let mut rooms = self.rooms.lock().unwrap_or_else(PoisonError::into_inner);
+        Arc::clone(rooms.entry(room_id).or_default())
+    }
+}
+
+/// A room's lock, which every writer of the room -- an admission or a use
+/// case -- takes, paired with the room's governance: see [`RoomLock`].
+pub(super) struct RoomOwner {
+    lock: Arc<Mutex<()>>,
+    governance: Arc<Mutex<Option<RoomGovernance>>>,
+}
+
+/// `room_id`'s lock `lock` paired with its governance.
+pub(super) fn room_owner(app: &HubApp, room_id: RoomId, lock: Arc<Mutex<()>>) -> RoomOwner {
+    RoomOwner {
+        lock,
+        governance: app.scoped_room_runtime.governances().slot(room_id),
+    }
+}
+
+impl RoomOwner {
+    /// Takes the room's lock, as `Mutex::lock` does.
+    pub(super) fn lock(&self) -> LockResult<RoomLock<'_>> {
+        match self.lock.lock() {
+            Ok(guard) => Ok(self.held(guard)),
+            Err(poisoned) => Err(PoisonError::new(self.held(poisoned.into_inner()))),
+        }
+    }
+
+    /// Takes the room's lock if no one holds it, as `Mutex::try_lock` does.
+    pub(super) fn try_lock(&self) -> TryLockResult<RoomLock<'_>> {
+        match self.lock.try_lock() {
+            Ok(guard) => Ok(self.held(guard)),
+            Err(TryLockError::Poisoned(poisoned)) => Err(TryLockError::Poisoned(PoisonError::new(
+                self.held(poisoned.into_inner()),
+            ))),
+            Err(TryLockError::WouldBlock) => Err(TryLockError::WouldBlock),
+        }
+    }
+
+    fn held<'a>(&'a self, guard: MutexGuard<'a, ()>) -> RoomLock<'a> {
+        RoomLock {
+            governance: &self.governance,
+            _guard: guard,
+        }
+    }
+}
+
+/// A writer's hold on its room. Let go of with changes to the room's
+/// evaluator that never landed -- an error anywhere between an [`admit`] or
+/// a [`sign`] and its commit -- it drops the evaluator, so the next use
+/// reloads it from the store; the lock is released after.
+pub(super) struct RoomLock<'a> {
+    governance: &'a Mutex<Option<RoomGovernance>>,
+    _guard: MutexGuard<'a, ()>,
+}
+
+impl Drop for RoomLock<'_> {
+    fn drop(&mut self) {
+        let mut governance = self
+            .governance
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        if governance
+            .as_ref()
+            .is_some_and(|governance| governance.uncommitted.is_some())
+        {
+            *governance = None;
+        }
+    }
+}
+
+/// The time an admission judges future-dated records against (ADR 0055
+/// design section 3.1.6): this device's clock when it admits. An author's
+/// own records move the evaluator's clock to the time they are signed at,
+/// at most [`FUTURE_DATED_MS`] past this one ([`sign`]); the clock never
+/// moves back.
+#[cfg(not(test))]
+fn admission_now_ms(_app: &HubApp) -> Result<u64, ScopedRoomError> {
+    let elapsed = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_err(|_| ScopedRoomError::ClockUnavailable)?;
+    u64::try_from(elapsed.as_millis()).map_err(|_| ScopedRoomError::ClockUnavailable)
+}
+
+/// Test-only: the clock a test set ([`set_admission_clock`]), else the end
+/// of time, so a test's fixtures, whatever times they carry, never wait.
+#[cfg(test)]
+fn admission_now_ms(app: &HubApp) -> Result<u64, ScopedRoomError> {
+    let clock = app
+        .scoped_room_runtime
+        .governances()
+        .clock
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner);
+    Ok(clock.unwrap_or(u64::MAX))
+}
+
+/// Test-only: sets the clock this app's admissions judge future-dated
+/// records against, for rooms loaded from now on.
+#[cfg(test)]
+pub(super) fn set_admission_clock(app: &HubApp, now_ms: u64) {
+    let mut clock = app
+        .scoped_room_runtime
+        .governances()
+        .clock
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner);
+    *clock = Some(now_ms);
+}
+
+/// Test-only: how many governance states this app built so far, every room
+/// and reload counted: what the cost guards bound.
+#[cfg(test)]
+pub(super) fn state_builds(app: &HubApp) -> u64 {
+    app.scoped_room_runtime
+        .governances()
+        .builds
+        .load(std::sync::atomic::Ordering::Relaxed)
+}
+
+/// Test-only: the heads of `subject` in `scope` among the records the
+/// room's evaluator holds, ascending by id.
+#[cfg(test)]
+pub(super) fn subject_heads(
+    app: &HubApp,
+    scope: RoomScopeIdBody,
+    subject: &hub_core::room_scoped_governance::SubjectKey,
+) -> Result<Vec<RoomOperationId>, ScopedRoomError> {
+    with(app, scope.room_id, |governance| {
+        Ok(governance.evaluator.subject_heads(subject, &scope).heads)
+    })
+}
+
+/// A record's frontier on one chain: the chain, its highest sequence there
+/// and its maximal records.
+#[cfg(test)]
+pub(super) type FrontierRow = (
+    RoomOperationId,
+    hub_core::ids::ChainRef,
+    u64,
+    Vec<RoomOperationId>,
+);
+
+/// Test-only: the frontier of `loss` by chain, or of every stored record
+/// when `None`, off the room's evaluator.
+#[cfg(test)]
+pub(super) fn frontiers(
+    app: &HubApp,
+    room_id: RoomId,
+    loss: Option<RoomOperationId>,
+) -> Result<Vec<FrontierRow>, ScopedRoomError> {
+    with(app, room_id, |governance| {
+        let evaluator = &governance.evaluator;
+        let records: Vec<RoomOperationId> = match loss {
+            Some(loss) => vec![loss],
+            None => evaluator
+                .verdicts()
+                .filter(|(_, verdict)| storable(verdict))
+                .map(|(operation_id, _)| operation_id)
+                .collect(),
+        };
+        Ok(records
+            .into_iter()
+            .flat_map(|record| {
+                evaluator
+                    .frontier_rows(record)
+                    .into_iter()
+                    .map(move |(chain, highest, maxima)| (record, chain, highest, maxima))
+            })
+            .collect())
+    })
+}
+
+/// `room_id`'s evaluator rebuilt from its stored governance records in one
+/// insert. A stored record that no longer reads is left out, logged.
+fn load(app: &HubApp, room_id: RoomId) -> Result<RoomGovernance, ScopedRoomError> {
+    let store = app.store();
+    let rows = store.room_scoped_index_range(
+        Table::GovRecords,
+        &gov_records_key(room_id, RoomOperationId::from_bytes([0; 32])),
+        &gov_records_key(room_id, RoomOperationId::from_bytes([u8::MAX; 32])),
+        usize::MAX,
+    )?;
+    let mut inputs = Vec::with_capacity(rows.len());
+    for (key, value) in rows {
+        let (Some(operation_id), Some(scope_id)) = (id_at(&key, 32), id_at(&value, 0)) else {
+            tracing::warn!(
+                room = ?room_id,
+                "scoped governance: a stored record's row is malformed"
+            );
+            continue;
+        };
+        let operation_id = RoomOperationId::from_bytes(operation_id);
+        let scope_id = RoomScopeId::from_bytes(scope_id);
+        let Some(operation) = store.room_scoped_durable_operation(scope_id, operation_id)? else {
+            tracing::warn!(
+                room = ?room_id,
+                operation = ?operation_id,
+                "scoped governance: a stored record's operation is missing"
+            );
+            continue;
+        };
+        match GovernanceInput::from_operation(Arc::new(operation)) {
+            Ok(input) => inputs.push(input),
+            Err(refusal) => tracing::warn!(
+                room = ?room_id,
+                operation = ?operation_id,
+                ?refusal,
+                "scoped governance: a stored record's header does not decode"
+            ),
+        }
+    }
+    let now_ms = admission_now_ms(app)?;
+    let mut evaluator = GovernanceEvaluator::new(room_id, now_ms);
+    evaluator.insert(inputs);
+    Ok(RoomGovernance {
+        evaluator,
+        now_ms,
+        revision: 0,
+        state: None,
+        #[cfg(test)]
+        builds: Arc::clone(&app.scoped_room_runtime.governances().builds),
+        uncommitted: None,
+        authored: BTreeMap::new(),
+        authored_changed: BTreeSet::new(),
+        stale: false,
+    })
+}
+
+/// `previous`'s room loaded again from the store, keeping its clock and its
+/// uncommitted changes' earlier state, with the records it authored and has
+/// not committed put back: the evaluator removes no record, so this is how
+/// one leaves it. Loaded afresh, without them, should they not all stand
+/// again.
+fn reloaded(
+    app: &HubApp,
+    room_id: RoomId,
+    previous: RoomGovernance,
+) -> Result<RoomGovernance, ScopedRoomError> {
+    let mut governance = load(app, room_id)?;
+    governance.advance(previous.now_ms);
+    if !previous.authored.is_empty() {
+        let kept: Vec<GovernanceInput> = previous.authored.values().cloned().collect();
+        governance.authored_changed = governance.evaluator.insert(kept).changed;
+        governance.changed();
+        let stands = previous.authored.keys().all(|operation_id| {
+            governance.evaluator.verdict(*operation_id) == Some(&GovernanceVerdict::Effective)
+        });
+        if !stands {
+            return load(app, room_id);
+        }
+        governance.authored = previous.authored;
+    }
+    governance.uncommitted = previous.uncommitted;
+    Ok(governance)
+}
+
+/// The evaluator in `slot`, `room_id`'s: loaded when it is not in memory,
+/// and loaded again when a refusal left it stale.
+fn current<'slot>(
+    app: &HubApp,
+    room_id: RoomId,
+    slot: &'slot mut Option<RoomGovernance>,
+) -> Result<&'slot mut RoomGovernance, ScopedRoomError> {
+    match slot.as_ref().map(|governance| governance.stale) {
+        None => *slot = Some(load(app, room_id)?),
+        Some(true) => {
+            if let Some(previous) = slot.take() {
+                *slot = Some(reloaded(app, room_id, previous)?);
+            }
+        }
+        Some(false) => {}
+    }
+    slot.as_mut()
+        .ok_or(ScopedRoomError::SpaceNotFound { room_id })
+}
+
+/// The 32 bytes of `bytes` at `at`, if it holds them.
+fn id_at(bytes: &[u8], at: usize) -> Option<[u8; 32]> {
+    bytes.get(at..at + 32)?.try_into().ok()
+}
+
+/// Runs `f` on `room_id`'s evaluator, loading it first when it is not in
+/// memory. An error drops it, so the next use reloads it from the store.
+fn with<T>(
+    app: &HubApp,
+    room_id: RoomId,
+    f: impl FnOnce(&mut RoomGovernance) -> Result<T, ScopedRoomError>,
+) -> Result<T, ScopedRoomError> {
+    let slot = app.scoped_room_runtime.governances().slot(room_id);
+    let mut guard = slot.lock().unwrap_or_else(PoisonError::into_inner);
+    let result = current(app, room_id, &mut guard).and_then(f);
+    if result.is_err() {
+        *guard = None;
+    }
+    result
+}
+
+/// Test-only: drops `room_id`'s evaluator, so the next use reloads it from
+/// the store.
+#[cfg(test)]
+pub(super) fn reload(app: &HubApp, room_id: RoomId) {
+    let slot = app.scoped_room_runtime.governances().slot(room_id);
+    *slot.lock().unwrap_or_else(PoisonError::into_inner) = None;
+}
+
+/// `room_id`'s governance as every read sees it now (see the module
+/// documentation): built once per change, shared.
+pub(super) fn state(
+    app: &HubApp,
+    room_id: RoomId,
+) -> Result<Arc<GovernanceState>, ScopedRoomError> {
+    with(app, room_id, |governance| Ok(governance.read()))
+}
+
+/// `room_id`'s governance before the records this device signed through
+/// [`sign`] and has not committed yet: [`state`] while there are none.
+pub(super) fn state_before_authored(
+    app: &HubApp,
+    room_id: RoomId,
+) -> Result<Arc<GovernanceState>, ScopedRoomError> {
+    with(app, room_id, |governance| {
+        Ok(match &governance.uncommitted {
+            Some(uncommitted) => Arc::clone(&uncommitted.before),
+            None => governance.state(),
+        })
+    })
+}
+
+/// What refuses a record this device authored: the reason the evaluator
+/// gives it, as the fold's `require_admit` reported one.
+fn authored_refusal(verdict: Option<&GovernanceVerdict>) -> ScopedRoomError {
+    match verdict {
+        Some(GovernanceVerdict::NoEffect(reason))
+        | Some(GovernanceVerdict::Reject(GovernanceRejectReason::Rule(reason))) => {
+            ScopedRoomError::Rejected(*reason)
+        }
+        Some(GovernanceVerdict::Pending(GovernanceWait::Missing(missing))) => {
+            ScopedRoomError::Pending {
+                missing: missing.len(),
+            }
+        }
+        Some(GovernanceVerdict::Held | GovernanceVerdict::Pending(_)) | None => {
+            ScopedRoomError::Pending { missing: 0 }
+        }
+        Some(GovernanceVerdict::Reject(_) | GovernanceVerdict::Effective) => {
+            ScopedRoomError::Rejected(ScopedRejectReason::InvalidPayload)
+        }
+    }
+}
+
+/// Signs `control`, a governance action, as `author`'s `device`'s next
+/// record in `scope` after `batch` -- the uncommitted records of the same
+/// batch authored before it, in dependency order
+/// ([`authoring::next_step_after`]) -- with the header the room's evaluator
+/// drafts, and inserts it there (see the module documentation). Refused,
+/// with the reason the fold's `require_admit` gave, unless the evaluator
+/// finds it effective. A channel's genesis carries no channel proof; every
+/// other channel record does.
+pub(super) fn sign(
+    app: &HubApp,
+    device: &DeviceKeyBundle,
+    scope: RoomScopeIdBody,
+    author: &AcceptedRoomAccountAuthority,
+    control: &RoomScopedControlAction,
+    batch: &[SignedRoomScopedOperation],
+    now_ms: u64,
+) -> Result<SignedRoomScopedOperation, ScopedRoomError> {
+    let room_id = scope.room_id;
+    let account_id = author.account_id();
+    let (author_seq, previous, causal_parents) =
+        authoring::next_step_after(app.store(), scope, account_id, device, batch)?;
+    let envelope = match scope.channel_id {
+        Some(channel_id) if control.kind != RoomScopedControlKind::CHANNEL_CREATED => {
+            authoring::channel_grant_authority(room_id, channel_id)?
+        }
+        _ => authoring::space_authority(room_id)?,
+    };
+    let action = control.decode()?;
+    let real_ms = admission_now_ms(app)?;
+    let chained: BTreeSet<RoomOperationId> = batch
+        .iter()
+        .map(|operation| operation.unsigned.operation_id)
+        .collect();
+    let slot = app.scoped_room_runtime.governances().slot(room_id);
+    let mut guard = slot.lock().unwrap_or_else(PoisonError::into_inner);
+    // Uncommitted records this record does not chain after were abandoned,
+    // as another thread's are: only a writer not holding the room's lock
+    // leaves any, and they leave with the evaluator.
+    let abandoned = guard.as_ref().is_some_and(|governance| {
+        governance.foreign()
+            || !governance
+                .authored
+                .keys()
+                .all(|operation_id| chained.contains(operation_id))
+    });
+    if abandoned {
+        *guard = None;
+    }
+    let governance = current(app, room_id, &mut guard)?;
+    governance.begin();
+    // The author's own record is not future-dated to itself, but its clock
+    // never moves the evaluator's past what admission would allow.
+    governance.advance(real_ms.max(now_ms.min(real_ms.saturating_add(FUTURE_DATED_MS))));
+    let draft = GovernanceDraft {
+        scope,
+        author_account_id: account_id,
+        author_device_id: device.device_id(),
+        author_device_generation: device.generation(),
+        author_seq,
+        action: &action,
+    };
+    let header = governance.evaluator.draft_header(&draft)?;
+    let record = GovernanceRecord {
+        header,
+        action: control.clone(),
+    };
+    let id_body = RoomScopedOperationIdBody {
+        version: WireVersion::new(),
+        scope,
+        author_account_id: account_id,
+        author_device_id: device.device_id(),
+        author_device_generation: device.generation(),
+        author_manifest_id: author.current_manifest().manifest_id,
+        author_seq,
+        previous_operation_id: previous,
+        causal_parents,
+        authority: envelope,
+        created_at_ms: now_ms,
+        operation_kind: RoomOperationKind::GOVERNANCE,
+        operation_body: BoundedBytes::new(encode_canonical_body(&record)?)?,
+    };
+    let operation_id = derive_room_scoped_operation_id(&id_body)?;
+    let signed = device.sign_room_scoped_operation(RoomScopedOperationUnsigned {
+        version: WireVersion::new(),
+        operation_id,
+        id_body,
+    })?;
+    let input = GovernanceInput::from_operation(Arc::new(signed.clone()))
+        .map_err(|_| ScopedRoomError::Rejected(ScopedRejectReason::InvalidPayload))?;
+    let report = governance.evaluator.insert(vec![input.clone()]);
+    governance.changed();
+    let verdict = governance.evaluator.verdict(operation_id);
+    if !report.refused.is_empty() || verdict != Some(&GovernanceVerdict::Effective) {
+        let refusal = authored_refusal(verdict);
+        governance.stale = true;
+        return Err(refusal);
+    }
+    governance.authored.insert(operation_id, input);
+    governance.authored_changed.extend(report.changed);
+    Ok(signed)
+}
+
+/// What the governance of a batch this device authored needs at its
+/// commit: the epochs whose standing it moved, whose content the content
+/// index judges again, and the governance tables' rows.
+pub(super) struct AuthoredGovernance {
+    pub(super) changed_epochs: BTreeSet<(RoomChannelId, ChannelKeyEpochId)>,
+    pub(super) rows: RoomScopedIndexDelta,
+}
+
+/// The governance of `operations`, a batch of records this device signed
+/// through [`sign`], at its commit to `revision`, in the order the commit
+/// stores them ([`stored_order`]): `None` when the batch holds no
+/// governance record. A governance record [`sign`] did not insert is
+/// refused as waiting.
+pub(super) fn authored(
+    app: &HubApp,
+    room_id: RoomId,
+    operations: &[SignedRoomScopedOperation],
+    revision: u64,
+) -> Result<Option<AuthoredGovernance>, ScopedRoomError> {
+    let records: Vec<SignedRoomScopedOperation> = operations
+        .iter()
+        .filter(|operation| {
+            operation.unsigned.id_body.operation_kind == RoomOperationKind::GOVERNANCE
+        })
+        .cloned()
+        .collect();
+    if records.is_empty() {
+        return Ok(None);
+    }
+    let stored = stored_order(&records);
+    with(app, room_id, |governance| {
+        let unsigned = stored
+            .iter()
+            .any(|operation_id| !governance.authored.contains_key(operation_id));
+        if unsigned {
+            return Err(ScopedRoomError::Pending { missing: 0 });
+        }
+        let changed = governance.authored_changed.clone();
+        let changed_epochs = epochs_of(&governance.evaluator, stored.iter().chain(&changed));
+        let rows = table_rows(governance, room_id, &stored, &changed, revision)?;
+        Ok(Some(AuthoredGovernance {
+            changed_epochs,
+            rows,
+        }))
+    })
+}
+
+/// Records that the authored `operations` were committed: they leave the
+/// uncommitted set, and once none is left the changes have landed.
+pub(super) fn committed(app: &HubApp, room_id: RoomId, operations: &[SignedRoomScopedOperation]) {
+    let slot = app.scoped_room_runtime.governances().slot(room_id);
+    let mut guard = slot.lock().unwrap_or_else(PoisonError::into_inner);
+    let Some(governance) = guard.as_mut() else {
+        return;
+    };
+    for operation in operations {
+        governance.authored.remove(&operation.unsigned.operation_id);
+    }
+    if governance.authored.is_empty() {
+        governance.land();
+    }
+}
+
+/// Records that the commit of an admission that went through [`admit`]
+/// landed, or that it had nothing to commit.
+pub(super) fn landed(app: &HubApp, room_id: RoomId) {
+    let slot = app.scoped_room_runtime.governances().slot(room_id);
+    let mut guard = slot.lock().unwrap_or_else(PoisonError::into_inner);
+    if let Some(governance) = guard.as_mut() {
+        governance.land();
+    }
+}
+
+/// How admission's stage 2 judged one governance candidate.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) enum GovernanceOutcome {
+    /// Admitted, with effect or without, or held: stored.
+    Store,
+    /// Waiting on the named records, with the scope each is asked in; an
+    /// empty list waits on time or on records the pending buffer holds.
+    Pending(Vec<(RoomScopeIdBody, RoomOperationId)>),
+    /// Never stored: its header does not decode, or the evaluator rejects
+    /// it.
+    Reject(GovernanceRejection),
+    /// Past the store bound of its removed author's chain (erratum E6):
+    /// never stored, pulled again once the bound moves.
+    Refused,
+}
+
+/// Why admission's stage 2 rejected a governance candidate.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum GovernanceRejection {
+    /// Its body carries no header that decodes, or one naming no authority
+    /// where its kind needs one.
+    InvalidHeader,
+    /// The evaluator's own reason.
+    Evaluator(GovernanceRejectReason),
+}
+
+/// What admission's stage 2 did (see the module documentation).
+pub(super) struct AdmittedGovernance {
+    /// Each candidate's outcome, in the order they were handed in.
+    pub(super) outcomes: Vec<(SignedRoomScopedOperation, GovernanceOutcome)>,
+    /// Records no candidate carried that this admission made storable:
+    /// ones an earlier admission left waiting in the evaluator after the
+    /// pending buffer dropped them.
+    pub(super) released: Vec<SignedRoomScopedOperation>,
+    /// Every stored record whose standing the batch changed.
+    pub(super) changed: BTreeSet<RoomOperationId>,
+    /// The epochs whose announcement's standing the batch changed.
+    pub(super) changed_epochs: BTreeSet<(RoomChannelId, ChannelKeyEpochId)>,
+}
+
+/// Of `records`, the channel key epochs one of them announces, by channel:
+/// the epochs whose standing moved when their standing did.
+fn epochs_of<'a>(
+    evaluator: &GovernanceEvaluator,
+    records: impl Iterator<Item = &'a RoomOperationId>,
+) -> BTreeSet<(RoomChannelId, ChannelKeyEpochId)> {
+    let mut epochs = BTreeSet::new();
+    for operation_id in records {
+        let Some(input) = evaluator.stored(*operation_id) else {
+            continue;
+        };
+        let Some(channel) = input.operation.unsigned.id_body.scope.channel_id else {
+            continue;
+        };
+        if let Ok(DecodedRoomScopedControlAction::ChannelKeyEpoch(announcement)) =
+            decode_room_scoped_control_action(&input.operation)
+            && let Ok(epoch_id) = derive_channel_key_epoch_id(&announcement.epoch)
+        {
+            epochs.insert((channel, epoch_id));
+        }
+    }
+    epochs
+}
+
+/// Whether a verdict means the record is stored.
+fn storable(verdict: &GovernanceVerdict) -> bool {
+    verdict.is_admitted() || *verdict == GovernanceVerdict::Held
+}
+
+/// Whether the store holds `operation_id`, a record the evaluator holds.
+fn durable(app: &HubApp, evaluator: &GovernanceEvaluator, operation_id: RoomOperationId) -> bool {
+    evaluator.stored(operation_id).is_some_and(|input| {
+        derive_room_scope_id(&input.operation.unsigned.id_body.scope).is_ok_and(|scope_id| {
+            app.store()
+                .room_scoped_durable_operation(scope_id, operation_id)
+                .is_ok_and(|stored| stored.is_some())
+        })
+    })
+}
+
+/// Of `inputs`, the candidates the evaluator does not hold that name a
+/// record neither it nor the batch holds, each with what it waits on and
+/// the scope each is asked in; one naming such a waiting candidate waits
+/// with it.
+fn lacking(
+    evaluator: &GovernanceEvaluator,
+    inputs: &BTreeMap<RoomOperationId, GovernanceInput>,
+) -> BTreeMap<RoomOperationId, Vec<(RoomScopeIdBody, RoomOperationId)>> {
+    let mut missing: BTreeMap<RoomOperationId, Vec<(RoomScopeIdBody, RoomOperationId)>> =
+        BTreeMap::new();
+    loop {
+        let known = |id: RoomOperationId| {
+            evaluator.verdict(id).is_some()
+                || (inputs.contains_key(&id) && !missing.contains_key(&id))
+        };
+        let mut newly = Vec::new();
+        for (operation_id, input) in inputs {
+            if missing.contains_key(operation_id) || evaluator.verdict(*operation_id).is_some() {
+                continue;
+            }
+            let lacking: Vec<(RoomScopeIdBody, RoomOperationId)> = input
+                .references()
+                .into_iter()
+                .filter(|(id, _)| !known(*id))
+                .map(|(id, reference)| (asked_scope(input, reference), id))
+                .collect();
+            if !lacking.is_empty() {
+                newly.push((*operation_id, lacking));
+            }
+        }
+        if newly.is_empty() {
+            return missing;
+        }
+        missing.extend(newly);
+    }
+}
+
+/// Admission's stage 2 for `candidates`, the governance candidates whose
+/// signatures verified (see the module documentation). The caller holds the
+/// room's lock and ends the changes with [`landed`] once its commit lands.
+pub(super) fn admit(
+    app: &HubApp,
+    room_id: RoomId,
+    candidates: Vec<SignedRoomScopedOperation>,
+) -> Result<AdmittedGovernance, ScopedRoomError> {
+    let slot = app.scoped_room_runtime.governances().slot(room_id);
+    let mut guard = slot.lock().unwrap_or_else(PoisonError::into_inner);
+    if guard
+        .as_ref()
+        .is_some_and(|governance| governance.uncommitted.is_some())
+    {
+        *guard = None;
+    }
+    let governance = current(app, room_id, &mut guard)?;
+    governance.begin();
+    let mut changed = governance.advance(admission_now_ms(app)?);
+    let mut outcomes: Vec<(SignedRoomScopedOperation, Option<GovernanceOutcome>)> = Vec::new();
+    let mut inputs: BTreeMap<RoomOperationId, GovernanceInput> = BTreeMap::new();
+    for operation in candidates {
+        let operation_id = operation.unsigned.operation_id;
+        match GovernanceInput::from_operation(Arc::new(operation.clone())) {
+            Ok(input) => {
+                inputs.insert(operation_id, input);
+                outcomes.push((operation, None));
+            }
+            Err(_) => outcomes.push((
+                operation,
+                Some(GovernanceOutcome::Reject(
+                    GovernanceRejection::InvalidHeader,
+                )),
+            )),
+        }
+    }
+    // Every candidate the evaluator does not hold yet goes in, in one
+    // insert, save those waiting on a record neither it nor the batch holds.
+    // One the evaluator rejects leaves it again: it is loaded again from the
+    // store and every other candidate inserted again, until none is
+    // rejected -- as is any record it does not store that the insert made
+    // rejected.
+    let mut rejected: BTreeMap<RoomOperationId, GovernanceRejectReason> = BTreeMap::new();
+    let (mut missing, report) = loop {
+        let Some(governance) = guard.as_mut() else {
+            return Err(ScopedRoomError::SpaceNotFound { room_id });
+        };
+        let missing = lacking(&governance.evaluator, &inputs);
+        let ready: Vec<GovernanceInput> = inputs
+            .iter()
+            .filter(|(operation_id, _)| {
+                !missing.contains_key(*operation_id)
+                    && governance.evaluator.verdict(**operation_id).is_none()
+            })
+            .map(|(_, input)| input.clone())
+            .collect();
+        let report = governance.evaluator.insert(ready);
+        let evicted: Vec<(RoomOperationId, GovernanceRejectReason)> = report
+            .changed
+            .iter()
+            .filter_map(
+                |operation_id| match governance.evaluator.verdict(*operation_id) {
+                    Some(GovernanceVerdict::Reject(reason)) => Some((*operation_id, *reason)),
+                    _ => None,
+                },
+            )
+            .filter(|(operation_id, _)| {
+                inputs.contains_key(operation_id)
+                    || !durable(app, &governance.evaluator, *operation_id)
+            })
+            .collect();
+        if evicted.is_empty() {
+            if !report.changed.is_empty() {
+                governance.changed();
+            }
+            break (missing, report);
+        }
+        // A candidate naming another evicted record is judged again without
+        // it. A reload keeps no record that is neither stored nor a
+        // candidate, and references are acyclic, so the rounds end.
+        let evicted_ids: BTreeSet<RoomOperationId> = evicted
+            .iter()
+            .map(|(operation_id, _)| *operation_id)
+            .collect();
+        for (operation_id, reason) in evicted {
+            let names_evicted = inputs.get(&operation_id).is_some_and(|input| {
+                input
+                    .references()
+                    .iter()
+                    .any(|(named, _)| evicted_ids.contains(named))
+            });
+            if !names_evicted && inputs.remove(&operation_id).is_some() {
+                rejected.insert(operation_id, reason);
+            }
+        }
+        // Nothing stored changes standing when the room loads again: only
+        // records waiting on the clock move with it, and none is stored.
+        let Some(previous) = guard.take() else {
+            return Err(ScopedRoomError::SpaceNotFound { room_id });
+        };
+        *guard = Some(reloaded(app, room_id, previous)?);
+        changed.clear();
+    };
+    let Some(governance) = guard.as_mut() else {
+        return Err(ScopedRoomError::SpaceNotFound { room_id });
+    };
+    changed.extend(report.changed.iter().copied());
+    let refused: BTreeMap<RoomOperationId, GovernanceRefusal> =
+        report.refused.iter().copied().collect();
+    let candidate_ids: BTreeSet<RoomOperationId> = outcomes
+        .iter()
+        .map(|(operation, _)| operation.unsigned.operation_id)
+        .collect();
+    let mut resolved = Vec::with_capacity(outcomes.len());
+    for (operation, outcome) in outcomes {
+        let operation_id = operation.unsigned.operation_id;
+        let outcome = match (outcome, rejected.get(&operation_id)) {
+            (Some(outcome), _) => outcome,
+            (None, Some(reason)) => {
+                GovernanceOutcome::Reject(GovernanceRejection::Evaluator(*reason))
+            }
+            (None, None) => match (missing.remove(&operation_id), refused.get(&operation_id)) {
+                (Some(lacking), _) => GovernanceOutcome::Pending(lacking),
+                (None, Some(GovernanceRefusal::StoreBound)) => GovernanceOutcome::Refused,
+                (None, Some(_)) => GovernanceOutcome::Reject(GovernanceRejection::InvalidHeader),
+                (None, None) => judged(&governance.evaluator, &operation),
+            },
+        };
+        resolved.push((operation, outcome));
+    }
+    let released: Vec<SignedRoomScopedOperation> = changed
+        .iter()
+        .filter(|operation_id| !candidate_ids.contains(*operation_id))
+        .filter(|operation_id| {
+            governance
+                .evaluator
+                .verdict(**operation_id)
+                .is_some_and(storable)
+        })
+        .filter(|operation_id| !durable(app, &governance.evaluator, **operation_id))
+        .filter_map(|operation_id| governance.evaluator.stored(*operation_id))
+        .map(|input| (*input.operation).clone())
+        .collect();
+    let changed_epochs = epochs_of(&governance.evaluator, changed.iter());
+    Ok(AdmittedGovernance {
+        outcomes: resolved,
+        released,
+        changed,
+        changed_epochs,
+    })
+}
+
+/// The outcome of a candidate the evaluator now holds.
+fn judged(
+    evaluator: &GovernanceEvaluator,
+    operation: &SignedRoomScopedOperation,
+) -> GovernanceOutcome {
+    let scope = operation.unsigned.id_body.scope;
+    match evaluator.verdict(operation.unsigned.operation_id) {
+        Some(verdict) if storable(verdict) => GovernanceOutcome::Store,
+        Some(GovernanceVerdict::Reject(reason)) => {
+            GovernanceOutcome::Reject(GovernanceRejection::Evaluator(*reason))
+        }
+        Some(GovernanceVerdict::Pending(GovernanceWait::Missing(missing))) => {
+            GovernanceOutcome::Pending(missing.iter().map(|id| (scope, *id)).collect())
+        }
+        Some(GovernanceVerdict::Pending(GovernanceWait::Dependency)) => {
+            let body = &operation.unsigned.id_body;
+            let parents = body
+                .previous_operation_id
+                .iter()
+                .chain(body.causal_parents.as_slice())
+                .map(|parent| (scope, *parent))
+                .collect();
+            GovernanceOutcome::Pending(parents)
+        }
+        Some(_) | None => GovernanceOutcome::Pending(Vec::new()),
+    }
+}
+
+/// The scope a record `input` names through `reference` is asked for in: a
+/// parent, a superseded or seen head, and what an access revocation or an
+/// unpin names, in the record's own scope; everything else -- its named
+/// authority, an invite, a membership, a role, a grant of one, a loss -- in
+/// the Space's, which every member reads.
+fn asked_scope(input: &GovernanceInput, reference: GovernanceReference) -> RoomScopeIdBody {
+    let body = &input.operation.unsigned.id_body;
+    let own = match reference {
+        GovernanceReference::Parent
+        | GovernanceReference::Supersedes
+        | GovernanceReference::Seen => true,
+        GovernanceReference::Action => {
+            body.scope.kind == RoomScopeKind::CHANNEL_AUTHORITY
+                && matches!(
+                    decode_room_scoped_control_action(&input.operation),
+                    Ok(DecodedRoomScopedControlAction::ChannelAccessRevoked(_)
+                        | DecodedRoomScopedControlAction::MessageUnpinned(_))
+                )
+        }
+        GovernanceReference::Authority => false,
+    };
+    if own {
+        body.scope
+    } else {
+        authoring::space_scope(body.scope.room_id)
+    }
+}
+
+/// The governance tables' rows (the design's section 3.3) of `stored`, the
+/// records one commit stores in this order -- their records and positions
+/// rows -- and the records rows of every other stored record whose standing
+/// `changed` names, at the room revision `revision` that commit reaches.
+pub(super) fn rows(
+    app: &HubApp,
+    room_id: RoomId,
+    stored: &[RoomOperationId],
+    changed: &BTreeSet<RoomOperationId>,
+    revision: u64,
+) -> Result<RoomScopedIndexDelta, ScopedRoomError> {
+    with(app, room_id, |governance| {
+        table_rows(governance, room_id, stored, changed, revision)
+    })
+}
+
+/// [`rows`] over an evaluator already in hand.
+fn table_rows(
+    governance: &RoomGovernance,
+    room_id: RoomId,
+    stored: &[RoomOperationId],
+    changed: &BTreeSet<RoomOperationId>,
+    revision: u64,
+) -> Result<RoomScopedIndexDelta, ScopedRoomError> {
+    let evaluator = &governance.evaluator;
+    let mut delta = RoomScopedIndexDelta::default();
+    let mut touched: Vec<RoomOperationId> = stored.to_vec();
+    touched.extend(changed.iter().filter(|id| !stored.contains(id)));
+    for operation_id in touched {
+        let Some(input) = evaluator.stored(operation_id) else {
+            continue;
+        };
+        let Some(verdict) = evaluator.verdict(operation_id) else {
+            continue;
+        };
+        if !storable(verdict) {
+            continue;
+        }
+        let body = &input.operation.unsigned.id_body;
+        let scope_id = derive_room_scope_id(&body.scope)?;
+        let Some(chain) = governance_chain_ref(body) else {
+            continue;
+        };
+        let mut record = Vec::with_capacity(96);
+        record.extend_from_slice(scope_id.as_bytes());
+        record.extend_from_slice(chain.as_bytes());
+        record.extend_from_slice(&body.author_seq.to_be_bytes());
+        record.push(standing_code(verdict));
+        let written: Vec<Vec<u8>> = input
+            .header
+            .writes
+            .as_slice()
+            .iter()
+            .map(|write| encode_canonical_body(&write.subject))
+            .collect::<Result<_, _>>()?;
+        record.push(u8::try_from(written.len()).unwrap_or(u8::MAX));
+        for subject in &written {
+            let length = u16::try_from(subject.len()).unwrap_or(u16::MAX);
+            record.extend_from_slice(&length.to_be_bytes());
+            record.extend_from_slice(subject);
+        }
+        delta.put(
+            Table::GovRecords,
+            &gov_records_key(room_id, operation_id),
+            &record,
+        );
+        if let Some(position) = stored.iter().position(|id| *id == operation_id) {
+            let mut value = Vec::with_capacity(48);
+            value.extend_from_slice(&revision.to_be_bytes());
+            value.extend_from_slice(&u32::try_from(position).unwrap_or(u32::MAX).to_be_bytes());
+            value.extend_from_slice(body.author_device_id.as_bytes());
+            value.extend_from_slice(&body.author_device_generation.to_be_bytes());
+            delta.put(
+                Table::GovPositions,
+                &gov_positions_key(scope_id, chain, body.author_seq, operation_id),
+                &value,
+            );
+        }
+    }
+    Ok(delta)
+}
+
+/// A stored record's standing in its row: with effect, without, or held.
+fn standing_code(verdict: &GovernanceVerdict) -> u8 {
+    match verdict {
+        GovernanceVerdict::Effective => 0,
+        GovernanceVerdict::NoEffect(_) => 1,
+        _ => 2,
+    }
+}
+
+/// Of `operations`, one batch's records, an order in which each comes after
+/// its previous operation and causal parents among them: the order a
+/// commit stores them in, which the governance positions record.
+pub(super) fn stored_order(operations: &[SignedRoomScopedOperation]) -> Vec<RoomOperationId> {
+    let ids: BTreeSet<RoomOperationId> = operations
+        .iter()
+        .map(|operation| operation.unsigned.operation_id)
+        .collect();
+    let mut placed: BTreeSet<RoomOperationId> = BTreeSet::new();
+    let mut order = Vec::with_capacity(operations.len());
+    while order.len() < operations.len() {
+        let before = order.len();
+        for operation in operations {
+            let operation_id = operation.unsigned.operation_id;
+            if placed.contains(&operation_id) {
+                continue;
+            }
+            let body = &operation.unsigned.id_body;
+            let ready = body
+                .previous_operation_id
+                .iter()
+                .chain(body.causal_parents.as_slice())
+                .all(|parent| !ids.contains(parent) || placed.contains(parent));
+            if ready {
+                placed.insert(operation_id);
+                order.push(operation_id);
+            }
+        }
+        if order.len() == before {
+            for operation in operations {
+                if placed.insert(operation.unsigned.operation_id) {
+                    order.push(operation.unsigned.operation_id);
+                }
+            }
+        }
+    }
+    order
+}

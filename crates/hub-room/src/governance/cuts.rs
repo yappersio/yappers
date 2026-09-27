@@ -2,7 +2,9 @@
 //! E5): a loss cuts another when it takes a source the other's author
 //! names and the other lies outside its frontier. Losses cutting each other
 //! form strongly connected components, and inside one the precedence their
-//! named authority claims decides which stand.
+//! named authority proves decides which stand. Only admitted or held losses
+//! are ranked: a record never judged valid -- pending, future-dated or
+//! refused -- joins no component, so it cannot suppress a loss that stands.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -12,12 +14,12 @@ use hub_core::{
 };
 
 use super::{
-    graph::{Graph, NodeId, Watch},
-    subject::SubjectId,
+    GovernanceVerdict,
+    graph::{Graph, NodeId},
 };
 use crate::ScopedRejectReason;
 
-/// An author's precedence as a record's named authority claims it (ADR 0055
+/// An author's precedence as a record's named authority proves it (ADR 0055
 /// design section 3.1.4): ordered, the owner highest.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub(super) enum Precedence {
@@ -27,27 +29,40 @@ pub(super) enum Precedence {
     Owner,
 }
 
-/// The precedence `node`'s named authority claims: the owner naming the
-/// genesis, an Admin naming an appointment, a role holder naming an
-/// assignment, else a member. `owner` is the Space's genesis id and owner.
-pub(super) fn named_precedence(
-    graph: &Graph,
-    node: NodeId,
-    owner: Option<(RoomOperationId, AccountId)>,
-) -> Precedence {
+/// The precedence `node`'s named authority proves (ADR 0055 design section
+/// 3.1.5, check 2): the owner naming the genesis it founded or an effective
+/// transfer to it, an Admin naming an effective appointment of the
+/// incarnation it names, a role holder naming an assignment, else a member.
+/// It reads the named records' current verdicts, so a component ranks again
+/// when one of them changes (see [`Cuts::refresh`]).
+pub(super) fn named_precedence(graph: &Graph, node: NodeId) -> Precedence {
     let record = &graph.nodes[node];
+    let author = record.author();
     let authority = record.header.authority.as_slice();
-    if let (Some((genesis, owner)), Some(first)) = (owner, authority.first())
-        && *first == genesis
-        && record.author() == owner
-    {
+    let Some(first) = authority.first().and_then(|first| graph.get(*first)) else {
+        return Precedence::Member;
+    };
+    let first_record = &graph.nodes[first];
+    let owns = ownership_of(graph, first).filter(|(owner, _)| *owner == author);
+    if owns.is_some() && first_record.verdict.is_effective() {
         return Precedence::Owner;
     }
+    let incarnation = owns.map_or(first_record.id(), |(_, membership)| membership);
     let mut precedence = Precedence::Member;
     for named in authority.iter().skip(1) {
-        let claimed = match graph.get(*named).map(|named| &graph.nodes[named].action) {
-            Some(Action::AdminAppointed(_)) => Precedence::Admin,
-            Some(Action::RoleAssigned(_)) => Precedence::RoleHolder,
+        let Some(named) = graph.get(*named) else {
+            continue;
+        };
+        let named_record = &graph.nodes[named];
+        let claimed = match &named_record.action {
+            Action::AdminAppointed(appointment)
+                if appointment.subject_account_id == author
+                    && appointment.subject_membership_operation_id == incarnation
+                    && named_record.verdict.is_effective() =>
+            {
+                Precedence::Admin
+            }
+            Action::RoleAssigned(_) => Precedence::RoleHolder,
             _ => Precedence::Member,
         };
         precedence = precedence.max(claimed);
@@ -55,13 +70,39 @@ pub(super) fn named_precedence(
     precedence
 }
 
+/// Whether a loss's verdict lets it be ranked: admitted, or held for a
+/// channel record.
+fn rankable(graph: &Graph, node: NodeId) -> bool {
+    let verdict = &graph.nodes[node].verdict;
+    verdict.is_admitted() || *verdict == GovernanceVerdict::Held
+}
+
+/// Whom an ownership record makes the owner, and under which membership
+/// incarnation (plan slice S38): the genesis its founder, under the genesis
+/// itself; a transfer its new owner, under the incarnation it names. `None`
+/// for any other record.
+pub(super) fn ownership_of(graph: &Graph, node: NodeId) -> Option<(AccountId, RoomOperationId)> {
+    let record = &graph.nodes[node];
+    match &record.action {
+        Action::SpaceCreated(created) => Some((created.genesis.creator_account_id, record.id())),
+        Action::OwnershipTransferred(transfer) => Some((
+            transfer.new_owner_account_id,
+            transfer.new_owner_membership_operation_id,
+        )),
+        _ => None,
+    }
+}
+
 /// The cut graph of every present loss and channel record, kept
 /// incrementally: its edges, its strongly connected components with more
-/// than one loss, and the losses ranking suppresses there.
+/// than one rankable loss, and the losses ranking suppresses there.
 #[derive(Debug, Default)]
 pub(super) struct Cuts {
     /// Every loss in the graph.
     losses: BTreeSet<NodeId>,
+    /// The losses whose verdict is admitted or held: the only ones a
+    /// component holds.
+    rankable: BTreeSet<NodeId>,
     /// Each loss to the losses it cuts.
     edges: BTreeMap<NodeId, BTreeSet<NodeId>>,
     /// Each loss to the losses that cut it.
@@ -97,16 +138,15 @@ impl Cuts {
     }
 
     /// Adds the losses of `added` that just became present, and returns every
-    /// loss whose component or suppression may have changed.
+    /// loss whose component or suppression changed.
     ///
     /// Only pairs with a new loss are checked, each unordered pair once in
     /// both directions, so admitting a loss costs O(losses) checks. A channel
     /// record whose loss arrives only now may cut more than it did, so its
-    /// edges are checked again too. Edges are only ever added, so a
-    /// component only grows, by merging along a cycle through a new edge:
-    /// each loss touched gets the component of what it both reaches and is
-    /// reached from, and only such components are ranked again. The result
-    /// is the graph's, whatever order its losses arrived in.
+    /// edges are checked again too. Edges are only ever added; the
+    /// components around every loss touched are found again among the
+    /// rankable losses (see [`Cuts::recompute`]). The result is the graph's,
+    /// whatever order its losses arrived in.
     pub(super) fn add(&mut self, graph: &Graph, added: &[NodeId]) -> BTreeSet<NodeId> {
         let new: Vec<NodeId> = added
             .iter()
@@ -143,25 +183,92 @@ impl Cuts {
                 }
             }
         }
-        let owner = genesis(graph);
-        let mut changed = BTreeSet::new();
-        let mut settled = BTreeSet::new();
-        for node in &touched {
-            if settled.contains(node) {
+        for node in &new {
+            if rankable(graph, *node) {
+                self.rankable.insert(*node);
+            }
+        }
+        self.recompute(graph, &touched)
+    }
+
+    /// Follows one record's verdict change: a loss that became rankable or
+    /// stopped being so, or a record a loss's named authority proves its
+    /// precedence through -- the genesis, a transfer, an Admin appointment
+    /// -- whose effect decides that precedence. Returns every loss whose
+    /// component or suppression changed.
+    pub(super) fn refresh(&mut self, graph: &Graph, node: NodeId) -> BTreeSet<NodeId> {
+        let mut seeds = BTreeSet::new();
+        if self.losses.contains(&node) {
+            let now = rankable(graph, node);
+            if now != self.rankable.contains(&node) {
+                if now {
+                    self.rankable.insert(node);
+                } else {
+                    self.rankable.remove(&node);
+                }
+                seeds.insert(node);
+            }
+        }
+        let proves = matches!(
+            graph.nodes[node].action,
+            Action::SpaceCreated(_) | Action::OwnershipTransferred(_) | Action::AdminAppointed(_)
+        );
+        if proves {
+            let naming = graph
+                .namers
+                .get(&graph.nodes[node].id())
+                .into_iter()
+                .flatten();
+            seeds.extend(
+                naming
+                    .copied()
+                    .filter(|namer| self.component.contains_key(namer)),
+            );
+        }
+        if seeds.is_empty() {
+            return BTreeSet::new();
+        }
+        self.recompute(graph, &seeds)
+    }
+
+    /// Finds the components around `seeds` again: every loss the cut graph
+    /// connects to one of them, either way, loses its component and
+    /// suppression, and each rankable one gets the component of the
+    /// rankable losses it both reaches and is reached from through rankable
+    /// losses, ranked when it holds more than one. Returns every loss whose
+    /// component or suppression changed.
+    fn recompute(&mut self, graph: &Graph, seeds: &BTreeSet<NodeId>) -> BTreeSet<NodeId> {
+        let mut region = BTreeSet::new();
+        let mut stack: Vec<NodeId> = seeds.iter().copied().collect();
+        while let Some(node) = stack.pop() {
+            if !region.insert(node) {
                 continue;
             }
-            let forward = reach(*node, &self.edges);
-            let backward = reach(*node, &self.reverse);
+            let neighbours = self.edges.get(&node).into_iter().flatten();
+            let neighbours = neighbours.chain(self.reverse.get(&node).into_iter().flatten());
+            stack.extend(neighbours.copied().filter(|next| !region.contains(next)));
+        }
+        let before: BTreeMap<NodeId, (Vec<NodeId>, Option<ScopedRejectReason>)> = region
+            .iter()
+            .map(|node| (*node, self.standing_of(*node)))
+            .collect();
+        for node in &region {
+            if let Some(old) = self.component.remove(node) {
+                self.components.remove(&old);
+            }
+            self.suppressed.remove(node);
+        }
+        let mut settled = BTreeSet::new();
+        for node in &region {
+            if settled.contains(node) || !self.rankable.contains(node) {
+                continue;
+            }
+            let forward = reach(*node, &self.edges, &self.rankable);
+            let backward = reach(*node, &self.reverse, &self.rankable);
             let mut members: Vec<NodeId> = forward.intersection(&backward).copied().collect();
             settled.extend(members.iter().copied());
             if members.len() < 2 {
                 continue;
-            }
-            for member in &members {
-                if let Some(old) = self.component.remove(member) {
-                    self.components.remove(&old);
-                }
-                self.suppressed.remove(member);
             }
             members.sort_unstable_by_key(|member| graph.nodes[*member].id());
             let component = self.next_component;
@@ -169,11 +276,25 @@ impl Cuts {
             for member in &members {
                 self.component.insert(*member, component);
             }
-            self.rank(graph, &members, owner);
-            changed.extend(members.iter().copied());
+            self.rank(graph, &members);
             self.components.insert(component, members);
         }
-        changed
+        before
+            .into_iter()
+            .filter(|(node, standing)| self.standing_of(*node) != *standing)
+            .map(|(node, _)| node)
+            .collect()
+    }
+
+    /// A loss's component, by its members, and its suppression.
+    fn standing_of(&self, node: NodeId) -> (Vec<NodeId>, Option<ScopedRejectReason>) {
+        let members = self
+            .component
+            .get(&node)
+            .and_then(|component| self.components.get(component))
+            .cloned()
+            .unwrap_or_default();
+        (members, self.suppressed(node))
     }
 
     fn connect(&mut self, cutter: NodeId, cut: NodeId) {
@@ -182,12 +303,7 @@ impl Cuts {
     }
 
     /// Ranks one component, `members` in operation id order (erratum E5).
-    fn rank(
-        &mut self,
-        graph: &Graph,
-        members: &[NodeId],
-        owner: Option<(RoomOperationId, AccountId)>,
-    ) {
+    fn rank(&mut self, graph: &Graph, members: &[NodeId]) {
         let cutting = |cutter: NodeId, cut: NodeId| {
             self.edges
                 .get(&cutter)
@@ -204,7 +320,7 @@ impl Cuts {
             let class: Vec<NodeId> = members
                 .iter()
                 .copied()
-                .filter(|member| named_precedence(graph, *member, owner) == precedence)
+                .filter(|member| named_precedence(graph, *member) == precedence)
                 .collect();
             let mut standing = Vec::new();
             for member in class {
@@ -227,31 +343,23 @@ impl Cuts {
     }
 }
 
-/// Every loss `start` reaches along `edges`, itself included.
-fn reach(start: NodeId, edges: &BTreeMap<NodeId, BTreeSet<NodeId>>) -> BTreeSet<NodeId> {
+/// Every loss of `within` that `start` reaches along `edges` through losses
+/// of `within`, itself included.
+fn reach(
+    start: NodeId,
+    edges: &BTreeMap<NodeId, BTreeSet<NodeId>>,
+    within: &BTreeSet<NodeId>,
+) -> BTreeSet<NodeId> {
     let mut reached = BTreeSet::from([start]);
     let mut stack = vec![start];
     while let Some(node) = stack.pop() {
         for next in edges.get(&node).into_iter().flatten() {
-            if reached.insert(*next) {
+            if within.contains(next) && reached.insert(*next) {
                 stack.push(*next);
             }
         }
     }
     reached
-}
-
-/// The Space's genesis id and owner, read off its first present genesis.
-fn genesis(graph: &Graph) -> Option<(RoomOperationId, AccountId)> {
-    graph
-        .bucket(Watch::Subject(SubjectId::Space))
-        .iter()
-        .find_map(|node| match &graph.nodes[*node].action {
-            Action::SpaceCreated(created) => {
-                Some((graph.nodes[*node].id(), created.genesis.creator_account_id))
-            }
-            _ => None,
-        })
 }
 
 /// Why a loss that `cutter` suppresses has no effect: what `cutter` takes.
@@ -283,17 +391,31 @@ fn cuts(graph: &Graph, cutter: NodeId, cut: NodeId) -> bool {
     let Some(frontier) = &from.frontier else {
         return false;
     };
-    !graph.contains(frontier, cut) && takes_source(graph, &from.action, cut, false)
+    !graph.contains(frontier, cut) && takes_source(graph, cutter, cut, false)
 }
 
-/// Whether a loss of `action`'s kind takes a source the record `cut` names:
-/// its author's incarnation, an assignment, appointment or role version,
-/// its author's device, or -- only `through_record`, as a channel's record
-/// of it -- an access grant.
-fn takes_source(graph: &Graph, action: &Action, cut: NodeId, through_record: bool) -> bool {
+/// Whether the loss `taker` takes a source the record `cut` names: its
+/// author's incarnation, an assignment, appointment or role version, its
+/// author's device, its author's ownership -- but from another transfer of
+/// that ownership, which the conflict order decides instead (plan slice
+/// S38) -- or, only `through_record`, as a channel's record of it, an access
+/// grant. A denial of a transfer's new owner is no cut: only one in the
+/// transfer's own causal past counts against it.
+fn takes_source(graph: &Graph, taker: NodeId, cut: NodeId, through_record: bool) -> bool {
     let record = &graph.nodes[cut];
     let body = record.body();
     let authority = record.header.authority.as_slice();
+    // Whether `cut` stands on `account`'s incarnation `membership`: it names
+    // that incarnation first, or the ownership handed over under it.
+    let stands_on = |account: AccountId, membership: RoomOperationId| {
+        let Some(first) = authority.first() else {
+            return false;
+        };
+        let handed_over = graph
+            .get(*first)
+            .and_then(|first| ownership_of(graph, first));
+        *first == membership || handed_over == Some((account, membership))
+    };
     let names_assignment_of = |role_id: RoomOperationId| {
         authority.iter().any(|named| {
             graph.get(*named).is_some_and(|named| {
@@ -304,12 +426,13 @@ fn takes_source(graph: &Graph, action: &Action, cut: NodeId, through_record: boo
             })
         })
     };
-    match action {
+    match &graph.nodes[taker].action {
         Action::Denial(denial) => {
-            denial.subject_account_id == body.author_account_id
+            let subject = denial.subject_account_id;
+            subject == body.author_account_id
                 && denial
                     .grant_operation_id
-                    .is_none_or(|membership| authority.first() == Some(&membership))
+                    .is_none_or(|membership| stands_on(subject, membership))
         }
         Action::RoleUnassigned(unassignment) => {
             authority.contains(&unassignment.assignment_operation_id)
@@ -325,11 +448,20 @@ fn takes_source(graph: &Graph, action: &Action, cut: NodeId, through_record: boo
         Action::ChannelAccessRevoked(revocation) => {
             through_record && authority.contains(&revocation.grant_operation_id)
         }
+        Action::OwnershipTransferred(_) => {
+            let transfer = &graph.nodes[taker];
+            let from = transfer.header.authority.as_slice().first();
+            let sibling = matches!(record.action, Action::OwnershipTransferred(_));
+            transfer.author() == body.author_account_id
+                && from.is_some()
+                && authority.first() == from
+                && !sibling
+        }
         Action::RevocationCutoff(cutoff) => {
             cutoff.subject_account_id == body.author_account_id
                 && graph
                     .get(cutoff.revocation_id)
-                    .is_some_and(|loss| takes_source(graph, &graph.nodes[loss].action, cut, true))
+                    .is_some_and(|loss| takes_source(graph, loss, cut, true))
         }
         _ => false,
     }

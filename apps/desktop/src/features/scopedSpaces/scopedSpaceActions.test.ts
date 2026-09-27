@@ -57,6 +57,7 @@ function message(byte: string) {
     delivery: null,
     reactions: [],
     pinned: false,
+    blockedAuthor: false,
   };
 }
 

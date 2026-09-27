@@ -65,7 +65,7 @@ use super::{
     EstablishedScopedSession, ScopedMessageContent, ScopedMessagePageRequest,
     ScopedRoomSessionRuntime, authoring,
     gossip::{SeenState, SessionGossip},
-    scoped_session_accept, scoped_session_initiate, sync,
+    governance, scoped_session_accept, scoped_session_initiate, sync,
 };
 
 /// Bound on waiting for what the live path delivers: well inside
@@ -282,15 +282,7 @@ fn channel_lane(
     channel_id: RoomChannelId,
     subject_account_id: AccountId,
 ) -> RoomOperationId {
-    let state = authoring::fetch_state(
-        &account.app,
-        room_id,
-        &[
-            authoring::space_scope(room_id),
-            authoring::channel_scope(room_id, channel_id),
-        ],
-    )
-    .expect("fold space and channel state");
+    let state = governance::state(&account.app, room_id).expect("read the Space's governance");
     state
         .channel_lane_basis(channel_id, subject_account_id)
         .expect("account holds access to the channel")
@@ -1121,6 +1113,74 @@ async fn twenty_member_space_gossips_within_the_admission_budget() {
     }
 }
 
+/// ADR 0055 plan slice M11c, guarding the S46efg live-delivery regression:
+/// in a steady Space -- twenty members, ten of them online, one sending ten
+/// messages a second -- live messages travel by eager push alone. While
+/// they flow no session asks for or sends an operation by anti-entropy
+/// (`WantOps`, `OpsPush`), whose answers would race the pushes and prune
+/// the trees, and each message reaches each online member about once.
+#[tokio::test(start_paused = true)]
+async fn steady_space_delivers_live_messages_by_eager_push_alone() {
+    const MEMBERS: usize = 19;
+    const ONLINE: usize = 9;
+    const MESSAGES: usize = 20;
+    let (owner, members, room_id, channel_id) = space_of("s46g-steady", MEMBERS).await;
+    let online = &members[..ONLINE];
+
+    let network = MemoryNetwork::new();
+    let runtimes: Vec<ScopedRoomSessionRuntime> = std::iter::once(&owner)
+        .chain(online)
+        .map(|account| spawn_runtime(&network, account))
+        .collect();
+    let accounts: Vec<AccountId> = std::iter::once(&owner)
+        .chain(online)
+        .map(TestAccount::account_id)
+        .collect();
+    settle_session_graph(&runtimes, &accounts, room_id).await;
+
+    let owner_lane = lane_id(&owner, room_id, channel_id, owner.account_id());
+    let warm_up = send(&owner, room_id, channel_id, "warm-up");
+    all_hold(online, owner_lane, warm_up).await;
+    tokio::time::sleep(Duration::from_secs(1)).await;
+
+    let _ = sync::take_written_frames();
+    let mut sent = Vec::with_capacity(MESSAGES);
+    for index in 0..MESSAGES {
+        sent.push(send(
+            &owner,
+            room_id,
+            channel_id,
+            &format!("steady {index}"),
+        ));
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    for operation_id in &sent {
+        all_hold(online, owner_lane, *operation_id).await;
+    }
+    let written = sync::take_written_frames();
+    assert_eq!(
+        (written.wants, written.ops_pushes),
+        (0, 0),
+        "live messages travelled by anti-entropy: {written:?}"
+    );
+
+    // Late copies land before anything is counted.
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    let total: u64 = online
+        .iter()
+        .map(|member| sent.iter().map(|id| member.admissions_of(*id)).sum::<u64>())
+        .sum();
+    let deliveries = u64::try_from(ONLINE * MESSAGES).expect("a small count");
+    assert!(
+        total * 10 <= deliveries * 11,
+        "{total} admissions for {deliveries} deliveries, more than 1.1 per member per message"
+    );
+
+    for runtime in runtimes {
+        let _ = runtime.shutdown().await;
+    }
+}
+
 /// `owner` sends `count` messages in `channel_id`, half a second of virtual
 /// time apart, each named after `label`; every id is added to `sent`.
 async fn send_stream(
@@ -1558,15 +1618,7 @@ async fn private_channel_reaches_only_its_readers_and_stops_at_a_revoke() {
         .await
         .is_some()
     {}
-    let state = authoring::fetch_state(
-        &owner.app,
-        room_id,
-        &[
-            authoring::space_scope(room_id),
-            authoring::channel_scope(room_id, secret),
-        ],
-    )
-    .expect("fold the private channel");
+    let state = governance::state(&owner.app, room_id).expect("read the Space's governance");
     let grant = state
         .live_access_grants(secret)
         .into_iter()
@@ -1858,6 +1910,8 @@ async fn idle_twenty_member_space_sends_only_digests_in_its_rounds() {
         ops_admitted: 0,
         presence: written.presence,
         pulls: 0,
+        wants: 0,
+        ops_pushes: 0,
     };
     assert_eq!(
         written, expected,

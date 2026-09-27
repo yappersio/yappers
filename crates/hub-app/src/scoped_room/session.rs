@@ -59,29 +59,26 @@
 //!
 //! ## Visibility (G12)
 //!
-//! [`classify_visibility`] folds the room's `SPACE_GOVERNANCE` scope through
-//! the existing S3 reducer (`hub_room::reduce_scoped_space`, via
-//! `authoring::fetch_state`) over local state only -- never the peer's own
-//! claims. The acceptor admits a peer's session as [`ScopedSessionVisibility::Member`]
-//! when the reducer's `ScopedSpaceState::is_member` says so -- never, since
+//! [`classify_visibility`] reads the room's governance
+//! (`super::governance::state`) from local state only -- never the peer's
+//! own claims. The acceptor admits a peer's session as
+//! [`ScopedSessionVisibility::Member`] when `GovernanceState::is_member`
+//! says so -- never, since
 //! ADR 0055 plan slice S31b, for an account a kick, ban or leave removed,
 //! which gets no Space data, content or keys. A banned account is closed
 //! `UNAUTHORIZED` outright, whatever invite it holds or policy the Space
 //! has. Any other non-member is classified
 //! [`ScopedSessionVisibility::Invitee`] only when the room's genesis is
-//! locally known *and* [`active_invite_operation`] finds a locally
-//! admitted `TARGET_INVITE_CREATED` addressed to the peer's account that no
-//! admitted `TARGET_INVITE_ACCEPTED`/`TARGET_INVITE_CANCELLED` has resolved
-//! and that has not expired. `RoomScopedHello` carries no invite-ticket
-//! reference of its own (G3/G15's signed join request travels only in the
-//! post-handshake `JoinRequest` frame, a later slice's session driver), so
-//! this slice cannot have the peer *present* its ticket at handshake time;
-//! instead the acceptor looks the invite up itself, the same way
-//! `authoring::channel_access_grants`'s own doc comment already records
-//! doing for channel grants -- `ScopedSpaceState` folds exactly this
-//! internally but exposes lookup only by exact invite operation id, never by
-//! target account, so [`active_invite_operation`] recomputes it directly from
-//! the scope's own admitted operations. ADR 0055 plan slice S25b2, owner
+//! locally known *and* [`active_invite_operation`] finds an effective
+//! `TARGET_INVITE_CREATED` addressed to the peer's account that no
+//! effective `TARGET_INVITE_ACCEPTED`/`TARGET_INVITE_CANCELLED` has resolved,
+//! that has not expired, and that predates no denial of the account its read
+//! had not seen (`GovernanceState::open_invites_to`). `RoomScopedHello`
+//! carries no invite-ticket reference of its own (G3/G15's signed join
+//! request travels only in the post-handshake `JoinRequest` frame, a later
+//! slice's session driver), so this slice cannot have the peer *present* its
+//! ticket at handshake time; instead the acceptor looks the invite up
+//! itself, by target account (ADR 0055 plan slice S46m). ADR 0055 plan slice S25b2, owner
 //! decision 23: a non-member, non-invitee peer is instead classified
 //! [`ScopedSessionVisibility::Requester`] when the genesis is known and the
 //! Space's own join policy is `APPROVAL` or `OPEN`. ADR 0055 plan slice S37f:
@@ -134,16 +131,13 @@ use hub_core::{
     bounded::LimitError,
     codec::{CanonicalWireError, WireBody, decode_canonical_body, encode_canonical_body},
     governance::RootGovernanceEnvelope,
-    ids::{AccountId, DeviceId, GovernanceOpId, ManifestId, RoomId, RoomOperationId},
+    ids::{AccountId, DeviceId, GovernanceOpId, ManifestId, RoomId},
     limits::ROOM_SCOPED_SESSION_AUTHORITY_PAGE_ENVELOPES,
     manifest::DeviceManifest,
     manifest_authority::ManifestAuthorityCommitment,
     message::MessageType,
     room_scope::{RoomScopeIdBody, RoomScopeKind},
-    room_scoped_control::{
-        DecodedRoomScopedControlAction, RoomScopedJoinPolicy, RoomTargetInviteAction,
-        decode_room_scoped_control_action,
-    },
+    room_scoped_control::RoomScopedJoinPolicy,
     room_scoped_operation::SignedRoomScopedOperation,
     room_scoped_session::{
         RoomScopedAuthorityEnvelopes, RoomScopedCloseCode, RoomScopedFrame, RoomScopedFrameKind,
@@ -165,7 +159,7 @@ use hub_room::{AcceptedRoomAccountAuthority, RoomAccountAuthorityError};
 
 use crate::HubApp;
 
-use super::{ScopedRoomError, authoring};
+use super::{ScopedRoomError, authoring, governance};
 
 /// Bound on reading each Hello/Proof/Ready frame during the handshake.
 /// Generous for a slow peer or a disk-bound local store read, far below
@@ -431,6 +425,14 @@ pub async fn scoped_session_accept(
         Ok(visibility) => visibility,
         Err(error) => return Err(abort(&mut send, error).await),
     };
+    // Plan slice S40: a device of an account the local account blocked is
+    // refused exactly as a stranger to the Space is -- the same close, at the
+    // same step, after the same governance read, before this device says
+    // anything of itself -- so the session layer tells it nothing a stranger
+    // does not learn (`super::blocks`).
+    if !from_own_device && super::blocks::is_blocked(app, initiator_hello.account_id) {
+        return Err(abort(&mut send, ScopedSessionError::Unauthorized).await);
+    }
 
     let use_cases = app.scoped_rooms();
     let local_authority = use_cases.local_account_authority(room_id)?;
@@ -563,8 +565,7 @@ fn classify_visibility(
     from_own_device: bool,
     now_ms: u64,
 ) -> Result<ScopedSessionVisibility, ScopedSessionError> {
-    let space_scope = authoring::space_scope(room_id);
-    let state = authoring::fetch_state(app, room_id, &[space_scope])?;
+    let state = governance::state(app, room_id)?;
     if state.is_member(peer_account_id) {
         return Ok(ScopedSessionVisibility::Member);
     }
@@ -580,7 +581,7 @@ fn classify_visibility(
     if holds_nothing {
         return Err(ScopedSessionError::Unauthorized);
     }
-    // Plan slice S37f: read off the fold, so a stranger's handshake costs
+    // Plan slice S37f: read off the governance, so a stranger's handshake costs
     // this device no walk of the Space's history.
     let removed = || -> Result<ScopedSessionVisibility, ScopedSessionError> {
         if state.has_joined(peer_account_id) {
@@ -612,56 +613,28 @@ fn classify_visibility(
 }
 
 /// `peer_account_id`'s own currently active target invite operation in
-/// `room_id`'s local Space-governance state, if any: a locally admitted
-/// `TARGET_INVITE_CREATED` addressed to that account, not yet resolved by any
-/// locally admitted `TARGET_INVITE_ACCEPTED`/`TARGET_INVITE_CANCELLED`
-/// naming its exact operation id, and not expired as of `now_ms`. See the
-/// module doc's "Visibility" section for why this recomputes the check
-/// directly from admitted operations rather than widening
-/// `hub_room::ScopedSpaceState`'s own public surface. `pub(super)` (ADR 0055
-/// plan slice S25b2) so `join.rs`'s own link-issuer path can hand a
-/// previously-approved, reconnecting requester back its own already-active
-/// invite -- see that module's "Invitee + JoinLinkRequest" handling. Returns
-/// the bare [`ScopedRoomError`] its own read can produce, not
-/// [`ScopedSessionError`]: unlike every other function in this module, both
-/// of its callers (this module's own [`classify_visibility`] and `join.rs`)
-/// convert into two *different* outer error types, and [`ScopedRoomError`]
-/// already has a `#[from]` conversion into each.
+/// `room_id`'s governance, if any: the lowest by id of the invites it may
+/// join through as of `now_ms` (`GovernanceState::open_invites_to`), one
+/// durable point read. `pub(super)` (ADR 0055 plan slice S25b2) so
+/// `join.rs`'s own link-issuer path can hand a previously-approved,
+/// reconnecting requester back its own already-active invite -- see that
+/// module's "Invitee + JoinLinkRequest" handling. Returns the bare
+/// [`ScopedRoomError`] its own read can produce, not [`ScopedSessionError`]:
+/// unlike every other function in this module, both of its callers (this
+/// module's own [`classify_visibility`] and `join.rs`) convert into two
+/// *different* outer error types, and [`ScopedRoomError`] already has a
+/// `#[from]` conversion into each.
 pub(super) fn active_invite_operation(
     app: &Arc<HubApp>,
     room_id: RoomId,
     peer_account_id: AccountId,
     now_ms: u64,
 ) -> Result<Option<SignedRoomScopedOperation>, ScopedRoomError> {
-    let operations =
-        authoring::fetch_scope_operations(app.store(), authoring::space_scope(room_id))?;
-    let mut resolved: BTreeSet<RoomOperationId> = BTreeSet::new();
-    let mut created: BTreeMap<
-        RoomOperationId,
-        (RoomTargetInviteAction, SignedRoomScopedOperation),
-    > = BTreeMap::new();
-    for operation in &operations {
-        match decode_room_scoped_control_action(operation) {
-            Ok(DecodedRoomScopedControlAction::TargetInviteCreated(action)) => {
-                created.insert(operation.unsigned.operation_id, (action, operation.clone()));
-            }
-            Ok(DecodedRoomScopedControlAction::TargetInviteAccepted(action)) => {
-                resolved.insert(action.invite_operation_id);
-            }
-            Ok(DecodedRoomScopedControlAction::TargetInviteCancelled(action)) => {
-                resolved.insert(action.invite_operation_id);
-            }
-            _ => {}
-        }
-    }
-    Ok(created
-        .into_iter()
-        .find(|(operation_id, (action, _))| {
-            !resolved.contains(operation_id)
-                && action.target_account_id == peer_account_id
-                && action.expires_at_ms > now_ms
-        })
-        .map(|(_, (_, operation))| operation))
+    let state = governance::state(app, room_id)?;
+    let Some((invite_id, _)) = state.open_invites_to(peer_account_id, now_ms).next() else {
+        return Ok(None);
+    };
+    authoring::find_scope_operation(app.store(), authoring::space_scope(room_id), invite_id)
 }
 
 /// ADR 0055 plan slice S37b, owner decision 64: cross-checks the peer's

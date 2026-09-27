@@ -5,22 +5,20 @@
 //! enumeration. Nothing here signs, authorizes or commits an operation --
 //! that stays in `mod.rs`, next to the per-action shape it produces.
 
-use std::{
-    collections::{BTreeMap, BTreeSet},
-    sync::Arc,
-};
+use std::collections::BTreeMap;
+#[cfg(test)]
+use std::sync::Arc;
 
 use hub_core::{
-    bounded::{BoundedBytes, BoundedVec},
+    bounded::BoundedVec,
     channel_epoch_key_grant::ChannelEpochKeyGrant,
-    codec::encode_canonical_body,
     fractional_index::OrderKey,
     ids::{
-        AccountId, ChannelKeyEpochId, DeviceId, ManifestId, RoomCategoryId, RoomChannelId, RoomId,
+        AccountId, ChannelKeyEpochId, DeviceId, RoomCategoryId, RoomChannelId, RoomId,
         RoomOperationId, RoomScopeId,
     },
     limits::ROOM_CHANNEL_KEY_EPOCH_SEALED_GRANTS,
-    room_operation::{RoomOperationCausalParents, RoomOperationKind},
+    room_operation::RoomOperationCausalParents,
     room_permissions::RoomPermissions,
     room_scope::{
         RoomScopeGenerationIdBody, RoomScopeIdBody, RoomScopeKind, derive_room_scope_generation_id,
@@ -28,21 +26,19 @@ use hub_core::{
     },
     room_scope_frontier::{build_room_scope_frontier, derive_room_scope_frontier_commitment},
     room_scoped_control::{
-        ChannelKeyEpochSealedAction, DecodedRoomScopedControlAction, RoomChannelAccessMode,
-        RoomScopedControlAction, decode_room_scoped_control_action,
+        ChannelKeyEpochSealedAction, RoomChannelAccessMode, RoomScopedControlAction,
     },
     room_scoped_operation::{
         RoomScopeProofReference, RoomScopedGrantKind, RoomScopedGrantReference,
-        RoomScopedOperationAuthority, RoomScopedOperationIdBody, RoomScopedOperationUnsigned,
-        SignedRoomScopedOperation, derive_room_scoped_operation_id,
+        RoomScopedOperationAuthority, SignedRoomScopedOperation,
     },
     wire::WireVersion,
 };
 use hub_crypto::DeviceKeyBundle;
-use hub_room::{ScopedRejectReason, ScopedSpaceState};
+use hub_room::{AcceptedRoomAccountAuthority, GovernanceState, ScopedRejectReason};
 use hub_store::{RoomScopedAuthorChain, Store};
 
-use super::{ScopedChannelNeighbors, ScopedRoomError, reduced_state_cache, require_admit};
+use super::{ScopedChannelNeighbors, ScopedRoomError, governance};
 use crate::HubApp;
 
 /// Every read this module performs against the durable admission store uses
@@ -146,13 +142,12 @@ pub(super) fn genesis_generation_id(
     Ok(derive_room_scope_generation_id(&body)?)
 }
 
-/// Authority for every `SPACE_GOVERNANCE`-scope governance action in this
-/// slice (`SPACE_CREATED`, target invite create/accept, and, reused as-is,
-/// `CHANNEL_CREATED`'s own genesis operation, which carries no channel proof
-/// yet). `authorizing_grant` stays the placeholder `PUBLIC_GENESIS` tag: the
-/// S3 reducer decides admission from folded state
-/// (`ScopedSpaceState::permission_of`), not from this reference, exactly as
-/// the reducer's own test fixtures do (see the S6 report).
+/// The envelope authority of every `SPACE_GOVERNANCE`-scope governance
+/// record (and, reused as-is, `CHANNEL_CREATED`'s own genesis operation,
+/// which carries no channel proof yet): the scope proofs. Its
+/// `authorizing_grant` is the fixed `PUBLIC_GENESIS` tag; the right a record
+/// acts under is the named authority its governance header carries (ADR
+/// 0055 plan slice S46m, `super::governance`).
 pub(super) fn space_authority(
     room_id: RoomId,
 ) -> Result<RoomScopedOperationAuthority, ScopedRoomError> {
@@ -222,12 +217,10 @@ pub(super) fn fetch_scope_operations(
 /// if `scope` holds no such operation. A targeted point lookup for a caller
 /// that already knows precisely which lane an operation must live in (ADR
 /// 0055 plan slice S21: [`super::projection::ScopedRoomUseCases`]'s own
-/// message projection, resolving a create's current edit --
-/// `hub_room::ScopedSpaceState::message_edit` -- back to the actual
-/// operation carrying its text), cheaper than [`fetch_state`]'s "fold every
-/// candidate scope" shape for a caller that does not need a fold at all,
-/// only one already-identified operation. One durable point read (ADR 0055
-/// plan slice P3), never a copy of the scope's history.
+/// message projection, resolving a create's current edit back to the actual
+/// operation carrying its text), for a caller that needs only one
+/// already-identified operation. One durable point read (ADR 0055 plan
+/// slice P3), never a copy of the scope's history.
 pub(super) fn find_scope_operation(
     store: &Store,
     scope: RoomScopeIdBody,
@@ -235,91 +228,6 @@ pub(super) fn find_scope_operation(
 ) -> Result<Option<SignedRoomScopedOperation>, ScopedRoomError> {
     let scope_id = derive_room_scope_id(&scope)?;
     Ok(store.room_scoped_durable_operation(scope_id, operation_id)?)
-}
-
-/// Folds every admitted operation across `scopes` into one
-/// [`ScopedSpaceState`], the exact input `hub_room::authorize_scoped_operation`
-/// needs to decide a candidate operation touching any of them. Callers name
-/// only the scopes relevant to the action they are about to author or
-/// import; see each call site for which scopes that is.
-///
-/// Served by `app`'s reduced-state cache (ADR 0055 plan slices S28b and P2;
-/// see [`super::reduced_state_cache`]): scopes that gained nothing return the
-/// cached state itself -- hence the shared `Arc` -- and new message-kind
-/// operations, read from the store's admission log, extend it rather than
-/// refolding the scopes' whole history.
-pub(super) fn fetch_state(
-    app: &HubApp,
-    room_id: RoomId,
-    scopes: &[RoomScopeIdBody],
-) -> Result<Arc<ScopedSpaceState>, ScopedRoomError> {
-    let reduction = reduced_state_cache::reduce_scopes(
-        app.scoped_room_runtime.reduced_states(),
-        app.store(),
-        room_id,
-        scopes,
-    )?;
-    Ok(Arc::clone(reduction.state()))
-}
-
-/// [`fetch_state`], plus `extra`: operations already signed but not yet
-/// committed to the store. A caller chaining several operations in one
-/// author lane -- [`author_channel_key_epoch_sealed_operations`]'s own
-/// per-chunk `require_admit` check (ADR 0055 plan slice S27b2) -- needs each
-/// one checked against a state that already includes every operation its
-/// batch authored so far. Admission folds its candidates through
-/// `reduced_state_cache::fold_candidates` instead (ADR 0055 plan slice P2),
-/// which hands its fold back to the cache once the batch is committed. The
-/// committed operations come from the reduced-state cache exactly as for
-/// [`fetch_state`], and `extra` extends that reduction whenever
-/// `hub_room::extend_scoped_space` can do so exactly (ADR 0055 plan slice
-/// S28b); otherwise everything is folded from scratch. The result is never
-/// cached: the store does not hold `extra`. `extra` wins over a same-id
-/// durable row (unreachable in practice: a freshly authored operation's
-/// content-derived id can never already be durable).
-pub(super) fn fetch_state_with(
-    app: &HubApp,
-    room_id: RoomId,
-    scopes: &[RoomScopeIdBody],
-    extra: &[SignedRoomScopedOperation],
-) -> Result<Arc<ScopedSpaceState>, ScopedRoomError> {
-    let store = app.store();
-    let committed = reduced_state_cache::reduce_scopes(
-        app.scoped_room_runtime.reduced_states(),
-        store,
-        room_id,
-        scopes,
-    )?;
-    if extra.is_empty() {
-        return Ok(Arc::clone(committed.state()));
-    }
-    #[cfg(test)]
-    let _extend_timer = super::metrics::Timer::start(super::metrics::Phase::ExtendScopedSpace);
-    let extended = hub_room::extend_scoped_space(&committed, extra)?;
-    #[cfg(test)]
-    drop(_extend_timer);
-    if let Some(extended) = extended {
-        return Ok(Arc::clone(extended.state()));
-    }
-
-    let mut by_id: BTreeMap<RoomOperationId, SignedRoomScopedOperation> = BTreeMap::new();
-    for scope in scopes {
-        for operation in fetch_scope_operations(store, *scope)? {
-            by_id
-                .entry(operation.unsigned.operation_id)
-                .or_insert(operation);
-        }
-    }
-    for operation in extra {
-        by_id.insert(operation.unsigned.operation_id, operation.clone());
-    }
-    let operations: Vec<_> = by_id.into_values().collect();
-    #[cfg(test)]
-    let _timer = super::metrics::Timer::start(super::metrics::Phase::ReduceScopedSpace);
-    Ok(Arc::new(hub_room::reduce_scoped_space(
-        room_id,
-        &operations,
-    )?))
 }
 
 /// Resolves `channel_id`'s current placement to the exact `(bucket,
@@ -336,11 +244,10 @@ pub(super) fn fetch_state_with(
 /// category reference rather than stalling the placement; this is that
 /// rule's read half), applied here once rather than re-implemented at each
 /// call site. A channel with no admitted placement at all seeds its own
-/// order at [`OrderKey::first`], the same default
-/// `hub_room::ScopedSpaceState::channel_placement`'s own doc comment hands
-/// the read side for "never placed".
+/// order at [`OrderKey::first`], the read side's default for "never
+/// placed".
 pub(super) fn resolved_channel_bucket(
-    state: &ScopedSpaceState,
+    state: &GovernanceState,
     channel_id: RoomChannelId,
 ) -> (Option<RoomCategoryId>, OrderKey) {
     match state.channel_placement(channel_id) {
@@ -374,7 +281,7 @@ pub(super) fn resolved_channel_bucket(
 /// [`ScopedRoomError::OrderKeyBoundReached`] in the vanishingly rare case
 /// where that maximum key already has no room left after it.
 pub(super) fn next_category_order_key(
-    state: &ScopedSpaceState,
+    state: &GovernanceState,
     room_id: RoomId,
 ) -> Result<OrderKey, ScopedRoomError> {
     let max_active_key = state
@@ -396,7 +303,7 @@ pub(super) fn next_category_order_key(
 /// that method's own doc for the two distinct refusals this can produce).
 /// `None` in, `None` out: an absent neighbour needs no resolution at all.
 fn resolve_channel_neighbor(
-    state: &ScopedSpaceState,
+    state: &GovernanceState,
     room_id: RoomId,
     target_category_id: Option<RoomCategoryId>,
     neighbor_channel_id: Option<RoomChannelId>,
@@ -442,7 +349,7 @@ fn resolve_channel_neighbor(
 /// module does not invent a second name for a distinction the caller would
 /// act on identically either way.
 pub(super) fn resolve_move_order_key(
-    state: &ScopedSpaceState,
+    state: &GovernanceState,
     room_id: RoomId,
     target_category_id: Option<RoomCategoryId>,
     neighbors: ScopedChannelNeighbors,
@@ -644,7 +551,7 @@ pub(super) fn fetch_channel_content(
     let store = app.store();
     let known = store.room_scoped_known_scopes(room_id)?;
     let scopes = channel_content_scopes(&known, room_id, channel_id);
-    reduced_state_cache::reduce_scopes(
+    super::reduced_state_cache::reduce_scopes(
         app.scoped_room_runtime.reduced_states(),
         store,
         room_id,
@@ -658,7 +565,7 @@ pub(super) fn fetch_channel_content_state(
     app: &HubApp,
     room_id: RoomId,
     channel_id: RoomChannelId,
-) -> Result<Arc<ScopedSpaceState>, ScopedRoomError> {
+) -> Result<Arc<hub_room::ScopedSpaceState>, ScopedRoomError> {
     Ok(Arc::clone(
         fetch_channel_content(app, room_id, channel_id)?.state(),
     ))
@@ -671,7 +578,7 @@ pub(super) fn fetch_channel_content_state(
 /// device whose account a kick, ban or leave removed authors nothing more
 /// there, refused before anything is signed.
 pub(super) fn require_space_member(
-    state: &ScopedSpaceState,
+    state: &GovernanceState,
     room_id: RoomId,
     account_id: AccountId,
 ) -> Result<(), ScopedRoomError> {
@@ -696,7 +603,7 @@ pub(super) fn require_space_member(
 /// `ChannelReadOnly` when every access source reaching it there is
 /// read-only.
 pub(super) fn writing_membership(
-    state: &ScopedSpaceState,
+    state: &GovernanceState,
     room_id: RoomId,
     channel_id: RoomChannelId,
     account_id: AccountId,
@@ -715,38 +622,6 @@ pub(super) fn writing_membership(
             .channel_lane_basis(channel_id, account_id)
             .ok_or(no_access),
     }
-}
-
-/// Every account that ever joined `room_id`'s Space: the owner (named by the
-/// admitted `SPACE_CREATED` genesis) plus every account with an admitted
-/// `TARGET_INVITE_ACCEPTED` in the space-governance scope, whether or not a
-/// kick, ban or leave has since ended that membership (ADR 0055 plan slice
-/// S31b). `ScopedSpaceState` enumerates only current members
-/// (`ScopedSpaceState::members`), which is what a caller asking "who is a
-/// member now" uses; this answers "who ever was", decoded from the scope's
-/// own admitted operations, which is what tells a removed member (joined
-/// here, no current membership) apart from an account this device has
-/// simply not seen join yet -- `scoped_room::session_runtime`'s own teardown
-/// of a removed member's session, and `super::sync`'s authority relay,
-/// which keeps relaying a removed author's authority so its accepted prefix
-/// stays verifiable.
-pub(super) fn space_joined_accounts(
-    store: &Store,
-    room_id: RoomId,
-) -> Result<BTreeSet<AccountId>, ScopedRoomError> {
-    let mut members = BTreeSet::new();
-    for operation in fetch_scope_operations(store, space_scope(room_id))? {
-        match decode_room_scoped_control_action(&operation) {
-            Ok(DecodedRoomScopedControlAction::SpaceCreated(action)) => {
-                members.insert(action.genesis.creator_account_id);
-            }
-            Ok(DecodedRoomScopedControlAction::TargetInviteAccepted(action)) => {
-                members.insert(action.target_account_id);
-            }
-            _ => {}
-        }
-    }
-    Ok(members)
 }
 
 /// Groups `grants` by [`hub_core::channel_epoch_key_grant::ChannelEpochKeyGrantAad::epoch_id`],
@@ -793,30 +668,23 @@ pub(super) fn group_and_chunk_epoch_key_grants(
 /// its own to a member that lacks it), after the store's own chain, naming
 /// the scope's current heads ([`next_step_after`]); every later chunk comes
 /// right after the one before it. `created_at_ms` is `now_ms`, never earlier
-/// than the operation each sealed operation depends on. Each operation is
-/// checked with `require_admit` against a state that already includes
-/// `batch` and every operation authored earlier in this same call
-/// ([`fetch_state_with`]). Shared by every author of an epoch
+/// than the operation each sealed operation depends on. Each is signed and
+/// judged by the room's governance (`super::governance::sign`) after
+/// `batch` and every operation authored earlier in this same call. Shared
+/// by every author of an epoch
 /// ([`super::ScopedRoomUseCases::author_channel_epoch`]) and every seal of
 /// one to a member ([`super::ScopedRoomUseCases::grant_channel_access`] and
 /// [`super::ScopedRoomUseCases::refresh_channel_epoch`]). An empty `grants`
 /// list simply returns no operations.
-#[allow(clippy::too_many_arguments)]
 pub(super) fn author_channel_key_epoch_sealed_operations(
     app: &HubApp,
     device: &DeviceKeyBundle,
-    room_id: RoomId,
-    channel_id: RoomChannelId,
-    account_id: AccountId,
-    manifest_id: ManifestId,
+    author: &AcceptedRoomAccountAuthority,
+    channel: RoomScopeIdBody,
     batch: &[SignedRoomScopedOperation],
     grants: Vec<ChannelEpochKeyGrant>,
     now_ms: u64,
 ) -> Result<Vec<SignedRoomScopedOperation>, ScopedRoomError> {
-    let space = space_scope(room_id);
-    let channel = channel_scope(room_id, channel_id);
-    let authority = channel_grant_authority(room_id, channel_id)?;
-
     let mut chain = batch.to_vec();
     let mut operations: Vec<SignedRoomScopedOperation> = Vec::new();
     for chunk in group_and_chunk_epoch_key_grants(grants) {
@@ -830,59 +698,11 @@ pub(super) fn author_channel_key_epoch_sealed_operations(
             grants: BoundedVec::new(chunk)?,
         };
         let control = RoomScopedControlAction::channel_key_epoch_sealed(&action)?;
-        let (author_seq, previous, causal_parents) =
-            next_step_after(app.store(), channel, account_id, device, &chain)?;
-        let id_body = RoomScopedOperationIdBody {
-            version: WireVersion::new(),
-            scope: channel,
-            author_account_id: account_id,
-            author_device_id: device.device_id(),
-            author_device_generation: device.generation(),
-            author_manifest_id: manifest_id,
-            author_seq,
-            previous_operation_id: previous,
-            causal_parents,
-            authority,
-            created_at_ms: now_ms,
-            operation_kind: RoomOperationKind::GOVERNANCE,
-            operation_body: BoundedBytes::new(encode_canonical_body(&control)?)?,
-        };
-        let operation_id = derive_room_scoped_operation_id(&id_body)?;
-        let signed = device.sign_room_scoped_operation(RoomScopedOperationUnsigned {
-            version: WireVersion::new(),
-            operation_id,
-            id_body,
-        })?;
-
-        let state = fetch_state_with(app, room_id, &[space, channel], &chain)?;
-        require_admit(&state, &signed)?;
-
+        let signed = governance::sign(app, device, channel, author, &control, &chain, now_ms)?;
         chain.push(signed.clone());
         operations.push(signed);
     }
     Ok(operations)
-}
-
-/// The scopes an already-signed operation itself names: its own scope, the
-/// space-governance scope its `space_proof` always carries, and the
-/// channel-authority scope its `channel_proof` carries when present. Used by
-/// `import_operations`, which (unlike every authoring method in `mod.rs`)
-/// does not already know which scopes a caller-supplied operation touches
-/// ahead of time; every one of those scopes is fully self-described by the
-/// operation's own envelope, so no store lookup is needed to discover them.
-pub(super) fn relevant_scopes_for_operation(
-    operation: &SignedRoomScopedOperation,
-) -> Result<Vec<RoomScopeIdBody>, ScopedRoomError> {
-    let body = &operation.unsigned.id_body;
-    let mut by_scope_id: BTreeMap<RoomScopeId, RoomScopeIdBody> = BTreeMap::new();
-    let mut candidates = vec![body.authority.space_proof.scope, body.scope];
-    if let Some(channel_proof) = body.authority.channel_proof {
-        candidates.push(channel_proof.scope);
-    }
-    for scope in candidates {
-        by_scope_id.insert(derive_room_scope_id(&scope)?, scope);
-    }
-    Ok(by_scope_id.into_values().collect())
 }
 
 #[cfg(test)]
@@ -890,7 +710,7 @@ mod tests {
     use super::*;
     use hub_core::{
         channel_epoch_key_grant::{ChannelEpochKeyGrantAad, ChannelEpochKeyGrantUnsigned},
-        ids::EncryptionKeyId,
+        ids::{EncryptionKeyId, ManifestId},
         wire::{ContentKeyCiphertext, Ed25519Signature, HpkeEncapsulation},
     };
 

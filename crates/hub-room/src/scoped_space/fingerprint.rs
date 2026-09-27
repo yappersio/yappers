@@ -4,10 +4,11 @@
 //! incarnations with effect, their denials, role and Admin grants and
 //! sources of access with every loss that takes them, the losses of its
 //! devices, each of those losses' statements in the channel with their lane
-//! cutoffs and tips, whether the account is the owner, the default mask and
-//! the channel's type. Two governance states with one fingerprint for a pair
-//! give every lane chain of it the same profile, so a governance change
-//! re-judges only the lanes of the pairs whose fingerprint changed.
+//! cutoffs and tips, whether the account is the owner and under which
+//! incarnation, the default mask and the channel's type. Two governance
+//! states with one fingerprint for a pair give every lane chain of it the
+//! same profile, so a governance change re-judges only the lanes of the
+//! pairs whose fingerprint changed.
 //!
 //! The encoding is canonical: every set is sorted before it is hashed, so a
 //! view may yield it in any order.
@@ -32,7 +33,11 @@ pub fn content_fingerprint<G: GovernanceView>(
         push_statement(&mut entry, statement);
         entry
     };
-    let mut inputs = vec![u8::from(view.owner() == Some(account_id))];
+    let owned = view.owner().filter(|(owner, _)| *owner == account_id);
+    let mut inputs = vec![u8::from(owned.is_some())];
+    if let Some((_, membership)) = owned {
+        inputs.extend(membership.as_bytes());
+    }
     inputs.extend(view.default_mask().bits().to_be_bytes());
     let channel_kind = view.channel_kind(channel_id).map_or(0, |kind| kind.code());
     inputs.extend(channel_kind.to_be_bytes());

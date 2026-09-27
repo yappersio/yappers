@@ -70,7 +70,7 @@ fn schema_snapshot(data_dir: &std::path::Path) -> SchemaSnapshot {
     }
 }
 
-const EXPECTED_TABLES: [&str; 153] = [
+const EXPECTED_TABLES: [&str; 159] = [
     "room_support_documents",
     "room_support_selectors",
     "room_support_operations",
@@ -224,11 +224,17 @@ const EXPECTED_TABLES: [&str; 153] = [
     "room_scoped_message_payload_refs",
     "room_scoped_objectless",
     "room_scoped_late_unread",
+    "room_scoped_gov_records",
+    "room_scoped_gov_positions",
+    "room_scoped_gov_subjects",
+    "room_scoped_gov_dependents",
+    "room_scoped_gov_frontiers",
+    "room_scoped_gov_chains",
 ];
 
 #[test]
 fn fresh_baseline_reopens_with_plain_table_names() {
-    assert_eq!(CURRENT_SCHEMA_VERSION, 72);
+    assert_eq!(CURRENT_SCHEMA_VERSION, 73);
     let temp = tempfile::tempdir().unwrap();
     let store = Store::open(Some(temp.path())).unwrap();
     assert_eq!(store.schema_version().unwrap(), CURRENT_SCHEMA_VERSION);
@@ -1284,6 +1290,52 @@ fn baseline_seventy_one_without_decrypt_worker_tables_preserves_database_and_vau
     assert_eq!(
         std::fs::read(vault).unwrap(),
         b"schema71-decrypt-test-vault"
+    );
+}
+
+#[test]
+fn baseline_seventy_two_without_governance_tables_preserves_database_and_vault() {
+    let temp = tempfile::tempdir().unwrap();
+    let store = Store::open(Some(temp.path())).unwrap();
+    let path = store.database_path();
+    drop(store);
+    std::fs::create_dir_all(temp.path().join("vault")).unwrap();
+    let vault = temp.path().join("vault/device.vault");
+    std::fs::write(&vault, b"schema72-governance-test-vault").unwrap();
+    let database = redb::Database::open(path).unwrap();
+    let write = database.begin_write().unwrap();
+    write
+        .open_table(TableDefinition::<&str, u64>::new("meta"))
+        .unwrap()
+        .insert("schema_version", 72)
+        .unwrap();
+    // Schema 72 predates the subject model's governance tables (ADR 0055
+    // plan slice S46m, schema 73).
+    for name in [
+        "room_scoped_gov_records",
+        "room_scoped_gov_positions",
+        "room_scoped_gov_subjects",
+        "room_scoped_gov_dependents",
+        "room_scoped_gov_frontiers",
+        "room_scoped_gov_chains",
+    ] {
+        assert!(
+            write
+                .delete_table(TableDefinition::<&[u8], &[u8]>::new(name))
+                .unwrap()
+        );
+    }
+    write.commit().unwrap();
+    drop(database);
+    let before = schema_snapshot(temp.path());
+    assert!(matches!(
+        Store::open(Some(temp.path())),
+        Err(StoreError::TableSetMismatch)
+    ));
+    assert_eq!(schema_snapshot(temp.path()), before);
+    assert_eq!(
+        std::fs::read(vault).unwrap(),
+        b"schema72-governance-test-vault"
     );
 }
 

@@ -30,7 +30,7 @@ use hub_core::{
     room_scoped_control::{RoomChannelAccessGrantee, RoomChannelAccessMode},
 };
 use hub_crypto::{DeviceKeyBundle, VaultPassword};
-use hub_room::{ScopedChainCutoffs, ScopedRejectReason, ScopedSpaceState};
+use hub_room::{GovernanceState, ScopedChainCutoffs, ScopedRejectReason};
 use hub_store::LocalIdentity;
 
 use crate::{HubApp, InitialVaultProtector, StateInvalidationScope, UnlockedLocalDevice};
@@ -38,6 +38,7 @@ use crate::{HubApp, InitialVaultProtector, StateInvalidationScope, UnlockedLocal
 use super::{
     ScopedChannelNeighbors, ScopedImportReport, ScopedMessageContent, ScopedMessagePageRequest,
     ScopedRoleSummary, ScopedRoomError, ScopedSpaceMember, ScopedSpaceSummary, authoring,
+    governance,
 };
 
 /// One locally created account plus its data directory, closed over its own
@@ -244,25 +245,23 @@ fn channel_for(
     channel_id
 }
 
-fn space_state(account: &TestAccount, room_id: RoomId) -> Arc<ScopedSpaceState> {
-    authoring::fetch_state(&account.app, room_id, &[authoring::space_scope(room_id)])
-        .expect("fold the Space scope")
+fn space_state(account: &TestAccount, room_id: RoomId) -> Arc<GovernanceState> {
+    governance::state(&account.app, room_id).expect("read the Space's governance")
 }
 
-fn channel_state(
+/// Every loss `account` holds with no record in `channel_id` yet, as the
+/// loss records' own path decides it (`fetch_loss_state`).
+fn unrecorded_losses(
     account: &TestAccount,
     room_id: RoomId,
     channel_id: RoomChannelId,
-) -> Arc<ScopedSpaceState> {
-    authoring::fetch_state(
-        &account.app,
-        room_id,
-        &[
-            authoring::space_scope(room_id),
-            authoring::channel_scope(room_id, channel_id),
-        ],
-    )
-    .expect("fold the Space and channel scopes")
+) -> BTreeSet<(RoomOperationId, AccountId)> {
+    let (state, lanes) = account
+        .app
+        .scoped_rooms()
+        .fetch_loss_state(room_id, channel_id)
+        .expect("read the channel's loss state");
+    state.unrecorded_losses_among(channel_id, &lanes)
 }
 
 /// `device`'s cutoff in `cutoffs`: its chain in the enclosing scope for a
@@ -291,7 +290,7 @@ fn lane_of(
     channel_id: RoomChannelId,
     subject: AccountId,
 ) -> RoomScopeIdBody {
-    let membership = channel_state(account, room_id, channel_id)
+    let membership = space_state(account, room_id)
         .channel_lane_basis(channel_id, subject)
         .expect("the subject holds channel access");
     authoring::writer_scope(room_id, channel_id, subject, membership)
@@ -938,13 +937,13 @@ fn a_moderator_with_kick_alone_keeps_the_kicked_members_messages_in_every_channe
         .expect("the moderator kicks bob");
     assert!(!space_state(&moderator, room_id).is_member(bob_account));
     for (channel_id, text) in channels {
-        let state = channel_state(&moderator, room_id, channel_id);
+        let state = space_state(&moderator, room_id);
         assert!(
             state
                 .revocation_record(kick, channel_id, bob_account)
                 .is_some()
         );
-        assert!(state.unrecorded_losses(channel_id).is_empty());
+        assert!(unrecorded_losses(&moderator, room_id, channel_id).is_empty());
         assert_eq!(
             channel_contents(&moderator, room_id, channel_id),
             vec![available(text)]
@@ -976,7 +975,7 @@ fn a_moderator_with_kick_alone_keeps_the_kicked_members_messages_in_every_channe
         "the owner's send rotates the key bob held"
     );
     assert_eq!(
-        channel_state(&owner, room_id, general)
+        space_state(&owner, room_id)
             .revocation_record(kick, general, bob_account)
             .map(|record| record.record_operation_ids.len()),
         Some(1)
@@ -1018,7 +1017,7 @@ fn a_manage_channels_holders_next_send_completes_a_denial_its_author_could_not_s
         .kick_member(moderator.device(), room_id, bob_account, 3_000)
         .expect("the moderator kicks bob");
     assert!(
-        channel_state(&moderator, room_id, general)
+        space_state(&moderator, room_id)
             .revocation_record(kick, general, bob_account)
             .is_some()
     );
@@ -1029,19 +1028,15 @@ fn a_manage_channels_holders_next_send_completes_a_denial_its_author_could_not_s
         room_id,
         authoring::channel_scope(room_id, general),
     );
-    assert!(
-        channel_state(&owner, room_id, general)
-            .unrecorded_losses(general)
-            .is_empty()
-    );
-    let owner_staff = channel_state(&owner, room_id, staff);
+    assert!(unrecorded_losses(&owner, room_id, general).is_empty());
+    let owner_staff = space_state(&owner, room_id);
     assert!(
         owner_staff
             .revocation_record(kick, staff, bob_account)
             .is_none()
     );
     assert_eq!(
-        owner_staff.unrecorded_losses(staff),
+        unrecorded_losses(&owner, room_id, staff),
         BTreeSet::from([(kick, bob_account)])
     );
     assert_eq!(
@@ -1050,13 +1045,13 @@ fn a_manage_channels_holders_next_send_completes_a_denial_its_author_could_not_s
     );
 
     send(&owner, room_id, staff, "after", 3_100);
-    let owner_staff = channel_state(&owner, room_id, staff);
+    let owner_staff = space_state(&owner, room_id);
     assert!(
         owner_staff
             .revocation_record(kick, staff, bob_account)
             .is_some()
     );
-    assert!(owner_staff.unrecorded_losses(staff).is_empty());
+    assert!(unrecorded_losses(&owner, room_id, staff).is_empty());
     assert_ne!(
         current_epoch(&owner, room_id, staff),
         staff_epoch,
@@ -1113,7 +1108,7 @@ fn a_racing_assignment_and_unassignment_converge_without_the_assignment() {
         assert!(state.role_assignments(bob_account, helpers).is_empty());
         assert_eq!(
             state.ineffective_reason(concurrent),
-            Some(&ScopedRejectReason::ConcurrentRemoval)
+            Some(ScopedRejectReason::ConcurrentRemoval)
         );
         assert_eq!(
             state.permission_of(bob_account),
@@ -1272,7 +1267,7 @@ fn an_unassigned_moderator_keeps_its_earlier_channel_actions_and_loses_later_one
         .scoped_rooms()
         .unassign_role(owner.device(), room_id, crew, moderator_account, 3_000)
         .expect("the owner takes the crew role from the moderator")[0];
-    let record = channel_state(&owner, room_id, general)
+    let record = space_state(&owner, room_id)
         .revocation_record(unassignment, general, moderator_account)
         .cloned()
         .expect("the unassignment's batch records it where the moderator holds a chain");
@@ -1295,11 +1290,11 @@ fn an_unassigned_moderator_keeps_its_earlier_channel_actions_and_loses_later_one
         )
         .expect("the moderator, unaware, moves general into the lobby");
     import_scope(&moderator, &owner, room_id, channel);
-    let owner_general = channel_state(&owner, room_id, general);
+    let owner_general = space_state(&owner, room_id);
     assert!(owner_general.is_effective(earlier));
     assert_eq!(
         owner_general.ineffective_reason(later),
-        Some(&ScopedRejectReason::PermissionRevoked)
+        Some(ScopedRejectReason::PermissionRevoked)
     );
     let placement = owner_general
         .channel_placement(general)
@@ -1310,23 +1305,23 @@ fn an_unassigned_moderator_keeps_its_earlier_channel_actions_and_loses_later_one
     // wait for it.
     import_space(&owner, &bob, room_id);
     import_scope(&moderator, &bob, room_id, channel);
-    let bob_general = channel_state(&bob, room_id, general);
+    let bob_general = space_state(&bob, room_id);
     assert!(!bob_general.is_admitted(earlier));
     assert!(!bob_general.is_admitted(later));
     assert_eq!(
-        bob_general.unrecorded_losses(general),
+        unrecorded_losses(&bob, room_id, general),
         BTreeSet::from([(unassignment, moderator_account)])
     );
 
     // The record decides both.
     import_scope(&owner, &bob, room_id, channel);
-    let bob_general = channel_state(&bob, room_id, general);
+    let bob_general = space_state(&bob, room_id);
     assert!(bob_general.is_effective(earlier));
     assert_eq!(
         bob_general.ineffective_reason(later),
-        Some(&ScopedRejectReason::PermissionRevoked)
+        Some(ScopedRejectReason::PermissionRevoked)
     );
-    assert!(bob_general.unrecorded_losses(general).is_empty());
+    assert!(unrecorded_losses(&bob, room_id, general).is_empty());
 }
 
 /// Removing an Admin carries, in the same batch, a record of the removal in
@@ -1358,7 +1353,7 @@ fn removing_an_admin_records_it_in_every_channel_the_owner_sees() {
     let removal = owner_rooms
         .remove_admin(owner.device(), room_id, bob_account, 3_000)
         .expect("remove bob's appointment")[0];
-    let owner_general = channel_state(&owner, room_id, general);
+    let owner_general = space_state(&owner, room_id);
     let bob_membership = owner_general
         .channel_lane_basis(general, bob_account)
         .expect("bob holds access to general");
@@ -1373,23 +1368,19 @@ fn removing_an_admin_records_it_in_every_channel_the_owner_sees() {
         "bob's lane is cut after its OPENED and his message"
     );
     assert!(
-        channel_state(&owner, room_id, random)
+        space_state(&owner, room_id)
             .revocation_record(removal, random, bob_account)
             .is_some(),
         "random records it too, though bob wrote nothing there"
     );
     assert!(
-        channel_state(&owner, room_id, quiet)
+        space_state(&owner, room_id)
             .revocation_record(removal, quiet, bob_account)
             .is_none(),
         "no record where bob holds no chain"
     );
     for channel_id in [general, random, quiet] {
-        assert!(
-            channel_state(&owner, room_id, channel_id)
-                .unrecorded_losses(channel_id)
-                .is_empty()
-        );
+        assert!(unrecorded_losses(&owner, room_id, channel_id).is_empty());
     }
     assert_eq!(
         channel_contents(&owner, room_id, general),
@@ -1430,7 +1421,7 @@ fn a_manage_channels_holders_next_send_completes_a_role_loss_its_author_could_no
         .move_channel(bob.device(), room_id, staff, None, NO_NEIGHBORS, 2_000)
         .expect("bob places staff with his role's bit");
     import_scope(&bob, &owner, room_id, staff_scope);
-    assert!(channel_state(&owner, room_id, staff).is_effective(placed));
+    assert!(space_state(&owner, room_id).is_effective(placed));
 
     let unassignment = manager
         .app
@@ -1438,7 +1429,7 @@ fn a_manage_channels_holders_next_send_completes_a_role_loss_its_author_could_no
         .unassign_role(manager.device(), room_id, crew, bob_account, 3_000)
         .expect("the manager takes the crew role from bob")[0];
     assert!(
-        channel_state(&manager, room_id, general)
+        space_state(&manager, room_id)
             .revocation_record(unassignment, general, bob_account)
             .is_some()
     );
@@ -1449,26 +1440,26 @@ fn a_manage_channels_holders_next_send_completes_a_role_loss_its_author_could_no
         room_id,
         authoring::channel_scope(room_id, general),
     );
-    let owner_staff = channel_state(&owner, room_id, staff);
+    let owner_staff = space_state(&owner, room_id);
     assert!(
         owner_staff
             .revocation_record(unassignment, staff, bob_account)
             .is_none()
     );
     assert_eq!(
-        owner_staff.unrecorded_losses(staff),
+        unrecorded_losses(&owner, room_id, staff),
         BTreeSet::from([(unassignment, bob_account)])
     );
     assert!(!owner_staff.is_admitted(placed));
 
     send(&owner, room_id, staff, "after", 3_100);
-    let owner_staff = channel_state(&owner, room_id, staff);
+    let owner_staff = space_state(&owner, room_id);
     assert!(
         owner_staff
             .revocation_record(unassignment, staff, bob_account)
             .is_some()
     );
-    assert!(owner_staff.unrecorded_losses(staff).is_empty());
+    assert!(unrecorded_losses(&owner, room_id, staff).is_empty());
     assert!(owner_staff.is_effective(placed));
     assert_eq!(
         channel_contents(&owner, room_id, staff),

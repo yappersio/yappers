@@ -23,12 +23,14 @@ use hub_core::{
     room_scoped_control::{RoomChannelAccessGrantee, RoomChannelAccessMode},
 };
 use hub_crypto::{DeviceKeyBundle, VaultPassword};
-use hub_room::ScopedSpaceState;
+use hub_room::GovernanceState;
 use hub_store::LocalIdentity;
 
 use crate::{HubApp, InitialVaultProtector, UnlockedLocalDevice};
 
-use super::{ScopedMessageContent, ScopedMessagePageRequest, ScopedMessageView, authoring};
+use super::{
+    ScopedMessageContent, ScopedMessagePageRequest, ScopedMessageView, authoring, governance,
+};
 
 /// One locally created account plus its data directory, closed over its own
 /// `HubApp`.
@@ -252,21 +254,9 @@ fn catch_up(from: &TestAccount, to: &TestAccount, room_id: RoomId, channel_id: R
     }
 }
 
-/// `account`'s fold of the Space scope and `channel_id`'s scope.
-fn channel_state(
-    account: &TestAccount,
-    room_id: RoomId,
-    channel_id: RoomChannelId,
-) -> Arc<ScopedSpaceState> {
-    authoring::fetch_state(
-        &account.app,
-        room_id,
-        &[
-            authoring::space_scope(room_id),
-            authoring::channel_scope(room_id, channel_id),
-        ],
-    )
-    .expect("fold the Space and channel scopes")
+/// `account`'s governance of `room_id`.
+fn space_state(account: &TestAccount, room_id: RoomId) -> Arc<GovernanceState> {
+    governance::state(&account.app, room_id).expect("read the Space's governance")
 }
 
 /// `channel_id`'s current epoch id, as `account` sees it.
@@ -275,14 +265,14 @@ fn current_epoch(
     room_id: RoomId,
     channel_id: RoomChannelId,
 ) -> ChannelKeyEpochId {
-    channel_state(account, room_id, channel_id)
+    space_state(account, room_id)
         .channel_key_epoch(channel_id)
         .expect("the channel has an epoch")
         .epoch_id
 }
 
 /// The accounts the admitted sealed keys of `epoch_id` reach in `state`.
-fn sealed_accounts(state: &ScopedSpaceState, epoch_id: ChannelKeyEpochId) -> BTreeSet<AccountId> {
+fn sealed_accounts(state: &GovernanceState, epoch_id: ChannelKeyEpochId) -> BTreeSet<AccountId> {
     state
         .channel_epoch_key_grants(epoch_id)
         .map(|grant| grant.unsigned.aad.target_account_id)
@@ -379,7 +369,7 @@ fn a_member_joining_after_two_rotations_reads_every_epoch_by_default() {
     assert_eq!(BTreeSet::from([first, second, third]).len(), 3);
 
     let joined = join_through(&owner, &dave, room_id, 3_000);
-    let state = channel_state(&owner, room_id, channel_id);
+    let state = space_state(&owner, room_id);
     assert_eq!(
         state.join_history(joined),
         Some(RoomHistoryEntitlement::ALL_RETAINED)
@@ -432,7 +422,7 @@ fn a_member_joining_under_from_grant_reads_only_from_its_join() {
 
     let joined = join_through(&owner, &dave, room_id, 3_000);
     send(&owner, room_id, channel_id, "after the join", 3_100);
-    let state = channel_state(&owner, room_id, channel_id);
+    let state = space_state(&owner, room_id);
     assert_eq!(
         state.join_history(joined),
         Some(RoomHistoryEntitlement::FROM_GRANT)
@@ -476,7 +466,7 @@ fn a_private_channel_grant_decides_whether_earlier_messages_show() {
         .create_channel_with_access(owner.device(), room_id, "staff", &[], 2_000)
         .expect("create a private channel");
     send(&owner, room_id, staff, "before the grants", 2_100);
-    let state = channel_state(&owner, room_id, staff);
+    let state = space_state(&owner, room_id);
     for (member, history, now_ms) in [
         (&bob, RoomHistoryEntitlement::FROM_GRANT, 2_200),
         (&carol, RoomHistoryEntitlement::ALL_RETAINED, 2_300),
@@ -567,12 +557,12 @@ fn an_epoch_the_issuer_cannot_open_is_sealed_by_a_channel_managers_next_send() {
         room_id,
         authoring::channel_scope(room_id, channel_id),
     );
-    let carol_state = channel_state(&carol, room_id, channel_id);
+    let carol_state = space_state(&carol, room_id);
     assert!(sealed_accounts(&carol_state, current).contains(&carol.account_id()));
     assert!(!sealed_accounts(&carol_state, replaced).contains(&carol.account_id()));
 
     let joined = join_through(&carol, &dave, room_id, 3_000);
-    let carol_state = channel_state(&carol, room_id, channel_id);
+    let carol_state = space_state(&carol, room_id);
     assert_eq!(
         carol_state.join_history(joined),
         Some(RoomHistoryEntitlement::ALL_RETAINED)
@@ -591,7 +581,7 @@ fn an_epoch_the_issuer_cannot_open_is_sealed_by_a_channel_managers_next_send() {
         authoring::channel_scope(room_id, channel_id),
     );
     send(&owner, room_id, channel_id, "second epoch", 3_100);
-    let owner_state = channel_state(&owner, room_id, channel_id);
+    let owner_state = space_state(&owner, room_id);
     assert!(
         sealed_accounts(&owner_state, replaced).contains(&dave.account_id()),
         "the owner's send seals dave the replaced epoch"

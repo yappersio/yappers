@@ -23,16 +23,10 @@
 use std::{collections::BTreeMap, path::Path, sync::PoisonError};
 
 use hub_core::{
-    bounded::BoundedBytes,
-    codec::encode_canonical_body,
     ids::{AccountId, CiphertextBlobHash, ContentId, RoomId, RoomOperationId},
     room_metadata::{RoomAvatarContentRef, RoomAvatarMediaType},
-    room_operation::RoomOperationKind,
     room_permissions::RoomPermissions,
     room_scoped_control::{RoomScopedControlAction, RoomSpaceAvatarSetAction},
-    room_scoped_operation::{
-        RoomScopedOperationIdBody, RoomScopedOperationUnsigned, derive_room_scoped_operation_id,
-    },
     wire::WireVersion,
 };
 use hub_crypto::{
@@ -44,7 +38,7 @@ use hub_room::ScopedRejectReason;
 use hub_store::{PhysicalBlobKey, PhysicalBlobOwner, PhysicalBlobOwnerKind};
 use tokio::io::AsyncReadExt;
 
-use super::{ScopedRoomError, ScopedRoomUseCases, authoring, require_admit};
+use super::{ScopedRoomError, ScopedRoomUseCases, authoring, governance};
 use crate::{StateInvalidationScope, content_finalize::supervisor::BlockingContentTask};
 
 /// One Space avatar's decrypted, verified image (ADR 0055 plan slice S24b,
@@ -68,7 +62,7 @@ pub struct ScopedSpaceAvatarImage {
 /// enough for
 /// [`crate::scoped_attachment_fetch::fetch_scoped_space_avatar_ciphertext`]
 /// to download and verify it without that module (outside `scoped_room`)
-/// needing to fold Space state or decode a governance action itself, the
+/// needing to read Space governance or decode a governance action itself, the
 /// same bridge role [`super::projection::ScopedRoomUseCases::scoped_message_view`]
 /// already plays for an attachment reference. `pub(crate)`: not part of
 /// this crate's own public surface, matching that method's own visibility.
@@ -80,8 +74,7 @@ pub(crate) struct ScopedSpaceAvatarReference {
     pub ciphertext_bytes: u64,
     /// The account that authored the current `SPACE_AVATAR_SET`, which a
     /// fetch no connected peer can serve dials directly (ADR 0055 plan slice
-    /// S27). `None` only if that operation is not found in the scope it was
-    /// just folded from.
+    /// S27). `None` only if that operation is not found in the Space scope.
     pub author_account_id: Option<AccountId>,
     /// Whether this device currently custodies the ciphertext -- the same
     /// physical-blob-ledger check
@@ -122,10 +115,9 @@ impl ScopedRoomUseCases {
     /// Refuses with `ScopedRejectReason::SpaceAvatarPermissionDenied`
     /// (surfaced as [`ScopedRoomError::Rejected`]) before any blob work at
     /// all if the local account does not currently hold `manage_space`
-    /// (`hub_room::ScopedSpaceState::permission_of`) -- the same rule
-    /// `hub_room::scoped_space::authorize_space_avatar_set` itself enforces
-    /// at admission, checked here first so a member's refused attempt
-    /// leaves no orphaned ciphertext behind.
+    /// (`hub_room::GovernanceState::permission_of`) -- the same rule the
+    /// room's governance itself enforces at admission, checked here first so
+    /// a member's refused attempt leaves no orphaned ciphertext behind.
     ///
     /// `staging_directory` holds the ciphertext only for the short window
     /// between encrypting it and handing it to `blobs` for import -- see
@@ -148,11 +140,8 @@ impl ScopedRoomUseCases {
     ) -> Result<RoomOperationId, ScopedRoomError> {
         let local_authority = self.local_account_authority(room_id)?;
         let account_id = local_authority.account_id();
-        let manifest_id = local_authority.current_manifest().manifest_id;
-        let store = self.app.store();
-        let space = authoring::space_scope(room_id);
 
-        let precheck_state = authoring::fetch_state(&self.app, room_id, &[space])?;
+        let precheck_state = governance::state(&self.app, room_id)?;
         authoring::require_space_member(&precheck_state, room_id, account_id)?;
         match precheck_state.permission_of(account_id) {
             Some(permissions) if permissions.contains(RoomPermissions::MANAGE_SPACE) => {}
@@ -205,44 +194,22 @@ impl ScopedRoomUseCases {
         let owner = self.room_owner(room_id)?;
         let _guard = owner.lock().unwrap_or_else(PoisonError::into_inner);
 
-        let state = authoring::fetch_state(&self.app, room_id, &[space])?;
-        let (author_seq, previous) = authoring::next_author_step(
-            store,
-            space,
-            account_id,
-            device.device_id(),
-            device.generation(),
-        )?;
-        let causal_parents = authoring::causal_parents_excluding(store, space, previous)?;
-
         let action = RoomSpaceAvatarSetAction {
             version: WireVersion::new(),
             avatar: Some(encrypted.avatar),
         };
         let control = RoomScopedControlAction::space_avatar_set(&action)?;
-        let authority = authoring::space_authority(room_id)?;
-        let id_body = RoomScopedOperationIdBody {
-            version: WireVersion::new(),
-            scope: space,
-            author_account_id: account_id,
-            author_device_id: device.device_id(),
-            author_device_generation: device.generation(),
-            author_manifest_id: manifest_id,
-            author_seq,
-            previous_operation_id: previous,
-            causal_parents,
-            authority,
-            created_at_ms: now_ms,
-            operation_kind: RoomOperationKind::GOVERNANCE,
-            operation_body: BoundedBytes::new(encode_canonical_body(&control)?)?,
-        };
-        let operation_id = derive_room_scoped_operation_id(&id_body)?;
-        let signed = device.sign_room_scoped_operation(RoomScopedOperationUnsigned {
-            version: WireVersion::new(),
-            operation_id,
-            id_body,
-        })?;
-        require_admit(&state, &signed)?;
+        let space = authoring::space_scope(room_id);
+        let signed = governance::sign(
+            &self.app,
+            device,
+            space,
+            &local_authority,
+            &control,
+            &[],
+            now_ms,
+        )?;
+        let operation_id = signed.unsigned.operation_id;
 
         let mut authorities = BTreeMap::new();
         authorities.insert((room_id, account_id), local_authority);
@@ -263,11 +230,12 @@ impl ScopedRoomUseCases {
     /// ADR 0055 plan slice S24b, owner decision 22): an ordinary overwrite to
     /// "no avatar" (see `hub_room::ScopedSpaceAvatarState`'s own doc), not a
     /// distinct carrier -- same permission rule as [`Self::set_space_avatar`],
-    /// left to [`require_admit`] to surface since there is no blob work here
-    /// to protect against an orphan. The previous ciphertext, if any, stays
-    /// pinned: a known, recorded leak (no GC exists yet for a replaced or
-    /// cleared avatar, matching an orphaned attachment origin's own gap --
-    /// see `super::attachment_authoring`'s own "Order and failure" doc).
+    /// left to `super::governance::sign` to surface since there is no blob
+    /// work here to protect against an orphan. The previous ciphertext, if
+    /// any, stays pinned: a known, recorded leak (no GC exists yet for a
+    /// replaced or cleared avatar, matching an orphaned attachment origin's
+    /// own gap -- see `super::attachment_authoring`'s own "Order and failure"
+    /// doc).
     pub fn clear_space_avatar(
         &self,
         device: &DeviceKeyBundle,
@@ -279,49 +247,26 @@ impl ScopedRoomUseCases {
 
         let local_authority = self.local_account_authority(room_id)?;
         let account_id = local_authority.account_id();
-        let manifest_id = local_authority.current_manifest().manifest_id;
-        let store = self.app.store();
 
         let space = authoring::space_scope(room_id);
-        let state = authoring::fetch_state(&self.app, room_id, &[space])?;
+        let state = governance::state(&self.app, room_id)?;
         authoring::require_space_member(&state, room_id, account_id)?;
-        let (author_seq, previous) = authoring::next_author_step(
-            store,
-            space,
-            account_id,
-            device.device_id(),
-            device.generation(),
-        )?;
-        let causal_parents = authoring::causal_parents_excluding(store, space, previous)?;
 
         let action = RoomSpaceAvatarSetAction {
             version: WireVersion::new(),
             avatar: None,
         };
         let control = RoomScopedControlAction::space_avatar_set(&action)?;
-        let authority = authoring::space_authority(room_id)?;
-        let id_body = RoomScopedOperationIdBody {
-            version: WireVersion::new(),
-            scope: space,
-            author_account_id: account_id,
-            author_device_id: device.device_id(),
-            author_device_generation: device.generation(),
-            author_manifest_id: manifest_id,
-            author_seq,
-            previous_operation_id: previous,
-            causal_parents,
-            authority,
-            created_at_ms: now_ms,
-            operation_kind: RoomOperationKind::GOVERNANCE,
-            operation_body: BoundedBytes::new(encode_canonical_body(&control)?)?,
-        };
-        let operation_id = derive_room_scoped_operation_id(&id_body)?;
-        let signed = device.sign_room_scoped_operation(RoomScopedOperationUnsigned {
-            version: WireVersion::new(),
-            operation_id,
-            id_body,
-        })?;
-        require_admit(&state, &signed)?;
+        let signed = governance::sign(
+            &self.app,
+            device,
+            space,
+            &local_authority,
+            &control,
+            &[],
+            now_ms,
+        )?;
+        let operation_id = signed.unsigned.operation_id;
 
         let mut authorities = BTreeMap::new();
         authorities.insert((room_id, account_id), local_authority);
@@ -351,8 +296,7 @@ impl ScopedRoomUseCases {
         room_id: RoomId,
     ) -> Result<Option<ScopedSpaceAvatarImage>, ScopedRoomError> {
         let local_account_id = self.local_account_id()?;
-        let space = authoring::space_scope(room_id);
-        let state = authoring::fetch_state(&self.app, room_id, &[space])?;
+        let state = governance::state(&self.app, room_id)?;
         if !state.is_member(local_account_id) {
             return Err(ScopedRoomError::NotSpaceMember {
                 room_id,
@@ -414,7 +358,7 @@ impl ScopedRoomUseCases {
         let local_account_id = self.local_account_id()?;
         let store = self.app.store();
         let space = authoring::space_scope(room_id);
-        let state = authoring::fetch_state(&self.app, room_id, &[space])?;
+        let state = governance::state(&self.app, room_id)?;
         if !state.is_member(local_account_id) {
             return Err(ScopedRoomError::NotSpaceMember {
                 room_id,

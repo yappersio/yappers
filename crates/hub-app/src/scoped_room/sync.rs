@@ -172,7 +172,8 @@
 //! [`hub_core::limits::ROOM_SCOPED_SESSION_TOPIC_PULL_WINDOW`] operations,
 //! never more than the room's pending buffer still takes. The responder
 //! ([`serve_topic_pull`]) sends the window above the tips in `OpsPush`
-//! frames -- the governance scope's operations ancestors first, the lanes'
+//! frames -- the governance scope's records in the order this side stored
+//! them, read off its governance positions (plan slice S46m), the lanes'
 //! merged by creation time -- then a [`RoomScopedFrameKind::TopicPullEnd`]
 //! saying whether anything remains, and keeps its merge -- where each chain
 //! goes on, the governance order -- for the next window, reading only what
@@ -314,10 +315,12 @@
 //! is refused by [`refuse_inbound_member_busy`] with
 //! `Close { BUSY, retry_after_ms: Some(SCOPED_SYNC_BUSY_RETRY_AFTER_MS) }`
 //! (bounded `250..=5_000` by the carrier itself); an `Invitee` join or a
-//! join-link `Requester` is never refused. ADR 0055 plan slice S27c took
-//! the legacy M03 recovery budget out of this path: each responder session
-//! used to hold one of its room's two inbound permits for its whole life,
-//! which capped a device at two member sessions per room.
+//! join-link `Requester` is never refused by the cap. A device of an
+//! account the local account blocked never gets this far: its handshake is
+//! refused as a stranger's to the Space is (plan slice S40). ADR 0055 plan
+//! slice S27c took the legacy M03 recovery budget out of this path: each
+//! responder session used to hold one of its room's two inbound permits for
+//! its whole life, which capped a device at two member sessions per room.
 //!
 //! The refused dialer's own S11a handshake already succeeded, so its
 //! session starts and then ends almost at once: its loop reads the `BUSY`
@@ -480,7 +483,7 @@
 //! [`RoomScopedFrameKind::AuthorityResponsePage`] frames
 //! ([`send_authority_response_pages`]), but *only* when this session's own
 //! peer is a current member of this room's Space
-//! ([`hub_room::ScopedSpaceState::is_member`]) and the requested account
+//! ([`hub_room::GovernanceState::is_member`]) and the requested account
 //! ever joined it -- so the relay never discloses an unrelated account's
 //! authority to a peer with no standing to ask about it, while an account
 //! a kick, ban or leave removed (ADR 0055 plan slice S31b) stays
@@ -543,7 +546,7 @@ use hub_core::{
     codec::{CanonicalWireError, decode_canonical_body, encode_canonical_body},
     governance::RootGovernanceEnvelope,
     ids::{
-        AccountId, ChannelObjectCommitmentDigest, DeviceId, IrohEndpointId, RoomId,
+        AccountId, ChainRef, ChannelObjectCommitmentDigest, DeviceId, IrohEndpointId, RoomId,
         RoomOperationId, RoomScopeId,
     },
     limits::{
@@ -576,15 +579,18 @@ use hub_net::{
     ScopedSendStream,
 };
 use hub_room::AcceptedRoomAccountAuthority;
-use hub_store::{LANE_CHAIN_KEY_BYTES, RoomScopedAdmissionObject, Store, lane_chain_key};
+use hub_store::{
+    LANE_CHAIN_KEY_BYTES, RoomScopedAdmissionObject, RoomScopedIndexTable, Store,
+    gov_positions_key, lane_chain_key,
+};
 use tokio::sync::{mpsc, oneshot};
 use tokio_util::sync::CancellationToken;
 
 use crate::HubApp;
 
 use super::{
-    EstablishedScopedSession, ScopedRoomError, admission, authoring, delivery, gossip, index,
-    member_profiles, objects, registry, space_presence, voice_presence,
+    EstablishedScopedSession, ScopedRoomError, admission, authoring, delivery, gossip, governance,
+    index, member_profiles, objects, registry, space_presence, voice_presence,
 };
 
 /// Re-exchange heads with a connected peer this often, unconditionally,
@@ -1741,6 +1747,10 @@ pub(super) struct WrittenFrames {
     pub(super) presence: u64,
     /// ADR 0055 plan slice S46g: `TopicPull` frames.
     pub(super) pulls: u64,
+    /// `WantOps` frames: anti-entropy asking for operations.
+    pub(super) wants: u64,
+    /// `OpsPush` frames: anti-entropy delivering operations.
+    pub(super) ops_pushes: u64,
 }
 
 #[cfg(test)]
@@ -1768,6 +1778,8 @@ fn count_written(kind: &RoomScopedFrameKind, written: bool) {
         | RoomScopedFrameKind::PresenceRequest { .. }
         | RoomScopedFrameKind::Typing { .. } => frames.presence += 1,
         RoomScopedFrameKind::TopicPull(_) => frames.pulls += 1,
+        RoomScopedFrameKind::WantOps { .. } => frames.wants += 1,
+        RoomScopedFrameKind::OpsPush { .. } => frames.ops_pushes += 1,
         _ => {}
     }
     WRITTEN_FRAMES.set(frames);
@@ -2535,7 +2547,7 @@ async fn answer_join_from_member(
         ));
     }
     peer.join_answered = true;
-    let state = authoring::fetch_state(app, room_id, &[authoring::space_scope(room_id)])?;
+    let state = governance::state(app, room_id)?;
     if !state.is_member(peer_account_id) {
         return Err(ScopedSyncError::Protocol(
             "a peer that is no member asked to join inside the sync loop",
@@ -2605,7 +2617,7 @@ async fn serve_attachment_permit_request(
 /// already holds ([`super::ScopedRoomUseCases::resolve_authority`]) -- as
 /// paged `AuthorityResponsePage` frames, but *only* when this session's own
 /// peer is a current member of this room's Space and the requested account
-/// ever joined it (`authoring::space_joined_accounts`): the relay must
+/// ever joined it (`hub_room::GovernanceState::joined_accounts`): the relay must
 /// never disclose an unrelated account's authority to a peer with no
 /// standing to ask about it, yet an account a kick, ban or leave removed
 /// (ADR 0055 plan slice S31b) still authored the prefix its cutoff keeps,
@@ -2625,9 +2637,8 @@ pub(super) async fn serve_authority_request(
     account_id: AccountId,
     nonce: RoomScopedAuthorityRequestNonce,
 ) -> Result<(), ScopedSyncError> {
-    let space_scope = authoring::space_scope(room_id);
-    let space_state = authoring::fetch_state(app, room_id, &[space_scope])?;
-    let joined = authoring::space_joined_accounts(app.store(), room_id)?;
+    let space_state = governance::state(app, room_id)?;
+    let joined = space_state.joined_accounts();
     if !space_state.is_member(peer_account_id) || !joined.contains(&account_id) {
         return send_authority_unavailable(queue, account_id, nonce);
     }
@@ -3002,13 +3013,13 @@ pub(super) fn visible_scopes_for_peer(
     peer_account_id: AccountId,
 ) -> Result<Vec<RoomScopeIdBody>, ScopedRoomError> {
     let space_scope = authoring::space_scope(room_id);
-    let space_state = authoring::fetch_state(app, room_id, &[space_scope])?;
-    if !space_state.is_member(peer_account_id) {
+    let state = governance::state(app, room_id)?;
+    if !state.is_member(peer_account_id) {
         return Ok(Vec::new());
     }
     // ADR 0055 plan slice S41c, owner decision 72: a deleted Space serves its
     // Space scope alone, which carries the deletion itself.
-    if space_state.is_archived() {
+    if state.is_archived() {
         return Ok(vec![space_scope]);
     }
 
@@ -3020,7 +3031,6 @@ pub(super) fn visible_scopes_for_peer(
     let mut scopes = vec![space_scope];
     for channel_id in channel_ids {
         let channel_scope = authoring::channel_scope(room_id, channel_id);
-        let state = authoring::fetch_state(app, room_id, &[space_scope, channel_scope])?;
         if state
             .channel_lane_basis(channel_id, peer_account_id)
             .is_none()
@@ -3461,10 +3471,13 @@ async fn handle_heads(
         gossip.note_nudge_pulls(&unknown);
     }
     // ADR 0055 plan slice S46g: a topic this device holds nothing of, or
-    // lacks many heads of since it last sent the topic's digest, is pulled
-    // instead, and its heads wait for the pull.
+    // lacks many heads of in the rounds answering its digests since it last
+    // sent the topic's digest, is pulled instead, and its heads wait for the
+    // pull. A nudge's heads never count: they follow live traffic, which
+    // gossip delivers, and a pull of a live topic would race it.
     if let Some(topic) = topic
-        && (peer.lacks_heads(topic, unknown.len()) || holds_none_of(store, &scope, scope_id)?)
+        && ((!unprompted && peer.lacks_heads(topic, unknown.len()))
+            || holds_none_of(store, &scope, scope_id)?)
     {
         peer.want_pull(topic, RoomScopedTopicPullPart::ALL);
     }
@@ -3747,9 +3760,9 @@ fn start_pull(
 
 /// ADR 0055 plan slice S46g: this side's tips of `part` of `topic`, what a
 /// pull names, ascending: the greatest position it holds of every chain of
-/// the topic's governance scope -- read from the scope's history until the
-/// subject model keeps governance positions (design section 6.2) -- and of
-/// every chain of its writer lanes, from their chain states.
+/// the topic's governance scope, from its governance positions
+/// ([`governance_positions`], plan slice S46m), and of every chain of its
+/// writer lanes, from their chain states.
 fn own_pull_tips(
     store: &Store,
     room_id: RoomId,
@@ -3777,11 +3790,12 @@ fn own_pull_tips(
             }
         } else if authority {
             let mut chains: BTreeMap<(DeviceId, u32), (u64, RoomOperationId)> = BTreeMap::new();
-            for operation in authoring::fetch_scope_operations(store, scope)? {
-                let body = &operation.unsigned.id_body;
-                let position = (body.author_seq, operation.unsigned.operation_id);
-                let chain = (body.author_device_id, body.author_device_generation);
-                let greatest = chains.entry(chain).or_insert(position);
+            for record in governance_positions(store, scope_id)? {
+                let position = (record.seq, record.operation_id);
+                let (_, device_id, device_generation) = record.chain;
+                let greatest = chains
+                    .entry((device_id, device_generation))
+                    .or_insert(position);
                 *greatest = (*greatest).max(position);
             }
             for ((device_id, device_generation), (seq, operation_id)) in chains {
@@ -4345,40 +4359,30 @@ fn above(cursor: Option<&PullCursor>, seq: u64, operation_id: RoomOperationId) -
 }
 
 /// ADR 0055 plan slice S46g: a served pull's governance part, built once as
-/// the part starts: `scope`'s operations above `cursors`, each after its
-/// same-scope parents among them, the oldest first, by id. A requester's
-/// tip this side does not hold, where the scope holds another operation of
-/// its chain at the same position, is a fork: that chain goes on
-/// [`SCOPED_SYNC_PULL_FORK_BACKTRACK`] positions below it. It reads the
-/// scope's history once, as governance sync does until the subject model
-/// keeps governance positions (design section 6.2).
+/// the part starts: `scope`'s records above `cursors`, in the order this
+/// side stored them -- by room revision, then position in its commit, which
+/// places each after its parents. A requester's tip this side does not hold,
+/// where the scope holds another record of its chain at the same position,
+/// is a fork: that chain goes on [`SCOPED_SYNC_PULL_FORK_BACKTRACK`]
+/// positions below it. Plan slice S46m: read off the governance positions
+/// (`room_scoped_gov_positions`, design section 6.2) in one range read,
+/// never an operation.
 fn authority_order(
     store: &Store,
     scope: RoomScopeIdBody,
     cursors: &mut BTreeMap<PullChain, PullCursor>,
 ) -> Result<VecDeque<(RoomScopeId, RoomOperationId)>, ScopedSyncError> {
     let scope_id = derive_room_scope_id(&scope)?;
-    let history = authoring::fetch_scope_operations(store, scope)?;
-    let chain_of = |operation: &SignedRoomScopedOperation| {
-        let body = &operation.unsigned.id_body;
-        (
-            scope_id,
-            body.author_device_id,
-            body.author_device_generation,
-        )
-    };
-    let held: BTreeSet<RoomOperationId> = history
-        .iter()
-        .map(|operation| operation.unsigned.operation_id)
-        .collect();
+    let records = governance_positions(store, scope_id)?;
+    let held: BTreeSet<RoomOperationId> =
+        records.iter().map(|record| record.operation_id).collect();
     let mut forked = BTreeSet::new();
-    for operation in &history {
-        let chain = chain_of(operation);
-        if let Some((seq, Some(tip))) = cursors.get(&chain)
-            && *seq == operation.unsigned.id_body.author_seq
+    for record in &records {
+        if let Some((seq, Some(tip))) = cursors.get(&record.chain)
+            && *seq == record.seq
             && !held.contains(tip)
         {
-            forked.insert(chain);
+            forked.insert(record.chain);
         }
     }
     for chain in forked {
@@ -4389,34 +4393,89 @@ fn authority_order(
             );
         }
     }
-    let mut candidates: BTreeMap<RoomOperationId, SignedRoomScopedOperation> = BTreeMap::new();
-    for operation in history {
-        let body = &operation.unsigned.id_body;
-        if above(
-            cursors.get(&chain_of(&operation)),
-            body.author_seq,
-            operation.unsigned.operation_id,
-        ) {
-            candidates.insert(operation.unsigned.operation_id, operation);
-        }
-    }
-    let mut oldest: Vec<(u64, u64, RoomOperationId)> = candidates
-        .values()
-        .map(|operation| {
-            let body = &operation.unsigned.id_body;
-            (
-                body.created_at_ms,
-                body.author_seq,
-                operation.unsigned.operation_id,
-            )
-        })
+    let mut above_cursors: Vec<(u64, u32, RoomOperationId)> = records
+        .iter()
+        .filter(|record| above(cursors.get(&record.chain), record.seq, record.operation_id))
+        .map(|record| (record.revision, record.position, record.operation_id))
         .collect();
-    oldest.sort_unstable();
-    let seeds: Vec<RoomOperationId> = oldest.into_iter().map(|(_, _, id)| id).collect();
-    Ok(oldest_first(&candidates, &seeds)
+    above_cursors.sort_unstable();
+    Ok(above_cursors
         .into_iter()
-        .map(|operation_id| (scope_id, operation_id))
+        .map(|(_, _, operation_id)| (scope_id, operation_id))
         .collect())
+}
+
+/// ADR 0055 plan slice S46m: every stored record of the governance scope
+/// `scope_id`, by its `room_scoped_gov_positions` row: one range read over
+/// the topic, never an operation. A row that does not read is left out,
+/// logged.
+fn governance_positions(
+    store: &Store,
+    scope_id: RoomScopeId,
+) -> Result<Vec<GovernancePosition>, ScopedSyncError> {
+    let rows = store
+        .room_scoped_index_range(
+            RoomScopedIndexTable::GovPositions,
+            &gov_positions_key(
+                scope_id,
+                ChainRef::from_bytes([0; 32]),
+                0,
+                RoomOperationId::from_bytes([0; 32]),
+            ),
+            &gov_positions_key(
+                scope_id,
+                ChainRef::from_bytes([u8::MAX; 32]),
+                u64::MAX,
+                RoomOperationId::from_bytes([u8::MAX; 32]),
+            ),
+            usize::MAX,
+        )
+        .map_err(ScopedRoomError::from)?;
+    Ok(rows
+        .iter()
+        .filter_map(|(key, value)| {
+            let position = GovernancePosition::decode(scope_id, key, value);
+            if position.is_none() {
+                tracing::warn!(
+                    scope = ?scope_id,
+                    "scoped sync: a stored governance position is malformed"
+                );
+            }
+            position
+        })
+        .collect())
+}
+
+/// ADR 0055 plan slice S46m: one stored governance record's place, as its
+/// `room_scoped_gov_positions` row names it: its device chain in its topic,
+/// its position there, and the room revision and position in that commit
+/// it was stored at.
+struct GovernancePosition {
+    chain: PullChain,
+    seq: u64,
+    operation_id: RoomOperationId,
+    revision: u64,
+    position: u32,
+}
+
+impl GovernancePosition {
+    /// The row `key`, `value` of the topic `scope_id`: `None` when it does
+    /// not read.
+    fn decode(scope_id: RoomScopeId, key: &[u8], value: &[u8]) -> Option<Self> {
+        let seq = u64::from_be_bytes(key.get(64..72)?.try_into().ok()?);
+        let operation_id = RoomOperationId::from_bytes(key.get(72..104)?.try_into().ok()?);
+        let revision = u64::from_be_bytes(value.get(..8)?.try_into().ok()?);
+        let position = u32::from_be_bytes(value.get(8..12)?.try_into().ok()?);
+        let device_id = DeviceId::from_bytes(value.get(12..44)?.try_into().ok()?);
+        let generation = u32::from_be_bytes(value.get(44..48)?.try_into().ok()?);
+        Some(Self {
+            chain: (scope_id, device_id, generation),
+            seq,
+            operation_id,
+            revision,
+            position,
+        })
+    }
 }
 
 /// ADR 0055 plan slice S46g: what one window takes (`budget`) of a served
@@ -4669,16 +4728,17 @@ fn objects_window(
 /// scope the peer may not see are never sent.
 ///
 /// ADR 0055 plan slice S46g (design section 6.1): a writer-lane operation is
-/// answered per chain -- its chain's positions from the peer's position on
-/// that chain up to it ([`lane_answer`]), with the parts of the same lane's
+/// answered per chain -- its chain's positions from the least asked for up
+/// to the greatest ([`lane_answer`]), with the parts of the same lane's
 /// other chains its operations name as causal parents -- merged across
-/// chains by creation time, oldest first. The peer's position is the
-/// greatest it showed in its heads or pushes, or this side sent it in an
-/// earlier answer; on a chain this session tracks nothing of, the answer
-/// starts at the least position asked for. A position asked for again at or
-/// below one sent on its chain is a chase: the peer lacks the chain below
-/// it, and the answer starts at the chain's first position. No walk of the
-/// lane's history and no read of a whole scope happens.
+/// chains by creation time, oldest first. A live peer asks for what gossip
+/// did not bring it, and lacks nothing below it; the S46g load regression
+/// came from answering from its last shown position, a range gossip had
+/// mostly brought already. A position asked for again at or below one sent
+/// on its chain is a chase: the peer lacks the chain below it, and the
+/// answer starts at the greatest position the peer showed it holds there,
+/// or the chain's first. No walk of the lane's history and no read of a
+/// whole scope happens.
 ///
 /// A governance operation keeps the answer of ADR 0055 plan slice S37d
 /// (design section 6.2): its same-scope ancestors the peer has not shown it
@@ -4732,17 +4792,13 @@ async fn serve_want_ops(
         }
         if let Some(place) = index::content_place(store, *operation_id)? {
             if lanes.contains_key(&place.lane_scope) {
-                let chain = place.chain_key();
                 // Asked for again although sent: a chase, the peer lacking
                 // the chain below it.
-                if peer
+                let chased = peer
                     .sent_positions
-                    .get(&chain)
-                    .is_some_and(|sent| sent >= place.seq)
-                {
-                    peer.sent_positions.restart(chain);
-                }
-                want_chain(&mut wanted, &place);
+                    .get(&place.chain_key())
+                    .is_some_and(|sent| sent >= place.seq);
+                want_chain(&mut wanted, &place, chased);
             }
             continue;
         }
@@ -4805,8 +4861,9 @@ async fn serve_want_ops(
 }
 
 /// ADR 0055 plan slice S46g: one lane chain a `WantOps` answer owes its
-/// peer part of -- the chain, and the least and greatest positions asked
-/// for.
+/// peer part of -- the chain, the least and greatest positions asked for,
+/// and whether the peer chases it, asking for a position at or below one
+/// this side sent it.
 #[derive(Clone, Copy, Debug)]
 struct WantedChain {
     lane_scope: RoomScopeId,
@@ -4814,19 +4871,23 @@ struct WantedChain {
     device_generation: u32,
     lowest: u64,
     upto: u64,
+    chased: bool,
 }
 
-/// Adds the position `place` names to `wanted`, widening its chain's range,
-/// and returns whether the range grew upwards.
+/// Adds the position `place` names to `wanted`, widening its chain's range
+/// and noting a chase (`chased`), and returns whether the range grew
+/// upwards.
 fn want_chain(
     wanted: &mut BTreeMap<[u8; LANE_CHAIN_KEY_BYTES], WantedChain>,
     place: &index::ContentPlace,
+    chased: bool,
 ) -> bool {
     match wanted.get_mut(&place.chain_key()) {
         Some(chain) => {
             let grows = place.seq > chain.upto;
             chain.upto = chain.upto.max(place.seq);
             chain.lowest = chain.lowest.min(place.seq);
+            chain.chased |= chased;
             grows
         }
         None => {
@@ -4838,6 +4899,7 @@ fn want_chain(
                     device_generation: place.device_generation,
                     lowest: place.seq,
                     upto: place.seq,
+                    chased,
                 },
             );
             true
@@ -4867,12 +4929,12 @@ struct AnswerChain {
 
 /// ADR 0055 plan slice S46g (design section 6.1): the operations `wanted`
 /// asks of its lane chains, at most `room`: each chain's positions from the
-/// peer's position on it ([`PeerKnowledge::chain_from`]) -- or, on a chain
-/// this session tracks nothing of, from the least position asked for -- up
-/// to the greatest asked for, after the last one the peer showed it holds,
-/// every operation at a position included; and, for each operation's causal
-/// parent on another chain of its lane the peer lacks, that chain up to the
-/// parent. The chains merge by creation time, each in its own order, oldest
+/// least asked for -- or, on a chain the peer chases, from its position on
+/// it ([`PeerKnowledge::shown_position`]), its start when it showed none --
+/// up to the greatest asked for, after the last one the peer showed it
+/// holds, every operation at a position included; and, for each operation's
+/// causal parent on another chain of its lane the peer lacks, that chain
+/// from the parent up to it. The chains merge by creation time, each in its own order, oldest
 /// first. A chain's positions come from the index, at most `room` of them,
 /// and an operation is read only as it comes to the front of its chain, so
 /// the answer reads the operations it sends and one more per chain, never a
@@ -4904,10 +4966,15 @@ fn lane_answer(
                 Some(chain) => chain.read_to,
                 None => {
                     // The peer asked for the position, so it lacks at least
-                    // that one.
+                    // that one; a live peer lacks no more, gossip having
+                    // brought it the rest. One that chases the chain lacks
+                    // it below, from where it last showed it stands.
                     let asked = want.lowest.saturating_sub(1);
-                    peer.chain_from(&key)
-                        .map_or(asked, |position| position.min(asked))
+                    if want.chased {
+                        peer.shown_position(&key).unwrap_or(0).min(asked)
+                    } else {
+                        asked
+                    }
                 }
             };
             if from >= want.upto {
@@ -5010,7 +5077,7 @@ fn next_answer_front(
             };
             if place.lane_scope == chain.lane_scope
                 && place.chain_key() != key
-                && want_chain(wanted, &place)
+                && want_chain(wanted, &place, false)
             {
                 work.push(place.chain_key());
             }
@@ -5048,6 +5115,28 @@ pub(super) async fn serve_want_ops_for_test(
     peer_heads: &[(RoomScopeIdBody, Vec<RoomOperationId>)],
     operation_ids: &[RoomOperationId],
 ) -> Result<(), ScopedSyncError> {
+    serve_want_rounds_for_test(
+        app,
+        room_id,
+        peer_account_id,
+        queue,
+        peer_heads,
+        &[operation_ids.to_vec()],
+    )
+    .await
+}
+
+/// Test-only (ADR 0055 plan slice S46g): [`serve_want_ops_for_test`] for
+/// `rounds`, one `WantOps` each, answered in turn in one session.
+#[cfg(test)]
+pub(super) async fn serve_want_rounds_for_test(
+    app: &Arc<HubApp>,
+    room_id: RoomId,
+    peer_account_id: AccountId,
+    queue: &WriterQueue,
+    peer_heads: &[(RoomScopeIdBody, Vec<RoomOperationId>)],
+    rounds: &[Vec<RoomOperationId>],
+) -> Result<(), ScopedSyncError> {
     let mut peer = PeerKnowledge::default();
     for (scope, heads) in peer_heads {
         let scope_id = derive_room_scope_id(scope)?;
@@ -5063,15 +5152,18 @@ pub(super) async fn serve_want_ops_for_test(
             }
         }
     }
-    serve_want_ops(
-        app,
-        room_id,
-        peer_account_id,
-        queue,
-        &mut peer,
-        operation_ids,
-    )
-    .await
+    for operation_ids in rounds {
+        serve_want_ops(
+            app,
+            room_id,
+            peer_account_id,
+            queue,
+            &mut peer,
+            operation_ids,
+        )
+        .await?;
+    }
+    Ok(())
 }
 
 /// Test-only (ADR 0055 plan slice S46g): serves `pulls`, frames of one
@@ -5716,8 +5808,7 @@ struct PeerKnowledge {
     /// peer showed it holds, in its heads or pushes.
     positions: ChainPositions,
     /// ADR 0055 plan slice S46g: per lane chain, the greatest position this
-    /// side sent the peer in `WantOps` answers since the peer last chased
-    /// the chain.
+    /// side sent the peer in `WantOps` answers, which tells a chase.
     sent_positions: ChainPositions,
     /// ADR 0055 plan slice S46g: per topic, how many of its heads this side
     /// lacked since it last sent the peer the topic's digest; at most
@@ -5818,11 +5909,6 @@ impl ChainPositions {
         *used = self.clock;
         self.used.insert(self.clock, *chain);
         Some(*position)
-    }
-
-    /// Lowers `chain`'s position to its start.
-    fn restart(&mut self, chain: [u8; LANE_CHAIN_KEY_BYTES]) {
-        self.put(chain, 0);
     }
 
     fn clear(&mut self) {
@@ -5979,14 +6065,12 @@ impl PeerKnowledge {
         self.sent_positions.raise(chain, seq);
     }
 
-    /// ADR 0055 plan slice S46g: the position on the lane chain `chain` a
-    /// `WantOps` answer goes on from: the greatest the peer showed it holds,
-    /// or this side sent it; `None` for a chain this session tracks nothing
+    /// ADR 0055 plan slice S46g: the greatest position on the lane chain
+    /// `chain` the peer showed it holds, where the answer to a chase of the
+    /// chain goes on from; `None` for a chain this session tracks nothing
     /// of.
-    fn chain_from(&mut self, chain: &[u8; LANE_CHAIN_KEY_BYTES]) -> Option<u64> {
-        let shown = self.positions.get(chain);
-        let sent = self.sent_positions.get(chain);
-        shown.max(sent)
+    fn shown_position(&mut self, chain: &[u8; LANE_CHAIN_KEY_BYTES]) -> Option<u64> {
+        self.positions.get(chain)
     }
 
     /// ADR 0055 plan slice S46g: counts `unknown` more heads of `topic` this
@@ -6304,6 +6388,19 @@ fn process_inbound_push(
     chase_budget
         .pushed_pending
         .extend(ops.iter().map(|operation| operation.unsigned.operation_id));
+    // PERF1: the creates this batch's touches name, read off the operations
+    // before admission takes them, so the chase below reads no content row
+    // for what the batch carried.
+    let carried_targets: BTreeMap<RoomOperationId, Option<RoomOperationId>> = ops
+        .iter()
+        .filter(|operation| operation.unsigned.id_body.scope.kind == RoomScopeKind::WRITER_LANE)
+        .map(|operation| {
+            (
+                operation.unsigned.operation_id,
+                index::touch_target(operation),
+            )
+        })
+        .collect();
     let store_objects: Vec<RoomScopedAdmissionObject> = objects
         .into_iter()
         .map(|object| RoomScopedAdmissionObject {
@@ -6374,10 +6471,6 @@ fn process_inbound_push(
                     unknown_author_authorities.insert(*account_id);
                 }
             }
-            // ADR 0055 plan slice S42c's fix: a staged operation its fold
-            // has no room for waits in the mailbox intake; no peer holds
-            // anything that would make room.
-            admission::ScopedAdmissionPendingReason::FoldCeiling { .. } => {}
             // ADR 0055 plan slice S37g: a revoked device's loss is an
             // ordinary Space-scope operation the scope's heads bring, and
             // another device's operation naming this one releases it; no
@@ -6391,6 +6484,7 @@ fn process_inbound_push(
     let targets = missing_touch_targets(
         app.store(),
         &report,
+        &carried_targets,
         chase_budget,
         &still_pending,
         &peer_reads,
@@ -6434,9 +6528,13 @@ fn process_inbound_push(
 /// once a session, at most [`SCOPED_SYNC_MAX_TOUCH_TARGETS`] of them, and
 /// only for a touch on a lane the peer may read (`peer_reads`). One still
 /// pending here, or that gossip is bringing (`arriving`), is not asked for.
+/// `carried_targets` names what each writer-lane operation the batch
+/// carried touches (PERF1); one the pending buffer released is read off its
+/// content row.
 fn missing_touch_targets(
     store: &Store,
     report: &admission::ScopedAdmissionReport,
+    carried_targets: &BTreeMap<RoomOperationId, Option<RoomOperationId>>,
     chase_budget: &mut ChaseBudget,
     still_pending: &BTreeSet<RoomOperationId>,
     peer_reads: &impl Fn(&RoomScopeIdBody) -> bool,
@@ -6450,9 +6548,13 @@ fn missing_touch_targets(
         if admitted.scope.kind != RoomScopeKind::WRITER_LANE || !peer_reads(&admitted.scope) {
             continue;
         }
-        let Some(target) =
-            index::content_place(store, admitted.operation_id)?.and_then(|place| place.target)
-        else {
+        let target = match carried_targets.get(&admitted.operation_id) {
+            Some(target) => *target,
+            None => {
+                index::content_place(store, admitted.operation_id)?.and_then(|place| place.target)
+            }
+        };
+        let Some(target) = target else {
             continue;
         };
         if chase_budget.touch_targets.contains(&target)

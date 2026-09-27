@@ -41,7 +41,7 @@ use hub_store::{
     Store, objectless_key,
 };
 
-use super::{ScopedRoomError, authoring};
+use super::{ScopedRoomError, governance};
 use crate::HubApp;
 
 /// The bytes of an objectless row's value: the publication's lane scope,
@@ -228,11 +228,7 @@ pub(super) fn channel_objects_from(
     account_id: AccountId,
     channel_id: RoomChannelId,
 ) -> Result<Option<u64>, ScopedRoomError> {
-    let scopes = [
-        authoring::space_scope(room_id),
-        authoring::channel_scope(room_id, channel_id),
-    ];
-    let state = authoring::fetch_state(app, room_id, &scopes)?;
+    let state = governance::state(app, room_id)?;
     Ok(match state.channel_history(account_id, channel_id) {
         Some(ScopedChannelHistory::AllRetained) => Some(0),
         Some(ScopedChannelHistory::FromAnchor(anchor)) => Some(anchor.created_at_ms),

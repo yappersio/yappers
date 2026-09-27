@@ -19,11 +19,11 @@ use hub_core::{
         ROOM_CHANNEL_NAME_BYTES, ROOM_CHANNEL_TOPIC_BYTES, ROOM_CHANNEL_UPDATED_ACTION_BYTES,
         ROOM_DEVICE_REVOKED_ACTION_BYTES, ROOM_MESSAGE_PINNED_ACTION_BYTES,
         ROOM_MESSAGE_UNPINNED_ACTION_BYTES, ROOM_NAME_BYTES, ROOM_OBSERVED_UNBAN_ACTION_BYTES,
-        ROOM_REVOCATION_CUTOFF_ACTION_BYTES, ROOM_ROLE_ASSIGNED_ACTION_BYTES,
-        ROOM_ROLE_DEFINED_ACTION_BYTES, ROOM_ROLE_DELETED_ACTION_BYTES,
-        ROOM_ROLE_UNASSIGNED_ACTION_BYTES, ROOM_ROLE_UPDATED_ACTION_BYTES,
-        ROOM_SCOPED_CHAIN_CUTOFF_BYTES, ROOM_SCOPED_CHAIN_CUTOFFS, ROOM_SCOPED_CONTROL_BODY_BYTES,
-        ROOM_SCOPED_DENIAL_ACTION_BYTES, ROOM_SCOPED_OBSERVED_BANS,
+        ROOM_OWNERSHIP_TRANSFERRED_ACTION_BYTES, ROOM_REVOCATION_CUTOFF_ACTION_BYTES,
+        ROOM_ROLE_ASSIGNED_ACTION_BYTES, ROOM_ROLE_DEFINED_ACTION_BYTES,
+        ROOM_ROLE_DELETED_ACTION_BYTES, ROOM_ROLE_UNASSIGNED_ACTION_BYTES,
+        ROOM_ROLE_UPDATED_ACTION_BYTES, ROOM_SCOPED_CHAIN_CUTOFF_BYTES, ROOM_SCOPED_CHAIN_CUTOFFS,
+        ROOM_SCOPED_CONTROL_BODY_BYTES, ROOM_SCOPED_DENIAL_ACTION_BYTES, ROOM_SCOPED_OBSERVED_BANS,
         ROOM_SPACE_ARCHIVED_ACTION_BYTES, ROOM_SPACE_AVATAR_SET_ACTION_BYTES,
         ROOM_SPACE_HISTORY_POLICY_SET_ACTION_BYTES, ROOM_SPACE_JOIN_POLICY_SET_ACTION_BYTES,
         ROOM_SPACE_MAILBOX_ROUTE_ACTION_BYTES, ROOM_SPACE_UPDATED_ACTION_BYTES,
@@ -36,6 +36,7 @@ use hub_core::{
     room_permissions::{RoomHistoryEntitlement, RoomPermissions},
     room_scope::{RoomScopeGenerationIdBody, RoomScopeIdBody, RoomScopeKind, derive_room_scope_id},
     room_scoped_control::*,
+    room_scoped_governance::{GovernanceHeader, GovernanceRecord, decode_governance_record},
     room_scoped_operation::*,
     wire::{
         ContentKeyCiphertext, Ed25519Signature, HpkeEncapsulation, SpaceMailboxIntakeSecret,
@@ -202,8 +203,7 @@ fn invite_decision(name: &str) -> SignedRoomScopedOperation {
 }
 
 fn replace_control(operation: &mut SignedRoomScopedOperation, action: &RoomScopedControlAction) {
-    operation.unsigned.id_body.operation_body =
-        BoundedBytes::new(encode_canonical_body(action).unwrap()).unwrap();
+    operation.unsigned.id_body.operation_body = BoundedBytes::new(governance_body(action)).unwrap();
     operation.unsigned.operation_id =
         derive_room_scoped_operation_id(&operation.unsigned.id_body).unwrap();
 }
@@ -611,6 +611,52 @@ fn proof(scope: RoomScopeIdBody) -> RoomScopeProofReference {
     }
 }
 
+/// The header no fixture here reads: no writes, no reads, no authority.
+fn empty_header() -> GovernanceHeader {
+    GovernanceHeader {
+        writes: BoundedVec::new(vec![]).unwrap(),
+        reads: BoundedVec::new(vec![]).unwrap(),
+        authority: BoundedVec::new(vec![]).unwrap(),
+    }
+}
+
+/// `action` as a GOVERNANCE operation's body (ADR 0055 plan slice S46m): a
+/// governance record with the empty header, then the action.
+fn governance_body(action: &RoomScopedControlAction) -> Vec<u8> {
+    encode_canonical_body(&GovernanceRecord {
+        header: empty_header(),
+        action: action.clone(),
+    })
+    .unwrap()
+}
+
+/// Since plan slice S46m a GOVERNANCE body is a governance record, header
+/// first: the bare action every body carried before decodes as neither the
+/// record nor its action.
+#[test]
+fn governance_body_without_its_record_header_fails_to_decode() {
+    let action = RoomScopedControlAction::denial(&ban()).unwrap();
+    let recorded = envelope(&action, false);
+    assert_eq!(
+        decode_room_scoped_control_action(&recorded).unwrap(),
+        DecodedRoomScopedControlAction::Denial(ban())
+    );
+    assert_eq!(
+        decode_governance_record(&recorded).unwrap(),
+        GovernanceRecord {
+            header: empty_header(),
+            action: action.clone(),
+        }
+    );
+
+    let mut bare = recorded;
+    bare.unsigned.id_body.operation_body =
+        BoundedBytes::new(encode_canonical_body(&action).unwrap()).unwrap();
+    bare.unsigned.operation_id = derive_room_scoped_operation_id(&bare.unsigned.id_body).unwrap();
+    assert!(decode_room_scoped_control_action(&bare).is_err());
+    assert!(decode_governance_record(&bare).is_err());
+}
+
 // Zero signature is intentional: this exercises shape/partition, not admission.
 fn envelope(action: &RoomScopedControlAction, channel: bool) -> SignedRoomScopedOperation {
     let public = RoomScopeIdBody {
@@ -650,7 +696,7 @@ fn envelope(action: &RoomScopedControlAction, channel: bool) -> SignedRoomScoped
         },
         created_at_ms: 1000,
         operation_kind: RoomOperationKind::GOVERNANCE,
-        operation_body: BoundedBytes::new(encode_canonical_body(action).unwrap()).unwrap(),
+        operation_body: BoundedBytes::new(governance_body(action)).unwrap(),
     };
     SignedRoomScopedOperation {
         version: WireVersion::new(),
@@ -1079,9 +1125,10 @@ fn scoped_control_rejects_unknown_kinds_and_noncanonical_payloads() {
     // S34c, owner decision 32; 26 is SPACE_MAILBOX_ROUTE since plan milestone
     // M07; 27 is SPACE_HISTORY_POLICY_SET since plan slice S35; 28-33 are
     // the channel and Space settings and pins since plan slice S41a; 34 is
-    // DEVICE_REVOKED since plan slice S37g, owner decision 88; 35 is the
-    // first unassigned code.
-    for code in [0, 35, u16::MAX] {
+    // DEVICE_REVOKED since plan slice S37g, owner decision 88; 35 is
+    // OWNERSHIP_TRANSFERRED since plan slice S38; 36 is the first unassigned
+    // code.
+    for code in [0, 36, u16::MAX] {
         assert!(RoomScopedControlKind::from_code(code).is_err());
     }
     // 3 is MEMBER_LEFT since ADR 0055 owner decision 28.
@@ -2979,8 +3026,10 @@ fn channel_and_space_setting_kind_codes_are_twenty_eight_to_thirty_three() {
         assert_eq!(kind.code(), code);
         assert_eq!(RoomScopedControlKind::from_code(code).unwrap(), kind);
     }
-    // Code 34 is DEVICE_REVOKED as of plan slice S37g -- see
-    // `device_revoked_kind_code_is_thirty_four` for the next unassigned one.
+    // Code 34 is DEVICE_REVOKED as of plan slice S37g and 35
+    // OWNERSHIP_TRANSFERRED as of plan slice S38 -- see
+    // `ownership_transferred_kind_code_is_thirty_five` for the next
+    // unassigned one.
 }
 
 // ADR 0055 plan slice S37g, owner decision 88: a device loss.
@@ -3252,5 +3301,153 @@ fn device_revoked_kind_code_is_thirty_four() {
         RoomScopedControlKind::from_code(34).unwrap(),
         RoomScopedControlKind::DEVICE_REVOKED
     );
-    assert!(RoomScopedControlKind::from_code(35).is_err());
+}
+
+// ADR 0055 plan slice S38: ownership transfer.
+
+/// The owner's transfer of the Space to account `[8; 32]` under its
+/// membership incarnation `[11; 32]`.
+fn ownership_transferred() -> RoomOwnershipTransferredAction {
+    RoomOwnershipTransferredAction {
+        version: WireVersion::new(),
+        new_owner_account_id: AccountId::from_bytes([8; 32]),
+        new_owner_membership_operation_id: RoomOperationId::from_bytes([11; 32]),
+    }
+}
+
+/// The body assembled field by field -- V1 byte, new owner, membership
+/// incarnation -- matches the golden vector, and every transfer is exactly
+/// the bound; its wrapper is V1 byte, kind 35, the body's length prefix and
+/// the body. Nothing past the bound decodes.
+#[test]
+fn ownership_transferred_matches_its_golden_vector_at_its_exact_bound() {
+    let mut body = vec![0x01];
+    body.extend([8; 32]);
+    body.extend([11; 32]);
+    assert_eq!(body, vector("ownership_transfer.payload"));
+    assert_eq!(body.len(), ROOM_OWNERSHIP_TRANSFERRED_ACTION_BYTES);
+    assert_eq!(
+        encode_canonical_body(&ownership_transferred()).unwrap(),
+        body
+    );
+    assert_eq!(
+        decode_canonical_body::<RoomOwnershipTransferredAction>(&body).unwrap(),
+        ownership_transferred()
+    );
+    let action = RoomScopedControlAction::ownership_transferred(&ownership_transferred()).unwrap();
+    assert_eq!(action.kind, RoomScopedControlKind::OWNERSHIP_TRANSFERRED);
+    let mut wrapper = vec![0x01, 35];
+    wrapper.extend(prefixed(&body));
+    assert_eq!(wrapper, vector("ownership_transfer.wrapper"));
+    assert_eq!(encode_canonical_body(&action).unwrap(), wrapper);
+    assert_eq!(
+        action.decode().unwrap(),
+        DecodedRoomScopedControlAction::OwnershipTransferred(ownership_transferred())
+    );
+    let oversized = vec![1; ROOM_OWNERSHIP_TRANSFERRED_ACTION_BYTES + 1];
+    assert!(decode_canonical_body::<RoomOwnershipTransferredAction>(&oversized).is_err());
+}
+
+/// A transfer names a nonzero new owner and membership incarnation; every
+/// malformed or noncanonical body fails to decode.
+#[test]
+fn ownership_transferred_rejects_malformed_bodies() {
+    ownership_transferred().validate_shape().unwrap();
+    for invalid in [
+        RoomOwnershipTransferredAction {
+            new_owner_account_id: AccountId::from_bytes([0; 32]),
+            ..ownership_transferred()
+        },
+        RoomOwnershipTransferredAction {
+            new_owner_membership_operation_id: RoomOperationId::from_bytes([0; 32]),
+            ..ownership_transferred()
+        },
+    ] {
+        assert_eq!(
+            invalid.validate_shape(),
+            Err(RoomScopedControlShapeError::ZeroIdentifier)
+        );
+        assert!(encode_canonical_body(&invalid).is_err());
+        assert!(RoomScopedControlAction::ownership_transferred(&invalid).is_err());
+    }
+
+    let body = vector("ownership_transfer.payload");
+    let rejects =
+        |input: &[u8]| decode_canonical_body::<RoomOwnershipTransferredAction>(input).is_err();
+    let mut wrong_version = body.clone();
+    wrong_version[0] = 2;
+    assert!(rejects(&wrong_version));
+    assert!(rejects(&body[..body.len() - 1]));
+    let mut trailing = body.clone();
+    trailing.push(0);
+    assert!(rejects(&trailing));
+    let mut zero_owner = body.clone();
+    zero_owner[1..33].fill(0);
+    assert!(rejects(&zero_owner));
+    let mut zero_membership = body;
+    zero_membership[33..65].fill(0);
+    assert!(rejects(&zero_membership));
+}
+
+/// A transfer lives in the Space scope and never names its own author as
+/// the new owner; a channel's record of it names its author, the old owner,
+/// as the subject that lost something.
+#[test]
+fn ownership_transferred_lives_in_the_space_scope_and_names_another_owner() {
+    // `envelope` authors every operation as account [2; 32].
+    let action = RoomScopedControlAction::ownership_transferred(&ownership_transferred()).unwrap();
+    let transfer = envelope(&action, false);
+    assert_eq!(
+        decode_room_scoped_control_action(&transfer).unwrap(),
+        DecodedRoomScopedControlAction::OwnershipTransferred(ownership_transferred())
+    );
+    assert!(matches!(
+        decode_room_scoped_control_action(&envelope(&action, true)),
+        Err(RoomScopedControlDecodeError::WrongScope)
+    ));
+    validate_ownership_transfer_context(&transfer).unwrap();
+    let to_self = RoomScopedControlAction::ownership_transferred(&RoomOwnershipTransferredAction {
+        new_owner_account_id: AccountId::from_bytes([2; 32]),
+        ..ownership_transferred()
+    })
+    .unwrap();
+    assert!(matches!(
+        validate_ownership_transfer_context(&envelope(&to_self, false)),
+        Err(RoomOwnershipTransferContextError::BindingMismatch)
+    ));
+    assert!(matches!(
+        validate_ownership_transfer_context(&envelope(
+            &RoomScopedControlAction::denial(&ban()).unwrap(),
+            false
+        )),
+        Err(RoomOwnershipTransferContextError::WrongAction)
+    ));
+
+    let record_of = |subject: u8| {
+        let record = RoomRevocationCutoffAction {
+            version: WireVersion::new(),
+            revocation_id: transfer.unsigned.operation_id,
+            subject_account_id: AccountId::from_bytes([subject; 32]),
+            cutoffs: cutoffs(Vec::new()),
+        };
+        envelope(
+            &RoomScopedControlAction::revocation_cutoff(&record).unwrap(),
+            true,
+        )
+    };
+    validate_revocation_cutoff_context(&transfer, &record_of(2)).unwrap();
+    assert!(matches!(
+        validate_revocation_cutoff_context(&transfer, &record_of(8)),
+        Err(RoomScopedDenialContextError::BindingMismatch)
+    ));
+}
+
+#[test]
+fn ownership_transferred_kind_code_is_thirty_five() {
+    assert_eq!(RoomScopedControlKind::OWNERSHIP_TRANSFERRED.code(), 35);
+    assert_eq!(
+        RoomScopedControlKind::from_code(35).unwrap(),
+        RoomScopedControlKind::OWNERSHIP_TRANSFERRED
+    );
+    assert!(RoomScopedControlKind::from_code(36).is_err());
 }

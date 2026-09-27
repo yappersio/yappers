@@ -153,6 +153,20 @@ pub(crate) const ROOM_SCOPED_MESSAGE_PAYLOAD_REFS: TableDefinition<&[u8], &[u8]>
 // without their channel objects, by room, topic and creation time.
 pub(crate) const ROOM_SCOPED_OBJECTLESS: TableDefinition<&[u8], &[u8]> =
     crate::room_scoped_index::OBJECTLESS;
+// ADR 0055 plan slice S46m (schema 73): the subject model's governance
+// tables, written beside every stored governance record.
+pub(crate) const ROOM_SCOPED_GOV_RECORDS: TableDefinition<&[u8], &[u8]> =
+    crate::room_scoped_index::GOV_RECORDS;
+pub(crate) const ROOM_SCOPED_GOV_POSITIONS: TableDefinition<&[u8], &[u8]> =
+    crate::room_scoped_index::GOV_POSITIONS;
+pub(crate) const ROOM_SCOPED_GOV_SUBJECTS: TableDefinition<&[u8], &[u8]> =
+    crate::room_scoped_index::GOV_SUBJECTS;
+pub(crate) const ROOM_SCOPED_GOV_DEPENDENTS: TableDefinition<&[u8], &[u8]> =
+    crate::room_scoped_index::GOV_DEPENDENTS;
+pub(crate) const ROOM_SCOPED_GOV_FRONTIERS: TableDefinition<&[u8], &[u8]> =
+    crate::room_scoped_index::GOV_FRONTIERS;
+pub(crate) const ROOM_SCOPED_GOV_CHAINS: TableDefinition<&[u8], &[u8]> =
+    crate::room_scoped_index::GOV_CHAINS;
 
 pub(crate) const META: TableDefinition<&str, u64> = TableDefinition::new("meta");
 pub(crate) const LOCAL_SOURCE_LOG: TableDefinition<&[u8], &[u8]> =
@@ -366,7 +380,7 @@ pub(crate) const REPOSITORY_TABLES: [TableDefinition<&[u8], &[u8]>; 33] = [
     HUB_CARD_CURRENT,
 ];
 
-pub(crate) const TABLE_NAMES: [&str; 153] = [
+pub(crate) const TABLE_NAMES: [&str; 159] = [
     "room_support_documents",
     "room_support_selectors",
     "room_support_operations",
@@ -520,6 +534,12 @@ pub(crate) const TABLE_NAMES: [&str; 153] = [
     "room_scoped_attachment_refs",
     "room_scoped_message_payload_refs",
     "room_scoped_objectless",
+    "room_scoped_gov_records",
+    "room_scoped_gov_positions",
+    "room_scoped_gov_subjects",
+    "room_scoped_gov_dependents",
+    "room_scoped_gov_frontiers",
+    "room_scoped_gov_chains",
 ];
 
 pub(crate) const SCHEMA_VERSION_KEY: &str = "schema_version";

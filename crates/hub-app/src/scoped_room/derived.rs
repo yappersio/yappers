@@ -16,7 +16,11 @@
 //! (`super::index`) in the transaction that makes it count: an admission's,
 //! an authored commit's or a fallout's that flips its standing. A reader
 //! whose history of the channel starts at an anchor (`FROM_GRANT`) never
-//! queues content created before it.
+//! queues content created before it, and a revision whose ciphertext is too
+//! short to name an attachment is never queued at all
+//! ([`may_reference_attachments`], PERF1): it derives no references, which
+//! its message holds already, so a plain text message costs its admission
+//! no queue row and the worker no transaction.
 //!
 //! Content that stops counting -- its standing flipped by fallout, its
 //! message deleted or no longer shown, an edit no longer the winning one --
@@ -49,7 +53,11 @@
 //! items at a time ([`ScopedRoomUseCases::run_decrypt_chunk`]), each under
 //! the room lock after the index's own fallout and on a blocking thread,
 //! and publishes an invalidation of each channel a chunk derived something
-//! in. A backlog -- a cold pull of a busy channel -- never makes one commit
+//! in. A chunk's commit does not wait for the disk, as a relayed admission's
+//! does not (PERF1, [`hub_store::Store::commit_room_scoped_index_deferred`]):
+//! a crash that loses it brings back the queue rows it removed, and a flush
+//! never holds the room lock against the next push. A backlog -- a cold pull
+//! of a busy channel -- never makes one commit
 //! unbounded, and an admission waits for one chunk at most. A read or a
 //! toggle of reactions, and an attachment liveness check made with a
 //! device, runs at most one chunk itself before it reads, so it returns
@@ -69,22 +77,24 @@
 
 use std::{
     collections::{BTreeMap, BTreeSet, btree_map},
-    sync::{Arc, Mutex, PoisonError, Weak},
+    sync::{Arc, Mutex, PoisonError, TryLockError, Weak},
+    time::Duration,
 };
 
 use hub_core::{
     channel_epoch_key_grant::ChannelEpochKeyGrant,
     channel_message_payload::ChannelMessagePayload,
     channel_object::derive_channel_object_commitment_digest,
-    channel_publication::decode_scoped_channel_publication,
+    channel_publication::{ChannelObjectPublication, decode_scoped_channel_publication},
     channel_reaction::{ChannelReactionPayload, validate_reaction_emoji},
-    codec::decode_canonical_body,
+    codec::{decode_canonical_body, encode_canonical_body},
+    content::{CONTENT_AEAD_TAG_BYTES, CONTENT_CONTAINER_PREFIX_BYTES},
     ids::{AccountId, ChannelKeyEpochId, RoomChannelId, RoomId, RoomOperationId, RoomScopeId},
     room_scoped_control::{DecodedRoomScopedControlAction, decode_room_scoped_control_action},
     room_scoped_operation::SignedRoomScopedOperation,
 };
 use hub_crypto::{ChannelEpochKey, DeviceKeyBundle};
-use hub_room::ScopedSpaceState;
+use hub_room::GovernanceState;
 use hub_store::{
     ATTACHMENT_REFS_KEY_BYTES, DECRYPT_QUEUE_KEY_BYTES, EMOJI_HASH_BYTES, REACTION_CACHE_KEY_BYTES,
     REACTION_CHIPS_KEY_BYTES, REACTION_WINNERS_KEY_BYTES, RoomScopedIndexTable as Table, Store,
@@ -109,6 +119,22 @@ use crate::{HubApp, MAX_STATE_INVALIDATION_SCOPES, StateInvalidation, StateInval
 /// winners on the message.
 const DERIVE_CHUNK_ITEMS: usize = 256;
 
+/// How long a room's worker lets admissions settle before it derives: it
+/// runs once none came for this long, so a burst of live traffic costs one
+/// chunk, not one per admission. A chunk per admission doubled every
+/// device's write transactions and held the room lock against the next
+/// push, which slowed live delivery until anti-entropy overtook gossip.
+const DERIVE_QUIET: Duration = Duration::from_millis(250);
+
+/// The longest a room's worker defers deriving after the first wake it
+/// waits on, so a room that never falls quiet is still derived about once a
+/// second.
+const DERIVE_MAX_DELAY: Duration = Duration::from_secs(1);
+
+/// How long a room's worker that found the room lock taken -- an admission
+/// or a read running -- waits before it tries again.
+const DERIVE_BUSY_RETRY: Duration = Duration::from_millis(50);
+
 /// A queue row's state, the byte after its room in its key.
 const QUEUED: u8 = 0;
 const AWAITING_KEY: u8 = 1;
@@ -119,8 +145,40 @@ const RELEASED: u8 = 2;
 const ZERO_ID: [u8; 32] = [0; 32];
 const MAX_ID: [u8; 32] = [u8::MAX; 32];
 
+/// The fewest bytes a message payload naming an attachment encodes to
+/// (`hub_core::channel_message_payload`, in Postcard): its version, its
+/// absent text and its list's length, a byte each, and one reference -- its
+/// version (1), three 32-byte ids (96), and two sizes, a file name and a
+/// media type of at least one byte each (4). 3 + 1 + 96 + 4 = 104.
+pub(super) const MIN_REFERENCING_PAYLOAD_BYTES: u64 = 104;
+
 fn corrupt() -> ScopedRoomError {
     hub_store::StoreError::Corrupt("room scoped derived row").into()
+}
+
+/// Whether the message revision `operation` -- a create or an edit -- may
+/// reference an attachment, read off its clear publication alone (PERF1): a
+/// payload shorter than [`MIN_REFERENCING_PAYLOAD_BYTES`] names none, so
+/// deriving it would file no references, which is what its message holds
+/// already, and the worker is not handed it. The committed ciphertext's
+/// length bounds the payload's: the container's prefix, at least one AEAD
+/// tag and the identity prefix come off it, and a ciphertext of any other
+/// length never opens. A publication that does not decode may.
+pub(super) fn may_reference_attachments(operation: &SignedRoomScopedOperation) -> bool {
+    let body = operation.unsigned.id_body.operation_body.as_slice();
+    let Ok(publication) = decode_canonical_body::<ChannelObjectPublication>(body) else {
+        return true;
+    };
+    let commitment = &publication.commitment;
+    let Ok(identity) = encode_canonical_body(&commitment.identity) else {
+        return true;
+    };
+    let overhead = CONTENT_CONTAINER_PREFIX_BYTES + CONTENT_AEAD_TAG_BYTES + identity.len();
+    let payload = commitment
+        .binding
+        .ciphertext_bytes
+        .saturating_sub(u64::try_from(overhead).unwrap_or(u64::MAX));
+    payload >= MIN_REFERENCING_PAYLOAD_BYTES
 }
 
 /// What one queued item derives.
@@ -968,19 +1026,20 @@ impl Worker<'_> {
 }
 
 /// The epochs none of whose grants to this device opened (ADR 0055 plan
-/// slice S46f), each with the channel governance the grants were read from:
+/// slice S46f), each with the room's governance the grants were read from:
 /// while [`ScopedRoomUseCases::open_sealed_epoch_key`] reads the same
-/// governance -- the reduced-state cache hands back the same state while its
-/// scopes gained nothing -- it does not open or scan them again. Held by
+/// governance -- `super::governance::state` hands back the same state while
+/// the room's governance did not change -- it does not open or scan them
+/// again. Held by
 /// `super::registry::ScopedRoomRuntime`, in memory only.
 #[derive(Default)]
 pub(super) struct EpochKeyFailures {
-    failed: Mutex<BTreeMap<ChannelKeyEpochId, Weak<ScopedSpaceState>>>,
+    failed: Mutex<BTreeMap<ChannelKeyEpochId, Weak<GovernanceState>>>,
 }
 
 impl EpochKeyFailures {
     /// Whether every grant of `epoch` failed to open under `state`.
-    fn failed(&self, epoch: ChannelKeyEpochId, state: &Arc<ScopedSpaceState>) -> bool {
+    fn failed(&self, epoch: ChannelKeyEpochId, state: &Arc<GovernanceState>) -> bool {
         let failed = self.failed.lock().unwrap_or_else(PoisonError::into_inner);
         failed
             .get(&epoch)
@@ -989,7 +1048,7 @@ impl EpochKeyFailures {
     }
 
     /// Records that every grant of `epoch` failed to open under `state`.
-    fn record(&self, epoch: ChannelKeyEpochId, state: &Arc<ScopedSpaceState>) {
+    fn record(&self, epoch: ChannelKeyEpochId, state: &Arc<GovernanceState>) {
         let mut failed = self.failed.lock().unwrap_or_else(PoisonError::into_inner);
         failed.retain(|_, recorded| recorded.strong_count() > 0);
         failed.insert(epoch, Arc::downgrade(state));
@@ -1009,12 +1068,12 @@ enum GrantOpening {
 impl ScopedRoomUseCases {
     /// The key of `first`'s epoch from the grants sealed to `local_device`
     /// for it in `channel_id`, whose governance is `state` (the S46 design's
-    /// section 3.7): `first`, the one the fold keeps
-    /// (`hub_room::ScopedSpaceState::channel_epoch_key_grant`), and when that
+    /// section 3.7): `first`, the one the governance keeps
+    /// (`hub_room::GovernanceState::channel_epoch_key_grant`), and when that
     /// fails to open each other one in operation-id order, the first that
     /// opens; `None` while `first`'s grantor is not known here, or when none
     /// opens. When every grant failed to open, that is remembered while the
-    /// channel's governance stays `state` ([`EpochKeyFailures`]), so a read
+    /// room's governance stays `state` ([`EpochKeyFailures`]), so a read
     /// of every message of the epoch does not scan the channel's governance
     /// again. S46a adds the check of each opened key against the epoch's
     /// commitment.
@@ -1023,7 +1082,7 @@ impl ScopedRoomUseCases {
         room_id: RoomId,
         channel_id: RoomChannelId,
         local_device: &DeviceKeyBundle,
-        state: &Arc<ScopedSpaceState>,
+        state: &Arc<GovernanceState>,
         first: &ChannelEpochKeyGrant,
     ) -> Result<Option<ChannelEpochKey>, ScopedRoomError> {
         let epoch = first.unsigned.aad.epoch_id;
@@ -1115,7 +1174,7 @@ impl ScopedRoomUseCases {
         &self,
         room_id: RoomId,
         channel_id: RoomChannelId,
-        state: &ScopedSpaceState,
+        state: &GovernanceState,
         first: &ChannelEpochKeyGrant,
     ) -> Result<Vec<ChannelEpochKeyGrant>, ScopedRoomError> {
         let aad = first.unsigned.aad;
@@ -1160,6 +1219,35 @@ impl ScopedRoomUseCases {
     ) -> Result<DecryptChunk, ScopedRoomError> {
         let owner = self.room_owner(room_id)?;
         let _guard = owner.lock().unwrap_or_else(PoisonError::into_inner);
+        self.decrypt_chunk_locked(device, room_id)
+    }
+
+    /// [`Self::run_decrypt_chunk`] for the room's background worker, which
+    /// yields to admissions and reads: `None`, deriving nothing, while
+    /// anything else holds the room lock.
+    fn try_run_decrypt_chunk(
+        &self,
+        device: &DeviceKeyBundle,
+        room_id: RoomId,
+    ) -> Result<Option<DecryptChunk>, ScopedRoomError> {
+        let owner = self.room_owner(room_id)?;
+        let _guard = match owner.try_lock() {
+            Ok(guard) => guard,
+            Err(TryLockError::Poisoned(poisoned)) => poisoned.into_inner(),
+            Err(TryLockError::WouldBlock) => return Ok(None),
+        };
+        self.decrypt_chunk_locked(device, room_id).map(Some)
+    }
+
+    /// One worker transaction over `room_id`; the caller holds the room
+    /// lock.
+    fn decrypt_chunk_locked(
+        &self,
+        device: &DeviceKeyBundle,
+        room_id: RoomId,
+    ) -> Result<DecryptChunk, ScopedRoomError> {
+        #[cfg(test)]
+        let _timer = super::metrics::Timer::start(super::metrics::Phase::DecryptChunk);
         index::drain(&self.app, room_id)?;
         let mut worker = Worker {
             uses: self,
@@ -1177,10 +1265,11 @@ impl ScopedRoomUseCases {
             .index_knobs()
             .note_derive(worker.items);
         let channels = std::mem::take(&mut worker.channels);
+        // PERF1: derived rows do not wait for the disk, as a relayed
+        // admission does not: a crash that loses this commit brings back
+        // the queue rows it removed, which the next chunk derives again.
         let delta = worker.batch.into_delta();
-        if !delta.is_empty() {
-            self.app.store().commit_room_scoped_index(&delta)?;
-        }
+        self.app.store().commit_room_scoped_index_deferred(&delta)?;
         Ok(DecryptChunk { emptied, channels })
     }
 }
@@ -1298,7 +1387,11 @@ impl ScopedDecryptWorkers {
 /// One room's worker: drains the queue at its start and after every wake,
 /// one chunk at a time on a blocking thread, until nothing is left to
 /// derive now; then waits for the room's live admissions and invalidations,
-/// never polling. Wakes pending before a chunk are taken with it, since the
+/// never polling. It yields to live delivery: a wake is served once the
+/// room fell quiet for [`DERIVE_QUIET`], or [`DERIVE_MAX_DELAY`] after the
+/// first wake it waits on, and a chunk that finds the room lock taken waits
+/// [`DERIVE_BUSY_RETRY`] and tries again, never queueing behind an
+/// admission. Wakes pending before a chunk are taken with it, since the
 /// chunk sees what they queued.
 async fn work_room(
     app: Arc<HubApp>,
@@ -1309,59 +1402,72 @@ async fn work_room(
     let mut admissions = app.scoped_room_runtime.subscribe_live(room_id);
     let mut invalidations = app.subscribe_state_invalidations();
     let mut invalidations_closed = false;
-    let mut due = true;
+    // When the next chunk runs, and when the first wake it serves came.
+    let mut due = Some(tokio::time::Instant::now());
+    let mut first_wake: Option<tokio::time::Instant> = None;
     loop {
-        if due {
-            loop {
-                match admissions.try_recv() {
-                    Ok(_) | Err(TryRecvError::Lagged(_)) => {}
-                    Err(TryRecvError::Empty) => break,
-                    // The registry keeps every room's sender for the app's
-                    // life, so this is the app going away.
-                    Err(TryRecvError::Closed) => return,
-                }
-            }
-            while !invalidations_closed {
-                match invalidations.try_recv() {
-                    Ok(_) | Err(TryRecvError::Lagged(_)) => {}
-                    Err(TryRecvError::Empty) => break,
-                    Err(TryRecvError::Closed) => invalidations_closed = true,
-                }
-            }
-            let (chunk_app, chunk_device) = (Arc::clone(&app), Arc::clone(&device));
-            let chunk = tokio::task::spawn_blocking(move || {
-                chunk_app
-                    .scoped_rooms()
-                    .run_decrypt_chunk(&chunk_device, room_id)
-            })
-            .await;
-            due = match chunk {
-                Ok(Ok(chunk)) => {
-                    publish_channels(&app, room_id, &chunk.channels);
-                    !chunk.emptied
-                }
-                // Retried on the next wake, never in a loop.
-                Ok(Err(error)) => {
-                    tracing::warn!(room = ?room_id, ?error, "decrypt worker: a chunk failed");
-                    false
-                }
-                Err(error) => {
-                    tracing::warn!(room = ?room_id, ?error, "decrypt worker: a chunk panicked");
-                    false
-                }
-            };
-        }
         tokio::select! {
             biased;
             () = cancel.cancelled() => return,
-            () = std::future::ready(()), if due => {}
+            () = derive_due(due) => {
+                loop {
+                    match admissions.try_recv() {
+                        Ok(_) | Err(TryRecvError::Lagged(_)) => {}
+                        Err(TryRecvError::Empty) => break,
+                        // The registry keeps every room's sender for the
+                        // app's life, so this is the app going away.
+                        Err(TryRecvError::Closed) => return,
+                    }
+                }
+                while !invalidations_closed {
+                    match invalidations.try_recv() {
+                        Ok(_) | Err(TryRecvError::Lagged(_)) => {}
+                        Err(TryRecvError::Empty) => break,
+                        Err(TryRecvError::Closed) => invalidations_closed = true,
+                    }
+                }
+                let (chunk_app, chunk_device) = (Arc::clone(&app), Arc::clone(&device));
+                let chunk = tokio::task::spawn_blocking(move || {
+                    chunk_app
+                        .scoped_rooms()
+                        .try_run_decrypt_chunk(&chunk_device, room_id)
+                })
+                .await;
+                let now = tokio::time::Instant::now();
+                (due, first_wake) = match chunk {
+                    // More to derive: the next chunk runs at once, unless a
+                    // wake defers it.
+                    Ok(Ok(Some(chunk))) => {
+                        publish_channels(&app, room_id, &chunk.channels);
+                        if chunk.emptied {
+                            (None, None)
+                        } else {
+                            (Some(now), Some(now))
+                        }
+                    }
+                    Ok(Ok(None)) => (Some(now + DERIVE_BUSY_RETRY), first_wake),
+                    // Retried on the next wake, never in a loop.
+                    Ok(Err(error)) => {
+                        tracing::warn!(room = ?room_id, ?error, "decrypt worker: a chunk failed");
+                        (None, None)
+                    }
+                    Err(error) => {
+                        tracing::warn!(room = ?room_id, ?error, "decrypt worker: a chunk panicked");
+                        (None, None)
+                    }
+                };
+            }
             received = admissions.recv() => match received {
-                Ok(_) | Err(RecvError::Lagged(_)) => due = true,
+                Ok(_) | Err(RecvError::Lagged(_)) => wake(&mut due, &mut first_wake),
                 Err(RecvError::Closed) => return,
             },
             received = invalidations.recv(), if !invalidations_closed => match received {
-                Ok(invalidation) => due |= names_room(&invalidation, room_id),
-                Err(RecvError::Lagged(_)) => due = true,
+                Ok(invalidation) => {
+                    if names_room(&invalidation, room_id) {
+                        wake(&mut due, &mut first_wake);
+                    }
+                }
+                Err(RecvError::Lagged(_)) => wake(&mut due, &mut first_wake),
                 // The app keeps its sender for its life; a closed one only
                 // disables this arm, which would otherwise be ready on every
                 // pass.
@@ -1371,7 +1477,24 @@ async fn work_room(
     }
 }
 
-/// Every row of `room_id`'s decrypt queue, as `(state, epoch, operation)`:
+/// Resolves when a worker's next chunk is `due`, never without one.
+async fn derive_due(due: Option<tokio::time::Instant>) {
+    match due {
+        Some(due) => tokio::time::sleep_until(due).await,
+        None => std::future::pending().await,
+    }
+}
+
+/// Defers a worker's next chunk after a wake: until the room fell quiet for
+/// [`DERIVE_QUIET`], and no later than [`DERIVE_MAX_DELAY`] after the first
+/// wake it serves.
+fn wake(due: &mut Option<tokio::time::Instant>, first_wake: &mut Option<tokio::time::Instant>) {
+    let now = tokio::time::Instant::now();
+    let first = *first_wake.get_or_insert(now);
+    *due = Some((now + DERIVE_QUIET).min(first + DERIVE_MAX_DELAY));
+}
+
+// Every row of `room_id`'s decrypt queue, as `(state, epoch, operation)`:
 /// state 0 queued, 1 waiting for its key, 2 an epoch's release marker.
 #[cfg(test)]
 pub(super) fn queue_rows(

@@ -24,9 +24,14 @@
 //! | `REVOCATION_CUTOFF` | `RECORD(loss, c, subject)` | -- |
 //! | `DEVICE_REVOKED` | `DEVICE(account, device, generation)` | -- |
 //! | `ROLE_DEFINED` / `_UPDATED` / `_DELETED` | `ROLE(role)` | `ASSIGN(*, role)` (an update) |
-//! | `ROLE_ASSIGNED` / `_UNASSIGNED` | `ASSIGN(inc, role)` | `ROLE(role)`, `ADMIN(inc)` |
+//! | `ROLE_ASSIGNED` | `ASSIGN(inc, role)` | `ROLE(role)`, `ADMIN(inc)`, `SPACE_FIELD(owner)` |
+//! | `ROLE_UNASSIGNED` | `ASSIGN(inc, role)` | `ADMIN(inc)` |
 //! | `ADMIN_APPOINTED` / `_REMOVED` | `ADMIN(incarnation)` | -- |
-//! | `SPACE_MAILBOX_ROUTE` | `ROUTE(author, authority[0])` | -- |
+//! | `SPACE_MAILBOX_ROUTE` | `ROUTE(author, incarnation)` | -- |
+//! | `OWNERSHIP_TRANSFERRED` | `SPACE_FIELD(owner)` | -- |
+//!
+//! A route's incarnation is its `authority[0]`, or the one the transfer
+//! there names when that is the author's ownership (plan slice S38).
 //!
 //! A sealed key names the epoch it seals as its subject until plan slice
 //! S46a moves sealed keys into writer lanes.
@@ -101,8 +106,12 @@ const fn space_field(field: SpaceField) -> u8 {
         SpaceField::Avatar => 1,
         SpaceField::JoinPolicy => 2,
         SpaceField::HistoryPolicy => 3,
+        SpaceField::Owner => 4,
     }
 }
+
+/// The subject every ownership transfer writes (plan slice S38).
+pub(super) const OWNER: SubjectId = SubjectId::SpaceField(space_field(SpaceField::Owner));
 
 const fn channel_field(field: ChannelField) -> u8 {
     match field {
@@ -179,7 +188,8 @@ impl SubjectId {
 }
 
 /// Whether a kind is a loss or a channel's record of one, which gets a
-/// frontier when it becomes present.
+/// frontier when it becomes present. An ownership transfer is its author's
+/// loss of ownership (plan slice S38).
 pub(super) fn is_loss(action: &DecodedRoomScopedControlAction) -> bool {
     matches!(
         action,
@@ -191,6 +201,7 @@ pub(super) fn is_loss(action: &DecodedRoomScopedControlAction) -> bool {
             | DecodedRoomScopedControlAction::ChannelAccessRevoked(_)
             | DecodedRoomScopedControlAction::DeviceRevoked(_)
             | DecodedRoomScopedControlAction::RevocationCutoff(_)
+            | DecodedRoomScopedControlAction::OwnershipTransferred(_)
     )
 }
 
@@ -228,6 +239,9 @@ pub(crate) fn action_references(action: &DecodedRoomScopedControlAction) -> Vec<
         Action::AdminRemoved(removal) => vec![removal.appointment_operation_id],
         Action::ChannelAccessRevoked(revocation) => vec![revocation.grant_operation_id],
         Action::MessageUnpinned(unpin) => vec![unpin.pin_operation_id],
+        Action::OwnershipTransferred(transfer) => {
+            vec![transfer.new_owner_membership_operation_id]
+        }
         Action::SpaceCreated(_)
         | Action::ChannelCreated(_)
         | Action::TargetInviteCreated(_)
@@ -265,9 +279,9 @@ pub(super) fn subject_references(action: &DecodedRoomScopedControlAction) -> Vec
 }
 
 /// The subjects `operation`, whose action is `action`, writes by this
-/// module's convention; `named` reads a record the action names, and
-/// `authority` is the header's first named record. `None` when a record
-/// they are read off is missing or of the wrong kind.
+/// module's convention; `named` reads a record the action or the header
+/// names, and `authority` is the header's first named record. `None` when a
+/// record they are read off is missing or of the wrong kind.
 pub(crate) fn implied_subject_keys<'a>(
     operation: &SignedRoomScopedOperation,
     action: &DecodedRoomScopedControlAction,
@@ -389,10 +403,20 @@ pub(crate) fn implied_subject_keys<'a>(
             }
             _ => return None,
         },
-        Action::SpaceMailboxRoute(_) => vec![SubjectKey::Route {
-            account_id: body.author_account_id,
-            membership_operation_id: authority?,
-        }],
+        Action::SpaceMailboxRoute(_) => {
+            let authority = authority?;
+            let membership_operation_id = match named(authority) {
+                Some(Action::OwnershipTransferred(transfer)) => {
+                    transfer.new_owner_membership_operation_id
+                }
+                _ => authority,
+            };
+            vec![SubjectKey::Route {
+                account_id: body.author_account_id,
+                membership_operation_id,
+            }]
+        }
+        Action::OwnershipTransferred(_) => vec![SubjectKey::SpaceField(SpaceField::Owner)],
     };
     Some(writes)
 }
@@ -429,6 +453,7 @@ fn read_allowed(action: &DecodedRoomScopedControlAction, subject: SubjectId) -> 
         (Action::RoleAssigned(assignment), SubjectId::Admin(membership)) => {
             assignment.subject_membership_operation_id == membership
         }
+        (Action::RoleAssigned(_), subject) => subject == OWNER,
         (Action::RoleUnassigned(_), SubjectId::Admin(_)) => true,
         _ => false,
     }
@@ -594,7 +619,8 @@ pub(super) fn conflict_class(action: &DecodedRoomScopedControlAction) -> u8 {
         | Action::ChannelAccessGranted(_)
         | Action::MessagePinned(_)
         | Action::RoleDefined(_)
-        | Action::RoleUpdated(_) => 1,
+        | Action::RoleUpdated(_)
+        | Action::OwnershipTransferred(_) => 1,
         _ => 0,
     }
 }

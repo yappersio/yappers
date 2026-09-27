@@ -73,8 +73,9 @@ use crate::{HubApp, InitialVaultProtector};
 
 use super::{
     ScopedEndpointHint, ScopedInviteRedemptionError, ScopedInviteTicket, ScopedMessageContent,
-    ScopedMessagePageRequest, ScopedRoomSessionRuntime, authoring,
-    establish_and_join_scoped_session, scoped_session_accept, session_runtime, sync,
+    ScopedMessagePageRequest, ScopedRoomSessionRuntime, ScopedSessionError, authoring, blocks,
+    establish_and_join_scoped_session, governance, scoped_session_accept, scoped_session_initiate,
+    session_runtime, sync,
 };
 
 const WAIT_FOR_HARD_BOUND: Duration = Duration::from_secs(120);
@@ -879,8 +880,7 @@ async fn redeem_invite_joins_the_space_with_pre_join_history() {
     wait_for(|| has_message_text(&invitee, room_id, channel_id, "before you joined")).await;
 
     let invitee_state =
-        authoring::fetch_state(&invitee.app, room_id, &[authoring::space_scope(room_id)])
-            .expect("invitee folds its own space state");
+        governance::state(&invitee.app, room_id).expect("invitee reads its own Space's governance");
     assert!(
         invitee_state.is_member(invitee_account),
         "invitee's own store must consider it a Space member after redeeming the ticket"
@@ -1543,17 +1543,10 @@ async fn twenty_member_space_converges_within_the_default_fanout() {
         .scoped_rooms()
         .send_text(&owner.device, room_id, channel_id, text, test_now_ms())
         .expect("owner sends text");
-    let owner_membership = authoring::fetch_state(
-        &owner.app,
-        room_id,
-        &[
-            authoring::space_scope(room_id),
-            authoring::channel_scope(room_id, channel_id),
-        ],
-    )
-    .expect("fold the owner's Space and channel state")
-    .channel_lane_basis(channel_id, owner_account)
-    .expect("owner holds access to its own channel");
+    let owner_membership = governance::state(&owner.app, room_id)
+        .expect("read the owner's governance")
+        .channel_lane_basis(channel_id, owner_account)
+        .expect("owner holds access to its own channel");
     let owner_lane = derive_room_scope_id(&authoring::writer_scope(
         room_id,
         channel_id,
@@ -1827,4 +1820,302 @@ fn a_member_with_four_devices_takes_at_most_two_slots_and_one_place() {
         InboundSlot::admit(&slots, late, limit).is_some(),
         "a dropped admission frees its place"
     );
+}
+
+/// Polls until `runtime` reports no live session with `peer` in `room_id`,
+/// the mirror image of [`wait_for_connected_peer`].
+async fn wait_for_no_session_with(
+    runtime: &ScopedRoomSessionRuntime,
+    room_id: RoomId,
+    peer: AccountId,
+) {
+    let deadline = tokio::time::Instant::now() + WAIT_FOR_HARD_BOUND;
+    loop {
+        if !runtime.connected_peers(room_id).await.contains(&peer) {
+            return;
+        }
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "the session never ended within {WAIT_FOR_HARD_BOUND:?}"
+        );
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+}
+
+/// Whether `account` may write in `channel_id` of `room_id` by its own
+/// state: it knows the channel and its access to it.
+fn can_write(
+    account: &TestAccount,
+    room_id: RoomId,
+    channel_id: hub_core::ids::RoomChannelId,
+) -> bool {
+    let Ok(state) = governance::state(&account.app, room_id) else {
+        return false;
+    };
+    state
+        .channel_lane_basis(channel_id, account.account_id())
+        .is_some()
+}
+
+/// Plan slice S40: a device of an account the local account blocked is
+/// never dialed -- not by any reconcile pass, nor by a targeted dial -- and
+/// its own handshake is refused `UNAUTHORIZED` at the step, and with the
+/// close, a stranger to the Space gets.
+#[tokio::test(start_paused = true)]
+async fn a_blocked_members_device_is_never_dialed_and_its_dial_is_refused() {
+    let owner = TestAccount::create("s40-refuse-owner").await;
+    let member = TestAccount::create("s40-refuse-member").await;
+    let member_account = member.account_id();
+    let (room_id, _) = join_space(&owner, &member, test_now_ms());
+    blocks::set_blocked_for_test(&owner.app, &[member_account]);
+
+    let network = MemoryNetwork::new();
+    let dial_count = Arc::new(AtomicUsize::new(0));
+    let _acceptor = spawn_manual_acceptor(
+        Arc::clone(&member.app),
+        Arc::clone(&member.device),
+        network.listen(member.endpoint_id(), ROOM_SCOPED_SESSION_ALPN) as Arc<dyn ScopedListener>,
+        Arc::clone(&dial_count),
+    );
+    let owner_runtime = ScopedRoomSessionRuntime::spawn(
+        Arc::clone(&owner.app),
+        owner.identity,
+        Arc::clone(&owner.device),
+        network.dialer(owner.endpoint_id()) as Arc<dyn ScopedDialer>,
+        network.listen(owner.endpoint_id(), ROOM_SCOPED_SESSION_ALPN) as Arc<dyn ScopedListener>,
+    );
+
+    // Ten reconcile passes, each of which would dial the member unblocked.
+    tokio::time::sleep(Duration::from_secs(10)).await;
+    assert!(
+        !owner_runtime
+            .ensure_session_with(room_id, member_account)
+            .await,
+        "a targeted dial reached a blocked member"
+    );
+    assert_eq!(
+        dial_count.load(Ordering::SeqCst),
+        0,
+        "the owner dialed a member it blocked"
+    );
+
+    let remote = endpoint_addr_from_id(owner.endpoint_id()).expect("a valid endpoint id");
+    let link = network
+        .dialer(member.endpoint_id())
+        .dial(remote, ROOM_SCOPED_SESSION_ALPN)
+        .await
+        .expect("the member dials the owner");
+    let refused =
+        scoped_session_initiate(&member.app, link, room_id, &member.device, test_now_ms()).await;
+    let error = refused.err();
+    assert!(
+        matches!(
+            error,
+            Some(ScopedSessionError::ClosedByPeer {
+                code,
+                retry_after_ms: None,
+            }) if code == RoomScopedCloseCode::UNAUTHORIZED.code()
+        ),
+        "expected the handshake refusal a stranger gets, got {error:?}"
+    );
+    assert!(owner_runtime.connected_peers(room_id).await.is_empty());
+
+    let _ = owner_runtime.shutdown().await;
+}
+
+/// Plan slice S40: a block that lands ends the live session with the
+/// blocked member's device at once, and neither side gets one back while it
+/// stands -- the member's redial is refused -- and an unblock lets the next
+/// pass dial the member again.
+#[tokio::test(start_paused = true)]
+async fn a_block_ends_the_live_session_and_an_unblock_restores_it() {
+    let owner = TestAccount::create("s40-live-owner").await;
+    let member = TestAccount::create("s40-live-member").await;
+    let owner_account = owner.account_id();
+    let member_account = member.account_id();
+    let (room_id, _) = join_space(&owner, &member, test_now_ms());
+
+    let network = MemoryNetwork::new();
+    let owner_runtime = ScopedRoomSessionRuntime::spawn(
+        Arc::clone(&owner.app),
+        owner.identity,
+        Arc::clone(&owner.device),
+        network.dialer(owner.endpoint_id()) as Arc<dyn ScopedDialer>,
+        network.listen(owner.endpoint_id(), ROOM_SCOPED_SESSION_ALPN) as Arc<dyn ScopedListener>,
+    );
+    let member_runtime = ScopedRoomSessionRuntime::spawn(
+        Arc::clone(&member.app),
+        member.identity,
+        Arc::clone(&member.device),
+        network.dialer(member.endpoint_id()) as Arc<dyn ScopedDialer>,
+        network.listen(member.endpoint_id(), ROOM_SCOPED_SESSION_ALPN) as Arc<dyn ScopedListener>,
+    );
+    wait_for_connected_peer(&owner_runtime, room_id, member_account).await;
+
+    blocks::set_blocked_for_test(&owner.app, &[member_account]);
+    wait_for_no_session_with(&owner_runtime, room_id, member_account).await;
+    // Past the member's redial, which the owner refuses, and many passes.
+    tokio::time::sleep(Duration::from_secs(30)).await;
+    assert!(
+        !owner_runtime
+            .connected_peers(room_id)
+            .await
+            .contains(&member_account),
+        "the owner holds a session with a member it blocked"
+    );
+    assert!(
+        !member_runtime
+            .connected_peers(room_id)
+            .await
+            .contains(&owner_account),
+        "the blocked member holds a session with the owner"
+    );
+
+    blocks::set_blocked_for_test(&owner.app, &[]);
+    wait_for_connected_peer(&owner_runtime, room_id, member_account).await;
+
+    let _ = owner_runtime.shutdown().await;
+    let _ = member_runtime.shutdown().await;
+}
+
+/// Plan slice S40: a block is local, so a Space converges around it -- a
+/// message the blocked member writes reaches the member that blocked it
+/// through the owner, and the other way round -- while the two hold no
+/// session with each other.
+#[tokio::test(start_paused = true)]
+async fn a_space_still_converges_around_a_blocked_member() {
+    let owner = TestAccount::create("s40-converge-owner").await;
+    let blocker = TestAccount::create("s40-converge-blocker").await;
+    let blocked = TestAccount::create("s40-converge-blocked").await;
+    let blocked_account = blocked.account_id();
+    let (room_id, channel_id) = join_space_with_members(&owner, &[&blocker, &blocked], 1_000);
+    blocks::set_blocked_for_test(&blocker.app, &[blocked_account]);
+
+    let network = MemoryNetwork::new();
+    let runtimes: Vec<ScopedRoomSessionRuntime> = [&owner, &blocker, &blocked]
+        .into_iter()
+        .map(|account| {
+            ScopedRoomSessionRuntime::spawn(
+                Arc::clone(&account.app),
+                account.identity,
+                Arc::clone(&account.device),
+                network.dialer(account.endpoint_id()) as Arc<dyn ScopedDialer>,
+                network.listen(account.endpoint_id(), ROOM_SCOPED_SESSION_ALPN)
+                    as Arc<dyn ScopedListener>,
+            )
+        })
+        .collect();
+
+    for (author, text, at_ms) in [
+        (&blocked, "from the blocked member", 5_000),
+        (&blocker, "from the blocker", 5_100),
+    ] {
+        wait_for(|| can_write(author, room_id, channel_id)).await;
+        let rooms = author.app.scoped_rooms();
+        rooms
+            .ensure_writer_lane(&author.device, room_id, channel_id, at_ms)
+            .expect("open the author's writer lane");
+        rooms
+            .send_text(&author.device, room_id, channel_id, text, at_ms + 10)
+            .expect("send a message");
+    }
+    wait_for(|| has_message_text(&blocker, room_id, channel_id, "from the blocked member")).await;
+    wait_for(|| has_message_text(&blocked, room_id, channel_id, "from the blocker")).await;
+    assert!(
+        !runtimes[1]
+            .connected_peers(room_id)
+            .await
+            .contains(&blocked_account),
+        "the blocker holds a session with the member it blocked"
+    );
+
+    for runtime in runtimes {
+        let _ = runtime.shutdown().await;
+    }
+}
+
+/// Plan slice S40: an invite whose issuer the invitee blocked is refused
+/// before anything is dialed.
+#[tokio::test(start_paused = true)]
+async fn an_invite_from_a_blocked_issuer_is_refused_before_any_dial() {
+    let owner = TestAccount::create("s40-invite-owner").await;
+    let invitee = TestAccount::create("s40-invite-invitee").await;
+    let (_room_id, _channel_id, ticket) =
+        owner_creates_space_with_history_and_invite(&owner, invitee.account_id(), test_now_ms());
+
+    let network = MemoryNetwork::new();
+    let dial_count = Arc::new(AtomicUsize::new(0));
+    let _acceptor = spawn_manual_acceptor(
+        Arc::clone(&owner.app),
+        Arc::clone(&owner.device),
+        network.listen(owner.endpoint_id(), ROOM_SCOPED_SESSION_ALPN) as Arc<dyn ScopedListener>,
+        Arc::clone(&dial_count),
+    );
+    let invitee_runtime = ScopedRoomSessionRuntime::spawn(
+        Arc::clone(&invitee.app),
+        invitee.identity,
+        Arc::clone(&invitee.device),
+        network.dialer(invitee.endpoint_id()) as Arc<dyn ScopedDialer>,
+        network.listen(invitee.endpoint_id(), ROOM_SCOPED_SESSION_ALPN) as Arc<dyn ScopedListener>,
+    );
+    blocks::set_blocked_for_test(&invitee.app, &[owner.account_id()]);
+
+    let error = invitee_runtime
+        .redeem_invite(ticket)
+        .await
+        .expect_err("redeeming a blocked issuer's invite must fail");
+    assert!(
+        matches!(error, ScopedInviteRedemptionError::IssuerBlocked),
+        "expected IssuerBlocked, got {error:?}"
+    );
+    assert_eq!(
+        dial_count.load(Ordering::SeqCst),
+        0,
+        "the blocked issuer was dialed"
+    );
+
+    let _ = invitee_runtime.shutdown().await;
+}
+
+/// Plan slice S40: an issuer that blocked the invitee refuses its join
+/// exchange right after the handshake, and never admits it.
+#[tokio::test(start_paused = true)]
+async fn an_issuer_that_blocked_the_invitee_refuses_its_join() {
+    let owner = TestAccount::create("s40-joiner-owner").await;
+    let invitee = TestAccount::create("s40-joiner-invitee").await;
+    let invitee_account = invitee.account_id();
+    let (room_id, _channel_id, ticket) =
+        owner_creates_space_with_history_and_invite(&owner, invitee_account, test_now_ms());
+    blocks::set_blocked_for_test(&owner.app, &[invitee_account]);
+
+    let network = MemoryNetwork::new();
+    let owner_runtime = ScopedRoomSessionRuntime::spawn(
+        Arc::clone(&owner.app),
+        owner.identity,
+        Arc::clone(&owner.device),
+        network.dialer(owner.endpoint_id()) as Arc<dyn ScopedDialer>,
+        network.listen(owner.endpoint_id(), ROOM_SCOPED_SESSION_ALPN) as Arc<dyn ScopedListener>,
+    );
+    let invitee_runtime = ScopedRoomSessionRuntime::spawn(
+        Arc::clone(&invitee.app),
+        invitee.identity,
+        Arc::clone(&invitee.device),
+        network.dialer(invitee.endpoint_id()) as Arc<dyn ScopedDialer>,
+        network.listen(invitee.endpoint_id(), ROOM_SCOPED_SESSION_ALPN) as Arc<dyn ScopedListener>,
+    );
+
+    let redeemed = invitee_runtime.redeem_invite(ticket).await;
+    assert!(
+        redeemed.is_err(),
+        "a blocked joiner's redemption succeeded: {redeemed:?}"
+    );
+    let owner_state =
+        governance::state(&owner.app, room_id).expect("the owner reads its Space's governance");
+    assert!(
+        !owner_state.is_member(invitee_account),
+        "the owner admitted a joiner it blocked"
+    );
+
+    let _ = owner_runtime.shutdown().await;
+    let _ = invitee_runtime.shutdown().await;
 }

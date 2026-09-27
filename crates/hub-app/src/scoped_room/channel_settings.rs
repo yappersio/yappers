@@ -7,8 +7,8 @@
 //! a `CHANNEL_ARCHIVED` there; the Space's name and deletion are
 //! `SPACE_UPDATED` and `SPACE_ARCHIVED` in the Space scope. Each use case
 //! authors one governance operation as this device's next step in its scope
-//! (`super::denial::sign_next_governance`) and refuses, before anything is
-//! signed, what the reducer would refuse or what would change nothing: a
+//! (`super::governance::sign`) and refuses, before anything is signed, what
+//! the room's governance would refuse or what would change nothing: a
 //! device whose account is no member ([`ScopedRoomError::NotSpaceMember`]),
 //! a deleted Space ([`ScopedRoomError::SpaceArchived`]) or channel
 //! ([`ScopedRoomError::ChannelArchived`]), a channel the local account does
@@ -51,11 +51,10 @@ use hub_core::{
     wire::WireVersion,
 };
 use hub_crypto::DeviceKeyBundle;
-use hub_room::{ScopedRejectReason, ScopedSpaceState};
+use hub_room::{GovernanceState, ScopedRejectReason};
 
 use super::{
-    ScopedRoomError, ScopedRoomUseCases, authoring, denial, projection, require_admit,
-    require_channel_manager,
+    ScopedRoomError, ScopedRoomUseCases, authoring, governance, projection, require_channel_manager,
 };
 use crate::StateInvalidationScope;
 
@@ -217,15 +216,14 @@ impl ScopedRoomUseCases {
         let local_authority = self.local_account_authority(room_id)?;
         let account_id = local_authority.account_id();
 
-        let space = authoring::space_scope(room_id);
         let channel = authoring::channel_scope(room_id, channel_id);
-        let state = authoring::fetch_state(&self.app, room_id, &[space, channel])?;
+        let state = governance::state(&self.app, room_id)?;
         authoring::require_space_member(&state, room_id, account_id)?;
         require_live_channel(&state, channel_id)?;
         require_channel_manager(&state, room_id, channel_id, account_id, denied)?;
 
-        let operation = denial::sign_next_governance(
-            self.app.store(),
+        let operation = governance::sign(
+            &self.app,
             device,
             channel,
             &local_authority,
@@ -234,7 +232,6 @@ impl ScopedRoomUseCases {
             now_ms,
         )?;
         let operation_id = operation.unsigned.operation_id;
-        require_admit(&state, &operation)?;
 
         let mut authorities = BTreeMap::new();
         authorities.insert((room_id, account_id), local_authority);
@@ -262,12 +259,12 @@ impl ScopedRoomUseCases {
         let account_id = local_authority.account_id();
 
         let space = authoring::space_scope(room_id);
-        let state = authoring::fetch_state(&self.app, room_id, &[space])?;
+        let state = governance::state(&self.app, room_id)?;
         authoring::require_space_member(&state, room_id, account_id)?;
         require_live_space(&state)?;
 
-        let operation = denial::sign_next_governance(
-            self.app.store(),
+        let operation = governance::sign(
+            &self.app,
             device,
             space,
             &local_authority,
@@ -276,7 +273,6 @@ impl ScopedRoomUseCases {
             now_ms,
         )?;
         let operation_id = operation.unsigned.operation_id;
-        require_admit(&state, &operation)?;
 
         let mut authorities = BTreeMap::new();
         authorities.insert((room_id, account_id), local_authority);
@@ -288,7 +284,7 @@ impl ScopedRoomUseCases {
 /// Refuses anything written to, or read from, a Space its owner deleted
 /// (ADR 0055 owner decision 72): [`ScopedRoomError::SpaceArchived`] once
 /// `state` holds its `SPACE_ARCHIVED`.
-pub(super) fn require_live_space(state: &ScopedSpaceState) -> Result<(), ScopedRoomError> {
+pub(super) fn require_live_space(state: &GovernanceState) -> Result<(), ScopedRoomError> {
     if state.is_archived() {
         return Err(ScopedRoomError::SpaceArchived {
             room_id: state.room_id(),
@@ -298,12 +294,11 @@ pub(super) fn require_live_space(state: &ScopedSpaceState) -> Result<(), ScopedR
 }
 
 /// [`require_live_space`], then [`ScopedRoomError::ChannelArchived`] once
-/// `state` -- a fold holding the channel's authority scope -- holds a
-/// `CHANNEL_ARCHIVED` of `channel_id` (ADR 0055 owner decision 71): the
-/// refusal every write to, and every read of the content of, a deleted
-/// channel meets.
+/// `state` holds an effective `CHANNEL_ARCHIVED` of `channel_id` (ADR 0055
+/// owner decision 71): the refusal every write to, and every read of the
+/// content of, a deleted channel meets.
 pub(super) fn require_live_channel(
-    state: &ScopedSpaceState,
+    state: &GovernanceState,
     channel_id: RoomChannelId,
 ) -> Result<(), ScopedRoomError> {
     require_live_space(state)?;

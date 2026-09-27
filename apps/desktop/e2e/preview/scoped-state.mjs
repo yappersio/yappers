@@ -72,6 +72,7 @@ function messageRecord(spaceKey, channelKey, localKey, index, entry) {
     delivery: author === localKey ? (extra.delivery ?? "delivered") : null,
     reactions: [],
     pinned: false,
+    blockedAuthor: false,
   };
 }
 

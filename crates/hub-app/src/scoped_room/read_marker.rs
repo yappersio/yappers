@@ -28,7 +28,7 @@
 use hub_core::ids::{RoomChannelId, RoomId, RoomOperationId};
 use hub_store::{RoomScopedReadMarkerError, RoomScopedReadMarkerPosition, RoomScopedRoomOrigin};
 
-use super::{ScopedMessageCursor, ScopedRoomError, ScopedRoomUseCases, authoring, index};
+use super::{ScopedMessageCursor, ScopedRoomError, ScopedRoomUseCases, governance, index};
 use crate::StateInvalidationScope;
 
 /// Typed errors for [`ScopedRoomUseCases::mark_channel_read`] and
@@ -85,9 +85,7 @@ impl ScopedRoomUseCases {
     ) -> Result<ScopedMessageCursor, ScopedReadMarkerError> {
         let local_account_id = self.local_account_id()?;
         let store = self.app.store();
-        let space_scope = authoring::space_scope(room_id);
-        let channel_scope = authoring::channel_scope(room_id, channel_id);
-        let state = authoring::fetch_state(&self.app, room_id, &[space_scope, channel_scope])?;
+        let state = governance::state(&self.app, room_id)?;
         if state
             .channel_lane_basis(channel_id, local_account_id)
             .is_none()

@@ -217,6 +217,7 @@ export function voiceBackend(context) {
           sinceMs: participant.sinceMs,
           isLocal: isLocalDevice(participant),
           link: linkFor(channel, participant, self),
+          blocked: false,
         })),
       };
     },

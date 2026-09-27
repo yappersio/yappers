@@ -432,7 +432,9 @@ pub struct ScopedVoiceParticipantsResponse {
 /// member's name as the Space's member list has it, `null` until this device
 /// holds one (plan slice S47b); `link` is this device's voice link to it,
 /// `None` for this device itself and for a channel this device has no media
-/// in.
+/// in. `blocked` is whether the local account blocked the participant (plan
+/// slice S40): it stays in the channel and linked, but this device plays
+/// nothing of it, and a UI says so.
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 struct ScopedVoiceParticipantDto {
@@ -444,6 +446,7 @@ struct ScopedVoiceParticipantDto {
     since_ms: u64,
     is_local: bool,
     link: Option<ScopedVoiceLinkDto>,
+    blocked: bool,
 }
 
 #[derive(Debug, PartialEq, Eq, Serialize)]
@@ -526,6 +529,7 @@ fn scoped_voice_participant_dto(
             .iter()
             .find(|status| (status.account_id, status.device_id) == key)
             .map(|status| scoped_voice_link_dto(status.state)),
+        blocked: participant.blocked,
     }
 }
 
@@ -855,6 +859,7 @@ mod tests {
             muted: true,
             deafened: false,
             since_ms: 7,
+            blocked: false,
         };
 
         let named = serde_json::to_value(scoped_voice_participant_dto(
@@ -875,6 +880,48 @@ mod tests {
         .unwrap();
         assert!(unnamed["displayName"].is_null());
         assert_eq!(unnamed["isLocal"], false);
+        assert_eq!(unnamed["blocked"], false);
+    }
+
+    /// Plan slice S40: a participant the local account blocked is flagged,
+    /// and the row carries exactly the keys the bridge's parser reads.
+    #[test]
+    fn scoped_voice_participant_dto_flags_a_blocked_participant() {
+        let account_id = AccountId::from_bytes([3; 32]);
+        let device_id = DeviceId::from_bytes([4; 32]);
+        let blocked = ScopedVoiceParticipant {
+            account_id,
+            display_name: None,
+            device_id,
+            muted: false,
+            deafened: false,
+            since_ms: 7,
+            blocked: true,
+        };
+
+        let row = serde_json::to_value(scoped_voice_participant_dto(
+            blocked,
+            (AccountId::from_bytes([5; 32]), device_id),
+            &[],
+        ))
+        .unwrap();
+        assert_eq!(row["blocked"], true);
+        let mut keys: Vec<&String> = row.as_object().unwrap().keys().collect();
+        keys.sort_unstable();
+        assert_eq!(
+            keys,
+            [
+                "accountId",
+                "blocked",
+                "deafened",
+                "deviceId",
+                "displayName",
+                "isLocal",
+                "link",
+                "muted",
+                "sinceMs",
+            ]
+        );
     }
 
     /// A voice audio backend with no device: it records what it opened, can

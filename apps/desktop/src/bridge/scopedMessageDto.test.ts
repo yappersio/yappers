@@ -20,6 +20,7 @@ function baseMessage(content: unknown, delivery: unknown = null) {
     delivery,
     reactions: [],
     pinned: false,
+    blockedAuthor: false,
   };
 }
 
@@ -39,6 +40,7 @@ describe("parseScopedMessage: available content", () => {
       delivery: null,
       reactions: [],
       pinned: false,
+      blockedAuthor: false,
     });
   });
 
@@ -208,6 +210,26 @@ describe("parseScopedMessage: reactions and pinned (ADR 0055 plan slice S42d)", 
     expect(() => parseScopedMessage(withoutPinned)).toThrow();
     expect(() =>
       parseScopedMessage({ ...baseMessage({ kind: "deleted" }), pinned: "true" }),
+    ).toThrow();
+  });
+});
+
+describe("parseScopedMessage: blockedAuthor (plan slice S40)", () => {
+  it("accepts the flag either way and keeps the content", () => {
+    const blocked = parseScopedMessage({
+      ...baseMessage({ kind: "available", text: "still here", attachments: [] }),
+      blockedAuthor: true,
+    });
+    expect(blocked.blockedAuthor).toBe(true);
+    expect(blocked.content).toEqual({ kind: "available", text: "still here", attachments: [] });
+    expect(parseScopedMessage(baseMessage({ kind: "deleted" })).blockedAuthor).toBe(false);
+  });
+
+  it("rejects a message missing the flag or with a non-boolean one", () => {
+    const { blockedAuthor: _blockedAuthor, ...withoutFlag } = baseMessage({ kind: "deleted" });
+    expect(() => parseScopedMessage(withoutFlag)).toThrow();
+    expect(() =>
+      parseScopedMessage({ ...baseMessage({ kind: "deleted" }), blockedAuthor: "yes" }),
     ).toThrow();
   });
 });

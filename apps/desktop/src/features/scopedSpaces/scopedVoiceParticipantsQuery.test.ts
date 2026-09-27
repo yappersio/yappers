@@ -29,6 +29,7 @@ const PARTICIPANT: ScopedVoiceParticipant = {
   sinceMs: 1,
   isLocal: false,
   link: { state: "dialing" },
+  blocked: false,
 };
 
 beforeEach(() => {

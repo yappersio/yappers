@@ -75,7 +75,7 @@ use hub_crypto::{DeviceKeyBundle, derive_space_avatar_content_id};
 use hub_net::{SCOPED_ATTACHMENT_PERMIT_TTL_MS, ScopedAttachmentPermitAuthority};
 use hub_store::{MAX_PHYSICAL_BLOB_OWNERS, PhysicalBlobKey, PhysicalBlobOwnerKind};
 
-use super::{ScopedRoomError, ScopedRoomUseCases, authoring, index, sync};
+use super::{ScopedRoomError, ScopedRoomUseCases, authoring, governance, index, sync};
 
 /// One resolved permit decision (see this module's own doc for the four
 /// conditions behind it). Never itself a wire type: both callers translate
@@ -128,7 +128,7 @@ impl ScopedRoomUseCases {
             // ADR 0055 plan slice S24b, owner decision 22: not an admitted
             // attachment origin at all -- try the Space avatar before
             // falling back to `NOT_AN_ATTACHMENT`.
-            let state = authoring::fetch_state(&self.app, room_id, &[space_scope])?;
+            let state = governance::state(&self.app, room_id)?;
             return self.resolve_scoped_space_avatar_permit(
                 room_id,
                 peer_account_id,
@@ -258,7 +258,7 @@ impl ScopedRoomUseCases {
         peer_account_id: AccountId,
         origin_operation_id: RoomOperationId,
         space_scope: hub_core::room_scope::RoomScopeIdBody,
-        state: &hub_room::ScopedSpaceState,
+        state: &hub_room::GovernanceState,
     ) -> Result<ScopedAttachmentPermitOutcome, ScopedRoomError> {
         let Some(current) = state
             .space_avatar()

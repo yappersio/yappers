@@ -14,23 +14,17 @@
 use std::{collections::BTreeMap, sync::PoisonError};
 
 use hub_core::{
-    bounded::BoundedBytes,
-    codec::encode_canonical_body,
     ids::{AccountId, RoomId, RoomOperationId},
-    room_operation::RoomOperationKind,
     room_permissions::RoomPermissions,
     room_scoped_control::{
         RoomScopedControlAction, RoomScopedJoinPolicy, RoomSpaceJoinPolicySetAction,
     },
-    room_scoped_operation::{
-        RoomScopedOperationIdBody, RoomScopedOperationUnsigned, derive_room_scoped_operation_id,
-    },
     wire::WireVersion,
 };
 use hub_crypto::DeviceKeyBundle;
-use hub_room::ScopedSpaceState;
+use hub_room::GovernanceState;
 
-use super::{ScopedInviteTicket, ScopedRoomError, ScopedRoomUseCases, authoring, require_admit};
+use super::{ScopedInviteTicket, ScopedRoomError, ScopedRoomUseCases, authoring, governance};
 use crate::StateInvalidationScope;
 
 /// Typed errors for this module's use cases. Mirrors
@@ -42,15 +36,14 @@ use crate::StateInvalidationScope;
 /// cover the same raw operation-construction failures
 /// [`ScopedRoomError`] itself wraps for every other hand-authored operation
 /// in this crate (needed here because [`ScopedRoomUseCases::set_join_policy`]
-/// builds and signs its own operation the same way
-/// `ScopedRoomUseCases::rename_category` does), and the four named variants
-/// below are the concepts neither wrapped type already has a case for: a
-/// pure local-state read has no signed operation for the S3 reducer to
+/// encodes its own control action), and the four named variants below are
+/// the concepts neither wrapped type already has a case for: a pure
+/// local-state read has no signed operation for the room's governance to
 /// reject, so "lacks the invite permission", "policy does not accept
-/// requests" and "no such request" cannot arrive through [`require_admit`]
-/// the way an authored operation's rejection does; "already a member" is
-/// this module's own precondition on recording a request in the first
-/// place, checked before policy is even consulted.
+/// requests" and "no such request" cannot arrive through
+/// `super::governance::sign` the way an authored operation's rejection
+/// does; "already a member" is this module's own precondition on recording
+/// a request in the first place, checked before policy is even consulted.
 #[derive(Debug, thiserror::Error)]
 pub enum ScopedJoinRequestError {
     #[error(transparent)]
@@ -124,10 +117,10 @@ impl ScopedRoomUseCases {
     /// Sets the Space's join policy (`SPACE_JOIN_POLICY_SET`, ADR 0055 plan
     /// slice S25b1, owner decision 23), authored exactly like
     /// [`Self::rename_category`]: one signed `SPACE_GOVERNANCE` operation,
-    /// admitted through [`require_admit`]. The S3 reducer
-    /// (`hub_room::scoped_space::authorize_space_join_policy_set`) admits
-    /// the set only from a `MANAGE_SPACE` holder; a caller without it is
-    /// refused with `ScopedRejectReason::SpaceJoinPolicyPermissionDenied`,
+    /// signed and judged through `super::governance::sign`. The room's
+    /// governance admits the set only from a `MANAGE_SPACE` holder; a caller
+    /// without it is refused with
+    /// `ScopedRejectReason::SpaceJoinPolicyPermissionDenied`,
     /// surfaced as [`ScopedJoinRequestError::Room`] wrapping
     /// [`ScopedRoomError::Rejected`] -- never pre-checked locally here, the
     /// same deferral [`Self::rename_category`]'s own doc explains for its
@@ -144,49 +137,26 @@ impl ScopedRoomUseCases {
 
         let local_authority = self.local_account_authority(room_id)?;
         let account_id = local_authority.account_id();
-        let manifest_id = local_authority.current_manifest().manifest_id;
-        let store = self.app.store();
 
         let space = authoring::space_scope(room_id);
-        let state = authoring::fetch_state(&self.app, room_id, &[space])?;
+        let state = governance::state(&self.app, room_id)?;
         authoring::require_space_member(&state, room_id, account_id)?;
-        let (author_seq, previous) = authoring::next_author_step(
-            store,
-            space,
-            account_id,
-            device.device_id(),
-            device.generation(),
-        )?;
-        let causal_parents = authoring::causal_parents_excluding(store, space, previous)?;
 
         let action = RoomSpaceJoinPolicySetAction {
             version: WireVersion::new(),
             policy,
         };
         let control = RoomScopedControlAction::space_join_policy_set(&action)?;
-        let authority = authoring::space_authority(room_id)?;
-        let id_body = RoomScopedOperationIdBody {
-            version: WireVersion::new(),
-            scope: space,
-            author_account_id: account_id,
-            author_device_id: device.device_id(),
-            author_device_generation: device.generation(),
-            author_manifest_id: manifest_id,
-            author_seq,
-            previous_operation_id: previous,
-            causal_parents,
-            authority,
-            created_at_ms: now_ms,
-            operation_kind: RoomOperationKind::GOVERNANCE,
-            operation_body: BoundedBytes::new(encode_canonical_body(&control)?)?,
-        };
-        let operation_id = derive_room_scoped_operation_id(&id_body)?;
-        let signed = device.sign_room_scoped_operation(RoomScopedOperationUnsigned {
-            version: WireVersion::new(),
-            operation_id,
-            id_body,
-        })?;
-        require_admit(&state, &signed)?;
+        let signed = governance::sign(
+            &self.app,
+            device,
+            space,
+            &local_authority,
+            &control,
+            &[],
+            now_ms,
+        )?;
+        let operation_id = signed.unsigned.operation_id;
 
         let mut authorities = BTreeMap::new();
         authorities.insert((room_id, account_id), local_authority);
@@ -214,8 +184,7 @@ impl ScopedRoomUseCases {
         room_id: RoomId,
     ) -> Result<RoomScopedJoinPolicy, ScopedJoinRequestError> {
         let local_account_id = self.local_account_id()?;
-        let space_scope = authoring::space_scope(room_id);
-        let state = authoring::fetch_state(&self.app, room_id, &[space_scope])?;
+        let state = governance::state(&self.app, room_id)?;
         if !state.is_member(local_account_id) {
             return Err(ScopedRoomError::NotSpaceMember {
                 room_id,
@@ -241,7 +210,7 @@ impl ScopedRoomUseCases {
     /// plan slice S41c) refuses with
     /// [`ScopedJoinRequestError::PolicyDoesNotAcceptRequests`], so its join
     /// links answer `POLICY_CLOSED`. Otherwise branches on
-    /// [`hub_room::ScopedSpaceState::join_policy`]:
+    /// [`hub_room::GovernanceState::join_policy`]:
     /// [`RoomScopedJoinPolicy::INVITE_ONLY`] refuses with
     /// [`ScopedJoinRequestError::PolicyDoesNotAcceptRequests`];
     /// [`RoomScopedJoinPolicy::APPROVAL`] stores the request durably
@@ -259,8 +228,7 @@ impl ScopedRoomUseCases {
         now_ms: u64,
     ) -> Result<ScopedJoinRequestRecorded, ScopedJoinRequestError> {
         let store = self.app.store();
-        let space_scope = authoring::space_scope(room_id);
-        let state = authoring::fetch_state(&self.app, room_id, &[space_scope])?;
+        let state = governance::state(&self.app, room_id)?;
         if state.is_member(requester_account_id) {
             return Err(ScopedJoinRequestError::AlreadyMember {
                 room_id,
@@ -307,8 +275,7 @@ impl ScopedRoomUseCases {
     ) -> Result<Vec<ScopedJoinRequestSummary>, ScopedJoinRequestError> {
         let local_account_id = self.local_account_id()?;
         let store = self.app.store();
-        let space_scope = authoring::space_scope(room_id);
-        let state = authoring::fetch_state(&self.app, room_id, &[space_scope])?;
+        let state = governance::state(&self.app, room_id)?;
         require_invite_permission(&state, room_id, local_account_id)?;
         let requests = store.room_scoped_join_requests(room_id)?;
         Ok(requests
@@ -340,8 +307,7 @@ impl ScopedRoomUseCases {
         now_ms: u64,
     ) -> Result<ScopedInviteTicket, ScopedJoinRequestError> {
         let store = self.app.store();
-        let space_scope = authoring::space_scope(room_id);
-        let state = authoring::fetch_state(&self.app, room_id, &[space_scope])?;
+        let state = governance::state(&self.app, room_id)?;
         if state.join_policy() != RoomScopedJoinPolicy::OPEN {
             let existing = store.room_scoped_join_request(room_id, requester_account_id)?;
             if existing.is_none() {
@@ -370,15 +336,14 @@ impl ScopedRoomUseCases {
     ) -> Result<bool, ScopedJoinRequestError> {
         let local_account_id = self.local_account_id()?;
         let store = self.app.store();
-        let space_scope = authoring::space_scope(room_id);
-        let state = authoring::fetch_state(&self.app, room_id, &[space_scope])?;
+        let state = governance::state(&self.app, room_id)?;
         require_invite_permission(&state, room_id, local_account_id)?;
         Ok(store.remove_room_scoped_join_request(room_id, requester_account_id)?)
     }
 }
 
 fn require_invite_permission(
-    state: &ScopedSpaceState,
+    state: &GovernanceState,
     room_id: RoomId,
     account_id: AccountId,
 ) -> Result<(), ScopedJoinRequestError> {

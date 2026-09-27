@@ -17,7 +17,7 @@ use hub_core::{
 use crate::ScopedJoinLink;
 
 use super::{
-    ScopedEndpointHint, ScopedEndpointHintError, ScopedRoomError, ScopedRoomUseCases, authoring,
+    ScopedEndpointHint, ScopedEndpointHintError, ScopedRoomError, ScopedRoomUseCases, governance,
 };
 
 /// [`ScopedRoomUseCases::create_join_link`]'s own typed refusal.
@@ -74,8 +74,7 @@ impl ScopedRoomUseCases {
         issuer_endpoint_hint: ScopedEndpointHint,
     ) -> Result<ScopedJoinLink, ScopedJoinLinkCreateError> {
         let local_account_id = self.local_account_id()?;
-        let space_scope = authoring::space_scope(room_id);
-        let state = authoring::fetch_state(&self.app, room_id, &[space_scope])?;
+        let state = governance::state(&self.app, room_id)?;
         if state.join_policy() == RoomScopedJoinPolicy::INVITE_ONLY {
             return Err(ScopedJoinLinkCreateError::PolicyIsInviteOnly { room_id });
         }

@@ -94,6 +94,7 @@ export function messageHandlers(context) {
       delivery: "sent",
       reactions: [],
       pinned: false,
+      blockedAuthor: false,
     };
     channel.messages.push(message);
     context.invalidate(scope.channel(space.spaceId, channel.channelId));

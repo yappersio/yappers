@@ -1469,6 +1469,8 @@ impl GossipDriver {
     /// slice P1). The digest of every topic it admitted in is dropped first
     /// (see the module doc's "Heads digests").
     async fn admitted(&mut self, admission: ScopedLiveAdmission) {
+        #[cfg(test)]
+        let _timer = super::metrics::Timer::start(super::metrics::Phase::GossipForward);
         let topics = admission.operations.iter().filter_map(|live| {
             derive_room_scoped_gossip_topic(&live.operation.unsigned.id_body.scope)
                 .ok()

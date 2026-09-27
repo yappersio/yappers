@@ -20,18 +20,19 @@ use hub_core::{
         validate_category_created_context, validate_channel_access_revocation_context,
         validate_channel_created_context, validate_channel_key_epoch_context,
         validate_channel_key_epoch_sealed_context, validate_device_revoked_context,
-        validate_message_unpin_context, validate_revocation_cutoff_context,
-        validate_role_reference_context, validate_role_unassignment_context,
-        validate_scoped_denial_context, validate_space_created_context,
-        validate_target_invite_acceptance_context, validate_target_invite_cancellation_context,
+        validate_message_unpin_context, validate_ownership_transfer_context,
+        validate_revocation_cutoff_context, validate_role_reference_context,
+        validate_role_unassignment_context, validate_scoped_denial_context,
+        validate_space_created_context, validate_target_invite_acceptance_context,
+        validate_target_invite_cancellation_context,
     },
 };
 
 use super::{
     FUTURE_DATED_MS, GovernanceRejectReason, GovernanceVerdict, GovernanceWait,
-    cuts::{Cuts, Precedence, named_precedence},
+    cuts::{Cuts, Precedence, named_precedence, ownership_of},
     graph::{Derived, Graph, Node, NodeId, Presence, Watch},
-    subject::{GranteeId, SubjectId, clock_for, conflict_class, holds},
+    subject::{GranteeId, OWNER, SubjectId, clock_for, conflict_class, holds},
 };
 use crate::{AccessLevel, ScopedRejectReason};
 
@@ -104,6 +105,20 @@ pub(super) enum Kept {
     Cuts,
 }
 
+/// Whether an ownership record a record names stands for its author there
+/// (plan slice S38).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Held {
+    /// No effective transfer took it where the record lies.
+    Holds,
+    /// In a channel, only a transfer whose record there is missing may.
+    Awaiting,
+    /// A transfer took it.
+    Lost,
+    /// It never made the author owner: a transfer without effect.
+    Never,
+}
+
 /// The access to a channel an author holds at a record (as the content
 /// judge's `ChannelAccess`): `kept` for sure, `reach` should every missing
 /// record keep it, `had` before any loss took it.
@@ -169,6 +184,9 @@ pub(super) struct Standing {
     had: Option<RoomPermissions>,
     lost: ScopedRejectReason,
     access: Access,
+    /// Whether the Space's ownership stands for the author here (plan slice
+    /// S38).
+    owner: bool,
 }
 
 impl Standing {
@@ -178,6 +196,7 @@ impl Standing {
         had: None,
         lost: ScopedRejectReason::AfterDenialCutoff,
         access: Access::NONE,
+        owner: false,
     };
 
     const OWNER: Self = Self {
@@ -186,6 +205,7 @@ impl Standing {
         had: Some(RoomPermissions::ALL_ASSIGNABLE),
         lost: ScopedRejectReason::AfterDenialCutoff,
         access: Access::OWNER,
+        owner: true,
     };
 
     fn settled(
@@ -199,7 +219,26 @@ impl Standing {
             had,
             lost,
             access: Access::NONE,
+            owner: false,
         }
+    }
+
+    /// A member's standing, for an author whose ownership a transfer took
+    /// here (plan slice S38): it held every bit and wrote every channel
+    /// until then, so what it lacks now it lost.
+    fn after_ownership(mut self) -> Self {
+        self.had = Some(RoomPermissions::ALL_ASSIGNABLE);
+        self.access.had = AccessLevel::Write;
+        self
+    }
+
+    /// A member's standing, for an author in a channel whose ownership a
+    /// transfer takes there only once a record of it arrives that does not
+    /// keep this record: until then it holds everything within reach.
+    fn awaiting_ownership(mut self) -> Self {
+        self.reach = Some(RoomPermissions::ALL_ASSIGNABLE);
+        self.access.reach = AccessLevel::Write;
+        self.after_ownership()
     }
 
     /// An author whose named incarnation has no effect: what rests on it
@@ -365,6 +404,20 @@ impl<'a> Ctx<'a> {
         loss != node && !self.cuts.same_component(node, loss) && !self.frontier_contains(loss, node)
     }
 
+    /// Whether the loss `loss` takes what `node` relies on, judged at `at`:
+    /// `node` itself (see [`Ctx::takes`]), or an acceptance of the invite
+    /// `node` is (plan slice S39), where only a loss in the acceptance's
+    /// causal past, or one concurrent with it and signed no later, counts --
+    /// a lagging device's loss signed after the acceptance never voids it.
+    fn takes_at(&self, node: NodeId, at: NodeId, loss: NodeId) -> bool {
+        if !self.takes(at, loss) {
+            return false;
+        }
+        at == node
+            || self.record(loss).body().created_at_ms <= self.record(at).body().created_at_ms
+            || self.graph.in_past(at, loss)
+    }
+
     // ---- The Space ----------------------------------------------------
 
     /// The Space's effective genesis.
@@ -372,7 +425,7 @@ impl<'a> Ctx<'a> {
         self.effective_of(SubjectId::Space).next()
     }
 
-    /// The Space's genesis, owner and default member mask.
+    /// The Space's genesis, founder and default member mask.
     fn space(&self) -> Judged<(NodeId, AccountId, RoomPermissions)> {
         let genesis = self.genesis().ok_or_else(unresolved)?;
         match &self.record(genesis).action {
@@ -383,10 +436,6 @@ impl<'a> Ctx<'a> {
             )),
             _ => Err(unresolved()),
         }
-    }
-
-    pub(super) fn owner(&self) -> Option<AccountId> {
-        self.space().ok().map(|(_, owner, _)| owner)
     }
 
     pub(super) fn default_mask(&self) -> RoomPermissions {
@@ -405,6 +454,173 @@ impl<'a> Ctx<'a> {
             .ok_or_else(unresolved)
     }
 
+    // ---- Ownership (plan slice S38) -----------------------------------
+
+    /// Every present transfer handing over `ownership`, an ownership record
+    /// (see [`ownership_of`]): each naming it first as its author's
+    /// authority.
+    fn transfers_from(&self, ownership: NodeId) -> Vec<NodeId> {
+        let ownership_id = self.record(ownership).id();
+        self.subject(OWNER)
+            .iter()
+            .copied()
+            .filter(|transfer| {
+                let record = self.record(*transfer);
+                matches!(record.action, Action::OwnershipTransferred(_))
+                    && record.header.authority.as_slice().first() == Some(&ownership_id)
+            })
+            .collect()
+    }
+
+    /// The effective transfer handing over `ownership`: of its transfers, at
+    /// most one has effect.
+    fn successor(&self, ownership: NodeId) -> Option<NodeId> {
+        self.transfers_from(ownership)
+            .into_iter()
+            .find(|transfer| self.verdict(*transfer).is_effective())
+    }
+
+    /// The Space's ownership records in order: its effective genesis, then
+    /// each effective transfer handing over the one before.
+    pub(super) fn ownership_chain(&self) -> Vec<NodeId> {
+        let mut chain: Vec<NodeId> = self.genesis().into_iter().collect();
+        while let Some(next) = chain.last().and_then(|last| self.successor(*last)) {
+            if chain.contains(&next) {
+                break;
+            }
+            chain.push(next);
+        }
+        chain
+    }
+
+    /// The Space's owner now: the one its latest ownership record makes
+    /// owner.
+    pub(super) fn owner(&self) -> Option<AccountId> {
+        let last = *self.ownership_chain().last()?;
+        ownership_of(self.graph, last).map(|(owner, _)| owner)
+    }
+
+    /// The membership incarnation the owner owns the Space under now: the
+    /// genesis for the founder, else the one the transfer to it names.
+    pub(super) fn owner_incarnation(&self) -> Option<NodeId> {
+        let last = *self.ownership_chain().last()?;
+        let (_, membership) = ownership_of(self.graph, last)?;
+        self.lookup(membership)
+    }
+
+    /// Whether `node` had seen `other`: inside its frontier for a loss, and
+    /// otherwise through its clock of the owner subject, which a record
+    /// reads to tell who owned the Space when it was signed.
+    fn seen_by(&self, node: NodeId, other: NodeId) -> bool {
+        if self.record(node).frontier.is_some() {
+            self.frontier_contains(node, other)
+        } else {
+            self.dominates(node, OWNER, other)
+        }
+    }
+
+    /// Whom `node` had seen own the Space: the owner the latest ownership
+    /// record it had seen makes, the founder while it had seen no transfer.
+    fn owner_seen_by(&self, node: NodeId) -> Option<AccountId> {
+        let chain = self.ownership_chain();
+        let seen = chain.iter().rev().find(|link| {
+            matches!(self.record(**link).action, Action::SpaceCreated(_))
+                || self.seen_by(node, **link)
+        })?;
+        ownership_of(self.graph, *seen).map(|(owner, _)| owner)
+    }
+
+    /// Whether `node`, a denial, faces `account` as the Space's owner (plan
+    /// slice S38), judged against the ownership chain: `account` owns the
+    /// latest link the denial had seen, or a later one whose frontier does
+    /// not hold the denial -- a denial from a chain that never saw a transfer
+    /// to its subject meets the new owner all the same, while one a later
+    /// transfer had seen was judged by that transfer.
+    fn owner_facing(&self, node: NodeId, account: AccountId) -> bool {
+        let chain = self.ownership_chain();
+        let seen = chain
+            .iter()
+            .rposition(|link| {
+                matches!(self.record(*link).action, Action::SpaceCreated(_))
+                    || self.seen_by(node, *link)
+            })
+            .unwrap_or(0);
+        chain
+            .iter()
+            .enumerate()
+            .skip(seen)
+            .take_while(|(index, link)| *index == seen || !self.frontier_contains(**link, node))
+            .any(|(_, link)| {
+                ownership_of(self.graph, *link).is_some_and(|(owner, _)| owner == account)
+            })
+    }
+
+    /// Whether `node`'s author claims the Space's ownership: its authority
+    /// names first an ownership record making it owner.
+    fn claims_ownership(&self, node: NodeId) -> bool {
+        let record = self.record(node);
+        record
+            .header
+            .authority
+            .as_slice()
+            .first()
+            .and_then(|first| self.lookup(*first))
+            .and_then(|first| ownership_of(self.graph, first))
+            .is_some_and(|(owner, _)| owner == record.author())
+    }
+
+    /// The verdict of an owner-only record whose author the ownership does
+    /// not stand for here: without effect when it claims an ownership, which
+    /// a transfer took or never gave, else refused.
+    fn not_owner(&self, node: NodeId, reason: ScopedRejectReason) -> GovernanceVerdict {
+        if self.claims_ownership(node) {
+            no_effect(reason)
+        } else {
+            reject(reason)
+        }
+    }
+
+    /// Whether the ownership record `ownership` stands for `node` at `at`
+    /// (see [`Held`] and [`Ctx::takes_at`]): it has effect, and every
+    /// effective transfer handing it over keeps `at` -- inside its frontier in
+    /// the Space scope, inside the frontiers of its records in `channel` --
+    /// the transfer never judging itself.
+    fn ownership_at(
+        &self,
+        ownership: NodeId,
+        node: NodeId,
+        at: NodeId,
+        channel: Option<RoomChannelId>,
+    ) -> Judged<Held> {
+        match self.verdict(ownership) {
+            GovernanceVerdict::Effective => {}
+            GovernanceVerdict::NoEffect(_) => return Ok(Held::Never),
+            _ => return Err(dependency()),
+        }
+        let Some(taker) = self.successor(ownership) else {
+            return Ok(Held::Holds);
+        };
+        if taker == at {
+            return Ok(Held::Holds);
+        }
+        let Some(channel) = channel else {
+            return Ok(if self.takes_at(node, at, taker) {
+                Held::Lost
+            } else {
+                Held::Holds
+            });
+        };
+        if self.cuts.same_component(at, taker) {
+            return Ok(Held::Holds);
+        }
+        let author = self.record(at).author();
+        Ok(match self.record_kept(taker, channel, author, at) {
+            Kept::Keeps => Held::Holds,
+            Kept::Missing => Held::Awaiting,
+            Kept::Cuts => Held::Lost,
+        })
+    }
+
     // ---- Incarnations and denials -------------------------------------
 
     fn is_acceptance_of(&self, node: NodeId, account: AccountId) -> bool {
@@ -415,7 +631,7 @@ impl<'a> Ctx<'a> {
     }
 
     /// Whether `node` founds an incarnation of `account`, with effect or
-    /// without: the genesis for the owner, an acceptance of its own for
+    /// without: the genesis for the founder, an acceptance of its own for
     /// anyone else.
     fn founds_incarnation(&self, node: NodeId, account: AccountId) -> bool {
         match &self.record(node).action {
@@ -424,14 +640,14 @@ impl<'a> Ctx<'a> {
         }
     }
 
-    /// `account`'s effective incarnations, the genesis for the owner.
+    /// `account`'s effective incarnations, the genesis for the founder.
     pub(super) fn incarnations(&self, account: AccountId) -> Vec<NodeId> {
         let mut incarnations: Vec<NodeId> = self
             .effective_of(SubjectId::Member(account))
             .filter(|node| self.is_acceptance_of(*node, account))
             .collect();
-        if let Ok((genesis, owner, _)) = self.space()
-            && owner == account
+        if let Ok((genesis, founder, _)) = self.space()
+            && founder == account
         {
             incarnations.push(genesis);
         }
@@ -823,11 +1039,24 @@ impl<'a> Ctx<'a> {
     }
 
     /// Where a record's author stands at the record (today's
-    /// `governance_standing`): through its named incarnation and named
-    /// sources, each kept against the frontiers of the losses that take it.
+    /// `governance_standing`): through its named ownership, or its named
+    /// incarnation and named sources, each kept against the frontiers of the
+    /// losses that take it.
     fn standing(&self, node: NodeId) -> Judged<Standing> {
+        self.standing_at(node, node)
+    }
+
+    /// Where `node`'s author stands through the sources `node` names, each
+    /// kept unless a loss taking it takes it at `at` (see
+    /// [`Ctx::takes_at`]): `node` itself, or an acceptance of the invite
+    /// `node` is (plan slice S39). A founder naming the genesis, or an owner the transfer
+    /// that made it owner, names its ownership and, under it, its
+    /// incarnation; once a transfer takes the ownership, the author stands
+    /// as a member of that incarnation that had held everything.
+    fn standing_at(&self, node: NodeId, at: NodeId) -> Judged<Standing> {
         let record = self.record(node);
-        let (genesis, owner, default) = self.space()?;
+        let author = record.author();
+        let (genesis, founder, default) = self.space()?;
         let genesis_id = self.record(genesis).id();
         let first = *record
             .header
@@ -835,43 +1064,65 @@ impl<'a> Ctx<'a> {
             .as_slice()
             .first()
             .ok_or_else(invalid_authority)?;
-        if record.author() == owner {
-            return if first == genesis_id {
-                Ok(Standing::OWNER)
-            } else {
-                Err(invalid_authority())
-            };
+        let (incarnation, ownership) = if first == genesis_id {
+            if author != founder {
+                return Ok(Standing::NONE);
+            }
+            (genesis, Some(genesis))
+        } else {
+            let named = self.lookup(first).ok_or_else(|| missing(first))?;
+            match &self.record(named).action {
+                Action::OwnershipTransferred(transfer)
+                    if transfer.new_owner_account_id == author =>
+                {
+                    let membership = transfer.new_owner_membership_operation_id;
+                    let incarnation = self.lookup(membership).ok_or_else(|| missing(membership))?;
+                    if !self.founds_incarnation(incarnation, author) {
+                        return Err(invalid_authority());
+                    }
+                    (incarnation, Some(named))
+                }
+                _ if self.is_acceptance_of(named, author) => (named, None),
+                _ => return Err(invalid_authority()),
+            }
+        };
+        let held = match ownership {
+            Some(ownership) => self.ownership_at(ownership, node, at, record.channel())?,
+            None => Held::Never,
+        };
+        if held == Held::Holds {
+            return Ok(Standing::OWNER);
         }
-        if first == genesis_id {
-            return Ok(Standing::NONE);
-        }
-        let incarnation = self.lookup(first).ok_or_else(|| missing(first))?;
-        if !self.is_acceptance_of(incarnation, record.author()) {
-            return Err(invalid_authority());
-        }
-        match self.verdict(incarnation) {
-            GovernanceVerdict::Effective => {}
+        let standing = match self.verdict(incarnation) {
+            GovernanceVerdict::Effective => {
+                let named = self.named_authority(node, incarnation)?;
+                match record.channel() {
+                    None => self.space_standing(node, at, incarnation, &named, default),
+                    Some(channel) => {
+                        self.channel_standing(node, incarnation, &named, default, channel)
+                    }
+                }
+            }
             GovernanceVerdict::NoEffect(_) => {
-                return Ok(Standing::joined_without_effect(
-                    default,
-                    record.channel().is_some(),
-                ));
+                Standing::joined_without_effect(default, record.channel().is_some())
             }
             _ => return Err(dependency()),
-        }
-        let named = self.named_authority(node, incarnation)?;
-        Ok(match record.channel() {
-            None => self.space_standing(node, incarnation, &named, default),
-            Some(channel) => self.channel_standing(node, incarnation, &named, default, channel),
+        };
+        Ok(match held {
+            Held::Lost => standing.after_ownership(),
+            Held::Awaiting => standing.awaiting_ownership(),
+            Held::Holds | Held::Never => standing,
         })
     }
 
-    /// A Space-scope record's standing: its incarnation is lost when a valid
-    /// denial taking it does not keep the record, and each named source
-    /// gives its bits unless a loss of it does not keep the record.
+    /// A Space-scope record's standing, its sources judged at `at` (see
+    /// [`Ctx::standing_at`]): its incarnation is lost when a valid denial
+    /// taking it takes it at `at`, and each named source gives its bits
+    /// unless a loss of it takes it at `at` (see [`Ctx::takes_at`]).
     fn space_standing(
         &self,
         node: NodeId,
+        at: NodeId,
         incarnation: NodeId,
         named: &Named,
         default: RoomPermissions,
@@ -880,7 +1131,7 @@ impl<'a> Ctx<'a> {
         let lost = self
             .takers(author, incarnation)
             .into_iter()
-            .any(|denial| self.takes(node, denial));
+            .any(|denial| self.takes_at(node, at, denial));
         let (mut kept, mut had) = (default, default);
         for grant in &named.grants {
             if !self.verdict(grant.node).is_effective() {
@@ -889,7 +1140,7 @@ impl<'a> Ctx<'a> {
             let removed = self
                 .removals(grant.node)
                 .into_iter()
-                .any(|removal| self.takes(node, removal));
+                .any(|removal| self.takes_at(node, at, removal));
             let Some(role) = grant.role else {
                 had = RoomPermissions::ALL_ASSIGNABLE;
                 if !removed {
@@ -902,14 +1153,14 @@ impl<'a> Ctx<'a> {
             let deleted = self
                 .deletions(role)
                 .into_iter()
-                .any(|deletion| self.takes(node, deletion));
+                .any(|deletion| self.takes_at(node, at, deletion));
             if removed || deleted {
                 continue;
             }
             let reduced = self
                 .unseen_reductions(role, &grant.versions)
                 .into_iter()
-                .filter(|(update, _)| self.takes(node, *update))
+                .filter(|(update, _)| self.takes_at(node, at, *update))
                 .fold(RoomPermissions::NONE, |bits, (_, taken)| bits.union(taken));
             kept = kept.union(mask.difference(reduced));
         }
@@ -933,12 +1184,29 @@ impl<'a> Ctx<'a> {
         account: AccountId,
         node: NodeId,
     ) -> Kept {
+        // A loss in the channel's own scope -- an access revocation -- keeps
+        // what its own causal past there holds, as today's fold keeps what an
+        // access revocation had seen (plan slice S46m): a record the loss
+        // rests on, a parent included, is never one it takes, so no verdict
+        // waits on a record whose own verdict waits on it.
+        if self.record(loss).channel() == Some(channel) && self.frontier_contains(loss, node) {
+            return Kept::Keeps;
+        }
+        // Nor does a transfer take the channel's creation there (plan slice
+        // S38): its record is admitted only once the channel exists, and its
+        // author had admitted the creation, so the creation never waits on
+        // one -- the old owner's channel stays, as in today's fold.
+        let judged = self.record(node);
+        let creation =
+            judged.channel() == Some(channel) && matches!(judged.action, Action::ChannelCreated(_));
+        if creation && matches!(self.record(loss).action, Action::OwnershipTransferred(_)) {
+            return Kept::Keeps;
+        }
         let loss_id = self.record(loss).id();
         let mut records: Vec<NodeId> = self
             .effective_of(SubjectId::Record(loss_id, channel, account))
             .filter(|record| *record != node && !self.cuts.same_component(node, *record))
             .collect();
-        let judged = self.record(node);
         let own = judged.author() == account
             && judged.channel() == Some(channel)
             && matches!(
@@ -1071,6 +1339,7 @@ impl<'a> Ctx<'a> {
             had: Some(had),
             lost: ScopedRejectReason::PermissionRevoked,
             access: held,
+            owner: false,
         }
     }
 
@@ -1323,11 +1592,10 @@ impl<'a> Ctx<'a> {
                 Reason::SpaceUpdatePermissionDenied,
             ),
             Action::SpaceArchived(_) => {
-                let (_, owner, _) = self.space()?;
-                if record.author() != owner {
-                    return Ok(reject(Reason::SpaceArchiveNotOwner));
+                if !self.standing(node)?.owner {
+                    return Ok(self.not_owner(node, Reason::SpaceArchiveNotOwner));
                 }
-                self.standing(node).map(|_| GovernanceVerdict::Effective)
+                Ok(GovernanceVerdict::Effective)
             }
             Action::ChannelUpdated(_) => {
                 self.channel_setting(node, Reason::ChannelUpdatePermissionDenied)
@@ -1395,6 +1663,7 @@ impl<'a> Ctx<'a> {
                 RoomPermissions::NONE,
                 Reason::SpaceMailboxRouteNotMember,
             ),
+            Action::OwnershipTransferred(_) => self.ownership_transferred(node),
         }
     }
 
@@ -1448,8 +1717,11 @@ impl<'a> Ctx<'a> {
     /// An acceptance on its own (today's `authorize_target_invite_accepted`
     /// and `join_standing`), weighing no other record of its invite: its
     /// author is the invite's target, the invite has effect, the join
-    /// request binds to it, and the join stands against its account's
-    /// denials.
+    /// request binds to it, the join stands against its account's denials,
+    /// and (plan slice S39) the invite's issuer still holds `invite` through
+    /// what the invite names, judged at the acceptance: a loss that took it,
+    /// in the acceptance's causal past or concurrent with it and signed no
+    /// later (see [`Ctx::takes_at`]), leaves the acceptance without effect.
     fn acceptance_alone(&self, node: NodeId, invite: NodeId) -> Judged<GovernanceVerdict> {
         use ScopedRejectReason as Reason;
         let record = self.record(node);
@@ -1477,6 +1749,12 @@ impl<'a> Ctx<'a> {
             return Ok(reject(Reason::InvalidTargetInviteContext));
         }
         self.join_standing(node, action.target_account_id, invite)?;
+        if !self
+            .standing_at(invite, node)?
+            .holds(RoomPermissions::INVITE)
+        {
+            return Ok(no_effect(Reason::InviteIssuerLostRight));
+        }
         Ok(GovernanceVerdict::Effective)
     }
 
@@ -1523,13 +1801,14 @@ impl<'a> Ctx<'a> {
     /// class, named precedence, time, then id.
     fn conflict_key(&self, node: NodeId) -> (u8, Precedence, u64, RoomOperationId) {
         let record = self.record(node);
-        let owner = self
-            .space()
-            .ok()
-            .map(|(genesis, owner, _)| (self.record(genesis).id(), owner));
+        // The precedence reads the verdicts of the records the authority
+        // names (see [`named_precedence`]).
+        for named in record.header.authority.as_slice() {
+            self.read(Watch::Id(*named));
+        }
         (
             conflict_class(&record.action),
-            named_precedence(self.graph, node, owner),
+            named_precedence(self.graph, node),
             record.body().created_at_ms,
             record.id(),
         )
@@ -2158,7 +2437,8 @@ impl<'a> Ctx<'a> {
         })
     }
 
-    /// A kick, ban or leave (today's `authorize_denial`).
+    /// A kick, ban or leave (today's `authorize_denial`). One of an owner it
+    /// faces has no effect (plan slice S38; see [`Ctx::owner_facing`]).
     fn denial(
         &self,
         node: NodeId,
@@ -2172,13 +2452,9 @@ impl<'a> Ctx<'a> {
         if validate_scoped_denial_context(&record.operation).is_err() {
             return Ok(reject(Reason::InvalidDenialContext));
         }
-        let (_, owner, _) = self.space()?;
-        if owner == subject {
-            return Ok(reject(Reason::OwnerCannotBeDenied));
-        }
         if let Some(membership) = membership {
             let founding = self.lookup(membership).ok_or_else(|| missing(membership))?;
-            if !self.is_acceptance_of(founding, subject) {
+            if !self.founds_incarnation(founding, subject) {
                 return Ok(reject(Reason::DenialMembershipMismatch));
             }
         }
@@ -2192,9 +2468,16 @@ impl<'a> Ctx<'a> {
         } else {
             (RoomPermissions::NONE, Reason::DenialMembershipMismatch)
         };
-        let verdict = self.require(node, needed, denied)?;
+        let standing = self.standing(node)?;
+        let verdict = standing.verdict(needed, denied);
+        if !verdict.is_admitted() {
+            return Ok(verdict);
+        }
+        if self.owner_facing(node, subject) {
+            return Ok(no_effect(Reason::OwnerCannotBeDenied));
+        }
         let leave = kind == RoomScopedDenialKind::MEMBER_LEFT;
-        if !verdict.is_effective() || leave || record.author() == owner {
+        if !verdict.is_effective() || leave || standing.owner {
             return Ok(verdict);
         }
         if self.admin_seen(node, subject) {
@@ -2255,14 +2538,14 @@ impl<'a> Ctx<'a> {
             })
     }
 
-    /// Whether `account` ever joined, as a device loss reads it: it owns
+    /// Whether `account` ever joined, as a device loss reads it: it founded
     /// the Space, or an acceptance of its own is present, whatever its
     /// verdict. A device loss cuts the revoked device's own records, its
     /// acceptance among them, so it never reads their verdicts: judged by
     /// them, the loss would stand only while the acceptance it cuts does,
     /// and flip with it.
     fn has_joined(&self, account: AccountId) -> bool {
-        self.owner() == Some(account)
+        self.space().is_ok_and(|(_, founder, _)| founder == account)
             || self
                 .subject(SubjectId::Member(account))
                 .iter()
@@ -2275,11 +2558,14 @@ impl<'a> Ctx<'a> {
     }
 
     /// Whether the valid loss `loss` takes something from `account` (today's
-    /// `is_loss_of`).
+    /// `is_loss_of`); a transfer takes the ownership of its own author (plan
+    /// slice S38).
     fn is_loss_of(&self, loss: NodeId, account: AccountId) -> bool {
         let record = self.record(loss);
-        if let Action::DeviceRevoked(revoked) = &record.action {
-            return revoked.subject_account_id == account;
+        match &record.action {
+            Action::DeviceRevoked(revoked) => return revoked.subject_account_id == account,
+            Action::OwnershipTransferred(_) => return record.author() == account,
+            _ => {}
         }
         if self.owner() == Some(account) {
             return false;
@@ -2361,11 +2647,16 @@ impl<'a> Ctx<'a> {
         if !self.covers(node, subject, device, cutoffs) {
             return Ok(reject(Reason::DenialCutoffBelowCausalPast));
         }
-        let leave = matches!(
-            &revocation_record.action,
-            Action::Denial(denial) if denial.kind == RoomScopedDenialKind::MEMBER_LEFT
-        );
-        if (leave || device.is_some()) && record.author() == subject {
+        // A loss its own subject authored -- a leave, or since plan slice
+        // S38 a transfer -- or a device loss its account states is recorded
+        // by that account with no standing, stating its own chains.
+        let own_loss = match &revocation_record.action {
+            Action::Denial(denial) => denial.kind == RoomScopedDenialKind::MEMBER_LEFT,
+            Action::OwnershipTransferred(_) => true,
+            Action::DeviceRevoked(_) => true,
+            _ => false,
+        };
+        if own_loss && record.author() == subject {
             return Ok(GovernanceVerdict::Effective);
         }
         let needed = if record.author() == revocation_record.author() {
@@ -2521,7 +2812,7 @@ impl<'a> Ctx<'a> {
         if deleted_concurrently || removed_concurrently {
             return Ok(no_effect(Reason::ConcurrentRemoval));
         }
-        if self.owner() == Some(account) || self.admin_seen(node, account) {
+        if self.owner_seen_by(node) == Some(account) || self.admin_seen(node, account) {
             return Ok(no_effect(Reason::PrivilegedSubject));
         }
         if account == self.record(node).author() {
@@ -2561,16 +2852,18 @@ impl<'a> Ctx<'a> {
         let assignment = self.removal_standing(node, assignment_id, |assignment| {
             validate_role_unassignment_context(&assignment.operation, &record.operation).is_ok()
         })?;
-        let verdict = self.require(
-            node,
+        let standing = self.standing(node)?;
+        let verdict = standing.verdict(
             RoomPermissions::MANAGE_ROLES,
             ScopedRejectReason::RolePermissionDenied,
-        )?;
+        );
         let Action::RoleAssigned(action) = &self.record(assignment).action else {
             return Ok(reject(ScopedRejectReason::InvalidRoleContext));
         };
-        let by_owner = self.owner() == Some(record.author());
-        if verdict.is_effective() && !by_owner && self.admin_seen(node, action.subject_account_id) {
+        if verdict.is_effective()
+            && !standing.owner
+            && self.admin_seen(node, action.subject_account_id)
+        {
             return Ok(no_effect(ScopedRejectReason::PrivilegedSubject));
         }
         Ok(verdict)
@@ -2583,13 +2876,11 @@ impl<'a> Ctx<'a> {
         membership: RoomOperationId,
     ) -> Judged<GovernanceVerdict> {
         use ScopedRejectReason as Reason;
-        let (_, owner, _) = self.space()?;
-        if self.record(node).author() != owner {
-            return Ok(reject(Reason::AdminPermissionDenied));
+        if !self.standing(node)?.owner {
+            return Ok(self.not_owner(node, Reason::AdminPermissionDenied));
         }
-        self.standing(node)?;
         self.grant_membership(account, membership)?;
-        if owner == account {
+        if account == self.record(node).author() {
             return Ok(no_effect(Reason::PrivilegedSubject));
         }
         let subject = SubjectId::Admin(membership);
@@ -2610,26 +2901,100 @@ impl<'a> Ctx<'a> {
         appointment_id: RoomOperationId,
     ) -> Judged<GovernanceVerdict> {
         let record = self.record(node);
-        let (_, owner, _) = self.space()?;
-        if record.author() != owner {
-            return Ok(reject(ScopedRejectReason::AdminPermissionDenied));
+        if !self.standing(node)?.owner {
+            return Ok(self.not_owner(node, ScopedRejectReason::AdminPermissionDenied));
         }
-        self.standing(node)?;
         self.removal_standing(node, appointment_id, |appointment| {
             validate_admin_removal_context(&appointment.operation, &record.operation).is_ok()
         })?;
         Ok(GovernanceVerdict::Effective)
     }
 
+    /// A transfer on its own, weighing no other transfer of the same
+    /// ownership (plan slice S38), returning that ownership: it binds, its
+    /// authority names an ownership record making its author owner, which
+    /// has effect, and it names an incarnation of the new owner, with effect,
+    /// that no denial in the transfer's own causal past takes -- the new
+    /// owner is a member at the transfer. A denial the transfer had not seen
+    /// meets the new owner instead (see [`Ctx::owner_facing`]).
+    fn transfer_alone(&self, node: NodeId) -> Judged<NodeId> {
+        use ScopedRejectReason as Reason;
+        let record = self.record(node);
+        let Action::OwnershipTransferred(action) = &record.action else {
+            return Err(reject(Reason::InvalidOwnershipTransferContext));
+        };
+        if validate_ownership_transfer_context(&record.operation).is_err() {
+            return Err(reject(Reason::InvalidOwnershipTransferContext));
+        }
+        let first = *record
+            .header
+            .authority
+            .as_slice()
+            .first()
+            .ok_or_else(invalid_authority)?;
+        let ownership = self.lookup(first).ok_or_else(|| missing(first))?;
+        if !self.claims_ownership(node) {
+            return Err(reject(Reason::OwnershipTransferNotOwner));
+        }
+        self.rests_on(ownership)?;
+        let account = action.new_owner_account_id;
+        let membership = action.new_owner_membership_operation_id;
+        self.grant_membership(account, membership)?;
+        let incarnation = self.lookup(membership).ok_or_else(|| missing(membership))?;
+        let removed = self
+            .takers(account, incarnation)
+            .into_iter()
+            .any(|denial| self.frontier_contains(node, denial));
+        if removed {
+            return Err(no_effect(Reason::OwnershipTargetNotMember));
+        }
+        Ok(ownership)
+    }
+
+    /// A transfer against the other transfers of the same ownership (plan
+    /// slice S38; the `OWNER` subject), as a pure function of the set of
+    /// them, like [`Ctx::invite_race`]: of those standing on their own, one
+    /// that had seen another has no effect -- its author had handed the
+    /// Space over already -- and of the rest, all concurrent, the one the
+    /// conflict order ranks highest stands, so every device picks the same
+    /// owner.
+    fn ownership_transferred(&self, node: NodeId) -> Judged<GovernanceVerdict> {
+        use ScopedRejectReason as Reason;
+        let ownership = self.transfer_alone(node)?;
+        let standing: Vec<NodeId> = self
+            .transfers_from(ownership)
+            .into_iter()
+            .filter(|transfer| *transfer == node || self.transfer_alone(*transfer).is_ok())
+            .collect();
+        let late = |transfer: NodeId| {
+            standing
+                .iter()
+                .any(|other| self.dominates(transfer, OWNER, *other))
+        };
+        if late(node) {
+            return Ok(no_effect(Reason::OwnershipTransferNotOwner));
+        }
+        let winner = standing
+            .iter()
+            .copied()
+            .filter(|transfer| !late(*transfer))
+            .max_by_key(|transfer| self.conflict_key(*transfer));
+        Ok(if winner == Some(node) {
+            GovernanceVerdict::Effective
+        } else {
+            no_effect(Reason::ConcurrentOwnershipTransfer)
+        })
+    }
+
     // ---- Current state ------------------------------------------------
 
     /// `account`'s current membership incarnation (today's
-    /// `ScopedSpaceState::membership`): its latest effective one, by time
-    /// then id, unless a denial ended it or a ban holds the account.
+    /// `ScopedSpaceState::membership`): the one the owner owns the Space
+    /// under, else its latest effective one, by time then id, unless a
+    /// denial ended it or a ban holds the account.
     pub(super) fn current_membership(&self, account: AccountId) -> Option<NodeId> {
-        let (genesis, owner, _) = self.space().ok()?;
-        if account == owner {
-            return Some(genesis);
+        if self.owner() == Some(account) {
+            return self.owner_incarnation();
         }
         let latest = self
             .incarnations(account)
@@ -2683,9 +3048,9 @@ impl<'a> Ctx<'a> {
     }
 
     pub(super) fn permission_of(&self, account: AccountId) -> Option<RoomPermissions> {
-        let (_, owner, default) = self.space().ok()?;
+        let (_, _, default) = self.space().ok()?;
         self.current_membership(account)?;
-        if account == owner || self.is_admin(account) {
+        if self.owner() == Some(account) || self.is_admin(account) {
             return Some(RoomPermissions::ALL_ASSIGNABLE);
         }
         Some(

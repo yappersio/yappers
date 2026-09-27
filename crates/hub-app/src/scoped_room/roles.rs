@@ -1,6 +1,5 @@
 //! Roles and the system Admin class (ADR 0055 plan slice S33b, owner
-//! decision 30): the app half of the Space roles plan slice S33a's reducer
-//! folds.
+//! decision 30): the app half of plan slice S33a's Space roles.
 //!
 //! [`ScopedRoomUseCases::define_role`], [`ScopedRoomUseCases::update_role`]
 //! and [`ScopedRoomUseCases::delete_role`] each author one Space-scope role
@@ -10,8 +9,8 @@
 //! [`ScopedRoomUseCases::unassign_role`] and
 //! [`ScopedRoomUseCases::remove_admin`] author, in one atomic batch, one
 //! removal naming each assignment or appointment of the subject in force here
-//! ([`ScopedSpaceState::role_assignments`],
-//! [`ScopedSpaceState::admin_appointments`]), each chained right after the
+//! ([`GovernanceState::role_assignments`],
+//! [`GovernanceState::admin_appointments`]), each chained right after the
 //! one before it in this device's Space-scope chain. One removal already
 //! ends every grant of its role and subject that does not follow it, but it
 //! has no effect when the grant it names turns out to have none -- another
@@ -69,11 +68,11 @@
 //! owner (`PrivilegedSubject`). What the reducer would admit but that would
 //! change nothing is refused too: [`ScopedRoomError::RoleAlreadyAssigned`],
 //! [`ScopedRoomError::RoleNotAssigned`], [`ScopedRoomError::AlreadyAdmin`]
-//! and [`ScopedRoomError::NotAdmin`]. Each authored operation is then checked
-//! against a state that already holds the ones its batch authored before it
-//! ([`authoring::fetch_state_with`]), and one the reducer would admit without
-//! effect is refused as [`ScopedRoomError::Rejected`] with the reason it
-//! would lose (`require_admit`), so nothing without effect is ever committed.
+//! and [`ScopedRoomError::NotAdmin`]. Each authored operation is then judged
+//! by the room's governance, which already holds the ones its batch authored
+//! before it (`super::governance::sign`), and one without effect is refused
+//! as [`ScopedRoomError::Rejected`] with the reason it would lose, so nothing
+//! without effect is ever committed.
 
 use std::{
     collections::BTreeMap,
@@ -94,12 +93,11 @@ use hub_core::{
 };
 use hub_crypto::DeviceKeyBundle;
 use hub_room::{
-    AcceptedRoomAccountAuthority, ScopedRejectReason, ScopedSpaceRole, ScopedSpaceState,
+    AcceptedRoomAccountAuthority, GovernanceState, ScopedRejectReason, ScopedSpaceRole,
 };
 
 use super::{
-    ScopedRoomError, ScopedRoomUseCases, authoring, denial, epoch_rotation, projection,
-    require_admit,
+    ScopedRoomError, ScopedRoomUseCases, authoring, epoch_rotation, governance, projection,
 };
 use crate::StateInvalidationScope;
 
@@ -128,7 +126,7 @@ impl ScopedRoomUseCases {
             permissions,
         };
         let control = RoomScopedControlAction::role_defined(&action)?;
-        self.author_role_operation(device, author, &state, &control, now_ms)
+        self.author_role_operation(device, author, &control, now_ms)
     }
 
     /// Replaces role `role_id`'s name and mask with `name` and `permissions`
@@ -167,7 +165,7 @@ impl ScopedRoomUseCases {
         };
         let control = RoomScopedControlAction::role_updated(&action)?;
         if permissions.contains(role.permissions) {
-            self.author_role_operation(device, author, &state, &control, now_ms)
+            self.author_role_operation(device, author, &control, now_ms)
         } else {
             self.author_role_revocation(device, author, &state, &control, now_ms)
         }
@@ -395,33 +393,31 @@ impl ScopedRoomUseCases {
         self.author_role_removals(device, author, &controls, rotate, now_ms)
     }
 
-    /// The local account's authority for `room_id` and its Space fold, once
-    /// the account is found to be a current member
+    /// The local account's authority for `room_id` and the room's
+    /// governance, once the account is found to be a current member
     /// ([`authoring::require_space_member`]): where every use case here
     /// starts, under the room lock its caller holds.
     fn role_author_state(
         &self,
         room_id: RoomId,
-    ) -> Result<(Arc<AcceptedRoomAccountAuthority>, Arc<ScopedSpaceState>), ScopedRoomError> {
+    ) -> Result<(Arc<AcceptedRoomAccountAuthority>, Arc<GovernanceState>), ScopedRoomError> {
         let author = self.local_account_authority(room_id)?;
-        let space = authoring::space_scope(room_id);
-        let state = authoring::fetch_state(&self.app, room_id, &[space])?;
+        let state = governance::state(&self.app, room_id)?;
         authoring::require_space_member(&state, room_id, author.account_id())?;
         Ok((author, state))
     }
 
-    /// Signs `control` as `author`'s `device`'s next Space-scope operation,
-    /// checks it against `state`, the Space fold every refusal was decided
-    /// from, and commits it. Returns its operation id.
+    /// Signs `control` as `author`'s `device`'s next Space-scope operation
+    /// ([`Self::sign_role_operation`]) and commits it. Returns its operation
+    /// id.
     fn author_role_operation(
         &self,
         device: &DeviceKeyBundle,
         author: Arc<AcceptedRoomAccountAuthority>,
-        state: &ScopedSpaceState,
         control: &RoomScopedControlAction,
         now_ms: u64,
     ) -> Result<RoomOperationId, ScopedRoomError> {
-        let operation = self.sign_role_operation(device, &author, state, control, now_ms)?;
+        let operation = self.sign_role_operation(device, &author, control, now_ms)?;
         let operation_id = operation.unsigned.operation_id;
         let room_id = author.room_id();
         let mut authorities = BTreeMap::new();
@@ -441,42 +437,44 @@ impl ScopedRoomUseCases {
     /// channel keys it entitles the subject to (see the module doc): in every
     /// channel this device reads, the `CHANNEL_KEY_EPOCH_SEALED` operations
     /// `keys` names, each channel's chained after this device's last
-    /// operation there. A channel whose keys this device cannot open is
-    /// sealed nothing; the sweep of a device that can completes it. Returns
-    /// the grant's own operation id.
+    /// operation there. `before` is the room's governance every refusal was
+    /// decided from, without the grant. A channel whose keys this device
+    /// cannot open is sealed nothing; the sweep of a device that can
+    /// completes it. Returns the grant's own operation id.
     #[allow(clippy::too_many_arguments)]
     fn author_role_grant(
         &self,
         device: &DeviceKeyBundle,
         author: Arc<AcceptedRoomAccountAuthority>,
-        state: &ScopedSpaceState,
+        before: &GovernanceState,
         control: &RoomScopedControlAction,
         subject_account_id: AccountId,
         keys: GrantedKeys,
         now_ms: u64,
     ) -> Result<RoomOperationId, ScopedRoomError> {
-        let grant = self.sign_role_operation(device, &author, state, control, now_ms)?;
+        let grant = self.sign_role_operation(device, &author, control, now_ms)?;
         let operation_id = grant.unsigned.operation_id;
         let room_id = author.room_id();
         let author_account_id = author.account_id();
-        let context = [grant];
-        let mut sealed = Vec::new();
+        let granted = governance::state(&self.app, room_id)?;
+        let mut operations = vec![grant];
         let mut introduce = false;
         for channel_id in projection::known_channel_ids(self.app.store(), room_id)? {
             introduce = introduce
-                || self.gains_private_channel(room_id, &context, subject_account_id, channel_id)?;
-            sealed.extend(self.seal_granted_channel(
+                || gains_private_channel(before, &granted, subject_account_id, channel_id);
+            let sealed = self.seal_granted_channel(
                 device,
                 &author,
-                &context,
+                before,
+                &granted,
+                &operations,
                 subject_account_id,
                 keys,
                 channel_id,
                 now_ms,
-            )?);
+            )?;
+            operations.extend(sealed);
         }
-        let mut operations = Vec::from(context);
-        operations.extend(sealed);
         let mut authorities = BTreeMap::new();
         authorities.insert((room_id, author_account_id), author);
         // A key sealed to a member shows nowhere by itself; the grant's own
@@ -498,39 +496,12 @@ impl ScopedRoomUseCases {
         Ok(operation_id)
     }
 
-    /// ADR 0055 plan slice S34f: whether `context`, the uncommitted
-    /// assignment or appointment of `subject_account_id`, gives it
-    /// `channel_id`, a private channel it does not read without it -- what
-    /// makes [`Self::author_role_grant`] ask this device's session runtime
-    /// to introduce itself to the subject (see the module doc).
-    fn gains_private_channel(
-        &self,
-        room_id: RoomId,
-        context: &[SignedRoomScopedOperation],
-        subject_account_id: AccountId,
-        channel_id: RoomChannelId,
-    ) -> Result<bool, ScopedRoomError> {
-        let space = authoring::space_scope(room_id);
-        let channel = authoring::channel_scope(room_id, channel_id);
-        let before = authoring::fetch_state(&self.app, room_id, &[space, channel])?;
-        if !before.is_private(channel_id)
-            || before
-                .channel_access(subject_account_id, channel_id)
-                .is_some()
-        {
-            return Ok(false);
-        }
-        let granted = authoring::fetch_state_with(&self.app, room_id, &[space, channel], context)?;
-        Ok(granted.is_private(channel_id)
-            && granted
-                .channel_access(subject_account_id, channel_id)
-                .is_some())
-    }
-
     /// The `CHANNEL_KEY_EPOCH_SEALED` operations [`Self::author_role_grant`]
-    /// authors in `channel_id` for `context`, the uncommitted assignment or
-    /// appointment of `subject_account_id`: none unless both `author` and,
-    /// with the grant, the subject read the channel; with
+    /// authors in `channel_id` after `batch`, the uncommitted assignment or
+    /// appointment of `subject_account_id` and the operations sealed with it
+    /// so far, with `granted` the room's governance holding the assignment or
+    /// appointment and `before` the one without: none unless both `author`
+    /// and, with the grant, the subject read the channel; with
     /// [`GrantedKeys::RetainedHistory`] every admitted epoch the subject
     /// holds no key of ([`Self::seal_retained_epochs`]); with
     /// [`GrantedKeys::GainedChannels`], when the subject reads the channel
@@ -543,16 +514,14 @@ impl ScopedRoomUseCases {
         &self,
         device: &DeviceKeyBundle,
         author: &AcceptedRoomAccountAuthority,
-        context: &[SignedRoomScopedOperation],
+        before: &GovernanceState,
+        granted: &GovernanceState,
+        batch: &[SignedRoomScopedOperation],
         subject_account_id: AccountId,
         keys: GrantedKeys,
         channel_id: RoomChannelId,
         now_ms: u64,
     ) -> Result<Vec<SignedRoomScopedOperation>, ScopedRoomError> {
-        let room_id = author.room_id();
-        let space = authoring::space_scope(room_id);
-        let channel = authoring::channel_scope(room_id, channel_id);
-        let granted = authoring::fetch_state_with(&self.app, room_id, &[space, channel], context)?;
         if granted
             .channel_lane_basis(channel_id, author.account_id())
             .is_none()
@@ -565,10 +534,9 @@ impl ScopedRoomUseCases {
         let recipients = [(subject_account_id, membership)];
         let grants = match keys {
             GrantedKeys::RetainedHistory => {
-                self.seal_retained_epochs(device, author, &granted, channel_id, &recipients)?
+                self.seal_retained_epochs(device, author, granted, channel_id, &recipients)?
             }
             GrantedKeys::GainedChannels => {
-                let before = authoring::fetch_state(&self.app, room_id, &[space, channel])?;
                 let gained = before
                     .channel_access(subject_account_id, channel_id)
                     .is_none();
@@ -577,27 +545,20 @@ impl ScopedRoomUseCases {
                 }
                 // ADR 0055 plan slice S35: a role grant giving the subject the
                 // channel's whole history seals it every retained epoch.
-                if epoch_rotation::reads_whole_history(&granted, subject_account_id, channel_id) {
-                    self.seal_retained_epochs(device, author, &granted, channel_id, &recipients)?
+                if epoch_rotation::reads_whole_history(granted, subject_account_id, channel_id) {
+                    self.seal_retained_epochs(device, author, granted, channel_id, &recipients)?
                 } else {
-                    let unsealed = epoch_rotation::unsealed_readers(&granted, channel_id);
+                    let unsealed = epoch_rotation::unsealed_readers(granted, channel_id);
                     if !unsealed.contains(&recipients[0]) {
                         return Ok(Vec::new());
                     }
-                    self.seal_current_epoch(device, author, &granted, channel_id, &recipients)?
+                    self.seal_current_epoch(device, author, granted, channel_id, &recipients)?
                 }
             }
         };
+        let channel = authoring::channel_scope(author.room_id(), channel_id);
         authoring::author_channel_key_epoch_sealed_operations(
-            &self.app,
-            device,
-            room_id,
-            channel_id,
-            author.account_id(),
-            author.current_manifest().manifest_id,
-            context,
-            grants,
-            now_ms,
+            &self.app, device, author, channel, batch, grants, now_ms,
         )
     }
 
@@ -610,11 +571,11 @@ impl ScopedRoomUseCases {
         &self,
         device: &DeviceKeyBundle,
         author: Arc<AcceptedRoomAccountAuthority>,
-        state: &ScopedSpaceState,
+        state: &GovernanceState,
         control: &RoomScopedControlAction,
         now_ms: u64,
     ) -> Result<RoomOperationId, ScopedRoomError> {
-        let revocation = self.sign_role_operation(device, &author, state, control, now_ms)?;
+        let revocation = self.sign_role_operation(device, &author, control, now_ms)?;
         let operation_id = revocation.unsigned.operation_id;
         let invalidations = role_invalidations(author.room_id());
         let rotate = manages_channels(state, author.account_id());
@@ -629,28 +590,24 @@ impl ScopedRoomUseCases {
         Ok(operation_id)
     }
 
-    /// Signs `control` as `author`'s `device`'s next Space-scope operation
-    /// and checks it against `state`, the Space fold every refusal was
-    /// decided from.
+    /// Signs `control` as `author`'s `device`'s next Space-scope operation,
+    /// refused unless the room's governance finds it effective
+    /// (`super::governance::sign`).
     fn sign_role_operation(
         &self,
         device: &DeviceKeyBundle,
         author: &AcceptedRoomAccountAuthority,
-        state: &ScopedSpaceState,
         control: &RoomScopedControlAction,
         now_ms: u64,
     ) -> Result<SignedRoomScopedOperation, ScopedRoomError> {
-        let space = authoring::space_scope(state.room_id());
-        let store = self.app.store();
-        let operation =
-            denial::sign_next_governance(store, device, space, author, control, &[], now_ms)?;
-        require_admit(state, &operation)?;
-        Ok(operation)
+        let space = authoring::space_scope(author.room_id());
+        governance::sign(&self.app, device, space, author, control, &[], now_ms)
     }
 
     /// Signs each of `controls` -- removals -- as `author`'s `device`'s next
-    /// Space-scope operation after the one before it, checks each against a
-    /// fold already holding those before it, and commits them as one loss
+    /// Space-scope operation after the one before it, each refused unless the
+    /// room's governance, already holding those before it, finds it effective,
+    /// and commits them as one loss
     /// batch with their channel records and, with `rotate`, the rotations
     /// they leave due ([`Self::author_loss_batch`]). Returns their operation
     /// ids in order.
@@ -664,11 +621,10 @@ impl ScopedRoomUseCases {
     ) -> Result<Vec<RoomOperationId>, ScopedRoomError> {
         let room_id = author.room_id();
         let space = authoring::space_scope(room_id);
-        let store = self.app.store();
         let mut operations: Vec<SignedRoomScopedOperation> = Vec::with_capacity(controls.len());
         for control in controls {
-            let operation = denial::sign_next_governance(
-                store,
+            let operation = governance::sign(
+                &self.app,
                 device,
                 space,
                 &author,
@@ -676,8 +632,6 @@ impl ScopedRoomUseCases {
                 &operations,
                 now_ms,
             )?;
-            let state = authoring::fetch_state_with(&self.app, room_id, &[space], &operations)?;
-            require_admit(&state, &operation)?;
             operations.push(operation);
         }
         let operation_ids = operations
@@ -702,10 +656,32 @@ enum GrantedKeys {
     RetainedHistory,
 }
 
+/// ADR 0055 plan slice S34f: whether `granted`, the room's governance with
+/// the uncommitted assignment or appointment of `subject_account_id`, gives
+/// it `channel_id`, a private channel it does not read in `before`, the one
+/// without -- what makes [`ScopedRoomUseCases::author_role_grant`] ask this
+/// device's session runtime to introduce itself to the subject (see the
+/// module doc).
+fn gains_private_channel(
+    before: &GovernanceState,
+    granted: &GovernanceState,
+    subject_account_id: AccountId,
+    channel_id: RoomChannelId,
+) -> bool {
+    before.is_private(channel_id)
+        && before
+            .channel_access(subject_account_id, channel_id)
+            .is_none()
+        && granted.is_private(channel_id)
+        && granted
+            .channel_access(subject_account_id, channel_id)
+            .is_some()
+}
+
 /// Whether `account_id` holds `manage_channels` in `state`: a loss it
 /// authors then rotates, in its own batch, every channel it reads that the
 /// loss leaves exposed (see the module doc).
-fn manages_channels(state: &ScopedSpaceState, account_id: AccountId) -> bool {
+fn manages_channels(state: &GovernanceState, account_id: AccountId) -> bool {
     state
         .permission_of(account_id)
         .is_some_and(|held| held.contains(RoomPermissions::MANAGE_CHANNELS))
@@ -726,7 +702,7 @@ fn role_invalidations(room_id: RoomId) -> Vec<StateInvalidationScope> {
 /// [`ScopedRoomError::RoleNotFound`]: never defined here, defined without
 /// effect, or deleted.
 fn standing_role(
-    state: &ScopedSpaceState,
+    state: &GovernanceState,
     room_id: RoomId,
     role_id: RoomOperationId,
 ) -> Result<ScopedSpaceRole, ScopedRoomError> {
@@ -739,7 +715,7 @@ fn standing_role(
 /// or appointment names, else [`ScopedRoomError::NotSpaceMember`] naming the
 /// subject.
 fn current_membership(
-    state: &ScopedSpaceState,
+    state: &GovernanceState,
     room_id: RoomId,
     subject_account_id: AccountId,
 ) -> Result<RoomOperationId, ScopedRoomError> {
@@ -756,7 +732,7 @@ fn current_membership(
 /// (`RoleGrantExceedsAuthor`): an issuer puts into a role, and hands out a
 /// role carrying, only bits it holds itself.
 fn require_grantable(
-    state: &ScopedSpaceState,
+    state: &GovernanceState,
     author_account_id: AccountId,
     bits: RoomPermissions,
 ) -> Result<(), ScopedRoomError> {
@@ -779,7 +755,7 @@ fn require_grantable(
 /// Refuses anyone but the owner with the reducer's own
 /// `AdminPermissionDenied`: only the owner appoints or removes an Admin.
 fn require_owner(
-    state: &ScopedSpaceState,
+    state: &GovernanceState,
     author_account_id: AccountId,
 ) -> Result<(), ScopedRoomError> {
     if state.owner_account_id() == Some(author_account_id) {

@@ -18,6 +18,7 @@ use hub_core::{
     room_permissions::RoomPermissions,
     room_scope::{RoomScopeGenerationIdBody, RoomScopeIdBody, RoomScopeKind, derive_room_scope_id},
     room_scoped_control::*,
+    room_scoped_governance::{GovernanceHeader, GovernanceRecord},
     room_scoped_operation::*,
     room_target_join::{RoomTargetJoinRequestUnsigned, SignedRoomTargetJoinRequest},
     wire::{Ed25519Signature, WireVersion},
@@ -61,6 +62,20 @@ fn signed(body: RoomScopedOperationIdBody) -> SignedRoomScopedOperation {
         },
         device_signature: Ed25519Signature::from_bytes([0; 64]),
     }
+}
+
+/// `action` as a GOVERNANCE operation's body (ADR 0055 plan slice S46m): a
+/// governance record whose header is empty, which these checks never read.
+fn governance_body(action: &RoomScopedControlAction) -> Vec<u8> {
+    encode_canonical_body(&GovernanceRecord {
+        header: GovernanceHeader {
+            writes: BoundedVec::new(vec![]).unwrap(),
+            reads: BoundedVec::new(vec![]).unwrap(),
+            authority: BoundedVec::new(vec![]).unwrap(),
+        },
+        action: action.clone(),
+    })
+    .unwrap()
 }
 
 fn genesis_body() -> RoomScopedGenesisIdBody {
@@ -112,7 +127,7 @@ fn space_created_operation(
         },
         created_at_ms: 1000,
         operation_kind: RoomOperationKind::GOVERNANCE,
-        operation_body: BoundedBytes::new(encode_canonical_body(&control).unwrap()).unwrap(),
+        operation_body: BoundedBytes::new(governance_body(&control)).unwrap(),
     })
 }
 
@@ -278,7 +293,7 @@ fn channel_created_operation(
         },
         created_at_ms: 1000,
         operation_kind: RoomOperationKind::GOVERNANCE,
-        operation_body: BoundedBytes::new(encode_canonical_body(&control).unwrap()).unwrap(),
+        operation_body: BoundedBytes::new(governance_body(&control)).unwrap(),
     })
 }
 
@@ -331,8 +346,7 @@ fn channel_created_rejects_channel_proof_and_foreign_room() {
     let foreign_action = channel_action(channel_body(RoomId::from_bytes([9; 32]), [4; 32]));
     let mut foreign = valid.clone();
     let control = RoomScopedControlAction::channel_created(&foreign_action).unwrap();
-    foreign.unsigned.id_body.operation_body =
-        BoundedBytes::new(encode_canonical_body(&control).unwrap()).unwrap();
+    foreign.unsigned.id_body.operation_body = BoundedBytes::new(governance_body(&control)).unwrap();
     foreign.unsigned.operation_id =
         derive_room_scoped_operation_id(&foreign.unsigned.id_body).unwrap();
     assert!(matches!(
@@ -397,7 +411,7 @@ fn category_created_operation(
         },
         created_at_ms: 1000,
         operation_kind: RoomOperationKind::GOVERNANCE,
-        operation_body: BoundedBytes::new(encode_canonical_body(&control).unwrap()).unwrap(),
+        operation_body: BoundedBytes::new(governance_body(&control)).unwrap(),
     })
 }
 
@@ -435,7 +449,7 @@ fn channel_placement_operation(
         },
         created_at_ms: 1000,
         operation_kind: RoomOperationKind::GOVERNANCE,
-        operation_body: BoundedBytes::new(encode_canonical_body(&control).unwrap()).unwrap(),
+        operation_body: BoundedBytes::new(governance_body(&control)).unwrap(),
     })
 }
 
@@ -482,8 +496,7 @@ fn category_created_round_trips_and_binds_room() {
     );
     let mut foreign = operation;
     let control = RoomScopedControlAction::category_created(&foreign_action).unwrap();
-    foreign.unsigned.id_body.operation_body =
-        BoundedBytes::new(encode_canonical_body(&control).unwrap()).unwrap();
+    foreign.unsigned.id_body.operation_body = BoundedBytes::new(governance_body(&control)).unwrap();
     foreign.unsigned.operation_id =
         derive_room_scoped_operation_id(&foreign.unsigned.id_body).unwrap();
     assert!(matches!(
@@ -701,7 +714,7 @@ fn invite_operation() -> SignedRoomScopedOperation {
         },
         created_at_ms: 1000,
         operation_kind: RoomOperationKind::GOVERNANCE,
-        operation_body: BoundedBytes::new(encode_canonical_body(&action).unwrap()).unwrap(),
+        operation_body: BoundedBytes::new(governance_body(&action)).unwrap(),
     })
 }
 
@@ -759,7 +772,7 @@ fn acceptance_operation(
         },
         created_at_ms: 1002,
         operation_kind: RoomOperationKind::GOVERNANCE,
-        operation_body: BoundedBytes::new(encode_canonical_body(&action).unwrap()).unwrap(),
+        operation_body: BoundedBytes::new(governance_body(&action)).unwrap(),
     })
 }
 

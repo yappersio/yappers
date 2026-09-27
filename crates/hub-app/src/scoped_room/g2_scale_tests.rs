@@ -166,7 +166,7 @@ use crate::{HubApp, InitialVaultProtector, UnlockedLocalDevice};
 use super::{
     MAX_SCOPED_MESSAGE_PAGE_MESSAGES, ScopedChannelSummary, ScopedInviteTicket,
     ScopedMessageContent, ScopedMessagePageRequest, ScopedRoleSummary, ScopedRoomSessionRuntime,
-    ScopedSpaceMember, authoring, gossip::GossipStateSize, metrics,
+    ScopedSpaceMember, authoring, gossip::GossipStateSize, governance, metrics,
 };
 
 // ---------------------------------------------------------------------
@@ -722,15 +722,7 @@ fn channel_lane(
     channel_id: RoomChannelId,
     account_id: AccountId,
 ) -> RoomOperationId {
-    let state = authoring::fetch_state(
-        app,
-        room_id,
-        &[
-            authoring::space_scope(room_id),
-            authoring::channel_scope(room_id, channel_id),
-        ],
-    )
-    .expect("fold Space and channel state");
+    let state = governance::state(app, room_id).expect("read the Space's governance");
     state
         .channel_lane_basis(channel_id, account_id)
         .expect("account holds access to the channel")

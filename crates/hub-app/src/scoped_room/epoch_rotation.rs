@@ -73,7 +73,7 @@
 //! Who reads a channel's whole retained history -- every admitted epoch of
 //! it -- is [`history_readers`] (ADR 0055 plan slice S35): the owner and
 //! every Admin (owner decision 32), and every member whose history there is
-//! `ALL_RETAINED` (`hub_room::ScopedSpaceState::channel_history`), as the
+//! `ALL_RETAINED` (`hub_room::GovernanceState::channel_history`), as the
 //! Space's history policy gives a joiner by default. Such a reader is sealed
 //! every retained epoch it lacks by the batch that gives it the channel --
 //! a join's issuer ([`ScopedRoomUseCases::seal_open_channels`]), an access
@@ -120,26 +120,20 @@ use std::{
 };
 
 use hub_core::{
-    bounded::BoundedBytes,
     channel_epoch_key_grant::{ChannelEpochKeyGrant, ChannelEpochKeyGrantAad},
     channel_key_epoch::{ChannelKeyEpochIdBody, derive_channel_key_epoch_id},
-    codec::encode_canonical_body,
     ids::{AccountId, ChannelKeyEpochId, DeviceId, RoomChannelId, RoomId, RoomOperationId},
-    room_operation::RoomOperationKind,
     room_permissions::RoomPermissions,
     room_scoped_control::{
         ChannelKeyEpochAnnouncementAction, ChannelKeyEpochReasonKind, RoomScopedControlAction,
     },
-    room_scoped_operation::{
-        RoomScopedOperationIdBody, RoomScopedOperationUnsigned, SignedRoomScopedOperation,
-        derive_room_scoped_operation_id,
-    },
+    room_scoped_operation::SignedRoomScopedOperation,
     wire::{WireVersion, derive_encryption_key_id},
 };
 use hub_crypto::{ChannelEpochKey, DeviceKeyBundle, EntropySource, OsEntropy};
-use hub_room::{AcceptedRoomAccountAuthority, ScopedChannelHistory, ScopedSpaceState};
+use hub_room::{AcceptedRoomAccountAuthority, GovernanceState, ScopedChannelHistory};
 
-use super::{ScopedRoomError, ScopedRoomUseCases, authoring, require_admit};
+use super::{ScopedRoomError, ScopedRoomUseCases, authoring, governance};
 
 /// What a channel's current epoch needs before this device encrypts
 /// anything new under it (ADR 0055 plan slice S32; see the module doc).
@@ -158,16 +152,16 @@ pub(super) enum EpochRefresh {
     Reseal(Vec<(AccountId, RoomOperationId)>),
 }
 
-/// What `channel_id`'s current epoch needs in `state` -- a fold of the
-/// Space and channel scopes -- before anything new is encrypted under it:
+/// What `channel_id`'s current epoch needs in `state`, the room's
+/// governance, before anything new is encrypted under it:
 /// [`EpochRefresh::Rotate`] once any admitted sealed key of it targets an
 /// account without effective access there
-/// ([`hub_room::ScopedSpaceState::channel_lane_basis`]), else
+/// ([`hub_room::GovernanceState::channel_lane_basis`]), else
 /// [`EpochRefresh::Reseal`] for every current member with effective access
 /// that no sealed key of it targets at all ([`unsealed_readers`]). Reads
 /// only admitted state, so every device with the same state decides the
 /// same.
-pub(super) fn epoch_refresh(state: &ScopedSpaceState, channel_id: RoomChannelId) -> EpochRefresh {
+pub(super) fn epoch_refresh(state: &GovernanceState, channel_id: RoomChannelId) -> EpochRefresh {
     let Some(current) = state.channel_key_epoch(channel_id) else {
         return EpochRefresh::Fresh;
     };
@@ -192,7 +186,7 @@ pub(super) fn epoch_refresh(state: &ScopedSpaceState, channel_id: RoomChannelId)
 /// S34d): whom a new access grant's batch, or a join's issuer, seals that
 /// epoch to. Empty for a channel with no epoch yet.
 pub(super) fn unsealed_readers(
-    state: &ScopedSpaceState,
+    state: &GovernanceState,
     channel_id: RoomChannelId,
 ) -> Vec<(AccountId, RoomOperationId)> {
     let Some(current) = state.channel_key_epoch(channel_id) else {
@@ -208,7 +202,7 @@ pub(super) fn unsealed_readers(
 /// and every member whose history there is `ALL_RETAINED`
 /// ([`ScopedRoomUseCases::seal_retained_epochs`]).
 pub(super) fn history_readers(
-    state: &ScopedSpaceState,
+    state: &GovernanceState,
     channel_id: RoomChannelId,
 ) -> Vec<(AccountId, RoomOperationId)> {
     state
@@ -223,9 +217,9 @@ pub(super) fn history_readers(
 
 /// Whether `account_id` reads `channel_id`'s whole retained history in
 /// `state` (ADR 0055 plan slice S35,
-/// `hub_room::ScopedSpaceState::channel_history`).
+/// `hub_room::GovernanceState::channel_history`).
 pub(super) fn reads_whole_history(
-    state: &ScopedSpaceState,
+    state: &GovernanceState,
     account_id: AccountId,
     channel_id: RoomChannelId,
 ) -> bool {
@@ -233,7 +227,7 @@ pub(super) fn reads_whole_history(
 }
 
 /// Every account an admitted sealed key of `epoch_id` targets.
-fn epoch_holders(state: &ScopedSpaceState, epoch_id: ChannelKeyEpochId) -> BTreeSet<AccountId> {
+fn epoch_holders(state: &GovernanceState, epoch_id: ChannelKeyEpochId) -> BTreeSet<AccountId> {
     state
         .channel_epoch_key_grants(epoch_id)
         .map(|grant| grant.unsigned.aad.target_account_id)
@@ -243,7 +237,7 @@ fn epoch_holders(state: &ScopedSpaceState, epoch_id: ChannelKeyEpochId) -> BTree
 /// Every current member with effective access to `channel_id` outside
 /// `holders`, under the membership incarnation it writes under.
 fn readers_without_key(
-    state: &ScopedSpaceState,
+    state: &GovernanceState,
     channel_id: RoomChannelId,
     holders: &BTreeSet<AccountId>,
 ) -> Vec<(AccountId, RoomOperationId)> {
@@ -304,7 +298,7 @@ pub(super) struct EpochDeviceHolders {
 
 impl EpochDeviceHolders {
     /// Every grant of every epoch of `channel_id` in `state`.
-    pub(super) fn of(state: &ScopedSpaceState, channel_id: RoomChannelId) -> Self {
+    pub(super) fn of(state: &GovernanceState, channel_id: RoomChannelId) -> Self {
         let mut holders: BTreeMap<(ChannelKeyEpochId, AccountId), BTreeSet<(DeviceId, u32)>> =
             BTreeMap::new();
         for epoch in state.channel_key_epochs(channel_id) {
@@ -340,7 +334,7 @@ impl EpochDeviceHolders {
 /// then rotates. `holders` are the channel's grants in `state`. A device this
 /// device does not know at all is never taken for one.
 pub(super) fn reached_revoked_device(
-    state: &ScopedSpaceState,
+    state: &GovernanceState,
     channel_id: RoomChannelId,
     account_id: AccountId,
     devices: &AccountDevices,
@@ -375,35 +369,34 @@ impl ScopedRoomUseCases {
     /// now, and [`Self::refresh_channel_epoch`] seals the epoch to it once
     /// this device can.
     ///
-    /// `context` holds the uncommitted operations of the same batch this
-    /// epoch rests on, in dependency order -- a denial and its cutoff records
-    /// in this channel -- and `state` must be the fold of the Space and
-    /// channel scopes with them ([`authoring::fetch_state_with`]). The
-    /// announcement continues this device's chain in the channel scope
-    /// after its last operation there ([`authoring::next_step_after`]). The
-    /// caller commits [`AuthoredChannelEpoch::operations`] after `context`
-    /// in one batch, then caches the key.
+    /// `context` holds every uncommitted operation of the same batch, the
+    /// ones this epoch rests on among them, in dependency order -- a denial
+    /// and its cutoff records in this channel -- and `state` must be the
+    /// room's governance with them (`super::governance::state` once they are
+    /// signed). The announcement continues this device's chain in the
+    /// channel scope after its last operation there
+    /// (`super::governance::sign`). The caller commits
+    /// [`AuthoredChannelEpoch::operations`] after `context` in one batch,
+    /// then caches the key.
     pub(super) fn author_channel_epoch(
         &self,
         device: &DeviceKeyBundle,
         author: &AcceptedRoomAccountAuthority,
-        state: &ScopedSpaceState,
+        state: &GovernanceState,
         channel_id: RoomChannelId,
         context: &[SignedRoomScopedOperation],
         now_ms: u64,
     ) -> Result<AuthoredChannelEpoch, ScopedRoomError> {
         let room_id = state.room_id();
         let account_id = author.account_id();
-        let manifest_id = author.current_manifest().manifest_id;
         let channel = authoring::channel_scope(room_id, channel_id);
-        let (author_seq, previous, causal_parents) =
-            authoring::next_step_after(self.app.store(), channel, account_id, device, context)?;
 
         let mut entropy = OsEntropy;
         let mut nonce = [0_u8; 32];
         entropy.fill(&mut nonce)?;
         // A successor of the last possible number keeps that number, which
-        // the reducer refuses (`InvalidChannelKeyEpochContext`) below.
+        // the room's governance refuses (`InvalidChannelKeyEpochContext`)
+        // below.
         let (epoch, reason, previous_epoch_id) = match state.channel_key_epoch(channel_id) {
             Some(current) => (
                 current.epoch.saturating_add(1),
@@ -430,28 +423,9 @@ impl ScopedRoomUseCases {
             previous_epoch_id,
         };
         let control = RoomScopedControlAction::channel_key_epoch(&action)?;
-        let id_body = RoomScopedOperationIdBody {
-            version: WireVersion::new(),
-            scope: channel,
-            author_account_id: account_id,
-            author_device_id: device.device_id(),
-            author_device_generation: device.generation(),
-            author_manifest_id: manifest_id,
-            author_seq,
-            previous_operation_id: previous,
-            causal_parents,
-            authority: authoring::channel_grant_authority(room_id, channel_id)?,
-            created_at_ms: now_ms,
-            operation_kind: RoomOperationKind::GOVERNANCE,
-            operation_body: BoundedBytes::new(encode_canonical_body(&control)?)?,
-        };
-        let operation_id = derive_room_scoped_operation_id(&id_body)?;
-        let announcement = device.sign_room_scoped_operation(RoomScopedOperationUnsigned {
-            version: WireVersion::new(),
-            operation_id,
-            id_body,
-        })?;
-        require_admit(state, &announcement)?;
+        let announcement = governance::sign(
+            &self.app, device, channel, author, &control, context, now_ms,
+        )?;
 
         let epoch_key = ChannelEpochKey::generate(&mut entropy)?;
         let mut grants = Vec::new();
@@ -472,15 +446,7 @@ impl ScopedRoomUseCases {
         let mut batch = context.to_vec();
         batch.push(announcement.clone());
         let sealed = authoring::author_channel_key_epoch_sealed_operations(
-            &self.app,
-            device,
-            room_id,
-            channel_id,
-            account_id,
-            manifest_id,
-            &batch,
-            grants,
-            now_ms,
+            &self.app, device, author, channel, &batch, grants, now_ms,
         )?;
         let mut operations = Vec::with_capacity(1 + sealed.len());
         operations.push(announcement);
@@ -515,9 +481,7 @@ impl ScopedRoomUseCases {
         channel_id: RoomChannelId,
         now_ms: u64,
     ) -> Result<(), ScopedRoomError> {
-        let space = authoring::space_scope(room_id);
-        let channel = authoring::channel_scope(room_id, channel_id);
-        let mut state = authoring::fetch_state(&self.app, room_id, &[space, channel])?;
+        let mut state = governance::state(&self.app, room_id)?;
         let manages_channels = state
             .permission_of(self.local_account_id()?)
             .is_some_and(|held| held.contains(RoomPermissions::MANAGE_CHANNELS));
@@ -526,17 +490,17 @@ impl ScopedRoomUseCases {
             return Ok(());
         }
         if self.complete_loss_records(device, room_id, channel_id, None, now_ms)? {
-            state = authoring::fetch_state(&self.app, room_id, &[space, channel])?;
+            state = governance::state(&self.app, room_id)?;
         }
         match epoch_refresh(&state, channel_id) {
             EpochRefresh::Fresh => {}
             EpochRefresh::Rotate => {
                 self.rotate_channel_epoch(device, &state, channel_id, now_ms)?;
-                state = authoring::fetch_state(&self.app, room_id, &[space, channel])?;
+                state = governance::state(&self.app, room_id)?;
             }
             EpochRefresh::Reseal(recipients) => {
                 self.reseal_channel_epoch(device, &state, channel_id, recipients, now_ms)?;
-                state = authoring::fetch_state(&self.app, room_id, &[space, channel])?;
+                state = governance::state(&self.app, room_id)?;
             }
         }
         self.reseal_channel_history(device, &state, channel_id, now_ms)
@@ -553,7 +517,7 @@ impl ScopedRoomUseCases {
     fn reseal_channel_history(
         &self,
         device: &DeviceKeyBundle,
-        state: &ScopedSpaceState,
+        state: &GovernanceState,
         channel_id: RoomChannelId,
         now_ms: u64,
     ) -> Result<(), ScopedRoomError> {
@@ -573,13 +537,12 @@ impl ScopedRoomUseCases {
         let room_id = state.room_id();
         let author = self.local_account_authority(room_id)?;
         let grants = self.seal_retained_epochs(device, &author, state, channel_id, &recipients)?;
+        let channel = authoring::channel_scope(room_id, channel_id);
         let sealed = authoring::author_channel_key_epoch_sealed_operations(
             &self.app,
             device,
-            room_id,
-            channel_id,
-            author.account_id(),
-            author.current_manifest().manifest_id,
+            &author,
+            channel,
             &[],
             grants,
             now_ms,
@@ -596,7 +559,7 @@ impl ScopedRoomUseCases {
     pub(super) fn rotate_channel_epoch(
         &self,
         device: &DeviceKeyBundle,
-        state: &ScopedSpaceState,
+        state: &GovernanceState,
         channel_id: RoomChannelId,
         now_ms: u64,
     ) -> Result<(), ScopedRoomError> {
@@ -628,7 +591,7 @@ impl ScopedRoomUseCases {
     fn reseal_channel_epoch(
         &self,
         device: &DeviceKeyBundle,
-        state: &ScopedSpaceState,
+        state: &GovernanceState,
         channel_id: RoomChannelId,
         recipients: Vec<(AccountId, RoomOperationId)>,
         now_ms: u64,
@@ -636,13 +599,12 @@ impl ScopedRoomUseCases {
         let room_id = state.room_id();
         let author = self.local_account_authority(room_id)?;
         let grants = self.seal_current_epoch(device, &author, state, channel_id, &recipients)?;
+        let channel = authoring::channel_scope(room_id, channel_id);
         let sealed = authoring::author_channel_key_epoch_sealed_operations(
             &self.app,
             device,
-            room_id,
-            channel_id,
-            author.account_id(),
-            author.current_manifest().manifest_id,
+            &author,
+            channel,
             &[],
             grants,
             now_ms,
@@ -667,7 +629,7 @@ impl ScopedRoomUseCases {
         &self,
         device: &DeviceKeyBundle,
         author: &AcceptedRoomAccountAuthority,
-        state: &ScopedSpaceState,
+        state: &GovernanceState,
         channel_id: RoomChannelId,
         recipients: &[(AccountId, RoomOperationId)],
     ) -> Result<Vec<ChannelEpochKeyGrant>, ScopedRoomError> {
@@ -715,7 +677,7 @@ impl ScopedRoomUseCases {
         &self,
         device: &DeviceKeyBundle,
         author: &AcceptedRoomAccountAuthority,
-        state: &ScopedSpaceState,
+        state: &GovernanceState,
         channel_id: RoomChannelId,
         recipients: &[(AccountId, RoomOperationId)],
     ) -> Result<Vec<ChannelEpochKeyGrant>, ScopedRoomError> {
@@ -781,7 +743,7 @@ impl ScopedRoomUseCases {
         &self,
         device: &DeviceKeyBundle,
         author: &AcceptedRoomAccountAuthority,
-        state: &ScopedSpaceState,
+        state: &GovernanceState,
         channel_id: RoomChannelId,
         recipient: &AcceptedRoomAccountAuthority,
         holders: &EpochDeviceHolders,
@@ -843,10 +805,11 @@ impl ScopedRoomUseCases {
     }
 
     /// The rotation a kick or ban carries for one channel (see the module
-    /// doc): `channel_id`'s next epoch when, with `context` -- the denial
-    /// and its cutoff records there, uncommitted -- the channel's current
-    /// epoch reached an account without effective access, else `None` --
-    /// always for a deleted channel or Space.
+    /// doc): `channel_id`'s next epoch when, with `context` -- every record
+    /// of the batch, uncommitted, the denial and its cutoff records there
+    /// among them, which the room's governance already holds -- the
+    /// channel's current epoch reached an account without effective access,
+    /// else `None` -- always for a deleted channel or Space.
     pub(super) fn rotate_exposed_channel(
         &self,
         device: &DeviceKeyBundle,
@@ -856,9 +819,7 @@ impl ScopedRoomUseCases {
         context: &[SignedRoomScopedOperation],
         now_ms: u64,
     ) -> Result<Option<AuthoredChannelEpoch>, ScopedRoomError> {
-        let space = authoring::space_scope(room_id);
-        let channel = authoring::channel_scope(room_id, channel_id);
-        let state = authoring::fetch_state_with(&self.app, room_id, &[space, channel], context)?;
+        let state = governance::state(&self.app, room_id)?;
         let deleted = state.is_archived() || state.is_channel_archived(channel_id);
         if deleted || epoch_refresh(&state, channel_id) != EpochRefresh::Rotate {
             return Ok(None);

@@ -33,13 +33,16 @@ use hub_core::{
 };
 use hub_crypto::{DeviceKeyBundle, OsEntropy, VaultPassword};
 use hub_room::ScopedRejectReason;
-use hub_store::{LocalIdentity, RoomScopedAdmissionObject};
+use hub_store::{
+    LocalIdentity, RoomScopedAdmissionObject, RoomScopedIndexDelta, RoomScopedIndexTable,
+    content_key,
+};
 use tokio::sync::broadcast::error::TryRecvError;
 
 use crate::{HubApp, InitialVaultProtector, StateInvalidationScope, UnlockedLocalDevice};
 
 use super::{
-    ScopedChannelNeighbors, ScopedRoomError, authoring, index,
+    ScopedChannelNeighbors, ScopedRoomError, authoring, governance, index,
     projection::{
         MAX_SCOPED_CHANNEL_UNREAD_COUNT, ScopedMessageContent, ScopedMessageCursor,
         ScopedMessagePageRequest, ScopedProjectionError,
@@ -354,15 +357,7 @@ fn channel_lane(
     channel_id: RoomChannelId,
     subject_account_id: AccountId,
 ) -> RoomOperationId {
-    let state = authoring::fetch_state(
-        &account.app,
-        room_id,
-        &[
-            authoring::space_scope(room_id),
-            authoring::channel_scope(room_id, channel_id),
-        ],
-    )
-    .expect("fold space and channel state");
+    let state = governance::state(&account.app, room_id).expect("read the Space's governance");
     state
         .channel_lane_basis(channel_id, subject_account_id)
         .expect("account holds access to the channel")
@@ -1096,6 +1091,104 @@ fn channel_unread_count_saturates_at_cap() {
     assert_eq!(unread_count, MAX_SCOPED_CHANNEL_UNREAD_COUNT);
 }
 
+/// The O(page) read guard (S46e's own brief, item 4): a page read and an
+/// unread-badge read on a channel of 5,000 messages touch only the newest
+/// window each actually needs, never the rest of the channel -- proved
+/// without timing or any production instrumentation. Every content row at
+/// or before the read marker is overwritten with bytes no `ContentRow` ever
+/// decodes from, leaving only the 49 messages after it valid; either read
+/// straying into that history would hit one of them and fail loudly instead
+/// of silently reading the whole channel.
+#[test]
+fn page_and_badge_reads_never_touch_history_before_their_window() {
+    let owner = TestAccount::create("s46e2-o-page-owner");
+    let (room_id, channel_id) = setup_owned_channel(&owner, 1_000);
+    let rooms = owner.app.scoped_rooms();
+
+    const TOTAL: u64 = 5_000;
+    const MARKER_INDEX: u64 = 4_950;
+    let mut operation_ids = Vec::with_capacity(TOTAL as usize);
+    for index in 0..TOTAL {
+        let sent = rooms
+            .send_text(
+                owner.device(),
+                room_id,
+                channel_id,
+                &format!("message {index}"),
+                2_000 + index,
+            )
+            .unwrap();
+        operation_ids.push(sent.operation_id);
+    }
+    let marker_operation_id = operation_ids[MARKER_INDEX as usize];
+    rooms
+        .mark_channel_read(room_id, channel_id, marker_operation_id)
+        .expect("mark read up to the boundary");
+
+    // Drain the lazy decrypt worker's own backlog first: `messages`/`channels`
+    // each run at most one bounded chunk of it (never the whole queue) as a
+    // deliberate side effect, oldest-queued item first -- a legitimate,
+    // fixed-size cost unrelated to the page/badge's own windowing, but one
+    // that would otherwise open exactly the old rows below poisoned next,
+    // for a reason that has nothing to do with what this test proves.
+    let mut emptied = false;
+    for _ in 0..(TOTAL / 100 + 10) {
+        let chunk = rooms
+            .run_decrypt_chunk(owner.device(), room_id)
+            .expect("drain the decrypt worker's backlog");
+        if chunk.emptied {
+            emptied = true;
+            break;
+        }
+    }
+    assert!(emptied, "the decrypt worker's backlog never emptied");
+
+    // Overwrite every content row at or before the marker with bytes no
+    // `ContentRow` ever decodes from.
+    let mut delta = RoomScopedIndexDelta::default();
+    for operation_id in &operation_ids[..=(MARKER_INDEX as usize)] {
+        delta.put(
+            RoomScopedIndexTable::Content,
+            &content_key(*operation_id),
+            &[0xFF],
+        );
+    }
+    owner
+        .app
+        .store()
+        .commit_room_scoped_index(&delta)
+        .expect("poison the untouched history");
+
+    let page = rooms
+        .messages(
+            owner.device(),
+            room_id,
+            channel_id,
+            ScopedMessagePageRequest {
+                before: None,
+                limit: 20,
+            },
+        )
+        .expect("a page read must never touch history before its window");
+    assert_eq!(page.messages.len(), 20);
+    assert_eq!(
+        page.messages[0].create_operation_id,
+        *operation_ids.last().unwrap()
+    );
+
+    let unread_count = rooms
+        .channels(room_id)
+        .expect("a badge read must never touch history before its window")
+        .into_iter()
+        .find(|summary| summary.channel_id == channel_id)
+        .expect("channel listed")
+        .unread_count;
+    assert_eq!(
+        unread_count,
+        u32::try_from(TOTAL - MARKER_INDEX - 1).unwrap()
+    );
+}
+
 /// ADR 0055 plan slice S20: `categories` returns only active categories, in
 /// their `(order_key, category_id)` order, with an archived category left
 /// out entirely rather than flagged -- see that method's own doc for why.
@@ -1662,7 +1755,7 @@ fn author_deletes_own_message_and_projection_shows_deleted() {
 }
 
 /// ADR 0055 plan slice S21: the owner holds `DELETE_OTHERS_MESSAGES`
-/// (every assignable bit, per `hub_room::ScopedSpaceState::permission_of`)
+/// (every assignable bit, per `hub_room::GovernanceState::permission_of`)
 /// and can delete a member's message, written through the owner's own
 /// writer lane (never the member's) -- and the deletion shows up in the
 /// owner's own projection exactly like a self-delete does.
@@ -2039,18 +2132,7 @@ fn edit_after_delete_is_refused_and_message_still_reads_deleted() {
         report.admitted.contains(&edit_id),
         "the reducer admits an edit of a deleted message: {report:?}"
     );
-    let owner_account = owner.account_id();
-    let lane = channel_lane(&owner, room_id, channel_id, owner_account);
-    let state = authoring::fetch_state(
-        &owner.app,
-        room_id,
-        &[
-            authoring::space_scope(room_id),
-            authoring::channel_scope(room_id, channel_id),
-            authoring::writer_scope(room_id, channel_id, owner_account, lane),
-        ],
-    )
-    .unwrap();
+    let state = authoring::fetch_channel_content_state(&owner.app, room_id, channel_id).unwrap();
     assert!(state.is_message_deleted(sent.operation_id));
     assert_eq!(state.message_edit(sent.operation_id), Some(edit_id));
 
@@ -2507,19 +2589,7 @@ fn attachment_origin_is_excluded_from_the_message_list() {
     // Genuine admission, re-derived fresh from durable state through the
     // reducer's own accessor -- never trusted from the transient import
     // report alone.
-    let account_id = owner.account_id();
-    let lane = channel_lane(&owner, room_id, channel_id, account_id);
-    let writer = authoring::writer_scope(room_id, channel_id, account_id, lane);
-    let state = authoring::fetch_state(
-        &owner.app,
-        room_id,
-        &[
-            authoring::space_scope(room_id),
-            authoring::channel_scope(room_id, channel_id),
-            writer,
-        ],
-    )
-    .unwrap();
+    let state = authoring::fetch_channel_content_state(&owner.app, room_id, channel_id).unwrap();
     assert!(
         state.attachment_origin(attachment_operation_id).is_some(),
         "the reducer must have genuinely folded this as an admitted attachment origin"
@@ -2592,16 +2662,9 @@ fn channel_created_after_a_join_is_granted_to_every_member_once() {
         .create_channel_with_access(owner.device(), room_id, "later", &[], 1_100)
         .unwrap();
     let member_lane = || {
-        authoring::fetch_state(
-            &owner.app,
-            room_id,
-            &[
-                authoring::space_scope(room_id),
-                authoring::channel_scope(room_id, channel_id),
-            ],
-        )
-        .unwrap()
-        .channel_lane_basis(channel_id, member.account_id())
+        governance::state(&owner.app, room_id)
+            .unwrap()
+            .channel_lane_basis(channel_id, member.account_id())
     };
     assert_eq!(
         member_lane(),

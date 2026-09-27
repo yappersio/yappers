@@ -12,7 +12,9 @@
 //! revocations also revokes access grants and records those losses, while one
 //! with roles also grants roles access (plan slice S34c). One more property
 //! test also mixes in device losses and their records (plan slice S37g),
-//! after which the revoked devices go on authoring. The histories build on
+//! after which the revoked devices go on authoring, and one more ownership
+//! transfers (plan slice S38), after which the new owner governs. The
+//! histories build on
 //! what the reducer admits of them so far, never on a guess. Fixtures follow
 //! the integration tests' own. Last come the content judge's tests (plan
 //! slice S46b): statement tips, lane forks, lane profiles against judging
@@ -68,17 +70,18 @@ use hub_core::{
         RoomCategoryUpdatedAction, RoomChannelAccessGrantedAction, RoomChannelAccessGrantee,
         RoomChannelAccessMode, RoomChannelAccessRevokedAction, RoomChannelCreatedAction,
         RoomChannelCreatedKind, RoomChannelPlacementSetAction, RoomChannelType,
-        RoomDeviceRevokedAction, RoomObservedUnbanAction, RoomRevocationCutoffAction,
-        RoomRoleAssignedAction, RoomRoleDefinedAction, RoomRoleDeletedAction,
-        RoomRoleUnassignedAction, RoomRoleUpdatedAction, RoomScopedChainCutoff,
-        RoomScopedControlAction, RoomScopedDenialAction, RoomScopedDenialKind,
-        RoomScopedGenesisIdBody, RoomScopedJoinPolicy, RoomScopedSpaceAvatar,
+        RoomDeviceRevokedAction, RoomObservedUnbanAction, RoomOwnershipTransferredAction,
+        RoomRevocationCutoffAction, RoomRoleAssignedAction, RoomRoleDefinedAction,
+        RoomRoleDeletedAction, RoomRoleUnassignedAction, RoomRoleUpdatedAction,
+        RoomScopedChainCutoff, RoomScopedControlAction, RoomScopedDenialAction,
+        RoomScopedDenialKind, RoomScopedGenesisIdBody, RoomScopedJoinPolicy, RoomScopedSpaceAvatar,
         RoomScopedSpaceAvatarKey, RoomSpaceAvatarSetAction, RoomSpaceCreatedAction,
         RoomSpaceCreatedKind, RoomSpaceJoinPolicySetAction, RoomTargetInviteAcceptanceAction,
         RoomTargetInviteAction, RoomTargetInviteCancellationAction,
         decode_room_scoped_control_action, default_room_target_invite_expiry,
         derive_room_scoped_room_id,
     },
+    room_scoped_governance::{GovernanceHeader, GovernanceRecord},
     room_scoped_operation::{
         RoomScopeProofReference, RoomScopedGrantKind, RoomScopedGrantReference,
         RoomScopedOperationAuthority, RoomScopedOperationIdBody, RoomScopedOperationUnsigned,
@@ -121,6 +124,9 @@ const ROLE_SEEDS: u64 = 40;
 /// Seeds the device loss property test below runs, over histories of
 /// [`MIXED_STEPS`] steps too.
 const DEVICE_SEEDS: u64 = 40;
+/// Seeds the ownership transfer property test below runs, over histories of
+/// [`MIXED_STEPS`] steps too.
+const OWNERSHIP_SEEDS: u64 = 40;
 
 /// The single fixed point [`super::fold_to_fixed_point`] ran before ADR 0055
 /// plan slice S30 split it into two phases, kept only as the reference the
@@ -411,6 +417,20 @@ fn opened_payload(writer: RoomScopeIdBody, author: &Author, branch_nonce: [u8; 3
     .unwrap()
 }
 
+/// `control` as a GOVERNANCE operation's body (ADR 0055 plan slice S46m): a
+/// governance record with the empty header, which the fold never reads.
+fn governance_payload(control: &RoomScopedControlAction) -> Vec<u8> {
+    encode_canonical_body(&GovernanceRecord {
+        header: GovernanceHeader {
+            writes: BoundedVec::new(vec![]).unwrap(),
+            reads: BoundedVec::new(vec![]).unwrap(),
+            authority: BoundedVec::new(vec![]).unwrap(),
+        },
+        action: control.clone(),
+    })
+    .unwrap()
+}
+
 fn tombstone_payload(message: ModelMessage) -> Vec<u8> {
     encode_canonical_body(&ChannelMessageTombstone {
         version: WireVersion::new(),
@@ -530,6 +550,10 @@ struct HistoryBuilder<'a> {
     /// (ADR 0055 plan slice S37g); a history with device losses has roles and
     /// denials too.
     devices: bool,
+    /// Whether steps also transfer the Space's ownership and record the
+    /// transfers in channels (ADR 0055 plan slice S38); a history with
+    /// transfers has device losses too.
+    transfers: bool,
     /// Each device's last operation in each scope: its `author_seq` and id.
     chains: BTreeMap<(RoomScopeId, usize), (u64, RoomOperationId)>,
     operations: Vec<SignedRoomScopedOperation>,
@@ -575,14 +599,17 @@ impl HistoryBuilder<'_> {
         }
     }
 
-    /// The device authoring a governance step: one of OWNER's two four times
-    /// in five, else one of MEMBER's or THIRD's, which hold only what the
-    /// Space's default mask and their roles give them (see [`cast`]).
+    /// The device authoring a governance step: one of the current owner's
+    /// four times in five -- OWNER's two until a transfer (ADR 0055 plan
+    /// slice S38) -- else one of MEMBER's or THIRD's, which hold only what
+    /// the Space's default mask and their roles give them (see [`cast`]).
     fn governor(&mut self) -> usize {
         if self.rng.below(5) == 0 {
             2 + self.rng.below(3)
         } else {
-            self.rng.below(2)
+            let owner = self.state.owner_account_id().unwrap_or(OWNER);
+            let devices = self.devices_of(owner);
+            devices[self.rng.below(devices.len())]
         }
     }
 
@@ -591,7 +618,7 @@ impl HistoryBuilder<'_> {
             scope: space_scope(self.room),
             authority: space_authority(self.room),
             kind: RoomOperationKind::GOVERNANCE,
-            payload: encode_canonical_body(control).unwrap(),
+            payload: governance_payload(control),
             parents: Vec::new(),
             name_heads: true,
         }
@@ -602,7 +629,7 @@ impl HistoryBuilder<'_> {
             scope: channel_scope(self.room, channel),
             authority: channel_grant_authority(self.room, channel),
             kind: RoomOperationKind::GOVERNANCE,
-            payload: encode_canonical_body(control).unwrap(),
+            payload: governance_payload(control),
             parents: Vec::new(),
             name_heads: true,
         }
@@ -723,10 +750,14 @@ impl HistoryBuilder<'_> {
     /// as often as it kicks; one with roles also defines, updates and
     /// deletes roles, assigns them twice as often, unassigns them, and
     /// appoints and removes Admins; one with device losses also states them
-    /// twice as often as it kicks, and records losses twice as often again.
+    /// twice as often as it kicks, and records losses twice as often again;
+    /// one with transfers also transfers the Space twice as often as it
+    /// kicks.
     fn random_step(&mut self) {
         self.settle();
-        let kinds = if self.devices {
+        let kinds = if self.transfers {
+            46
+        } else if self.devices {
             44
         } else if self.roles {
             40
@@ -765,8 +796,44 @@ impl HistoryBuilder<'_> {
             39 => self.remove_admin(),
             40 | 41 => self.revoke_device(),
             42 | 43 => self.record_cutoffs(),
+            44 | 45 => self.transfer_ownership(),
             _ => self.write_content(),
         }
+    }
+
+    /// ADR 0055 plan slice S38: hands the Space to one of the other accounts
+    /// under its current membership, naming the membership -- three times in
+    /// four from one of the current owner's devices, else from a governing
+    /// one, whose transfer only the owner's admits -- then half the time
+    /// records it at once (see [`HistoryBuilder::record_at_once`]).
+    fn transfer_ownership(&mut self) {
+        let owner = self.state.owner_account_id().unwrap_or(OWNER);
+        let targets: Vec<(AccountId, RoomOperationId)> = [OWNER, MEMBER, THIRD]
+            .into_iter()
+            .filter(|account| *account != owner)
+            .filter_map(|account| Some((account, self.state.membership(account)?)))
+            .collect();
+        if targets.is_empty() {
+            self.accept();
+            return;
+        }
+        let (target, membership) = targets[self.rng.below(targets.len())];
+        let author = if self.rng.below(4) != 0 {
+            let devices = self.devices_of(owner);
+            devices[self.rng.below(devices.len())]
+        } else {
+            self.governor()
+        };
+        let action = RoomOwnershipTransferredAction {
+            version: WireVersion::new(),
+            new_owner_account_id: target,
+            new_owner_membership_operation_id: membership,
+        };
+        let control = RoomScopedControlAction::ownership_transferred(&action).unwrap();
+        let mut draft = self.space_draft(&control);
+        draft.parents.push(membership);
+        let (transfer_id, _) = self.sign(author, draft);
+        self.record_at_once(author, transfer_id);
     }
 
     fn invite(&mut self) {
@@ -897,7 +964,7 @@ impl HistoryBuilder<'_> {
             scope: channel_scope(self.room, channel_id),
             authority: space_authority(self.room),
             kind: RoomOperationKind::GOVERNANCE,
-            payload: encode_canonical_body(&control).unwrap(),
+            payload: governance_payload(&control),
             parents: Vec::new(),
             name_heads: false,
         };
@@ -2108,7 +2175,9 @@ fn random_mixed_history(
     denials: bool,
     roles: bool,
     devices: bool,
+    transfers: bool,
 ) -> (RoomId, Vec<SignedRoomScopedOperation>) {
+    let devices = devices || transfers;
     let roles = roles || devices;
     let denials = denials || roles;
     let owner = &cast[0];
@@ -2129,6 +2198,7 @@ fn random_mixed_history(
         denials,
         roles,
         devices,
+        transfers,
         chains: BTreeMap::new(),
         operations: Vec::new(),
         state: ScopedSpaceState::empty(room),
@@ -2160,6 +2230,153 @@ fn random_mixed_history(
     (room, builder.operations)
 }
 
+/// One hand-built history in which MEMBER reads a channel through a role
+/// (ADR 0055 plan slices S33a and S34c): OWNER invites MEMBER, who joins,
+/// defines a role, assigns it to MEMBER, creates a channel and grants the
+/// role access there. The role property test runs it beside its random
+/// histories, whose draws move with every rule that changes what a history
+/// admits.
+fn role_reader_history(cast: &[Author]) -> (RoomId, Vec<SignedRoomScopedOperation>) {
+    let seed = 1_000;
+    let owner = &cast[0];
+    let genesis = RoomScopedGenesisIdBody {
+        version: WireVersion::new(),
+        creator_account_id: owner.account,
+        creator_device_id: owner.key.device_id(),
+        creator_device_generation: owner.key.generation(),
+        nonce: property_nonce(seed, 0),
+    };
+    let room = derive_room_scoped_room_id(&genesis).unwrap();
+    let mut builder = HistoryBuilder {
+        cast,
+        rng: SplitMix64(seed),
+        seed,
+        step: 0,
+        room,
+        denials: true,
+        roles: true,
+        devices: false,
+        transfers: false,
+        chains: BTreeMap::new(),
+        operations: Vec::new(),
+        state: ScopedSpaceState::empty(room),
+        settled: true,
+        invites: Vec::new(),
+        messages: Vec::new(),
+    };
+    // Every step signs on its author's chain, naming exactly `parents`.
+    let sign = |builder: &mut HistoryBuilder<'_>,
+                author: usize,
+                mut draft: Draft,
+                parents: Vec<RoomOperationId>| {
+        draft.parents = parents;
+        draft.name_heads = false;
+        builder.sign(author, draft).0
+    };
+    let action = RoomSpaceCreatedAction {
+        version: WireVersion::new(),
+        kind: RoomSpaceCreatedKind::GENESIS,
+        genesis,
+        name: RoomName::new("Role Space".to_string()).unwrap(),
+        default_member_permissions: RoomPermissions::VIEW_CHANNEL,
+    };
+    let draft = builder.space_draft(&RoomScopedControlAction::space_created(&action).unwrap());
+    let genesis_id = sign(&mut builder, 0, draft, Vec::new());
+
+    builder.step = 1;
+    let action = RoomTargetInviteAction {
+        version: WireVersion::new(),
+        target_account_id: MEMBER,
+        invite_nonce: builder.nonce(),
+        expires_at_ms: default_room_target_invite_expiry(builder.clock()).unwrap(),
+    };
+    let control = RoomScopedControlAction::target_invite_created(&action).unwrap();
+    let draft = builder.space_draft(&control);
+    let invite = sign(&mut builder, 0, draft, vec![genesis_id]);
+
+    builder.step = 2;
+    let requester = &cast[2];
+    let request = requester
+        .key
+        .sign_room_target_join_request(RoomTargetJoinRequestUnsigned {
+            version: WireVersion::new(),
+            room_id: room,
+            invite_operation_id: invite,
+            requester_account_id: MEMBER,
+            requester_device_id: requester.key.device_id(),
+            requester_device_generation: requester.key.generation(),
+            requester_manifest_id: requester.manifest,
+            request_nonce: builder.nonce(),
+            requested_at_ms: builder.clock(),
+        })
+        .unwrap();
+    let action = RoomTargetInviteAcceptanceAction {
+        version: WireVersion::new(),
+        invite_operation_id: invite,
+        target_account_id: MEMBER,
+        request,
+    };
+    let control = RoomScopedControlAction::target_invite_accepted(&action).unwrap();
+    let draft = builder.space_draft(&control);
+    let member = sign(&mut builder, 2, draft, vec![invite]);
+
+    builder.step = 3;
+    let action = RoomRoleDefinedAction {
+        version: WireVersion::new(),
+        name: RoomChannelName::new("Readers".to_string()).unwrap(),
+        permissions: RoomPermissions::SEND_MESSAGE,
+    };
+    let draft = builder.space_draft(&RoomScopedControlAction::role_defined(&action).unwrap());
+    let role = sign(&mut builder, 0, draft, vec![member]);
+
+    builder.step = 4;
+    let action = RoomRoleAssignedAction {
+        version: WireVersion::new(),
+        role_id: role,
+        subject_account_id: MEMBER,
+        subject_membership_operation_id: member,
+    };
+    let draft = builder.space_draft(&RoomScopedControlAction::role_assigned(&action).unwrap());
+    sign(&mut builder, 0, draft, vec![role, member]);
+
+    builder.step = 5;
+    let channel = RoomChannelIdBody {
+        version: WireVersion::new(),
+        room_id: room,
+        nonce: builder.nonce(),
+    };
+    let channel_id = derive_room_channel_id(&channel).unwrap();
+    let action = RoomChannelCreatedAction {
+        version: WireVersion::new(),
+        kind: RoomChannelCreatedKind::GENESIS,
+        channel_type: RoomChannelType::TEXT,
+        channel,
+        name: RoomChannelName::new("readers".to_string()).unwrap(),
+    };
+    let control = RoomScopedControlAction::channel_created(&action).unwrap();
+    let draft = Draft {
+        scope: channel_scope(room, channel_id),
+        authority: space_authority(room),
+        kind: RoomOperationKind::GOVERNANCE,
+        payload: governance_payload(&control),
+        parents: Vec::new(),
+        name_heads: false,
+    };
+    sign(&mut builder, 0, draft, Vec::new());
+
+    builder.step = 6;
+    let action = RoomChannelAccessGrantedAction {
+        version: WireVersion::new(),
+        grantee: RoomChannelAccessGrantee::Role { role_id: role },
+        history: RoomHistoryEntitlement::ALL_RETAINED,
+        mode: RoomChannelAccessMode::READ_WRITE,
+    };
+    let control = RoomScopedControlAction::channel_access_granted(&action).unwrap();
+    let draft = builder.channel_draft(channel_id, &control);
+    sign(&mut builder, 0, draft, Vec::new());
+    (room, builder.operations)
+}
+
 /// The property the two phases rest on (ADR 0055 plan slice S30): while
 /// permissions only grow, folding governance to its fixed point before
 /// content reaches exactly what one fixed point over both did -- the whole
@@ -2181,7 +2398,7 @@ fn two_phase_fold_equals_one_fixed_point_over_random_mixed_histories() {
     let mut saw_rejected_content = false;
     let mut saw_pending = false;
     for seed in 1..=MIXED_SEEDS {
-        let (room, history) = random_mixed_history(&cast, seed, false, false, false);
+        let (room, history) = random_mixed_history(&cast, seed, false, false, false, false);
         let full = reduce_scoped_space_extensible(room, &history).unwrap();
         assert_eq!(full, single_phase_reduction(room, &history), "seed {seed}");
 
@@ -2410,7 +2627,7 @@ fn denials_fold_order_independently_and_extend_exactly_over_random_histories() {
     let mut saw_ineffective_content = false;
     let mut saw_pending_content = false;
     for seed in 1..=DENIAL_SEEDS {
-        let (room, history) = random_mixed_history(&cast, seed, true, false, false);
+        let (room, history) = random_mixed_history(&cast, seed, true, false, false, false);
         let full = assert_folds_order_independently_and_extends_exactly(room, &history, seed);
         let state = full.state();
         for operation in &history {
@@ -2476,7 +2693,9 @@ fn is_access_revocation(operation: &SignedRoomScopedOperation) -> bool {
 /// everyone and revoke those grants (plan slice S34c): some seed must end
 /// with a member reading a channel through a role, some with a channel open
 /// to everyone, and some seed must record in a channel an access revocation
-/// that took something from its subject.
+/// that took something from its subject. Beside its random seeds it runs
+/// [`role_reader_history`], so a member reading a channel through a role
+/// never rests on what a seed happens to draw.
 #[test]
 fn roles_fold_order_independently_and_extend_exactly_over_random_histories() {
     let cast = cast();
@@ -2488,8 +2707,14 @@ fn roles_fold_order_independently_and_extend_exactly_over_random_histories() {
     let mut saw_role_access = false;
     let mut saw_open_channel = false;
     let mut saw_recorded_access_loss = false;
-    for seed in 1..=ROLE_SEEDS {
-        let (room, history) = random_mixed_history(&cast, seed, true, true, false);
+    let random = (1..=ROLE_SEEDS).map(|seed| {
+        (
+            seed,
+            random_mixed_history(&cast, seed, true, true, false, false),
+        )
+    });
+    let built = std::iter::once((ROLE_SEEDS + 1, role_reader_history(&cast)));
+    for (seed, (room, history)) in random.chain(built) {
         let full = assert_folds_order_independently_and_extends_exactly(room, &history, seed);
         let state = full.state();
         saw_role |= state.roles().next().is_some();
@@ -2570,7 +2795,7 @@ fn device_losses_fold_order_independently_and_extend_exactly_over_random_histori
     let mut saw_cut_operation = false;
     let mut saw_recorded_device_loss = false;
     for seed in 1..=DEVICE_SEEDS {
-        let (room, history) = random_mixed_history(&cast, seed, true, true, true);
+        let (room, history) = random_mixed_history(&cast, seed, true, true, true, false);
         let full = assert_folds_order_independently_and_extends_exactly(room, &history, seed);
         let state = full.state();
         for operation in &history {
@@ -2597,6 +2822,43 @@ fn device_losses_fold_order_independently_and_extend_exactly_over_random_histori
     assert!(
         saw_recorded_device_loss,
         "no seed recorded a device loss in a channel"
+    );
+}
+
+/// The property ownership transfers rest on (ADR 0055 plan slice S38), over
+/// random histories that mix them into every other governance and content
+/// kind (see [`assert_folds_order_independently_and_extends_exactly`]): the
+/// owner the fold ends with, and what every old and new owner authored, are
+/// the same whatever order the history folds in. Some seed must admit a
+/// transfer with effect, some seed must end with another owner than the
+/// founder, and some seed must record a transfer in a channel.
+#[test]
+fn ownership_transfers_fold_order_independently_and_extend_exactly_over_random_histories() {
+    let cast = cast();
+    let mut saw_transfer = false;
+    let mut saw_new_owner = false;
+    let mut saw_recorded_transfer = false;
+    for seed in 1..=OWNERSHIP_SEEDS {
+        let (room, history) = random_mixed_history(&cast, seed, true, true, true, true);
+        let full = assert_folds_order_independently_and_extends_exactly(room, &history, seed);
+        let state = full.state();
+        saw_new_owner |= state.owner_account_id() != Some(OWNER);
+        for operation in &history {
+            let operation_id = operation.unsigned.operation_id;
+            saw_transfer |= state.transfers.contains_key(&operation_id);
+            if let Ok(DecodedRoomScopedControlAction::RevocationCutoff(record)) =
+                decode_room_scoped_control_action(operation)
+            {
+                saw_recorded_transfer |= state.is_effective(operation_id)
+                    && state.transfers.contains_key(&record.revocation_id);
+            }
+        }
+    }
+    assert!(saw_transfer, "no seed admitted a transfer with effect");
+    assert!(saw_new_owner, "no seed ended with another owner");
+    assert!(
+        saw_recorded_transfer,
+        "no seed recorded a transfer in a channel"
     );
 }
 
@@ -2776,7 +3038,7 @@ fn profile_equals_per_op_judgment() {
     let mut saw_split_profile = false;
     let mut saw_effective_content = false;
     for seed in 1..=DEVICE_SEEDS {
-        let (room, history) = random_mixed_history(&cast, seed, true, true, true);
+        let (room, history) = random_mixed_history(&cast, seed, true, true, true, false);
         let state = reduce_scoped_space(room, &history).unwrap();
         saw_split_profile |= assert_profile_equals_per_op_judgment(&state, &history, seed);
         let mut profiles = BTreeMap::new();
@@ -2817,7 +3079,7 @@ fn equal_content_fingerprints_give_equal_lane_profiles() {
     let mut saw_changed = false;
     let mut saw_unchanged = false;
     for seed in 1..=DEVICE_SEEDS {
-        let (room, history) = random_mixed_history(&cast, seed, true, true, true);
+        let (room, history) = random_mixed_history(&cast, seed, true, true, true, false);
         let earlier = reduce_scoped_space(room, &history[..history.len() / 2]).unwrap();
         let later = reduce_scoped_space(room, &history).unwrap();
         let chains: BTreeSet<LaneChainId> = history.iter().filter_map(LaneChainId::of).collect();

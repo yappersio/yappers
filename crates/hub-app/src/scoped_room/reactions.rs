@@ -61,12 +61,12 @@ use hub_core::{
     wire::WireVersion,
 };
 use hub_crypto::{DeviceKeyBundle, EntropySource, OsEntropy};
-use hub_room::{ScopedRejectReason, ScopedSpaceState};
+use hub_room::{GovernanceState, ScopedRejectReason};
 use hub_store::RoomScopedAdmissionObject;
 
 use super::{
     ScopedMessageView, ScopedProjectionError, ScopedRoomError, ScopedRoomUseCases, authoring,
-    channel_settings, derived, index, require_text_channel,
+    channel_settings, derived, governance, index, require_text_channel,
 };
 use crate::StateInvalidationScope;
 
@@ -171,9 +171,7 @@ impl ScopedRoomUseCases {
 
         // The channel's governance again, now holding any rotation of its
         // epoch; the content index judges the reaction itself.
-        let space = authoring::space_scope(room_id);
-        let channel = authoring::channel_scope(room_id, channel_id);
-        let state = authoring::fetch_state(&self.app, room_id, &[space, channel])?;
+        let state = governance::state(&self.app, room_id)?;
         authoring::require_space_member(&state, room_id, account_id)?;
         require_text_channel(&state, channel_id)?;
         let Some(membership) = state.channel_lane_basis(channel_id, account_id) else {
@@ -307,9 +305,7 @@ impl ScopedRoomUseCases {
             present,
         } = *toggle;
         let account_id = self.local_account_id()?;
-        let space = authoring::space_scope(room_id);
-        let channel = authoring::channel_scope(room_id, channel_id);
-        let state = authoring::fetch_state(&self.app, room_id, &[space, channel])?;
+        let state = governance::state(&self.app, room_id)?;
         authoring::require_space_member(&state, room_id, account_id)?;
         require_text_channel(&state, channel_id)?;
         if state.channel_lane_basis(channel_id, account_id).is_none() {
@@ -401,9 +397,7 @@ impl ScopedRoomUseCases {
     ) -> Result<Vec<AccountId>, ScopedProjectionError> {
         let emoji = reaction_emoji(emoji)?;
         let local_account_id = self.local_account_id()?;
-        let space = authoring::space_scope(room_id);
-        let channel = authoring::channel_scope(room_id, channel_id);
-        let state = authoring::fetch_state(&self.app, room_id, &[space, channel])?;
+        let state = governance::state(&self.app, room_id)?;
         if state
             .channel_lane_basis(channel_id, local_account_id)
             .is_none()
@@ -448,7 +442,7 @@ impl ScopedRoomUseCases {
         device: &DeviceKeyBundle,
         room_id: RoomId,
         channel_id: RoomChannelId,
-        state: &ScopedSpaceState,
+        state: &GovernanceState,
         views: &mut [ScopedMessageView],
     ) -> Result<(), ScopedRoomError> {
         if views.is_empty() {
@@ -488,7 +482,7 @@ impl ScopedRoomUseCases {
         &self,
         room_id: RoomId,
         channel_id: RoomChannelId,
-        state: &ScopedSpaceState,
+        state: &GovernanceState,
         account_id: AccountId,
         message_id: RoomMessageId,
     ) -> Result<Option<index::ListedMessage>, ScopedRoomError> {

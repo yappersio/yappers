@@ -21,14 +21,14 @@ use hub_core::{
     },
 };
 use hub_crypto::{DeviceKeyBundle, VaultPassword};
-use hub_room::{ScopedRejectReason, ScopedSpaceState};
+use hub_room::{GovernanceState, ScopedRejectReason};
 use hub_store::LocalIdentity;
 
 use crate::{HubApp, InitialVaultProtector, StateInvalidationScope, UnlockedLocalDevice};
 
 use super::{
     ScopedChannelSummary, ScopedJoinRequestError, ScopedMessagePageRequest,
-    ScopedMessageSearchError, ScopedProjectionError, ScopedRoomError, authoring,
+    ScopedMessageSearchError, ScopedProjectionError, ScopedRoomError, authoring, governance,
     sweep::{SweepTarget, SweptChannels},
     sync::visible_scopes_for_peer,
 };
@@ -160,21 +160,9 @@ fn listed_channel(
         .find(|channel| channel.channel_id == channel_id)
 }
 
-/// `account`'s fold of the Space scope and `channel_id`'s scope.
-fn channel_state(
-    account: &TestAccount,
-    room_id: RoomId,
-    channel_id: RoomChannelId,
-) -> Arc<ScopedSpaceState> {
-    authoring::fetch_state(
-        &account.app,
-        room_id,
-        &[
-            authoring::space_scope(room_id),
-            authoring::channel_scope(room_id, channel_id),
-        ],
-    )
-    .expect("fold the Space and channel scopes")
+/// `account`'s governance of `room_id`.
+fn space_state(account: &TestAccount, room_id: RoomId) -> Arc<GovernanceState> {
+    governance::state(&account.app, room_id).expect("read the Space's governance")
 }
 
 /// Whether an admitted sealed key of `channel_id`'s current epoch reaches
@@ -185,7 +173,7 @@ fn holds_current_key(
     channel_id: RoomChannelId,
     account_id: AccountId,
 ) -> bool {
-    let state = channel_state(holder, room_id, channel_id);
+    let state = space_state(holder, room_id);
     let epoch_id: ChannelKeyEpochId = state
         .channel_key_epoch(channel_id)
         .expect("the channel has an epoch")
@@ -542,7 +530,7 @@ fn a_deleted_voice_channel_ends_every_voice_standing() {
         .expect("delete the voice channel");
     assert!(listed_channel(&owner, room_id, lounge).is_none());
     assert_eq!(
-        channel_state(&owner, room_id, lounge).voice_standing(owner.account_id(), lounge),
+        space_state(&owner, room_id).voice_standing(owner.account_id(), lounge),
         None
     );
     assert!(matches!(
@@ -611,7 +599,7 @@ fn neither_a_join_nor_a_sweep_seals_a_key_of_a_deleted_channel() {
         late.account_id()
     ));
     assert!(
-        channel_state(&owner, room_id, deleted)
+        space_state(&owner, room_id)
             .channel_readers(deleted)
             .contains(&late.account_id()),
         "the late member reads the deleted channel, yet is sealed nothing of it"
@@ -708,7 +696,7 @@ fn a_channel_created_or_granted_from_a_peer_wakes_the_space_list() {
         0
     );
 
-    let membership = channel_state(&owner, room_id, staff)
+    let membership = space_state(&owner, room_id)
         .membership(member.account_id())
         .expect("the member joined");
     owner_rooms

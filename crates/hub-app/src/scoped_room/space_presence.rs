@@ -157,14 +157,15 @@ use hub_core::{
     wire::WireVersion,
 };
 use hub_crypto::{DeviceKeyBundle, EntropySource, OsEntropy};
-use hub_room::ScopedSpaceState;
+use hub_room::GovernanceState;
 use hub_store::{MAX_ROOM_SCOPED_LAST_SEEN_PER_PUT, RoomScopedLastSeen};
 use tokio::sync::{Notify, broadcast};
 
 use crate::{HubApp, MAX_STATE_INVALIDATION_SCOPES, StateInvalidationScope};
 
 use super::{
-    ScopedProjectionError, ScopedRoomError, ScopedRoomUseCases, authoring, gossip, member_profiles,
+    ScopedProjectionError, ScopedRoomError, ScopedRoomUseCases, authoring, gossip, governance,
+    member_profiles,
     projection::{ScopedMemberPresence, ScopedPeerLink},
     registry::ScopedLiveAdmission,
     sync::{ScopedSyncError, WeakWriterQueue, WriterQueue},
@@ -1759,7 +1760,7 @@ impl SessionPresence {
         let answering = now_ms < self.answer_until_ms.load(Ordering::Acquire);
         let evidence_open = answering && self.asked_last_seen.load(Ordering::Acquire);
         let presence = self.app.scoped_room_runtime.space_presence();
-        let mut space: Option<Option<Arc<ScopedSpaceState>>> = None;
+        let mut space: Option<Option<Arc<GovernanceState>>> = None;
         let mut fresh = Vec::new();
         let mut evidence = Vec::new();
         for state in states {
@@ -1782,14 +1783,8 @@ impl SessionPresence {
             {
                 continue;
             }
-            let state_of_space = space.get_or_insert_with(|| {
-                authoring::fetch_state(
-                    &self.app,
-                    self.room_id,
-                    &[authoring::space_scope(self.room_id)],
-                )
-                .ok()
-            });
+            let state_of_space =
+                space.get_or_insert_with(|| governance::state(&self.app, self.room_id).ok());
             if !state_of_space
                 .as_ref()
                 .is_some_and(|space| space.is_member(unsigned.account_id))
@@ -1860,15 +1855,17 @@ impl ScopedRoomUseCases {
     /// slice S44e; see `space_presence`'s module doc), in ascending account
     /// order: whether it is online, its last seen, and -- only for an online
     /// member this device holds a live session with, never the local
-    /// account -- the session's path and round-trip time, read now. Refused
-    /// with [`ScopedRoomError::NotSpaceMember`] when the local account is no
+    /// account -- the session's path and round-trip time, read now. A member
+    /// the local account blocked reads as one that hides its status: never
+    /// online, no last seen (plan slice S40). Refused with
+    /// [`ScopedRoomError::NotSpaceMember`] when the local account is no
     /// member, as [`Self::space_members`] is.
     pub fn space_presence(
         &self,
         room_id: RoomId,
     ) -> Result<Vec<ScopedMemberPresence>, ScopedProjectionError> {
         let local_account_id = self.local_account_id()?;
-        let state = authoring::fetch_state(&self.app, room_id, &[authoring::space_scope(room_id)])?;
+        let state = governance::state(&self.app, room_id)?;
         if !state.is_member(local_account_id) {
             return Err(ScopedRoomError::NotSpaceMember {
                 room_id,
@@ -1885,9 +1882,17 @@ impl ScopedRoomUseCases {
             runtime
                 .space_presence()
                 .members_shown(room_id, &members, local_account_id, now_ms);
+        let blocked = super::blocks::blocked_accounts(&self.app);
         Ok(shown
             .into_iter()
             .map(|(account_id, online, last_seen_ms)| {
+                // Plan slice S40: a member the local account blocked reads
+                // as one that hides its status.
+                let (online, last_seen_ms) = if blocked.contains(&account_id) {
+                    (false, None)
+                } else {
+                    (online, last_seen_ms)
+                };
                 let link = if online && account_id != local_account_id {
                     runtime
                         .voice_presence()
@@ -2134,7 +2139,7 @@ fn load_last_seen(app: &Arc<HubApp>, room_id: RoomId) {
 fn drop_lost(app: &Arc<HubApp>, room_id: RoomId) {
     let runtime = &app.scoped_room_runtime;
     let presence = runtime.space_presence();
-    match authoring::fetch_state(app, room_id, &[authoring::space_scope(room_id)]) {
+    match governance::state(app, room_id) {
         Ok(state) => {
             if let Ok(local_account_id) = runtime.local_account_id(app.store())
                 && let Some(effects) =
@@ -2160,7 +2165,7 @@ fn drop_lost(app: &Arc<HubApp>, room_id: RoomId) {
         Err(error) => tracing::debug!(
             room = ?room_id,
             ?error,
-            "scoped space presence: folding the Space's state failed; its members stay until the \
+            "scoped space presence: reading the Space's state failed; its members stay until the \
              next check"
         ),
     }

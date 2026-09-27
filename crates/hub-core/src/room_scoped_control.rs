@@ -34,17 +34,17 @@ use crate::{
         ROOM_CHANNEL_PLACEMENT_SET_ACTION_BYTES, ROOM_CHANNEL_UPDATED_ACTION_BYTES,
         ROOM_DEVICE_REVOKED_ACTION_BYTES, ROOM_MESSAGE_PINNED_ACTION_BYTES,
         ROOM_MESSAGE_UNPINNED_ACTION_BYTES, ROOM_OBSERVED_UNBAN_ACTION_BYTES,
-        ROOM_REVOCATION_CUTOFF_ACTION_BYTES, ROOM_ROLE_ASSIGNED_ACTION_BYTES,
-        ROOM_ROLE_DEFINED_ACTION_BYTES, ROOM_ROLE_DELETED_ACTION_BYTES,
-        ROOM_ROLE_UNASSIGNED_ACTION_BYTES, ROOM_ROLE_UPDATED_ACTION_BYTES,
-        ROOM_SCOPED_CHAIN_CUTOFFS, ROOM_SCOPED_CONTROL_BODY_BYTES, ROOM_SCOPED_DENIAL_ACTION_BYTES,
-        ROOM_SCOPED_GENESIS_ID_BODY_BYTES, ROOM_SCOPED_OBSERVED_BANS,
-        ROOM_SPACE_ARCHIVED_ACTION_BYTES, ROOM_SPACE_AVATAR_SET_ACTION_BYTES,
-        ROOM_SPACE_CREATED_ACTION_BYTES, ROOM_SPACE_HISTORY_POLICY_SET_ACTION_BYTES,
-        ROOM_SPACE_JOIN_POLICY_SET_ACTION_BYTES, ROOM_SPACE_MAILBOX_ROUTE_ACTION_BYTES,
-        ROOM_SPACE_UPDATED_ACTION_BYTES, ROOM_TARGET_INVITE_ACCEPTANCE_BODY_BYTES,
-        ROOM_TARGET_INVITE_BODY_BYTES, ROOM_TARGET_INVITE_CANCELLATION_BODY_BYTES,
-        ROOM_TARGET_INVITE_DEFAULT_LIFETIME_MS,
+        ROOM_OWNERSHIP_TRANSFERRED_ACTION_BYTES, ROOM_REVOCATION_CUTOFF_ACTION_BYTES,
+        ROOM_ROLE_ASSIGNED_ACTION_BYTES, ROOM_ROLE_DEFINED_ACTION_BYTES,
+        ROOM_ROLE_DELETED_ACTION_BYTES, ROOM_ROLE_UNASSIGNED_ACTION_BYTES,
+        ROOM_ROLE_UPDATED_ACTION_BYTES, ROOM_SCOPED_CHAIN_CUTOFFS, ROOM_SCOPED_CONTROL_BODY_BYTES,
+        ROOM_SCOPED_DENIAL_ACTION_BYTES, ROOM_SCOPED_GENESIS_ID_BODY_BYTES,
+        ROOM_SCOPED_OBSERVED_BANS, ROOM_SPACE_ARCHIVED_ACTION_BYTES,
+        ROOM_SPACE_AVATAR_SET_ACTION_BYTES, ROOM_SPACE_CREATED_ACTION_BYTES,
+        ROOM_SPACE_HISTORY_POLICY_SET_ACTION_BYTES, ROOM_SPACE_JOIN_POLICY_SET_ACTION_BYTES,
+        ROOM_SPACE_MAILBOX_ROUTE_ACTION_BYTES, ROOM_SPACE_UPDATED_ACTION_BYTES,
+        ROOM_TARGET_INVITE_ACCEPTANCE_BODY_BYTES, ROOM_TARGET_INVITE_BODY_BYTES,
+        ROOM_TARGET_INVITE_CANCELLATION_BODY_BYTES, ROOM_TARGET_INVITE_DEFAULT_LIFETIME_MS,
     },
     room::RoomName,
     room_category::RoomCategoryIdBody,
@@ -162,7 +162,12 @@ closed_kind!(
     // account revoked one of its devices, and that device's Space-scope chain
     // as it had admitted it. Each channel where the device holds a chain
     // records the loss through a REVOCATION_CUTOFF naming it.
-    DEVICE_REVOKED = 34
+    DEVICE_REVOKED = 34,
+    // ADR 0055 plan slice S38: the owner hands the Space to another member,
+    // in SPACE_GOVERNANCE beside the Admin controls only the owner authors.
+    // Each channel records what it takes from the old owner through a
+    // REVOCATION_CUTOFF naming it, as for an Admin removal.
+    OWNERSHIP_TRANSFERRED = 35
 );
 // ADR 0055 plan slice S34c, owner decisions 32 and 34: what one channel
 // access grant lets its grantee do there. A grantee reads and writes when any
@@ -1305,6 +1310,31 @@ impl RoomAdminRemovedAction {
     }
 }
 
+/// Hands the Space's ownership to another member (ADR 0055 plan slice S38):
+/// the account that becomes its owner and the membership incarnation that
+/// makes it a member -- its `TARGET_INVITE_ACCEPTED`, or the Space genesis
+/// when the founder takes the Space back. Only the current owner transfers,
+/// never to itself, and it stays a member. The enclosing operation's id
+/// names the new owner's ownership, which the new owner's records name as
+/// their authority and a later transfer by it names in turn.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RoomOwnershipTransferredAction {
+    pub version: WireVersion,
+    pub new_owner_account_id: AccountId,
+    pub new_owner_membership_operation_id: RoomOperationId,
+}
+
+impl RoomOwnershipTransferredAction {
+    pub fn validate_shape(&self) -> Result<(), RoomScopedControlShapeError> {
+        if self.new_owner_account_id.as_bytes() == &[0; 32]
+            || self.new_owner_membership_operation_id.as_bytes() == &[0; 32]
+        {
+            return Err(RoomScopedControlShapeError::ZeroIdentifier);
+        }
+        Ok(())
+    }
+}
+
 /// A member's hosted mailbox route (plan milestone M07, `docs/mvp-plan.md`
 /// 3.5): the mailbox server that hosts its inbox, that inbox, and the Space
 /// intake secret it registered there, which other members present to enqueue
@@ -1376,6 +1406,7 @@ pub enum DecodedRoomScopedControlAction {
     MessagePinned(RoomMessagePinnedAction),
     MessageUnpinned(RoomMessageUnpinnedAction),
     DeviceRevoked(RoomDeviceRevokedAction),
+    OwnershipTransferred(RoomOwnershipTransferredAction),
 }
 
 impl RoomChannelAccessGrantedAction {
@@ -1602,6 +1633,11 @@ impl RoomScopedControlAction {
     pub fn device_revoked(body: &RoomDeviceRevokedAction) -> Result<Self, CanonicalWireError> {
         Self::encode(RoomScopedControlKind::DEVICE_REVOKED, body)
     }
+    pub fn ownership_transferred(
+        body: &RoomOwnershipTransferredAction,
+    ) -> Result<Self, CanonicalWireError> {
+        Self::encode(RoomScopedControlKind::OWNERSHIP_TRANSFERRED, body)
+    }
 
     fn encode<T: CanonicalBody>(
         kind: RoomScopedControlKind,
@@ -1710,6 +1746,10 @@ impl RoomScopedControlAction {
                 .map(DecodedRoomScopedControlAction::MessageUnpinned),
             RoomScopedControlKind::DEVICE_REVOKED => decode_canonical_body(self.body.as_slice())
                 .map(DecodedRoomScopedControlAction::DeviceRevoked),
+            RoomScopedControlKind::OWNERSHIP_TRANSFERRED => {
+                decode_canonical_body(self.body.as_slice())
+                    .map(DecodedRoomScopedControlAction::OwnershipTransferred)
+            }
             _ => unreachable!("closed control kind"),
         }
     }
@@ -1729,9 +1769,12 @@ pub fn decode_room_scoped_control_action(
     if operation.operation_kind != RoomOperationKind::GOVERNANCE {
         return Err(RoomScopedControlDecodeError::InvalidEnvelope);
     }
-    let wrapper =
-        decode_canonical_body::<RoomScopedControlAction>(operation.operation_body.as_slice())?;
-    let decoded = wrapper.decode()?;
+    // ADR 0055 plan slice S46m: the body is a governance record, its
+    // required header before the action.
+    let record = decode_canonical_body::<crate::room_scoped_governance::GovernanceRecord>(
+        operation.operation_body.as_slice(),
+    )?;
+    let decoded = record.action.decode()?;
     let public = operation.scope.kind == RoomScopeKind::SPACE_GOVERNANCE;
     let channel_scope = operation.scope.kind == RoomScopeKind::CHANNEL_AUTHORITY;
     let channel = channel_scope && operation.authority.channel_proof.is_some();
@@ -1816,6 +1859,9 @@ pub fn decode_room_scoped_control_action(
         // the revoked device's Space-scope chain only; its channels' records
         // carry the rest, as a denial's do.
         DecodedRoomScopedControlAction::DeviceRevoked(_) => public,
+        // ADR 0055 plan slice S38: ownership is Space-wide, like the Admin
+        // class only the owner appoints.
+        DecodedRoomScopedControlAction::OwnershipTransferred(_) => public,
     };
     if !allowed {
         return Err(RoomScopedControlDecodeError::WrongScope);
@@ -2095,18 +2141,38 @@ pub fn validate_device_revoked_context(
     Ok(())
 }
 
+/// Binding only (ADR 0055 plan slice S38): an ownership transfer never names
+/// its own author as the new owner. Does not verify the device signature,
+/// that the author owns the Space at the transfer, or that the named
+/// incarnation is the new owner's current membership.
+pub fn validate_ownership_transfer_context(
+    operation: &SignedRoomScopedOperation,
+) -> Result<(), RoomOwnershipTransferContextError> {
+    let DecodedRoomScopedControlAction::OwnershipTransferred(action) =
+        decode_room_scoped_control_action(operation)?
+    else {
+        return Err(RoomOwnershipTransferContextError::WrongAction);
+    };
+    if operation.unsigned.id_body.author_account_id == action.new_owner_account_id {
+        return Err(RoomOwnershipTransferContextError::BindingMismatch);
+    }
+    Ok(())
+}
+
 /// Binding only (ADR 0055 owner decisions 28, 32 and 33): `record` is a
 /// channel's cutoff record of exactly `revocation`, in the same room -- a
 /// Space-scope denial, whose own subject the record must name; a Space-scope
 /// role unassignment, role update, role deletion or Admin removal; since plan
 /// slice S37g a Space-scope device loss (owner decision 88), whose account the
 /// record must name, whose revoked device alone its cutoffs may list, and
-/// which that device may not record itself; or, in the record's own channel
-/// scope, a channel access revocation (plan slice S34c) -- whose subjects (the
-/// grant's subject, the role's holders, every member) only a reducer knows.
-/// Does not verify either signature, the record author's permission, that an
-/// update reduces its role's mask, that the subject lost anything, or the
-/// cutoffs against any history.
+/// which that device may not record itself; since plan slice S38 a
+/// Space-scope ownership transfer, whose author -- the old owner -- the record
+/// must name; or, in the record's own channel scope, a channel access
+/// revocation (plan slice S34c) -- whose subjects (the grant's subject, the
+/// role's holders, every member) only a reducer knows. Does not verify either
+/// signature, the record author's permission, that an update reduces its
+/// role's mask, that the subject lost anything, or the cutoffs against any
+/// history.
 pub fn validate_revocation_cutoff_context(
     revocation: &SignedRoomScopedOperation,
     record: &SignedRoomScopedOperation,
@@ -2130,6 +2196,10 @@ pub fn validate_revocation_cutoff_context(
         | DecodedRoomScopedControlAction::RoleUpdated(_)
         | DecodedRoomScopedControlAction::RoleDeleted(_)
         | DecodedRoomScopedControlAction::AdminRemoved(_) => (true, in_space),
+        DecodedRoomScopedControlAction::OwnershipTransferred(_) => (
+            revocation_body.author_account_id == cutoff.subject_account_id,
+            in_space,
+        ),
         DecodedRoomScopedControlAction::ChannelAccessRevoked(_) => (true, in_record_channel),
         DecodedRoomScopedControlAction::DeviceRevoked(loss) => {
             let device_chains_only = cutoff.cutoffs.as_slice().iter().all(|chain| {
@@ -2545,6 +2615,11 @@ canonical!(
     "room-device-revoked-action-v1",
     ROOM_DEVICE_REVOKED_ACTION_BYTES
 );
+canonical!(
+    RoomOwnershipTransferredAction,
+    "room-ownership-transferred-action-v1",
+    ROOM_OWNERSHIP_TRANSFERRED_ACTION_BYTES
+);
 impl private::Sealed for RoomScopedControlAction {}
 impl CanonicalBody for RoomScopedControlAction {
     const BODY_NAME: &'static str = "room-scoped-control-action-v1";
@@ -2716,6 +2791,16 @@ pub enum RoomScopedRoleContextError {
     #[error("role or Admin context has the wrong control action")]
     WrongAction,
     #[error("role, assignment or appointment reference or room binding does not match")]
+    BindingMismatch,
+    #[error(transparent)]
+    Control(#[from] RoomScopedControlDecodeError),
+}
+
+#[derive(Debug, thiserror::Error)]
+pub enum RoomOwnershipTransferContextError {
+    #[error("ownership transfer context has the wrong control action")]
+    WrongAction,
+    #[error("ownership transfer names its own author as the new owner")]
     BindingMismatch,
     #[error(transparent)]
     Control(#[from] RoomScopedControlDecodeError),

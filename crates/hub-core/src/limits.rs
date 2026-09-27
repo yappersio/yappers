@@ -278,6 +278,13 @@ pub const ROOM_ROLE_UNASSIGNED_ACTION_BYTES: usize = 1 + 32;
 pub const ROOM_ADMIN_APPOINTED_ACTION_BYTES: usize = 1 + 32 + 32;
 /// Exact canonical `ADMIN_REMOVED` body: V1 byte + 32-byte appointment = 33.
 pub const ROOM_ADMIN_REMOVED_ACTION_BYTES: usize = 1 + 32;
+/// Exact canonical `OWNERSHIP_TRANSFERRED` body (ADR 0055 plan slice S38): V1
+/// byte + 32-byte new owner + 32-byte membership incarnation = 65.
+pub const ROOM_OWNERSHIP_TRANSFERRED_ACTION_BYTES: usize = 1 + 32 + 32;
+const _: () = assert!(
+    ROOM_OWNERSHIP_TRANSFERRED_ACTION_BYTES <= ROOM_SCOPED_CONTROL_BODY_BYTES,
+    "an ownership transfer must fit the scoped control body budget"
+);
 const _: () = assert!(
     ROOM_CHANNEL_NAME_BYTES < 128,
     "a role name's length prefix must stay one Postcard varint byte"

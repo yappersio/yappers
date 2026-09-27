@@ -37,7 +37,7 @@ use crate::{HubApp, InitialVaultProtector};
 
 use super::{
     ScopedMessageContent, ScopedMessagePageRequest, ScopedRoomSessionRuntime, authoring,
-    session_runtime::ScopedSessionFanout,
+    governance, session_runtime::ScopedSessionFanout,
 };
 
 /// Bound on an introduction's effect, in virtual time: well inside both the
@@ -353,8 +353,7 @@ fn member_grantee(
     room_id: RoomId,
     subject_account_id: AccountId,
 ) -> RoomChannelAccessGrantee {
-    let state = authoring::fetch_state(&account.app, room_id, &[authoring::space_scope(room_id)])
-        .expect("fold the Space");
+    let state = governance::state(&account.app, room_id).expect("read the Space's governance");
     RoomChannelAccessGrantee::Member {
         account_id: subject_account_id,
         membership_operation_id: state

@@ -13,6 +13,7 @@ use hub_core::{
     room_operation::RoomOperationKind,
     room_scope::{RoomScopeGenerationIdBody, RoomScopeIdBody, RoomScopeKind, derive_room_scope_id},
     room_scoped_control::*,
+    room_scoped_governance::{GovernanceHeader, GovernanceRecord},
     room_scoped_operation::*,
     wire::{ContentKeyCiphertext, Ed25519Signature, HpkeEncapsulation, WireVersion},
 };
@@ -55,6 +56,20 @@ fn signed(body: RoomScopedOperationIdBody) -> SignedRoomScopedOperation {
         },
         device_signature: Ed25519Signature::from_bytes([0; 64]),
     }
+}
+
+/// `action` as a GOVERNANCE operation's body (ADR 0055 plan slice S46m): a
+/// governance record whose header is empty, which these checks never read.
+fn governance_body(action: &RoomScopedControlAction) -> Vec<u8> {
+    encode_canonical_body(&GovernanceRecord {
+        header: GovernanceHeader {
+            writes: BoundedVec::new(vec![]).unwrap(),
+            reads: BoundedVec::new(vec![]).unwrap(),
+            authority: BoundedVec::new(vec![]).unwrap(),
+        },
+        action: action.clone(),
+    })
+    .unwrap()
 }
 
 fn epoch_id_body(epoch: u32, generation: u32) -> ChannelKeyEpochIdBody {
@@ -100,7 +115,7 @@ fn epoch_announcement_operation(
         },
         created_at_ms: 2000,
         operation_kind: RoomOperationKind::GOVERNANCE,
-        operation_body: BoundedBytes::new(encode_canonical_body(&control).unwrap()).unwrap(),
+        operation_body: BoundedBytes::new(governance_body(&control)).unwrap(),
     })
 }
 

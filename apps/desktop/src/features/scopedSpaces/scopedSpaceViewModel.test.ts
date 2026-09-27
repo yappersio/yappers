@@ -55,6 +55,7 @@ function minimalMessage(id: string) {
     delivery: null,
     reactions: [],
     pinned: false,
+    blockedAuthor: false,
   };
 }
 

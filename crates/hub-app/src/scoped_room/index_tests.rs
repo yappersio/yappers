@@ -30,15 +30,16 @@ use hub_core::{
 };
 use hub_crypto::{DeviceKeyBundle, VaultPassword};
 use hub_room::ScopedRejectReason;
-use hub_store::{LocalIdentity, RoomScopedAdmissionObject};
+use hub_store::{LocalIdentity, RoomScopedAdmissionObject, RoomScopedIndexTable};
 
 use crate::{HubApp, InitialVaultProtector, UnlockedLocalDevice};
 
 use super::{
     ScopedImportReport,
     admission::ScopedAdmissionRejectReason,
-    authoring,
+    authoring, derived, governance,
     index::{self, ContentStanding},
+    projection::ScopedMessagePageRequest,
 };
 
 const THUMBS_UP: &str = "\u{1f44d}";
@@ -290,8 +291,8 @@ fn send(
 
 /// The membership incarnation `account_id` holds in `holder`'s Space state.
 fn membership(holder: &TestAccount, room_id: RoomId, account_id: AccountId) -> RoomOperationId {
-    authoring::fetch_state(&holder.app, room_id, &[authoring::space_scope(room_id)])
-        .expect("fold the Space scope")
+    governance::state(&holder.app, room_id)
+        .expect("read the Space's governance")
         .membership(account_id)
         .expect("the account is a member")
 }
@@ -400,6 +401,240 @@ fn index_incremental_equals_rebuild() {
     assert_eq!(
         standing(&third, reply.create_operation_id),
         ContentStanding::Effective
+    );
+}
+
+/// Design test 7 (design section 8.3, item 7): two stores fed the same
+/// content and governance in different orders and batch splits -- a member
+/// kicked mid-stream (the owner having held only its first message, so the
+/// kick's channel record keeps that one and denies its second), an edited
+/// message, a deleted one, a reaction, and (store B's own path) the same
+/// member's whole chain held once the kick's Space record lands while its
+/// channel record has not, released once that arrives too -- read equal
+/// pages, badges, search results and marks.
+#[test]
+fn shown_state_converges() {
+    let owner = TestAccount::create("s46e2-converge-owner");
+    let member = TestAccount::create("s46e2-converge-member");
+    let store_a = TestAccount::create("s46e2-converge-a");
+    let store_b = TestAccount::create("s46e2-converge-b");
+    let room_id = owner
+        .app
+        .scoped_rooms()
+        .create_space(owner.device(), "Space", 1_000)
+        .expect("create space")
+        .room_id;
+    register_all(&[&owner, &member, &store_a, &store_b], room_id);
+    join(&owner, &member, room_id, 1_010);
+    join(&owner, &store_a, room_id, 1_040);
+    join(&owner, &store_b, room_id, 1_070);
+    let channel_id = owner
+        .app
+        .scoped_rooms()
+        .create_channel(owner.device(), room_id, "general", 1_100)
+        .expect("create channel");
+    // The member only has the Space scope from its own `join`, which
+    // predates the channel; without the channel's own scope too (the exact
+    // delivery `room_with_member` itself makes) it holds no access and
+    // cannot open its writer lane below.
+    import_governance(&owner, &member, room_id, channel_id);
+
+    // The member's first message the owner holds before kicking (kept by
+    // the kick's cutoff) and a second it never holds until after (denied).
+    let kept_member_message = send(&member, room_id, channel_id, "member says hi", 1_200);
+    import_lanes_of(&member, &owner, room_id, channel_id, member.account_id());
+    send(&member, room_id, channel_id, "gone", 1_210);
+
+    // The owner's own messages: one later edited, one later deleted, the
+    // first also reacted to.
+    let edited = send(&owner, room_id, channel_id, "kept-edit", 1_300);
+    let deleted = send(&owner, room_id, channel_id, "kept-delete", 1_310);
+    owner
+        .app
+        .scoped_rooms()
+        .set_reaction(
+            owner.device(),
+            room_id,
+            channel_id,
+            edited.message_id,
+            THUMBS_UP,
+            true,
+            1_320,
+        )
+        .expect("react");
+    owner
+        .app
+        .scoped_rooms()
+        .edit_text(
+            owner.device(),
+            room_id,
+            channel_id,
+            edited.create_operation_id,
+            "kept-edit, revised",
+            1_330,
+        )
+        .expect("edit");
+    owner
+        .app
+        .scoped_rooms()
+        .delete_message(
+            owner.device(),
+            room_id,
+            channel_id,
+            deleted.create_operation_id,
+            1_340,
+        )
+        .expect("delete");
+
+    // Store B's own order starts here, before the kick even exists: the
+    // channel's pre-kick scope, then content split across several small
+    // imports (so the member's messages land while this store still thinks
+    // the member is a channel member in good standing).
+    import_scope(
+        &owner,
+        &store_b,
+        room_id,
+        authoring::channel_scope(room_id, channel_id),
+    );
+    // Each lane's own `OPENED` is its first stored operation (`send`'s own
+    // `ensure_writer_lane`, authored once, ahead of any content) -- one more
+    // than the content alone, on both lanes.
+    let member_ops = lane_operations_of(&member, room_id, channel_id, member.account_id());
+    assert_eq!(
+        member_ops.len(),
+        3,
+        "the lane's own OPENED plus the member's two messages"
+    );
+    let owner_ops = lane_operations_of(&owner, room_id, channel_id, owner.account_id());
+    assert_eq!(
+        owner_ops.len(),
+        6,
+        "the lane's own OPENED plus two creates, a reaction, an edit, a tombstone"
+    );
+    import(&member, &store_b, room_id, member_ops[..2].to_vec());
+    import(&owner, &store_b, room_id, owner_ops[..3].to_vec());
+    import(&member, &store_b, room_id, member_ops[2..].to_vec());
+    import(&owner, &store_b, room_id, owner_ops[3..].to_vec());
+
+    // The governance change mid-stream: the owner kicks the member. Its
+    // channel record keeps what the owner already held (the first message)
+    // and denies the rest.
+    owner
+        .app
+        .scoped_rooms()
+        .kick_member(owner.device(), room_id, member.account_id(), 2_000)
+        .expect("kick the member");
+
+    // Store A: governance fully caught up first -- the kick's Space and
+    // channel records arrive together -- then each writer lane whole. The
+    // member's chain is never held: its content is denied or kept outright
+    // the first time it is judged.
+    import_governance(&owner, &store_a, room_id, channel_id);
+    import_lanes_of(&member, &store_a, room_id, channel_id, member.account_id());
+    import_lanes_of(&owner, &store_a, room_id, channel_id, owner.account_id());
+
+    // Store B's own order finishes here: the kick's Space record alone --
+    // holding the member's whole chain, since store B's channel scope is
+    // still the pre-kick one, exactly as
+    // `a_hold_writes_no_rows_and_a_snapshot_ignores_what_arrived_during_it`
+    // proves -- and only then its channel record, releasing the hold onto
+    // the same kept/denied split store A saw directly. Design section 8.1's
+    // guarantee is that none of this changes what finally shows.
+    import_scope(&owner, &store_b, room_id, authoring::space_scope(room_id));
+    import_scope(
+        &owner,
+        &store_b,
+        room_id,
+        authoring::channel_scope(room_id, channel_id),
+    );
+
+    for store in [&store_a, &store_b] {
+        assert_index_rebuilds(store, room_id, "a converged store");
+    }
+
+    let page = |store: &TestAccount| {
+        store
+            .app
+            .scoped_rooms()
+            .messages(
+                store.device(),
+                room_id,
+                channel_id,
+                ScopedMessagePageRequest {
+                    before: None,
+                    limit: 50,
+                },
+            )
+            .expect("read the page")
+    };
+    let page_a = page(&store_a);
+    let page_b = page(&store_b);
+    assert_eq!(page_a.messages, page_b.messages);
+    assert_eq!(
+        page_a
+            .messages
+            .iter()
+            .map(|message| message.create_operation_id)
+            .collect::<Vec<_>>(),
+        vec![
+            deleted.create_operation_id,
+            edited.create_operation_id,
+            kept_member_message.create_operation_id,
+        ],
+        "the member's second message never shows; newest first: {:?}",
+        page_a.messages
+    );
+
+    let badge = |store: &TestAccount| -> u32 {
+        store
+            .app
+            .scoped_rooms()
+            .channels(room_id)
+            .expect("list channels")
+            .into_iter()
+            .find(|summary| summary.channel_id == channel_id)
+            .expect("channel listed")
+            .unread_count
+    };
+    assert_eq!(badge(&store_a), badge(&store_b));
+    assert_eq!(badge(&store_a), 3, "every shown message, no marker yet");
+
+    let search = |store: &TestAccount| {
+        store
+            .app
+            .scoped_rooms()
+            .search_messages(store.device(), room_id, channel_id, "kept", None, 10)
+            .expect("search")
+    };
+    let search_a = search(&store_a);
+    let search_b = search(&store_b);
+    assert_eq!(search_a.results, search_b.results);
+    assert_eq!(
+        search_a
+            .results
+            .iter()
+            .map(|message| message.create_operation_id)
+            .collect::<Vec<_>>(),
+        vec![edited.create_operation_id],
+        "the deleted message never matches: {:?}",
+        search_a.results
+    );
+
+    store_a
+        .app
+        .scoped_rooms()
+        .mark_channel_read(room_id, channel_id, deleted.create_operation_id)
+        .expect("store a marks read");
+    store_b
+        .app
+        .scoped_rooms()
+        .mark_channel_read(room_id, channel_id, deleted.create_operation_id)
+        .expect("store b marks read");
+    assert_eq!(badge(&store_a), badge(&store_b));
+    assert_eq!(
+        badge(&store_a),
+        0,
+        "the newest shown message covers every one"
     );
 }
 
@@ -1082,4 +1317,68 @@ fn held_content_stays_off_gossip_until_its_hold_clears() {
         authoring::channel_scope(room_id, kicked.channel_id),
     );
     assert_eq!(forwarded(), vec![true; 3], "without effect once it arrived");
+}
+
+/// PERF1's cost guard: the rows a plain text message's admission hands its
+/// commit, on a chain the device holds already -- the operation, its
+/// object, and the content index's chain position, content, chain state,
+/// message, timeline, message-id and epoch rows. The store adds its heads,
+/// chain tip, revision and admission-log rows, for the design's about 13
+/// writes.
+const PLAIN_MESSAGE_ROWS: usize = 9;
+
+/// PERF1: admitting a plain text message writes at most
+/// [`PLAIN_MESSAGE_ROWS`] rows, none of them a decrypt queue, objectless,
+/// late-unread or governance row, and leaves the decrypt worker nothing to
+/// derive: its transaction writes nothing.
+#[test]
+fn a_plain_message_admission_writes_few_rows_and_queues_nothing() {
+    let owner = TestAccount::create("perf1-cost-owner");
+    let member = TestAccount::create("perf1-cost-member");
+    let (room_id, channel_id) = room_with_member(&owner, &member, &[]);
+    send(&owner, room_id, channel_id, "first", 1_100);
+    import_lanes_of(&owner, &member, room_id, channel_id, owner.account_id());
+    let second = send(&owner, room_id, channel_id, "second", 1_110);
+    let operation = lane_operations_of(&owner, room_id, channel_id, owner.account_id())
+        .into_iter()
+        .find(|operation| operation.unsigned.operation_id == second.create_operation_id)
+        .expect("the second message");
+
+    let knobs = member.app.scoped_room_runtime.index_knobs();
+    let _ = knobs.take_admission_rows();
+    let report = import(&owner, &member, room_id, vec![operation]);
+    assert_eq!(report.admitted, vec![second.create_operation_id]);
+    let rows = knobs
+        .take_admission_rows()
+        .expect("the admission committed");
+    assert_eq!((rows.operations, rows.objects), (1, 1), "{rows:?}");
+    for table in [
+        RoomScopedIndexTable::DecryptQueue,
+        RoomScopedIndexTable::Objectless,
+        RoomScopedIndexTable::LateUnread,
+        RoomScopedIndexTable::Fallout,
+        RoomScopedIndexTable::GovRecords,
+        RoomScopedIndexTable::GovPositions,
+        RoomScopedIndexTable::GovSubjects,
+        RoomScopedIndexTable::GovDependents,
+        RoomScopedIndexTable::GovFrontiers,
+        RoomScopedIndexTable::GovChains,
+    ] {
+        assert!(!rows.index.contains_key(&table), "{table:?}: {rows:?}");
+    }
+    assert!(rows.total() <= PLAIN_MESSAGE_ROWS, "{rows:?}");
+
+    assert!(
+        derived::queue_rows(member.app.store(), room_id)
+            .expect("read the decrypt queue")
+            .is_empty()
+    );
+    let _ = knobs.take_derives();
+    let chunk = member
+        .app
+        .scoped_rooms()
+        .run_decrypt_chunk(member.device(), room_id)
+        .expect("run a worker transaction");
+    assert!(chunk.emptied && chunk.channels.is_empty(), "{chunk:?}");
+    assert_eq!(knobs.take_derives(), (0, 0), "the worker derives nothing");
 }

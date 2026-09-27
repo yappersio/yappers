@@ -43,7 +43,8 @@ use crate::{HubApp, InitialVaultProtector};
 
 use super::{
     EstablishedScopedSession, ScopedInviteTicket, ScopedMessageContent, ScopedMessagePageRequest,
-    authoring, index, join, objects, scoped_session_accept, scoped_session_initiate, sync,
+    authoring, governance, index, join, objects, scoped_session_accept, scoped_session_initiate,
+    sync,
 };
 
 /// Bound, in virtual time, on waiting for what a session brings: well past
@@ -265,8 +266,8 @@ fn object_of(
 
 /// The membership incarnation `account_id` holds in `holder`'s Space state.
 fn membership(holder: &TestAccount, room_id: RoomId, account_id: AccountId) -> RoomOperationId {
-    authoring::fetch_state(&holder.app, room_id, &[authoring::space_scope(room_id)])
-        .expect("fold the Space scope")
+    governance::state(&holder.app, room_id)
+        .expect("read the Space's governance")
         .membership(account_id)
         .expect("the account is a member")
 }
@@ -278,15 +279,7 @@ fn lane_scope(
     channel_id: RoomChannelId,
     author: AccountId,
 ) -> RoomScopeIdBody {
-    let state = authoring::fetch_state(
-        &observer.app,
-        room_id,
-        &[
-            authoring::space_scope(room_id),
-            authoring::channel_scope(room_id, channel_id),
-        ],
-    )
-    .expect("fold space and channel state");
+    let state = governance::state(&observer.app, room_id).expect("read the Space's governance");
     let lane = state
         .channel_lane_basis(channel_id, author)
         .expect("the author holds access to the channel");
@@ -470,13 +463,15 @@ fn lane_tip(account: &TestAccount, lane: RoomScopeId) -> Option<(u64, RoomOperat
         .max()
 }
 
-/// ADR 0055 plan slice S46g (design section 6.1, the review's M4): a
-/// `WantOps` for a lane's operation is answered per chain, from the peer's
-/// position on the chain up -- the head it showed of the lane -- at most 64
-/// operations, oldest first, and the lane's heads follow while more
-/// remains; nothing below the peer's position is sent.
+/// ADR 0055 plan slice S46g (design section 6.1, the review's M4, the
+/// S46efg live-delivery regression): a live `WantOps` for a lane's
+/// operation is answered with what it asked for alone, however far behind
+/// the peer's last shown position on the chain lies -- gossip brought it the
+/// rest. Asked next for a position below one sent, a chase, the answer goes
+/// on from the peer's shown position, at most 64 operations, oldest first,
+/// and the lane's heads follow while more remains.
 #[tokio::test]
-async fn lane_want_ops_are_answered_per_chain_from_the_peers_position() {
+async fn lane_want_ops_answer_what_was_asked_and_a_chase_from_the_peers_position() {
     const MESSAGES: u64 = 200;
     let owner = TestAccount::create("s46g-chain-owner").await;
     let member = TestAccount::create("s46g-chain-member").await;
@@ -499,21 +494,22 @@ async fn lane_want_ops_are_answered_per_chain_from_the_peers_position() {
         authoring::fetch_scope_operations(owner.app.store(), lane).expect("read the owner's lane");
     chain.sort_by_key(|operation| operation.unsigned.id_body.author_seq);
     let shown = chain[40].unsigned.operation_id;
-    let tip = chain.last().expect("the lane's tip").unsigned.operation_id;
+    let tip = chain[200].unsigned.operation_id;
+    let below_tip = chain[199].unsigned.operation_id;
 
     let (queue, mut frames) = sync::WriterQueue::new_for_test();
-    sync::serve_want_ops_for_test(
+    sync::serve_want_rounds_for_test(
         &owner.app,
         room_id,
         member.account_id(),
         &queue,
         &[(lane, vec![shown])],
-        &[tip],
+        &[vec![tip], vec![below_tip]],
     )
     .await
-    .expect("answer the want");
+    .expect("answer the wants");
     let mut sent = Vec::new();
-    let mut heads_follow = false;
+    let mut heads_after = Vec::new();
     while let Ok(queued) = frames.try_recv() {
         match queued.frame.kind {
             RoomScopedFrameKind::OpsPush { ops, .. } => {
@@ -523,16 +519,22 @@ async fn lane_want_ops_are_answered_per_chain_from_the_peers_position() {
                         .map(|operation| operation.unsigned.id_body.author_seq),
                 );
             }
-            RoomScopedFrameKind::Heads { scope, .. } => heads_follow |= scope == lane,
+            RoomScopedFrameKind::Heads { scope, .. } if scope == lane => {
+                heads_after.push(sent.len());
+            }
             other => panic!("unexpected frame {other:?}"),
         }
     }
-    let expected: Vec<u64> = (42..42 + 64).collect();
+    let mut expected = vec![201];
+    expected.extend(42..42 + 64);
     assert_eq!(
         sent, expected,
-        "the answer goes on from the peer's position"
+        "what was asked, then the chase from the peer's position"
     );
-    assert!(heads_follow, "the lane's heads follow an unfinished answer");
+    assert!(
+        !heads_after.is_empty() && heads_after.iter().all(|after| *after == expected.len()),
+        "the lane's heads follow the unfinished chase alone: {heads_after:?}"
+    );
 }
 
 /// ADR 0055 plan slice S46g (design section 6.1, budgets): the Space topic
@@ -854,7 +856,7 @@ async fn governance_transfer_of(members: usize, label: &str) {
         .collect();
     let transferred = until(
         || {
-            authoring::fetch_state(&newcomer.app, room_id, &[authoring::space_scope(room_id)])
+            governance::state(&newcomer.app, room_id)
                 .is_ok_and(|state| everyone.iter().all(|account| state.is_member(*account)))
         },
         &sessions,
@@ -944,12 +946,7 @@ async fn founding_self_grant_once() {
         .operation_id;
 
     let founder_reads = |account: &TestAccount| {
-        authoring::fetch_state(
-            &account.app,
-            room_id,
-            &[authoring::space_scope(room_id), founded_scope],
-        )
-        .is_ok_and(|state| {
+        governance::state(&account.app, room_id).is_ok_and(|state| {
             state
                 .channel_access(founder.account_id(), founded)
                 .is_some()
@@ -1854,4 +1851,85 @@ async fn a_synced_devices_first_pull_bounds_its_badge() {
 
     let _ = sibling_session.stop().await;
     let _ = owner_session.stop().await;
+}
+
+/// ADR 0055 plan slice S46m regression: the owner's revocation of a
+/// founding self-grant names the founder's seal of the channel's first
+/// epoch as a causal parent, while that seal rests on the self-grant the
+/// revocation takes. A member admitting both in one batch reaches a fixed
+/// point -- the revocation keeps what its own causal past holds, so the
+/// seal stands and the revocation stands on it -- rather than their
+/// verdicts flipping each other's.
+#[tokio::test(start_paused = true)]
+async fn a_revoked_founding_self_grant_and_its_seal_settle_in_one_batch() {
+    let owner = TestAccount::create("s46m-settle-owner").await;
+    let founder = TestAccount::create("s46m-settle-founder").await;
+    let observer = TestAccount::create("s46m-settle-observer").await;
+    let (room_id, _general) = join_space_with_members(&owner, &[&founder, &observer], 1_000);
+    let rooms = owner.app.scoped_rooms();
+    let role = rooms
+        .define_role(
+            &owner.device,
+            room_id,
+            "managers",
+            RoomPermissions::MANAGE_CHANNELS,
+            3_000,
+        )
+        .expect("define a role");
+    rooms
+        .assign_role(&owner.device, room_id, role, founder.account_id(), 3_010)
+        .expect("assign the role");
+    import_scope(&owner, &founder, room_id, authoring::space_scope(room_id));
+    import_scope(&owner, &observer, room_id, authoring::space_scope(room_id));
+    let observer_grantee = RoomChannelAccessGrantee::Member {
+        account_id: observer.account_id(),
+        membership_operation_id: membership(&owner, room_id, observer.account_id()),
+    };
+    let founded = founder
+        .app
+        .scoped_rooms()
+        .create_channel_with_access(
+            &founder.device,
+            room_id,
+            "founded",
+            &[(observer_grantee, RoomChannelAccessMode::READ_WRITE)],
+            3_100,
+        )
+        .expect("the founder founds a private channel");
+    let founded_scope = authoring::channel_scope(room_id, founded);
+    import_scope(&founder, &owner, room_id, founded_scope);
+    let self_grant = authoring::fetch_scope_operations(founder.app.store(), founded_scope)
+        .expect("read the channel")
+        .into_iter()
+        .find(|operation| {
+            let body = &operation.unsigned.id_body;
+            body.author_account_id == founder.account_id() && body.author_seq == 2
+        })
+        .expect("the founding self-grant")
+        .unsigned
+        .operation_id;
+    rooms
+        .revoke_channel_access(&owner.device, room_id, founded, self_grant, 3_200)
+        .expect("the owner revokes the founding grant");
+
+    // The founder's creation, grants, epoch and seal, and the owner's
+    // revocation naming the seal as a parent, all in one batch.
+    import_scope(&owner, &observer, room_id, founded_scope);
+    let state = governance::state(&observer.app, room_id).expect("the observer's governance");
+    assert!(
+        state
+            .channel_access(founder.account_id(), founded)
+            .is_none(),
+        "the revocation took the founder's only access"
+    );
+    assert!(
+        state.channel_key_epoch(founded).is_some(),
+        "the founder's epoch, sealed before the revocation, stands"
+    );
+    assert!(
+        state
+            .channel_access(observer.account_id(), founded)
+            .is_some(),
+        "the observer's own grant stands"
+    );
 }

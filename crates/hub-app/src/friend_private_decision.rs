@@ -176,6 +176,9 @@ impl<'app> FriendPrivateDecisionAuthoring<'app> {
                     ) {
                         return Err(FriendPrivateDecisionError::OperationRejected);
                     }
+                    // Plan slice S40: the contact's state changed, and a
+                    // block ends every Space session with its devices.
+                    self.app.notify_account_state_changed(account_id);
                     return Ok(FriendPrivateDecisionOutcome {
                         peer_account: context.peer_account,
                         operation_id: operation.unsigned.operation_id,

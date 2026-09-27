@@ -59,7 +59,7 @@ use super::{
     ScopedMessageAttachmentReference, ScopedMessageContent, ScopedMessageDelivery,
     ScopedMessagePageRequest, ScopedMessageSent, ScopedMessageView, ScopedOutgoingAttachment,
     admission::ScopedNewlyAdmitted, attachment_permit::ScopedAttachmentPermitOutcome, authoring,
-    delivery, scoped_session_accept, scoped_session_initiate, sync,
+    delivery, governance, scoped_session_accept, scoped_session_initiate, sync,
 };
 
 const TEST_TIMEOUT: Duration = Duration::from_secs(5);
@@ -445,15 +445,7 @@ fn channel_lane(
     channel_id: RoomChannelId,
     subject_account_id: AccountId,
 ) -> RoomOperationId {
-    let state = authoring::fetch_state(
-        &account.app,
-        room_id,
-        &[
-            authoring::space_scope(room_id),
-            authoring::channel_scope(room_id, channel_id),
-        ],
-    )
-    .expect("fold space and channel state");
+    let state = governance::state(&account.app, room_id).expect("read the Space's governance");
     state
         .channel_lane_basis(channel_id, subject_account_id)
         .expect("account holds access to the channel")
@@ -1832,14 +1824,7 @@ async fn simultaneous_bursts_converge_under_flow_control_pressure() {
     let caught_up_on_own_access = tokio::time::timeout(
         Duration::from_secs(30),
         wait_for(|| {
-            let Ok(state) = authoring::fetch_state(
-                &member.app,
-                room_id,
-                &[
-                    authoring::space_scope(room_id),
-                    authoring::channel_scope(room_id, channel_id),
-                ],
-            ) else {
+            let Ok(state) = governance::state(&member.app, room_id) else {
                 return false;
             };
             state
@@ -2569,90 +2554,6 @@ async fn attachment_permit_refuses_after_message_deleted() {
     drop(send);
     drop(recv);
     let _ = owner_handle.stop().await;
-}
-
-/// ADR 0055 plan slice S46f: a permit reads its origin's content row and
-/// this device's attachment references, never a fold of any channel's
-/// content, so a channel whose content passes the reducer's operation
-/// ceiling still grants one: only each channel's governance folds.
-#[tokio::test(start_paused = true)]
-async fn attachment_permit_folds_no_channel_content() {
-    let owner = TestAccount::create("s42c-permit-owner").await;
-    let member = TestAccount::create("s42c-permit-member").await;
-    let (room_id, channel_id) = setup_pending_channel(&owner, &member, 1_000);
-    let blobs_dir = tempfile::tempdir().unwrap();
-    let blobs = FilesystemBlobStore::load(blobs_dir.path()).await.unwrap();
-    let staging_dir = tempfile::tempdir().unwrap();
-    let sent = send_attachment_message(
-        &owner,
-        &blobs,
-        staging_dir.path(),
-        room_id,
-        channel_id,
-        "a file",
-        b"hello attachment",
-        1_100,
-    )
-    .await;
-    let origin_operation_id =
-        attachment_reference(&owner, room_id, channel_id, sent.operation_id).origin_operation_id;
-    let rooms = owner.app.scoped_rooms();
-    let busy = rooms
-        .create_channel(owner.device(), room_id, "busy", 1_200)
-        .expect("create a second channel");
-    rooms
-        .ensure_writer_lane(owner.device(), room_id, busy, 1_210)
-        .expect("open the owner's lane there");
-    for index in 0..8_u64 {
-        rooms
-            .send_text(owner.device(), room_id, busy, "busy", 1_220 + 10 * index)
-            .expect("send in the second channel");
-    }
-
-    let store = owner.app.store();
-    let unbounded = super::reduced_state_cache::ReducedStateCache::default();
-    let fold_size = |scopes: &[RoomScopeIdBody]| {
-        super::reduced_state_cache::reduce_scopes(&unbounded, store, room_id, scopes)
-            .expect("fold the scopes")
-            .operation_count()
-    };
-    let known = store
-        .room_scoped_known_scopes(room_id)
-        .expect("known scopes");
-    let space = authoring::space_scope(room_id);
-    let ceiling = [channel_id, busy]
-        .into_iter()
-        .map(|channel| fold_size(&[space, authoring::channel_scope(room_id, channel)]))
-        .max()
-        .expect("two channels");
-    let content = authoring::channel_content_scopes(&known, room_id, channel_id);
-    assert!(
-        fold_size(content.as_slice()) > ceiling,
-        "the origin's channel's content passes it"
-    );
-    owner
-        .app
-        .scoped_room_runtime
-        .reduced_states()
-        .lower_operation_ceiling(ceiling);
-    let outcome = rooms
-        .resolve_scoped_attachment_permit(
-            room_id,
-            member.account_id(),
-            origin_operation_id,
-            Some(owner.device()),
-        )
-        .expect("resolve the permit");
-    assert!(
-        matches!(
-            outcome,
-            ScopedAttachmentPermitOutcome::Granted {
-                channel_id: Some(granted),
-                ..
-            } if granted == channel_id
-        ),
-        "{outcome:?}"
-    );
 }
 
 // ---------------------------------------------------------------------------
