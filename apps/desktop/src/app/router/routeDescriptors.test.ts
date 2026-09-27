@@ -26,6 +26,7 @@ describe("settings sections", () => {
       "voice",
       "mailbox",
       "contribution",
+      "network",
       "devices",
       "about",
     ]);

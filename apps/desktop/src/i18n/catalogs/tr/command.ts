@@ -40,6 +40,7 @@ export const commandMessages: MessageCatalog["command"] = {
     voice: ["Ses", "Cihazlar, bas-konuş ve seviyeler", "mikrofon", "ses"],
     mailbox: ["Posta kutusu", "Sen yokken mesajların beklediği yer", "çevrimdışı"],
     contribution: ["İçerik katkısı", "Yerel katkı ilkesi", "depolama"],
+    network: ["Aktarma sunucuları", "Bağlantılarını taşıyan aktarma sunucuları", "ağ", "aktarma"],
     devices: ["Cihazlar", "Bu hesabın cihazları", "yönetici"],
     about: ["Hakkında", "Sürümler ve yerel tanılama", "şema", "tanılama"],
   },

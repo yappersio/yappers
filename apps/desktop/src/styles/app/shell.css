@@ -1120,6 +1120,11 @@
   stroke-dasharray: 2 4;
 }
 
+/* A link that reports no path (a device): a plain neutral line, claiming nothing. */
+[data-scope="link-map"][data-part="edge"][data-path="unknown"] {
+  stroke: var(--hub-link-unknown);
+}
+
 [data-scope="link-map"][data-part="node"] circle {
   fill: var(--hub-surface-raised);
   stroke: var(--hub-line-strong);

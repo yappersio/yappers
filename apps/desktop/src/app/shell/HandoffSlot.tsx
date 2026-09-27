@@ -1,13 +1,11 @@
 // The handoff slot (design-system 5.3.7): the end of onboarding into Home.
-// `ShellGate` mounts the slot; P10 registers its `HandoffHost` here and
-// never edits the gate. Until then the slot renders today's
-// `OnboardingHandoff`. The test hooks stay: the skip switch and the
-// `hub:onboarding-handoff` and `hub:visual-lifecycle` events belong to the
-// handoff component.
+// `ShellGate` mounts the slot; P10's `OnboardingRoute` registers its
+// `HandoffHost` here at module scope, and the gate imports that route, so
+// the registration is always in place before the slot first renders. The
+// test hooks (the skip switch, the `hub:onboarding-handoff` and
+// `hub:visual-lifecycle` events) belong to the handoff component.
 
 import { useSyncExternalStore, type ComponentType } from "react";
-
-import { OnboardingHandoff } from "../../features/onboarding/visual/OnboardingHandoff";
 
 export interface HandoffProps {
   /** Called once the product shell is on screen and the handoff has let go. */
@@ -39,6 +37,5 @@ export function HandoffSlot({ onComplete }: HandoffProps) {
     () => registered,
     () => registered,
   );
-  const Component = Handoff ?? OnboardingHandoff;
-  return <Component onComplete={onComplete} />;
+  return Handoff === null ? null : <Handoff onComplete={onComplete} />;
 }

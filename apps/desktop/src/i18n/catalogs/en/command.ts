@@ -39,6 +39,7 @@ export const commandMessages = {
     voice: ["Voice", "Devices, push to talk and levels", "microphone", "audio"] as const,
     mailbox: ["Mailbox", "Where messages wait while you are away", "offline"] as const,
     contribution: ["Content contribution", "Local contribution policy", "storage"] as const,
+    network: ["Relays", "The relays that carry your connections", "network", "relay"] as const,
     devices: ["Devices", "This account's devices", "admin"] as const,
     about: ["About", "Versions and local diagnostics", "schema", "diagnostics"] as const,
   },

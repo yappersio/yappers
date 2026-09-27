@@ -107,7 +107,7 @@ export function DevicesRoute() {
     return null;
   }
   const projection = projectReadyDevices(state.snapshot.account);
-  return projection === null ? null : <DevicesSurface projection={projection} />;
+  return <DevicesSurface projection={projection} />;
 }
 
 export function ScopedSpacesProductRoute() {

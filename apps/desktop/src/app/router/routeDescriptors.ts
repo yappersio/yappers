@@ -29,6 +29,7 @@ export const productSettingsSections = [
   "voice",
   "mailbox",
   "contribution",
+  "network",
   "devices",
   "about",
 ] as const;

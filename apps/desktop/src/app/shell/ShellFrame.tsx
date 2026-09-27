@@ -57,6 +57,7 @@ import { WorldBackdrop } from "./decor-defaults/WorldBackdrop";
 import { captureHostState, moveHost, restoreHostState, type HostState } from "./hostMove";
 import { NavColumn, type NavColumnParts } from "./NavColumn";
 import { cycleRegion, trackRegionFocus } from "./regionFocus";
+import { RelayStatusToast } from "./RelayStatusToast";
 import {
   ContextColumnContext,
   DEFAULT_OPT_INS,
@@ -828,6 +829,7 @@ export function ShellFrame({ accountId, profile, backend, spaces, listStatus }: 
             </div>
             <ShortcutsDialog />
             <CommandSurface />
+            <RelayStatusToast />
           </RegionHostsContext.Provider>
         </ShellDrawerContext.Provider>
       </ContextColumnContext.Provider>

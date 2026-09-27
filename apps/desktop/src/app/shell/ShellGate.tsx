@@ -11,7 +11,7 @@ import { RouterProvider } from "react-router/dom";
 import type { AppSnapshot } from "../../bridge/backend";
 import { FinalizationStatus } from "../../features/onboarding/FinalizationStatus";
 import { OnboardingRoute } from "../../features/onboarding/OnboardingRoute";
-import { shouldSkipOnboardingHandoff } from "../../features/onboarding/visual/OnboardingHandoff";
+import { shouldSkipOnboardingHandoff } from "../../features/onboarding/visual/HandoffHost";
 import {
   IdentityGlass,
   OnboardingStage,
