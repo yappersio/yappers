@@ -178,6 +178,7 @@ export function buildSpaceState(spec, localKey) {
       topic: channel.topic ?? null,
       grants: grantsForAccess(fixtureAccess(key, channel.access), nextGrantId),
       unreadCount: channel.unread ?? 0,
+      olderUnloaded: false,
       messages: (spec.messages[channel.key] ?? []).map((entry, index) =>
         messageRecord(key, channel.key, localKey, index, entry),
       ),

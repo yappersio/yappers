@@ -649,12 +649,38 @@ describe("preview scoped backend channel and Space settings", () => {
   });
 });
 
+describe("a mockup's #chat, drawn mid-conversation", () => {
+  it("offers older history that never arrives, so no channel start block shows", async () => {
+    installScenario("mockup-sky");
+    const space = previewIds.space("sky-tokyo");
+    const general = previewIds.channel("sky-tokyo", "general");
+    const newest = await scopedChannelMessages(space, general, null, 50);
+    expect(newest.messages.length).toBeGreaterThan(0);
+    expect(newest.nextCursor).not.toBeNull();
+    const older = scopedChannelMessages(space, general, newest.nextCursor, 50);
+    const settled = await Promise.race([
+      older.then(() => "arrived"),
+      new Promise<string>((resolve) => setTimeout(() => resolve("pending"), 50)),
+    ]);
+    expect(settled).toBe("pending");
+  });
+
+  it("keeps every other channel's history ending at its true start", async () => {
+    installScenario("mockup-sky");
+    const space = previewIds.space("sky-tokyo");
+    const photos = previewIds.channel("sky-tokyo", "photos");
+    expect((await scopedChannelMessages(space, photos, null, 50)).nextCursor).toBeNull();
+  });
+});
+
 describe("preview scoped backend reactions and pins", () => {
   it("mirrors the mockups' own reaction data on the message itself", async () => {
     installScenario("mockup-relay");
     const relaySpace = previewIds.space("relay-tky");
     const relayGeneral = previewIds.channel("relay-tky", "general");
-    const jonas = (await allMessages(relaySpace, relayGeneral)).find(
+    // The mockup's #chat is drawn mid-conversation: its first page is all there is to read.
+    const page = await scopedChannelMessages(relaySpace, relayGeneral, null, 50);
+    const jonas = page.messages.find(
       (message) => message.authorAccountId === previewIds.account("relay-jonas"),
     );
     if (jonas === undefined) throw new Error("no message from relay-jonas");

@@ -327,6 +327,12 @@ export function buildPreviewWorld(scenario, options = {}) {
       voice.pushToTalk = mockup.localPushToTalk ?? false;
       voice.inputDeviceId = mockup.localInputDeviceId ?? null;
     }
+    // Every concept draws its #chat mid-conversation: the channel's older
+    // history exists but is not loaded, so no channel start block shows
+    // (the block belongs at the true top of a history only).
+    const chatChannelId = channelId(mockup.activeSpaceKey, mockup.chatChannelKey);
+    const chatChannel = activeSpace?.channels.find((channel) => channel.channelId === chatChannelId);
+    if (chatChannel !== undefined) chatChannel.olderUnloaded = true;
   }
   const defaultRoutes = {
     "voice-connected": spacesRoute("tokyo", "general"),

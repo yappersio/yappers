@@ -56,7 +56,7 @@ export function createScopedBackend(world, host) {
       }
       const failure = world.failures[command];
       if (failure !== undefined) throw { code: failure };
-      return structuredClone(commands[command](args ?? {}));
+      return structuredClone(await commands[command](args ?? {}));
     },
     tick() {
       voice.tick();

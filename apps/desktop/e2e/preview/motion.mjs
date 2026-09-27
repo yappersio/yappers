@@ -766,14 +766,19 @@ const TRANSITIONS = {
   // transition above: there is no in-preview way to sign back out and re-arm
   // it, so a warmup or sample call after the first is a deliberate no-op
   // (checked by the pairing button's absence) rather than a crash. The first
-  // call is the one real sample this transition gets per run.
+  // call is the one real sample this transition gets per run. Every
+  // onboarding start opens on "Pick your experience", whose Continue leads
+  // to the entry card with "Pair this device".
   handoff: {
     world: "onboarding",
     async setup(page, scale) {
       await settleIdleBakes(page, scale);
     },
     async run(page) {
+      const continueButton = page.getByRole("button", { name: "Continue", exact: true });
+      if ((await continueButton.count()) > 0) await continueButton.click();
       const pairButton = page.getByRole("button", { name: "Pair this device" });
+      await pairButton.waitFor({ timeout: 5_000 }).catch(() => undefined);
       if ((await pairButton.count()) === 0) return;
       await pairButton.click();
       await page

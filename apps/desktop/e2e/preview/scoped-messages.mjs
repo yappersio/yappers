@@ -165,12 +165,16 @@ export function messageHandlers(context) {
       if (args.before !== null && args.before !== undefined) {
         const offset = parseHexCursor(args.before);
         if (offset === null || offset > channel.messages.length) refuse("scoped_invalid_input");
+        // A channel drawn mid-conversation (`olderUnloaded`, the mockup worlds'
+        // #chat) has older history that exists but never arrives: its oldest
+        // page still offers a cursor, and the page behind it stays loading.
+        if (offset === 0 && channel.olderUnloaded) return new Promise(() => {});
         end = offset;
       }
       const start = Math.max(0, end - limit);
       return {
         messages: channel.messages.slice(start, end).reverse(),
-        nextCursor: start > 0 ? hexCursor(start) : null,
+        nextCursor: start > 0 || channel.olderUnloaded ? hexCursor(start) : null,
       };
     },
     scoped_send_message(args) {
