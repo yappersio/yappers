@@ -1,538 +1,372 @@
-.friends-main {
-  width: min(100%, var(--hub-layout-canvas-max));
-  position: relative;
-  margin-inline: auto;
-}
+/*
+ * People and profile (design-system 10.11): the nav column's collections
+ * and invite block (`people-nav`), the stage's search and collection rows
+ * (`people-stage`, `person-section`, `person-row`), the context column's
+ * selected person (`people-context`, `person-card`), and the invite QR
+ * dialog (`people-qr`). Imported into hub.features by styles/imports/p7.css;
+ * the experiences' dialects (if any) live in styles/skins/people-home.css.
+ * The dialog and confirm anatomy is styled globally (styles/components/
+ * overlays.css); this file never repeats it.
+ */
 
-.friends-header {
-  display: flex;
-  align-items: center;
-  justify-content: flex-end;
-  gap: var(--hub-space-2);
-  min-height: var(--hub-control-default);
-  padding-bottom: var(--hub-space-2);
-}
+/* ------------------------------------------------------------------------------------------ */
+/* Nav column: collections and the invite block                                                */
 
-.friends-header p {
-  margin: 0;
-  color: var(--hub-text-muted);
-  font-size: var(--hub-type-control-size);
-}
-
-.friend-code {
-  min-width: 0;
-  display: flex;
-  align-items: center;
-}
-
-.friend-code-publish,
-.friend-code-actions button {
-  min-height: var(--hub-control-compact);
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  gap: var(--hub-space-2);
-  border: 0;
-  border-radius: var(--hub-radius-control);
-  color: var(--hub-text-subtle-4);
-  background: transparent;
-  cursor: pointer;
-}
-
-.friend-code-publish {
-  padding: 0 var(--hub-space-3);
-}
-
-.friend-code-actions {
-  display: flex;
-  align-items: center;
-  justify-content: flex-end;
-  gap: var(--hub-space-1);
-}
-
-.friend-code-actions button {
-  width: var(--hub-control-compact);
-}
-
-.friend-code-actions span {
-  color: var(--hub-accent-primary);
-  font-size: var(--hub-type-caption-size);
-}
-
-.friend-code-actions span:empty {
-  display: none;
-}
-
-.friend-code-publish:hover:not(:disabled),
-.friend-code-actions button:hover:not(:disabled) {
-  color: var(--hub-text-bright);
-  background: var(--hub-surface-interactive-strong);
-}
-
-.friend-code-publish:disabled,
-.friend-code-actions button:disabled {
-  opacity: 0.45;
-  cursor: default;
-}
-
-.friend-code-qr {
-  width: min(100%, calc(var(--hub-space-20) * 4));
-  padding: var(--hub-space-5);
-  border: 1px solid var(--hub-border-material);
-  border-radius: var(--hub-radius-panel);
-  color: var(--hub-text-primary);
-  background: var(--hub-surface-content);
-  box-shadow: var(--hub-depth-floating);
-  animation: people-surface-open
-    var(--hub-motion-utility)
-    var(--hub-ease-settle);
-  transform-origin: 82% 0;
-}
-
-.friend-code-qr[data-people-origin="route-fallback"] {
-  transform-origin: center;
-}
-
-.friend-code-qr-canvas {
+[data-scope="people-nav"][data-part="root"] {
   display: grid;
-  place-items: center;
-  overflow: hidden;
-  border-radius: var(--hub-radius-control);
-}
-
-.friend-code-qr p {
-  margin: var(--hub-space-4) 0 0;
-  color: var(--hub-text-muted);
-  font-size: var(--hub-type-caption-size);
-}
-
-.friend-request-outcome {
-  display: grid;
-  grid-template-columns: auto minmax(0, 1fr);
-  align-items: start;
-  gap: var(--hub-space-3);
-  margin-top: var(--hub-space-4);
-  padding: var(--hub-space-3) var(--hub-space-4);
-  border-block: 1px solid var(--hub-border-quiet);
-  color: var(--hub-text-secondary);
-}
-
-.friend-request-outcome.direct_verified {
-  border-color: var(--hub-accent-primary);
-  color: var(--hub-accent-primary);
-}
-
-.friend-request-outcome.mailbox_submitted,
-.friend-request-outcome.deferred,
-.friend-request-outcome.pending {
-  border-color: var(--hub-state-pending);
-}
-
-.friend-request-outcome.degraded {
-  border-color: var(--hub-state-warning);
-  color: var(--hub-state-warning);
-}
-
-.friend-request-outcome strong,
-.friend-request-outcome p {
-  margin: 0;
-}
-
-.friend-request-outcome p,
-.friend-request-outcome ul {
-  margin-top: var(--hub-space-1);
-  font-size: var(--hub-type-caption-size);
-}
-
-.friend-request-outcome ul {
-  padding-left: var(--hub-space-5);
-}
-
-.people-search {
-  display: flex;
-  align-items: center;
-  gap: var(--hub-space-3);
-  min-height: var(--hub-control-default);
-  margin-top: var(--hub-space-4);
-  padding: 0 0 var(--hub-space-1);
-  border-bottom: 1px solid var(--hub-border-interactive);
-  color: var(--hub-text-muted);
-}
-
-.people-search > svg {
-  flex: 0 0 auto;
-}
-
-.people-search input {
-  width: 100%;
-  min-height: var(--hub-control-default);
-  padding: 0;
-  border: 0;
-  border-radius: 0;
-  color: var(--hub-text-primary);
-  background: transparent;
-}
-
-.people-collections {
-  position: relative;
-  margin-top: var(--hub-space-4);
-}
-
-.people-tabs {
-  display: flex;
-  align-items: center;
-  gap: var(--hub-space-1);
-  overflow-x: auto;
-  border-bottom: 1px solid var(--hub-border-quiet);
-}
-
-.people-tabs button {
-  flex: 0 0 auto;
-  min-height: var(--hub-control-default);
-  display: inline-flex;
-  align-items: center;
-  gap: var(--hub-space-2);
-  padding: 0 var(--hub-space-3);
-  border: 0;
-  border-bottom: 2px solid transparent;
-  color: var(--hub-text-muted);
-  background: transparent;
-  font: inherit;
-  white-space: nowrap;
-  cursor: pointer;
-}
-
-.people-tabs button[aria-selected="true"] {
-  border-bottom-color: var(--hub-border-focus);
-  color: var(--hub-text-primary);
-}
-
-.people-tabs small {
-  color: var(--hub-text-quiet);
-}
-
-.people-tab-panel {
-  min-height: calc(var(--hub-space-20) * 2);
-}
-
-.people-tab-panel .contact-section-heading {
-  display: none;
-}
-
-.people-search-groups {
-  display: grid;
+  align-content: start;
   gap: var(--hub-space-4);
-  margin-top: var(--hub-space-4);
+  padding: var(--hub-space-2) var(--hub-space-2) var(--hub-space-4);
 }
 
-.people-search-actions {
-  display: grid;
-  gap: var(--hub-space-2);
-  padding-top: var(--hub-space-2);
-  border-top: 1px solid var(--hub-border-quiet);
-}
-
-.people-search-actions h2 {
-  margin: 0;
-  color: var(--hub-text-subtle-6);
-  font-size: var(--hub-type-control-size);
-}
-
-.people-search-actions button {
-  width: max-content;
-  max-width: 100%;
-  min-height: var(--hub-control-compact);
-  display: inline-flex;
-  align-items: center;
-  gap: var(--hub-space-2);
-  padding-inline: var(--hub-space-3);
-  border: 1px solid var(--hub-border-interactive);
-  border-radius: var(--hub-radius-control);
-  color: var(--hub-text-primary);
-  background: var(--hub-surface-interactive);
-  white-space: nowrap;
-}
-
-.people-search-empty {
-  margin: 0;
-  padding-block: var(--hub-space-6);
-  color: var(--hub-text-muted);
-  text-align: center;
-}
-
-.contact-section {
-  position: relative;
-  padding-top: var(--hub-space-2);
-}
-
-.contact-section-heading {
+[data-scope="people-nav"][data-part="header"] {
   display: flex;
   align-items: center;
+  justify-content: space-between;
   gap: var(--hub-space-2);
-  margin: 0 0 var(--hub-space-2);
-  color: var(--hub-text-subtle-6);
-  font-size: var(--hub-type-control-size);
-  font-weight: 650;
+  min-height: var(--hub-control-sm);
+  padding-inline: var(--hub-space-2);
 }
 
-.contact-section summary.contact-section-heading {
-  width: max-content;
-  cursor: pointer;
+[data-scope="people-nav"][data-part="section-title"] {
+  margin: 0;
+  color: var(--hub-text-tertiary);
 }
 
-.contact-section-heading span:last-child {
-  color: var(--hub-text-quiet);
+[data-scope="people-nav"][data-part="note"] {
+  margin: 0;
+  padding: 0 var(--hub-space-2) var(--hub-space-1);
+  color: var(--hub-text-tertiary);
 }
 
-.contact-section details[open] > summary {
-  color: var(--hub-text-primary);
-}
-
-.contact-list {
+[data-scope="people-nav"][data-part="collections"] {
   display: grid;
-  gap: 0;
+  gap: var(--hub-space-0-5);
   margin: 0;
   padding: 0;
   list-style: none;
 }
 
-.contact-row {
-  min-width: 0;
+[data-scope="people-nav"][data-part="item"] {
   position: relative;
-  display: grid;
-  grid-template-columns: var(--hub-control-default) minmax(0, 1fr) auto;
-  align-items: center;
-  gap: var(--hub-space-3);
-  min-height: var(--hub-space-20);
-  padding: var(--hub-space-2) var(--hub-space-3);
-  border-bottom: 1px solid var(--hub-border-quiet);
-  isolation: isolate;
-}
-
-.connection-row-highlight {
-  position: absolute;
-  z-index: var(--hub-layer-local-behind);
-  inset: var(--hub-space-1) 0;
-  border: 1px solid var(--hub-border-interactive);
-  border-radius: var(--hub-radius-row);
-  background: var(--hub-surface-interactive-hover);
-}
-
-.contact-row > :not(.connection-row-highlight) {
-  position: relative;
-  z-index: var(--hub-layer-local-raised);
-}
-
-.contact-copy {
   min-width: 0;
 }
 
-.contact-name {
+[data-scope="people-nav"] [data-scope="nav-item"][data-part="root"] {
+  width: 100%;
+  border: none;
+  background: none;
+  font: inherit;
+  text-align: start;
+  cursor: pointer;
+}
+
+[data-scope="people-nav"][data-part="invite"] {
   display: flex;
-  align-items: baseline;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--hub-space-2);
+  padding: var(--hub-space-2);
+  border-radius: var(--hub-radius-panel);
+  background: var(--hub-surface-raised);
+}
+
+/* ------------------------------------------------------------------------------------------ */
+/* Stage: the collection title, search, and the collection's or search's rows                  */
+
+[data-scope="people-stage"][data-part="header"] {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--hub-space-3);
+  min-width: 0;
+}
+
+[data-scope="people-stage"][data-part="title"] {
+  margin: 0;
+  color: var(--hub-text-primary);
+}
+
+[data-scope="people-stage"][data-part="search"] {
+  min-width: min(100%, 22rem);
+}
+
+[data-scope="people-stage"][data-part="body"] {
+  display: grid;
+  gap: var(--hub-space-4);
+  width: min(100%, var(--hub-layout-canvas-max));
+  margin-inline: auto;
+  padding: var(--hub-space-4) var(--hub-space-6) var(--hub-space-8);
+}
+
+[data-scope="people-stage"][data-part="error"] {
+  margin: 0;
+  color: var(--hub-danger-ink);
+}
+
+[data-scope="people-stage"][data-part="search-groups"] {
+  display: grid;
+  gap: var(--hub-space-5);
+}
+
+[data-scope="people-stage"][data-part="search-actions"] {
+  display: grid;
   gap: var(--hub-space-2);
 }
 
-.contact-name code {
-  color: var(--hub-text-muted);
-  font-size: var(--hub-type-caption-size);
+[data-scope="people-stage"][data-part="search-actions"] button {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--hub-space-2);
+  border: var(--hub-line-width) solid var(--hub-line-default);
+  border-radius: var(--hub-radius-control);
+  background: var(--hub-surface-raised);
+  padding: var(--hub-space-2) var(--hub-space-3);
+  color: var(--hub-text-primary);
+  cursor: pointer;
 }
 
-.contact-about,
-.contact-profile-status {
-  color: var(--hub-text-muted);
+[data-scope="people-stage"][data-part="search-empty"] {
+  margin: 0;
+  color: var(--hub-text-tertiary);
 }
 
-.contact-list .contact-about {
+/* ------------------------------------------------------------------------------------------ */
+/* A collection (design-system 10.11): the section title, then its rows                        */
+
+[data-scope="person-section"][data-part="root"] {
+  display: grid;
+  gap: var(--hub-space-2);
   min-width: 0;
-  max-width: 100%;
+}
+
+[data-scope="person-section"][data-part="title"] {
+  display: flex;
+  align-items: center;
+  gap: var(--hub-space-2);
+  margin: 0;
+  color: var(--hub-text-tertiary);
+}
+
+[data-scope="person-section"][data-part="count"] {
+  color: var(--hub-text-tertiary);
+}
+
+[data-scope="person-section"][data-part="list"] {
+  display: grid;
+  gap: var(--hub-space-0-5);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  isolation: isolate;
+}
+
+/* ------------------------------------------------------------------------------------------ */
+/* A row (design-system 10.11): avatar, name and about, then the actions                       */
+
+[data-scope="person-row"][data-part="root"] {
+  position: relative;
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  align-items: center;
+  gap: var(--hub-space-3);
+  min-height: var(--hub-layout-person-h);
+  padding-inline: var(--hub-space-2);
+  border-radius: var(--hub-radius-control);
+  color: var(--hub-text-primary);
+  cursor: pointer;
+}
+
+[data-scope="person-row"][data-part="root"]:is(:hover, :focus-visible) {
+  outline: none;
+}
+
+/* Above LIST_ANIMATE_MAX the rows window over the stage's scrolling area at the look's row height. */
+[data-scope="person-section"][data-part="list"][data-windowed] {
   display: block;
-  overflow-wrap: anywhere;
-  white-space: normal;
+  position: relative;
 }
 
-.contact-profile-status {
-  font-style: italic;
+[data-scope="person-section"][data-part="list"][data-windowed] > [data-scope="person-row"][data-part="root"] {
+  box-sizing: border-box;
+  min-height: 0;
 }
 
-.contact-actions {
+/* The selected person: the one the context column pins. */
+[data-scope="person-row"][data-part="root"][aria-current="true"] {
+  background: var(--hub-surface-selected);
+  box-shadow: var(--hub-surface-selected-edge);
+}
+
+[data-scope="person-row"][data-part="highlight"] {
+  position: absolute;
+  inset: 0;
+  z-index: -1;
+  border-radius: var(--hub-radius-control);
+  background: var(--hub-surface-hover);
+}
+
+[data-scope="person-row"][data-part="copy"] {
+  display: grid;
+  min-width: 0;
+}
+
+[data-scope="person-row"][data-part="name"] {
+  display: flex;
+  align-items: baseline;
+  gap: var(--hub-space-1-5);
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+[data-scope="person-row"][data-part="name"] code {
+  color: var(--hub-text-tertiary);
+}
+
+[data-scope="person-row"][data-part="about"] {
+  display: block;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--hub-text-tertiary);
+}
+
+[data-scope="person-row"][data-part="actions"] {
   display: flex;
   align-items: center;
   gap: var(--hub-space-1);
 }
 
-.contact-action {
-  width: var(--hub-control-compact);
-  height: var(--hub-control-compact);
-  display: inline-grid;
+[data-scope="person-row"][data-part="action"] {
+  display: grid;
   place-items: center;
-  border: 0;
-  border-radius: var(--hub-radius-technical);
-  color: var(--hub-text-subtle-8);
-  background: transparent;
+  inline-size: var(--hub-control-sm);
+  block-size: var(--hub-control-sm);
+  border: none;
+  border-radius: var(--hub-radius-control);
+  background: none;
+  color: var(--hub-text-secondary);
   cursor: pointer;
 }
 
-.contact-action:hover:not(:disabled) {
-  color: var(--hub-text-bright);
-  background: var(--hub-surface-interactive-strong);
+[data-scope="person-row"][data-part="action"]:is(:hover, :focus-visible) {
+  background: var(--hub-surface-hover);
+  color: var(--hub-text-primary);
 }
 
-.contact-action.danger:hover:not(:disabled) {
-  color: var(--hub-state-danger-text);
-  background: var(--hub-surface-danger-muted);
-}
-
-.contact-action:disabled {
-  opacity: 0.4;
+[data-scope="person-row"][data-part="action"]:disabled {
+  opacity: 0.5;
   cursor: default;
 }
 
-.friends-error {
-  margin: 14px 0 0;
-  color: var(--hub-state-danger-text);
-  font-size: 13px;
-}
+/* ------------------------------------------------------------------------------------------ */
+/* Context column: the ContextCard slot, then the selected person's card                       */
 
-.dialog-backdrop {
-  position: fixed;
-  z-index: var(--hub-layer-modal);
-  inset: 0;
+[data-scope="people-context"][data-part="root"] {
   display: grid;
-  place-items: center;
-  padding: 20px;
-  background: var(--hub-surface-scrim);
+  align-content: start;
+  gap: var(--hub-space-5);
+  min-width: 0;
+  padding: var(--hub-space-4) var(--hub-space-4) var(--hub-space-6);
 }
 
-.friend-dialog {
-  width: min(100%, 420px);
-  padding: 20px;
-  border: 1px solid var(--hub-border-interactive);
-  border-radius: var(--hub-radius-technical);
-  background: var(--hub-surface-content);
-  box-shadow: var(--hub-depth-floating);
-  animation: people-surface-open
-    var(--hub-motion-utility)
-    var(--hub-ease-settle);
-  transform-origin: 18% 0;
-}
-
-.friend-dialog[data-people-origin="command-shortcut"],
-.friend-dialog[data-people-origin="route-fallback"] {
-  transform-origin: center;
-}
-
-.dialog-title-row {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 16px;
-  margin-bottom: 18px;
-}
-
-.dialog-title-row h2 {
+[data-scope="people-context"][data-part="empty"] {
   margin: 0;
-  font-size: 18px;
+  color: var(--hub-text-tertiary);
 }
 
-.dialog-title-row > div {
+/* ------------------------------------------------------------------------------------------ */
+/* PersonCard (design-system 10.11): avatar, name, status, about, account id, actions           */
+
+[data-scope="person-card"][data-part="root"] {
+  display: grid;
+  align-content: start;
+  gap: var(--hub-space-5);
   min-width: 0;
 }
 
-.dialog-title-row > div span {
-  display: block;
-  margin-top: 4px;
-  color: var(--hub-text-muted);
-  font-size: 12px;
-}
-
-.friend-dialog form {
+[data-scope="person-card"][data-part="identity"] {
   display: grid;
-  gap: 16px;
+  justify-items: start;
+  gap: var(--hub-space-1);
+  min-width: 0;
 }
 
-.friend-dialog .field {
-  width: 100%;
+[data-scope="person-card"][data-part="identity"] [data-scope="avatar"] {
+  margin-block-end: var(--hub-space-2);
 }
 
-.friend-dialog .primary-button,
-.friend-dialog .hub-button-primary {
-  justify-self: end;
-}
-
-.packet-dialog textarea {
-  width: 100%;
-  min-height: 132px;
-  resize: vertical;
-  padding: 11px 12px;
-  border: 1px solid var(--hub-border-interactive);
-  border-radius: var(--hub-radius-technical);
+[data-scope="person-card"][data-part="name"] {
+  max-inline-size: 100%;
+  margin: 0;
+  overflow-wrap: anywhere;
   color: var(--hub-text-primary);
-  background: var(--hub-surface-canvas);
-  line-height: 1.45;
 }
 
-.profile-dialog textarea {
-  width: 100%;
-  min-height: 96px;
-  resize: vertical;
-  padding: 11px 12px;
-  border: 1px solid var(--hub-border-interactive);
-  border-radius: var(--hub-radius-technical);
-  color: var(--hub-text-primary);
-  background: var(--hub-surface-canvas);
-  line-height: 1.45;
+[data-scope="person-card"][data-part="status"] {
+  margin: 0;
+  color: var(--hub-text-secondary);
+  overflow-wrap: anywhere;
 }
 
-.pairing-dialog textarea {
-  min-height: 112px;
-  resize: vertical;
+[data-scope="person-card"][data-part="fields"] {
+  display: grid;
+  gap: var(--hub-space-4);
+  margin: 0;
 }
 
-.button-spinner {
-  animation: spin var(--hub-motion-spinner) linear infinite;
+[data-scope="person-card"][data-part="field"] {
+  display: grid;
+  gap: var(--hub-space-1-5);
+  min-width: 0;
 }
 
-.contact-avatar {
-  width: var(--hub-control-default);
-  height: var(--hub-control-default);
+[data-scope="person-card"][data-part="field"] dt {
+  color: var(--hub-text-tertiary);
 }
 
-.connection-mark[data-connection-kind="person"] {
-  border-radius: var(--hub-radius-capsule);
+[data-scope="person-card"][data-part="field"] dd {
+  margin: 0;
+  color: var(--hub-text-body);
+  overflow-wrap: anywhere;
 }
 
-.connection-mark[data-connection-kind="space"] {
-  border-radius: var(--hub-radius-stage);
-  clip-path: polygon(8% 0, 92% 0, 100% 74%, 72% 100%, 0 92%, 0 16%);
+[data-scope="person-card"][data-part="field"] dd[data-empty] {
+  color: var(--hub-text-tertiary);
 }
 
-.contact-list strong {
-  font-size: var(--hub-type-body-size);
+[data-scope="person-card"][data-part="actions"] {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--hub-space-2);
 }
 
-@keyframes people-surface-open {
-  from {
-    opacity: 0;
-    transform: scale(0.94);
-  }
+/* ------------------------------------------------------------------------------------------ */
+/* Invite QR (design-system 10.11): the code, then the invite in a CopyField                   */
 
-  to {
-    opacity: 1;
-    transform: scale(1);
-  }
+[data-scope="people-qr"][data-part="root"] {
+  display: grid;
+  justify-items: center;
+  gap: var(--hub-space-4);
+  text-align: center;
 }
 
-@media (prefers-reduced-motion: reduce) {
-  .friend-dialog,
-  .friend-code-qr {
-    animation: none;
-  }
+[data-scope="people-qr"][data-part="detail"] {
+  margin: 0;
+  color: var(--hub-text-tertiary);
 }
 
+/* Forced colours drop the highlight's and the selection's backgrounds: system outlines carry both. */
 @media (forced-colors: active) {
-  .connection-row-highlight {
-    border-color: Highlight;
-    background: Canvas;
+  [data-scope="person-row"][data-part="root"][aria-current="true"] {
+    outline: var(--hub-line-width) solid CanvasText;
+  }
+
+  [data-scope="person-row"][data-part="root"]:focus-visible {
+    outline: var(--hub-focus-width) solid Highlight;
   }
 }

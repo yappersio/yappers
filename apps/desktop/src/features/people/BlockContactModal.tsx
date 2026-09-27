@@ -9,13 +9,20 @@ import {
 } from "../../bridge/backend";
 import { useI18n } from "../../i18n/I18nProvider";
 import { shortId } from "../../shared/format/shortId";
-import { DestructiveConfirmationModal } from "../../shared/ui/utility/DestructiveConfirmationModal";
+import { HubDialog } from "../../shared/ui/overlay/HubDialog";
+import { HubButton } from "../../shared/ui/primitive/HubButton";
 import { beginModalAsyncOperation } from "../../shared/utility/modalAsyncOperation";
 import {
   peopleSessionStore,
   type RelationshipMutationClaim,
 } from "./peopleSessionStore";
 
+/**
+ * Block confirmation (design-system 7.5, 10.11): a danger alert dialog
+ * naming the person, direct on `HubDialog` (not the deprecated
+ * `DestructiveConfirmationModal`) since this modal already carries its own
+ * async claim and stale-target tracking through `peopleSessionStore`.
+ */
 export function BlockContactModal({
   sessionId,
   accountId,
@@ -34,6 +41,7 @@ export function BlockContactModal({
   onClose(): void;
 }) {
   const { messages } = useI18n();
+  const text = messages.people;
   const [busy, setBusy] = useState(false);
   const [errorCode, setErrorCode] = useState<string | null>(null);
   const activeClaim = useRef<RelationshipMutationClaim | null>(null);
@@ -75,12 +83,9 @@ export function BlockContactModal({
     setBusy(true);
     setErrorCode(null);
     activeClaim.current?.abandon();
-    const claim = peopleSessionStore.getState().claimRelationship(
-      starting.accountId,
-      starting.peerAccountId,
-      "block",
-      contact.state,
-    );
+    const claim = peopleSessionStore
+      .getState()
+      .claimRelationship(starting.accountId, starting.peerAccountId, "block", contact.state);
     activeClaim.current = claim;
     try {
       const snapshot = await blockContact(starting.peerAccountId);
@@ -134,30 +139,61 @@ export function BlockContactModal({
   }
 
   return (
-    <DestructiveConfirmationModal
+    <HubDialog
+      open
+      onClose={onClose}
+      role="alertdialog"
+      size="sm"
       titleId="block-contact-title"
-      title={messages.people.blockContactTitle}
-      subtitle={displayName}
+      title={text.blockContactTitle}
+      description={text.blockContactDetail(displayName)}
       closeLabel={messages.common.close}
-      detail={messages.people.blockContactDetail(displayName)}
-      boundary={messages.people.blockContactBoundary}
-      confirmLabel={messages.people.block}
-      icon={<Ban aria-hidden="true" size={25} />}
-      confirmIcon={<Ban aria-hidden="true" size={17} />}
+      dismissLocked={busy}
+      busy={busy}
+      contentProps={{ "data-tone": "danger" }}
       feedback={
         errorCode === null ? null : (
-          <p className="conversation-control-error" role="alert">
-            {messages.people.relationshipError(errorCode)}
+          <p data-scope="dialog" data-part="feedback-notice" role="alert">
+            {text.relationshipError(errorCode)}
           </p>
         )
       }
-      busy={busy}
-      onClose={onClose}
-      onConfirm={() => void confirm()}
-    />
+      footer={
+        <>
+          <div data-scope="dialog" data-part="footer-secondary">
+            <HubButton
+              type="button"
+              variant="secondary"
+              disabled={busy}
+              data-least-destructive=""
+              onClick={onClose}
+            >
+              {messages.common.cancel}
+            </HubButton>
+          </div>
+          <HubButton type="button" variant="danger" busy={busy} onClick={() => void confirm()}>
+            <Ban aria-hidden="true" size={17} />
+            {text.block}
+          </HubButton>
+        </>
+      }
+    >
+      <div data-scope="confirm" data-part="details">
+        <span data-scope="confirm" data-part="icon" aria-hidden="true">
+          <Ban aria-hidden="true" size={25} />
+        </span>
+        <p data-scope="confirm" data-part="subject">
+          {displayName}
+        </p>
+        <p data-scope="confirm" data-part="boundary">
+          {text.blockContactBoundary}
+        </p>
+      </div>
+    </HubDialog>
   );
 }
 
+/** The person as the latest canonical snapshot has them (a stale-target guard). */
 function blockSnapshotMatchesTarget(
   snapshot: AppSnapshot | null,
   target: {

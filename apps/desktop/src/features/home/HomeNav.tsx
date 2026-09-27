@@ -1,0 +1,316 @@
+import { useMemo, type MouseEvent } from "react";
+import { Link } from "react-router";
+
+import {
+  productLocationState,
+  productRoutePaths,
+} from "../../app/router/routeDescriptors";
+import { NavSlot } from "../../app/shell/RegionSlots";
+import { useSpaceTravel, usePeerTravel } from "../../app/shell/spaceTravel";
+import { spaceUnread } from "../../app/shell/switcherModel";
+import { usePortalPrepare } from "../../app/shell/usePortalPrepare";
+import type { ContactSnapshot } from "../../bridge/backend";
+import {
+  scopedChannelsKey,
+  SCOPED_SPACE_LIST_KEY,
+} from "../../features/scopedSpaces/scopedSpaceQueryRuntime";
+import { useScopedSpaceQuery } from "../../features/scopedSpaces/scopedSpaceQueryStore";
+import { useI18n } from "../../i18n/I18nProvider";
+import type { MessageCatalog } from "../../i18n/types";
+import { shortId } from "../../shared/format/shortId";
+import type { PlaceRef } from "../../state/appearance/spaceArtStore";
+import { userTextLang } from "../../shared/theme/userTextLang";
+import { placeOfSpace } from "../../app/shell/spaceTravel";
+import { usePlaceArt } from "../../shared/ui/art/usePlaceArt";
+import { HubAvatar } from "../../shared/ui/primitive/HubAvatar";
+import { HubBadge } from "../../shared/ui/primitive/HubBadge";
+import { useUiLayoutStore } from "../../state/layout/uiLayoutStore";
+import type { UiLayoutDocument } from "../../state/layout/schema";
+
+/** Each Home nav list shows its first rows, then "Show all" (design-system 10.10). */
+const MAX_HOME_LIST_ROWS = 8;
+
+/** The contacts pinned to the switcher (design-system 9.5), by account id. */
+function pinnedContactIds(document: UiLayoutDocument | null): ReadonlySet<string> {
+  if (document === null) return new Set();
+  return new Set(
+    document.dock.pinned.flatMap((ref) => (ref.kind === "contact" ? [ref.accountId] : [])),
+  );
+}
+
+/**
+ * Home's nav column (design-system 9.6, 10.10): "Spaces" (every Space, place
+ * thumbnail, name, unread when known; a row prepares its portal on intent and
+ * travels with it) and "People" (accepted friends, pinned first; a row opens
+ * the conversation with the peer portal). Each list shows its first 8 rows
+ * with "Show all".
+ */
+export function HomeNav({
+  accountId,
+  contacts,
+}: {
+  accountId: string;
+  contacts: readonly ContactSnapshot[];
+}) {
+  const { messages } = useI18n();
+  return (
+    <NavSlot label={messages.home.title}>
+      <div data-scope="home-nav" data-part="root">
+        <HomeSpacesSection accountId={accountId} />
+        <HomePeopleSection accountId={accountId} contacts={contacts} />
+      </div>
+    </NavSlot>
+  );
+}
+
+function HomeSpacesSection({ accountId }: { accountId: string }) {
+  const { messages, localeTag } = useI18n();
+  const text = messages.home;
+  const entry = useScopedSpaceQuery(accountId, SCOPED_SPACE_LIST_KEY);
+  const spaces = entry?.kind === "spaceList" ? entry.spaces : [];
+  const syncing = entry?.kind === "spaceList" ? entry.syncing : [];
+  const ordered = useMemo(() => {
+    const collator = new Intl.Collator(localeTag, { sensitivity: "base" });
+    return [...spaces].sort((left, right) => collator.compare(left.name, right.name));
+  }, [spaces, localeTag]);
+  const visible = ordered.slice(0, MAX_HOME_LIST_ROWS);
+  const empty = visible.length === 0 && syncing.length === 0;
+
+  return (
+    <section
+      data-scope="home-nav"
+      data-part="section"
+      data-section="spaces"
+      aria-labelledby="home-nav-spaces"
+    >
+      <div data-scope="home-nav" data-part="section-header">
+        <h2
+          id="home-nav-spaces"
+          data-scope="home-nav"
+          data-part="section-title"
+          data-type="section-label"
+        >
+          {text.spacesSectionTitle}
+        </h2>
+      </div>
+      {empty ? (
+        <p data-scope="home-nav" data-part="note" data-type="caption">
+          {text.noSpacesYet}
+        </p>
+      ) : (
+        <ul data-scope="home-nav" data-part="list" aria-labelledby="home-nav-spaces">
+          {visible.map((space) => (
+            <HomeSpaceRow key={space.spaceId} accountId={accountId} spaceId={space.spaceId} name={space.name} />
+          ))}
+          {syncing.map((item) => (
+            <HomeSyncingSpaceRow key={item.spaceId} text={text} state={item.state} />
+          ))}
+        </ul>
+      )}
+      {!empty && (
+        <Link
+          to={productRoutePaths.spaces}
+          state={productLocationState(accountId)}
+          data-scope="home-nav"
+          data-part="show-all"
+        >
+          {text.showAllSpaces}
+        </Link>
+      )}
+    </section>
+  );
+}
+
+function HomeSpaceRow({
+  accountId,
+  spaceId,
+  name,
+}: {
+  accountId: string;
+  spaceId: string;
+  name: string;
+}) {
+  const { messages } = useI18n();
+  const spaceTravel = useSpaceTravel();
+  const prepare = usePortalPrepare(spaceId);
+  const channelsEntry = useScopedSpaceQuery(accountId, scopedChannelsKey(spaceId));
+  const unread = spaceUnread(channelsEntry?.kind === "channels" ? channelsEntry.channels : null);
+  const place = placeOfSpace(spaceId);
+
+  function onClick(event: MouseEvent<HTMLAnchorElement>) {
+    if (event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) {
+      return;
+    }
+    event.preventDefault();
+    spaceTravel({
+      spaceId,
+      origin: event.currentTarget.getBoundingClientRect(),
+      keyboard: event.detail === 0,
+    });
+  }
+
+  return (
+    <li data-scope="home-nav" data-part="item" data-row="space">
+      <Link
+        to={`${productRoutePaths.spaces}/${encodeURIComponent(spaceId)}`}
+        state={productLocationState(accountId)}
+        data-scope="nav-item"
+        data-part="root"
+        data-row="space"
+        onClick={onClick}
+        {...prepare}
+      >
+        <span data-scope="nav-item" data-part="icon" aria-hidden="true">
+          <HomeSpaceThumb place={place} />
+        </span>
+        <span data-scope="nav-item" data-part="label" data-type="nav-item">
+          <span data-scope="home-nav" data-part="name" lang={userTextLang(name)}>
+            {name}
+          </span>
+        </span>
+        {unread !== null && unread > 0 && (
+          <span data-scope="nav-item" data-part="end">
+            <HubBadge kind="count" tone="accent" size="sm" value={unread} />
+            <span className="hub-visually-hidden">{messages.home.spaceUnreadCount(unread)}</span>
+          </span>
+        )}
+      </Link>
+    </li>
+  );
+}
+
+function HomeSpaceThumb({ place }: { place: PlaceRef }) {
+  const art = usePlaceArt({ place, kind: "thumb", size: 24 });
+  return (
+    <span data-scope="home-nav" data-part="space-thumb">
+      {art.status === "url" && <img src={art.url} alt="" />}
+    </span>
+  );
+}
+
+function HomeSyncingSpaceRow({
+  text,
+  state,
+}: {
+  text: MessageCatalog["home"];
+  state: "connecting" | "noPeerReachable";
+}) {
+  return (
+    <li data-scope="home-nav" data-part="item" data-row="space" data-state="syncing">
+      <span data-scope="nav-item" data-part="root" data-row="space" aria-disabled="true">
+        <span data-scope="nav-item" data-part="icon" aria-hidden="true">
+          <span data-scope="home-nav" data-part="space-thumb" data-state="syncing" />
+        </span>
+        <span data-scope="nav-item" data-part="label" data-type="nav-item">
+          <span data-scope="home-nav" data-part="name">
+            {text.syncingSpaceName}
+          </span>
+          <span data-scope="home-nav" data-part="status" data-type="caption">
+            {state === "connecting" ? text.syncingSpaceConnecting : text.syncingSpaceNoPeer}
+          </span>
+        </span>
+      </span>
+    </li>
+  );
+}
+
+function HomePeopleSection({
+  accountId,
+  contacts,
+}: {
+  accountId: string;
+  contacts: readonly ContactSnapshot[];
+}) {
+  const { localeTag, messages } = useI18n();
+  const text = messages.home;
+  const document = useUiLayoutStore((state) => state.document);
+  const peerTravel = usePeerTravel();
+  const entries = useMemo(() => {
+    const collator = new Intl.Collator(localeTag, { sensitivity: "base" });
+    const pinned = pinnedContactIds(document);
+    return contacts
+      .filter((contact) => contact.state === "accepted")
+      .map((contact) => ({
+        contact,
+        name: contact.profile?.displayName ?? shortId(contact.accountId),
+        pinned: pinned.has(contact.accountId),
+      }))
+      .sort((left, right) => {
+        if (left.pinned !== right.pinned) return left.pinned ? -1 : 1;
+        return collator.compare(left.name, right.name);
+      });
+  }, [contacts, document, localeTag]);
+  const visible = entries.slice(0, MAX_HOME_LIST_ROWS);
+
+  function openPerson(event: MouseEvent<HTMLAnchorElement>, peerAccountId: string) {
+    if (event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) {
+      return;
+    }
+    event.preventDefault();
+    peerTravel({
+      peerAccountId,
+      origin: event.currentTarget.getBoundingClientRect(),
+      keyboard: event.detail === 0,
+    });
+  }
+
+  return (
+    <section
+      data-scope="home-nav"
+      data-part="section"
+      data-section="people"
+      aria-labelledby="home-nav-people"
+    >
+      <div data-scope="home-nav" data-part="section-header">
+        <h2
+          id="home-nav-people"
+          data-scope="home-nav"
+          data-part="section-title"
+          data-type="section-label"
+        >
+          {text.peopleSectionTitle}
+        </h2>
+      </div>
+      {visible.length === 0 ? (
+        <p data-scope="home-nav" data-part="note" data-type="caption">
+          {text.noPeopleYet}
+        </p>
+      ) : (
+        <ul data-scope="home-nav" data-part="list" aria-labelledby="home-nav-people">
+          {visible.map((entry) => (
+            <li key={entry.contact.accountId} data-scope="home-nav" data-part="item" data-row="person">
+              <Link
+                to={`${productRoutePaths.messages}/classic/${encodeURIComponent(entry.contact.accountId)}`}
+                state={productLocationState(accountId)}
+                data-scope="nav-item"
+                data-part="root"
+                data-row="person"
+                data-pinned={entry.pinned ? "" : undefined}
+                onClick={(event) => openPerson(event, entry.contact.accountId)}
+              >
+                <span data-scope="nav-item" data-part="icon" aria-hidden="true">
+                  <HubAvatar seed={entry.contact.accountId} name={entry.name} size="lg" standalone={false} />
+                </span>
+                <span data-scope="nav-item" data-part="label" data-type="nav-item">
+                  <span data-scope="home-nav" data-part="name" lang={userTextLang(entry.name)}>
+                    {entry.name}
+                  </span>
+                </span>
+              </Link>
+            </li>
+          ))}
+        </ul>
+      )}
+      {visible.length > 0 && (
+        <Link
+          to={productRoutePaths.people}
+          state={productLocationState(accountId)}
+          data-scope="home-nav"
+          data-part="show-all"
+        >
+          {text.showAllPeople}
+        </Link>
+      )}
+    </section>
+  );
+}

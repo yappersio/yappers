@@ -1,6 +1,4 @@
-import { BusyIcon, CloseIcon } from "../../shared/ui/icons/HubIcons";
-import { QRCodeCanvas } from "qrcode.react";
-import { useEffect, useRef, useState, type FormEvent } from "react";
+import { useEffect, useRef, useState } from "react";
 
 import {
   commandErrorCode,
@@ -8,7 +6,11 @@ import {
   type AppSnapshot,
 } from "../../bridge/backend";
 import { useI18n } from "../../i18n/I18nProvider";
-import { useModalKeyboard } from "../../shared/hooks/useModalKeyboard";
+import { HubDialog } from "../../shared/ui/overlay/HubDialog";
+import { HubFormDialog, type FormSubmitResult } from "../../shared/ui/overlay/HubFormDialog";
+import { HubCopyField } from "../../shared/ui/primitive/HubCopyField";
+import { HubField } from "../../shared/ui/primitive/HubField";
+import { HubQrFrame } from "../../shared/ui/primitive/HubQrFrame";
 import { beginModalAsyncOperation } from "../../shared/utility/modalAsyncOperation";
 import { peopleSessionStore, usePeopleSessionStore } from "./peopleSessionStore";
 
@@ -43,9 +45,7 @@ export function FriendRequestModal({
   useEffect(
     () => () => {
       if (activeGeneration.current !== null) {
-        peopleSessionStore
-          .getState()
-          .abandon(accountId, activeGeneration.current);
+        peopleSessionStore.getState().abandon(accountId, activeGeneration.current);
       }
     },
     [accountId],
@@ -84,9 +84,7 @@ export function FriendRequestModal({
 
   function close() {
     if (activeGeneration.current !== null) {
-      peopleSessionStore
-        .getState()
-        .abandon(accountId, activeGeneration.current);
+      peopleSessionStore.getState().abandon(accountId, activeGeneration.current);
       activeGeneration.current = null;
     }
     onClose();
@@ -104,6 +102,10 @@ export function FriendRequestModal({
   );
 }
 
+/**
+ * Invite QR (design-system 10.11): `HubQrFrame` at 320 px, the invite text
+ * below it in a `HubCopyField`.
+ */
 export function FriendInviteQrDialog({
   friendInvite,
   onClose,
@@ -114,57 +116,38 @@ export function FriendInviteQrDialog({
   origin?: string;
 }) {
   const { messages } = useI18n();
-  const dialog = useRef<HTMLElement>(null);
-  useModalKeyboard(dialog, onClose, false);
+  const text = messages.people;
   return (
-    <div
-      className="dialog-backdrop"
-      role="presentation"
-      onMouseDown={(event) => {
-        if (event.target === event.currentTarget) onClose();
-      }}
+    <HubDialog
+      open
+      onClose={onClose}
+      size="sm"
+      title={text.friendInviteQr}
+      closeLabel={messages.common.close}
+      contentProps={{ "data-people-origin": origin }}
     >
-      <section
-        ref={dialog}
-        className="friend-code-qr"
-        data-people-origin={origin}
-        role="dialog"
-        aria-modal="true"
-        aria-labelledby="friend-code-qr-title"
-        tabIndex={-1}
-      >
-        <div className="dialog-title-row">
-          <h2 id="friend-code-qr-title">{messages.people.friendInviteQr}</h2>
-          <button
-            className="icon-button compact-icon-button"
-            type="button"
-            onClick={onClose}
-            aria-label={messages.common.close}
-            data-hub-initial-focus
-          >
-            <CloseIcon aria-hidden="true" size={18} />
-          </button>
-        </div>
-        <div
-          className="friend-code-qr-canvas"
-          role="img"
-          aria-label={messages.people.friendInviteQr}
-        >
-          <QRCodeCanvas
-            value={friendInvite}
-            size={320}
-            level="L"
-            marginSize={4}
-            bgColor="#ffffff"
-            fgColor="#111312"
-          />
-        </div>
-        <p>{messages.people.friendInviteQrDetail}</p>
-      </section>
-    </div>
+      <div data-scope="people-qr" data-part="root">
+        <HubQrFrame value={friendInvite} label={text.friendInviteQr} size={320} />
+        <HubCopyField
+          value={friendInvite}
+          label={text.friendInvite}
+          copyLabel={messages.ui.copyField.copy}
+          copiedLabel={messages.ui.copyField.copied}
+          failedLabel={messages.ui.copyField.failed}
+          format="middle"
+        />
+        <p data-scope="people-qr" data-part="detail" data-type="caption">
+          {text.friendInviteQrDetail}
+        </p>
+      </div>
+    </HubDialog>
   );
 }
 
+/**
+ * Add friend (design-system 10.11): a `HubFormDialog` md with the invite
+ * field, an error in the message line, and Send request (busy).
+ */
 export function AddFriendDialog({
   busy,
   errorCode,
@@ -178,98 +161,41 @@ export function AddFriendDialog({
   origin?: string;
 }) {
   const { messages } = useI18n();
+  const text = messages.people;
   const [code, setCode] = useState(initialCode);
-  const dialog = useRef<HTMLElement>(null);
-  useModalKeyboard(dialog, onClose, busy);
 
-  function submit(event: FormEvent) {
-    event.preventDefault();
+  async function submit(): Promise<FormSubmitResult> {
     const submittedCode = code.trim();
-    if (submittedCode === "" || busy) return;
+    if (submittedCode === "") return undefined;
     setCode("");
-    void onSubmit(submittedCode);
+    await onSubmit(submittedCode);
+    return undefined;
   }
 
   return (
-    <div
-      className="dialog-backdrop"
-      role="presentation"
-      onMouseDown={(event) => {
-        if (event.target === event.currentTarget && !busy) onClose();
-      }}
+    <HubFormDialog
+      open
+      onClose={onClose}
+      title={text.addFriend}
+      size="md"
+      dirty={code.trim() !== ""}
+      busy={busy}
+      submitLabel={text.sendRequest}
+      submitDisabled={code.trim() === ""}
+      feedback={errorCode !== null ? <p data-scope="dialog" data-part="feedback-notice" role="alert">{text.error(errorCode)}</p> : null}
+      contentProps={{ "data-people-origin": origin }}
+      onSubmit={submit}
     >
-      <section
-        ref={dialog}
-        className="friend-dialog"
-        data-people-origin={origin}
-        role="dialog"
-        aria-modal="true"
-        aria-labelledby="add-title"
-        tabIndex={-1}
-      >
-        <DialogHeader
-          id="add-title"
-          title={messages.people.addFriend}
-          busy={busy}
-          onClose={onClose}
+      <HubField label={text.friendInvite}>
+        <input
+          data-hub-initial-focus
+          value={code}
+          onChange={(event) => setCode(event.target.value)}
+          autoComplete="off"
+          spellCheck={false}
+          maxLength={2_749}
         />
-        <form onSubmit={submit}>
-          <label className="field">
-            <span>{messages.people.friendInvite}</span>
-            <input
-              data-hub-initial-focus
-              value={code}
-              onChange={(event) => setCode(event.target.value)}
-              autoComplete="off"
-              spellCheck={false}
-              maxLength={2_749}
-            />
-          </label>
-          {errorCode !== null && (
-            <p className="form-error">{messages.people.error(errorCode)}</p>
-          )}
-          <button className="primary-button" type="submit" disabled={busy || code.trim() === ""}>
-            {busy && (
-              <BusyIcon className="button-spinner" aria-hidden="true" size={17} />
-            )}
-            {messages.people.sendRequest}
-          </button>
-        </form>
-      </section>
-    </div>
-  );
-}
-
-function DialogHeader({
-  id,
-  title,
-  subtitle,
-  busy,
-  onClose,
-}: {
-  id: string;
-  title: string;
-  subtitle?: string;
-  busy: boolean;
-  onClose(): void;
-}) {
-  const { messages } = useI18n();
-  return (
-    <div className="dialog-title-row">
-      <div>
-        <h2 id={id}>{title}</h2>
-        {subtitle !== undefined && <span>{subtitle}</span>}
-      </div>
-      <button
-        className="icon-button compact-icon-button"
-        type="button"
-        onClick={onClose}
-        aria-label={messages.common.close}
-        title={messages.common.close}
-        disabled={busy}
-      >
-        <CloseIcon aria-hidden="true" size={18} />
-      </button>
-    </div>
+      </HubField>
+    </HubFormDialog>
   );
 }

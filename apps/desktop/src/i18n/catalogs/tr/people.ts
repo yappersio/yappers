@@ -5,13 +5,10 @@ import { platformVaultErrorMessage } from "./feedback";
 
 export const peopleMessages: MessageCatalog["people"] = {
   title: "Kişiler",
-  openSpaces: "Space'leri ve davetleri aç",
   addFriend: "Kişi ekle",
   friendInvite: "Arkadaş daveti",
   prepareFriendInvite: "Arkadaş davetini tekrar dene",
-  copyFriendInvite: "Arkadaş davetini kopyala",
   showFriendInviteQr: "Arkadaş daveti QR kodunu göster",
-  friendInviteCopied: "Kopyalandı",
   friendInviteQr: "Arkadaş daveti QR kodu",
   friendInviteQrDetail:
     "Bu QR kodunu yalnızca bağlantı kurmak istediğin kişiyle paylaş.",
@@ -27,6 +24,7 @@ export const peopleMessages: MessageCatalog["people"] = {
   accept: "Kabul et",
   ignore: "Yok say",
   block: "Engelle",
+  blockEllipsis: "Engelle…",
   message: "Mesaj",
   messagePerson: (name: string) => `${name} kişisine mesaj gönder`,
   acceptPerson: (name: string) => `${name} kişisini kabul et`,
@@ -98,6 +96,10 @@ export const peopleMessages: MessageCatalog["people"] = {
     }
   },
   sendRequest: "İstek gönder",
+  aboutLabel: "Hakkında",
+  accountIdLabel: "Hesap kimliği",
+  notProvided: "Belirtilmedi",
+  contextEmpty: "Profilini burada görmek için bir kişi seç.",
   contactState: (state: ContactSnapshot["state"]): string => {
     switch (state) {
       case "pending":
@@ -140,6 +142,12 @@ export const peopleMessages: MessageCatalog["people"] = {
         return "Profil kaydedilemedi.";
       case "profile_refresh_pending":
         return "Profil kaydedildi. Görünüm yenileniyor.";
+      case "invalid_profile_status":
+        return "Durumda geçersiz bir karakter var.";
+      case "profile_status_too_long":
+        return "Durum çok uzun.";
+      case "profile_status_uncommitted":
+        return "Kaydetmeden önce özel durumu seç veya temizle.";
       default:
         return "İşlem tamamlanamadı.";
     }

@@ -1,4 +1,86 @@
 /*
  * P7 People, profile and Home skins: one block per experience, nested under .hub-exp-<id>
  * (design-system 2.5); imported into hub.skins by styles/imports/p7.css.
+ *
+ * Home and People have no mockup (design-system 10.1): the HomeHero and
+ * ContextCard art is each pack's own (design-system 4.x.1), already built.
+ * What is left here is this package's own card-like furniture -- the
+ * Attention card, the device chips, a row's shared highlight -- given the
+ * same per-look treatment each pack already gives its other card surfaces
+ * (styles/skins/messages.css, styles/skins/spaces.css), so Home and People
+ * read as part of the same experience rather than a token-only fallback.
  */
+
+/* Open Sky: soft raised cards, as the chooser's and the invite's. */
+.hub-exp-sky {
+  [data-scope="home-attention"][data-part="root"],
+  [data-scope="home-devices"][data-part="device"],
+  [data-scope="people-nav"][data-part="invite"] {
+    box-shadow: var(--hub-shadow-raised);
+  }
+}
+
+/* Night Transit: ink glass, neon edges; the highlighted row glows on its line. */
+.hub-exp-night {
+  [data-scope="home-attention"][data-part="root"],
+  [data-scope="people-nav"][data-part="invite"] {
+    box-shadow: inset 0 0 0 var(--hub-line-width) var(--hub-line-default);
+  }
+
+  [data-scope="home-devices"][data-part="device"] {
+    background: var(--hub-surface-raised);
+    box-shadow: inset 0 0 0 var(--hub-line-width) var(--hub-line-default);
+  }
+
+  [data-scope="home-devices"][data-part="device"]:is(:hover, :focus-visible) {
+    box-shadow: inset 0 0 0 var(--hub-line-width) var(--hub-line-accent);
+  }
+
+  [data-scope="person-row"][data-part="highlight"] {
+    box-shadow: var(--hub-glow-accent);
+  }
+}
+
+/* Aperture: quiet floating sheets with a soft shadow. */
+.hub-exp-lens {
+  [data-scope="home-attention"][data-part="root"],
+  [data-scope="home-devices"][data-part="device"],
+  [data-scope="people-nav"][data-part="invite"] {
+    box-shadow: var(--hub-shadow-raised);
+  }
+}
+
+/* Horizon: the environment's quiet glass, a thin accent edge on hover. */
+.hub-exp-horizon {
+  [data-scope="home-devices"][data-part="device"]:is(:hover, :focus-visible) {
+    box-shadow: inset 0 0 0 var(--hub-line-width) var(--hub-line-accent);
+  }
+}
+
+/* Pixel City: sharp corners everywhere, never a literal 2px (design-system 11.6). */
+.hub-exp-pixel {
+  [data-scope="home-attention"][data-part="root"],
+  [data-scope="home-devices"][data-part="device"],
+  [data-scope="person-row"][data-part="highlight"],
+  [data-scope="person-row"][data-part="root"],
+  [data-scope="people-nav"][data-part="invite"] {
+    border-radius: 0;
+  }
+}
+
+/* Relay: poster plates, a lime edge on the row a pointer or focus rests on. */
+.hub-exp-relay {
+  [data-scope="home-attention"][data-part="root"],
+  [data-scope="people-nav"][data-part="invite"] {
+    box-shadow: inset 0 0 0 var(--hub-line-width) var(--hub-line-default);
+  }
+
+  [data-scope="home-devices"][data-part="device"] {
+    border-radius: 0;
+    background: var(--hub-surface-raised);
+  }
+
+  [data-scope="person-row"][data-part="highlight"] {
+    box-shadow: inset 0 0 0 var(--hub-line-width) var(--hub-line-accent);
+  }
+}

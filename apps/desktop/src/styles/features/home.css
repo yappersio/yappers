@@ -1,319 +1,348 @@
-.home-surface {
-  width: min(100%, var(--hub-layout-canvas-max));
-  margin-inline: auto;
-}
+/*
+ * Home (design-system 10.10): the hero row (your place, the Attention
+ * card), "Your devices", and the nav column's Spaces and People lists.
+ * Imported into hub.features by styles/imports/p7.css; the experiences'
+ * dialects (if any) live in styles/skins/people-home.css. The hero's own
+ * anatomy (`home-hero` root/art/content/name) is the pack's or P2A's
+ * default (design-system 2.7); this file only styles the content HomeRoute
+ * places inside it.
+ */
 
-.identity-constellation-copy h2,
-.home-runtime h2,
-.home-section-heading h2 {
-  margin: 0;
-}
+/* ------------------------------------------------------------------------------------------ */
+/* Stage: the hero row and "Your devices"                                                      */
 
-.home-composition {
-  display: flex;
-  flex-direction: column;
-  gap: var(--hub-space-3);
-  isolation: isolate;
-}
-
-.home-identity-zone {
-  min-height: 0;
+[data-scope="home"][data-part="root"] {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) minmax(220px, 280px);
-  align-items: center;
-  gap: var(--hub-space-5);
-  padding-block: var(--hub-space-3);
+  gap: var(--hub-space-6);
+  align-content: start;
+  padding: var(--hub-space-4) var(--hub-space-6) var(--hub-space-8);
 }
 
-.identity-constellation {
-  min-width: 0;
+[data-scope="home"][data-part="hero-row"] {
   display: grid;
-  grid-template-columns: minmax(280px, 1.25fr) minmax(190px, 0.75fr);
-  align-items: center;
+  grid-template-columns: minmax(0, 1fr) minmax(280px, 360px);
   gap: var(--hub-space-4);
+  align-items: start;
 }
 
-.identity-constellation-spatial {
-  min-height: 240px;
-  position: relative;
-  z-index: var(--hub-layer-local-overlay);
+@container hub-stage (max-width: 860px) {
+  [data-scope="home"][data-part="hero-row"] {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+/*
+ * The pack's own `content` row (design-system 4.x.1: "greeting, avatar and
+ * actions sit on the paper beside the window") lays out the avatar, the
+ * name, and whatever HomeRoute passes as children in one row or grid; this
+ * "details" wrapper keeps HomeRoute's own greeting, status and actions as
+ * ONE item in that layout, stacked in a column, instead of several
+ * top-level children competing for width against the name.
+ */
+[data-scope="home-hero"][data-part="name"] {
+  /* The pack's own name never wraps mid-word or shrinks away when the row
+     is tight; HomeRoute's own "details" block gives way instead. */
+  flex-shrink: 0;
+  white-space: nowrap;
+}
+
+[data-scope="home-hero"][data-part="setup"],
+[data-scope="home-hero"][data-part="details"] {
   display: grid;
-  place-items: center;
-  overflow: visible;
+  gap: var(--hub-space-2);
+  justify-items: start;
+  min-width: 0;
+  flex: 1 1 auto;
 }
 
-.identity-constellation-spatial .hub-orbit {
-  width: min(100%, 280px);
-}
-
-.identity-constellation-spatial .hub-orbit-ring {
-  border-color: var(--hub-border-material);
-}
-
-.identity-account-node {
-  width: var(--hub-space-20);
-  height: var(--hub-space-20);
-  display: grid;
-  place-items: center;
-  border: 1px solid var(--hub-border-accent-muted);
-  border-radius: var(--hub-radius-capsule);
-  color: var(--hub-accent-on-muted);
-  background: var(--hub-material-soft-fill);
-  box-shadow: var(--hub-depth-raised);
-}
-
-.home-device-orb {
-  width: var(--hub-space-12);
-  height: var(--hub-space-12);
-  position: relative;
-  display: grid;
-  place-items: center;
-  padding: 0;
-  border: 1px solid var(--hub-border-interactive);
-  border-radius: var(--hub-radius-capsule);
-  color: var(--hub-text-secondary);
-  background: var(--hub-material-solid-fill);
-  box-shadow: var(--hub-depth-raised);
-  font: inherit;
-  text-decoration: none;
-  cursor: pointer;
-}
-
-.home-device-orb:hover,
-.home-device-orb:focus-visible {
-  border-color: var(--hub-border-focus);
-  color: var(--hub-text-primary);
-  background: var(--hub-surface-interactive-hover);
-}
-
-.home-device-orb[data-device-state="inactive"] {
-  color: var(--hub-text-muted);
-  border-style: dashed;
-}
-
-.home-device-orb[data-device-state="conflict"] {
-  border-color: var(--hub-state-warning);
-  border-style: double;
-}
-
-.home-device-orb[data-device-state="revoked"] {
-  color: var(--hub-state-danger-text);
-  border-style: dashed;
-}
-
-.home-device-orb > span {
-  width: max-content;
-  max-width: calc(var(--hub-space-20) * 3);
-  position: absolute;
-  z-index: var(--hub-layer-popover);
-  bottom: calc(100% + var(--hub-space-2));
-  left: 50%;
-  display: grid;
-  gap: var(--hub-space-1);
-  padding: var(--hub-space-2) var(--hub-space-3);
-  border: 1px solid var(--hub-border-material);
-  border-radius: var(--hub-radius-control);
-  color: var(--hub-text-primary);
-  background: var(--hub-material-floating-fill);
-  box-shadow: var(--hub-depth-floating);
-  opacity: 0;
-  transform: translate(-50%, var(--hub-space-1));
-  transition:
-    opacity var(--hub-motion-micro) var(--hub-ease-standard),
-    transform var(--hub-motion-micro) var(--hub-ease-standard);
-  pointer-events: none;
-}
-
-.home-device-orb:hover > span,
-.home-device-orb:focus-visible > span {
-  opacity: 1;
-  transform: translate(-50%, 0);
-}
-
-.home-device-orb > span small {
-  color: var(--hub-text-muted);
-}
-
-.home-device-more {
-  width: var(--hub-space-14);
-  height: var(--hub-space-14);
-  font-size: var(--hub-type-caption-size);
-}
-
-.identity-constellation-copy h2 {
-  overflow-wrap: anywhere;
-  font-size: var(--hub-type-section-size);
-}
-
-.identity-device-list {
-  grid-column: 1 / -1;
-  display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 0 var(--hub-space-5);
+[data-scope="home-hero"][data-part="setup"] > *,
+[data-scope="home-hero"][data-part="details"] > * {
   margin: 0;
-  padding: var(--hub-space-3) 0 0;
-  border-top: 1px solid var(--hub-border-quiet);
-  list-style: none;
-}
-
-.identity-device-list li {
-  border-bottom: 1px solid var(--hub-border-quiet);
-}
-
-.identity-device-list a {
-  min-height: var(--hub-space-14);
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: var(--hub-space-3);
-  padding: var(--hub-space-2);
-  color: var(--hub-text-primary);
-  text-decoration: none;
-}
-
-.identity-device-list a:hover,
-.identity-device-list a:focus-visible {
-  background: var(--hub-surface-interactive-hover);
-}
-
-.identity-device-list a > span {
   min-width: 0;
-  display: grid;
+  max-width: 100%;
 }
 
-.identity-device-list small,
-.identity-device-list em {
-  color: var(--hub-text-muted);
-  font-size: var(--hub-type-caption-size);
-  font-style: normal;
+[data-scope="home-hero"][data-part="greeting"] {
+  color: var(--hub-text-primary);
 }
 
-.home-runtime {
+[data-scope="home-hero"][data-part="status"] {
+  color: var(--hub-text-secondary);
+  overflow-wrap: anywhere;
+}
+
+[data-scope="home-hero"][data-part="actions"] {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: var(--hub-space-2);
-  padding: var(--hub-space-2) 0;
-  color: var(--hub-text-secondary);
+  margin-top: var(--hub-space-3);
 }
 
-.home-runtime > svg {
-  color: var(--hub-legacy-text-accent);
-}
+/* ------------------------------------------------------------------------------------------ */
+/* Attention card (design-system 10.10): a fixed height, three rows visible                    */
 
-.home-runtime h2 {
-  font-size: var(--hub-type-control-size);
-  line-height: var(--hub-type-control-line);
-}
-
-.home-attention {
+[data-scope="home-attention"][data-part="root"] {
+  display: grid;
+  grid-template-rows: auto minmax(0, 1fr);
+  gap: var(--hub-space-2);
   min-width: 0;
-  padding: var(--hub-space-3) 0;
-  border-top: 1px solid var(--hub-border-material);
+  padding: var(--hub-space-4);
+  border-radius: var(--hub-radius-panel);
+  background: var(--hub-surface-raised);
 }
 
-.home-section-heading {
-  min-height: var(--hub-control-default);
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: var(--hub-space-3);
+[data-scope="home-attention"][data-part="title"] {
+  margin: 0;
+  color: var(--hub-text-tertiary);
 }
 
-.home-section-heading > svg {
-  color: var(--hub-state-warning);
+.home-attention-scroll {
+  /* Three callout rows visible; the rest scrolls, so an arriving item never
+     grows the card (design-system 8.1, 10.10). */
+  block-size: 13.5rem;
 }
 
-.home-section-heading h2 {
-  flex: 1;
-  font-size: var(--hub-type-panel-size);
-}
-
-.home-attention ul {
-  margin: var(--hub-space-2) 0 0;
+[data-scope="home-attention"][data-part="list"] {
+  display: grid;
+  gap: var(--hub-space-2);
+  margin: 0;
   padding: 0;
   list-style: none;
 }
 
-.home-attention ul {
+[data-scope="home-attention"][data-part="empty"] {
+  display: grid;
+  align-content: center;
+  justify-items: center;
+  block-size: 13.5rem;
+}
+
+/* ------------------------------------------------------------------------------------------ */
+/* Your devices (design-system 10.10): a static LinkMap paired with a real list                */
+
+[data-scope="home-devices"][data-part="root"] {
+  display: grid;
+  gap: var(--hub-space-3);
+  padding-top: var(--hub-space-2);
+  border-top: var(--hub-line-width) solid var(--hub-line-subtle);
+}
+
+[data-scope="home-devices"][data-part="title"] {
+  margin: 0;
+  color: var(--hub-text-tertiary);
+}
+
+[data-scope="home-devices"][data-part="map"] {
+  max-inline-size: 290px;
+}
+
+[data-scope="home-devices"][data-part="list"] {
   display: flex;
   flex-wrap: wrap;
   gap: var(--hub-space-2);
+  margin: 0;
+  padding: 0;
+  list-style: none;
 }
 
-.product-notices {
-  display: flex;
-  align-items: center;
-  justify-content: flex-end;
-  flex-wrap: wrap;
-  gap: var(--hub-space-2) var(--hub-space-4);
-  min-height: var(--hub-control-compact);
-  padding: var(--hub-space-1) var(--hub-space-4);
-  border-bottom: 1px solid var(--hub-border-quiet);
-  color: var(--hub-state-pending);
-  background: var(--hub-surface-content-muted);
-  font-size: var(--hub-type-caption-size);
-}
-
-.product-notices span {
+[data-scope="home-devices"][data-part="device"] {
   display: inline-flex;
   align-items: center;
+  gap: var(--hub-space-1-5);
+  padding: var(--hub-space-1-5) var(--hub-space-2-5);
+  border-radius: var(--hub-radius-pill);
+  border: var(--hub-line-width) solid var(--hub-line-default);
+  background: var(--hub-surface-raised);
+  color: var(--hub-text-primary);
+}
+
+[data-scope="home-devices"][data-part="device"]:is(:hover, :focus-visible) {
+  background: var(--hub-surface-hover);
+}
+
+[data-scope="home-devices"][data-part="device"]:active {
+  background: var(--hub-surface-pressed);
+}
+
+[data-scope="home-devices"][data-part="state-dot"] {
+  inline-size: var(--hub-space-1-5);
+  block-size: var(--hub-space-1-5);
+  border-radius: var(--hub-radius-pill);
+  background: var(--hub-text-tertiary);
+}
+
+[data-scope="home-devices"][data-part="device"][data-state="active"] [data-scope="home-devices"][data-part="state-dot"] {
+  background: var(--hub-positive-ink);
+}
+
+[data-scope="home-devices"][data-part="device"][data-state="conflict"] [data-scope="home-devices"][data-part="state-dot"] {
+  background: var(--hub-warning-ink);
+}
+
+[data-scope="home-devices"][data-part="device"][data-state="revoked"] [data-scope="home-devices"][data-part="state-dot"] {
+  background: var(--hub-danger-ink);
+}
+
+[data-scope="home-devices"][data-part="show-more"] {
+  color: var(--hub-text-link);
+}
+
+/* ------------------------------------------------------------------------------------------ */
+/* Nav column: "Spaces" and "People"                                                           */
+
+[data-scope="home-nav"][data-part="root"] {
+  display: grid;
+  align-content: start;
+  gap: var(--hub-space-4);
+  padding: var(--hub-space-2) var(--hub-space-2) var(--hub-space-4);
+}
+
+[data-scope="home-nav"][data-part="section"] {
+  display: grid;
+  gap: var(--hub-space-1);
+  min-width: 0;
+}
+
+[data-scope="home-nav"][data-part="section-header"] {
+  display: flex;
+  align-items: center;
+  min-height: var(--hub-control-sm);
+  padding-inline: var(--hub-space-2);
+}
+
+[data-scope="home-nav"][data-part="section-title"] {
+  margin: 0;
+  color: var(--hub-text-tertiary);
+}
+
+[data-scope="home-nav"][data-part="list"] {
+  display: grid;
+  gap: var(--hub-space-0-5);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+[data-scope="home-nav"][data-part="item"] {
+  position: relative;
+  min-width: 0;
+}
+
+[data-scope="home-nav"][data-part="item"][data-state="syncing"] [data-scope="nav-item"][data-part="root"] {
+  color: var(--hub-text-tertiary);
+}
+
+[data-scope="home-nav"][data-part="name"] {
+  display: block;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+[data-scope="home-nav"][data-part="status"] {
+  display: block;
+  color: var(--hub-text-tertiary);
+}
+
+[data-scope="home-nav"][data-part="space-thumb"] {
+  display: block;
+  inline-size: 24px;
+  block-size: 24px;
+  overflow: hidden;
+  border-radius: var(--hub-radius-control);
+  background: var(--hub-surface-raised);
+}
+
+[data-scope="home-nav"][data-part="space-thumb"] img {
+  inline-size: 100%;
+  block-size: 100%;
+  object-fit: cover;
+}
+
+[data-scope="home-nav"][data-part="space-thumb"][data-state="syncing"] {
+  border: var(--hub-line-width) dashed var(--hub-line-default);
+}
+
+[data-scope="home-nav"][data-part="note"] {
+  margin: 0;
+  padding: var(--hub-space-1) var(--hub-space-2);
+  color: var(--hub-text-tertiary);
+}
+
+[data-scope="home-nav"][data-part="note"] a {
+  color: var(--hub-text-link);
+}
+
+[data-scope="home-nav"][data-part="show-all"] {
+  padding-inline: var(--hub-space-2);
+  color: var(--hub-text-link);
+}
+
+/* ------------------------------------------------------------------------------------------ */
+/* Context column: the ContextCard slot, then recent network activity                          */
+
+[data-scope="home-context"][data-part="root"] {
+  display: grid;
+  align-content: start;
+  gap: var(--hub-space-5);
+  min-width: 0;
+  padding: var(--hub-space-4) var(--hub-space-4) var(--hub-space-6);
+}
+
+[data-scope="home-context"][data-part="activity"] {
+  display: grid;
   gap: var(--hub-space-2);
+  min-width: 0;
 }
 
-@media (max-width: 900px) {
-  .home-identity-zone {
-    grid-template-columns: minmax(0, 1fr);
-  }
-
-  .home-runtime {
-    justify-self: start;
-  }
+[data-scope="home-context"][data-part="activity-title"] {
+  margin: 0;
+  color: var(--hub-text-tertiary);
 }
 
-@media (max-width: 640px) {
-  .product-view > .home-surface {
-    padding: var(--hub-space-3) var(--hub-space-4) var(--hub-space-4);
-  }
+[data-scope="home-context"][data-part="activity-list"] {
+  display: grid;
+  gap: var(--hub-space-2);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
 
-  .home-composition {
-    gap: var(--hub-space-2);
-  }
+[data-scope="home-context"][data-part="activity-item"] {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  align-items: baseline;
+  gap: var(--hub-space-1) var(--hub-space-2);
+  min-width: 0;
+}
 
-  .home-identity-zone {
-    gap: var(--hub-space-2);
-    padding-block: var(--hub-space-2);
-  }
+[data-scope="home-context"][data-part="activity-direction"] {
+  color: var(--hub-text-tertiary);
+}
 
-  .identity-constellation {
-    grid-template-columns: minmax(0, 1fr);
-    gap: 0;
-    padding-block: 0;
-  }
+[data-scope="home-context"][data-part="activity-peer"] {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--hub-text-body);
+}
 
-  .identity-constellation-spatial {
-    display: none;
-  }
+[data-scope="home-context"][data-part="activity-time"],
+[data-scope="home-context"][data-part="activity-state"] {
+  grid-column: 2 / 3;
+  color: var(--hub-text-tertiary);
+}
 
-  .identity-constellation-copy h2 {
-    display: -webkit-box;
-    overflow: hidden;
-    font-size: var(--hub-type-panel-size);
-    line-height: var(--hub-type-panel-line);
-    -webkit-box-orient: vertical;
-    -webkit-line-clamp: 2;
-  }
+[data-scope="home-context"][data-part="activity-state"] {
+  grid-column: 3 / 4;
+  grid-row: 1 / 2;
+}
 
-  .identity-device-list {
-    grid-template-columns: minmax(0, 1fr);
-  }
-
-  .home-runtime {
-    gap: var(--hub-space-2);
-    padding: var(--hub-space-2) 0;
-  }
-
-  .home-attention {
-    padding: var(--hub-space-2) 0;
-  }
-
+[data-scope="home-context"][data-part="activity-state"][data-state="failed"],
+[data-scope="home-context"][data-part="activity-state"][data-state="unavailable"],
+[data-scope="home-context"][data-part="activity-state"][data-state="blocked"] {
+  color: var(--hub-danger-ink);
 }

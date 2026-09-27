@@ -3,13 +3,10 @@ import { platformVaultErrorMessage } from "./feedback";
 
 export const peopleMessages = {
   title: "People",
-  openSpaces: "Open Spaces and invitations",
   addFriend: "Add person",
   friendInvite: "Friend invite",
   prepareFriendInvite: "Retry friend invite",
-  copyFriendInvite: "Copy friend invite",
   showFriendInviteQr: "Show friend invite QR",
-  friendInviteCopied: "Copied",
   friendInviteQr: "Friend invite QR",
   friendInviteQrDetail:
     "Share this QR only with the person you want to connect with.",
@@ -26,6 +23,7 @@ export const peopleMessages = {
   accept: "Accept",
   ignore: "Ignore",
   block: "Block",
+  blockEllipsis: "Block…",
   message: "Message",
   messagePerson: (name: string) => `Message ${name}`,
   acceptPerson: (name: string) => `Accept ${name}`,
@@ -106,6 +104,10 @@ export const peopleMessages = {
     }
   },
   sendRequest: "Send request",
+  aboutLabel: "About",
+  accountIdLabel: "Account ID",
+  notProvided: "Not provided",
+  contextEmpty: "Select a person to see their profile here.",
   contactState: (state: ContactSnapshot["state"]): string => {
     switch (state) {
       case "pending":
@@ -148,6 +150,12 @@ export const peopleMessages = {
         return "Profile could not be saved.";
       case "profile_refresh_pending":
         return "Profile was saved. The view is refreshing.";
+      case "invalid_profile_status":
+        return "Status has an invalid character.";
+      case "profile_status_too_long":
+        return "Status is too long.";
+      case "profile_status_uncommitted":
+        return "Choose or clear the custom status before saving.";
       default:
         return "Action could not be completed.";
     }

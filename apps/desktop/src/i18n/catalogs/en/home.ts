@@ -1,12 +1,64 @@
-import type { AppSnapshot } from "../../../bridge/backend";
+import type { ActivityItemSnapshot, AppSnapshot } from "../../../bridge/backend";
 
 export const homeMessages = {
   title: "Home",
-  deviceGovernance: "Governed account devices",
-  deviceIdentity: (id: string, generation: number) =>
-    `${id}, generation ${generation}`,
-  networkMeaning:
-    "Runtime state does not prove peer availability or delivery completion.",
+  contextTitle: "Network",
+  spacesSectionTitle: "Spaces",
+  peopleSectionTitle: "People",
+  showAllSpaces: "Show all Spaces",
+  showAllPeople: "Show all people",
+  noSpacesYet: "No Spaces yet.",
+  noPeopleYet: "No people yet.",
+  syncingSpaceName: "Syncing Space",
+  syncingSpaceConnecting: "Syncing…",
+  syncingSpaceNoPeer: "Waiting for a member to be reachable",
+  spaceUnreadCount: (count: number) => `${count} unread`,
+  setUpProfileTitle: "Set up your profile",
+  greeting: (
+    period: "morning" | "afternoon" | "evening" | "night",
+    name: string,
+  ): string => {
+    switch (period) {
+      case "morning":
+        return `Good morning, ${name}`;
+      case "afternoon":
+        return `Good afternoon, ${name}`;
+      case "evening":
+        return `Good evening, ${name}`;
+      case "night":
+        return `Good night, ${name}`;
+    }
+  },
+  devicesTitle: "Your devices",
+  openDeviceDetails: (name: string, generation: number) =>
+    `Open details for ${name}, generation ${generation}`,
+  moreDevices: (count: number) => `+${count} more`,
+  recentActivityTitle: "Recent activity",
+  recentActivityLoading: "Loading recent activity…",
+  recentActivityEmpty: "No recent activity.",
+  recentActivityFailed: (code: string) => `Recent activity could not load. Diagnostic code: ${code}`,
+  activityState: (state: ActivityItemSnapshot["state"]): string => {
+    switch (state) {
+      case "sent":
+        return "Sent";
+      case "pending":
+        return "Pending";
+      case "retrying":
+        return "Retrying";
+      case "received":
+        return "Received";
+      case "failed":
+        return "Failed";
+      case "expired":
+        return "Expired";
+      case "unavailable":
+        return "Unavailable";
+      case "ignored":
+        return "Ignored";
+      case "blocked":
+        return "Blocked";
+    }
+  },
   networkState: (
     state: AppSnapshot["backend"]["network"]["state"],
   ): string => {
@@ -25,11 +77,20 @@ export const homeMessages = {
         return "Network runtime is stopped";
     }
   },
+  networkMeaning:
+    "Runtime state does not prove peer availability or delivery completion.",
   attention: "Needs attention",
+  attentionEmpty: "Nothing needs you.",
+  reviewAction: "Review",
+  settingsAction: "Settings",
+  viewActivityAction: "View activity",
+  retryAction: "Retry",
   pendingRelationships: (count: string) =>
     `${count} pending relationship record${count === "1" ? "" : "s"}`,
+  pendingRelationshipsDetail: "Accept or ignore them in People.",
   contentStorageDegraded: "Content storage needs maintenance.",
-  refreshing: "Refreshing canonical state.",
+  contentStorageDegradedDetail: "Free up space or change limits in Settings.",
   refreshFailed: (code: string) =>
     `Canonical state refresh failed. Diagnostic code: ${code}`,
+  refreshFailedDetail: "Some information here may be out of date until this succeeds.",
 } as const;

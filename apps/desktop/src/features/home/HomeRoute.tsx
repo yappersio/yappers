@@ -1,20 +1,51 @@
-import { Network } from "lucide-react";
-import { AlertIcon } from "../../shared/ui/icons/HubIcons";
+import { ArrowLeftRight, ArrowRight } from "lucide-react";
+import { useEffect, useState } from "react";
 
-import type {
-  AppSnapshot,
-  ContactSnapshot,
-  DeviceListSnapshot,
-  ProfileSnapshot,
+import { ContextSlot } from "../../app/shell/RegionSlots";
+import { homePlace } from "../../app/shell/spaceTravel";
+import {
+  commandErrorCode,
+  getRecentActivity,
+  prepareFriendInvite,
+  type ActivityItemSnapshot,
+  type AppSnapshot,
+  type ContactSnapshot,
+  type DeviceListSnapshot,
+  type ProfileSnapshot,
 } from "../../bridge/backend";
-import { formatNumber } from "../../i18n/format";
+import { formatDateTime } from "../../i18n/format";
 import { useI18n } from "../../i18n/I18nProvider";
-import { HubStatus } from "../../shared/ui/primitive/HubStatus";
-import type { RefreshState } from "../../state/canonical/canonicalStore";
+import { shortId } from "../../shared/format/shortId";
+import { useDecor } from "../../shared/theme/decorSlots";
+import { userTextLang } from "../../shared/theme/userTextLang";
+import { HubButton } from "../../shared/ui/primitive/HubButton";
+import { HubCopyField } from "../../shared/ui/primitive/HubCopyField";
+import { HubEmptyState } from "../../shared/ui/primitive/HubEmptyState";
+import { useCanonicalStore } from "../../state/canonical/canonicalStore";
 import { useUtilityStore } from "../../state/utility/utilityStore";
-import { deriveHomeAttention, type HomeAttention } from "./homeModel";
-import { IdentityConstellation } from "./IdentityConstellation";
+import type { RefreshState } from "../../state/canonical/canonicalStore";
+import { HomeAttention } from "./HomeAttention";
+import { HomeDevices } from "./HomeDevices";
+import { HomeNav } from "./HomeNav";
+import { deriveHomeAttention } from "./homeModel";
 
+/** The local time of day, for the hero's greeting (design-system 10.10). */
+type GreetingPeriod = "morning" | "afternoon" | "evening" | "night";
+
+function greetingPeriod(hour: number): GreetingPeriod {
+  if (hour < 5) return "night";
+  if (hour < 12) return "morning";
+  if (hour < 18) return "afternoon";
+  if (hour < 22) return "evening";
+  return "night";
+}
+
+/**
+ * Home (design-system 9.6, 10.10): the nav column's Spaces and People lists
+ * (`HomeNav`), the hero place with your identity and quick actions, the
+ * fixed-height Attention card, "Your devices", and the context column's
+ * `ContextCard` slot followed by recent network activity.
+ */
 export function HomeRoute({
   accountId,
   profile,
@@ -30,134 +61,238 @@ export function HomeRoute({
   backend: AppSnapshot["backend"];
   refreshState: RefreshState;
 }) {
-  const { localeTag, messages } = useI18n();
-  const openInspector = useUtilityStore((state) => state.openInspector);
-  const pendingCount = contacts.filter(
-    (contact) => contact.state === "pending",
-  ).length;
+  const { messages } = useI18n();
+  const text = messages.home;
+  const HomeHero = useDecor("HomeHero");
+  const openModal = useUtilityStore((state) => state.openModal);
+  const acceptSnapshot = useCanonicalStore((state) => state.acceptSnapshot);
+  const friendInvite = useCanonicalStore((state) =>
+    state.loadState.kind === "ready" && state.loadState.snapshot.account.state === "ready"
+      ? state.loadState.snapshot.account.friendInvite
+      : null,
+  );
+  const [period] = useState(() => greetingPeriod(new Date().getHours()));
+  const [preparingInvite, setPreparingInvite] = useState(false);
+
+  const pendingCount = contacts.filter((contact) => contact.state === "pending").length;
   const attention = deriveHomeAttention({
     pendingContacts: pendingCount,
     contentStorageDegraded: backend.contentStorageDegraded,
     networkState: backend.network.state,
     refreshState,
   });
+
+  async function prepareInvite() {
+    if (preparingInvite) return;
+    setPreparingInvite(true);
+    try {
+      acceptSnapshot(await prepareFriendInvite());
+    } finally {
+      setPreparingInvite(false);
+    }
+  }
+
   return (
-    <section className="home-surface" aria-labelledby="home-title">
-      <h1 className="hub-visually-hidden" id="home-title">
-        {messages.home.title}
-      </h1>
-
-      <div className="home-composition">
-        <div className="home-identity-zone">
-          <IdentityConstellation
-            accountId={accountId}
-            profile={profile}
-            devices={devices}
-            onSelectDevice={(device) =>
-              void openInspector({
-                kind: "device-detail",
-                target: {
-                  deviceId: device.deviceId,
-                  deviceGeneration: device.deviceGeneration,
-                },
-                origin: "device-trigger",
-              })
-            }
-          />
-
-          <section
-            className="home-runtime"
-            aria-labelledby="home-runtime-title"
-          >
-            <Network aria-hidden="true" size={20} />
-            <h2 id="home-runtime-title">
-              {messages.home.networkState(backend.network.state)}
-            </h2>
-            <span className="hub-visually-hidden">
-              {messages.home.networkMeaning}
-            </span>
-          </section>
+    <>
+      <HomeNav accountId={accountId} contacts={contacts} />
+      <section data-scope="home" data-part="root" aria-labelledby="home-title">
+        <h1
+          id="home-title"
+          tabIndex={-1}
+          data-stage-heading=""
+          className="hub-visually-hidden"
+        >
+          {text.title}
+        </h1>
+        <div data-scope="home" data-part="hero-row">
+          <HomeHero place={homePlace()} profile={profile === null ? null : {
+            accountId,
+            displayName: profile.displayName,
+            status: profile.status,
+          }}>
+            {profile === null ? (
+              <div data-scope="home-hero" data-part="setup">
+                <p data-scope="home-hero" data-part="greeting">{text.setUpProfileTitle}</p>
+                <HubButton
+                  type="button"
+                  variant="primary"
+                  size="sm"
+                  data-focus-origin="profile-trigger"
+                  onClick={() =>
+                    void openModal({ kind: "profile-edit", target: { accountId }, origin: "profile-trigger" })
+                  }
+                >
+                  {messages.profile.editProfile}
+                </HubButton>
+              </div>
+            ) : (
+              <div data-scope="home-hero" data-part="details">
+                <p data-scope="home-hero" data-part="greeting">
+                  {text.greeting(period, profile.displayName)}
+                </p>
+                {profile.status !== null && profile.status.length > 0 && (
+                  <p data-scope="home-hero" data-part="status" dir="auto" lang={userTextLang(profile.status)}>
+                    {profile.status}
+                  </p>
+                )}
+                <div data-scope="home-hero" data-part="actions">
+                  {friendInvite === null ? (
+                    <HubButton
+                      type="button"
+                      variant="secondary"
+                      size="sm"
+                      busy={preparingInvite}
+                      onClick={() => void prepareInvite()}
+                    >
+                      {messages.people.prepareFriendInvite}
+                    </HubButton>
+                  ) : (
+                    <>
+                      <HubCopyField
+                        value={friendInvite}
+                        label={messages.people.friendInvite}
+                        copyLabel={messages.ui.copyField.copy}
+                        copiedLabel={messages.ui.copyField.copied}
+                        failedLabel={messages.ui.copyField.failed}
+                        format="middle"
+                      />
+                      <HubButton
+                        type="button"
+                        variant="secondary"
+                        size="sm"
+                        data-focus-origin="friend-code-qr-trigger"
+                        onClick={() =>
+                          void openModal({
+                            kind: "friend-code-qr",
+                            target: { accountId },
+                            origin: "friend-code-qr-trigger",
+                          })
+                        }
+                      >
+                        {messages.people.showFriendInviteQr}
+                      </HubButton>
+                    </>
+                  )}
+                  <HubButton
+                    type="button"
+                    variant="secondary"
+                    size="sm"
+                    data-focus-origin="profile-trigger"
+                    onClick={() =>
+                      void openModal({ kind: "profile-edit", target: { accountId }, origin: "profile-trigger" })
+                    }
+                  >
+                    {messages.profile.editProfile}
+                  </HubButton>
+                </div>
+              </div>
+            )}
+          </HomeHero>
+          <HomeAttention accountId={accountId} items={attention} />
         </div>
-
-        {attention.length > 0 && (
-          <section
-            className="home-attention"
-            aria-labelledby="home-attention-title"
-          >
-            <div className="home-section-heading">
-              <AlertIcon aria-hidden="true" size={18} />
-              <h2 id="home-attention-title">{messages.home.attention}</h2>
-            </div>
-            <ul>
-              {attention.map((item) => (
-                <AttentionItem
-                  key={attentionKey(item)}
-                  item={item}
-                  localeTag={localeTag}
-                />
-              ))}
-            </ul>
-          </section>
-        )}
-      </div>
-    </section>
+        <HomeDevices accountId={accountId} devices={devices} />
+      </section>
+      <ContextSlot title={text.contextTitle}>
+        <HomeContext backend={backend} devices={devices} contacts={contacts} />
+      </ContextSlot>
+    </>
   );
 }
 
-function AttentionItem({
-  item,
-  localeTag,
+/** The context column: the `ContextCard` slot, then recent network activity (design-system 10.10). */
+function HomeContext({
+  backend,
+  devices,
+  contacts,
 }: {
-  item: HomeAttention;
-  localeTag: string;
+  backend: AppSnapshot["backend"];
+  devices: DeviceListSnapshot;
+  contacts: ContactSnapshot[];
 }) {
-  const { messages } = useI18n();
-  switch (item.kind) {
-    case "pending-relationships":
-      return (
-        <li>
-          <HubStatus variant="pending">
-            {messages.home.pendingRelationships(
-              formatNumber(item.count, localeTag, 0),
-            )}
-          </HubStatus>
-        </li>
-      );
-    case "content-storage-degraded":
-      return (
-        <li>
-          <HubStatus variant="warning">
-            {messages.home.contentStorageDegraded}
-          </HubStatus>
-        </li>
-      );
-    case "network-state":
-      return (
-        <li>
-          <HubStatus variant="offline">
-            {messages.home.networkState(item.state)}
-          </HubStatus>
-        </li>
-      );
-    case "refreshing":
-      return (
-        <li>
-          <HubStatus variant="info">{messages.home.refreshing}</HubStatus>
-        </li>
-      );
-    case "refresh-failed":
-      return (
-        <li>
-          <HubStatus variant="warning">
-            {messages.home.refreshFailed(item.code)}
-          </HubStatus>
-        </li>
-      );
-  }
-}
+  const { messages, localeTag } = useI18n();
+  const ContextCard = useDecor("ContextCard");
+  const [activity, setActivity] = useState<
+    { status: "loading" } | { status: "ready"; items: ActivityItemSnapshot[] } | { status: "error"; code: string }
+  >({ status: "loading" });
 
-function attentionKey(item: HomeAttention): string {
-  return item.kind === "network-state"
-    ? `${item.kind}:${item.state}`
-    : item.kind;
+  useEffect(() => {
+    let current = true;
+    void getRecentActivity().then(
+      (response) => {
+        if (current) setActivity({ status: "ready", items: response.items });
+      },
+      (error: unknown) => {
+        if (current) setActivity({ status: "error", code: commandErrorCode(error) });
+      },
+    );
+    return () => {
+      current = false;
+    };
+  }, []);
+
+  function peerName(peerAccountId: string): string {
+    const contact = contacts.find((candidate) => candidate.accountId === peerAccountId);
+    return contact?.profile?.displayName ?? shortId(peerAccountId);
+  }
+
+  return (
+    <div data-scope="home-context" data-part="root">
+      <ContextCard
+        network={{
+          network: backend.network.state,
+          mailbox: backend.mailbox.state,
+          storageDegraded: backend.contentStorageDegraded,
+        }}
+        voiceLinks={null}
+        devices={devices.items.map((device) => ({
+          id: `${device.deviceId}:${device.deviceGeneration}`,
+          label: device.isLocal ? messages.dock.localDevice : messages.dock.device(device.deviceGeneration, shortId(device.deviceId)),
+          state: device.status,
+          local: device.isLocal,
+        }))}
+      />
+      <section data-scope="home-context" data-part="activity" aria-labelledby="home-context-activity-title">
+        <h3
+          id="home-context-activity-title"
+          data-scope="home-context"
+          data-part="activity-title"
+          data-type="panel-title"
+        >
+          {messages.home.recentActivityTitle}
+        </h3>
+        {activity.status === "loading" ? (
+          <p data-type="caption">{messages.home.recentActivityLoading}</p>
+        ) : activity.status === "error" ? (
+          <p data-type="caption" role="alert">
+            {messages.home.recentActivityFailed(activity.code)}
+          </p>
+        ) : activity.items.length === 0 ? (
+          <HubEmptyState kind="no-activity" size="inline" description={messages.home.recentActivityEmpty} />
+        ) : (
+          <ul data-scope="home-context" data-part="activity-list">
+            {activity.items.slice(0, 6).map((item) => (
+              <li key={item.deliveryId} data-scope="home-context" data-part="activity-item">
+                <span data-scope="home-context" data-part="activity-direction" aria-hidden="true">
+                  {item.direction === "incoming" ? (
+                    <ArrowLeftRight aria-hidden="true" size={14} />
+                  ) : (
+                    <ArrowRight aria-hidden="true" size={14} />
+                  )}
+                </span>
+                <span data-scope="home-context" data-part="activity-peer" lang={userTextLang(peerName(item.peerAccountId))}>
+                  {peerName(item.peerAccountId)}
+                </span>
+                <span data-scope="home-context" data-part="activity-time" data-type="caption">
+                  {formatDateTime(item.createdAtMs, localeTag)}
+                </span>
+                <span data-scope="home-context" data-part="activity-state" data-type="caption" data-state={item.state}>
+                  {messages.home.activityState(item.state)}
+                </span>
+              </li>
+            ))}
+          </ul>
+        )}
+      </section>
+    </div>
+  );
 }

@@ -1,3 +1,4 @@
+import { useVirtualizer } from "@tanstack/react-virtual";
 import {
   Ban,
   Check,
@@ -7,16 +8,28 @@ import {
   UserRound,
 } from "lucide-react";
 import { motion } from "motion/react";
-import type { ReactNode } from "react";
+import {
+  useCallback,
+  useEffect,
+  useRef,
+  useState,
+  type CSSProperties,
+  type FocusEvent,
+  type KeyboardEvent,
+  type MouseEvent,
+  type PointerEvent,
+  type ReactNode,
+} from "react";
 
 import type { ContactSnapshot } from "../../bridge/backend";
 import { useI18n } from "../../i18n/I18nProvider";
 import { shortId } from "../../shared/format/shortId";
 import type { RelationshipMutationSession } from "./peopleSessionStore";
 import { useMessagesContactPointerSource } from "../../app/targets/useMessagesContactPointerSource";
-import { BusyIcon } from "../../shared/ui/icons/HubIcons";
 import { HubAvatar } from "../../shared/ui/primitive/HubAvatar";
 import { HubEmptyState } from "../../shared/ui/primitive/HubEmptyState";
+import { HubRow } from "../../shared/ui/primitive/HubRow";
+import { HubSpinner } from "../../shared/ui/primitive/HubSpinner";
 import {
   HubContextMenu,
   HubMenu,
@@ -24,10 +37,70 @@ import {
   type HubMenuItem,
 } from "../../shared/ui/primitive/HubMenu";
 import { hubMotionTransitions } from "../../shared/ui/motion/motionConfig";
-import { HubRow } from "../../shared/ui/primitive/HubRow";
+import { LIST_ANIMATE_MAX } from "../../shared/theme/breakpoints";
+import { userTextLang } from "../../shared/theme/userTextLang";
 
 const MotionHubRow = motion.create(HubRow);
 
+const OVERSCAN = 8;
+
+interface WindowMetrics {
+  /** The list's top inside the stage's scrolling area. */
+  origin: number;
+  /** `--hub-layout-person-h` of the applied experience. */
+  row: number;
+  /** The list's row gap. */
+  gap: number;
+}
+
+/** The windowed list's metrics until the first measure. */
+const FIRST_METRICS: WindowMetrics = { origin: 0, row: 44, gap: 2 };
+
+/** What a key pressed on a person row asks for. */
+export type PersonRowIntent =
+  | { kind: "select"; accountId: string | null }
+  | { kind: "move"; to: "next" | "previous" | "first" | "last" };
+
+/**
+ * A row's keyboard (design-system 10.11): Enter or Space selects the person
+ * (the context column pins their card), or clears the selection when they
+ * are the one selected; Escape clears a selection; the arrows, Home and End
+ * move between rows. `null` for any other key.
+ */
+export function personRowIntent(
+  key: string,
+  accountId: string,
+  selectedContactId: string | null,
+): PersonRowIntent | null {
+  switch (key) {
+    case "Enter":
+    case " ":
+      return { kind: "select", accountId: selectedContactId === accountId ? null : accountId };
+    case "Escape":
+      return selectedContactId === null ? null : { kind: "select", accountId: null };
+    case "ArrowDown":
+      return { kind: "move", to: "next" };
+    case "ArrowUp":
+      return { kind: "move", to: "previous" };
+    case "Home":
+      return { kind: "move", to: "first" };
+    case "End":
+      return { kind: "move", to: "last" };
+    default:
+      return null;
+  }
+}
+
+/**
+ * One People collection's rows (design-system 10.11): avatar, name (with a
+ * short id suffix for duplicate names), about, and Message / Accept / a
+ * "More" menu (Ignore, Block); the same actions as a context menu. A click,
+ * Enter or Space selects a row (`personRowIntent`); pointer and focus only
+ * preview it. Up to `LIST_ANIMATE_MAX` rows render in flow and share one
+ * travelling hover highlight (a `layoutId`'d overlay); above that the rows
+ * window through `@tanstack/react-virtual` over the stage's scrolling area
+ * and nothing animates (the 500-member mandate).
+ */
 export function ContactSection({
   state,
   title,
@@ -36,10 +109,11 @@ export function ContactSection({
   duplicateNameAccountIds,
   empty,
   showProfileDetails = true,
-  collapsed = false,
   relationship,
   highlightedContactId,
   onHighlightChange,
+  selectedContactId,
+  onSelect,
   messageOwnerAccountId,
   onAction,
   onBlock,
@@ -53,274 +127,336 @@ export function ContactSection({
   duplicateNameAccountIds: Set<string>;
   empty?: string;
   showProfileDetails?: boolean;
-  collapsed?: boolean;
   relationship: RelationshipMutationSession;
   highlightedContactId: string | null;
   onHighlightChange(accountId: string | null): void;
+  selectedContactId: string | null;
+  onSelect(accountId: string | null): void;
   messageOwnerAccountId?: string;
   onAction(contact: ContactSnapshot, action: "accept" | "ignore"): void;
   onBlock(contact: ContactSnapshot): void;
   onMessage?(contact: ContactSnapshot): void;
   searchResult?: boolean;
 }) {
-  const heading = (
-    <>
-      {icon}
-      <span>{title}</span>
-      <span aria-label={`${contacts.length} ${title.toLocaleLowerCase("en-US")}`}>
-        {contacts.length}
-      </span>
-    </>
-  );
-  const list = (
-    <ContactList
-      contacts={contacts}
-      duplicateNameAccountIds={duplicateNameAccountIds}
-      empty={empty}
-      showProfileDetails={showProfileDetails}
-      relationship={relationship}
-      highlightedContactId={highlightedContactId}
-      onHighlightChange={onHighlightChange}
-      messageOwnerAccountId={messageOwnerAccountId}
-      onAction={onAction}
-      onBlock={onBlock}
-      onMessage={onMessage}
-      searchResult={searchResult}
-    />
-  );
-
-  return (
-    <section
-      className="contact-section"
-      data-contact-state={state}
-      aria-label={collapsed ? title : undefined}
-    >
-      {collapsed ? (
-        <details>
-          <summary className="contact-section-heading">{heading}</summary>
-          {list}
-        </details>
-      ) : (
-        <>
-          <h2 className="contact-section-heading">{heading}</h2>
-          {list}
-        </>
-      )}
-    </section>
-  );
-}
-
-function ContactList({
-  contacts,
-  duplicateNameAccountIds,
-  empty,
-  showProfileDetails,
-  relationship,
-  highlightedContactId,
-  onHighlightChange,
-  messageOwnerAccountId,
-  onAction,
-  onBlock,
-  onMessage,
-  searchResult,
-}: {
-  contacts: ContactSnapshot[];
-  duplicateNameAccountIds: Set<string>;
-  empty?: string;
-  showProfileDetails: boolean;
-  relationship: RelationshipMutationSession;
-  highlightedContactId: string | null;
-  onHighlightChange(accountId: string | null): void;
-  messageOwnerAccountId?: string;
-  onAction(contact: ContactSnapshot, action: "accept" | "ignore"): void;
-  onBlock(contact: ContactSnapshot): void;
-  onMessage?(contact: ContactSnapshot): void;
-  searchResult: boolean;
-}) {
   const { messages } = useI18n();
-  if (contacts.length === 0) {
-    return (
-      <HubEmptyState
-        className="empty-list"
-        description={empty ?? ""}
-        role="status"
+  const windowed = contacts.length > LIST_ANIMATE_MAX;
+  const listRef = useRef<HTMLUListElement>(null);
+  const rows = useRef(new Map<string, HTMLElement>());
+  const pendingFocus = useRef<string | null>(null);
+  const [scrollElement, setScrollElement] = useState<HTMLElement | null>(null);
+  const [metrics, setMetrics] = useState<WindowMetrics>(FIRST_METRICS);
+
+  // The stage's scrolling area and the list's place in it, measured only in
+  // ResizeObserver callbacks, never in a commit.
+  useEffect(() => {
+    const list = listRef.current;
+    if (!windowed || list === null) return undefined;
+    const scroll = list.closest<HTMLElement>('[data-scope="shell"][data-part="stage-content"]');
+    if (scroll === null) return undefined;
+    setScrollElement(scroll);
+    const observer = new ResizeObserver(() => {
+      const style = getComputedStyle(list);
+      const row = Number.parseFloat(style.getPropertyValue("--hub-layout-person-h"));
+      const gap = Number.parseFloat(style.rowGap);
+      const origin = list.getBoundingClientRect().top - scroll.getBoundingClientRect().top + scroll.scrollTop;
+      setMetrics((current) => {
+        const next: WindowMetrics = {
+          origin,
+          row: Number.isFinite(row) && row > 0 ? row : current.row,
+          gap: Number.isFinite(gap) ? gap : current.gap,
+        };
+        return next.origin === current.origin && next.row === current.row && next.gap === current.gap
+          ? current
+          : next;
+      });
+    });
+    observer.observe(scroll);
+    observer.observe(list);
+    return () => observer.disconnect();
+  }, [windowed]);
+
+  const virtualizer = useVirtualizer<HTMLElement, HTMLElement>({
+    count: windowed ? contacts.length : 0,
+    getScrollElement: () => scrollElement,
+    estimateSize: () => metrics.row,
+    gap: metrics.gap,
+    scrollMargin: metrics.origin,
+    getItemKey: (index) => contacts[index]?.accountId ?? index,
+    overscan: OVERSCAN,
+    // The first window renders before the area is measured, so the list never opens empty.
+    initialRect: { width: 0, height: 800 },
+    enabled: windowed,
+  });
+
+  const register = useCallback((accountId: string, element: HTMLElement | null) => {
+    if (element === null) {
+      rows.current.delete(accountId);
+      return;
+    }
+    rows.current.set(accountId, element);
+    if (pendingFocus.current === accountId) {
+      pendingFocus.current = null;
+      element.focus();
+    }
+  }, []);
+
+  function focusRow(index: number) {
+    const contact = contacts[index];
+    if (contact === undefined) return;
+    const element = rows.current.get(contact.accountId);
+    if (element !== undefined) {
+      element.focus();
+      return;
+    }
+    // Windowed and off screen: it takes focus once scrolled into the window.
+    pendingFocus.current = contact.accountId;
+    virtualizer.scrollToIndex(index, { align: "auto" });
+  }
+
+  function onRowKeyDown(event: KeyboardEvent<HTMLElement>, contact: ContactSnapshot, index: number) {
+    if (event.defaultPrevented || event.target !== event.currentTarget) return;
+    const intent = personRowIntent(event.key, contact.accountId, selectedContactId);
+    if (intent === null) return;
+    if (intent.kind === "select") {
+      event.preventDefault();
+      event.stopPropagation();
+      onSelect(intent.accountId);
+      return;
+    }
+    // While searching, PeopleList moves between the search field and every result.
+    if (searchResult) return;
+    event.preventDefault();
+    const last = contacts.length - 1;
+    focusRow(
+      intent.to === "next"
+        ? Math.min(index + 1, last)
+        : intent.to === "previous"
+          ? Math.max(index - 1, 0)
+          : intent.to === "first"
+            ? 0
+            : last,
+    );
+  }
+
+  function onRowClick(event: MouseEvent<HTMLElement>, contact: ContactSnapshot) {
+    // The row's own buttons act on their own.
+    if (event.target instanceof Element && event.target.closest("button") !== null) return;
+    onSelect(selectedContactId === contact.accountId ? null : contact.accountId);
+  }
+
+  function renderContact(contact: ContactSnapshot, index: number, offset?: number) {
+    const displayName = contact.profile?.displayName ?? shortId(contact.accountId);
+    const busy =
+      relationship.contactAccountId === contact.accountId &&
+      (relationship.phase === "pending" || relationship.phase === "awaiting_canonical");
+    const secondaryItems: HubMenuItem[] = [];
+    if (contact.canIgnore && contact.requestId !== null) {
+      secondaryItems.push({
+        id: "ignore",
+        label: messages.people.ignore,
+        icon: <EyeOff aria-hidden="true" size={16} />,
+        disabled: busy,
+        onSelect: () => onAction(contact, "ignore"),
+      });
+    }
+    if (contact.canBlock) {
+      secondaryItems.push({
+        id: "block",
+        label: messages.people.block,
+        icon: <Ban aria-hidden="true" size={16} />,
+        disabled: busy,
+        onSelect: () => onBlock(contact),
+      });
+    }
+    const content = (
+      <>
+        {highlightedContactId === contact.accountId &&
+          (windowed ? (
+            <span data-scope="person-row" data-part="highlight" aria-hidden="true" />
+          ) : (
+            <motion.span
+              data-scope="person-row"
+              data-part="highlight"
+              layoutId="people-row-highlight"
+              transition={hubMotionTransitions.control}
+              aria-hidden="true"
+            />
+          ))}
+        <HubAvatar
+          data-scope="person-row"
+          data-part="avatar"
+          label={displayName}
+          fallback={displayName}
+          icon={<UserRound size={18} />}
+          data-avatar-source="neutral"
+          data-connection-kind="person"
+        />
+        <span data-scope="person-row" data-part="copy">
+          <span data-scope="person-row" data-part="name" lang={userTextLang(displayName)}>
+            <strong>{displayName}</strong>
+            {duplicateNameAccountIds.has(contact.accountId) && <code>{shortId(contact.accountId)}</code>}
+          </span>
+          {showProfileDetails && contact.profile?.about !== null && contact.profile?.about !== undefined && (
+            <span data-scope="person-row" data-part="about" data-type="caption" dir="auto">
+              {contact.profile.about}
+            </span>
+          )}
+        </span>
+        <span data-scope="person-row" data-part="actions">
+          {contact.state === "accepted" && onMessage !== undefined && (
+            <ContactMessageAction
+              contact={contact}
+              displayName={displayName}
+              disabled={busy}
+              ownerAccountId={messageOwnerAccountId}
+              onMessage={onMessage}
+            />
+          )}
+          {contact.canAccept && contact.requestId !== null && (
+            <button
+              data-scope="person-row"
+              data-part="action"
+              type="button"
+              onClick={() => onAction(contact, "accept")}
+              aria-label={messages.people.acceptPerson(displayName)}
+              disabled={busy}
+            >
+              {busy && relationship.action === "accept" ? (
+                <HubSpinner size={16} />
+              ) : (
+                <Check aria-hidden="true" size={16} />
+              )}
+            </button>
+          )}
+          {secondaryItems.length > 0 && (
+            <HubMenu
+              label={messages.people.moreActions(displayName)}
+              items={secondaryItems}
+              trigger={{
+                kind: "custom",
+                render: (props) => (
+                  <button
+                    data-scope="person-row"
+                    data-part="action"
+                    {...props}
+                    aria-label={messages.people.moreActions(displayName)}
+                    data-focus-origin="people-row-actions-trigger"
+                    data-focus-target={`person:${contact.accountId}`}
+                  >
+                    <MoreHorizontal aria-hidden="true" size={16} />
+                  </button>
+                ),
+              }}
+            />
+          )}
+        </span>
+      </>
+    );
+    const style: CSSProperties | undefined =
+      offset === undefined
+        ? undefined
+        : {
+            position: "absolute",
+            top: 0,
+            insetInline: 0,
+            height: metrics.row,
+            transform: `translateY(${offset}px)`,
+          };
+    const renderRow = (menuProps?: HubContextMenuTargetProps) => {
+      const rowProps = {
+        as: "li" as const,
+        ref: (element: HTMLElement | null) => register(contact.accountId, element),
+        "data-scope": "person-row",
+        "data-part": "root",
+        "aria-busy": busy || undefined,
+        "aria-current": selectedContactId === contact.accountId ? ("true" as const) : undefined,
+        "data-contact-account-id": contact.accountId,
+        "data-people-search-result": searchResult ? "" : undefined,
+        style,
+        ...menuProps,
+        tabIndex: 0,
+        onKeyDown: (event: KeyboardEvent<HTMLElement>) => {
+          menuProps?.onKeyDown?.(event);
+          onRowKeyDown(event, contact, index);
+        },
+        onClick: (event: MouseEvent<HTMLElement>) => onRowClick(event, contact),
+        onPointerEnter: () => onHighlightChange(contact.accountId),
+        onPointerLeave: (event: PointerEvent<HTMLElement>) => {
+          if (!event.currentTarget.contains(document.activeElement)) onHighlightChange(null);
+        },
+        onFocusCapture: () => onHighlightChange(contact.accountId),
+        onBlurCapture: (event: FocusEvent<HTMLElement>) => {
+          if (!(event.relatedTarget instanceof Node) || !event.currentTarget.contains(event.relatedTarget)) {
+            onHighlightChange(null);
+          }
+        },
+      };
+      return windowed ? (
+        <HubRow key={contact.accountId} {...rowProps}>
+          {content}
+        </HubRow>
+      ) : (
+        <MotionHubRow
+          key={contact.accountId}
+          {...rowProps}
+          layout
+          layoutId={`people-contact-${contact.accountId}`}
+          initial={false}
+          transition={hubMotionTransitions.utility}
+        >
+          {content}
+        </MotionHubRow>
+      );
+    };
+    return secondaryItems.length === 0 ? (
+      renderRow()
+    ) : (
+      <HubContextMenu
+        key={contact.accountId}
+        label={messages.people.moreActions(displayName)}
+        items={secondaryItems}
+        focusFallback={() =>
+          document.querySelector<HTMLElement>(`[data-focus-target="person:${contact.accountId}"]`)
+        }
+        renderTarget={(props) => renderRow(props)}
       />
     );
   }
+
   return (
-    <ul className="contact-list">
-      {contacts.map((contact) => {
-        const displayName =
-          contact.profile?.displayName ?? shortId(contact.accountId);
-        const busy =
-          relationship.contactAccountId === contact.accountId &&
-          (relationship.phase === "pending" ||
-            relationship.phase === "awaiting_canonical");
-        const secondaryItems: HubMenuItem[] = [];
-        if (contact.canIgnore && contact.requestId !== null) {
-          secondaryItems.push({
-            id: "ignore",
-            label: messages.people.ignore,
-            icon: <EyeOff aria-hidden="true" size={16} />,
-            disabled: busy,
-            onSelect: () => onAction(contact, "ignore"),
-          });
-        }
-        if (contact.canBlock) {
-          secondaryItems.push({
-            id: "block",
-            label: messages.people.block,
-            icon: <Ban aria-hidden="true" size={16} />,
-            disabled: busy,
-            onSelect: () => onBlock(contact),
-          });
-        }
-        const renderRow = (menuProps?: HubContextMenuTargetProps) => (
-          <MotionHubRow
-            as="li"
-            key={contact.accountId}
-            className="contact-row"
-            layout
-            layoutId={`people-contact-${contact.accountId}`}
-            initial={false}
-            transition={hubMotionTransitions.utility}
-            aria-busy={busy || undefined}
-            data-contact-account-id={contact.accountId}
-            data-people-search-result={searchResult ? "" : undefined}
-            {...menuProps}
-            tabIndex={searchResult || menuProps !== undefined ? 0 : undefined}
-            onKeyDown={(event) => {
-              menuProps?.onKeyDown?.(event);
-              if (event.defaultPrevented) return;
-              if (
-                event.target === event.currentTarget &&
-                event.key === "Enter" &&
-                contact.state === "accepted" &&
-                onMessage !== undefined
-              ) {
-                event.preventDefault();
-                onMessage(contact);
-              }
-            }}
-            onPointerEnter={() => onHighlightChange(contact.accountId)}
-            onPointerLeave={(event) => {
-              if (!event.currentTarget.contains(document.activeElement)) {
-                onHighlightChange(null);
-              }
-            }}
-            onFocusCapture={() => onHighlightChange(contact.accountId)}
-            onBlurCapture={(event) => {
-              if (
-                !(event.relatedTarget instanceof Node) ||
-                !event.currentTarget.contains(event.relatedTarget)
-              ) {
-                onHighlightChange(null);
-              }
-            }}
-          >
-            {highlightedContactId === contact.accountId && (
-              <motion.span
-                className="connection-row-highlight"
-                layoutId="people-row-highlight"
-                transition={hubMotionTransitions.control}
-                aria-hidden="true"
-              />
-            )}
-            <HubAvatar
-              className="contact-avatar connection-mark"
-              label={displayName}
-              fallback={displayName}
-              icon={<UserRound size={18} />}
-              aria-hidden="true"
-              data-avatar-source="neutral"
-              data-connection-kind="person"
-            />
-            <div className="contact-copy">
-              <span className="contact-name">
-                <strong>{displayName}</strong>
-                {duplicateNameAccountIds.has(contact.accountId) && (
-                  <code>{shortId(contact.accountId)}</code>
-                )}
-              </span>
-              {showProfileDetails &&
-                contact.profile?.about !== null &&
-                contact.profile?.about !== undefined && (
-                  <span className="contact-about">
-                    {contact.profile.about}
-                  </span>
-                )}
-            </div>
-            <div className="contact-actions">
-              {contact.state === "accepted" && onMessage !== undefined && (
-                <ContactMessageAction
-                  contact={contact}
-                  displayName={displayName}
-                  disabled={busy}
-                  ownerAccountId={messageOwnerAccountId}
-                  onMessage={onMessage}
-                />
-              )}
-              {contact.canAccept && contact.requestId !== null && (
-                <button
-                  className="contact-action"
-                  type="button"
-                  onClick={() => onAction(contact, "accept")}
-                  aria-label={messages.people.acceptPerson(displayName)}
-                  title={messages.people.accept}
-                  disabled={busy}
-                >
-                  {busy && relationship.action === "accept" ? (
-                    <BusyIcon
-                      className="button-spinner"
-                      aria-hidden="true"
-                      size={16}
-                    />
-                  ) : (
-                    <Check aria-hidden="true" size={16} />
-                  )}
-                </button>
-              )}
-              {secondaryItems.length > 0 && (
-                <HubMenu
-                  label={messages.people.moreActions(displayName)}
-                  items={secondaryItems}
-                  trigger={{
-                    kind: "custom",
-                    render: (props) => (
-                      <button
-                        className="contact-action"
-                        {...props}
-                        aria-label={messages.people.moreActions(displayName)}
-                        title={messages.people.moreActions(displayName)}
-                        data-focus-origin="people-row-actions-trigger"
-                        data-focus-target={`person:${contact.accountId}`}
-                      >
-                        <MoreHorizontal aria-hidden="true" size={16} />
-                      </button>
-                    ),
-                  }}
-                />
-              )}
-            </div>
-          </MotionHubRow>
-        );
-        return secondaryItems.length === 0 ? (
-          renderRow()
-        ) : (
-          <HubContextMenu
-            key={contact.accountId}
-            label={messages.people.moreActions(displayName)}
-            items={secondaryItems}
-            focusFallback={() =>
-              document.querySelector<HTMLElement>(
-                `[data-focus-target="person:${contact.accountId}"]`,
-              )
-            }
-            renderTarget={(props) => renderRow(props)}
-          />
-        );
-      })}
-    </ul>
+    <section data-scope="person-section" data-part="root" data-contact-state={state}>
+      <h2 data-scope="person-section" data-part="title" data-type="section-label">
+        {icon}
+        <span>{title}</span>
+        <span
+          data-scope="person-section"
+          data-part="count"
+          aria-label={`${contacts.length} ${title.toLocaleLowerCase("en-US")}`}
+        >
+          {contacts.length}
+        </span>
+      </h2>
+      {contacts.length === 0 ? (
+        <HubEmptyState description={empty ?? ""} role="status" size="inline" />
+      ) : (
+        <ul
+          ref={listRef}
+          data-scope="person-section"
+          data-part="list"
+          data-windowed={windowed ? "" : undefined}
+          style={windowed ? { height: virtualizer.getTotalSize() } : undefined}
+        >
+          {windowed
+            ? virtualizer.getVirtualItems().map((virtual) => {
+                const contact = contacts[virtual.index];
+                return contact === undefined
+                  ? null
+                  : renderContact(contact, virtual.index, virtual.start - metrics.origin);
+              })
+            : contacts.map((contact, index) => renderContact(contact, index))}
+        </ul>
+      )}
+    </section>
   );
 }
 
@@ -338,23 +474,17 @@ function ContactMessageAction({
   onMessage(contact: ContactSnapshot): void;
 }) {
   const { messages } = useI18n();
-  const pointerSource = useMessagesContactPointerSource(
-    ownerAccountId ?? "",
-    contact.accountId,
-    () => onMessage(contact),
+  const pointerSource = useMessagesContactPointerSource(ownerAccountId ?? "", contact.accountId, () =>
+    onMessage(contact),
   );
   return (
     <button
-      className="contact-action"
+      data-scope="person-row"
+      data-part="action"
       type="button"
       {...(ownerAccountId === undefined ? {} : pointerSource)}
-      onClick={
-        ownerAccountId === undefined
-          ? () => onMessage(contact)
-          : pointerSource.onClick
-      }
+      onClick={ownerAccountId === undefined ? () => onMessage(contact) : pointerSource.onClick}
       aria-label={messages.people.messagePerson(displayName)}
-      title={messages.people.message}
       disabled={disabled}
     >
       <MessageCircle aria-hidden="true" size={16} />
