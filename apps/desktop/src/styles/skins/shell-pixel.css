@@ -1509,6 +1509,11 @@
   stroke-dasharray: var(--hub-px) calc(2 * var(--hub-px));
 }
 
+/* A link that reports no path (a device): a plain grey wire, never go green. */
+.hub-exp-pixel [data-scope="link-map"][data-part="edge"][data-path="unknown"] {
+  stroke: var(--hub-link-unknown);
+}
+
 .hub-exp-pixel [data-scope="link-map"]:is([data-part="nodes"], [data-part="packets"]) {
   position: absolute;
   inset: 0;
@@ -1615,8 +1620,14 @@
   background: var(--pixel-place) center / cover no-repeat;
 }
 
+/* The plate is cream by day and night: everything on it reads in the plate's ink, so the page's
+   near-white text tokens never land on it (the name, and whatever Home places beside it). */
 .hub-exp-pixel [data-scope="home-hero"][data-part="content"] {
   --_fc: var(--pixel-plate-ink);
+  --hub-text-primary: var(--pixel-plate-ink);
+  --hub-text-body: var(--pixel-plate-ink);
+  --hub-text-secondary: var(--pixel-plate-ink-2);
+  --hub-text-tertiary: var(--pixel-plate-ink-3);
   position: relative;
   display: inline-flex;
   align-items: center;

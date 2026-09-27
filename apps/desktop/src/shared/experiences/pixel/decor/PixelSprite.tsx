@@ -103,16 +103,32 @@ export interface PixelCanvasProps {
   scope?: string;
 }
 
-/** A grid as a canvas of one pixel per cell, shown `cell` CSS px per cell. */
+/**
+ * Paints `grid` onto `canvas`, one pixel per cell, and reports whether it
+ * did. A grid with no cells (its box or the window not measured yet, a
+ * width or height of 0) paints nothing, since `ImageData` refuses a zero
+ * size: the canvas keeps its last bitmap until the settled size's grid
+ * arrives. The bitmap is resized only here, as it is painted.
+ */
+export function paintPixelGrid(canvas: HTMLCanvasElement, grid: PixelGrid): boolean {
+  if (!(grid.w > 0 && grid.h > 0)) return false;
+  const ctx = canvas.getContext("2d");
+  if (ctx === null) return false;
+  canvas.width = grid.w;
+  canvas.height = grid.h;
+  ctx.putImageData(new ImageData(gridPixels(grid), grid.w, grid.h), 0, 0);
+  return true;
+}
+
+/**
+ * A grid as a canvas of one pixel per cell, shown `cell` CSS px per cell.
+ * Callers hand it grids for settled sizes only (a measured box, or
+ * `windowSizeStore`'s settled window), never one per resize tick.
+ */
 export function PixelCanvas({ grid, cell, part = "grid", scope = "pixel-grid" }: PixelCanvasProps) {
   const canvas = useRef<HTMLCanvasElement>(null);
   useLayoutEffect(() => {
-    const element = canvas.current;
-    const ctx = element?.getContext("2d") ?? null;
-    if (element === null || ctx === null) return;
-    element.width = grid.w;
-    element.height = grid.h;
-    ctx.putImageData(new ImageData(gridPixels(grid), grid.w, grid.h), 0, 0);
+    if (canvas.current !== null) paintPixelGrid(canvas.current, grid);
   }, [grid]);
   const style = { width: `${grid.w * cell}px`, height: `${grid.h * cell}px` } as CSSProperties;
   return <canvas ref={canvas} data-scope={scope} data-part={part} aria-hidden="true" style={style} />;
