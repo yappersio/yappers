@@ -1,6 +1,9 @@
 {
   "bundle": {
     "targets": ["app", "dmg"],
-    "icon": ["icons/icon.png"]
+    "icon": ["icons/icon.png"],
+    "macOS": {
+      "entitlements": "Entitlements.plist"
+    }
   }
 }

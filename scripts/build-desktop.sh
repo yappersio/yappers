@@ -4,6 +4,10 @@
 # Linux needs the Tauri system dependencies first (Debian/Ubuntu names):
 #   libwebkit2gtk-4.1-dev libgtk-3-dev librsvg2-dev libssl-dev
 #   libayatana-appindicator3-dev (tray)
+# Linux voice audio (plan slice V7) also needs ALSA headers and pkg-config,
+# to build cpal's alsa-sys bindings:
+#   Debian/Ubuntu: libasound2-dev pkg-config
+#   Arch: alsa-lib pkgconf
 # AppImage output also needs FUSE.
 # Override bundle targets with HUB_BUNDLE_TARGETS (macOS: app,dmg / Linux: appimage,deb,rpm).
 set -euo pipefail
