@@ -1,34 +1,129 @@
-import { useMemo, useState } from "react";
-import { ArrowLeft, ShieldCheck } from "lucide-react";
+// Create's backup (design-system 10.13.3). The reveal shows the recovery
+// words as plain text in a numbered, unselectable grid -- never inputs,
+// nothing is typed here -- with a Hide toggle that swaps each word for a
+// fixed row of dots in the same box, and the warning callout. The check asks
+// for three positions in secret fields (`type="password"` until each is
+// shown), with one error line and a busy Continue.
+
+import { EyeOff } from "lucide-react";
+import { useMemo, useState, type FormEvent } from "react";
 
 import { useI18n } from "../../../i18n/I18nProvider";
+import { HubButton } from "../../../shared/ui/primitive/HubButton";
+import { HubCallout } from "../../../shared/ui/primitive/HubCallout";
+import { HubField } from "../../../shared/ui/primitive/HubField";
+import { HubSecretField } from "../../../shared/ui/primitive/HubSecretField";
+import { OnboardingCard } from "../OnboardingCard";
 
-interface BackupFlowProps {
-  words: string;
-  verificationPositions: readonly [number, number, number];
-  onComplete(verificationWords: [string, string, string]): Promise<string | null>;
-}
+/** What a hidden word shows: the same dots whatever its length, so nothing leaks. */
+const HIDDEN_WORD = "\u2022".repeat(6);
+
+type Answers = [string, string, string];
 
 export function BackupFlow({
   words,
   verificationPositions,
   onComplete,
-}: BackupFlowProps) {
-  const { messages } = useI18n();
+}: {
+  words: string;
+  verificationPositions: readonly [number, number, number];
+  onComplete(verificationWords: Answers): Promise<string | null>;
+}) {
   const phrase = useMemo(() => words.trim().split(/\s+/), [words]);
-  const positions = verificationPositions;
   const [verifying, setVerifying] = useState(false);
-  const [answers, setAnswers] = useState<[string, string, string]>([
-    "",
-    "",
-    "",
-  ]);
+  return verifying ? (
+    <BackupVerify
+      phrase={phrase}
+      positions={verificationPositions}
+      onComplete={onComplete}
+      onBack={() => setVerifying(false)}
+    />
+  ) : (
+    <BackupReveal phrase={phrase} onWrittenDown={() => setVerifying(true)} />
+  );
+}
+
+export function BackupReveal({
+  phrase,
+  onWrittenDown,
+}: {
+  phrase: readonly string[];
+  onWrittenDown(): void;
+}) {
+  const { messages } = useI18n();
+  const copy = messages.onboarding;
+  const [hidden, setHidden] = useState(false);
+  return (
+    <OnboardingCard
+      step="backup"
+      path="create"
+      title={copy.backupTitle}
+      actions={
+        <>
+          <HubButton
+            icon={<EyeOff aria-hidden="true" size={18} />}
+            pressed={hidden}
+            onClick={() => setHidden((current) => !current)}
+          >
+            {copy.hideWords}
+          </HubButton>
+          <HubButton variant="primary" size="lg" onClick={onWrittenDown}>
+            {copy.backedUp}
+          </HubButton>
+        </>
+      }
+    >
+      <ol
+        data-scope="onboarding"
+        data-part="word-grid"
+        data-hidden={hidden ? "" : undefined}
+        aria-label={copy.seedWords}
+      >
+        {phrase.map((word, index) => (
+          <li key={index} data-scope="onboarding" data-part="word-cell">
+            <span data-scope="onboarding" data-part="word-index" data-type="micro" aria-hidden="true">
+              {index + 1}
+            </span>
+            {hidden ? (
+              <span data-scope="onboarding" data-part="word" data-type="author" aria-hidden="true">
+                {HIDDEN_WORD}
+              </span>
+            ) : (
+              <span data-scope="onboarding" data-part="word" data-type="author" lang="en">
+                {word}
+              </span>
+            )}
+          </li>
+        ))}
+      </ol>
+      <HubCallout tone="warning" title={copy.backupWarningTitle}>
+        {copy.backupWarningBody}
+      </HubCallout>
+    </OnboardingCard>
+  );
+}
+
+export function BackupVerify({
+  phrase,
+  positions,
+  onComplete,
+  onBack,
+}: {
+  phrase: readonly string[];
+  positions: readonly [number, number, number];
+  onComplete(verificationWords: Answers): Promise<string | null>;
+  onBack(): void;
+}) {
+  const { messages } = useI18n();
+  const copy = messages.onboarding;
+  const [answers, setAnswers] = useState<Answers>(["", "", ""]);
   const [errorCode, setErrorCode] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
 
-  async function verify(event: React.FormEvent<HTMLFormElement>) {
+  async function verify(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    const normalized: [string, string, string] = [
+    if (submitting) return;
+    const normalized: Answers = [
       answers[0].trim().toLowerCase(),
       answers[1].trim().toLowerCase(),
       answers[2].trim().toLowerCase(),
@@ -37,12 +132,10 @@ export function BackupFlow({
       setErrorCode("backup_input_invalid");
       return;
     }
-    if (
-      !positions.every(
-        (position, index) =>
-          normalized[index] === phrase[position]?.toLowerCase(),
-      )
-    ) {
+    const matches = positions.every(
+      (position, index) => normalized[index] === phrase[position]?.toLowerCase(),
+    );
+    if (!matches) {
       setErrorCode("backup_verification_failed");
       return;
     }
@@ -61,84 +154,58 @@ export function BackupFlow({
     }
   }
 
-  if (verifying) {
-    return (
-      <form className="backup-flow" onSubmit={verify}>
-        <button
-          className="back-button"
-          type="button"
-          onClick={() => {
-            setAnswers(["", "", ""]);
-            setErrorCode(null);
-            setVerifying(false);
-          }}
-          aria-label={messages.onboarding.returnToWords}
-          title={messages.onboarding.returnToWords}
-        >
-          <ArrowLeft aria-hidden="true" size={18} />
-        </button>
-        <ShieldCheck aria-hidden="true" size={30} />
-        <h1>{messages.onboarding.verifyBackup}</h1>
-        <div className="verify-grid">
-          {positions.map((position, index) => (
-            <label className="field" key={position}>
-              <span>{messages.onboarding.wordPosition(position + 1)}</span>
-              <input
-                value={answers[index]}
-                onChange={(event) => {
-                  setAnswers((current) => {
-                    const next: [string, string, string] = [
-                      current[0],
-                      current[1],
-                      current[2],
-                    ];
-                    next[index] = event.target.value;
-                    return next;
-                  });
-                  setErrorCode(null);
-                }}
-                autoComplete="off"
-                autoCapitalize="none"
-                spellCheck={false}
-                required
-              />
-            </label>
-          ))}
-        </div>
-        {errorCode !== null && (
-          <p className="form-error">{messages.onboarding.error(errorCode)}</p>
-        )}
-        <button
-          className="primary-button"
-          type="submit"
-          disabled={
-            submitting || answers.some((answer) => answer.trim().length === 0)
-          }
-        >
-          {submitting
-            ? messages.onboarding.verifying
-            : messages.onboarding.verifyAndContinue}
-        </button>
-      </form>
-    );
-  }
-
   return (
-    <div className="backup-flow">
-      <ShieldCheck aria-hidden="true" size={30} />
-      <h1>{messages.onboarding.backupSeedWords}</h1>
-      <p className="security-note">{messages.onboarding.backupSecurityNote}</p>
-      <ol className="seed-grid" aria-label={messages.onboarding.seedWords}>
-        {phrase.map((word, index) => (
-          <li key={index}>
-            <span>{index + 1}</span>
-            <strong>{word}</strong>
-          </li>
+    <OnboardingCard
+      step="backup"
+      path="create"
+      title={copy.verifyTitle}
+      lead={<p>{copy.verifyDetail}</p>}
+      onSubmit={(event) => void verify(event)}
+      back={{ label: copy.returnToWords, disabled: submitting, onBack }}
+      feedback={
+        errorCode !== null ? (
+          <p data-scope="onboarding" data-part="error" data-type="caption" role="alert">
+            {copy.error(errorCode)}
+          </p>
+        ) : undefined
+      }
+      actions={
+        <HubButton
+          type="submit"
+          variant="primary"
+          size="lg"
+          busy={submitting}
+          disabled={answers.some((answer) => answer.trim().length === 0)}
+        >
+          {copy.continue}
+        </HubButton>
+      }
+    >
+      <div data-scope="onboarding" data-part="verify-grid">
+        {positions.map((position, index) => (
+          <HubField key={position} label={copy.wordPosition(position + 1)}>
+            <HubSecretField
+              revealLabel={copy.showWord}
+              value={answers[index]}
+              onChange={(event) => {
+                const value = event.target.value;
+                setAnswers((current) => {
+                  const next: Answers = [current[0], current[1], current[2]];
+                  next[index] = value;
+                  return next;
+                });
+                setErrorCode(null);
+              }}
+              disabled={submitting}
+              autoComplete="off"
+              autoCapitalize="none"
+              spellCheck={false}
+              autoFocus={index === 0}
+              aria-invalid={errorCode === "backup_verification_failed" ? true : undefined}
+            />
+          </HubField>
         ))}
-      </ol>
-      <button className="primary-button" type="button" onClick={() => setVerifying(true)}>
-        {messages.onboarding.backedUp}
-      </button>
-    </div>
+      </div>
+    </OnboardingCard>
   );
 }

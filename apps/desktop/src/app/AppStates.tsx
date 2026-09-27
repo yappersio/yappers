@@ -1,18 +1,26 @@
-import { AlertIcon } from "../shared/ui/icons/HubIcons";
+// The startup states in the pre-product frame (design-system 10.14):
+// loading (the look's stage with the wordmark and a spinner, no card, shown
+// only after 300 ms so a fast start never flashes it), the startup error
+// card (a title per code, the explanation, the diagnostic code and Retry,
+// which a schema reset never offers), and the account recovery gate with
+// the health row above it.
 
-import type {
-  AppSnapshot,
-  JoinerPairingSnapshot,
-} from "../bridge/backend";
+import { useEffect, useState } from "react";
+
+import { safeDiagnosticCode } from "../features/feedback/feedbackModel";
 import type { OnboardingStage } from "../features/onboarding/model/deriveStage";
+import { OnboardingCard } from "../features/onboarding/OnboardingCard";
 import { AccountRecoveryGate } from "../features/recovery/AccountRecoveryGate";
 import { useI18n } from "../i18n/I18nProvider";
-import { SolidSurface } from "../shared/ui/material/Surfaces";
+import { useDecor } from "../shared/theme/decorSlots";
+import { AlertIcon } from "../shared/ui/icons/HubIcons";
 import { HubButton } from "../shared/ui/primitive/HubButton";
+import { HubSpinner } from "../shared/ui/primitive/HubSpinner";
 import { HubStatus } from "../shared/ui/primitive/HubStatus";
-import type { LoadState } from "../state/canonical/canonicalStore";
-import { coarseNetworkState } from "./shell/GlobalStatusEdge";
-import { safeDiagnosticCode } from "../features/feedback/feedbackModel";
+import { useCanonicalStore, type LoadState } from "../state/canonical/canonicalStore";
+
+/** The loading state waits this long before it shows (design-system 10.14). */
+const LOADING_SHOW_DELAY_MS = 300;
 
 export function AppContent({
   state,
@@ -29,159 +37,106 @@ export function AppContent({
     return <LoadingState />;
   }
   if (state.kind === "error") {
-    return <ErrorState code={state.code} onRetry={onRetry} />;
+    return <ErrorState key={state.code} code={state.code} onRetry={onRetry} />;
   }
+  if (onboardingStage.kind !== "account_recovery") return null;
   return (
-    <ReadyState
-      snapshot={state.snapshot}
-      onboardingStage={onboardingStage}
+    <AccountRecoveryGate
+      account={onboardingStage.account}
       onRefresh={onRefresh}
+      health={state.snapshot.backend.contentStorageDegraded ? <StorageDegraded /> : undefined}
     />
   );
 }
 
 function LoadingState() {
   const { messages } = useI18n();
+  const Wordmark = useDecor("Wordmark");
+  const [shown, setShown] = useState(false);
+  useEffect(() => {
+    const timer = window.setTimeout(() => setShown(true), LOADING_SHOW_DELAY_MS);
+    return () => window.clearTimeout(timer);
+  }, []);
   return (
-    <div className="status-panel">
-      <span className="spinner" aria-hidden="true" />
-      <p>{messages.app.appOpening}</p>
+    <div
+      data-scope="startup"
+      data-part="loading"
+      data-shown={shown ? "" : undefined}
+      role="status"
+      aria-busy="true"
+    >
+      {shown ? (
+        <>
+          <Wordmark size="lg" />
+          <span data-scope="startup" data-part="loading-line" data-type="body">
+            <HubSpinner size={20} />
+            {messages.app.appOpening}
+          </span>
+        </>
+      ) : null}
     </div>
   );
 }
 
 function ErrorState({ code, onRetry }: { code: string; onRetry(): void }) {
   const { messages } = useI18n();
+  const [retrying, setRetrying] = useState(false);
+  // Any new startup answer (the same failure again included) ends the busy state.
+  const load = useCanonicalStore((state) => state.loadState);
+  useEffect(() => setRetrying(false), [load]);
   const diagnosticCode = safeDiagnosticCode(code);
+  const schema = code === "store_schema_reset_required";
+  const title = schema
+    ? messages.recovery.startupSchemaTitle
+    : code === "store_unavailable"
+      ? messages.recovery.startupStoreTitle
+      : messages.recovery.startupBackendTitle;
+  const detail = schema
+    ? messages.app.schemaResetRequired
+    : code === "store_unavailable"
+      ? messages.app.localDataUnavailable
+      : messages.app.backendUnavailable;
   return (
-    <div className="status-panel error-state">
-      <AlertIcon aria-hidden="true" size={28} />
-      <h1>{messages.app.appOpenFailed}</h1>
-      <p>
-        {code === "store_schema_reset_required"
-          ? messages.app.schemaResetRequired
-          : code === "store_unavailable"
-          ? messages.app.localDataUnavailable
-          : messages.app.backendUnavailable}
-      </p>
-      <p className="diagnostic-code">
-        {messages.app.diagnosticCode(diagnosticCode)}
-      </p>
-      {code !== "store_schema_reset_required" && (
-        <HubButton type="button" onClick={onRetry}>
-          {messages.common.retry}
-        </HubButton>
-      )}
-    </div>
-  );
-}
-
-function ReadyState({
-  snapshot,
-  onboardingStage,
-  onRefresh,
-}: {
-  snapshot: AppSnapshot;
-  onboardingStage: OnboardingStage;
-  onRefresh(): Promise<void>;
-}) {
-  const { messages } = useI18n();
-  const { account } = snapshot;
-  const networkState = snapshot.backend.network.state;
-
-  return (
-    <SolidSurface className="workspace">
-      {(account.state !== "recovery_required" ||
-        snapshot.backend.contentStorageDegraded) && (
-        <div className="health-row">
-          {account.state !== "recovery_required" && (
-            <ConnectionStatus
-              accountReady={account.state === "ready"}
-              networkState={networkState}
-              pairing={
-                account.state === "uninitialized" ? account.pairing : null
-              }
-            />
-          )}
-          {snapshot.backend.contentStorageDegraded && (
-            <span className="health-warning" role="status">
-              <AlertIcon aria-hidden="true" size={15} />
-              {messages.app.contentStorageDegraded}
-            </span>
-          )}
-        </div>
-      )}
-
-      {onboardingStage.kind === "account_recovery" && (
-        <AccountRecoveryGate
-          account={onboardingStage.account}
-          onRefresh={onRefresh}
-        />
-      )}
-    </SolidSurface>
-  );
-}
-
-function ConnectionStatus({
-  accountReady,
-  networkState,
-  pairing,
-}: {
-  accountReady: boolean;
-  networkState: AppSnapshot["backend"]["network"]["state"];
-  pairing: JoinerPairingSnapshot | null;
-}) {
-  const { messages } = useI18n();
-  if (pairing !== null) {
-    if (pairing.state === "failed") {
-      return (
-        <HubStatus
-          variant="danger"
-          icon={<AlertIcon aria-hidden="true" size={16} />}
-        >
-          {messages.app.pairingFailed}
-        </HubStatus>
-      );
-    }
-    if (pairing.state === "recovery") {
-      return (
-        <span className="health-pending">
-          <AlertIcon aria-hidden="true" size={16} />
-          {messages.app.syncWaiting}
-        </span>
-      );
-    }
-    return (
-      <span className="health-pending">
-        <span className="spinner" aria-hidden="true" />
-        {messages.app.pairing}
-      </span>
-    );
-  }
-  if (!accountReady) {
-    return (
-      <HubStatus variant="info">
-        {messages.app.accountNotConfigured}
-      </HubStatus>
-    );
-  }
-  const descriptor = coarseNetworkState(networkState);
-  return (
-    <HubStatus
-      variant={
-        descriptor.tone === "running"
-          ? "success"
-          : descriptor.tone === "pending"
-            ? "pending"
-            : "offline"
+    <OnboardingCard
+      title={title}
+      lead={<p>{detail}</p>}
+      feedback={
+        <p data-scope="onboarding" data-part="code" data-type="micro">
+          {messages.app.diagnosticCode(diagnosticCode)}
+        </p>
       }
-      icon={
-        descriptor.tone === "unavailable" ? (
-          <AlertIcon aria-hidden="true" size={16} />
-        ) : undefined
+      actions={
+        schema ? undefined : (
+          <HubButton
+            variant="primary"
+            size="lg"
+            busy={retrying}
+            onClick={() => {
+              setRetrying(true);
+              onRetry();
+            }}
+          >
+            {messages.common.retry}
+          </HubButton>
+        )
       }
     >
-      {messages.app[descriptor.title]}
+      <span data-scope="startup" data-part="error-mark" aria-hidden="true">
+        <AlertIcon size={28} />
+      </span>
+    </OnboardingCard>
+  );
+}
+
+/**
+ * The health row's one state a pre-product card can still meet: an account
+ * in recovery reports no connection status, only degraded content storage.
+ */
+function StorageDegraded() {
+  const { messages } = useI18n();
+  return (
+    <HubStatus variant="warning" icon={<AlertIcon aria-hidden="true" size={16} />} role="status">
+      {messages.app.contentStorageDegraded}
     </HubStatus>
   );
 }

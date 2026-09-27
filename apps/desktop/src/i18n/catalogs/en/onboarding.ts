@@ -2,44 +2,71 @@ import type { PairingFailure } from "../../../bridge/backend";
 import { platformVaultErrorMessage } from "./feedback";
 
 export const onboardingMessages = {
-  account: "Your Hub account",
-  startFresh: "Start with a new identity",
-  useExistingAccount: "Bring an existing identity",
-  createAccount: "Create new account",
+  // The pre-product frame and the stepper (design-system 10.13).
+  progressLabel: "Setup progress",
+  stepExperience: "Experience",
+  stepAccount: "Account",
+  stepBackup: "Backup",
+  stepProfile: "Profile",
+  stepReady: "Ready",
+  stepImport: "Import",
+  stepPair: "Pair",
+  // Pick your experience (10.13.1).
+  experienceTitle: "Pick your experience",
+  experienceSubtitle: "Six ways to see the same Hub. You can change this any time in Settings.",
+  continue: "Continue",
+  // Entry (10.13.2).
+  welcomeTitle: "Welcome to Hub",
+  backToExperience: "Back to experiences",
+  createAccount: "Create an account",
+  createDescription:
+    "Start a new identity on this device. You\u2019ll write down 12 recovery words next.",
+  existingTitle: "I already have Hub",
+  existingDescription: "Bring your account to this device.",
+  importWithSeed: "Import with my recovery words",
+  pairThisDevice: "Pair this device with another",
   preparing: "Preparing",
-  importWithSeed: "Import with seed",
-  pairThisDevice: "Pair this device",
-  importAccount: "Import account",
+  entryFailed: "That didn\u2019t work",
+  // Create and backup (10.13.3).
+  backupTitle: "Your recovery words",
+  backupWarningTitle: "Anyone with these words can take over your account",
+  backupWarningBody:
+    "They are the only administrator backup for your account. Write them down and keep them offline.",
+  seedWords: "Recovery words",
+  hideWords: "Hide words",
+  backedUp: "I\u2019ve written them down",
+  returnToWords: "Back to the words",
+  verifyTitle: "Check your backup",
+  verifyDetail: "Type the words at these positions from your list.",
+  wordPosition: (position: number) => `Word ${position}`,
+  showWord: "Show word",
+  verifying: "Checking",
+  backupOpening: "Opening your recovery words\u2026",
+  backupResumeFailed: "Your recovery words could not be reopened",
+  // Import (10.13.4).
+  importTitle: "Import with recovery words",
   importSecurityNote:
     "Import restores identity and root administrator authority on this device. Account history still requires an existing device or backup.",
-  seedWords: "Seed words",
+  importSpacesNote:
+    "Your Spaces come back from your other devices as they sync. If none of them is online, open an invite link from any member of a Space to get it back.",
   seedWordLabel: (position: number) => `Word ${position}`,
-  seedPasteHint: "Paste a full phrase, or edit each word.",
+  seedPasteHint: "Paste a full phrase, or type each word.",
   seedWordCount: (count: number) => `${count} of 12 or 24 words`,
   seedWordCountRequirement: "Enter exactly 12 or 24 English BIP39 words.",
-  seedWordStructureRequirement:
-    "Use English words without numbers or punctuation.",
-  clearSeedWords: "Clear all",
-  hideSeedWords: "Hide seed words",
-  showSeedWords: "Show seed words",
-  hide: "Hide",
-  show: "Show",
+  seedWordStructureRequirement: "Use English words without numbers or punctuation.",
+  showSeedWords: "Show words",
+  clearSeedWords: "Clear",
+  clearSeedConfirmTitle: "Clear the typed words?",
+  clearSeedConfirmBody: "Every word you typed on this screen is removed.",
+  clearSeedConfirmAction: "Clear words",
   importing: "Importing",
   import: "Import",
-  backupSeedWords: "Back up your seed words",
-  backupSecurityNote: "These words are the only administrator backup for your account.",
-  backedUp: "I backed them up",
-  returnToWords: "Return to seed words",
-  verifyBackup: "Verify your backup",
-  wordPosition: (position: number) => `Word ${position}`,
-  wordsDidNotMatch: "The words did not match.",
-  verifying: "Verifying",
-  verifyAndContinue: "Verify and continue",
+  // Profile setup (10.13.6).
   profileSetupTitle: "Set up your profile",
-  profileSetupOptional:
-    "Optional for this create session. You can skip and edit it later.",
+  profileSetupOptional: "Optional for now. You can skip it and edit your profile later.",
   profilePreviewName: "Your display name",
   displayName: "Display name",
+  displayNameCount: (count: number, limit: number) => `${count}/${limit}`,
   about: "About",
   profileStatus: "Profile status",
   profileStatusOptions: "Open profile status options",
@@ -47,20 +74,19 @@ export const onboardingMessages = {
   profileStatusSuggested: "Suggested",
   profileStatusCustom: "Custom",
   profileStatusClear: "Clear status",
-  profileStatusUseCustom: (value: string) => `Use “${value}”`,
+  profileStatusUseCustom: (value: string) => `Use \u201c${value}\u201d`,
   profileStatusOptionCount: (count: number) =>
     `${count} ${count === 1 ? "option" : "options"} available`,
-  profileStatusChooseCustom:
-    "Choose the custom status from the list before saving.",
-  profileStatusCount: (count: number, limit: number) =>
-    `${count} of ${limit} characters`,
+  profileStatusChooseCustom: "Choose the custom status from the list before saving.",
+  profileStatusCount: (count: number, limit: number) => `${count} of ${limit} characters`,
   profilePrivacy:
     "Display names are not globally unique and may be visible before friendship. About and status are shared with accepted contacts. Status is not live presence.",
   skipProfile: "Skip for now",
   saveProfile: "Save profile",
   savingProfile: "Saving profile",
+  // Finalization and the handoff (10.13.7).
   finalizationTitle: "Your Hub is ready",
-  finalizationDetail: "Verified from the current local state.",
+  finalizationDetail: "Checked from this device\u2019s current state.",
   finalizationIdentity: "Identity",
   finalizationIdentityReady: "Account identity is ready",
   finalizationDevice: "This device",
@@ -70,58 +96,60 @@ export const onboardingMessages = {
   finalizationStorageReady: "Store is ready",
   finalizationStorageDegraded: "Content storage is degraded",
   finalizationStorageUnavailable: "Store is unavailable",
-  finalizationNetwork: "Local network",
+  finalizationNetwork: "Network",
   finalizationNetworkUnconfigured: "Network is not configured",
   finalizationNetworkWaiting: "Network is waiting for the account",
   finalizationNetworkStarting: "Network is starting",
   finalizationNetworkReady: "Network is ready",
   finalizationNetworkError: "Network reported an error",
   finalizationNetworkStopped: "Network is stopped",
-  finalizationNetworkNonBlocking:
-    "Network state does not block this offline-capable account.",
-  finalizationPreparing: "Preparing workspace",
+  finalizationNetworkNonBlocking: "Hub works offline, so the network does not hold this step.",
+  finalizationPreparing: "Opening your account\u2026",
   finalizationContinue: "Enter Hub",
-  accountSyncing: "Syncing account",
-  accountSyncingDetail:
-    "Your profile, friends, and account data are being retrieved from your previous devices.",
-  devicePreparing: "Preparing device",
-  devicePreparingDetail: "Keys for this device are being installed securely.",
-  pairingCancelling: "Cancelling pairing",
-  pairingInterrupted: "Pairing was interrupted",
-  pairingDiscardDetail: "Discard this unfinished pairing before starting again.",
-  discardPairing: "Discard pairing",
-  retryPairingDiscard: "Retry cleanup",
-  pairingCancellingDetail: "Cleaning up this pairing.",
-  resumeSync: "Resume sync",
-  resumingSync: "Resuming sync",
-  historyUnavailable:
-    "Bring one of your previous devices online to retrieve account history.",
-  syncCanResume: "The interrupted sync can resume from its safe checkpoint.",
-  retrySync: "Retry sync",
+  handoffFrom: "Welcome",
+  handoffTo: "Home",
+  // Pairing, the joiner side (10.13.5).
   pairDeviceHeading: "Pair this device",
-  pairDeviceDetail: "Approve this QR code from a device where your account is already open.",
+  pairDeviceDetail:
+    "Scan this code from a device where your account is already open, then approve it there.",
   pairingQrCode: "Device pairing QR code",
-  copyPairingCode: "Copy pairing code",
-  pairingCodeCopied: "Pairing code copied",
-  pairingCodeCopyFailed: "Pairing code could not be copied.",
+  pairingCode: "Pairing code",
+  copyPairingCode: "Copy",
+  pairingCodeCopied: "Copied",
+  pairingCodeCopyFailed: "The pairing code could not be copied.",
+  expiresIn: (countdown: string) => `Expires in ${countdown}`,
   pairingExpiryAnnouncement: (
     threshold: "one_minute" | "thirty_seconds" | "ten_seconds" | "expired",
   ): string => {
     switch (threshold) {
       case "one_minute":
-        return "Pairing code expires in less than one minute.";
+        return "The pairing code expires in less than one minute.";
       case "thirty_seconds":
-        return "Pairing code expires in less than 30 seconds.";
+        return "The pairing code expires in less than 30 seconds.";
       case "ten_seconds":
-        return "Pairing code expires in less than 10 seconds.";
+        return "The pairing code expires in less than 10 seconds.";
       case "expired":
-        return "Pairing code expired.";
+        return "The pairing code expired.";
     }
   },
-  codeExpired: "Code expired",
-  waitingForNewState: "Waiting for new status",
-  timeRemaining: (countdown: string) => `${countdown} remaining`,
-  cancelling: "Cancelling",
+  codeExpired: "This code expired",
+  waitingForNewState: "Waiting for the other device to report back.",
+  accountSyncing: "Catching up with your other device",
+  accountSyncingDetail:
+    "Your profile, friends and account data are coming from your other device.",
+  devicePreparing: "Installing",
+  devicePreparingDetail: "Keys for this device are being installed securely.",
+  pairingCancelling: "Cancelling pairing",
+  pairingCancellingDetail: "Cleaning up this pairing.",
+  pairingInterrupted: "Pairing was interrupted",
+  pairingDiscardDetail: "Discard this unfinished pairing before starting again.",
+  discardPairing: "Discard pairing",
+  retryPairingDiscard: "Retry cleanup",
+  resumeSync: "Resume sync",
+  historyUnavailable: "Bring one of your other devices online to retrieve account history.",
+  syncCanResume: "The interrupted sync can resume from its safe checkpoint.",
+  resume: "Resume",
+  retry: "Try again",
   diagnosticCode: (code: string) => `Diagnostic code: ${code}`,
   failureTitle: (reason: PairingFailure): string => {
     switch (reason) {
@@ -138,11 +166,11 @@ export const onboardingMessages = {
   failureDetail: (reason: PairingFailure): string => {
     switch (reason) {
       case "timed_out":
-        return "Try again with a new QR code.";
+        return "Try again with a new code.";
       case "source_unavailable":
         return "Keep a device with your account online and try again.";
       case "interrupted":
-        return "The connection was lost. You can restart safely.";
+        return "The connection was lost. You can start again safely.";
       case "failed":
         return "Check the connection and try again.";
     }
@@ -152,9 +180,9 @@ export const onboardingMessages = {
     if (platformVaultError !== null) return platformVaultError;
     switch (code) {
       case "invalid_seed_phrase":
-        return "Seed words are invalid.";
+        return "These recovery words are not valid.";
       case "seed_input_too_long":
-        return "Seed input is too long.";
+        return "The pasted text is too long.";
       case "backup_input_invalid":
       case "backup_verification_failed":
         return "The requested words did not match.";
@@ -163,7 +191,7 @@ export const onboardingMessages = {
       case "backup_resume_failed":
         return "Recovery words could not be reopened.";
       case "backup_response_invalid":
-        return "The backup challenge could not be opened safely.";
+        return "The backup check could not be opened safely.";
       case "invalid_display_name":
         return "Enter a display name.";
       case "display_name_too_long":
@@ -189,7 +217,7 @@ export const onboardingMessages = {
       case "pairing_start_failed":
         return "Pairing could not be started.";
       default:
-        return "Account could not be prepared.";
+        return "The account could not be prepared.";
     }
   },
 } as const;

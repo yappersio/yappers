@@ -1,5 +1,11 @@
-import { useEffect, useLayoutEffect, useRef, useState } from "react";
+// The onboarding stages before an account exists (design-system 10.13.2,
+// 10.13.4, 10.13.5): Entry (create, or bring an existing account by its
+// recovery words or by pairing), Import, and every state of the joiner's
+// pairing session. The pairing commands are guarded by a request token and
+// the session id, so an answer for a session that is gone changes nothing.
+
 import { KeyRound, Link2, Plus } from "lucide-react";
+import { useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 
 import {
   cancelDevicePairing,
@@ -9,8 +15,11 @@ import {
   type AppSnapshot,
 } from "../../bridge/backend";
 import { useI18n } from "../../i18n/I18nProvider";
+import { HubButton } from "../../shared/ui/primitive/HubButton";
+import { HubCallout } from "../../shared/ui/primitive/HubCallout";
 import { ImportFlow } from "./import/ImportFlow";
 import type { UninitializedOnboardingStage } from "./model/deriveStage";
+import { OnboardingCard, setOnboardingPath } from "./OnboardingCard";
 import { PairingFlow } from "./PairingFlow";
 
 interface OnboardingProps {
@@ -19,7 +28,10 @@ interface OnboardingProps {
   onImported(snapshot: AppSnapshot): void;
   onSelectImport(): void;
   onReturnToEntry(): void;
+  onReturnToExperience(): void;
 }
+
+type Pending = "create" | "pair" | "session" | null;
 
 export function Onboarding({
   stage,
@@ -27,10 +39,13 @@ export function Onboarding({
   onImported,
   onSelectImport,
   onReturnToEntry,
+  onReturnToExperience,
 }: OnboardingProps) {
   const { messages } = useI18n();
-  const [pending, setPending] = useState(false);
+  const copy = messages.onboarding;
+  const [pending, setPending] = useState<Pending>(null);
   const [error, setError] = useState<string | null>(null);
+  const existingTitleId = useId();
   const mounted = useRef(true);
   const requestToken = useRef(0);
   const sessionId = isPairingStage(stage) ? stage.pairing.session_id : null;
@@ -38,7 +53,7 @@ export function Onboarding({
   useLayoutEffect(() => {
     currentSession.current = sessionId;
     requestToken.current += 1;
-    setPending(false);
+    setPending(null);
     setError(null);
   }, [sessionId]);
 
@@ -55,25 +70,27 @@ export function Onboarding({
   }, []);
 
   async function create() {
-    setPending(true);
+    setOnboardingPath("create");
+    setPending("create");
     setError(null);
     try {
       const code = await onCreate();
       if (code !== null) {
-        setError(messages.onboarding.error(code));
+        setError(copy.error(code));
       }
       onReturnToEntry();
     } catch (cause) {
-      setError(messages.onboarding.error(commandErrorCode(cause)));
+      setError(copy.error(commandErrorCode(cause)));
     } finally {
-      setPending(false);
+      setPending(null);
     }
   }
 
   async function startPairing() {
+    setOnboardingPath("pair");
     const token = requestToken.current + 1;
     requestToken.current = token;
-    setPending(true);
+    setPending("pair");
     setError(null);
     try {
       const snapshot = await startDevicePairing();
@@ -83,59 +100,38 @@ export function Onboarding({
       }
     } catch (cause) {
       if (mounted.current && token === requestToken.current) {
-        setError(messages.onboarding.error(commandErrorCode(cause)));
+        setError(copy.error(commandErrorCode(cause)));
       }
     } finally {
       if (mounted.current && token === requestToken.current) {
-        setPending(false);
+        setPending(null);
       }
     }
   }
 
-  async function resumePairing() {
+  /** Runs a command on the current pairing session; its answer counts only for that session. */
+  async function onSession(
+    command: (session: string) => Promise<AppSnapshot>,
+    after?: () => void,
+  ) {
     if (sessionId === null) return;
     const targetSession = sessionId;
     const token = requestToken.current + 1;
     requestToken.current = token;
-    setPending(true);
+    const current = () =>
+      mounted.current && token === requestToken.current && currentSession.current === targetSession;
+    setPending("session");
     setError(null);
     try {
-      const snapshot = await resumeDevicePairing(targetSession);
-      if (mounted.current && token === requestToken.current && currentSession.current === targetSession) {
+      const snapshot = await command(targetSession);
+      if (current()) {
         onImported(snapshot);
+        after?.();
       }
     } catch (cause) {
-      if (mounted.current && token === requestToken.current && currentSession.current === targetSession) {
-        setError(messages.onboarding.error(commandErrorCode(cause)));
-      }
+      if (current()) setError(copy.error(commandErrorCode(cause)));
     } finally {
-      if (mounted.current && token === requestToken.current && currentSession.current === targetSession) {
-        setPending(false);
-      }
-    }
-  }
-
-  async function cancelPairing() {
-    if (sessionId === null) return;
-    const targetSession = sessionId;
-    const token = requestToken.current + 1;
-    requestToken.current = token;
-    setPending(true);
-    setError(null);
-    try {
-      const snapshot = await cancelDevicePairing(targetSession);
-      if (mounted.current && token === requestToken.current && currentSession.current === targetSession) {
-        onImported(snapshot);
-        onReturnToEntry();
-      }
-    } catch (cause) {
-      if (mounted.current && token === requestToken.current && currentSession.current === targetSession) {
-        setError(messages.onboarding.error(commandErrorCode(cause)));
-      }
-    } finally {
-      if (mounted.current && token === requestToken.current && currentSession.current === targetSession) {
-        setPending(false);
-      }
+      if (current()) setPending(null);
     }
   }
 
@@ -143,79 +139,97 @@ export function Onboarding({
     return (
       <PairingFlow
         pairing={stage.pairing}
-        pending={pending}
+        pending={pending !== null}
         error={error}
-        onCancel={() => void cancelPairing()}
+        onCancel={() => void onSession(cancelDevicePairing, onReturnToEntry)}
         onRetry={() => void startPairing()}
-        onResume={() => void resumePairing()}
+        onResume={() => void onSession(resumeDevicePairing)}
       />
     );
   }
 
   if (stage.kind === "import") {
-    return (
-      <ImportFlow
-        onImported={onImported}
-        onBack={onReturnToEntry}
-      />
-    );
+    return <ImportFlow onImported={onImported} onBack={onReturnToEntry} />;
   }
 
+  const busy = pending !== null;
   return (
-    <div className="onboarding">
-      <header className="onboarding-gate-heading">
-        <KeyRound aria-hidden="true" size={28} />
-        <h1>{messages.onboarding.account}</h1>
-      </header>
-      <div className="onboarding-choice-surface">
-        <section className="onboarding-choice-card onboarding-choice-create">
-          <div className="onboarding-choice-copy">
-            <Plus aria-hidden="true" size={24} />
-            <strong>{messages.onboarding.startFresh}</strong>
-          </div>
-          <button
-            className="primary-button"
-            type="button"
+    <OnboardingCard
+      step="account"
+      path="create"
+      title={copy.welcomeTitle}
+      titleRole="display"
+      back={{ label: copy.backToExperience, onBack: onReturnToExperience, disabled: busy }}
+      feedback={
+        error !== null ? (
+          <HubCallout tone="danger" title={copy.entryFailed} role="alert">
+            {error}
+          </HubCallout>
+        ) : undefined
+      }
+      feedbackLines={3}
+    >
+      <div data-scope="onboarding" data-part="choices">
+        <section data-scope="onboarding" data-part="choice" data-kind="create">
+          <span data-scope="onboarding" data-part="choice-icon" aria-hidden="true">
+            <Plus size={22} />
+          </span>
+          <p data-scope="onboarding" data-part="choice-copy" data-type="body">
+            {copy.createDescription}
+          </p>
+          <HubButton
+            variant="primary"
+            size="lg"
+            busy={pending === "create"}
+            disabled={busy}
             onClick={() => void create()}
-            disabled={pending}
           >
-            {pending
-              ? messages.onboarding.preparing
-              : messages.onboarding.createAccount}
-          </button>
+            {copy.createAccount}
+          </HubButton>
         </section>
-        <span className="onboarding-choice-divider" aria-hidden="true" />
-        <section className="onboarding-choice-card onboarding-choice-existing">
-          <div className="onboarding-choice-copy">
-            <KeyRound aria-hidden="true" size={24} />
-            <strong>{messages.onboarding.useExistingAccount}</strong>
-          </div>
-          <div className="onboarding-choice-secondary-actions">
-            <button
-              className="secondary-button"
-              type="button"
-              onClick={onSelectImport}
-              disabled={pending}
+        <section
+          data-scope="onboarding"
+          data-part="choice"
+          data-kind="existing"
+          aria-labelledby={existingTitleId}
+        >
+          <span data-scope="onboarding" data-part="choice-icon" aria-hidden="true">
+            <KeyRound size={22} />
+          </span>
+          <h2
+            id={existingTitleId}
+            data-scope="onboarding"
+            data-part="choice-title"
+            data-type="panel-title"
+          >
+            {copy.existingTitle}
+          </h2>
+          <p data-scope="onboarding" data-part="choice-copy" data-type="body">
+            {copy.existingDescription}
+          </p>
+          <div data-scope="onboarding" data-part="choice-actions">
+            <HubButton
+              icon={<KeyRound aria-hidden="true" size={18} />}
+              disabled={busy}
+              onClick={() => {
+                setOnboardingPath("import");
+                onSelectImport();
+              }}
             >
-              <KeyRound aria-hidden="true" size={18} />
-              {messages.onboarding.importWithSeed}
-            </button>
-            <button
-              className="secondary-button"
-              type="button"
+              {copy.importWithSeed}
+            </HubButton>
+            <HubButton
+              icon={<Link2 aria-hidden="true" size={18} />}
+              busy={pending === "pair"}
+              disabled={busy}
               onClick={() => void startPairing()}
-              disabled={pending}
             >
-              <Link2 aria-hidden="true" size={18} />
-              {pending
-                ? messages.onboarding.preparing
-                : messages.onboarding.pairThisDevice}
-            </button>
+              {copy.pairThisDevice}
+            </HubButton>
           </div>
         </section>
       </div>
-      {error && <p className="form-error">{error}</p>}
-    </div>
+    </OnboardingCard>
   );
 }
 

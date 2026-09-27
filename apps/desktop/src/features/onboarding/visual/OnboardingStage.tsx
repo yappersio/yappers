@@ -1,55 +1,106 @@
-import type { ReactNode } from "react";
+// The pre-product frame (design-system 10.13, 10.14), in the two parts the
+// shell gate composes around its screens: `OnboardingStage` is the frame's
+// root (the 40 px strip, then the stage), and `IdentityGlass` is the stage
+// itself -- the active pack's `OnboardingStage` slot, which draws the
+// onboarding place full-bleed under the strip and frames the card. `role`
+// names the screen (an onboarding stage kind, "profile", "finalization" or
+// "handoff"); skins key per-screen rules on it.
 
-import tokyoFrame from "../../../assets/onboarding/tokyo-last-frame.png";
-import { GlassSurface } from "../../../shared/ui/material/Surfaces";
-import { CloudsLayer } from "./CloudsLayer";
+import { useCallback, useRef, useState, type ReactNode, type RefObject } from "react";
+import { createPortal } from "react-dom";
 
-export function OnboardingStage({
-  children,
-  role,
-}: {
-  children: ReactNode;
-  role: string;
-}) {
-  const stopsAtmosphere =
-    role === "startup_error" ||
-    role === "account_recovery" ||
-    role === "pairing_recovery" ||
-    role === "pairing_discard_required" ||
-    role === "pairing_failed";
-  const calmsAtmosphere =
-    role === "backup_resume" ||
-    role === "backup_reveal" ||
-    role === "import";
+import { captureHostState, moveHost, restoreHostState, type HostState } from "../../../app/shell/hostMove";
+import { useDecor } from "../../../shared/theme/decorSlots";
+import { ONBOARDING_PLACE } from "../../../state/appearance/spaceArtStore";
 
+export function OnboardingStage({ children, role }: { children: ReactNode; role: string }) {
   return (
-    <section className="onboarding-stage" data-onboarding-role={role}>
-      <div className="onboarding-media-plane" aria-hidden="true">
-        <img src={tokyoFrame} alt="" />
-      </div>
-      <CloudsLayer active={!stopsAtmosphere} calm={calmsAtmosphere} />
-      <div className="onboarding-atmosphere-scrim" aria-hidden="true" />
-      <div className="onboarding-grain" aria-hidden="true" />
-      <div className="onboarding-stage-content">{children}</div>
-    </section>
+    <div data-scope="pre-product" data-part="root" data-role={role}>
+      {children}
+    </div>
   );
 }
 
-export function IdentityGlass({
-  children,
-  role,
-}: {
-  children: ReactNode;
-  role: string;
-}) {
+/**
+ * The stage (the active pack's `OnboardingStage` slot) around the screen,
+ * which stays mounted when a look switch swaps the stage (`KeptThrough`).
+ */
+export function IdentityGlass({ children, role }: { children: ReactNode; role: string }) {
+  const Stage = useDecor("OnboardingStage");
   return (
-    <GlassSurface
-      as="div"
-      material="soft"
-      className="identity-glass"
-      data-identity-role={role}
+    <KeptThrough
+      part="screen"
+      frame={(mount) => (
+        <Stage step={role} place={ONBOARDING_PLACE}>
+          {mount}
+        </Stage>
+      )}
     >
       {children}
-    </GlassSurface>
+    </KeptThrough>
   );
+}
+
+const parkedState = new WeakMap<HTMLElement, HostState>();
+
+/**
+ * Renders `children` once, into a host element that moves into whatever
+ * `frame` draws around it. Picking a card in "Pick your experience" previews
+ * that look on the whole stage, which swaps every pack decor wrapper (the
+ * stage, the card's `Frame`) for another component; what they wrap must not
+ * remount with them (the picker would lose its choice and roll the preview
+ * back; design-system 9.3: content never remounts). Between two frames the
+ * host waits in a hidden park, keeping its focus and scroll offsets. Without
+ * a document (server rendering in tests) it renders in place.
+ */
+export function KeptThrough({
+  part,
+  frame,
+  children,
+}: {
+  /** The host's `data-part` (scope `pre-product`). */
+  part: string;
+  frame(mount: ReactNode): ReactNode;
+  children: ReactNode;
+}) {
+  const [host] = useState(() => {
+    if (typeof document === "undefined") return null;
+    const element = document.createElement("div");
+    element.dataset.scope = "pre-product";
+    element.dataset.part = part;
+    element.style.display = "contents";
+    return element;
+  });
+  const park = useRef<HTMLDivElement>(null);
+  if (host === null) return frame(children);
+  return (
+    <>
+      {frame(<HostMount host={host} park={park} />)}
+      <div ref={park} data-scope="pre-product" data-part="park" hidden />
+      {createPortal(children, host)}
+    </>
+  );
+}
+
+/** The host's place inside one frame: adopts the host, and parks it on leaving. */
+function HostMount({ host, park }: { host: HTMLElement; park: RefObject<HTMLDivElement | null> }) {
+  const adopt = useCallback(
+    (element: HTMLDivElement | null) => {
+      if (element === null) return undefined;
+      if (host.parentElement !== element) {
+        const saved = parkedState.get(host);
+        parkedState.delete(host);
+        moveHost(element, host);
+        if (saved !== undefined) restoreHostState(saved);
+      }
+      return () => {
+        const holder = park.current;
+        if (holder === null || !holder.isConnected || !host.isConnected) return;
+        parkedState.set(host, captureHostState(host));
+        moveHost(holder, host);
+      };
+    },
+    [host, park],
+  );
+  return <div ref={adopt} data-scope="pre-product" data-part="mount" style={{ display: "contents" }} />;
 }

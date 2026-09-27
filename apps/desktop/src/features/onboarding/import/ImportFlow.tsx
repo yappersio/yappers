@@ -1,12 +1,19 @@
-import { ArrowLeft, Eye, EyeOff, KeyRound, Trash2 } from "lucide-react";
-import { useEffect, useMemo, useRef, useState } from "react";
+// Import with recovery words (design-system 10.13.4): the seed composer,
+// the word count hint, up to three error lines in a reserved area that never
+// grows, Show words (every field at once, hidden by default), Clear (asks
+// first once words are typed) and Import. The note says what import does and
+// how the Spaces come back: from the account's other devices as they sync,
+// or, when none is reachable, through any member's invite link (ADR 0055
+// decisions 63 and 68). The typed words are erased when the flow is left.
 
-import {
-  commandErrorCode,
-  importAccount,
-  type AppSnapshot,
-} from "../../../bridge/backend";
+import { Eye, Trash2 } from "lucide-react";
+import { useEffect, useId, useMemo, useRef, useState, type FormEvent } from "react";
+
+import { commandErrorCode, importAccount, type AppSnapshot } from "../../../bridge/backend";
 import { useI18n } from "../../../i18n/I18nProvider";
+import { useConfirm } from "../../../shared/ui/overlay/useConfirm";
+import { HubButton } from "../../../shared/ui/primitive/HubButton";
+import { OnboardingCard } from "../OnboardingCard";
 import {
   analyzeSeedInput,
   composeSeedWords,
@@ -14,11 +21,7 @@ import {
   MAX_SEED_INPUT_BYTES,
   splitSeedWords,
 } from "./seedInput";
-import {
-  emptySeedComposer,
-  SeedComposer,
-  seedComposerWordCount,
-} from "./SeedComposer";
+import { emptySeedComposer, SeedComposer, seedComposerWordCount } from "./SeedComposer";
 
 export function ImportFlow({
   onImported,
@@ -28,6 +31,10 @@ export function ImportFlow({
   onBack(): void;
 }) {
   const { messages } = useI18n();
+  const copy = messages.onboarding;
+  const confirm = useConfirm();
+  const hintId = useId();
+  const feedbackId = useId();
   const [seedWords, setSeedWords] = useState(() => emptySeedComposer());
   const [overflowWordCount, setOverflowWordCount] = useState(0);
   const [pasteWithinByteLimit, setPasteWithinByteLimit] = useState(true);
@@ -43,8 +50,7 @@ export function ImportFlow({
   const invalidComposerIndexes = seedWords.flatMap((word, index) =>
     word.length > 0 && !/^[a-z]+$/u.test(word) ? [index] : [],
   );
-  const canSubmit =
-    overflowWordCount === 0 && pasteWithinByteLimit && analysis.canSubmit;
+  const canSubmit = overflowWordCount === 0 && pasteWithinByteLimit && analysis.canSubmit;
 
   useEffect(() => {
     mounted.current = true;
@@ -69,15 +75,11 @@ export function ImportFlow({
     setOverflowWordCount(Math.max(0, parsed.length - targetCount));
     setPasteWithinByteLimit(
       value.length <= MAX_SEED_INPUT_BYTES &&
-        new TextEncoder().encode(boundedValue).byteLength <=
-          MAX_SEED_INPUT_BYTES,
+        new TextEncoder().encode(boundedValue).byteLength <= MAX_SEED_INPUT_BYTES,
     );
     updateSeedWords([
       ...displayed,
-      ...Array.from(
-        { length: Math.max(0, targetCount - displayed.length) },
-        () => "",
-      ),
+      ...Array.from({ length: Math.max(0, targetCount - displayed.length) }, () => ""),
     ]);
   }
 
@@ -91,6 +93,15 @@ export function ImportFlow({
     }
   }
 
+  async function askToClear() {
+    const answer = await confirm({
+      title: copy.clearSeedConfirmTitle,
+      description: copy.clearSeedConfirmBody,
+      confirmLabel: copy.clearSeedConfirmAction,
+    });
+    if (answer.status === "confirmed") clearSeed();
+  }
+
   function abandon() {
     requestToken.current += 1;
     clearSeed();
@@ -98,14 +109,12 @@ export function ImportFlow({
     onBack();
   }
 
-  async function submit(event: React.FormEvent<HTMLFormElement>) {
+  async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
+    if (pending) return;
     if (!canSubmit) {
-      setErrorCode(
-        analysis.withinByteLimit && pasteWithinByteLimit
-          ? "invalid_seed_phrase"
-          : "seed_input_too_long",
-      );
+      const withinLimit = analysis.withinByteLimit && pasteWithinByteLimit;
+      setErrorCode(withinLimit ? "invalid_seed_phrase" : "seed_input_too_long");
       return;
     }
 
@@ -131,80 +140,78 @@ export function ImportFlow({
     }
   }
 
+  // At most three lines, in a fixed order, in the reserved area (8.1).
+  const errors: string[] = [];
+  if (seed.length > 0 && (!analysis.supportedWordCount || overflowWordCount > 0)) {
+    errors.push(copy.seedWordCountRequirement);
+  }
+  if (seed.length > 0 && !analysis.structurallyValid) {
+    errors.push(copy.seedWordStructureRequirement);
+  }
+  if (errorCode !== null) {
+    errors.push(copy.error(errorCode));
+  }
+
   return (
-    <form className="onboarding import-flow" onSubmit={submit}>
-      <button
-        className="back-button"
-        type="button"
-        onClick={abandon}
-        aria-label={messages.common.back}
-        title={messages.common.back}
-      >
-        <ArrowLeft aria-hidden="true" size={18} />
-      </button>
-      <KeyRound aria-hidden="true" size={28} />
-      <h1>{messages.onboarding.importAccount}</h1>
-      <p className="security-note">
-        {messages.onboarding.importSecurityNote}
-      </p>
+    <OnboardingCard
+      step="import"
+      path="import"
+      title={copy.importTitle}
+      onSubmit={(event) => void submit(event)}
+      back={{ label: messages.common.back, onBack: abandon, disabled: pending }}
+      lead={
+        <>
+          <p data-type="caption">{copy.importSecurityNote}</p>
+          <p data-type="caption">{copy.importSpacesNote}</p>
+        </>
+      }
+      feedback={
+        errors.length > 0 ? (
+          <ul id={feedbackId} data-scope="onboarding" data-part="errors" role="alert">
+            {errors.map((line) => (
+              <li key={line} data-type="caption">
+                {line}
+              </li>
+            ))}
+          </ul>
+        ) : undefined
+      }
+      feedbackLines={3}
+      actions={
+        <>
+          <HubButton
+            icon={<Eye aria-hidden="true" size={18} />}
+            pressed={seedVisible}
+            disabled={pending || seed.length === 0}
+            onClick={() => setSeedVisible((visible) => !visible)}
+          >
+            {copy.showSeedWords}
+          </HubButton>
+          <HubButton
+            icon={<Trash2 aria-hidden="true" size={18} />}
+            disabled={pending || seed.length === 0}
+            onClick={() => void askToClear()}
+          >
+            {copy.clearSeedWords}
+          </HubButton>
+          <HubButton type="submit" variant="primary" size="lg" busy={pending} disabled={!canSubmit}>
+            {copy.import}
+          </HubButton>
+        </>
+      }
+    >
       <SeedComposer
         words={seedWords}
         visible={seedVisible}
         disabled={pending}
         invalidWordIndexes={invalidComposerIndexes}
+        describedBy={errors.length > 0 ? `${hintId} ${feedbackId}` : hintId}
         onWordsChange={updateSeedWords}
         onPhrasePaste={pasteSeedPhrase}
       />
-      <p id="seed-import-hint" className="field-hint">
-        {messages.onboarding.seedWordCount(visibleWordCount)}
+      <p id={hintId} data-scope="onboarding" data-part="count" data-type="caption">
+        {copy.seedWordCount(visibleWordCount)}
       </p>
-      {(!analysis.supportedWordCount || overflowWordCount > 0) &&
-        seed.length > 0 && (
-        <p className="form-error">
-          {messages.onboarding.seedWordCountRequirement}
-        </p>
-      )}
-      {!analysis.structurallyValid && seed.length > 0 && (
-        <p className="form-error">
-          {messages.onboarding.seedWordStructureRequirement}
-        </p>
-      )}
-      {errorCode !== null && (
-        <p className="form-error">{messages.onboarding.error(errorCode)}</p>
-      )}
-      <div className="onboarding-actions seed-composer-actions">
-        <button
-          className="secondary-button"
-          type="button"
-          onClick={() => setSeedVisible((visible) => !visible)}
-          disabled={pending || seed.length === 0}
-        >
-          {seedVisible ? (
-            <EyeOff aria-hidden="true" size={18} />
-          ) : (
-            <Eye aria-hidden="true" size={18} />
-          )}
-          {seedVisible
-            ? messages.onboarding.hideSeedWords
-            : messages.onboarding.showSeedWords}
-        </button>
-        <button
-          className="secondary-button"
-          type="button"
-          onClick={clearSeed}
-          disabled={pending || seed.length === 0}
-        >
-          <Trash2 aria-hidden="true" size={18} />
-          {messages.onboarding.clearSeedWords}
-        </button>
-        <button
-          className="primary-button"
-          type="submit"
-          disabled={pending || !canSubmit}
-        >
-          {pending ? messages.onboarding.importing : messages.onboarding.import}
-        </button>
-      </div>
-    </form>
+    </OnboardingCard>
   );
 }

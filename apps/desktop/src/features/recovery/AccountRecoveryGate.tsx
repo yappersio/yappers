@@ -1,29 +1,37 @@
+// Account recovery (design-system 10.14): this device needs recovery. The
+// card says what is blocked, shows a failed refresh with its diagnostic
+// code, and offers Refresh (busy while it runs, one request per account
+// generation). Entering the gate resets the utility and feedback stores, so
+// nothing from the account's normal session lingers.
+
 import { RefreshCw } from "lucide-react";
-import { AlertIcon } from "../../shared/ui/icons/HubIcons";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 
 import type { AccountSnapshot } from "../../bridge/backend";
-import { safeDiagnosticCode } from "../feedback/feedbackModel";
 import { useI18n } from "../../i18n/I18nProvider";
 import { HubButton } from "../../shared/ui/primitive/HubButton";
+import { HubCallout } from "../../shared/ui/primitive/HubCallout";
+import { useCanonicalStore } from "../../state/canonical/canonicalStore";
 import { feedbackStore } from "../../state/utility/feedbackStore";
 import { utilityStore } from "../../state/utility/utilityStore";
-import { useCanonicalStore } from "../../state/canonical/canonicalStore";
+import { safeDiagnosticCode } from "../feedback/feedbackModel";
 import { createTargetRequestCoordinator } from "../feedback/targetRequestCoordinator";
+import { OnboardingCard } from "../onboarding/OnboardingCard";
 
-type RecoveryAccount = Extract<
-  AccountSnapshot,
-  { state: "recovery_required" }
->;
+type RecoveryAccount = Extract<AccountSnapshot, { state: "recovery_required" }>;
 
 export function AccountRecoveryGate({
   account,
   onRefresh,
+  health,
 }: {
   account: RecoveryAccount;
   onRefresh(): Promise<void>;
+  /** The health row (degraded storage), shown above the explanation when present. */
+  health?: ReactNode;
 }) {
   const { messages } = useI18n();
+  const copy = messages.recovery;
   const refreshState = useCanonicalStore((state) => state.refreshState);
   const requests = useRef(createTargetRequestCoordinator());
   const [refreshing, setRefreshing] = useState(false);
@@ -50,37 +58,39 @@ export function AccountRecoveryGate({
   }
 
   return (
-    <section
-      className="status-panel error-state recovery-gate"
-      aria-labelledby="account-recovery-title"
-      role="alert"
-      aria-live="assertive"
+    <OnboardingCard
+      title={copy.accountRequired}
+      lead={<p>{copy.accountDetail}</p>}
+      feedback={
+        refreshState.kind === "error" ? (
+          <HubCallout tone="danger" title={copy.refreshFailed} role="alert">
+            <span data-scope="onboarding" data-part="code" data-type="micro">
+              {messages.feedback.diagnosticCode(safeDiagnosticCode(refreshState.code))}
+            </span>
+          </HubCallout>
+        ) : undefined
+      }
+      feedbackLines={3}
+      actions={
+        <HubButton
+          variant="primary"
+          size="lg"
+          icon={<RefreshCw aria-hidden="true" size={18} />}
+          busy={refreshing}
+          onClick={() => void refresh()}
+        >
+          {copy.refresh}
+        </HubButton>
+      }
     >
-      <AlertIcon aria-hidden="true" size={30} />
-      <h1 id="account-recovery-title">
-        {messages.recovery.accountRequired}
-      </h1>
-      <p>{messages.recovery.accountDetail}</p>
-      <p>{messages.recovery.normalActionsBlocked}</p>
-      {refreshState.kind === "error" && (
-        <div className="form-error" role="alert">
-          <p>{messages.recovery.refreshFailed}</p>
-          <code>
-            {messages.feedback.diagnosticCode(
-              safeDiagnosticCode(refreshState.code),
-            )}
-          </code>
+      {health !== undefined ? (
+        <div data-scope="onboarding" data-part="health">
+          {health}
         </div>
-      )}
-      <HubButton
-        type="button"
-        onClick={() => void refresh()}
-        busy={refreshing}
-        disabled={refreshing}
-      >
-        <RefreshCw aria-hidden="true" size={17} />
-        {messages.recovery.refresh}
-      </HubButton>
-    </section>
+      ) : null}
+      <p data-scope="onboarding" data-part="note" data-type="body">
+        {copy.normalActionsBlocked}
+      </p>
+    </OnboardingCard>
   );
 }

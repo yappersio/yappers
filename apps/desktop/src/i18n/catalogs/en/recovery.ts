@@ -1,9 +1,12 @@
+// Startup and account recovery (design-system 10.14).
 export const recoveryMessages = {
-  accountRequired: "Account recovery required",
-  accountDetail:
-    "Hub cannot authorize normal account actions from the current local state.",
+  startupSchemaTitle: "This version can\u2019t open your data",
+  startupStoreTitle: "Local data could not be read",
+  startupBackendTitle: "Hub\u2019s service is not responding",
+  accountRequired: "This device needs recovery",
+  accountDetail: "Hub cannot authorize normal account actions from this device\u2019s current state.",
   normalActionsBlocked:
-    "Normal account actions stay unavailable until the backend reports a ready account.",
-  refresh: "Refresh account state",
-  refreshFailed: "Account state could not be refreshed.",
+    "Messages, Spaces and device changes stay unavailable until the account reports ready.",
+  refresh: "Refresh",
+  refreshFailed: "The account state could not be refreshed.",
 } as const;

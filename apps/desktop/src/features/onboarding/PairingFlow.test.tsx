@@ -1,26 +1,88 @@
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
+
+import type { JoinerPairingSnapshot } from "../../bridge/backend";
 import { I18nProvider } from "../../i18n/I18nProvider";
 import { PairingFlow } from "./PairingFlow";
+
+function render(pairing: JoinerPairingSnapshot, pending = false): string {
+  return renderToStaticMarkup(
+    <I18nProvider initialPreference="en" systemLanguages={["en"]}>
+      <PairingFlow
+        pairing={pairing}
+        pending={pending}
+        error={null}
+        onCancel={() => {}}
+        onRetry={() => {}}
+        onResume={() => {}}
+      />
+    </I18nProvider>,
+  );
+}
+
+function buttons(html: string): string[] {
+  return html.match(/<button[^>]*>/g) ?? [];
+}
 
 describe("interrupted pairing", () => {
   for (const discard_started of [false, true]) {
     it(`offers only discard with prior cleanup ${discard_started}`, () => {
-      const html = renderToStaticMarkup(<I18nProvider initialPreference="en" systemLanguages={["en"]}><PairingFlow
-        pairing={{ session_id: "orphan", state: "discard_required", discard_started, reason: "interrupted" }}
-        pending={false} error={null} onCancel={() => {}} onRetry={() => {}} onResume={() => {}}
-      /></I18nProvider>);
-      expect(html.match(/<button/g)).toHaveLength(1);
+      const html = render({ session_id: "orphan", state: "discard_required", discard_started, reason: "interrupted" });
+      expect(buttons(html)).toHaveLength(1);
+      expect(html).toContain('data-variant="danger"');
       expect(html).toContain(discard_started ? "Retry cleanup" : "Discard pairing");
-      expect(html).not.toMatch(/button-spinner|pairing-orbs|pairing-beam|Resume/);
+      expect(html).toContain("Diagnostic code: interrupted");
+      expect(html).not.toContain('data-scope="pairing-motif"');
+      expect(html).not.toContain("Resume");
     });
   }
-  it("cancelling offers no action before backend completion", () => {
-    const html = renderToStaticMarkup(<I18nProvider initialPreference="en" systemLanguages={["en"]}><PairingFlow
-      pairing={{ session_id: "orphan", state: "cancelling" }} pending={false} error={null}
-      onCancel={() => {}} onRetry={() => {}} onResume={() => {}}
-    /></I18nProvider>);
-    expect(html).not.toContain("<button");
+
+  it("keeps Cancel busy while cancelling, with the motif paused", () => {
+    const html = render({ session_id: "orphan", state: "cancelling" });
+    const all = buttons(html);
+    expect(all).toHaveLength(1);
+    expect(all[0]).toContain('aria-busy="true"');
     expect(html).toContain("Cancelling pairing");
+    expect(html).toMatch(/data-scope="pairing-motif" data-part="root" data-state="paused" aria-hidden="true"/);
+  });
+
+  it("offers Resume and Cancel in recovery", () => {
+    const html = render({ session_id: "s", state: "recovery", history_unavailable: true, reason: "interrupted" });
+    expect(buttons(html)).toHaveLength(2);
+    expect(html).toContain("Resume");
+    expect(html).toContain("Bring one of your other devices online");
+  });
+});
+
+describe("pairing progress", () => {
+  it("plays the motif with Cancel while catching up", () => {
+    const html = render({ session_id: "s", state: "catching_up" });
+    expect(html).toMatch(/data-scope="pairing-motif" data-part="root" data-state="running"/);
+    expect(html).toContain("Catching up with your other device");
+    expect(buttons(html)).toHaveLength(1);
+  });
+
+  it("shows the code, its countdown and a copy action while waiting", () => {
+    const html = render({
+      session_id: "s",
+      state: "waiting",
+      pairing_code: "7F3K-9QRT-XM2P",
+      expires_at_ms: Date.now() + 4 * 60_000 + 32_000,
+    });
+    expect(html).toContain('role="img" aria-label="Device pairing QR code"');
+    expect(html).toMatch(/Expires in 4:3\d/);
+    expect(html).toContain('data-scope="copy-field"');
+  });
+
+  it("says an expired code expired and offers no copy", () => {
+    const html = render({
+      session_id: "s",
+      state: "waiting",
+      pairing_code: "7F3K-9QRT-XM2P",
+      expires_at_ms: Date.now() - 1_000,
+    });
+    expect(html).toContain("This code expired");
+    expect(html).not.toContain('data-scope="copy-field"');
+    expect(html).not.toContain('data-scope="qr-frame"');
   });
 });

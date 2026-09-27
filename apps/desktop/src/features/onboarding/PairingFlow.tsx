@@ -1,16 +1,32 @@
-import { useEffect, useState } from "react";
-import { Copy, RefreshCw } from "lucide-react";
-import { AlertIcon, CloseIcon } from "../../shared/ui/icons/HubIcons";
-import { QRCodeCanvas } from "qrcode.react";
+// Pairing, the joiner side (design-system 10.13.5), one card per state of
+// the pairing session. Waiting: the code in the QR frame (224 px), the
+// countdown ("Expires in 4:32", paused while the window is hidden, with
+// announcements at one minute, 30 and 10 seconds), the code to copy and
+// Cancel; an expired code says so until the backend reports the new state.
+// Catching up and installing: the experience's pairing motif (drawn by
+// styles/skins/onboarding.css; its static frame under reduced motion) with
+// its caption and Cancel; cancelling pauses the motif and keeps Cancel busy.
+// Recovery offers Resume and Cancel, a required discard only Discard, and a
+// failure Retry and Cancel, each with its diagnostic code.
+
+import { RefreshCw } from "lucide-react";
+import { useEffect, useState, type ReactNode } from "react";
 
 import type { JoinerPairingSnapshot } from "../../bridge/backend";
 import { useI18n } from "../../i18n/I18nProvider";
+import { HubButton } from "../../shared/ui/primitive/HubButton";
+import { HubCopyField } from "../../shared/ui/primitive/HubCopyField";
+import { HubQrFrame } from "../../shared/ui/primitive/HubQrFrame";
+import { CloseIcon } from "../../shared/ui/icons/HubIcons";
+import { OnboardingCard } from "./OnboardingCard";
 import {
   formatPairingCountdown,
   pairingExpiryAnnouncement,
   pairingFailureCode,
   pairingSecondsLeft,
 } from "./pairing/model";
+
+const QR_SIZE = 224;
 
 export function PairingFlow({
   pairing,
@@ -28,118 +44,133 @@ export function PairingFlow({
   onResume(): void;
 }) {
   const { messages } = useI18n();
+  const copy = messages.onboarding;
+  const cancel = (busy: boolean) => (
+    <HubButton
+      icon={<CloseIcon aria-hidden="true" size={18} />}
+      busy={busy}
+      disabled={pending}
+      onClick={onCancel}
+    >
+      {messages.common.cancel}
+    </HubButton>
+  );
   switch (pairing.state) {
     case "waiting":
       return (
         <WaitingPairing
           code={pairing.pairing_code}
           expiresAtMs={pairing.expires_at_ms}
-          pending={pending}
           error={error}
-          onCancel={onCancel}
+          cancel={cancel(pending)}
         />
       );
     case "catching_up":
       return (
         <PairingProgress
-          title={messages.onboarding.accountSyncing}
-          detail={messages.onboarding.accountSyncingDetail}
-          visual="catching-up"
-          pending={pending}
-          onCancel={onCancel}
+          title={copy.accountSyncing}
+          detail={copy.accountSyncingDetail}
+          motif="running"
+          error={error}
+          cancel={cancel(pending)}
         />
       );
     case "installing":
       return (
         <PairingProgress
-          title={messages.onboarding.devicePreparing}
-          detail={messages.onboarding.devicePreparingDetail}
-          visual="installing"
-          pending={pending}
-          onCancel={onCancel}
+          title={copy.devicePreparing}
+          detail={copy.devicePreparingDetail}
+          motif="running"
+          error={error}
+          cancel={cancel(pending)}
         />
       );
     case "cancelling":
       return (
         <PairingProgress
-          title={messages.onboarding.pairingCancelling}
-          detail={messages.onboarding.pairingCancellingDetail}
-          visual="static"
+          title={copy.pairingCancelling}
+          detail={copy.pairingCancellingDetail}
+          motif="paused"
+          error={error}
+          cancel={cancel(true)}
         />
       );
     case "recovery":
       return (
         <PairingResult
-          title={messages.onboarding.resumeSync}
-          detail={
-            pairing.history_unavailable
-              ? messages.onboarding.historyUnavailable
-              : messages.onboarding.syncCanResume
-          }
+          title={copy.resumeSync}
+          detail={pairing.history_unavailable ? copy.historyUnavailable : copy.syncCanResume}
           error={error}
-          actionLabel={
-            pending
-              ? messages.onboarding.resumingSync
-              : messages.onboarding.retrySync
+          code={pairingFailureCode(pairing.reason)}
+          actions={
+            <>
+              {cancel(false)}
+              <HubButton
+                variant="primary"
+                size="lg"
+                icon={<RefreshCw aria-hidden="true" size={18} />}
+                busy={pending}
+                onClick={onResume}
+              >
+                {copy.resume}
+              </HubButton>
+            </>
           }
-          onAction={onResume}
-          onCancel={onCancel}
-          pending={pending}
-          diagnosticCode={pairingFailureCode(pairing.reason)}
         />
       );
     case "discard_required":
       return (
         <PairingResult
-          title={messages.onboarding.pairingInterrupted}
-          detail={messages.onboarding.pairingDiscardDetail}
+          title={copy.pairingInterrupted}
+          detail={copy.pairingDiscardDetail}
           error={error}
-          actionLabel={pending ? messages.onboarding.cancelling : pairing.discard_started ? messages.onboarding.retryPairingDiscard : messages.onboarding.discardPairing}
-          onAction={onCancel}
-          pending={pending}
-          diagnosticCode={pairingFailureCode(pairing.reason)}
+          code={pairingFailureCode(pairing.reason)}
+          actions={
+            <HubButton variant="danger" size="lg" busy={pending} onClick={onCancel}>
+              {pairing.discard_started ? copy.retryPairingDiscard : copy.discardPairing}
+            </HubButton>
+          }
         />
       );
     case "failed":
       return (
         <PairingResult
-          title={messages.onboarding.failureTitle(pairing.reason)}
-          detail={messages.onboarding.failureDetail(pairing.reason)}
+          title={copy.failureTitle(pairing.reason)}
+          detail={copy.failureDetail(pairing.reason)}
           error={error}
-          actionLabel={
-            pending ? messages.onboarding.preparing : messages.common.retry
+          code={pairingFailureCode(pairing.reason)}
+          actions={
+            <>
+              {cancel(false)}
+              <HubButton
+                variant="primary"
+                size="lg"
+                icon={<RefreshCw aria-hidden="true" size={18} />}
+                busy={pending}
+                onClick={onRetry}
+              >
+                {copy.retry}
+              </HubButton>
+            </>
           }
-          onAction={onRetry}
-          onCancel={onCancel}
-          pending={pending}
-          diagnosticCode={pairingFailureCode(pairing.reason)}
         />
       );
   }
 }
 
-function WaitingPairing({
-  code,
-  expiresAtMs,
-  pending,
-  error,
-  onCancel,
-}: {
-  code: string;
-  expiresAtMs: number;
-  pending: boolean;
-  error: string | null;
-  onCancel(): void;
-}) {
-  const { messages } = useI18n();
-  const [now, setNow] = useState(Date.now());
-  const [copyState, setCopyState] = useState<
-    "idle" | "copied" | "failed"
-  >("idle");
-  const secondsLeft = pairingSecondsLeft(expiresAtMs, now);
-  const expired = secondsLeft === 0;
-  const expiryAnnouncement = pairingExpiryAnnouncement(secondsLeft);
+/** The line under a card's content that carries a command error. */
+function ErrorLine({ error }: { error: string | null }) {
+  if (error === null) return null;
+  return (
+    <p data-scope="onboarding" data-part="error" data-type="caption" role="alert">
+      {error}
+    </p>
+  );
+}
 
+/** Seconds left on the code, ticking once a second while the window is visible. */
+function useSecondsLeft(expiresAtMs: number): number {
+  const [now, setNow] = useState(() => Date.now());
   useEffect(() => {
     let timer: number | null = null;
     const stop = () => {
@@ -163,135 +194,121 @@ function WaitingPairing({
       stop();
       document.removeEventListener("visibilitychange", onVisibility);
     };
-  }, [code, expiresAtMs]);
+  }, [expiresAtMs]);
+  return pairingSecondsLeft(expiresAtMs, now);
+}
 
-  useEffect(() => setCopyState("idle"), [code]);
-
-  async function copyCode() {
-    try {
-      await navigator.clipboard.writeText(code);
-      setCopyState("copied");
-    } catch {
-      setCopyState("failed");
-    }
-  }
+function WaitingPairing({
+  code,
+  expiresAtMs,
+  error,
+  cancel,
+}: {
+  code: string;
+  expiresAtMs: number;
+  error: string | null;
+  cancel: ReactNode;
+}) {
+  const { messages } = useI18n();
+  const copy = messages.onboarding;
+  const secondsLeft = useSecondsLeft(expiresAtMs);
+  const expired = secondsLeft === 0;
+  const announcement = pairingExpiryAnnouncement(secondsLeft);
 
   return (
-    <div className="onboarding pairing-flow">
-      <h1>{messages.onboarding.pairDeviceHeading}</h1>
-      <p className="pairing-detail">{messages.onboarding.pairDeviceDetail}</p>
-      {!expired ? (
-        <div className="pairing-qr-shell" data-pairing-effect="beam">
-          <span className="pairing-beam" aria-hidden="true" />
-          <div
-            className="pairing-qr"
-            role="img"
-            aria-label={messages.onboarding.pairingQrCode}
-          >
-            <QRCodeCanvas
-              value={code}
-              size={224}
-              level="Q"
-              marginSize={4}
-              bgColor="#ffffff"
-              fgColor="#111312"
-            />
+    <OnboardingCard
+      step="pair"
+      path="pair"
+      title={copy.pairDeviceHeading}
+      lead={<p>{copy.pairDeviceDetail}</p>}
+      feedback={<ErrorLine error={error} />}
+      actions={cancel}
+    >
+      <div data-scope="pairing" data-part="code" data-state={expired ? "expired" : "live"}>
+        {expired ? (
+          <div data-scope="pairing" data-part="expired" role="status">
+            <span data-type="panel-title">{copy.codeExpired}</span>
+            <span data-type="caption">{copy.waitingForNewState}</span>
           </div>
-        </div>
-      ) : (
-        <div className="pairing-qr-expired" role="status">
-          {messages.onboarding.codeExpired}
-        </div>
-      )}
-      <p className="pairing-expiry" aria-live="off">
-        {expired
-          ? messages.onboarding.waitingForNewState
-          : messages.onboarding.timeRemaining(
-              formatPairingCountdown(secondsLeft),
-            )}
-      </p>
-      <p className="hub-visually-hidden" aria-live="polite">
-        {expiryAnnouncement === null
-          ? ""
-          : messages.onboarding.pairingExpiryAnnouncement(
-              expiryAnnouncement,
-            )}
-      </p>
-      <div className="pairing-actions">
-        {!expired && (
-          <button
-            className="secondary-button"
-            type="button"
-            onClick={() => void copyCode()}
-            disabled={pending}
-          >
-            <Copy aria-hidden="true" size={18} />
-            {copyState === "copied"
-              ? messages.onboarding.pairingCodeCopied
-              : messages.onboarding.copyPairingCode}
-          </button>
+        ) : (
+          <HubQrFrame value={code} label={copy.pairingQrCode} size={QR_SIZE} />
         )}
-        <button
-          className="secondary-button"
-          type="button"
-          onClick={onCancel}
-          disabled={pending}
-        >
-          <CloseIcon aria-hidden="true" size={18} />
-          {pending ? messages.onboarding.cancelling : messages.common.cancel}
-        </button>
       </div>
-      {(error || copyState === "failed") && (
-        <p className="form-error">
-          {error ?? messages.onboarding.pairingCodeCopyFailed}
-        </p>
-      )}
-    </div>
+      <div data-scope="pairing" data-part="meta">
+        {expired ? null : (
+          <>
+            <p data-scope="pairing" data-part="countdown" data-type="meta" data-numeric="">
+              {copy.expiresIn(formatPairingCountdown(secondsLeft))}
+            </p>
+            <HubCopyField
+              value={code}
+              label={copy.pairingCode}
+              copyLabel={copy.copyPairingCode}
+              copiedLabel={copy.pairingCodeCopied}
+              failedLabel={copy.pairingCodeCopyFailed}
+            />
+          </>
+        )}
+      </div>
+      <p
+        data-scope="pairing"
+        data-part="announce"
+        className="hub-visually-hidden"
+        aria-live="polite"
+      >
+        {announcement === null ? "" : copy.pairingExpiryAnnouncement(announcement)}
+      </p>
+    </OnboardingCard>
   );
 }
 
 function PairingProgress({
   title,
   detail,
-  pending = false,
-  onCancel,
-  visual,
+  motif,
+  error,
+  cancel,
 }: {
   title: string;
   detail: string;
-  pending?: boolean;
-  onCancel?: () => void;
-  visual: "catching-up" | "installing" | "static";
+  motif: "running" | "paused";
+  error: string | null;
+  cancel: ReactNode;
 }) {
-  const { messages } = useI18n();
   return (
-    <div className="onboarding pairing-flow" role="status">
-      {visual === "static" ? (
-        <span className="spinner" aria-hidden="true" />
-      ) : (
-        <span
-          className="pairing-orbs"
-          data-pairing-effect={visual}
-          aria-hidden="true"
-        >
-          <i />
-          <i />
-          <i />
-        </span>
-      )}
-      <h1>{title}</h1>
-      <p className="pairing-detail">{detail}</p>
-      {onCancel && (
-        <button
-          className="secondary-button"
-          type="button"
-          onClick={onCancel}
-          disabled={pending}
-        >
-          <CloseIcon aria-hidden="true" size={18} />
-          {pending ? messages.onboarding.cancelling : messages.common.cancel}
-        </button>
-      )}
+    <OnboardingCard
+      step="pair"
+      path="pair"
+      title={title}
+      lead={<p>{detail}</p>}
+      status
+      feedback={<ErrorLine error={error} />}
+      actions={cancel}
+    >
+      <PairingMotif state={motif} />
+    </OnboardingCard>
+  );
+}
+
+/**
+ * This device and the other one, the link between them and what travels
+ * along it: neutral parts every experience draws in its own language (Sky's
+ * windows and paper plane, Night's stations and train light, Aperture's
+ * focusing lenses, Horizon's beacons on an arc, Pixel's sprites and block,
+ * Relay's doors and packet). Transform and opacity only; decorative.
+ */
+function PairingMotif({ state }: { state: "running" | "paused" }) {
+  return (
+    <div data-scope="pairing-motif" data-part="root" data-state={state} aria-hidden="true">
+      <span data-scope="pairing-motif" data-part="track" />
+      <span data-scope="pairing-motif" data-part="end" data-end="this">
+        <i data-scope="pairing-motif" data-part="focus" />
+      </span>
+      <span data-scope="pairing-motif" data-part="end" data-end="other">
+        <i data-scope="pairing-motif" data-part="focus" />
+      </span>
+      <span data-scope="pairing-motif" data-part="traveller" />
+      <span data-scope="pairing-motif" data-part="base" />
     </div>
   );
 }
@@ -300,55 +317,32 @@ function PairingResult({
   title,
   detail,
   error,
-  actionLabel,
-  onAction,
-  onCancel,
-  pending,
-  diagnosticCode,
+  code,
+  actions,
 }: {
   title: string;
   detail: string;
   error: string | null;
-  actionLabel: string;
-  onAction(): void;
-  onCancel?(): void;
-  pending: boolean;
-  diagnosticCode: string;
+  code: string;
+  actions: ReactNode;
 }) {
   const { messages } = useI18n();
   return (
-    <div className="onboarding pairing-flow">
-      <AlertIcon aria-hidden="true" size={30} />
-      <h1>{title}</h1>
-      <p className="pairing-detail">{detail}</p>
-      <p className="diagnostic-code">
-        {messages.onboarding.diagnosticCode(diagnosticCode)}
-      </p>
-      {error && <p className="form-error">{error}</p>}
-      <div className="pairing-actions">
-        <button
-          className="primary-button"
-          type="button"
-          onClick={onAction}
-          disabled={pending}
-        >
-          <RefreshCw
-            aria-hidden="true"
-            size={18}
-            className={pending ? "button-spinner" : undefined}
-          />
-          {actionLabel}
-        </button>
-        {onCancel && <button
-          className="secondary-button"
-          type="button"
-          onClick={onCancel}
-          disabled={pending}
-        >
-          <CloseIcon aria-hidden="true" size={18} />
-          {messages.common.cancel}
-        </button>}
-      </div>
-    </div>
+    <OnboardingCard
+      step="pair"
+      path="pair"
+      title={title}
+      lead={<p>{detail}</p>}
+      feedback={
+        <>
+          <p data-scope="onboarding" data-part="code" data-type="micro">
+            {messages.onboarding.diagnosticCode(code)}
+          </p>
+          <ErrorLine error={error} />
+        </>
+      }
+      feedbackLines={2}
+      actions={actions}
+    />
   );
 }

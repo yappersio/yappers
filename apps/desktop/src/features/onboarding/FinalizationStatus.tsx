@@ -1,149 +1,178 @@
-import {
-  CircleUserRound,
-  Database,
-  Laptop,
-  Network,
-} from "lucide-react";
-import type { ReactNode } from "react";
+// Finalization (design-system 10.13.7): the Ready step. Four status rows
+// (identity, this device, local storage, network) from the account's
+// current state, the note that the network never holds this step, and
+// Enter Hub, disabled with its reason while the product router activates
+// the account. The press keeps the button's rectangle as the handoff's
+// origin; the handoff host renders this card again as its `ghost` under the
+// cover.
+
+import { CircleUserRound, Database, Laptop, Network } from "lucide-react";
+import { useId, type ReactNode } from "react";
 
 import type { AppSnapshot } from "../../bridge/backend";
 import { useI18n } from "../../i18n/I18nProvider";
+import { HubButton } from "../../shared/ui/primitive/HubButton";
+import { HubStatus, type HubStatusVariant } from "../../shared/ui/primitive/HubStatus";
 import { deriveFinalizationStatus } from "./model/finalizationStatus";
+import { OnboardingCard } from "./OnboardingCard";
+
+type OnboardingCatalog = ReturnType<typeof useI18n>["messages"]["onboarding"];
+type NetworkState = AppSnapshot["backend"]["network"]["state"];
+
+let handoffOrigin: DOMRect | null = null;
+
+/** The Enter Hub button's rectangle at the press (the handoff's `c0`), once. */
+export function takeHandoffOrigin(): DOMRect | null {
+  const rect = handoffOrigin;
+  handoffOrigin = null;
+  return rect;
+}
 
 export function FinalizationStatus({
   snapshot,
   onContinue,
   continueDisabled = false,
+  ghost = false,
 }: {
   snapshot: AppSnapshot;
   onContinue?(): void;
   continueDisabled?: boolean;
+  ghost?: boolean;
 }) {
   const { messages } = useI18n();
+  const copy = messages.onboarding;
+  const reasonId = useId();
   const status = deriveFinalizationStatus(snapshot);
   if (status === null) return null;
 
-  const deviceReady = status.device === "secured";
-  const storageReady = status.storage === "ready";
-  const networkReady = status.network === "ready";
-
+  const network = networkRow(status.network, copy);
   return (
-    <section
-      className="finalization-status"
-      aria-live="polite"
-      aria-labelledby="finalization-title"
+    <OnboardingCard
+      step="ready"
+      title={copy.finalizationTitle}
+      lead={<p>{copy.finalizationDetail}</p>}
+      status={!ghost}
+      ghost={ghost}
+      feedback={
+        status.network !== "ready" || continueDisabled ? (
+          <>
+            {status.network !== "ready" ? (
+              <p data-scope="onboarding" data-part="note" data-type="caption">
+                {copy.finalizationNetworkNonBlocking}
+              </p>
+            ) : null}
+            {continueDisabled ? (
+              <p id={reasonId} data-scope="onboarding" data-part="note" data-type="caption">
+                {copy.finalizationPreparing}
+              </p>
+            ) : null}
+          </>
+        ) : undefined
+      }
+      feedbackLines={2}
+      actions={
+        onContinue !== undefined || ghost ? (
+          <HubButton
+            variant="primary"
+            size="lg"
+            disabled={continueDisabled}
+            aria-describedby={continueDisabled ? reasonId : undefined}
+            onClick={(event) => {
+              handoffOrigin = event.currentTarget.getBoundingClientRect();
+              onContinue?.();
+            }}
+          >
+            {copy.finalizationContinue}
+          </HubButton>
+        ) : undefined
+      }
     >
-      <header>
-        <h1 id="finalization-title">
-          {messages.onboarding.finalizationTitle}
-        </h1>
-        <p>{messages.onboarding.finalizationDetail}</p>
-      </header>
-      <ul className="finalization-status-list">
-        <FinalizationRow
+      <ul data-scope="onboarding" data-part="status-list">
+        <StatusRow
           icon={<CircleUserRound aria-hidden="true" size={20} />}
-          label={messages.onboarding.finalizationIdentity}
-          detail={messages.onboarding.finalizationIdentityReady}
-          tone="ready"
+          label={copy.finalizationIdentity}
+          variant="success"
+          detail={copy.finalizationIdentityReady}
         />
-        <FinalizationRow
+        <StatusRow
           icon={<Laptop aria-hidden="true" size={20} />}
-          label={messages.onboarding.finalizationDevice}
+          label={copy.finalizationDevice}
+          variant={status.device === "secured" ? "success" : "warning"}
           detail={
-            deviceReady
-              ? messages.onboarding.finalizationDeviceSecured
-              : messages.onboarding.finalizationDeviceAttention
+            status.device === "secured"
+              ? copy.finalizationDeviceSecured
+              : copy.finalizationDeviceAttention
           }
-          tone={deviceReady ? "ready" : "attention"}
         />
-        <FinalizationRow
+        <StatusRow
           icon={<Database aria-hidden="true" size={20} />}
-          label={messages.onboarding.finalizationStorage}
-          detail={storageLabel(status.storage, messages.onboarding)}
-          tone={storageReady ? "ready" : "attention"}
+          label={copy.finalizationStorage}
+          variant={
+            status.storage === "ready"
+              ? "success"
+              : status.storage === "degraded"
+                ? "warning"
+                : "danger"
+          }
+          detail={
+            status.storage === "ready"
+              ? copy.finalizationStorageReady
+              : status.storage === "degraded"
+                ? copy.finalizationStorageDegraded
+                : copy.finalizationStorageUnavailable
+          }
         />
-        <FinalizationRow
+        <StatusRow
           icon={<Network aria-hidden="true" size={20} />}
-          label={messages.onboarding.finalizationNetwork}
-          detail={networkLabel(status.network, messages.onboarding)}
-          tone={networkReady ? "ready" : "neutral"}
+          label={copy.finalizationNetwork}
+          variant={network.variant}
+          detail={network.detail}
         />
       </ul>
-      {!networkReady && (
-        <p className="finalization-network-note">
-          {messages.onboarding.finalizationNetworkNonBlocking}
-        </p>
-      )}
-      {onContinue !== undefined && (
-        <button
-          className="primary-button finalization-continue"
-          type="button"
-          onClick={onContinue}
-          disabled={continueDisabled}
-        >
-          {continueDisabled
-            ? messages.onboarding.finalizationPreparing
-            : messages.onboarding.finalizationContinue}
-        </button>
-      )}
-    </section>
+    </OnboardingCard>
   );
 }
 
-function FinalizationRow({
+function StatusRow({
   icon,
   label,
+  variant,
   detail,
-  tone,
 }: {
   icon: ReactNode;
   label: string;
+  variant: HubStatusVariant;
   detail: string;
-  tone: "ready" | "neutral" | "attention";
 }) {
   return (
-    <li data-tone={tone}>
-      <span className="finalization-status-icon">{icon}</span>
-      <span>
-        <strong>{label}</strong>
-        <small>{detail}</small>
+    <li data-scope="onboarding" data-part="status-row">
+      <span data-scope="onboarding" data-part="status-icon">
+        {icon}
       </span>
+      <span data-scope="onboarding" data-part="status-label" data-type="author">
+        {label}
+      </span>
+      <HubStatus variant={variant}>{detail}</HubStatus>
     </li>
   );
 }
 
-type OnboardingCatalog = ReturnType<typeof useI18n>["messages"]["onboarding"];
-
-function storageLabel(
-  storage: "ready" | "degraded" | "unavailable",
-  messages: OnboardingCatalog,
-): string {
-  switch (storage) {
-    case "ready":
-      return messages.finalizationStorageReady;
-    case "degraded":
-      return messages.finalizationStorageDegraded;
-    case "unavailable":
-      return messages.finalizationStorageUnavailable;
-  }
-}
-
-function networkLabel(
-  network: AppSnapshot["backend"]["network"]["state"],
-  messages: OnboardingCatalog,
-): string {
+function networkRow(
+  network: NetworkState,
+  copy: OnboardingCatalog,
+): { variant: HubStatusVariant; detail: string } {
   switch (network) {
     case "unconfigured":
-      return messages.finalizationNetworkUnconfigured;
+      return { variant: "info", detail: copy.finalizationNetworkUnconfigured };
     case "waiting_for_account":
-      return messages.finalizationNetworkWaiting;
+      return { variant: "pending", detail: copy.finalizationNetworkWaiting };
     case "starting":
-      return messages.finalizationNetworkStarting;
+      return { variant: "pending", detail: copy.finalizationNetworkStarting };
     case "ready":
-      return messages.finalizationNetworkReady;
+      return { variant: "success", detail: copy.finalizationNetworkReady };
     case "error":
-      return messages.finalizationNetworkError;
+      return { variant: "danger", detail: copy.finalizationNetworkError };
     case "stopped":
-      return messages.finalizationNetworkStopped;
+      return { variant: "offline", detail: copy.finalizationNetworkStopped };
   }
 }

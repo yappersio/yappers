@@ -1,6 +1,14 @@
+// The seed composer (design-system 10.13.4): 12 or 24 numbered secret
+// fields in a grid. Each field is `type="password"` until the composer's
+// one Show words toggle reveals them all (the fields' own reveal buttons are
+// not used here), copy and cut are refused, a pasted phrase splits across
+// the fields, and Arrow, Space, Enter and Backspace move between them. A
+// field whose word cannot be a BIP39 word is marked with `aria-invalid`.
+
 import { useRef, type ClipboardEvent, type KeyboardEvent } from "react";
 
 import { useI18n } from "../../../i18n/I18nProvider";
+import { HubSecretField } from "../../../shared/ui/primitive/HubSecretField";
 import { MAX_SEED_INPUT_BYTES, splitSeedWords } from "./seedInput";
 
 const SUPPORTED_SHORT_COUNT = 12;
@@ -11,6 +19,7 @@ export function SeedComposer({
   visible,
   disabled,
   invalidWordIndexes,
+  describedBy,
   onWordsChange,
   onPhrasePaste,
 }: {
@@ -18,10 +27,13 @@ export function SeedComposer({
   visible: boolean;
   disabled: boolean;
   invalidWordIndexes: readonly number[];
+  /** The ids of the word count hint and the feedback area. */
+  describedBy: string;
   onWordsChange(words: string[]): void;
   onPhrasePaste(value: string): void;
 }) {
   const { messages } = useI18n();
+  const copy = messages.onboarding;
   const inputs = useRef<Array<HTMLInputElement | null>>([]);
   const invalid = new Set(invalidWordIndexes);
 
@@ -40,10 +52,7 @@ export function SeedComposer({
 
   function paste(event: ClipboardEvent<HTMLInputElement>) {
     const value = event.clipboardData.getData("text");
-    if (
-      value.length <= MAX_SEED_INPUT_BYTES &&
-      splitSeedWords(value).length <= 1
-    ) {
+    if (value.length <= MAX_SEED_INPUT_BYTES && splitSeedWords(value).length <= 1) {
       return;
     }
     event.preventDefault();
@@ -51,16 +60,9 @@ export function SeedComposer({
     window.requestAnimationFrame(() => inputs.current[0]?.focus());
   }
 
-  function navigate(
-    event: KeyboardEvent<HTMLInputElement>,
-    index: number,
-  ) {
+  function navigate(event: KeyboardEvent<HTMLInputElement>, index: number) {
     const input = event.currentTarget;
-    if (
-      event.key === "ArrowLeft" &&
-      input.selectionStart === 0 &&
-      index > 0
-    ) {
+    if (event.key === "ArrowLeft" && input.selectionStart === 0 && index > 0) {
       event.preventDefault();
       inputs.current[index - 1]?.focus();
     } else if (
@@ -84,41 +86,44 @@ export function SeedComposer({
   }
 
   return (
-    <fieldset
-      className="seed-composer"
-      aria-describedby="seed-import-hint seed-import-paste-hint"
-    >
-      <legend>{messages.onboarding.seedWords}</legend>
-      <p id="seed-import-paste-hint" className="field-hint">
-        {messages.onboarding.seedPasteHint}
+    <fieldset data-scope="seed-composer" data-part="root" aria-describedby={describedBy}>
+      <legend data-scope="seed-composer" data-part="legend" data-type="section-label">
+        {copy.seedWords}
+      </legend>
+      <p data-scope="seed-composer" data-part="hint" data-type="caption">
+        {copy.seedPasteHint}
       </p>
-      <ol>
+      <ol data-scope="seed-composer" data-part="grid" data-count={words.length}>
         {words.map((word, index) => (
-          <li key={index} data-invalid={invalid.has(index) || undefined}>
-            <label>
-              <span aria-hidden="true">{index + 1}</span>
-              <span className="hub-visually-hidden">
-                {messages.onboarding.seedWordLabel(index + 1)}
-              </span>
-              <input
-                ref={(element) => {
-                  inputs.current[index] = element;
-                }}
-                type={visible ? "text" : "password"}
-                value={word}
-                onChange={(event) => updateWord(index, event.target.value)}
-                onPaste={paste}
-                onKeyDown={(event) => navigate(event, index)}
-                autoComplete="off"
-                autoCapitalize="none"
-                spellCheck={false}
-                data-1p-ignore="true"
-                disabled={disabled}
-                aria-invalid={invalid.has(index)}
-                aria-label={messages.onboarding.seedWordLabel(index + 1)}
-                autoFocus={index === 0}
-              />
-            </label>
+          <li
+            key={index}
+            data-scope="seed-composer"
+            data-part="cell"
+            data-invalid={invalid.has(index) ? "" : undefined}
+          >
+            <span data-scope="seed-composer" data-part="index" data-type="micro" aria-hidden="true">
+              {index + 1}
+            </span>
+            <HubSecretField
+              ref={(element) => {
+                inputs.current[index] = element;
+              }}
+              revealed={visible}
+              revealLabel={copy.showSeedWords}
+              size="sm"
+              value={word}
+              onChange={(event) => updateWord(index, event.target.value)}
+              onPaste={paste}
+              onKeyDown={(event) => navigate(event, index)}
+              autoComplete="off"
+              autoCapitalize="none"
+              spellCheck={false}
+              data-1p-ignore="true"
+              disabled={disabled}
+              aria-invalid={invalid.has(index) ? true : undefined}
+              aria-label={copy.seedWordLabel(index + 1)}
+              autoFocus={index === 0}
+            />
           </li>
         ))}
       </ol>
@@ -127,15 +132,9 @@ export function SeedComposer({
 }
 
 export function emptySeedComposer(wordCount = SUPPORTED_SHORT_COUNT): string[] {
-  const boundedCount =
-    wordCount > SUPPORTED_SHORT_COUNT
-      ? SUPPORTED_LONG_COUNT
-      : SUPPORTED_SHORT_COUNT;
-  return Array.from({ length: boundedCount }, () => "");
+  return Array.from({ length: seedComposerWordCount(wordCount) }, () => "");
 }
 
 export function seedComposerWordCount(wordCount: number): number {
-  return wordCount > SUPPORTED_SHORT_COUNT
-    ? SUPPORTED_LONG_COUNT
-    : SUPPORTED_SHORT_COUNT;
+  return wordCount > SUPPORTED_SHORT_COUNT ? SUPPORTED_LONG_COUNT : SUPPORTED_SHORT_COUNT;
 }

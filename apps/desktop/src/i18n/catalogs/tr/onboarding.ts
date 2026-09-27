@@ -4,44 +4,68 @@ import type { MessageCatalog } from "../../types";
 import { platformVaultErrorMessage } from "./feedback";
 
 export const onboardingMessages: MessageCatalog["onboarding"] = {
-  account: "Hub hesabın",
-  startFresh: "Yeni bir kimlikle başla",
-  useExistingAccount: "Mevcut bir kimliği getir",
-  createAccount: "Yeni hesap oluştur",
+  progressLabel: "Kurulum adımları",
+  stepExperience: "Deneyim",
+  stepAccount: "Hesap",
+  stepBackup: "Yedek",
+  stepProfile: "Profil",
+  stepReady: "Hazır",
+  stepImport: "İçe aktar",
+  stepPair: "Eşleştir",
+  experienceTitle: "Deneyimini seç",
+  experienceSubtitle:
+    "Aynı Hub'ı görmenin altı yolu. Bunu istediğin zaman Ayarlar'dan değiştirebilirsin.",
+  continue: "Devam et",
+  welcomeTitle: "Hub'a hoş geldin",
+  backToExperience: "Deneyimlere dön",
+  createAccount: "Hesap oluştur",
+  createDescription:
+    "Bu cihazda yeni bir kimlikle başla. Sonra 12 kurtarma kelimesini yazıp saklayacaksın.",
+  existingTitle: "Zaten Hub kullanıyorum",
+  existingDescription: "Hesabını bu cihaza getir.",
+  importWithSeed: "Kurtarma kelimelerimle içe aktar",
+  pairThisDevice: "Bu cihazı başka bir cihazla eşleştir",
   preparing: "Hazırlanıyor",
-  importWithSeed: "Tohumla içe aktar",
-  pairThisDevice: "Bu cihazı eşleştir",
-  importAccount: "Hesabı içe aktar",
+  entryFailed: "Bu işe yaramadı",
+  backupTitle: "Kurtarma kelimelerin",
+  backupWarningTitle: "Bu kelimelere sahip olan herkes hesabını ele geçirebilir",
+  backupWarningBody:
+    "Hesabın için tek yönetici yedeği bunlardır. Bir kâğıda yaz ve çevrimdışı sakla.",
+  seedWords: "Kurtarma kelimeleri",
+  hideWords: "Kelimeleri gizle",
+  backedUp: "Yazdım",
+  returnToWords: "Kelimelere dön",
+  verifyTitle: "Yedeğini kontrol et",
+  verifyDetail: "Listendeki bu sıralardaki kelimeleri yaz.",
+  wordPosition: (position: number) => `${position}. kelime`,
+  showWord: "Kelimeyi göster",
+  verifying: "Kontrol ediliyor",
+  backupOpening: "Kurtarma kelimelerin açılıyor…",
+  backupResumeFailed: "Kurtarma kelimelerin yeniden açılamadı",
+  importTitle: "Kurtarma kelimeleriyle içe aktar",
   importSecurityNote:
     "İçe aktarma, bu cihazda kimliği ve kök yönetici yetkisini geri yükler. Hesap geçmişi için yine de mevcut bir cihaz veya yedek gerekir.",
-  seedWords: "Kurtarma kelimeleri",
-  seedWordLabel: (position: number) => `${position}. Kelime`,
-  seedPasteHint: "Tam bir ifadeyi yapıştır veya her kelimeyi ayrı ayrı düzenle.",
+  importSpacesNote:
+    "Space'lerin, diğer cihazların eşitlendikçe geri gelir. Hiçbiri çevrimiçi değilse, bir Space'i geri almak için o Space'in herhangi bir üyesinden aldığın davet bağlantısını aç.",
+  seedWordLabel: (position: number) => `${position}. kelime`,
+  seedPasteHint: "Tam bir ifadeyi yapıştır ya da her kelimeyi ayrı yaz.",
   seedWordCount: (count: number) => `12 veya 24 kelimeden ${count}`,
   seedWordCountRequirement: "Tam olarak 12 veya 24 İngilizce BIP39 kelimesi gir.",
   seedWordStructureRequirement:
     "Rakam veya noktalama işareti içermeyen İngilizce kelimeler kullan.",
-  clearSeedWords: "Tümünü temizle",
-  hideSeedWords: "Kurtarma kelimelerini gizle",
-  showSeedWords: "Kurtarma kelimelerini göster",
-  hide: "Gizle",
-  show: "Göster",
+  showSeedWords: "Kelimeleri göster",
+  clearSeedWords: "Temizle",
+  clearSeedConfirmTitle: "Yazılan kelimeler temizlensin mi?",
+  clearSeedConfirmBody: "Bu ekranda yazdığın bütün kelimeler silinir.",
+  clearSeedConfirmAction: "Kelimeleri temizle",
   importing: "İçe aktarılıyor",
   import: "İçe aktar",
-  backupSeedWords: "Kurtarma kelimelerini yedekle",
-  backupSecurityNote: "Bu kelimeler hesabın için tek yönetici yedeğidir.",
-  backedUp: "Yedekledim",
-  returnToWords: "Kurtarma kelimelerine dön",
-  verifyBackup: "Yedeğini doğrula",
-  wordPosition: (position: number) => `${position}. Kelime`,
-  wordsDidNotMatch: "Kelimeler eşleşmedi.",
-  verifying: "Doğrulanıyor",
-  verifyAndContinue: "Doğrula ve devam et",
   profileSetupTitle: "Profilini oluştur",
   profileSetupOptional:
-    "Bu oluşturma oturumu için isteğe bağlıdır. Şimdi atlayıp daha sonra düzenleyebilirsin.",
+    "Şimdilik isteğe bağlı. Atlayıp profilini daha sonra düzenleyebilirsin.",
   profilePreviewName: "Görünen adın",
   displayName: "Görünen ad",
+  displayNameCount: (count: number, limit: number) => `${count}/${limit}`,
   about: "Hakkında",
   profileStatus: "Profil durumu",
   profileStatusOptions: "Profil durumu seçeneklerini aç",
@@ -51,17 +75,15 @@ export const onboardingMessages: MessageCatalog["onboarding"] = {
   profileStatusClear: "Durumu temizle",
   profileStatusUseCustom: (value: string) => `"${value}" kullan`,
   profileStatusOptionCount: (count: number) => `${count} seçenek mevcut`,
-  profileStatusChooseCustom:
-    "Kaydetmeden önce özel durumu listeden seç.",
-  profileStatusCount: (count: number, limit: number) =>
-    `${limit} karakterden ${count}`,
+  profileStatusChooseCustom: "Kaydetmeden önce özel durumu listeden seç.",
+  profileStatusCount: (count: number, limit: number) => `${limit} karakterden ${count}`,
   profilePrivacy:
     "Görünen adlar global olarak benzersiz değildir ve arkadaşlık öncesinde görünebilir. Hakkında ve durum, kabul edilmiş kişilerle paylaşılır. Durum, canlı çevrimiçi bilgisi değildir.",
   skipProfile: "Şimdilik atla",
   saveProfile: "Profili kaydet",
   savingProfile: "Profil kaydediliyor",
   finalizationTitle: "Hub'ın hazır",
-  finalizationDetail: "Geçerli yerel durumdan doğrulandı.",
+  finalizationDetail: "Bu cihazın geçerli durumundan kontrol edildi.",
   finalizationIdentity: "Kimlik",
   finalizationIdentityReady: "Hesap kimliği hazır",
   finalizationDevice: "Bu cihaz",
@@ -71,61 +93,58 @@ export const onboardingMessages: MessageCatalog["onboarding"] = {
   finalizationStorageReady: "Depo hazır",
   finalizationStorageDegraded: "İçerik deposu bozulmuş durumda",
   finalizationStorageUnavailable: "Depo kullanılamıyor",
-  finalizationNetwork: "Yerel ağ",
+  finalizationNetwork: "Ağ",
   finalizationNetworkUnconfigured: "Ağ yapılandırılmamış",
   finalizationNetworkWaiting: "Ağ, hesabı bekliyor",
   finalizationNetworkStarting: "Ağ başlatılıyor",
   finalizationNetworkReady: "Ağ hazır",
   finalizationNetworkError: "Ağ bir hata bildirdi",
   finalizationNetworkStopped: "Ağ durduruldu",
-  finalizationNetworkNonBlocking:
-    "Ağ durumu, çevrimdışı çalışabilen bu hesabı engellemez.",
-  finalizationPreparing: "Çalışma alanı hazırlanıyor",
+  finalizationNetworkNonBlocking: "Hub çevrimdışı çalışır, bu yüzden ağ bu adımı bekletmez.",
+  finalizationPreparing: "Hesabın açılıyor…",
   finalizationContinue: "Hub'a gir",
-  accountSyncing: "Hesap senkronize ediliyor",
-  accountSyncingDetail:
-    "Profilin, arkadaşların ve hesap verilerin önceki cihazlarından alınıyor.",
-  devicePreparing: "Cihaz hazırlanıyor",
-  devicePreparingDetail: "Bu cihaz için anahtarlar güvenli şekilde kuruluyor.",
-  pairingCancelling: "Eşleştirme iptal ediliyor",
-  pairingInterrupted: "Eşleştirme kesintiye uğradı",
-  pairingDiscardDetail:
-    "Tekrar başlamadan önce bu tamamlanmamış eşleştirmeyi at.",
-  discardPairing: "Eşleştirmeyi at",
-  retryPairingDiscard: "Temizlemeyi tekrar dene",
-  pairingCancellingDetail: "Bu eşleştirme temizleniyor.",
-  resumeSync: "Senkronizasyona devam et",
-  resumingSync: "Senkronizasyona devam ediliyor",
-  historyUnavailable:
-    "Hesap geçmişini almak için önceki cihazlarından birini çevrimiçi yap.",
-  syncCanResume:
-    "Kesintiye uğrayan senkronizasyon, güvenli kontrol noktasından devam edebilir.",
-  retrySync: "Senkronizasyonu tekrar dene",
+  handoffFrom: "Hoş geldin",
+  handoffTo: "Ana sayfa",
   pairDeviceHeading: "Bu cihazı eşleştir",
   pairDeviceDetail:
-    "Bu QR kodunu, hesabının zaten açık olduğu bir cihazdan onayla.",
+    "Bu kodu hesabının zaten açık olduğu bir cihazdan tara, sonra orada onayla.",
   pairingQrCode: "Cihaz eşleştirme QR kodu",
-  copyPairingCode: "Eşleştirme kodunu kopyala",
-  pairingCodeCopied: "Eşleştirme kodu kopyalandı",
+  pairingCode: "Eşleştirme kodu",
+  copyPairingCode: "Kopyala",
+  pairingCodeCopied: "Kopyalandı",
   pairingCodeCopyFailed: "Eşleştirme kodu kopyalanamadı.",
+  expiresIn: (countdown: string) => `${countdown} içinde sona eriyor`,
   pairingExpiryAnnouncement: (
     threshold: "one_minute" | "thirty_seconds" | "ten_seconds" | "expired",
   ): string => {
     switch (threshold) {
       case "one_minute":
-        return "Eşleştirme kodunun süresi bir dakikadan az bir sürede doluyor.";
+        return "Eşleştirme kodunun süresi bir dakikadan kısa sürede doluyor.";
       case "thirty_seconds":
-        return "Eşleştirme kodunun süresi 30 saniyeden az bir sürede doluyor.";
+        return "Eşleştirme kodunun süresi 30 saniyeden kısa sürede doluyor.";
       case "ten_seconds":
-        return "Eşleştirme kodunun süresi 10 saniyeden az bir sürede doluyor.";
+        return "Eşleştirme kodunun süresi 10 saniyeden kısa sürede doluyor.";
       case "expired":
         return "Eşleştirme kodunun süresi doldu.";
     }
   },
-  codeExpired: "Kodun süresi doldu",
-  waitingForNewState: "Yeni durum bekleniyor",
-  timeRemaining: (countdown: string) => `${countdown} kaldı`,
-  cancelling: "İptal ediliyor",
+  codeExpired: "Bu kodun süresi doldu",
+  waitingForNewState: "Diğer cihazın yanıt vermesi bekleniyor.",
+  accountSyncing: "Diğer cihazına yetişiliyor",
+  accountSyncingDetail: "Profilin, arkadaşların ve hesap verilerin diğer cihazından geliyor.",
+  devicePreparing: "Kuruluyor",
+  devicePreparingDetail: "Bu cihaz için anahtarlar güvenli şekilde kuruluyor.",
+  pairingCancelling: "Eşleştirme iptal ediliyor",
+  pairingCancellingDetail: "Bu eşleştirme temizleniyor.",
+  pairingInterrupted: "Eşleştirme kesintiye uğradı",
+  pairingDiscardDetail: "Tekrar başlamadan önce bu tamamlanmamış eşleştirmeyi at.",
+  discardPairing: "Eşleştirmeyi at",
+  retryPairingDiscard: "Temizlemeyi tekrar dene",
+  resumeSync: "Eşitlemeye devam et",
+  historyUnavailable: "Hesap geçmişini almak için diğer cihazlarından birini çevrimiçi yap.",
+  syncCanResume: "Kesintiye uğrayan eşitleme, güvenli kontrol noktasından devam edebilir.",
+  resume: "Devam et",
+  retry: "Tekrar dene",
   diagnosticCode: (code: string) => `Tanı kodu: ${code}`,
   failureTitle: (reason: PairingFailure): string => {
     switch (reason) {
@@ -142,9 +161,9 @@ export const onboardingMessages: MessageCatalog["onboarding"] = {
   failureDetail: (reason: PairingFailure): string => {
     switch (reason) {
       case "timed_out":
-        return "Yeni bir QR koduyla tekrar dene.";
+        return "Yeni bir kodla tekrar dene.";
       case "source_unavailable":
-        return "Hesabının bulunduğu bir cihazı çevrimiçi tut ve tekrar dene.";
+        return "Hesabının açık olduğu bir cihazı çevrimiçi tut ve tekrar dene.";
       case "interrupted":
         return "Bağlantı kesildi. Güvenle yeniden başlayabilirsin.";
       case "failed":
@@ -156,9 +175,9 @@ export const onboardingMessages: MessageCatalog["onboarding"] = {
     if (platformVaultError !== null) return platformVaultError;
     switch (code) {
       case "invalid_seed_phrase":
-        return "Kurtarma kelimeleri geçersiz.";
+        return "Bu kurtarma kelimeleri geçerli değil.";
       case "seed_input_too_long":
-        return "Tohum girişi çok uzun.";
+        return "Yapıştırılan metin çok uzun.";
       case "backup_input_invalid":
       case "backup_verification_failed":
         return "İstenen kelimeler eşleşmedi.";
@@ -167,7 +186,7 @@ export const onboardingMessages: MessageCatalog["onboarding"] = {
       case "backup_resume_failed":
         return "Kurtarma kelimeleri yeniden açılamadı.";
       case "backup_response_invalid":
-        return "Yedekleme sınaması güvenli şekilde açılamadı.";
+        return "Yedek kontrolü güvenli şekilde açılamadı.";
       case "invalid_display_name":
         return "Bir görünen ad gir.";
       case "display_name_too_long":
@@ -187,7 +206,7 @@ export const onboardingMessages: MessageCatalog["onboarding"] = {
       case "pairing_in_progress":
         return "Eşleştirme zaten sürüyor.";
       case "pairing_recovery_required":
-        return "Önce kesintiye uğrayan senkronizasyona devam et.";
+        return "Önce kesintiye uğrayan eşitlemeye devam et.";
       case "pairing_not_active":
         return "Eşleştirme artık etkin değil.";
       case "pairing_start_failed":

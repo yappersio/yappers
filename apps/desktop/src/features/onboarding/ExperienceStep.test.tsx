@@ -1,0 +1,58 @@
+import { renderToStaticMarkup } from "react-dom/server";
+import { describe, expect, it } from "vitest";
+
+import { I18nProvider } from "../../i18n/I18nProvider";
+import { ExperienceStep } from "./ExperienceStep";
+import { stepperSteps } from "./OnboardingCard";
+import { onboardingMessages } from "../../i18n/catalogs/en/onboarding";
+
+function render(): string {
+  return renderToStaticMarkup(
+    <I18nProvider initialPreference="en" systemLanguages={["en"]}>
+      <ExperienceStep onContinue={() => {}} />
+    </I18nProvider>,
+  );
+}
+
+describe("pick your experience", () => {
+  it("places the onboarding picker in the lg card, named by the step's title", () => {
+    const html = render();
+    expect(html).toMatch(/data-scope="onboarding-card" data-part="root" data-size="lg" data-step="experience"/);
+    const title = /<h1 id="([^"]+)"[^>]*data-type="display"[^>]*>.*?Pick your experience<\/h1>/.exec(html);
+    expect(title).not.toBeNull();
+    expect(html).toContain('data-scope="experience-picker" data-part="root" data-variant="onboarding"');
+    expect(html).toContain(`aria-labelledby="${title?.[1] ?? ""}"`);
+    expect(html).toContain("Six ways to see the same Hub.");
+  });
+
+  it("offers the six experiences as radios and Continue as the primary action", () => {
+    const html = render();
+    expect(html.match(/type="radio"/g)).toHaveLength(6);
+    expect(html).toMatch(/<button[^>]*data-variant="primary"[^>]*>/);
+    expect(html).toContain(">Continue<");
+    // The picker in onboarding has no day-and-night switch.
+    expect(html).not.toContain('data-part="day-night"');
+  });
+
+  it("marks Experience as the current step of the create path", () => {
+    const html = render();
+    expect(html).toMatch(/aria-current="step"[^>]*data-state="current"/);
+    const steps = stepperSteps("create", "experience", onboardingMessages);
+    expect(steps.map((step) => step.status)).toEqual(["current", "upcoming", "upcoming", "upcoming", "upcoming"]);
+  });
+});
+
+describe("the journey paths", () => {
+  it("replaces Account and Backup with Import or Pair, without a Profile step", () => {
+    expect(stepperSteps("import", "import", onboardingMessages).map((step) => step.label)).toEqual([
+      "Experience",
+      "Import",
+      "Ready",
+    ]);
+    expect(stepperSteps("pair", "ready", onboardingMessages).map((step) => step.status)).toEqual([
+      "done",
+      "done",
+      "current",
+    ]);
+  });
+});

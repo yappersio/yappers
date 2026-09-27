@@ -1,6 +1,15 @@
-import { AlertIcon } from "../../shared/ui/icons/HubIcons";
+// The onboarding route inside the shell gate's pre-product frame
+// (design-system 10.13): "Pick your experience" first on every onboarding
+// start, then Entry, create and backup (with its resume after a restart),
+// import, pairing and the create session's profile setup. The picker step
+// is local UI state; everything else follows the backend's onboarding
+// stage. This module also registers P10's pre-product strip and handoff
+// host into P2A's slots (the gate imports it before it renders anything).
+
 import { useCallback, useEffect, useRef, useState } from "react";
 
+import { registerHandoff } from "../../app/shell/HandoffSlot";
+import { registerPreProductChrome } from "../../app/shell/WindowChromeStrip";
 import {
   commandErrorCode,
   confirmAccountBackup,
@@ -8,13 +17,12 @@ import {
   resumeAccountBackup,
   type AppSnapshot,
 } from "../../bridge/backend";
+import { safeDiagnosticCode } from "../feedback/feedbackModel";
 import { useI18n } from "../../i18n/I18nProvider";
 import { HubButton } from "../../shared/ui/primitive/HubButton";
-import {
-  canonicalStore,
-  type LoadState,
-} from "../../state/canonical/canonicalStore";
-import { Onboarding } from "./Onboarding";
+import { HubCallout } from "../../shared/ui/primitive/HubCallout";
+import { HubSpinner } from "../../shared/ui/primitive/HubSpinner";
+import { canonicalStore, type LoadState } from "../../state/canonical/canonicalStore";
 import { BackupFlow } from "./create/BackupFlow";
 import { ProfileSetup } from "./create/ProfileSetup";
 import {
@@ -26,10 +34,15 @@ import {
   takeBackupSession,
   type BackupSecretSession,
 } from "./create/backupSession";
-import {
-  deriveOnboardingStage,
-  isUninitializedOnboardingStage,
-} from "./model/deriveStage";
+import { ExperienceStep } from "./ExperienceStep";
+import { deriveOnboardingStage, isUninitializedOnboardingStage } from "./model/deriveStage";
+import { Onboarding } from "./Onboarding";
+import { OnboardingCard } from "./OnboardingCard";
+import { PreProductFrame } from "./PreProductFrame";
+import { HandoffHost } from "./visual/HandoffHost";
+
+registerPreProductChrome(PreProductFrame);
+registerHandoff(HandoffHost);
 
 type ReadyLoadState = Extract<LoadState, { kind: "ready" }>;
 
@@ -43,11 +56,10 @@ export function OnboardingRoute({
   onProfileSessionActiveChange(active: boolean): void;
 }) {
   const { messages } = useI18n();
-  const [entrySubstep, setEntrySubstep] = useState<"entry" | "import">(
-    "entry",
-  );
-  const [backupSession, setBackupSession] =
-    useState<BackupSecretSession | null>(null);
+  const copy = messages.onboarding;
+  const [experiencePicked, setExperiencePicked] = useState(false);
+  const [entrySubstep, setEntrySubstep] = useState<"entry" | "import">("entry");
+  const [backupSession, setBackupSession] = useState<BackupSecretSession | null>(null);
   const [resumeLoading, setResumeLoading] = useState(false);
   const [resumeErrorCode, setResumeErrorCode] = useState<string | null>(null);
   const [profileAccountId, setProfileAccountId] = useState<string | null>(null);
@@ -60,14 +72,11 @@ export function OnboardingRoute({
     backupSessionAccountId: backupSession?.accountId ?? null,
   });
 
-  const replaceBackupSession = useCallback(
-    (next: BackupSecretSession | null) => {
-      clearBackupSession(backupSessionRef.current);
-      backupSessionRef.current = next;
-      setBackupSession(next);
-    },
-    [],
-  );
+  const replaceBackupSession = useCallback((next: BackupSecretSession | null) => {
+    clearBackupSession(backupSessionRef.current);
+    backupSessionRef.current = next;
+    setBackupSession(next);
+  }, []);
   const settleProfile = useCallback(() => {
     setProfileAccountId(null);
     onProfileSessionActiveChange(false);
@@ -156,29 +165,23 @@ export function OnboardingRoute({
   }, [resumeBackup, stage]);
 
   useEffect(() => {
-    if (
-      backupSession !== null &&
-      !retainsBackupSession(backupSession, state)
-    ) {
+    if (backupSession !== null && !retainsBackupSession(backupSession, state)) {
       requestToken.current += 1;
       replaceBackupSession(null);
     }
   }, [backupSession, replaceBackupSession, state]);
 
-  useEffect(
-    () => {
-      mounted.current = true;
-      return () => {
-        mounted.current = false;
-        requestToken.current += 1;
-        resumeAttemptAccount.current = null;
-        clearBackupSession(backupSessionRef.current);
-        backupSessionRef.current = null;
-        onProfileSessionActiveChange(false);
-      };
-    },
-    [onProfileSessionActiveChange],
-  );
+  useEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+      requestToken.current += 1;
+      resumeAttemptAccount.current = null;
+      clearBackupSession(backupSessionRef.current);
+      backupSessionRef.current = null;
+      onProfileSessionActiveChange(false);
+    };
+  }, [onProfileSessionActiveChange]);
 
   async function createBackup(): Promise<string | null> {
     const token = requestToken.current + 1;
@@ -189,9 +192,7 @@ export function OnboardingRoute({
       const response = await createAccount();
       return installResponse(response, token, "create");
     } catch (error) {
-      return token === requestToken.current
-        ? commandErrorCode(error)
-        : null;
+      return token === requestToken.current ? commandErrorCode(error) : null;
     }
   }
 
@@ -218,9 +219,7 @@ export function OnboardingRoute({
       onSnapshot(snapshot);
       const canonicalState = canonicalStore.getState().loadState;
       const canonicalAccount =
-        canonicalState.kind === "ready"
-          ? canonicalState.snapshot.account
-          : null;
+        canonicalState.kind === "ready" ? canonicalState.snapshot.account : null;
       if (
         backupCompletionSettled(snapshot) &&
         canonicalAccount?.state === "ready" &&
@@ -236,10 +235,7 @@ export function OnboardingRoute({
         return null;
       }
 
-      if (
-        canonicalState.kind === "ready" &&
-        canonicalState.snapshot.revision > snapshot.revision
-      ) {
+      if (canonicalState.kind === "ready" && canonicalState.snapshot.revision > snapshot.revision) {
         replaceBackupSession(null);
         onProfileSessionActiveChange(false);
         return null;
@@ -250,56 +246,58 @@ export function OnboardingRoute({
       if (offerProfile) {
         onProfileSessionActiveChange(false);
       }
-      return mounted.current && token === requestToken.current
-        ? commandErrorCode(error)
-        : null;
+      return mounted.current && token === requestToken.current ? commandErrorCode(error) : null;
     }
   }
 
   if (stage.kind === "backup_reveal" && backupSession !== null) {
     return (
-      <div className="workspace onboarding-workspace">
-        <BackupFlow
-          words={backupSession.words}
-          verificationPositions={backupSession.verificationPositions}
-          onComplete={completeBackup}
-        />
-      </div>
+      <BackupFlow
+        words={backupSession.words}
+        verificationPositions={backupSession.verificationPositions}
+        onComplete={completeBackup}
+      />
     );
   }
 
   if (stage.kind === "backup_resume") {
+    const failure = resumeLoading ? null : resumeErrorCode;
     return (
-      <div className="status-panel">
-        {resumeLoading || resumeErrorCode === null ? (
-          <>
-            <span className="spinner" aria-hidden="true" />
-            <p>{messages.app.backupOpening}</p>
-          </>
-        ) : (
-          <>
-            <AlertIcon aria-hidden="true" size={28} />
-            <h1>{messages.app.backupOpenFailed}</h1>
-            <p>{messages.onboarding.error(resumeErrorCode)}</p>
-            <p className="diagnostic-code">
-              {messages.app.diagnosticCode(resumeErrorCode)}
-            </p>
-            <HubButton
-              type="button"
-              onClick={() => void resumeBackup(stage.accountId)}
+      <OnboardingCard
+        step="backup"
+        path="create"
+        title={failure !== null ? copy.backupResumeFailed : copy.backupTitle}
+        status
+        feedback={
+          failure !== null ? (
+            <HubCallout
+              tone="danger"
+              title={copy.error(failure)}
+              actions={
+                <HubButton onClick={() => void resumeBackup(stage.accountId)}>
+                  {messages.common.retry}
+                </HubButton>
+              }
             >
-              {messages.common.retry}
-            </HubButton>
-          </>
+              <span data-scope="onboarding" data-part="code" data-type="micro">
+                {copy.diagnosticCode(safeDiagnosticCode(failure))}
+              </span>
+            </HubCallout>
+          ) : undefined
+        }
+        feedbackLines={3}
+      >
+        {failure !== null ? null : (
+          <p data-scope="onboarding" data-part="progress-line" data-type="body">
+            <HubSpinner size={20} />
+            {copy.backupOpening}
+          </p>
         )}
-      </div>
+      </OnboardingCard>
     );
   }
 
-  if (
-    stage.kind === "product" &&
-    profileAccountId === stage.accountId
-  ) {
+  if (stage.kind === "product" && profileAccountId === stage.accountId) {
     return (
       <ProfileSetup
         accountId={stage.accountId}
@@ -310,6 +308,11 @@ export function OnboardingRoute({
   }
 
   if (isUninitializedOnboardingStage(stage)) {
+    // Every onboarding start opens on the picker; a pairing session already
+    // under way (a restart mid-pairing) is not a start and keeps its state.
+    if (!experiencePicked && stage.kind === "entry") {
+      return <ExperienceStep onContinue={() => setExperiencePicked(true)} />;
+    }
     return (
       <Onboarding
         stage={stage}
@@ -317,6 +320,7 @@ export function OnboardingRoute({
         onImported={onSnapshot}
         onSelectImport={() => setEntrySubstep("import")}
         onReturnToEntry={() => setEntrySubstep("entry")}
+        onReturnToExperience={() => setExperiencePicked(false)}
       />
     );
   }

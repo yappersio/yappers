@@ -1,20 +1,31 @@
-// P10's scenario catalogue (hub-rebuild-plan.md 6.3). P0's first version,
-// built against today's onboarding flow (`features/onboarding/*`) and the
-// pairing script `pairing-backend.mjs` scripts for the joiner side; P10
-// extends this to the full list (the experience step, the pre-product
-// frame, the handoff, and so on) once it builds them.
-//
-// The `onboarding-pairing-*` ids drive `pairing-backend.mjs`'s named
-// scripts (see its header) through `steps`: each opens onboarding, starts
-// pairing, then steps `resume_device_pairing` forward to land on the named
-// state. `onboarding-pairing-waiting` needs no steps beyond starting a
-// pairing session, since that is a session's first state.
+// P10's scenario catalogue (hub-rebuild-plan.md 6.3): the pre-product
+// screens. Every onboarding start opens on "Pick your experience", so each
+// later screen first presses Continue there. The create path runs on
+// product-shell-mock.mjs's `create_account` (the backup reveal and check);
+// the joiner side plays pairing-backend.mjs's default script, whose first
+// state is waiting. The later pairing states (catching up, installing,
+// cancelling, expired, failed, recovery, discard) need a step that picks a
+// pairing script and resumes it, which the preview's step runner does not
+// offer yet (reported to P0).
 
+const pickExperience = { kind: "click", role: "button", nameKey: "onboarding.continue" };
 const startPairing = { kind: "click", role: "button", nameKey: "onboarding.pairThisDevice" };
+const createAccount = { kind: "click", role: "button", nameKey: "onboarding.createAccount" };
 
 export const ONBOARDING_SCENARIOS = [
   { id: "startup-loading", world: "startup" },
-  { id: "onboarding-entry", world: "onboarding" },
-  { id: "onboarding-import", world: "onboarding", steps: [{ kind: "click", role: "button", nameKey: "onboarding.importWithSeed" }] },
-  { id: "onboarding-pairing-waiting", world: "onboarding", steps: [startPairing] },
+  { id: "onboarding-experience", world: "onboarding" },
+  { id: "onboarding-entry", world: "onboarding", steps: [pickExperience] },
+  {
+    id: "onboarding-import",
+    world: "onboarding",
+    steps: [pickExperience, { kind: "click", role: "button", nameKey: "onboarding.importWithSeed" }],
+  },
+  { id: "onboarding-pairing-waiting", world: "onboarding", steps: [pickExperience, startPairing] },
+  { id: "onboarding-backup-reveal", world: "onboarding", steps: [pickExperience, createAccount] },
+  {
+    id: "onboarding-backup-verify",
+    world: "onboarding",
+    steps: [pickExperience, createAccount, { kind: "click", role: "button", nameKey: "onboarding.backedUp" }],
+  },
 ];
