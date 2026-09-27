@@ -41,11 +41,17 @@ export interface LinkNode {
   speaking?: boolean;
 }
 
-/** `live`: backed by a voice link in the connected state; only live edges may pulse. */
+/**
+ * `path`: the transport path the link reports, or `null` where none is known
+ * (a device link: devices carry no path telemetry), which every pack draws
+ * as a neutral, static line (`data-path="unknown"`) and counts in no legend.
+ * `live`: backed by a voice link in the connected state; only live edges may
+ * pulse.
+ */
 export interface LinkEdge {
   from: string;
   to: string;
-  path: LinkPath;
+  path: LinkPath | null;
   live: boolean;
 }
 

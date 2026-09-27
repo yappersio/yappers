@@ -29,7 +29,6 @@
 @import url("../features/onboarding.css") layer(hub.legacy);
 @import url("../features/devices.css") layer(hub.legacy);
 @import url("../features/people.css") layer(hub.legacy);
-@import url("../app/utility-activity-sidebar.css") layer(hub.legacy);
 @import url("../features/settings.css") layer(hub.legacy);
 @import url("../features/activity.css") layer(hub.legacy);
 @import url("../features/content-settings.css") layer(hub.legacy);
