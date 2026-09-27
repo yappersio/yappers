@@ -3,6 +3,7 @@
 mod account_authority;
 #[cfg(test)]
 mod account_authority_tests;
+mod governance;
 mod scoped_log_staging;
 mod scoped_space;
 mod scoped_support_dependency;
@@ -12,6 +13,11 @@ mod scoped_writer_segment;
 mod staging_document;
 
 pub use account_authority::{AcceptedRoomAccountAuthority, RoomAccountAuthorityError};
+pub use governance::{
+    FUTURE_DATED_MS, Frontier, GovernanceEvaluator, GovernanceInput, GovernanceRefusal,
+    GovernanceRejectReason, GovernanceSnapshot, GovernanceVerdict, GovernanceWait, InsertReport,
+    MAX_VERDICT_CHANGES, REMOVED_CHAIN_BOUND,
+};
 pub use scoped_log_staging::{
     MAX_SCOPED_LOG_ACTIONS, RoomScopedLogStagingDocument, RoomScopedLogStagingError,
     RoomScopedLogStagingSnapshot,

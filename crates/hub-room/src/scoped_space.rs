@@ -767,7 +767,7 @@ type CutoffChain = (Option<RoomOperationId>, DeviceId, u32);
 pub struct ScopedChainCutoffs(BTreeMap<CutoffChain, BTreeSet<(u64, RoomOperationId)>>);
 
 impl ScopedChainCutoffs {
-    fn from_list(cutoffs: &RoomScopedChainCutoffs) -> Self {
+    pub(crate) fn from_list(cutoffs: &RoomScopedChainCutoffs) -> Self {
         Self(
             cutoffs
                 .as_slice()
@@ -817,7 +817,7 @@ impl ScopedChainCutoffs {
     /// Concurrent cutoffs intersect: a chain both list keeps every tip
     /// either states, so its smaller cutoff, and a chain either leaves out
     /// keeps nothing.
-    fn intersect(&self, other: &Self) -> Self {
+    pub(crate) fn intersect(&self, other: &Self) -> Self {
         let mut kept = BTreeMap::new();
         for (chain, tips) in &self.0 {
             if let Some(other_tips) = other.0.get(chain) {

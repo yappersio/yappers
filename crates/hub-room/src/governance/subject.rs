@@ -1,0 +1,600 @@
+//! Subjects, clocks and the conflict order (ADR 0055 design sections
+//! 3.1.1-3.1.4, plan slice S46k).
+//!
+//! Which subjects each kind writes and reads is this module's convention,
+//! the one plan slice S46m's authoring follows:
+//!
+//! | Kind | Writes | May read |
+//! |---|---|---|
+//! | `SPACE_CREATED` | `SPACE` | -- |
+//! | `CHANNEL_CREATED` | `CHANNEL(c)` | -- |
+//! | `TARGET_INVITE_CREATED` | `INVITE(own id)` | `MEMBER(target)`, `SPACE_FIELD(history)` |
+//! | `TARGET_INVITE_ACCEPTED` | `MEMBER(target)`, `INVITE(invite)` | -- |
+//! | `TARGET_INVITE_CANCELLED` | `INVITE(invite)` | -- |
+//! | `CHANNEL_ACCESS_GRANTED` / `_REVOKED` | `ACCESS(c, grantee)` | -- |
+//! | `CHANNEL_KEY_EPOCH`, `_SEALED` | `EPOCH(c, epoch)` | -- |
+//! | `CATEGORY_*` | `CATEGORY(id)` | -- |
+//! | `CHANNEL_PLACEMENT_SET` | `CHANNEL_FIELD(c, placement)` | -- |
+//! | `CHANNEL_UPDATED` | `CHANNEL_FIELD(c, name)` and/or `(c, topic)` | -- |
+//! | `CHANNEL_ARCHIVED` | `CHANNEL_ARCHIVED(c)` | -- |
+//! | Space settings | `SPACE_FIELD(f)` | -- |
+//! | `SPACE_ARCHIVED` | `SPACE_ARCHIVED` | -- |
+//! | `MESSAGE_PINNED` / `_UNPINNED` | `PIN(c, message)` | -- |
+//! | `DENIAL`, `OBSERVED_UNBAN` | `MEMBER(subject)` | `ADMIN(*)` (a denial) |
+//! | `REVOCATION_CUTOFF` | `RECORD(loss, c, subject)` | -- |
+//! | `DEVICE_REVOKED` | `DEVICE(account, device, generation)` | -- |
+//! | `ROLE_DEFINED` / `_UPDATED` / `_DELETED` | `ROLE(role)` | `ASSIGN(*, role)` (an update) |
+//! | `ROLE_ASSIGNED` / `_UNASSIGNED` | `ASSIGN(inc, role)` | `ROLE(role)`, `ADMIN(inc)` |
+//! | `ADMIN_APPOINTED` / `_REMOVED` | `ADMIN(incarnation)` | -- |
+//! | `SPACE_MAILBOX_ROUTE` | `ROUTE(author, authority[0])` | -- |
+//!
+//! A sealed key names the epoch it seals as its subject until plan slice
+//! S46a moves sealed keys into writer lanes.
+
+use std::collections::BTreeMap;
+
+use hub_core::{
+    channel_key_epoch::derive_channel_key_epoch_id,
+    ids::{
+        AccountId, ChainRef, ChannelKeyEpochId, DeviceId, RoomCategoryId, RoomChannelId,
+        RoomOperationId,
+    },
+    room_category::derive_room_category_id,
+    room_scoped_control::{DecodedRoomScopedControlAction, RoomChannelAccessGrantee},
+    room_scoped_governance::{ChannelField, SpaceField, SubjectClock, SubjectKey},
+    room_scoped_operation::SignedRoomScopedOperation,
+};
+
+use super::{
+    GovernanceRejectReason,
+    graph::{Graph, NodeId, Watch},
+};
+
+/// A [`SubjectKey`] the evaluator can order and index: the same subject,
+/// with every field comparable.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub(super) enum SubjectId {
+    Space,
+    SpaceField(u8),
+    SpaceArchived,
+    Member(AccountId),
+    Invite(RoomOperationId),
+    Role(RoomOperationId),
+    Assign(RoomOperationId, RoomOperationId),
+    Admin(RoomOperationId),
+    Route(AccountId, RoomOperationId),
+    Device(AccountId, DeviceId, u32),
+    Category(RoomCategoryId),
+    Channel(RoomChannelId),
+    ChannelField(RoomChannelId, u8),
+    ChannelArchived(RoomChannelId),
+    Access(RoomChannelId, GranteeId),
+    Epoch(RoomChannelId, ChannelKeyEpochId),
+    Record(RoomOperationId, RoomChannelId, AccountId),
+    Pin(RoomChannelId, RoomOperationId),
+}
+
+/// A [`RoomChannelAccessGrantee`] the evaluator can order.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub(super) enum GranteeId {
+    Member(AccountId, RoomOperationId),
+    Role(RoomOperationId),
+    Everyone,
+}
+
+impl GranteeId {
+    pub(super) fn of(grantee: RoomChannelAccessGrantee) -> Self {
+        match grantee {
+            RoomChannelAccessGrantee::Member {
+                account_id,
+                membership_operation_id,
+            } => Self::Member(account_id, membership_operation_id),
+            RoomChannelAccessGrantee::Role { role_id } => Self::Role(role_id),
+            RoomChannelAccessGrantee::Everyone => Self::Everyone,
+        }
+    }
+}
+
+const fn space_field(field: SpaceField) -> u8 {
+    match field {
+        SpaceField::Name => 0,
+        SpaceField::Avatar => 1,
+        SpaceField::JoinPolicy => 2,
+        SpaceField::HistoryPolicy => 3,
+    }
+}
+
+const fn channel_field(field: ChannelField) -> u8 {
+    match field {
+        ChannelField::Name => 0,
+        ChannelField::Topic => 1,
+        ChannelField::Placement => 2,
+    }
+}
+
+impl SubjectId {
+    pub(super) fn of(key: &SubjectKey) -> Self {
+        match *key {
+            SubjectKey::Space => Self::Space,
+            SubjectKey::SpaceField(field) => Self::SpaceField(space_field(field)),
+            SubjectKey::SpaceArchived => Self::SpaceArchived,
+            SubjectKey::Member(account_id) => Self::Member(account_id),
+            SubjectKey::Invite(invite_id) => Self::Invite(invite_id),
+            SubjectKey::Role(role_id) => Self::Role(role_id),
+            SubjectKey::Assign {
+                membership_operation_id,
+                role_id,
+            } => Self::Assign(membership_operation_id, role_id),
+            SubjectKey::Admin(membership) => Self::Admin(membership),
+            SubjectKey::Route {
+                account_id,
+                membership_operation_id,
+            } => Self::Route(account_id, membership_operation_id),
+            SubjectKey::Device {
+                account_id,
+                device_id,
+                device_generation,
+            } => Self::Device(account_id, device_id, device_generation),
+            SubjectKey::Category(category_id) => Self::Category(category_id),
+            SubjectKey::Channel(channel_id) => Self::Channel(channel_id),
+            SubjectKey::ChannelField { channel_id, field } => {
+                Self::ChannelField(channel_id, channel_field(field))
+            }
+            SubjectKey::ChannelArchived(channel_id) => Self::ChannelArchived(channel_id),
+            SubjectKey::Access {
+                channel_id,
+                grantee,
+            } => Self::Access(channel_id, GranteeId::of(grantee)),
+            SubjectKey::Epoch {
+                channel_id,
+                epoch_id,
+            } => Self::Epoch(channel_id, epoch_id),
+            SubjectKey::Record {
+                loss_operation_id,
+                channel_id,
+                subject_account_id,
+            } => Self::Record(loss_operation_id, channel_id, subject_account_id),
+            SubjectKey::Pin {
+                channel_id,
+                message_create_operation_id,
+            } => Self::Pin(channel_id, message_create_operation_id),
+        }
+    }
+
+    /// The families of subjects this one belongs to, beside itself.
+    pub(super) fn families(self) -> Vec<Watch> {
+        match self {
+            Self::Assign(membership, role_id) => {
+                vec![Watch::AssignOf(membership), Watch::RoleHolders(role_id)]
+            }
+            Self::Record(_, channel_id, account_id) => {
+                vec![Watch::RecordsFor(channel_id, account_id)]
+            }
+            Self::Device(account_id, _, _) => vec![Watch::DevicesOf(account_id)],
+            Self::Access(channel_id, _) => vec![Watch::AccessOf(channel_id)],
+            Self::Epoch(_, epoch_id) => vec![Watch::EpochId(epoch_id)],
+            _ => Vec::new(),
+        }
+    }
+}
+
+/// Whether a kind is a loss or a channel's record of one, which gets a
+/// frontier when it becomes present.
+pub(super) fn is_loss(action: &DecodedRoomScopedControlAction) -> bool {
+    matches!(
+        action,
+        DecodedRoomScopedControlAction::Denial(_)
+            | DecodedRoomScopedControlAction::RoleUnassigned(_)
+            | DecodedRoomScopedControlAction::RoleUpdated(_)
+            | DecodedRoomScopedControlAction::RoleDeleted(_)
+            | DecodedRoomScopedControlAction::AdminRemoved(_)
+            | DecodedRoomScopedControlAction::ChannelAccessRevoked(_)
+            | DecodedRoomScopedControlAction::DeviceRevoked(_)
+            | DecodedRoomScopedControlAction::RevocationCutoff(_)
+    )
+}
+
+/// Every operation id an action names.
+pub(crate) fn action_references(action: &DecodedRoomScopedControlAction) -> Vec<RoomOperationId> {
+    use DecodedRoomScopedControlAction as Action;
+    match action {
+        Action::Denial(denial) => denial.grant_operation_id.into_iter().collect(),
+        Action::ObservedUnban(unban) => unban.observed_ban_ids.as_slice().to_vec(),
+        Action::RevocationCutoff(record) => vec![record.revocation_id],
+        Action::ChannelAccessGranted(grant) => match grant.grantee {
+            RoomChannelAccessGrantee::Member {
+                membership_operation_id,
+                ..
+            } => vec![membership_operation_id],
+            RoomChannelAccessGrantee::Role { role_id } => vec![role_id],
+            RoomChannelAccessGrantee::Everyone => Vec::new(),
+        },
+        Action::TargetInviteAccepted(acceptance) => vec![acceptance.invite_operation_id],
+        Action::TargetInviteCancelled(cancellation) => vec![cancellation.invite_operation_id],
+        Action::ChannelKeyEpochSealed(sealed) => sealed
+            .grants
+            .as_slice()
+            .iter()
+            .map(|grant| grant.unsigned.aad.recipient_membership_operation_id)
+            .collect(),
+        Action::RoleUpdated(update) => vec![update.role_id],
+        Action::RoleDeleted(deletion) => vec![deletion.role_id],
+        Action::RoleAssigned(assignment) => vec![
+            assignment.role_id,
+            assignment.subject_membership_operation_id,
+        ],
+        Action::RoleUnassigned(unassignment) => vec![unassignment.assignment_operation_id],
+        Action::AdminAppointed(appointment) => vec![appointment.subject_membership_operation_id],
+        Action::AdminRemoved(removal) => vec![removal.appointment_operation_id],
+        Action::ChannelAccessRevoked(revocation) => vec![revocation.grant_operation_id],
+        Action::MessageUnpinned(unpin) => vec![unpin.pin_operation_id],
+        Action::SpaceCreated(_)
+        | Action::ChannelCreated(_)
+        | Action::TargetInviteCreated(_)
+        | Action::ChannelKeyEpoch(_)
+        | Action::CategoryCreated(_)
+        | Action::CategoryUpdated(_)
+        | Action::CategoryArchived(_)
+        | Action::ChannelPlacementSet(_)
+        | Action::SpaceAvatarSet(_)
+        | Action::SpaceJoinPolicySet(_)
+        | Action::RoleDefined(_)
+        | Action::SpaceMailboxRoute(_)
+        | Action::SpaceHistoryPolicySet(_)
+        | Action::ChannelUpdated(_)
+        | Action::ChannelArchived(_)
+        | Action::SpaceUpdated(_)
+        | Action::SpaceArchived(_)
+        | Action::MessagePinned(_)
+        | Action::DeviceRevoked(_) => Vec::new(),
+    }
+}
+
+/// The records an action's implied subjects are read off: an unassignment's
+/// assignment, an Admin removal's appointment, an access revocation's grant
+/// and an unpin's pin. They must be stored before the record is checked.
+pub(super) fn subject_references(action: &DecodedRoomScopedControlAction) -> Vec<RoomOperationId> {
+    use DecodedRoomScopedControlAction as Action;
+    match action {
+        Action::RoleUnassigned(unassignment) => vec![unassignment.assignment_operation_id],
+        Action::AdminRemoved(removal) => vec![removal.appointment_operation_id],
+        Action::ChannelAccessRevoked(revocation) => vec![revocation.grant_operation_id],
+        Action::MessageUnpinned(unpin) => vec![unpin.pin_operation_id],
+        _ => Vec::new(),
+    }
+}
+
+/// The subjects `operation`, whose action is `action`, writes by this
+/// module's convention; `named` reads a record the action names, and
+/// `authority` is the header's first named record. `None` when a record
+/// they are read off is missing or of the wrong kind.
+pub(crate) fn implied_subject_keys<'a>(
+    operation: &SignedRoomScopedOperation,
+    action: &DecodedRoomScopedControlAction,
+    named: impl Fn(RoomOperationId) -> Option<&'a DecodedRoomScopedControlAction>,
+    authority: Option<RoomOperationId>,
+) -> Option<Vec<SubjectKey>> {
+    use DecodedRoomScopedControlAction as Action;
+    let body = &operation.unsigned.id_body;
+    let channel = body.scope.channel_id;
+    let field_of = |field: ChannelField| {
+        Some(SubjectKey::ChannelField {
+            channel_id: channel?,
+            field,
+        })
+    };
+    let access = |grantee: RoomChannelAccessGrantee| {
+        Some(SubjectKey::Access {
+            channel_id: channel?,
+            grantee,
+        })
+    };
+    let writes = match action {
+        Action::SpaceCreated(_) => vec![SubjectKey::Space],
+        Action::ChannelCreated(_) => vec![SubjectKey::Channel(channel?)],
+        Action::TargetInviteCreated(_) => vec![SubjectKey::Invite(operation.unsigned.operation_id)],
+        Action::TargetInviteAccepted(acceptance) => vec![
+            SubjectKey::Member(acceptance.target_account_id),
+            SubjectKey::Invite(acceptance.invite_operation_id),
+        ],
+        Action::TargetInviteCancelled(cancellation) => {
+            vec![SubjectKey::Invite(cancellation.invite_operation_id)]
+        }
+        Action::ChannelAccessGranted(grant) => vec![access(grant.grantee)?],
+        Action::ChannelAccessRevoked(revocation) => match named(revocation.grant_operation_id)? {
+            Action::ChannelAccessGranted(grant) => vec![access(grant.grantee)?],
+            _ => return None,
+        },
+        Action::ChannelKeyEpoch(announcement) => vec![SubjectKey::Epoch {
+            channel_id: channel?,
+            epoch_id: derive_channel_key_epoch_id(&announcement.epoch).ok()?,
+        }],
+        Action::ChannelKeyEpochSealed(sealed) => vec![SubjectKey::Epoch {
+            channel_id: channel?,
+            epoch_id: sealed.epoch_id,
+        }],
+        Action::CategoryCreated(creation) => vec![SubjectKey::Category(
+            derive_room_category_id(&creation.category).ok()?,
+        )],
+        Action::CategoryUpdated(update) => vec![SubjectKey::Category(update.category_id)],
+        Action::CategoryArchived(archive) => vec![SubjectKey::Category(archive.category_id)],
+        Action::ChannelPlacementSet(_) => vec![field_of(ChannelField::Placement)?],
+        Action::SpaceAvatarSet(_) => vec![SubjectKey::SpaceField(SpaceField::Avatar)],
+        Action::SpaceJoinPolicySet(_) => vec![SubjectKey::SpaceField(SpaceField::JoinPolicy)],
+        Action::SpaceHistoryPolicySet(_) => {
+            vec![SubjectKey::SpaceField(SpaceField::HistoryPolicy)]
+        }
+        Action::SpaceUpdated(_) => vec![SubjectKey::SpaceField(SpaceField::Name)],
+        Action::ChannelUpdated(update) => {
+            let mut writes = Vec::new();
+            if update.name.is_some() {
+                writes.push(field_of(ChannelField::Name)?);
+            }
+            if update.topic.is_some() {
+                writes.push(field_of(ChannelField::Topic)?);
+            }
+            writes
+        }
+        Action::ChannelArchived(_) => vec![SubjectKey::ChannelArchived(channel?)],
+        Action::SpaceArchived(_) => vec![SubjectKey::SpaceArchived],
+        Action::MessagePinned(pin) => vec![SubjectKey::Pin {
+            channel_id: channel?,
+            message_create_operation_id: pin.message_create_operation_id,
+        }],
+        Action::MessageUnpinned(unpin) => match named(unpin.pin_operation_id)? {
+            Action::MessagePinned(pin) => vec![SubjectKey::Pin {
+                channel_id: channel?,
+                message_create_operation_id: pin.message_create_operation_id,
+            }],
+            _ => return None,
+        },
+        Action::Denial(denial) => vec![SubjectKey::Member(denial.subject_account_id)],
+        Action::ObservedUnban(unban) => vec![SubjectKey::Member(unban.subject_account_id)],
+        Action::RevocationCutoff(cutoff) => vec![SubjectKey::Record {
+            loss_operation_id: cutoff.revocation_id,
+            channel_id: channel?,
+            subject_account_id: cutoff.subject_account_id,
+        }],
+        Action::DeviceRevoked(loss) => vec![SubjectKey::Device {
+            account_id: loss.subject_account_id,
+            device_id: loss.device_id,
+            device_generation: loss.device_generation,
+        }],
+        Action::RoleDefined(_) => vec![SubjectKey::Role(operation.unsigned.operation_id)],
+        Action::RoleUpdated(update) => vec![SubjectKey::Role(update.role_id)],
+        Action::RoleDeleted(deletion) => vec![SubjectKey::Role(deletion.role_id)],
+        Action::RoleAssigned(assignment) => vec![SubjectKey::Assign {
+            membership_operation_id: assignment.subject_membership_operation_id,
+            role_id: assignment.role_id,
+        }],
+        Action::RoleUnassigned(unassignment) => {
+            match named(unassignment.assignment_operation_id)? {
+                Action::RoleAssigned(assignment) => vec![SubjectKey::Assign {
+                    membership_operation_id: assignment.subject_membership_operation_id,
+                    role_id: assignment.role_id,
+                }],
+                _ => return None,
+            }
+        }
+        Action::AdminAppointed(appointment) => {
+            vec![SubjectKey::Admin(
+                appointment.subject_membership_operation_id,
+            )]
+        }
+        Action::AdminRemoved(removal) => match named(removal.appointment_operation_id)? {
+            Action::AdminAppointed(appointment) => {
+                vec![SubjectKey::Admin(
+                    appointment.subject_membership_operation_id,
+                )]
+            }
+            _ => return None,
+        },
+        Action::SpaceMailboxRoute(_) => vec![SubjectKey::Route {
+            account_id: body.author_account_id,
+            membership_operation_id: authority?,
+        }],
+    };
+    Some(writes)
+}
+
+/// The subjects a stored record's action implies it writes (see
+/// [`implied_subject_keys`]).
+fn implied_writes(graph: &Graph, node: NodeId) -> Option<Vec<SubjectId>> {
+    let record = &graph.nodes[node];
+    let named = |operation_id: RoomOperationId| {
+        graph
+            .get(operation_id)
+            .map(|named| &graph.nodes[named].action)
+    };
+    let authority = record.header.authority.as_slice().first().copied();
+    let keys = implied_subject_keys(&record.operation, &record.action, named, authority)?;
+    Some(keys.iter().map(SubjectId::of).collect())
+}
+
+/// Whether a record's kind may read `subject`.
+fn read_allowed(action: &DecodedRoomScopedControlAction, subject: SubjectId) -> bool {
+    use DecodedRoomScopedControlAction as Action;
+    match (action, subject) {
+        (Action::TargetInviteCreated(invite), SubjectId::Member(account_id)) => {
+            invite.target_account_id == account_id
+        }
+        (Action::TargetInviteCreated(_), SubjectId::SpaceField(field)) => {
+            field == space_field(SpaceField::HistoryPolicy)
+        }
+        (Action::Denial(_), SubjectId::Admin(_)) => true,
+        (Action::RoleUpdated(update), SubjectId::Assign(_, role_id)) => update.role_id == role_id,
+        (Action::RoleAssigned(assignment), SubjectId::Role(role_id)) => {
+            assignment.role_id == role_id
+        }
+        (Action::RoleAssigned(assignment), SubjectId::Admin(membership)) => {
+            assignment.subject_membership_operation_id == membership
+        }
+        (Action::RoleUnassigned(_), SubjectId::Admin(_)) => true,
+        _ => false,
+    }
+}
+
+/// A present-to-be record's header writes exactly the subjects its action
+/// implies and reads only subjects its kind may consult.
+pub(super) fn check_subjects(graph: &Graph, node: NodeId) -> Result<(), GovernanceRejectReason> {
+    let record = &graph.nodes[node];
+    let mut implied = implied_writes(graph, node).ok_or(GovernanceRejectReason::SubjectMismatch)?;
+    let mut written: Vec<SubjectId> = record
+        .header
+        .writes
+        .as_slice()
+        .iter()
+        .map(|write| SubjectId::of(&write.subject))
+        .collect();
+    implied.sort_unstable();
+    written.sort_unstable();
+    if implied != written {
+        return Err(GovernanceRejectReason::SubjectMismatch);
+    }
+    let reads_allowed = record
+        .header
+        .reads
+        .as_slice()
+        .iter()
+        .all(|read| read_allowed(&record.action, SubjectId::of(&read.subject)));
+    if !reads_allowed {
+        return Err(GovernanceRejectReason::SubjectMismatch);
+    }
+    Ok(())
+}
+
+/// Every clock of a present-to-be record is the exact join of the heads it
+/// names, plus its own dot for a write (ADR 0055 design section 3.1.3, erratum
+/// E10): superseded and seen records must write the subject, and a
+/// truncated clock must state every entry it keeps exactly.
+pub(super) fn check_clocks(
+    graph: &Graph,
+    node: NodeId,
+    own: ChainRef,
+) -> Result<(), GovernanceRejectReason> {
+    let record = &graph.nodes[node];
+    let seq = record.seq();
+    for write in record.header.writes.as_slice() {
+        let subject = SubjectId::of(&write.subject);
+        let mut expected = join(graph, write.supersedes.as_slice(), subject)?;
+        if expected.get(&own).is_some_and(|stated| *stated >= seq) {
+            return Err(GovernanceRejectReason::InvalidClock);
+        }
+        expected.insert(own, seq);
+        if !states(&write.clock, &expected) || write_clock_lacks_own(&write.clock, own, seq) {
+            return Err(GovernanceRejectReason::InvalidClock);
+        }
+    }
+    for read in record.header.reads.as_slice() {
+        let subject = SubjectId::of(&read.subject);
+        let expected = join(graph, read.seen.as_slice(), subject)?;
+        if !states(&read.clock, &expected) {
+            return Err(GovernanceRejectReason::InvalidClock);
+        }
+    }
+    Ok(())
+}
+
+/// The pointwise maximum of `heads`' clocks for `subject`.
+fn join(
+    graph: &Graph,
+    heads: &[RoomOperationId],
+    subject: SubjectId,
+) -> Result<BTreeMap<ChainRef, u64>, GovernanceRejectReason> {
+    let mut joined = BTreeMap::new();
+    for head in heads {
+        let clock = graph
+            .get(*head)
+            .and_then(|node| written_clock(graph, node, subject))
+            .ok_or(GovernanceRejectReason::InvalidSupersedes)?;
+        for (chain, seq) in clock.entries.as_slice() {
+            let entry = joined.entry(*chain).or_insert(0);
+            *entry = (*entry).max(*seq);
+        }
+    }
+    Ok(joined)
+}
+
+/// Whether `clock` states `expected`: every entry exactly when untruncated,
+/// and only entries `expected` holds, each exactly, when truncated.
+fn states(clock: &SubjectClock, expected: &BTreeMap<ChainRef, u64>) -> bool {
+    let entries = clock.entries.as_slice();
+    let exact = entries
+        .iter()
+        .all(|(chain, seq)| expected.get(chain) == Some(seq));
+    exact && (clock.truncated || entries.len() == expected.len())
+}
+
+/// Whether a written clock leaves out its own dot, which not even a
+/// truncated clock may.
+fn write_clock_lacks_own(clock: &SubjectClock, own: ChainRef, seq: u64) -> bool {
+    !clock.entries.as_slice().contains(&(own, seq))
+}
+
+/// A record's clock for a subject it writes.
+pub(super) fn written_clock(
+    graph: &Graph,
+    node: NodeId,
+    subject: SubjectId,
+) -> Option<&SubjectClock> {
+    graph.nodes[node]
+        .header
+        .writes
+        .as_slice()
+        .iter()
+        .find(|write| SubjectId::of(&write.subject) == subject)
+        .map(|write| &write.clock)
+}
+
+/// A record's clock for a subject it writes or reads.
+pub(super) fn clock_for(graph: &Graph, node: NodeId, subject: SubjectId) -> Option<&SubjectClock> {
+    written_clock(graph, node, subject).or_else(|| {
+        graph.nodes[node]
+            .header
+            .reads
+            .as_slice()
+            .iter()
+            .find(|read| SubjectId::of(&read.subject) == subject)
+            .map(|read| &read.clock)
+    })
+}
+
+/// Whether `clock` holds the dot `(chain, seq)`: `None` when a truncated
+/// clock omits the chain, which only the causal past then decides.
+pub(super) fn holds(clock: &SubjectClock, chain: ChainRef, seq: u64) -> Option<bool> {
+    let entries = clock.entries.as_slice();
+    match entries.binary_search_by(|(entry, _)| entry.cmp(&chain)) {
+        Ok(index) => Some(entries[index].1 >= seq),
+        Err(_) if clock.truncated => None,
+        Err(_) => Some(false),
+    }
+}
+
+/// A record's class in the conflict order (ADR 0055 design section 3.1.4): a
+/// revocation beats a grant, which beats a neutral record.
+pub(super) fn conflict_class(action: &DecodedRoomScopedControlAction) -> u8 {
+    use DecodedRoomScopedControlAction as Action;
+    match action {
+        Action::Denial(_)
+        | Action::RoleUnassigned(_)
+        | Action::AdminRemoved(_)
+        | Action::RoleDeleted(_)
+        | Action::TargetInviteCancelled(_)
+        | Action::ChannelAccessRevoked(_)
+        | Action::MessageUnpinned(_)
+        | Action::DeviceRevoked(_)
+        | Action::SpaceArchived(_)
+        | Action::ChannelArchived(_)
+        | Action::CategoryArchived(_) => 2,
+        Action::TargetInviteAccepted(_)
+        | Action::ObservedUnban(_)
+        | Action::TargetInviteCreated(_)
+        | Action::RoleAssigned(_)
+        | Action::AdminAppointed(_)
+        | Action::ChannelAccessGranted(_)
+        | Action::MessagePinned(_)
+        | Action::RoleDefined(_)
+        | Action::RoleUpdated(_) => 1,
+        _ => 0,
+    }
+}

@@ -2836,3 +2836,8 @@ fn equal_content_fingerprints_give_equal_lane_profiles() {
     assert!(saw_changed, "no seed changed a content fingerprint");
     assert!(saw_unchanged, "no seed kept a content fingerprint");
 }
+
+/// The subject-model evaluator's tests (ADR 0055 plan slice S46k), here to
+/// reuse this module's history builders and the fold as their oracle.
+#[path = "governance/tests.rs"]
+mod subject_model;
