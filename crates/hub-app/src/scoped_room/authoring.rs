@@ -578,12 +578,9 @@ pub(super) fn causal_parents_excluding(
 /// history for this channel -- not only one particular account's -- must
 /// fold state or read raw operations over this whole set, never over one
 /// `writer_scope` alone. [`fetch_channel_content_state`] (the fold behind
-/// every message read), [`super::ScopedRoomUseCases::edit_text`]/
-/// [`super::ScopedRoomUseCases::delete_message`] (whose own candidate
-/// operation can reference *any* member's create, not only the acting
-/// account's -- see each method's own doc) and `super::sync`'s visibility
-/// filter all need exactly this set; the filter reads the registry once for
-/// every channel ([`channel_writer_scopes_in`]).
+/// every message read) and `super::sync`'s visibility filter both need
+/// exactly this set; the filter reads the registry once for every channel
+/// ([`channel_writer_scopes_in`]).
 pub(super) fn channel_writer_scopes(
     app: &HubApp,
     room_id: RoomId,
@@ -626,13 +623,10 @@ pub(super) fn channel_content_scopes(
 /// denial's channel record for its lane arrives) or never shows (admitted
 /// without effect), and it folds every edit, tombstone and reaction of it.
 ///
-/// It is also what every writer-lane operation is judged by, authored here
-/// or admitted from a peer (ADR 0055 plan slice S42c's fix): a reaction or
-/// a moderator's tombstone in one lane names a create in another, so a fold
-/// of one lane alone leaves it, and every later operation of that lane
-/// chained on it, pending. Reads, authoring and admission of one channel
-/// therefore fold the same scopes, and the reduced-state cache serves them
-/// all from one entry.
+/// Reads and the reaction and attachment paths fold it; a writer-lane
+/// operation itself is judged by its lane position in the content index
+/// (ADR 0055 plan slice S46d, `super::index`), authored here or admitted
+/// from a peer, never by this fold.
 ///
 /// Returned as the reduction itself, whose operation count is what
 /// `hub_room::MAX_SCOPED_SPACE_OPERATIONS` bounds (see

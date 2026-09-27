@@ -30,10 +30,6 @@ pub(crate) const ROOM_SCOPED_ADMISSION_HEADS: TableDefinition<&[u8], &[u8]> =
     TableDefinition::new("room_scoped_admission_heads");
 pub(crate) const ROOM_SCOPED_ADMISSION_OBJECTS: TableDefinition<&[u8], &[u8]> =
     TableDefinition::new("room_scoped_admission_objects");
-pub(crate) const ROOM_SCOPED_ADMISSION_KEY_GRANTS: TableDefinition<&[u8], &[u8]> =
-    TableDefinition::new("room_scoped_admission_key_grants");
-pub(crate) const ROOM_SCOPED_ADMISSION_GRANT_SEQUENCE: TableDefinition<&[u8], u64> =
-    TableDefinition::new("room_scoped_admission_grant_sequence");
 pub(crate) const ROOM_SCOPED_ADMISSION_REVISION: TableDefinition<&[u8], u64> =
     TableDefinition::new("room_scoped_admission_revision");
 // ADR 0055 plan slice P2: every operation an admission commit inserted, by
@@ -88,11 +84,10 @@ pub(crate) const ROOM_SCOPED_LAST_SEEN: TableDefinition<&[u8], &[u8]> =
 // each Space and when it first admitted its genesis, by room (schema 69).
 pub(crate) const ROOM_SCOPED_ROOM_ORIGIN: TableDefinition<&[u8], &[u8]> =
     TableDefinition::new("room_scoped_room_origin");
-// ADR 0055 plan slice S46c (schema 70, additive): the unlimited-channel-
+// ADR 0055 plan slices S46c and S46d (schema 70): the unlimited-channel-
 // history design's content index tables. Its governance tables are
 // deferred to a later slice (orchestrator decision: compaction and
-// authored statements move to after the MVP). Nothing reads or writes
-// these yet outside `room_scoped_index`'s own tests; see that module for
+// authored statements move to after the MVP). See `room_scoped_index` for
 // each table's key encoding.
 pub(crate) const ROOM_SCOPED_CHAIN_POSITIONS: TableDefinition<&[u8], &[u8]> =
     crate::room_scoped_index::CHAIN_POSITIONS;
@@ -127,6 +122,10 @@ pub(crate) const ROOM_SCOPED_FALLOUT: TableDefinition<&[u8], &[u8]> =
     crate::room_scoped_index::FALLOUT;
 pub(crate) const ROOM_SCOPED_INDEX_META: TableDefinition<&[u8], &[u8]> =
     crate::room_scoped_index::INDEX_META;
+pub(crate) const ROOM_SCOPED_LOSS_SNAPSHOTS: TableDefinition<&[u8], &[u8]> =
+    crate::room_scoped_index::LOSS_SNAPSHOTS;
+pub(crate) const ROOM_SCOPED_REFUSALS: TableDefinition<&[u8], &[u8]> =
+    crate::room_scoped_index::REFUSALS;
 
 pub(crate) const META: TableDefinition<&str, u64> = TableDefinition::new("meta");
 pub(crate) const LOCAL_SOURCE_LOG: TableDefinition<&[u8], &[u8]> =
@@ -304,7 +303,7 @@ pub(crate) const MESSAGE_ARCHIVE_CONVERSATION_USAGE: TableDefinition<&[u8], &[u8
 pub(crate) const MESSAGE_ARCHIVE_READ_CURSORS: TableDefinition<&[u8], u64> =
     TableDefinition::new("message_archive_read_cursors");
 
-pub(crate) const REPOSITORY_TABLES: [TableDefinition<&[u8], &[u8]>; 34] = [
+pub(crate) const REPOSITORY_TABLES: [TableDefinition<&[u8], &[u8]>; 33] = [
     ROOM_SCOPED_DURABLE_OPERATIONS,
     ROOM_SCOPED_DURABLE_DOCUMENTS,
     ROOM_SCOPED_DURABLE_DOCUMENT_INDEX,
@@ -313,7 +312,6 @@ pub(crate) const REPOSITORY_TABLES: [TableDefinition<&[u8], &[u8]>; 34] = [
     ROOM_SCOPED_ADMISSION_SCOPES,
     ROOM_SCOPED_ADMISSION_HEADS,
     ROOM_SCOPED_ADMISSION_OBJECTS,
-    ROOM_SCOPED_ADMISSION_KEY_GRANTS,
     MANIFEST_STATE,
     MANIFEST_CANDIDATE_STATE,
     DOCUMENT_ACCOUNT_STATE,
@@ -357,8 +355,6 @@ pub(crate) const TABLE_NAMES: [&str; 144] = [
     "room_scoped_admission_scopes",
     "room_scoped_admission_heads",
     "room_scoped_admission_objects",
-    "room_scoped_admission_key_grants",
-    "room_scoped_admission_grant_sequence",
     "room_scoped_admission_revision",
     "room_scoped_admission_log",
     "room_scoped_read_markers",
@@ -486,6 +482,8 @@ pub(crate) const TABLE_NAMES: [&str; 144] = [
     "room_scoped_scope_revision",
     "room_scoped_fallout",
     "room_scoped_index_meta",
+    "room_scoped_loss_snapshots",
+    "room_scoped_refusals",
 ];
 
 pub(crate) const SCHEMA_VERSION_KEY: &str = "schema_version";

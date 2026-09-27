@@ -77,8 +77,8 @@ impl LaneVerdict {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct LaneSegment {
     pub from_seq: u64,
-    pub reach: [LaneVerdict; 5],
-    pub held: [Option<LaneOverlay>; 5],
+    pub reach: [LaneVerdict; ContentNeed::COUNT],
+    pub held: [Option<LaneOverlay>; ContentNeed::COUNT],
 }
 
 impl LaneSegment {
@@ -201,7 +201,7 @@ fn segment_at<G: GovernanceView>(
     let kept = need_verdicts(view, &position, StatementReading::Kept);
     let kept_cut = lane_device_cut(view, &position, StatementReading::Kept);
     let tip_missing = tips.iter().any(|tip| !tip.stored && from_seq <= tip.cutoff);
-    let mut held = [None; 5];
+    let mut held = [None; ContentNeed::COUNT];
     for need in ContentNeed::ALL {
         let index = need.index();
         if reach[index] != LaneVerdict::Admit {

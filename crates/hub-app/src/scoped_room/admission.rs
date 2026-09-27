@@ -40,49 +40,33 @@
 //!    while the room holds none, or the account's acceptance of an invite
 //!    while the Space holds no membership of it, since the loss is stated in
 //!    the name of the membership they found. What the loss then arrives to
-//!    cut, the fold cuts.
-//! 3. **Direct dependencies and S3 authorization** -- the operations that
-//!    passed steps 1-2 are grouped by the channel their scope names, the
-//!    Space's own operations forming one group of their own, and each group
-//!    is folded, together with every durably admitted operation across the
-//!    scopes it touches, into exactly one reduction
-//!    (`reduced_state_cache::fold_candidates`, ADR 0055 plan slices S28b and
-//!    P2: the scopes' cached reduction extended by what they gained since and
-//!    the candidates whenever [`hub_room::extend_scoped_space`] can do so
-//!    exactly, else one [`hub_room::reduce_scoped_space`] call over
-//!    everything; handed back to the cache once step 4 committed, without the
-//!    candidates it did not admit, so the next batch in the same scopes reads
-//!    no history). The reducer's own internal fixed point (admit what it
-//!    can, retry the rest, and only mark a `Reject` verdict final once no
-//!    further admission is possible) is what lets a group delivered in an
-//!    arbitrary or fully reversed dependency order still admit everything it
-//!    can in this one fold, without this module re-running its own
-//!    multi-round loop: reducing per candidate against a minimal, growing
-//!    state (as a hand-rolled outer loop would have to) would treat an
-//!    intermediate `Reject` verdict as final before the rest of the group had
-//!    a chance to supply the missing context, which is exactly the ordering
-//!    bug this design avoids. Channels never name each other's operations,
-//!    and a channel's group one of whose candidates still waits is folded
-//!    again together with the operations the Space's group admitted, so
-//!    grouping loses no context. Only then: those are governance, which a
-//!    fold takes from scratch, and a channel fold without them is merely
-//!    current for the revision before the batch, which the next read extends
-//!    outside the room's lock. A same-scope previous operation or causal
-//!    parent, or a cross-scope reference (a target-invite acceptance, a
-//!    channel-access grant's membership reference, a writer scope's
-//!    membership incarnation) that resolves to nothing admitted anywhere in
-//!    its fold is
-//!    [`ScopedAdmissionPendingReason::MissingReference`] (owner decision 17);
-//!    anything the reducer rejects outright is
+//!    cut, governance and the content index cut. An operation whose
+//!    signature verified keeps the proof ([`hub_room::VerifiedRoomScopedOperation`],
+//!    ADR 0055 plan slice S46d) while it waits, in the pending buffer or,
+//!    staged, beside the mailbox intake, so a later admission of it checks
+//!    its signature no more, and the store commits proofs alone.
+//! 3. **Governance** -- the governance operations that passed steps 1-2 are
+//!    grouped by the channel their scope names, the Space's own operations
+//!    forming one group of their own, and each group is folded, together
+//!    with every durably admitted operation of the scopes it names, into
+//!    exactly one reduction (`reduced_state_cache::fold_candidates`, ADR 0055
+//!    plan slices S28b and P2: the scopes' cached reduction extended by what
+//!    they gained since and the candidates whenever
+//!    [`hub_room::extend_scoped_space`] can do so exactly, else one
+//!    [`hub_room::reduce_scoped_space`] call over everything; handed back to
+//!    the cache once step 5 committed, without the candidates it did not
+//!    admit). The reducer's own fixed point admits a group delivered in any
+//!    order in this one fold. A channel's group one of whose candidates
+//!    still waits is folded again with the operations the Space's group
+//!    admitted, since a channel's governance may name them. Until the
+//!    subject model (ADR 0055 plan slice S46m), governance goes through these
+//!    per-scope folds alone; no fold holds a writer lane any more (plan
+//!    slice S46d). A same-scope previous operation or causal parent, or a
+//!    cross-scope reference (a target-invite acceptance, a channel-access
+//!    grant's membership reference) that resolves to nothing admitted
+//!    anywhere in its fold is [`ScopedAdmissionPendingReason::MissingReference`]
+//!    (owner decision 17); anything the reducer rejects outright is
 //!    [`ScopedAdmissionRejectReason::Authorization`].
-//!
-//!    A group holding a writer-lane operation folds its channel's whole
-//!    content, every lane of it this store holds (ADR 0055 plan slice S42c's
-//!    fix): a reaction, an edit or a moderator's tombstone names a create in
-//!    another lane, and every later operation of its own lane chains on it,
-//!    so a narrower fold would leave all of them pending. That is the fold
-//!    every read of the channel and every authoring in it uses, so the three
-//!    share one cache entry.
 //!
 //!    A group whose fold would pass the reducer's operation ceiling,
 //!    `hub_room::MAX_SCOPED_SPACE_OPERATIONS`, stops no other group. When
@@ -94,30 +78,53 @@
 //!    never buffered or retried, and so is every candidate waiting on a
 //!    dropped one, so nothing is chased that would only be dropped again. A
 //!    session carrying them goes on.
-//! 4. **One atomic commit** -- every genuinely new admission of every group
+//! 4. **Content** (ADR 0055 plan slice S46d, `super::index`) -- every
+//!    writer-lane operation that passed steps 1-2 is judged by its own lane
+//!    position against the governance step 3 leaves, never by a fold of its
+//!    channel's content: its content decodes, its lane's incarnation is
+//!    admitted and founds its author's membership, its previous operation
+//!    and same-lane causal parents are stored, its chain stays within its
+//!    store bound, and its author holds a source of access to the channel.
+//!    What passes is stored with its standing -- with effect, without it,
+//!    or held on an epoch not announced yet -- an edit, reaction or tombstone
+//!    whose message has not arrived included, which joins that message once
+//!    it does, and a position a missing channel statement holds, which the
+//!    chain's profile holds until the statement arrives. A missing
+//!    incarnation, predecessor or source of access is
+//!    [`ScopedAdmissionPendingReason::MissingReference`]; content that does
+//!    not decode, a lane that is not its author's or a broken chain is
+//!    [`ScopedAdmissionRejectReason::Authorization`]; a position above its
+//!    chain's store bound is [`ScopedAdmissionRejectReason::RefusedAboveCut`],
+//!    and so is every later one of that chain, refused before its signature
+//!    is checked, until the chain's store floor moves. Candidates are judged
+//!    again while any is stored, so the order of a batch loses nothing.
+//! 5. **One atomic commit** -- every genuinely new admission of every group
 //!    and the channel objects whose publication was admitted are committed
 //!    together in exactly one [`hub_store::Store::commit_room_scoped_admission`]
 //!    call -- or, for operations that arrived from peers (pulled, pushed,
 //!    imported or staged by a Space mailbox), one
 //!    [`hub_store::Store::commit_room_scoped_relayed_admission`] call (ADR
-//!    0055 plan slice P1), which does not wait for the disk. A crash before
-//!    the store's next immediately durable commit loses such a batch, which
-//!    is safe: a peer sent every one of its operations, and anti-entropy
-//!    fetches them again, at the latest in the next session's opening heads
-//!    round; a staged one stays in the mailbox intake until the intake
-//!    removal after the commit, itself immediately durable, makes the
-//!    commit durable too. This device's own authored operations never pass
-//!    through here, and stay immediately durable.
+//!    0055 plan slice P1), which does not wait for the disk -- with the
+//!    content index's rows in the same transaction: the stored content's,
+//!    the chain states and fallout the governance of the batch changed, its
+//!    losses' snapshots and the first chunk of that fallout
+//!    ([`index::IndexBatch::finish`]); the rest of the fallout is applied
+//!    right after, in transactions of its own ([`index::drain`]). A crash
+//!    before the store's next immediately durable commit loses a relayed
+//!    batch, which is safe: a peer sent every one of its operations, and
+//!    anti-entropy fetches them again, at the latest in the next session's
+//!    opening heads round; a staged one stays in the mailbox intake until
+//!    the intake removal after the commit, itself immediately durable, makes
+//!    the commit durable too. This device's own authored operations never
+//!    pass through here, and stay immediately durable.
 //!    Nothing this module rejects, and no object this module cannot verify,
 //!    is ever stored. A sealed channel epoch key travels as an ordinary
-//!    `CHANNEL_KEY_EPOCH_SEALED` operation now (ADR 0055 plan slice S27b2,
-//!    owner decision 26), authorized by steps 1-3 exactly like any other
-//!    operation -- there is no longer a separate detached-grant resolution
-//!    step here.
+//!    `CHANNEL_KEY_EPOCH_SEALED` operation (ADR 0055 plan slice S27b2, owner
+//!    decision 26), authorized by step 3 like any other governance.
 //!
 //! A candidate's companion objects -- whether supplied on this exact call or
 //! carried forward from an earlier call's [`registry::PendingScopedOperation`]
-//! entry -- are pooled together before step 4 decides what to commit, and an
+//! entry -- are pooled together before step 5 decides what to commit, and an
 //! operation that is still pending after this call keeps its own pool entry
 //! in the new pending buffer. This matters because a later call that finally
 //! resolves a missing reference is typically a targeted "chase"
@@ -138,8 +145,8 @@
 //!
 //! No Automerge/CRDT document is built anywhere on this path (the
 //! "quadratic staging" risk this slice's plan calls out): every dependency
-//! and authorization decision above is either a direct point lookup or a
-//! call into the pure S3 reducer.
+//! and authorization decision above is a direct point lookup, a call into
+//! the pure S3 reducer, or a read of the content index.
 
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -165,11 +172,15 @@ use hub_core::{
 };
 use hub_room::{
     AcceptedRoomAccountAuthority, ScopedAuthorization, ScopedRejectReason, ScopedSpaceError,
-    ScopedSpaceState, ScopedSupportSignatureError,
+    ScopedSpaceState, ScopedSupportSignatureError, VerifiedRoomScopedOperation,
 };
-use hub_store::{RoomScopedAdmissionBatch, RoomScopedAdmissionObject};
+use hub_store::{RoomScopedAdmissionBatch, RoomScopedAdmissionObject, RoomScopedIndexDelta};
 
-use super::{ScopedRoomError, ScopedRoomUseCases, authoring, reduced_state_cache, registry};
+use super::{
+    ScopedRoomError, ScopedRoomUseCases, authoring,
+    index::{self, ContentJudgment},
+    reduced_state_cache, registry,
+};
 use crate::{MAX_STATE_INVALIDATION_SCOPES, StateInvalidationScope};
 
 /// Typed reason one batch operation is still pending after
@@ -210,12 +221,12 @@ pub enum ScopedAdmissionPendingReason {
         device_id: DeviceId,
         device_generation: u32,
     },
-    /// A Space mailbox staged this operation, and its group's fold -- its
-    /// channel's content, or the Space's own scopes when `channel_id` is
-    /// `None` -- has no room left for it under the reducer's operation
-    /// ceiling (`hub_room::MAX_SCOPED_SPACE_OPERATIONS`): it stays in the
-    /// mailbox intake, which bounds and expires it, and nothing is asked of
-    /// any peer for it.
+    /// A Space mailbox staged this governance operation, and its group's
+    /// fold -- its channel's governance, or the Space's own scopes when
+    /// `channel_id` is `None` -- has no room left for it under the reducer's
+    /// operation ceiling (`hub_room::MAX_SCOPED_SPACE_OPERATIONS`): it stays
+    /// in the mailbox intake, which bounds and expires it, and nothing is
+    /// asked of any peer for it.
     FoldCeiling { channel_id: Option<RoomChannelId> },
 }
 
@@ -249,8 +260,9 @@ pub enum ScopedAdmissionRejectReason {
     /// The S3 authorization reducer ([`hub_room::authorize_scoped_operation`])
     /// rejects the operation outright.
     Authorization(ScopedRejectReason),
-    /// The fold of the operation's group -- its channel's content, or the
-    /// Space's own scopes when `channel_id` is `None` -- has no room for it
+    /// The fold of the governance operation's group -- its channel's
+    /// governance, or the Space's own scopes when `channel_id` is `None` --
+    /// has no room for it
     /// under the operations the reducer folds at once (`error`,
     /// `hub_room::MAX_SCOPED_SPACE_OPERATIONS`), or it waits on an operation
     /// dropped so, so this device cannot judge it and drops it rather than
@@ -294,6 +306,13 @@ pub enum ScopedAdmissionRejectReason {
     /// not be admitted before a peer offers `missing` again. Not a verdict on
     /// the operation.
     DependencyDropped { missing: RoomOperationId },
+    /// ADR 0055 plan slice S46d (design section 3.2, decision 94): the
+    /// writer-lane operation lies above its chain's store bound -- more than
+    /// `index::STORE_BOUND` positions above the chain's store floor, which
+    /// no statement's cutoff keeps -- or at or above a position of its chain
+    /// refused so before. Never stored; a peer may offer it again once the
+    /// chain's store floor moves, which clears the refusal.
+    RefusedAboveCut,
 }
 
 /// ADR 0055 plan slice S37d: how many judgements -- admissions of the room,
@@ -396,8 +415,8 @@ impl ScopedArrival {
 /// Narrows one [`ScopedAdmissionRejectReason`] down to the S3 reducer's own
 /// [`ScopedRejectReason`], for [`super::ScopedImportReport`]'s source-compatible
 /// return type. `Integrity`, `Signature`, `FoldFailed`,
-/// `StaleAuthorityExpired` and `RevokedDeviceUncutExpired` are
-/// admission-pipeline stages `import_operations`
+/// `StaleAuthorityExpired`, `RevokedDeviceUncutExpired` and
+/// `RefusedAboveCut` are admission-pipeline stages `import_operations`
 /// never distinguished before S10, so each folds into
 /// [`ScopedRejectReason::InvalidPayload`]; a caller
 /// that needs the precise reason should call
@@ -412,9 +431,8 @@ pub(super) fn legacy_reject_reason(reason: &ScopedAdmissionRejectReason) -> Scop
         | ScopedAdmissionRejectReason::StaleAuthorityExpired { .. }
         | ScopedAdmissionRejectReason::RevokedDeviceUncutExpired { .. }
         | ScopedAdmissionRejectReason::PendingBufferFull
-        | ScopedAdmissionRejectReason::DependencyDropped { .. } => {
-            ScopedRejectReason::InvalidPayload
-        }
+        | ScopedAdmissionRejectReason::DependencyDropped { .. }
+        | ScopedAdmissionRejectReason::RefusedAboveCut => ScopedRejectReason::InvalidPayload,
     }
 }
 
@@ -485,7 +503,7 @@ fn changes_space_summary(
 /// Reports each of `candidates`, one group of step 3, by `state`, the
 /// group's fold: admitted (into `admitted_ops` too), rejected, or pending
 /// on what it still misses (into `pending_operations` too). Returns the
-/// admitted ones, in `candidates`' order, for step 4 to commit.
+/// admitted ones, in `candidates`' order, for step 5 to commit.
 fn judge_candidates(
     state: &ScopedSpaceState,
     candidates: Vec<SignedRoomScopedOperation>,
@@ -1017,6 +1035,9 @@ impl ScopedRoomUseCases {
         let owner = self.room_owner(room_id)?;
         let _guard = owner.lock().unwrap_or_else(PoisonError::into_inner);
         let store = self.app.store();
+        // ADR 0055 plan slice S46d: fallout a crash left queued is applied
+        // first, so every candidate is judged against a current index.
+        index::drain(&self.app, room_id)?;
         #[cfg(test)]
         let _gather_timer = super::metrics::Timer::start(super::metrics::Phase::GatherCandidates);
 
@@ -1046,6 +1067,10 @@ impl ScopedRoomUseCases {
             ChannelObjectCommitmentDigest,
             RoomScopedAdmissionObject,
         > = BTreeMap::new();
+        // ADR 0055 plan slice S46d: the proof of every candidate whose
+        // signature verified on an earlier call, buffered or staged.
+        let mut tokens: BTreeMap<RoomOperationId, VerifiedRoomScopedOperation> =
+            self.app.scoped_room_runtime.take_staged_tokens(room_id);
 
         let mut seen = BTreeSet::new();
         let mut candidates = Vec::new();
@@ -1054,6 +1079,9 @@ impl ScopedRoomUseCases {
                 if let Ok(digest) = derive_channel_object_commitment_digest(&object.commitment) {
                     carried_objects.entry(digest).or_insert(object);
                 }
+            }
+            if let Some(token) = entry.token {
+                tokens.insert(entry.operation.unsigned.operation_id, token);
             }
             if seen.insert(entry.operation.unsigned.operation_id) {
                 candidates.push(entry.operation);
@@ -1151,6 +1179,15 @@ impl ScopedRoomUseCases {
                 admitted_ops.insert(operation_id, operation);
                 continue;
             }
+            // ADR 0055 plan slice S46d: a position its chain refused is
+            // refused again before its signature is checked.
+            if index::refused(store, &operation)? {
+                report.rejected.push(ScopedAdmissionRejection {
+                    operation_id,
+                    reason: ScopedAdmissionRejectReason::RefusedAboveCut,
+                });
+                continue;
+            }
             #[cfg(test)]
             drop(_checks_timer);
 
@@ -1179,69 +1216,77 @@ impl ScopedRoomUseCases {
                 .get(&author_account_id)
                 .expect("just resolved or already cached above");
 
-            let record = RoomScopedSupportOperation {
-                version: WireVersion::new(),
-                scope,
-                operation_id,
-            };
-            #[cfg(test)]
-            let _verify_signature_timer =
-                super::metrics::Timer::start(super::metrics::Phase::VerifySignature);
-            let verified =
-                hub_room::verify_scoped_support_signature(&record, &operation, authority)
-                    .and_then(|_| hub_room::verify_device_loss_provenance(&operation, authority));
-            match verified {
-                Ok(()) => {}
-                // ADR 0055 plan slice S37b: the named manifest may belong to
-                // a newer authority of the author's account. Plan slice
-                // S37d: every manifest the author's history held verifies
-                // already (the authority carries them), so one missing now
-                // waits on a newer authority, and a buffered one is dropped
-                // once it waited long and often enough.
-                Err(ScopedSupportSignatureError::MissingManifest { .. }) => {
-                    // Dropped so before, and still unresolved: dropped again
-                    // at once rather than waiting the whole bound over.
-                    let expired_before = self
-                        .app
-                        .scoped_room_runtime
-                        .stale_expired(room_id, operation_id);
-                    let wait = next_wait(previous_waits.get(&operation_id), now);
-                    if !staged.contains(&operation_id)
-                        && (expired_before || wait_expired(wait, now))
-                    {
-                        tracing::debug!(
-                            room = ?room_id,
-                            operation = ?operation_id,
-                            author = ?author_account_id,
-                            "scoped admission: dropping an operation whose author's manifest \
-                             never arrived"
-                        );
-                        report.rejected.push(ScopedAdmissionRejection {
+            if !tokens.contains_key(&operation_id) {
+                let record = RoomScopedSupportOperation {
+                    version: WireVersion::new(),
+                    scope,
+                    operation_id,
+                };
+                #[cfg(test)]
+                let _verify_signature_timer =
+                    super::metrics::Timer::start(super::metrics::Phase::VerifySignature);
+                let verified =
+                    hub_room::verify_scoped_support_signature(&record, &operation, authority)
+                        .and_then(|verified| {
+                            hub_room::verify_device_loss_provenance(&operation, authority)?;
+                            Ok(verified.into_owned_token())
+                        });
+                match verified {
+                    Ok(token) => {
+                        tokens.insert(operation_id, token);
+                    }
+                    // ADR 0055 plan slice S37b: the named manifest may belong
+                    // to a newer authority of the author's account. Plan
+                    // slice S37d: every manifest the author's history held
+                    // verifies already (the authority carries them), so one
+                    // missing now waits on a newer authority, and a buffered
+                    // one is dropped once it waited long and often enough.
+                    Err(ScopedSupportSignatureError::MissingManifest { .. }) => {
+                        // Dropped so before, and still unresolved: dropped
+                        // again at once rather than waiting the whole bound
+                        // over.
+                        let expired_before = self
+                            .app
+                            .scoped_room_runtime
+                            .stale_expired(room_id, operation_id);
+                        let wait = next_wait(previous_waits.get(&operation_id), now);
+                        if !staged.contains(&operation_id)
+                            && (expired_before || wait_expired(wait, now))
+                        {
+                            tracing::debug!(
+                                room = ?room_id,
+                                operation = ?operation_id,
+                                author = ?author_account_id,
+                                "scoped admission: dropping an operation whose author's \
+                                 manifest never arrived"
+                            );
+                            report.rejected.push(ScopedAdmissionRejection {
+                                operation_id,
+                                reason: ScopedAdmissionRejectReason::StaleAuthorityExpired {
+                                    account_id: author_account_id,
+                                },
+                            });
+                            dropped.insert(operation_id, DropCause::Unresolved);
+                            stale_expired.push(operation_id);
+                            continue;
+                        }
+                        stale_waits.insert(operation_id, wait);
+                        report.pending.push(ScopedAdmissionPending {
                             operation_id,
-                            reason: ScopedAdmissionRejectReason::StaleAuthorityExpired {
+                            reason: ScopedAdmissionPendingReason::StaleAuthorAuthority {
                                 account_id: author_account_id,
                             },
                         });
-                        dropped.insert(operation_id, DropCause::Unresolved);
-                        stale_expired.push(operation_id);
+                        pending_operations.push(operation);
                         continue;
                     }
-                    stale_waits.insert(operation_id, wait);
-                    report.pending.push(ScopedAdmissionPending {
-                        operation_id,
-                        reason: ScopedAdmissionPendingReason::StaleAuthorAuthority {
-                            account_id: author_account_id,
-                        },
-                    });
-                    pending_operations.push(operation);
-                    continue;
-                }
-                Err(signature_error) => {
-                    report.rejected.push(ScopedAdmissionRejection {
-                        operation_id,
-                        reason: ScopedAdmissionRejectReason::Signature(signature_error),
-                    });
-                    continue;
+                    Err(signature_error) => {
+                        report.rejected.push(ScopedAdmissionRejection {
+                            operation_id,
+                            reason: ScopedAdmissionRejectReason::Signature(signature_error),
+                        });
+                        continue;
+                    }
                 }
             }
 
@@ -1366,33 +1411,34 @@ impl ScopedRoomUseCases {
                 pending_operations.push(operation);
             }
         }
-
-        // Step 3: the surviving candidates folded one group at a time -- the
-        // Space's own, then each channel's (see the module doc) -- each group
-        // with every durable operation of the scopes it touches. A group of a
-        // channel that carries a writer-lane candidate folds the channel's
-        // whole content (ADR 0055 plan slice S42c's fix): a reaction, an edit
-        // or a tombstone names a create in another lane, and every later
-        // operation of its lane chains on it. What a group's fold has no room
-        // for under the reducer's operation ceiling is set aside, and so is
-        // whatever waits on an operation set aside; the other groups go on.
-        let mut groups: BTreeMap<Option<RoomChannelId>, Vec<SignedRoomScopedOperation>> =
-            BTreeMap::new();
-        for operation in signature_passed.into_values() {
-            groups
-                .entry(operation.unsigned.id_body.scope.channel_id)
-                .or_default()
-                .push(operation);
-        }
         self.app
             .scoped_room_runtime
             .note_stale_expired(room_id, stale_expired);
-        let mut known_scopes = None;
+
+        // Step 3: the surviving governance folded one group at a time -- the
+        // Space's own, then each channel's (see the module doc) -- each group
+        // with every durable operation of the scopes it names. What a
+        // group's fold has no room for under the reducer's operation ceiling
+        // is set aside, and so is whatever waits on an operation set aside;
+        // the other groups go on. Writer-lane operations wait for step 4.
+        let mut groups: BTreeMap<Option<RoomChannelId>, Vec<SignedRoomScopedOperation>> =
+            BTreeMap::new();
+        let mut content = Vec::new();
+        for operation in signature_passed.into_values() {
+            let body = &operation.unsigned.id_body;
+            if body.scope.kind == RoomScopeKind::WRITER_LANE {
+                content.push(operation);
+            } else {
+                groups
+                    .entry(body.scope.channel_id)
+                    .or_default()
+                    .push(operation);
+            }
+        }
         let mut newly_admitted = Vec::new();
         let mut space_fold = None;
         if let Some(candidates) = groups.remove(&None) {
-            let group =
-                self.fold_candidate_group(room_id, None, candidates, &[], &mut known_scopes)?;
+            let group = self.fold_candidate_group(room_id, candidates, &[])?;
             if let Some(fold) = group.fold {
                 newly_admitted = judge_candidates(
                     fold.state(),
@@ -1412,7 +1458,7 @@ impl ScopedRoomUseCases {
                 &mut dropped,
             );
         }
-        // A channel's operations may name the Space's this batch admits,
+        // A channel's governance may name the Space's this batch admits,
         // which the store does not hold yet: a channel is folded again with
         // those only when one of its candidates waits after a fold without
         // them, since they are governance and a fold holding them starts
@@ -1420,17 +1466,11 @@ impl ScopedRoomUseCases {
         let space_admitted = newly_admitted.clone();
         let mut channel_folds = Vec::with_capacity(groups.len());
         for (channel_id, candidates) in groups {
-            let mut group =
-                self.fold_candidate_group(room_id, channel_id, candidates, &[], &mut known_scopes)?;
+            let mut group = self.fold_candidate_group(room_id, candidates, &[])?;
             let waits = !space_admitted.is_empty() && group.leaves_waiting();
             if waits {
-                group = self.fold_candidate_group(
-                    room_id,
-                    channel_id,
-                    group.into_candidates(),
-                    &space_admitted,
-                    &mut known_scopes,
-                )?;
+                group =
+                    self.fold_candidate_group(room_id, group.into_candidates(), &space_admitted)?;
             }
             if let Some(fold) = group.fold {
                 newly_admitted.extend(judge_candidates(
@@ -1451,11 +1491,86 @@ impl ScopedRoomUseCases {
                 &mut dropped,
             );
         }
+
+        // Step 4 (ADR 0055 plan slice S46d): the content index first plans
+        // what the admitted governance changes of it, then judges every
+        // writer-lane candidate against that governance, each chain in order
+        // and again while any is stored, so a batch in any order stores what
+        // it can.
+        let mut index_batch = index::IndexBatch::new(&self.app, room_id);
+        index_batch.plan_governance(&newly_admitted)?;
+        let mut waiting = content;
+        waiting.sort_by_cached_key(|operation| {
+            let body = &operation.unsigned.id_body;
+            (
+                derive_room_scope_id(&body.scope).ok(),
+                body.author_device_id,
+                body.author_device_generation,
+                body.author_seq,
+                operation.unsigned.operation_id,
+            )
+        });
+        let mut missing_of: BTreeMap<RoomOperationId, Vec<(RoomScopeIdBody, RoomOperationId)>> =
+            BTreeMap::new();
+        loop {
+            let mut stored_any = false;
+            let mut next = Vec::new();
+            for operation in waiting {
+                let operation_id = operation.unsigned.operation_id;
+                match index_batch.judge(&operation)? {
+                    ContentJudgment::Store(row) => {
+                        index_batch.store(&operation, row)?;
+                        stored_any = true;
+                        report.admitted.push(operation_id);
+                        admitted_ops.insert(operation_id, operation.clone());
+                        newly_admitted.push(operation);
+                    }
+                    ContentJudgment::Pending(missing) => {
+                        missing_of.insert(operation_id, missing);
+                        next.push(operation);
+                    }
+                    ContentJudgment::Reject(reason) => {
+                        report.rejected.push(ScopedAdmissionRejection {
+                            operation_id,
+                            reason: ScopedAdmissionRejectReason::Authorization(reason),
+                        });
+                    }
+                    ContentJudgment::Refused { store_floor } => {
+                        tracing::debug!(
+                            room = ?room_id,
+                            operation = ?operation_id,
+                            store_floor,
+                            "scoped admission: refusing a writer-lane operation above its \
+                             chain's store bound"
+                        );
+                        index_batch.refuse(&operation)?;
+                        report.rejected.push(ScopedAdmissionRejection {
+                            operation_id,
+                            reason: ScopedAdmissionRejectReason::RefusedAboveCut,
+                        });
+                    }
+                }
+            }
+            waiting = next;
+            if !stored_any || waiting.is_empty() {
+                break;
+            }
+        }
+        for operation in waiting {
+            let operation_id = operation.unsigned.operation_id;
+            report.pending.push(ScopedAdmissionPending {
+                operation_id,
+                reason: ScopedAdmissionPendingReason::MissingReference {
+                    missing: missing_of.remove(&operation_id).unwrap_or_default(),
+                },
+            });
+            pending_operations.push(operation);
+        }
         drop_dependents(&mut report, &mut pending_operations, &staged, &mut dropped);
         trim_pending(&mut report, &pending_operations, &staged, &mut dropped);
         drop_dependents(&mut report, &mut pending_operations, &staged, &mut dropped);
 
-        // Step 4a: which channel objects this batch may store -- exactly
+        // Step 5a: which channel objects this batch may store -- exactly
         // those whose commitment is named by an admitted `MESSAGE`
         // operation's publication, whether newly admitted above or already
         // durable.
@@ -1496,35 +1611,39 @@ impl ScopedRoomUseCases {
         #[cfg(test)]
         drop(_select_timer);
 
-        // Step 4b: exactly one atomic commit for everything this call
-        // admits. A sealed channel epoch key is an ordinary operation now
-        // (ADR 0055 plan slice S27b2, owner decision 26), authorized by
-        // steps 1-3 above exactly like any other operation, so it is
-        // already part of `newly_admitted` here -- there is no separate
-        // grant list to resolve or commit.
-        let committed = if newly_admitted.is_empty() && objects_to_commit.is_empty() {
-            None
-        } else {
-            let authorities = resolved_authorities
-                .into_iter()
-                .map(|(account_id, authority)| ((room_id, account_id), authority))
-                .collect::<BTreeMap<_, _>>();
-            Some(self.commit_admitted(
-                room_id,
-                &arrival,
-                newly_admitted.clone(),
-                objects_to_commit,
-                &authorities,
-            )?)
-        };
+        // Step 5b: exactly one atomic commit for everything this call
+        // admits, with the content index's rows, then the rest of the
+        // fallout its governance queued.
+        let index_rows = index_batch.finish()?;
+        let committed =
+            if newly_admitted.is_empty() && objects_to_commit.is_empty() && index_rows.is_empty() {
+                None
+            } else {
+                let mut verified = Vec::with_capacity(newly_admitted.len());
+                for operation in &newly_admitted {
+                    let token = tokens.get(&operation.unsigned.operation_id).expect(
+                        "every candidate past step 2 holds the proof its signature verified",
+                    );
+                    verified.push(token.clone());
+                }
+                Some(self.commit_admitted(
+                    room_id,
+                    &arrival,
+                    verified,
+                    objects_to_commit,
+                    index_rows,
+                )?)
+            };
+        index::drain(&self.app, room_id)?;
 
-        // ADR 0055 plan slice P2: the candidates' folds go back to the cache
+        // ADR 0055 plan slice P2: the governance folds go back to the cache
         // before anything below wakes a reader of their scopes. A channel's
         // fold is current for the commit only when it holds every operation
         // of the Space's the commit holds -- none, or all of them folded
-        // with it and admitted; otherwise it stays current for the revision
-        // it was folded against, and the next fold of its scopes reads the
-        // rest from the admission log, outside the room's lock.
+        // with it and admitted -- and the commit held nothing else of its
+        // scopes; otherwise it stays current for the revision it was folded
+        // against, and the next fold of its scopes reads the rest from the
+        // admission log, outside the room's lock.
         #[cfg(test)]
         let _settle_timer = super::metrics::Timer::start(super::metrics::Phase::SettleFold);
         let cache = self.app.scoped_room_runtime.reduced_states();
@@ -1618,19 +1737,27 @@ impl ScopedRoomUseCases {
 
         // Bundle each still-pending operation with its own companion
         // object (looked up from the full carried pool, never only this
-        // call's own freshly supplied ones) before buffering it, exactly
-        // the fix this module doc describes. A staged one stays in the
-        // intake instead.
+        // call's own freshly supplied ones) and the proof its signature
+        // verified, if it did, before buffering it, exactly the fix this
+        // module doc describes. A staged one stays in the intake instead,
+        // its proof kept beside it.
         let mut pending_entries = Vec::with_capacity(pending_operations.len());
+        let mut staged_tokens = BTreeMap::new();
         for operation in pending_operations {
-            if staged.contains(&operation.unsigned.operation_id) {
+            let operation_id = operation.unsigned.operation_id;
+            let token = tokens.remove(&operation_id);
+            if staged.contains(&operation_id) {
+                if let Some(token) = token {
+                    staged_tokens.insert(operation_id, token);
+                }
                 continue;
             }
             let pending_objects = object_for_operation(&operation, &carried_objects);
-            let stale = stale_waits.get(&operation.unsigned.operation_id).copied();
-            let uncut = uncut_waits.get(&operation.unsigned.operation_id).copied();
+            let stale = stale_waits.get(&operation_id).copied();
+            let uncut = uncut_waits.get(&operation_id).copied();
             pending_entries.push(registry::PendingScopedOperation {
                 operation,
+                token,
                 objects: pending_objects,
                 stale,
                 uncut,
@@ -1639,20 +1766,18 @@ impl ScopedRoomUseCases {
         self.app
             .scoped_room_runtime
             .set_pending(room_id, pending_entries);
+        self.app
+            .scoped_room_runtime
+            .set_staged_tokens(room_id, staged_tokens);
 
         Ok(report)
     }
 
-    /// Folds one group of step 3's candidates -- the Space's own
-    /// (`channel_id` `None`) or one channel's -- together with `context`,
-    /// operations this batch admitted in an earlier group and commits with
-    /// it, over the committed reduction of every scope they name
-    /// (`reduced_state_cache::fold_candidates`), and, when any candidate is
-    /// a writer-lane operation, of the channel's whole content
-    /// ([`authoring::channel_content_scopes`]): the fold every read of the
-    /// channel and every authoring in it folds too, so the three share one
-    /// cache entry. `known_scopes` is the room's registry of known scopes,
-    /// read on the first group that needs it.
+    /// Folds one group of step 3's governance candidates -- the Space's own
+    /// or one channel's -- together with `context`, operations this batch
+    /// admitted in an earlier group and commits with it, over the committed
+    /// reduction of every scope they name
+    /// (`reduced_state_cache::fold_candidates`).
     ///
     /// A fold past the reducer's operation ceiling folds again, when what
     /// the scopes hold already fits, only as many candidates as still fit, in
@@ -1662,10 +1787,8 @@ impl ScopedRoomUseCases {
     fn fold_candidate_group(
         &self,
         room_id: RoomId,
-        channel_id: Option<RoomChannelId>,
         candidates: Vec<SignedRoomScopedOperation>,
         context: &[SignedRoomScopedOperation],
-        known_scopes: &mut Option<Vec<RoomScopeIdBody>>,
     ) -> Result<GroupFold, ScopedRoomError> {
         #[cfg(test)]
         let _fold_timer = super::metrics::Timer::start(super::metrics::Phase::AdmissionFold);
@@ -1674,18 +1797,6 @@ impl ScopedRoomUseCases {
         let mut scopes_by_id: BTreeMap<RoomScopeId, RoomScopeIdBody> = BTreeMap::new();
         for operation in context.iter().chain(&candidates) {
             for scope in authoring::relevant_scopes_for_operation(operation)? {
-                scopes_by_id.insert(derive_room_scope_id(&scope)?, scope);
-            }
-        }
-        let writes_lanes = candidates
-            .iter()
-            .any(|operation| operation.unsigned.id_body.scope.kind == RoomScopeKind::WRITER_LANE);
-        if let Some(channel_id) = channel_id.filter(|_| writes_lanes) {
-            if known_scopes.is_none() {
-                *known_scopes = Some(store.room_scoped_known_scopes(room_id)?);
-            }
-            let known = known_scopes.as_deref().unwrap_or_default();
-            for scope in authoring::channel_content_scopes(known, room_id, channel_id) {
                 scopes_by_id.insert(derive_room_scope_id(&scope)?, scope);
             }
         }
@@ -1738,24 +1849,25 @@ impl ScopedRoomUseCases {
         )
     }
 
-    /// Step 4's commit of `operations`, newly admitted, and `objects`, the
-    /// channel objects they may store, in one atomic admission commit --
-    /// relayed, not waiting for the disk, unless `arrival` is a join
+    /// Step 5's commit of `operations`, the proofs of what this call newly
+    /// admitted, `objects`, the channel objects they may store, and `index`,
+    /// the content index's rows beside them, in one atomic admission commit
+    /// -- relayed, not waiting for the disk, unless `arrival` is a join
     /// acceptance (see the module doc) -- returning the room revision it
     /// reached.
     fn commit_admitted(
         &self,
         room_id: RoomId,
         arrival: &ScopedArrival,
-        operations: Vec<SignedRoomScopedOperation>,
+        operations: Vec<VerifiedRoomScopedOperation>,
         objects: Vec<RoomScopedAdmissionObject>,
-        authorities: &BTreeMap<(RoomId, AccountId), Arc<AcceptedRoomAccountAuthority>>,
+        index: RoomScopedIndexDelta,
     ) -> Result<u64, ScopedRoomError> {
         let batch = RoomScopedAdmissionBatch {
             room_id,
             operations: BoundedVec::new(operations)?,
             objects: BoundedVec::new(objects)?,
-            key_grants: BoundedVec::new(Vec::new())?,
+            index,
         };
         // B1a: timed narrowly around the commit call alone, so the live-push
         // and invalidation calls after it (genuinely separate costs) never
@@ -1771,10 +1883,10 @@ impl ScopedRoomUseCases {
         // since the issuer confirms it to the joiner.
         let outcome = match arrival {
             ScopedArrival::JoinAcceptance { .. } => {
-                store.commit_room_scoped_admission(&batch, authorities, limit)?
+                store.commit_room_scoped_admission(&batch, limit)?
             }
             ScopedArrival::Pulled { .. } | ScopedArrival::Pushed { .. } => {
-                store.commit_room_scoped_relayed_admission(&batch, authorities, limit)?
+                store.commit_room_scoped_relayed_admission(&batch, limit)?
             }
         };
         Ok(outcome.revision)

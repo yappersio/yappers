@@ -2317,6 +2317,32 @@ impl ScopedSpaceState {
             .filter(|epoch| epoch.epoch_id_body.channel_id == channel_id)
     }
 
+    /// How `epoch_id` stands for content of `channel_id` binding it (ADR
+    /// 0055 plan slices S32 and S46d): `Admit` for an admitted epoch of the
+    /// channel, current or not; `Reject(ChannelKeyEpochMismatch)` for
+    /// another channel's; `NoEffect(IneffectiveReference)` when only an
+    /// announcement without effect announced it; and `Pending` while no
+    /// announcement of it is admitted at all.
+    #[must_use]
+    pub fn channel_key_epoch_verdict(
+        &self,
+        channel_id: RoomChannelId,
+        epoch_id: ChannelKeyEpochId,
+    ) -> ScopedAuthorization {
+        match channel_key_epoch_standing(self, channel_id, epoch_id) {
+            Ok(_) => ScopedAuthorization::Admit,
+            Err(verdict) => verdict,
+        }
+    }
+
+    /// Whether `membership` founds a membership incarnation of `account_id`,
+    /// ended or not, with effect or without (ADR 0055 plan slices S34b and
+    /// S46d): what a writer lane of the account names.
+    #[must_use]
+    pub fn founds_incarnation(&self, membership: RoomOperationId, account_id: AccountId) -> bool {
+        is_incarnation_of(self, membership, account_id)
+    }
+
     /// Every admitted epoch of `channel_id`, current or not, in ascending
     /// epoch id order (ADR 0055 plan slice S34d): the channel's retained
     /// history, which the owner and every Admin read, so an Admin

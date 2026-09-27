@@ -642,6 +642,7 @@ pub(super) fn scoped_room_error_kind(error: &ScopedRoomError) -> ScopedErrorKind
         | E::Join(_)
         | E::SpaceAvatarCrypto(_)
         | E::SpaceAvatarNotDownloaded { .. }
+        | E::Signature(_)
         | E::ClockUnavailable => ScopedErrorKind::Internal,
         E::Pending { .. }
         | E::Rejected(_)

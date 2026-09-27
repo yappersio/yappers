@@ -146,10 +146,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use hub_core::{
     channel_message_payload::{ChannelMessageAttachmentReference, ChannelMessagePayload},
-    channel_object::{
-        RoomScopedMessageIdBody, derive_channel_object_commitment_digest,
-        derive_room_scoped_message_id,
-    },
+    channel_object::{derive_channel_object_commitment_digest, derive_room_scoped_message_id},
     channel_publication::{ChannelObjectPublication, ChannelPublicationKind},
     codec::decode_canonical_body,
     fractional_index::OrderKey,
@@ -1730,47 +1727,6 @@ impl ScopedRoomUseCases {
             }
         }
         Ok(found)
-    }
-
-    /// Resolves `create_operation_id`'s exact message identity (ADR 0055
-    /// plan slice S21) by searching every writer lane of the channel for it
-    /// -- the same discovery [`Self::channel_message_operations`] already
-    /// performs, so a message without effect is not found either. `None`
-    /// means this device's local state holds no
-    /// admitted `MESSAGE_CREATED` with this id in this channel at all: a
-    /// stale, foreign or mistyped id, or one this device has simply not
-    /// synced yet -- the same "a caller can only ever have this id by
-    /// already having observed it" reasoning
-    /// [`super::ScopedRoomError::InviteNotFound`] already documents for the
-    /// analogous Space-level case.
-    ///
-    /// [`super::ScopedRoomUseCases::edit_text`]/
-    /// [`super::ScopedRoomUseCases::delete_message`] are this function's
-    /// only callers outside this module, and both need only this identity
-    /// -- never this create's full content, current author standing, or
-    /// current edit/delete state. *Authoring* a candidate edit or
-    /// tombstone needs nothing more than the exact identity to bind
-    /// against; *authorizing* it is entirely the S3 reducer's own job once
-    /// the candidate reaches admission (see each of those methods' own doc
-    /// comments for why neither re-implements an authorship or permission
-    /// pre-check here).
-    pub(super) fn channel_message_identity(
-        &self,
-        room_id: RoomId,
-        channel_id: RoomChannelId,
-        create_operation_id: RoomOperationId,
-    ) -> Result<Option<RoomScopedMessageIdBody>, ScopedRoomError> {
-        let state = authoring::fetch_channel_content_state(&self.app, room_id, channel_id)?;
-        let operations = self.channel_message_operations(room_id, channel_id, &state)?;
-        let Some(operation) = operations
-            .into_iter()
-            .find(|operation| operation.unsigned.operation_id == create_operation_id)
-        else {
-            return Ok(None);
-        };
-        let publication =
-            hub_core::channel_publication::decode_scoped_channel_publication(&operation)?;
-        Ok(publication.commitment.identity.message)
     }
 
     /// `channel_id`'s exact `(created_at_ms, operation_id)` position (G9)

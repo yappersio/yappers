@@ -3,7 +3,8 @@
 //! and accept a target, open a device's writer lane, send text and admit
 //! already-signed scoped operations from another store without a network
 //! session. Every authoring method here signs and admits exactly one new
-//! operation locally (through `require_admit` and one
+//! operation locally (through `require_admit` -- or for writer-lane content
+//! `index::require_content` -- and one
 //! `hub_store::Store::commit_room_scoped_authored_admission` call, which
 //! also queues it for Space mailbox upload); already-signed,
 //! externally sourced operations go through
@@ -21,7 +22,8 @@
 //! the process-local registered authorities, the authority cache
 //! (`authority_cache`, ADR 0055 plan slice P3) and the bounded pending
 //! buffer `admit_batch` retries against; `admission` holds the S10 inbound
-//! admission pipeline itself.
+//! admission pipeline itself; `index` the content index every writer-lane
+//! operation is judged and stored by (ADR 0055 plan slice S46d).
 
 mod admission;
 // ADR 0055 plan slice S23b2: the local-path attachment use cases -- author
@@ -96,6 +98,12 @@ mod gossip_tests;
 mod history;
 #[cfg(test)]
 mod history_tests;
+// ADR 0055 plan slice S46d: the content index writer -- every writer-lane
+// operation judged once by its lane position and kept as rows, governance
+// changes re-judging only what they change.
+mod index;
+#[cfg(test)]
+mod index_tests;
 // ADR 0055 plan slice S34f: a device giving accounts a private channel
 // introduces itself to them at once.
 #[cfg(test)]
@@ -344,7 +352,7 @@ use hub_core::{
     room_document::{RoomChannelIdBody, derive_room_channel_id},
     room_operation::RoomOperationKind,
     room_permissions::{RoomHistoryEntitlement, RoomPermissions},
-    room_scope::RoomScopedWriterLaneIdBody,
+    room_scope::{RoomScopeKind, RoomScopedWriterLaneIdBody},
     room_scoped_control::{
         RoomCategoryArchivedAction, RoomCategoryCreatedAction, RoomCategoryCreatedKind,
         RoomCategoryUpdatedAction, RoomChannelAccessGrantedAction, RoomChannelAccessGrantee,
@@ -359,6 +367,7 @@ use hub_core::{
         RoomScopedOperationIdBody, RoomScopedOperationUnsigned, SignedRoomScopedOperation,
         derive_room_scoped_operation_id,
     },
+    room_scoped_support::RoomScopedSupportOperation,
     room_scoped_writer::{
         RoomScopedSegmentIdBody, RoomScopedWriterActionKind, RoomScopedWriterOpenedAction,
     },
@@ -366,7 +375,10 @@ use hub_core::{
     wire::WireVersion,
 };
 use hub_crypto::{ChannelEpochKey, DeviceKeyBundle, EntropySource, OsEntropy};
-use hub_room::{AcceptedRoomAccountAuthority, ScopedAuthorization, ScopedRejectReason};
+use hub_room::{
+    AcceptedRoomAccountAuthority, ContentNeed, LaneChainId, ScopedAuthorization,
+    ScopedRejectReason, StatementReading,
+};
 use hub_store::{RoomScopedAdmissionBatch, RoomScopedAdmissionObject};
 
 use crate::{HubApp, MAX_STATE_INVALIDATION_SCOPES, StateInvalidationScope};
@@ -892,6 +904,11 @@ pub enum ScopedRoomError {
     Governance(#[from] hub_store::GovernanceStoreError),
     #[error(transparent)]
     RoomAccountAuthority(#[from] hub_room::RoomAccountAuthorityError),
+    /// ADR 0055 plan slice S46d: an operation this device authored did not
+    /// verify under its own account's authority, which the proof the store
+    /// commits needs.
+    #[error(transparent)]
+    Signature(#[from] hub_room::ScopedSupportSignatureError),
     #[error(transparent)]
     ScopedSpace(#[from] hub_room::ScopedSpaceError),
     #[error(transparent)]
@@ -2627,11 +2644,10 @@ impl ScopedRoomUseCases {
     /// or Space (ADR 0055 plan slice S41c,
     /// `channel_settings::require_live_channel`).
     ///
-    /// The `OPENED` is judged by the channel's whole content fold
-    /// (`authoring::fetch_channel_content`), as every writer-lane
-    /// operation is: the lane's heads may be a reaction or a tombstone naming
-    /// a create in another lane, which a fold of this lane alone leaves
-    /// pending, and a second device's `OPENED` names them as causal parents.
+    /// Whether the lane is open is one read of its chain in the content
+    /// index, and the `OPENED` is judged there by its lane position, as
+    /// every writer-lane operation is (ADR 0055 plan slice S46d,
+    /// `index::require_content`), never by a fold of the channel's content.
     pub fn ensure_writer_lane(
         &self,
         device: &DeviceKeyBundle,
@@ -2661,11 +2677,14 @@ impl ScopedRoomUseCases {
             })?;
 
         let writer = authoring::writer_scope(room_id, channel_id, account_id, membership);
-        let full_state = authoring::fetch_channel_content_state(&self.app, room_id, channel_id)?;
-        let already_open = full_state
-            .writer_lane_devices(channel_id, account_id, membership)
-            .is_some_and(|devices| devices.contains(&(device.device_id(), device.generation())));
-        if already_open {
+        let lane = LaneChainId {
+            channel_id,
+            account_id,
+            membership,
+            device_id: device.device_id(),
+            device_generation: device.generation(),
+        };
+        if index::lane_open(store, room_id, lane)? {
             return Ok(());
         }
 
@@ -2722,7 +2741,7 @@ impl ScopedRoomUseCases {
             id_body,
         })?;
 
-        require_admit(&full_state, &signed)?;
+        index::require_content(&self.app, room_id, &signed)?;
 
         let mut authorities = BTreeMap::new();
         authorities.insert((room_id, account_id), local_authority);
@@ -2818,12 +2837,6 @@ impl ScopedRoomUseCases {
             })?;
 
         let writer = authoring::writer_scope(room_id, channel_id, account_id, membership);
-        // ADR 0055 plan slice S42c's fix: judged by the channel's whole
-        // content, as every writer-lane operation is (see
-        // `authoring::fetch_channel_content`): this lane's heads may be a
-        // reaction or a tombstone naming another lane's create.
-        let full_state = authoring::fetch_channel_content_state(&self.app, room_id, channel_id)?;
-
         let (author_seq, previous) = authoring::next_author_step(
             store,
             writer,
@@ -2893,7 +2906,9 @@ impl ScopedRoomUseCases {
             operation_id,
             id_body,
         })?;
-        require_admit(&full_state, &signed)?;
+        // ADR 0055 plan slice S46d: judged by its lane position in the
+        // content index, never by a fold of the channel's content.
+        index::require_content(&self.app, room_id, &signed)?;
 
         let mut authorities = BTreeMap::new();
         authorities.insert((room_id, account_id), local_authority);
@@ -2946,10 +2961,10 @@ impl ScopedRoomUseCases {
     /// **Why a non-author's edit is refused, and by what.** This method
     /// does not itself check whether the caller is `create_operation_id`'s
     /// original author -- it authors the best-effort candidate a caller
-    /// with local access could construct, and lets
-    /// [`hub_room::authorize_scoped_operation`] (via [`require_admit`])
-    /// decide, exactly as every other authoring method in this file
-    /// already does for its own permission question. Concretely: the new
+    /// with local access could construct, and lets the content index decide
+    /// (`index::require_content`, ADR 0055 plan slice S46d), which checks an
+    /// edit against its create exactly as the fold's
+    /// `authorize_message_edited` does. Concretely: the new
     /// object's message identity below is rebuilt from `original_message`'s
     /// own `room_id`/`channel_id`/`nonce`, but always states *this call's
     /// own* account as its `author_account_id` --
@@ -2962,24 +2977,19 @@ impl ScopedRoomUseCases {
     /// admitted; when it is not, the rebuilt identity is shape-valid for
     /// the caller but does not match the create's own -- and
     /// `hub_core::channel_publication::validate_channel_message_edit_context`'s
-    /// exact-identity check, run by the S3 reducer's own
-    /// `authorize_message_edited`, rejects it with
+    /// exact-identity check refuses it with
     /// [`hub_room::ScopedRejectReason::InvalidMessageEditContext`] before
-    /// that function's own explicit author check is ever reached (see its
-    /// doc comment, and the S21a report, for why that later check is not
-    /// reachable on honest wire data at all). This method surfaces
-    /// whatever [`require_admit`] reports rather than re-implementing an
-    /// authorship pre-check of its own that could only ever disagree with
-    /// the reducer's.
+    /// the explicit author check is ever reached (see the fold's
+    /// `authorize_message_edited` doc comment, and the S21a report, for why
+    /// that later check is not reachable on honest wire data at all).
     ///
-    /// Fails with [`ScopedRoomError::MessageNotFound`] if this device's own
-    /// local state resolves no admitted `MESSAGE_CREATED` for
-    /// `create_operation_id` anywhere in this channel at all -- see that
-    /// variant's own doc for why this is a permanent local refusal, never
-    /// the reducer's `Pending` -- and with
-    /// [`ScopedRoomError::MessageAlreadyDeleted`] if that state already
-    /// reads the message as deleted: the reducer would admit such an edit
-    /// (ADR 0055 plan slice S28b), so refusing it is this method's own job.
+    /// Fails with [`ScopedRoomError::MessageNotFound`] if the content index
+    /// shows no `MESSAGE_CREATED` for `create_operation_id` in this channel
+    /// ([`Self::indexed_message`]) -- see that variant's own doc for why
+    /// this is a permanent local refusal, never the reducer's `Pending` --
+    /// and with [`ScopedRoomError::MessageAlreadyDeleted`] if a tombstone
+    /// with effect deletes the message: an edit of it would be stored (ADR
+    /// 0055 plan slice S28b), so refusing it is this method's own job.
     pub fn edit_text(
         &self,
         device: &DeviceKeyBundle,
@@ -3020,31 +3030,23 @@ impl ScopedRoomUseCases {
                 epoch_id,
             })?;
 
-        let original_message = self
-            .channel_message_identity(room_id, channel_id, create_operation_id)?
+        let original = self
+            .indexed_message(room_id, channel_id, create_operation_id)?
             .ok_or(ScopedRoomError::MessageNotFound {
                 room_id,
                 channel_id,
                 operation_id: create_operation_id,
             })?;
-
-        let writer = authoring::writer_scope(room_id, channel_id, account_id, membership);
-        // ADR 0055 plan slice S21: this candidate's own
-        // `original_create_operation_id` reference can resolve to *any*
-        // channel member's create, not only this account's own writer lane,
-        // so it is judged by the channel's whole content, as every
-        // writer-lane operation is (`authoring::fetch_channel_content`).
-        // A fold of this lane alone would leave a genuine non-author edit's
-        // referenced create invisible to `require_admit`, turning a definite
-        // `InvalidMessageEditContext` into an indefinite `Pending` instead.
-        let full_state = authoring::fetch_channel_content_state(&self.app, room_id, channel_id)?;
-        if full_state.is_message_deleted(create_operation_id) {
+        if original.deleted {
             return Err(ScopedRoomError::MessageAlreadyDeleted {
                 room_id,
                 channel_id,
                 operation_id: create_operation_id,
             });
         }
+        let original_message = original.identity;
+
+        let writer = authoring::writer_scope(room_id, channel_id, account_id, membership);
 
         let (author_seq, previous) = authoring::next_author_step(
             store,
@@ -3112,7 +3114,7 @@ impl ScopedRoomUseCases {
             operation_id,
             id_body,
         })?;
-        require_admit(&full_state, &signed)?;
+        index::require_content(&self.app, room_id, &signed)?;
 
         let mut authorities = BTreeMap::new();
         authorities.insert((room_id, account_id), local_authority);
@@ -3162,21 +3164,22 @@ impl ScopedRoomUseCases {
     /// non-reentrant `std::sync::Mutex`), exactly as calling it as a
     /// separate, preceding step would look from the outside.
     ///
-    /// Every refusal is decided against the channel's content fold before
-    /// the lane is opened (ADR 0055 plan slice S42c's fix), so a refused
-    /// delete writes nothing: a device whose account is no member, a deleted
-    /// channel or Space, a voice channel ([`ScopedRoomError::Rejected`] with
-    /// `VoiceChannelContent`, plan milestone M12), an account that does not
-    /// read the channel ([`ScopedRoomError::NoChannelAccess`]), a message
-    /// this device does not hold ([`ScopedRoomError::MessageNotFound`]) or
-    /// shows as deleted ([`ScopedRoomError::MessageAlreadyDeleted`]), under
-    /// the same conditions, and for the same reasons, [`Self::edit_text`]'s
-    /// own doc explains -- the reducer admits a second tombstone as a no-op
-    /// (ADR 0055 plan slice S28b) -- and another account's message without
-    /// `delete_others_messages` ([`ScopedRoomError::Rejected`] with
-    /// `MessageDeletePermissionDenied`), the reducer's own
-    /// `authorize_moderation` verdict, which [`require_admit`] still has the
-    /// last word on. Returns the tombstone's own operation id.
+    /// Every refusal is decided before the lane is opened, from the Space
+    /// and channel governance and the content index (ADR 0055 plan slice
+    /// S46d), so a refused delete writes nothing: a device whose account is
+    /// no member, a deleted channel or Space, a voice channel
+    /// ([`ScopedRoomError::Rejected`] with `VoiceChannelContent`, plan
+    /// milestone M12), an account that does not read the channel
+    /// ([`ScopedRoomError::NoChannelAccess`]), a message the index does not
+    /// show ([`ScopedRoomError::MessageNotFound`]) or shows deleted
+    /// ([`ScopedRoomError::MessageAlreadyDeleted`]), under the same
+    /// conditions, and for the same reasons, [`Self::edit_text`]'s own doc
+    /// explains -- a second tombstone would be stored (ADR 0055 plan slice
+    /// S28b) -- and another account's message without
+    /// `delete_others_messages` at the tombstone's lane position
+    /// ([`ScopedRoomError::Rejected`] with `MessageDeletePermissionDenied`),
+    /// the verdict `index::require_content` still has the last word on.
+    /// Returns the tombstone's own operation id.
     pub fn delete_message(
         &self,
         device: &DeviceKeyBundle,
@@ -3185,7 +3188,8 @@ impl ScopedRoomUseCases {
         create_operation_id: RoomOperationId,
         now_ms: u64,
     ) -> Result<RoomOperationId, ScopedRoomError> {
-        let original_message = self.delete_target(room_id, channel_id, create_operation_id)?;
+        let original_message =
+            self.delete_target(device, room_id, channel_id, create_operation_id)?;
         self.ensure_writer_lane(device, room_id, channel_id, now_ms)?;
 
         let owner = self.room_owner(room_id)?;
@@ -3209,13 +3213,10 @@ impl ScopedRoomUseCases {
             })?;
 
         let writer = authoring::writer_scope(room_id, channel_id, account_id, membership);
-        // ADR 0055 plan slice S21: see `Self::edit_text`'s identical fold
-        // and its doc comment -- a tombstone's own create reference is
-        // routinely a *different* member's message entirely (this is the
-        // ordinary shape of a moderator's delete), never only the acting
-        // account's own lane.
-        let full_state = authoring::fetch_channel_content_state(&self.app, room_id, channel_id)?;
-        if full_state.is_message_deleted(create_operation_id) {
+        if self
+            .indexed_message(room_id, channel_id, create_operation_id)?
+            .is_some_and(|message| message.deleted)
+        {
             return Err(ScopedRoomError::MessageAlreadyDeleted {
                 room_id,
                 channel_id,
@@ -3259,7 +3260,7 @@ impl ScopedRoomUseCases {
             operation_id,
             id_body,
         })?;
-        require_admit(&full_state, &signed)?;
+        index::require_content(&self.app, room_id, &signed)?;
 
         let mut authorities = BTreeMap::new();
         authorities.insert((room_id, account_id), local_authority);
@@ -3284,49 +3285,81 @@ impl ScopedRoomUseCases {
         Ok(operation_id)
     }
 
-    /// The message [`Self::delete_message`] would delete, checked against
-    /// the channel's content fold before anything is written: every refusal
-    /// that method's doc lists, but the reducer's final word.
+    /// The message [`Self::delete_message`] would delete, checked before
+    /// anything is written against the Space and channel governance and
+    /// the content index (ADR 0055 plan slice S46d): every refusal that
+    /// method's doc lists, the verdict at the tombstone's lane position
+    /// included, which `index::require_content` still has the last word
+    /// on.
     fn delete_target(
         &self,
+        device: &DeviceKeyBundle,
         room_id: RoomId,
         channel_id: RoomChannelId,
         create_operation_id: RoomOperationId,
     ) -> Result<RoomScopedMessageIdBody, ScopedRoomError> {
         let account_id = self.local_account_id()?;
-        let state = authoring::fetch_channel_content_state(&self.app, room_id, channel_id)?;
+        let scopes = [
+            authoring::space_scope(room_id),
+            authoring::channel_scope(room_id, channel_id),
+        ];
+        let state = authoring::fetch_state(&self.app, room_id, &scopes)?;
         authoring::require_space_member(&state, room_id, account_id)?;
         require_text_channel(&state, channel_id)?;
-        if state.channel_lane_basis(channel_id, account_id).is_none() {
+        let Some(membership) = state.channel_lane_basis(channel_id, account_id) else {
             return Err(ScopedRoomError::NoChannelAccess {
                 room_id,
                 channel_id,
                 account_id,
             });
-        }
-        let original_message = self
-            .channel_message_identity(room_id, channel_id, create_operation_id)?
+        };
+        let message = self
+            .indexed_message(room_id, channel_id, create_operation_id)?
             .ok_or(ScopedRoomError::MessageNotFound {
                 room_id,
                 channel_id,
                 operation_id: create_operation_id,
             })?;
-        if state.is_message_deleted(create_operation_id) {
+        if message.deleted {
             return Err(ScopedRoomError::MessageAlreadyDeleted {
                 room_id,
                 channel_id,
                 operation_id: create_operation_id,
             });
         }
-        let deletes_others = state
-            .permission_of(account_id)
-            .is_some_and(|held| held.contains(RoomPermissions::DELETE_OTHERS_MESSAGES));
-        if original_message.author_account_id != account_id && !deletes_others {
-            return Err(ScopedRoomError::Rejected(
-                ScopedRejectReason::MessageDeletePermissionDenied,
-            ));
+        if message.author_account_id != account_id {
+            // Where the tombstone would lie: this device's next position in
+            // its lane, standing as the fold would judge it.
+            let writer = authoring::writer_scope(room_id, channel_id, account_id, membership);
+            let (author_seq, _) = authoring::next_author_step(
+                self.app.store(),
+                writer,
+                account_id,
+                device.device_id(),
+                device.generation(),
+            )?;
+            let lane = LaneChainId {
+                channel_id,
+                account_id,
+                membership,
+                device_id: device.device_id(),
+                device_generation: device.generation(),
+            };
+            let standing =
+                hub_room::lane_standing_at(&*state, &lane.at(author_seq), StatementReading::Kept);
+            match standing.verdict(ContentNeed::ModDelete) {
+                ScopedAuthorization::Admit => {}
+                ScopedAuthorization::Pending { missing } => {
+                    return Err(ScopedRoomError::Pending {
+                        missing: missing.len(),
+                    });
+                }
+                ScopedAuthorization::NoEffect(reason) | ScopedAuthorization::Reject(reason) => {
+                    return Err(ScopedRoomError::Rejected(*reason));
+                }
+            }
         }
-        Ok(original_message)
+        Ok(message.identity)
     }
 
     /// Registers an accepted account authority (governance closure plus
@@ -3864,13 +3897,14 @@ impl ScopedRoomUseCases {
             .map_err(|_| ScopedRoomError::RoomLockUnavailable)
     }
 
-    /// Refuses a local write that would take a fold past the operations one
-    /// fold may hold (ADR 0055 plan slice S42c's fix): for each channel
-    /// `operations` write to, that channel's content fold, which every read
-    /// and writer-lane operation of it folds; for the Space's own scopes,
-    /// the Space scope's fold. A fold that already fails counts as full.
-    /// Past the ceiling nobody could fold the channel, or the Space, any
-    /// more, and every peer would drop what this device wrote there.
+    /// Refuses a local governance write that would take a fold past the
+    /// operations one fold may hold (ADR 0055 plan slice S42c's fix): for
+    /// each channel `operations` govern, that channel's Space and authority
+    /// fold; for the Space's own scopes, the Space scope's fold. A fold that
+    /// already fails counts as full. Past the ceiling nobody could fold the
+    /// channel's governance, or the Space's, any more, and every peer would
+    /// drop what this device wrote there. Writer-lane content is no fold's
+    /// any more (ADR 0055 plan slice S46d), so it counts for nothing here.
     fn require_fold_room(
         &self,
         room_id: RoomId,
@@ -3878,23 +3912,17 @@ impl ScopedRoomUseCases {
     ) -> Result<(), ScopedRoomError> {
         let mut added: BTreeMap<Option<RoomChannelId>, usize> = BTreeMap::new();
         for operation in operations {
-            let channel_id = operation.unsigned.id_body.scope.channel_id;
-            *added.entry(channel_id).or_default() += 1;
+            let scope = &operation.unsigned.id_body.scope;
+            if scope.kind != RoomScopeKind::WRITER_LANE {
+                *added.entry(scope.channel_id).or_default() += 1;
+            }
         }
         let cache = self.app.scoped_room_runtime.reduced_states();
         for (channel_id, count) in added {
-            let held = match channel_id {
-                Some(channel_id) => {
-                    authoring::fetch_channel_content(&self.app, room_id, channel_id)
-                }
-                None => reduced_state_cache::reduce_scopes(
-                    cache,
-                    self.app.store(),
-                    room_id,
-                    &[authoring::space_scope(room_id)],
-                ),
-            };
-            let held = match held {
+            let mut scopes = vec![authoring::space_scope(room_id)];
+            scopes.extend(channel_id.map(|channel| authoring::channel_scope(room_id, channel)));
+            let store = self.app.store();
+            let held = match reduced_state_cache::reduce_scopes(cache, store, room_id, &scopes) {
                 Ok(held) => held.operation_count(),
                 Err(ScopedRoomError::ScopedSpace(_)) => usize::MAX,
                 Err(error) => return Err(error),
@@ -3943,12 +3971,8 @@ impl ScopedRoomUseCases {
     /// `CHANNEL_KEY_EPOCH_SEALED` operation(s) that seal it are authored as
     /// a chained sequence in the same author lane
     /// ([`authoring::author_channel_key_epoch_sealed_operations`]) and
-    /// committed together here -- there is no longer a separate detached
-    /// grant list on the batch. Every authoring call site in this module
-    /// passes `Vec::new()` for the batch's own per-message `key_grants`:
-    /// that path is retired (ADR 0055 owner decision 20), and the table it
-    /// still addresses is now purely a hub-store implementation detail this
-    /// app no longer authors into.
+    /// committed together here -- there is no separate detached grant list
+    /// on the batch.
     ///
     /// `invalidation_scopes` (ADR 0055 plan slice S18) is the exact
     /// `StateInvalidationScope` set this batch's own visible effect
@@ -3976,6 +4000,15 @@ impl ScopedRoomUseCases {
     ///
     /// Refused before anything is committed when a fold `operations` add to
     /// has no room left for them ([`Self::require_fold_room`]).
+    ///
+    /// ADR 0055 plan slice S46d: each operation is committed as the proof
+    /// its signature verified under its author's authority in
+    /// `authorities`, and the content index's rows go in the same
+    /// transaction -- the rows of every writer-lane operation, the chain
+    /// states and fallout its governance changes, its losses' snapshots --
+    /// with the rest of that fallout applied right after
+    /// (`index::drain`). A writer-lane operation the index would not store
+    /// fails the commit before anything is written.
     fn commit_operations(
         &self,
         room_id: RoomId,
@@ -3991,27 +4024,70 @@ impl ScopedRoomUseCases {
             return Ok(());
         };
         self.require_fold_room(room_id, &operations)?;
+        index::drain(&self.app, room_id)?;
+        let mut verified = Vec::with_capacity(operations.len());
+        for operation in &operations {
+            let body = &operation.unsigned.id_body;
+            let authority = authorities.get(&(room_id, body.author_account_id)).ok_or(
+                ScopedRoomError::AuthorityUnavailable {
+                    room_id,
+                    account_id: body.author_account_id,
+                },
+            )?;
+            let record = RoomScopedSupportOperation {
+                version: WireVersion::new(),
+                scope: body.scope,
+                operation_id: operation.unsigned.operation_id,
+            };
+            verified.push(
+                hub_room::verify_scoped_support_signature(&record, operation, authority)?
+                    .into_owned_token(),
+            );
+        }
+        let (content, governance): (Vec<_>, Vec<_>) =
+            operations.iter().cloned().partition(|operation| {
+                operation.unsigned.id_body.scope.kind == RoomScopeKind::WRITER_LANE
+            });
+        let mut index_batch = index::IndexBatch::new(&self.app, room_id);
+        index_batch.plan_governance(&governance)?;
+        for operation in &content {
+            match index_batch.judge(operation)? {
+                index::ContentJudgment::Store(row) => index_batch.store(operation, row)?,
+                index::ContentJudgment::Pending(missing) => {
+                    return Err(ScopedRoomError::Pending {
+                        missing: missing.len(),
+                    });
+                }
+                index::ContentJudgment::Reject(reason) => {
+                    return Err(ScopedRoomError::Rejected(reason));
+                }
+                // A chain refused above its store floor was cut there.
+                index::ContentJudgment::Refused { .. } => {
+                    return Err(ScopedRoomError::Rejected(
+                        ScopedRejectReason::AfterDenialCutoff,
+                    ));
+                }
+            }
+        }
         let batch = RoomScopedAdmissionBatch {
             room_id,
-            operations: BoundedVec::new(operations)?,
+            operations: BoundedVec::new(verified)?,
             objects: BoundedVec::new(objects)?,
-            key_grants: BoundedVec::new(Vec::new())?,
+            index: index_batch.finish()?,
         };
         // Plan slice M07g1: queued for Space mailbox upload in the same
         // transaction.
-        self.commit_authored_admission(&batch, authorities)?;
+        self.commit_authored_admission(&batch)?;
+        index::drain(&self.app, room_id)?;
         // ADR 0055 plan slice S11b1: fan the freshly committed operations
         // out to every connected sync session live, so they need not wait
-        // for the next anti-entropy tick. `batch` is only ever borrowed
-        // above, so its own operation list is still available to publish
-        // from here. Authored here, each starts a broadcast under gossip
+        // for the next anti-entropy tick. Authored here, each starts a
+        // broadcast under gossip
         // (ADR 0055 plan slice M11c).
-        let operations = batch
-            .operations
-            .as_slice()
-            .iter()
+        let operations = operations
+            .into_iter()
             .map(|operation| registry::ScopedLiveOperation {
-                operation: operation.clone(),
+                operation,
                 path: registry::ScopedAdmissionPath::Broadcast,
             })
             .collect();

@@ -37,7 +37,7 @@ use hub_core::{
     room_scoped_operation::SignedRoomScopedOperation,
 };
 use hub_crypto::ChannelEpochKey;
-use hub_room::AcceptedRoomAccountAuthority;
+use hub_room::{AcceptedRoomAccountAuthority, VerifiedRoomScopedOperation};
 use hub_store::{RoomScopedAdmissionObject, Store};
 use tokio::sync::{broadcast, watch};
 
@@ -91,6 +91,10 @@ const MAX_PENDING_IMPORT_OBJECT_BYTES: usize = 16 * 1024 * MAX_PENDING_IMPORT_OP
 #[derive(Clone, Debug)]
 pub(super) struct PendingScopedOperation {
     pub(super) operation: SignedRoomScopedOperation,
+    /// ADR 0055 plan slice S46d (design section 4.1, "one signature check
+    /// per operation"): the proof its signature verified, once it did, so a
+    /// later admission of it checks its signature no more.
+    pub(super) token: Option<VerifiedRoomScopedOperation>,
     pub(super) objects: Vec<RoomScopedAdmissionObject>,
     /// ADR 0055 plan slice S37d: how long and how often the operation has
     /// waited on a newer authority of its author, while it names a manifest
@@ -345,6 +349,10 @@ pub(crate) struct ScopedRoomRuntime {
     /// exchange with a peer of another account found this device holding
     /// every head the peer held; see [`Self::note_digest_exchange`].
     caught_up: Mutex<BTreeMap<RoomId, BTreeSet<RoomScopeId>>>,
+    /// ADR 0055 plan slice S46d: per room, the proofs of the staged mailbox
+    /// intake's operations whose signature verified while they still wait;
+    /// see [`Self::take_staged_tokens`].
+    staged_tokens: Mutex<BTreeMap<RoomId, BTreeMap<RoomOperationId, VerifiedRoomScopedOperation>>>,
     /// ADR 0055 plan slice S37c: the local account's Space directory, folded
     /// from the account view it was read from; see
     /// [`super::ScopedRoomUseCases::space_directory`].
@@ -358,6 +366,9 @@ pub(crate) struct ScopedRoomRuntime {
     /// message.
     #[cfg(test)]
     admissions: Mutex<BTreeMap<hub_core::ids::RoomOperationId, u64>>,
+    /// Test-only: the content index writer's knobs (`super::index`).
+    #[cfg(test)]
+    index_knobs: super::index::IndexTestKnobs,
 }
 
 impl ScopedRoomRuntime {
@@ -508,6 +519,39 @@ impl ScopedRoomRuntime {
         caught_up
             .get(&room_id)
             .is_some_and(|topics| topics.contains(&topic))
+    }
+
+    /// ADR 0055 plan slice S46d: the proofs an admission of `room_id` left
+    /// for its staged mailbox intake's still waiting operations, removed
+    /// here for the next admission to use and leave again.
+    pub(super) fn take_staged_tokens(
+        &self,
+        room_id: RoomId,
+    ) -> BTreeMap<RoomOperationId, VerifiedRoomScopedOperation> {
+        let mut staged = self
+            .staged_tokens
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        staged.remove(&room_id).unwrap_or_default()
+    }
+
+    /// ADR 0055 plan slice S46d: keeps `tokens`, the proofs of `room_id`'s
+    /// staged operations that still wait, for its next admission; bounded as
+    /// the intake is, since each names one of its operations.
+    pub(super) fn set_staged_tokens(
+        &self,
+        room_id: RoomId,
+        tokens: BTreeMap<RoomOperationId, VerifiedRoomScopedOperation>,
+    ) {
+        let mut staged = self
+            .staged_tokens
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        if tokens.is_empty() {
+            staged.remove(&room_id);
+        } else {
+            staged.insert(room_id, tokens);
+        }
     }
 
     /// Replaces the room's pending buffer wholesale with the outcome of one
@@ -738,6 +782,12 @@ impl ScopedRoomRuntime {
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
         admissions.get(&operation_id).copied().unwrap_or(0)
+    }
+
+    /// Test-only: the content index writer's knobs (`super::index`).
+    #[cfg(test)]
+    pub(super) const fn index_knobs(&self) -> &super::index::IndexTestKnobs {
+        &self.index_knobs
     }
 
     /// Test-only: what `room_id`'s gossip duplicate table holds for

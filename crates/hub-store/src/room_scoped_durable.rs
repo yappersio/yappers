@@ -439,14 +439,12 @@ pub(crate) fn verify_and_stage_operation_row(
 
 /// [`verify_and_stage_operation_row`]'s counterpart for an operation already
 /// proven by a [`VerifiedRoomScopedOperation`] token (ADR 0055 plan slice
-/// S46c, design doc §4.1 "one signature check per operation"): it trusts the
-/// token's own signature/provenance check instead of re-running
+/// S46c, design doc section 4.1 "one signature check per operation"): it
+/// trusts the token's own signature/provenance check instead of re-running
 /// `verify_scoped_support_signature` against a fresh authority snapshot, so
 /// an admission stage that already holds a token pays for the check once.
-/// Not yet called from the commit path -- a later slice wires an admission
-/// stage that carries tokens onto it; [`verify_and_stage_operation_row`]
-/// alone backs every commit today. Performs no I/O of its own.
-#[allow(dead_code)] // Called by S46d's admission stage once it carries tokens; by this module's own test today.
+/// Every scoped admission commit stages its operations through it (plan
+/// slice S46d). Performs no I/O of its own.
 pub(crate) fn stage_operation_row_from_token(
     token: &VerifiedRoomScopedOperation,
 ) -> Result<(RoomScopeId, RoomOperationId, Vec<u8>), RoomScopedDurableStoreError> {

@@ -1,0 +1,3261 @@
+//! The content index writer (ADR 0055 plan slice S46d; the S46 design's
+//! sections 3.2 to 3.7, 4 and 5.1 to 5.8): every writer-lane operation this
+//! device stores is judged once, from its own lane position against final
+//! governance, and kept as rows beside the operation, so admitting a message
+//! reads a few rows instead of folding its channel's whole content.
+//!
+//! # Rows
+//!
+//! A stored writer-lane operation -- a lane `OPENED`, a message create,
+//! edit, attachment origin or reaction, or a tombstone -- has a content row
+//! holding its lane chain, position, kind, bound epoch, target and standing
+//! ([`ContentRow`]). The standing is J_reach: the content judge's `Reach`
+//! reading, which reads every channel statement the operation still waits on
+//! as keeping, combined with its epoch's standing and, on a forked chain, the
+//! fork verdict ([`ContentStanding`]). What a missing statement, device
+//! statement or statement tip may still take lives only in the chain's
+//! profile ([`hub_room::LaneProfile`]) and is applied when reading: a row is
+//! shown when it is `Effective` and its profile does not hold it.
+//!
+//! Beside it: the chain's position (with its predecessor, what a fork verdict
+//! walks), the chain's state (its profile, tip, fork floor and store floor),
+//! the lane, a timeline row for each listed create, a message row per create
+//! aggregating the edits and tombstones that take effect on it, a touch row
+//! per edit, tombstone or reaction under the create it names -- joined once
+//! both are stored, whatever arrived first -- the content bound to each
+//! epoch, and one fingerprint per (channel, account) with lanes
+//! ([`hub_room::content_fingerprint`]). Every one of them is a function of
+//! the stored operations and governance, so the index equals a rebuild from
+//! them once its fallout queue is empty.
+//!
+//! # Admission and fallout
+//!
+//! An admission judges its writer-lane candidates here ([`IndexBatch::judge`])
+//! and writes the rows of those it stores ([`IndexBatch::store`]) in the same
+//! transaction as the operations. A governance change first re-judges the
+//! chains whose inputs changed ([`IndexBatch::plan_governance`]): each
+//! (channel, account) pair whose fingerprint changed has its chains'
+//! profiles recomputed, and the positions whose `Reach` verdict moved are
+//! queued as fallout, as is the content bound to an epoch whose standing
+//! moved. The admission's transaction applies the first
+//! [`FIRST_CHUNK_ROWS`] rows of fallout; [`drain`] applies the rest in
+//! transactions of at most [`DRAIN_CHUNK_ROWS`] rows each, from the durable
+//! queue, which a crash leaves in place for the next admission to finish.
+//! A hold is a profile change alone: no content row is rewritten for it.
+//!
+//! # Store bound and snapshots
+//!
+//! A lane chain stores at most [`STORE_BOUND`] operations above its store
+//! floor -- the lowest of its fork floor, each cut of its incarnation or
+//! device (the statement's cutoff for it, or this device's snapshot of the
+//! chain while the statement is missing), and 0 for a lane without effect --
+//! unless a statement's cutoff keeps the position; the rest is refused and
+//! a refusal marker stops asking for it until the floor moves. The
+//! transaction that first stores a loss snapshots every chain of each of its
+//! subjects in each channel, and whether this device was caught up there:
+//! what a statement of that loss states later (`super::denial`), and the
+//! only statements a sweep may author (`super::sweep`).
+
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    sync::Arc,
+};
+
+use hub_core::{
+    channel_key_epoch::derive_channel_key_epoch_id,
+    channel_object::{RoomScopedMessageIdBody, derive_room_scoped_message_id},
+    channel_publication::{
+        ChannelPublicationKind, decode_scoped_channel_publication,
+        validate_channel_message_edit_context,
+    },
+    channel_reaction::validate_channel_reaction_context,
+    channel_tombstone::{decode_scoped_channel_tombstone, validate_channel_tombstone_context},
+    ids::{
+        AccountId, ChannelKeyEpochId, DeviceId, RoomChannelId, RoomId, RoomMessageId,
+        RoomOperationId, RoomScopeId,
+    },
+    room_operation::RoomOperationKind,
+    room_scope::{RoomScopeIdBody, RoomScopeKind, derive_room_scope_id},
+    room_scoped_control::{DecodedRoomScopedControlAction, decode_room_scoped_control_action},
+    room_scoped_operation::SignedRoomScopedOperation,
+    room_scoped_writer::decode_room_scoped_writer_opened,
+};
+use hub_room::{
+    ContentNeed, GovernanceView, LaneChainId, LaneChainOperations, LaneForks, LaneOverlay,
+    LaneProfile, LaneSegment, LaneVerdict, ScopedAuthorization, ScopedRejectReason,
+    ScopedSpaceState, StatementTip, content_fingerprint, lane_profile,
+};
+use hub_store::{
+    LANE_CHAIN_KEY_BYTES, RoomScopedIndexDelta, RoomScopedIndexTable, Store, chain_positions_key,
+    chain_touches_key, content_key, epoch_content_key, fallout_key, fingerprints_key,
+    held_chains_key, index_meta_key, lane_chain_key, lanes_key, loss_snapshots_key,
+    message_ids_key, messages_key, refusals_key, timeline_key, touches_key,
+};
+
+use super::{ScopedRoomError, ScopedRoomUseCases, authoring, projection};
+use crate::HubApp;
+
+/// How many operations a lane chain stores above its store floor (design
+/// section 3.2, decision 94), beyond any a statement's cutoff keeps.
+const STORE_BOUND: u64 = 256;
+
+/// The fallout rows an admission's own transaction writes (design section 5.8).
+const FIRST_CHUNK_ROWS: usize = 1_024;
+
+/// The fallout rows one drain transaction writes (design section 5.8).
+const DRAIN_CHUNK_ROWS: usize = 4_096;
+
+/// The most rows re-judging one operation writes: its content row, its
+/// timeline row, its message row, its touch row and the message row it
+/// touches.
+const MAX_RECOMPUTE_ROWS: usize = 5;
+
+/// How many chain positions or epoch rows one fallout step reads at once.
+const FALLOUT_READ_ROWS: usize = 64;
+
+const ZERO_ID: [u8; 32] = [0; 32];
+const MAX_ID: [u8; 32] = [u8::MAX; 32];
+
+type Table = RoomScopedIndexTable;
+
+fn corrupt() -> ScopedRoomError {
+    hub_store::StoreError::Corrupt("room scoped content index row").into()
+}
+
+/// The topic of `channel_id`: its authority scope's id.
+fn channel_topic(
+    room_id: RoomId,
+    channel_id: RoomChannelId,
+) -> Result<RoomScopeId, ScopedRoomError> {
+    Ok(derive_room_scope_id(&authoring::channel_scope(
+        room_id, channel_id,
+    ))?)
+}
+
+// ---------------------------------------------------------------------------
+// Row encodings. Every value is fixed-width per field, integers big-endian.
+// ---------------------------------------------------------------------------
+
+/// Appends the fields of one row value.
+#[derive(Default)]
+struct RowWriter(Vec<u8>);
+
+impl RowWriter {
+    fn bytes(&mut self, bytes: &[u8]) {
+        self.0.extend_from_slice(bytes);
+    }
+
+    fn u8(&mut self, value: u8) {
+        self.0.push(value);
+    }
+
+    fn u32(&mut self, value: u32) {
+        self.bytes(&value.to_be_bytes());
+    }
+
+    fn u64(&mut self, value: u64) {
+        self.bytes(&value.to_be_bytes());
+    }
+
+    fn flag(&mut self, value: bool) {
+        self.u8(u8::from(value));
+    }
+
+    fn optional_id(&mut self, id: Option<&[u8; 32]>) {
+        match id {
+            Some(id) => {
+                self.u8(1);
+                self.bytes(id);
+            }
+            None => {
+                self.u8(0);
+                self.bytes(&ZERO_ID);
+            }
+        }
+    }
+
+    fn optional_u64(&mut self, value: Option<u64>) {
+        self.flag(value.is_some());
+        self.u64(value.unwrap_or(0));
+    }
+
+    fn finish(self) -> Vec<u8> {
+        self.0
+    }
+}
+
+/// Reads the fields of one row value back, refusing a short or long value.
+struct RowReader<'a>(&'a [u8]);
+
+impl<'a> RowReader<'a> {
+    fn take(&mut self, len: usize) -> Result<&'a [u8], ScopedRoomError> {
+        if self.0.len() < len {
+            return Err(corrupt());
+        }
+        let (head, rest) = self.0.split_at(len);
+        self.0 = rest;
+        Ok(head)
+    }
+
+    fn id(&mut self) -> Result<[u8; 32], ScopedRoomError> {
+        self.take(32)?.try_into().map_err(|_| corrupt())
+    }
+
+    fn u8(&mut self) -> Result<u8, ScopedRoomError> {
+        Ok(self.take(1)?[0])
+    }
+
+    fn u32(&mut self) -> Result<u32, ScopedRoomError> {
+        let bytes: [u8; 4] = self.take(4)?.try_into().map_err(|_| corrupt())?;
+        Ok(u32::from_be_bytes(bytes))
+    }
+
+    fn u64(&mut self) -> Result<u64, ScopedRoomError> {
+        let bytes: [u8; 8] = self.take(8)?.try_into().map_err(|_| corrupt())?;
+        Ok(u64::from_be_bytes(bytes))
+    }
+
+    fn flag(&mut self) -> Result<bool, ScopedRoomError> {
+        match self.u8()? {
+            0 => Ok(false),
+            1 => Ok(true),
+            _ => Err(corrupt()),
+        }
+    }
+
+    fn optional_id(&mut self) -> Result<Option<[u8; 32]>, ScopedRoomError> {
+        let present = self.flag()?;
+        let id = self.id()?;
+        Ok(present.then_some(id))
+    }
+
+    fn optional_u64(&mut self) -> Result<Option<u64>, ScopedRoomError> {
+        let present = self.flag()?;
+        let value = self.u64()?;
+        Ok(present.then_some(value))
+    }
+
+    fn finish(self) -> Result<(), ScopedRoomError> {
+        if self.0.is_empty() {
+            Ok(())
+        } else {
+            Err(corrupt())
+        }
+    }
+}
+
+/// The reasons a stored row or a profile verdict can carry, by code: what
+/// the content judge, an epoch and a fork give. Any other reason, which none
+/// of them gives, encodes as code 0 and reads back as `InvalidPayload`.
+const REASONS: [ScopedRejectReason; 13] = [
+    ScopedRejectReason::IneffectiveReference,
+    ScopedRejectReason::AfterDenialCutoff,
+    ScopedRejectReason::PermissionRevoked,
+    ScopedRejectReason::ChannelAccessRevoked,
+    ScopedRejectReason::ChannelAccessDenied,
+    ScopedRejectReason::SendMessagePermissionDenied,
+    ScopedRejectReason::ChannelReadOnly,
+    ScopedRejectReason::ReactionPermissionDenied,
+    ScopedRejectReason::MessageDeletePermissionDenied,
+    ScopedRejectReason::VoiceChannelContent,
+    ScopedRejectReason::DeviceRevoked,
+    ScopedRejectReason::ChannelKeyEpochMismatch,
+    ScopedRejectReason::Equivocation,
+];
+
+fn reason_code(reason: ScopedRejectReason) -> u8 {
+    REASONS
+        .iter()
+        .position(|known| *known == reason)
+        .and_then(|index| u8::try_from(index + 1).ok())
+        .unwrap_or(0)
+}
+
+fn reason_of(code: u8) -> ScopedRejectReason {
+    usize::from(code)
+        .checked_sub(1)
+        .and_then(|index| REASONS.get(index))
+        .copied()
+        .unwrap_or(ScopedRejectReason::InvalidPayload)
+}
+
+fn write_verdict(out: &mut RowWriter, verdict: LaneVerdict) {
+    match verdict {
+        LaneVerdict::Admit => out.bytes(&[0, 0]),
+        LaneVerdict::NoEffect(reason) => out.bytes(&[1, reason_code(reason)]),
+        LaneVerdict::NoSource => out.bytes(&[2, 0]),
+    }
+}
+
+fn read_verdict(input: &mut RowReader<'_>) -> Result<LaneVerdict, ScopedRoomError> {
+    let tag = input.u8()?;
+    let reason = input.u8()?;
+    match tag {
+        0 => Ok(LaneVerdict::Admit),
+        1 => Ok(LaneVerdict::NoEffect(reason_of(reason))),
+        2 => Ok(LaneVerdict::NoSource),
+        _ => Err(corrupt()),
+    }
+}
+
+fn overlay_code(overlay: Option<LaneOverlay>) -> u8 {
+    match overlay {
+        None => 0,
+        Some(LaneOverlay::StatementMissing) => 1,
+        Some(LaneOverlay::DeviceStatementMissing) => 2,
+        Some(LaneOverlay::TipMissing) => 3,
+    }
+}
+
+fn overlay_of(code: u8) -> Result<Option<LaneOverlay>, ScopedRoomError> {
+    match code {
+        0 => Ok(None),
+        1 => Ok(Some(LaneOverlay::StatementMissing)),
+        2 => Ok(Some(LaneOverlay::DeviceStatementMissing)),
+        3 => Ok(Some(LaneOverlay::TipMissing)),
+        _ => Err(corrupt()),
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Chains, content kinds and standings.
+// ---------------------------------------------------------------------------
+
+/// One writer-lane chain as the index keys it: the lane's own scope id,
+/// which names its channel, account and incarnation, then the device and
+/// its generation (design section 3.3).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+struct IndexChain {
+    lane: LaneChainId,
+    lane_scope: RoomScopeId,
+}
+
+impl IndexChain {
+    fn of(room_id: RoomId, lane: LaneChainId) -> Result<Self, ScopedRoomError> {
+        let scope =
+            authoring::writer_scope(room_id, lane.channel_id, lane.account_id, lane.membership);
+        Ok(Self {
+            lane,
+            lane_scope: derive_room_scope_id(&scope)?,
+        })
+    }
+
+    fn key(&self) -> [u8; LANE_CHAIN_KEY_BYTES] {
+        lane_chain_key(
+            self.lane_scope,
+            self.lane.device_id,
+            self.lane.device_generation,
+        )
+    }
+
+    fn position_key(&self, seq: u64, operation_id: RoomOperationId) -> [u8; 108] {
+        chain_positions_key(
+            self.lane_scope,
+            self.lane.device_id,
+            self.lane.device_generation,
+            seq,
+            operation_id,
+        )
+    }
+
+    /// The first and last possible position keys from `from_seq` through
+    /// `to_seq`.
+    fn positions(&self, from_seq: u64, to_seq: u64) -> ([u8; 108], [u8; 108]) {
+        (
+            self.position_key(from_seq, RoomOperationId::from_bytes(ZERO_ID)),
+            self.position_key(to_seq, RoomOperationId::from_bytes(MAX_ID)),
+        )
+    }
+}
+
+/// What kind of content a writer-lane operation is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum ContentKind {
+    Opened,
+    Create,
+    Edit,
+    Attachment,
+    Reaction,
+    Tombstone,
+}
+
+impl ContentKind {
+    const fn code(self) -> u8 {
+        match self {
+            Self::Opened => 0,
+            Self::Create => 1,
+            Self::Edit => 2,
+            Self::Attachment => 3,
+            Self::Reaction => 4,
+            Self::Tombstone => 5,
+        }
+    }
+
+    fn of_code(code: u8) -> Result<Self, ScopedRoomError> {
+        match code {
+            0 => Ok(Self::Opened),
+            1 => Ok(Self::Create),
+            2 => Ok(Self::Edit),
+            3 => Ok(Self::Attachment),
+            4 => Ok(Self::Reaction),
+            5 => Ok(Self::Tombstone),
+            _ => Err(corrupt()),
+        }
+    }
+
+    /// What it needs of its author at its lane position (design section 3.6).
+    const fn need(self) -> ContentNeed {
+        match self {
+            Self::Opened => ContentNeed::Lane,
+            Self::Create | Self::Edit | Self::Attachment => ContentNeed::WriteSend,
+            Self::Reaction => ContentNeed::ReadReact,
+            Self::Tombstone => ContentNeed::Tombstone,
+        }
+    }
+
+    /// Whether a fallout of `needs`, a mask of need indices, re-judges it: a
+    /// tombstone reads `ModDelete` too.
+    const fn judged_by(self, needs: u8) -> bool {
+        let own = needs & (1 << self.need().index()) != 0;
+        let moderation =
+            matches!(self, Self::Tombstone) && needs & (1 << ContentNeed::ModDelete.index()) != 0;
+        own || moderation
+    }
+
+    const fn touches(self) -> bool {
+        matches!(self, Self::Edit | Self::Reaction | Self::Tombstone)
+    }
+}
+
+/// A content row's standing (design section 3.2): with effect, without it, or held
+/// on an epoch not announced yet -- the only hold a row is written with.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum ContentStanding {
+    Effective,
+    NoEffect(ScopedRejectReason),
+    EpochUnknown,
+}
+
+impl ContentStanding {
+    fn write(self, out: &mut RowWriter) {
+        match self {
+            Self::Effective => out.bytes(&[0, 0]),
+            Self::NoEffect(reason) => out.bytes(&[1, reason_code(reason)]),
+            Self::EpochUnknown => out.bytes(&[2, 0]),
+        }
+    }
+
+    fn read(input: &mut RowReader<'_>) -> Result<Self, ScopedRoomError> {
+        let tag = input.u8()?;
+        let reason = input.u8()?;
+        match tag {
+            0 => Ok(Self::Effective),
+            1 => Ok(Self::NoEffect(reason_of(reason))),
+            2 => Ok(Self::EpochUnknown),
+            _ => Err(corrupt()),
+        }
+    }
+}
+
+/// One stored writer-lane operation as the index keeps it (design section 3.3,
+/// `room_scoped_content`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct ContentRow {
+    chain: IndexChain,
+    seq: u64,
+    kind: ContentKind,
+    created_at_ms: u64,
+    epoch: Option<ChannelKeyEpochId>,
+    /// The create an edit, reaction or tombstone names.
+    target: Option<RoomOperationId>,
+    /// The message a create, edit or tombstone identifies.
+    message_id: Option<RoomMessageId>,
+    standing: ContentStanding,
+    /// For a tombstone, whether its author holds `delete_others_messages`
+    /// at its position in the `Reach` reading.
+    moderates: bool,
+}
+
+impl ContentRow {
+    fn encode(&self) -> Vec<u8> {
+        let lane = &self.chain.lane;
+        let mut out = RowWriter::default();
+        out.bytes(self.chain.lane_scope.as_bytes());
+        out.bytes(lane.channel_id.as_bytes());
+        out.bytes(lane.account_id.as_bytes());
+        out.bytes(lane.membership.as_bytes());
+        out.bytes(lane.device_id.as_bytes());
+        out.u32(lane.device_generation);
+        out.u64(self.seq);
+        out.u8(self.kind.code());
+        out.u64(self.created_at_ms);
+        out.optional_id(self.epoch.as_ref().map(ChannelKeyEpochId::as_bytes));
+        out.optional_id(self.target.as_ref().map(RoomOperationId::as_bytes));
+        out.optional_id(self.message_id.as_ref().map(RoomMessageId::as_bytes));
+        self.standing.write(&mut out);
+        out.flag(self.moderates);
+        out.finish()
+    }
+
+    fn decode(bytes: &[u8]) -> Result<Self, ScopedRoomError> {
+        let mut input = RowReader(bytes);
+        let lane_scope = RoomScopeId::from_bytes(input.id()?);
+        let lane = LaneChainId {
+            channel_id: RoomChannelId::from_bytes(input.id()?),
+            account_id: AccountId::from_bytes(input.id()?),
+            membership: RoomOperationId::from_bytes(input.id()?),
+            device_id: DeviceId::from_bytes(input.id()?),
+            device_generation: input.u32()?,
+        };
+        let row = Self {
+            chain: IndexChain { lane, lane_scope },
+            seq: input.u64()?,
+            kind: ContentKind::of_code(input.u8()?)?,
+            created_at_ms: input.u64()?,
+            epoch: input.optional_id()?.map(ChannelKeyEpochId::from_bytes),
+            target: input.optional_id()?.map(RoomOperationId::from_bytes),
+            message_id: input.optional_id()?.map(RoomMessageId::from_bytes),
+            standing: ContentStanding::read(&mut input)?,
+            moderates: input.flag()?,
+        };
+        input.finish()?;
+        Ok(row)
+    }
+
+    /// Whether the timeline lists it: a create with effect or held on its
+    /// epoch (design section 3.3).
+    fn listed(&self) -> bool {
+        self.kind == ContentKind::Create
+            && matches!(
+                self.standing,
+                ContentStanding::Effective | ContentStanding::EpochUnknown
+            )
+    }
+}
+
+/// One create's message row (design section 3.3, `room_scoped_messages`): where it
+/// lies, who wrote it, its standing, how many tombstones with effect name
+/// it, and its winning edit -- the greatest `(created_at, op)` of the edits
+/// with effect.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct MessageRow {
+    chain: IndexChain,
+    seq: u64,
+    created_at_ms: u64,
+    message_id: Option<RoomMessageId>,
+    standing: ContentStanding,
+    tombstones: u32,
+    edit: Option<(u64, RoomOperationId)>,
+}
+
+impl MessageRow {
+    fn encode(&self) -> Vec<u8> {
+        let mut out = RowWriter::default();
+        out.bytes(self.chain.lane_scope.as_bytes());
+        out.bytes(self.chain.lane.device_id.as_bytes());
+        out.u32(self.chain.lane.device_generation);
+        out.u64(self.seq);
+        out.bytes(self.chain.lane.account_id.as_bytes());
+        out.u64(self.created_at_ms);
+        out.optional_id(self.message_id.as_ref().map(RoomMessageId::as_bytes));
+        self.standing.write(&mut out);
+        out.u32(self.tombstones);
+        out.optional_u64(self.edit.map(|(created_at_ms, _)| created_at_ms));
+        out.optional_id(self.edit.as_ref().map(|(_, edit)| edit.as_bytes()));
+        out.finish()
+    }
+
+    /// Reads it back beside `create`, its create's content row, which
+    /// names its chain in full.
+    fn decode(bytes: &[u8], create: &ContentRow) -> Result<Self, ScopedRoomError> {
+        let mut input = RowReader(bytes);
+        let _lane_scope = input.id()?;
+        let _device = input.id()?;
+        let _generation = input.u32()?;
+        let seq = input.u64()?;
+        let _author = input.id()?;
+        let created_at_ms = input.u64()?;
+        let message_id = input.optional_id()?.map(RoomMessageId::from_bytes);
+        let standing = ContentStanding::read(&mut input)?;
+        let tombstones = input.u32()?;
+        let edit_at = input.optional_u64()?;
+        let edit_id = input.optional_id()?;
+        input.finish()?;
+        Ok(Self {
+            chain: create.chain,
+            seq,
+            created_at_ms,
+            message_id,
+            standing,
+            tombstones,
+            edit: edit_at.zip(edit_id.map(RoomOperationId::from_bytes)),
+        })
+    }
+
+    fn author(&self) -> AccountId {
+        self.chain.lane.account_id
+    }
+}
+
+/// Whether a touch and the create it names belong together: not known
+/// while the create is not stored, else whether their contexts match (and,
+/// for an edit, its author is the create's).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Join {
+    Unknown,
+    Valid,
+    Invalid,
+}
+
+/// One touch row (design section 3.3, `room_scoped_touches`): its author's chain
+/// and position, its join and whether it takes effect on its message.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct TouchRow {
+    joined: Join,
+    effect: bool,
+}
+
+impl TouchRow {
+    fn encode(&self, row: &ContentRow) -> Vec<u8> {
+        let mut out = RowWriter::default();
+        out.bytes(row.chain.lane.account_id.as_bytes());
+        out.bytes(row.chain.lane_scope.as_bytes());
+        out.bytes(row.chain.lane.device_id.as_bytes());
+        out.u32(row.chain.lane.device_generation);
+        out.u64(row.seq);
+        out.u8(match self.joined {
+            Join::Unknown => 0,
+            Join::Valid => 1,
+            Join::Invalid => 2,
+        });
+        out.flag(self.effect);
+        out.finish()
+    }
+
+    fn decode(bytes: &[u8]) -> Result<Self, ScopedRoomError> {
+        let mut input = RowReader(bytes);
+        input.take(32 + 32 + 32 + 4 + 8)?;
+        let joined = match input.u8()? {
+            0 => Join::Unknown,
+            1 => Join::Valid,
+            2 => Join::Invalid,
+            _ => return Err(corrupt()),
+        };
+        let effect = input.flag()?;
+        input.finish()?;
+        Ok(Self { joined, effect })
+    }
+}
+
+/// One lane chain's state (design section 3.4, `room_scoped_chains`): its profile
+/// against current governance, whether an `OPENED` of it is stored, its
+/// greatest stored position, its fork floor and its store floor.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct ChainState {
+    profile: LaneProfile,
+    opened: bool,
+    tip: Option<(u64, RoomOperationId)>,
+    fork_floor: Option<u64>,
+    store_floor: Option<u64>,
+}
+
+impl ChainState {
+    fn encode(&self, chain: &IndexChain) -> Vec<u8> {
+        let lane = &chain.lane;
+        let mut out = RowWriter::default();
+        out.bytes(lane.channel_id.as_bytes());
+        out.bytes(lane.account_id.as_bytes());
+        out.bytes(lane.membership.as_bytes());
+        out.flag(self.opened);
+        out.optional_u64(self.tip.map(|(seq, _)| seq));
+        out.optional_id(self.tip.as_ref().map(|(_, tip)| tip.as_bytes()));
+        out.optional_u64(self.fork_floor);
+        out.optional_u64(self.store_floor);
+        write_segments(&mut out, &self.profile.segments);
+        out.u32(u32::try_from(self.profile.tips.len()).unwrap_or(u32::MAX));
+        for tip in &self.profile.tips {
+            out.bytes(tip.loss_id.as_bytes());
+            out.u64(tip.cutoff);
+            out.bytes(tip.tip.as_bytes());
+            out.flag(tip.stored);
+        }
+        out.finish()
+    }
+
+    /// Reads a chain's state back under `key`, its chain key, returning the
+    /// chain with it.
+    fn decode(key: &[u8], bytes: &[u8]) -> Result<(IndexChain, Self), ScopedRoomError> {
+        let mut key_input = RowReader(key);
+        let lane_scope = RoomScopeId::from_bytes(key_input.id()?);
+        let device_id = DeviceId::from_bytes(key_input.id()?);
+        let device_generation = key_input.u32()?;
+        key_input.finish()?;
+        let mut input = RowReader(bytes);
+        let lane = LaneChainId {
+            channel_id: RoomChannelId::from_bytes(input.id()?),
+            account_id: AccountId::from_bytes(input.id()?),
+            membership: RoomOperationId::from_bytes(input.id()?),
+            device_id,
+            device_generation,
+        };
+        let opened = input.flag()?;
+        let tip_seq = input.optional_u64()?;
+        let tip_id = input.optional_id()?;
+        let fork_floor = input.optional_u64()?;
+        let store_floor = input.optional_u64()?;
+        let segments = read_segments(&mut input)?;
+        let tip_count = input.u32()?;
+        let mut tips = Vec::new();
+        for _ in 0..tip_count {
+            tips.push(StatementTip {
+                loss_id: RoomOperationId::from_bytes(input.id()?),
+                cutoff: input.u64()?,
+                tip: RoomOperationId::from_bytes(input.id()?),
+                stored: input.flag()?,
+            });
+        }
+        input.finish()?;
+        if segments.is_empty() {
+            return Err(corrupt());
+        }
+        let state = Self {
+            profile: LaneProfile { segments, tips },
+            opened,
+            tip: tip_seq.zip(tip_id.map(RoomOperationId::from_bytes)),
+            fork_floor,
+            store_floor,
+        };
+        Ok((IndexChain { lane, lane_scope }, state))
+    }
+
+    /// Whether any position of it is held.
+    fn holds(&self) -> bool {
+        self.profile
+            .segments
+            .iter()
+            .any(|segment| segment.held.iter().any(Option::is_some))
+    }
+}
+
+fn write_segments(out: &mut RowWriter, segments: &[LaneSegment]) {
+    out.u32(u32::try_from(segments.len()).unwrap_or(u32::MAX));
+    for segment in segments {
+        out.u64(segment.from_seq);
+        for verdict in segment.reach {
+            write_verdict(out, verdict);
+        }
+        for held in segment.held {
+            out.u8(overlay_code(held));
+        }
+    }
+}
+
+fn read_segments(input: &mut RowReader<'_>) -> Result<Vec<LaneSegment>, ScopedRoomError> {
+    let count = input.u32()?;
+    let mut segments = Vec::new();
+    for _ in 0..count {
+        let from_seq = input.u64()?;
+        let mut reach = [LaneVerdict::Admit; ContentNeed::COUNT];
+        for verdict in &mut reach {
+            *verdict = read_verdict(input)?;
+        }
+        let mut held = [None; ContentNeed::COUNT];
+        for overlay in &mut held {
+            *overlay = overlay_of(input.u8()?)?;
+        }
+        segments.push(LaneSegment {
+            from_seq,
+            reach,
+            held,
+        });
+    }
+    Ok(segments)
+}
+
+/// A chain's held positions, the overlay a reader applies (design section 5.3,
+/// `room_scoped_held_chains`): each segment holding anything, with what it
+/// holds.
+fn encode_held(profile: &LaneProfile) -> Vec<u8> {
+    let held: Vec<LaneSegment> = profile
+        .segments
+        .iter()
+        .filter(|segment| segment.held.iter().any(Option::is_some))
+        .cloned()
+        .collect();
+    let mut out = RowWriter::default();
+    write_segments(&mut out, &held);
+    out.finish()
+}
+
+/// One queued fallout task (design section 5.8, `room_scoped_fallout`), with the
+/// last row it re-judged.
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum FalloutTask {
+    /// The positions `lo..=hi` of a chain whose content needs `needs`, a
+    /// mask of need indices: their `Reach` verdict or fork verdict moved.
+    Chain {
+        chain: [u8; LANE_CHAIN_KEY_BYTES],
+        lo: u64,
+        hi: u64,
+        needs: u8,
+        cursor: Option<Vec<u8>>,
+    },
+    /// The content bound to an epoch whose standing moved.
+    Epoch {
+        epoch: ChannelKeyEpochId,
+        cursor: Option<Vec<u8>>,
+    },
+}
+
+impl FalloutTask {
+    fn encode(&self) -> Vec<u8> {
+        let mut out = RowWriter::default();
+        match self {
+            Self::Chain {
+                chain,
+                lo,
+                hi,
+                needs,
+                cursor,
+            } => {
+                out.u8(0);
+                out.bytes(chain);
+                out.u64(*lo);
+                out.u64(*hi);
+                out.u8(*needs);
+                write_cursor(&mut out, cursor.as_deref());
+            }
+            Self::Epoch { epoch, cursor } => {
+                out.u8(1);
+                out.bytes(epoch.as_bytes());
+                write_cursor(&mut out, cursor.as_deref());
+            }
+        }
+        out.finish()
+    }
+
+    fn decode(bytes: &[u8]) -> Result<Self, ScopedRoomError> {
+        let mut input = RowReader(bytes);
+        let task = match input.u8()? {
+            0 => Self::Chain {
+                chain: input
+                    .take(LANE_CHAIN_KEY_BYTES)?
+                    .try_into()
+                    .map_err(|_| corrupt())?,
+                lo: input.u64()?,
+                hi: input.u64()?,
+                needs: input.u8()?,
+                cursor: read_cursor(&mut input)?,
+            },
+            1 => Self::Epoch {
+                epoch: ChannelKeyEpochId::from_bytes(input.id()?),
+                cursor: read_cursor(&mut input)?,
+            },
+            _ => return Err(corrupt()),
+        };
+        input.finish()?;
+        Ok(task)
+    }
+}
+
+fn write_cursor(out: &mut RowWriter, cursor: Option<&[u8]>) {
+    match cursor {
+        Some(cursor) => {
+            out.u8(1);
+            out.u32(u32::try_from(cursor.len()).unwrap_or(u32::MAX));
+            out.bytes(cursor);
+        }
+        None => out.u8(0),
+    }
+}
+
+fn read_cursor(input: &mut RowReader<'_>) -> Result<Option<Vec<u8>>, ScopedRoomError> {
+    if !input.flag()? {
+        return Ok(None);
+    }
+    let len = usize::try_from(input.u32()?).map_err(|_| corrupt())?;
+    Ok(Some(input.take(len)?.to_vec()))
+}
+
+/// The key right after `key`: a range from it starts past `key` and at or
+/// before every longer key sharing its prefix.
+fn after(key: &[u8]) -> Vec<u8> {
+    let mut next = key.to_vec();
+    next.push(0);
+    next
+}
+
+/// Every need whose `Reach` verdict differs between `old` and `new`, with
+/// the positions it differs over, as `(lo, hi, needs)`; `None` when none
+/// does.
+fn reach_changes(old: &LaneProfile, new: &LaneProfile) -> Option<(u64, u64, u8)> {
+    let points: BTreeSet<u64> = old
+        .segments
+        .iter()
+        .chain(&new.segments)
+        .map(|segment| segment.from_seq)
+        .collect();
+    let points: Vec<u64> = points.into_iter().collect();
+    let mut changed: Option<(u64, u64, u8)> = None;
+    for (index, from_seq) in points.iter().enumerate() {
+        let to_seq = points
+            .get(index + 1)
+            .map_or(u64::MAX, |next| next.saturating_sub(1));
+        let (before, now) = (old.at(*from_seq), new.at(*from_seq));
+        for need in ContentNeed::ALL {
+            if before.reach[need.index()] == now.reach[need.index()] {
+                continue;
+            }
+            let bit = 1_u8 << need.index();
+            changed = Some(match changed {
+                Some((lo, _, needs)) => (lo, to_seq, needs | bit),
+                None => (*from_seq, to_seq, bit),
+            });
+        }
+    }
+    changed
+}
+
+/// Every need, as a mask.
+const ALL_NEEDS: u8 = (1 << ContentNeed::COUNT) - 1;
+
+/// A writer-lane operation's content decoded from its payload.
+struct ParsedContent {
+    kind: ContentKind,
+    epoch: Option<ChannelKeyEpochId>,
+    target: Option<RoomOperationId>,
+    message_id: Option<RoomMessageId>,
+}
+
+impl ParsedContent {
+    /// Decodes `operation`'s content as the fold does, refusing what it
+    /// refuses as it does: a writer-lane control other than `OPENED` is
+    /// `Unsupported`, and a publication or tombstone that does not decode is
+    /// `InvalidPayload`.
+    fn of(operation: &SignedRoomScopedOperation) -> Result<Self, ScopedRejectReason> {
+        match operation.unsigned.id_body.operation_kind {
+            RoomOperationKind::WRITER_LANE_CONTROL => {
+                decode_room_scoped_writer_opened(operation)
+                    .map_err(|_| ScopedRejectReason::Unsupported)?;
+                Ok(Self {
+                    kind: ContentKind::Opened,
+                    epoch: None,
+                    target: None,
+                    message_id: None,
+                })
+            }
+            RoomOperationKind::MESSAGE => {
+                let publication = decode_scoped_channel_publication(operation)
+                    .map_err(|_| ScopedRejectReason::InvalidPayload)?;
+                let kind = match publication.kind {
+                    ChannelPublicationKind::MESSAGE_CREATED => ContentKind::Create,
+                    ChannelPublicationKind::MESSAGE_EDITED => ContentKind::Edit,
+                    ChannelPublicationKind::ATTACHMENT => ContentKind::Attachment,
+                    ChannelPublicationKind::REACTION => ContentKind::Reaction,
+                    _ => return Err(ScopedRejectReason::Unsupported),
+                };
+                let message_id = publication
+                    .commitment
+                    .identity
+                    .message
+                    .as_ref()
+                    .map(derive_room_scoped_message_id)
+                    .transpose()
+                    .map_err(|_| ScopedRejectReason::InvalidPayload)?;
+                let target = match kind {
+                    ContentKind::Edit | ContentKind::Reaction => Some(
+                        publication
+                            .original_create_operation_id
+                            .ok_or(ScopedRejectReason::InvalidPayload)?,
+                    ),
+                    _ => None,
+                };
+                Ok(Self {
+                    kind,
+                    epoch: Some(publication.epoch_id),
+                    target,
+                    message_id,
+                })
+            }
+            RoomOperationKind::MODERATION => {
+                let tombstone = decode_scoped_channel_tombstone(operation)
+                    .map_err(|_| ScopedRejectReason::InvalidPayload)?;
+                let message_id = derive_room_scoped_message_id(&tombstone.message)
+                    .map_err(|_| ScopedRejectReason::InvalidPayload)?;
+                Ok(Self {
+                    kind: ContentKind::Tombstone,
+                    epoch: None,
+                    target: Some(tombstone.original_create_operation_id),
+                    message_id: Some(message_id),
+                })
+            }
+            _ => Err(ScopedRejectReason::Unsupported),
+        }
+    }
+}
+
+/// What stage 3 of admission (design section 4.1) decides for one writer-lane
+/// operation.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) enum ContentJudgment {
+    /// Stored with this row.
+    Store(ContentRow),
+    /// Waiting, never stored yet: on these missing references -- none for
+    /// an author without any source of access to the channel.
+    Pending(Vec<(RoomScopeIdBody, RoomOperationId)>),
+    /// Refused for good, never stored.
+    Reject(ScopedRejectReason),
+    /// Above its chain's store floor plus [`STORE_BOUND`]: never stored,
+    /// and asked for again only once the floor moves.
+    Refused { store_floor: u64 },
+}
+
+/// How [`IndexBatch::judge`] judges an operation.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Judging {
+    /// One an admission may store: an author without a source of access
+    /// waits, and the store bound refuses.
+    Admission,
+    /// One the store holds already, rebuilt: it is stored whatever its
+    /// standing, with a lost source as `ChannelAccessDenied`.
+    #[cfg(test)]
+    Rebuild,
+}
+
+/// The index rows one batch reads and writes: the store's committed rows,
+/// or for a rebuild none but this device's loss snapshots, under the
+/// batch's own writes.
+struct Rows<'a> {
+    /// The store's committed index, `None` for a rebuild from the stored
+    /// operations alone.
+    index: Option<&'a Store>,
+    /// Where this device's loss snapshots are read, a rebuild's included.
+    snapshots: &'a Store,
+    writes: BTreeMap<(Table, Vec<u8>), Option<Vec<u8>>>,
+    /// Every put and delete so far, counted once each: what the fallout
+    /// budgets bound.
+    written: usize,
+}
+
+impl<'a> Rows<'a> {
+    fn new(store: &'a Store) -> Self {
+        Self {
+            index: Some(store),
+            snapshots: store,
+            writes: BTreeMap::new(),
+            written: 0,
+        }
+    }
+
+    /// The rows of a rebuild: none of the committed index but this
+    /// device's loss snapshots.
+    #[cfg(test)]
+    fn rebuilding(store: &'a Store) -> Self {
+        Self {
+            index: None,
+            ..Self::new(store)
+        }
+    }
+
+    /// The store under a batch's reads of `table`, if any.
+    fn base_store(&self, table: Table) -> Option<&'a Store> {
+        if table == Table::LossSnapshots {
+            Some(self.snapshots)
+        } else {
+            self.index
+        }
+    }
+
+    fn get(&self, table: Table, key: &[u8]) -> Result<Option<Vec<u8>>, ScopedRoomError> {
+        if let Some(written) = self.writes.get(&(table, key.to_vec())) {
+            return Ok(written.clone());
+        }
+        match self.base_store(table) {
+            Some(store) => Ok(store.room_scoped_index_get(table, key)?),
+            None => Ok(None),
+        }
+    }
+
+    /// Every row with `start <= key <= end`, ascending, at most `limit`:
+    /// the store's under this batch's writes. A row this batch deleted can
+    /// leave fewer than `limit` although more follow; a caller reads on
+    /// from its last key.
+    fn range(
+        &self,
+        table: Table,
+        start: &[u8],
+        end: &[u8],
+        limit: usize,
+    ) -> Result<Vec<(Vec<u8>, Vec<u8>)>, ScopedRoomError> {
+        let mut rows: BTreeMap<Vec<u8>, Vec<u8>> = match self.base_store(table) {
+            Some(store) => store
+                .room_scoped_index_range(table, start, end, limit)?
+                .into_iter()
+                .collect(),
+            None => BTreeMap::new(),
+        };
+        let from = (table, start.to_vec());
+        let to = (table, end.to_vec());
+        for ((_, key), value) in self.writes.range(from..=to) {
+            match value {
+                Some(value) => {
+                    rows.insert(key.clone(), value.clone());
+                }
+                None => {
+                    rows.remove(key);
+                }
+            }
+        }
+        Ok(rows.into_iter().take(limit).collect())
+    }
+
+    fn put(&mut self, table: Table, key: &[u8], value: Vec<u8>) {
+        self.writes.insert((table, key.to_vec()), Some(value));
+        self.written += 1;
+    }
+
+    fn delete(&mut self, table: Table, key: &[u8]) {
+        self.writes.insert((table, key.to_vec()), None);
+        self.written += 1;
+    }
+
+    fn into_delta(self) -> RoomScopedIndexDelta {
+        let mut delta = RoomScopedIndexDelta::default();
+        for ((table, key), value) in self.writes {
+            match value {
+                Some(value) => delta.put(table, &key, &value),
+                None => delta.delete(table, &key),
+            }
+        }
+        delta
+    }
+}
+
+/// Whether a governance operation changes nothing a content judgment reads
+/// (design section 5.1 "Skipping"): names and topics, categories and placements,
+/// the avatar, pins, the history policy, mailbox routes, new invites and
+/// sealed keys.
+fn content_neutral(operation: &SignedRoomScopedOperation) -> bool {
+    matches!(
+        decode_room_scoped_control_action(operation),
+        Ok(DecodedRoomScopedControlAction::SpaceUpdated(_)
+            | DecodedRoomScopedControlAction::ChannelUpdated(_)
+            | DecodedRoomScopedControlAction::CategoryCreated(_)
+            | DecodedRoomScopedControlAction::CategoryUpdated(_)
+            | DecodedRoomScopedControlAction::CategoryArchived(_)
+            | DecodedRoomScopedControlAction::ChannelPlacementSet(_)
+            | DecodedRoomScopedControlAction::SpaceAvatarSet(_)
+            | DecodedRoomScopedControlAction::MessagePinned(_)
+            | DecodedRoomScopedControlAction::MessageUnpinned(_)
+            | DecodedRoomScopedControlAction::SpaceHistoryPolicySet(_)
+            | DecodedRoomScopedControlAction::SpaceMailboxRoute(_)
+            | DecodedRoomScopedControlAction::TargetInviteCreated(_)
+            | DecodedRoomScopedControlAction::ChannelKeyEpochSealed(_))
+    )
+}
+
+/// Whether a governance operation is a loss (design section 5.5), which the
+/// transaction first storing it snapshots.
+fn is_loss(operation: &SignedRoomScopedOperation) -> bool {
+    matches!(
+        decode_room_scoped_control_action(operation),
+        Ok(DecodedRoomScopedControlAction::Denial(_)
+            | DecodedRoomScopedControlAction::DeviceRevoked(_)
+            | DecodedRoomScopedControlAction::RoleUnassigned(_)
+            | DecodedRoomScopedControlAction::RoleUpdated(_)
+            | DecodedRoomScopedControlAction::RoleDeleted(_)
+            | DecodedRoomScopedControlAction::AdminRemoved(_)
+            | DecodedRoomScopedControlAction::ChannelAccessRevoked(_))
+    )
+}
+
+/// The epoch ids the `CHANNEL_KEY_EPOCH` announcements among `operations`
+/// announce for `channel_id`.
+fn announced_epochs(
+    operations: &[SignedRoomScopedOperation],
+    channel_id: RoomChannelId,
+) -> BTreeSet<ChannelKeyEpochId> {
+    operations
+        .iter()
+        .filter(|operation| operation.unsigned.id_body.scope.channel_id == Some(channel_id))
+        .filter_map(
+            |operation| match decode_room_scoped_control_action(operation) {
+                Ok(DecodedRoomScopedControlAction::ChannelKeyEpoch(action)) => {
+                    derive_channel_key_epoch_id(&action.epoch).ok()
+                }
+                _ => None,
+            },
+        )
+        .collect()
+}
+
+/// The fallout budgets a test lowers (see [`IndexTestKnobs`]).
+fn first_chunk_rows(app: &HubApp) -> usize {
+    #[cfg(test)]
+    if let Some(rows) = app.scoped_room_runtime.index_knobs().first_chunk_rows() {
+        return rows;
+    }
+    let _ = app;
+    FIRST_CHUNK_ROWS
+}
+
+fn drain_chunk_rows(app: &HubApp) -> usize {
+    #[cfg(test)]
+    if let Some(rows) = app.scoped_room_runtime.index_knobs().drain_chunk_rows() {
+        return rows;
+    }
+    let _ = app;
+    DRAIN_CHUNK_ROWS
+}
+
+/// The store bound a test lowers (see [`IndexTestKnobs`]).
+fn store_bound(app: &HubApp) -> u64 {
+    #[cfg(test)]
+    if let Some(bound) = app.scoped_room_runtime.index_knobs().store_bound() {
+        return bound;
+    }
+    let _ = app;
+    STORE_BOUND
+}
+
+/// One batch of index reads and writes: an admission's or an authored
+/// commit's content rows and fallout, one drain transaction, a rebuild, or
+/// the read-only judgment an authoring check makes.
+pub(super) struct IndexBatch<'a> {
+    app: &'a HubApp,
+    room_id: RoomId,
+    rows: Rows<'a>,
+    judging: Judging,
+    /// The governance operations this batch stores, which the governance
+    /// its content is judged by holds.
+    governance: Vec<SignedRoomScopedOperation>,
+    /// Each channel's governance, as its content is judged by.
+    states: BTreeMap<RoomChannelId, Arc<ScopedSpaceState>>,
+    /// Chain states read or computed, as last written.
+    chains: BTreeMap<IndexChain, ChainState>,
+    /// Fork verdicts of forked chains.
+    forks: BTreeMap<IndexChain, LaneForks>,
+    /// The writer-lane operations this batch stores.
+    stored: BTreeMap<RoomOperationId, SignedRoomScopedOperation>,
+}
+
+impl<'a> IndexBatch<'a> {
+    pub(super) fn new(app: &'a HubApp, room_id: RoomId) -> Self {
+        Self {
+            app,
+            room_id,
+            rows: Rows::new(app.store()),
+            judging: Judging::Admission,
+            governance: Vec::new(),
+            states: BTreeMap::new(),
+            chains: BTreeMap::new(),
+            forks: BTreeMap::new(),
+            stored: BTreeMap::new(),
+        }
+    }
+
+    /// `channel_id`'s governance as this batch's content is judged by: the
+    /// Space and channel fold with the governance this batch stores.
+    fn state(
+        &mut self,
+        channel_id: RoomChannelId,
+    ) -> Result<Arc<ScopedSpaceState>, ScopedRoomError> {
+        if let Some(state) = self.states.get(&channel_id) {
+            return Ok(Arc::clone(state));
+        }
+        let scopes = [
+            authoring::space_scope(self.room_id),
+            authoring::channel_scope(self.room_id, channel_id),
+        ];
+        let extra: Vec<SignedRoomScopedOperation> = self
+            .governance
+            .iter()
+            .filter(|operation| {
+                let channel = operation.unsigned.id_body.scope.channel_id;
+                channel.is_none_or(|channel| channel == channel_id)
+            })
+            .cloned()
+            .collect();
+        let state = authoring::fetch_state_with(self.app, self.room_id, &scopes, &extra)?;
+        self.states.insert(channel_id, Arc::clone(&state));
+        Ok(state)
+    }
+
+    /// [`Self::state`], or `None` -- logged -- for a channel whose
+    /// governance passes the fold's operation ceiling (the S46 design's
+    /// T-G9, until the subject model): its content is neither judged nor
+    /// re-judged while it does not fold, and waits.
+    fn folded_state(
+        &mut self,
+        channel_id: RoomChannelId,
+    ) -> Result<Option<Arc<ScopedSpaceState>>, ScopedRoomError> {
+        match self.state(channel_id) {
+            Ok(state) => Ok(Some(state)),
+            Err(ScopedRoomError::ScopedSpace(error)) => {
+                tracing::warn!(
+                    room = ?self.room_id,
+                    channel = ?channel_id,
+                    %error,
+                    "content index: the channel's governance does not fold; its content waits"
+                );
+                Ok(None)
+            }
+            Err(other) => Err(other),
+        }
+    }
+
+    /// A content row, if stored.
+    fn content(
+        &self,
+        operation_id: RoomOperationId,
+    ) -> Result<Option<ContentRow>, ScopedRoomError> {
+        self.rows
+            .get(Table::Content, &content_key(operation_id))?
+            .map(|raw| ContentRow::decode(&raw))
+            .transpose()
+    }
+
+    /// A stored writer-lane operation of the lane `lane_scope`.
+    fn operation(
+        &self,
+        lane_scope: RoomScopeId,
+        operation_id: RoomOperationId,
+    ) -> Result<Option<SignedRoomScopedOperation>, ScopedRoomError> {
+        if let Some(operation) = self.stored.get(&operation_id) {
+            return Ok(Some(operation.clone()));
+        }
+        Ok(self
+            .app
+            .store()
+            .room_scoped_durable_operation(lane_scope, operation_id)?)
+    }
+
+    /// `chain`'s profile against `state`, each statement tip read as stored
+    /// or not.
+    fn profile(
+        &self,
+        chain: &IndexChain,
+        state: &ScopedSpaceState,
+    ) -> Result<LaneProfile, ScopedRoomError> {
+        let named = lane_profile(state, chain.lane, |_| true);
+        let mut stored = BTreeSet::new();
+        for tip in &named.tips {
+            if self.content(tip.tip)?.is_some() {
+                stored.insert(tip.tip);
+            }
+        }
+        Ok(lane_profile(state, chain.lane, |tip| stored.contains(&tip)))
+    }
+
+    /// The sequence this device's snapshot of the loss `loss_id` records
+    /// for `chain`, if it holds one.
+    fn snapshot_seq(
+        &self,
+        loss_id: RoomOperationId,
+        chain: &IndexChain,
+    ) -> Result<Option<u64>, ScopedRoomError> {
+        let topic = channel_topic(self.room_id, chain.lane.channel_id)?;
+        let key = loss_snapshots_key(
+            self.room_id,
+            loss_id,
+            topic,
+            chain.lane.account_id,
+            chain.lane_scope,
+            chain.lane.device_id,
+            chain.lane.device_generation,
+        );
+        let Some(raw) = self.rows.get(Table::LossSnapshots, &key)? else {
+            return Ok(None);
+        };
+        Ok(Some(SnapshotRow::decode(&raw)?.seq))
+    }
+
+    /// `chain`'s store floor (design section 3.2): the lowest of its fork floor,
+    /// 0 for a lane without effect, and for each denial of its incarnation
+    /// and each loss of its device the statement's cutoff for it, or this
+    /// device's snapshot of it while the statement is missing (0 without
+    /// one); `None` when none of them applies.
+    fn store_floor(
+        &self,
+        state: &ScopedSpaceState,
+        chain: &IndexChain,
+        fork_floor: Option<u64>,
+    ) -> Result<Option<u64>, ScopedRoomError> {
+        let lane = &chain.lane;
+        let lowered = |floor: Option<u64>, value: u64| Some(floor.map_or(value, |f| f.min(value)));
+        let mut floor = fork_floor;
+        if !state.incarnation_effective(lane.account_id, lane.membership) {
+            floor = lowered(floor, 0);
+        }
+        let device = (lane.device_id, lane.device_generation);
+        let mut losses: Vec<RoomOperationId> = state
+            .incarnation_denials(lane.account_id, lane.membership)
+            .collect();
+        losses.extend(
+            state
+                .account_device_losses(lane.account_id)
+                .filter(|(_, device_id, generation)| (*device_id, *generation) == device)
+                .map(|(loss_id, _, _)| loss_id),
+        );
+        for loss_id in losses {
+            let cutoff = match state.statement(loss_id, lane.channel_id, lane.account_id) {
+                Some(statement) => statement.cutoff(
+                    Some(lane.membership),
+                    lane.device_id,
+                    lane.device_generation,
+                ),
+                None => self.snapshot_seq(loss_id, chain)?.unwrap_or(0),
+            };
+            floor = lowered(floor, cutoff);
+        }
+        Ok(floor)
+    }
+
+    /// `chain`'s state: as written, else computed afresh for a chain nothing
+    /// of which is stored yet.
+    fn chain_state(
+        &mut self,
+        chain: IndexChain,
+        state: &ScopedSpaceState,
+    ) -> Result<ChainState, ScopedRoomError> {
+        if let Some(chain_state) = self.chains.get(&chain) {
+            return Ok(chain_state.clone());
+        }
+        let chain_state = match self.rows.get(Table::Chains, &chain.key())? {
+            Some(raw) => ChainState::decode(&chain.key(), &raw)?.1,
+            None => ChainState {
+                profile: self.profile(&chain, state)?,
+                opened: false,
+                tip: None,
+                fork_floor: None,
+                store_floor: self.store_floor(state, &chain, None)?,
+            },
+        };
+        self.chains.insert(chain, chain_state.clone());
+        Ok(chain_state)
+    }
+
+    /// Writes `chain`'s state and its held-range overlay.
+    fn write_chain(
+        &mut self,
+        chain: IndexChain,
+        chain_state: ChainState,
+    ) -> Result<(), ScopedRoomError> {
+        self.rows
+            .put(Table::Chains, &chain.key(), chain_state.encode(&chain));
+        let topic = channel_topic(self.room_id, chain.lane.channel_id)?;
+        let held_key = held_chains_key(
+            self.room_id,
+            topic,
+            chain.lane_scope,
+            chain.lane.device_id,
+            chain.lane.device_generation,
+        );
+        if chain_state.holds() {
+            self.rows.put(
+                Table::HeldChains,
+                &held_key,
+                encode_held(&chain_state.profile),
+            );
+        } else if self.rows.get(Table::HeldChains, &held_key)?.is_some() {
+            self.rows.delete(Table::HeldChains, &held_key);
+        }
+        self.chains.insert(chain, chain_state);
+        Ok(())
+    }
+
+    /// The fork verdicts of `chain`, forked at its state's fork floor.
+    fn forks(
+        &mut self,
+        chain: IndexChain,
+        chain_state: &ChainState,
+    ) -> Result<LaneForks, ScopedRoomError> {
+        if let Some(forks) = self.forks.get(&chain) {
+            return Ok(forks.clone());
+        }
+        let floor = chain_state.fork_floor.unwrap_or(0);
+        let (start, end) = chain.positions(floor, u64::MAX);
+        let mut operations = LaneChainOperations::default();
+        for (key, value) in self
+            .rows
+            .range(Table::ChainPositions, &start, &end, usize::MAX)?
+        {
+            let (seq, operation_id) = position_of(&key)?;
+            let (_, previous) = decode_position(&value)?;
+            operations.insert(operation_id, seq, previous);
+        }
+        let forks = operations.forks(&chain_state.profile.tips);
+        self.forks.insert(chain, forks.clone());
+        Ok(forks)
+    }
+
+    /// J_reach for one operation (design section 3.2): its chain's `Reach` verdict
+    /// for what it needs, then its epoch's standing, then the fork verdict.
+    #[allow(clippy::too_many_arguments)]
+    fn standing(
+        &mut self,
+        state: &ScopedSpaceState,
+        chain: IndexChain,
+        chain_state: &ChainState,
+        seq: u64,
+        operation_id: RoomOperationId,
+        kind: ContentKind,
+        epoch: Option<ChannelKeyEpochId>,
+    ) -> Result<ContentStanding, ScopedRoomError> {
+        match chain_state.profile.at(seq).reach[kind.need().index()] {
+            LaneVerdict::NoEffect(reason) => return Ok(ContentStanding::NoEffect(reason)),
+            // A stored operation whose author lost every source of access
+            // later has no effect (design section 3.2).
+            LaneVerdict::NoSource => {
+                return Ok(ContentStanding::NoEffect(
+                    ScopedRejectReason::ChannelAccessDenied,
+                ));
+            }
+            LaneVerdict::Admit => {}
+        }
+        if let Some(epoch_id) = epoch {
+            match state.channel_key_epoch_verdict(chain.lane.channel_id, epoch_id) {
+                ScopedAuthorization::Admit => {}
+                ScopedAuthorization::Pending { .. } => return Ok(ContentStanding::EpochUnknown),
+                ScopedAuthorization::NoEffect(reason) | ScopedAuthorization::Reject(reason) => {
+                    return Ok(ContentStanding::NoEffect(reason));
+                }
+            }
+        }
+        if chain_state.fork_floor.is_some()
+            && let Some(reason) = self.forks(chain, chain_state)?.verdict(operation_id, seq)
+        {
+            return Ok(ContentStanding::NoEffect(reason));
+        }
+        Ok(ContentStanding::Effective)
+    }
+
+    /// Whether `operation`'s previous operation and causal parents are
+    /// stored in its own lane, as the fold's direct-dependency check
+    /// requires (design section 4.1 stage 3): `Err` with its judgment otherwise.
+    fn dependencies(
+        &self,
+        operation: &SignedRoomScopedOperation,
+    ) -> Result<Result<(), ContentJudgment>, ScopedRoomError> {
+        let body = &operation.unsigned.id_body;
+        let lane_scope = derive_room_scope_id(&body.scope)?;
+        let mut candidates = body.causal_parents.as_slice().to_vec();
+        candidates.extend(body.previous_operation_id);
+        candidates.sort_unstable();
+        candidates.dedup();
+        let mut missing = Vec::new();
+        for parent_id in candidates {
+            let Some(parent) = self.operation(lane_scope, parent_id)? else {
+                // A writer-lane operation of another lane is never a parent.
+                if self.content(parent_id)?.is_some() {
+                    return Ok(Err(ContentJudgment::Reject(
+                        ScopedRejectReason::CrossScopeDependency,
+                    )));
+                }
+                missing.push((body.scope, parent_id));
+                continue;
+            };
+            let parent_body = &parent.unsigned.id_body;
+            if parent_body.scope != body.scope {
+                return Ok(Err(ContentJudgment::Reject(
+                    ScopedRejectReason::CrossScopeDependency,
+                )));
+            }
+            let same_lane = parent_body.author_account_id == body.author_account_id
+                && parent_body.author_device_id == body.author_device_id
+                && parent_body.author_device_generation == body.author_device_generation;
+            let predecessor = if body.previous_operation_id == Some(parent_id) {
+                same_lane && parent_body.author_seq.checked_add(1) == Some(body.author_seq)
+            } else {
+                !same_lane || parent_body.author_seq < body.author_seq
+            };
+            if !predecessor {
+                return Ok(Err(ContentJudgment::Reject(
+                    ScopedRejectReason::InvalidWriterLanePredecessor,
+                )));
+            }
+        }
+        if missing.is_empty() {
+            Ok(Ok(()))
+        } else {
+            Ok(Err(ContentJudgment::Pending(missing)))
+        }
+    }
+
+    /// The store floor refusing position `seq` of `chain` (design section
+    /// 3.2): its chain's refusal marker covers it, or it lies more than the
+    /// store bound above the chain's store floor where no statement's cutoff
+    /// keeps it; `None` when it is within the bound.
+    fn refusal_floor(
+        &self,
+        chain: &IndexChain,
+        chain_state: &ChainState,
+        seq: u64,
+    ) -> Result<Option<u64>, ScopedRoomError> {
+        let Some(store_floor) = chain_state.store_floor else {
+            return Ok(None);
+        };
+        let marker = refusals_key(
+            chain.lane_scope,
+            chain.lane.device_id,
+            chain.lane.device_generation,
+        );
+        if let Some(raw) = self.rows.get(Table::Refusals, &marker)?
+            && seq >= refusal_from(&raw)?
+        {
+            return Ok(Some(store_floor));
+        }
+        let kept = chain_state.profile.tips.iter().any(|tip| seq <= tip.cutoff);
+        let above = seq > store_floor.saturating_add(store_bound(self.app));
+        Ok((above && !kept).then_some(store_floor))
+    }
+
+    /// Stage 3 of admission (design section 4.1) for one writer-lane operation:
+    /// its content, its lane's incarnation, its chain's store bound, its
+    /// dependencies and last its standing, which a missing source of access
+    /// leaves pending.
+    pub(super) fn judge(
+        &mut self,
+        operation: &SignedRoomScopedOperation,
+    ) -> Result<ContentJudgment, ScopedRoomError> {
+        let body = &operation.unsigned.id_body;
+        if body.scope.kind != RoomScopeKind::WRITER_LANE {
+            return Ok(ContentJudgment::Reject(
+                ScopedRejectReason::InvalidWriterLaneScope,
+            ));
+        }
+        let Some(lane) = LaneChainId::of(operation) else {
+            return Ok(ContentJudgment::Reject(
+                ScopedRejectReason::InvalidWriterLaneScope,
+            ));
+        };
+        if body.scope.subject_account_id != Some(lane.account_id) {
+            return Ok(ContentJudgment::Reject(
+                ScopedRejectReason::InvalidWriterLaneScope,
+            ));
+        }
+        let parsed = match ParsedContent::of(operation) {
+            Ok(parsed) => parsed,
+            Err(reason) => return Ok(ContentJudgment::Reject(reason)),
+        };
+        let Some(state) = self.folded_state(lane.channel_id)? else {
+            return Ok(ContentJudgment::Pending(Vec::new()));
+        };
+        if !state.is_admitted(lane.membership) {
+            return Ok(ContentJudgment::Pending(vec![(
+                body.authority.space_proof.scope,
+                lane.membership,
+            )]));
+        }
+        if !state.founds_incarnation(lane.membership, lane.account_id) {
+            return Ok(ContentJudgment::Reject(
+                ScopedRejectReason::WriterMembershipMismatch,
+            ));
+        }
+        let chain = IndexChain::of(self.room_id, lane)?;
+        let chain_state = self.chain_state(chain, &state)?;
+        let seq = body.author_seq;
+        // The store bound comes before the dependencies: a position above it
+        // is refused whether or not what it rests on is stored, so an
+        // operation after a refused one is refused with it, never left
+        // waiting on it (design section 3.2).
+        if self.judging == Judging::Admission
+            && let Some(store_floor) = self.refusal_floor(&chain, &chain_state, seq)?
+        {
+            return Ok(ContentJudgment::Refused { store_floor });
+        }
+        if let Err(judgment) = self.dependencies(operation)? {
+            return Ok(judgment);
+        }
+        let segment = chain_state.profile.at(seq);
+        if self.judging == Judging::Admission
+            && segment.reach[parsed.kind.need().index()] == LaneVerdict::NoSource
+        {
+            return Ok(ContentJudgment::Pending(Vec::new()));
+        }
+        let moderates = parsed.kind == ContentKind::Tombstone
+            && segment.reach[ContentNeed::ModDelete.index()] == LaneVerdict::Admit;
+        let operation_id = operation.unsigned.operation_id;
+        let standing = self.standing(
+            &state,
+            chain,
+            &chain_state,
+            seq,
+            operation_id,
+            parsed.kind,
+            parsed.epoch,
+        )?;
+        Ok(ContentJudgment::Store(ContentRow {
+            chain,
+            seq,
+            kind: parsed.kind,
+            created_at_ms: body.created_at_ms,
+            epoch: parsed.epoch,
+            target: parsed.target,
+            message_id: parsed.message_id,
+            standing,
+            moderates,
+        }))
+    }
+
+    /// Writes every row of `operation`, stored with `row` (design section 3.6):
+    /// its content row and position, its lane and chain, and by kind its
+    /// message, timeline, message-id and epoch rows or its touch, joined to
+    /// the create it names when that is stored, and every touch waiting on
+    /// a create joined to it. A second operation at one position forks the
+    /// chain, and a statement's tip arriving releases what it held: both
+    /// re-judge the chain.
+    pub(super) fn store(
+        &mut self,
+        operation: &SignedRoomScopedOperation,
+        row: ContentRow,
+    ) -> Result<(), ScopedRoomError> {
+        let operation_id = operation.unsigned.operation_id;
+        let previous = operation.unsigned.id_body.previous_operation_id;
+        let chain = row.chain;
+        let (start, end) = chain.positions(row.seq, row.seq);
+        let forks_here = self
+            .rows
+            .range(Table::ChainPositions, &start, &end, 1)?
+            .iter()
+            .any(|(key, _)| position_of(key).is_ok_and(|(_, other)| other != operation_id));
+        self.stored.insert(operation_id, operation.clone());
+        self.rows.put(
+            Table::ChainPositions,
+            &chain.position_key(row.seq, operation_id),
+            encode_position(row.kind, previous),
+        );
+        self.rows
+            .put(Table::Content, &content_key(operation_id), row.encode());
+
+        let state = self.state(chain.lane.channel_id)?;
+        let first_of_chain = self.rows.get(Table::Chains, &chain.key())?.is_none();
+        if first_of_chain {
+            self.lane_stored(&chain, &state)?;
+        }
+        let old = self.chain_state(chain, &state)?;
+        let mut updated = old.clone();
+        updated.opened |= row.kind == ContentKind::Opened;
+        updated.tip = updated.tip.max(Some((row.seq, operation_id)));
+        if forks_here {
+            let floor = updated
+                .fork_floor
+                .map_or(row.seq, |floor| floor.min(row.seq));
+            updated.fork_floor = Some(floor);
+        }
+        let names_tip = old
+            .profile
+            .tips
+            .iter()
+            .any(|tip| tip.tip == operation_id && !tip.stored);
+        if forks_here || names_tip {
+            self.forks.remove(&chain);
+            self.recompute_chain(chain, &old, updated, &state)?;
+        } else {
+            self.write_chain(chain, updated)?;
+        }
+
+        match row.kind {
+            ContentKind::Create => self.store_create(operation_id, &row)?,
+            ContentKind::Edit | ContentKind::Reaction | ContentKind::Tombstone => {
+                self.store_touch(operation_id, &row)?;
+            }
+            ContentKind::Attachment | ContentKind::Opened => {}
+        }
+        if let Some(epoch) = row.epoch {
+            self.rows.put(
+                Table::EpochContent,
+                &epoch_content_key(epoch, operation_id),
+                Vec::new(),
+            );
+        }
+        Ok(())
+    }
+
+    /// The first operation of `chain` is stored: its lane is recorded, and
+    /// its (channel, account) pair's fingerprint, should it have none yet.
+    fn lane_stored(
+        &mut self,
+        chain: &IndexChain,
+        state: &ScopedSpaceState,
+    ) -> Result<(), ScopedRoomError> {
+        let lane = &chain.lane;
+        let topic = channel_topic(self.room_id, lane.channel_id)?;
+        let lane_key = lanes_key(topic, lane.account_id, lane.membership);
+        if self.rows.get(Table::Lanes, &lane_key)?.is_none() {
+            self.rows.put(
+                Table::Lanes,
+                &lane_key,
+                chain.lane_scope.as_bytes().to_vec(),
+            );
+        }
+        let fingerprint_key = fingerprints_key(self.room_id, topic, lane.account_id);
+        if self
+            .rows
+            .get(Table::Fingerprints, &fingerprint_key)?
+            .is_none()
+        {
+            let fingerprint = content_fingerprint(state, lane.channel_id, lane.account_id);
+            self.rows
+                .put(Table::Fingerprints, &fingerprint_key, fingerprint.to_vec());
+        }
+        Ok(())
+    }
+
+    /// `chain`, whose state was `old` and whose structure is now
+    /// `updated`'s, judged again against `state`: its profile and store
+    /// floor recomputed, the positions whose `Reach` verdict moved queued,
+    /// and, on a forked chain whose fork or statement tips moved, every
+    /// position from its fork floor on. A store floor that moved clears the
+    /// chain's refusal marker (design section 5.2).
+    fn recompute_chain(
+        &mut self,
+        chain: IndexChain,
+        old: &ChainState,
+        updated: ChainState,
+        state: &ScopedSpaceState,
+    ) -> Result<(), ScopedRoomError> {
+        let profile = self.profile(&chain, state)?;
+        let store_floor = self.store_floor(state, &chain, updated.fork_floor)?;
+        let recomputed = ChainState {
+            profile,
+            store_floor,
+            ..updated
+        };
+        if let Some((lo, hi, needs)) = reach_changes(&old.profile, &recomputed.profile) {
+            self.enqueue_chain(&chain, lo, hi, needs)?;
+        }
+        if let Some(fork_floor) = recomputed.fork_floor
+            && (old.fork_floor != recomputed.fork_floor
+                || old.profile.tips != recomputed.profile.tips)
+        {
+            self.forks.remove(&chain);
+            self.enqueue_chain(&chain, fork_floor, u64::MAX, ALL_NEEDS)?;
+        }
+        if recomputed.store_floor != old.store_floor {
+            let marker = refusals_key(
+                chain.lane_scope,
+                chain.lane.device_id,
+                chain.lane.device_generation,
+            );
+            if self.rows.get(Table::Refusals, &marker)?.is_some() {
+                self.rows.delete(Table::Refusals, &marker);
+            }
+        }
+        self.write_chain(chain, recomputed)
+    }
+
+    /// A stored create's rows: its message row, its timeline row when
+    /// listed, its message-id row, then every touch already stored that
+    /// names it, joined now.
+    fn store_create(
+        &mut self,
+        operation_id: RoomOperationId,
+        row: &ContentRow,
+    ) -> Result<(), ScopedRoomError> {
+        let message = MessageRow {
+            chain: row.chain,
+            seq: row.seq,
+            created_at_ms: row.created_at_ms,
+            message_id: row.message_id,
+            standing: row.standing,
+            tombstones: 0,
+            edit: None,
+        };
+        self.rows.put(
+            Table::Messages,
+            &messages_key(operation_id),
+            message.encode(),
+        );
+        let topic = channel_topic(self.room_id, row.chain.lane.channel_id)?;
+        if row.listed() {
+            self.rows.put(
+                Table::Timeline,
+                &timeline_key(topic, row.created_at_ms, operation_id),
+                timeline_value(row),
+            );
+        }
+        if let Some(message_id) = row.message_id {
+            self.rows.put(
+                Table::MessageIds,
+                &message_ids_key(topic, message_id, row.created_at_ms, operation_id),
+                Vec::new(),
+            );
+        }
+        let (start, end) = (
+            touches_key(operation_id, 0, 0, RoomOperationId::from_bytes(ZERO_ID)),
+            touches_key(
+                operation_id,
+                u8::MAX,
+                u64::MAX,
+                RoomOperationId::from_bytes(MAX_ID),
+            ),
+        );
+        for (key, _) in self.rows.range(Table::Touches, &start, &end, usize::MAX)? {
+            let (_, _, touch_id) = touch_of(&key)?;
+            let touch = self.content(touch_id)?.ok_or_else(corrupt)?;
+            let joined = self.join(touch_id, &touch, operation_id, row)?;
+            let effect = self.touch_effect(&touch, joined, &message);
+            self.rows.put(
+                Table::Touches,
+                &key,
+                TouchRow { joined, effect }.encode(&touch),
+            );
+        }
+        self.aggregate(operation_id, ContentKind::Edit)?;
+        self.aggregate(operation_id, ContentKind::Tombstone)
+    }
+
+    /// A stored edit's, reaction's or tombstone's rows: its touch under the
+    /// create it names, joined when that is stored, and its chain touch.
+    fn store_touch(
+        &mut self,
+        operation_id: RoomOperationId,
+        row: &ContentRow,
+    ) -> Result<(), ScopedRoomError> {
+        let target = row.target.ok_or_else(corrupt)?;
+        let create = self
+            .content(target)?
+            .filter(|create| create.kind == ContentKind::Create);
+        let (joined, effect) = match create {
+            Some(create) => {
+                let joined = self.join(operation_id, row, target, &create)?;
+                let message = self.message(target, &create)?;
+                (joined, self.touch_effect(row, joined, &message))
+            }
+            None => (Join::Unknown, false),
+        };
+        self.rows.put(
+            Table::Touches,
+            &touches_key(target, row.kind.code(), row.created_at_ms, operation_id),
+            TouchRow { joined, effect }.encode(row),
+        );
+        let mut value = target.as_bytes().to_vec();
+        value.push(row.kind.code());
+        self.rows.put(
+            Table::ChainTouches,
+            &chain_touches_key(
+                row.chain.lane_scope,
+                row.chain.lane.device_id,
+                row.chain.lane.device_generation,
+                row.seq,
+                operation_id,
+            ),
+            value,
+        );
+        if effect {
+            self.aggregate(target, row.kind)?;
+        }
+        Ok(())
+    }
+
+    /// Whether the touch `touch_id`, stored as `touch`, and the create
+    /// `create_id`, stored as `create`, belong together, as the fold checks
+    /// them: an edit binds the create's exact identity and is its author's,
+    /// a tombstone binds it, and a reaction names a create of its channel.
+    fn join(
+        &self,
+        touch_id: RoomOperationId,
+        touch: &ContentRow,
+        create_id: RoomOperationId,
+        create: &ContentRow,
+    ) -> Result<Join, ScopedRoomError> {
+        let touching = self
+            .operation(touch.chain.lane_scope, touch_id)?
+            .ok_or_else(corrupt)?;
+        let original = self
+            .operation(create.chain.lane_scope, create_id)?
+            .ok_or_else(corrupt)?;
+        let valid = match touch.kind {
+            ContentKind::Edit => {
+                validate_channel_message_edit_context(&touching, &original).is_ok()
+                    && touch.chain.lane.account_id == create.chain.lane.account_id
+            }
+            ContentKind::Tombstone => {
+                validate_channel_tombstone_context(&touching, &original).is_ok()
+            }
+            ContentKind::Reaction => {
+                validate_channel_reaction_context(&touching, &original).is_ok()
+            }
+            ContentKind::Opened | ContentKind::Create | ContentKind::Attachment => false,
+        };
+        Ok(if valid { Join::Valid } else { Join::Invalid })
+    }
+
+    /// Whether a touch stored as `touch` and `joined` so takes effect on
+    /// `message` (design section 5.4): it has effect itself, it joined, and a
+    /// tombstone of another author's message is its author's to make.
+    fn touch_effect(&self, touch: &ContentRow, joined: Join, message: &MessageRow) -> bool {
+        joined == Join::Valid
+            && touch.standing == ContentStanding::Effective
+            && (touch.kind != ContentKind::Tombstone
+                || touch.chain.lane.account_id == message.author()
+                || touch.moderates)
+    }
+
+    /// The message row of the create `create_id`, stored as `create`.
+    fn message(
+        &self,
+        create_id: RoomOperationId,
+        create: &ContentRow,
+    ) -> Result<MessageRow, ScopedRoomError> {
+        let raw = self
+            .rows
+            .get(Table::Messages, &messages_key(create_id))?
+            .ok_or_else(corrupt)?;
+        MessageRow::decode(&raw, create)
+    }
+
+    /// Recomputes what the touches of `kind` of `target` add to its
+    /// message row: the tombstones with effect, or the greatest edit with
+    /// effect. Reactions add nothing to it.
+    fn aggregate(
+        &mut self,
+        target: RoomOperationId,
+        kind: ContentKind,
+    ) -> Result<(), ScopedRoomError> {
+        if !matches!(kind, ContentKind::Edit | ContentKind::Tombstone) {
+            return Ok(());
+        }
+        let Some(create) = self
+            .content(target)?
+            .filter(|create| create.kind == ContentKind::Create)
+        else {
+            return Ok(());
+        };
+        let mut message = self.message(target, &create)?;
+        let (start, end) = (
+            touches_key(target, kind.code(), 0, RoomOperationId::from_bytes(ZERO_ID)),
+            touches_key(
+                target,
+                kind.code(),
+                u64::MAX,
+                RoomOperationId::from_bytes(MAX_ID),
+            ),
+        );
+        let mut effective = Vec::new();
+        for (key, value) in self.rows.range(Table::Touches, &start, &end, usize::MAX)? {
+            if TouchRow::decode(&value)?.effect {
+                let (_, created_at_ms, touch_id) = touch_of(&key)?;
+                effective.push((created_at_ms, touch_id));
+            }
+        }
+        let before = message;
+        if kind == ContentKind::Tombstone {
+            message.tombstones = u32::try_from(effective.len()).unwrap_or(u32::MAX);
+        } else {
+            // Touch keys ascend by `(created_at, op)`: the last one wins.
+            message.edit = effective.last().copied();
+        }
+        if message != before {
+            self.rows
+                .put(Table::Messages, &messages_key(target), message.encode());
+        }
+        Ok(())
+    }
+
+    /// Re-judges one stored operation against the current chain states and
+    /// governance (design section 5.2 `recompute_op`), rewriting its rows where its
+    /// standing moved.
+    fn recompute(&mut self, operation_id: RoomOperationId) -> Result<(), ScopedRoomError> {
+        let Some(mut row) = self.content(operation_id)? else {
+            return Ok(());
+        };
+        let Some(state) = self.folded_state(row.chain.lane.channel_id)? else {
+            return Ok(());
+        };
+        let chain_state = self.chain_state(row.chain, &state)?;
+        let standing = self.standing(
+            &state,
+            row.chain,
+            &chain_state,
+            row.seq,
+            operation_id,
+            row.kind,
+            row.epoch,
+        )?;
+        let moderates = row.kind == ContentKind::Tombstone
+            && chain_state.profile.at(row.seq).reach[ContentNeed::ModDelete.index()]
+                == LaneVerdict::Admit;
+        if standing == row.standing && moderates == row.moderates {
+            return Ok(());
+        }
+        let was_listed = row.listed();
+        row.standing = standing;
+        row.moderates = moderates;
+        self.rows
+            .put(Table::Content, &content_key(operation_id), row.encode());
+        match row.kind {
+            ContentKind::Create => {
+                let mut message = self.message(operation_id, &row)?;
+                message.standing = standing;
+                self.rows.put(
+                    Table::Messages,
+                    &messages_key(operation_id),
+                    message.encode(),
+                );
+                let topic = channel_topic(self.room_id, row.chain.lane.channel_id)?;
+                let key = timeline_key(topic, row.created_at_ms, operation_id);
+                match (was_listed, row.listed()) {
+                    (false, true) => self.rows.put(Table::Timeline, &key, timeline_value(&row)),
+                    (true, false) => self.rows.delete(Table::Timeline, &key),
+                    _ => {}
+                }
+            }
+            ContentKind::Edit | ContentKind::Reaction | ContentKind::Tombstone => {
+                self.recompute_touch(operation_id, &row)?;
+            }
+            ContentKind::Opened | ContentKind::Attachment => {}
+        }
+        Ok(())
+    }
+
+    /// Re-judges whether one touch, `row` now, takes effect on its message
+    /// (design section 5.4 `recompute_touch`).
+    fn recompute_touch(
+        &mut self,
+        operation_id: RoomOperationId,
+        row: &ContentRow,
+    ) -> Result<(), ScopedRoomError> {
+        let target = row.target.ok_or_else(corrupt)?;
+        let key = touches_key(target, row.kind.code(), row.created_at_ms, operation_id);
+        let raw = self.rows.get(Table::Touches, &key)?.ok_or_else(corrupt)?;
+        let touch = TouchRow::decode(&raw)?;
+        let Some(create) = self
+            .content(target)?
+            .filter(|create| create.kind == ContentKind::Create)
+        else {
+            return Ok(());
+        };
+        let message = self.message(target, &create)?;
+        let effect = self.touch_effect(row, touch.joined, &message);
+        if effect == touch.effect {
+            return Ok(());
+        }
+        self.rows.put(
+            Table::Touches,
+            &key,
+            TouchRow {
+                joined: touch.joined,
+                effect,
+            }
+            .encode(row),
+        );
+        self.aggregate(target, row.kind)
+    }
+
+    /// Queues one fallout task of `topic` (design section 5.8), numbered after
+    /// the room's last.
+    fn enqueue(&mut self, topic: RoomScopeId, task: &FalloutTask) -> Result<(), ScopedRoomError> {
+        let meta_key = index_meta_key(self.room_id);
+        let seqno = match self.rows.get(Table::IndexMeta, &meta_key)? {
+            Some(raw) => {
+                let mut input = RowReader(&raw);
+                let seqno = input.u64()?;
+                input.finish()?;
+                seqno
+            }
+            None => 0,
+        };
+        self.rows.put(
+            Table::IndexMeta,
+            &meta_key,
+            seqno.saturating_add(1).to_be_bytes().to_vec(),
+        );
+        self.rows.put(
+            Table::Fallout,
+            &fallout_key(self.room_id, topic, seqno),
+            task.encode(),
+        );
+        Ok(())
+    }
+
+    fn enqueue_chain(
+        &mut self,
+        chain: &IndexChain,
+        lo: u64,
+        hi: u64,
+        needs: u8,
+    ) -> Result<(), ScopedRoomError> {
+        let topic = channel_topic(self.room_id, chain.lane.channel_id)?;
+        let task = FalloutTask::Chain {
+            chain: chain.key(),
+            lo,
+            hi,
+            needs,
+            cursor: None,
+        };
+        self.enqueue(topic, &task)
+    }
+
+    /// Records `operations`, the governance this batch stores -- newly
+    /// admitted, or authored here -- and plans what it changes of the
+    /// content index (design section 5.1 and section 5.2): in every channel it may touch
+    /// -- every channel for a Space-scope operation, else its own -- each
+    /// (channel, account) pair with lanes whose fingerprint moved has its
+    /// chains re-judged, and every epoch whose standing moved queues the
+    /// content bound to it. Content-neutral operations plan nothing. Call
+    /// before judging the batch's content, which is judged against them.
+    pub(super) fn plan_governance(
+        &mut self,
+        operations: &[SignedRoomScopedOperation],
+    ) -> Result<(), ScopedRoomError> {
+        if operations.is_empty() {
+            return Ok(());
+        }
+        let planned: Vec<&SignedRoomScopedOperation> = operations
+            .iter()
+            .filter(|operation| !content_neutral(operation))
+            .collect();
+        let mut channels: BTreeSet<RoomChannelId> = BTreeSet::new();
+        if planned
+            .iter()
+            .any(|operation| operation.unsigned.id_body.scope.channel_id.is_none())
+        {
+            channels.extend(projection::known_channel_ids(
+                self.app.store(),
+                self.room_id,
+            )?);
+        }
+        channels.extend(
+            planned
+                .iter()
+                .filter_map(|operation| operation.unsigned.id_body.scope.channel_id),
+        );
+        let mut before = BTreeMap::new();
+        for channel_id in channels {
+            if let Some(earlier) = self.folded_state(channel_id)? {
+                before.insert(channel_id, earlier);
+            }
+        }
+        self.governance.extend_from_slice(operations);
+        self.states.clear();
+        self.snapshot_losses(operations)?;
+        for (channel_id, earlier) in before {
+            self.plan_channel(channel_id, &earlier, operations)?;
+        }
+        Ok(())
+    }
+
+    /// [`Self::plan_governance`] for one channel, whose governance was
+    /// `earlier` before the batch.
+    fn plan_channel(
+        &mut self,
+        channel_id: RoomChannelId,
+        earlier: &ScopedSpaceState,
+        operations: &[SignedRoomScopedOperation],
+    ) -> Result<(), ScopedRoomError> {
+        let Some(state) = self.folded_state(channel_id)? else {
+            return Ok(());
+        };
+        let topic = channel_topic(self.room_id, channel_id)?;
+        let lanes = self.rows.range(
+            Table::Lanes,
+            &lanes_key(
+                topic,
+                AccountId::from_bytes(ZERO_ID),
+                RoomOperationId::from_bytes(ZERO_ID),
+            ),
+            &lanes_key(
+                topic,
+                AccountId::from_bytes(MAX_ID),
+                RoomOperationId::from_bytes(MAX_ID),
+            ),
+            usize::MAX,
+        )?;
+        let mut by_account: BTreeMap<AccountId, Vec<RoomScopeId>> = BTreeMap::new();
+        for (key, value) in lanes {
+            let mut key_input = RowReader(&key);
+            key_input.id()?;
+            let account_id = AccountId::from_bytes(key_input.id()?);
+            key_input.id()?;
+            key_input.finish()?;
+            let mut value_input = RowReader(&value);
+            let lane_scope = RoomScopeId::from_bytes(value_input.id()?);
+            value_input.finish()?;
+            by_account.entry(account_id).or_default().push(lane_scope);
+        }
+        for (account_id, lanes) in by_account {
+            let fingerprint = content_fingerprint(&*state, channel_id, account_id);
+            let key = fingerprints_key(self.room_id, topic, account_id);
+            if self.rows.get(Table::Fingerprints, &key)?.as_deref() == Some(&fingerprint[..]) {
+                continue;
+            }
+            self.rows
+                .put(Table::Fingerprints, &key, fingerprint.to_vec());
+            for lane_scope in lanes {
+                let (start, end) = (
+                    lane_chain_key(lane_scope, DeviceId::from_bytes(ZERO_ID), 0),
+                    lane_chain_key(lane_scope, DeviceId::from_bytes(MAX_ID), u32::MAX),
+                );
+                let chains = self.rows.range(Table::Chains, &start, &end, usize::MAX)?;
+                for (chain_key, value) in chains {
+                    let (chain, old) = ChainState::decode(&chain_key, &value)?;
+                    self.recompute_chain(chain, &old, old.clone(), &state)?;
+                }
+            }
+        }
+        let mut epochs: BTreeSet<ChannelKeyEpochId> = earlier
+            .channel_key_epochs(channel_id)
+            .chain(state.channel_key_epochs(channel_id))
+            .map(|epoch| epoch.epoch_id)
+            .collect();
+        epochs.extend(announced_epochs(operations, channel_id));
+        for epoch in epochs {
+            if earlier.channel_key_epoch_verdict(channel_id, epoch)
+                != state.channel_key_epoch_verdict(channel_id, epoch)
+            {
+                let task = FalloutTask::Epoch {
+                    epoch,
+                    cursor: None,
+                };
+                self.enqueue(topic, &task)?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Snapshots every loss among `operations`, governance this batch stores
+    /// (design section 5.9), before anything is re-judged against them, so
+    /// the chains' store floors read the snapshots: in each channel it may
+    /// touch -- its own for a channel access
+    /// revocation, else every channel this device knows -- for each of its
+    /// subjects, a marker recording whether this device was caught up on
+    /// the channel and, for each chain of the subject's lanes there under
+    /// an incarnation the loss takes (the revoked device's alone for a
+    /// device loss), the greatest position this device stores.
+    fn snapshot_losses(
+        &mut self,
+        operations: &[SignedRoomScopedOperation],
+    ) -> Result<(), ScopedRoomError> {
+        let losses: Vec<(RoomOperationId, Option<RoomChannelId>)> = operations
+            .iter()
+            .filter(|operation| is_loss(operation))
+            .map(|operation| {
+                (
+                    operation.unsigned.operation_id,
+                    operation.unsigned.id_body.scope.channel_id,
+                )
+            })
+            .collect();
+        if losses.is_empty() {
+            return Ok(());
+        }
+        let known = projection::known_channel_ids(self.app.store(), self.room_id)?;
+        for (loss_id, own_channel) in losses {
+            let channels: Vec<RoomChannelId> = match own_channel {
+                Some(channel_id) => vec![channel_id],
+                None => known.clone(),
+            };
+            for channel_id in channels {
+                self.snapshot_loss(loss_id, channel_id)?;
+            }
+        }
+        Ok(())
+    }
+
+    /// [`Self::snapshot_losses`] for one loss in one channel.
+    fn snapshot_loss(
+        &mut self,
+        loss_id: RoomOperationId,
+        channel_id: RoomChannelId,
+    ) -> Result<(), ScopedRoomError> {
+        let Some(state) = self.folded_state(channel_id)? else {
+            return Ok(());
+        };
+        let topic = channel_topic(self.room_id, channel_id)?;
+        let caught_up = self.app.scoped_room_runtime.caught_up(self.room_id, topic);
+        let device = state
+            .device_loss(loss_id)
+            .map(|loss| (loss.device_id, loss.device_generation));
+        for subject in state.loss_subjects(loss_id) {
+            let marker = snapshot_marker_key(self.room_id, loss_id, topic, subject);
+            if self.rows.get(Table::LossSnapshots, &marker)?.is_some() {
+                continue;
+            }
+            self.rows
+                .put(Table::LossSnapshots, &marker, vec![u8::from(caught_up)]);
+            for membership in state.loss_incarnations(loss_id, subject) {
+                let lane_scope = derive_room_scope_id(&authoring::writer_scope(
+                    self.room_id,
+                    channel_id,
+                    subject,
+                    membership,
+                ))?;
+                let (start, end) = (
+                    lane_chain_key(lane_scope, DeviceId::from_bytes(ZERO_ID), 0),
+                    lane_chain_key(lane_scope, DeviceId::from_bytes(MAX_ID), u32::MAX),
+                );
+                let chains = self.rows.range(Table::Chains, &start, &end, usize::MAX)?;
+                for (chain_key, value) in chains {
+                    let (chain, chain_state) = ChainState::decode(&chain_key, &value)?;
+                    let lane = &chain.lane;
+                    let chain_device = (lane.device_id, lane.device_generation);
+                    if device.is_some_and(|device| device != chain_device) {
+                        continue;
+                    }
+                    let Some((seq, tip)) = chain_state.tip else {
+                        continue;
+                    };
+                    let snapshot = SnapshotRow {
+                        membership,
+                        seq,
+                        tip,
+                        caught_up,
+                    };
+                    self.rows.put(
+                        Table::LossSnapshots,
+                        &loss_snapshots_key(
+                            self.room_id,
+                            loss_id,
+                            topic,
+                            subject,
+                            lane_scope,
+                            lane.device_id,
+                            lane.device_generation,
+                        ),
+                        snapshot.encode(),
+                    );
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Records that `operation`'s chain refuses everything from its
+    /// position on until its store floor moves (design section 3.2).
+    pub(super) fn refuse(
+        &mut self,
+        operation: &SignedRoomScopedOperation,
+    ) -> Result<(), ScopedRoomError> {
+        let body = &operation.unsigned.id_body;
+        let lane_scope = derive_room_scope_id(&body.scope)?;
+        let key = refusals_key(
+            lane_scope,
+            body.author_device_id,
+            body.author_device_generation,
+        );
+        let from_seq = match self.rows.get(Table::Refusals, &key)? {
+            Some(raw) => refusal_from(&raw)?.min(body.author_seq),
+            None => body.author_seq,
+        };
+        self.rows
+            .put(Table::Refusals, &key, from_seq.to_be_bytes().to_vec());
+        Ok(())
+    }
+
+    /// Re-judges queued fallout, oldest first per topic, until the queue is
+    /// empty or about `budget` rows are written; returns whether it emptied.
+    /// A call that has written nothing yet always starts a task, so every
+    /// drain transaction makes progress whatever its budget.
+    fn run_fallout(&mut self, budget: usize) -> Result<bool, ScopedRoomError> {
+        let spent_before = self.rows.written;
+        let (start, end) = (
+            fallout_key(self.room_id, RoomScopeId::from_bytes(ZERO_ID), 0),
+            fallout_key(self.room_id, RoomScopeId::from_bytes(MAX_ID), u64::MAX),
+        );
+        for (key, value) in self.rows.range(Table::Fallout, &start, &end, usize::MAX)? {
+            let spent = self.rows.written - spent_before;
+            if spent > 0 && spent.saturating_add(MAX_RECOMPUTE_ROWS) > budget {
+                return Ok(false);
+            }
+            let task = FalloutTask::decode(&value)?;
+            if !self.run_task(&key, task, spent_before, budget)? {
+                return Ok(false);
+            }
+        }
+        Ok(true)
+    }
+
+    /// Runs one fallout task, stored under `key`, until it is done -- then
+    /// it leaves the queue -- or the batch has written about `budget` rows
+    /// since `spent_before` -- then its cursor is kept. Always re-judges at
+    /// least one row.
+    fn run_task(
+        &mut self,
+        key: &[u8],
+        task: FalloutTask,
+        spent_before: usize,
+        budget: usize,
+    ) -> Result<bool, ScopedRoomError> {
+        let (table, start, end, cursor) = match &task {
+            FalloutTask::Chain {
+                chain,
+                lo,
+                hi,
+                cursor,
+                ..
+            } => {
+                let mut key_input = RowReader(chain);
+                let lane_scope = RoomScopeId::from_bytes(key_input.id()?);
+                let device_id = DeviceId::from_bytes(key_input.id()?);
+                let generation = key_input.u32()?;
+                key_input.finish()?;
+                let first = chain_positions_key(
+                    lane_scope,
+                    device_id,
+                    generation,
+                    *lo,
+                    RoomOperationId::from_bytes(ZERO_ID),
+                );
+                let last = chain_positions_key(
+                    lane_scope,
+                    device_id,
+                    generation,
+                    *hi,
+                    RoomOperationId::from_bytes(MAX_ID),
+                );
+                (
+                    Table::ChainPositions,
+                    first.to_vec(),
+                    last.to_vec(),
+                    cursor.clone(),
+                )
+            }
+            FalloutTask::Epoch { epoch, cursor } => (
+                Table::EpochContent,
+                epoch_content_key(*epoch, RoomOperationId::from_bytes(ZERO_ID)).to_vec(),
+                epoch_content_key(*epoch, RoomOperationId::from_bytes(MAX_ID)).to_vec(),
+                cursor.clone(),
+            ),
+        };
+        let mut done = cursor;
+        let mut progressed = false;
+        loop {
+            let from = done.as_deref().map_or_else(|| start.clone(), after);
+            let rows = self.rows.range(table, &from, &end, FALLOUT_READ_ROWS)?;
+            if rows.is_empty() {
+                self.rows.delete(Table::Fallout, key);
+                return Ok(true);
+            }
+            for (row_key, value) in rows {
+                let spent = self.rows.written - spent_before;
+                if progressed && spent.saturating_add(MAX_RECOMPUTE_ROWS) > budget {
+                    self.persist_cursor(key, &task, done);
+                    return Ok(false);
+                }
+                let operation_id = match &task {
+                    FalloutTask::Chain { needs, .. } => {
+                        let (kind, _) = decode_position(&value)?;
+                        let (_, operation_id) = position_of(&row_key)?;
+                        kind.judged_by(*needs).then_some(operation_id)
+                    }
+                    FalloutTask::Epoch { .. } => Some(RoomOperationId::from_bytes(
+                        row_key
+                            .get(32..64)
+                            .and_then(|bytes| bytes.try_into().ok())
+                            .ok_or_else(corrupt)?,
+                    )),
+                };
+                if let Some(operation_id) = operation_id {
+                    self.recompute(operation_id)?;
+                }
+                progressed = true;
+                done = Some(row_key);
+            }
+        }
+    }
+
+    /// Keeps `task`, stored under `key`, with `cursor`, the last row it
+    /// re-judged (`None` for none yet).
+    fn persist_cursor(&mut self, key: &[u8], task: &FalloutTask, cursor: Option<Vec<u8>>) {
+        let kept = match task {
+            FalloutTask::Chain {
+                chain,
+                lo,
+                hi,
+                needs,
+                ..
+            } => FalloutTask::Chain {
+                chain: *chain,
+                lo: *lo,
+                hi: *hi,
+                needs: *needs,
+                cursor,
+            },
+            FalloutTask::Epoch { epoch, .. } => FalloutTask::Epoch {
+                epoch: *epoch,
+                cursor,
+            },
+        };
+        self.rows.put(Table::Fallout, key, kept.encode());
+    }
+
+    /// Everything this batch writes, with the first [`FIRST_CHUNK_ROWS`]
+    /// rows of fallout applied: what its
+    /// admission's or authored commit's transaction writes beside the
+    /// operations.
+    pub(super) fn finish(mut self) -> Result<RoomScopedIndexDelta, ScopedRoomError> {
+        let budget = first_chunk_rows(self.app);
+        self.run_fallout(budget)?;
+        Ok(self.rows.into_delta())
+    }
+
+    /// Why an operation this device authors, judged as `row`, would not be
+    /// shown, as the refusal authoring reports (see [`require_content`]).
+    fn require_shown(
+        &mut self,
+        operation: &SignedRoomScopedOperation,
+        row: &ContentRow,
+    ) -> Result<(), ScopedRoomError> {
+        match row.standing {
+            ContentStanding::NoEffect(reason) => return Err(ScopedRoomError::Rejected(reason)),
+            ContentStanding::EpochUnknown => return Err(ScopedRoomError::Pending { missing: 0 }),
+            ContentStanding::Effective => {}
+        }
+        let state = self.state(row.chain.lane.channel_id)?;
+        let chain_state = self.chain_state(row.chain, &state)?;
+        let segment = chain_state.profile.at(row.seq);
+        if segment.held[row.kind.need().index()].is_some() {
+            return Err(ScopedRoomError::Pending { missing: 0 });
+        }
+        if !row.kind.touches() {
+            return Ok(());
+        }
+        let target = row.target.ok_or_else(corrupt)?;
+        let Some(create) = self
+            .content(target)?
+            .filter(|create| create.kind == ContentKind::Create)
+        else {
+            return Err(ScopedRoomError::Pending { missing: 1 });
+        };
+        let original = self
+            .operation(create.chain.lane_scope, target)?
+            .ok_or_else(corrupt)?;
+        let rejected = |reason: ScopedRejectReason| -> Result<(), ScopedRoomError> {
+            Err(ScopedRoomError::Rejected(reason))
+        };
+        match row.kind {
+            ContentKind::Edit => {
+                if validate_channel_message_edit_context(operation, &original).is_err() {
+                    return rejected(ScopedRejectReason::InvalidMessageEditContext);
+                }
+                if create.chain.lane.account_id != row.chain.lane.account_id {
+                    return rejected(ScopedRejectReason::MessageEditAuthorMismatch);
+                }
+            }
+            ContentKind::Tombstone => {
+                if validate_channel_tombstone_context(operation, &original).is_err() {
+                    return rejected(ScopedRejectReason::InvalidMessageTombstoneContext);
+                }
+                if create.chain.lane.account_id != row.chain.lane.account_id {
+                    let moderation = ContentNeed::ModDelete.index();
+                    match segment.reach[moderation] {
+                        LaneVerdict::Admit if segment.held[moderation].is_none() => {}
+                        LaneVerdict::Admit => return Err(ScopedRoomError::Pending { missing: 0 }),
+                        LaneVerdict::NoEffect(reason) => return rejected(reason),
+                        LaneVerdict::NoSource => {
+                            return rejected(ScopedRejectReason::MessageDeletePermissionDenied);
+                        }
+                    }
+                }
+            }
+            ContentKind::Reaction => {
+                if validate_channel_reaction_context(operation, &original).is_err() {
+                    return rejected(ScopedRejectReason::InvalidReactionTarget);
+                }
+            }
+            ContentKind::Opened | ContentKind::Create | ContentKind::Attachment => {}
+        }
+        Ok(())
+    }
+}
+
+/// The value of a timeline row: the create's chain, position and author.
+fn timeline_value(row: &ContentRow) -> Vec<u8> {
+    let mut out = RowWriter::default();
+    out.bytes(row.chain.lane_scope.as_bytes());
+    out.bytes(row.chain.lane.device_id.as_bytes());
+    out.u32(row.chain.lane.device_generation);
+    out.u64(row.seq);
+    out.bytes(row.chain.lane.account_id.as_bytes());
+    out.finish()
+}
+
+/// A chain position's value: its operation's kind and predecessor.
+fn encode_position(kind: ContentKind, previous: Option<RoomOperationId>) -> Vec<u8> {
+    let mut out = RowWriter::default();
+    out.u8(kind.code());
+    out.optional_id(previous.as_ref().map(RoomOperationId::as_bytes));
+    out.finish()
+}
+
+fn decode_position(
+    bytes: &[u8],
+) -> Result<(ContentKind, Option<RoomOperationId>), ScopedRoomError> {
+    let mut input = RowReader(bytes);
+    let kind = ContentKind::of_code(input.u8()?)?;
+    let previous = input.optional_id()?.map(RoomOperationId::from_bytes);
+    input.finish()?;
+    Ok((kind, previous))
+}
+
+/// The position and operation a chain position key names.
+fn position_of(key: &[u8]) -> Result<(u64, RoomOperationId), ScopedRoomError> {
+    let mut input = RowReader(key);
+    input.take(LANE_CHAIN_KEY_BYTES)?;
+    let seq = input.u64()?;
+    let operation_id = RoomOperationId::from_bytes(input.id()?);
+    input.finish()?;
+    Ok((seq, operation_id))
+}
+
+/// The kind, creation time and operation a touch key names.
+fn touch_of(key: &[u8]) -> Result<(u8, u64, RoomOperationId), ScopedRoomError> {
+    let mut input = RowReader(key);
+    input.id()?;
+    let kind = input.u8()?;
+    let created_at_ms = input.u64()?;
+    let operation_id = RoomOperationId::from_bytes(input.id()?);
+    input.finish()?;
+    Ok((kind, created_at_ms, operation_id))
+}
+
+fn refusal_from(bytes: &[u8]) -> Result<u64, ScopedRoomError> {
+    let mut input = RowReader(bytes);
+    let from_seq = input.u64()?;
+    input.finish()?;
+    Ok(from_seq)
+}
+
+/// One chain of this device's snapshot of a loss (design section 5.9): the
+/// subject's incarnation it lies under, its greatest stored position then,
+/// and whether this device was caught up on the channel.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct SnapshotRow {
+    membership: RoomOperationId,
+    seq: u64,
+    tip: RoomOperationId,
+    caught_up: bool,
+}
+
+impl SnapshotRow {
+    fn encode(&self) -> Vec<u8> {
+        let mut out = RowWriter::default();
+        out.bytes(self.membership.as_bytes());
+        out.u64(self.seq);
+        out.bytes(self.tip.as_bytes());
+        out.flag(self.caught_up);
+        out.finish()
+    }
+
+    fn decode(bytes: &[u8]) -> Result<Self, ScopedRoomError> {
+        let mut input = RowReader(bytes);
+        let row = Self {
+            membership: RoomOperationId::from_bytes(input.id()?),
+            seq: input.u64()?,
+            tip: RoomOperationId::from_bytes(input.id()?),
+            caught_up: input.flag()?,
+        };
+        input.finish()?;
+        Ok(row)
+    }
+}
+
+/// The key of a loss snapshot's marker for one subject in one channel: the
+/// all-zero chain, which no lane's is.
+fn snapshot_marker_key(
+    room_id: RoomId,
+    loss_id: RoomOperationId,
+    topic: RoomScopeId,
+    subject: AccountId,
+) -> [u8; 196] {
+    loss_snapshots_key(
+        room_id,
+        loss_id,
+        topic,
+        subject,
+        RoomScopeId::from_bytes(ZERO_ID),
+        DeviceId::from_bytes(ZERO_ID),
+        0,
+    )
+}
+
+/// Applies the room's queued fallout (design section 5.8) in transactions of at
+/// most [`DRAIN_CHUNK_ROWS`] rows each until the queue is empty. Run under
+/// the room lock after every admission and authored commit, and before
+/// them, which finishes a queue a crash left behind.
+pub(super) fn drain(app: &HubApp, room_id: RoomId) -> Result<(), ScopedRoomError> {
+    #[cfg(test)]
+    let mut transactions = 0_usize;
+    loop {
+        #[cfg(test)]
+        {
+            if app
+                .scoped_room_runtime
+                .index_knobs()
+                .drain_transactions()
+                .is_some_and(|limit| transactions >= limit)
+            {
+                return Ok(());
+            }
+            transactions += 1;
+        }
+        let mut batch = IndexBatch::new(app, room_id);
+        let emptied = batch.run_fallout(drain_chunk_rows(app))?;
+        let delta = batch.rows.into_delta();
+        #[cfg(test)]
+        app.scoped_room_runtime
+            .index_knobs()
+            .note_drain(delta.len());
+        if !delta.is_empty() {
+            app.store().commit_room_scoped_index(&delta)?;
+        }
+        if emptied {
+            return Ok(());
+        }
+    }
+}
+
+/// Whether `operation`, a writer-lane operation, lies at or above its
+/// chain's refusal marker (design section 3.2): refused at once, before its
+/// signature is checked.
+pub(super) fn refused(
+    store: &Store,
+    operation: &SignedRoomScopedOperation,
+) -> Result<bool, ScopedRoomError> {
+    let body = &operation.unsigned.id_body;
+    if body.scope.kind != RoomScopeKind::WRITER_LANE {
+        return Ok(false);
+    }
+    let lane_scope = derive_room_scope_id(&body.scope)?;
+    let key = refusals_key(
+        lane_scope,
+        body.author_device_id,
+        body.author_device_generation,
+    );
+    Ok(match store.room_scoped_index_get(Table::Refusals, &key)? {
+        Some(raw) => body.author_seq >= refusal_from(&raw)?,
+        None => false,
+    })
+}
+
+/// Refuses, before it is committed, a writer-lane operation this device
+/// authors that its index would not show (design section 3.2): one refused for
+/// good or above its store bound, one waiting, one without effect or held,
+/// and an edit, reaction or tombstone that would not take effect on the
+/// message it names -- each with the reason the fold would give.
+pub(super) fn require_content(
+    app: &HubApp,
+    room_id: RoomId,
+    operation: &SignedRoomScopedOperation,
+) -> Result<(), ScopedRoomError> {
+    let mut batch = IndexBatch::new(app, room_id);
+    let row = match batch.judge(operation)? {
+        ContentJudgment::Store(row) => row,
+        ContentJudgment::Pending(missing) => {
+            return Err(ScopedRoomError::Pending {
+                missing: missing.len(),
+            });
+        }
+        ContentJudgment::Reject(reason) => return Err(ScopedRoomError::Rejected(reason)),
+        // A chain refused above its store floor was cut there.
+        ContentJudgment::Refused { .. } => {
+            return Err(ScopedRoomError::Rejected(
+                ScopedRejectReason::AfterDenialCutoff,
+            ));
+        }
+    };
+    batch.require_shown(operation, &row)
+}
+
+/// Whether `lane`'s chain holds an `OPENED` (design section 3.6): one point read.
+pub(super) fn lane_open(
+    store: &Store,
+    room_id: RoomId,
+    lane: LaneChainId,
+) -> Result<bool, ScopedRoomError> {
+    let chain = IndexChain::of(room_id, lane)?;
+    Ok(
+        match store.room_scoped_index_get(Table::Chains, &chain.key())? {
+            Some(raw) => ChainState::decode(&chain.key(), &raw)?.1.opened,
+            None => false,
+        },
+    )
+}
+
+/// One message as the index shows it to its channel's authors (see
+/// [`ScopedRoomUseCases::indexed_message`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct IndexedMessage {
+    /// The identity its create binds.
+    pub(super) identity: RoomScopedMessageIdBody,
+    pub(super) author_account_id: AccountId,
+    /// Whether a tombstone with effect names it.
+    pub(super) deleted: bool,
+}
+
+impl ScopedRoomUseCases {
+    /// The message `create_operation_id` creates in `channel_id`, when this
+    /// device stores that create with effect and shows it (ADR 0055 plan
+    /// slice S46d, design section 3.6): what an edit or a tombstone binds, read
+    /// from its content and message rows. `None` for any other operation,
+    /// and for a create this device does not store, gave no effect or holds.
+    pub(super) fn indexed_message(
+        &self,
+        room_id: RoomId,
+        channel_id: RoomChannelId,
+        create_operation_id: RoomOperationId,
+    ) -> Result<Option<IndexedMessage>, ScopedRoomError> {
+        let mut batch = IndexBatch::new(&self.app, room_id);
+        let Some(create) = batch.content(create_operation_id)? else {
+            return Ok(None);
+        };
+        if create.kind != ContentKind::Create
+            || create.chain.lane.channel_id != channel_id
+            || create.standing != ContentStanding::Effective
+        {
+            return Ok(None);
+        }
+        let state = batch.state(channel_id)?;
+        let chain_state = batch.chain_state(create.chain, &state)?;
+        if chain_state.profile.at(create.seq).held[ContentKind::Create.need().index()].is_some() {
+            return Ok(None);
+        }
+        let operation = batch
+            .operation(create.chain.lane_scope, create_operation_id)?
+            .ok_or_else(corrupt)?;
+        let publication = decode_scoped_channel_publication(&operation)?;
+        let Some(identity) = publication.commitment.identity.message else {
+            return Ok(None);
+        };
+        let message = batch.message(create_operation_id, &create)?;
+        Ok(Some(IndexedMessage {
+            identity,
+            author_account_id: create.chain.lane.account_id,
+            deleted: message.tombstones > 0,
+        }))
+    }
+}
+
+/// The chains of `subject_account_id`'s lanes in `channel_id` a statement
+/// of the loss `loss_id` states (design section 5.9, `super::denial`'s cutoffs):
+/// this device's snapshot of them, taken when it first stored the loss,
+/// else -- in the loss's own batch, before it is stored -- each chain's
+/// greatest stored position now, of the lanes of `incarnations`, the
+/// revoked device's alone when `device` names it. As `(incarnation, device,
+/// generation, sequence, tip)`.
+pub(super) fn loss_lane_tips(
+    store: &Store,
+    room_id: RoomId,
+    loss_id: RoomOperationId,
+    channel_id: RoomChannelId,
+    subject_account_id: AccountId,
+    incarnations: &BTreeSet<RoomOperationId>,
+    device: Option<(DeviceId, u32)>,
+) -> Result<Vec<(RoomOperationId, DeviceId, u32, u64, RoomOperationId)>, ScopedRoomError> {
+    let topic = channel_topic(room_id, channel_id)?;
+    let marker = snapshot_marker_key(room_id, loss_id, topic, subject_account_id);
+    let matches = |device_id: DeviceId, generation: u32| {
+        device.is_none_or(|device| device == (device_id, generation))
+    };
+    let mut tips = Vec::new();
+    if store
+        .room_scoped_index_get(Table::LossSnapshots, &marker)?
+        .is_some()
+    {
+        let end = loss_snapshots_key(
+            room_id,
+            loss_id,
+            topic,
+            subject_account_id,
+            RoomScopeId::from_bytes(MAX_ID),
+            DeviceId::from_bytes(MAX_ID),
+            u32::MAX,
+        );
+        for (key, value) in store.room_scoped_index_range(
+            Table::LossSnapshots,
+            &after(&marker),
+            &end,
+            usize::MAX,
+        )? {
+            let chain = key.get(128..).ok_or_else(corrupt)?;
+            let mut key_input = RowReader(chain);
+            key_input.id()?;
+            let device_id = DeviceId::from_bytes(key_input.id()?);
+            let generation = key_input.u32()?;
+            key_input.finish()?;
+            if !matches(device_id, generation) {
+                continue;
+            }
+            let snapshot = SnapshotRow::decode(&value)?;
+            tips.push((
+                snapshot.membership,
+                device_id,
+                generation,
+                snapshot.seq,
+                snapshot.tip,
+            ));
+        }
+        return Ok(tips);
+    }
+    for membership in incarnations {
+        let lane_scope = derive_room_scope_id(&authoring::writer_scope(
+            room_id,
+            channel_id,
+            subject_account_id,
+            *membership,
+        ))?;
+        let (start, end) = (
+            lane_chain_key(lane_scope, DeviceId::from_bytes(ZERO_ID), 0),
+            lane_chain_key(lane_scope, DeviceId::from_bytes(MAX_ID), u32::MAX),
+        );
+        let chains = store.room_scoped_index_range(Table::Chains, &start, &end, usize::MAX)?;
+        for (key, value) in chains {
+            let (chain, chain_state) = ChainState::decode(&key, &value)?;
+            let (device_id, generation) = (chain.lane.device_id, chain.lane.device_generation);
+            if let Some((seq, tip)) = chain_state.tip
+                && matches(device_id, generation)
+            {
+                tips.push((*membership, device_id, generation, seq, tip));
+            }
+        }
+    }
+    Ok(tips)
+}
+
+/// Whether this device's snapshot of the loss `loss_id` for
+/// `subject_account_id` in `channel_id` was taken caught up (design section 5.9,
+/// T19): the only snapshot a sweep states a loss from. `false` without one.
+pub(super) fn snapshot_caught_up(
+    store: &Store,
+    room_id: RoomId,
+    loss_id: RoomOperationId,
+    channel_id: RoomChannelId,
+    subject_account_id: AccountId,
+) -> Result<bool, ScopedRoomError> {
+    let topic = channel_topic(room_id, channel_id)?;
+    let marker = snapshot_marker_key(room_id, loss_id, topic, subject_account_id);
+    Ok(store
+        .room_scoped_index_get(Table::LossSnapshots, &marker)?
+        .is_some_and(|raw| raw == [1]))
+}
+
+/// Test-only knobs of the index writer: lowered fallout budgets, so a few
+/// operations reach them, and a drain that stops after a number of
+/// transactions, as a crash would. Each is unset while zero.
+#[cfg(test)]
+#[derive(Default)]
+pub(super) struct IndexTestKnobs {
+    first_chunk_rows: std::sync::atomic::AtomicUsize,
+    drain_chunk_rows: std::sync::atomic::AtomicUsize,
+    /// One more than the drain transactions a drain runs.
+    drain_transactions: std::sync::atomic::AtomicUsize,
+    store_bound: std::sync::atomic::AtomicUsize,
+    /// The most rows one drain transaction wrote, and how many drain
+    /// transactions wrote any, since the last [`Self::take_drains`].
+    drain_rows: std::sync::atomic::AtomicUsize,
+    drains: std::sync::atomic::AtomicUsize,
+}
+
+#[cfg(test)]
+impl IndexTestKnobs {
+    fn read(value: &std::sync::atomic::AtomicUsize) -> Option<usize> {
+        match value.load(std::sync::atomic::Ordering::Relaxed) {
+            0 => None,
+            value => Some(value),
+        }
+    }
+
+    fn first_chunk_rows(&self) -> Option<usize> {
+        Self::read(&self.first_chunk_rows)
+    }
+
+    fn drain_chunk_rows(&self) -> Option<usize> {
+        Self::read(&self.drain_chunk_rows)
+    }
+
+    fn drain_transactions(&self) -> Option<usize> {
+        Self::read(&self.drain_transactions).map(|limit| limit - 1)
+    }
+
+    fn store_bound(&self) -> Option<u64> {
+        Self::read(&self.store_bound).map(|bound| bound as u64)
+    }
+
+    fn note_drain(&self, rows: usize) {
+        use std::sync::atomic::Ordering::Relaxed;
+        if rows > 0 {
+            self.drain_rows.fetch_max(rows, Relaxed);
+            self.drains.fetch_add(1, Relaxed);
+        }
+    }
+
+    /// The most rows one drain transaction wrote and how many drain
+    /// transactions wrote any, starting the count afresh.
+    pub(super) fn take_drains(&self) -> (usize, usize) {
+        use std::sync::atomic::Ordering::Relaxed;
+        (
+            self.drain_rows.swap(0, Relaxed),
+            self.drains.swap(0, Relaxed),
+        )
+    }
+
+    /// Lowers the store bound a lane chain keeps above its store floor.
+    pub(super) fn lower_store_bound(&self, bound: usize) {
+        self.store_bound
+            .store(bound, std::sync::atomic::Ordering::Relaxed);
+    }
+
+    /// Lowers the rows an admission's transaction and a drain transaction
+    /// write of fallout.
+    pub(super) fn lower_budgets(&self, first_chunk_rows: usize, drain_chunk_rows: usize) {
+        use std::sync::atomic::Ordering::Relaxed;
+        self.first_chunk_rows.store(first_chunk_rows, Relaxed);
+        self.drain_chunk_rows.store(drain_chunk_rows, Relaxed);
+    }
+
+    /// Stops every drain after `transactions` transactions, or never for
+    /// `None`.
+    pub(super) fn stop_drains_after(&self, transactions: Option<usize>) {
+        let value = transactions.map_or(0, |transactions| transactions + 1);
+        self.drain_transactions
+            .store(value, std::sync::atomic::Ordering::Relaxed);
+    }
+}
+
+/// The tables a rebuild from the stored operations fills: every shared
+/// content table, not the fallout queue, the index meta or this device's
+/// own snapshots and refusals.
+#[cfg(test)]
+pub(super) const REBUILT_TABLES: [RoomScopedIndexTable; 12] = [
+    Table::ChainPositions,
+    Table::Content,
+    Table::Chains,
+    Table::HeldChains,
+    Table::Lanes,
+    Table::Timeline,
+    Table::Messages,
+    Table::Touches,
+    Table::ChainTouches,
+    Table::MessageIds,
+    Table::EpochContent,
+    Table::Fingerprints,
+];
+
+/// Every row `store` holds of [`REBUILT_TABLES`].
+#[cfg(test)]
+pub(super) fn index_rows(
+    store: &Store,
+) -> Result<BTreeMap<(RoomScopedIndexTable, Vec<u8>), Vec<u8>>, ScopedRoomError> {
+    let mut rows = BTreeMap::new();
+    for table in REBUILT_TABLES {
+        for (key, value) in
+            store.room_scoped_index_range(table, &[], &[u8::MAX; 256], usize::MAX)?
+        {
+            rows.insert((table, key), value);
+        }
+    }
+    Ok(rows)
+}
+
+/// The rows of [`REBUILT_TABLES`] a rebuild of `room_id`'s content index
+/// from its stored writer-lane operations and governance alone gives
+/// (design section 8.1, I7): every operation judged afresh, in an order
+/// that stores each after what it rests on, then every fallout that
+/// storing them queued applied.
+#[cfg(test)]
+pub(super) fn rebuild(
+    app: &HubApp,
+    room_id: RoomId,
+) -> Result<BTreeMap<(RoomScopedIndexTable, Vec<u8>), Vec<u8>>, ScopedRoomError> {
+    let store = app.store();
+    let mut batch = IndexBatch {
+        rows: Rows::rebuilding(store),
+        judging: Judging::Rebuild,
+        ..IndexBatch::new(app, room_id)
+    };
+    let mut waiting = Vec::new();
+    for scope in store.room_scoped_known_scopes(room_id)? {
+        if scope.kind == RoomScopeKind::WRITER_LANE {
+            waiting.extend(authoring::fetch_scope_operations(store, scope)?);
+        }
+    }
+    waiting.sort_by_key(|operation| {
+        (
+            operation.unsigned.id_body.author_seq,
+            operation.unsigned.operation_id,
+        )
+    });
+    loop {
+        let before = waiting.len();
+        let mut next = Vec::new();
+        for operation in waiting {
+            match batch.judge(&operation)? {
+                ContentJudgment::Store(row) => batch.store(&operation, row)?,
+                _ => next.push(operation),
+            }
+        }
+        if next.is_empty() || next.len() == before {
+            break;
+        }
+        waiting = next;
+    }
+    batch.run_fallout(usize::MAX)?;
+    Ok(batch
+        .rows
+        .writes
+        .into_iter()
+        .filter(|((table, _), _)| REBUILT_TABLES.contains(table))
+        .filter_map(|(row, value)| Some((row, value?)))
+        .collect())
+}
+
+/// `operation_id`'s standing as its stored content row holds it, `None`
+/// when none is stored.
+#[cfg(test)]
+pub(super) fn stored_standing(
+    store: &Store,
+    operation_id: RoomOperationId,
+) -> Result<Option<ContentStanding>, ScopedRoomError> {
+    store
+        .room_scoped_index_get(Table::Content, &content_key(operation_id))?
+        .map(|raw| ContentRow::decode(&raw).map(|row| row.standing))
+        .transpose()
+}
+
+/// The standing a content row's value holds.
+#[cfg(test)]
+pub(super) fn content_standing(value: &[u8]) -> Result<ContentStanding, ScopedRoomError> {
+    Ok(ContentRow::decode(value)?.standing)
+}
+
+/// `operation_id`'s standing re-judged now against its chain's current
+/// state and governance -- what a reader overlays on a row a pending
+/// fallout range still covers (design section 5.8) -- `None` when none is
+/// stored.
+#[cfg(test)]
+pub(super) fn current_standing(
+    app: &HubApp,
+    room_id: RoomId,
+    operation_id: RoomOperationId,
+) -> Result<Option<ContentStanding>, ScopedRoomError> {
+    let mut batch = IndexBatch::new(app, room_id);
+    let Some(row) = batch.content(operation_id)? else {
+        return Ok(None);
+    };
+    let state = batch.state(row.chain.lane.channel_id)?;
+    let chain_state = batch.chain_state(row.chain, &state)?;
+    let standing = batch.standing(
+        &state,
+        row.chain,
+        &chain_state,
+        row.seq,
+        operation_id,
+        row.kind,
+        row.epoch,
+    )?;
+    Ok(Some(standing))
+}
+
+/// Whether `room_id`'s fallout queue is empty.
+#[cfg(test)]
+pub(super) fn fallout_empty(store: &Store, room_id: RoomId) -> Result<bool, ScopedRoomError> {
+    let (start, end) = (
+        fallout_key(room_id, RoomScopeId::from_bytes(ZERO_ID), 0),
+        fallout_key(room_id, RoomScopeId::from_bytes(MAX_ID), u64::MAX),
+    );
+    Ok(store
+        .room_scoped_index_range(Table::Fallout, &start, &end, 1)?
+        .is_empty())
+}

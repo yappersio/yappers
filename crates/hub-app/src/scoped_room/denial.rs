@@ -91,6 +91,14 @@
 //! the subject did there that this device had not seen loses what the loss
 //! took, and a message stays shown iff it is at or below its lane's cutoff.
 //!
+//! A lane's chains are stated from this device's snapshot of the loss (ADR
+//! 0055 plan slice S46d, design section 5.9, `index::loss_lane_tips`): the
+//! greatest position of each it stored when it first stored the loss, one
+//! read per chain, never a read of the lane. Content stored since, which may
+//! be held on the very statement being written, never raises a cutoff. In
+//! the loss's own batch, before the loss is stored, the snapshot is the
+//! chains as they stand.
+//!
 //! # Device losses
 //!
 //! A device the account revoked keeps signing under an older manifest, which
@@ -164,8 +172,8 @@ use hub_room::{AcceptedRoomAccountAuthority, ScopedRejectReason, ScopedSpaceStat
 use hub_store::Store;
 
 use super::{
-    ScopedRoomError, ScopedRoomUseCases, authoring, epoch_rotation::AccountDevices, projection,
-    require_admit,
+    ScopedRoomError, ScopedRoomUseCases, authoring, epoch_rotation::AccountDevices, index,
+    projection, require_admit,
 };
 use crate::StateInvalidationScope;
 
@@ -357,7 +365,6 @@ impl ScopedRoomUseCases {
             &mut space_heads,
             &authoring::fetch_scope_operations(store, space)?,
             subject_account_id,
-            None,
         );
         let action = RoomScopedDenialAction {
             version: WireVersion::new(),
@@ -508,7 +515,7 @@ impl ScopedRoomUseCases {
                 continue;
             }
             let mut heads = ChainHeads::new();
-            record_chain_heads(&mut heads, &space_operations, account_id, None);
+            record_chain_heads(&mut heads, &space_operations, account_id);
             heads.retain(|chain, _| *chain == (None, device_id, generation));
             let action = RoomDeviceRevokedAction {
                 version: WireVersion::new(),
@@ -1116,9 +1123,10 @@ fn require_unprivileged(
 /// operations of `batch` there, since a subject recording its own loss
 /// follows its earlier records, then the subject's writer lane there of
 /// every membership incarnation the loss takes from, as `state`, the Space
-/// and channel fold with the batch, reads them (ADR 0055 plan slice S34b).
-/// A device loss's record (plan slice S37g) states the revoked device's
-/// chains alone.
+/// and channel fold with the batch, reads them (ADR 0055 plan slice S34b),
+/// from this device's snapshot of the loss (plan slice S46d,
+/// `index::loss_lane_tips`). A device loss's record (plan slice S37g) states
+/// the revoked device's chains alone.
 fn loss_cutoffs(
     store: &Store,
     state: &ScopedSpaceState,
@@ -1138,40 +1146,43 @@ fn loss_cutoffs(
         &mut heads,
         channel_operations.iter().chain(batched),
         subject_account_id,
-        None,
     );
     // Only the lanes this loss takes from: an earlier incarnation's lane
     // stays under the cutoff of the denial that ended it.
-    for membership in state.loss_incarnations(revocation_id, subject_account_id) {
-        let lane = authoring::writer_scope(room_id, channel_id, subject_account_id, membership);
-        record_chain_heads(
-            &mut heads,
-            &authoring::fetch_scope_operations(store, lane)?,
-            subject_account_id,
-            Some(membership),
-        );
+    let incarnations = state.loss_incarnations(revocation_id, subject_account_id);
+    let device = state
+        .device_loss(revocation_id)
+        .map(|loss| (loss.device_id, loss.device_generation));
+    let lane_tips = index::loss_lane_tips(
+        store,
+        room_id,
+        revocation_id,
+        channel_id,
+        subject_account_id,
+        &incarnations,
+        device,
+    )?;
+    for (membership, device_id, generation, author_seq, tip) in lane_tips {
+        heads.insert((Some(membership), device_id, generation), (author_seq, tip));
     }
-    if let Some(loss) = state.device_loss(revocation_id) {
-        heads.retain(|(_, device_id, generation), _| {
-            (*device_id, *generation) == (loss.device_id, loss.device_generation)
-        });
+    if let Some(device) = device {
+        heads.retain(|(_, device_id, generation), _| (*device_id, *generation) == device);
     }
     chain_cutoffs(heads)
 }
 
 /// Records in `heads` the highest `author_seq` of every chain
-/// `subject_account_id` authored among `operations` -- one scope's admitted
-/// operations, and any of the same batch in it -- and the operation there,
-/// filed under `writer_membership_operation_id`: `None` for the enclosing
-/// scope's own chains, a lane's membership incarnation for a writer lane. Of
-/// two operations at one position, which only a forked chain holds, the one
-/// with the greater operation id is the tip, so every author states the same
-/// one.
+/// `subject_account_id` authored among `operations` -- one governance
+/// scope's admitted operations, and any of the same batch in it -- and the
+/// operation there, filed as the enclosing scope's own chains (`None`); a
+/// writer lane's chains come from the loss snapshot instead
+/// ([`index::loss_lane_tips`]). Of two operations at one position, which
+/// only a forked chain holds, the one with the greater operation id is the
+/// tip, so every author states the same one.
 fn record_chain_heads<'a>(
     heads: &mut ChainHeads,
     operations: impl IntoIterator<Item = &'a SignedRoomScopedOperation>,
     subject_account_id: AccountId,
-    writer_membership_operation_id: Option<RoomOperationId>,
 ) {
     for operation in operations {
         let body = &operation.unsigned.id_body;
@@ -1180,11 +1191,7 @@ fn record_chain_heads<'a>(
         }
         let tip = (body.author_seq, operation.unsigned.operation_id);
         heads
-            .entry((
-                writer_membership_operation_id,
-                body.author_device_id,
-                body.author_device_generation,
-            ))
+            .entry((None, body.author_device_id, body.author_device_generation))
             .and_modify(|head| *head = (*head).max(tip))
             .or_insert(tip);
     }

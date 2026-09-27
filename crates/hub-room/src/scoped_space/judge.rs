@@ -200,11 +200,10 @@ impl LanePosition {
 }
 
 /// What a content operation needs of its author at its lane position (ADR
-/// 0055 plan slice S46b).
+/// 0055 plan slices S46b and S46d).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum ContentNeed {
-    /// Lane standing alone: a lane `OPENED`, and a tombstone of the author's
-    /// own message.
+    /// Lane standing alone: a lane `OPENED`.
     Lane,
     /// Read access.
     Read,
@@ -214,18 +213,27 @@ pub enum ContentNeed {
     /// an attachment.
     WriteSend,
     /// `delete_others_messages`: a tombstone of another member's message,
-    /// beside [`ContentNeed::Lane`].
+    /// beside [`ContentNeed::Tombstone`].
     ModDelete,
+    /// Lane standing in a channel that carries messages: a tombstone, which
+    /// deletes its author's own message with it alone and another member's
+    /// with [`ContentNeed::ModDelete`] too. A voice channel refuses it, as
+    /// the fold's moderation does (plan milestone M12).
+    Tombstone,
 }
 
 impl ContentNeed {
+    /// How many needs there are: the length of a verdict array.
+    pub const COUNT: usize = 6;
+
     /// Every need, in the order a verdict array holds them.
-    pub const ALL: [Self; 5] = [
+    pub const ALL: [Self; Self::COUNT] = [
         Self::Lane,
         Self::Read,
         Self::ReadReact,
         Self::WriteSend,
         Self::ModDelete,
+        Self::Tombstone,
     ];
 
     /// Where a verdict array holds this need.
@@ -235,16 +243,15 @@ impl ContentNeed {
     }
 
     /// What a content operation needs by its kind: `Lane` for a lane
-    /// `OPENED` and a tombstone (which needs `ModDelete` as well when it
-    /// deletes another member's message), `ReadReact` for a reaction and
-    /// `WriteSend` for any other publication; `None` for an operation that
-    /// is no content or a publication that does not decode.
+    /// `OPENED`, `Tombstone` for a tombstone (which needs `ModDelete` as
+    /// well when it deletes another member's message), `ReadReact` for a
+    /// reaction and `WriteSend` for any other publication; `None` for an
+    /// operation that is no content or a publication that does not decode.
     #[must_use]
     pub fn of(operation: &SignedRoomScopedOperation) -> Option<Self> {
         match operation.unsigned.id_body.operation_kind {
-            RoomOperationKind::WRITER_LANE_CONTROL | RoomOperationKind::MODERATION => {
-                Some(Self::Lane)
-            }
+            RoomOperationKind::WRITER_LANE_CONTROL => Some(Self::Lane),
+            RoomOperationKind::MODERATION => Some(Self::Tombstone),
             RoomOperationKind::MESSAGE => {
                 let publication = decode_scoped_channel_publication(operation).ok()?;
                 Some(if publication.kind == ChannelPublicationKind::REACTION {
@@ -265,7 +272,7 @@ impl ContentNeed {
                 .verdict(AccessLevel::Read, ScopedRejectReason::ChannelAccessDenied)
         };
         match self {
-            Self::Lane => ScopedAuthorization::Admit,
+            Self::Lane | Self::Tombstone => ScopedAuthorization::Admit,
             Self::Read => reads(),
             Self::ReadReact => both(
                 standing.verdict(
@@ -294,7 +301,7 @@ impl ContentNeed {
 /// How one lane position stands for each [`ContentNeed`], device losses
 /// included (see [`lane_standing_at`]).
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct LaneStanding([ScopedAuthorization; 5]);
+pub struct LaneStanding([ScopedAuthorization; ContentNeed::COUNT]);
 
 impl LaneStanding {
     /// The verdict for `need`.
@@ -330,13 +337,16 @@ pub(super) fn need_verdicts<G: GovernanceView>(
     view: &G,
     position: &LanePosition,
     reading: StatementReading,
-) -> [ScopedAuthorization; 5] {
+) -> [ScopedAuthorization; ContentNeed::COUNT] {
     let voice = view.channel_kind(position.chain.channel_id) == Some(RoomChannelType::VOICE);
     let standing = lane_permission_at(view, position, reading);
     ContentNeed::ALL.map(|need| {
         let voiceless = matches!(
             need,
-            ContentNeed::ReadReact | ContentNeed::WriteSend | ContentNeed::ModDelete
+            ContentNeed::ReadReact
+                | ContentNeed::WriteSend
+                | ContentNeed::ModDelete
+                | ContentNeed::Tombstone
         );
         if voice && voiceless {
             return ScopedAuthorization::Reject(ScopedRejectReason::VoiceChannelContent);

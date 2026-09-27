@@ -42,11 +42,11 @@ mod peer_governance;
 mod peer_governance_refresh;
 mod room_scoped_admission;
 pub use room_scoped_admission::{
-    MAX_ROOM_SCOPED_ADMISSION_KEY_GRANTS, MAX_ROOM_SCOPED_ADMISSION_OBJECTS,
-    MAX_ROOM_SCOPED_ADMISSION_OPERATIONS, MAX_ROOM_SCOPED_KNOWN_ROOMS, RoomScopedAdmissionBatch,
-    RoomScopedAdmissionError, RoomScopedAdmissionItem, RoomScopedAdmissionObject,
-    RoomScopedAdmissionOutcome, RoomScopedAdmissionScopeHeads, RoomScopedAdmittedSince,
-    RoomScopedAuthorChain, RoomScopedAuthorChainTip,
+    MAX_ROOM_SCOPED_ADMISSION_OBJECTS, MAX_ROOM_SCOPED_ADMISSION_OPERATIONS,
+    MAX_ROOM_SCOPED_KNOWN_ROOMS, RoomScopedAdmissionBatch, RoomScopedAdmissionError,
+    RoomScopedAdmissionItem, RoomScopedAdmissionObject, RoomScopedAdmissionOutcome,
+    RoomScopedAdmissionScopeHeads, RoomScopedAdmittedSince, RoomScopedAuthorChain,
+    RoomScopedAuthorChainTip,
 };
 mod room_scoped_delivery;
 pub use room_scoped_delivery::{
@@ -55,10 +55,19 @@ pub use room_scoped_delivery::{
 };
 mod room_scoped_durable;
 pub use room_scoped_durable::{RoomScopedDurableDocument, RoomScopedDurableStoreError};
-// ADR 0055 plan slice S46c: additive schema only, no caller yet outside
-// this module's own tests until S46d wires an index writer onto it.
-#[allow(dead_code)]
 mod room_scoped_index;
+pub use room_scoped_index::{
+    CHAIN_POSITIONS_KEY_BYTES, CHAIN_TOUCHES_KEY_BYTES, CHAINS_KEY_BYTES, CONTENT_KEY_BYTES,
+    EPOCH_CONTENT_KEY_BYTES, FALLOUT_KEY_BYTES, FINGERPRINTS_KEY_BYTES, HELD_CHAINS_KEY_BYTES,
+    INDEX_META_KEY_BYTES, KEY_GRANTS_KEY_BYTES, LANE_CHAIN_KEY_BYTES, LANES_KEY_BYTES,
+    LOSS_SNAPSHOTS_KEY_BYTES, MESSAGE_IDS_KEY_BYTES, MESSAGES_KEY_BYTES, REFUSALS_KEY_BYTES,
+    RoomScopedIndexDelta, RoomScopedIndexTable, SCOPE_REVISION_KEY_BYTES,
+    SEAL_RECIPIENTS_KEY_BYTES, TIMELINE_KEY_BYTES, TOUCHES_KEY_BYTES, chain_positions_key,
+    chain_touches_key, chains_key, content_key, epoch_content_key, fallout_key, fingerprints_key,
+    held_chains_key, index_meta_key, key_grants_key, lane_chain_key, lanes_key, loss_snapshots_key,
+    message_ids_key, messages_key, refusals_key, scope_revision_key, seal_recipients_key,
+    timeline_key, touches_key,
+};
 mod room_scoped_join_request;
 pub use room_scoped_join_request::{
     MAX_ROOM_SCOPED_JOIN_REQUESTS, MAX_ROOM_SCOPED_JOIN_REQUESTS_PER_ROOM, RoomScopedJoinRequest,

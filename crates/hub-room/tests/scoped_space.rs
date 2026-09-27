@@ -76,11 +76,12 @@ use hub_core::{
 };
 use hub_crypto::{DeviceKeyBundle, EntropyError, EntropySource};
 use hub_room::{
-    ScopedAttachmentOrigin, ScopedAuthorization, ScopedChannelHistory, ScopedHistoryAnchor,
-    ScopedRejectReason, ScopedSpaceError, ScopedSpaceMailboxRoute, ScopedSpaceReduction,
-    ScopedSpaceRole, ScopedSpaceState, ScopedVoiceStanding, authorize_scoped_operation,
-    extend_scoped_space, extend_scoped_space_owned, reduce_scoped_space,
-    reduce_scoped_space_extensible, retract_unadmitted,
+    ContentNeed, LanePosition, LaneVerdict, ScopedAttachmentOrigin, ScopedAuthorization,
+    ScopedChannelHistory, ScopedHistoryAnchor, ScopedRejectReason, ScopedSpaceError,
+    ScopedSpaceMailboxRoute, ScopedSpaceReduction, ScopedSpaceRole, ScopedSpaceState,
+    ScopedVoiceStanding, authorize_scoped_operation, extend_scoped_space,
+    extend_scoped_space_owned, lane_profile, reduce_scoped_space, reduce_scoped_space_extensible,
+    retract_unadmitted,
 };
 
 const OWNER: AccountId = AccountId::from_bytes([1; 32]);
@@ -11181,6 +11182,101 @@ fn a_voice_channel_refuses_content() {
     let ops = text.with(&[&text_grant, &open, &message]);
     let state = reduce_scoped_space(text.space.room, &ops).unwrap();
     assert!(state.is_effective(message_id));
+}
+
+/// A tombstone in a voice channel is refused by the fold's moderation, and
+/// the lane profile the content index stores it by refuses it alike (ADR 0055
+/// plan slice S46d; orchestrator decision): MEMBER's tombstone of its own
+/// message there, whose lane is open with effect, stands without effect for
+/// `VoiceChannelContent` in its chain's profile, for what a tombstone needs,
+/// while the lane's `OPENED` keeps its effect. In a text channel the same
+/// position's tombstone need is admitted.
+#[test]
+fn a_voice_channel_tombstone_profile_refuses_it_as_the_fold_does() {
+    let fixture = build_typed_channel_space(member_permissions(0), RoomChannelType::VOICE);
+    let space = &fixture.space;
+    let member_accept_id = space.member_accept_op.unsigned.operation_id;
+    let refused = ScopedRejectReason::VoiceChannelContent;
+    let member_grant = fixture.owner_grant(
+        member_grantee(MEMBER, member_accept_id),
+        RoomChannelAccessMode::READ_WRITE,
+        &fixture.epoch_op,
+        vec![],
+        1_055,
+    );
+    let open = opened_operation(
+        &space.member_key,
+        MEMBER,
+        MEMBER_MANIFEST,
+        space.room,
+        fixture.channel,
+        member_accept_id,
+        1,
+        None,
+        [52; 32],
+        1_060,
+    );
+    let message = fixture.message(
+        &space.member_key,
+        MEMBER,
+        MEMBER_MANIFEST,
+        member_accept_id,
+        Some(&open),
+        62,
+        1_065,
+    );
+    let tombstone = tombstone_operation(
+        &space.member_key,
+        MEMBER,
+        MEMBER_MANIFEST,
+        space.room,
+        fixture.channel,
+        member_accept_id,
+        2,
+        Some(open.unsigned.operation_id),
+        RoomScopedMessageIdBody {
+            version: WireVersion::new(),
+            room_id: space.room,
+            channel_id: fixture.channel,
+            author_account_id: MEMBER,
+            nonce: [62; 32],
+        },
+        message.unsigned.operation_id,
+        1_070,
+    );
+    let ops = fixture.with(&[&member_grant, &open]);
+    let state = reduce_scoped_space(space.room, &ops).unwrap();
+    assert!(state.is_effective(open.unsigned.operation_id));
+    assert_eq!(
+        authorize_scoped_operation(&state, &tombstone),
+        ScopedAuthorization::Reject(refused)
+    );
+    assert_eq!(ContentNeed::of(&tombstone), Some(ContentNeed::Tombstone));
+    let position = LanePosition::of(&tombstone).expect("a writer-lane position");
+    let profile = lane_profile(&state, position.chain, |_| true);
+    let segment = profile.at(position.author_seq);
+    assert_eq!(
+        segment.reach[ContentNeed::Tombstone.index()],
+        LaneVerdict::NoEffect(refused)
+    );
+    assert!(!segment.shown(ContentNeed::Tombstone));
+    assert!(segment.shown(ContentNeed::Lane));
+
+    let text = build_channel_space(member_permissions(0));
+    let text_grant = text.owner_grant(
+        member_grantee(MEMBER, member_accept_id),
+        RoomChannelAccessMode::READ_WRITE,
+        &text.epoch_op,
+        vec![],
+        1_055,
+    );
+    let state = reduce_scoped_space(text.space.room, &text.with(&[&text_grant, &open])).unwrap();
+    let profile = lane_profile(&state, position.chain, |_| true);
+    assert!(
+        profile
+            .at(position.author_seq)
+            .shown(ContentNeed::Tombstone)
+    );
 }
 
 /// A channel's type is the one its founding `CHANNEL_CREATED` names (plan

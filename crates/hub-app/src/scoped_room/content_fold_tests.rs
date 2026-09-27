@@ -1,10 +1,11 @@
 //! In-process tests for the fix to ADR 0055 plan slice S42c's wedged writer
-//! lanes: every writer-lane operation -- authored here or admitted from a
-//! peer -- is judged by its channel's whole content fold, so a reaction or a
+//! lanes, and for what replaced it (plan slice S46d): a reaction or a
 //! moderator's tombstone naming another lane's create never leaves its own
-//! lane pending; authoring, admission and reads share that fold's cache
-//! entry; and one channel whose fold passes the reducer's operation ceiling
-//! is contained to that channel. Accounts exchange operations with
+//! lane pending, since every writer-lane operation -- authored here or
+//! admitted from a peer -- is judged by its own lane position in the content
+//! index, never by a fold of its channel's content; reads still fold it; and
+//! one channel whose fold passes the reducer's operation ceiling is
+//! contained to that channel. Accounts exchange operations with
 //! [`super::ScopedRoomUseCases::import_operations`] and `admit_batch`, so
 //! every admission step is explicit; no session or runtime runs, so every
 //! test authors against small constants. The ceiling is lowered per test
@@ -36,9 +37,6 @@ use crate::{
     pairing_authorization::load_current_governance,
 };
 
-use super::admission::{
-    ScopedAdmissionPendingReason, ScopedAdmissionRejectReason, ScopedAdmissionReport,
-};
 use super::{
     ScopedImportReport, ScopedMessageContent, ScopedMessagePageRequest, ScopedMessageView,
     ScopedProjectionError, ScopedReactionSummary, ScopedRoomError, authoring, reduced_state_cache,
@@ -452,10 +450,10 @@ fn a_member_reacts_to_the_owners_message_then_sends_and_the_owner_admits_both() 
 }
 
 /// An edit admitted on its own, in a batch after the reaction and the
-/// message it edits, folds the channel's content, so it is admitted at once
-/// rather than chasing a reaction the member's lanes alone leave pending --
-/// and a read of the channel afterwards is served from the fold admission
-/// handed back.
+/// message it edits, is admitted at once rather than chasing a reaction the
+/// member's lanes alone leave pending: the content index judges it by its
+/// lane position (ADR 0055 plan slice S46d), and a read of the channel
+/// afterwards folds it in.
 #[test]
 fn the_owner_admits_the_members_later_edit_in_a_batch_of_its_own() {
     let owner = TestAccount::create("s42c-fix-edit-owner");
@@ -489,14 +487,8 @@ fn the_owner_admits_the_members_later_edit_in_a_batch_of_its_own() {
     assert_eq!(report.admitted, vec![edit.operation_id], "{report:?}");
     assert!(report.pending.is_empty(), "{report:?}");
 
-    let cache = owner.app.scoped_room_runtime.reduced_states();
-    let before = cache.counts();
     let state = authoring::fetch_channel_content_state(&owner.app, room_id, channel_id)
         .expect("fold the channel's content");
-    let after = cache.counts();
-    assert_eq!(after.hits, before.hits + 1, "served as a hit");
-    assert_eq!(after.extensions, before.extensions);
-    assert_eq!(after.full_folds, before.full_folds);
     assert!(state.is_admitted(edit.operation_id));
     assert_eq!(view_of(&owner, draft).content, text("final text"));
 }
@@ -621,11 +613,12 @@ fn a_moderator_deletes_another_members_message_then_sends() {
     assert_eq!(view_of(&member, after).content, text("carrying on"));
 }
 
-/// S28b's property holds for the send path, which now folds the channel's
-/// content: after a first send, the next one reads what it gained and
-/// extends, and folds nothing from scratch.
+/// ADR 0055 plan slice S46d: a send folds none of its channel's content,
+/// whatever that content gained since: after a first send, the next one
+/// reads only its channel's governance, served from the reduced-state cache
+/// as it is, and extends or folds nothing.
 #[test]
-fn a_send_after_warm_up_is_served_by_the_reduced_state_cache() {
+fn a_send_folds_none_of_its_channels_content() {
     let owner = TestAccount::create("s42c-fix-cache-owner");
     let member = TestAccount::create("s42c-fix-cache-member");
     let (room_id, channel_id) = room_with_member(&owner, &member, 1_000);
@@ -644,6 +637,7 @@ fn a_send_after_warm_up_is_served_by_the_reduced_state_cache() {
         .expect("the next send");
     let after = cache.counts();
     assert_eq!(after.full_folds, before.full_folds, "nothing folded anew");
+    assert_eq!(after.extensions, before.extensions, "nothing extended");
     assert!(after.hits > before.hits, "{before:?} -> {after:?}");
 }
 
@@ -729,7 +723,7 @@ fn one_admission_of_two_channels_folds_each_channel_on_its_own() {
     assert!(report.rejected.is_empty(), "{report:?}");
 }
 
-//// Stages every operation of `owner`'s lanes of `channel_id` in
+/// Stages every operation of `owner`'s lanes of `channel_id` in
 /// `importer`'s mailbox intake, as a Space mailbox delivers them.
 fn stage_lanes(
     owner: &TestAccount,
@@ -764,30 +758,19 @@ fn staged_ids(importer: &TestAccount, room_id: RoomId) -> Vec<RoomOperationId> {
         .collect()
 }
 
-/// A channel whose fold has no room for all its candidates costs only its
-/// own: those that fit are admitted in each device's chain order, and the
-/// staged rest stays in the mailbox intake, pending on the ceiling -- never
-/// chased, and never dropped from the intake -- while another channel's
-/// candidates in the same call are admitted whole.
+/// ADR 0055 plan slice S46d: content is judged by the content index, never
+/// by a fold, so no fold ceiling bounds its admission: with a ceiling the
+/// second channel's content fold reaches, the first channel's longer lane,
+/// staged in the mailbox intake, is admitted whole beside the second's, and
+/// leaves the intake.
 #[test]
-fn a_channel_past_the_fold_ceiling_admits_what_fits_and_keeps_the_rest_staged() {
-    let owner = TestAccount::create("s42c-fix-staged-owner");
-    let importer = TestAccount::create("s42c-fix-staged-importer");
+fn content_past_the_fold_ceiling_is_admitted_whole_and_leaves_the_intake() {
+    let owner = TestAccount::create("s46d-staged-owner");
+    let importer = TestAccount::create("s46d-staged-importer");
     let (room_id, first, second) = two_channels(&owner, 6, 1);
     import_governance(&owner, &importer, room_id, [first, second]);
     let ceiling = fold_size(&owner, room_id, &content_scopes(&owner, room_id, second));
-    let first_governance = [
-        authoring::space_scope(room_id),
-        authoring::channel_scope(room_id, first),
-    ];
-    let room = ceiling - fold_size(&importer, room_id, &first_governance);
-    let mut first_lane = lane_operations(&owner, room_id, first);
-    first_lane.sort_by_key(|operation| operation.unsigned.id_body.author_seq);
-    assert!(
-        room > 0 && room < first_lane.len(),
-        "{room} of {}",
-        first_lane.len()
-    );
+    assert!(fold_size(&owner, room_id, &content_scopes(&owner, room_id, first)) > ceiling);
     importer
         .app
         .scoped_room_runtime
@@ -798,143 +781,27 @@ fn a_channel_past_the_fold_ceiling_admits_what_fits_and_keeps_the_rest_staged() 
     // second's in the call itself.
     stage_lanes(&owner, &importer, room_id, first);
     let second_lane = lane_operations(&owner, room_id, second);
-    let mut expected: Vec<RoomOperationId> = first_lane[..room]
+    let mut expected: Vec<RoomOperationId> = lane_operations(&owner, room_id, first)
         .iter()
         .chain(&second_lane)
         .map(|operation| operation.unsigned.operation_id)
         .collect();
     expected.sort_unstable();
-    let mut left: Vec<RoomOperationId> = first_lane[room..]
-        .iter()
-        .map(|operation| operation.unsigned.operation_id)
-        .collect();
-    left.sort_unstable();
 
-    let rooms = importer.app.scoped_rooms();
-    let report = rooms
-        .admit_batch(room_id, second_lane, Vec::new())
-        .expect("admission goes on past one channel's ceiling");
-    let mut admitted = report.admitted.clone();
-    admitted.sort_unstable();
-    assert_eq!(admitted, expected, "{report:?}");
-    assert!(report.rejected.is_empty(), "{report:?}");
-    let mut waiting: Vec<RoomOperationId> = report
-        .pending
-        .iter()
-        .map(|pending| pending.operation_id)
-        .collect();
-    waiting.sort_unstable();
-    assert_eq!(waiting, left, "{report:?}");
-    for pending in &report.pending {
-        assert!(
-            matches!(
-                pending.reason,
-                ScopedAdmissionPendingReason::FoldCeiling {
-                    channel_id: Some(channel_id),
-                } if channel_id == first
-            ),
-            "{report:?}"
-        );
-    }
-    assert_eq!(staged_ids(&importer, room_id), left);
-
-    let again = rooms
-        .admit_batch(room_id, Vec::new(), Vec::new())
-        .expect("admit the intake again");
-    assert!(again.admitted.is_empty(), "{again:?}");
-    assert!(again.rejected.is_empty(), "{again:?}");
-    assert_eq!(again.pending.len(), left.len(), "{again:?}");
-    assert_eq!(staged_ids(&importer, room_id), left);
-}
-
-/// What a fold has no room for is dropped when no mailbox staged it, and so
-/// is every candidate waiting on it -- here a reaction to a message that did
-/// not fit -- so nothing stays pending to be chased.
-#[test]
-fn a_candidate_waiting_on_one_past_the_ceiling_is_dropped_with_it() {
-    let owner = TestAccount::create("s42c-fix-dependent-owner");
-    let member = TestAccount::create("s42c-fix-dependent-member");
-    let importer = TestAccount::create("s42c-fix-dependent-importer");
-    let (room_id, channel_id) = room_with_member(&owner, &member, 1_000);
-    let mut last = None;
-    for index in 0..6 {
-        last = Some(send(
-            &owner,
-            room_id,
-            channel_id,
-            "history",
-            1_100 + 10 * index,
-        ));
-    }
-    let last = last.expect("the owner sent messages");
-    import_lanes_of(&owner, &member, room_id, channel_id, owner.account_id());
-    react(&member, last, 1_200);
-
-    for account in [&owner, &member] {
-        importer.app.scoped_rooms().register_account_authority(
-            account
-                .app
-                .scoped_rooms()
-                .local_account_authority(room_id)
-                .expect("the account's authority"),
-        );
-    }
-    import_scope(&owner, &importer, room_id, authoring::space_scope(room_id));
-    let channel = authoring::channel_scope(room_id, channel_id);
-    import_scope(&owner, &importer, room_id, channel);
-    let governance = [authoring::space_scope(room_id), channel];
-    let governance = fold_size(&importer, room_id, &governance);
-    importer
-        .app
-        .scoped_room_runtime
-        .reduced_states()
-        .lower_operation_ceiling(governance + 5);
-
-    // By chain position the owner's lane is opened and holds seven
-    // operations, the member's two: the five that fit are the first three of
-    // the owner's and both of the member's, whose reaction names the owner's
-    // last message, which does not fit.
-    let mut operations = lane_operations(&owner, room_id, channel_id);
-    operations.extend(
-        lanes_of(&member, room_id, channel_id, member.account_id())
-            .into_iter()
-            .flat_map(|lane| {
-                authoring::fetch_scope_operations(member.app.store(), lane)
-                    .expect("read the member's lane")
-            }),
-    );
     let report = importer
         .app
         .scoped_rooms()
-        .admit_batch(room_id, operations, Vec::new())
-        .expect("admit both lanes");
-    assert_eq!(report.admitted.len(), 4, "{report:?}");
-    assert_eq!(report.rejected.len(), 5, "{report:?}");
+        .admit_batch(room_id, second_lane, Vec::new())
+        .expect("admit both channels' content");
+    let mut admitted = report.admitted.clone();
+    admitted.sort_unstable();
+    assert_eq!(admitted, expected, "{report:?}");
     assert!(report.pending.is_empty(), "{report:?}");
-    for rejection in &report.rejected {
-        assert!(
-            matches!(
-                rejection.reason,
-                ScopedAdmissionRejectReason::FoldFailed {
-                    channel_id: Some(dropped),
-                    ..
-                } if dropped == channel_id
-            ),
-            "{report:?}"
-        );
-    }
-    assert_eq!(
-        importer
-            .app
-            .scoped_rooms()
-            .admit_batch(room_id, Vec::new(), Vec::new())
-            .expect("admit nothing"),
-        ScopedAdmissionReport::default(),
-        "nothing was buffered to retry"
-    );
+    assert!(report.rejected.is_empty(), "{report:?}");
+    assert!(staged_ids(&importer, room_id).is_empty());
 }
 
-// A channel whose content passes the ceiling leaves the channel list, and
+/// A channel whose content passes the ceiling leaves the channel list, and
 /// its own reads fail, while the Space list and every other channel stay.
 #[test]
 fn a_channel_past_the_fold_ceiling_leaves_the_channel_list_alone() {
@@ -1064,62 +931,11 @@ fn a_read_during_an_admission_is_served_by_the_reduction_before_it() {
     fold.settle(cache, None);
 }
 
-/// Whether `result` is the refusal of a write past `channel_id`'s ceiling.
-fn history_full<T>(result: Result<T, ScopedRoomError>, channel_id: RoomChannelId) -> bool {
-    matches!(
-        result,
-        Err(ScopedRoomError::ChannelHistoryFull { channel_id: full, .. }) if full == channel_id
-    )
-}
-
-/// A local write that would take the channel's content fold past the
-/// ceiling is refused before anything is committed, so no device ever
-/// writes the operation that would make the channel unreadable.
-#[test]
-fn a_local_write_past_the_fold_ceiling_is_refused() {
-    let owner = TestAccount::create("s42c-fix-local-owner");
-    let rooms = owner.app.scoped_rooms();
-    let room_id = rooms
-        .create_space(owner.device(), "Space", 1_000)
-        .expect("create space")
-        .room_id;
-    let channel_id = rooms
-        .create_channel(owner.device(), room_id, "general", 1_010)
-        .expect("create channel");
-    let message = send(&owner, room_id, channel_id, "first", 1_020);
-    let held = fold_size(
-        &owner,
-        room_id,
-        &content_scopes(&owner, room_id, channel_id),
-    );
-    let written = lane_operations(&owner, room_id, channel_id).len();
-    let cache = owner.app.scoped_room_runtime.reduced_states();
-
-    cache.lower_operation_ceiling(held);
-    let refused = rooms.send_text(owner.device(), room_id, channel_id, "one too many", 1_100);
-    assert!(history_full(refused, channel_id));
-    let refused = rooms.pin_message(
-        owner.device(),
-        room_id,
-        channel_id,
-        message.message_id,
-        1_110,
-    );
-    assert!(history_full(refused, channel_id));
-    assert_eq!(lane_operations(&owner, room_id, channel_id).len(), written);
-
-    cache.lower_operation_ceiling(held + 1);
-    send(&owner, room_id, channel_id, "the last one", 1_120);
-    let refused = rooms.send_text(owner.device(), room_id, channel_id, "one too many", 1_130);
-    assert!(history_full(refused, channel_id));
-    assert_eq!(
-        lane_operations(&owner, room_id, channel_id).len(),
-        written + 1
-    );
-}
-
-/// A delete the account may not make is refused against the channel's
-/// content fold before its writer lane is opened.
+/// A delete the account may not make is refused before its writer lane is
+/// opened, from the channel's governance and the content index (ADR 0055
+/// plan slice S46d): another member's message without
+/// `delete_others_messages` at the tombstone's lane position, and a message
+/// the index does not hold.
 #[test]
 fn a_refused_delete_opens_no_writer_lane() {
     let owner = TestAccount::create("s42c-fix-delete-owner");

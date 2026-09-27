@@ -109,7 +109,6 @@ fn open_current_tables(write: &redb::WriteTransaction) -> StoreResult<()> {
     for definition in schema::REPOSITORY_TABLES {
         write.open_table(definition)?;
     }
-    write.open_table(schema::ROOM_SCOPED_ADMISSION_GRANT_SEQUENCE)?;
     write.open_table(schema::ROOM_SCOPED_ADMISSION_REVISION)?;
     write.open_table(schema::ROOM_SCOPED_ADMISSION_LOG)?;
     write.open_table(schema::CONTENT_TRANSFERS)?;
@@ -163,6 +162,8 @@ fn open_current_tables(write: &redb::WriteTransaction) -> StoreResult<()> {
     write.open_table(schema::ROOM_SCOPED_SCOPE_REVISION)?;
     write.open_table(schema::ROOM_SCOPED_FALLOUT)?;
     write.open_table(schema::ROOM_SCOPED_INDEX_META)?;
+    write.open_table(schema::ROOM_SCOPED_LOSS_SNAPSHOTS)?;
+    write.open_table(schema::ROOM_SCOPED_REFUSALS)?;
     Ok(())
 }
 

@@ -21,9 +21,12 @@
 //!    neither reads the channel nor is the loss's own subject -- the only
 //!    losses whose author's batch could not have carried the record
 //!    ([`unreached_revocations`];
-//!    [`ScopedRoomUseCases::complete_loss_records`]). They are found in the
-//!    channel's loss fold, which holds the writer lanes there of those
-//!    losses' subjects ([`ScopedRoomUseCases::fetch_loss_state`]).
+//!    [`ScopedRoomUseCases::complete_loss_records`]) -- and whose snapshot
+//!    this device took as it first stored the loss was caught up on the
+//!    channel (ADR 0055 plan slice S46d): the record states that snapshot.
+//!    They are found in the channel's loss fold, which holds the writer
+//!    lanes there of those losses' subjects
+//!    ([`ScopedRoomUseCases::fetch_loss_state`]).
 //! 2. **A rotation**, with `manage_channels` and access, when the channel's
 //!    current epoch reached an account that no longer reads it
 //!    ([`epoch_rotation::epoch_refresh`]).
@@ -154,7 +157,7 @@ use crate::HubApp;
 use super::{
     SCOPED_SYNC_ANTI_ENTROPY_INTERVAL, ScopedRoomError, ScopedRoomUseCases, authoring,
     epoch_rotation::{self, EpochRefresh},
-    projection,
+    index, projection,
     registry::{ScopedAdmissionPath, ScopedLiveAdmission},
     session_runtime::current_time_ms,
 };
@@ -866,7 +869,10 @@ impl ScopedRoomUseCases {
 /// author's account, the one whose device it revoked, does not read the
 /// channel. `scopes` are the Space and channel authority scopes the
 /// revocations live in; one this store does not hold, which the fold could
-/// not have reported, is left out.
+/// not have reported, is left out. So is one whose snapshot this device took
+/// of the loss in the channel, as it first stored the loss, was not caught
+/// up there (ADR 0055 plan slice S46d, design section 5.9, T19): a sweep
+/// states a loss only from what a caught-up device held.
 fn unreached_revocations(
     store: &Store,
     state: &ScopedSpaceState,
@@ -888,7 +894,14 @@ fn unreached_revocations(
             || state
                 .channel_access(author_account_id, channel_id)
                 .is_some();
-        if !reached {
+        let caught_up = index::snapshot_caught_up(
+            store,
+            state.room_id(),
+            revocation_id,
+            channel_id,
+            subject_account_id,
+        )?;
+        if !reached && caught_up {
             unreached.insert(revocation_id);
         }
     }
