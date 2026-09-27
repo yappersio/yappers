@@ -3,9 +3,10 @@
 // the people are stations on up to three lines branching from you, two to a
 // line: direct paths in the Space's line colour, a relayed path dashed in
 // the caution colour through a diamond relay node, a connecting path dotted
-// grey. When more people ride than the lines hold, the last station is a
-// "+N" station for the rest; nobody is dropped. Station signs are first
-// names; no latency figure exists, so none is drawn. Pulses (small lights
+// grey, a link with no known path (a device) a plain neutral line. When
+// more people ride than the lines hold, the last station is a "+N" station
+// for the rest; nobody is dropped. Station signs are first names; no
+// latency figure exists, so none is drawn. Pulses (small lights
 // running out along a line to its live station) ride only on lines whose
 // voice link is connected, as transform keyframes sampled along the line,
 // under the ambient policy; on Home and Devices nothing moves. The picture
@@ -50,9 +51,12 @@ const RELAY_X = 128;
 
 export type Station = { kind: "person"; node: LinkNode; x: number } | { kind: "more"; count: number; x: number };
 
+/** A line's path; "unknown" for links that report none (devices). */
+export type LanePath = LinkPath | "unknown";
+
 export interface Lane {
   index: number;
-  path: LinkPath;
+  path: LanePath;
   /** The x of the farthest station on a connected voice link, where the line's pulse stops. */
   liveX: number | null;
   stations: Station[];
@@ -81,9 +85,10 @@ function pointsTo(points: readonly Point[], x: number): Point[] {
 }
 
 /**
- * People onto lines (pure): direct first, then connecting, relayed last; two
- * stations to a line (a relayed one alone, past its relay). When people are
- * left over, the last station becomes "+N" for it and the rest.
+ * People onto lines (pure): direct first, then connecting, then those with
+ * no known path, relayed last; two stations to a line (a relayed one alone,
+ * past its relay). When people are left over, the last station becomes "+N"
+ * for it and the rest.
  */
 export function planLanes(
   nodes: readonly LinkNode[],
@@ -92,9 +97,9 @@ export function planLanes(
 ): Lane[] {
   const edgeOf = (id: string) =>
     edges.find((edge) => (edge.from === selfId && edge.to === id) || (edge.to === selfId && edge.from === id));
-  const pathFor = (node: LinkNode): LinkPath => edgeOf(node.id)?.path ?? node.path ?? "direct";
+  const pathFor = (node: LinkNode): LanePath => edgeOf(node.id)?.path ?? node.path ?? "unknown";
   const people = nodes.filter((node) => node.id !== selfId);
-  const order: LinkPath[] = ["direct", "connecting", "relayed"];
+  const order: LanePath[] = ["direct", "connecting", "unknown", "relayed"];
   const lanes: Omit<Lane, "liveX">[] = [];
   let placed = 0;
   for (const path of order) {
@@ -170,8 +175,10 @@ export function LinkMap({ nodes, edges, focusId }: DecorSlotProps["LinkMap"]) {
   const reduced = useStore(appliedAppearanceStore, (state) => state.effective.motion === "reduced");
   const live = lanes.filter((lane) => lane.liveX !== null && !reduced);
   usePulses(pulses, lanes, live.map((lane) => `${lane.index}:${lane.liveX}`).join(","));
-  const pathOfNode = (node: LinkNode): LinkPath =>
-    edges.find((edge) => edge.to === node.id || edge.from === node.id)?.path ?? node.path ?? "direct";
+  const personLine = (label: string, path: LinkPath | null) =>
+    path === null ? label : text.person(label, text.path[path]);
+  const pathOfNode = (node: LinkNode): LinkPath | null =>
+    edges.find((edge) => edge.to === node.id || edge.from === node.id)?.path ?? node.path ?? null;
 
   return (
     <figure data-scope="link-map" data-part="root" data-map="night">
@@ -255,7 +262,7 @@ export function LinkMap({ nodes, edges, focusId }: DecorSlotProps["LinkMap"]) {
       <HubVisuallyHidden as="ul">
         {nodes.map((node) => (
           <li key={node.id} lang={userTextLang(node.label)}>
-            {node.kind === "self" ? node.label : text.person(node.label, text.path[pathOfNode(node)])}
+            {node.kind === "self" ? node.label : personLine(node.label, pathOfNode(node))}
           </li>
         ))}
       </HubVisuallyHidden>

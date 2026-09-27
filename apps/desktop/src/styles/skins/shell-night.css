@@ -1189,6 +1189,11 @@
   --_line: var(--hub-link-unknown);
 }
 
+/* A link that reports no path (a device): a neutral grey line, never the Space's colour. */
+.hub-exp-night [data-map="night"] [data-part="line"][data-path="unknown"] {
+  --_line: var(--hub-line-strong);
+}
+
 .hub-exp-night [data-map="night"] [data-part="line-rail"] {
   fill: none;
   stroke: var(--_line);
@@ -1234,6 +1239,10 @@
 
 .hub-exp-night [data-map="night"] [data-part="node"][data-path="connecting"] circle {
   stroke: var(--hub-link-unknown);
+}
+
+.hub-exp-night [data-map="night"] [data-part="node"][data-path="unknown"] circle {
+  stroke: var(--hub-line-strong);
 }
 
 .hub-exp-night [data-map="night"] [data-part="node"][data-kind="self"] [data-part="self-ring"] {
