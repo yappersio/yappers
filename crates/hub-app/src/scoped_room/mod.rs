@@ -93,6 +93,8 @@ mod endpoint_hint;
 mod epoch_rotation;
 #[cfg(test)]
 mod epoch_rotation_tests;
+#[cfg(test)]
+mod g2_scale_tests;
 // ADR 0055 plan slices M11c and M11d, owner decision 36: live fan-out by
 // PlumTree over the room's sessions, the only live fan-out since M11d.
 mod gossip;
