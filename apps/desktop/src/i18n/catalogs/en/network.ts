@@ -10,7 +10,6 @@ import type {
 } from "../../../features/settings/relaySettingsModel";
 
 export const networkMessages = {
-  section: "Network",
   title: "Network",
   description:
     "Relays carry your connections when your devices can't reach others directly.",

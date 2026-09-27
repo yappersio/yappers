@@ -1,0 +1,166 @@
+// The shared chrome every settings section places itself in (design-system
+// 10.12.1): a page title and description, groups rendered as `HubSurface`s
+// with a panel-title heading, rows in a label-left / control-right layout
+// (the label column is 40% wide, stacking under 720px of the `hub-stage`
+// container), and a reserved action bar for sections that save explicitly.
+
+import type { ReactNode } from "react";
+
+import { HubSurface } from "../../shared/ui/primitive/HubSurface";
+
+export function SettingsPage({
+  titleId,
+  scope,
+  title,
+  description,
+  actions,
+  children,
+}: {
+  titleId: string;
+  scope?: string;
+  title: string;
+  description: string;
+  /** The reserved action bar (a Save/Apply button, a result message). */
+  actions?: ReactNode;
+  children: ReactNode;
+}) {
+  return (
+    <section
+      className="settings-page"
+      data-scope="settings-page"
+      data-part="root"
+      aria-labelledby={titleId}
+    >
+      <header data-scope="settings-page" data-part="header">
+        {scope !== undefined && (
+          <span data-scope="settings-page" data-part="scope" data-type="section-label">
+            {scope}
+          </span>
+        )}
+        <h2 id={titleId} data-type="page-title">
+          {title}
+        </h2>
+        <p data-scope="settings-page" data-part="description" data-type="body">
+          {description}
+        </p>
+      </header>
+      <div data-scope="settings-page" data-part="groups">
+        {children}
+      </div>
+      {actions !== undefined && (
+        <footer data-scope="settings-page" data-part="actions">
+          {actions}
+        </footer>
+      )}
+    </section>
+  );
+}
+
+export function SettingsGroup({
+  title,
+  description,
+  footer,
+  children,
+  className,
+}: {
+  /**
+   * Omit when the group's one control already names itself visibly (a
+   * `HubRadioGroup`'s `legend`, a `HubField`'s `label`): a second, identical
+   * heading right above it would be a duplicated, not a described, name.
+   */
+  title?: string;
+  description?: ReactNode;
+  footer?: ReactNode;
+  children: ReactNode;
+  className?: string;
+}) {
+  return (
+    <HubSurface
+      as="section"
+      material="raised"
+      className={["settings-group", className].filter(Boolean).join(" ")}
+      aria-label={title}
+      header={
+        title === undefined ? undefined : (
+          <h3 data-scope="settings-page" data-part="panel-title" data-type="panel-title">
+            {title}
+          </h3>
+        )
+      }
+      footer={footer}
+    >
+      {description !== undefined && (
+        <p data-scope="settings-page" data-part="group-description" data-type="caption">
+          {description}
+        </p>
+      )}
+      <div data-scope="settings-page" data-part="rows">
+        {children}
+      </div>
+    </HubSurface>
+  );
+}
+
+export function SettingsRow({
+  label,
+  htmlFor,
+  description,
+  children,
+}: {
+  label: ReactNode;
+  /** The id of the row's one focusable control; omit for a control that names itself (a group of radios). */
+  htmlFor?: string;
+  description?: ReactNode;
+  children: ReactNode;
+}) {
+  return (
+    <div data-scope="settings-page" data-part="row">
+      <div data-scope="settings-page" data-part="row-label">
+        {htmlFor === undefined ? (
+          <span data-type="body">{label}</span>
+        ) : (
+          <label htmlFor={htmlFor} data-type="body">
+            {label}
+          </label>
+        )}
+        {description !== undefined && (
+          <p data-scope="settings-page" data-part="row-description" data-type="caption">
+            {description}
+          </p>
+        )}
+      </div>
+      <div data-scope="settings-page" data-part="row-control">
+        {children}
+      </div>
+    </div>
+  );
+}
+
+export type SettingsResultTone = "success" | "warning" | "error";
+
+/** Replaces the repeated `settings-result-*` paragraph every section used to hand-roll. */
+export function SettingsResult({
+  tone,
+  icon,
+  children,
+}: {
+  tone: SettingsResultTone;
+  icon?: ReactNode;
+  children: ReactNode;
+}) {
+  return (
+    <p
+      data-scope="settings-page"
+      data-part="result"
+      data-tone={tone}
+      role={tone === "error" ? "alert" : "status"}
+    >
+      {icon !== undefined && (
+        <span aria-hidden="true" data-scope="settings-page" data-part="result-icon">
+          {icon}
+        </span>
+      )}
+      {children}
+    </p>
+  );
+}

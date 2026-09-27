@@ -14,9 +14,11 @@ import {
 import { formatNumber } from "../../i18n/format";
 import { useI18n } from "../../i18n/I18nProvider";
 import type { MessageCatalog } from "../../i18n/types";
-import { AlertIcon, BusyIcon } from "../../shared/ui/icons/HubIcons";
+import { AlertIcon } from "../../shared/ui/icons/HubIcons";
 import { HubButton, HubIconButton } from "../../shared/ui/primitive/HubButton";
 import { HubField } from "../../shared/ui/primitive/HubField";
+import { HubRadioGroup, type HubRadioOption } from "../../shared/ui/primitive/HubRadioGroup";
+import { HubSpinner } from "../../shared/ui/primitive/HubSpinner";
 import {
   applyRelayDraft,
   checkRelayUrl,
@@ -29,6 +31,7 @@ import {
   type RelayFieldTest,
   type RelayStatusLine,
 } from "./relaySettingsModel";
+import { SettingsGroup, SettingsPage, SettingsResult } from "./SettingsPage";
 
 /** The draft before the settings arrive; replaced by them, its field ids never reused. */
 const INITIAL_DRAFT: RelayDraft = {
@@ -175,10 +178,7 @@ export function SettingsNetworkSection() {
   );
 }
 
-function statusText(
-  line: RelayStatusLine,
-  text: MessageCatalog["network"],
-): string {
+function statusText(line: RelayStatusLine, text: MessageCatalog["network"]): string {
   switch (line.kind) {
     case "local_only":
       return text.statusLocalOnly;
@@ -238,155 +238,104 @@ export function NetworkSettingsView({
     onApply();
   }
 
+  const options: HubRadioOption[] = [
+    { value: "default", label: text.defaultRelays, description: text.defaultRelaysHint },
+    { value: "custom", label: text.ownRelays, description: text.ownRelaysHint },
+  ];
+
   return (
-    <section className="settings-section" aria-labelledby="settings-network-title">
-      <header>
-        <span className="settings-scope">{messages.settings.scopeDevice}</span>
-        <h2 id="settings-network-title">{text.title}</h2>
-        <p>{text.description}</p>
-      </header>
+    <SettingsPage
+      titleId="settings-network-title"
+      scope={messages.settings.scopeDevice}
+      title={text.title}
+      description={text.description}
+    >
       {loading && settings === null && (
-        <p role="status">
-          <BusyIcon className="button-spinner" aria-hidden="true" size={17} />
+        <p role="status" data-scope="settings-page" data-part="loading">
+          <HubSpinner size={16} />
           {messages.common.loading}
         </p>
       )}
       {loadError !== null && settings === null && (
-        <p className="settings-result settings-result-error" role="alert">
-          <AlertIcon aria-hidden="true" size={17} />
+        <SettingsResult tone="error" icon={<AlertIcon aria-hidden="true" size={17} />}>
           {text.loadError}
-        </p>
+        </SettingsResult>
       )}
       {settings !== null && (
-        <form
-          className="settings-mailbox-form"
-          aria-busy={applying || undefined}
-          noValidate
-          onSubmit={submit}
-        >
+        <form data-scope="settings-network" data-part="form" aria-busy={applying || undefined} onSubmit={submit}>
           {status !== null && (
-            <dl className="settings-diagnostics">
+            <dl data-scope="settings-page" data-part="diagnostics">
               <div>
                 <dt>{text.statusLabel}</dt>
-                <dd aria-live="polite">
-                  {statusText(relayStatusLine(status, settings.applies), text)}
-                </dd>
+                <dd aria-live="polite">{statusText(relayStatusLine(status, settings.applies), text)}</dd>
               </div>
             </dl>
           )}
-          <p className="settings-capability-note">{text.explanation}</p>
-          <fieldset className="settings-mailbox-options" disabled={applying}>
-            <legend className="hub-visually-hidden">{text.choicesLabel}</legend>
-            <RelayOption
-              choice="default"
-              draft={draft}
-              label={text.defaultRelays}
-              hint={text.defaultRelaysHint}
-              onChoose={onChoose}
+          <p data-scope="settings-page" data-part="note" data-type="caption">
+            {text.explanation}
+          </p>
+          <SettingsGroup>
+            <HubRadioGroup
+              legend={text.choicesLabel}
+              options={options}
+              value={draft.choice}
+              disabled={applying}
+              onValueChange={(value) => onChoose(value as RelayChoice)}
             />
-            <RelayOption
-              choice="custom"
-              draft={draft}
-              label={text.ownRelays}
-              hint={text.ownRelaysHint}
-              onChoose={onChoose}
-            />
-          </fieldset>
+          </SettingsGroup>
           {draft.choice === "custom" && (
-            <div className="settings-relay-fields">
-              {draft.fields.map((field, index) => (
-                <RelayUrlField
-                  key={field.id}
-                  field={field}
-                  position={index + 1}
-                  removable={draft.fields.length > 1}
-                  disabled={applying}
-                  error={
-                    applyError?.kind === "field" && applyError.entry === index
-                      ? text.urlError(applyError.error)
-                      : null
-                  }
-                  onEdit={onEdit}
-                  onRemove={onRemove}
-                  onTest={onTest}
-                />
-              ))}
-              {draft.fields.length < MAX_CUSTOM_RELAYS && (
-                <div>
-                  <HubButton
-                    type="button"
-                    variant="quiet"
-                    size="compact"
+            <SettingsGroup title={text.ownRelays}>
+              <div data-scope="settings-network" data-part="fields">
+                {draft.fields.map((field, index) => (
+                  <RelayUrlField
+                    key={field.id}
+                    field={field}
+                    position={index + 1}
+                    removable={draft.fields.length > 1}
                     disabled={applying}
-                    onClick={onAdd}
-                  >
+                    error={
+                      applyError?.kind === "field" && applyError.entry === index
+                        ? text.urlError(applyError.error)
+                        : null
+                    }
+                    onEdit={onEdit}
+                    onRemove={onRemove}
+                    onTest={onTest}
+                  />
+                ))}
+                {draft.fields.length < MAX_CUSTOM_RELAYS && (
+                  <HubButton type="button" variant="quiet" size="compact" disabled={applying} onClick={onAdd}>
                     <Plus aria-hidden="true" size={16} />
                     {text.addRelay}
                   </HubButton>
-                </div>
-              )}
-              {applyError?.kind === "list" && (
-                <p className="settings-result settings-result-error" role="alert">
-                  <AlertIcon aria-hidden="true" size={17} />
-                  {text.listError(applyError.error)}
-                </p>
-              )}
-            </div>
+                )}
+                {applyError?.kind === "list" && (
+                  <SettingsResult tone="error" icon={<AlertIcon aria-hidden="true" size={17} />}>
+                    {text.listError(applyError.error)}
+                  </SettingsResult>
+                )}
+              </div>
+            </SettingsGroup>
           )}
           {applyError?.kind === "refused" && (
-            <p className="settings-result settings-result-error" role="alert">
-              <AlertIcon aria-hidden="true" size={17} />
+            <SettingsResult tone="error" icon={<AlertIcon aria-hidden="true" size={17} />}>
               {text.refusal(applyError.code)}
-            </p>
+            </SettingsResult>
           )}
-          {applied && (
-            <p className="settings-result settings-result-success" role="status">
-              {text.saved}
-            </p>
-          )}
-          <footer className="settings-section-actions">
-            <HubButton variant="primary" type="submit" busy={applying}>
-              {applying ? (
-                <BusyIcon className="button-spinner" aria-hidden="true" size={16} />
-              ) : (
-                <Check aria-hidden="true" size={16} />
-              )}
+          {applied && <SettingsResult tone="success">{text.saved}</SettingsResult>}
+          <footer data-scope="settings-page" data-part="actions">
+            <HubButton
+              variant="primary"
+              type="submit"
+              busy={applying}
+              icon={<Check aria-hidden="true" size={16} />}
+            >
               {text.save}
             </HubButton>
           </footer>
         </form>
       )}
-    </section>
-  );
-}
-
-function RelayOption({
-  choice,
-  draft,
-  label,
-  hint,
-  onChoose,
-}: {
-  choice: RelayChoice;
-  draft: RelayDraft;
-  label: string;
-  hint: string;
-  onChoose(choice: RelayChoice): void;
-}) {
-  return (
-    <label className="settings-mailbox-option">
-      <input
-        type="radio"
-        name="settings-relay-choice"
-        value={choice}
-        checked={draft.choice === choice}
-        onChange={() => onChoose(choice)}
-      />
-      <span>
-        <strong>{label}</strong>
-        <small>{hint}</small>
-      </span>
-    </label>
+    </SettingsPage>
   );
 }
 
@@ -414,7 +363,7 @@ function RelayUrlField({
   const testing = field.test.kind === "testing";
   const outcome = testOutcome(field.test, text, localeTag);
   return (
-    <div className="settings-relay-field" data-relay-field={position}>
+    <div data-scope="settings-network" data-part="field" data-relay-field={position}>
       <HubField label={text.urlLabel(position)} error={error}>
         <input
           type="text"
@@ -427,15 +376,8 @@ function RelayUrlField({
           onChange={(event) => onEdit(field.id, event.target.value)}
         />
       </HubField>
-      <div className="settings-relay-actions">
-        <HubButton
-          type="button"
-          size="compact"
-          busy={testing}
-          disabled={disabled}
-          onClick={() => onTest(field)}
-        >
-          {testing && <BusyIcon className="button-spinner" aria-hidden="true" size={16} />}
+      <div data-scope="settings-network" data-part="field-actions">
+        <HubButton type="button" size="compact" busy={testing} disabled={disabled} onClick={() => onTest(field)}>
           {testing ? text.testing : text.test}
         </HubButton>
         {removable && (
@@ -451,7 +393,7 @@ function RelayUrlField({
         )}
       </div>
       {outcome !== null && (
-        <p className="settings-relay-test" data-tone={outcome.tone} role="status">
+        <p data-scope="settings-network" data-part="field-test" data-tone={outcome.tone} role="status">
           {outcome.message}
         </p>
       )}
@@ -469,10 +411,7 @@ function testOutcome(
     case "testing":
       return null;
     case "connected":
-      return {
-        tone: "success",
-        message: text.connected(formatNumber(test.connectMs, localeTag, 0)),
-      };
+      return { tone: "success", message: text.connected(formatNumber(test.connectMs, localeTag, 0)) };
     case "refused":
       return { tone: "error", message: text.urlError(test.error) };
     case "failed":

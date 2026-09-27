@@ -14,14 +14,22 @@ function render(initialPreference: LocalePreference, systemLanguages: readonly s
 }
 
 /**
- * Splits the rendered markup into one chunk per `<label
- * class="settings-language-option">` (the picker's three radio rows), in
- * document order: [before the first label, system-default row, English
- * row, Türkçe row]. The delimiter's trailing quote keeps it from also
- * matching the fieldset's `settings-language-options` (plural) class.
+ * Splits the rendered markup into one chunk per radio row (`HubRadioGroup`'s
+ * `data-part="item"`, distinct from `item-input`/`item-label` by the closing
+ * quote), in document order: [before the first row, system-default row,
+ * English row, Türkçe row].
  */
 function optionChunks(html: string): string[] {
-  return html.split('class="settings-language-option"');
+  return html.split('data-part="item"');
+}
+
+/**
+ * Whether a row is the checked one: `\b` excludes `HubRadioGroup`'s own
+ * `data-state="unchecked"` (which contains the substring "checked") on every
+ * other row, matching only the real `checked` state or input attribute.
+ */
+function checked(chunk: string): boolean {
+  return /\bchecked\b/.test(chunk);
 }
 
 describe("SettingsLanguageSection", () => {
@@ -32,13 +40,13 @@ describe("SettingsLanguageSection", () => {
     expect(html).toContain("Language &amp; region");
 
     expect(systemChunk).toContain("System default (English)");
-    expect(systemChunk).toContain("checked");
+    expect(checked(systemChunk)).toBe(true);
 
     expect(englishChunk).toContain(">English<");
-    expect(englishChunk).not.toContain("checked");
+    expect(checked(englishChunk)).toBe(false);
 
     expect(turkishChunk).toContain("Türkçe");
-    expect(turkishChunk).not.toContain("checked");
+    expect(checked(turkishChunk)).toBe(false);
   });
 
   it("checks the English option when English is explicitly chosen", () => {
@@ -48,22 +56,22 @@ describe("SettingsLanguageSection", () => {
     // The system row still explains what "system" would resolve to here,
     // even though it is not the checked option.
     expect(systemChunk).toContain("System default (Türkçe)");
-    expect(systemChunk).not.toContain("checked");
+    expect(checked(systemChunk)).toBe(false);
 
     expect(englishChunk).toContain(">English<");
-    expect(englishChunk).toContain("checked");
+    expect(checked(englishChunk)).toBe(true);
 
-    expect(turkishChunk).not.toContain("checked");
+    expect(checked(turkishChunk)).toBe(false);
   });
 
   it("checks the Türkçe option when Türkçe is explicitly chosen", () => {
     const html = render("tr", ["en-US"]);
     const [, systemChunk, englishChunk, turkishChunk] = optionChunks(html);
 
-    expect(systemChunk).not.toContain("checked");
-    expect(englishChunk).not.toContain("checked");
+    expect(checked(systemChunk)).toBe(false);
+    expect(checked(englishChunk)).toBe(false);
     expect(turkishChunk).toContain("Türkçe");
-    expect(turkishChunk).toContain("checked");
+    expect(checked(turkishChunk)).toBe(true);
   });
 
   it("always shows English and Türkçe in their own native names, even in the Turkish UI", () => {

@@ -89,6 +89,15 @@ function option(html: string, choice: string): string {
   return html.slice(from, html.indexOf("</label>", start));
 }
 
+/**
+ * Whether a row is the checked one: `\b` excludes `HubRadioGroup`'s own
+ * `data-state="unchecked"` (which contains the substring "checked") on every
+ * other row, matching only the real `checked` state or input attribute.
+ */
+function checked(chunk: string): boolean {
+  return /\bchecked\b/.test(chunk);
+}
+
 describe("NetworkSettingsView", () => {
   it("shows loading, then a load failure", () => {
     expect(render({ settings: null, loading: true })).toContain("Loading");
@@ -99,8 +108,8 @@ describe("NetworkSettingsView", () => {
 
   it("offers the default relays, checked, with no relay fields and the explanation", () => {
     const html = render();
-    expect(option(html, "default")).toContain("checked");
-    expect(option(html, "custom")).not.toContain("checked");
+    expect(checked(option(html, "default"))).toBe(true);
+    expect(checked(option(html, "custom"))).toBe(false);
     expect(html).not.toContain("data-relay-field");
     expect(html).toContain("Others still reach you whichever relays they use.");
     expect(html).toContain("Using the default relays.");
@@ -108,7 +117,7 @@ describe("NetworkSettingsView", () => {
 
   it("shows one field per custom relay, each with a test and a remove button", () => {
     const html = render({ settings: CUSTOM_SETTINGS });
-    expect(option(html, "custom")).toContain("checked");
+    expect(checked(option(html, "custom"))).toBe(true);
     expect(field(html, 1)).toContain(`value="${RELAY}"`);
     expect(field(html, 1)).toContain("Relay 1");
     expect(field(html, 2)).toContain("Remove relay 2");
@@ -221,7 +230,7 @@ describe("NetworkSettingsView", () => {
   it("holds every control while a choice applies", () => {
     const html = render({ settings: CUSTOM_SETTINGS, applying: true });
     expect(html).toContain('aria-busy="true"');
-    expect(html).toMatch(/<fieldset[^>]*disabled/);
+    expect(html).toMatch(/type="radio"[^>]*disabled/);
     expect(field(html, 1)).toMatch(/<input[^>]*disabled/);
   });
 });

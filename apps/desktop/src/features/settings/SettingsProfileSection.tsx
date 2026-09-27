@@ -1,5 +1,4 @@
 import { Check, RotateCcw } from "lucide-react";
-import { BusyIcon } from "../../shared/ui/icons/HubIcons";
 import { useEffect, useState, type FormEvent } from "react";
 
 import {
@@ -9,6 +8,7 @@ import {
   type ProfileSnapshot,
 } from "../../bridge/backend";
 import { useI18n } from "../../i18n/I18nProvider";
+import { HubAvatar } from "../../shared/ui/primitive/HubAvatar";
 import { HubButton } from "../../shared/ui/primitive/HubButton";
 import { HubCombobox } from "../../shared/ui/primitive/HubCombobox";
 import { HubField, HubFieldGroup } from "../../shared/ui/primitive/HubField";
@@ -16,6 +16,7 @@ import {
   analyzeProfileDraft,
   MAX_PROFILE_STATUS_GRAPHEMES,
 } from "../onboarding/create/profileDraft";
+import { SettingsGroup, SettingsPage, SettingsResult } from "./SettingsPage";
 
 export function SettingsProfileSection({
   accountId,
@@ -158,121 +159,109 @@ export function SettingsProfileSection({
   }
 
   return (
-    <section className="settings-section" aria-labelledby="settings-profile-title">
-      <header>
-        <span className="settings-scope">{messages.settings.scopeAccount}</span>
-        <h2 id="settings-profile-title">{messages.settings.profileTitle}</h2>
-        <p>{messages.settings.profileDescription}</p>
-      </header>
-      <form className="settings-profile-form" onSubmit={submit}>
-        <div className="settings-profile-preview" aria-label={messages.profile.editProfile}>
-          <span aria-hidden="true">
-            {(displayName.trim()[0] ?? "?").toLocaleUpperCase()}
-          </span>
-          <strong>{displayName.trim() || messages.common.unknownPeer}</strong>
-          <p>{about.trim() || messages.settings.notSet}</p>
-          <small>{statusDraft.trim() || messages.settings.notSet}</small>
-        </div>
-        <div>
-          <HubFieldGroup>
-            <HubField
-              label={messages.profile.displayName}
-              error={displayNameError}
-            >
-              <input
-                autoComplete="name"
-                value={displayName}
-                onChange={(event) => setDisplayName(event.target.value)}
-              />
-            </HubField>
-            <HubField label={messages.profile.about} error={aboutError}>
-              <textarea
-                value={about}
-                onChange={(event) => setAbout(event.target.value)}
-              />
-            </HubField>
-            <HubField
-              label={messages.profile.status}
-              hint={messages.settings.statusNotPresence}
-              error={statusError}
-            >
-              <HubCombobox
-                value={status}
-                onDraftChange={(value, reason) => {
-                  setStatusDraft(value);
-                  if (reason !== "restore") setResult(null);
-                }}
-                onValueChange={(value) => {
-                  setStatus(value);
-                  setStatusDraft(value);
-                  setResult(null);
-                }}
-                options={messages.onboarding.profileStatusTemplates}
-                triggerLabel={messages.onboarding.profileStatusOptions}
-                suggestedLabel={messages.onboarding.profileStatusSuggested}
-                customLabel={messages.onboarding.profileStatusCustom}
-                clearValueLabel={messages.onboarding.profileStatusClear}
-                useCustomLabel={messages.onboarding.profileStatusUseCustom}
-                optionCountLabel={messages.onboarding.profileStatusOptionCount}
-                aria-invalid={
-                  draftAnalysis.errorCode === "invalid_profile_status" ||
-                  draftAnalysis.errorCode === "profile_status_too_long"
-                }
-              />
-            </HubField>
-            {statusIsCustom && (
-              <p className="field-hint">
-                {messages.onboarding.profileStatusCount(
-                  draftAnalysis.statusGraphemes,
-                  MAX_PROFILE_STATUS_GRAPHEMES,
-                )}
-                {statusSelectionPending &&
-                  ` · ${messages.onboarding.profileStatusChooseCustom}`}
-              </p>
-            )}
-          </HubFieldGroup>
-          {stale && (
-            <div className="settings-result settings-result-warning" role="alert">
-              <span>{messages.settings.profileStale}</span>
-              <HubButton
-                type="button"
-                variant="quiet"
-                size="compact"
-                onClick={resetDraft}
+    <SettingsPage
+      titleId="settings-profile-title"
+      scope={messages.settings.scopeAccount}
+      title={messages.settings.profileTitle}
+      description={messages.settings.profileDescription}
+    >
+      <form data-scope="settings-profile" data-part="form" onSubmit={submit}>
+        <div data-scope="settings-profile" data-part="layout">
+          <div data-scope="settings-profile" data-part="preview" aria-label={messages.profile.editProfile}>
+            <HubAvatar
+              seed={accountId}
+              name={displayName.trim() || messages.common.unknownPeer}
+              size="2xl"
+            />
+            <strong data-type="body">{displayName.trim() || messages.common.unknownPeer}</strong>
+            <p data-scope="settings-profile" data-part="preview-about" data-type="caption">
+              {about.trim() || messages.settings.notSet}
+            </p>
+            <small data-scope="settings-profile" data-part="preview-status" data-type="caption">
+              {statusDraft.trim() || messages.settings.notSet}
+            </small>
+          </div>
+          <SettingsGroup>
+            <HubFieldGroup>
+              <HubField label={messages.profile.displayName} error={displayNameError}>
+                <input
+                  autoComplete="name"
+                  value={displayName}
+                  onChange={(event) => setDisplayName(event.target.value)}
+                />
+              </HubField>
+              <HubField label={messages.profile.about} error={aboutError}>
+                <textarea value={about} onChange={(event) => setAbout(event.target.value)} />
+              </HubField>
+              <HubField
+                label={messages.profile.status}
+                hint={messages.settings.statusNotPresence}
+                error={statusError}
               >
-                <RotateCcw aria-hidden="true" size={15} />
-                {messages.settings.resetDraft}
-              </HubButton>
-            </div>
-          )}
-          {result !== null && (
-            <div
-              className={`settings-result settings-result-${result.tone}`}
-              role={result.tone === "success" ? "status" : "alert"}
-            >
-              <span>{result.message}</span>
-              {result.code !== null && (
-                <code>{messages.feedback.diagnosticCode(result.code)}</code>
+                <HubCombobox
+                  value={status}
+                  onDraftChange={(value, reason) => {
+                    setStatusDraft(value);
+                    if (reason !== "restore") setResult(null);
+                  }}
+                  onValueChange={(value) => {
+                    setStatus(value);
+                    setStatusDraft(value);
+                    setResult(null);
+                  }}
+                  options={messages.onboarding.profileStatusTemplates}
+                  triggerLabel={messages.onboarding.profileStatusOptions}
+                  suggestedLabel={messages.onboarding.profileStatusSuggested}
+                  customLabel={messages.onboarding.profileStatusCustom}
+                  clearValueLabel={messages.onboarding.profileStatusClear}
+                  useCustomLabel={messages.onboarding.profileStatusUseCustom}
+                  optionCountLabel={messages.onboarding.profileStatusOptionCount}
+                  aria-invalid={
+                    draftAnalysis.errorCode === "invalid_profile_status" ||
+                    draftAnalysis.errorCode === "profile_status_too_long"
+                  }
+                />
+              </HubField>
+              {statusIsCustom && (
+                <p data-scope="settings-profile" data-part="status-count" data-type="caption">
+                  {messages.onboarding.profileStatusCount(
+                    draftAnalysis.statusGraphemes,
+                    MAX_PROFILE_STATUS_GRAPHEMES,
+                  )}
+                  {statusSelectionPending &&
+                    ` · ${messages.onboarding.profileStatusChooseCustom}`}
+                </p>
               )}
-            </div>
-          )}
+            </HubFieldGroup>
+          </SettingsGroup>
+        </div>
+        {stale && (
+          <SettingsResult tone="warning">
+            <span>{messages.settings.profileStale}</span>
+            <HubButton type="button" variant="quiet" size="compact" onClick={resetDraft}>
+              <RotateCcw aria-hidden="true" size={15} />
+              {messages.settings.resetDraft}
+            </HubButton>
+          </SettingsResult>
+        )}
+        {result !== null && (
+          <SettingsResult tone={result.tone}>
+            <span>{result.message}</span>
+            {result.code !== null && <code>{messages.feedback.diagnosticCode(result.code)}</code>}
+          </SettingsResult>
+        )}
+        <footer data-scope="settings-page" data-part="actions">
           <HubButton
             type="submit"
             variant="primary"
             busy={busy}
-            disabled={
-              stale || !draftAnalysis.canSubmit || statusSelectionPending
-            }
+            disabled={stale || !draftAnalysis.canSubmit || statusSelectionPending}
+            icon={<Check aria-hidden="true" size={16} />}
           >
-            {busy ? (
-              <BusyIcon className="button-spinner" aria-hidden="true" size={17} />
-            ) : (
-              <Check aria-hidden="true" size={17} />
-            )}
             {messages.common.save}
           </HubButton>
-        </div>
+        </footer>
       </form>
-    </section>
+    </SettingsPage>
   );
 }

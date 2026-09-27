@@ -1,60 +1,91 @@
-import {
-  ChevronDown,
-  CircleUserRound,
-  Gauge,
-  Inbox,
-  Info,
-  Laptop,
-  Mic,
-  Network,
-  Settings2,
-  Shield,
-  type LucideIcon,
-} from "lucide-react";
 import { type KeyboardEvent } from "react";
-import { NavLink } from "react-router";
+import { useNavigate } from "react-router";
 
 import {
   productLocationState,
   productRoutePaths,
 } from "../../app/router/routeDescriptors";
+import { NavSlot, StageHeaderSlot, useShellMetrics } from "../../app/shell/RegionSlots";
 import { useI18n } from "../../i18n/I18nProvider";
-import { useDismissableDetails } from "../../shared/ui/interaction/useDismissableDetails";
+import { HubSelect, type SelectOption } from "../../shared/ui/overlay/HubSelect";
+import { HubNavItem } from "../../shared/ui/primitive/HubNavItem";
+import {
+  settingsGroupIds,
+  settingsSectionsOf,
+  type SettingsGroupId,
+  type SettingsSectionId,
+} from "./settingsSections";
 
-export const settingsSectionIds = [
-  "general",
-  "profile",
-  "appearance",
-  "language",
-  "privacy",
-  "contribution",
-  "voice",
-  "mailbox",
-  "network",
-  "desktop",
-  "devices",
-  "about",
-] as const;
+/** The Navigator switches to a Select in the stage header below this width (design-system 10.12.1). */
+const WIDE_WIDTHS = new Set(["standard", "wide", "full", "ultra"]);
 
-export type SettingsSectionId = (typeof settingsSectionIds)[number];
+function groupLabel(
+  group: SettingsGroupId,
+  messages: {
+    groupAccount: string;
+    groupExperience: string;
+    groupNetwork: string;
+    groupSystem: string;
+  },
+): string {
+  switch (group) {
+    case "account":
+      return messages.groupAccount;
+    case "experience":
+      return messages.groupExperience;
+    case "network":
+      return messages.groupNetwork;
+    case "system":
+      return messages.groupSystem;
+  }
+}
 
-type VisibleSettingsSectionId = Exclude<
-  SettingsSectionId,
-  "general" | "language" | "desktop"
->;
+function sectionLabel(
+  id: SettingsSectionId,
+  messages: {
+    sectionProfile: string;
+    sectionAppearance: string;
+    sectionLanguage: string;
+    sectionPrivacy: string;
+    sectionContribution: string;
+    sectionNetwork: string;
+    sectionDevices: string;
+    sectionAbout: string;
+    sectionVoice: string;
+  },
+  mailboxSection: string,
+): string {
+  switch (id) {
+    case "profile":
+      return messages.sectionProfile;
+    case "privacy":
+      return messages.sectionPrivacy;
+    case "appearance":
+      return messages.sectionAppearance;
+    case "language":
+      return messages.sectionLanguage;
+    case "voice":
+      return messages.sectionVoice;
+    case "mailbox":
+      return mailboxSection;
+    case "contribution":
+      return messages.sectionContribution;
+    case "network":
+      return messages.sectionNetwork;
+    case "devices":
+      return messages.sectionDevices;
+    case "about":
+      return messages.sectionAbout;
+  }
+}
 
-type SettingsItem = {
-  id: VisibleSettingsSectionId;
-  label: string;
-  icon: LucideIcon;
-};
-
-type SettingsGroup = {
-  id: string;
-  label: string;
-  items: SettingsItem[];
-};
-
+/**
+ * Every section the route supports, distinct icons, in four groups
+ * (design-system 10.12.1). Wide (the `standard` width class, 1024px, or
+ * above): a grouped list in the shell's nav column. Compact: a Select in the
+ * stage header, so nothing about the current section is lost, only its
+ * presentation.
+ */
 export function SettingsNavigator({
   accountId,
   activeSection,
@@ -63,173 +94,86 @@ export function SettingsNavigator({
   activeSection: SettingsSectionId;
 }) {
   const { messages } = useI18n();
-  const compactDetailsRef = useDismissableDetails();
-  const groups: SettingsGroup[] = [
-      {
-        id: "account",
-        label: messages.settings.groupAccount,
-        items: [
-          item(
-            "profile",
-            messages.settings.sectionProfile,
-            CircleUserRound,
-          ),
-          item(
-            "privacy",
-            messages.settings.sectionPrivacy,
-            Shield,
-          ),
-        ],
-      },
-      {
-        id: "experience",
-        label: messages.settings.groupExperience,
-        items: [
-          item(
-            "appearance",
-            messages.settings.sectionAppearance,
-            Gauge,
-          ),
-          item(
-            "contribution",
-            messages.settings.sectionContribution,
-            Gauge,
-          ),
-          item(
-            "voice",
-            messages.settings.sectionVoice,
-            Mic,
-          ),
-          item(
-            "mailbox",
-            messages.mailbox.section,
-            Inbox,
-          ),
-          item(
-            "network",
-            messages.network.section,
-            Network,
-          ),
-        ],
-      },
-      {
-        id: "system",
-        label: messages.settings.groupSystem,
-        items: [
-          item(
-            "devices",
-            messages.settings.sectionDevices,
-            Laptop,
-          ),
-          item(
-            "about",
-            messages.settings.sectionAbout,
-            Info,
-          ),
-        ],
-      },
-    ];
-  const activeLabel =
-    groups
-      .flatMap((group) => group.items)
-      .find((entry) => entry.id === activeSection)?.label ??
-    (activeSection === "general"
-      ? messages.settings.sectionGeneral
-      : activeSection === "desktop"
-        ? messages.settings.sectionDesktop
-        : messages.settings.languageSectionTitle);
-  function closeCompactNavigator() {
-    const details = compactDetailsRef.current;
-    if (details === null) return;
-    details.open = false;
-    details.querySelector<HTMLElement>("summary")?.focus();
-  }
+  const { width } = useShellMetrics();
+  const wide = WIDE_WIDTHS.has(width);
+  const label = (id: SettingsSectionId) => sectionLabel(id, messages.settings, messages.mailbox.section);
 
-  return (
-    <>
-      <nav
-        className="settings-navigator settings-navigator-wide"
-        aria-label={messages.settings.routeTitle}
-      >
-        <NavigatorPanel
-          accountId={accountId}
-          activeSection={activeSection}
-          groups={groups}
-          idPrefix="settings-wide-group"
-        />
-      </nav>
-      <details
-        className="settings-navigator settings-navigator-compact"
-        ref={compactDetailsRef}
-      >
-        <summary aria-label={messages.settings.changeSection}>
-          <span>
-            <Settings2 aria-hidden="true" size={17} />
-            {activeLabel}
-          </span>
-          <ChevronDown aria-hidden="true" size={17} />
-        </summary>
-        <nav
-          className="settings-navigator-overlay"
-          aria-label={messages.settings.routeTitle}
-        >
-          <NavigatorPanel
-            accountId={accountId}
-            activeSection={activeSection}
-            groups={groups}
-            idPrefix="settings-compact-group"
-            onActivate={closeCompactNavigator}
-          />
-        </nav>
-      </details>
-    </>
+  return wide ? (
+    <NavSlot label={messages.settings.routeTitle}>
+      <div data-scope="settings-navigator" data-part="root" onKeyDown={moveNavigatorFocus}>
+        {settingsGroupIds.map((group) => {
+          const groupId = `settings-nav-${group}`;
+          return (
+            <section
+              key={group}
+              data-scope="settings-navigator"
+              data-part="group"
+              aria-labelledby={groupId}
+            >
+              <h3
+                id={groupId}
+                data-scope="settings-navigator"
+                data-part="group-label"
+                data-type="section-label"
+              >
+                {groupLabel(group, messages.settings)}
+              </h3>
+              <ul data-scope="settings-navigator" data-part="items">
+                {settingsSectionsOf(group).map(({ id, icon: Icon }) => (
+                  <li key={id} data-scope="settings-navigator" data-part="item">
+                    <HubNavItem
+                      to={`${productRoutePaths.settings}/${id}`}
+                      icon={<Icon aria-hidden="true" size={17} />}
+                      label={label(id)}
+                      layoutId="settings-nav-selection"
+                    />
+                  </li>
+                ))}
+              </ul>
+            </section>
+          );
+        })}
+      </div>
+    </NavSlot>
+  ) : (
+    <StageHeaderSlot>
+      <CompactNavigator accountId={accountId} activeSection={activeSection} label={label} />
+    </StageHeaderSlot>
   );
 }
 
-function NavigatorPanel({
+function CompactNavigator({
   accountId,
   activeSection,
-  groups,
-  idPrefix,
-  onActivate,
+  label,
 }: {
   accountId: string;
   activeSection: SettingsSectionId;
-  groups: SettingsGroup[];
-  idPrefix: string;
-  onActivate?: () => void;
+  label(id: SettingsSectionId): string;
 }) {
   const { messages } = useI18n();
+  const navigate = useNavigate();
+  const options: SelectOption[] = settingsGroupIds.flatMap((group) =>
+    settingsSectionsOf(group).map(({ id, icon: Icon }) => ({
+      value: id,
+      label: label(id),
+      leading: <Icon aria-hidden="true" size={16} />,
+      group: groupLabel(group, messages.settings),
+    })),
+  );
   return (
-    <div
-      className="settings-navigator-panel"
-      onKeyDown={moveNavigatorFocus}
-    >
-      {groups.map((group) => (
-        <section
-          className="settings-navigator-group"
-          aria-labelledby={`${idPrefix}-${group.id}`}
-          key={group.id}
-        >
-          <h2 id={`${idPrefix}-${group.id}`}>{group.label}</h2>
-          <ul>
-            {group.items.map(({ id, label, icon: Icon }) => (
-              <li key={id}>
-                <NavLink
-                  to={`${productRoutePaths.settings}/${id}`}
-                  state={productLocationState(accountId)}
-                  aria-current={activeSection === id ? "page" : undefined}
-                  onClick={onActivate}
-                >
-                  <Icon aria-hidden="true" size={17} />
-                  <span>{label}</span>
-                </NavLink>
-              </li>
-            ))}
-          </ul>
-        </section>
-      ))}
-    </div>
+    <HubSelect
+      label={messages.settings.changeSection}
+      labelVisibility="hidden"
+      value={activeSection}
+      onValueChange={(value) =>
+        void navigate(`${productRoutePaths.settings}/${value}`, {
+          state: productLocationState(accountId),
+        })
+      }
+      options={options}
+      placeholder={label(activeSection)}
+    />
   );
 }
 
@@ -247,28 +191,8 @@ function moveNavigatorFocus(event: KeyboardEvent<HTMLDivElement>) {
     nextIndex = currentIndex <= 0 ? links.length - 1 : currentIndex - 1;
   }
   if (event.key === "ArrowDown") {
-    nextIndex = currentIndex < 0 || currentIndex === links.length - 1
-      ? 0
-      : currentIndex + 1;
+    nextIndex = currentIndex < 0 || currentIndex === links.length - 1 ? 0 : currentIndex + 1;
   }
   event.preventDefault();
   links[nextIndex]?.focus();
-}
-
-function item(
-  id: VisibleSettingsSectionId,
-  label: string,
-  icon: LucideIcon,
-): SettingsItem {
-  return {
-    id,
-    label,
-    icon,
-  };
-}
-
-export function isSettingsSectionId(
-  value: string | undefined,
-): value is SettingsSectionId {
-  return settingsSectionIds.includes(value as SettingsSectionId);
 }

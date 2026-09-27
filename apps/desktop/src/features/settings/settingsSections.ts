@@ -1,0 +1,65 @@
+// The settings navigator's sections and groups (design-system 10.12.1), one
+// list every section the route supports (fixing F-01 and F-11: Language used
+// to have a route but no navigator entry). Pure and data-only: labels and
+// descriptions come from the i18n catalogs, kept by the caller.
+
+import {
+  CircleUserRound,
+  HardDrive,
+  Inbox,
+  Info,
+  Languages,
+  Mic,
+  MonitorSmartphone,
+  Network,
+  Palette,
+  ShieldCheck,
+  type LucideIcon,
+} from "lucide-react";
+
+export const settingsGroupIds = ["account", "experience", "network", "system"] as const;
+export type SettingsGroupId = (typeof settingsGroupIds)[number];
+
+export const settingsSectionIds = [
+  "profile",
+  "privacy",
+  "appearance",
+  "language",
+  "voice",
+  "mailbox",
+  "contribution",
+  "network",
+  "devices",
+  "about",
+] as const;
+
+export type SettingsSectionId = (typeof settingsSectionIds)[number];
+
+export interface SettingsSectionDescriptor {
+  id: SettingsSectionId;
+  group: SettingsGroupId;
+  icon: LucideIcon;
+}
+
+/** Every section, in navigator order within its group (design-system 10.12.1). */
+export const SETTINGS_SECTIONS: readonly SettingsSectionDescriptor[] = [
+  { id: "profile", group: "account", icon: CircleUserRound },
+  { id: "privacy", group: "account", icon: ShieldCheck },
+  { id: "appearance", group: "experience", icon: Palette },
+  { id: "language", group: "experience", icon: Languages },
+  { id: "voice", group: "experience", icon: Mic },
+  { id: "mailbox", group: "network", icon: Inbox },
+  { id: "contribution", group: "network", icon: HardDrive },
+  { id: "network", group: "network", icon: Network },
+  { id: "devices", group: "system", icon: MonitorSmartphone },
+  { id: "about", group: "system", icon: Info },
+];
+
+export function isSettingsSectionId(value: string | undefined): value is SettingsSectionId {
+  return value !== undefined && (settingsSectionIds as readonly string[]).includes(value);
+}
+
+/** The sections of one group, in navigator order. */
+export function settingsSectionsOf(group: SettingsGroupId): readonly SettingsSectionDescriptor[] {
+  return SETTINGS_SECTIONS.filter((section) => section.group === group);
+}

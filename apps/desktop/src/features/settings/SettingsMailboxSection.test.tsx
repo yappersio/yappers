@@ -69,6 +69,15 @@ function option(html: string, choice: string): string {
   return html.slice(from, html.indexOf("</label>", start));
 }
 
+/**
+ * Whether a row is the checked one: `\b` excludes `HubRadioGroup`'s own
+ * `data-state="unchecked"` (which contains the substring "checked") on every
+ * other row, matching only the real `checked` state or input attribute.
+ */
+function checked(chunk: string): boolean {
+  return /\bchecked\b/.test(chunk);
+}
+
 describe("MailboxSettingsView", () => {
   it("shows loading until the settings arrive", () => {
     const html = render({ settings: null, loading: true });
@@ -87,14 +96,14 @@ describe("MailboxSettingsView", () => {
     const operator = option(html, "operator");
     expect(operator).toContain("The operator&#x27;s mailbox");
     expect(operator).toContain("Recommended");
-    expect(operator).toContain("checked");
+    expect(checked(operator)).toBe(true);
     expect(operator).not.toContain("disabled");
     const thisDevice = option(html, "this_device");
     expect(thisDevice).toContain(
       "Friends and Space members reach you only while this app is running.",
     );
-    expect(thisDevice).not.toContain("checked");
-    expect(option(html, "custom")).not.toContain("checked");
+    expect(checked(thisDevice)).toBe(false);
+    expect(checked(option(html, "custom"))).toBe(false);
     expect(html).toContain(`The operator&#x27;s mailbox (${shortId(OPERATOR_ID)})`);
     expect(html).not.toContain("<textarea");
   });
@@ -124,7 +133,7 @@ describe("MailboxSettingsView", () => {
     const html = render({
       settings: { ...SETTINGS, choice: "custom", customRoute: route, effective: "custom" },
     });
-    expect(option(html, "custom")).toContain("checked");
+    expect(checked(option(html, "custom"))).toBe(true);
     expect(html).toContain("Mailbox route (JSON)");
     expect(html).toContain("<textarea");
     expect(html).toContain("e".repeat(64));
@@ -175,7 +184,7 @@ describe("MailboxSettingsView", () => {
   it("holds every control while a change applies", () => {
     const html = render({ applying: true });
     expect(html).toContain('aria-busy="true"');
-    expect(html).toMatch(/<fieldset[^>]*disabled/);
+    expect(html).toMatch(/type="radio"[^>]*disabled/);
   });
 
   it("speaks Turkish", () => {

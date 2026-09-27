@@ -10,15 +10,20 @@ import {
 import { formatDateTime } from "../../i18n/format";
 import { useI18n } from "../../i18n/I18nProvider";
 import { shortId } from "../../shared/format/shortId";
-import { AlertIcon, BusyIcon } from "../../shared/ui/icons/HubIcons";
+import { AlertIcon } from "../../shared/ui/icons/HubIcons";
+import { HubBadge } from "../../shared/ui/primitive/HubBadge";
 import { HubButton } from "../../shared/ui/primitive/HubButton";
 import { HubField } from "../../shared/ui/primitive/HubField";
+import { HubRadioGroup, type HubRadioOption } from "../../shared/ui/primitive/HubRadioGroup";
+import { HubSpinner } from "../../shared/ui/primitive/HubSpinner";
+import { HubVisuallyHidden } from "../../shared/ui/primitive/HubVisuallyHidden";
 import {
   applyMailboxDraft,
   toMailboxDraft,
   type MailboxDraft,
   type MailboxRouteTextError,
 } from "./mailboxSettingsModel";
+import { SettingsGroup, SettingsPage, SettingsResult } from "./SettingsPage";
 
 /** Why the last apply did not take: a malformed custom route, never sent, or the backend's refusal code. */
 export type MailboxApplyError =
@@ -151,32 +156,48 @@ export function MailboxSettingsView({
     onApply();
   }
 
+  const options: HubRadioOption[] = settings === null ? [] : [
+    {
+      value: "operator",
+      label: (
+        <>
+          {text.operator}
+          <HubBadge kind="label" tone="positive" value={text.recommended} />
+          <HubVisuallyHidden> ({text.recommended})</HubVisuallyHidden>
+        </>
+      ),
+      description: settings.operatorAvailable ? text.operatorHint : text.operatorUnavailable,
+      disabled: !settings.operatorAvailable,
+    },
+    { value: "this_device", label: text.thisDevice, description: text.thisDeviceHint },
+    { value: "custom", label: text.custom, description: text.customHint },
+  ];
+
   return (
-    <section className="settings-section" aria-labelledby="settings-mailbox-title">
-      <header>
-        <span className="settings-scope">{messages.settings.scopeDevice}</span>
-        <h2 id="settings-mailbox-title">{text.title}</h2>
-        <p>{text.description}</p>
-      </header>
+    <SettingsPage
+      titleId="settings-mailbox-title"
+      scope={messages.settings.scopeDevice}
+      title={text.title}
+      description={text.description}
+    >
       {loading && settings === null && (
-        <p role="status">
-          <BusyIcon className="button-spinner" aria-hidden="true" size={17} />
+        <p role="status" data-scope="settings-page" data-part="loading">
+          <HubSpinner size={16} />
           {messages.common.loading}
         </p>
       )}
       {loadError !== null && settings === null && (
-        <p className="settings-result settings-result-error" role="alert">
-          <AlertIcon aria-hidden="true" size={17} />
+        <SettingsResult tone="error" icon={<AlertIcon aria-hidden="true" size={17} />}>
           {text.loadError}
-        </p>
+        </SettingsResult>
       )}
       {settings !== null && draft !== null && (
         <form
-          className="settings-mailbox-form"
+          data-scope="settings-mailbox" data-part="form"
           aria-busy={applying || undefined}
           onSubmit={submit}
         >
-          <dl className="settings-diagnostics">
+          <dl data-scope="settings-page" data-part="diagnostics">
             <div>
               <dt>{text.inUse}</dt>
               <dd>
@@ -187,119 +208,60 @@ export function MailboxSettingsView({
             </div>
           </dl>
           {settings.fallbackReason !== null && (
-            <p className="settings-result settings-result-warning" role="status">
-              {text.fallback(settings.fallbackReason)}
-            </p>
+            <SettingsResult tone="warning">{text.fallback(settings.fallbackReason)}</SettingsResult>
           )}
           {graceEnds !== null && (
-            <p className="settings-capability-note">{text.graceEnds(graceEnds)}</p>
+            <p data-scope="settings-page" data-part="note" data-type="caption">
+              {text.graceEnds(graceEnds)}
+            </p>
           )}
-          <fieldset className="settings-mailbox-options" disabled={applying}>
-            <legend className="hub-visually-hidden">{text.choicesLabel}</legend>
-            <MailboxOption
-              choice="operator"
-              draft={draft}
-              label={text.operator}
-              badge={text.recommended}
-              hint={settings.operatorAvailable ? text.operatorHint : text.operatorUnavailable}
-              disabled={!settings.operatorAvailable}
-              onDraft={onDraft}
+          <SettingsGroup>
+            <HubRadioGroup
+              legend={text.choicesLabel}
+              options={options}
+              value={draft.choice}
+              disabled={applying}
+              onValueChange={(value) => onDraft({ ...draft, choice: value as MailboxChoice })}
             />
-            <MailboxOption
-              choice="this_device"
-              draft={draft}
-              label={text.thisDevice}
-              hint={text.thisDeviceHint}
-              disabled={false}
-              onDraft={onDraft}
-            />
-            <MailboxOption
-              choice="custom"
-              draft={draft}
-              label={text.custom}
-              hint={text.customHint}
-              disabled={false}
-              onDraft={onDraft}
-            />
-          </fieldset>
+          </SettingsGroup>
           {draft.choice === "custom" && (
-            <HubField
-              label={text.routeLabel}
-              hint={text.routeHint}
-              error={applyError?.kind === "invalid" ? text.routeError(applyError.error) : null}
-            >
-              <textarea
-                className="settings-mailbox-route"
-                value={draft.customText}
-                rows={7}
-                spellCheck={false}
-                autoComplete="off"
-                disabled={applying}
-                onChange={(event) => onDraft({ ...draft, customText: event.target.value })}
-              />
-            </HubField>
+            <SettingsGroup>
+              <HubField
+                label={text.routeLabel}
+                hint={text.routeHint}
+                error={applyError?.kind === "invalid" ? text.routeError(applyError.error) : null}
+              >
+                <textarea
+                  data-scope="settings-mailbox"
+                  data-part="route"
+                  value={draft.customText}
+                  rows={7}
+                  spellCheck={false}
+                  autoComplete="off"
+                  disabled={applying}
+                  onChange={(event) => onDraft({ ...draft, customText: event.target.value })}
+                />
+              </HubField>
+            </SettingsGroup>
           )}
           {applyError?.kind === "refused" && (
-            <p className="settings-result settings-result-error" role="alert">
-              <AlertIcon aria-hidden="true" size={17} />
+            <SettingsResult tone="error" icon={<AlertIcon aria-hidden="true" size={17} />}>
               {text.refusal(applyError.code, graceEnds)}
-            </p>
+            </SettingsResult>
           )}
-          {applied && (
-            <p className="settings-result settings-result-success" role="status">
-              {text.applied}
-            </p>
-          )}
-          <footer className="settings-section-actions">
-            <HubButton variant="primary" type="submit" busy={applying}>
-              {applying ? (
-                <BusyIcon className="button-spinner" aria-hidden="true" size={16} />
-              ) : (
-                <Check aria-hidden="true" size={16} />
-              )}
+          {applied && <SettingsResult tone="success">{text.applied}</SettingsResult>}
+          <footer data-scope="settings-page" data-part="actions">
+            <HubButton
+              variant="primary"
+              type="submit"
+              busy={applying}
+              icon={<Check aria-hidden="true" size={16} />}
+            >
               {text.apply}
             </HubButton>
           </footer>
         </form>
       )}
-    </section>
-  );
-}
-
-function MailboxOption({
-  choice,
-  draft,
-  label,
-  badge,
-  hint,
-  disabled,
-  onDraft,
-}: {
-  choice: MailboxChoice;
-  draft: MailboxDraft;
-  label: string;
-  badge?: string;
-  hint: string;
-  disabled: boolean;
-  onDraft(draft: MailboxDraft): void;
-}) {
-  return (
-    <label className="settings-mailbox-option" data-disabled={disabled || undefined}>
-      <input
-        type="radio"
-        name="settings-mailbox-choice"
-        value={choice}
-        checked={draft.choice === choice}
-        disabled={disabled}
-        onChange={() => onDraft({ ...draft, choice })}
-      />
-      <span>
-        <strong>
-          {label}
-          {badge !== undefined && <small className="settings-mailbox-badge">{badge}</small>}
-        </strong>
-        <small>{hint}</small>
-      </span>
-    </label>
+    </SettingsPage>
   );
 }

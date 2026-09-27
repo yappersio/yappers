@@ -8,7 +8,6 @@ import type {
 import type { MessageCatalog } from "../../types";
 
 export const networkMessages: MessageCatalog["network"] = {
-  section: "Ağ",
   title: "Ağ",
   description:
     "Cihazların başkalarına doğrudan bağlanamadığında bağlantıların aktarma sunucuları üzerinden geçer.",

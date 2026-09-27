@@ -1,26 +1,30 @@
-import { type ReactNode } from "react";
-import { Navigate, useNavigate, useParams } from "react-router";
+import { Navigate, useParams } from "react-router";
 
 import type { AppSnapshot } from "../../bridge/backend";
 import {
   productLocationState,
   productRoutePaths,
+  settingsRedirects,
+  type RetiredSettingsSection,
 } from "../../app/router/routeDescriptors";
-import { useI18n } from "../../i18n/I18nProvider";
-import { HubButton } from "../../shared/ui/primitive/HubButton";
 import { ContentContributionSection } from "./ContentContributionSection";
+import { SettingsAboutSection } from "./SettingsAboutSection";
 import { SettingsAppearanceSection } from "./SettingsAppearanceSection";
+import { SettingsDevicesSection } from "./SettingsDevicesSection";
 import { SettingsLanguageSection } from "./SettingsLanguageSection";
 import { SettingsMailboxSection } from "./SettingsMailboxSection";
+import { SettingsNavigator } from "./SettingsNavigator";
 import { SettingsNetworkSection } from "./SettingsNetworkSection";
-import {
-  isSettingsSectionId,
-  SettingsNavigator,
-} from "./SettingsNavigator";
+import { SettingsPrivacySection } from "./SettingsPrivacySection";
 import { SettingsProfileSection } from "./SettingsProfileSection";
+import { isSettingsSectionId } from "./settingsSections";
 import { SettingsVoiceSection } from "./SettingsVoiceSection";
 
 type ReadyAccount = Extract<AppSnapshot["account"], { state: "ready" }>;
+
+function isRetiredSettingsSection(value: string): value is RetiredSettingsSection {
+  return value in settingsRedirects;
+}
 
 export function SettingsRoute({
   snapshot,
@@ -33,12 +37,18 @@ export function SettingsRoute({
   onSnapshot(snapshot: AppSnapshot): void;
   onRefresh(): Promise<void>;
 }) {
-  const { messages, locale } = useI18n();
-  const navigate = useNavigate();
   const { section } = useParams();
-  const activeSection = isSettingsSectionId(section) ? section : "profile";
 
-  if (section !== undefined && !isSettingsSectionId(section)) {
+  if (section !== undefined && isRetiredSettingsSection(section)) {
+    return (
+      <Navigate
+        replace
+        to={`${productRoutePaths.settings}/${settingsRedirects[section]}`}
+        state={productLocationState(account.accountId)}
+      />
+    );
+  }
+  if (!isSettingsSectionId(section)) {
     return (
       <Navigate
         replace
@@ -49,140 +59,27 @@ export function SettingsRoute({
   }
 
   return (
-    <section className="settings-route" aria-labelledby="settings-route-title">
-      <h1 className="hub-visually-hidden" id="settings-route-title">
-        {messages.settings.routeTitle}
-      </h1>
-      <div className="settings-surface">
-        <SettingsNavigator
-          accountId={account.accountId}
-          activeSection={activeSection}
-        />
-        <div className="settings-pane">
-          {activeSection === "general" && (
-            <InfoSection
-              title={messages.settings.generalTitle}
-              description={messages.settings.generalDescription}
-            >
-              <div className="settings-info-row">
-                <div>
-                  <strong>{messages.settings.languageTitle}</strong>
-                  <p>{messages.settings.languageNames[locale]}</p>
-                </div>
-                <span>{messages.settings.scopeDevice}</span>
-              </div>
-            </InfoSection>
-          )}
-          {activeSection === "profile" && (
-            <SettingsProfileSection
-              accountId={account.accountId}
-              profile={account.profile}
-              onSnapshot={onSnapshot}
-              onRefresh={onRefresh}
-            />
-          )}
-          {activeSection === "appearance" && <SettingsAppearanceSection />}
-          {activeSection === "language" && <SettingsLanguageSection />}
-          {activeSection === "privacy" && (
-            <InfoSection
-              title={messages.settings.privacyTitle}
-              description={messages.settings.privacyDescription}
-            >
-              <ul className="settings-disclosure-list">
-                <li>{messages.settings.privacyRoot}</li>
-                <li>{messages.settings.privacyRestore}</li>
-                <li>{messages.settings.privacyRelationship}</li>
-              </ul>
-            </InfoSection>
-          )}
-          {activeSection === "contribution" && (
-            <ContentContributionSection />
-          )}
-          {activeSection === "voice" && <SettingsVoiceSection />}
-          {activeSection === "mailbox" && <SettingsMailboxSection />}
-          {activeSection === "network" && <SettingsNetworkSection />}
-          {activeSection === "desktop" && (
-            <InfoSection
-              title={messages.settings.desktopTitle}
-              description={messages.settings.desktopDescription}
-            >
-              <p className="settings-capability-note">
-                {messages.settings.desktopUnavailable}
-              </p>
-            </InfoSection>
-          )}
-          {activeSection === "devices" && (
-            <InfoSection
-              title={messages.settings.devicesTitle}
-              description={messages.settings.devicesDescription}
-            >
-              <dl className="settings-diagnostics">
-                <div>
-                  <dt>{messages.dock.devices}</dt>
-                  <dd>{account.devices.items.length}</dd>
-                </div>
-                <div>
-                  <dt>{messages.devices.adminState}</dt>
-                  <dd>{account.isAdmin ? messages.settings.yes : messages.settings.no}</dd>
-                </div>
-              </dl>
-              <HubButton
-                type="button"
-                onClick={() =>
-                  void navigate(productRoutePaths.devices, {
-                    state: productLocationState(account.accountId),
-                  })
-                }
-              >
-                {messages.settings.manageDevices}
-              </HubButton>
-            </InfoSection>
-          )}
-          {activeSection === "about" && (
-            <InfoSection
-              title={messages.settings.aboutTitle}
-              description={messages.settings.aboutDescription}
-            >
-              <dl className="settings-diagnostics">
-                <DiagnosticRow label={messages.settings.schemaVersion} value={snapshot.backend.schemaVersion} />
-                <DiagnosticRow label={messages.settings.supportedSchemaVersion} value={snapshot.backend.supportedSchemaVersion} />
-                <DiagnosticRow label={messages.settings.storeOpen} value={snapshot.backend.storeOpen ? messages.settings.yes : messages.settings.no} />
-                <DiagnosticRow label={messages.settings.contentDegraded} value={snapshot.backend.contentStorageDegraded ? messages.settings.yes : messages.settings.no} />
-                <DiagnosticRow label={messages.settings.coarseNetwork} value={messages.activity.networkState(snapshot.backend.network.state)} />
-              </dl>
-            </InfoSection>
-          )}
-        </div>
+    <>
+      <SettingsNavigator accountId={account.accountId} activeSection={section} />
+      <div className="settings-route" data-scope="settings-route" data-part="root">
+        {section === "profile" && (
+          <SettingsProfileSection
+            accountId={account.accountId}
+            profile={account.profile}
+            onSnapshot={onSnapshot}
+            onRefresh={onRefresh}
+          />
+        )}
+        {section === "appearance" && <SettingsAppearanceSection accountId={account.accountId} />}
+        {section === "language" && <SettingsLanguageSection />}
+        {section === "privacy" && <SettingsPrivacySection />}
+        {section === "contribution" && <ContentContributionSection />}
+        {section === "voice" && <SettingsVoiceSection />}
+        {section === "mailbox" && <SettingsMailboxSection />}
+        {section === "network" && <SettingsNetworkSection />}
+        {section === "devices" && <SettingsDevicesSection account={account} />}
+        {section === "about" && <SettingsAboutSection backend={snapshot.backend} />}
       </div>
-    </section>
-  );
-}
-
-function InfoSection({
-  title,
-  description,
-  children,
-}: {
-  title: string;
-  description: string;
-  children: ReactNode;
-}) {
-  return (
-    <section className="settings-section">
-      <header>
-        <h2>{title}</h2>
-        <p>{description}</p>
-      </header>
-      {children}
-    </section>
-  );
-}
-
-function DiagnosticRow({ label, value }: { label: string; value: string | number }) {
-  return (
-    <div>
-      <dt>{label}</dt>
-      <dd>{value}</dd>
-    </div>
+    </>
   );
 }
