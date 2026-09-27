@@ -37,9 +37,13 @@
 //!
 //! Every session registers with its Space's book ([`SessionVoice`]) and asks
 //! its peer for the states of every voice channel both sides read (frame 25,
-//! `VoiceStateRequest`), as a device also asks every session whose peer
-//! reads a channel it joins. A request is answered with the channel's live
-//! states when its sender may read the channel, and ignored otherwise.
+//! `VoiceStateRequest`) as it starts, and for each further one once its peer
+//! may read it, sending its own state there too (plan slice S44e) -- every
+//! one, for the first session of a device joining the Space, which starts
+//! before the device knows the Space's channels -- as a device also asks
+//! every session whose peer reads a channel it joins. A request is answered
+//! with the channel's live states when its sender may read the channel, and
+//! ignored otherwise.
 //!
 //! A received `VoiceState` (frame 24) on a topic its sender may not read is
 //! dropped whole (decision 37), and so is any state of this device itself.
@@ -492,6 +496,17 @@ impl ScopedVoicePresence {
                 .map(|session| Arc::clone(&session.link))?
         };
         link.transport()
+    }
+
+    /// This device's own last state in `room_id` and its channel's topic,
+    /// while it takes part there.
+    fn own_state(&self, room_id: RoomId) -> Option<(RoomScopeId, SignedVoiceState)> {
+        let presence = self.state();
+        let join = presence
+            .local
+            .as_ref()
+            .filter(|join| join.room_id == room_id)?;
+        Some((join.topic, join.state))
     }
 
     /// This device's own participation, if it takes part anywhere.
@@ -1067,16 +1082,51 @@ impl SessionVoice {
     /// Asks the peer for the states of every voice channel this device and
     /// the peer both read (frame 25), as the session starts.
     pub(super) fn request_channels(&self, queue: &WriterQueue) -> Result<(), ScopedSyncError> {
+        self.request_channels_on(queue, |_| true)
+    }
+
+    /// Plan slice S44e: `gained` are the topics the peer may read now and
+    /// could not before (`gossip::PeerTopicsWatch`) -- a device joining a
+    /// Space knows none of its channels as its first session starts, so it
+    /// could neither ask nor be told then. Asks the peer for the states of
+    /// every voice channel this device reads among them, and sends it this
+    /// device's own state when it takes part in one of them: the peer's own
+    /// request, if it sent one, came before it could be answered.
+    pub(super) fn topics_gained(
+        &self,
+        gained: &BTreeSet<RoomScopeId>,
+        queue: &WriterQueue,
+    ) -> Result<(), ScopedSyncError> {
+        self.request_channels_on(queue, |topic| gained.contains(topic))?;
+        let presence = self.app.scoped_room_runtime.voice_presence();
+        if let Some((topic, state)) = presence.own_state(self.room_id)
+            && gained.contains(&topic)
+            && self.readers.reads(self.peer, &topic)
+        {
+            for frame in state_frames(topic, &[state]) {
+                queue.enqueue_control(frame)?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Asks the peer for the states of every voice channel this device and
+    /// the peer both read whose topic `wanted` picks (frame 25).
+    fn request_channels_on(
+        &self,
+        queue: &WriterQueue,
+        wanted: impl Fn(&RoomScopeId) -> bool,
+    ) -> Result<(), ScopedSyncError> {
         let space = authoring::space_scope(self.room_id);
         for channel_id in projection::known_channel_ids(self.app.store(), self.room_id)? {
             let channel = authoring::channel_scope(self.room_id, channel_id);
-            let state = authoring::fetch_state(&self.app, self.room_id, &[space, channel])?;
-            let voice = state.channel_type(channel_id) == Some(RoomChannelType::VOICE);
-            if !voice || state.channel_access(self.local.0, channel_id).is_none() {
+            let topic = derive_room_scope_id(&channel)?;
+            if !wanted(&topic) || !self.readers.reads(self.peer, &topic) {
                 continue;
             }
-            let topic = derive_room_scope_id(&channel)?;
-            if self.readers.reads(self.peer, &topic) {
+            let state = authoring::fetch_state(&self.app, self.room_id, &[space, channel])?;
+            let voice = state.channel_type(channel_id) == Some(RoomChannelType::VOICE);
+            if voice && state.channel_access(self.local.0, channel_id).is_some() {
                 queue.enqueue_control(voice_frame(RoomScopedFrameKind::VoiceStateRequest {
                     topic,
                 }))?;

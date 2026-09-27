@@ -11,7 +11,8 @@
 //! `space_with_members`, `handshake_with_owner`, `ManualPeer`, `eventually`
 //! and `settle` are trimmed copies of `voice_presence_tests.rs`'s own
 //! helpers, per the convention of copying rather than sharing across sibling
-//! test modules.
+//! test modules. [`fresh_join`] runs the real join exchange of
+//! `join_tests.rs` instead, for a joiner that holds nothing of the Space.
 
 use std::{sync::Arc, time::Duration};
 
@@ -43,8 +44,8 @@ use tokio::sync::mpsc;
 use crate::{HubApp, InitialVaultProtector};
 
 use super::{
-    EstablishedScopedSession, ScopedMemberPresence, authoring, scoped_session_accept,
-    scoped_session_initiate, space_presence, sync, voice_presence,
+    EstablishedScopedSession, ScopedInviteTicket, ScopedMemberPresence, authoring, join,
+    scoped_session_accept, scoped_session_initiate, space_presence, sync, voice_presence,
 };
 
 /// Bound on waiting for what the live path delivers: well inside a
@@ -450,6 +451,81 @@ fn presence_request(room_id: RoomId) -> RoomScopedFrameKind {
         topic: space_topic(room_id),
         with_last_seen: false,
     }
+}
+
+/// A Space `owner` creates, and its invite of `joiner`, which imports
+/// nothing of it.
+fn space_inviting(owner: &TestAccount, joiner: &TestAccount) -> (RoomId, ScopedInviteTicket) {
+    let rooms = owner.app.scoped_rooms();
+    let room_id = rooms
+        .create_space(&owner.device, "Space", 1_000)
+        .expect("create space")
+        .room_id;
+    let ticket = rooms
+        .invite(&owner.device, room_id, joiner.account_id(), 1_100)
+        .expect("invite the joiner");
+    (room_id, ticket)
+}
+
+/// `joiner`, holding nothing of `room_id` but `ticket`, runs a real
+/// handshake and join exchange with `owner` over a fresh link pair, as a
+/// device redeeming an invite does: its session starts before it holds the
+/// Space's state. Returns the owner's session handle, then the joiner's.
+async fn fresh_join(
+    network: &MemoryNetwork,
+    owner: &TestAccount,
+    joiner: &TestAccount,
+    room_id: RoomId,
+    ticket: &ScopedInviteTicket,
+    seeds: (u8, u8),
+) -> (sync::ScopedSyncHandle, sync::ScopedSyncHandle) {
+    let (joiner_link, owner_link) = dial_pair(network, seeds.0, seeds.1).await;
+    let (initiated, accepted) = tokio::join!(
+        scoped_session_initiate(
+            &joiner.app,
+            joiner_link.clone(),
+            room_id,
+            &joiner.device,
+            2_000
+        ),
+        scoped_session_accept(&owner.app, owner_link.clone(), &owner.device, 2_000),
+    );
+    let (joined, admitted) = tokio::join!(
+        join::establish_and_join_scoped_session(
+            Arc::clone(&joiner.app),
+            joiner_link,
+            initiated.expect("the joiner initiates"),
+            Arc::clone(&joiner.device),
+            Some(ticket),
+            2_100,
+        ),
+        join::establish_and_join_scoped_session(
+            Arc::clone(&owner.app),
+            owner_link,
+            accepted.expect("the owner accepts"),
+            Arc::clone(&owner.device),
+            None,
+            2_100,
+        ),
+    );
+    (
+        admitted.expect("the owner admits the join"),
+        joined.expect("the joiner joins"),
+    )
+}
+
+/// Whether `account` shows `member` online in `room_id` now; `false` while
+/// it holds no Space state to list its members by.
+fn shows_online(account: &TestAccount, room_id: RoomId, member: AccountId) -> bool {
+    account
+        .app
+        .scoped_rooms()
+        .space_presence(room_id)
+        .is_ok_and(|members| {
+            members
+                .iter()
+                .any(|presence| presence.account_id == member && presence.online)
+        })
 }
 
 /// Plan slice S44e: as a session starts, the owner sends its own state --
@@ -1166,4 +1242,65 @@ async fn a_tombstone_holds_against_a_hider_whose_clock_runs_ahead() {
     assert_eq!(stored, Some(hidden), "the store keeps the tombstone");
 
     from_other.stop().await;
+}
+
+/// Plan slice S44e, found by a real two-node run: a device joining a Space
+/// starts its session before it holds the Space's state, when it can take
+/// neither the owner's state nor its request. Once the session brought that
+/// state, the joiner greets the owner and asks for its states, and shows
+/// the owner online within seconds -- not at the owner's next heartbeat.
+#[tokio::test(start_paused = true)]
+async fn a_fresh_joiner_sees_the_owner_online_within_seconds() {
+    let owner = TestAccount::create("s44e-fresh-owner-1").await;
+    let joiner = TestAccount::create("s44e-fresh-joiner-1").await;
+    let (room_id, ticket) = space_inviting(&owner, &joiner);
+
+    let network = MemoryNetwork::new();
+    let (owner_session, joiner_session) =
+        fresh_join(&network, &owner, &joiner, room_id, &ticket, (64, 65)).await;
+    let owner_id = owner.account_id();
+    let sees_owner = || shows_online(&joiner, room_id, owner_id);
+    assert!(
+        eventually(LIVE_BOUND, sees_owner).await,
+        "the joiner showed the owner online only at its heartbeat"
+    );
+
+    let _ = joiner_session.stop().await;
+    let _ = owner_session.stop().await;
+}
+
+/// Plan slice S44e, found by a real two-node run: the owner shows a device
+/// that just joined its Space online within seconds, the joiner greeting it
+/// once its session brought the Space's state; and still past the expiry of
+/// that first state, since the joiner's presence task -- started by a
+/// session that began before the joiner was a member by its own state --
+/// runs and repeats its state.
+#[tokio::test(start_paused = true)]
+async fn the_owner_sees_a_fresh_joiner_online_within_seconds_and_after() {
+    let owner = TestAccount::create("s44e-fresh-owner-2").await;
+    let joiner = TestAccount::create("s44e-fresh-joiner-2").await;
+    let (room_id, ticket) = space_inviting(&owner, &joiner);
+
+    let network = MemoryNetwork::new();
+    let (owner_session, joiner_session) =
+        fresh_join(&network, &owner, &joiner, room_id, &ticket, (66, 67)).await;
+    let joiner_id = joiner.account_id();
+    let sees_joiner = || shows_online(&owner, room_id, joiner_id);
+    assert!(
+        eventually(LIVE_BOUND, sees_joiner).await,
+        "the owner never showed the joiner online before its heartbeat"
+    );
+    let presence = joiner.app.scoped_room_runtime.space_presence();
+    assert!(
+        presence.task_wake(room_id).is_some(),
+        "the joiner's presence task ended as its session started"
+    );
+
+    // Past the expiry of the joiner's first state: only its heartbeats keep
+    // it online.
+    tokio::time::sleep(Duration::from_millis(PRESENCE_EXPIRY_MS)).await;
+    assert!(sees_joiner(), "the joiner stopped repeating its state");
+
+    let _ = joiner_session.stop().await;
+    let _ = owner_session.stop().await;
 }

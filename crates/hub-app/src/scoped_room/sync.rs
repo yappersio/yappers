@@ -105,7 +105,9 @@
 //!    session also registers with its room's voice presence book
 //!    ([`voice_presence::SessionVoice`]) before its loop reads a frame and,
 //!    right after step 1's heads, asks its peer for the states of every
-//!    voice channel both sides read (`VoiceStateRequest`). A `VoiceState`
+//!    voice channel both sides read (`VoiceStateRequest`), and for each
+//!    further one the peer comes to read while the session runs
+//!    ([`gossip::PeerTopicsWatch`], plan slice S44e). A `VoiceState`
 //!    goes to the book, which validates each state before holding or
 //!    forwarding it; a `VoiceStateRequest` is answered with the channel's
 //!    live states when the peer may read it. Both travel on the control
@@ -123,9 +125,12 @@
 //! 9. **Online presence and typing (plan slices S44e and S45b, ADR 0055
 //!    owner decisions 77 to 83):** every session also registers with its
 //!    Space's presence book ([`space_presence::SessionPresence`]) before
-//!    its loop reads a frame and, right after the voice requests of step 7,
-//!    sends this device's current presence state and -- only while the book
-//!    is cold -- a `PresenceRequest`. A `PresenceState` goes to the book,
+//!    its loop reads a frame and greets its peer once the peer reads the
+//!    Space topic -- right after the voice requests of step 7, or once the
+//!    peer's topics grow to it, as they do for the first session of a
+//!    device joining the Space -- with this device's current presence state
+//!    and, when the book was cold as the session started, a
+//!    `PresenceRequest`. A `PresenceState` goes to the book,
 //!    which validates each state before holding or forwarding it; a
 //!    `PresenceRequest` is answered at most once a minute per peer; a
 //!    `Typing` signal goes to the typing book (`super::typing`), which
@@ -1673,6 +1678,9 @@ enum LoopStep {
     /// [`ScopedSyncHandle`]/[`AttachmentPermitRequester`] this session's
     /// handle was ever cloned into) has been dropped.
     PermitCommand(Option<AttachmentPermitCommand>),
+    /// Plan slice S44e: topics the peer may read now and could not before
+    /// (`gossip::PeerTopicsWatch`).
+    TopicsGained(BTreeSet<RoomScopeId>),
 }
 
 /// Runs the ordinary sync loop to completion over an already-established
@@ -1817,6 +1825,11 @@ async fn run_scoped_sync_loop_body(
     // `reconcile_needed`), never a consumed first tick; this follows that
     // convention instead.
     send_opening_heads(app, room_id, peer_account_id, queue).await?;
+    // Plan slice S44e: the topics the peer comes to read from here on, for
+    // which the voice and presence parts catch up on what they send as the
+    // session starts -- a device joining a Space starts this session before
+    // it holds the Space's state, so its peer reads nothing there yet.
+    let mut peer_topics = gossip.watch_peer_topics();
     // Plan slice V4: the states of every voice channel both sides read.
     voice.request_channels(queue)?;
     // Plan slice S44e: this device's presence state, and a request for the
@@ -1903,6 +1916,9 @@ async fn run_scoped_sync_loop_body(
                 )),
                 _ = interval.tick() => LoopStep::Tick,
                 next = frame_rx.recv() => LoopStep::Frame(next),
+                // Never ready once its watch's sender is gone, which the
+                // watch itself keeps alive, so this arm cannot spin.
+                gained = peer_topics.gained() => LoopStep::TopicsGained(gained),
                 // ADR 0055 plan slice S23c2a: lowest priority among these
                 // arms (last in this `biased` select) is exactly right for a
                 // caller-initiated, non-time-critical command competing
@@ -2009,6 +2025,10 @@ async fn run_scoped_sync_loop_body(
                 // leaving it enabled would spin the loop.
                 None => permit_commands_closed = true,
             },
+            LoopStep::TopicsGained(gained) => {
+                voice.topics_gained(&gained, queue)?;
+                presence.topics_gained(&gained, queue);
+            }
         }
     }
 }

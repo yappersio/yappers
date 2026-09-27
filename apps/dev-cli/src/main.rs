@@ -110,6 +110,14 @@ fn run_main() -> ExitCode {
 }
 
 async fn run() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+    // Diagnostics go to stderr only when RUST_LOG asks for them (for example
+    // `RUST_LOG=hub_app=debug` while a g4 run is debugged).
+    if std::env::var_os("RUST_LOG").is_some() {
+        let _ = tracing_subscriber::fmt()
+            .with_env_filter(tracing_subscriber::EnvFilter::from_default_env())
+            .with_writer(std::io::stderr)
+            .try_init();
+    }
     let cli = Cli::parse();
     let output = OutputMode::new(cli.json);
 

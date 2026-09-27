@@ -10,7 +10,8 @@
 //! `TestAccount`, `dial_pair`, `invite_and_join`, `handshake_with_owner`,
 //! `session_with_owner`, `ManualPeer` and `settle` are trimmed copies of
 //! `gossip_tests.rs`'s own helpers, per the convention of copying rather than
-//! sharing across sibling test modules. Operations are authored at small
+//! sharing across sibling test modules; [`fresh_join`] is a copy of
+//! `space_presence_tests.rs`'s own. Operations are authored at small
 //! fixed times, as `gossip_tests.rs`'s hand-driven tests author them: no
 //! session runtime stamps wall time on a dial here.
 
@@ -40,8 +41,8 @@ use tokio::sync::mpsc;
 use crate::{HubApp, InitialVaultProtector};
 
 use super::{
-    EstablishedScopedSession, ScopedRoomError, authoring, scoped_session_accept,
-    scoped_session_initiate, sync, voice_presence,
+    EstablishedScopedSession, ScopedInviteTicket, ScopedRoomError, authoring, join,
+    scoped_session_accept, scoped_session_initiate, sync, voice_presence,
 };
 
 /// Bound on waiting for what the live path delivers: well inside a
@@ -400,6 +401,53 @@ async fn handshake_with_owner(
         member_link,
         initiated.expect("the member initiates"),
         owner_session,
+    )
+}
+
+/// `joiner`, holding nothing of `room_id` but `ticket`, runs a real
+/// handshake and join exchange with `owner` over a fresh link pair, as a
+/// device redeeming an invite does: its session starts before it holds the
+/// Space's state. Returns the owner's session handle, then the joiner's.
+async fn fresh_join(
+    network: &MemoryNetwork,
+    owner: &TestAccount,
+    joiner: &TestAccount,
+    room_id: RoomId,
+    ticket: &ScopedInviteTicket,
+    seeds: (u8, u8),
+) -> (sync::ScopedSyncHandle, sync::ScopedSyncHandle) {
+    let (joiner_link, owner_link) = dial_pair(network, seeds.0, seeds.1).await;
+    let (initiated, accepted) = tokio::join!(
+        scoped_session_initiate(
+            &joiner.app,
+            joiner_link.clone(),
+            room_id,
+            &joiner.device,
+            2_000
+        ),
+        scoped_session_accept(&owner.app, owner_link.clone(), &owner.device, 2_000),
+    );
+    let (joined, admitted) = tokio::join!(
+        join::establish_and_join_scoped_session(
+            Arc::clone(&joiner.app),
+            joiner_link,
+            initiated.expect("the joiner initiates"),
+            Arc::clone(&joiner.device),
+            Some(ticket),
+            2_100,
+        ),
+        join::establish_and_join_scoped_session(
+            Arc::clone(&owner.app),
+            owner_link,
+            accepted.expect("the owner accepts"),
+            Arc::clone(&owner.device),
+            None,
+            2_100,
+        ),
+    );
+    (
+        admitted.expect("the owner admits the join"),
+        joined.expect("the joiner joins"),
     )
 }
 
@@ -1020,5 +1068,41 @@ async fn joining_another_voice_channel_leaves_the_first() {
     assert_eq!(second_listed[0].account_id, member_id);
 
     let _ = member_session.stop().await;
+    let _ = owner_session.stop().await;
+}
+
+/// Plan slice S44e, found by a real two-node run: a device joining a Space
+/// knows none of its voice channels as its session starts, so it asks for
+/// their states only once the session brought the Space's state -- and then
+/// shows who is in them within seconds, not at their next heartbeat.
+#[tokio::test(start_paused = true)]
+async fn a_fresh_joiner_sees_who_is_in_voice_within_seconds() {
+    let owner = TestAccount::create("s44e-voice-owner").await;
+    let joiner = TestAccount::create("s44e-voice-joiner").await;
+    let rooms = owner.app.scoped_rooms();
+    let room_id = rooms
+        .create_space(&owner.device, "Space", 1_000)
+        .expect("create space")
+        .room_id;
+    let voice = open_voice_channel(&owner, room_id, "lounge", 1_050);
+    rooms
+        .join_voice(&owner.device, room_id, voice)
+        .expect("the owner joins the voice channel");
+    let ticket = rooms
+        .invite(&owner.device, room_id, joiner.account_id(), 1_100)
+        .expect("invite the joiner");
+
+    let network = MemoryNetwork::new();
+    let (owner_session, joiner_session) =
+        fresh_join(&network, &owner, &joiner, room_id, &ticket, (80, 81)).await;
+    let sessions = [&owner_session, &joiner_session];
+    let owner_id = owner.account_id();
+    let sees_owner = || in_voice(&joiner, room_id, voice) == [owner_id];
+    assert!(
+        eventually(LIVE_BOUND, &sessions, sees_owner).await,
+        "the joiner saw the owner in voice only at its heartbeat"
+    );
+
+    let _ = joiner_session.stop().await;
     let _ = owner_session.stop().await;
 }

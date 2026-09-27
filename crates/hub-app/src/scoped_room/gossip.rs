@@ -33,7 +33,10 @@
 //! most commonly a channel it was just granted, whose history it then reads
 //! at once instead of at its next anti-entropy round. Voice presence (plan
 //! slice V4, `super::voice_presence`) forwards a voice channel's states to
-//! the same neighbours ([`GossipReaders`]).
+//! the same neighbours ([`GossipReaders`]), and every session follows the
+//! topics its own peer gains while it runs ([`PeerTopicsWatch`], plan slice
+//! S44e), so what its voice and online presence parts send as it starts
+//! also reaches a peer that may read their topics only later.
 //!
 //! ## What the core is fed
 //!
@@ -168,7 +171,7 @@ use hub_net::{
     RoomGossipTimer,
 };
 use hub_store::Store;
-use tokio::sync::{Notify, broadcast, mpsc};
+use tokio::sync::{Notify, broadcast, mpsc, watch};
 
 use crate::HubApp;
 
@@ -458,6 +461,9 @@ struct GossipShared {
     /// The topics each registered peer may read: seeded by each session as
     /// it registers, and kept current by the driver.
     peer_topics: Mutex<BTreeMap<AccountId, BTreeSet<RoomScopeId>>>,
+    /// Moves whenever a peer of `peer_topics` gains a topic, for the
+    /// sessions following their peer's ([`PeerTopicsWatch`]).
+    topics_grew: watch::Sender<u64>,
     /// Sessions that started or ended since the driver last looked, in
     /// order. The driver applies them before whatever else it handles, and
     /// a session registers before it reads a frame, so a session's
@@ -543,6 +549,7 @@ impl GossipShared {
             nudge_pulls: Mutex::new(RecentOperations::new(GOSSIP_PULL_NUDGE_WINDOW)),
             verdicts: Notify::new(),
             peer_topics: Mutex::default(),
+            topics_grew: watch::Sender::new(0),
             sessions: Mutex::default(),
             sessions_changed: Notify::new(),
             #[cfg(test)]
@@ -614,6 +621,24 @@ impl GossipShared {
         self.peer_topics
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Makes `topics` the ones `peer` may read, telling the sessions that
+    /// follow their peer's topics when `peer` gained any.
+    fn set_peer_topics(&self, peer: AccountId, topics: BTreeSet<RoomScopeId>) {
+        let grew = {
+            let mut peer_topics = self.peer_topics();
+            let grew = match peer_topics.get(&peer) {
+                Some(known) => !topics.is_subset(known),
+                None => !topics.is_empty(),
+            };
+            peer_topics.insert(peer, topics);
+            grew
+        };
+        if grew {
+            self.topics_grew
+                .send_modify(|grown| *grown = grown.wrapping_add(1));
+        }
     }
 
     fn sessions(&self) -> MutexGuard<'_, Vec<SessionChange>> {
@@ -796,6 +821,42 @@ impl GossipReaders {
     }
 }
 
+/// Plan slice S44e: follows the topics one session's peer may read, for
+/// what the session sends a peer that reads a topic: a device joining a
+/// Space starts its first session before it holds the Space's state, so its
+/// peer reads nothing there until the session brought that state.
+pub(super) struct PeerTopicsWatch {
+    shared: Arc<GossipShared>,
+    peer: AccountId,
+    grew: watch::Receiver<u64>,
+    /// The topics the peer read when the watch last looked.
+    known: BTreeSet<RoomScopeId>,
+}
+
+impl PeerTopicsWatch {
+    /// The topics the peer may read that it did not when the watch last
+    /// looked, once there are any. Never ends otherwise: the watch holds
+    /// the room's shared state, which owns the sender it follows.
+    pub(super) async fn gained(&mut self) -> BTreeSet<RoomScopeId> {
+        loop {
+            if self.grew.changed().await.is_err() {
+                std::future::pending::<()>().await;
+            }
+            let topics = self
+                .shared
+                .peer_topics()
+                .get(&self.peer)
+                .cloned()
+                .unwrap_or_default();
+            let gained: BTreeSet<RoomScopeId> = topics.difference(&self.known).copied().collect();
+            self.known = topics;
+            if !gained.is_empty() {
+                return gained;
+            }
+        }
+    }
+}
+
 /// What [`SessionGossip::triage`] made of one push's operations.
 #[derive(Default)]
 pub(super) struct PushTriage {
@@ -823,7 +884,7 @@ impl SessionGossip {
         let room = app.scoped_room_runtime.gossip_room(app, room_id)?;
         let visible = sync::visible_scopes_for_peer(app, room_id, peer)?;
         let topics = topic_scopes(&visible).into_keys().collect();
-        room.shared.peer_topics().insert(peer, topics);
+        room.shared.set_peer_topics(peer, topics);
         let session = NEXT_GOSSIP_SESSION.fetch_add(1, Ordering::Relaxed);
         let joined = SessionChange::Join {
             peer,
@@ -853,6 +914,26 @@ impl SessionGossip {
     pub(super) fn readers(&self) -> GossipReaders {
         GossipReaders {
             shared: Arc::clone(&self.room.shared),
+        }
+    }
+
+    /// Plan slice S44e: follows the topics this session's peer may read
+    /// from now on ([`PeerTopicsWatch`]).
+    pub(super) fn watch_peer_topics(&self) -> PeerTopicsWatch {
+        let shared = &self.room.shared;
+        // Subscribed first, so a topic gained before `known` is read either
+        // is in it or moves the watch.
+        let grew = shared.topics_grew.subscribe();
+        let known = shared
+            .peer_topics()
+            .get(&self.peer)
+            .cloned()
+            .unwrap_or_default();
+        PeerTopicsWatch {
+            shared: Arc::clone(shared),
+            peer: self.peer,
+            grew,
+            known,
         }
     }
 
@@ -1608,7 +1689,7 @@ impl GossipDriver {
         let readable: BTreeSet<RoomScopeId> = topics.keys().copied().collect();
         state.topics = topics;
         let in_topics = !state.demoted;
-        self.shared.peer_topics().insert(peer, readable);
+        self.shared.set_peer_topics(peer, readable);
         if in_topics {
             for topic in lost {
                 actions.extend(self.core.neighbour_down(topic, peer, now));
