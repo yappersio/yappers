@@ -366,7 +366,8 @@ sheet per scenario (every requested look side by side) as
 `<scenario>--contact-sheet.html`. Waits out a `motion.mjs` run before
 starting (section 6.4's machine-wide lock). The default cases cover every
 route each scenario makes sense on, in the dark color scheme, at 1440x900
-and 1024x700.
+and 1024x700. A case fails (exit 1) on an uncaught page error or an empty
+`#root`.
 
 Options: `--scenario a,b|package:P5|all` (a committed world, a catalogue id,
 every catalogue id a package's `scenarios/*.mjs` module owns, or everything),
@@ -374,12 +375,29 @@ every catalogue id a package's `scenarios/*.mjs` module owns, or everything),
 a catalogue id already carries its own route), `--look a,b|all` (or its
 alias `--theme`), `--locale en,tr`, `--scale 1,1.25`, `--out <dir>` (under
 `e2e/preview/out/`, default `manual`), `--viewport 1280x800`,
-`--scheme dark,light`, `--browser edge|chromium`, `--settle <ms>` (wait
+`--scheme dark,light`, `--browser edge|chromium|webkit`, `--settle <ms>` (wait
 before each shot, 1500 by default), `--list`, and the accessibility flags of
 section 6.5: `--keyboard` (walks Tab stops, shoots each, fails on a missing
 accessible name or focus ring), `--forced-colors`, `--reduced-motion`,
 `--material solid`, `--zoom <n>`, `--browser-keys` (presses Hub's
 accelerators), `--layout-shift`.
+
+## WebKit smoke
+
+```powershell
+cd apps/desktop
+npx playwright-core install webkit
+npm run test:webkit
+```
+
+macOS WKWebView and Linux WebKitGTK are WebKit, while the unit tests run in
+Node and every other harness here on Chromium or WebView2. `test:webkit` runs
+capture.mjs with `--browser webkit` (Playwright's WebKit build, installed once
+by the first command) on onboarding and the `default` world's home in all nine
+looks, into `out/webkit/`. WebKit ships without `requestIdleCallback`: an
+unguarded call once threw in the root effect, React unmounted the whole tree
+and the first macOS build opened a black window. Append `-- --port <n>` to use
+another preview port.
 
 ## Motion check
 
