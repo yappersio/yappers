@@ -2,6 +2,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import { scopedRedeemInviteLink } from "../../bridge/scopedInvitesBridge";
 import { scopedRedeemJoinLink } from "../../bridge/scopedJoinBridge";
+import { joinSpaceByCode } from "../../bridge/shortCodesBridge";
 
 import { redeemScopedLinkText } from "./scopedLinkRedemption";
 
@@ -20,11 +21,16 @@ vi.mock("../../bridge/scopedJoinBridge", () => ({
   scopedDenyJoinRequest: vi.fn(),
 }));
 
+vi.mock("../../bridge/shortCodesBridge", () => ({
+  joinSpaceByCode: vi.fn(),
+}));
+
 const SPACE_ID = "a".repeat(64);
 
 beforeEach(() => {
   vi.mocked(scopedRedeemInviteLink).mockReset();
   vi.mocked(scopedRedeemJoinLink).mockReset();
+  vi.mocked(joinSpaceByCode).mockReset();
 });
 
 describe("redeemScopedLinkText", () => {
@@ -68,7 +74,7 @@ describe("redeemScopedLinkText", () => {
   });
 
   it("rejects unrecognized link text locally without calling either bridge function", async () => {
-    const result = await redeemScopedLinkText("not-a-link", null);
+    const result = await redeemScopedLinkText("hubunknown:abc", null);
 
     expect(result).toEqual({ outcome: "error", errorCode: "scoped_invalid_input" });
     expect(scopedRedeemInviteLink).not.toHaveBeenCalled();
@@ -81,5 +87,31 @@ describe("redeemScopedLinkText", () => {
     const result = await redeemScopedLinkText("hubinvite1:Abc", null);
 
     expect(result).toEqual({ outcome: "error", errorCode: "scoped_not_found" });
+  });
+
+  it("joins by a Space code in its displayed form, with either outcome and the display name", async () => {
+    vi.mocked(joinSpaceByCode).mockResolvedValue({ outcome: "requestPending", spaceId: SPACE_ID });
+
+    const result = await redeemScopedLinkText(" 7k2p 9qxm ", "My Name");
+
+    expect(joinSpaceByCode).toHaveBeenCalledWith("7K2P-9QXM", "My Name");
+    expect(scopedRedeemInviteLink).not.toHaveBeenCalled();
+    expect(scopedRedeemJoinLink).not.toHaveBeenCalled();
+    expect(result).toEqual({ outcome: "requestPending", spaceId: SPACE_ID });
+  });
+
+  it("refuses code-like text of the wrong length as malformed without a call", async () => {
+    const result = await redeemScopedLinkText("7K2P-9Q", null);
+
+    expect(result).toEqual({ outcome: "error", errorCode: "code_malformed" });
+    expect(joinSpaceByCode).not.toHaveBeenCalled();
+  });
+
+  it("surfaces a code's own failure, such as an expired code", async () => {
+    vi.mocked(joinSpaceByCode).mockRejectedValue({ code: "code_expired" });
+
+    const result = await redeemScopedLinkText("7K2P-9QXM", null);
+
+    expect(result).toEqual({ outcome: "error", errorCode: "code_expired" });
   });
 });

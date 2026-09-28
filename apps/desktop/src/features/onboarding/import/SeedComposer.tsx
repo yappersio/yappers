@@ -1,5 +1,6 @@
 // The seed composer (design-system 10.13.4): 12 or 24 numbered secret
-// fields in a grid. Each field is `type="password"` until the composer's
+// fields in a grid, each number inside its own field. Each field is
+// `type="password"` until the composer's
 // one Show words toggle reveals them all (the fields' own reveal buttons are
 // not used here), copy and cut are refused, a pasted phrase splits across
 // the fields, and Arrow, Space, Enter and Backspace move between them. A
@@ -101,16 +102,23 @@ export function SeedComposer({
             data-part="cell"
             data-invalid={invalid.has(index) ? "" : undefined}
           >
-            <span data-scope="seed-composer" data-part="index" data-type="micro" aria-hidden="true">
-              {index + 1}
-            </span>
             <HubSecretField
               ref={(element) => {
                 inputs.current[index] = element;
               }}
+              leading={
+                <span
+                  data-scope="seed-composer"
+                  data-part="index"
+                  data-type="micro"
+                  aria-hidden="true"
+                >
+                  {index + 1}
+                </span>
+              }
               revealed={visible}
               revealLabel={copy.showSeedWords}
-              size="sm"
+              size="lg"
               value={word}
               onChange={(event) => updateWord(index, event.target.value)}
               onPaste={paste}

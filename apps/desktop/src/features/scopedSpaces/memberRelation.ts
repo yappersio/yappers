@@ -9,20 +9,24 @@
 // confirmation: any member can be blocked, a friendship ends with it, and
 // the other side is never told; a full contact list refuses a new block
 // (`contact_capacity`). Unblocking someone who was no contact removes the
-// entry again. Add
-// friend opens Add person: a friend request needs the person's friend
-// invite, which a Space member does not share.
+// entry again. Add friend sends the request at once (plan slice FF1,
+// `request_friend_from_space`): the backend reaches the member through the
+// friend code on its member card, and the receiver sees an ordinary
+// request. While it is on its way the item says so and cannot be chosen
+// again; a refusal (no friend code on the card, the network) shows in the
+// members panel until dismissed, and a sent request is announced.
 
-import { useCallback } from "react";
+import { useCallback, useState } from "react";
 import { useNavigate } from "react-router";
 
 import { executeMessagesContactIntent } from "../../app/targets/messagesContactHandoff";
 import { blockContact, commandErrorCode, type AppSnapshot, type ContactSnapshot } from "../../bridge/backend";
+import { requestFriendFromSpace } from "../../bridge/shortCodesBridge";
 import { useI18n } from "../../i18n/I18nProvider";
 import type { MessageCatalog } from "../../i18n/types";
 import type { ConfirmActionResult, ConfirmRequest } from "../../shared/ui/overlay/confirmQueue";
 import { useConfirm } from "../../shared/ui/overlay/useConfirm";
-import { useUtilityStore } from "../../state/utility/utilityStore";
+import { announceMessage } from "../../shared/ui/primitive/liveAnnouncer";
 import { isContactBlocked, runUnblockContact, unblockContactRequest } from "../people/unblockContact";
 
 export type MemberRelationAction = "message" | "addFriend" | "block" | "unblock";
@@ -87,28 +91,85 @@ export async function runBlockMember(
   }
 }
 
-/** Runs one of a member's person actions for the reader `localAccountId`. */
+/**
+ * Sends a friend request to a Space member through the friend code on its
+ * card, as `displayName` (the reader's profile name; none refuses it as
+ * `profile_required_for_friend_request`), and hands the fresh snapshot on.
+ * Resolves to the refusal's error code, else null.
+ */
+export async function runMemberFriendRequest(
+  spaceId: string,
+  accountId: string,
+  displayName: string | null,
+  onSnapshot: (snapshot: AppSnapshot) => void,
+): Promise<string | null> {
+  if (displayName === null || displayName.trim() === "") return "profile_required_for_friend_request";
+  try {
+    const response = await requestFriendFromSpace(spaceId, accountId, displayName);
+    onSnapshot(response.snapshot);
+    return null;
+  } catch (error) {
+    return commandErrorCode(error);
+  }
+}
+
+/** A friend request from the member list that the backend refused. */
+export interface MemberFriendRequestFailure {
+  accountId: string;
+  name: string;
+  errorCode: string;
+}
+
+const NO_REQUESTS: ReadonlySet<string> = new Set();
+
+/**
+ * Every reader's person actions on the members of `spaceId`, for the
+ * reader `localAccountId` named `localName`: `onRelation` runs one; Add
+ * friend's requests on their way (`sending`) and its last refusal
+ * (`failure`, until `dismissFailure` or the next request).
+ */
 export function useMemberRelation(
   localAccountId: string,
+  spaceId: string,
+  localName: string | null,
   onSnapshot: (snapshot: AppSnapshot) => void,
-): (action: MemberRelationAction, accountId: string, name: string) => void {
+): {
+  onRelation(action: MemberRelationAction, accountId: string, name: string): void;
+  sending: ReadonlySet<string>;
+  failure: MemberFriendRequestFailure | null;
+  dismissFailure(): void;
+} {
   const { messages } = useI18n();
   const confirm = useConfirm();
   const navigate = useNavigate();
-  const openModal = useUtilityStore((state) => state.openModal);
   const text = messages.people;
-  return useCallback(
+  const sentText = messages.shortCodes.memberRequestSent;
+  const [sending, setSending] = useState<ReadonlySet<string>>(NO_REQUESTS);
+  const [failure, setFailure] = useState<MemberFriendRequestFailure | null>(null);
+  const addFriend = useCallback(
+    (accountId: string, name: string) => {
+      setFailure(null);
+      setSending((current) => new Set(current).add(accountId));
+      void runMemberFriendRequest(spaceId, accountId, localName, onSnapshot).then((errorCode) => {
+        setSending((current) => {
+          const next = new Set(current);
+          next.delete(accountId);
+          return next;
+        });
+        if (errorCode === null) announceMessage(sentText(name));
+        else setFailure({ accountId, name, errorCode });
+      });
+    },
+    [localName, onSnapshot, sentText, spaceId],
+  );
+  const onRelation = useCallback(
     (action: MemberRelationAction, accountId: string, name: string) => {
       switch (action) {
         case "message":
           executeMessagesContactIntent(localAccountId, accountId, navigate);
           return;
         case "addFriend":
-          void openModal({
-            kind: "friend-request",
-            target: { accountId: localAccountId },
-            origin: "add-person-trigger",
-          });
+          if (!sending.has(accountId)) addFriend(accountId, name);
           return;
         case "block":
           void confirm(
@@ -127,6 +188,8 @@ export function useMemberRelation(
           );
       }
     },
-    [confirm, localAccountId, navigate, onSnapshot, openModal, text],
+    [addFriend, confirm, localAccountId, navigate, onSnapshot, sending, text],
   );
+  const dismissFailure = useCallback(() => setFailure(null), []);
+  return { onRelation, sending, failure, dismissFailure };
 }

@@ -1,0 +1,263 @@
+/*
+ * Open Sky's onboarding (design-system 4.1.1; ONB2), on the shared anatomy
+ * of styles/skins/onboarding.css. The mockup's language: glass pills over
+ * the world, cream paper sheets with sky-tinted shadows, round windows onto
+ * places, Monda titles over Bahnschrift caps labels, the composer's white
+ * well with its halo.
+ *
+ * - Composition: the paper sheet lies on the start side of the Tokyo world,
+ *   so the tower (the art's focal point, 0.62 W) stands beside it; below
+ *   900 px the sheet centres.
+ * - Progress: a flight line of round windows (done: the sky; current: a
+ *   place window with its white ring; next: dashed), the current step named
+ *   in caps.
+ * - Fields: white wells on the cream sheet with the composer's hairline and
+ *   drop, a 3:1 edge at the block end, the accent ring and halo on focus.
+ * - Motion: each step's content rises into place on Open Sky's soft spring.
+ */
+
+.hub-exp-sky {
+  /* ---- the strip: glass pills on the world ---- */
+  [data-scope="shell"][data-part="window-strip"][data-pre-product] {
+    background: none;
+  }
+
+  /* The wordmark pill at the start; the strip's actions and the window controls at the end. */
+  [data-scope="shell"][data-part="window-strip"][data-pre-product] > [data-part="wordmark"] {
+    flex: 0 0 auto;
+    margin-inline-end: auto;
+    padding: var(--hub-space-1) var(--hub-space-3);
+    border-radius: var(--hub-radius-pill);
+    background: var(--sky-glass-strong);
+    box-shadow: var(--sky-shadow-glass);
+    color: var(--hub-text-primary);
+  }
+
+  [data-scope="shell"][data-part="window-strip"][data-pre-product]
+    [data-scope="window-controls"][data-part="root"] {
+    margin-inline-start: 0;
+    border-end-start-radius: var(--hub-radius-lg);
+    background: var(--sky-glass-strong);
+    box-shadow: var(--sky-shadow-glass);
+  }
+
+  [data-scope="shell"][data-part="window-strip"][data-pre-product]
+    > [data-part="window-strip-actions"] {
+    margin-inline-start: 0;
+    padding: var(--hub-space-0-5);
+    border-radius: var(--hub-radius-pill);
+    background: var(--sky-glass-strong);
+    box-shadow: var(--sky-shadow-glass);
+  }
+
+  /* ---- the composition: the sheet on the start side, the tower beside it ---- */
+  [data-scope="pre-product"] [data-scope="onboarding-stage"][data-part="content"] {
+    justify-items: start;
+    padding-inline-start: clamp(var(--onb-margin), 8cqw, var(--hub-space-20) * 1.5);
+  }
+
+  /* ---- the sheet: cream paper, radius 22, the sky-tinted dialog shadow ---- */
+  [data-scope="onboarding-card"][data-part="root"] {
+    border-radius: var(--hub-radius-panel);
+    background: var(--hub-surface-overlay-solid);
+    box-shadow: var(--hub-shadow-dialog);
+  }
+
+  [data-scope="onboarding-card"][data-kind="journey"] {
+    --onb-enter-y: var(--hub-space-3);
+    --onb-enter-duration: var(--hub-motion-spring-soft);
+    --onb-enter-ease: var(--hub-ease-spring-soft);
+  }
+
+  [data-scope="onboarding-card"][data-part="title"] {
+    font: 700 30px/1.15 var(--hub-font-display);
+    letter-spacing: -0.01em;
+  }
+
+  [data-scope="onboarding-card"][data-part="lead"] {
+    font: var(--hub-type-body);
+  }
+
+  /* ---- progress: a flight line of round windows ---- */
+  [data-scope="onboarding-card"] [data-scope="stepper"][data-part="root"] {
+    gap: 0;
+  }
+
+  [data-scope="onboarding-card"] [data-scope="stepper"][data-part="step"] {
+    gap: var(--hub-space-2);
+  }
+
+  [data-scope="onboarding-card"] [data-scope="stepper"][data-part="step"]:not(:last-child)::after {
+    inline-size: var(--hub-space-5);
+    margin-inline: var(--hub-space-1);
+    border-block-start: 1.5px dashed var(--hub-line-strong);
+  }
+
+  [data-scope="onboarding-card"]
+    [data-scope="stepper"][data-part="step"][data-state="done"]::after {
+    border-block-start-style: solid;
+    border-block-start-color: var(--hub-accent);
+  }
+
+  [data-scope="onboarding-card"] [data-scope="stepper"][data-part="marker"] {
+    inline-size: var(--hub-space-2-5);
+    block-size: var(--hub-space-2-5);
+    border-radius: var(--hub-radius-pill);
+    background: transparent;
+    box-shadow: inset 0 0 0 1.5px var(--hub-line-strong);
+  }
+
+  [data-scope="onboarding-card"] [data-scope="stepper"][data-part="step"][data-state="done"]
+    [data-part="marker"] {
+    background: var(--hub-accent);
+    box-shadow: none;
+  }
+
+  /* The current step is a round window onto the sky, ringed like the places row. */
+  [data-scope="onboarding-card"] [data-scope="stepper"][data-part="step"][data-state="current"]
+    [data-part="marker"] {
+    inline-size: var(--hub-space-4);
+    block-size: var(--hub-space-4);
+    background: var(--sky-window-glass), var(--sky-window-sky);
+    box-shadow: var(--sky-window-ring);
+  }
+
+  [data-scope="onboarding-card"] [data-scope="stepper"][data-part="label"] {
+    font: var(--hub-type-kicker);
+    font-stretch: var(--hub-type-kicker-stretch);
+    letter-spacing: 0.12em;
+    text-transform: var(--hub-type-kicker-case);
+    color: var(--hub-text-primary);
+  }
+
+  /* Only the current step is named; the others stay in the list for assistive technology. */
+  [data-scope="onboarding-card"]
+    [data-scope="stepper"][data-part="step"]:not([data-state="current"]) [data-part="label"] {
+    position: absolute;
+    inline-size: 1px;
+    block-size: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+  }
+
+  /* ---- fields: white wells on the paper, the composer's hairline, drop and halo ---- */
+  [data-scope="onboarding-card"]
+    :is([data-scope="text-field"], [data-scope="secret-field"])[data-part="control"] {
+    --_ring: 0 0 0 1px transparent;
+
+    &::before,
+    &:hover::before {
+      border-radius: var(--hub-radius-lg);
+      background: var(--hub-surface-reading);
+      box-shadow:
+        inset 0 -1px 0 0 var(--hub-check-border),
+        var(--_ring),
+        var(--sky-composer-shadow);
+    }
+    &:hover {
+      --_ring: 0 0 0 1px var(--hub-field-border-hover);
+    }
+    &[data-focus] {
+      --_ring:
+        0 0 0 1px var(--hub-accent),
+        0 0 0 4px color-mix(in srgb, var(--hub-focus-ring) 16%, transparent);
+    }
+    &[data-invalid] {
+      --_ring: 0 0 0 1px var(--hub-danger);
+    }
+    &[data-invalid][data-focus] {
+      --_ring: 0 0 0 1px var(--hub-danger), 0 0 0 4px var(--hub-danger-soft);
+    }
+  }
+
+  [data-scope="onboarding-card"] [data-scope="combobox"][data-part="input"] {
+    border-color: transparent;
+    border-radius: var(--hub-radius-lg);
+    background: var(--hub-surface-reading);
+    box-shadow:
+      inset 0 -1px 0 0 var(--hub-check-border),
+      var(--sky-composer-shadow);
+
+    &:focus-visible {
+      box-shadow:
+        0 0 0 1px var(--hub-accent),
+        0 0 0 4px color-mix(in srgb, var(--hub-focus-ring) 16%, transparent),
+        var(--sky-composer-shadow);
+    }
+    &[data-invalid] {
+      box-shadow:
+        0 0 0 1px var(--hub-danger),
+        var(--sky-composer-shadow);
+    }
+  }
+
+  /* ---- entry: two paper cards, each path behind a round window ---- */
+  [data-scope="onboarding"][data-part="choice"] {
+    border-radius: var(--hub-radius-xl);
+    background: var(--hub-surface-nav);
+    box-shadow: inset 0 0 0 1px var(--hub-line-subtle);
+  }
+
+  [data-scope="onboarding"][data-part="choice-icon"] {
+    border-radius: var(--hub-radius-pill);
+    background: var(--sky-window-glass), var(--sky-window-sky);
+    box-shadow: var(--sky-window-ring);
+    color: var(--hub-text-on-accent);
+  }
+
+  [data-scope="onboarding"][data-part="choice-title"] {
+    font: 700 17px/1.25 var(--hub-font-display);
+  }
+
+  /* ---- backup: the words on white chips, numbered in Fira ---- */
+  [data-scope="onboarding"][data-part="word-cell"] {
+    border-radius: var(--hub-radius-md);
+    background: var(--hub-surface-reading);
+    box-shadow: var(--sky-composer-shadow);
+  }
+
+  [data-scope="onboarding"][data-part="profile-preview"] {
+    border-radius: var(--hub-radius-xl);
+    background: var(--hub-surface-nav);
+    box-shadow: inset 0 0 0 1px var(--hub-line-subtle);
+  }
+
+  /* ---- the pairing motif: two round windows, a dotted flight line, a paper plane ---- */
+  [data-scope="pairing-motif"][data-part="track"] {
+    block-size: var(--hub-space-1);
+    inset-block-start: calc(50% - var(--hub-space-0-5));
+    background: radial-gradient(circle, var(--hub-line-strong) 0 1px, transparent 1.5px) 0 50% /
+      var(--hub-space-2) var(--hub-space-1) repeat-x;
+  }
+
+  [data-scope="pairing-motif"][data-part="end"] {
+    inset-block-start: calc(50% - var(--hub-space-7));
+    inline-size: var(--hub-space-14);
+    block-size: var(--hub-space-14);
+    border: 0;
+    background: var(--sky-window-glass), var(--sky-window-sky);
+    box-shadow: var(--sky-window-ring);
+  }
+
+  /* The paper plane: a 16 px dart riding the dotted flight line. */
+  [data-scope="pairing-motif"][data-part="traveller"] {
+    inset-block-start: calc(50% - var(--hub-space-2));
+    inset-inline-start: var(--hub-space-14);
+    inline-size: var(--hub-space-4);
+    block-size: var(--hub-space-4);
+    background: var(--hub-accent);
+    clip-path: polygon(0 0, 100% 50%, 0 100%, 28% 50%);
+  }
+
+  [data-scope="pairing-motif"][data-part="root"] {
+    --_travel: 112px;
+  }
+}
+
+/* Below 900 px the sheet centres; the tower gives way. */
+@container onb-stage (width < 900px) {
+  .hub-exp-sky [data-scope="pre-product"] [data-scope="onboarding-stage"][data-part="content"] {
+    justify-items: center;
+    padding-inline-start: var(--onb-margin);
+  }
+}

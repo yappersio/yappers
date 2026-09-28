@@ -1,18 +1,28 @@
 // The onboarding card (design-system 10.13): the one card of every
-// pre-product screen, centred in the OnboardingStage slot's card frame. It
-// is `md` (520 px) for every step but the picker, which is `lg` (672 px: a
-// 576 px content box and 48 px padding). It carries the pack's `Frame`
-// (Horizon's rim, Relay's brackets, Pixel's notches), the step's header (a
-// back control, the stepper over the journey's path, the title and a lead),
-// the body, a reserved feedback area that never grows and the actions row.
-// The look of the card itself is each experience's block in
-// styles/skins/onboarding.css.
+// pre-product screen. A journey card (one with a `step`) is a fixed frame:
+// each experience gives every step of the journey the same size and place
+// in its own composition (Open Sky's paper sheet beside the tower, Night
+// Transit's ink panel, Aperture's sheet on the lens, Horizon's glass over the
+// horizon, Pixel City's framed board, Relay's terminal panel beside the
+// poster), so moving between steps never moves the frame: only its content
+// changes, entering in the experience's motion (`data-motion`: forward, or
+// back after the back control). The header (back, wordmark, the progress
+// over the journey's path, the title and a lead) and the actions stay in
+// place; the content scrolls inside the frame when a window is too short,
+// and the reserved feedback area never grows. Startup and recovery cards
+// (no `step`) are notices that size to their content. The card carries the
+// pack's `Frame` (Horizon's rim, Relay's brackets, Pixel's notches); its
+// look is styles/skins/onboarding.css and each experience's
+// styles/skins/onboarding-<experience>.css.
 
 import { ArrowLeft } from "lucide-react";
 import {
   useEffect,
   useId,
   useRef,
+  useState,
+  type AnimationEvent,
+  type CSSProperties,
   type FormEvent,
   type KeyboardEvent,
   type ReactNode,
@@ -62,6 +72,20 @@ export function onboardingPath(): OnboardingPath {
   return journeyPath;
 }
 
+/**
+ * Set by the back control just before it leaves, so the card that replaces
+ * this one enters from the other side. UI-local: read once by the next card.
+ */
+let backPending = false;
+
+/** How a journey card enters: forward, back (after the back control), or not at all. */
+export type OnboardingCardMotion = "forward" | "back" | "none";
+
+function entranceMotion(journey: boolean, ghost: boolean): OnboardingCardMotion {
+  if (!journey || ghost) return "none";
+  return backPending ? "back" : "forward";
+}
+
 type Catalog = ReturnType<typeof useI18n>["messages"]["onboarding"];
 
 function stepLabel(step: OnboardingStep, copy: Catalog): string {
@@ -99,6 +123,7 @@ export function stepperSteps(
 }
 
 export interface OnboardingCardProps {
+  /** The picker's content box (`lg`) or a form's (`md`); a journey frame keeps one size. */
   size?: "md" | "lg";
   /** The journey step the stepper marks; none for startup and recovery cards. */
   step?: OnboardingStep;
@@ -156,6 +181,12 @@ export function OnboardingCard({
   const titleRef = useRef<HTMLHeadingElement>(null);
   const steps = step === undefined ? null : stepperSteps(path ?? journeyPath, step, copy);
   const number = steps === null ? 0 : steps.findIndex((row) => row.status === "current") + 1;
+  const [motion, setMotion] = useState(() => entranceMotion(steps !== null, ghost));
+
+  // The direction is read once, by the card that mounts after the back control.
+  useEffect(() => {
+    if (!ghost) backPending = false;
+  }, [ghost]);
 
   // A new step takes focus at its title when the control that led here is
   // gone (a field that autofocuses keeps it). Runs after the commit's own
@@ -179,7 +210,10 @@ export function OnboardingCard({
                   size="sm"
                   label={back.label}
                   icon={<ArrowLeft aria-hidden="true" size={18} />}
-                  onClick={back.onBack}
+                  onClick={() => {
+                    backPending = true;
+                    back.onBack();
+                  }}
                   disabled={back.disabled}
                 />
               </span>
@@ -243,15 +277,31 @@ export function OnboardingCard({
     </KeptThrough>
   );
 
+  // The progress geometry (a look may place its markers along an arc or a line).
+  const progress =
+    steps === null
+      ? undefined
+      : ({ "--onb-steps": steps.length, "--onb-step": number } as CSSProperties);
   const shared = {
     "data-scope": "onboarding-card",
     "data-part": "root",
     "data-size": size,
     "data-step": step,
+    "data-kind": steps === null ? "notice" : "journey",
+    "data-motion": motion,
+    style: progress,
     "aria-labelledby": ghost ? undefined : titleId,
     "aria-hidden": ghost ? true : undefined,
     inert: ghost,
     onKeyDown,
+    // Once the content has entered, the entrance is over: a look switch that moves the body
+    // into another pack's Frame (KeptThrough) never replays it.
+    onAnimationEnd: (event: AnimationEvent<HTMLElement>) => {
+      const target = event.target as HTMLElement;
+      if (event.animationName === "onb-enter" && target.dataset.part === "content") {
+        setMotion("none");
+      }
+    },
   } as const;
 
   return onSubmit !== undefined ? (

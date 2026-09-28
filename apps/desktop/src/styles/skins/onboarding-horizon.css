@@ -1,0 +1,297 @@
+/*
+ * Horizon's onboarding (design-system 4.4.1; ONB2), on the shared anatomy
+ * of styles/skins/onboarding.css. The mockup's language: cities on a curved
+ * globe, beacons standing on the horizon arc with their names in spaced
+ * caps, smoked glass with a specular rim, light Bahnschrift titles with wide
+ * tracking, the composer's glass pill.
+ *
+ * - Composition: the glass panel floats in the middle of the environment,
+ *   the horizon's arc behind it.
+ * - Progress: beacons on an arc across the top of the panel, every step
+ *   named in spaced caps under its beacon; the current beacon is the sun
+ *   with its halo.
+ * - Fields: glass pills with the composer's rim and drop, the atmosphere
+ *   ring and navy halo on focus.
+ * - Motion: each step's content rises from the horizon on Horizon's soft
+ *   spring.
+ */
+
+.hub-exp-horizon {
+  /* ---- the strip: the brand pill and the window-control pills over the environment ---- */
+  [data-scope="shell"][data-part="window-strip"][data-pre-product] {
+    background: none;
+  }
+
+  /* The wordmark pill at the start; the strip's actions and the window controls at the end. */
+  [data-scope="shell"][data-part="window-strip"][data-pre-product] > [data-part="wordmark"] {
+    flex: 0 0 auto;
+    margin-inline-end: auto;
+    padding: var(--hub-space-1) var(--hub-space-3);
+    border-radius: var(--hub-radius-pill);
+    background: var(--horizon-glass-ornament);
+    box-shadow: var(--horizon-pill-edge);
+  }
+
+  [data-scope="shell"][data-part="window-strip"][data-pre-product]
+    [data-scope="window-controls"][data-part="root"] {
+    margin-inline-start: 0;
+    border-radius: var(--hub-radius-pill);
+    background: var(--horizon-glass-ornament);
+    box-shadow: var(--horizon-pill-edge);
+  }
+
+  [data-scope="shell"][data-part="window-strip"][data-pre-product]
+    > [data-part="window-strip-actions"] {
+    margin-inline-start: 0;
+    padding: var(--hub-space-0-5);
+    border-radius: var(--hub-radius-pill);
+    background: var(--horizon-glass-ornament);
+    box-shadow: var(--horizon-pill-edge);
+  }
+
+  /* ---- the panel: smoked glass, radius 26, the specular rim (the pack's Frame) ---- */
+  [data-scope="onboarding-card"][data-part="root"] {
+    border-radius: var(--hub-radius-panel);
+    background: var(--horizon-sheen), var(--horizon-peek);
+    box-shadow: var(--hub-shadow-dialog);
+  }
+
+  [data-scope="onboarding-card"][data-kind="journey"] {
+    --onb-enter-y: var(--hub-space-4);
+    --onb-enter-duration: var(--hub-motion-spring-soft);
+    --onb-enter-ease: var(--hub-ease-spring-soft);
+  }
+
+  /* The title: light Bahnschrift, spaced caps, the display role at the panel's size. */
+  [data-scope="onboarding-card"][data-part="title"] {
+    font: var(--hub-type-display);
+    font-size: 28px;
+    line-height: 1.15;
+    font-stretch: var(--hub-type-display-stretch);
+    letter-spacing: 0.22em;
+    text-transform: var(--hub-type-display-case);
+  }
+
+  /* ---- progress: beacons on the horizon arc, each named beneath ---- */
+  [data-scope="onboarding-card"][data-part="topline"] {
+    position: relative;
+    min-block-size: var(--hub-space-10);
+  }
+
+  [data-scope="onboarding-card"][data-part="progress"] {
+    position: absolute;
+    inset-inline: 0;
+    inset-block-start: 0;
+    justify-content: center;
+    margin: 0;
+    pointer-events: none;
+  }
+
+  [data-scope="onboarding-card"][data-part="back"] {
+    position: relative;
+    z-index: var(--hub-layer-local-raised);
+    align-self: flex-start;
+  }
+
+  [data-scope="onboarding-card"] [data-scope="stepper"][data-part="root"] {
+    position: relative;
+    align-items: flex-start;
+    gap: var(--hub-space-5);
+    padding-block-start: var(--hub-space-1);
+  }
+
+  /* The limb the beacons stand on: a faint arc across the row. */
+  [data-scope="onboarding-card"] [data-scope="stepper"][data-part="root"]::before {
+    content: "";
+    position: absolute;
+    inset-inline: calc(var(--hub-space-4) * -1);
+    inset-block: var(--hub-space-2) auto;
+    block-size: var(--hub-space-6);
+    border-block-start: 1px solid var(--hub-line-default);
+    border-radius: 50% 50% 0 0 / 100% 100% 0 0;
+  }
+
+  [data-scope="onboarding-card"] [data-scope="stepper"][data-part="step"] {
+    flex-direction: column;
+    align-items: center;
+    gap: var(--hub-space-1-5);
+    color: var(--hub-text-tertiary);
+  }
+
+  /* The arc: the middle beacon at the apex, the outer ones lower. */
+  [data-scope="onboarding-card"]
+    [data-scope="stepper"][data-part="step"]:first-child:nth-last-child(5),
+  [data-scope="onboarding-card"] [data-scope="stepper"][data-part="step"]:last-child:nth-child(5) {
+    transform: translateY(7px);
+  }
+
+  [data-scope="onboarding-card"]
+    [data-scope="stepper"][data-part="step"]:nth-child(2):nth-last-child(4),
+  [data-scope="onboarding-card"]
+    [data-scope="stepper"][data-part="step"]:nth-child(4):nth-last-child(2) {
+    transform: translateY(2px);
+  }
+
+  [data-scope="onboarding-card"]
+    [data-scope="stepper"][data-part="step"]:first-child:nth-last-child(3),
+  [data-scope="onboarding-card"] [data-scope="stepper"][data-part="step"]:last-child:nth-child(3) {
+    transform: translateY(4px);
+  }
+
+  [data-scope="onboarding-card"] [data-scope="stepper"][data-part="marker"] {
+    inline-size: var(--hub-space-2);
+    block-size: var(--hub-space-2);
+    background: var(--hub-surface-sunken);
+    box-shadow: inset 0 0 0 1px var(--hub-line-strong), var(--horizon-beacon-ring);
+  }
+
+  [data-scope="onboarding-card"] [data-scope="stepper"][data-part="step"][data-state="done"]
+    [data-part="marker"] {
+    background: var(--horizon-haze);
+    box-shadow: var(--horizon-beacon-ring);
+  }
+
+  [data-scope="onboarding-card"] [data-scope="stepper"][data-part="step"][data-state="current"]
+    [data-part="marker"] {
+    inline-size: var(--hub-space-2-5);
+    block-size: var(--hub-space-2-5);
+    background: var(--horizon-sun);
+    box-shadow: var(--horizon-beacon-ring), var(--horizon-pip-glow);
+  }
+
+  [data-scope="onboarding-card"] [data-scope="stepper"][data-part="label"] {
+    font: 500 10px/1 var(--hub-font-ui);
+    letter-spacing: 0.24em;
+    text-transform: uppercase;
+  }
+
+  [data-scope="onboarding-card"]
+    [data-scope="stepper"][data-part="step"]:is([data-state="done"], [data-state="current"]) {
+    color: var(--hub-text-secondary);
+  }
+
+  [data-scope="onboarding-card"] [data-scope="stepper"][data-part="step"][data-state="current"] {
+    color: var(--hub-text-primary);
+  }
+
+  /* ---- fields: glass pills with the composer's rim and drop ---- */
+  [data-scope="onboarding-card"]
+    :is([data-scope="text-field"], [data-scope="secret-field"])[data-part="control"] {
+    --_edge: var(--horizon-composer-rim);
+
+    &::before,
+    &:hover::before {
+      border-radius: var(--hub-radius-pill);
+      background: var(--horizon-composer-bg);
+      box-shadow:
+        inset 0 -1px 0 0 var(--hub-check-border),
+        var(--_edge),
+        var(--horizon-composer-drop);
+    }
+    &:hover {
+      --_edge: var(--horizon-composer-rim), inset 0 0 0 1px var(--hub-field-border-hover);
+    }
+    &[data-focus] {
+      --_edge: var(--hub-field-focus);
+    }
+    &[data-invalid] {
+      --_edge: inset 0 0 0 1px var(--hub-danger);
+    }
+    &[data-invalid][data-focus] {
+      --_edge: inset 0 0 0 2px var(--hub-danger), 0 0 0 4px var(--hub-danger-soft);
+    }
+  }
+
+  [data-scope="onboarding-card"] [data-scope="combobox"][data-part="input"] {
+    --hub-select-radius: var(--hub-radius-pill);
+    padding-inline-start: var(--hub-space-5);
+    border-color: transparent;
+    background: var(--horizon-composer-bg);
+    box-shadow:
+      var(--horizon-composer-rim),
+      var(--horizon-composer-drop);
+
+    &:focus-visible {
+      box-shadow: var(--hub-field-focus), var(--horizon-composer-drop);
+    }
+  }
+
+  /* ---- entry: two glass tiles, each path behind a beacon ---- */
+  [data-scope="onboarding"][data-part="choice"] {
+    border-radius: var(--hub-radius-lg);
+    background: var(--horizon-card);
+    box-shadow: var(--horizon-card-edge);
+  }
+
+  [data-scope="onboarding"][data-part="choice-icon"] {
+    border-radius: var(--hub-radius-pill);
+    background: var(--horizon-send-bg);
+    box-shadow: var(--horizon-send-glow);
+    color: var(--hub-text-on-accent);
+  }
+
+  [data-scope="onboarding"][data-part="choice-title"] {
+    font: 600 17px/1.3 var(--hub-font-display);
+  }
+
+  /* ---- backup: the words on glass tiles ---- */
+  [data-scope="onboarding"][data-part="word-cell"] {
+    border-radius: var(--hub-radius-md);
+    background: var(--horizon-tile);
+    box-shadow: var(--horizon-tile-rim);
+  }
+
+  [data-scope="onboarding"][data-part="profile-preview"] {
+    border-radius: var(--hub-radius-lg);
+    background: var(--horizon-card);
+    box-shadow: var(--horizon-card-edge);
+  }
+
+  /* ---- the pairing motif: an arc with two beacons, a light pulse travelling it ---- */
+  [data-scope="pairing-motif"][data-part="root"] {
+    block-size: 96px;
+  }
+
+  [data-scope="pairing-motif"][data-part="track"] {
+    inset-inline: var(--hub-space-6);
+    inset-block: var(--hub-space-4) 0;
+    block-size: auto;
+    border: calc(2 * var(--hub-line-width)) solid var(--horizon-lens-ring);
+    border-block-end: 0;
+    border-radius: 50% 50% 0 0 / 100% 100% 0 0;
+    background: none;
+  }
+
+  [data-scope="pairing-motif"][data-part="end"] {
+    inset-block-start: auto;
+    inset-block-end: calc(-1 * var(--hub-space-1));
+    inline-size: var(--hub-space-2-5);
+    block-size: var(--hub-space-2-5);
+    border: 0;
+    background: var(--horizon-sun);
+    box-shadow: var(--horizon-sun-glow);
+  }
+
+  [data-scope="pairing-motif"][data-part="end"][data-end="this"] {
+    inset-inline-start: calc(var(--hub-space-6) - var(--hub-space-1));
+  }
+
+  [data-scope="pairing-motif"][data-part="end"][data-end="other"] {
+    inset-inline-end: calc(var(--hub-space-6) - var(--hub-space-1));
+  }
+
+  /* The pulse sits at the apex and swings about the arc's centre. */
+  [data-scope="pairing-motif"][data-part="traveller"] {
+    inset-block-start: calc(var(--hub-space-4) - var(--hub-space-1));
+    inset-inline-start: calc(50% - var(--hub-space-1));
+    background: var(--horizon-glint);
+    box-shadow: var(--horizon-pip-glow);
+    transform-origin: 50% 84px;
+    animation-name: onboarding-pairing-arc;
+  }
+}
+
+:root[data-hub-motion="reduced"].hub-exp-horizon
+  [data-scope="pairing-motif"][data-part="traveller"] {
+  transform: none;
+}

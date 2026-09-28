@@ -268,6 +268,15 @@ describe("combobox matching", () => {
     expect(html).toMatch(/role="combobox"[^>]*aria-autocomplete="list"[^>]*aria-expanded="false"/);
     expect(html).toContain('aria-label="Status options"');
   });
+
+  it("mirrors an invalid value into its input's data-invalid for the skins", () => {
+    const valid = renderToStaticMarkup(<HubCombobox options={["Away"]} triggerLabel="Status options" />);
+    const invalid = renderToStaticMarkup(
+      <HubCombobox options={["Away"]} triggerLabel="Status options" aria-invalid />,
+    );
+    expect(valid).not.toContain("data-invalid");
+    expect(invalid).toMatch(/role="combobox"[^>]*data-invalid=""/);
+  });
 });
 
 describe("scroll areas", () => {

@@ -9,14 +9,15 @@ import { HubChoiceCards } from "../../shared/ui/primitive/HubChoiceCards";
 import { HubCopyField } from "../../shared/ui/primitive/HubCopyField";
 import { HubSkeleton } from "../../shared/ui/primitive/HubSkeleton";
 
+import { SpaceInviteCode } from "./SpaceInviteCode";
 import { createScopedJoinLinkAction, setScopedJoinPolicyAction } from "./scopedSpaceSettingsActions";
 
 const SCOPED_JOIN_POLICIES: readonly ScopedJoinPolicy[] = ["invite_only", "approval", "open"];
 
 /**
- * What the invite flow offers under a join policy (pure): the join link
- * where the policy allows links; under Invite only, switching to links and
- * creating one for a reader who may change the policy, else who can.
+ * What the invite flow offers under a join policy (pure): the invite code
+ * where the policy allows links; under Invite only, switching to links for
+ * a reader who may change the policy, else who can.
  */
 export function inviteLinkStep(policy: ScopedJoinPolicy, canManage: boolean): "link" | "switch" | "ask" {
   if (policy !== "invite_only") return "link";
@@ -34,9 +35,10 @@ export function inviteLinkStep(policy: ScopedJoinPolicy, canManage: boolean): "l
  * earlier Space never lands.
  *
  * The invite flow's variant (`"invite"`) shows no cards: the current policy
- * in words and the join link; under Invite only, for a holder of
- * `manage_space` (`canManage`), what Open means and one action that switches
- * to it and creates the link in the same place.
+ * in words and the join link's short code (`SpaceInviteCode`, plan slice
+ * FF1, with the long link as its fallback); under Invite only, for a holder
+ * of `manage_space` (`canManage`), what Open means and one action that
+ * switches to it, after which the code appears in the same place.
  */
 export function ScopedJoinPolicyControls({
   spaceId,
@@ -94,9 +96,9 @@ export function ScopedJoinPolicyControls({
     setJoinLink(null);
   }
 
-  // Invite only to Open, then the link, in one action (the invite flow).
-  async function allowLinkAndCreate() {
-    if (savingTo !== null || creatingLink) return;
+  // Invite only to Open in one action (the invite flow); the code follows.
+  async function allowLinks() {
+    if (savingTo !== null) return;
     const generation = generationRef.current;
     setSavingTo("open");
     setSaveErrorCode(null);
@@ -108,8 +110,6 @@ export function ScopedJoinPolicyControls({
       return;
     }
     setPolicy("open");
-    setJoinLink(null);
-    await createLink();
   }
 
   async function createLink() {
@@ -171,7 +171,7 @@ export function ScopedJoinPolicyControls({
           {admin.joinPolicyDescription(policy)}
         </p>
         {step === "link" ? (
-          link
+          <SpaceInviteCode spaceId={spaceId} />
         ) : step === "switch" ? (
           <div data-scope="space-join-policy" data-part="switch">
             <p data-scope="space-join-policy" data-part="switch-detail">
@@ -182,7 +182,7 @@ export function ScopedJoinPolicyControls({
               variant="secondary"
               size="sm"
               busy={savingTo !== null}
-              onClick={() => void allowLinkAndCreate()}
+              onClick={() => void allowLinks()}
             >
               <Link2 aria-hidden="true" size={14} />
               {savingTo !== null ? admin.inviteSwitchingToLink : admin.inviteSwitchToLink}

@@ -1,6 +1,12 @@
 // Profile setup (design-system 10.13.6), offered only in the create
 // session: a live preview card, Display name with its counter, About, the
-// status combobox with its templates, the privacy note, Skip and Save.
+// status combobox with its templates, the privacy note, Skip and Save. Each
+// field has its placeholder and help; an error that belongs to a field
+// replaces that field's help in its reserved line (the field is described by
+// it and marked invalid; a failed Save announces it once, politely, and moves
+// focus to the field). The privacy
+// note is the card's footnote, in its reserved feedback lines, which an
+// error of the save itself takes over.
 
 import { useEffect, useMemo, useRef, useState, type FormEvent } from "react";
 
@@ -11,6 +17,7 @@ import { HubButton } from "../../../shared/ui/primitive/HubButton";
 import { HubCombobox } from "../../../shared/ui/primitive/HubCombobox";
 import { HubField } from "../../../shared/ui/primitive/HubField";
 import { HubTextField } from "../../../shared/ui/primitive/HubTextField";
+import { announceMessage } from "../../../shared/ui/primitive/liveAnnouncer";
 import { canonicalStore } from "../../../state/canonical/canonicalStore";
 import { OnboardingCard } from "../OnboardingCard";
 import { analyzeProfileDraft, MAX_PROFILE_STATUS_GRAPHEMES } from "./profileDraft";
@@ -18,6 +25,18 @@ import { analyzeProfileDraft, MAX_PROFILE_STATUS_GRAPHEMES } from "./profileDraf
 /** The display name field's own limit (the input's `maxLength`). */
 const DISPLAY_NAME_MAX = 128;
 const ABOUT_MAX = 2048;
+
+type ProfileField = "name" | "about" | "status";
+
+/** The field an error code belongs to; the others are errors of the save itself. */
+const FIELD_OF_ERROR: Readonly<Record<string, ProfileField>> = {
+  invalid_display_name: "name",
+  display_name_too_long: "name",
+  profile_text_too_long: "about",
+  invalid_profile_status: "status",
+  profile_status_too_long: "status",
+  profile_status_uncommitted: "status",
+};
 
 export function ProfileSetup({
   accountId,
@@ -38,6 +57,9 @@ export function ProfileSetup({
   const [errorCode, setErrorCode] = useState<string | null>(null);
   const requestToken = useRef(0);
   const mounted = useRef(true);
+  const nameField = useRef<HTMLInputElement>(null);
+  const aboutField = useRef<HTMLInputElement>(null);
+  const statusField = useRef<HTMLInputElement>(null);
   const analysis = useMemo(
     () => analyzeProfileDraft(displayName, about, status),
     [about, displayName, status],
@@ -55,6 +77,20 @@ export function ProfileSetup({
     draftAnalysis.errorCode === "profile_status_too_long";
   const visibleErrorCode =
     errorCode ?? (statusDraft.length > 0 && statusError ? draftAnalysis.errorCode : null);
+  const errorField =
+    visibleErrorCode === null ? null : (FIELD_OF_ERROR[visibleErrorCode] ?? null);
+  const fieldError = (field: ProfileField) =>
+    errorField === field && visibleErrorCode !== null ? copy.error(visibleErrorCode) : null;
+
+  /** Shows a field's error, announces it once and takes the user to that field. */
+  function failField(code: string | null) {
+    setErrorCode(code);
+    if (code === null) return;
+    announceMessage(copy.error(code));
+    const field = FIELD_OF_ERROR[code];
+    const target = field === "name" ? nameField : field === "about" ? aboutField : statusField;
+    if (field !== undefined) target.current?.focus();
+  }
 
   useEffect(() => {
     mounted.current = true;
@@ -68,15 +104,15 @@ export function ProfileSetup({
     event.preventDefault();
     if (pending) return;
     if (statusError) {
-      setErrorCode(draftAnalysis.errorCode);
+      failField(draftAnalysis.errorCode);
       return;
     }
     if (statusSelectionPending) {
-      setErrorCode("profile_status_uncommitted");
+      failField("profile_status_uncommitted");
       return;
     }
     if (!analysis.canSubmit) {
-      setErrorCode(analysis.errorCode);
+      failField(analysis.errorCode);
       return;
     }
 
@@ -128,11 +164,15 @@ export function ProfileSetup({
       lead={<p>{copy.profileSetupOptional}</p>}
       onSubmit={(event) => void save(event)}
       feedback={
-        visibleErrorCode !== null ? (
+        visibleErrorCode !== null && errorField === null ? (
           <p data-scope="onboarding" data-part="error" data-type="caption" role="alert">
             {copy.error(visibleErrorCode)}
           </p>
-        ) : undefined
+        ) : (
+          <p data-scope="onboarding" data-part="note" data-type="caption">
+            {copy.profilePrivacy}
+          </p>
+        )
       }
       feedbackLines={2}
       actions={
@@ -173,11 +213,16 @@ export function ProfileSetup({
       <div data-scope="onboarding" data-part="profile-fields">
         <HubField
           label={copy.displayName}
+          description={copy.displayNameHelp}
+          error={fieldError("name")}
           required
           counter={copy.displayNameCount(displayName.length, DISPLAY_NAME_MAX)}
         >
           <HubTextField
+            ref={nameField}
+            size="lg"
             value={displayName}
+            placeholder={copy.displayNamePlaceholder}
             onChange={(event) => {
               setDisplayName(event.target.value);
               setErrorCode(null);
@@ -186,12 +231,14 @@ export function ProfileSetup({
             maxLength={DISPLAY_NAME_MAX}
             autoComplete="name"
             autoFocus
-            aria-invalid={visibleErrorCode === "invalid_display_name" ? true : undefined}
           />
         </HubField>
-        <HubField label={copy.about}>
+        <HubField label={copy.about} description={copy.aboutHelp} error={fieldError("about")}>
           <HubTextField
+            ref={aboutField}
+            size="lg"
             value={about}
+            placeholder={copy.aboutPlaceholder}
             onChange={(event) => {
               setAbout(event.target.value);
               setErrorCode(null);
@@ -202,10 +249,13 @@ export function ProfileSetup({
         </HubField>
         <HubField
           label={copy.profileStatus}
-          description={statusIsCustom ? statusHint : undefined}
+          description={statusIsCustom ? statusHint : copy.profileStatusHelp}
+          error={fieldError("status")}
         >
           <HubCombobox
+            ref={statusField}
             value={status}
+            placeholder={copy.profileStatusPlaceholder}
             onDraftChange={(value, reason) => {
               setStatusDraft(value);
               if (reason !== "restore") setErrorCode(null);
@@ -223,13 +273,9 @@ export function ProfileSetup({
             clearValueLabel={copy.profileStatusClear}
             useCustomLabel={copy.profileStatusUseCustom}
             optionCountLabel={copy.profileStatusOptionCount}
-            aria-invalid={statusDraft.length > 0 && statusError ? true : undefined}
           />
         </HubField>
       </div>
-      <p data-scope="onboarding" data-part="note" data-type="caption">
-        {copy.profilePrivacy}
-      </p>
     </OnboardingCard>
   );
 }

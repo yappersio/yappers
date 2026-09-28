@@ -180,7 +180,7 @@ export function ScopedMemberPanel({
   // Every reader's person actions on a member follow the contact state.
   const relations = useMemo(() => new Map(contacts.map((contact) => [contact.accountId, contact.state])), [contacts]);
   const relationOf = useCallback((id: string): MemberRelation => relations.get(id) ?? null, [relations]);
-  const relate = useMemberRelation(accountId, onSnapshot);
+  const relation = useMemberRelation(accountId, spaceId, localName, onSnapshot);
   const context = useMemo<Omit<MemberRowContext, "register">>(
     () => ({
       spaceId,
@@ -193,7 +193,8 @@ export function ScopedMemberPanel({
       onModerate: moderate,
       onTransfer: transfer.start,
       relationOf,
-      onRelation: relate,
+      onRelation: relation.onRelation,
+      sendingFriendRequests: relation.sending,
     }),
     [
       moderate,
@@ -201,7 +202,8 @@ export function ScopedMemberPanel({
       nowMs,
       permissions,
       presence,
-      relate,
+      relation.onRelation,
+      relation.sending,
       relationOf,
       rolesEntry,
       spaceId,
@@ -284,6 +286,23 @@ export function ScopedMemberPanel({
         <div data-scope="space-members" data-part="notice">
           <HubCallout tone="danger" icon={<TriangleAlert size={16} />} title={admin.moderationUnavailable}>
             {text.errorMessage(moderationData.errorCode)}
+          </HubCallout>
+        </div>
+      )}
+
+      {relation.failure !== null && (
+        <div data-scope="space-members" data-part="notice">
+          <HubCallout
+            tone="danger"
+            icon={<TriangleAlert size={16} />}
+            title={messages.shortCodes.memberRequestFailed(relation.failure.name)}
+            actions={
+              <HubButton type="button" variant="quiet" size="sm" onClick={relation.dismissFailure}>
+                {messages.shortCodes.dismiss}
+              </HubButton>
+            }
+          >
+            {messages.people.error(relation.failure.errorCode)}
           </HubCallout>
         </div>
       )}

@@ -79,10 +79,10 @@ describe("ScopedSpacesEmpty", () => {
     );
   }
 
-  it("offers Create Space and Join with a link when there are no Spaces", () => {
+  it("offers Create Space and Join with a code or link when there are no Spaces", () => {
     const html = render({ kind: "no-spaces", onCreate: () => {}, onJoin: () => {} });
     expect(byRole(html, "button", "Create Space")).not.toBeNull();
-    expect(byRole(html, "button", "Join with a link")).not.toBeNull();
+    expect(byRole(html, "button", "Join with a code or link")).not.toBeNull();
   });
 
   it("lists the Spaces as cards with their codes in Select a Space", () => {

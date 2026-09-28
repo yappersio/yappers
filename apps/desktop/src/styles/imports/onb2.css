@@ -1,0 +1,11 @@
+/*
+ * ONB2 import manifest (design-system 2.5): the onboarding journey built in
+ * each experience's own language, one stylesheet per experience on the
+ * shared anatomy of styles/skins/onboarding.css (imported by p10.css).
+ */
+@import url("../skins/onboarding-sky.css") layer(hub.skins);
+@import url("../skins/onboarding-night.css") layer(hub.skins);
+@import url("../skins/onboarding-lens.css") layer(hub.skins);
+@import url("../skins/onboarding-horizon.css") layer(hub.skins);
+@import url("../skins/onboarding-pixel.css") layer(hub.skins);
+@import url("../skins/onboarding-relay.css") layer(hub.skins);

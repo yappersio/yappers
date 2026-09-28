@@ -71,6 +71,8 @@ export interface MemberRowContext {
   relationOf(accountId: string): MemberRelation;
   /** Runs a person action (Message, Add friend, Block, Unblock) for any reader. */
   onRelation(action: MemberRelationAction, accountId: string, name: string): void;
+  /** The accounts an Add friend request is on its way to: their item says so, disabled. */
+  sendingFriendRequests: ReadonlySet<string>;
 }
 
 type SpacesText = ReturnType<typeof useI18n>["messages"]["scopedSpaces"];
@@ -287,8 +289,9 @@ export function memberMenuItems(view: MemberView, context: MemberRowContext, tex
   const accountId = member.accountId;
   // Every reader's person actions on another member, before the gated ones.
   if (!member.isLocal) {
+    const sending = context.sendingFriendRequests.has(accountId);
     for (const action of memberRelationActions(context.relationOf(accountId))) {
-      items.push(relationItem(action, () => context.onRelation(action, accountId, view.name), text));
+      items.push(relationItem(action, () => context.onRelation(action, accountId, view.name), text, sending));
     }
   }
   const gatedFrom = items.length;
@@ -354,13 +357,24 @@ export function memberMenuItems(view: MemberView, context: MemberRowContext, tex
   return items;
 }
 
-/** One person action as a menu item. */
-function relationItem(action: MemberRelationAction, onSelect: () => void, text: SpacesText): HubMenuEntry {
+/** One person action as a menu item; Add friend says "Sending request" while `sending`. */
+function relationItem(
+  action: MemberRelationAction,
+  onSelect: () => void,
+  text: SpacesText,
+  sending: boolean,
+): HubMenuEntry {
   switch (action) {
     case "message":
       return { id: action, label: text.memberMessage, icon: <MessageCircle aria-hidden="true" size={15} />, onSelect };
     case "addFriend":
-      return { id: action, label: text.memberAddFriend, icon: <UserPlus aria-hidden="true" size={15} />, onSelect };
+      return {
+        id: action,
+        label: sending ? text.memberAddFriendSending : text.memberAddFriend,
+        icon: <UserPlus aria-hidden="true" size={15} />,
+        disabled: sending,
+        onSelect,
+      };
     case "block":
       return { id: action, label: text.memberBlock, tone: "danger", icon: <Ban aria-hidden="true" size={15} />, onSelect };
     case "unblock":

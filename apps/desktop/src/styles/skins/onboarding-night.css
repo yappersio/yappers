@@ -1,0 +1,274 @@
+/*
+ * Night Transit's onboarding (design-system 4.2.1; ONB2), on the shared
+ * anatomy of styles/skins/onboarding.css. The mockup's language: the route
+ * bar of stations joined by the neon line, condensed caps signs, ink panels
+ * with hairline edges, the neon rule, the composer's ink well with its neon
+ * focus, the train light.
+ *
+ * - Composition: the ink panel stands in the middle of the blue-hour city,
+ *   under the vignette; a neon line runs along its top like a line's rule.
+ * - Progress: the route bar: stations on the line, every stop named in
+ *   condensed caps, the current stop lit and haloed, the line neon behind
+ *   the train and dim ahead of it.
+ * - Fields: ink wells with a hairline edge and the composer's drop, the
+ *   neon inset and glow on focus.
+ * - Motion: each step's content pulls in along the line (from the end going
+ *   forward, from the start going back), on the route timing.
+ */
+
+.hub-exp-night {
+  /* The pre-product frame rides the neon line; the line's glows are restated here so they
+     resolve against it (the pack declares them where no line is set yet). */
+  [data-scope="pre-product"][data-part="root"] {
+    --night-line: var(--hub-accent);
+    --night-rail-glow: 0 0 8px color-mix(in srgb, var(--night-line) 55%, transparent);
+    --night-stop-active-ring:
+      0 0 0 3px color-mix(in srgb, var(--night-line) 22%, transparent),
+      0 0 18px color-mix(in srgb, var(--night-line) 90%, transparent);
+  }
+
+  /* ---- the strip: the ink band with the ring mark ---- */
+  [data-scope="shell"][data-part="window-strip"][data-pre-product] {
+    background: var(--night-header-bg);
+    box-shadow: inset 0 -1px 0 var(--hub-line-subtle);
+  }
+
+  /* ---- the panel: ink, radius 14, a hairline edge and a neon line along its top ---- */
+  [data-scope="onboarding-card"][data-part="root"] {
+    border-radius: var(--hub-radius-panel);
+    background: var(--hub-surface-overlay-solid);
+    box-shadow:
+      var(--hub-shadow-dialog),
+      inset 0 0 0 var(--hub-line-width) var(--hub-line-subtle);
+  }
+
+  [data-scope="onboarding-card"][data-kind="journey"]::before {
+    content: "";
+    position: absolute;
+    inset-block-start: 0;
+    inset-inline: var(--hub-space-8);
+    block-size: 2px;
+    border-radius: var(--night-radius-line);
+    background: var(--night-line);
+    box-shadow: var(--night-rail-glow);
+    pointer-events: none;
+  }
+
+  [data-scope="onboarding-card"][data-kind="journey"] {
+    --onb-enter-x: var(--hub-space-6);
+    --onb-enter-y: 0px;
+    --onb-enter-duration: var(--hub-motion-route);
+    --onb-enter-ease: var(--hub-ease-standard);
+  }
+
+  /* The sign: condensed caps, the 2 px neon rule under it. */
+  [data-scope="onboarding-card"][data-part="title"] {
+    font: 600 34px/1 var(--hub-font-display);
+    font-stretch: 75%;
+    letter-spacing: 0.06em;
+    text-transform: uppercase;
+  }
+
+  [data-scope="onboarding-card"][data-part="title"]::after {
+    content: "";
+    display: block;
+    inline-size: var(--hub-space-12);
+    block-size: 2px;
+    margin-block-start: var(--hub-space-3);
+    border-radius: var(--night-radius-line);
+    background: var(--night-line);
+    box-shadow: var(--hub-glow-accent);
+  }
+
+  /* ---- progress: the route bar ---- */
+  [data-scope="onboarding-card"][data-part="progress"] {
+    flex: 1 1 auto;
+  }
+
+  [data-scope="onboarding-card"] [data-scope="stepper"][data-part="root"] {
+    gap: 0;
+  }
+
+  [data-scope="onboarding-card"] [data-scope="stepper"][data-part="step"] {
+    gap: var(--hub-space-2);
+    color: var(--night-text-lo);
+  }
+
+  /* The line between two stops: neon behind the train, dim ahead of it. */
+  [data-scope="onboarding-card"] [data-scope="stepper"][data-part="step"]:not(:last-child)::after {
+    content: "";
+    inline-size: var(--hub-space-4);
+    block-size: 2px;
+    margin-inline: var(--hub-space-1-5);
+    border: 0;
+    border-radius: var(--night-radius-line);
+    background: var(--night-line-neutral);
+  }
+
+  [data-scope="onboarding-card"]
+    [data-scope="stepper"][data-part="step"][data-state="done"]::after {
+    background: var(--night-line);
+    box-shadow: var(--night-rail-glow);
+  }
+
+  [data-scope="onboarding-card"] [data-scope="stepper"][data-part="marker"] {
+    inline-size: var(--hub-space-2-5);
+    block-size: var(--hub-space-2-5);
+    background: var(--night-stop-bg);
+    box-shadow: inset 0 0 0 2px var(--night-line-neutral);
+  }
+
+  [data-scope="onboarding-card"] [data-scope="stepper"][data-part="step"][data-state="done"]
+    [data-part="marker"] {
+    background: var(--night-line);
+    box-shadow: var(--night-rail-glow);
+  }
+
+  [data-scope="onboarding-card"] [data-scope="stepper"][data-part="step"][data-state="current"]
+    [data-part="marker"] {
+    inline-size: var(--hub-space-3);
+    block-size: var(--hub-space-3);
+    background: var(--night-stop-bg);
+    box-shadow:
+      inset 0 0 0 3px var(--night-line),
+      var(--night-stop-active-ring);
+  }
+
+  [data-scope="onboarding-card"] [data-scope="stepper"][data-part="label"] {
+    font: 600 12px/1 var(--night-font-sign);
+    font-stretch: 75%;
+    letter-spacing: 0.12em;
+    text-transform: uppercase;
+  }
+
+  [data-scope="onboarding-card"]
+    [data-scope="stepper"][data-part="step"]:is([data-state="done"], [data-state="current"]) {
+    color: var(--hub-text-primary);
+  }
+
+  /* ---- fields: ink wells, a hairline, the composer's drop, the neon focus ---- */
+  [data-scope="onboarding-card"]
+    :is([data-scope="text-field"], [data-scope="secret-field"])[data-part="control"] {
+    --_edge: inset 0 0 0 1px var(--hub-field-border);
+
+    &::before,
+    &:hover::before {
+      border-radius: var(--hub-radius-lg);
+      background: var(--night-composer-bg);
+      box-shadow:
+        inset 0 -1px 0 0 var(--hub-check-border),
+        var(--_edge),
+        var(--night-composer-drop);
+    }
+    &:hover {
+      --_edge: inset 0 0 0 1px var(--hub-field-border-hover);
+    }
+    &[data-focus] {
+      --_edge: var(--hub-field-focus);
+    }
+    &[data-invalid] {
+      --_edge: inset 0 0 0 1px var(--hub-danger);
+    }
+    &[data-invalid][data-focus] {
+      --_edge: inset 0 0 0 2px var(--hub-danger), 0 0 0 4px var(--hub-danger-soft);
+    }
+  }
+
+  [data-scope="onboarding-card"] [data-scope="combobox"][data-part="input"] {
+    border-color: var(--hub-field-border);
+    border-radius: var(--hub-radius-lg);
+    background: var(--night-composer-bg);
+    box-shadow: var(--night-composer-drop);
+
+    &:focus-visible {
+      box-shadow: var(--hub-field-focus), var(--night-composer-drop);
+    }
+  }
+
+  /* ---- entry: two platforms, each under its own line ---- */
+  [data-scope="onboarding"][data-part="choice"] {
+    border-radius: var(--hub-radius-lg);
+    background: var(--hub-surface-sunken);
+    box-shadow: inset 0 0 0 1px var(--hub-line-subtle);
+  }
+
+  [data-scope="onboarding"][data-part="choice"][data-kind="create"] {
+    box-shadow:
+      inset 0 2px 0 var(--night-line),
+      inset 0 0 0 1px var(--hub-line-subtle);
+  }
+
+  [data-scope="onboarding"][data-part="choice-icon"] {
+    border-radius: var(--hub-radius-pill);
+    background: var(--night-stop-bg);
+    box-shadow: inset 0 0 0 2px var(--night-line);
+    color: var(--night-line);
+  }
+
+  [data-scope="onboarding"][data-part="choice-title"] {
+    font: 600 20px/1.2 var(--hub-font-display);
+    font-stretch: 75%;
+    letter-spacing: 0.05em;
+    text-transform: uppercase;
+  }
+
+  /* ---- backup: the words on ink tiles, each stop numbered ---- */
+  [data-scope="onboarding"][data-part="word-cell"] {
+    border-radius: var(--hub-radius-md);
+    background: var(--night-composer-bg);
+    box-shadow: inset 0 0 0 1px var(--hub-line-subtle);
+  }
+
+  [data-scope="onboarding"][data-part="word-index"] {
+    color: var(--night-line);
+  }
+
+  [data-scope="onboarding"][data-part="profile-preview"] {
+    border-radius: var(--hub-radius-lg);
+    background: var(--hub-surface-sunken);
+    box-shadow: inset 0 0 0 1px var(--hub-line-subtle);
+  }
+
+  /* ---- the pairing motif: two stations on a neon line, a train light between them ---- */
+  [data-scope="pairing-motif"][data-part="track"] {
+    inset-inline: var(--hub-space-6);
+    background: var(--hub-accent);
+    box-shadow: var(--hub-glow-accent);
+  }
+
+  [data-scope="pairing-motif"][data-part="end"] {
+    inset-block-start: calc(50% - var(--hub-space-2));
+    inline-size: var(--hub-space-4);
+    block-size: var(--hub-space-4);
+    border: calc(3 * var(--hub-line-width)) solid var(--hub-accent);
+    background: var(--night-stop-bg);
+  }
+
+  [data-scope="pairing-motif"][data-part="end"][data-end="this"] {
+    inset-inline-start: var(--hub-space-4);
+  }
+
+  [data-scope="pairing-motif"][data-part="end"][data-end="other"] {
+    inset-inline-end: var(--hub-space-4);
+  }
+
+  [data-scope="pairing-motif"][data-part="traveller"] {
+    inset-block-start: calc(50% - var(--hub-space-0-5));
+    inset-inline-start: var(--hub-space-8);
+    inline-size: 18px;
+    block-size: var(--hub-space-1);
+    border-radius: var(--night-radius-train);
+    background: var(--night-window-lit);
+    box-shadow: var(--night-sodium-glow);
+    animation-direction: normal;
+    animation-timing-function: var(--hub-ease-in-out);
+  }
+
+  [data-scope="pairing-motif"][data-part="root"] {
+    --_travel: 158px;
+  }
+}
+
+:root[data-hub-motion="reduced"].hub-exp-night [data-scope="pairing-motif"][data-part="traveller"] {
+  transform: none;
+}

@@ -1,0 +1,242 @@
+/*
+ * Aperture's onboarding (design-system 4.3.1; ONB2), on the shared anatomy
+ * of styles/skins/onboarding.css. The mockup's language: the quiet frame
+ * colour, white sheets with fine hairlines, scenes seen only through lenses
+ * with metal rings, engraved Bahnschrift caps, the lens mark's graphite
+ * glass, the red index of a lens barrel, the composer's white well.
+ *
+ * - Composition: the white sheet on the start side, the big lens onto the
+ *   onboarding place on the end side (the pack places it: 520 px at 0.70 W,
+ *   400 px at 0.74 W in small windows, where the sheet overlaps its edge);
+ *   below 900 px the sheet centres over the lens.
+ * - Progress: an engraved f-stop scale: a tick per step, every step named
+ *   in engraved caps, the current tick taller in the red index colour.
+ * - Fields: white wells with the composer's hairline and soft drop, the
+ *   blue ring and halo on focus.
+ * - Motion: each step racks into focus: its content settles from a slight
+ *   magnification on Aperture's spring.
+ */
+
+.hub-exp-lens {
+  /* ---- the strip: the frame band with the aperture mark ---- */
+  [data-scope="shell"][data-part="window-strip"][data-pre-product] {
+    background: var(--hub-surface-chrome-solid);
+    box-shadow: inset 0 calc(-1 * var(--hub-line-width)) 0 var(--hub-line-subtle);
+  }
+
+  /* ---- the composition: the sheet on the start side, the lens beside it ---- */
+  [data-scope="pre-product"] [data-scope="onboarding-stage"][data-part="content"] {
+    justify-items: start;
+    padding-inline-start: clamp(var(--onb-margin), 6cqw, var(--hub-space-20) * 1.25);
+  }
+
+  /* ---- the sheet: white, radius 16, the dialog shadow ---- */
+  [data-scope="onboarding-card"][data-part="root"] {
+    border-radius: var(--hub-radius-xl);
+    background: var(--hub-surface-overlay-solid);
+    box-shadow: var(--hub-shadow-dialog);
+  }
+
+  [data-scope="onboarding-card"][data-kind="journey"] {
+    --onb-enter-y: 0px;
+    --onb-enter-scale: 1.025;
+    --onb-enter-duration: var(--hub-motion-spring);
+    --onb-enter-ease: var(--hub-ease-spring);
+  }
+
+  [data-scope="onboarding-card"][data-part="title"] {
+    font: 600 30px/1.15 var(--hub-font-display);
+    letter-spacing: -0.02em;
+  }
+
+  /* ---- progress: the engraved f-stop scale ---- */
+  [data-scope="onboarding-card"] [data-scope="stepper"][data-part="root"] {
+    gap: var(--hub-space-4);
+    align-items: flex-end;
+  }
+
+  [data-scope="onboarding-card"] [data-scope="stepper"][data-part="step"] {
+    flex-direction: column;
+    align-items: flex-start;
+    gap: var(--hub-space-1-5);
+    color: var(--hub-text-tertiary);
+  }
+
+  [data-scope="onboarding-card"] [data-scope="stepper"][data-part="marker"] {
+    inline-size: var(--hub-space-6);
+    block-size: 2px;
+    border-radius: 0;
+    background: var(--hub-line-strong);
+  }
+
+  [data-scope="onboarding-card"] [data-scope="stepper"][data-part="step"][data-state="done"]
+    [data-part="marker"] {
+    background: var(--hub-text-primary);
+  }
+
+  [data-scope="onboarding-card"] [data-scope="stepper"][data-part="step"][data-state="current"]
+    [data-part="marker"] {
+    block-size: 3px;
+    background: var(--lens-index);
+  }
+
+  [data-scope="onboarding-card"] [data-scope="stepper"][data-part="label"] {
+    font: 600 10.5px/1 var(--hub-font-label);
+    font-stretch: 80%;
+    letter-spacing: 0.14em;
+    text-transform: uppercase;
+  }
+
+  [data-scope="onboarding-card"]
+    [data-scope="stepper"][data-part="step"]:is([data-state="done"], [data-state="current"]) {
+    color: var(--hub-text-primary);
+  }
+
+  /* ---- fields: white wells, the composer's hairline, drop and halo ---- */
+  [data-scope="onboarding-card"]
+    :is([data-scope="text-field"], [data-scope="secret-field"])[data-part="control"] {
+    --_ring: 0 0 0 1px transparent;
+
+    &::before,
+    &:hover::before {
+      border-radius: var(--hub-radius-lg);
+      background: var(--hub-surface-reading);
+      box-shadow:
+        inset 0 -1px 0 0 var(--hub-check-border),
+        var(--_ring),
+        var(--lens-composer-shadow);
+    }
+    &:hover {
+      --_ring: 0 0 0 1px var(--hub-field-border-hover);
+    }
+    &[data-focus] {
+      --_ring:
+        0 0 0 1px color-mix(in srgb, var(--hub-focus-ring) 60%, transparent),
+        0 0 0 4px color-mix(in srgb, var(--hub-focus-ring) 12%, transparent);
+    }
+    &[data-invalid] {
+      --_ring: 0 0 0 1px var(--hub-danger);
+    }
+    &[data-invalid][data-focus] {
+      --_ring: 0 0 0 1px var(--hub-danger), 0 0 0 4px var(--hub-danger-soft);
+    }
+  }
+
+  [data-scope="onboarding-card"] [data-scope="combobox"][data-part="input"] {
+    border-color: transparent;
+    border-radius: var(--hub-radius-lg);
+    background: var(--hub-surface-reading);
+    box-shadow:
+      inset 0 -1px 0 0 var(--hub-check-border),
+      var(--lens-composer-shadow);
+
+    &:focus-visible {
+      box-shadow:
+        0 0 0 1px color-mix(in srgb, var(--hub-focus-ring) 60%, transparent),
+        0 0 0 4px color-mix(in srgb, var(--hub-focus-ring) 12%, transparent),
+        var(--lens-composer-shadow);
+    }
+  }
+
+  /* ---- entry: two quiet panels, each path seen through a small lens ---- */
+  [data-scope="onboarding"][data-part="choice"] {
+    border-radius: var(--hub-radius-panel);
+    background: var(--hub-surface-sunken);
+    box-shadow: none;
+  }
+
+  [data-scope="onboarding"][data-part="choice-icon"] {
+    border-radius: var(--hub-radius-pill);
+    background: var(--lens-glass-hi), var(--lens-mark-glass);
+    box-shadow: var(--lens-mark-rim), var(--lens-drop);
+    color: var(--lens-mark-glyph);
+  }
+
+  [data-scope="onboarding"][data-part="choice-title"] {
+    font: 600 17px/1.3 var(--hub-font-display);
+    letter-spacing: -0.012em;
+  }
+
+  /* ---- backup: the words engraved on frame-coloured plates ---- */
+  [data-scope="onboarding"][data-part="word-cell"] {
+    border-radius: var(--hub-radius-md);
+    background: var(--hub-surface-sunken);
+  }
+
+  [data-scope="onboarding"][data-part="word-index"] {
+    font: 600 10.5px/1 var(--hub-font-label);
+    font-stretch: 80%;
+    letter-spacing: 0.1em;
+  }
+
+  [data-scope="onboarding"][data-part="profile-preview"] {
+    border-radius: var(--hub-radius-panel);
+    background: var(--hub-surface-sunken);
+  }
+
+  /* ---- the pairing motif: two lenses focusing in turn ---- */
+  [data-scope="pairing-motif"][data-part="track"],
+  [data-scope="pairing-motif"][data-part="traveller"] {
+    display: none;
+  }
+
+  [data-scope="pairing-motif"][data-part="end"] {
+    inset-block-start: calc(50% - var(--hub-space-8));
+    inline-size: var(--hub-space-16);
+    block-size: var(--hub-space-16);
+    border: 0;
+    background: var(--lens-metal);
+    box-shadow: var(--lens-drop);
+  }
+
+  [data-scope="pairing-motif"][data-part="end"][data-end="this"] {
+    inset-inline-start: var(--hub-space-8);
+  }
+
+  [data-scope="pairing-motif"][data-part="end"][data-end="other"] {
+    inset-inline-end: var(--hub-space-8);
+  }
+
+  /* The glass: blurred by default, the sharp copy crossfading in, the two lenses in turn. */
+  [data-scope="pairing-motif"][data-part="end"]::before,
+  [data-scope="pairing-motif"][data-part="focus"] {
+    content: "";
+    position: absolute;
+    inset: var(--hub-space-1-5);
+    display: block;
+    border-radius: var(--hub-radius-pill);
+    box-shadow: var(--lens-glass-rim);
+  }
+
+  /* Each lens looks onto the sky: soft (out of focus) at rest, the sharp glass crossfading in. */
+  [data-scope="pairing-motif"][data-part="end"]::before {
+    background:
+      radial-gradient(circle at 50% 110%, var(--lens-graphite) 0 34%, transparent 70%),
+      var(--lens-window-sky);
+    opacity: 0.72;
+  }
+
+  [data-scope="pairing-motif"][data-part="focus"] {
+    background:
+      var(--lens-glass-hi),
+      linear-gradient(to bottom, transparent 0 58%, var(--lens-graphite) 58% 100%),
+      var(--lens-window-sky);
+    animation: onboarding-pairing-focus var(--hub-motion-skeleton) var(--hub-ease-in-out) infinite;
+  }
+
+  [data-scope="pairing-motif"][data-part="end"][data-end="other"] [data-part="focus"] {
+    animation-direction: reverse;
+  }
+}
+
+:root[data-hub-motion="reduced"].hub-exp-lens [data-scope="pairing-motif"][data-part="focus"] {
+  opacity: 1;
+}
+
+/* Below 900 px the sheet centres over the lens. */
+@container onb-stage (width < 900px) {
+  .hub-exp-lens [data-scope="pre-product"] [data-scope="onboarding-stage"][data-part="content"] {
+    justify-items: center;
+    padding-inline-start: var(--onb-margin);
+  }
+}

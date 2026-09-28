@@ -323,6 +323,9 @@ export const HubCombobox = forwardRef<HTMLInputElement, HubComboboxProps>(functi
           aria-activedescendant={listShown && activeIndex >= 0 ? `${listId}-option-${activeIndex}` : undefined}
           data-scope="combobox"
           data-part="input"
+          data-invalid={
+            props["aria-invalid"] === true || props["aria-invalid"] === "true" ? "" : undefined
+          }
           onBlur={(event) => {
             onBlur?.(event);
             requestAnimationFrame(() => {

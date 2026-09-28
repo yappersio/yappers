@@ -50,6 +50,14 @@ describe("seed composer", () => {
     expect(fields.filter((field) => field.includes("aria-invalid"))).toHaveLength(1);
   });
 
+  it("numbers every word inside its own field", () => {
+    const html = render(emptySeedComposer(), false);
+    const leading = html.match(/data-scope="secret-field" data-part="leading"/g) ?? [];
+    expect(leading).toHaveLength(12);
+    const last = /data-part="leading"><span data-scope="seed-composer" data-part="index"[^>]*>12</;
+    expect(html).toMatch(last);
+  });
+
   it("grows to 24 fields past 12 words", () => {
     expect(seedComposerWordCount(13)).toBe(24);
     expect(seedComposerWordCount(12)).toBe(12);

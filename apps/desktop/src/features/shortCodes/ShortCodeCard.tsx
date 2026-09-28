@@ -1,0 +1,107 @@
+import { Copy } from "lucide-react";
+import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
+
+import { useI18n } from "../../i18n/I18nProvider";
+import { HubButton, type HubButtonState } from "../../shared/ui/primitive/HubButton";
+import { HubQrFrame } from "../../shared/ui/primitive/HubQrFrame";
+import { announceMessage } from "../../shared/ui/primitive/liveAnnouncer";
+
+const DONE_HOLD_MS = 1200;
+
+/**
+ * A copy action's button state: "done" for a moment after the clipboard
+ * took the text (announced with `doneLabel`), "failed" when it refused.
+ * `copy` takes the text or a promise of it (a long link made on demand).
+ */
+export function useCopyAction(doneLabel: string): {
+  state: HubButtonState;
+  copy(text: string | (() => Promise<string | null>)): void;
+} {
+  const [state, setState] = useState<HubButtonState>("idle");
+  const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  useEffect(
+    () => () => {
+      if (timer.current !== null) clearTimeout(timer.current);
+    },
+    [],
+  );
+  const copy = useCallback(
+    (text: string | (() => Promise<string | null>)) => {
+      if (timer.current !== null) clearTimeout(timer.current);
+      const settle = (next: HubButtonState) => {
+        setState(next);
+        if (next === "done") announceMessage(doneLabel);
+        timer.current = setTimeout(() => setState("idle"), DONE_HOLD_MS);
+      };
+      const write = async () => {
+        const value = typeof text === "string" ? text : await text();
+        if (value === null) {
+          setState("idle");
+          return;
+        }
+        await navigator.clipboard.writeText(value);
+        settle("done");
+      };
+      if (typeof text !== "string") setState("busy");
+      write().catch(() => settle("failed"));
+    },
+    [doneLabel],
+  );
+  return { state, copy };
+}
+
+/**
+ * A short code as people share it (plan slice FF1): the code itself large in
+ * the look's mono face, a caption under it (what it does, when it expires),
+ * Copy code and the caller's other actions, and optionally the code's QR
+ * beside it. Every look styles the `short-code` parts.
+ */
+export function ShortCodeCard({
+  kind,
+  code,
+  caption,
+  qrSize,
+  actions,
+}: {
+  kind: "friend" | "space";
+  code: string;
+  caption: ReactNode;
+  /** The QR's size beside the code; none for a narrow column, which opens it instead. */
+  qrSize?: number;
+  actions?: ReactNode;
+}) {
+  const { messages } = useI18n();
+  const text = messages.shortCodes;
+  const copyCode = useCopyAction(text.copied);
+  return (
+    <div data-scope="short-code" data-part="root" data-kind={kind}>
+      <div data-scope="short-code" data-part="main">
+        <p data-scope="short-code" data-part="code" translate="no">
+          {code}
+        </p>
+        <p data-scope="short-code" data-part="caption" data-type="caption">
+          {caption}
+        </p>
+        <div data-scope="short-code" data-part="actions">
+          <HubButton
+            type="button"
+            variant="primary"
+            size="sm"
+            icon={<Copy aria-hidden="true" size={14} />}
+            state={copyCode.state}
+            doneLabel={text.copied}
+            aria-label={`${text.copyCode} ${code}`}
+            onClick={() => copyCode.copy(code)}
+          >
+            {text.copyCode}
+          </HubButton>
+          {actions}
+        </div>
+        <p data-scope="short-code" data-part="message" role="status">
+          {copyCode.state === "failed" ? text.copyFailed : null}
+        </p>
+      </div>
+      {qrSize !== undefined && <HubQrFrame value={code} label={text.codeQr(code)} size={qrSize} />}
+    </div>
+  );
+}

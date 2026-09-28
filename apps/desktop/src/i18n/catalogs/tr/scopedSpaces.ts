@@ -11,6 +11,7 @@ import type { ScopedPermission } from "../../../bridge/scopedValidation";
 import type { MessageCatalog } from "../../types";
 
 import { platformVaultErrorMessage } from "./feedback";
+import { shortCodeErrorMessage } from "./shortCodes";
 
 export const scopedSpacesMessages: MessageCatalog["scopedSpaces"] = {
   railTitle: "Space'ler",
@@ -170,6 +171,7 @@ export const scopedSpacesMessages: MessageCatalog["scopedSpaces"] = {
   removingAdmin: "Çıkarılıyor…",
   memberMessage: "Mesaj",
   memberAddFriend: "Arkadaş ekle",
+  memberAddFriendSending: "İstek gönderiliyor…",
   memberBlock: "Engelle…",
   memberUnblock: "Engeli kaldır…",
   // Ownership transfer (S38).
@@ -336,10 +338,9 @@ export const scopedSpacesMessages: MessageCatalog["scopedSpaces"] = {
   inviteSendingDm: "Gönderiliyor…",
   inviteSendDmSent: "Mesaj olarak gönderildi.",
 
-  joinWithLink: "Bağlantıyla katıl",
-  joinWithLinkTitle: "Bağlantıyla bir Space'e katıl",
-  joinLinkLabel: "Davet veya katılım bağlantısı",
-  joinLinkRequired: "Bir davet veya katılım bağlantısı yapıştır.",
+  joinWithLink: "Kod ya da bağlantıyla katıl",
+  joinWithLinkTitle: "Bir Space'e katıl",
+  joinLinkRequired: "Bir davet kodu gir ya da bir bağlantı yapıştır.",
   joinDisplayNameLabel: "Görünen ad",
   joinDisplayNameHint:
     "Bu bağlantı onay gerektiriyorsa sahibine gösterilir. İsteğe bağlı.",
@@ -526,6 +527,8 @@ export const scopedSpacesMessages: MessageCatalog["scopedSpaces"] = {
   errorMessage: (code: string | null): string => {
     const platformVaultError = code === null ? null : platformVaultErrorMessage(code);
     if (platformVaultError !== null) return platformVaultError;
+    const shortCodeError = code === null ? null : shortCodeErrorMessage(code);
+    if (shortCodeError !== null) return shortCodeError;
     switch (code) {
       case "scoped_invalid_input":
         return "Bu girdi geçerli değil.";

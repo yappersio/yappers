@@ -1,0 +1,58 @@
+import { renderToStaticMarkup } from "react-dom/server";
+import { describe, expect, it } from "vitest";
+
+import { I18nProvider } from "../../../i18n/I18nProvider";
+import { byRole, describedBy } from "../../../test/markup";
+import { ProfileSetup } from "./ProfileSetup";
+
+function render(locale: "en" | "tr" = "en"): string {
+  return renderToStaticMarkup(
+    <I18nProvider initialPreference={locale} systemLanguages={[locale]}>
+      <ProfileSetup accountId="account-1" onSnapshot={() => true} onSettled={() => {}} />
+    </I18nProvider>,
+  );
+}
+
+describe("profile setup fields", () => {
+  it("gives every field a placeholder and a help line that describes it", () => {
+    const html = render();
+    const name = byRole(html, "textbox", "Display name");
+    expect(name?.attrs.placeholder).toBe("Your name or a nickname");
+    expect(name?.attrs["aria-required"]).toBe("true");
+    expect(describedBy(html, "textbox", "Display name")).toContain(
+      "People you add see this name. You can change it later.",
+    );
+    expect(byRole(html, "textbox", "About")?.attrs.placeholder).toBe("A line about you");
+    expect(describedBy(html, "textbox", "About")).toBe("Optional. Your accepted contacts see it.");
+    expect(byRole(html, "combobox", "Profile status")?.attrs.placeholder).toBe(
+      "Available, busy or your own",
+    );
+    expect(describedBy(html, "combobox", "Profile status")).toBe(
+      "Pick one or type your own, up to 15 characters.",
+    );
+  });
+
+  it("counts the display name beside its label and marks nothing invalid before a save", () => {
+    const html = render();
+    expect(html).toMatch(/data-scope="field" data-part="counter"[^>]*>0\/128</);
+    expect(html).not.toContain('aria-invalid="true"');
+    expect(html).not.toContain('role="alert"');
+  });
+
+  it("keeps the privacy note as the card's footnote, in its reserved feedback lines", () => {
+    const html = render();
+    const feedback = /data-part="feedback" data-lines="2"><p ([^>]*)>([^<]*)</.exec(html);
+    expect(feedback?.[1]).toContain('data-part="note"');
+    expect(feedback?.[2]).toMatch(/^Display names are not globally unique/);
+  });
+
+  it("is translated", () => {
+    const html = render("tr");
+    expect(byRole(html, "textbox", "Görünen ad")?.attrs.placeholder).toBe(
+      "Adın ya da bir takma ad",
+    );
+    expect(describedBy(html, "textbox", "Hakkında")).toBe(
+      "İsteğe bağlı. Kabul ettiğin kişiler görür.",
+    );
+  });
+});

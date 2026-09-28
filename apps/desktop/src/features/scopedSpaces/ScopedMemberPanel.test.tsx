@@ -550,6 +550,7 @@ describe("ScopedMemberSections windowing", () => {
             onTransfer: () => {},
             relationOf: () => null,
             onRelation: () => {},
+            sendingFriendRequests: new Set(),
           }}
         />
       </I18nProvider>,

@@ -1,5 +1,6 @@
-// Routes pasted link text to the right scoped redeem command and normalizes
-// both outcomes into one result shape (ADR 0055 plan slice S7b2c, brief item
+// Routes pasted link text, or a typed Space code (plan slice FF1,
+// `join_space_by_code`), to the right redeem command and normalizes the
+// outcomes into one result shape (ADR 0055 plan slice S7b2c, brief item
 // 2's "for anyone" join-with-a-link flow). An invite link
 // (`scopedRedeemInviteLink`) always joins outright; a join link
 // (`scopedRedeemJoinLink`) either joins outright or leaves a pending request
@@ -16,6 +17,11 @@
 // the same small, cited duplication those two bridge modules already accept
 // for each other's prefix in their own top-of-file doc comments.
 //
+// A Space code joins the way its link would: the link's own policy decides
+// between "joined" and "requestPending", so it folds into the same shape.
+// Code-like text of the wrong length is refused as `code_malformed` without
+// a call (`parseInviteInput`).
+//
 // Unrecognized text never reaches either bridge call -- the brief's "Link
 // text is hostile input: validate with the bridge's validators before
 // invoking" means picking the right validator, not skipping validation, so
@@ -25,6 +31,8 @@
 import { scopedRedeemInviteLink } from "../../bridge/scopedInvitesBridge";
 import { scopedRedeemJoinLink } from "../../bridge/scopedJoinBridge";
 import { commandErrorCode } from "../../bridge/scopedValidation";
+import { joinSpaceByCode } from "../../bridge/shortCodesBridge";
+import { parseInviteInput } from "../shortCodes/shortCode";
 
 /** `hub_app::SCOPED_INVITE_LINK_PREFIX` -- see this file's own top doc. */
 const SCOPED_INVITE_LINK_PREFIX = "hubinvite1:";
@@ -37,17 +45,21 @@ export type ScopedLinkRedemptionResult =
   | { outcome: "error"; errorCode: string };
 
 /**
- * Redeems either link kind, chosen by its own prefix; `displayName` is only
- * meaningful for a join-link redemption (an approval request's own
- * requester-visible name) and is ignored for an invite link, matching
- * `scopedRedeemInviteLink`'s own single-argument signature.
+ * Redeems a Space code or either link kind, chosen by its own prefix;
+ * `displayName` is only meaningful for a join-link or code redemption (an
+ * approval request's own requester-visible name) and is ignored for an
+ * invite link, matching `scopedRedeemInviteLink`'s own single-argument
+ * signature.
  */
 export async function redeemScopedLinkText(
   linkText: string,
   displayName: string | null,
 ): Promise<ScopedLinkRedemptionResult> {
+  const input = parseInviteInput(linkText);
+  if (input.kind === "malformed") return { outcome: "error", errorCode: "code_malformed" };
   const trimmed = linkText.trim();
   try {
+    if (input.kind === "code") return await joinSpaceByCode(input.code, displayName);
     if (trimmed.startsWith(SCOPED_INVITE_LINK_PREFIX)) {
       const response = await scopedRedeemInviteLink(trimmed);
       return { outcome: "joined", spaceId: response.spaceId };

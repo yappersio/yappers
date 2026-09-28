@@ -1,0 +1,5 @@
+/*
+ * FF1 import manifest (design-system 2.5): short codes, the friend code and the code fields.
+ * The package has no pre-existing stylesheets.
+ */
+@import url("../features/short-codes.css") layer(hub.features);

@@ -66,7 +66,7 @@ export const shellMessages: MessageCatalog["shell"] = {
     create: "Yeni Space",
     more: (count: number, hasUnread: boolean) =>
       hasUnread ? `Daha fazla, ${count} gizli, okunmamış` : `Daha fazla, ${count} gizli`,
-    join: "Bağlantıyla katıl",
+    join: "Kod ya da bağlantıyla katıl",
     unread: (count: number) => `${count} okunmamış`,
     voiceLive: "sese bağlı",
     refreshing: "yenileniyor",

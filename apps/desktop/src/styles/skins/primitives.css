@@ -127,6 +127,19 @@
   [data-scope="button"][data-part="root"][data-variant="primary"]::before {
     box-shadow: var(--hub-rim);
   }
+  /* Text fields are glass pills; the boundary edge and the focus ring follow the pill (4.7).
+     Search fields keep the shapes their screens' skins give them. */
+  :is([data-scope="text-field"], [data-scope="secret-field"])[data-part="control"] {
+    --hub-field-padding-lg: var(--hub-space-5);
+    padding-inline: var(--hub-space-4);
+
+    &::before {
+      border-radius: var(--hub-radius-pill);
+    }
+  }
+  :is([data-scope="text-field"], [data-scope="secret-field"])[data-part="control"][data-size="lg"] {
+    padding-inline: var(--hub-field-padding-lg);
+  }
   [data-scope="stepper"][data-part="step"][data-state="current"] [data-part="marker"] {
     background: var(--hub-accent);
     box-shadow: 0 0 0 3px var(--hub-accent-soft);
@@ -155,11 +168,12 @@
     &:hover::before {
       box-shadow: inset 0 0 0 var(--hub-px) var(--_frame);
     }
-    &[data-invalid] {
-      --_frame: var(--hub-danger);
-    }
     &:is([data-focus], :focus-within) {
       --_frame: var(--hub-accent);
+    }
+    /* After focus: an invalid field keeps its danger frame while it is corrected. */
+    &[data-invalid] {
+      --_frame: var(--hub-danger);
     }
   }
   [data-scope="field"][data-part="control"] > :is(input, textarea, select):not([data-part]) {
@@ -344,12 +358,13 @@
     &:hover {
       --_fill: var(--hub-field-bg-hover);
     }
-    &[data-invalid] {
-      --_line: var(--hub-danger);
-    }
     &:is([data-focus], :focus-within) {
       --_line: var(--hub-accent);
       --_line-w: 2px;
+    }
+    /* After focus: an invalid field keeps its danger outline while it is corrected. */
+    &[data-invalid] {
+      --_line: var(--hub-danger);
     }
     &::before,
     &:hover::before {

@@ -45,6 +45,7 @@ export function Onboarding({
   const copy = messages.onboarding;
   const [pending, setPending] = useState<Pending>(null);
   const [error, setError] = useState<string | null>(null);
+  const createTitleId = useId();
   const existingTitleId = useId();
   const mounted = useRef(true);
   const requestToken = useRef(0);
@@ -159,6 +160,7 @@ export function Onboarding({
       path="create"
       title={copy.welcomeTitle}
       titleRole="display"
+      lead={<p>{copy.welcomeLead}</p>}
       back={{ label: copy.backToExperience, onBack: onReturnToExperience, disabled: busy }}
       feedback={
         error !== null ? (
@@ -170,22 +172,37 @@ export function Onboarding({
       feedbackLines={3}
     >
       <div data-scope="onboarding" data-part="choices">
-        <section data-scope="onboarding" data-part="choice" data-kind="create">
+        <section
+          data-scope="onboarding"
+          data-part="choice"
+          data-kind="create"
+          aria-labelledby={createTitleId}
+        >
           <span data-scope="onboarding" data-part="choice-icon" aria-hidden="true">
             <Plus size={22} />
           </span>
+          <h2
+            id={createTitleId}
+            data-scope="onboarding"
+            data-part="choice-title"
+            data-type="panel-title"
+          >
+            {copy.createTitle}
+          </h2>
           <p data-scope="onboarding" data-part="choice-copy" data-type="body">
             {copy.createDescription}
           </p>
-          <HubButton
-            variant="primary"
-            size="lg"
-            busy={pending === "create"}
-            disabled={busy}
-            onClick={() => void create()}
-          >
-            {copy.createAccount}
-          </HubButton>
+          <div data-scope="onboarding" data-part="choice-actions">
+            <HubButton
+              variant="primary"
+              size="lg"
+              busy={pending === "create"}
+              disabled={busy}
+              onClick={() => void create()}
+            >
+              {copy.createAccount}
+            </HubButton>
+          </div>
         </section>
         <section
           data-scope="onboarding"
@@ -209,6 +226,7 @@ export function Onboarding({
           </p>
           <div data-scope="onboarding" data-part="choice-actions">
             <HubButton
+              size="lg"
               icon={<KeyRound aria-hidden="true" size={18} />}
               disabled={busy}
               onClick={() => {
@@ -219,6 +237,7 @@ export function Onboarding({
               {copy.importWithSeed}
             </HubButton>
             <HubButton
+              size="lg"
               icon={<Link2 aria-hidden="true" size={18} />}
               busy={pending === "pair"}
               disabled={busy}

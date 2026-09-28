@@ -1,0 +1,116 @@
+/*
+ * Plan slice FF1: short codes. The card that shows a code (`short-code`: the code large in the
+ * look's mono face, a caption, Copy code and the caller's actions, the QR beside it where there
+ * is room), the invite dialog's code, "Your friend code" in People's nav (`friend-code`) and the
+ * code fields' typed text. Every rule reads look tokens only. Imported into hub.features by
+ * styles/imports/ff1.css.
+ */
+
+[data-scope="short-code"][data-part="root"] {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--hub-space-3) var(--hub-space-4);
+  min-width: 0;
+  padding: var(--hub-space-3) var(--hub-space-4);
+  border: var(--hub-line-width) solid var(--hub-line-subtle);
+  border-radius: var(--hub-radius-panel);
+  background: var(--hub-surface-raised);
+}
+
+[data-scope="short-code"][data-part="main"] {
+  display: grid;
+  flex: 1 1 13rem;
+  gap: var(--hub-space-2);
+  min-width: 0;
+}
+
+[data-scope="short-code"][data-part="code"] {
+  margin: 0;
+  overflow-wrap: anywhere;
+  color: var(--hub-text-primary);
+  font-family: var(--hub-font-mono);
+  font-size: calc(var(--hub-type-body-size) * 1.85);
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  line-height: 1.15;
+  letter-spacing: 0.08em;
+  user-select: all;
+}
+
+[data-scope="short-code"][data-part="caption"] {
+  margin: 0;
+  color: var(--hub-text-secondary);
+}
+
+[data-scope="short-code"][data-part="actions"] {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--hub-space-2);
+}
+
+[data-scope="short-code"][data-part="actions"] [data-scope="button"][data-part="root"] {
+  white-space: normal;
+}
+
+[data-scope="short-code"][data-part="message"] {
+  min-block-size: 1lh;
+  margin: 0;
+  color: var(--hub-danger-ink);
+  font: var(--hub-type-caption);
+}
+
+[data-scope="short-code"][data-part="message"]:empty {
+  min-block-size: 0;
+}
+
+[data-scope="short-code"][data-part="message"][role="status"]:not(:empty) {
+  color: var(--hub-text-secondary);
+}
+
+[data-scope="short-code"]:is([data-part="loading"], [data-part="empty"]) {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: var(--hub-space-2);
+  min-block-size: var(--hub-space-12);
+}
+
+[data-scope="short-code"][data-part="loading"] {
+  justify-content: center;
+}
+
+[data-scope="short-code"][data-part="qr-dialog"] {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: var(--hub-space-3);
+  text-align: center;
+}
+
+/* People's nav: a narrow column, so the code sits alone and its QR opens in a dialog. */
+[data-scope="friend-code"][data-part="root"] {
+  display: grid;
+  gap: var(--hub-space-2);
+}
+
+[data-scope="friend-code"][data-part="title"] {
+  margin: 0;
+  color: var(--hub-text-secondary);
+}
+
+[data-scope="friend-code"] [data-scope="short-code"][data-part="root"] {
+  padding: var(--hub-space-3);
+}
+
+[data-scope="friend-code"] [data-scope="short-code"][data-part="code"] {
+  font-size: calc(var(--hub-type-body-size) * 1.45);
+  letter-spacing: 0.05em;
+}
+
+/* The code fields (Add person, Join a Space): the typed code in the mono face. */
+[data-short-code-input] {
+  font-family: var(--hub-font-mono);
+  letter-spacing: 0.04em;
+}

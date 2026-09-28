@@ -309,12 +309,25 @@
 }
 
 [data-scope="select"][data-part="trigger"][data-state="open"],
-[data-scope="combobox"][data-part="input"][aria-expanded="true"] {
-  border-color: var(--hub-field-focus);
+[data-scope="combobox"][data-part="root"][data-state="open"] [data-part="input"] {
+  border-color: var(--hub-line-accent);
 }
 
-[data-scope="select"][data-part="trigger"][data-invalid] {
+/* The combobox's input is a text field: the same focus treatment, not the outline ring. */
+[data-scope="combobox"][data-part="input"]:focus-visible {
+  outline: none;
+  box-shadow: var(--hub-field-focus);
+}
+
+[data-scope="select"][data-part="trigger"][data-invalid],
+[data-scope="combobox"][data-part="input"][data-invalid] {
   border-color: var(--hub-danger);
+}
+
+[data-scope="combobox"][data-part="input"][data-invalid]:focus-visible {
+  box-shadow:
+    inset 0 0 0 1px var(--hub-danger),
+    0 0 0 4px var(--hub-danger-soft);
 }
 
 [data-scope="select"][data-part="trigger"][data-disabled] {

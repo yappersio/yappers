@@ -45,6 +45,7 @@ function context(
   onTransfer = vi.fn(),
   relation: MemberRelation = null,
   onRelation = vi.fn(),
+  sending: ReadonlySet<string> = new Set(),
 ): MemberRowContext {
   return {
     spaceId: SPACE_ID,
@@ -61,6 +62,7 @@ function context(
     onTransfer,
     relationOf: () => relation,
     onRelation,
+    sendingFriendRequests: sending,
   };
 }
 
@@ -132,6 +134,26 @@ describe("every reader's person actions on another member (owner, 2026-09-28)", 
     );
     if (own === undefined) throw new Error("no view");
     expect(labels(memberMenuItems(own, context(false), TEXT))).toEqual(["Leave Space"]);
+  });
+
+  it("says a request is on its way on Add friend, which cannot be chosen again meanwhile", () => {
+    const items = memberMenuItems(view(), context(false, vi.fn(), null, vi.fn(), new Set([MERT])), TEXT);
+    const addFriend = items.find((entry) => entry.id === "addFriend");
+    expect(addFriend).toMatchObject({ label: TEXT.memberAddFriendSending, disabled: true });
+    const other = memberMenuItems(view(), context(false, vi.fn(), null, vi.fn(), new Set([LOCAL])), TEXT);
+    expect(other.find((entry) => entry.id === "addFriend")).toMatchObject({
+      label: "Add friend",
+      disabled: false,
+    });
+  });
+
+  it("sends Add friend through the member's own action, not the Add person dialog", () => {
+    const onRelation = vi.fn();
+    const item = memberMenuItems(view(), context(false, vi.fn(), null, onRelation), TEXT).find(
+      (entry) => entry.id === "addFriend",
+    );
+    if (item !== undefined && "onSelect" in item) void item.onSelect();
+    expect(onRelation).toHaveBeenCalledWith("addFriend", MERT, "Mert");
   });
 
   it("runs the chosen action for that member", () => {

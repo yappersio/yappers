@@ -7,6 +7,7 @@ import { HubBadge } from "../../shared/ui/primitive/HubBadge";
 import { HubButton, HubIconButton } from "../../shared/ui/primitive/HubButton";
 import { HubCopyField } from "../../shared/ui/primitive/HubCopyField";
 import { useUtilityStore } from "../../state/utility/utilityStore";
+import { FriendCodeCard } from "./FriendCodeCard";
 import type { PeopleCollection } from "./PeopleList";
 
 const COLLECTION_ICON: Record<PeopleCollection, typeof UsersRound> = {
@@ -18,8 +19,9 @@ const COLLECTION_ICON: Record<PeopleCollection, typeof UsersRound> = {
 
 /**
  * People's nav column (design-system 9.6, 10.11): the collections (Friends,
- * Pending, Ignored, Blocked, each with a count), "Add friend", and "Your
- * invite" (Prepare invite when there is none, else a CopyField and Show QR).
+ * Pending, Ignored, Blocked, each with a count), "Add friend", "Your friend
+ * code" (`FriendCodeCard`, plan slice FF1) and, as its fallback, the long
+ * invite (Prepare invite when there is none, else a CopyField and Show QR).
  * The collections switch which list the stage shows; they are not routes, so
  * they use the nav-item anatomy directly as same-page selections.
  */
@@ -111,6 +113,7 @@ export function PeopleNav({
             );
           })}
         </ul>
+        <FriendCodeCard accountId={accountId} />
         <div data-scope="people-nav" data-part="invite" aria-label={text.friendInvite}>
           {friendInvite === null ? (
             <HubButton

@@ -2,6 +2,7 @@ import type { ContactSnapshot } from "../../../bridge/backend";
 import type { MessageCatalog } from "../../types";
 
 import { platformVaultErrorMessage } from "./feedback";
+import { shortCodeErrorMessage } from "./shortCodes";
 
 export const peopleMessages: MessageCatalog["people"] = {
   title: "Kişiler",
@@ -124,6 +125,8 @@ export const peopleMessages: MessageCatalog["people"] = {
   error: (code: string): string => {
     const platformVaultError = platformVaultErrorMessage(code);
     if (platformVaultError !== null) return platformVaultError;
+    const shortCodeError = shortCodeErrorMessage(code);
+    if (shortCodeError !== null) return shortCodeError;
     switch (code) {
       case "contact_capacity":
         return "Kişi listen dolu, bu yüzden başka kimseyi engelleyemezsin.";

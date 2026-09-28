@@ -1,14 +1,21 @@
 /*
  * P10 onboarding, recovery and startup (design-system 10.13, 10.14; plan
- * 7.16): the pre-product frame (the fixed 40 px strip over the active pack's
- * OnboardingStage slot), the onboarding card and its screens, the startup
- * states, the pairing motif and the handoff's cover -- first the anatomy
- * every experience shares, then one block per experience in its language
- * (4.1.1 to 4.6.1), nested under .hub-exp-<id>. Imported into hub.skins by
- * styles/imports/p10.css. The anatomy lives here rather than in
+ * 7.16; reworked per experience in ONB2): the pre-product frame (the fixed
+ * 40 px strip over the active pack's OnboardingStage slot), the onboarding
+ * card and its screens, the startup states, the pairing motif and the
+ * handoff's cover. This file is the anatomy every experience shares; each
+ * experience builds its own composition, typography, progress, fields and
+ * step motion on it in styles/skins/onboarding-<experience>.css (imported by
+ * styles/imports/onb2.css), nested under .hub-exp-<id>. Imported into
+ * hub.skins by styles/imports/p10.css. The anatomy lives here rather than in
  * styles/features/onboarding.css because that legacy sheet still carries
- * base rules other screens use (see its header), and moving it into
- * hub.features would reorder their cascade.
+ * base rules other screens use (see its header).
+ *
+ * A journey card is a fixed frame: every step of the journey has the same
+ * size and place, so moving between steps changes only what is inside it.
+ * Its content scrolls inside the frame when the window is too short; the
+ * header and the actions never move. Notices (startup and recovery) size to
+ * their content.
  *
  * Motion: transform and opacity only, on tokens. Nothing changes a box when
  * a state changes: feedback areas are reserved, busy states keep their
@@ -20,6 +27,19 @@
    ====================================================================== */
 
 [data-scope="pre-product"][data-part="root"] {
+  /* The fixed 40 px strip of every experience (10.13): no pre-product geometry depends on the
+     look being previewed. */
+  --hub-layout-chrome-h: var(--hub-space-10);
+  /* The journey frame: one size per experience for every step. */
+  --onb-margin: clamp(var(--hub-space-3), 2cqh, var(--hub-space-8));
+  --onb-card-w: 640px;
+  --onb-card-h: 648px;
+  --onb-pad-block: clamp(var(--hub-space-4), 4cqh, var(--hub-space-7));
+  --onb-pad-inline: var(--hub-space-8);
+  /* The rhythm between the header, the content, the feedback and the actions. */
+  --onb-gap: var(--hub-space-4);
+  /* The strip a scroller keeps around its children, so focus halos are never cut. */
+  --onb-bleed: var(--hub-space-1-5);
   position: fixed;
   inset: 0;
   isolation: isolate;
@@ -53,17 +73,30 @@
   color: var(--hub-text-on-chrome);
 }
 
-/* The stage fills the window under the strip (a pack whose backdrop is fixed still fills the
- * whole window); a pack may lay the root out as it likes, but never shrink it to the card. */
+/* The stage fills the window under the strip and is the frame's size container; a pack may
+   lay it out as it likes (Relay's poster column), but never shrink it to the card. */
 [data-scope="pre-product"] [data-scope="onboarding-stage"][data-part="root"] {
   position: fixed;
   inset: var(--hub-layout-chrome-h) 0 0;
+  min-block-size: 0;
+  container: onb-stage / size;
+  overflow: hidden;
 }
 
-/* The card frame hugs the card, which sizes itself (md 520, lg 672). */
+/* The card's place: the whole stage (or a pack's column), the frame margin around the card. */
 [data-scope="pre-product"] [data-scope="onboarding-stage"][data-part="content"] {
-  width: auto;
-  max-width: 100%;
+  position: relative;
+  display: grid;
+  place-items: center;
+  box-sizing: border-box;
+  inline-size: 100%;
+  max-inline-size: none;
+  block-size: 100%;
+  margin: 0;
+  padding: var(--onb-margin);
+  border-radius: 0;
+  background: none;
+  box-shadow: none;
 }
 
 /* Loading shows no card: the frame steps back. */
@@ -78,12 +111,12 @@
    ====================================================================== */
 
 [data-scope="onboarding-card"][data-part="root"] {
-  --_pad-block: var(--hub-space-8);
-  --_pad-inline: var(--hub-space-8);
+  --_pad-block: var(--onb-pad-block);
+  --_pad-inline: var(--onb-pad-inline);
   position: relative;
   box-sizing: border-box;
-  width: min(520px, calc(100vw - 2 * var(--hub-space-6)));
-  max-width: 100%;
+  inline-size: min(var(--onb-card-w), 100cqw - 2 * var(--onb-margin));
+  max-inline-size: 100%;
   margin: 0;
   border-radius: var(--hub-radius-panel);
   background: var(--hub-surface-overlay-solid);
@@ -92,72 +125,90 @@
   text-align: start;
 }
 
-/* lg (the picker): 576 px of content; tighter rhythm so the step fits a 1060 x 720 window. */
-[data-scope="onboarding-card"][data-part="root"][data-size="lg"] {
-  --_pad-block: var(--hub-space-5);
-  --_pad-inline: var(--hub-space-12);
-  width: min(672px, calc(100vw - 2 * var(--hub-space-6)));
+/* A journey card is one fixed frame for every step of the journey. */
+[data-scope="onboarding-card"][data-part="root"][data-kind="journey"] {
+  block-size: min(var(--onb-card-h), 100cqh - 2 * var(--onb-margin));
 }
 
-[data-scope="onboarding-card"][data-part="root"][data-size="lg"] [data-part="body"] {
-  gap: var(--hub-space-3);
-}
-
-[data-scope="onboarding-card"][data-part="root"][data-size="lg"] [data-part="header"] {
-  gap: var(--hub-space-1);
+/* A notice (startup error, recovery) sizes to its content and never outgrows the stage. */
+[data-scope="onboarding-card"][data-part="root"][data-kind="notice"] {
+  inline-size: min(560px, 100cqw - 2 * var(--onb-margin));
+  max-block-size: calc(100cqh - 2 * var(--onb-margin));
 }
 
 /* The pack's frame fills the card: its brackets, rim and notches sit on the card's edge. */
 [data-scope="onboarding-card"][data-part="root"] > [data-scope="frame"][data-part="root"] {
-  display: block;
   position: relative;
+  display: block;
+  box-sizing: border-box;
+  block-size: 100%;
+  max-block-size: inherit;
   border-radius: inherit;
   padding: var(--_pad-block) var(--_pad-inline);
 }
 
 [data-scope="onboarding-card"][data-part="body"] {
   display: grid;
-  gap: var(--hub-space-4);
+  grid-template-columns: minmax(0, 1fr);
+  grid-template-rows: auto minmax(0, 1fr) auto auto;
+  box-sizing: border-box;
+  block-size: 100%;
+  max-block-size: inherit;
   min-width: 0;
 }
 
 [data-scope="onboarding-card"][data-part="header"] {
+  grid-row: 1;
   display: grid;
   gap: var(--hub-space-2);
   min-width: 0;
+  margin-block-end: var(--onb-gap);
 }
 
+/* The topline: back and the wordmark at the start, the progress at the end, one row high. */
 [data-scope="onboarding-card"][data-part="topline"] {
   display: flex;
-  flex-wrap: wrap;
   align-items: center;
-  gap: var(--hub-space-2);
-  min-block-size: var(--hub-control-md);
-}
-
-/* Step labels never break inside a word; a narrow card wraps the whole stepper instead. */
-[data-scope="onboarding-card"] [data-scope="stepper"][data-part="label"] {
-  white-space: nowrap;
+  gap: var(--hub-space-3);
+  min-block-size: var(--hub-control-sm);
 }
 
 [data-scope="onboarding-card"][data-part="topline"]:empty {
   display: none;
 }
 
+[data-scope="onboarding-card"][data-part="back"] {
+  display: inline-flex;
+  margin-inline-start: calc(var(--hub-space-1-5) * -1);
+}
+
+[data-scope="onboarding-card"]:is([data-part="wordmark"], [data-part="back"]) {
+  flex: none;
+}
+
 [data-scope="onboarding-card"][data-part="wordmark"] {
   display: inline-flex;
   align-items: center;
+  white-space: nowrap;
 }
 
 [data-scope="onboarding-card"][data-part="progress"] {
+  display: flex;
+  justify-content: flex-end;
   margin-inline-start: auto;
-  min-width: max-content;
+  min-width: 0;
+}
+
+/* Step labels never break inside a word. */
+[data-scope="onboarding-card"] [data-scope="stepper"][data-part="label"] {
+  white-space: nowrap;
 }
 
 [data-scope="onboarding-card"][data-part="title"] {
   margin: 0;
   color: var(--hub-text-primary);
   overflow-wrap: anywhere;
+  text-wrap: balance;
 }
 
 /* The title takes focus only from script (a new step), never from Tab: no ring. */
@@ -172,7 +223,8 @@
 
 [data-scope="onboarding-card"][data-part="lead"] {
   display: grid;
-  gap: var(--hub-space-2);
+  gap: var(--hub-space-1-5);
+  max-inline-size: 60ch;
   color: var(--hub-text-secondary);
 }
 
@@ -180,39 +232,127 @@
   margin: 0;
 }
 
+/* The content: the one part that scrolls, inside the frame, when the window is too short. It
+   bleeds into the card's padding so halos are never cut, and keeps its scrollbar there. */
 [data-scope="onboarding-card"][data-part="content"] {
+  grid-row: 2;
   display: grid;
+  align-content: start;
   gap: var(--hub-space-4);
   min-width: 0;
+  min-block-size: 0;
+  margin-block: calc(var(--onb-bleed) * -1);
+  margin-inline: calc(var(--onb-bleed) * -1)
+    calc((var(--onb-bleed) + var(--hub-scrollbar-size)) * -1);
+  padding: var(--onb-bleed);
+  overflow-x: hidden;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  scrollbar-gutter: stable;
 }
 
 [data-scope="onboarding-card"][data-part="content"]:empty {
-  display: none;
+  visibility: hidden;
 }
 
 /* The reserved feedback area: an error never pushes the actions down. */
 [data-scope="onboarding-card"][data-part="feedback"] {
+  grid-row: 3;
   display: grid;
-  align-content: start;
+  align-content: end;
   gap: var(--hub-space-1);
   min-width: 0;
-  min-block-size: var(--hub-space-5);
+  min-block-size: 1lh;
+  margin-block-start: var(--hub-space-3);
 }
 
 [data-scope="onboarding-card"][data-part="feedback"][data-lines="2"] {
-  min-block-size: var(--hub-space-10);
+  min-block-size: calc(2lh + var(--hub-space-1));
 }
 
 [data-scope="onboarding-card"][data-part="feedback"][data-lines="3"] {
-  min-block-size: var(--hub-space-16);
+  min-block-size: calc(3lh + var(--hub-space-2));
 }
 
+/* The actions: the secondary ones at the start, the primary (the last) at the end. */
 [data-scope="onboarding-card"][data-part="actions"] {
+  grid-row: 4;
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  justify-content: flex-end;
   gap: var(--hub-space-2);
+  margin-block-start: var(--onb-gap);
+}
+
+[data-scope="onboarding-card"][data-part="actions"] > :last-child {
+  margin-inline-start: auto;
+}
+
+/* A short stage (the 1280 x 680 laptop window, 1024 x 700) tightens the rhythm, never the
+   type or the controls. */
+@container onb-stage (height < 680px) {
+  [data-scope="onboarding-card"][data-part="root"] {
+    --onb-pad-block: var(--hub-space-4);
+    --onb-gap: var(--hub-space-3);
+  }
+
+  [data-scope="onboarding-card"][data-part="header"] {
+    gap: var(--hub-space-1);
+  }
+}
+
+/* The picker (10.13.1): the cards scroll inside the frame when the stage is short, so the
+   title, the scheme row and Continue never leave the view. */
+[data-scope="onboarding-card"][data-step="experience"] [data-part="content"] {
+  grid-template-rows: minmax(0, 1fr);
+  align-content: stretch;
+  overflow: hidden;
+}
+
+[data-scope="onboarding-card"][data-step="experience"] [data-scope="experience-picker"][data-part="root"] {
+  grid-template-rows: minmax(0, 1fr) auto;
+  gap: var(--hub-space-3);
+  min-block-size: 0;
+}
+
+[data-scope="onboarding-card"][data-step="experience"] [data-scope="choice-cards"][data-part="root"] {
+  min-block-size: 0;
+  margin: calc(var(--onb-bleed) * -1);
+  padding: var(--onb-bleed);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+
+/* ======================================================================
+   FIELDS IN THE JOURNEY: roomy controls, the experience's label role
+   ====================================================================== */
+
+[data-scope="onboarding-card"][data-part="root"] {
+  --hub-field-height-lg: var(--hub-control-xl);
+  --hub-select-height: var(--hub-control-xl);
+}
+
+[data-scope="onboarding-card"] [data-scope="field"][data-part="label"] {
+  color: var(--hub-text-secondary);
+}
+
+/* Labels take the experience's section-label role (Open Sky's Bahnschrift caps, Night
+   Transit's condensed caps, Aperture's engraved caps, Horizon's Segoe caps, Pixel City's sign
+   caps, Relay's Fira caps). */
+[data-scope="onboarding-card"] [data-scope="field"][data-part="label"] > [data-type] {
+  --_t: var(--hub-type-section-label);
+  --_s: var(--hub-type-section-label-stretch);
+  --_k: var(--hub-type-section-label-tracking);
+  --_c: var(--hub-type-section-label-case);
+}
+
+[data-scope="onboarding-card"] [data-scope="field"][data-part="root"] {
+  row-gap: var(--hub-space-1-5);
+}
+
+[data-scope="onboarding-card"] [data-scope="combobox"][data-part="input"] {
+  font: var(--hub-type-body);
+  padding-inline-start: var(--hub-space-4);
 }
 
 /* ======================================================================
@@ -233,7 +373,7 @@
   color: var(--hub-danger-ink);
 }
 
-[data-scope="onboarding"]:is([data-part="note"], [data-part="count"]) {
+[data-scope="onboarding"]:is([data-part="note"], [data-part="count"], [data-part="help"]) {
   margin: 0;
   color: var(--hub-text-secondary);
 }
@@ -253,30 +393,31 @@
   color: var(--hub-text-secondary);
 }
 
-/* Entry: two choices, stacked. */
+/* Entry: two paths side by side, each with its title, words and actions at its foot. */
 [data-scope="onboarding"][data-part="choices"] {
   display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(232px, 1fr));
   gap: var(--hub-space-3);
 }
 
 [data-scope="onboarding"][data-part="choice"] {
   display: grid;
-  grid-template-columns: auto minmax(0, 1fr);
-  align-items: start;
-  column-gap: var(--hub-space-3);
-  row-gap: var(--hub-space-2);
-  padding: var(--hub-space-4);
-  border: var(--hub-line-width) solid var(--hub-line-subtle);
+  grid-template-rows: auto auto minmax(0, 1fr) auto;
+  align-content: start;
+  gap: var(--hub-space-2);
+  min-width: 0;
+  padding: var(--hub-space-5);
   border-radius: var(--hub-radius-lg);
   background: var(--hub-surface-sunken);
+  box-shadow: inset 0 0 0 var(--hub-line-width) var(--hub-line-subtle);
 }
 
 [data-scope="onboarding"][data-part="choice-icon"] {
-  grid-row: span 3;
   display: grid;
   place-items: center;
   inline-size: var(--hub-control-lg);
   block-size: var(--hub-control-lg);
+  margin-block-end: var(--hub-space-2);
   border-radius: var(--hub-radius-control);
   color: var(--hub-accent-ink);
   background: var(--hub-accent-soft);
@@ -294,14 +435,26 @@
   color: var(--hub-text-secondary);
 }
 
-[data-scope="onboarding"][data-part="choice"] > [data-scope="button"][data-part="root"] {
-  justify-self: start;
+[data-scope="onboarding"][data-part="choice-actions"] {
+  display: grid;
+  gap: var(--hub-space-2);
+  margin-block-start: var(--hub-space-3);
 }
 
-[data-scope="onboarding"][data-part="choice-actions"] {
-  display: flex;
-  flex-wrap: wrap;
-  gap: var(--hub-space-2);
+/* A long action label wraps inside its button rather than running under the icon. */
+[data-scope="onboarding"][data-part="choice-actions"] > [data-scope="button"][data-part="root"] {
+  justify-content: flex-start;
+  inline-size: 100%;
+  padding-block: var(--hub-space-2);
+  text-align: start;
+}
+
+[data-scope="onboarding"][data-part="choice-actions"] [data-scope="button"][data-part="label-stack"] {
+  justify-items: start;
+}
+
+[data-scope="onboarding"][data-part="choice-actions"] [data-scope="button"][data-part="label"] {
+  white-space: normal;
 }
 
 /* Backup reveal: plain text, numbered, never selectable; a hidden word keeps its cell. */
@@ -318,17 +471,18 @@
 [data-scope="onboarding"][data-part="word-cell"] {
   display: flex;
   align-items: baseline;
-  gap: var(--hub-space-2);
+  gap: var(--hub-space-3);
   min-width: 0;
-  padding: var(--hub-space-2) var(--hub-space-3);
+  padding: var(--hub-space-2-5) var(--hub-space-3);
   border-radius: var(--hub-radius-control);
   background: var(--hub-surface-sunken);
 }
 
 [data-scope="onboarding"][data-part="word-index"] {
-  min-inline-size: var(--hub-space-5);
+  min-inline-size: var(--hub-space-4);
   color: var(--hub-text-tertiary);
   font-variant-numeric: tabular-nums;
+  text-align: end;
 }
 
 [data-scope="onboarding"][data-part="word"] {
@@ -343,13 +497,38 @@
   letter-spacing: 0.1em;
 }
 
+/* The backup check: three positions in a row, then one line for their help or error. */
 [data-scope="onboarding"][data-part="verify-grid"] {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(136px, 1fr));
+  grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
   gap: var(--hub-space-3);
 }
 
-/* The seed composer: numbered secret fields, one Show toggle for all. */
+[data-scope="onboarding"][data-part="check-message"] {
+  min-block-size: calc(2lh);
+}
+
+[data-scope="onboarding"][data-part="check-message"] > p {
+  margin: 0;
+}
+
+[data-scope="onboarding"][data-part="check-message"][data-invalid] > p::before {
+  content: "!" / "";
+  display: inline-grid;
+  place-items: center;
+  inline-size: 1.25em;
+  block-size: 1.25em;
+  margin-inline-end: var(--hub-space-1-5);
+  border-radius: var(--hub-radius-pill);
+  background: var(--hub-danger-fill);
+  color: var(--hub-danger-fill-fg);
+  font-weight: 700;
+  line-height: 1;
+  vertical-align: -0.2em;
+}
+
+/* The seed composer: numbered secret fields (the number inside each), one Show toggle for
+   all. */
 [data-scope="seed-composer"][data-part="root"] {
   display: grid;
   gap: var(--hub-space-2);
@@ -374,6 +553,7 @@
   grid-template-columns: repeat(3, minmax(0, 1fr));
   gap: var(--hub-space-2);
   margin: 0;
+  margin-block-start: var(--hub-space-1);
   padding: 0;
   list-style: none;
 }
@@ -384,14 +564,16 @@
 
 [data-scope="seed-composer"][data-part="cell"] {
   display: grid;
-  grid-template-columns: auto minmax(0, 1fr);
-  align-items: center;
-  gap: var(--hub-space-1-5);
   min-width: 0;
 }
 
+[data-scope="seed-composer"][data-part="cell"] [data-scope="secret-field"][data-part="control"] {
+  --hub-field-height-lg: var(--hub-control-lg);
+  --hub-field-padding-lg: var(--hub-space-3);
+}
+
 [data-scope="seed-composer"][data-part="index"] {
-  min-inline-size: var(--hub-space-5);
+  min-inline-size: 2ch;
   color: var(--hub-text-tertiary);
   text-align: end;
   font-variant-numeric: tabular-nums;
@@ -406,7 +588,7 @@
   display: none;
 }
 
-/* Pairing: the code, its countdown and the copy field, centred. */
+/* Pairing: the code in its frame, then the countdown and the code to copy, centred. */
 [data-scope="pairing"][data-part="code"] {
   display: grid;
   place-items: center;
@@ -426,7 +608,6 @@
   color: var(--hub-text-primary);
 }
 
-/* The countdown and the code to copy share one row under the QR frame. */
 [data-scope="pairing"][data-part="meta"] {
   display: flex;
   flex-wrap: wrap;
@@ -445,6 +626,11 @@
   max-inline-size: 100%;
 }
 
+/* Pairing centres its code or its motif in the frame. */
+[data-scope="onboarding-card"][data-kind="journey"][data-step="pair"] [data-part="content"] {
+  align-content: center;
+}
+
 /* Finalization: four status rows. */
 [data-scope="onboarding"][data-part="status-list"] {
   display: grid;
@@ -458,7 +644,7 @@
   grid-template-columns: auto minmax(0, 1fr) auto;
   align-items: center;
   gap: var(--hub-space-3);
-  padding-block: var(--hub-space-2-5);
+  min-block-size: var(--hub-control-xl);
   border-block-end: var(--hub-line-width) solid var(--hub-line-subtle);
 }
 
@@ -482,7 +668,8 @@
   align-items: center;
   gap: var(--hub-space-3);
   min-width: 0;
-  padding: var(--hub-space-3);
+  min-block-size: var(--hub-space-12);
+  padding: var(--hub-space-1-5) var(--hub-space-3);
   border-radius: var(--hub-radius-lg);
   background: var(--hub-surface-sunken);
 }
@@ -509,7 +696,7 @@
 
 [data-scope="onboarding"][data-part="profile-fields"] {
   display: grid;
-  gap: var(--hub-space-2);
+  gap: var(--hub-space-2-5);
 }
 
 [data-scope="onboarding"][data-part="health"] {
@@ -555,7 +742,59 @@
 }
 
 /* ======================================================================
-   THE PAIRING MOTIF (240 x 120; each experience restyles it below)
+   THE STEP ENTRANCE: the frame stays; the title, lead and content enter
+   in the experience's motion (each experience sets --onb-enter-*)
+   ====================================================================== */
+
+[data-scope="onboarding-card"][data-kind="journey"] {
+  --onb-enter-x: 0px;
+  --onb-enter-y: var(--hub-space-2);
+  --onb-enter-scale: 1;
+  --onb-enter-duration: var(--hub-motion-enter);
+  --onb-enter-ease: var(--hub-ease-standard);
+}
+
+[data-scope="onboarding-card"][data-kind="journey"][data-motion="back"] {
+  --onb-enter-x-sign: -1;
+}
+
+[data-scope="onboarding-card"][data-kind="journey"]:not([data-motion="none"])
+  :is([data-part="title"], [data-part="lead"], [data-part="content"]) {
+  animation: onb-enter var(--onb-enter-duration) var(--onb-enter-ease) both;
+}
+
+[data-scope="onboarding-card"][data-kind="journey"]:not([data-motion="none"]) [data-part="lead"] {
+  animation-delay: var(--hub-motion-micro);
+}
+
+[data-scope="onboarding-card"][data-kind="journey"]:not([data-motion="none"]) [data-part="content"] {
+  animation-delay: calc(var(--hub-motion-micro) * 1.5);
+}
+
+@keyframes onb-enter {
+  from {
+    opacity: 0;
+    transform: translate(calc(var(--onb-enter-x) * var(--onb-enter-x-sign, 1)), var(--onb-enter-y))
+      scale(var(--onb-enter-scale));
+  }
+}
+
+/* Reduced motion: no travel, a short fade. */
+:root[data-hub-motion="reduced"] [data-scope="onboarding-card"][data-kind="journey"] {
+  --onb-enter-x: 0px;
+  --onb-enter-y: 0px;
+  --onb-enter-scale: 1;
+  --onb-enter-duration: var(--hub-motion-utility);
+  --onb-enter-ease: linear;
+}
+
+:root[data-hub-motion="reduced"] [data-scope="onboarding-card"][data-kind="journey"]
+  :is([data-part="lead"], [data-part="content"]) {
+  animation-delay: var(--hub-motion-instant);
+}
+
+/* ======================================================================
+   THE PAIRING MOTIF (240 x 120; each experience restyles it)
    ====================================================================== */
 
 [data-scope="pairing-motif"][data-part="root"] {
@@ -682,423 +921,6 @@
   [data-scope="handoff"][data-phase="playing"]
   [data-scope="onboarding-stage"][data-part="content"] {
   transform: none;
-}
-
-/* ======================================================================
-   OPEN SKY (4.1.1): glass pills on the world, the cream paper sheet
-   ====================================================================== */
-
-.hub-exp-sky {
-  [data-scope="shell"][data-part="window-strip"][data-pre-product] {
-    background: none;
-  }
-
-  [data-scope="shell"][data-part="window-strip"][data-pre-product] > [data-part="wordmark"] {
-    flex: 0 0 auto;
-    padding: var(--hub-space-1) var(--hub-space-3);
-    border-radius: var(--hub-radius-pill);
-    background: var(--sky-glass-strong);
-    box-shadow: var(--sky-shadow-glass);
-    color: var(--hub-text-primary);
-  }
-
-  [data-scope="shell"][data-part="window-strip"][data-pre-product] [data-scope="window-controls"][data-part="root"] {
-    margin-inline-start: auto;
-    border-end-start-radius: var(--hub-radius-lg);
-    background: var(--sky-glass-strong);
-    box-shadow: var(--sky-shadow-glass);
-  }
-
-  /* The pack's frame is the paper (radius 22, the dialog shadow): the card lies on it. */
-  [data-scope="pre-product"] [data-scope="onboarding-stage"][data-part="content"] {
-    padding: 0;
-  }
-
-  [data-scope="onboarding-card"][data-part="root"] {
-    background: none;
-    box-shadow: none;
-  }
-
-  [data-scope="onboarding-card"][data-part="title"][data-type="display"] {
-    font-size: 40px;
-  }
-
-  [data-scope="pairing-motif"][data-part="track"] {
-    block-size: var(--hub-space-1);
-    inset-block-start: calc(50% - var(--hub-space-0-5));
-    background: radial-gradient(circle, var(--hub-line-strong) 0 1px, transparent 1.5px) 0 50% /
-      var(--hub-space-2) var(--hub-space-1) repeat-x;
-  }
-
-  [data-scope="pairing-motif"][data-part="end"] {
-    inset-block-start: calc(50% - var(--hub-space-7));
-    inline-size: var(--hub-space-14);
-    block-size: var(--hub-space-14);
-    border: 0;
-    background: var(--sky-window-glass), var(--sky-window-sky);
-    box-shadow: var(--sky-window-ring);
-  }
-
-  /* The paper plane: a 16 px dart riding the dotted flight line. */
-  [data-scope="pairing-motif"][data-part="traveller"] {
-    inset-block-start: calc(50% - var(--hub-space-2));
-    inset-inline-start: var(--hub-space-14);
-    inline-size: var(--hub-space-4);
-    block-size: var(--hub-space-4);
-    background: var(--hub-accent);
-    clip-path: polygon(0 0, 100% 50%, 0 100%, 28% 50%);
-  }
-
-  [data-scope="pairing-motif"][data-part="root"] {
-    --_travel: 112px;
-  }
-}
-
-/* ======================================================================
-   NIGHT TRANSIT (4.2.1): the ink band, the ink panel with its neon rule
-   ====================================================================== */
-
-.hub-exp-night {
-  [data-scope="shell"][data-part="window-strip"][data-pre-product] {
-    background: var(--night-header-bg);
-  }
-
-  [data-scope="onboarding-card"][data-part="root"] {
-    box-shadow: var(--hub-shadow-dialog), inset 0 0 0 var(--hub-line-width) var(--hub-line-subtle);
-  }
-
-  [data-scope="onboarding-card"][data-part="title"][data-type="display"] {
-    font-size: 40px;
-  }
-
-  /* The 2 px neon rule under the title. */
-  [data-scope="onboarding-card"][data-part="title"]::after {
-    content: "";
-    display: block;
-    inline-size: var(--hub-space-12);
-    block-size: calc(2 * var(--hub-line-width));
-    margin-block-start: var(--hub-space-2);
-    border-radius: var(--night-radius-line);
-    background: var(--hub-accent);
-    box-shadow: var(--hub-glow-accent);
-  }
-
-  /* Two stations on a neon line, a train light running between them. */
-  [data-scope="pairing-motif"][data-part="track"] {
-    inset-inline: var(--hub-space-6);
-    background: var(--hub-accent);
-    box-shadow: var(--hub-glow-accent);
-  }
-
-  [data-scope="pairing-motif"][data-part="end"] {
-    inset-block-start: calc(50% - var(--hub-space-2));
-    inline-size: var(--hub-space-4);
-    block-size: var(--hub-space-4);
-    border: calc(3 * var(--hub-line-width)) solid var(--hub-accent);
-    background: var(--night-stop-bg);
-  }
-
-  [data-scope="pairing-motif"][data-part="end"][data-end="this"] {
-    inset-inline-start: var(--hub-space-4);
-  }
-
-  [data-scope="pairing-motif"][data-part="end"][data-end="other"] {
-    inset-inline-end: var(--hub-space-4);
-  }
-
-  [data-scope="pairing-motif"][data-part="traveller"] {
-    inset-block-start: calc(50% - var(--hub-space-0-5));
-    inset-inline-start: var(--hub-space-8);
-    inline-size: 18px;
-    block-size: var(--hub-space-1);
-    border-radius: var(--night-radius-train);
-    background: var(--night-window-lit);
-    box-shadow: var(--night-sodium-glow);
-    animation-direction: normal;
-    animation-timing-function: var(--hub-ease-in-out);
-  }
-
-  [data-scope="pairing-motif"][data-part="root"] {
-    --_travel: 158px;
-  }
-}
-
-:root[data-hub-motion="reduced"].hub-exp-night [data-scope="pairing-motif"][data-part="traveller"] {
-  transform: none;
-}
-
-/* ======================================================================
-   APERTURE (4.3.1): the frame band, the white sheet, two lenses focusing
-   ====================================================================== */
-
-.hub-exp-lens {
-  [data-scope="shell"][data-part="window-strip"][data-pre-product] {
-    background: var(--hub-surface-chrome-solid);
-    box-shadow: inset 0 calc(-1 * var(--hub-line-width)) 0 var(--hub-line-subtle);
-  }
-
-  [data-scope="pairing-motif"][data-part="track"],
-  [data-scope="pairing-motif"][data-part="traveller"] {
-    display: none;
-  }
-
-  [data-scope="pairing-motif"][data-part="end"] {
-    inset-block-start: calc(50% - var(--hub-space-8));
-    inline-size: var(--hub-space-16);
-    block-size: var(--hub-space-16);
-    border: 0;
-    background: var(--lens-metal);
-    box-shadow: var(--lens-drop);
-  }
-
-  [data-scope="pairing-motif"][data-part="end"][data-end="this"] {
-    inset-inline-start: var(--hub-space-8);
-  }
-
-  [data-scope="pairing-motif"][data-part="end"][data-end="other"] {
-    inset-inline-end: var(--hub-space-8);
-  }
-
-  /* The glass: blurred by default, the sharp copy crossfading in, the two lenses in turn. */
-  [data-scope="pairing-motif"][data-part="end"]::before,
-  [data-scope="pairing-motif"][data-part="focus"] {
-    content: "";
-    position: absolute;
-    inset: var(--hub-space-1-5);
-    display: block;
-    border-radius: var(--hub-radius-pill);
-    box-shadow: var(--lens-glass-rim);
-  }
-
-  [data-scope="pairing-motif"][data-part="end"]::before {
-    background: var(--lens-graphite);
-  }
-
-  [data-scope="pairing-motif"][data-part="focus"] {
-    background: var(--lens-glass), var(--lens-mark-glass);
-    animation: onboarding-pairing-focus var(--hub-motion-skeleton) var(--hub-ease-in-out) infinite;
-  }
-
-  [data-scope="pairing-motif"][data-part="end"][data-end="other"] [data-part="focus"] {
-    animation-direction: reverse;
-  }
-}
-
-:root[data-hub-motion="reduced"].hub-exp-lens [data-scope="pairing-motif"][data-part="focus"] {
-  opacity: 1;
-}
-
-/* ======================================================================
-   HORIZON (4.4.1): pills on the environment, the glass panel with its rim
-   ====================================================================== */
-
-.hub-exp-horizon {
-  [data-scope="shell"][data-part="window-strip"][data-pre-product] {
-    background: none;
-  }
-
-  [data-scope="shell"][data-part="window-strip"][data-pre-product] > [data-part="wordmark"] {
-    flex: 0 0 auto;
-    padding: var(--hub-space-1) var(--hub-space-3);
-    border-radius: var(--hub-radius-pill);
-    background: var(--horizon-glass-ornament);
-    box-shadow: var(--horizon-pill-edge);
-  }
-
-  [data-scope="shell"][data-part="window-strip"][data-pre-product] [data-scope="window-controls"][data-part="root"] {
-    margin-inline-start: auto;
-    border-radius: var(--hub-radius-pill);
-    background: var(--horizon-glass-ornament);
-    box-shadow: var(--horizon-pill-edge);
-  }
-
-  [data-scope="onboarding-card"][data-part="root"] {
-    background: var(--horizon-peek);
-  }
-
-  [data-scope="onboarding-card"][data-part="title"][data-type="display"] {
-    font-size: 32px; /* its light display with wide tracking fits the 576 px row here */
-  }
-
-  /* An arc with two beacons; a light pulse travels it. */
-  [data-scope="pairing-motif"][data-part="root"] {
-    block-size: 96px;
-  }
-
-  [data-scope="pairing-motif"][data-part="track"] {
-    inset-inline: var(--hub-space-6);
-    inset-block: var(--hub-space-4) 0;
-    block-size: auto;
-    border: calc(2 * var(--hub-line-width)) solid var(--horizon-lens-ring);
-    border-block-end: 0;
-    border-radius: 50% 50% 0 0 / 100% 100% 0 0;
-    background: none;
-  }
-
-  [data-scope="pairing-motif"][data-part="end"] {
-    inset-block-start: auto;
-    inset-block-end: calc(-1 * var(--hub-space-1));
-    inline-size: var(--hub-space-2-5);
-    block-size: var(--hub-space-2-5);
-    border: 0;
-    background: var(--horizon-sun);
-    box-shadow: var(--horizon-sun-glow);
-  }
-
-  [data-scope="pairing-motif"][data-part="end"][data-end="this"] {
-    inset-inline-start: calc(var(--hub-space-6) - var(--hub-space-1));
-  }
-
-  [data-scope="pairing-motif"][data-part="end"][data-end="other"] {
-    inset-inline-end: calc(var(--hub-space-6) - var(--hub-space-1));
-  }
-
-  /* The pulse sits at the apex and swings about the arc's centre. */
-  [data-scope="pairing-motif"][data-part="traveller"] {
-    inset-block-start: calc(var(--hub-space-4) - var(--hub-space-1));
-    inset-inline-start: calc(50% - var(--hub-space-1));
-    background: var(--horizon-glint);
-    box-shadow: var(--horizon-pip-glow);
-    transform-origin: 50% 84px;
-    animation-name: onboarding-pairing-arc;
-  }
-}
-
-:root[data-hub-motion="reduced"].hub-exp-horizon [data-scope="pairing-motif"][data-part="traveller"] {
-  transform: none;
-}
-
-/* ======================================================================
-   PIXEL CITY (4.5.1): the sky band, the framed panel with its dithered header
-   ====================================================================== */
-
-.hub-exp-pixel {
-  /* The sky band over the stage's place: a dither the place and its clouds show through, so
-     the band runs into the cityscape below it (an opaque strip hid the clouds and cut a seam). */
-  [data-scope="shell"][data-part="window-strip"][data-pre-product] {
-    background: repeating-conic-gradient(var(--hub-surface-sunken) 0 25%, transparent 0 50%) 0 100% /
-      calc(2 * var(--hub-px)) calc(2 * var(--hub-px));
-  }
-
-  [data-scope="onboarding-card"][data-part="root"] {
-    image-rendering: pixelated;
-  }
-
-  /* The dithered band across the card's top, behind the header's first row. */
-  [data-scope="onboarding-card"][data-part="topline"] {
-    margin: calc(-1 * var(--_pad-block)) calc(-1 * var(--_pad-inline)) 0;
-    padding: var(--hub-space-2) var(--_pad-inline);
-    background: repeating-conic-gradient(var(--hub-surface-sunken) 0 25%, transparent 0 50%) 0 0 /
-      calc(2 * var(--hub-px)) calc(2 * var(--hub-px));
-  }
-
-  /* Two sprites; a 2 x 2 block hops between them in four steps. */
-  [data-scope="pairing-motif"][data-part="end"] {
-    inline-size: calc(12 * var(--hub-px) * 4 / 2);
-    block-size: calc(12 * var(--hub-px) * 4 / 2);
-    border: var(--hub-px) solid var(--hub-text-primary);
-    border-radius: var(--hub-radius-lg);
-    background: var(--hub-accent-soft);
-  }
-
-  [data-scope="pairing-motif"][data-part="track"] {
-    block-size: var(--hub-px);
-    background: repeating-linear-gradient(
-      90deg,
-      var(--hub-text-tertiary) 0 calc(2 * var(--hub-px)),
-      transparent 0 calc(4 * var(--hub-px))
-    );
-  }
-
-  [data-scope="pairing-motif"][data-part="traveller"] {
-    inline-size: calc(4 * var(--hub-px));
-    block-size: calc(4 * var(--hub-px));
-    border-radius: var(--hub-radius-lg);
-    background: var(--hub-accent);
-    animation-timing-function: steps(4, jump-none);
-    animation-direction: normal;
-  }
-}
-
-:root[data-hub-motion="reduced"].hub-exp-pixel [data-scope="pairing-motif"][data-part="traveller"] {
-  transform: none;
-}
-
-/* ======================================================================
-   RELAY (4.6.1): the black bar, the chamfered panel, numbered titles
-   ====================================================================== */
-
-.hub-exp-relay {
-  [data-scope="shell"][data-part="window-strip"][data-pre-product] {
-    background: var(--hub-bg-window);
-    box-shadow: inset 0 calc(-1 * var(--hub-line-width)) 0 var(--hub-line-subtle);
-  }
-
-  [data-scope="onboarding-card"][data-part="root"] {
-    clip-path: polygon(
-      0 0,
-      calc(100% - var(--hub-cut-l)) 0,
-      100% var(--hub-cut-l),
-      100% 100%,
-      var(--hub-cut-l) 100%,
-      0 calc(100% - var(--hub-cut-l))
-    );
-  }
-
-  [data-scope="onboarding-card"][data-part="title"][data-type="display"] {
-    font-size: 40px;
-  }
-
-  /* "01 // " before the step's title. */
-  [data-scope="onboarding-card"][data-part="step-number"] {
-    display: inline;
-    color: var(--hub-accent);
-  }
-
-  [data-scope="onboarding-card"][data-part="step-number"]::after {
-    content: " // ";
-    color: var(--hub-text-tertiary);
-  }
-
-  /* Two doors on a line; a lime packet crosses; a static hazard strip below. */
-  [data-scope="pairing-motif"][data-part="end"] {
-    inset-block-start: calc(50% - var(--hub-space-6));
-    inline-size: var(--hub-space-8);
-    block-size: var(--hub-space-12);
-    border-color: var(--hub-text-tertiary);
-    border-radius: var(--hub-radius-lg);
-    background: var(--hub-surface-sunken);
-  }
-
-  [data-scope="pairing-motif"][data-part="track"] {
-    inset-inline: var(--hub-space-8);
-    background: var(--hub-line-strong);
-  }
-
-  [data-scope="pairing-motif"][data-part="traveller"] {
-    inset-inline-start: var(--hub-space-8);
-    border-radius: var(--hub-radius-lg);
-    background: var(--hub-accent);
-    animation-direction: normal;
-    animation-timing-function: linear;
-  }
-
-  [data-scope="pairing-motif"][data-part="root"] {
-    --_travel: 168px;
-  }
-
-  [data-scope="pairing-motif"][data-part="base"] {
-    position: absolute;
-    display: block;
-    inset-inline: var(--hub-space-8);
-    inset-block-end: var(--hub-space-2);
-    block-size: var(--hub-space-1-5);
-    background: repeating-linear-gradient(
-      -45deg,
-      var(--hub-warning) 0 var(--hub-space-1-5),
-      transparent 0 var(--hub-space-3)
-    );
-  }
 }
 
 /* ======================================================================

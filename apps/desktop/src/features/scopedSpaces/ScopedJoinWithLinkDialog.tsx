@@ -7,6 +7,7 @@ import { HubFormDialog } from "../../shared/ui/overlay/HubFormDialog";
 import { HubField } from "../../shared/ui/primitive/HubField";
 import { HubTextArea } from "../../shared/ui/primitive/HubTextArea";
 import { HubTextField } from "../../shared/ui/primitive/HubTextField";
+import { formatShortCodeInput, isInlineCodeError } from "../shortCodes/shortCode";
 
 import { redeemScopedLinkAction } from "./scopedMemberActions";
 import { scopedSpaceQueryStore } from "./scopedSpaceQueryStore";
@@ -14,13 +15,16 @@ import { scopedSpaceQueryStore } from "./scopedSpaceQueryStore";
 const DISPLAY_NAME_MAX = 200;
 
 /**
- * "Join with a link" (design-system 10.7, md): an invite or join link
- * (prefilled from deep links and direct-message cards, never redeemed
- * without the user's own Join) and an optional display name for a link
- * that needs approval. A joined Space opens with its portal's route; a
- * request that waits for approval turns the dialog into its pending state
- * ("Request sent...") with Close. Errors sit in the feedback slot; an
- * empty link is refused in the field's own line.
+ * "Join a Space" (design-system 10.7, md; plan slice FF1): a Space code or
+ * an invite or join link (prefilled from deep links and direct-message
+ * cards, never redeemed without the user's own Join) and an optional
+ * display name for a code or link that needs approval. A code shows
+ * uppercased and grouped as it is typed (`formatShortCodeInput`). A joined
+ * Space opens with its portal's route; a request that waits for approval
+ * turns the dialog into its pending state ("Request sent...") with Close.
+ * An empty field and a code's own failures (malformed, not found, expired,
+ * the registry unreachable, a friend code) sit in the field's own line,
+ * every other error in the feedback slot.
  */
 export function ScopedJoinWithLinkDialog({
   accountId,
@@ -42,15 +46,16 @@ export function ScopedJoinWithLinkDialog({
   const [linkError, setLinkError] = useState<string | null>(null);
   const [pending, setPending] = useState(false);
   const linkRef = useRef<HTMLTextAreaElement>(null);
+  const start = formatShortCodeInput(prefill, "space");
 
   // Each opening starts from the prefill.
   useEffect(() => {
     if (!open) return;
-    setLink(prefill);
+    setLink(start);
     setDisplayName("");
     setLinkError(null);
     setPending(false);
-  }, [open, prefill]);
+  }, [open, start]);
 
   return (
     <HubFormDialog
@@ -59,7 +64,7 @@ export function ScopedJoinWithLinkDialog({
       title={text.joinWithLinkTitle}
       size="md"
       initialFocus={pending ? "close" : linkRef}
-      dirty={!pending && (link !== prefill || displayName.length > 0)}
+      dirty={!pending && (link !== start || displayName.length > 0)}
       submitLabel={text.join}
       submitDisabled={pending}
       cancelLabel={pending ? text.close : undefined}
@@ -73,7 +78,17 @@ export function ScopedJoinWithLinkDialog({
         setLinkError(null);
         const name = displayName.trim();
         const result = await redeemScopedLinkAction(scopedSpaceQueryStore, trimmed, name.length > 0 ? name : null);
-        if (result.outcome === "error") return { ok: false, message: text.errorMessage(result.errorCode) };
+        if (result.outcome === "error") {
+          if (!isInlineCodeError(result.errorCode)) {
+            return { ok: false, message: text.errorMessage(result.errorCode) };
+          }
+          setLinkError(
+            result.errorCode === "code_wrong_kind"
+              ? messages.shortCodes.wrongKindInSpaceField
+              : text.errorMessage(result.errorCode),
+          );
+          return;
+        }
         if (result.outcome === "requestPending") {
           setPending(true);
           return { ok: true };
@@ -89,15 +104,22 @@ export function ScopedJoinWithLinkDialog({
         </p>
       ) : (
         <div data-scope="space-join" data-part="fields">
-          <HubField label={text.joinLinkLabel} error={linkError} messageLines={2} required>
+          <HubField
+            label={messages.shortCodes.spaceFieldLabel}
+            description={messages.shortCodes.spaceFieldHint}
+            error={linkError}
+            messageLines={2}
+            required
+          >
             <HubTextArea
               ref={linkRef}
               value={link}
               rowsMin={3}
               rowsMax={6}
               spellCheck={false}
+              autoCapitalize="characters"
               onChange={(event) => {
-                setLink(event.target.value);
+                setLink(formatShortCodeInput(event.target.value, "space"));
                 if (linkError !== null) setLinkError(null);
               }}
             />

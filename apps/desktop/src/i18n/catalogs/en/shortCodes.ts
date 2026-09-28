@@ -1,0 +1,67 @@
+/**
+ * The words for a short-code failure (plan slice FF1), or null for any other
+ * code; People's and Spaces' error messages ask this first.
+ */
+export function shortCodeErrorMessage(code: string): string | null {
+  switch (code) {
+    case "code_malformed":
+      return "That isn't a code. A code has 8 or 10 letters and digits, like 7K2P-9QXM.";
+    case "code_not_found":
+      return "No one shares this code. Check it and try again.";
+    case "code_expired":
+      return "This code has expired. Ask for a new one.";
+    case "code_unreachable":
+      return "The code registry can't be reached right now. Try again.";
+    case "code_wrong_kind":
+      return "This code is for something else: friend codes go in Add person, Space codes in Join.";
+    case "space_codes_full":
+      return "You share too many invite codes. Revoke one you no longer need.";
+    case "member_friend_code_unavailable":
+      return "They don't share a friend code yet. Ask them for their code.";
+    case "short_code_failed":
+      return "The code couldn't be used. Try again.";
+    default:
+      return null;
+  }
+}
+
+export const shortCodesMessages = {
+  friendCodeTitle: "Your friend code",
+  friendCodeDetail: "Anyone with this code can send you a friend request.",
+  friendCodePreparing: "Preparing your friend code…",
+  friendCodeRetry: "Try again",
+  friendCodeQrTitle: "Friend code QR",
+  friendCodeQrDetail: "Share this QR only with people you want to hear from.",
+  copyCode: "Copy code",
+  copied: "Copied",
+  copyFailed: "Couldn't copy to the clipboard.",
+  showQr: "Show QR",
+  codeQr: (code: string) => `QR for ${code}`,
+  changeCode: "Change code",
+  changeCodeTitle: "Change your friend code?",
+  changeCodeDetail:
+    "Your current code stops working within a few minutes, so anyone who has it needs the new one. Your friends stay.",
+  changeCodeConfirm: "Change code",
+  spaceCodeTitle: "Invite code",
+  spaceCodePreparing: "Making an invite code…",
+  spaceCodeRetry: "Try again",
+  spaceCodeExpires: (date: string) => `Works until ${date}`,
+  copyLongLink: "Copy long link",
+  longLinkCopied: "Long link copied",
+  revokeCode: "Revoke code",
+  revokeTitle: "Revoke this invite code?",
+  revokeDetail: "It stops working within a few minutes. You can make a new one.",
+  revokeConfirm: "Revoke",
+  revoked: "Code revoked.",
+  newCode: "New code",
+  friendFieldLabel: "Friend code or invite",
+  friendFieldHint: "A friend code looks like 4XH2K-9MQ7R. A long friend invite works too.",
+  friendFieldRequired: "Enter a friend code or paste an invite.",
+  wrongKindInFriendField: "That's a Space code. Use it in Join with a code or link.",
+  spaceFieldLabel: "Invite code or link",
+  spaceFieldHint: "A code looks like 7K2P-9QXM. A long invite or join link works too.",
+  wrongKindInSpaceField: "That's a friend code. Use it in Add person.",
+  memberRequestSent: (name: string) => `Friend request sent to ${name}.`,
+  memberRequestFailed: (name: string) => `Couldn't send a friend request to ${name}`,
+  dismiss: "Dismiss",
+} as const;

@@ -23,6 +23,7 @@ import { recoveryMessages } from "./recovery";
 import { scopedSpacesMessages } from "./scopedSpaces";
 import { settingsMessages } from "./settings";
 import { shellMessages } from "./shell";
+import { shortCodesMessages } from "./shortCodes";
 import { spaceAdminMessages } from "./spaceAdmin";
 import { uiMessages } from "./ui";
 import { voiceMessages } from "./voice";
@@ -34,6 +35,7 @@ export const trCatalog: MessageCatalog = {
   app: appMessages,
   onboarding: onboardingMessages,
   people: peopleMessages,
+  shortCodes: shortCodesMessages,
   devices: deviceMessages,
   dock: dockMessages,
   feedback: feedbackMessages,

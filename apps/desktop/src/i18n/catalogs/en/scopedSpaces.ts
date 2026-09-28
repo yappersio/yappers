@@ -33,6 +33,7 @@
 import type { ScopedPermission } from "../../../bridge/scopedValidation";
 
 import { platformVaultErrorMessage } from "./feedback";
+import { shortCodeErrorMessage } from "./shortCodes";
 
 export const scopedSpacesMessages = {
   railTitle: "Spaces",
@@ -191,6 +192,7 @@ export const scopedSpacesMessages = {
   // A member's person actions, for every reader.
   memberMessage: "Message",
   memberAddFriend: "Add friend",
+  memberAddFriendSending: "Sending request…",
   memberBlock: "Block…",
   memberUnblock: "Unblock…",
   // Ownership transfer (S38): the owner hands the Space to another member.
@@ -358,10 +360,9 @@ export const scopedSpacesMessages = {
   inviteSendingDm: "Sending…",
   inviteSendDmSent: "Sent in a direct message.",
 
-  joinWithLink: "Join with a link",
-  joinWithLinkTitle: "Join a Space with a link",
-  joinLinkLabel: "Invite or join link",
-  joinLinkRequired: "Paste an invite or join link.",
+  joinWithLink: "Join with a code or link",
+  joinWithLinkTitle: "Join a Space",
+  joinLinkRequired: "Enter an invite code or paste a link.",
   joinDisplayNameLabel: "Display name",
   joinDisplayNameHint: "Shown to the owner if this link needs approval. Optional.",
   join: "Join",
@@ -549,6 +550,8 @@ export const scopedSpacesMessages = {
   errorMessage: (code: string | null): string => {
     const platformVaultError = code === null ? null : platformVaultErrorMessage(code);
     if (platformVaultError !== null) return platformVaultError;
+    const shortCodeError = code === null ? null : shortCodeErrorMessage(code);
+    if (shortCodeError !== null) return shortCodeError;
     switch (code) {
       case "scoped_invalid_input":
         return "That input isn't valid.";

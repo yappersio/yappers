@@ -1,5 +1,6 @@
 import type { ContactSnapshot } from "../../../bridge/backend";
 import { platformVaultErrorMessage } from "./feedback";
+import { shortCodeErrorMessage } from "./shortCodes";
 
 export const peopleMessages = {
   title: "People",
@@ -132,6 +133,8 @@ export const peopleMessages = {
   error: (code: string): string => {
     const platformVaultError = platformVaultErrorMessage(code);
     if (platformVaultError !== null) return platformVaultError;
+    const shortCodeError = shortCodeErrorMessage(code);
+    if (shortCodeError !== null) return shortCodeError;
     switch (code) {
       case "contact_capacity":
         return "Your contact list is full, so no one else can be blocked.";

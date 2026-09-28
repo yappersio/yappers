@@ -4,14 +4,22 @@ import {
   commandErrorCode,
   requestFriend,
   type AppSnapshot,
+  type FriendControlResponse,
 } from "../../bridge/backend";
+import { requestFriendByCode } from "../../bridge/shortCodesBridge";
 import { useI18n } from "../../i18n/I18nProvider";
+import type { MessageCatalog } from "../../i18n/types";
 import { HubDialog } from "../../shared/ui/overlay/HubDialog";
 import { HubFormDialog, type FormSubmitResult } from "../../shared/ui/overlay/HubFormDialog";
 import { HubCopyField } from "../../shared/ui/primitive/HubCopyField";
 import { HubField } from "../../shared/ui/primitive/HubField";
 import { HubQrFrame } from "../../shared/ui/primitive/HubQrFrame";
 import { beginModalAsyncOperation } from "../../shared/utility/modalAsyncOperation";
+import {
+  formatShortCodeInput,
+  isInlineCodeError,
+  parseInviteInput,
+} from "../shortCodes/shortCode";
 import { peopleSessionStore, usePeopleSessionStore } from "./peopleSessionStore";
 
 interface DialogStateProps {
@@ -58,14 +66,14 @@ export function FriendRequestModal({
   if (displayName === null) return null;
   const requestDisplayName = displayName;
 
-  async function submit(code: string) {
+  async function submit(request: (displayName: string) => Promise<FriendControlResponse>) {
     const operation = beginModalAsyncOperation(sessionId);
     if (operation === null) return;
     const session = peopleSessionStore.getState();
     const generation = session.begin(accountId);
     activeGeneration.current = generation;
     try {
-      const response = await requestFriend(code, requestDisplayName);
+      const response = await request(requestDisplayName);
       const current = peopleSessionStore.getState();
       if (!current.isCurrent(accountId, generation)) return;
       onSnapshot(response.snapshot);
@@ -145,8 +153,14 @@ export function FriendInviteQrDialog({
 }
 
 /**
- * Add friend (design-system 10.11): a `HubFormDialog` md with the invite
- * field, an error in the message line, and Send request (busy).
+ * Add person (design-system 10.11, plan slice FF1): a `HubFormDialog` md
+ * with one field for a friend code or a long friend invite. A code shows
+ * uppercased and grouped as it is typed (`formatShortCodeInput`) and goes
+ * out through `request_friend_by_code`; anything else is a long invite
+ * (`request_friend`). A code's own failures (malformed, not found, expired,
+ * the registry unreachable, a Space code) sit in the field's message line,
+ * every other failure in the dialog's feedback; Send request shows busy.
+ * The text stays after a failure, so a typo can be fixed.
  */
 export function AddFriendDialog({
   busy,
@@ -156,20 +170,42 @@ export function AddFriendDialog({
   initialCode = "",
   origin,
 }: DialogStateProps & {
-  onSubmit(code: string): Promise<void>;
+  onSubmit(request: (displayName: string) => Promise<FriendControlResponse>): Promise<void>;
   initialCode?: string;
   origin?: string;
 }) {
   const { messages } = useI18n();
   const text = messages.people;
-  const [code, setCode] = useState(initialCode);
+  const codes = messages.shortCodes;
+  const [code, setCode] = useState(() => formatShortCodeInput(initialCode, "friend"));
+  const [localError, setLocalError] = useState<string | null>(null);
+  // A failure belongs to the text it was sent with; editing clears it.
+  const [shownErrorCode, setShownErrorCode] = useState<string | null>(null);
+  useEffect(() => setShownErrorCode(errorCode), [errorCode]);
+  const fieldError =
+    localError ??
+    (shownErrorCode !== null && isInlineCodeError(shownErrorCode)
+      ? friendFieldError(shownErrorCode, text, codes)
+      : null);
+  const feedbackErrorCode =
+    shownErrorCode !== null && !isInlineCodeError(shownErrorCode) ? shownErrorCode : null;
 
   async function submit(): Promise<FormSubmitResult> {
-    const submittedCode = code.trim();
-    if (submittedCode === "") return undefined;
-    setCode("");
-    await onSubmit(submittedCode);
-    return undefined;
+    const input = parseInviteInput(code);
+    switch (input.kind) {
+      case "empty":
+        setLocalError(codes.friendFieldRequired);
+        return undefined;
+      case "malformed":
+        setLocalError(text.error("code_malformed"));
+        return undefined;
+      case "code":
+        await onSubmit((displayName) => requestFriendByCode(input.code, displayName));
+        return undefined;
+      case "long":
+        await onSubmit((displayName) => requestFriend(input.text, displayName));
+        return undefined;
+    }
   }
 
   return (
@@ -182,20 +218,41 @@ export function AddFriendDialog({
       busy={busy}
       submitLabel={text.sendRequest}
       submitDisabled={code.trim() === ""}
-      feedback={errorCode !== null ? <p data-scope="dialog" data-part="feedback-notice" role="alert">{text.error(errorCode)}</p> : null}
+      feedback={
+        feedbackErrorCode !== null ? (
+          <p data-scope="dialog" data-part="feedback-notice" role="alert">
+            {text.error(feedbackErrorCode)}
+          </p>
+        ) : null
+      }
       contentProps={{ "data-people-origin": origin }}
       onSubmit={submit}
     >
-      <HubField label={text.friendInvite}>
+      <HubField label={codes.friendFieldLabel} description={codes.friendFieldHint} error={fieldError}>
         <input
           data-hub-initial-focus
+          data-short-code-input=""
           value={code}
-          onChange={(event) => setCode(event.target.value)}
+          onChange={(event) => {
+            setCode(formatShortCodeInput(event.target.value, "friend"));
+            setLocalError(null);
+            setShownErrorCode(null);
+          }}
           autoComplete="off"
+          autoCapitalize="characters"
           spellCheck={false}
           maxLength={2_749}
         />
       </HubField>
     </HubFormDialog>
   );
+}
+
+/** A code failure in Add person's own words: a Space code names where it belongs. */
+export function friendFieldError(
+  errorCode: string,
+  text: MessageCatalog["people"],
+  codes: MessageCatalog["shortCodes"],
+): string {
+  return errorCode === "code_wrong_kind" ? codes.wrongKindInFriendField : text.error(errorCode);
 }

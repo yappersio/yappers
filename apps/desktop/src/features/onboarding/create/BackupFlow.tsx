@@ -3,10 +3,12 @@
 // nothing is typed here -- with a Hide toggle that swaps each word for a
 // fixed row of dots in the same box, and the warning callout. The check asks
 // for three positions in secret fields (`type="password"` until each is
-// shown), with one error line and a busy Continue.
+// shown), under which one reserved line holds the help or, after a failed
+// Continue, the error: every field is described by that line, and the error
+// is announced once when it appears. Continue is busy while it runs.
 
 import { EyeOff } from "lucide-react";
-import { useMemo, useState, type FormEvent } from "react";
+import { useId, useMemo, useState, type FormEvent } from "react";
 
 import { useI18n } from "../../../i18n/I18nProvider";
 import { HubButton } from "../../../shared/ui/primitive/HubButton";
@@ -119,6 +121,7 @@ export function BackupVerify({
   const [answers, setAnswers] = useState<Answers>(["", "", ""]);
   const [errorCode, setErrorCode] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
+  const messageId = useId();
 
   async function verify(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -154,6 +157,8 @@ export function BackupVerify({
     }
   }
 
+  const mismatch =
+    errorCode === "backup_verification_failed" || errorCode === "backup_input_invalid";
   return (
     <OnboardingCard
       step="backup"
@@ -162,13 +167,7 @@ export function BackupVerify({
       lead={<p>{copy.verifyDetail}</p>}
       onSubmit={(event) => void verify(event)}
       back={{ label: copy.returnToWords, disabled: submitting, onBack }}
-      feedback={
-        errorCode !== null ? (
-          <p data-scope="onboarding" data-part="error" data-type="caption" role="alert">
-            {copy.error(errorCode)}
-          </p>
-        ) : undefined
-      }
+      feedbackLines={0}
       actions={
         <HubButton
           type="submit"
@@ -183,9 +182,11 @@ export function BackupVerify({
     >
       <div data-scope="onboarding" data-part="verify-grid">
         {positions.map((position, index) => (
-          <HubField key={position} label={copy.wordPosition(position + 1)}>
+          <HubField key={position} label={copy.wordPosition(position + 1)} messageLines={0}>
             <HubSecretField
               revealLabel={copy.showWord}
+              size="lg"
+              placeholder={copy.wordCheckPlaceholder}
               value={answers[index]}
               onChange={(event) => {
                 const value = event.target.value;
@@ -201,10 +202,32 @@ export function BackupVerify({
               autoCapitalize="none"
               spellCheck={false}
               autoFocus={index === 0}
-              aria-invalid={errorCode === "backup_verification_failed" ? true : undefined}
+              aria-describedby={messageId}
+              aria-invalid={mismatch ? true : undefined}
             />
           </HubField>
         ))}
+      </div>
+      <div
+        data-scope="onboarding"
+        data-part="check-message"
+        data-invalid={errorCode !== null ? "" : undefined}
+      >
+        {errorCode !== null ? (
+          <p
+            id={messageId}
+            data-scope="onboarding"
+            data-part="error"
+            data-type="caption"
+            role="alert"
+          >
+            {copy.error(errorCode)}
+          </p>
+        ) : (
+          <p id={messageId} data-scope="onboarding" data-part="help" data-type="caption">
+            {copy.wordCheckHelp}
+          </p>
+        )}
       </div>
     </OnboardingCard>
   );
