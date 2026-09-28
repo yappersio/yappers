@@ -2674,21 +2674,19 @@ impl ScopedRoomUseCases {
             ciphertext: encrypted.ciphertext.clone(),
         };
         // ADR 0055 plan slice S18: a new message changes this channel's own
-        // message list and unread state, and this Space's own "last
-        // activity" -- the brief's own "a new... message changes that
-        // Space and that channel" rule.
+        // message list and unread state. MC3 F1-d: it changes nothing the
+        // Space scope stands for (members, roles, moderation, channels), so
+        // it names the channel alone; a reader refreshes the channel list's
+        // unread counts on the channel's own scope.
         self.commit_one(
             room_id,
             signed,
             vec![object],
             &authorities,
-            vec![
-                StateInvalidationScope::Space { room_id },
-                StateInvalidationScope::SpaceChannel {
-                    room_id,
-                    channel_id,
-                },
-            ],
+            vec![StateInvalidationScope::SpaceChannel {
+                room_id,
+                channel_id,
+            }],
         )?;
 
         Ok(ScopedMessageSent {
@@ -2879,20 +2877,17 @@ impl ScopedRoomUseCases {
         };
         let message_id = derive_room_scoped_message_id(&message_id_body)?;
         // ADR 0055 plan slice S18: an edit changes this channel's own
-        // message list exactly like a new message does -- same two scopes
-        // `send_text` already publishes for the same reason.
+        // message list exactly like a new message does -- the one scope
+        // `send_text` publishes for the same reason (MC3 F1-d).
         self.commit_one(
             room_id,
             signed,
             vec![object],
             &authorities,
-            vec![
-                StateInvalidationScope::Space { room_id },
-                StateInvalidationScope::SpaceChannel {
-                    room_id,
-                    channel_id,
-                },
-            ],
+            vec![StateInvalidationScope::SpaceChannel {
+                room_id,
+                channel_id,
+            }],
         )?;
 
         Ok(ScopedMessageSent {
@@ -3018,21 +3013,19 @@ impl ScopedRoomUseCases {
         let mut authorities = BTreeMap::new();
         authorities.insert((room_id, account_id), local_authority);
         // ADR 0055 plan slice S18: a delete changes this channel's own
-        // message list exactly like a new message or edit does -- same two
-        // scopes `send_text`/`edit_text` already publish for the same
-        // reason.
+        // message list exactly like a new message or edit does -- the one
+        // scope `send_text`/`edit_text` publish for the same reason (MC3
+        // F1-d); a pinned message's deletion changes the channel list's
+        // pinned count, which the same scope refreshes.
         self.commit_one(
             room_id,
             signed,
             Vec::new(),
             &authorities,
-            vec![
-                StateInvalidationScope::Space { room_id },
-                StateInvalidationScope::SpaceChannel {
-                    room_id,
-                    channel_id,
-                },
-            ],
+            vec![StateInvalidationScope::SpaceChannel {
+                room_id,
+                channel_id,
+            }],
         )?;
 
         Ok(operation_id)
@@ -3768,13 +3761,23 @@ impl ScopedRoomUseCases {
         // Plan slice M07g1: queued for Space mailbox upload in the same
         // transaction. One that does not land leaves its governance
         // uncommitted, which the room's lock drops (`governance::RoomLock`).
+        let committing = crate::latency_trace::enabled().then(std::time::Instant::now);
         self.commit_authored_admission(&batch)?;
+        let commit_us = crate::latency_trace::micros_since(committing);
         governance::committed(&self.app, room_id, &authored_governance);
         // PERF1: read the fallout queue again only when the commit left any
         // there, so the broadcast below goes out one read sooner.
         if fallout_left {
             index::drain(&self.app, room_id)?;
         }
+        tracing::info!(
+            target: "hub_latency",
+            room = %crate::latency_trace::Short(room_id.as_bytes()),
+            ops = operations.len(),
+            op = %crate::latency_trace::first_operation(&operations),
+            commit_us,
+            "live.published"
+        );
         // ADR 0055 plan slice S11b1: fan the freshly committed operations
         // out to every connected sync session live, so they need not wait
         // for the next anti-entropy tick. Authored here, each starts a

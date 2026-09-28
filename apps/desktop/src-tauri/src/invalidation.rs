@@ -1,11 +1,15 @@
-use std::{collections::BTreeSet, time::Duration};
+use std::{
+    collections::BTreeSet,
+    time::{Duration, Instant},
+};
 
 use hub_app::{StateInvalidation, StateInvalidationScope};
 use hub_core::ids::AccountId;
 use serde::Serialize;
 use tauri::{AppHandle, Emitter, Manager};
-use tokio::sync::broadcast::error::RecvError;
+use tokio::sync::{broadcast::error::RecvError, watch};
 
+use crate::latency_trace;
 use crate::state::{DesktopState, encode_id};
 
 pub(crate) const STATE_CHANGED_EVENT: &str = "app-state-changed";
@@ -56,18 +60,21 @@ pub(crate) struct AppInvalidatedEvent {
 
 pub(crate) fn spawn(app: AppHandle) {
     let mut invalidations = app.state::<DesktopState>().subscribe_state_invalidations();
+    let network_refresh = spawn_network_refresh(app.clone());
     tauri::async_runtime::spawn(async move {
         let mut last_sequence = None;
         let mut pending_full = false;
         loop {
             let first = match invalidations.recv().await {
                 Ok(invalidation) => invalidation,
-                Err(RecvError::Lagged(_)) => {
+                Err(RecvError::Lagged(skipped)) => {
+                    tracing::info!(target: "hub_latency", skipped, "inval.lagged");
                     pending_full = true;
                     continue;
                 }
                 Err(RecvError::Closed) => return,
             };
+            let received_at = latency_trace::enabled().then(Instant::now);
             let mut batch = InvalidationBatch::new(pending_full);
             pending_full = false;
             batch.push(first, &mut last_sequence);
@@ -78,7 +85,10 @@ pub(crate) fn spawn(app: AppHandle) {
                     () = &mut deadline => break,
                     received = invalidations.recv() => match received {
                         Ok(invalidation) => batch.push(invalidation, &mut last_sequence),
-                        Err(RecvError::Lagged(_)) => batch.full = true,
+                        Err(RecvError::Lagged(skipped)) => {
+                            tracing::info!(target: "hub_latency", skipped, "inval.lagged");
+                            batch.full = true;
+                        }
                         Err(RecvError::Closed) => break,
                     },
                 }
@@ -87,16 +97,25 @@ pub(crate) fn spawn(app: AppHandle) {
             let Some(account_id) = app.state::<DesktopState>().event_account_id() else {
                 continue;
             };
+            let trace = received_at.map(|received| BatchTrace::new(received, &batch));
             let Some(prepared) = batch.prepare_for(account_id) else {
                 continue;
             };
+            // MC3 F1-b: a refresh runs apart, and this batch goes out now.
+            if prepared.refresh_network {
+                network_refresh.send_replace(Some(account_id));
+            }
+            let applying = trace.as_ref().map(|_| Instant::now());
             let Some(revision) = app
                 .state::<DesktopState>()
-                .apply_state_invalidation(account_id, prepared.refresh_network)
+                .apply_state_invalidation(account_id, prepared.serialize)
                 .await
             else {
                 continue;
             };
+            if let Some(trace) = trace {
+                trace.emitted(revision, &prepared, applying);
+            }
             emit(
                 &app,
                 AppInvalidatedEvent {
@@ -109,6 +128,107 @@ pub(crate) fn spawn(app: AppHandle) {
             );
         }
     });
+}
+
+/// MC3 F1-b: runs the network refresh a batch asks for -- one naming the
+/// account's routes, or a lost one -- apart from the invalidation loop,
+/// which never waits for it. Requests coalesce: however many arrive while a
+/// refresh runs, one more refresh follows it, for the newest account asked.
+/// A refresh that ran for the account still in place is told to the
+/// frontend as that account's own scope, so it reads the refreshed network
+/// condition. The task ends with the loop, which owns the returned sender.
+fn spawn_network_refresh(app: AppHandle) -> watch::Sender<Option<AccountId>> {
+    let (sender, receiver) = watch::channel(None);
+    tauri::async_runtime::spawn(async move {
+        let mut requests = NetworkRefreshRequests(receiver);
+        while let Some(account_id) = requests.next().await {
+            let started = latency_trace::enabled().then(Instant::now);
+            let Some(revision) = app
+                .state::<DesktopState>()
+                .refresh_network_after_invalidation(account_id)
+                .await
+            else {
+                continue;
+            };
+            if let Some(started) = started {
+                tracing::info!(
+                    target: "hub_latency",
+                    revision,
+                    refresh_us = latency_trace::micros(started, Instant::now()),
+                    "inval.netrefresh"
+                );
+            }
+            emit(
+                &app,
+                AppInvalidatedEvent {
+                    revision,
+                    account_id: Some(encode_id(account_id.as_bytes())),
+                    session_id: app.state::<DesktopState>().event_session_id(),
+                    full: false,
+                    scopes: vec![InvalidationScope::Account],
+                },
+            );
+        }
+    });
+    sender
+}
+
+/// The receiving end of [`spawn_network_refresh`]'s requests.
+struct NetworkRefreshRequests(watch::Receiver<Option<AccountId>>);
+
+impl NetworkRefreshRequests {
+    /// The account the newest request names, once per run of requests;
+    /// `None` once the sender is gone.
+    async fn next(&mut self) -> Option<AccountId> {
+        loop {
+            self.0.changed().await.ok()?;
+            let requested = *self.0.borrow_and_update();
+            if requested.is_some() {
+                return requested;
+            }
+        }
+    }
+}
+
+/// What the latency trace tells of one batch (see `crate::latency_trace`):
+/// its sequences, and from its first invalidation to its emission.
+struct BatchTrace {
+    received: Instant,
+    first_sequence: u64,
+    last_sequence: u64,
+    events: usize,
+}
+
+impl BatchTrace {
+    fn new(received: Instant, batch: &InvalidationBatch) -> Self {
+        let (first_sequence, last_sequence) = batch.sequence_range();
+        Self {
+            received,
+            first_sequence,
+            last_sequence,
+            events: batch.event_count,
+        }
+    }
+
+    /// Writes the batch's line: `batch_us` from its first invalidation to
+    /// the account check, `apply_us` for the check itself, which waits for
+    /// `operations` only when `serialized`.
+    fn emitted(&self, revision: u64, prepared: &PreparedInvalidation, applying: Option<Instant>) {
+        let applying = applying.unwrap_or(self.received);
+        tracing::info!(
+            target: "hub_latency",
+            revision,
+            first_seq = self.first_sequence,
+            last_seq = self.last_sequence,
+            events = self.events,
+            full = prepared.full,
+            serialized = prepared.serialize,
+            scopes = prepared.scopes.len(),
+            batch_us = latency_trace::micros(self.received, applying),
+            apply_us = latency_trace::micros(applying, Instant::now()),
+            "inval.emit"
+        );
+    }
 }
 
 pub(crate) fn emit_full(app: &AppHandle, revision: u64) {
@@ -155,6 +275,13 @@ impl InvalidationBatch {
         self.invalidations.push(invalidation);
     }
 
+    /// The sequences of the batch's first and last invalidations.
+    fn sequence_range(&self) -> (u64, u64) {
+        let first = self.invalidations.first().map_or(0, |item| item.sequence);
+        let last = self.invalidations.last().map_or(0, |item| item.sequence);
+        (first, last)
+    }
+
     fn prepare_for(self, account_id: AccountId) -> Option<PreparedInvalidation> {
         let mut scopes = BTreeSet::new();
         let mut matched = false;
@@ -179,9 +306,11 @@ impl InvalidationBatch {
             refresh_network = true;
             scopes.clear();
         }
+        let serialize = full || !scopes.iter().all(is_space_scope);
         Some(PreparedInvalidation {
             full,
             refresh_network,
+            serialize,
             scopes: scopes.into_iter().collect(),
         })
     }
@@ -190,7 +319,26 @@ impl InvalidationBatch {
 struct PreparedInvalidation {
     full: bool,
     refresh_network: bool,
+    /// MC3 F1-b: this batch goes out only after the operations in flight
+    /// (`DesktopState::apply_state_invalidation`): it is full, or names a
+    /// scope whose frontend reader compares revisions -- the snapshot's
+    /// account, or a direct conversation, activity or delivery, whose pages
+    /// read their data before their revision. A batch of Space scopes alone
+    /// never waits.
+    serialize: bool,
     scopes: Vec<InvalidationScope>,
+}
+
+/// Whether the frontend reads `scope` only through the scoped Space
+/// queries, which refetch without comparing revisions (MC3 F1-b).
+fn is_space_scope(scope: &InvalidationScope) -> bool {
+    matches!(
+        scope,
+        InvalidationScope::SpaceList
+            | InvalidationScope::Space { .. }
+            | InvalidationScope::SpaceChannel { .. }
+            | InvalidationScope::SpacePresence { .. }
+    )
 }
 
 fn map_scope(scope: StateInvalidationScope) -> InvalidationScope {
@@ -283,6 +431,7 @@ mod tests {
         let prepared = batch.prepare_for(account_id).unwrap();
         assert!(!prepared.full);
         assert!(prepared.refresh_network);
+        assert!(prepared.serialize);
         assert_eq!(
             prepared.scopes,
             [
@@ -308,6 +457,7 @@ mod tests {
         let prepared = batch.prepare_for(current).unwrap();
         assert!(prepared.full);
         assert!(prepared.refresh_network);
+        assert!(prepared.serialize);
         assert!(prepared.scopes.is_empty());
     }
 
@@ -323,7 +473,89 @@ mod tests {
 
         let prepared = batch.prepare_for(account_id).unwrap();
         assert!(!prepared.refresh_network);
+        assert!(prepared.serialize);
         assert_eq!(prepared.scopes, [InvalidationScope::Account]);
+    }
+
+    /// MC3 F1-b: a batch of Space scopes alone neither waits for account
+    /// operations nor asks for a network refresh.
+    #[test]
+    fn space_scopes_are_emitted_without_serializing() {
+        let account_id = account(10);
+        let room_id = RoomId::from_bytes([13; RoomId::BYTE_LEN]);
+        let channel_id = RoomChannelId::from_bytes([14; RoomChannelId::BYTE_LEN]);
+        let mut last_sequence = None;
+        let mut batch = InvalidationBatch::new(false);
+        batch.push(
+            event(
+                1,
+                account_id,
+                [
+                    StateInvalidationScope::SpaceList,
+                    StateInvalidationScope::SpaceChannel {
+                        room_id,
+                        channel_id,
+                    },
+                ],
+            ),
+            &mut last_sequence,
+        );
+        batch.push(
+            event(2, account_id, [StateInvalidationScope::Space { room_id }]),
+            &mut last_sequence,
+        );
+        assert_eq!(batch.sequence_range(), (1, 2));
+
+        let prepared = batch.prepare_for(account_id).unwrap();
+        assert!(!prepared.full);
+        assert!(!prepared.refresh_network);
+        assert!(!prepared.serialize);
+        assert_eq!(prepared.scopes.len(), 3);
+    }
+
+    /// MC3 F1-b: a direct conversation's page reads its data before its
+    /// revision, so a batch naming one still waits for the operations in
+    /// flight, Space scopes beside it or not.
+    #[test]
+    fn conversation_scopes_still_serialize() {
+        let account_id = account(15);
+        let peer_account_id = account(16);
+        let room_id = RoomId::from_bytes([17; RoomId::BYTE_LEN]);
+        let mut last_sequence = None;
+        let mut batch = InvalidationBatch::new(false);
+        batch.push(
+            event(
+                1,
+                account_id,
+                [
+                    StateInvalidationScope::Conversation { peer_account_id },
+                    StateInvalidationScope::Space { room_id },
+                ],
+            ),
+            &mut last_sequence,
+        );
+
+        let prepared = batch.prepare_for(account_id).unwrap();
+        assert!(!prepared.full);
+        assert!(!prepared.refresh_network);
+        assert!(prepared.serialize);
+    }
+
+    /// MC3 F1-b: refresh requests coalesce -- a run of them is served once,
+    /// for the newest account asked -- and end with their sender.
+    #[tokio::test]
+    async fn network_refresh_requests_coalesce() {
+        let (sender, receiver) = watch::channel(None);
+        let mut requests = NetworkRefreshRequests(receiver);
+        sender.send_replace(Some(account(11)));
+        sender.send_replace(Some(account(12)));
+        assert_eq!(requests.next().await, Some(account(12)));
+        let idle = tokio::time::timeout(Duration::from_millis(20), requests.next()).await;
+        assert!(idle.is_err(), "a served run must not be served again");
+        sender.send_replace(Some(account(12)));
+        assert_eq!(requests.next().await, Some(account(12)));
+        drop(sender);
+        assert_eq!(requests.next().await, None);
     }
 
     #[test]
@@ -405,6 +637,7 @@ mod tests {
         let prepared = batch.prepare_for(account_id).unwrap();
         assert!(!prepared.full);
         assert!(!prepared.refresh_network);
+        assert!(!prepared.serialize);
         assert_eq!(
             serde_json::to_value(&prepared.scopes).unwrap(),
             serde_json::json!([

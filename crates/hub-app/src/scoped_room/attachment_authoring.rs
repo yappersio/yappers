@@ -642,19 +642,17 @@ impl ScopedRoomUseCases {
         };
         // ADR 0055 plan slice S18: same reasoning as `send_text`'s own
         // commit comment -- a new message changes this channel's own
-        // message list/unread state and this Space's own last activity.
+        // message list/unread state, which the channel's scope alone names
+        // (MC3 F1-d).
         self.commit_one(
             room_id,
             signed,
             vec![object],
             &authorities,
-            vec![
-                StateInvalidationScope::Space { room_id },
-                StateInvalidationScope::SpaceChannel {
-                    room_id,
-                    channel_id,
-                },
-            ],
+            vec![StateInvalidationScope::SpaceChannel {
+                room_id,
+                channel_id,
+            }],
         )?;
 
         Ok(ScopedMessageSent {

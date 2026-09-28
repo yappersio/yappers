@@ -2,6 +2,7 @@
 pub mod audio;
 mod commands;
 mod invalidation;
+mod latency_trace;
 mod mailbox_commands;
 mod network;
 mod projection;
@@ -28,6 +29,9 @@ use tauri::{AppHandle, Manager};
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    // MC3: the latency trace's subscriber, installed only when
+    // `HUB_TRACE_LATENCY` is set.
+    latency_trace::install();
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
     let mut context = tauri::generate_context!();
     #[cfg(any(target_os = "android", target_os = "ios"))]

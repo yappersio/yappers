@@ -1270,10 +1270,11 @@ pub(super) struct DecryptChunk {
     pub(super) channels: BTreeSet<RoomChannelId>,
 }
 
-/// Publishes an invalidation of each of `channels` of `room_id` and of the
-/// Space (ADR 0055 plan slice S18's scopes): what this device derived, or
-/// the objects it stored, changed what those channels show. Best-effort, as
-/// every publish is: nothing listening is no error.
+/// Publishes an invalidation of each of `channels` of `room_id` (ADR 0055
+/// plan slice S18's scopes): what this device derived, or the objects it
+/// stored, changed what those channels show -- content only, so the Space
+/// scope is never named (MC3 F1-d). Best-effort, as every publish is:
+/// nothing listening is no error.
 pub(super) fn publish_channels(app: &HubApp, room_id: RoomId, channels: &BTreeSet<RoomChannelId>) {
     if channels.is_empty() {
         return;
@@ -1282,16 +1283,13 @@ pub(super) fn publish_channels(app: &HubApp, room_id: RoomId, channels: &BTreeSe
         return;
     };
     let channels: Vec<RoomChannelId> = channels.iter().copied().collect();
-    for chunk in channels.chunks(MAX_STATE_INVALIDATION_SCOPES - 1) {
-        let mut scopes = vec![StateInvalidationScope::Space { room_id }];
-        scopes.extend(
-            chunk
-                .iter()
-                .map(|channel_id| StateInvalidationScope::SpaceChannel {
-                    room_id,
-                    channel_id: *channel_id,
-                }),
-        );
+    for chunk in channels.chunks(MAX_STATE_INVALIDATION_SCOPES) {
+        let scopes = chunk
+            .iter()
+            .map(|channel_id| StateInvalidationScope::SpaceChannel {
+                room_id,
+                channel_id: *channel_id,
+            });
         let _ = app.publish_state_invalidation(local_account_id, scopes);
     }
 }

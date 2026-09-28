@@ -2205,37 +2205,75 @@ impl DesktopState {
         }
     }
 
+    /// The revision an invalidation batch of `invalidated_account_id`'s state
+    /// is told to the frontend with, or `None` once that account is no
+    /// longer this state's own or the state shuts down.
+    ///
+    /// MC3 F1-b: only a `serialize` batch waits for `self.operations` -- a
+    /// full one, or one naming a scope whose frontend reader compares
+    /// revisions: the snapshot's account, or a direct conversation,
+    /// activity or delivery, whose page reads its data before its revision,
+    /// so a page read in flight must take its revision before this batch
+    /// takes a newer one. A batch of Space scopes alone never waits: the
+    /// scoped queries refetch whatever the revision, and every one of them
+    /// holds `self.operations`, so waiting put each event behind every
+    /// query the last one woke. The revision still only grows. The network
+    /// refresh a batch may ask for runs apart
+    /// ([`Self::refresh_network_after_invalidation`]).
     pub async fn apply_state_invalidation(
         &self,
         invalidated_account_id: AccountId,
-        refresh_network: bool,
+        serialize: bool,
     ) -> Option<u64> {
-        if self.shutting_down.load(Ordering::Acquire) {
+        if !self.invalidation_is_current(invalidated_account_id) {
+            return None;
+        }
+        if serialize {
+            let _operation = self.operations.lock().await;
+            if !self.invalidation_is_current(invalidated_account_id) {
+                return None;
+            }
+        }
+        Some(self.revision.fetch_add(1, Ordering::AcqRel) + 1)
+    }
+
+    /// MC3 F1-b: refreshes the network condition after invalidations named
+    /// the account's routes or were lost, apart from the invalidation loop,
+    /// which never waits for it. The account is checked under
+    /// `self.operations` first, which is released before the refresh takes
+    /// `network_owner_transition`, as before. `None` once the account is no
+    /// longer this state's own or the state shuts down; otherwise the
+    /// revision the refreshed condition is told with.
+    pub async fn refresh_network_after_invalidation(
+        &self,
+        invalidated_account_id: AccountId,
+    ) -> Option<u64> {
+        if !self.invalidation_is_current(invalidated_account_id) {
             return None;
         }
         {
             let _operation = self.operations.lock().await;
-            if self.shutting_down.load(Ordering::Acquire)
-                || self.event_account_id() != Some(invalidated_account_id)
-            {
+            if !self.invalidation_is_current(invalidated_account_id) {
                 return None;
             }
         }
-        if refresh_network {
+        {
             let _transition = self.network_owner_transition.lock().await;
-            if self.shutting_down.load(Ordering::Acquire)
-                || self.event_account_id() != Some(invalidated_account_id)
-            {
+            if !self.invalidation_is_current(invalidated_account_id) {
                 return None;
             }
             self.refresh_network_for_invalidation().await;
         }
-        if self.shutting_down.load(Ordering::Acquire)
-            || self.event_account_id() != Some(invalidated_account_id)
-        {
+        if !self.invalidation_is_current(invalidated_account_id) {
             return None;
         }
         Some(self.revision.fetch_add(1, Ordering::AcqRel) + 1)
+    }
+
+    /// Whether an invalidation of `account_id`'s state still concerns this
+    /// state: it is not shutting down, and `account_id` is its own.
+    fn invalidation_is_current(&self, account_id: AccountId) -> bool {
+        !self.shutting_down.load(Ordering::Acquire) && self.event_account_id() == Some(account_id)
     }
 
     pub async fn shutdown_network(&self) -> DesktopShutdownOutcome {

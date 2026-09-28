@@ -36,6 +36,8 @@ use hub_core::{ids::RoomOperationId, room_permissions::RoomPermissions};
 use hub_crypto::DeviceKeyBundle;
 use serde::Serialize;
 
+use crate::latency_trace::CommandTrace;
+
 use super::scoped_space_settings::ScopedOperationResponse;
 use super::scoped_spaces::{
     map_scoped_projection_error, map_scoped_room_error, parse_scoped_account_id,
@@ -159,8 +161,10 @@ impl DesktopState {
         &self,
         space_id: String,
     ) -> Result<ScopedSpaceRolesResponse, DesktopStateError> {
+        let mut trace = CommandTrace::start("space_roles");
         let room_id = parse_scoped_room_id(&space_id)?;
         let _operation = self.operations.lock().await;
+        trace.locked();
         self.ready_account()?;
         let roles = self
             .app

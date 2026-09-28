@@ -40,6 +40,8 @@ use hub_net::HubTransportPath;
 use serde::{Deserialize, Serialize};
 use tokio::sync::broadcast;
 
+use crate::latency_trace::CommandTrace;
+
 use super::scoped_spaces::{
     map_scoped_projection_error, map_scoped_room_error, parse_scoped_channel_id,
     parse_scoped_room_id,
@@ -228,8 +230,10 @@ impl DesktopState {
         &self,
         space_id: String,
     ) -> Result<ScopedSpacePresenceResponse, DesktopStateError> {
+        let mut trace = CommandTrace::start("space_presence");
         let room_id = parse_scoped_room_id(&space_id)?;
         let _operation = self.operations.lock().await;
+        trace.locked();
         self.ready_account()?;
         let scoped = self.app.scoped_rooms();
         let members = scoped
