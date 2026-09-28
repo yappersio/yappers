@@ -1,3 +1,6 @@
+// macOS WKWebView has no requestIdleCallback; the polyfill adds it before the app mounts.
+// The script path skips the package's looser typings, so lib.dom's IdleDeadline types stay.
+import "requestidlecallback-polyfill/index.js";
 import { mountDesktopApp } from "./app/mountDesktopApp";
 import "./styles/index.css";
 
