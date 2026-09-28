@@ -209,11 +209,14 @@ describe("ScopedChannelSidebar (rendering a mocked store's channels entry)", () 
     expect(closed).toContain("100+ unread");
   });
 
-  it("gives the owner a move toolbar on every row, never inline buttons that change a row", () => {
+  // Owner decision (2026-09-28): on desktop a channel moves by drag and drop
+  // with a live preview, or Alt+Arrow and the row's context menu; the row
+  // shows no move buttons.
+  it("lets the owner drag every row by its handle, with no move buttons on the row", () => {
     const html = render(true, null);
-    expect(byRole(html, "toolbar", "Move #off-topic")).not.toBeNull();
-    expect(html).toContain("Move channel up");
-    expect(html).toContain("Move to category");
-    expect(hasPart(html, "channel-row", "moves")).toBe(true);
+    expect(hasPart(html, "channel-row", "drag-handle")).toBe(true);
+    expect(byRole(html, "toolbar", "Move #off-topic")).toBeNull();
+    expect(html).not.toContain("Move channel up");
+    expect(hasPart(html, "channel-row", "moves")).toBe(false);
   });
 });

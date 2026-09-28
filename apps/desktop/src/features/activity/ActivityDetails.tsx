@@ -9,7 +9,7 @@ import {
   type DeliveryActionResponse,
 } from "../../bridge/backend";
 import { useI18n } from "../../i18n/I18nProvider";
-import { formatDateTime } from "../../i18n/format";
+import { formatBytes, formatDateTime } from "../../i18n/format";
 import { HubButton } from "../../shared/ui/primitive/HubButton";
 import { useConfirm } from "../../shared/ui/overlay/useConfirm";
 
@@ -95,6 +95,11 @@ export function ActivityDetails({
       <dl className="activity-metadata">
         <MetaRow label={messages.activity.packetId} value={item.packetId} />
         <MetaRow label={messages.activity.deliveryId} value={item.deliveryId} />
+        <MetaRow label={messages.activity.contentType} value={item.contentType} />
+        <MetaRow
+          label={messages.activity.size}
+          value={formatBytes(item.byteCount, localeTag, messages.common.units)}
+        />
         <MetaRow
           label={messages.activity.localRecordDevice}
           value={`${item.localDeviceId} \u00b7 ${messages.common.generation(item.localDeviceGeneration)}`}

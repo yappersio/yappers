@@ -14,6 +14,27 @@
   display: flex;
   flex-direction: column;
   gap: var(--hub-space-4);
+  padding: var(--hub-space-1) var(--hub-space-2-5) var(--hub-space-3);
+}
+
+[data-scope="activity-filters"][data-part="title"] {
+  margin: 0;
+  color: var(--hub-text-tertiary);
+}
+
+[data-scope="activity-filters"][data-part="fields"] {
+  display: flex;
+  flex-direction: column;
+  gap: var(--hub-space-3);
+}
+
+[data-scope="activity-filters"][data-part="actions"] {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: var(--hub-space-2);
+  padding-block-start: var(--hub-space-3);
+  border-block-start: var(--hub-line-width) solid var(--hub-line-subtle);
 }
 
 /* ------------------------------------------------------------------ */
@@ -21,16 +42,52 @@
 
 [data-scope="activity-header"][data-part="root"] {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
-  gap: var(--hub-space-4);
+  gap: var(--hub-space-2) var(--hub-space-4);
   inline-size: 100%;
+}
+
+[data-scope="activity-header"][data-part="title"] {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 [data-scope="activity-header"][data-part="status"] {
   display: flex;
+  flex: none;
   align-items: center;
   gap: var(--hub-space-3);
+  min-width: 0;
+}
+
+/* The network-state pill shrinks and ellipses here rather than clip past the
+ * header's edge; `HubStatus`'s own stable-width label stack (primitives.css,
+ * 6.39) is otherwise unchanged, so every other status pill in the app keeps
+ * its default, roomier layout. */
+[data-scope="activity-header"][data-part="status"] [data-scope="status"][data-part="root"] {
+  min-width: 0;
+}
+[data-scope="activity-header"][data-part="status"] [data-scope="status"][data-part="label"] {
+  min-width: 0;
+  overflow: hidden;
+}
+[data-scope="activity-header"][data-part="status"] [data-scope="status"][data-part="label"] > * {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* Below this, the traffic motif (240 x 48, decorative) would leave no room
+ * for the network-state text beside it: the text wins the space, never
+ * clipped without indication (design-system 10.16). */
+@container hub-stage (width < 640px) {
+  [data-scope="activity-traffic"][data-part="root"] {
+    display: none;
+  }
 }
 
 /* ------------------------------------------------------------------ */
@@ -106,6 +163,12 @@
   padding-inline: var(--hub-space-2);
   border-radius: var(--hub-radius-row);
   color: var(--hub-text-secondary);
+  transition: background var(--hub-motion-micro) var(--hub-ease-standard);
+}
+
+.activity-row-trigger:hover > [data-scope="activity-row"][data-part="root"]:not([data-selected]),
+.activity-row-trigger:focus-visible > [data-scope="activity-row"][data-part="root"]:not([data-selected]) {
+  background: var(--hub-surface-nav-hover);
 }
 
 [data-scope="activity-row"][data-part="root"][data-selected] {
@@ -186,6 +249,11 @@
   gap: var(--hub-space-4);
   padding: var(--hub-space-4);
   inline-size: 100%;
+  /* A comfortable reading width, never the full stage edge-to-edge: a short
+   * row ("Direct message", a size, a relative time) in a very wide one
+   * reads as a sparse, badly laid out list rather than a designed one. */
+  max-inline-size: var(--hub-layout-reading-max);
+  margin-inline: auto;
 }
 
 .activity-list {

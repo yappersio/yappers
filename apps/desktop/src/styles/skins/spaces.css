@@ -958,7 +958,7 @@
     text-align: center;
   }
 
-  [data-scope="channel-row"][data-part="moves"] {
+  [data-scope="channel-row"][data-part="drag-handle"] {
     inset-inline-end: 14px;
   }
 

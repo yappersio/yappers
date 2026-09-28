@@ -98,6 +98,8 @@ export const activityMessages = {
   },
   packetId: "Packet ID",
   deliveryId: "Delivery ID",
+  contentType: "Content type",
+  size: "Size",
   localRecordDevice: "Local record device",
   attempt: "Attempt",
   lastAttempt: "Last attempt",
@@ -106,10 +108,11 @@ export const activityMessages = {
   outgoingContent: "Outgoing content",
   direction: (direction: ActivityItemSnapshot["direction"]) =>
     direction === "incoming" ? "Incoming" : "Outgoing",
+  /** In human words, never the raw packet kind (`contentType` sits in the details panel instead). */
   packetKind: (kind: ActivityItemSnapshot["packetKind"]): string => {
     switch (kind) {
       case "generic":
-        return "Packet";
+        return "Direct message";
       case "friend_request":
         return "Friend request";
       case "friend_decision":

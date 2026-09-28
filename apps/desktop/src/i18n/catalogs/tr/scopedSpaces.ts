@@ -433,7 +433,6 @@ export const scopedSpacesMessages: MessageCatalog["scopedSpaces"] = {
   backdropIstanbul: "İstanbul",
   optional: "İsteğe bağlı",
   channelActions: (channelName: string) => `#${channelName} işlemleri`,
-  moveChannelToolbar: (channelName: string) => `#${channelName} kanalını taşı`,
   moveFailed: (channelName: string) => `#${channelName} taşınamadı`,
   channelKicker: (ordinal: string) => `KN ${ordinal}`,
   privateLabel: "Özel",

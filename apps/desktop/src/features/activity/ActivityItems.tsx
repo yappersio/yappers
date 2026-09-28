@@ -83,10 +83,11 @@ export function ActivityRow({
       </span>
       <span data-scope="activity-row" data-part="summary">
         <strong>{peerName}</strong>
-        <span>
-          {messages.activity.packetKind(item.packetKind)} &middot; {item.contentType} &middot;{" "}
-          {formatBytes(item.byteCount, localeTag, messages.common.units)}
-        </span>
+        {/* Human words, never the raw content type or size: those sit in the
+         * expandable detail panel a row's own click opens
+         * (`ActivityDetails.tsx`), not crowding this row (design-system
+         * 10.16). */}
+        <span>{messages.activity.packetKind(item.packetKind)}</span>
       </span>
       <span data-scope="activity-row" data-part="state">
         <StateIcon state={item.state} />

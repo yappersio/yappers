@@ -443,6 +443,13 @@
     display: none;
   }
 
+  /* Icon buttons only, at every width (`.dest-group`'s own 34 px avatars leave no room for a
+     label beside them): without this, the shell's default responsive switch to labels from
+     1600 px breaks a route name across lines inside that fixed circle instead. */
+  [data-scope="shell"][data-part="root"] {
+    --hub-sysnav-labels: icons;
+  }
+
   /* The destinations group (`.dest-group`): Messages, People, Activity, Devices. Home is the
      home window; Settings sits in the identity strip. */
   [data-scope="sysnav"][data-part="root"] {

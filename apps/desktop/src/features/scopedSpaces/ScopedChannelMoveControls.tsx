@@ -1,18 +1,16 @@
-import { ChevronDown, ChevronUp, FolderInput } from "lucide-react";
-import { useMemo, useRef, useState } from "react";
+import { ChevronDown, ChevronUp, FolderInput, GripVertical } from "lucide-react";
+import { useMemo, useRef, useState, type KeyboardEvent, type PointerEventHandler } from "react";
 
 import type { ScopedCategorySummary, ScopedChannelSummary } from "../../bridge/scopedSpacesBridge";
 import { useI18n } from "../../i18n/I18nProvider";
 import { toast } from "../../shared/ui/overlay/toast";
-import { HubIconButton } from "../../shared/ui/primitive/HubButton";
-import { HubContextMenuLayer } from "../../shared/ui/primitive/HubMenu";
-import { HubToolbar, type HubToolbarItem } from "../../shared/ui/primitive/HubToolbar";
 import { announceMessage } from "../../shared/ui/primitive/liveAnnouncer";
 import type { HubMenuEntry, HubMenuItem } from "../../shared/ui/primitive/menuModel";
 
 import { moveScopedChannelAction } from "./scopedCategoryActions";
 import {
   scopedChannelMoveDownNeighbors,
+  scopedChannelMoveNeighbors,
   scopedChannelMoveToCategoryNeighbors,
   scopedChannelMoveUpNeighbors,
   type ScopedChannelMoveNeighbors,
@@ -22,10 +20,12 @@ import type { ScopedChannelGroup } from "./scopedSpaceViewModel";
 
 export interface ScopedChannelMoves {
   busy: boolean;
-  canMoveUp: boolean;
-  canMoveDown: boolean;
+  /** This channel's index in its own category's current, authoritative order (not the drag preview). */
+  ownIndex: number;
   moveUp(): Promise<void>;
   moveDown(): Promise<void>;
+  /** Places the channel at `targetIndex` of its own category's current order (a drag-and-drop drop). */
+  moveToIndex(targetIndex: number): Promise<void>;
   /** "Move to category" targets: the other categories, and Channels when categorised. */
   targets: readonly HubMenuItem[];
   /** Every move as menu entries, for the row's context menu. */
@@ -56,6 +56,7 @@ export function useScopedChannelMoves(
         .find((group) => (group.category?.categoryId ?? null) === categoryId)
         ?.channels.map((entry) => entry.channelId) ?? [];
     const own = bucketOrder(channel.categoryId);
+    const ownIndex = own.indexOf(channel.channelId);
     const up = scopedChannelMoveUpNeighbors(own, channel.channelId);
     const down = scopedChannelMoveDownNeighbors(own, channel.channelId);
 
@@ -138,14 +139,48 @@ export function useScopedChannelMoves(
 
     return {
       busy,
-      canMoveUp: up !== null,
-      canMoveDown: down !== null,
+      ownIndex,
       moveUp: () => run(channel.categoryId, up),
       moveDown: () => run(channel.categoryId, down),
+      moveToIndex: (targetIndex: number) =>
+        run(channel.categoryId, scopedChannelMoveNeighbors(own, channel.channelId, targetIndex)),
       targets,
       menuEntries,
     };
   }, [busy, categories, channel, groups, spaceId, text]);
+}
+
+/** Alt+ArrowUp/ArrowDown on a focused channel row moves it, the accessible
+ * equivalent of dragging it (owner decision, 2026-09-28): no visible button,
+ * same moves, same toast on failure and live-region announcement on success
+ * (`useScopedChannelMoves`'s own `run`). */
+export function handleChannelMoveKeyDown(event: KeyboardEvent<HTMLElement>, moves: ScopedChannelMoves): void {
+  if (!event.altKey || (event.key !== "ArrowUp" && event.key !== "ArrowDown")) return;
+  event.preventDefault();
+  void (event.key === "ArrowUp" ? moves.moveUp() : moves.moveDown());
+}
+
+/**
+ * The pointer-only affordance that starts a channel row's drag (owner
+ * decision, 2026-09-28): shown on the row's hover/focus, never the row
+ * itself, so the row's own link keeps its ordinary click and nothing sits
+ * over the channel name at rest. Decorative only (`aria-hidden`, no tab
+ * stop): a screen-reader or keyboard-only reader reorders with
+ * `handleChannelMoveKeyDown` or the row's context menu instead, both of
+ * which this handle takes no part in.
+ */
+export function ChannelDragHandle({ onPointerDown }: { onPointerDown: PointerEventHandler<HTMLSpanElement> }) {
+  return (
+    <span
+      aria-hidden="true"
+      tabIndex={-1}
+      data-scope="channel-row"
+      data-part="drag-handle"
+      onPointerDown={onPointerDown}
+    >
+      <GripVertical aria-hidden="true" size={14} />
+    </span>
+  );
 }
 
 /** Focuses a channel row's link (a voice row's first control) in the Space's list, wherever it now sits. */
@@ -156,76 +191,3 @@ function focusChannelRow(spaceId: string, channelId: string): void {
   row?.querySelector<HTMLElement>('[data-part="link"], a[href], button')?.focus();
 }
 
-/**
- * The row's hover and focus toolbar of moves (design-system 10.2): an
- * overlay at the row's end that takes no space, so showing it never changes
- * the row's height. One tab stop; arrow keys move inside it.
- */
-export function ScopedChannelMoveControls({ channelName, moves }: { channelName: string; moves: ScopedChannelMoves }) {
-  const { messages } = useI18n();
-  const text = messages.scopedSpaces;
-  const [menu, setMenu] = useState<{ x: number; y: number; anchor: HTMLElement } | null>(null);
-  const items: HubToolbarItem[] = [
-    {
-      id: "up",
-      disabled: moves.busy || !moves.canMoveUp,
-      content: (
-        <HubIconButton
-          label={text.moveChannelUp}
-          size="xs"
-          disabled={moves.busy || !moves.canMoveUp}
-          icon={<ChevronUp aria-hidden="true" />}
-          onClick={() => void moves.moveUp()}
-        />
-      ),
-    },
-    {
-      id: "down",
-      disabled: moves.busy || !moves.canMoveDown,
-      content: (
-        <HubIconButton
-          label={text.moveChannelDown}
-          size="xs"
-          disabled={moves.busy || !moves.canMoveDown}
-          icon={<ChevronDown aria-hidden="true" />}
-          onClick={() => void moves.moveDown()}
-        />
-      ),
-    },
-  ];
-  if (moves.targets.length > 0) {
-    items.push({
-      id: "to",
-      disabled: moves.busy,
-      content: (
-        <HubIconButton
-          label={text.moveChannelToCategory}
-          size="xs"
-          disabled={moves.busy}
-          aria-haspopup="menu"
-          aria-expanded={menu !== null}
-          icon={<FolderInput aria-hidden="true" />}
-          onClick={(event) => {
-            const anchor = event.currentTarget;
-            const rect = anchor.getBoundingClientRect();
-            setMenu({ x: rect.left, y: rect.bottom, anchor });
-          }}
-        />
-      ),
-    });
-  }
-  return (
-    <div data-scope="channel-row" data-part="moves">
-      <HubToolbar items={items} label={text.moveChannelToolbar(channelName)} />
-      {menu !== null && (
-        <HubContextMenuLayer
-          label={text.moveChannelToCategory}
-          items={moves.targets}
-          position={{ x: menu.x, y: menu.y }}
-          anchor={menu.anchor}
-          onClose={() => setMenu(null)}
-        />
-      )}
-    </div>
-  );
-}

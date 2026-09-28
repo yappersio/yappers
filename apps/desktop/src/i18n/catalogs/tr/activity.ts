@@ -97,6 +97,8 @@ export const activityMessages: MessageCatalog["activity"] = {
   },
   packetId: "Paket kimliği",
   deliveryId: "İletim kimliği",
+  contentType: "İçerik türü",
+  size: "Boyut",
   localRecordDevice: "Yerel kayıt cihazı",
   attempt: "Deneme",
   lastAttempt: "Son deneme",
@@ -108,7 +110,7 @@ export const activityMessages: MessageCatalog["activity"] = {
   packetKind: (kind: ActivityItemSnapshot["packetKind"]): string => {
     switch (kind) {
       case "generic":
-        return "Paket";
+        return "Doğrudan mesaj";
       case "friend_request":
         return "Arkadaşlık isteği";
       case "friend_decision":

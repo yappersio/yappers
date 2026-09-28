@@ -24,6 +24,7 @@ import { HubEmptyState } from "../../shared/ui/primitive/HubEmptyState";
 import { useCanonicalStore } from "../../state/canonical/canonicalStore";
 import { useUtilityStore } from "../../state/utility/utilityStore";
 import type { RefreshState } from "../../state/canonical/canonicalStore";
+import { FriendCodeCard } from "../people/FriendCodeCard";
 import { HomeAttention } from "./HomeAttention";
 import { HomeDevices } from "./HomeDevices";
 import { HomeNav } from "./HomeNav";
@@ -135,44 +136,51 @@ export function HomeRoute({
                     {profile.status}
                   </p>
                 )}
+                {/* The short friend code (plan slice FF1) is the way to add friends: Copy,
+                 * Show QR and Change code, exactly as on People's own nav (`FriendCodeCard`).
+                 * The long `hubfriend2:` ticket below is only its fallback, quiet and never
+                 * the hero's main invite affordance. */}
+                <FriendCodeCard accountId={accountId} />
                 <div data-scope="home-hero" data-part="actions">
-                  {friendInvite === null ? (
-                    <HubButton
-                      type="button"
-                      variant="secondary"
-                      size="sm"
-                      busy={preparingInvite}
-                      onClick={() => void prepareInvite()}
-                    >
-                      {messages.people.prepareFriendInvite}
-                    </HubButton>
-                  ) : (
-                    <>
-                      <HubCopyField
-                        value={friendInvite}
-                        label={messages.people.friendInvite}
-                        copyLabel={messages.ui.copyField.copy}
-                        copiedLabel={messages.ui.copyField.copied}
-                        failedLabel={messages.ui.copyField.failed}
-                        format="middle"
-                      />
+                  <div data-scope="home-hero" data-part="invite-fallback" aria-label={messages.people.friendInvite}>
+                    {friendInvite === null ? (
                       <HubButton
                         type="button"
-                        variant="secondary"
+                        variant="quiet"
                         size="sm"
-                        data-focus-origin="friend-code-qr-trigger"
-                        onClick={() =>
-                          void openModal({
-                            kind: "friend-code-qr",
-                            target: { accountId },
-                            origin: "friend-code-qr-trigger",
-                          })
-                        }
+                        busy={preparingInvite}
+                        onClick={() => void prepareInvite()}
                       >
-                        {messages.people.showFriendInviteQr}
+                        {messages.people.prepareFriendInvite}
                       </HubButton>
-                    </>
-                  )}
+                    ) : (
+                      <>
+                        <HubCopyField
+                          value={friendInvite}
+                          label={messages.people.friendInvite}
+                          copyLabel={messages.ui.copyField.copy}
+                          copiedLabel={messages.ui.copyField.copied}
+                          failedLabel={messages.ui.copyField.failed}
+                          format="middle"
+                        />
+                        <HubButton
+                          type="button"
+                          variant="quiet"
+                          size="sm"
+                          data-focus-origin="friend-code-qr-trigger"
+                          onClick={() =>
+                            void openModal({
+                              kind: "friend-code-qr",
+                              target: { accountId },
+                              origin: "friend-code-qr-trigger",
+                            })
+                          }
+                        >
+                          {messages.people.showFriendInviteQr}
+                        </HubButton>
+                      </>
+                    )}
+                  </div>
                   <HubButton
                     type="button"
                     variant="secondary"

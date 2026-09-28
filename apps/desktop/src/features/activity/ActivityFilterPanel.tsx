@@ -61,42 +61,49 @@ export function ActivityFilterPanel({
 
   return (
     <NavSlot label={text.filters}>
-      <div data-scope="activity-filters" data-part="root" aria-label={text.filters}>
-        <HubSelect
-          label={text.directionFilter}
-          value={filters.direction}
-          onValueChange={(value) => onChange({ ...filters, direction: value as ActivityDirectionFilter })}
-          options={directionOptions}
-          placeholder={text.filterAll}
-        />
-        <HubSelect
-          label={text.kindFilter}
-          value={filters.kind}
-          onValueChange={(value) => onChange({ ...filters, kind: value as ActivityKindFilter })}
-          options={kindOptions}
-          placeholder={text.filterAll}
-        />
-        <HubSelect
-          label={text.stateFilter}
-          value={filters.state}
-          onValueChange={(value) => onChange({ ...filters, state: value as ActivityStateFilter })}
-          options={stateOptions}
-          placeholder={text.filterAll}
-        />
-        <HubCheckbox
-          checked={filters.needsAttention}
-          onCheckedChange={(checked) => onChange({ ...filters, needsAttention: checked })}
-          label={text.needsAttention}
-        />
-        <HubButton
-          type="button"
-          variant="quiet"
-          size="compact"
-          disabled={cleared}
-          onClick={() => onChange(initialActivityFilters)}
-        >
-          {text.clearFilters}
-        </HubButton>
+      <div data-scope="activity-filters" data-part="root" aria-labelledby="activity-filters-title">
+        <h2 id="activity-filters-title" data-scope="activity-filters" data-part="title" data-type="section-label">
+          {text.filters}
+        </h2>
+        <div data-scope="activity-filters" data-part="fields">
+          <HubSelect
+            label={text.directionFilter}
+            value={filters.direction}
+            onValueChange={(value) => onChange({ ...filters, direction: value as ActivityDirectionFilter })}
+            options={directionOptions}
+            placeholder={text.filterAll}
+          />
+          <HubSelect
+            label={text.kindFilter}
+            value={filters.kind}
+            onValueChange={(value) => onChange({ ...filters, kind: value as ActivityKindFilter })}
+            options={kindOptions}
+            placeholder={text.filterAll}
+          />
+          <HubSelect
+            label={text.stateFilter}
+            value={filters.state}
+            onValueChange={(value) => onChange({ ...filters, state: value as ActivityStateFilter })}
+            options={stateOptions}
+            placeholder={text.filterAll}
+          />
+        </div>
+        <div data-scope="activity-filters" data-part="actions">
+          <HubCheckbox
+            checked={filters.needsAttention}
+            onCheckedChange={(checked) => onChange({ ...filters, needsAttention: checked })}
+            label={text.needsAttention}
+          />
+          <HubButton
+            type="button"
+            variant="quiet"
+            size="compact"
+            disabled={cleared}
+            onClick={() => onChange(initialActivityFilters)}
+          >
+            {text.clearFilters}
+          </HubButton>
+        </div>
       </div>
     </NavSlot>
   );

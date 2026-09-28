@@ -123,6 +123,7 @@ export function SettingsNavigator({
                   <li key={id} data-scope="settings-navigator" data-part="item">
                     <HubNavItem
                       to={`${productRoutePaths.settings}/${id}`}
+                      state={productLocationState(accountId)}
                       icon={<Icon aria-hidden="true" size={17} />}
                       label={label(id)}
                       layoutId="settings-nav-selection"

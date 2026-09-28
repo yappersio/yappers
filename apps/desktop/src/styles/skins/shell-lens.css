@@ -139,6 +139,10 @@
     --hub-chrome-badge-ring: var(--hub-bg-window);
     --hub-chrome-badge-ring-selected: var(--hub-bg-window);
     --hub-chrome-text-muted: var(--hub-text-secondary);
+    /* Icon buttons only, at every width (`.navbtn`'s own 36 x 30 leaves no room for a label
+     * beside it): without this, the shell's default responsive switch to labels from 1600 px
+     * breaks a route name across lines inside that fixed box instead. */
+    --hub-sysnav-labels: icons;
     color: var(--hub-text-primary);
   }
 

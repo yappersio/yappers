@@ -1,4 +1,5 @@
 import { Hash, Lock, Megaphone, Plus, RotateCcw, Settings } from "lucide-react";
+import { Reorder, useDragControls } from "motion/react";
 import { memo, useMemo, useState, type KeyboardEvent, type MouseEvent } from "react";
 import { NavLink } from "react-router";
 
@@ -17,7 +18,12 @@ import { HubContextMenuLayer, type ContextMenuPosition } from "../../shared/ui/p
 import { HubSkeleton, HubSkeletonGroup } from "../../shared/ui/primitive/HubSkeleton";
 import { HubVisuallyHidden } from "../../shared/ui/primitive/HubVisuallyHidden";
 
-import { ScopedChannelMoveControls, useScopedChannelMoves } from "./ScopedChannelMoveControls";
+import {
+  ChannelDragHandle,
+  handleChannelMoveKeyDown,
+  useScopedChannelMoves,
+  type ScopedChannelMoves,
+} from "./ScopedChannelMoveControls";
 import { SKELETON_DELAY_MS, useDelayed } from "./ScopedChannelView";
 import { ScopedErrorCode } from "./ScopedSpacesEmpty";
 import { ScopedVoiceChannelItem } from "./ScopedVoiceChannelItem";
@@ -91,9 +97,12 @@ export interface ScopedChannelSidebarProps {
  * reader's choice kept for the session), text channels as navigation rows
  * (hash, lock or megaphone, the name, the unread badge capped at "100+",
  * `aria-current` on the open one, `data-private` and `data-read-only`),
- * voice channels as P5's rows with their participants. The owner's moves
- * sit in each row's hover toolbar and context menu, never as inline buttons
- * that change a row's height; a failed move is a toast.
+ * voice channels as P5's rows with their participants. The owner reorders a
+ * row by dragging it (a hover/focus-shown handle, `ChannelDragHandle`),
+ * with Alt+ArrowUp/ArrowDown and the row's context menu as the same moves'
+ * accessible, no-visible-button path (`ScopedChannelMoveControls.tsx`,
+ * owner decision 2026-09-28); a failed move is a toast and the row's
+ * position is unchanged.
  *
  * The list owns the voice subscription (who speaks, up to ten times a
  * second): only the voice rows follow it, the memoised text rows and
@@ -217,42 +226,130 @@ export function ScopedChannelSidebar({
                   </span>
                 }
               >
-                <ul data-scope="channel-list" data-part="rows">
-                  {group.channels.map((channel) =>
-                    channel.channelType === "voice" ? (
-                      <VoiceRow
-                        key={channel.channelId}
-                        spaceId={spaceId}
-                        channel={channel}
-                        active={activeChannelId === channel.channelId}
-                        isOwner={isOwner}
-                        categories={categories}
-                        groups={groups}
-                        voice={voice}
-                        onOpenSettings={onOpenChannelSettings}
-                        onOpenStage={onOpenStage}
-                      />
-                    ) : (
-                      <TextRow
-                        key={channel.channelId}
-                        accountId={accountId}
-                        spaceId={spaceId}
-                        channel={channel}
-                        active={activeChannelId === channel.channelId}
-                        isOwner={isOwner}
-                        categories={categories}
-                        groups={groups}
-                        settingsOpen={channelSettingsChannelId === channel.channelId}
-                        onOpenSettings={onOpenChannelSettings}
-                      />
-                    ),
-                  )}
-                </ul>
+                <ChannelCategoryRows
+                  accountId={accountId}
+                  spaceId={spaceId}
+                  isOwner={isOwner}
+                  group={group}
+                  categories={categories}
+                  groups={groups}
+                  activeChannelId={activeChannelId}
+                  channelSettingsChannelId={channelSettingsChannelId}
+                  onOpenChannelSettings={onOpenChannelSettings}
+                  onOpenStage={onOpenStage}
+                  voice={voice}
+                />
               </HubDisclosure>
             </section>
           );
         })}
     </div>
+  );
+}
+
+/**
+ * One category's rows, drag-and-drop reordering owned here (design-system
+ * 10.2, owner decision 2026-09-28): the account that manages channels sees
+ * `Reorder.Group` around plain rows, its `values` a *display* order this
+ * component alone holds while a drag is live, seeded from and normally
+ * equal to the category's real, authoritative order (`group.channels`).
+ * Dragging one row updates only that local order (Motion's own live FLIP:
+ * the other rows animate to make room, respecting reduced motion through
+ * the app-wide `MotionConfig` every row's `layout` prop already answers
+ * to); nothing is written until the drag ends, and then only if the row's
+ * final index actually differs from where it started
+ * (`ScopedChannelMoves.moveToIndex`, `TextRow`/`VoiceRow`'s own
+ * `onDragEnd`). The display order is dropped back to `null` (reverting to
+ * the real order) once that settles, whether it succeeded or not -- a
+ * failed move's row has nothing to revert visually, since the real order
+ * never changed. A reader who may not manage channels gets the original
+ * static list: no drag machinery, no behaviour change.
+ */
+function ChannelCategoryRows({
+  accountId,
+  spaceId,
+  isOwner,
+  group,
+  categories,
+  groups,
+  activeChannelId,
+  channelSettingsChannelId,
+  onOpenChannelSettings,
+  onOpenStage,
+  voice,
+}: {
+  accountId: string;
+  spaceId: string;
+  isOwner: boolean;
+  group: ScopedChannelGroup;
+  categories: readonly ScopedCategorySummary[];
+  groups: readonly ScopedChannelGroup[];
+  activeChannelId: string | null;
+  channelSettingsChannelId: string | null;
+  onOpenChannelSettings: ((channelId: string) => void) | null;
+  onOpenStage(channelId: string): void;
+  voice: ScopedSidebarVoice;
+}) {
+  const realOrder = useMemo(() => group.channels.map((channel) => channel.channelId), [group.channels]);
+  const [dragOrder, setDragOrder] = useState<string[] | null>(null);
+  const displayOrder = dragOrder ?? realOrder;
+  const byId = useMemo(
+    () => new Map(group.channels.map((channel) => [channel.channelId, channel])),
+    [group.channels],
+  );
+  const settleDrag = () => setDragOrder(null);
+
+  const rows = displayOrder.map((channelId, visualIndex) => {
+    const channel = byId.get(channelId);
+    if (channel === undefined) return null;
+    return channel.channelType === "voice" ? (
+      <VoiceRow
+        key={channelId}
+        spaceId={spaceId}
+        channel={channel}
+        active={activeChannelId === channelId}
+        isOwner={isOwner}
+        categories={categories}
+        groups={groups}
+        voice={voice}
+        onOpenSettings={onOpenChannelSettings}
+        onOpenStage={onOpenStage}
+        visualIndex={visualIndex}
+        onDragSettled={settleDrag}
+      />
+    ) : (
+      <TextRow
+        key={channelId}
+        accountId={accountId}
+        spaceId={spaceId}
+        channel={channel}
+        active={activeChannelId === channelId}
+        isOwner={isOwner}
+        categories={categories}
+        groups={groups}
+        settingsOpen={channelSettingsChannelId === channelId}
+        onOpenSettings={onOpenChannelSettings}
+        visualIndex={visualIndex}
+        onDragSettled={settleDrag}
+      />
+    );
+  });
+
+  return isOwner ? (
+    <Reorder.Group
+      as="ul"
+      axis="y"
+      data-scope="channel-list"
+      data-part="rows"
+      values={displayOrder}
+      onReorder={setDragOrder}
+    >
+      {rows}
+    </Reorder.Group>
+  ) : (
+    <ul data-scope="channel-list" data-part="rows">
+      {rows}
+    </ul>
   );
 }
 
@@ -263,6 +360,10 @@ interface RowBase {
   isOwner: boolean;
   categories: readonly ScopedCategorySummary[];
   groups: readonly ScopedChannelGroup[];
+  /** This row's index in the list as currently displayed (the live drag preview while dragging). */
+  visualIndex: number;
+  /** Clears the list's local drag-preview order once this row's move has settled, win or lose. */
+  onDragSettled(): void;
 }
 
 type MenuState = { position: ContextMenuPosition; anchor: HTMLElement | null } | null;
@@ -279,6 +380,8 @@ const TextRow = memo(function TextRow({
   isOwner,
   categories,
   groups,
+  visualIndex,
+  onDragSettled,
   settingsOpen,
   onOpenSettings,
 }: RowBase & {
@@ -290,6 +393,8 @@ const TextRow = memo(function TextRow({
   const text = messages.scopedSpaces;
   const { effective } = useAppearance();
   const moves = useScopedChannelMoves(spaceId, channel, categories, groups);
+  const dragControls = useDragControls();
+  const [dragging, setDragging] = useState(false);
   const [menu, setMenu] = useState<MenuState>(null);
   const readOnly = channel.mode === "read_only";
   // Horizon keeps the "#" on a private channel and puts its lock at the row's end.
@@ -303,18 +408,17 @@ const TextRow = memo(function TextRow({
     ...(isOwner ? moves.menuEntries : []),
   ];
 
-  return (
-    <li
-      data-scope="channel-row"
-      data-part="root"
-      data-kind="text"
-      data-space-id={spaceId}
-      data-channel-id={channel.channelId}
-      data-active={active ? "" : undefined}
-      data-unread={unread !== null ? "" : undefined}
-      data-private={channel.isPrivate ? "" : undefined}
-      data-read-only={readOnly ? "" : undefined}
-    >
+  function endDrag() {
+    setDragging(false);
+    if (visualIndex === moves.ownIndex) {
+      onDragSettled();
+      return;
+    }
+    void moves.moveToIndex(visualIndex).finally(onDragSettled);
+  }
+
+  const content = (
+    <>
       <NavLink
         to={buildSpaceChannelRoute(spaceId, channel.channelId)}
         state={productLocationState(accountId)}
@@ -375,7 +479,7 @@ const TextRow = memo(function TextRow({
           />
         </span>
       )}
-      {isOwner && <ScopedChannelMoveControls channelName={channel.name} moves={moves} />}
+      {isOwner && <ChannelDragHandle onPointerDown={(event) => dragControls.start(event)} />}
       {menu !== null && (
         <HubContextMenuLayer
           label={text.channelActions(channel.name)}
@@ -385,6 +489,45 @@ const TextRow = memo(function TextRow({
           onClose={() => setMenu(null)}
         />
       )}
+    </>
+  );
+
+  return isOwner ? (
+    <Reorder.Item
+      as="li"
+      value={channel.channelId}
+      layout="position"
+      dragListener={false}
+      dragControls={dragControls}
+      onDragStart={() => setDragging(true)}
+      onDragEnd={endDrag}
+      onKeyDown={(event) => handleChannelMoveKeyDown(event, moves)}
+      data-scope="channel-row"
+      data-part="root"
+      data-kind="text"
+      data-space-id={spaceId}
+      data-channel-id={channel.channelId}
+      data-active={active ? "" : undefined}
+      data-unread={unread !== null ? "" : undefined}
+      data-private={channel.isPrivate ? "" : undefined}
+      data-read-only={readOnly ? "" : undefined}
+      data-dragging={dragging ? "" : undefined}
+    >
+      {content}
+    </Reorder.Item>
+  ) : (
+    <li
+      data-scope="channel-row"
+      data-part="root"
+      data-kind="text"
+      data-space-id={spaceId}
+      data-channel-id={channel.channelId}
+      data-active={active ? "" : undefined}
+      data-unread={unread !== null ? "" : undefined}
+      data-private={channel.isPrivate ? "" : undefined}
+      data-read-only={readOnly ? "" : undefined}
+    >
+      {content}
     </li>
   );
 });
@@ -396,6 +539,8 @@ function VoiceRow({
   isOwner,
   categories,
   groups,
+  visualIndex,
+  onDragSettled,
   voice,
   onOpenSettings,
   onOpenStage,
@@ -405,17 +550,21 @@ function VoiceRow({
   onOpenStage(channelId: string): void;
 }) {
   const moves = useScopedChannelMoves(spaceId, channel, categories, groups);
+  const dragControls = useDragControls();
+  const [dragging, setDragging] = useState(false);
   const connected = voice.connectedChannelId === channel.channelId;
-  return (
-    <li
-      data-scope="channel-row"
-      data-part="root"
-      data-kind="voice"
-      data-space-id={spaceId}
-      data-channel-id={channel.channelId}
-      data-active={active ? "" : undefined}
-      data-connected={connected ? "" : undefined}
-    >
+
+  function endDrag() {
+    setDragging(false);
+    if (visualIndex === moves.ownIndex) {
+      onDragSettled();
+      return;
+    }
+    void moves.moveToIndex(visualIndex).finally(onDragSettled);
+  }
+
+  const content = (
+    <>
       <ScopedVoiceChannelItem
         channel={channel}
         participants={voice.participants[channel.channelId] ?? NOBODY}
@@ -430,7 +579,42 @@ function VoiceRow({
         onOpenSettings={onOpenSettings === null ? null : () => onOpenSettings(channel.channelId)}
         menuEntries={isOwner ? moves.menuEntries : undefined}
       />
-      {isOwner && <ScopedChannelMoveControls channelName={channel.name} moves={moves} />}
+      {isOwner && <ChannelDragHandle onPointerDown={(event) => dragControls.start(event)} />}
+    </>
+  );
+
+  return isOwner ? (
+    <Reorder.Item
+      as="li"
+      value={channel.channelId}
+      layout="position"
+      dragListener={false}
+      dragControls={dragControls}
+      onDragStart={() => setDragging(true)}
+      onDragEnd={endDrag}
+      onKeyDown={(event) => handleChannelMoveKeyDown(event, moves)}
+      data-scope="channel-row"
+      data-part="root"
+      data-kind="voice"
+      data-space-id={spaceId}
+      data-channel-id={channel.channelId}
+      data-active={active ? "" : undefined}
+      data-connected={connected ? "" : undefined}
+      data-dragging={dragging ? "" : undefined}
+    >
+      {content}
+    </Reorder.Item>
+  ) : (
+    <li
+      data-scope="channel-row"
+      data-part="root"
+      data-kind="voice"
+      data-space-id={spaceId}
+      data-channel-id={channel.channelId}
+      data-active={active ? "" : undefined}
+      data-connected={connected ? "" : undefined}
+    >
+      {content}
     </li>
   );
 }

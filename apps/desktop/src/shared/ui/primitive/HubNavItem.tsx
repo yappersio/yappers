@@ -6,6 +6,14 @@ import { useIndicatorTransition } from "./HubSegmented";
 
 export interface HubNavItemProps {
   to: string;
+  /**
+   * Router history state to carry with the navigation (for example
+   * `productLocationState`). Omitting this on an app route drops the
+   * account id from `location.state`, which the shell reads to guard
+   * every route: without it, the next render treats the navigation as
+   * a different account and bounces to Home.
+   */
+  state?: unknown;
   icon?: ReactNode;
   label: ReactNode;
   meta?: ReactNode;
@@ -22,10 +30,15 @@ export interface HubNavItemProps {
  * live on an inner part so this stays safe to style without touching the
  * router's own element.
  */
-export function HubNavItem({ to, icon, label, meta, end, layoutId, className, onClick }: HubNavItemProps) {
+export function HubNavItem({ to, state, icon, label, meta, end, layoutId, className, onClick }: HubNavItemProps) {
   const indicatorTransition = useIndicatorTransition();
   return (
-    <NavLink to={to} onClick={onClick} className={({ isActive }) => ["hub-nav-item", isActive ? "hub-nav-item-active" : null, className].filter(Boolean).join(" ")}>
+    <NavLink
+      to={to}
+      state={state}
+      onClick={onClick}
+      className={({ isActive }) => ["hub-nav-item", isActive ? "hub-nav-item-active" : null, className].filter(Boolean).join(" ")}
+    >
       {({ isActive }) => (
         <span data-scope="nav-item" data-part="root" data-selected={isActive ? "" : undefined}>
           {icon !== undefined && (

@@ -46,9 +46,18 @@ export interface ShellOptIns {
   /**
    * System navigation shows its labels at every width
    * (`--hub-sysnav-labels: always`, as Relay's numbered tabs do); else from
-   * 1600 px only.
+   * 1600 px only, unless `labelsNever`.
    */
   labelsAlways: boolean;
+  /**
+   * System navigation never shows its labels, at any width
+   * (`--hub-sysnav-labels: icons`, as Sky's, Night's, Lens's and Pixel's
+   * fixed-size icon buttons do): their own box has no room to grow a label
+   * into, so the shell's default responsive switch to labels from 1600 px
+   * would break a route name across lines inside it instead of leaving it
+   * as an icon with a tooltip.
+   */
+  labelsNever: boolean;
   /**
    * The switcher's axis: horizontal, unless the experience stacks it
    * (`--hub-switcher-orientation: vertical`, as Relay's doors do). Arrow
@@ -84,6 +93,7 @@ export interface ShellOptIns {
 
 export const DEFAULT_OPT_INS: ShellOptIns = {
   labelsAlways: false,
+  labelsNever: false,
   switcherOrientation: "horizontal",
   statusDetail: false,
   searchCopy: "default",
@@ -95,8 +105,10 @@ export const DEFAULT_OPT_INS: ShellOptIns = {
 export function readShellOptIns(read: (property: string) => string): ShellOptIns {
   const search = read("--hub-search-copy");
   const trailing = read("--hub-sysnav-trailing").split(/\s+/);
+  const labels = read("--hub-sysnav-labels");
   return {
-    labelsAlways: read("--hub-sysnav-labels") === "always",
+    labelsAlways: labels === "always",
+    labelsNever: labels === "icons",
     switcherOrientation: read("--hub-switcher-orientation") === "vertical" ? "vertical" : "horizontal",
     statusDetail: read("--hub-status-detail") === "full",
     searchCopy: search === "search" || search === "jump" ? search : "default",
@@ -109,6 +121,7 @@ export function readShellOptIns(read: (property: string) => string): ShellOptIns
 export function sameOptIns(a: ShellOptIns, b: ShellOptIns): boolean {
   return (
     a.labelsAlways === b.labelsAlways &&
+    a.labelsNever === b.labelsNever &&
     a.switcherOrientation === b.switcherOrientation &&
     a.statusDetail === b.statusDetail &&
     a.searchCopy === b.searchCopy &&
@@ -126,7 +139,7 @@ export function sameOptIns(a: ShellOptIns, b: ShellOptIns): boolean {
 export interface ShellMetrics extends ShellOptIns {
   width: WidthClass;
   short: boolean;
-  /** System navigation shows icons with label tooltips: below 1600 px, unless `labelsAlways`. */
+  /** System navigation shows icons with label tooltips: below 1600 px, or always under `labelsNever`, unless `labelsAlways`. */
   compactNav: boolean;
   /** Below 900 px: the nav column is a drawer. */
   drawer: boolean;

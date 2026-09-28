@@ -100,3 +100,53 @@ describe("scopedChannelMoveUpNeighbors / scopedChannelMoveDownNeighbors", () => 
     expect(scopedChannelMoveDownNeighbors(order, "missing")).toBeNull();
   });
 });
+
+describe("mixed-kind neighbours (owner repro, 2026-09-28)", () => {
+  // A category bucket holds text and voice channels together, in one order
+  // (`groupScopedChannels` in scopedSpaceViewModel.ts never splits by
+  // kind), and the backend's own bucket match is by category alone, never
+  // by channel type (`ScopedRoomError::ChannelNeighborWrongBucket` in
+  // crates/hub-app/src/scoped_room/authoring.rs checks only
+  // `resolved_channel_bucket`'s category). So a text channel and a voice
+  // channel in the same bucket must be valid neighbours for each other in
+  // both directions; this module must never special-case kind either.
+  const order = ["voice-general", "text-bonkers"];
+
+  it("moving the lower text channel up anchors on the voice channel above it", () => {
+    expect(scopedChannelMoveUpNeighbors(order, "text-bonkers")).toEqual({
+      afterChannelId: null,
+      beforeChannelId: "voice-general",
+    });
+  });
+
+  it("moving the upper voice channel down anchors on the text channel below it", () => {
+    expect(scopedChannelMoveDownNeighbors(order, "voice-general")).toEqual({
+      afterChannelId: "text-bonkers",
+      beforeChannelId: null,
+    });
+  });
+});
+
+describe("scopedChannelMoveNeighbors (drag-and-drop drop targets)", () => {
+  // `useScopedChannelMoves.moveToIndex` (ScopedChannelMoveControls.tsx)
+  // feeds a drag's final visual index straight into this function, exactly
+  // like the owner's repro of dropping a freshly created channel ("no
+  // admitted placement yet", crates/hub-app/src/scoped_room/authoring.rs
+  // `resolved_channel_bucket`) at the very top of its bucket, past a
+  // channel of the other kind.
+  const order = ["voice-general", "text-bonkers", "text-random"];
+
+  it("drops a channel at the top of a mixed-kind bucket", () => {
+    expect(scopedChannelMoveNeighbors(order, "text-random", 0)).toEqual({
+      afterChannelId: null,
+      beforeChannelId: "voice-general",
+    });
+  });
+
+  it("drops a channel back where it already sits (a no-op the caller may skip)", () => {
+    expect(scopedChannelMoveNeighbors(order, "text-bonkers", 1)).toEqual({
+      afterChannelId: "voice-general",
+      beforeChannelId: "text-random",
+    });
+  });
+});

@@ -241,27 +241,54 @@
   display: none;
 }
 
-/* The owner's moves: an overlay at the row's end, shown on hover and focus. */
-[data-scope="channel-row"][data-part="moves"] {
+/* The drag handle (owner decision 2026-09-28): one grip glyph at the row's
+ * end, shown on hover and focus exactly where the old up/down/move-to
+ * toolbar sat. A single icon never crowds the channel name and grows no
+ * tooltip that could cover the row above it -- the two faults that toolbar
+ * had. Pointer-only (`ChannelDragHandle` is `aria-hidden`, never a tab
+ * stop): Alt+ArrowUp/ArrowDown and the row's own context menu are the
+ * keyboard and screen-reader path (`ScopedChannelMoveControls.tsx`). */
+[data-scope="channel-row"][data-part="drag-handle"] {
   position: absolute;
-  inset-block-start: 1px;
+  inset-block-start: 0;
   inset-inline-end: var(--hub-space-1);
   z-index: var(--hub-layer-local-raised);
-  display: flex;
-  align-items: center;
+  display: grid;
+  place-items: center;
   block-size: var(--hub-layout-row-h);
-  padding-inline: var(--hub-space-0-5);
-  border-radius: var(--hub-radius-row);
-  background: var(--hub-surface-overlay-solid);
-  box-shadow: var(--hub-shadow-raised);
+  inline-size: 20px;
+  color: var(--hub-text-tertiary);
+  cursor: grab;
   opacity: 0;
   pointer-events: none;
+  touch-action: none;
   transition: opacity var(--hub-motion-micro) var(--hub-ease-standard);
 }
 
-[data-scope="channel-row"][data-part="root"]:is(:hover, :focus-within) > [data-part="moves"] {
+[data-scope="channel-row"][data-part="root"]:is(:hover, :focus-within) > [data-part="drag-handle"] {
   opacity: 1;
   pointer-events: auto;
+}
+
+/* The lifted row while dragging (owner decision 2026-09-28): raised above
+ * its siblings in the look's own elevation language (each skin's own
+ * surface and shadow tokens), while the other rows animate aside to open
+ * its drop gap -- Motion's own `layout` FLIP on every row, the same
+ * "layout=position on followers" convention design-system 5.2 already
+ * uses for list insertions, which already respects reduced motion through
+ * the app-wide `MotionConfig`. */
+[data-scope="channel-row"][data-part="root"][data-dragging] {
+  z-index: var(--hub-layer-local-raised);
+  border-radius: var(--hub-radius-row);
+  background: var(--hub-surface-overlay-solid);
+  box-shadow: var(--hub-shadow-raised);
+  cursor: grabbing;
+}
+
+[data-scope="channel-row"][data-part="root"][data-dragging] > [data-part="drag-handle"] {
+  opacity: 1;
+  pointer-events: none;
+  cursor: grabbing;
 }
 
 /* ------------------------------------------------------------------ */

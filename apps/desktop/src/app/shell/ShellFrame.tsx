@@ -299,7 +299,7 @@ interface MeasuredMetrics extends ShellMetrics {
   dockContext: boolean;
 }
 
-/** System navigation shows its labels from this width (px), unless the experience always shows them. */
+/** System navigation shows its labels from this width (px), unless the experience always or never shows them. */
 const SYSNAV_LABELS_FROM = 1600;
 
 function metricsFor(
@@ -313,7 +313,7 @@ function metricsFor(
     ...optIns,
     width: size,
     short: isShort(height),
-    compactNav: !optIns.labelsAlways && width < SYSNAV_LABELS_FROM,
+    compactNav: optIns.labelsNever || (!optIns.labelsAlways && width < SYSNAV_LABELS_FROM),
     drawer: size === "compact",
     dockContext,
   };
@@ -572,6 +572,7 @@ export function ShellFrame({ accountId, profile, backend, spaces, listStatus }: 
       compactNav: measured.compactNav,
       drawer: measured.drawer,
       labelsAlways: measured.labelsAlways,
+      labelsNever: measured.labelsNever,
       switcherOrientation: measured.switcherOrientation,
       statusDetail: measured.statusDetail,
       searchCopy: measured.searchCopy,
@@ -583,6 +584,7 @@ export function ShellFrame({ accountId, profile, backend, spaces, listStatus }: 
       measured.contextToggle,
       measured.drawer,
       measured.labelsAlways,
+      measured.labelsNever,
       measured.searchCopy,
       measured.short,
       measured.statusDetail,

@@ -10,7 +10,10 @@
 // carries `aria-current="page"` and the look's indicator slides to it (M4).
 // Icons with label tooltips are the default; the labels show from 1600 px,
 // or at every width where the experience opts in with
-// `--hub-sysnav-labels: always` on the shell root (Relay's numbered tabs).
+// `--hub-sysnav-labels: always` on the shell root (Relay's numbered tabs) --
+// or never, with `--hub-sysnav-labels: icons` (Sky's, Night's, Lens's and
+// Pixel's own fixed-size icon buttons, which have no room to grow a label
+// into).
 // A count hangs on the icon's corner and never takes room in the row. An
 // experience that shows a destination at the title strip's end
 // (`--hub-sysnav-trailing`, Night's Devices) gets it rendered there, in a

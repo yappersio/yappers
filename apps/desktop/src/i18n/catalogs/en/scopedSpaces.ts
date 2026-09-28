@@ -452,7 +452,6 @@ export const scopedSpacesMessages = {
   backdropIstanbul: "Istanbul",
   optional: "Optional",
   channelActions: (channelName: string) => `Actions for #${channelName}`,
-  moveChannelToolbar: (channelName: string) => `Move #${channelName}`,
   moveFailed: (channelName: string) => `Couldn't move #${channelName}`,
   channelKicker: (ordinal: string) => `CH ${ordinal}`,
   privateLabel: "Private",

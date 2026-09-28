@@ -89,7 +89,8 @@
   text-align: center;
 }
 
-/* People's nav: a narrow column, so the code sits alone and its QR opens in a dialog. */
+/* People's nav (a narrow column) and Home's hero (design-system 10.10, THEME1): sized to its
+ * own content either way, so the code sits alone and its QR opens in a dialog. */
 [data-scope="friend-code"][data-part="root"] {
   display: grid;
   gap: var(--hub-space-2);

@@ -159,6 +159,10 @@
   /* Devices is the route bar's right-hand button: rendered after the status (DOM order = focus order). */
   --hub-sysnav-trailing: devices;
   --hub-search-copy: search;
+  /* 32 px icon buttons only, at every width: without this, the shell's default responsive
+   * switch to labels from 1600 px breaks a route name across lines inside that fixed
+   * circle instead. */
+  --hub-sysnav-labels: icons;
 }
 
 .hub-exp-night [data-scope="night-line"][data-part="region"] {
