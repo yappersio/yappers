@@ -45,7 +45,7 @@ impl MacOsDekStore for SystemMacOsDekStore {
             let keychain = security_framework::os::macos::keychain::SecKeychain::default()
                 .map_err(|_| VaultError::ProtectorUnavailable)?;
             keychain
-                .add_generic_password(SERVICE, &account, &dek)
+                .add_generic_password(SERVICE, &account, dek.as_slice())
                 .map_err(|error| map_add_generic_password_error(error.code()))
         })
         .await

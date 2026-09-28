@@ -1,13 +1,11 @@
 name: CI
 
+# Paused (owner, 2026-09-28): every job fails today (the docs check, clippy, the
+# Windows build script and the macOS vault compile), and the private repository's
+# Actions minutes are limited. Manual runs only; restore the push, pull_request
+# and schedule triggers once the jobs pass again.
 on:
-  push:
-    branches:
-      - master
-  pull_request: {}
   workflow_dispatch: {}
-  schedule:
-    - cron: "0 5 * * 1"
 
 permissions:
   contents: read

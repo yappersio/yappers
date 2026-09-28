@@ -3,7 +3,8 @@
     "targets": ["app", "dmg"],
     "icon": ["icons/icon.png"],
     "macOS": {
-      "entitlements": "Entitlements.plist"
+      "entitlements": "Entitlements.plist",
+      "signingIdentity": "-"
     }
   }
 }

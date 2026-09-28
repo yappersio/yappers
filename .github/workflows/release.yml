@@ -1,0 +1,152 @@
+name: Release
+
+# Builds the desktop installers for Windows (x64), macOS (Apple silicon) and
+# Linux (x64). A pushed `v*` tag also attaches them to a draft prerelease; a
+# manual run keeps them as workflow artifacts only. Ordinary pushes run nothing.
+# The builds are unsigned until M16, so Windows SmartScreen and macOS Gatekeeper
+# ask the user to confirm the first launch.
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch: {}
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  CARGO_INCREMENTAL: "0"
+  CARGO_TERM_COLOR: always
+
+jobs:
+  build:
+    name: Build (${{ matrix.name }})
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: Windows
+            runner: windows-latest
+            bundles: nsis
+          - name: macOS
+            runner: macos-latest
+            bundles: app,dmg
+          - name: Linux
+            runner: ubuntu-22.04
+            bundles: deb,rpm,appimage
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
+        with:
+          persist-credentials: false
+
+      - name: Install Tauri Linux prerequisites
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install --yes \
+            libwebkit2gtk-4.1-dev \
+            build-essential \
+            curl \
+            wget \
+            file \
+            libxdo-dev \
+            libssl-dev \
+            libayatana-appindicator3-dev \
+            librsvg2-dev \
+            libasound2-dev \
+            pkg-config \
+            patchelf
+
+      - name: Install Rust 1.91.0
+        run: |
+          rustup toolchain install 1.91.0 --profile minimal
+          rustup default 1.91.0
+
+      - name: Set up Node.js 24
+        uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: apps/desktop/package-lock.json
+
+      - name: Check the tag matches the app version
+        if: github.ref_type == 'tag'
+        run: |
+          version=$(node -p "require('./apps/desktop/src-tauri/tauri.conf.json').version")
+          if [ "v$version" != "$GITHUB_REF_NAME" ]; then
+            echo "::error::tag $GITHUB_REF_NAME does not match the app version $version"
+            exit 1
+          fi
+
+      - name: Install desktop dependencies
+        working-directory: apps/desktop
+        run: npm ci
+
+      - name: Build the installers
+        working-directory: apps/desktop
+        run: npm run build -- --bundles ${{ matrix.bundles }} -- --locked
+
+      - name: Upload the installers
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: hub-${{ matrix.name }}
+          path: |
+            target/release/bundle/nsis/*.exe
+            target/release/bundle/dmg/*.dmg
+            target/release/bundle/deb/*.deb
+            target/release/bundle/rpm/*.rpm
+            target/release/bundle/appimage/*.AppImage
+          if-no-files-found: error
+          retention-days: 14
+
+  release:
+    name: Draft prerelease
+    needs: build
+    if: github.ref_type == 'tag'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      actions: read
+      contents: write
+    steps:
+      - name: Collect the installers
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh run download "$GITHUB_RUN_ID" --repo "$GITHUB_REPOSITORY" --dir installers
+
+      - name: Create the draft prerelease
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          mapfile -t files < <(find installers -type f | sort)
+          if [ "${#files[@]}" -eq 0 ]; then
+            echo "::error::no installers were collected"
+            exit 1
+          fi
+          cat > notes.md <<'EOF'
+          Unsigned test build of Hub.
+
+          - Windows (x64): the `-setup.exe` installer. SmartScreen warns on the first run:
+            choose More info, then Run anyway.
+          - macOS (Apple silicon): the `.dmg`. The app is ad-hoc signed; after the first
+            attempt, allow it under System Settings, Privacy & Security, Open Anyway.
+          - Linux (x64): `.deb` for Debian and Ubuntu, `.rpm` for Fedora, and the
+            `.AppImage` for any distribution (it needs FUSE 2).
+          EOF
+          gh release create "$GITHUB_REF_NAME" "${files[@]}" \
+            --repo "$GITHUB_REPOSITORY" \
+            --verify-tag \
+            --draft \
+            --prerelease \
+            --title "Hub $GITHUB_REF_NAME" \
+            --notes-file notes.md
