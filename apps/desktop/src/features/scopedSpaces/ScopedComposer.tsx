@@ -13,6 +13,7 @@ import {
   type ComposerSendState,
 } from "../../shared/ui/composite/HubComposer";
 import { HubKbd } from "../../shared/ui/primitive/HubKbd";
+import { installDroppedInputTrace, TRACE_LATENCY, traceLatency } from "../../shared/trace/latencyTrace";
 
 import { ChatSecurityNote, type ChatSecurityWording } from "./ChatSecurityNote";
 import { ScopedAttachmentSelectionChips } from "./ScopedAttachmentSelectionChips";
@@ -22,7 +23,8 @@ import {
   removeScopedAttachmentFile,
   sendScopedAttachmentsAction,
 } from "./scopedAttachmentActions";
-import { editScopedMessageAction, sendScopedMessageAction } from "./scopedSpaceActions";
+import { scopedSendQueue } from "./scopedSendQueue";
+import { editScopedMessageAction } from "./scopedSpaceActions";
 import { scopedSpaceQueryStore } from "./scopedSpaceQueryStore";
 
 /** The channel message limit in characters (design-system 10.2); the counter shows from 3,600. */
@@ -88,12 +90,17 @@ export interface ScopedComposerProps {
  * read-only channel the composer is replaced by its strip ("You can read
  * this channel but not post in it").
  *
- * Nothing is drawn into the timeline before the backend confirms it: the
- * send and edit actions refetch the page that holds the result. One
- * composer serves one channel (the view remounts it per channel); its
- * draft is kept per Space and channel for the session, so a channel switch
- * or a Space round trip finds it again. A result that lands while its
- * Space is hidden still settles the composer's state.
+ * Nothing the reader types is ever lost (MC3 finding F2): a text message
+ * goes to the channel's send queue (`scopedSendQueue.ts`) and the composer
+ * clears at once, never read-only and never waiting, so the next message
+ * can follow straight away; the queue sends them in order and the timeline
+ * shows each as a pending row until the backend confirms it. An edit and an
+ * attachment send still run one at a time, and clear the composer only if
+ * it still holds what was submitted. One composer serves one channel (the
+ * view remounts it per channel); its draft is kept per Space and channel
+ * for the session, so a channel switch or a Space round trip finds it
+ * again. A result that lands while its Space is hidden still settles the
+ * composer's state.
  */
 export function ScopedComposer({
   spaceId,
@@ -127,6 +134,10 @@ export function ScopedComposer({
   useEffect(() => {
     keepDraft(spaceId, channelId, editingId === null ? value : stash.current);
   }, [channelId, editingId, spaceId, value]);
+
+  useEffect(() => {
+    if (TRACE_LATENCY) installDroppedInputTrace();
+  }, []);
 
   // Entering an edit stashes the draft and loads the message's text;
   // leaving it brings the draft back. A refetch of the same message is no
@@ -183,8 +194,12 @@ export function ScopedComposer({
   }
 
   async function submit() {
-    const trimmed = value.trim();
-    if (busy || readOnly) return;
+    const submitted = value;
+    const trimmed = submitted.trim();
+    if (busy || readOnly) {
+      if (TRACE_LATENCY) traceLatency("composer.submit", { length: trimmed.length, outcome: "ignored-busy" });
+      return;
+    }
     if (editing !== null) {
       if (trimmed.length === 0 || editing.content.kind !== "available") return;
       setSendState("sending");
@@ -196,43 +211,51 @@ export function ScopedComposer({
         editing.createOperationId,
         trimmed,
       );
-        if (!result.ok) {
+      if (!result.ok) {
         setSendState("failed");
         setFeedback({ tone: "danger", text: text.errorMessage(result.errorCode) });
         return;
       }
       setSendState("confirmed");
-      onEditEnd();
+      // Text typed while the edit was saving stays in the edit strip, to save again.
+      if (latestValue.current === submitted) onEditEnd();
       return;
     }
-    if (trimmed.length === 0 && selection === null) return;
-    setSendState("sending");
+    if (trimmed.length === 0 && selection === null) {
+      if (TRACE_LATENCY) traceLatency("composer.submit", { length: 0, outcome: "empty" });
+      return;
+    }
     setFeedback(null);
     if (selection === null) {
-      const result = await sendScopedMessageAction(scopedSpaceQueryStore, spaceId, channelId, trimmed);
-        if (!result.ok) {
-        setSendState("failed");
-        setFeedback({ tone: "danger", text: text.sendFailed(text.errorMessage(result.errorCode)) });
-        return;
-      }
-    } else {
-      const result = await sendScopedAttachmentsAction(
-        scopedSpaceQueryStore,
-        spaceId,
-        channelId,
-        trimmed.length > 0 ? trimmed : null,
-        selection,
-      );
-        if (!result.ok) {
-        setSendState("failed");
-        setFeedback({ tone: "danger", text: text.sendFailed(text.errorMessage(result.errorCode)) });
-        if (result.selectionGone) setSelection(null);
-        return;
-      }
-      setSelection(null);
+      // Queued and cleared at once: the next message can follow while this one sends.
+      scopedSendQueue.enqueue({ spaceId, channelId }, trimmed);
+      setValue("");
+      if (TRACE_LATENCY) traceLatency("composer.submit", { length: trimmed.length, outcome: "queued" });
+      return;
     }
+    setSendState("sending");
+    const result = await sendScopedAttachmentsAction(
+      scopedSpaceQueryStore,
+      spaceId,
+      channelId,
+      trimmed.length > 0 ? trimmed : null,
+      selection,
+    );
+    if (!result.ok) {
+      setSendState("failed");
+      setFeedback({ tone: "danger", text: text.sendFailed(text.errorMessage(result.errorCode)) });
+      if (result.selectionGone) setSelection(null);
+      return;
+    }
+    setSelection(null);
     setSendState("confirmed");
-    setValue("");
+    // Only what was sent is cleared: text typed during the upload stays.
+    setValue((current) => {
+      if (TRACE_LATENCY) {
+        traceLatency("composer.clear", { clearedLength: current.length, submittedLength: submitted.length });
+      }
+      return current === submitted ? "" : current;
+    });
   }
 
   const context: ComposerContext | null =

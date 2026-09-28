@@ -16,6 +16,7 @@
 import { useEffect, useRef } from "react";
 
 import { listenForInvalidations, type AppInvalidatedEvent } from "../../bridge/stateEvents";
+import { TRACE_LATENCY, traceLatency } from "../../shared/trace/latencyTrace";
 
 import { applyScopedInvalidation } from "./scopedSpaceInvalidation";
 import { scopedSpaceQueryStore, type ScopedSpaceQueryStore } from "./scopedSpaceQueryStore";
@@ -61,6 +62,9 @@ export function createScopedInvalidationOwner(
         // (a `null` event account id is a process-wide event, e.g. shutdown,
         // and is always routed through).
         if (event.accountId !== null && event.accountId !== accountId) return;
+        if (TRACE_LATENCY) {
+          traceLatency("ev.recv", { revision: event.revision, full: event.full, scopes: event.scopes });
+        }
         applyScopedInvalidation(dependencies.store, event.scopes, event.full);
       })
       .then((stopListening) => {

@@ -1,6 +1,6 @@
 // Mutation orchestration for the scoped Space shell (ADR 0055 plan slice
-// S7b2b): create Space, create channel, send/edit/delete a channel message,
-// and mark-as-read. Each function calls exactly one typed bridge command
+// S7b2b): create Space, create channel, edit/delete a channel message, and
+// mark-as-read (a text send goes through `scopedSendQueue.ts`). Each function calls exactly one typed bridge command
 // and then re-runs the matching already-tested store fetch/load so the
 // store's own generation guard is the only thing that ever writes a
 // message/channel/space list into the store -- these actions never write a
@@ -19,7 +19,6 @@ import {
 import {
   scopedDeleteMessage,
   scopedEditMessage,
-  scopedSendMessage,
 } from "../../bridge/scopedMessagesBridge";
 import { commandErrorCode } from "../../bridge/scopedValidation";
 
@@ -57,21 +56,6 @@ export async function createScopedChannelAction(
     const response = await scopedCreateChannel(spaceId, name, access, channelType);
     await fetchScopedSpaceChannels(store, spaceId);
     return { ok: true, channelId: response.channelId };
-  } catch (error) {
-    return { ok: false, errorCode: commandErrorCode(error) };
-  }
-}
-
-export async function sendScopedMessageAction(
-  store: ScopedSpaceQueryStore,
-  spaceId: string,
-  channelId: string,
-  text: string,
-): Promise<ScopedActionResult> {
-  try {
-    await scopedSendMessage(spaceId, channelId, text);
-    await loadScopedChannelMessages(store, spaceId, channelId);
-    return { ok: true };
   } catch (error) {
     return { ok: false, errorCode: commandErrorCode(error) };
   }

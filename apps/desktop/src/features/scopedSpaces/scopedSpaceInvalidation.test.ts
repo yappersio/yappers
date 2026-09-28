@@ -249,6 +249,44 @@ describe("applyScopedInvalidation: per-scope refetch, cached entries only", () =
     expect(fetchScopedVoiceParticipants).toHaveBeenCalledWith(store, SPACE_ID, CHANNEL_ID);
   });
 
+  // MC3 finding F1-d: a message publishes its channel's scope only.
+  it("spaceChannel refreshes the unread counts, and a message touches no members, roles or moderation", () => {
+    const store = createScopedSpaceQueryStore();
+    for (const [key, entry] of [
+      [scopedChannelMessagesKey(SPACE_ID, CHANNEL_ID), readyMessages],
+      [scopedChannelsKey(SPACE_ID), readyChannels],
+      [scopedMembersKey(SPACE_ID), readyMembers],
+      [scopedRolesKey(SPACE_ID), readyRoles],
+      [scopedModerationKey(SPACE_ID), readyModeration],
+      [scopedJoinRequestsKey(SPACE_ID), readyJoinRequests],
+    ] as const) {
+      store.getState().replace(key, entry);
+    }
+    applyScopedInvalidation(store, [{ kind: "spaceChannel", spaceId: SPACE_ID, channelId: CHANNEL_ID }]);
+    expect(loadScopedChannelMessages).toHaveBeenCalledWith(store, SPACE_ID, CHANNEL_ID);
+    expect(fetchScopedSpaceChannels).toHaveBeenCalledWith(store, SPACE_ID);
+    expect(fetchScopedSpaceMembers).not.toHaveBeenCalled();
+    expect(fetchScopedSpaceRoles).not.toHaveBeenCalled();
+    expect(fetchScopedSpaceModeration).not.toHaveBeenCalled();
+    expect(fetchScopedJoinRequests).not.toHaveBeenCalled();
+  });
+
+  it("handles channel scopes first, and asks for each entry once per event", () => {
+    const store = createScopedSpaceQueryStore();
+    store.getState().replace(scopedChannelMessagesKey(SPACE_ID, CHANNEL_ID), readyMessages);
+    store.getState().replace(scopedChannelsKey(SPACE_ID), readyChannels);
+    store.getState().replace(scopedMembersKey(SPACE_ID), readyMembers);
+    const order: string[] = [];
+    vi.mocked(loadScopedChannelMessages).mockImplementation(async () => void order.push("messages"));
+    vi.mocked(fetchScopedSpaceChannels).mockImplementation(async () => void order.push("channels"));
+    vi.mocked(fetchScopedSpaceMembers).mockImplementation(async () => void order.push("members"));
+    applyScopedInvalidation(store, [
+      { kind: "space", spaceId: SPACE_ID },
+      { kind: "spaceChannel", spaceId: SPACE_ID, channelId: CHANNEL_ID },
+    ]);
+    expect(order).toEqual(["messages", "channels", "members"]);
+  });
+
   it("ignores scope kinds this store caches no data for", () => {
     const store = createScopedSpaceQueryStore();
     store.getState().replace(SCOPED_SPACE_LIST_KEY, readyList);

@@ -1,0 +1,5 @@
+/*
+ * MC3 import manifest (design-system 2.5): the send queue's pending rows. The package has no
+ * pre-existing stylesheets.
+ */
+@import url("../features/send-queue.css") layer(hub.features);

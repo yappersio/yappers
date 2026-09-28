@@ -33,6 +33,14 @@ export class ConversationQueryAdapter {
     { accountId: string; peerAccountId: string }
   >();
   private readonly staleRevision = new Map<string, number>();
+  /** The newest-page load running per conversation. */
+  private readonly running = new Map<string, Promise<boolean>>();
+  /**
+   * One trailing load per conversation for the requests that came while a
+   * load ran (MC3 finding F1-a: coalesce, never skip), so a confirmed send
+   * shows without waiting for an unrelated event.
+   */
+  private readonly trailing = new Map<string, Promise<boolean>>();
 
   constructor(
     private readonly store: ConversationStore = conversationStore,
@@ -68,6 +76,21 @@ export class ConversationQueryAdapter {
       .getState()
       .beginNewest(key, strategy, invalidationRevision);
     if (generation === null) return false;
+    const load = this.fetchNewest(key, peerAccountId, generation, strategy, invalidationRevision);
+    this.running.set(key, load);
+    void load.then(() => {
+      if (this.running.get(key) === load) this.running.delete(key);
+    });
+    return load;
+  }
+
+  private async fetchNewest(
+    key: string,
+    peerAccountId: string,
+    generation: number,
+    strategy: "refresh" | "replace",
+    invalidationRevision: number | undefined,
+  ): Promise<boolean> {
     try {
       const page = await this.bridge.getPage(peerAccountId, null);
       const applied = this.store
@@ -86,6 +109,27 @@ export class ConversationQueryAdapter {
         .getState()
         .failNewest(key, generation, commandErrorCode(error));
     }
+  }
+
+  /**
+   * Reads the newest page after the conversation changed (a confirmed send):
+   * coalesced like the channels' loader (MC3 finding F1-a), never skipped.
+   * While a load runs, every such request shares one trailing load after
+   * it, so what changed is shown without waiting for an unrelated event.
+   */
+  refreshNewest(accountId: string, peerAccountId: string): Promise<boolean> {
+    const key = conversationKey(accountId, peerAccountId);
+    const flight = this.running.get(key);
+    if (flight === undefined) return this.loadNewest(accountId, peerAccountId);
+    let trailing = this.trailing.get(key);
+    if (trailing === undefined) {
+      trailing = flight.then(() => {
+        this.trailing.delete(key);
+        return this.refreshNewest(accountId, peerAccountId);
+      });
+      this.trailing.set(key, trailing);
+    }
+    return trailing;
   }
 
   open(accountId: string, peerAccountId: string): Promise<boolean> {

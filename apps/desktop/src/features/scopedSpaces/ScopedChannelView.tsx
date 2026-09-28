@@ -24,13 +24,23 @@ import type { OlderStatus } from "../../shared/ui/composite/HubTimeline";
 import { HubButton } from "../../shared/ui/primitive/HubButton";
 import { HubEmptyState } from "../../shared/ui/primitive/HubEmptyState";
 import { HubSkeleton, HubSkeletonGroup } from "../../shared/ui/primitive/HubSkeleton";
+import { id8, TRACE_LATENCY, traceLatency } from "../../shared/trace/latencyTrace";
 import type { PlaceRef } from "../../state/appearance/spaceArtStore";
+import { visiblePendingRows } from "../../state/sendQueue";
 
 import type { ChatSecurityWording } from "./ChatSecurityNote";
 import { ScopedChannelTimeline } from "./ScopedChannelTimeline";
 import { ScopedComposer } from "./ScopedComposer";
 import { ScopedErrorCode } from "./ScopedSpacesEmpty";
 import { loadOlderScopedChannelMessages, loadScopedChannelMessages } from "./scopedChannelMessagesQuery";
+import {
+  pendingScopedMessage,
+  scopedSendKey,
+  scopedSendQueue,
+  useScopedPendingRows,
+  useScopedSendAliases,
+  useScopedSendStatus,
+} from "./scopedSendQueue";
 import { markScopedChannelReadIfNewest } from "./scopedSpaceActions";
 import { scopedChannelMessagesKey } from "./scopedSpaceQueryRuntime";
 import { scopedSpaceQueryStore, type ScopedQueryEntry } from "./scopedSpaceQueryStore";
@@ -97,6 +107,11 @@ export interface ScopedChannelViewProps {
  * message composites inside any chat surface, so a direct conversation
  * looks exactly like the same look's channel.
  *
+ * The messages the reader sent that the backend has not confirmed yet show
+ * at the newest end as pending rows (`scopedSendQueue.ts`), until the page
+ * holds them; a confirmed message keeps its pending row's key, so the row
+ * stays where it is.
+ *
  * The floating composers of some concepts sit over the history: the view
  * publishes the composer's height (`--space-composer-block`), so the
  * skins inset the history by it and a growing composer (the edit strip,
@@ -127,11 +142,37 @@ export const ScopedChannelView = memo(function ScopedChannelView({
   const channelId = channel.channelId;
   const data = entry?.kind === "messages" ? entry : null;
   const pages = useMemo(() => data?.messages ?? [], [data]);
-  const phase = scopedListPhase(entry, pages.length);
+
+  // The sends the backend has not confirmed yet, until the page holds them.
+  const pendingRows = useScopedPendingRows(spaceId, channelId);
+  const sendStatus = useScopedSendStatus();
+  const sendAliases = useScopedSendAliases();
+  const pageIds = useMemo(() => new Set(pages.map((message) => message.messageId)), [pages]);
+  const shownRows = visiblePendingRows(pendingRows, sendStatus, pageIds);
+  // Only a row coming or going changes the timeline's messages (never a status change alone).
+  const shownKey = shownRows.map((row) => row.localId).join(" ");
+  const pending = useMemo(
+    () => shownRows.map((row) => pendingScopedMessage(row, accountId)),
+    // `shownRows` follows `shownKey`.
+    [accountId, shownKey],
+  );
+  useEffect(() => {
+    scopedSendQueue.settle(scopedSendKey(spaceId, channelId), pageIds);
+  }, [channelId, pageIds, spaceId]);
+
+  const listPhase = scopedListPhase(entry, pages.length);
+  // A first message sent into an empty channel shows at once.
+  const phase = listPhase === "empty" && pending.length > 0 ? "ready" : listPhase;
   const [olderStatus, setOlderStatus] = useState<OlderStatus>("idle");
   const [editingId, setEditingId] = useState<string | null>(null);
   const lastMarked = useRef<string | null>(null);
   const newestOperationId = pages[0]?.createOperationId ?? null;
+  useLayoutEffect(() => {
+    if (!TRACE_LATENCY || newestOperationId === null) return;
+    const newest = id8(newestOperationId);
+    traceLatency("row.commit", { newest, visibility: document.visibilityState });
+    requestAnimationFrame(() => traceLatency("row.paint", { newest }));
+  }, [newestOperationId]);
   const readOnly = channel.mode === "read_only";
   useStageComposer(phase !== "error");
 
@@ -302,6 +343,8 @@ export const ScopedChannelView = memo(function ScopedChannelView({
             canDeleteOthers={canDeleteOthers}
             canReact={canReact}
             messages={pages}
+            pending={pending}
+            rowKeys={sendAliases}
             hasOlder={data?.nextCursor !== null && data?.nextCursor !== undefined}
             olderStatus={entry?.status === "loadingMore" ? "loading" : olderStatus}
             onLoadOlder={loadOlder}

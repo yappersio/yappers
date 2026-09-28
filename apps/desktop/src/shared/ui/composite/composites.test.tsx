@@ -376,11 +376,12 @@ describe.each(LOCALES)("HubComposer (%s)", (locale) => {
     expect(send?.attrs["data-phase"]).toBe("ready");
   });
 
-  it("goes busy while sending: the input is read-only, never disabled", () => {
+  it("goes busy while sending, and the input stays writable (nothing typed meanwhile is lost)", () => {
     const html = render(<HubComposer {...props({ value: "hi", sendState: "sending" })} />);
     expect(part(html, "composer", "root").attrs["aria-busy"]).toBe("true");
     const input = byRole(html, "textbox", copy.inputLabel);
-    expect(input?.attrs.readOnly).toBeDefined();
+    expect(input?.attrs.readOnly).toBeUndefined();
+    expect(input?.attrs["aria-readonly"]).toBeUndefined();
     expect(input?.attrs.disabled).toBeUndefined();
     expect(byRole(html, "button", copy.sending)?.attrs["data-phase"]).toBe("sending");
   });

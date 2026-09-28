@@ -1,48 +1,51 @@
 import { ArrowUp } from "lucide-react";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 
-import {
-  commandErrorCode,
-  sendPacket,
-  type PacketDeliveryResponse,
-} from "../../bridge/backend";
 import { useI18n } from "../../i18n/I18nProvider";
 import { ChatSecurityNote, type ChatSecurityWording } from "../scopedSpaces/ChatSecurityNote";
 import { useAppearance } from "../../shared/theme/useAppearance";
-import {
-  HubComposer,
-  type ComposerFeedback,
-  type ComposerSendState,
-} from "../../shared/ui/composite/HubComposer";
-import {
-  encodeMessageDraft,
-  MESSAGE_TEXT_CONTENT_TYPE,
-  MESSAGE_TEXT_MAX_BYTES,
-} from "./messagesModel";
-import { ownsMessageSendResponse } from "./messageComposerSession";
+import { HubComposer, type ComposerFeedback } from "../../shared/ui/composite/HubComposer";
+import { TRACE_LATENCY, traceLatency } from "../../shared/trace/latencyTrace";
+import { directSendKey, directSendQueue } from "./directSendQueue";
+import { encodeMessageDraft, MESSAGE_TEXT_MAX_BYTES } from "./messagesModel";
+
+/** Drafts per conversation for this session, oldest first (bounded). */
+const DRAFTS = 100;
+const drafts = new Map<string, string>();
+
+function keepDraft(key: string, value: string): void {
+  drafts.delete(key);
+  if (value.length === 0) return;
+  drafts.set(key, value);
+  if (drafts.size <= DRAFTS) return;
+  const oldest = drafts.keys().next().value;
+  if (oldest !== undefined) drafts.delete(oldest);
+}
 
 /**
  * The direct-message composer over P1E's `HubComposer` (design-system
  * 6.50, 10.9): the UTF-8 byte counter "n / 16,384" in the reserved footer,
- * the too-large and send-failed notes in the feedback strip, the send morph
- * of 8.2 B. A send carries its conversation and generation: a late answer
- * for another conversation never clears this draft. It sits in the Space
- * composer's wrapper (`space-composer`), so each look places and dresses it
- * exactly as its channel's; a direct message has no attachments. The
- * encryption statement sits where each look writes it (the typing line, the
- * footer hint, or beside Send): the content is end-to-end encrypted to the
- * other person's devices.
+ * the too-large note in the feedback strip. Nothing the reader types is
+ * ever lost (MC3 finding F2): a message goes to the conversation's send
+ * queue (`directSendQueue.ts`) and the composer clears at once, never
+ * read-only and never waiting; the queue sends in order, and the timeline
+ * shows each message as a pending row (with Retry and Discard when it
+ * failed) until the conversation holds it. The draft is kept per
+ * conversation for the session. It sits in the Space composer's wrapper
+ * (`space-composer`), so each look places and dresses it exactly as its
+ * channel's; a direct message has no attachments. The encryption statement
+ * sits where each look writes it (the typing line, the footer hint, or
+ * beside Send): the content is end-to-end encrypted to the other person's
+ * devices.
  */
 export function MessageComposer({
   accountId,
   peerAccountId,
   peerName,
-  onSent,
 }: {
   accountId: string;
   peerAccountId: string;
   peerName: string;
-  onSent(response: PacketDeliveryResponse): void;
 }) {
   const { localeTag, messages } = useI18n();
   const text = messages.messages;
@@ -58,70 +61,27 @@ export function MessageComposer({
     }),
     [text],
   );
-  const [draft, setDraft] = useState("");
-  const [sendState, setSendState] = useState<ComposerSendState>("idle");
-  const [errorCode, setErrorCode] = useState<string | null>(null);
-  const generation = useRef(0);
+  const key = directSendKey(accountId, peerAccountId);
+  const [draft, setDraft] = useState(() => drafts.get(key) ?? "");
+  const [draftKey, setDraftKey] = useState(key);
+  // Another conversation brings its own draft back.
+  if (draftKey !== key) {
+    setDraftKey(key);
+    setDraft(drafts.get(key) ?? "");
+  }
+  useEffect(() => keepDraft(draftKey, draft), [draft, draftKey]);
   const encoded = encodeMessageDraft(draft);
   const tooLarge = encoded.kind === "invalid" && encoded.reason === "too_large";
 
-  useEffect(() => {
-    generation.current += 1;
+  function submit() {
+    if (encodeMessageDraft(draft).kind === "invalid") return;
+    // Queued and cleared at once: the next message can follow while this one sends.
+    directSendQueue.enqueue({ accountId, peerAccountId }, draft);
     setDraft("");
-    setSendState("idle");
-    setErrorCode(null);
-    return () => {
-      generation.current += 1;
-    };
-  }, [accountId, peerAccountId]);
-
-  async function submit() {
-    const payload = encodeMessageDraft(draft);
-    if (sendState === "sending" || payload.kind === "invalid") return;
-    generation.current += 1;
-    const requestGeneration = generation.current;
-    const targetAccount = accountId;
-    const targetPeer = peerAccountId;
-    const owns = () =>
-      generation.current === requestGeneration &&
-      targetAccount === accountId &&
-      targetPeer === peerAccountId;
-    setSendState("sending");
-    setErrorCode(null);
-    try {
-      const response = await sendPacket(
-        targetPeer,
-        MESSAGE_TEXT_CONTENT_TYPE,
-        payload.payload,
-      );
-      if (
-        !ownsMessageSendResponse(
-          {
-            accountId: targetAccount,
-            peerAccountId: targetPeer,
-            generation: requestGeneration,
-          },
-          { accountId, peerAccountId, generation: generation.current },
-          response,
-        )
-      ) {
-        return;
-      }
-      setDraft("");
-      setSendState("confirmed");
-      onSent(response);
-    } catch (error) {
-      if (!owns()) return;
-      setErrorCode(commandErrorCode(error));
-      setSendState("failed");
-    }
+    if (TRACE_LATENCY) traceLatency("composer.submit", { length: draft.length, outcome: "queued", direct: true });
   }
 
-  const feedback: ComposerFeedback | null = tooLarge
-    ? { tone: "danger", text: text.draftTooLarge }
-    : errorCode !== null
-      ? { tone: "danger", text: text.sendFailed(errorCode) }
-      : null;
+  const feedback: ComposerFeedback | null = tooLarge ? { tone: "danger", text: text.draftTooLarge } : null;
 
   return (
     <div data-scope="space-composer" data-part="root">
@@ -131,15 +91,9 @@ export function MessageComposer({
       </div>
       <HubComposer
         value={draft}
-        onValueChange={(next) => {
-          setDraft(next);
-          setErrorCode(null);
-          if (sendState === "failed" || sendState === "confirmed") {
-            setSendState("idle");
-          }
-        }}
-        onSubmit={() => void submit()}
-        sendState={sendState}
+        onValueChange={setDraft}
+        onSubmit={submit}
+        sendState="idle"
         readOnly={false}
         feedback={feedback}
         maxLength={MESSAGE_TEXT_MAX_BYTES}

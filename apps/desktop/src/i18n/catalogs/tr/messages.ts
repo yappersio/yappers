@@ -268,6 +268,7 @@ export const messagesMessages: MessageCatalog["messages"] = {
   sending: "Gönderiliyor…",
   sent: "Gönderildi",
   retrySend: "Yeniden göndermeyi dene",
+  discardMessage: "Vazgeç",
   sendFailed: (code: string) => {
     const platformVaultError = platformVaultErrorMessage(code);
     if (platformVaultError !== null) return platformVaultError;

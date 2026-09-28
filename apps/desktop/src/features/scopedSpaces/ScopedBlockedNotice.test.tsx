@@ -113,6 +113,8 @@ describe("the channel timeline's blocked runs", () => {
           message("m2", BLOCKED, BASE + MINUTE, true),
           message("m1", PEER, BASE),
         ]}
+        pending={[]}
+        rowKeys={new Map()}
         hasOlder={false}
         olderStatus="idle"
         onLoadOlder={() => {}}

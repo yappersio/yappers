@@ -6,7 +6,11 @@ import type { ScopedMessage } from "../../bridge/scopedMessageDto";
 import { I18nProvider } from "../../i18n/I18nProvider";
 import { byRole, hasPart } from "../../test/markup";
 
-import { ScopedMessageRow, type ScopedMessageRowProps } from "./ScopedMessageRow";
+import { enCatalog } from "../../i18n/catalogs/en";
+import type { SendStatus } from "../../state/sendQueue";
+
+import { pendingMessageRow, ScopedMessageRow, type ScopedMessageRowProps } from "./ScopedMessageRow";
+import { pendingScopedMessage } from "./scopedSendQueue";
 
 const SPACE_ID = "a".repeat(64);
 const CHANNEL_ID = "b".repeat(64);
@@ -253,5 +257,62 @@ describe("ScopedMessageRow reactions and pins (S42d)", () => {
     );
     expect(byRole(html, "button", `${FIRE} 2 tepki, seninki dahil`)).not.toBeNull();
     expect(byRole(html, "button", "Sabitlemeyi kald\u0131r")).not.toBeNull();
+  });
+});
+
+describe("a pending row (a send the queue still holds, MC3 finding F2)", () => {
+  const row = pendingScopedMessage(
+    {
+      localId: "local-1",
+      key: `${SPACE_ID}:${CHANNEL_ID}`,
+      target: { spaceId: SPACE_ID, channelId: CHANNEL_ID },
+      text: "on my way",
+      createdAtMs: 1_700_000_000_000,
+    },
+    LOCAL_ACCOUNT_ID,
+  );
+
+  function renderPending(status: SendStatus): string {
+    return renderToStaticMarkup(
+      <I18nProvider initialPreference="en" systemLanguages={["en"]}>
+        {pendingMessageRow(
+          "local-1",
+          row,
+          status,
+          { label: "12:00", dateTime: "2023-11-14T22:13:20.000Z" },
+          "inline",
+          enCatalog.scopedSpaces,
+        )}
+      </I18nProvider>,
+    );
+  }
+
+  it("shows the text at once, dimmed, with the sending tick and no actions", () => {
+    const html = renderPending({ state: "sending", errorCode: null, confirmationId: null });
+    expect(html).toContain("on my way");
+    expect(html).toContain('data-pending="sending"');
+    expect(html).toContain("Sending");
+    expect(hasPart(html, "message-row", "toolbar")).toBe(false);
+    expect(byRole(html, "button", "Retry")).toBeNull();
+  });
+
+  it("says a queued message waits", () => {
+    expect(renderPending({ state: "queued", errorCode: null, confirmationId: null })).toContain(
+      "Waiting to send",
+    );
+  });
+
+  it("keeps a failed message with its reason, Retry and Discard", () => {
+    const html = renderPending({ state: "failed", errorCode: "scoped_network_unavailable", confirmationId: null });
+    expect(html).toContain('data-pending="failed"');
+    expect(html).toContain("Couldn&#x27;t send. The network is unavailable right now.");
+    expect(byRole(html, "button", "Retry")).not.toBeNull();
+    expect(byRole(html, "button", "Discard")).not.toBeNull();
+  });
+
+  it("is keyed and drawn like the confirmed row it becomes (the same row element)", () => {
+    const pendingHtml = renderPending({ state: "sent", errorCode: null, confirmationId: "m".repeat(64) });
+    expect(pendingHtml).toContain('data-scope="message-row" data-part="row"');
+    expect(pendingHtml).toContain('data-key="local-1"');
   });
 });

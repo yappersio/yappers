@@ -130,6 +130,60 @@ describe("a refresh keeps the older pages the reader loaded (P3-C-5)", () => {
   });
 });
 
+describe("the newest page coalesces (MC3 finding F1-a)", () => {
+  function deferred<T>() {
+    let resolve!: (value: T) => void;
+    const promise = new Promise<T>((settle) => {
+      resolve = settle;
+    });
+    return { promise, resolve };
+  }
+
+  it("runs one load in flight plus one trailing load for a burst, and applies each result", async () => {
+    const store = createScopedSpaceQueryStore();
+    const first = deferred<{ messages: ReturnType<typeof message>[]; nextCursor: null }>();
+    const trailing = deferred<{ messages: ReturnType<typeof message>[]; nextCursor: null }>();
+    vi.mocked(scopedChannelMessages)
+      .mockReturnValueOnce(first.promise as never)
+      .mockReturnValueOnce(trailing.promise as never);
+    const calls = Array.from({ length: 5 }, () => loadScopedChannelMessages(store, SPACE_ID, CHANNEL_ID));
+    expect(scopedChannelMessages).toHaveBeenCalledTimes(1);
+    first.resolve({ messages: [message("1", 1)], nextCursor: null });
+    await vi.waitFor(() => expect(scopedChannelMessages).toHaveBeenCalledTimes(2));
+    // The first result is shown without waiting for the trailing load.
+    expect(store.getState().entries[KEY]).toMatchObject({ messages: [message("1", 1)] });
+    trailing.resolve({ messages: [message("2", 2), message("1", 1)], nextCursor: null });
+    await Promise.all(calls);
+    expect(scopedChannelMessages).toHaveBeenCalledTimes(2);
+    expect(store.getState().entries[KEY]).toMatchObject({
+      status: "ready",
+      messages: [message("2", 2), message("1", 1)],
+    });
+  });
+
+  it("keeps an older page the reader loaded while the newest page was in flight", async () => {
+    const store = createScopedSpaceQueryStore();
+    vi.mocked(scopedChannelMessages).mockResolvedValueOnce({
+      messages: [message("5", 5), message("4", 4)],
+      nextCursor: "c1",
+    });
+    await loadScopedChannelMessages(store, SPACE_ID, CHANNEL_ID, 2);
+    const newest = deferred<{ messages: ReturnType<typeof message>[]; nextCursor: string }>();
+    vi.mocked(scopedChannelMessages)
+      .mockReturnValueOnce(newest.promise as never)
+      .mockResolvedValueOnce({ messages: [message("3", 3), message("2", 2)], nextCursor: "c2" });
+    const refresh = loadScopedChannelMessages(store, SPACE_ID, CHANNEL_ID, 2);
+    await loadOlderScopedChannelMessages(store, SPACE_ID, CHANNEL_ID, 2);
+    newest.resolve({ messages: [message("6", 6), message("5", 5)], nextCursor: "fresh" });
+    await refresh;
+    expect(store.getState().entries[KEY]).toMatchObject({
+      status: "ready",
+      messages: [message("6", 6), message("5", 5), message("4", 4), message("3", 3), message("2", 2)],
+      nextCursor: "c2",
+    });
+  });
+});
+
 describe("mergeNewestPage", () => {
   it("lets the window replace its own range (a message gone from it is gone)", () => {
     const cached = [message("4", 4), message("3", 3), message("2", 2)];

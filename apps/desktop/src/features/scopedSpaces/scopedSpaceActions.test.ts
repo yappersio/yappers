@@ -5,7 +5,6 @@ import {
   scopedDeleteMessage,
   scopedEditMessage,
   scopedMarkChannelRead,
-  scopedSendMessage,
 } from "../../bridge/scopedMessagesBridge";
 import {
   scopedCreateChannel,
@@ -20,7 +19,6 @@ import {
   deleteScopedMessageAction,
   editScopedMessageAction,
   markScopedChannelReadIfNewest,
-  sendScopedMessageAction,
 } from "./scopedSpaceActions";
 import { scopedChannelMessagesKey, scopedChannelsKey, SCOPED_SPACE_LIST_KEY } from "./scopedSpaceQueryRuntime";
 import { createScopedSpaceQueryStore, type ScopedChannelMessagesEntry } from "./scopedSpaceQueryStore";
@@ -63,7 +61,6 @@ function message(byte: string) {
 
 beforeEach(() => {
   vi.mocked(scopedChannelMessages).mockReset();
-  vi.mocked(scopedSendMessage).mockReset();
   vi.mocked(scopedEditMessage).mockReset();
   vi.mocked(scopedDeleteMessage).mockReset();
   vi.mocked(scopedMarkChannelRead).mockReset();
@@ -71,45 +68,6 @@ beforeEach(() => {
   vi.mocked(scopedCreateSpace).mockReset();
   vi.mocked(scopedCreateChannel).mockReset();
   vi.mocked(scopedSpaceChannels).mockReset();
-});
-
-describe("sendScopedMessageAction", () => {
-  it("calls the bridge with the right ids and never writes a message before the backend confirms it", async () => {
-    vi.mocked(scopedSendMessage).mockResolvedValue({
-      messageId: "m".repeat(64),
-      operationId: "o".repeat(64),
-    });
-    vi.mocked(scopedChannelMessages).mockResolvedValue({
-      messages: [message("d")],
-      nextCursor: null,
-    });
-    const store = createScopedSpaceQueryStore();
-    const key = scopedChannelMessagesKey(SPACE_ID, CHANNEL_ID);
-
-    const pending = sendScopedMessageAction(store, SPACE_ID, CHANNEL_ID, "hello");
-    // Nothing is rendered yet -- the send has not been confirmed and the
-    // store has not refetched.
-    expect(store.getState().entries[key]).toBeUndefined();
-
-    const result = await pending;
-
-    expect(result).toEqual({ ok: true });
-    expect(scopedSendMessage).toHaveBeenCalledWith(SPACE_ID, CHANNEL_ID, "hello");
-    expect(scopedChannelMessages).toHaveBeenCalledWith(SPACE_ID, CHANNEL_ID, null, 50);
-    const entry = store.getState().entries[key] as ScopedChannelMessagesEntry;
-    expect(entry.status).toBe("ready");
-    expect(entry.messages).toHaveLength(1);
-  });
-
-  it("surfaces the bridge's own error code and never calls the refetch", async () => {
-    vi.mocked(scopedSendMessage).mockRejectedValue({ code: "scoped_no_channel_access" });
-    const store = createScopedSpaceQueryStore();
-
-    const result = await sendScopedMessageAction(store, SPACE_ID, CHANNEL_ID, "hello");
-
-    expect(result).toEqual({ ok: false, errorCode: "scoped_no_channel_access" });
-    expect(scopedChannelMessages).not.toHaveBeenCalled();
-  });
 });
 
 describe("editScopedMessageAction", () => {

@@ -25,6 +25,7 @@ import {
 } from "../../bridge/scopedSpacesBridge";
 
 import {
+  coalesceLoad,
   isLatestGeneration,
   nextRequestGeneration,
   SCOPED_SPACE_LIST_KEY,
@@ -75,10 +76,16 @@ export async function fetchScopedSpaceList(store: ScopedSpaceQueryStore): Promis
   }
 }
 
-export async function fetchScopedSpaceChannels(
-  store: ScopedSpaceQueryStore,
-  spaceId: string,
-): Promise<void> {
+/**
+ * The Space's channels and categories. Coalesced (MC3 finding F1-a): every
+ * message refetches this list for its unread counts, so a burst costs one
+ * fetch in flight and one trailing fetch.
+ */
+export function fetchScopedSpaceChannels(store: ScopedSpaceQueryStore, spaceId: string): Promise<void> {
+  return coalesceLoad(store, scopedChannelsKey(spaceId), () => fetchChannelsOnce(store, spaceId));
+}
+
+async function fetchChannelsOnce(store: ScopedSpaceQueryStore, spaceId: string): Promise<void> {
   const key = scopedChannelsKey(spaceId);
   const generation = nextRequestGeneration();
   const current = store.getState().entries[key];

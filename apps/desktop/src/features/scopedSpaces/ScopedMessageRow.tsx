@@ -7,7 +7,8 @@ import { HubDeliveryTick } from "../../shared/ui/composite/HubDeliveryTick";
 import { HubMessageRow, type MessageRowContent } from "../../shared/ui/composite/HubMessageRow";
 import { toast } from "../../shared/ui/overlay/toast";
 import { useConfirm } from "../../shared/ui/overlay/useConfirm";
-import { HubIconButton } from "../../shared/ui/primitive/HubButton";
+import { HubButton, HubIconButton } from "../../shared/ui/primitive/HubButton";
+import { sendTick, type SendStatus } from "../../state/sendQueue";
 import { HubContextMenuLayer, type ContextMenuPosition } from "../../shared/ui/primitive/HubMenu";
 import { HubToolbar, type HubToolbarItem } from "../../shared/ui/primitive/HubToolbar";
 import { announceMessage } from "../../shared/ui/primitive/liveAnnouncer";
@@ -16,6 +17,7 @@ import type { HubMenuEntry } from "../../shared/ui/primitive/menuModel";
 import { ScopedMessageAttachmentView } from "./ScopedMessageAttachmentView";
 import { ScopedReactionBar } from "./ScopedReactionBar";
 import { ScopedReactionPicker } from "./ScopedReactionPicker";
+import { scopedSendQueue, useScopedPendingStatus } from "./scopedSendQueue";
 import { setScopedPinAction, setScopedReactionAction } from "./scopedReactionActions";
 import { deleteScopedMessageAction } from "./scopedSpaceActions";
 import { scopedChannelMessagesKey } from "./scopedSpaceQueryRuntime";
@@ -42,6 +44,11 @@ export interface ScopedMessageRowProps {
   onEdit: ((message: ScopedMessage) => void) | null;
   /** The delivery tick's place: its own column (default) or after the text. */
   metaPlacement?: "end" | "inline";
+  /**
+   * The local id of a message the send queue still holds (a pending row,
+   * `scopedSendQueue.ts`), or null for a message the backend confirmed.
+   */
+  pendingId?: string | null;
 }
 
 /**
@@ -61,6 +68,12 @@ export interface ScopedMessageRowProps {
  * scope of a peer-to-peer tombstone); Shift+click skips the question (D8).
  * The row's text changes only when the refetched page arrives; a failure
  * is a toast with Retry.
+ *
+ * A pending row (`pendingId`, MC3 finding F2) is a message the reader sent
+ * that the backend has not confirmed yet: dimmed, with the queued or
+ * sending tick and no actions; a failed one says so under its text with
+ * Retry and Discard. The confirmed message takes the same row (the timeline
+ * keeps its key), with the same tick box, so nothing moves.
  */
 export function ScopedMessageRow({
   spaceId,
@@ -76,11 +89,13 @@ export function ScopedMessageRow({
   naming,
   onEdit,
   metaPlacement = "end",
+  pendingId = null,
 }: ScopedMessageRowProps) {
   const { messages } = useI18n();
   const text = messages.scopedSpaces;
   const confirm = useConfirm();
   const [menu, setMenu] = useState<{ position: ContextMenuPosition; anchor: HTMLElement | null } | null>(null);
+  const pending = useScopedPendingStatus(pendingId);
   const own = message.authorAccountId === localAccountId;
   const mutable = scopedMessageMutable(message, localAccountId);
   const deletable = message.content.kind !== "deleted" && (own || canDeleteOthers);
@@ -288,6 +303,11 @@ export function ScopedMessageRow({
     });
   }
 
+  if (pending !== undefined && pendingId !== null) {
+    // The same element as a confirmed row's first child, so confirming keeps the DOM row.
+    return <>{pendingMessageRow(pendingId, message, pending, time, metaPlacement, text)}</>;
+  }
+
   const tick = scopedDeliveryTick(message);
   const content = rowContent(message, text, (attachment) => (
     <ScopedMessageAttachmentView
@@ -380,6 +400,57 @@ export function ScopedMessageRow({
         />
       )}
     </>
+  );
+}
+
+/**
+ * A message the send queue still holds, as the row it will be once
+ * confirmed: dimmed (`data-pending`), its tick in the same box, no actions;
+ * a failed one adds the reason with Retry and Discard under its text.
+ */
+export function pendingMessageRow(
+  localId: string,
+  message: ScopedMessage,
+  status: SendStatus,
+  time: { label: string; dateTime: string },
+  metaPlacement: "end" | "inline",
+  text: SpacesText,
+) {
+  const tick = sendTick(status.state);
+  const label =
+    tick === "queued" ? text.messageQueued : tick === "failed" ? text.messageNotSent : text.messageSending;
+  return (
+    <HubMessageRow
+      messageKey={message.messageId}
+      content={rowContent(message, text, () => null)}
+      own
+      time={time}
+      metaPlacement={metaPlacement}
+      data-pending={status.state}
+      tick={
+        <>
+          <HubDeliveryTick state={tick} label={label} />
+          <span data-scope="space-message" data-part="tick-label" data-type="micro" aria-hidden="true">
+            {label}
+          </span>
+        </>
+      }
+      reactions={
+        status.state === "failed" ? (
+          <p data-scope="space-message" data-part="failed" data-type="caption" role="status">
+            <span data-scope="space-message" data-part="failed-text">
+              {text.sendFailed(text.errorMessage(status.errorCode))}
+            </span>
+            <HubButton variant="link" size="xs" onClick={() => scopedSendQueue.retry(localId)}>
+              {text.retry}
+            </HubButton>
+            <HubButton variant="link" size="xs" onClick={() => scopedSendQueue.discard(localId)}>
+              {text.discardMessage}
+            </HubButton>
+          </p>
+        ) : undefined
+      }
+    />
   );
 }
 

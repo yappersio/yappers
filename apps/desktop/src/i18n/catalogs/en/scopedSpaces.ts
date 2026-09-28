@@ -498,6 +498,11 @@ export const scopedSpacesMessages = {
   counter: (value: string, max: string) => `${value} / ${max}`,
   sendFailed: (reason: string) => `Couldn't send. ${reason}`,
   sent: "Sent",
+  // A message the send queue still holds (MC3 finding F2).
+  messageQueued: "Waiting to send",
+  messageSending: "Sending",
+  messageNotSent: "Not sent",
+  discardMessage: "Discard",
   editingMessage: "Editing message",
   keyEscape: "Esc",
   keyEnter: "Enter",

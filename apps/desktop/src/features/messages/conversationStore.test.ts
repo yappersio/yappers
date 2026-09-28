@@ -3,7 +3,9 @@ import { describe, expect, it, vi } from "vitest";
 import type {
   ConversationMessageSnapshot,
   ConversationPageResponse,
+  PacketDeliveryResponse,
 } from "../../bridge/backend";
+import { createSendQueue, visiblePendingRows } from "../../state/sendQueue";
 import {
   conversationKey,
   createConversationStore,
@@ -12,6 +14,7 @@ import {
   ConversationQueryAdapter,
   type ConversationBridge,
 } from "./ConversationQueryAdapter";
+import { directSendDependencies } from "./directSendQueue";
 
 describe("conversation query adapter", () => {
   it("uses null first, exact older cursor, and keeps decimal strings", async () => {
@@ -503,6 +506,52 @@ describe("conversation query adapter", () => {
       store.getState().entries[conversationKey("account", "peer")]
         ?.newestInvalidationRevision,
     ).toBe(-1);
+  });
+
+  it("runs one trailing load when a confirmed send asks while a load runs, which clears its pending row", async () => {
+    const bridge = bridgeMock();
+    const running = deferred<ConversationPageResponse>();
+    bridge.getPage
+      .mockReturnValueOnce(running.promise)
+      .mockResolvedValueOnce(page(["6", "4"], null));
+    const store = createConversationStore();
+    const adapter = new ConversationQueryAdapter(store, bridge);
+    const key = conversationKey("account", "peer");
+    const queue = createSendQueue(
+      directSendDependencies(
+        async (): Promise<PacketDeliveryResponse> => ({
+          revision: 11,
+          snapshot: null,
+          accountId: "account",
+          peerAccountId: "peer",
+          deliveryId: "delivery-6",
+          packetId: "packet-6",
+          deliveryPath: "direct_receipt",
+          receiptVerified: true,
+          outboxPending: false,
+          deliveryStateDegraded: false,
+          snapshotRefreshFailed: false,
+        }),
+        (target) => void adapter.refreshNewest(target.accountId, target.peerAccountId),
+      ),
+    );
+
+    // A load is running (an open, an event) when the send is confirmed.
+    const first = adapter.loadNewest("account", "peer");
+    const localId = queue.enqueue({ accountId: "account", peerAccountId: "peer" }, "message-6");
+    await vi.waitFor(() => expect(queue.store.getState().status[localId]?.state).toBe("sent"));
+    expect(bridge.getPage).toHaveBeenCalledTimes(1);
+
+    // The running load answers without the new message; the trailing one brings it.
+    running.resolve(page(["4"], null));
+    await first;
+    await vi.waitFor(() => expect(bridge.getPage).toHaveBeenCalledTimes(2));
+    await vi.waitFor(() =>
+      expect(store.getState().entries[key]?.messages.map((entry) => entry.deliveryId)).toContain("delivery-6"),
+    );
+    const { rows, status } = queue.store.getState();
+    const deliveryIds = new Set(store.getState().entries[key]?.messages.map((entry) => entry.deliveryId));
+    expect(visiblePendingRows(rows[key] ?? [], status, deliveryIds)).toEqual([]);
   });
 
   it("lets a newer visible invalidation supersede an older request", async () => {

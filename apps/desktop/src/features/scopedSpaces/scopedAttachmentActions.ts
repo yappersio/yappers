@@ -2,10 +2,9 @@
 // plan slice S7b2d, brief item 2): pick/remove/discard reuse the legacy,
 // protocol-agnostic `pickSpaceAttachments`/`removeSpaceAttachmentSelectionFile`/
 // `discardSpaceAttachmentSelection` wrappers (`src/bridge/backend.ts`), and
-// `sendScopedAttachmentsAction` is a sibling of `scopedSpaceActions.ts`'s
-// own `sendScopedMessageAction` for the new `scoped_send_attachments`
-// command -- kept out of that already-committed file rather than added to
-// it, matching this slice's own "make minimal edits to the five named
+// `sendScopedAttachmentsAction` sends through the `scoped_send_attachments`
+// command -- kept out of `scopedSpaceActions.ts` rather than added to it,
+// matching this slice's own "make minimal edits to the five named
 // components, put new logic in new files" instruction.
 //
 // Pulled out of `ScopedComposer.tsx` as plain async functions -- not

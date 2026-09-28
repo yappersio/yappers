@@ -1,4 +1,4 @@
-import { memo, useCallback, useMemo, type CSSProperties, type ReactNode } from "react";
+import { memo, useCallback, useMemo, useRef, type CSSProperties, type ReactNode } from "react";
 
 import type { ContactSnapshot } from "../../bridge/backend";
 import type { ScopedMessage } from "../../bridge/scopedMessageDto";
@@ -49,6 +49,10 @@ export interface ScopedChannelTimelineProps {
   canReact: boolean;
   /** The store's page list, newest first. */
   messages: readonly ScopedMessage[];
+  /** The reader's sends the backend has not confirmed yet, oldest first (`pendingScopedMessage`). */
+  pending: readonly ScopedMessage[];
+  /** Confirmed message ids to the local ids their pending rows had: the rows keep their keys. */
+  rowKeys: ReadonlyMap<string, string>;
   hasOlder: boolean;
   olderStatus: OlderStatus;
   onLoadOlder(): void;
@@ -91,6 +95,8 @@ export const ScopedChannelTimeline = memo(function ScopedChannelTimeline({
   canDeleteOthers,
   canReact,
   messages: pages,
+  pending,
+  rowKeys,
   hasOlder,
   olderStatus,
   onLoadOlder,
@@ -108,10 +114,19 @@ export const ScopedChannelTimeline = memo(function ScopedChannelTimeline({
   // Who is blocked comes from the contacts, current after a Block or an Unblock (cached pages
   // keep the flag they were read with).
   const blockedAuthors = useMemo(() => scopedBlockedAuthors(contacts), [contacts]);
-  const groups = useMemo(
-    () => groupScopedMessages(pages, newDividerId, blockedAuthors),
-    [blockedAuthors, pages, newDividerId],
+  // The pending rows at the newest end; a confirmed send keeps its pending row's key.
+  const newestFirst = useMemo(
+    () => (pending.length === 0 ? pages : [...[...pending].reverse(), ...pages]),
+    [pages, pending],
   );
+  const groups = useMemo(
+    () => aliasGroupKeys(groupScopedMessages(newestFirst, newDividerId, blockedAuthors), rowKeys),
+    [blockedAuthors, newestFirst, newDividerId, rowKeys],
+  );
+  // Read while rendering rows (the groups change whenever these do).
+  const pendingIds = useMemo(() => new Set(pending.map((message) => message.messageId)), [pending]);
+  const rows = useRef({ pendingIds, rowKeys });
+  rows.current = { pendingIds, rowKeys };
   const timeFormat = useMemo(() => scopedTimeFormat(localeTag), [localeTag]);
   const dayFormat = useMemo(() => scopedDayFormat(localeTag), [localeTag]);
   const dayDetailFormat = useMemo(() => scopedDayDetailFormat(localeTag), [localeTag]);
@@ -152,7 +167,8 @@ export const ScopedChannelTimeline = memo(function ScopedChannelTimeline({
           >
             {group.messages.map((message) => (
               <ScopedMessageRow
-                key={message.messageId}
+                key={rows.current.rowKeys.get(message.messageId) ?? message.messageId}
+                pendingId={rows.current.pendingIds.has(message.messageId) ? message.messageId : null}
                 spaceId={spaceId}
                 channelId={channelId}
                 channelName={channelName}
@@ -257,6 +273,18 @@ export const ScopedChannelTimeline = memo(function ScopedChannelTimeline({
     />
   );
 });
+
+/** Groups whose first message was a pending row keep that row's key once confirmed (pure). */
+export function aliasGroupKeys(
+  groups: ScopedTimelineGroup[],
+  rowKeys: ReadonlyMap<string, string>,
+): ScopedTimelineGroup[] {
+  if (rowKeys.size === 0) return groups;
+  return groups.map((group) => {
+    const alias = rowKeys.get(group.key);
+    return alias === undefined ? group : { ...group, key: alias };
+  });
+}
 
 function groupKey(group: ScopedTimelineGroup): string {
   return group.key;

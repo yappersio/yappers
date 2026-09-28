@@ -178,24 +178,25 @@ describe("fetchScopedSpaceChannels", () => {
     });
   });
 
-  it("ignores a late response for a channels fetch the same way the space list does", async () => {
+  it("coalesces a burst: one fetch in flight, then one trailing fetch for everything asked meanwhile", async () => {
     const store = createScopedSpaceQueryStore();
-    const stale = deferred<{ channels: never[]; categories: never[] }>();
-    const fresh = deferred<{ channels: never[]; categories: never[] }>();
-    vi.mocked(scopedSpaceChannels).mockReturnValueOnce(stale.promise as never);
-    vi.mocked(scopedSpaceChannels).mockReturnValueOnce(fresh.promise as never);
+    const first = deferred<{ channels: never[]; categories: never[] }>();
+    const trailing = deferred<{ channels: never[]; categories: never[] }>();
+    vi.mocked(scopedSpaceChannels).mockReturnValueOnce(first.promise as never);
+    vi.mocked(scopedSpaceChannels).mockReturnValueOnce(trailing.promise as never);
 
-    const staleCall = fetchScopedSpaceChannels(store, SPACE_ID);
-    const freshCall = fetchScopedSpaceChannels(store, SPACE_ID);
-    fresh.resolve({ channels: [], categories: [] });
-    await freshCall;
-    const generationAfterFresh = store.getState().entries[scopedChannelsKey(SPACE_ID)]?.requestGeneration;
-
-    stale.resolve({ channels: [], categories: [] });
-    await staleCall;
-    expect(store.getState().entries[scopedChannelsKey(SPACE_ID)]?.requestGeneration).toBe(
-      generationAfterFresh,
-    );
+    const calls = [
+      fetchScopedSpaceChannels(store, SPACE_ID),
+      fetchScopedSpaceChannels(store, SPACE_ID),
+      fetchScopedSpaceChannels(store, SPACE_ID),
+    ];
+    expect(scopedSpaceChannels).toHaveBeenCalledTimes(1);
+    first.resolve({ channels: [], categories: [] });
+    await vi.waitFor(() => expect(scopedSpaceChannels).toHaveBeenCalledTimes(2));
+    trailing.resolve({ channels: [], categories: [] });
+    await Promise.all(calls);
+    expect(scopedSpaceChannels).toHaveBeenCalledTimes(2);
+    expect(store.getState().entries[scopedChannelsKey(SPACE_ID)]?.status).toBe("ready");
   });
 });
 

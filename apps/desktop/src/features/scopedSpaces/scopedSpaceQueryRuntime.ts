@@ -6,9 +6,10 @@
 // mutate a new target."). Mirrors the generation-guard idiom
 // `features/spaces/SpaceQueryAdapter.ts`'s own `performLoad` already uses
 // (capture a generation before awaiting, write the in-flight marker, only
-// apply the result if the entry's generation has not moved on) without that
-// file's own query-coalescing flight queue -- no component yet dispatches
-// concurrent fetches for the same key that would need coalescing.
+// apply the result if the entry's generation has not moved on). Loads that
+// every event can start (a channel's page, the channel list) also coalesce
+// (`coalesceLoad`, MC3 finding F1-a): one in flight per key, plus one
+// trailing load for whatever asked meanwhile, instead of superseding.
 
 import type { ScopedSpaceQueryStore } from "./scopedSpaceQueryStore";
 
@@ -31,6 +32,53 @@ export function isLatestGeneration(
   generation: number,
 ): boolean {
   return store.getState().entries[key]?.requestGeneration === generation;
+}
+
+interface Flight {
+  promise: Promise<void>;
+  /** Something asked for this key while the load ran: one more load follows. */
+  again: boolean;
+}
+
+const flights = new WeakMap<ScopedSpaceQueryStore, Map<string, Flight>>();
+
+/**
+ * Runs `load` for `key` unless one is already in flight: then it only asks
+ * for one trailing run after it and returns the flight's promise, which
+ * settles once that trailing run is done. So a stream of events costs at
+ * most two loads per key, every finished load is applied, and the last one
+ * started after the last event.
+ */
+export function coalesceLoad(store: ScopedSpaceQueryStore, key: string, load: () => Promise<void>): Promise<void> {
+  let perStore = flights.get(store);
+  if (perStore === undefined) {
+    perStore = new Map();
+    flights.set(store, perStore);
+  }
+  const running = perStore.get(key);
+  if (running !== undefined) {
+    running.again = true;
+    return running.promise;
+  }
+  const flight: Flight = { promise: Promise.resolve(), again: false };
+  const table = perStore;
+  flight.promise = (async () => {
+    try {
+      do {
+        flight.again = false;
+        await load();
+      } while (flight.again);
+    } finally {
+      table.delete(key);
+    }
+  })();
+  table.set(key, flight);
+  return flight.promise;
+}
+
+/** Whether a load for `key` is in flight (tests, the trace). */
+export function loadInFlight(store: ScopedSpaceQueryStore, key: string): boolean {
+  return flights.get(store)?.has(key) === true;
 }
 
 export const SCOPED_SPACE_LIST_KEY = "spaceList";

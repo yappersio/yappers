@@ -6,8 +6,9 @@
 // caret: the strips open above the input, so the composer grows upward
 // while the pinned timeline keeps the newest message in view.
 //
-// While sending, the input is read-only and the form is `aria-busy`; focus
-// stays in the input. Enter sends and Shift+Enter inserts a newline, never
+// While sending, the form is `aria-busy` and the input stays writable (MC3
+// finding F2: nothing typed meanwhile is lost; the owner decides what a new
+// Enter does); focus stays in the input. Enter sends and Shift+Enter inserts a newline, never
 // while an IME composes (`isComposing`, keyCode 229); Up in an empty
 // composer edits the last own message where the owner supports it; Escape
 // cancels an edit.
@@ -340,8 +341,8 @@ export function HubComposer({
             placeholder={placeholder}
             aria-label={label}
             aria-describedby={describedBy.length > 0 ? describedBy : undefined}
-            aria-readonly={readOnly || sending || undefined}
-            readOnly={readOnly || sending}
+            aria-readonly={readOnly || undefined}
+            readOnly={readOnly}
             maxLength={inputMaxLength(maxLength, counter)}
             autoCapitalize="off"
             dir="auto"

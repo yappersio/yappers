@@ -95,6 +95,13 @@ function refetchCachedEntry(store: ScopedSpaceQueryStore, key: string): void {
  * access list -- a grant or revocation publishes the channel's own scope --
  * and (plan slice V9) a voice channel's participants: a device joining,
  * leaving or changing its mute or deafen publishes the channel's scope too.
+ *
+ * MC3 finding F1-d: a message commit or admission publishes only its
+ * channel's scope, never the Space's, and a mark-read only the Space list's.
+ * So `spaceChannel` also refetches the Space's channel list (its unread
+ * counts), and a message refetches none of the members, roles, moderation
+ * or join requests. Channel scopes go first, so the page the reader waits
+ * for is first in the backend's queue; the loads coalesce per key.
  */
 export function applyScopedInvalidation(
   store: ScopedSpaceQueryStore,
@@ -107,25 +114,29 @@ export function applyScopedInvalidation(
     }
     return;
   }
+  const keys = new Set<string>();
+  for (const scope of scopes) {
+    if (scope.kind !== "spaceChannel") continue;
+    keys.add(scopedChannelMessagesKey(scope.spaceId, scope.channelId));
+    keys.add(scopedChannelAccessKey(scope.spaceId, scope.channelId));
+    keys.add(scopedVoiceParticipantsKey(scope.spaceId, scope.channelId));
+    keys.add(scopedChannelsKey(scope.spaceId));
+  }
   for (const scope of scopes) {
     switch (scope.kind) {
       case "spaceList":
-        refetchCachedEntry(store, SCOPED_SPACE_LIST_KEY);
+        keys.add(SCOPED_SPACE_LIST_KEY);
         break;
       case "space":
-        refetchCachedEntry(store, scopedChannelsKey(scope.spaceId));
-        refetchCachedEntry(store, scopedMembersKey(scope.spaceId));
-        refetchCachedEntry(store, scopedJoinRequestsKey(scope.spaceId));
-        refetchCachedEntry(store, scopedModerationKey(scope.spaceId));
-        refetchCachedEntry(store, scopedRolesKey(scope.spaceId));
-        break;
-      case "spaceChannel":
-        refetchCachedEntry(store, scopedChannelMessagesKey(scope.spaceId, scope.channelId));
-        refetchCachedEntry(store, scopedChannelAccessKey(scope.spaceId, scope.channelId));
-        refetchCachedEntry(store, scopedVoiceParticipantsKey(scope.spaceId, scope.channelId));
+        keys.add(scopedChannelsKey(scope.spaceId));
+        keys.add(scopedMembersKey(scope.spaceId));
+        keys.add(scopedJoinRequestsKey(scope.spaceId));
+        keys.add(scopedModerationKey(scope.spaceId));
+        keys.add(scopedRolesKey(scope.spaceId));
         break;
       default:
         break;
     }
   }
+  for (const key of keys) refetchCachedEntry(store, key);
 }

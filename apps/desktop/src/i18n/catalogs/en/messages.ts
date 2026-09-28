@@ -260,6 +260,7 @@ export const messagesMessages = {
   sending: "Sending…",
   sent: "Sent",
   retrySend: "Try sending again",
+  discardMessage: "Discard",
   sendFailed: (code: string) => {
     const platformVaultError = platformVaultErrorMessage(code);
     if (platformVaultError !== null) return platformVaultError;

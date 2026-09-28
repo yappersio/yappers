@@ -1,0 +1,35 @@
+/*
+ * MC3 finding F2: the pending rows of the send queue (state/sendQueue.ts), in any chat surface.
+ * A message the backend has not confirmed yet is dimmed; confirming it brings it to full
+ * strength in place (opacity only, on the compositor). A failed one keeps its text readable and
+ * says why under it, with Retry and Discard. Every rule reads look tokens only. Imported into
+ * hub.features by styles/imports/mc3.css.
+ */
+
+[data-scope="message-row"][data-part="row"] > [data-part="main"] {
+  transition: opacity var(--hub-motion-control) var(--hub-ease-standard);
+}
+
+[data-scope="message-row"][data-part="row"]:is(
+    [data-pending="queued"],
+    [data-pending="sending"],
+    [data-pending="sent"]
+  )
+  > [data-part="main"] {
+  opacity: 0.55;
+}
+
+[data-scope="space-message"][data-part="failed"] {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: var(--hub-space-1) var(--hub-space-2);
+  margin: 0;
+  color: var(--hub-danger-ink);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  [data-scope="message-row"][data-part="row"] > [data-part="main"] {
+    transition: none;
+  }
+}

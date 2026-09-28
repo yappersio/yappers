@@ -1,5 +1,5 @@
 import { RotateCcw, TriangleAlert } from "lucide-react";
-import { memo, useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 
 import type {
   AppSnapshot,
@@ -13,12 +13,22 @@ import { HubButton } from "../../shared/ui/primitive/HubButton";
 import { HubEmptyState } from "../../shared/ui/primitive/HubEmptyState";
 import { HubSkeleton } from "../../shared/ui/primitive/HubSkeleton";
 import { useCanonicalStore } from "../../state/canonical/canonicalStore";
+import { visiblePendingRows } from "../../state/sendQueue";
 import {
   conversationKey,
   useConversationEntry,
 } from "./conversationStore";
 import { conversationQueryAdapter } from "./ConversationQueryAdapter";
 import { useDeliveryProjection } from "./deliveryProjector";
+import {
+  directSendKey,
+  directSendQueue,
+  onDirectSent,
+  pendingDirectMessage,
+  useDirectPendingRows,
+  useDirectSendAliases,
+  useDirectSendStatus,
+} from "./directSendQueue";
 import { MessageComposer } from "./MessageComposer";
 import { compareDecimalStrings } from "./messagesModel";
 import { MessageTimeline } from "./MessageTimeline";
@@ -36,7 +46,8 @@ const NO_RESPONSES: Record<string, PacketDeliveryResponse> = {};
  * in a Canvas panel alike; on the stage the shell learns about the composer.
  * As a channel does, it publishes the composer's height
  * (`--space-composer-block`) for the looks whose composer floats over the
- * history.
+ * history. The reader's messages the conversation does not hold yet show
+ * as pending rows at its newest end (`directSendQueue.ts`).
  */
 export const ConversationPanel = memo(function ConversationPanel({
   accountId,
@@ -123,22 +134,43 @@ export const ConversationPanel = memo(function ConversationPanel({
     [accountId, contact.accountId, entry.read.status, entry.readThroughSeq],
   );
 
-  const handleSent = useCallback(
-    (response: PacketDeliveryResponse) => {
-      if (response.snapshot !== null) onSnapshot(response.snapshot);
-      setSendSession((current) => {
-        const responses =
-          current.peerAccountId === contact.accountId ? current.responses : {};
-        const next = { ...responses, [response.deliveryId]: response };
-        const keys = Object.keys(next);
-        if (keys.length > 50) delete next[keys[0]];
-        return { peerAccountId: contact.accountId, responses: next };
-      });
-      setProjectionGeneration((generation) => generation + 1);
-      void conversationQueryAdapter.loadNewest(accountId, contact.accountId);
-    },
+  // A confirmed send of this conversation: its snapshot, and its tick at once.
+  useEffect(
+    () =>
+      onDirectSent((target, response: PacketDeliveryResponse) => {
+        if (target.accountId !== accountId || target.peerAccountId !== contact.accountId) return;
+        if (response.snapshot !== null) onSnapshot(response.snapshot);
+        setSendSession((current) => {
+          const responses = current.peerAccountId === contact.accountId ? current.responses : {};
+          const next = { ...responses, [response.deliveryId]: response };
+          const keys = Object.keys(next);
+          if (keys.length > 50) delete next[keys[0]];
+          return { peerAccountId: contact.accountId, responses: next };
+        });
+        setProjectionGeneration((generation) => generation + 1);
+      }),
     [accountId, contact.accountId, onSnapshot],
   );
+
+  // The sends the conversation does not hold yet, until it does.
+  const pendingRows = useDirectPendingRows(accountId, contact.accountId);
+  const sendStatus = useDirectSendStatus();
+  const sendAliases = useDirectSendAliases();
+  const deliveryIds = useMemo(
+    () => new Set(entry.messages.map((message) => message.deliveryId)),
+    [entry.messages],
+  );
+  const shownRows = visiblePendingRows(pendingRows, sendStatus, deliveryIds);
+  // Only a row coming or going changes the timeline's messages (never a status change alone).
+  const shownKey = shownRows.map((row) => row.localId).join(" ");
+  const pending = useMemo(
+    () => shownRows.map(pendingDirectMessage),
+    // `shownRows` follows `shownKey`.
+    [shownKey],
+  );
+  useEffect(() => {
+    directSendQueue.settle(directSendKey(accountId, contact.accountId), deliveryIds);
+  }, [accountId, contact.accountId, deliveryIds]);
 
   const refreshDelivery = useCallback(
     () => setProjectionGeneration((generation) => generation + 1),
@@ -257,6 +289,8 @@ export const ConversationPanel = memo(function ConversationPanel({
           selfName={selfName}
           peer={{ accountId: contact.accountId, name: peerName }}
           messages={entry.messages}
+          pending={pending}
+          rowKeys={sendAliases}
           nextBeforeSeq={entry.nextBeforeSeq}
           readThroughSeq={entry.readThroughSeq}
           olderStatus={entry.older.status}
@@ -276,7 +310,6 @@ export const ConversationPanel = memo(function ConversationPanel({
         accountId={accountId}
         peerAccountId={contact.accountId}
         peerName={peerName}
-        onSent={handleSent}
       />
     </div>
   );

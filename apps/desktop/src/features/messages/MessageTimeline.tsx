@@ -64,6 +64,8 @@ import {
   isEmojiOnlyMessage,
   type SpaceInviteLinkMessage,
 } from "./messagePresentation";
+import { sendTick } from "../../state/sendQueue";
+import { directSendQueue, useDirectPendingStatus } from "./directSendQueue";
 import { highestIncomingArchiveSequence } from "./messagesModel";
 import {
   dayDividerFormat,
@@ -90,6 +92,10 @@ export interface MessageTimelineProps {
   peer: { accountId: string; name: string };
   /** Newest first, as the conversation store holds them. */
   messages: readonly ConversationMessageSnapshot[];
+  /** The reader's sends the conversation does not hold yet, oldest first (`pendingDirectMessage`). */
+  pending: readonly ConversationMessageSnapshot[];
+  /** Confirmed delivery ids to the local ids their pending rows had: the rows keep their keys. */
+  rowKeys: ReadonlyMap<string, string>;
   nextBeforeSeq: string | null;
   readThroughSeq: string | null;
   olderStatus: OlderStatus;
@@ -159,7 +165,9 @@ export function MessageTimeline({
   accountId,
   selfName,
   peer,
-  messages: newestFirst,
+  messages: history,
+  pending,
+  rowKeys,
   nextBeforeSeq,
   readThroughSeq,
   olderStatus,
@@ -185,25 +193,38 @@ export function MessageTimeline({
   // stays for the visit, as in a Space channel.
   const [divider, setDivider] = useState(() => ({
     scopeKey,
-    key: firstUnreadKey(newestFirst, readThroughSeq),
+    key: firstUnreadKey(history, readThroughSeq),
   }));
   if (divider.scopeKey !== scopeKey) {
-    setDivider({ scopeKey, key: firstUnreadKey(newestFirst, readThroughSeq) });
+    setDivider({ scopeKey, key: firstUnreadKey(history, readThroughSeq) });
   }
   const unreadKey = divider.scopeKey === scopeKey ? divider.key : null;
 
+  // The pending rows at the newest end; a confirmed send keeps its pending row's key.
+  const newestFirst = useMemo(
+    () => (pending.length === 0 ? history : [...[...pending].reverse(), ...history]),
+    [history, pending],
+  );
   const previousGroups = useRef<DirectMessageGroup[]>([]);
   const groups = useMemo(() => {
-    const next = stabilizeGroups(previousGroups.current, groupDirectMessages(newestFirst, unreadKey));
+    const grouped = groupDirectMessages(newestFirst, unreadKey).map((group) => {
+      const alias = rowKeys.get(group.key);
+      return alias === undefined ? group : { ...group, key: alias };
+    });
+    const next = stabilizeGroups(previousGroups.current, grouped);
     previousGroups.current = next;
     return next;
-  }, [newestFirst, unreadKey]);
+  }, [newestFirst, rowKeys, unreadKey]);
+  // Read while rendering rows (the groups change whenever these do).
+  const pendingIds = useMemo(() => new Set(pending.map(directMessageKey)), [pending]);
+  const rows = useRef({ pendingIds, rowKeys });
+  rows.current = { pendingIds, rowKeys };
 
   const [deliveryStore] = useState(createDeliveryViewStore);
   const activityIndex = useMemo(() => indexActivity(activityItems), [activityItems]);
   const views = useMemo(
-    () => directDeliveryViews(newestFirst, sendResponses, activityIndex),
-    [activityIndex, newestFirst, sendResponses],
+    () => directDeliveryViews(history, sendResponses, activityIndex),
+    [activityIndex, history, sendResponses],
   );
   // Published during render so this pass's rows read it; the rows that skip
   // the pass (memoised) hear about it after the commit.
@@ -234,7 +255,8 @@ export function MessageTimeline({
           >
             {group.messages.map((message) => (
               <DirectMessageRow
-                key={directMessageKey(message)}
+                key={rows.current.rowKeys.get(message.deliveryId) ?? message.deliveryId}
+                pendingId={rows.current.pendingIds.has(message.deliveryId) ? message.deliveryId : null}
                 accountId={accountId}
                 message={message}
                 peerName={peer.name}
@@ -281,11 +303,11 @@ export function MessageTimeline({
 
   // Reading marks only while the window is visible; reaching the newest
   // while hidden marks as soon as the window shows again.
-  const latest = useRef({ newestFirst, onVisibleIncoming });
-  latest.current = { newestFirst, onVisibleIncoming };
+  const latest = useRef({ history, onVisibleIncoming });
+  latest.current = { history, onVisibleIncoming };
   const reachedWhileHidden = useRef(false);
   const markNewest = useCallback(() => {
-    const archiveSeq = highestIncomingArchiveSequence(latest.current.newestFirst);
+    const archiveSeq = highestIncomingArchiveSequence(latest.current.history);
     if (archiveSeq !== null) latest.current.onVisibleIncoming(archiveSeq);
   }, []);
   const reachNewest = useCallback(() => {
@@ -390,6 +412,8 @@ interface DirectMessageRowProps {
   metaPlacement: "end" | "inline";
   deliveryStore: DeliveryViewStore;
   onDeliveryChanged(): void;
+  /** The local id of a send the queue still holds (a pending row), else null. */
+  pendingId: string | null;
 }
 
 /**
@@ -397,7 +421,10 @@ interface DirectMessageRowProps {
  * card), the tick on the reader's own messages, and the actions in the
  * hover toolbar and the context menu -- Retry and Cancel while a delivery
  * can still be acted on, Copy text on any message. Memoised: a refreshed
- * projection re-renders only the rows whose tick changed.
+ * projection re-renders only the rows whose tick changed. A pending row (a
+ * send the queue still holds) is dimmed with the queued or sending tick and
+ * no actions, or says it failed with Retry and Discard; the confirmed
+ * message takes the same row.
  */
 const DirectMessageRow = memo(function DirectMessageRow({
   accountId,
@@ -408,6 +435,7 @@ const DirectMessageRow = memo(function DirectMessageRow({
   metaPlacement,
   deliveryStore,
   onDeliveryChanged,
+  pendingId,
 }: DirectMessageRowProps) {
   const { messages } = useI18n();
   const text = messages.messages;
@@ -421,6 +449,7 @@ const DirectMessageRow = memo(function DirectMessageRow({
     () => deliveryStore.get(deliveryId),
     () => deliveryStore.get(deliveryId),
   );
+  const pending = useDirectPendingStatus(pendingId);
   const actions = useRef<DeliveryActions | null>(null);
   const actionable = delivery?.actionable === true;
   const own = message.direction === "outgoing";
@@ -475,6 +504,39 @@ const DirectMessageRow = memo(function DirectMessageRow({
           text: null,
           attachments: <SpaceInviteMessageCard accountId={accountId} invite={invite} />,
         };
+
+  if (pending !== undefined && pendingId !== null) {
+    const tick = sendTick(pending.state);
+    // The same element as a confirmed row's first child, so confirming keeps the DOM row.
+    return (
+      <>
+        <HubMessageRow
+          messageKey={directMessageKey(message)}
+          content={{ kind: "available", text: message.text }}
+          own
+          time={time}
+          metaPlacement={metaPlacement}
+          data-pending={pending.state}
+          tick={<DeliveryIndicator state={tick} />}
+          reactions={
+            pending.state === "failed" ? (
+              <p data-scope="space-message" data-part="failed" data-type="caption" role="status">
+                <span data-scope="space-message" data-part="failed-text">
+                  {text.sendFailed(pending.errorCode ?? "message_send_failed")}
+                </span>
+                <HubButton variant="link" size="xs" onClick={() => directSendQueue.retry(pendingId)}>
+                  {text.retrySend}
+                </HubButton>
+                <HubButton variant="link" size="xs" onClick={() => directSendQueue.discard(pendingId)}>
+                  {text.discardMessage}
+                </HubButton>
+              </p>
+            ) : undefined
+          }
+        />
+      </>
+    );
+  }
 
   function openMenuFromPointer(event: MouseEvent<HTMLElement>) {
     if (!hasMenu || hasTextSelection()) return;

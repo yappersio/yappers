@@ -62,6 +62,8 @@ function render(
           selfName="Deniz"
           peer={{ accountId: PEER_ACCOUNT_ID, name: "Aiko Tanaka" }}
           messages={newestFirst}
+          pending={[]}
+          rowKeys={new Map()}
           nextBeforeSeq={null}
           readThroughSeq={null}
           olderStatus="idle"
