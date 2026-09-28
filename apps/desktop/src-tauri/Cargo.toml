@@ -50,8 +50,11 @@ tauri-plugin-wdio-webdriver = { version = "=1.3.0-next.1", optional = true }
 
 [target.'cfg(any(target_os = "windows", target_os = "macos", target_os = "linux"))'.dependencies]
 hub-audio-platform.workspace = true
+
+[target.'cfg(target_os = "windows")'.dependencies]
 # WebView2's browser accelerator keys off in release builds (owner decision
-# D17); the versions Tauri's runtime already uses.
+# D17); the versions Tauri's runtime already uses. Windows only: macOS and
+# Linux have no WebView2, and window_lifecycle.rs uses them under the same cfg.
 webview2-com = "=0.38.2"
 windows-core = "=0.61.2"
 
