@@ -232,7 +232,8 @@ fn join(owner: &TestAccount, member: &TestAccount, room_id: RoomId, at_ms: u64) 
 }
 
 /// A Space `owner` created with `member` in it and then one open channel,
-/// whose key reached both, which `member` holds the authority scope of.
+/// whose key reached both, which `member` holds the authority scope of and
+/// the owner's lane, which carries the key (ADR 0055 plan slice S46a).
 /// Consumes `at_ms ..= at_ms + 40`.
 fn room_with_member(
     owner: &TestAccount,
@@ -258,6 +259,7 @@ fn room_with_member(
         room_id,
         authoring::channel_scope(room_id, channel_id),
     );
+    import_lanes_of(owner, member, room_id, channel_id, owner.account_id());
     (room_id, channel_id)
 }
 

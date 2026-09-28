@@ -12,10 +12,10 @@ use hub_core::{
 };
 use hub_crypto::{
     ChannelEpochKey, ChannelObjectCryptoError, CryptoError, DeviceKeyBundle, EntropyError,
-    EntropySource, derive_channel_message_key, encrypt_channel_attachment_with_epoch,
-    encrypt_channel_object_with_epoch, open_channel_attachment_with_epoch,
-    open_channel_epoch_key_grant, open_channel_object, open_channel_object_with_epoch,
-    seal_channel_epoch_key_grant,
+    EntropySource, derive_channel_epoch_key_commitment, derive_channel_message_key,
+    encrypt_channel_attachment_with_epoch, encrypt_channel_object_with_epoch,
+    open_channel_attachment_with_epoch, open_channel_epoch_key_grant, open_channel_object,
+    open_channel_object_with_epoch, seal_channel_epoch_key_grant,
 };
 
 struct PatternEntropy(u8);
@@ -389,4 +389,33 @@ fn attachment_open_rejects_tampered_ciphertext() {
         &mut destination,
     );
     assert!(matches!(result, Err(ChannelObjectCryptoError::Content(_))));
+}
+
+/// ADR 0055 plan slice S46a: the key commitment matches an independently
+/// computed vector (blake3-py 1.0.9, `derive_key_context`
+/// "hub.channel-epoch-key-commitment.v1" over epoch id `[7; 32]` then key
+/// `[9; 32]`), and binds both the epoch and the key.
+#[test]
+fn epoch_key_commitment_matches_its_vector_and_binds_epoch_and_key() {
+    let epoch_id = ChannelKeyEpochId::from_bytes([7; 32]);
+    let key = ChannelEpochKey::try_from_bytes([9; 32]).unwrap();
+    let commitment = derive_channel_epoch_key_commitment(epoch_id, &key);
+    let hex: String = commitment
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect();
+    assert_eq!(
+        hex,
+        "969d2bfc284434b4f0b37c47ebc8849241f6a4e5d1f44c9be5981436e7df0a8d"
+    );
+    let other_key = ChannelEpochKey::try_from_bytes([10; 32]).unwrap();
+    assert_ne!(
+        derive_channel_epoch_key_commitment(epoch_id, &other_key),
+        commitment
+    );
+    let other_epoch = ChannelKeyEpochId::from_bytes([8; 32]);
+    assert_ne!(
+        derive_channel_epoch_key_commitment(other_epoch, &key),
+        commitment
+    );
 }

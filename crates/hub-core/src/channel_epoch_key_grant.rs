@@ -8,10 +8,10 @@
 //! rode a detached carrier outside the channel's own operation log
 //! (`ChannelEpochKeyGrantPage`, over `RoomScopedFrameKind::OpsPush`); S27b2
 //! (owner decision 26) retired that carrier and moved every grant this
-//! module defines into the channel's own log instead, sealed by up to
-//! [`hub_core::limits::ROOM_CHANNEL_KEY_EPOCH_SEALED_GRANTS`] per
-//! `CHANNEL_KEY_EPOCH_SEALED` control operation
-//! (`hub_core::room_scoped_control::ChannelKeyEpochSealedAction`). The
+//! module defines into the channel's own log instead; since plan slice S46a
+//! (decision 95) up to [`crate::limits::ROOM_SCOPED_KEYS_SEALED_GRANTS`] of
+//! them ride one `KEYS_SEALED` action in the sealer's own writer lane
+//! ([`crate::room_scoped_writer::RoomScopedWriterKeysSealedAction`]). The
 //! grant and its AAD shape defined here are unchanged; only their transport
 //! moved. Since plan slice S34b (owner decision 31) the AAD binds the
 //! recipient's membership incarnation, which its writer lanes belong to,

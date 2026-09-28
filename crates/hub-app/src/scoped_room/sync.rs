@@ -75,9 +75,9 @@
 //!    plan slice S37d) -- and each `MESSAGE` operation's channel object the
 //!    peer reads (O3, see "Channel objects by entitlement" below), chunked to
 //!    respect the frame's per-kind bounds. A sealed channel epoch key travels
-//!    as an ordinary `CHANNEL_KEY_EPOCH_SEALED` operation now (ADR 0055 plan
-//!    slice S27b2, owner decision 26), so it needs no separate resolution
-//!    here; see "Channel epoch key grants" below.
+//!    as an ordinary writer-lane `KEYS_SEALED` operation (ADR 0055 plan slice
+//!    S46a), so it needs no separate resolution here; see "Channel epoch key
+//!    grants" below.
 //! 4. **On an incoming `OpsPush`:** drop every operation this device already
 //!    holds or is admitting from a push, but not one waiting in its pending
 //!    buffer, before any signature is verified and before the room lock is taken
@@ -94,9 +94,10 @@
 //!    room's repairs send those `WantOps` ([`want_missing`]) -- a writer-lane
 //!    operation's missing predecessor as a range of its chain from this
 //!    device's tip, what gossip is bringing once its grace passed -- and an
-//!    operation lying more than `super::repair`'s live window past its
-//!    chain's tip is not admitted at all, its chain's range bringing it in
-//!    order ([`RepairSession::screen`]).
+//!    operation a peer brought lying more than `super::repair`'s live window
+//!    past its chain's tip, its signature verified, is left out of the
+//!    pending buffer by admission, its chain's range bringing it in order
+//!    (`super::repair::Repairs::far_ahead`).
 //! 5. **Anti-entropy by digest (ADR 0055 plan slice M11e, owner decisions
 //!    37 and 39):** every [`SCOPED_SYNC_ANTI_ENTROPY_INTERVAL`] (a
 //!    [`tokio::time::interval`], so a paused-clock test can drive it), send
@@ -364,12 +365,12 @@
 //! follows its request unasked is dropped. From a peer no longer a member it
 //! is a violation.
 //!
-//! ## Channel epoch key grants (ADR 0055 plan slice S27b2, owner decision 26)
+//! ## Channel epoch key grants (ADR 0055 plan slices S27b2 and S46a)
 //!
-//! A channel's sealed epoch keys are ordinary `CHANNEL_KEY_EPOCH_SEALED`
-//! control operations in the channel's own `CHANNEL_AUTHORITY` scope now,
-//! not a separate detached carrier this loop resolves or serves -- they
-//! replicate exactly like any other channel operation, through steps 1-4
+//! A channel's sealed epoch keys are ordinary writer-lane `KEYS_SEALED`
+//! operations in their sealer's own lane of the channel, not a separate
+//! detached carrier this loop resolves or serves -- they replicate exactly
+//! like any other writer-lane operation, through steps 1-4
 //! above, deduplicated by operation id and caught up by anti-entropy after
 //! time offline. Nothing in this loop opens a grant with a live device key:
 //! that stays a read-time concern
@@ -1687,6 +1688,9 @@ async fn run_scoped_sync_loop_body(
                 want_objects(app, room_id, peer_account_id, &mut peer)?;
                 advance_pulls(app, room_id, queue, &repair, &mut peer)?;
                 release_parked_heads(app, gossip, &repair, &mut peer)?;
+                // SYNC-ROBUST: a greeting or an answer of member profile
+                // cards the writer refused goes out again.
+                profiles.retry(queue)?;
             }
             LoopStep::Frame(next) => {
                 let frame = next.ok_or(ScopedSyncError::Protocol(
@@ -1745,13 +1749,13 @@ async fn run_scoped_sync_loop_body(
                         // module doc's "Writer task": silently dropping
                         // this would strand this session's own caller
                         // waiting on a request the peer never actually saw.
-                        // A failure here (the hard byte ceiling) ends this
-                        // session via `?`; `reply` simply drops as part of
-                        // that unwind, which is exactly this session's own
-                        // documented "session ended" outcome for every
-                        // other pending request too.
-                        queue.enqueue_required(frame)?;
-                        pending_permit_requests.insert(nonce, reply);
+                        // A request the writer refused past its reply cap
+                        // was never sent: `reply` simply drops, which its
+                        // caller sees as the session's "session ended"
+                        // outcome, and it asks again.
+                        if queue.enqueue_required(frame)? {
+                            pending_permit_requests.insert(nonce, reply);
+                        }
                     }
                 }
                 Some(AttachmentPermitCommand::Cancel { nonce }) => {
@@ -1800,6 +1804,8 @@ async fn handle_inbound_frame(
     presence: &space_presence::SessionPresence,
     profiles: &member_profiles::SessionMemberProfiles,
 ) -> Result<LoopControl, ScopedSyncError> {
+    #[cfg(test)]
+    repair.note_frame(&frame);
     match frame.kind {
         RoomScopedFrameKind::Heads {
             scope,
@@ -2145,7 +2151,9 @@ async fn answer_join_from_member(
         version: WireVersion::new(),
         kind: RoomScopedFrameKind::JoinAlreadyMember,
     };
-    queue.enqueue_required(answer)?;
+    // A refused answer leaves the joiner to its own patience; the heads
+    // below, and every later round, still reach it.
+    let _queued = queue.enqueue_required(answer)?;
     peer.join_acceptance_expected = acceptance_follows;
     send_all_heads(app, room_id, peer_account_id, queue).await
 }
@@ -2196,7 +2204,10 @@ async fn serve_attachment_permit_request(
             result,
         },
     };
-    queue.enqueue_required(frame)
+    // A refused answer leaves the requester to its own timeout, after which
+    // it asks again (`SCOPED_SYNC_ATTACHMENT_PERMIT_REQUEST_TIMEOUT`).
+    let _queued = queue.enqueue_required(frame)?;
+    Ok(())
 }
 
 /// ADR 0055 plan slice S27a, owner decisions 17/19/24: answers one inbound
@@ -2255,7 +2266,10 @@ fn send_authority_unavailable(
         version: WireVersion::new(),
         kind: RoomScopedFrameKind::AuthorityUnavailable { account_id, nonce },
     };
-    queue.enqueue_required(frame)
+    // A refused answer leaves the requester to its next anti-entropy round,
+    // which asks again.
+    let _queued = queue.enqueue_required(frame)?;
+    Ok(())
 }
 
 /// Sends `authority`'s complete governance closure as paged
@@ -2271,8 +2285,12 @@ fn send_authority_response_pages(
     nonce: RoomScopedAuthorityRequestNonce,
     authority: &AcceptedRoomAccountAuthority,
 ) -> Result<(), ScopedSyncError> {
+    // A page the writer refused ends the answer there: the requester, its
+    // pages short of the last, asks again on its next anti-entropy round.
     for frame in authority_response_frames(account_id, nonce, authority)? {
-        queue.enqueue_required(frame)?;
+        if !queue.enqueue_required(frame)? {
+            break;
+        }
     }
     Ok(())
 }
@@ -2348,13 +2366,17 @@ pub(super) fn request_authority_if_needed(
         // once one of the current requests resolves and frees a slot.
         return Ok(());
     }
-    *attempts += 1;
     let nonce = fresh_authority_request_nonce()?;
     let frame = RoomScopedFrame {
         version: WireVersion::new(),
         kind: RoomScopedFrameKind::AuthorityRequest { account_id, nonce },
     };
-    queue.enqueue_required(frame)?;
+    // A request the writer refused was never sent, and counts no attempt:
+    // the next anti-entropy round asks again.
+    if !queue.enqueue_required(frame)? {
+        return Ok(());
+    }
+    *attempts += 1;
     authority_relay
         .requests
         .insert(account_id, PendingAuthorityRequest::new(nonce));
@@ -2675,12 +2697,16 @@ async fn send_opening(
 ) -> Result<(), ScopedSyncError> {
     let scopes = visible_scopes_for_peer(app, room_id, peer_account_id)?;
     if scopes.is_empty() {
-        return queue.enqueue_required(empty_heads_frame(authoring::space_scope(room_id))?);
+        // Refused, the stream opens with the next round's frames instead.
+        let _queued =
+            queue.enqueue_required(empty_heads_frame(authoring::space_scope(room_id))?)?;
+        return Ok(());
     }
     for topic in scope_topics(&scopes)? {
         let digest = gossip.heads_digest(app.store(), room_id, topic)?;
-        queue.enqueue_required(heads_digest_frame(topic, digest, false))?;
-        peer.digest_sent(topic);
+        if queue.enqueue_required(heads_digest_frame(topic, digest, false))? {
+            peer.digest_sent(topic);
+        }
     }
     let governance: Vec<RoomScopeIdBody> = scopes
         .into_iter()
@@ -2707,8 +2733,9 @@ fn open_gained_topics(
             peer.want_pull(*topic, RoomScopedTopicPullPart::ALL);
             continue;
         }
-        queue.enqueue_required(heads_digest_frame(*topic, digest, false))?;
-        peer.digest_sent(*topic);
+        if queue.enqueue_required(heads_digest_frame(*topic, digest, false))? {
+            peer.digest_sent(*topic);
+        }
     }
     Ok(())
 }
@@ -2944,9 +2971,11 @@ pub(super) async fn send_heads_for_scopes(
     scopes: &[RoomScopeIdBody],
     queue: &WriterQueue,
 ) -> Result<(), ScopedSyncError> {
+    // A heads page the writer refused waits for the next round, which sends
+    // it again.
     for scope in scopes {
         for frame in heads_frames(store, *scope)? {
-            queue.enqueue_required(frame)?;
+            let _queued = queue.enqueue_required(frame)?;
         }
     }
     Ok(())
@@ -3165,12 +3194,13 @@ fn release_parked_heads(
 /// SR-A1: asks this session's peer for `ids` with one must-deliver
 /// `WantOps` -- what the room's repairs (`super::repair`) send, and nothing
 /// else does: a lane chain it names at two positions or more asks for the
-/// chain's range past the least of them, the requester's tip there
-/// ([`serve_want_ops`]).
+/// chain's range from the least of them, the requester's tip there
+/// ([`serve_want_ops`]). `false` when the writer refused it past its reply
+/// cap, and it was never sent.
 pub(super) fn send_want_ops(
     queue: &WriterQueue,
     ids: &[RoomOperationId],
-) -> Result<(), ScopedSyncError> {
+) -> Result<bool, ScopedSyncError> {
     let frame = RoomScopedFrame {
         version: WireVersion::new(),
         kind: RoomScopedFrameKind::WantOps {
@@ -3236,10 +3266,23 @@ fn advance_pulls(
         kept
     });
     peer.wanted_pulls.retain(|_, (_, since)| patient(*since));
+    // While the pending buffer takes nothing, no window is asked for, and no
+    // claim ages (`super::repair`'s "Topic pulls").
     let room = pending_room(app, room_id);
     if room == 0 {
+        repair.pull_paused();
         return Ok(());
     }
+    // SR-A1 (M5): a pull of a topic's operations whose window asked for never
+    // ended in time lost its claim, and is given up like one out of patience;
+    // heads take over, here and on the room's other sessions.
+    peer.pulls.retain(|topic, pull| {
+        let kept = pull.part == RoomScopedTopicPullPart::OBJECTS || repair.pull_holds(topic);
+        if !kept {
+            repair.release_pull(topic);
+        }
+        kept
+    });
     let window = pull_window(room);
     let space_topic = derive_room_scope_id(&authoring::space_scope(room_id))?;
     while peer.pulls.len() < SCOPED_SYNC_MAX_PULLS {
@@ -3261,6 +3304,9 @@ fn advance_pulls(
         }
         match start_pull(app, room_id, queue, peer, topic, part, window)? {
             Some(asked) => {
+                if part != RoomScopedTopicPullPart::OBJECTS {
+                    repair.pull_asked(&topic);
+                }
                 peer.pulls.insert(
                     topic,
                     OutgoingPull {
@@ -3280,7 +3326,12 @@ fn advance_pulls(
             && !pull.complete
             && pull.windows.len() < SCOPED_SYNC_PULL_WINDOWS_IN_FLIGHT
         {
-            send_pull_continuation(queue, *topic, pull.part, window)?;
+            // A request the writer refused was never sent: the next frame
+            // or tick asks again.
+            if !send_pull_continuation(queue, *topic, pull.part, window)? {
+                break;
+            }
+            repair.pull_asked(topic);
             pull.windows.push_back(window);
             pull.progressed = now;
         }
@@ -3340,8 +3391,8 @@ fn start_pull(
     if part != RoomScopedTopicPullPart::OBJECTS {
         let tips = own_pull_tips(store, room_id, topic, part)?;
         let objects_from = objects_from.filter(|from| *from > 0);
-        send_topic_pull(queue, topic, part, tips, window, objects_from, None)?;
-        return Ok(Some(window));
+        let sent = send_topic_pull(queue, topic, part, tips, window, objects_from, None)?;
+        return Ok(sent.then_some(window));
     }
     let Some(from) = objects_from else {
         return Ok(None);
@@ -3366,13 +3417,12 @@ fn start_pull(
     let Some(until) = last.created_at_ms.checked_add(1) else {
         return Ok(None);
     };
-    peer.objects_named
-        .insert(topic, (last.created_at_ms, last.tip.operation_id));
+    let named = (last.created_at_ms, last.tip.operation_id);
     let mut tips: Vec<RoomScopedTopicPullTip> = listed.iter().map(|listed| listed.tip).collect();
     tips.sort_unstable();
     tips.dedup();
     let count = pull_window(tips.len());
-    send_topic_pull(
+    let sent = send_topic_pull(
         queue,
         topic,
         part,
@@ -3381,6 +3431,10 @@ fn start_pull(
         Some(first.created_at_ms),
         Some(until),
     )?;
+    if !sent {
+        return Ok(None);
+    }
+    peer.objects_named.insert(topic, named);
     Ok(Some(count))
 }
 
@@ -3445,7 +3499,8 @@ fn own_pull_tips(
 /// [`ROOM_SCOPED_SESSION_TOPIC_PULL_TIPS`] -- at most
 /// [`SCOPED_SYNC_MAX_PULL_TIP_PAGES`] of them, beyond which the responder
 /// sends the chains left out from their start -- or one empty page for
-/// none. Must-deliver, like every heads round.
+/// none. Must-deliver, like every heads round; `false` when the writer
+/// refused a page, and the request was not sent whole.
 fn send_topic_pull(
     queue: &WriterQueue,
     topic: RoomScopeId,
@@ -3454,7 +3509,7 @@ fn send_topic_pull(
     window: u16,
     objects_from: Option<u64>,
     objects_until: Option<u64>,
-) -> Result<(), ScopedSyncError> {
+) -> Result<bool, ScopedSyncError> {
     let most = usize::from(SCOPED_SYNC_MAX_PULL_TIP_PAGES) * ROOM_SCOPED_SESSION_TOPIC_PULL_TIPS;
     tips.truncate(most);
     let pages: Vec<Vec<RoomScopedTopicPullTip>> = if tips.is_empty() {
@@ -3479,19 +3534,24 @@ fn send_topic_pull(
             objects_from,
             objects_until,
         };
-        queue.enqueue_required(topic_pull_frame(pull))?;
+        // A page the writer refused ends the request there, never sent
+        // whole; a later fresh pull replaces what the peer took of it.
+        if !queue.enqueue_required(topic_pull_frame(pull))? {
+            return Ok(false);
+        }
     }
-    Ok(())
+    Ok(true)
 }
 
 /// ADR 0055 plan slice S46g: asks for the next window of the pull of `part`
-/// of `topic`, at most `window` operations; must-deliver.
+/// of `topic`, at most `window` operations; must-deliver, `false` when the
+/// writer refused it.
 fn send_pull_continuation(
     queue: &WriterQueue,
     topic: RoomScopeId,
     part: RoomScopedTopicPullPart,
     window: u16,
-) -> Result<(), ScopedSyncError> {
+) -> Result<bool, ScopedSyncError> {
     let pull = RoomScopedTopicPull {
         topic,
         part,
@@ -3523,14 +3583,17 @@ fn send_pull_end(
     sent: u16,
     complete: bool,
 ) -> Result<(), ScopedSyncError> {
-    queue.enqueue_bulk(RoomScopedFrame {
+    // A refused end leaves the requester to its patience
+    // (`SCOPED_SYNC_PULL_PATIENCE`), after which heads take over.
+    let _queued = queue.enqueue_bulk(RoomScopedFrame {
         version: WireVersion::new(),
         kind: RoomScopedFrameKind::TopicPullEnd {
             topic,
             sent,
             complete,
         },
-    })
+    })?;
+    Ok(())
 }
 
 /// ADR 0055 plan slice S46g: one window of a pull this side asked for
@@ -3572,6 +3635,8 @@ fn handle_topic_pull_end(
     if pull.windows.pop_front().is_none() {
         return;
     }
+    // SR-A1 (M5): a window that ended keeps the pull's claim alive.
+    repair.pull_progress(&topic);
     pull.progressed = tokio::time::Instant::now();
     pull.complete |= complete;
     if !pull.windows.is_empty() || !pull.complete {
@@ -3873,17 +3938,29 @@ fn serve_pull_window(
     if complete {
         peer.served.remove(&topic);
     }
-    let sent = pull_window(operations.len());
     // SYNC-ROBUST: a window travels on the writer's bulk class, behind live
     // pushes but for its guaranteed share (`super::writer`).
     let frames = ops_push_frames_for(store, operations, |operation| {
         Ok(operation.unsigned.id_body.created_at_ms >= objects_from
             && entitlement.sends(app, room_id, operation)?)
     })?;
+    // SR-A1 (B1): a frame the writer refused ends the window there, with
+    // what it queued, never complete -- the window has a hole, which no
+    // catch-up may count as caught up -- and the pull is served no more,
+    // its cursors past what never went out; the requester's heads take over.
+    let mut queued = 0_usize;
     for frame in frames {
-        queue.enqueue_bulk(frame)?;
+        let carried = match &frame.kind {
+            RoomScopedFrameKind::OpsPush { ops, .. } => ops.as_slice().len(),
+            _ => 0,
+        };
+        if !queue.enqueue_bulk(frame)? {
+            peer.served.remove(&topic);
+            return send_pull_end(queue, topic, pull_window(queued), false);
+        }
+        queued += carried;
     }
-    send_pull_end(queue, topic, sent, complete)
+    send_pull_end(queue, topic, pull_window(queued), complete)
 }
 
 /// ADR 0055 plan slice S46g: the operations of the pull `served` of the
@@ -4380,10 +4457,16 @@ fn objects_window(
 ///
 /// SR-A1: a chain asked for at two positions or more is answered the same,
 /// from the least up to the greatest, and is taken for a range repair
-/// (`super::repair`): the least is the peer's tip there, never a chase, and
-/// is skipped once this side sent it -- as a page's last operation, which the
-/// next page's request names -- and not taken for asked again. The peer asks
-/// for the rest from its new tip, so no heads follow a range cut short.
+/// (`super::repair`): never a chase, its least position -- the peer's tip
+/// there -- skipped only when the peer showed it holds it, and nothing else
+/// skipped for having been sent before (M1), since a peer asks again for
+/// what it lost. Two operation repairs of one chain in one frame are served
+/// alike: the requester lacks the lower, so, its chain stored in order,
+/// every position up to the greater too. The peer asks for the rest of a
+/// range from its new tip; heads still follow an answer cut short, and an
+/// empty answer names the heads of every lane asked for. What goes to the
+/// peer is noted sent only once the writer queued it (B1): a frame the writer
+/// refused ends the answer there.
 ///
 /// A governance operation keeps the answer of ADR 0055 plan slice S37d
 /// (design section 6.2): its same-scope ancestors the peer has not shown it
@@ -4446,6 +4529,12 @@ async fn serve_want_ops(
             }
         }
     }
+    // SR-A1 (M1): the lanes asked for, whose heads an empty answer names.
+    let asked_lanes: BTreeMap<RoomScopeId, RoomScopeIdBody> = asked
+        .values()
+        .filter_map(|positions| positions.first())
+        .filter_map(|(place, _)| Some((place.lane_scope, *lanes.get(&place.lane_scope)?)))
+        .collect();
     // SR-A1: the least position of each chain asked for at two or more, the
     // requester's tip when the chain is a range repair's.
     let tips: BTreeMap<_, (index::ContentPlace, RoomOperationId)> = asked
@@ -4536,19 +4625,63 @@ async fn serve_want_ops(
     answer.extend(lanes_answer.operations);
 
     if answer.is_empty() {
+        // SR-A1 (M1): nothing to send is never silence: the heads of what was
+        // asked for show the peer where this side stands.
+        for (lane_scope, scope) in asked_lanes {
+            if !unfinished
+                .iter()
+                .any(|unfinished| derive_room_scope_id(unfinished).ok() == Some(lane_scope))
+            {
+                unfinished.push(scope);
+            }
+        }
         return send_heads_for_scopes(store, &unfinished, queue).await;
     }
+    let mut entitlement = objects::ObjectEntitlement::new(peer_account_id);
+    let frames = ops_push_frames_for(store, answer, |operation| {
+        Ok(entitlement.sends(app, room_id, operation)?)
+    })?;
+    // SR-A1 (B1): only what the writer queued counts as sent; a frame it
+    // refused ends the answer there, and the peer, missing the rest, asks
+    // again.
+    for frame in frames {
+        let sent: Vec<SignedRoomScopedOperation> = match &frame.kind {
+            RoomScopedFrameKind::OpsPush { ops, .. } => ops.as_slice().to_vec(),
+            _ => Vec::new(),
+        };
+        if !queue.enqueue_required(frame)? {
+            return Ok(());
+        }
+        note_answer_sent(peer, &sent)?;
+    }
+    // More of these scopes remains: their heads have the peer ask again.
+    send_heads_for_scopes(store, &unfinished, queue).await
+}
+
+/// SR-A1 (B1): notes that the writer queued `operations`, part of a
+/// `WantOps` answer, for this session's peer: each as sent, and a
+/// writer-lane one's position on its chain as sent there.
+fn note_answer_sent(
+    peer: &mut PeerKnowledge,
+    operations: &[SignedRoomScopedOperation],
+) -> Result<(), ScopedSyncError> {
     peer.note_sent(
-        answer
+        operations
             .iter()
             .map(|operation| operation.unsigned.operation_id),
     );
-    let mut entitlement = objects::ObjectEntitlement::new(peer_account_id);
-    send_ops_push_batches(store, queue, answer, |operation| {
-        Ok(entitlement.sends(app, room_id, operation)?)
-    })?;
-    // More of these scopes remains: their heads have the peer ask again.
-    send_heads_for_scopes(store, &unfinished, queue).await
+    for operation in operations {
+        let body = &operation.unsigned.id_body;
+        if body.scope.kind == RoomScopeKind::WRITER_LANE {
+            let chain = lane_chain_key(
+                derive_room_scope_id(&body.scope)?,
+                body.author_device_id,
+                body.author_device_generation,
+            );
+            peer.note_sent_position(chain, body.author_seq);
+        }
+    }
+    Ok(())
 }
 
 /// ADR 0055 plan slice S46g: one lane chain a `WantOps` answer owes its
@@ -4632,10 +4765,11 @@ struct AnswerChain {
 /// first. A chain's positions come from the index, at most `room` of them,
 /// and an operation is read only as it comes to the front of its chain, so
 /// the answer reads the operations it sends and one more per chain, never a
-/// lane's history. The positions sent are noted in `peer`; a lane whose
-/// chain goes on past what the answer carries is unfinished, and so is
-/// every lane asked for when the answer has no room left -- bar a chain the
-/// peer asked for as a range (SR-A1), which it resumes itself.
+/// lane's history. A lane whose chain goes on past what the answer carries
+/// is unfinished, and so is every lane asked for when the answer has no room
+/// left. SR-A1: the caller notes in `peer` what it sent, once the writer
+/// queued it, and a chain asked for as a range skips only its least
+/// position, and only when the peer showed it holds it.
 fn lane_answer(
     store: &Store,
     peer: &mut PeerKnowledge,
@@ -4645,11 +4779,7 @@ fn lane_answer(
     if room == 0 {
         return Ok(LaneAnswer {
             operations: Vec::new(),
-            unfinished: wanted
-                .values()
-                .filter(|want| !want.ranged)
-                .map(|want| want.lane_scope)
-                .collect(),
+            unfinished: wanted.values().map(|want| want.lane_scope).collect(),
         });
     }
     let mut chains: BTreeMap<[u8; LANE_CHAIN_KEY_BYTES], AnswerChain> = BTreeMap::new();
@@ -4695,10 +4825,28 @@ fn lane_answer(
                 _ => want.upto,
             };
             // The peer holds a position it showed or was sent, and what
-            // precedes it on the chain.
-            let known = positions
-                .iter()
-                .rposition(|(_, operation_id)| peer.knows(operation_id));
+            // precedes it on the chain. SR-A1 (M1): of a chain asked for as a
+            // range, only its least position, the requester's tip, is
+            // skipped, and only when the peer showed it holds it: what was
+            // sent may have been lost there, which is why it asks again. A
+            // range's next page names as its tip the farthest position of
+            // the chain this side sent, which the peer shows it holds by
+            // naming it so.
+            let known = if want.ranged {
+                positions
+                    .first()
+                    .filter(|(seq, operation_id)| {
+                        *seq == want.lowest
+                            && (peer.held.contains(operation_id)
+                                || (peer.sent.contains(operation_id)
+                                    && peer.sent_positions.get(&key) == Some(*seq)))
+                    })
+                    .map(|_| 0)
+            } else {
+                positions
+                    .iter()
+                    .rposition(|(_, operation_id)| peer.knows(operation_id))
+            };
             let chain = chains.entry(key).or_insert_with(|| AnswerChain {
                 lane_scope: want.lane_scope,
                 ahead: VecDeque::new(),
@@ -4723,7 +4871,7 @@ fn lane_answer(
         if operations.len() >= room {
             break;
         }
-        let Some(Reverse((_, key, seq, _))) = fronts.pop() else {
+        let Some(Reverse((_, key, _, _))) = fronts.pop() else {
             break;
         };
         let Some(chain) = chains.get_mut(&key) else {
@@ -4732,15 +4880,13 @@ fn lane_answer(
         let Some(operation) = chain.front.take() else {
             continue;
         };
-        peer.note_sent_position(key, seq);
         operations.push(operation);
         next_answer_front(store, peer, &mut wanted, &mut work, &mut fronts, key, chain)?;
     }
     let unfinished = chains
-        .iter()
-        .filter(|(key, _)| !wanted.get(*key).is_some_and(|want| want.ranged))
-        .filter(|(_, chain)| chain.front.is_some() || !chain.ahead.is_empty() || chain.truncated)
-        .map(|(_, chain)| chain.lane_scope)
+        .values()
+        .filter(|chain| chain.front.is_some() || !chain.ahead.is_empty() || chain.truncated)
+        .map(|chain| chain.lane_scope)
         .collect();
     Ok(LaneAnswer {
         operations,
@@ -5168,10 +5314,10 @@ pub(super) fn oldest_first(
 /// push left with nothing reaches no admission at all. What a nudge's pull still misses is noted as
 /// a nudge's pull too, so it nudges nobody either. What the admission newly
 /// admitted of the peer's own is acknowledged to it (plan slice M07e1,
-/// [`send_ops_admitted`]). SR-A1: an operation lying far past its chain's
-/// tip waits for its chain's range instead ([`RepairSession::screen`]), what
-/// the admission leaves missing goes to the room's repairs
-/// ([`want_missing`]), and what the push brought settles the repairs that
+/// [`send_ops_admitted`]). SR-A1: what the admission leaves missing goes to
+/// the room's repairs ([`want_missing`]) -- an operation lying far past its
+/// chain's tip left to its chain's range by admission itself, once its
+/// signature verified -- and what the push brought settles the repairs that
 /// asked for it ([`RepairSession::arrived`]).
 #[allow(clippy::too_many_arguments)]
 fn handle_ops_push(
@@ -5210,7 +5356,6 @@ fn handle_ops_push(
     let refills = held_without_objects(app.store(), &ops, &objects)?;
     let mut ops = gossip.unknown_operations(app.store(), ops)?;
     ops.extend(refills);
-    let ops = repair.screen(app.store(), ops)?;
     if supplied && ops.is_empty() {
         repair.arrived(&received);
         return Ok(());
@@ -5301,10 +5446,9 @@ fn held_without_objects(
 /// duplicates go to the room's driver, which prunes the peer from the
 /// topic's tree for them. What the admission newly admitted of the peer's own
 /// is acknowledged to it (plan slice M07e1, [`send_ops_admitted`]). SR-A1: as
-/// in [`handle_ops_push`], an operation lying far past its chain's tip waits
-/// for its chain's range, and what the admission leaves missing goes to the
-/// room's repairs; an operation dropped so is forgotten by the duplicate
-/// table, never recorded rejected.
+/// in [`handle_ops_push`], what the admission leaves missing goes to the
+/// room's repairs; an operation admission left to its chain's range is
+/// forgotten by the duplicate table, never recorded rejected.
 #[allow(clippy::too_many_arguments)]
 async fn handle_gossip_push(
     app: &Arc<HubApp>,
@@ -5339,36 +5483,25 @@ async fn handle_gossip_push(
             from: peer_account_id,
             rounds,
         };
-        let result = repair.screen(app.store(), ops).and_then(|ops| {
-            if ops.is_empty() {
-                return Ok(None);
-            }
-            process_inbound_push(
-                app,
-                room_id,
-                ops,
-                objects,
-                arrival,
-                chase_budget,
-                |scope| gossip.peer_may_read_scope(scope),
-                |operation| gossip.is_arriving(operation),
-            )
-            .map(Some)
-        });
-        let report = result
-            .as_ref()
-            .ok()
-            .and_then(Option::as_ref)
-            .map(|outcome| &outcome.report);
+        let result = process_inbound_push(
+            app,
+            room_id,
+            ops,
+            objects,
+            arrival,
+            chase_budget,
+            |scope| gossip.peer_may_read_scope(scope),
+            |operation| gossip.is_arriving(operation),
+        );
+        let report = result.as_ref().ok().map(|outcome| &outcome.report);
         gossip.settle(&in_flight, report);
-        if let Some(outcome) = result? {
-            send_ops_admitted(queue, delivery, &outcome.report)?;
-            want_missing(app, gossip, repair, &outcome)?;
-            // As in `handle_ops_push`: the peer that pushed them is the one
-            // to ask.
-            for account_id in outcome.unknown_author_authorities {
-                request_authority_if_needed(queue, account_id, authority_relay)?;
-            }
+        let outcome = result?;
+        send_ops_admitted(queue, delivery, &outcome.report)?;
+        want_missing(app, gossip, repair, &outcome)?;
+        // As in `handle_ops_push`: the peer that pushed them is the one to
+        // ask.
+        for account_id in outcome.unknown_author_authorities {
+            request_authority_if_needed(queue, account_id, authority_relay)?;
         }
         repair.arrived(&in_flight);
     }
@@ -5377,11 +5510,12 @@ async fn handle_gossip_push(
 }
 
 /// SR-A1: hands what one admission of this session's peer's push left
-/// missing (`outcome`) to the room's repairs, which ask this session's peer
-/// first: each writer-lane chain's previous position a pending operation
-/// waits for as a range of the chain, one gossip is bringing only once its
-/// grace passed, and every other reference, a governance scope's before
-/// content, by id.
+/// missing (`outcome`) to the room's repairs: each writer-lane chain's
+/// previous position a pending operation waits for as a range of the chain,
+/// whatever this session's chase budget allows, one gossip is bringing only
+/// once its grace passed; and every other reference the chase asks for, a
+/// governance scope's before content, by id. This session's peer is asked
+/// first for what the chase would have asked it.
 fn want_missing(
     app: &HubApp,
     gossip: &gossip::SessionGossip,
@@ -5389,11 +5523,20 @@ fn want_missing(
     outcome: &InboundOpsPushOutcome,
 ) -> Result<(), ScopedSyncError> {
     let missing: BTreeSet<RoomOperationId> = outcome.missing.iter().copied().collect();
+    // SR-A1 (m3): every chain gap goes to repair, whether or not this
+    // session's chase budget let it ask -- bar one whose missing position
+    // waits in the pending buffer itself, whose own gap lies lower.
+    let waiting: BTreeSet<RoomOperationId> = outcome
+        .report
+        .pending
+        .iter()
+        .map(|pending| pending.operation_id)
+        .collect();
     let gaps: Vec<&admission::ScopedLaneGap> = outcome
         .report
         .lane_gaps
         .iter()
-        .filter(|gap| missing.contains(&gap.operation_id) || gossip.is_arriving(&gap.operation_id))
+        .filter(|gap| !waiting.contains(&gap.operation_id))
         .collect();
     repair.want_lanes(
         app.store(),
@@ -6415,30 +6558,7 @@ pub(super) fn resolve_object_for_operation(
         .transpose()
 }
 
-/// Packs `ops`, a `WantOps` response ([`serve_want_ops`]), into as few
-/// [`RoomScopedFrameKind::OpsPush`] frames as possible while respecting
-/// every per-kind bound
-/// (`ROOM_SCOPED_SESSION_OPS_PUSH_OPERATIONS`,
-/// `ROOM_SCOPED_SESSION_OBJECTS_PER_BATCH`), starting a fresh frame whenever
-/// the next operation (and its own object) would overflow either of them.
-/// An operation's channel object goes with it only when `sends_object` says
-/// the peer reads it (ADR 0055 plan slice S46g, O3). Every frame is
-/// must-deliver (ADR 0055 plan slice S26; see
-/// [`WriterQueue::enqueue_required`]'s own doc and the module doc's "Writer
-/// task").
-fn send_ops_push_batches(
-    store: &Store,
-    queue: &WriterQueue,
-    ops: Vec<SignedRoomScopedOperation>,
-    sends_object: impl FnMut(&SignedRoomScopedOperation) -> Result<bool, ScopedSyncError>,
-) -> Result<(), ScopedSyncError> {
-    for frame in ops_push_frames_for(store, ops, sends_object)? {
-        queue.enqueue_required(frame)?;
-    }
-    Ok(())
-}
-
-/// [`send_ops_push_batches`]'s frames for a peer sent every operation's
+/// [`ops_push_frames_for`]'s frames for a peer sent every operation's
 /// object, each within the frame's own bounds. `pub(super)` for the removal
 /// notice (`super::join`), which writes them itself.
 pub(super) fn ops_push_frames(
@@ -6448,8 +6568,15 @@ pub(super) fn ops_push_frames(
     ops_push_frames_for(store, ops, |_| Ok(true))
 }
 
-/// [`send_ops_push_batches`]'s frames: `ops` with the objects
-/// `sends_object` lets through.
+/// Packs `ops`, a `WantOps` response ([`serve_want_ops`]) or a pull's
+/// window ([`serve_pull_window`]), into as few
+/// [`RoomScopedFrameKind::OpsPush`] frames as possible while respecting
+/// every per-kind bound
+/// (`ROOM_SCOPED_SESSION_OPS_PUSH_OPERATIONS`,
+/// `ROOM_SCOPED_SESSION_OBJECTS_PER_BATCH`), starting a fresh frame whenever
+/// the next operation (and its own object) would overflow either of them.
+/// An operation's channel object goes with it only when `sends_object` says
+/// the peer reads it (ADR 0055 plan slice S46g, O3).
 fn ops_push_frames_for(
     store: &Store,
     ops: Vec<SignedRoomScopedOperation>,

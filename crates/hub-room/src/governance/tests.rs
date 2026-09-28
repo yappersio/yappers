@@ -54,7 +54,9 @@ use hub_core::{
         GovernanceHeader, RoomScopedChainRefIdBody, SpaceField, SubjectClock, SubjectKey,
         SubjectRead, SubjectWrite, derive_room_scoped_chain_ref,
     },
-    room_scoped_operation::{RoomScopedOperationIdBody, SignedRoomScopedOperation},
+    room_scoped_operation::{
+        RoomScopedOperationIdBody, SignedRoomScopedOperation, derive_room_scoped_operation_id,
+    },
     room_target_join::RoomTargetJoinRequestUnsigned,
     wire::WireVersion,
 };
@@ -143,6 +145,12 @@ enum Difference {
     Header,
     /// It rests on a record that differs.
     Tainted,
+    /// The fold's enforcement ended without settling (difference 3: mutual
+    /// losses are ranked here, settled by passes there), and it is, names or
+    /// shares a subject with a revocation the fold enforced ahead of its
+    /// admission but did not admit with effect: the fold judged it against a
+    /// revocation its own result rejects.
+    Unsettled,
 }
 
 /// A history's governance records with the headers an honest author signs
@@ -1095,12 +1103,28 @@ fn resting_on(
         .collect();
     let epoch = match action {
         Action::ChannelKeyEpoch(announcement) => announcement.previous_epoch_id,
-        Action::ChannelKeyEpochSealed(sealed) => Some(sealed.epoch_id),
         _ => None,
     };
     let category = match action {
         Action::CategoryUpdated(update) => Some(update.category_id),
         Action::CategoryArchived(archive) => Some(archive.category_id),
+        _ => None,
+    };
+    // A channel's record of a loss reads whether the loss is its subject's
+    // through the subject's role assignments and Admin appointments -- a
+    // role-grantee access revocation, a role update or deletion -- none of
+    // which it names or need have in its causal past.
+    let loss_subject = match action {
+        Action::RevocationCutoff(record) => Some(record.subject_account_id),
+        _ => None,
+    };
+    // An assignment reads every deletion of its role and every unassignment
+    // of it from its subject, concurrent ones included: removal beats a
+    // concurrent addition.
+    let assigned = match action {
+        Action::RoleAssigned(assignment) => {
+            Some((assignment.role_id, assignment.subject_account_id))
+        }
         _ => None,
     };
     for (other, other_action) in &records.list {
@@ -1115,6 +1139,20 @@ fn resting_on(
             }
             Action::CategoryCreated(creation) => {
                 category.is_some() && derive_room_category_id(&creation.category).ok() == category
+            }
+            Action::RoleAssigned(assignment) => loss_subject == Some(assignment.subject_account_id),
+            Action::RoleDeleted(deletion) => {
+                assigned.is_some_and(|(role, _)| role == deletion.role_id)
+            }
+            Action::RoleUnassigned(unassignment) => assigned.is_some_and(|(role, account)| {
+                matches!(
+                    records.action(unassignment.assignment_operation_id),
+                    Some(Action::RoleAssigned(removed))
+                        if removed.role_id == role && removed.subject_account_id == account
+                )
+            }),
+            Action::AdminAppointed(appointment) => {
+                loss_subject == Some(appointment.subject_account_id)
             }
             _ => false,
         };
@@ -1316,17 +1354,17 @@ fn governance_reads(evaluator: &GovernanceEvaluator) -> GovernanceReads {
     )
 }
 
-/// A copy of `input`, a record of a history, under a fresh id from `rng`:
-/// a fork of its chain at its position that no record names -- rejected
-/// for its clock when `inflate`, every entry its writes state raised by
-/// five.
+/// A copy of `input`, a record of a history, signed a random moment from
+/// `rng` later, so under its own id: a fork of its chain at its position
+/// that no record names -- rejected for its clock when `inflate`, every
+/// entry its writes state raised by five. Its id derives from its body, as
+/// the evaluator checks.
 fn forked_copy(input: &GovernanceInput, rng: &mut SplitMix64, inflate: bool) -> GovernanceInput {
     let mut operation = (*input.operation).clone();
-    let mut id = [0_u8; 32];
-    for chunk in id.chunks_exact_mut(8) {
-        chunk.copy_from_slice(&rng.next_u64().to_le_bytes());
-    }
-    operation.unsigned.operation_id = RoomOperationId::from_bytes(id);
+    let later = u64::try_from(1 + rng.below(1_000)).unwrap();
+    let body = &mut operation.unsigned.id_body;
+    body.created_at_ms = body.created_at_ms.saturating_add(later);
+    operation.unsigned.operation_id = derive_room_scoped_operation_id(body).unwrap();
     let mut header = input.header.clone();
     if inflate {
         let writes: Vec<SubjectWrite> = header
@@ -1412,25 +1450,38 @@ fn removing_a_record_leaves_the_evaluator_that_never_saw_it() {
                     // Only the fork may be refused, past its chain's store
                     // bound; there is nothing to remove then.
                     assert!(
-                        refused.iter().all(|(id, _)| *id == forked_id),
+                        refused.iter().all(|(id, refusal)| {
+                            *id == forked_id && *refusal == GovernanceRefusal::StoreBound
+                        }),
                         "{family} seed {seed}: refused {refused:?}"
                     );
                     continue;
                 }
-                if inflate {
+                // A fork waits exactly as its original does on records that
+                // never arrive; one present is judged, and an inflated clock
+                // is always rejected.
+                let original_id = original.operation.unsigned.operation_id;
+                let waits = matches!(
+                    never.verdict(original_id),
+                    Some(GovernanceVerdict::Pending(GovernanceWait::Missing(_)))
+                );
+                let fork_verdict = evaluator.verdict(forked_id);
+                if waits {
+                    assert_eq!(
+                        fork_verdict,
+                        never.verdict(original_id),
+                        "{family} seed {seed}: the fork of a waiting record"
+                    );
+                } else if inflate {
                     assert!(
-                        matches!(
-                            evaluator.verdict(forked_id),
-                            Some(GovernanceVerdict::Reject(_))
-                        ),
-                        "{family} seed {seed}: the inflated fork is {:?}",
-                        evaluator.verdict(forked_id)
+                        matches!(fork_verdict, Some(GovernanceVerdict::Reject(_))),
+                        "{family} seed {seed}: the inflated fork is {fork_verdict:?}"
                     );
                 }
                 let report = evaluator.remove(&[forked_id]);
                 assert_eq!(report.removed.len(), 1, "{family} seed {seed}");
                 assert!(evaluator.verdict(forked_id).is_none());
-                assert_eq!(evaluator.len(), never.len());
+                assert_eq!(evaluator.verdicts().count(), never.verdicts().count());
                 let differing = outcome_differences(&records, &expected, &outcome(&evaluator));
                 assert!(
                     differing.is_empty(),
@@ -1446,6 +1497,54 @@ fn removing_a_record_leaves_the_evaluator_that_never_saw_it() {
             }
         }
     }
+}
+
+/// ADR 0055 plan slice S46m (wave-3 review B2): a removed record's slot is
+/// held only until removed slots outnumber half the stored records, when a
+/// compaction drops them with their operations, headers and actions. Over
+/// many rounds of inserting a rejected record and removing it again, the
+/// evaluator never holds more than half again as many slots as records,
+/// compacts back to exactly its records, and still equals the evaluator that
+/// never saw them.
+#[test]
+fn removed_slots_are_dropped_once_they_outnumber_half_the_records() {
+    let cast = cast();
+    let (room, history) = random_mixed_history(&cast, 3, true, true, false, false);
+    let state = reduce_scoped_space(room, &history).unwrap();
+    let derivation = derive(&history, &state);
+    let never = evaluate(&derivation.inputs);
+    let records = never.len();
+    let candidates: Vec<&GovernanceInput> = derivation
+        .inputs
+        .iter()
+        .filter(|input| {
+            input.operation.unsigned.id_body.author_seq > 1
+                && !input.header.writes.as_slice().is_empty()
+        })
+        .collect();
+    assert!(records >= 4 && !candidates.is_empty(), "a history to fork");
+    let mut evaluator = evaluate(&derivation.inputs);
+    let mut rng = SplitMix64(77);
+    let mut compacted = 0;
+    for round in 0..records * 3 {
+        let forked = forked_copy(candidates[rng.below(candidates.len())], &mut rng, true);
+        let forked_id = forked.operation.unsigned.operation_id;
+        let report = evaluator.insert(vec![forked]);
+        assert!(report.refused.is_empty(), "round {round}: {report:?}");
+        let removed = evaluator.remove(&[forked_id]);
+        assert_eq!(removed.removed.len(), 1, "round {round}");
+        assert!(
+            evaluator.len() <= records + records / 2,
+            "round {round}: {} slots for {records} records",
+            evaluator.len()
+        );
+        if evaluator.len() == records {
+            compacted += 1;
+        }
+    }
+    assert!(compacted >= 2, "compacted {compacted} times");
+    assert_eq!(evaluator.verdicts().count(), records);
+    assert_eq!(outcome(&evaluator), outcome(&never));
 }
 
 /// Design test 2 (ADR 0055 plan slice S46k): over random histories of every
@@ -1485,6 +1584,7 @@ fn subject_model_matches_fold() {
                         .or_insert(Difference::Ranked);
                 }
             }
+            mark_unsettled(&records, &derivation, &state, &mut differences);
             taint(&records, &derivation, &state, &evaluator, &mut differences);
             for (operation, _) in &records.list {
                 let operation_id = operation.unsigned.operation_id;
@@ -1499,12 +1599,20 @@ fn subject_model_matches_fold() {
                 }
                 if fold != model {
                     mismatches.push(format!(
-                        "{family} seed {seed}: {}: fold {fold:?} ({:?}), model {:?}",
+                        "{family} seed {seed}: {}: fold {fold:?} ({:?}), model {:?}\n{}",
                         describe(&records, operation_id),
                         state
                             .ineffective_reason(operation_id)
                             .or(state.rejection_reason(operation_id)),
-                        evaluator.verdict(operation_id)
+                        evaluator.verdict(operation_id),
+                        mismatch_context(
+                            &records,
+                            &derivation,
+                            &state,
+                            &evaluator,
+                            &differences,
+                            operation_id
+                        )
                     ));
                 }
             }
@@ -1521,6 +1629,145 @@ fn subject_model_matches_fold() {
         mismatches.len(),
         mismatches.join("\n")
     );
+}
+
+/// Marks [`Difference::Unsettled`] every record the fold `state` judged
+/// against a revocation its own result does not admit: the revocation
+/// itself, and every record naming it or sharing a subject with it.
+fn mark_unsettled(
+    records: &Records<'_>,
+    derivation: &Derivation,
+    state: &ScopedSpaceState,
+    differences: &mut BTreeMap<RoomOperationId, Difference>,
+) {
+    let unsettled = state.unsettled_revocations();
+    if unsettled.is_empty() {
+        return;
+    }
+    let subjects_of = |input: &GovernanceInput| -> Vec<SubjectKey> {
+        let header = &input.header;
+        let mut keys: Vec<SubjectKey> = header
+            .writes
+            .as_slice()
+            .iter()
+            .map(|write| write.subject)
+            .collect();
+        keys.extend(header.reads.as_slice().iter().map(|read| read.subject));
+        keys
+    };
+    let unsettled_subjects: Vec<SubjectKey> = derivation
+        .inputs
+        .iter()
+        .filter(|input| unsettled.contains(&input.operation.unsigned.operation_id))
+        .flat_map(subjects_of)
+        .collect();
+    for input in &derivation.inputs {
+        let operation_id = input.operation.unsigned.operation_id;
+        let Some(action) = records.action(operation_id) else {
+            continue;
+        };
+        let reads = unsettled.contains(&operation_id)
+            || named_by(input, action)
+                .iter()
+                .any(|named| unsettled.contains(named))
+            || subjects_of(input)
+                .iter()
+                .any(|subject| unsettled_subjects.contains(subject));
+        if reads {
+            differences
+                .entry(operation_id)
+                .or_insert(Difference::Unsettled);
+        }
+    }
+}
+
+/// What a mismatch of `operation_id` is reported with: every record it
+/// names, every record sharing a subject with it -- with whether each had
+/// seen the other, by the derivation's causal pasts -- and every record of
+/// the history the fold and the model tell apart, each with both standings
+/// and the difference that left it out of the comparison, if any: what its
+/// verdict may have read.
+fn mismatch_context(
+    records: &Records<'_>,
+    derivation: &Derivation,
+    state: &ScopedSpaceState,
+    evaluator: &GovernanceEvaluator,
+    differences: &BTreeMap<RoomOperationId, Difference>,
+    operation_id: RoomOperationId,
+) -> String {
+    let input = derivation
+        .inputs
+        .iter()
+        .find(|input| input.operation.unsigned.operation_id == operation_id);
+    let subjects_of = |input: &GovernanceInput| -> Vec<SubjectKey> {
+        let header = &input.header;
+        let mut keys: Vec<SubjectKey> = header
+            .writes
+            .as_slice()
+            .iter()
+            .map(|write| write.subject)
+            .collect();
+        keys.extend(header.reads.as_slice().iter().map(|read| read.subject));
+        keys
+    };
+    let own = input.map(subjects_of).unwrap_or_default();
+    let seen = |by: RoomOperationId, other: RoomOperationId| {
+        derivation
+            .pasts
+            .get(&by)
+            .is_some_and(|past| past.contains(&other))
+    };
+    let mut related: Vec<(String, RoomOperationId)> = input
+        .and_then(|input| {
+            let action = records.action(operation_id)?;
+            Some(named_by(input, action))
+        })
+        .unwrap_or_default()
+        .into_iter()
+        .map(|named| ("named".to_owned(), named))
+        .collect();
+    for other in &derivation.inputs {
+        let other_id = other.operation.unsigned.operation_id;
+        if other_id != operation_id
+            && subjects_of(other)
+                .iter()
+                .any(|subject| own.contains(subject))
+        {
+            let relation = format!(
+                "shares a subject (it had seen this: {}, this had seen it: {})",
+                seen(other_id, operation_id),
+                seen(operation_id, other_id)
+            );
+            related.push((relation, other_id));
+        }
+    }
+    related.extend(
+        records
+            .list
+            .iter()
+            .map(|(operation, _)| operation.unsigned.operation_id)
+            .filter(|other| {
+                *other != operation_id
+                    && fold_class(state, *other) != model_class(evaluator.verdict(*other))
+            })
+            .map(|other| ("differs".to_owned(), other)),
+    );
+    related
+        .into_iter()
+        .map(|(why, other)| {
+            format!(
+                "    {why} {}: fold {:?} ({:?}), model {:?}, left out as {:?}",
+                describe(records, other),
+                fold_class(state, other),
+                state
+                    .ineffective_reason(other)
+                    .or(state.rejection_reason(other)),
+                evaluator.verdict(other),
+                differences.get(&other)
+            )
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
 }
 
 /// Design test 5 over the subject model (ADR 0055 plan slice S46k): the
@@ -3494,4 +3741,112 @@ fn lagging_admins_kick_does_not_void_an_older_join() {
     assert!(state.is_effective(kick));
     assert!(state.is_effective(used));
     assert_eq!(state.membership(FOURTH), Some(used));
+}
+
+/// Wave-3 review M3: the founder hands the Space to MEMBER while MEMBER, not
+/// having seen the transfer, leaves -- signed before the transfer or after
+/// it. In every order the leave has effect and the transfer none, so the
+/// founder stays owner and MEMBER is out, and the founder can then hand the
+/// Space to THIRD. A leave that had seen the transfer is the new owner's,
+/// which has no effect, and the transfer stands; so does one racing a leave
+/// without effect, signed by a revoked device of MEMBER. The fold agrees.
+#[test]
+fn a_transfer_racing_its_new_owners_leave_leaves_the_old_owner() {
+    let cast = cast();
+    let left = RoomScopedDenialKind::MEMBER_LEFT;
+    for (seed, order) in [(61, 0), (62, 1), (63, 2)] {
+        let mut story = Story::new(&cast, seed, member_bits());
+        let (member, third) = join_both(&mut story);
+        let (transfer, leave) = match order {
+            // The leave is signed first, neither having seen the other.
+            0 => {
+                let leave = story.deny(2, left, MEMBER, Some(member), vec![member, third]);
+                (
+                    story.transfer(0, MEMBER, member, vec![member, third]),
+                    leave,
+                )
+            }
+            // The transfer is signed first, neither having seen the other.
+            1 => {
+                let transfer = story.transfer(0, MEMBER, member, vec![member, third]);
+                (
+                    transfer,
+                    story.deny(2, left, MEMBER, Some(member), vec![member, third]),
+                )
+            }
+            // The leave had seen the transfer.
+            _ => {
+                let transfer = story.transfer(0, MEMBER, member, vec![member, third]);
+                (
+                    transfer,
+                    story.deny(2, left, MEMBER, Some(member), vec![transfer]),
+                )
+            }
+        };
+        let evaluator = assert_order_independent(&story, seed);
+        let state = fold(&story);
+        if order == 2 {
+            assert_eq!(verdict(&evaluator, transfer), GovernanceVerdict::Effective);
+            assert_eq!(
+                verdict(&evaluator, leave),
+                no_effect(ScopedRejectReason::OwnerCannotBeDenied)
+            );
+            assert_eq!(evaluator.owner(), Some(MEMBER));
+            assert!(state.is_effective(transfer));
+            assert_eq!(
+                state.ineffective_reason(leave),
+                Some(&ScopedRejectReason::OwnerCannotBeDenied)
+            );
+            assert_eq!(state.owner_account_id(), Some(MEMBER));
+            continue;
+        }
+        assert_eq!(
+            verdict(&evaluator, transfer),
+            no_effect(ScopedRejectReason::OwnershipTargetNotMember),
+            "order {order}"
+        );
+        assert_eq!(verdict(&evaluator, leave), GovernanceVerdict::Effective);
+        assert_eq!(evaluator.owner(), Some(OWNER));
+        assert_eq!(evaluator.membership(MEMBER), None);
+        assert_eq!(
+            state.ineffective_reason(transfer),
+            Some(&ScopedRejectReason::OwnershipTargetNotMember),
+            "order {order}"
+        );
+        assert!(state.is_effective(leave));
+        assert_eq!(state.owner_account_id(), Some(OWNER));
+        assert!(!state.is_member(MEMBER));
+
+        let again = story.transfer(0, THIRD, third, vec![transfer, leave]);
+        let evaluator = assert_order_independent(&story, seed);
+        assert_eq!(verdict(&evaluator, again), GovernanceVerdict::Effective);
+        assert_eq!(evaluator.owner(), Some(THIRD));
+        let state = fold(&story);
+        assert!(state.is_effective(again));
+        assert_eq!(state.owner_account_id(), Some(THIRD));
+    }
+
+    // A leave signed by a revoked device of MEMBER has no effect, so it ends
+    // nothing and the transfer racing it stands.
+    let mut story = Story::new(&cast, 64, member_bits());
+    let (member, third) = join_both(&mut story);
+    let device_loss = story.revoke_device(2, 3, vec![member, third]);
+    let revoked_leave = story.deny(3, left, MEMBER, Some(member), vec![member, third]);
+    let transfer = story.transfer(0, MEMBER, member, vec![member, third]);
+    let evaluator = assert_order_independent(&story, 64);
+    assert_eq!(
+        verdict(&evaluator, device_loss),
+        GovernanceVerdict::Effective
+    );
+    assert_eq!(
+        verdict(&evaluator, revoked_leave),
+        no_effect(ScopedRejectReason::DeviceRevoked)
+    );
+    assert_eq!(verdict(&evaluator, transfer), GovernanceVerdict::Effective);
+    assert_eq!(evaluator.owner(), Some(MEMBER));
+    assert_eq!(evaluator.membership(MEMBER), Some(member));
+    let state = fold(&story);
+    assert!(!state.is_effective(revoked_leave));
+    assert!(state.is_effective(transfer));
+    assert_eq!(state.owner_account_id(), Some(MEMBER));
 }

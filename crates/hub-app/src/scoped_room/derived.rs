@@ -33,13 +33,16 @@
 //!
 //! An item whose epoch key this device cannot open waits under (room,
 //! epoch): the worker moves it from the queued rows to the waiting ones and
-//! nothing reads it again until a key sealed for that epoch is stored. That
-//! event -- a `CHANNEL_KEY_EPOCH_SEALED` among the governance a batch stores
-//! -- releases the epoch with one marker row ([`release_sealed`]), whatever
-//! waits under it; the worker then opens the key once and derives what
-//! waited. Nothing polls. Which grant opens the key is
-//! `super::ScopedRoomUseCases::resolve_channel_epoch_key`'s: a grant that
-//! fails to open is skipped for the next in operation-id order.
+//! nothing reads it again until a key grant of that epoch comes to count
+//! (ADR 0055 plan slice S46a): a writer-lane `KEYS_SEALED` stored with
+//! effect or coming to have it, or the arrival of the incarnation a stored
+//! seal's grant goes to (`super::index`'s "Sealed keys"). That event releases
+//! the epoch with one marker row ([`release`]), whatever waits under it; the
+//! worker then opens the key once and derives what waited. Nothing polls.
+//! Which grant opens the key is
+//! `super::ScopedRoomUseCases::resolve_channel_epoch_key`'s: of the grants
+//! sealed to this device that count, in operation-id order, the first whose
+//! key matches the epoch announcement's commitment.
 //!
 //! # Where the worker runs
 //!
@@ -90,11 +93,10 @@ use hub_core::{
     codec::{decode_canonical_body, encode_canonical_body},
     content::{CONTENT_AEAD_TAG_BYTES, CONTENT_CONTAINER_PREFIX_BYTES},
     ids::{AccountId, ChannelKeyEpochId, RoomChannelId, RoomId, RoomOperationId, RoomScopeId},
-    room_scoped_control::{DecodedRoomScopedControlAction, decode_room_scoped_control_action},
     room_scoped_operation::SignedRoomScopedOperation,
 };
-use hub_crypto::{ChannelEpochKey, DeviceKeyBundle};
-use hub_room::GovernanceState;
+use hub_crypto::{ChannelEpochKey, DeviceKeyBundle, derive_channel_epoch_key_commitment};
+use hub_room::{GovernanceState, ScopedChannelKeyEpoch};
 use hub_store::{
     ATTACHMENT_REFS_KEY_BYTES, DECRYPT_QUEUE_KEY_BYTES, EMOJI_HASH_BYTES, REACTION_CACHE_KEY_BYTES,
     REACTION_CHIPS_KEY_BYTES, REACTION_WINNERS_KEY_BYTES, RoomScopedIndexTable as Table, Store,
@@ -109,7 +111,7 @@ use tokio::{
 use tokio_util::sync::CancellationToken;
 
 use super::{
-    ScopedReactionSummary, ScopedRoomError, ScopedRoomUseCases, authoring,
+    ScopedReactionSummary, ScopedRoomError, ScopedRoomUseCases,
     index::{self, IndexBatch, Rows},
 };
 use crate::{HubApp, MAX_STATE_INVALIDATION_SCOPES, StateInvalidation, StateInvalidationScope};
@@ -138,8 +140,8 @@ const DERIVE_BUSY_RETRY: Duration = Duration::from_millis(50);
 /// A queue row's state, the byte after its room in its key.
 const QUEUED: u8 = 0;
 const AWAITING_KEY: u8 = 1;
-/// An epoch a sealed key released: the marker row, keyed by the all-zero
-/// operation.
+/// An epoch a counting key grant released: the marker row, keyed by the
+/// all-zero operation.
 const RELEASED: u8 = 2;
 
 const ZERO_ID: [u8; 32] = [0; 32];
@@ -420,30 +422,23 @@ pub(super) fn queue(
     Ok(())
 }
 
-/// Releases every epoch a `CHANNEL_KEY_EPOCH_SEALED` among `operations` --
-/// governance a batch stores -- seals a key of, while content waits for its
-/// key: one marker row per epoch, which the worker reads next.
-pub(super) fn release_sealed(
+/// Releases `epoch`, a key grant of which came to count (ADR 0055 plan
+/// slice S46a, `super::index`'s "Sealed keys"), while content waits for its
+/// key: one marker row, which the worker reads next.
+pub(super) fn release(
     rows: &mut Rows<'_>,
     room_id: RoomId,
-    operations: &[SignedRoomScopedOperation],
+    epoch: ChannelKeyEpochId,
 ) -> Result<(), ScopedRoomError> {
-    for operation in operations {
-        let Ok(DecodedRoomScopedControlAction::ChannelKeyEpochSealed(action)) =
-            decode_room_scoped_control_action(operation)
-        else {
-            continue;
-        };
-        let (start, end) = queue_range(room_id, AWAITING_KEY, Some(action.epoch_id));
-        if !rows.range(Table::DecryptQueue, &start, &end, 1)?.is_empty() {
-            let marker = decrypt_queue_key(
-                room_id,
-                RELEASED,
-                action.epoch_id,
-                RoomOperationId::from_bytes(ZERO_ID),
-            );
-            rows.put(Table::DecryptQueue, &marker, Vec::new());
-        }
+    let (start, end) = queue_range(room_id, AWAITING_KEY, Some(epoch));
+    if !rows.range(Table::DecryptQueue, &start, &end, 1)?.is_empty() {
+        let marker = decrypt_queue_key(
+            room_id,
+            RELEASED,
+            epoch,
+            RoomOperationId::from_bytes(ZERO_ID),
+        );
+        rows.put(Table::DecryptQueue, &marker, Vec::new());
     }
     Ok(())
 }
@@ -1025,33 +1020,56 @@ impl Worker<'_> {
     }
 }
 
-/// The epochs none of whose grants to this device opened (ADR 0055 plan
-/// slice S46f), each with the room's governance the grants were read from:
-/// while [`ScopedRoomUseCases::open_sealed_epoch_key`] reads the same
-/// governance -- `super::governance::state` hands back the same state while
-/// the room's governance did not change -- it does not open or scan them
-/// again. Held by
-/// `super::registry::ScopedRoomRuntime`, in memory only.
+/// The epochs none of whose counting grants to this device gave the
+/// announced key (ADR 0055 plan slices S46f and S46a), each with the room's
+/// governance and the key-grant rows it tried: while
+/// [`ScopedRoomUseCases::open_sealed_epoch_key`] reads the same governance
+/// -- `super::governance::state` hands back the same state while the room's
+/// governance did not change -- and the same grants count, it does not open
+/// them again. Held by `super::registry::ScopedRoomRuntime`, in memory only.
 #[derive(Default)]
 pub(super) struct EpochKeyFailures {
-    failed: Mutex<BTreeMap<ChannelKeyEpochId, Weak<GovernanceState>>>,
+    failed: Mutex<BTreeMap<ChannelKeyEpochId, FailedGrants>>,
+}
+
+/// What [`EpochKeyFailures`] keeps of one epoch: the governance its grants
+/// were read under and their key-grant rows' keys.
+struct FailedGrants {
+    state: Weak<GovernanceState>,
+    grants: Vec<Vec<u8>>,
 }
 
 impl EpochKeyFailures {
-    /// Whether every grant of `epoch` failed to open under `state`.
-    fn failed(&self, epoch: ChannelKeyEpochId, state: &Arc<GovernanceState>) -> bool {
+    /// Whether `grants`, the key-grant rows of `epoch` that count under
+    /// `state`, all failed already.
+    fn failed(
+        &self,
+        epoch: ChannelKeyEpochId,
+        state: &Arc<GovernanceState>,
+        grants: &[Vec<u8>],
+    ) -> bool {
         let failed = self.failed.lock().unwrap_or_else(PoisonError::into_inner);
-        failed
-            .get(&epoch)
-            .and_then(Weak::upgrade)
-            .is_some_and(|recorded| Arc::ptr_eq(&recorded, state))
+        failed.get(&epoch).is_some_and(|recorded| {
+            recorded.grants == grants
+                && recorded
+                    .state
+                    .upgrade()
+                    .is_some_and(|recorded| Arc::ptr_eq(&recorded, state))
+        })
     }
 
-    /// Records that every grant of `epoch` failed to open under `state`.
-    fn record(&self, epoch: ChannelKeyEpochId, state: &Arc<GovernanceState>) {
+    /// Records that `grants`, the key-grant rows of `epoch` that count under
+    /// `state`, all failed.
+    fn record(&self, epoch: ChannelKeyEpochId, state: &Arc<GovernanceState>, grants: Vec<Vec<u8>>) {
         let mut failed = self.failed.lock().unwrap_or_else(PoisonError::into_inner);
-        failed.retain(|_, recorded| recorded.strong_count() > 0);
-        failed.insert(epoch, Arc::downgrade(state));
+        failed.retain(|_, recorded| recorded.state.strong_count() > 0);
+        failed.insert(
+            epoch,
+            FailedGrants {
+                state: Arc::downgrade(state),
+                grants,
+            },
+        );
     }
 }
 
@@ -1066,47 +1084,55 @@ enum GrantOpening {
 }
 
 impl ScopedRoomUseCases {
-    /// The key of `first`'s epoch from the grants sealed to `local_device`
-    /// for it in `channel_id`, whose governance is `state` (the S46 design's
-    /// section 3.7): `first`, the one the governance keeps
-    /// (`hub_room::GovernanceState::channel_epoch_key_grant`), and when that
-    /// fails to open each other one in operation-id order, the first that
-    /// opens; `None` while `first`'s grantor is not known here, or when none
-    /// opens. When every grant failed to open, that is remembered while the
-    /// room's governance stays `state` ([`EpochKeyFailures`]), so a read
-    /// of every message of the epoch does not scan the channel's governance
-    /// again. S46a adds the check of each opened key against the epoch's
-    /// commitment.
+    /// The key of `epoch`, an admitted epoch of the room whose governance is
+    /// `state`, from the grants sealed to `local_device` that count (ADR 0055
+    /// plan slice S46a, `index::counted_key_grants`), in operation-id order:
+    /// each opened in turn, and the first whose key matches the announcement's
+    /// commitment ([`derive_channel_epoch_key_commitment`]) kept. A grant that
+    /// does not open, or opens to another key -- a garbage key a member sealed
+    /// -- is skipped and never used. `None` when none gives the key. When every
+    /// grant failed and none waits on a grantor this device does not know
+    /// yet, that is remembered while the room's governance stays `state` and
+    /// the same grants count ([`EpochKeyFailures`]), so a read of every
+    /// message of the epoch does not open them again.
     pub(super) fn open_sealed_epoch_key(
         &self,
         room_id: RoomId,
-        channel_id: RoomChannelId,
         local_device: &DeviceKeyBundle,
         state: &Arc<GovernanceState>,
-        first: &ChannelEpochKeyGrant,
+        epoch: &ScopedChannelKeyEpoch,
     ) -> Result<Option<ChannelEpochKey>, ScopedRoomError> {
-        let epoch = first.unsigned.aad.epoch_id;
-        let failures = self.app.scoped_room_runtime.epoch_key_failures();
-        if failures.failed(epoch, state) {
+        let grants = index::counted_key_grants(
+            self.app.store(),
+            state,
+            epoch.epoch_id,
+            Some(local_device.device_id()),
+        )?;
+        if grants.is_empty() {
             return Ok(None);
         }
-        match self.open_epoch_key_grant(room_id, local_device, first)? {
-            GrantOpening::Opened(epoch_key) => return Ok(Some(epoch_key)),
-            GrantOpening::Unverifiable => return Ok(None),
-            GrantOpening::Failed => {}
+        let keys: Vec<Vec<u8>> = grants.iter().map(|counted| counted.key.clone()).collect();
+        let failures = self.app.scoped_room_runtime.epoch_key_failures();
+        if failures.failed(epoch.epoch_id, state, &keys) {
+            return Ok(None);
         }
         let mut unverifiable = false;
-        for grant in self.later_epoch_key_grants(room_id, channel_id, state, first)? {
-            match self.open_epoch_key_grant(room_id, local_device, &grant)? {
-                GrantOpening::Opened(epoch_key) => return Ok(Some(epoch_key)),
+        for counted in &grants {
+            match self.open_epoch_key_grant(room_id, local_device, &counted.grant)? {
+                GrantOpening::Opened(epoch_key)
+                    if derive_channel_epoch_key_commitment(epoch.epoch_id, &epoch_key)
+                        == epoch.key_commitment =>
+                {
+                    return Ok(Some(epoch_key));
+                }
+                GrantOpening::Opened(_) | GrantOpening::Failed => {}
                 GrantOpening::Unverifiable => unverifiable = true,
-                GrantOpening::Failed => {}
             }
         }
         // A grant whose grantor is not known yet may open once it is: only
-        // a governance that holds nothing but failures is remembered.
+        // grants that all failed are remembered.
         if !unverifiable {
-            failures.record(epoch, state);
+            failures.record(epoch.epoch_id, state, keys);
         }
         Ok(None)
     }
@@ -1164,47 +1190,6 @@ impl ScopedRoomUseCases {
                 Err(_) => GrantOpening::Failed,
             },
         )
-    }
-
-    /// Every other grant for `first`'s device and epoch the channel's
-    /// admitted `CHANNEL_KEY_EPOCH_SEALED` operations carry under an admitted
-    /// incarnation of its recipient, in ascending operation-id order: read
-    /// from the channel's governance scope, only once `first` failed to open.
-    fn later_epoch_key_grants(
-        &self,
-        room_id: RoomId,
-        channel_id: RoomChannelId,
-        state: &GovernanceState,
-        first: &ChannelEpochKeyGrant,
-    ) -> Result<Vec<ChannelEpochKeyGrant>, ScopedRoomError> {
-        let aad = first.unsigned.aad;
-        let channel = authoring::channel_scope(room_id, channel_id);
-        let mut grants = Vec::new();
-        for operation in authoring::fetch_scope_operations(self.app.store(), channel)? {
-            let operation_id = operation.unsigned.operation_id;
-            if !state.is_admitted(operation_id) {
-                continue;
-            }
-            let Ok(DecodedRoomScopedControlAction::ChannelKeyEpochSealed(action)) =
-                decode_room_scoped_control_action(&operation)
-            else {
-                continue;
-            };
-            if action.epoch_id != aad.epoch_id {
-                continue;
-            }
-            for grant in action.grants.into_inner() {
-                let recipient = &grant.unsigned.aad;
-                if recipient.target_device_id == aad.target_device_id
-                    && state.is_admitted(recipient.recipient_membership_operation_id)
-                    && grant != *first
-                {
-                    grants.push((operation_id, grant));
-                }
-            }
-        }
-        grants.sort_by_key(|(operation_id, _)| *operation_id);
-        Ok(grants.into_iter().map(|(_, grant)| grant).collect())
     }
 
     /// Runs one transaction of this device's decrypt worker over `room_id`

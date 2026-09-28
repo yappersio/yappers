@@ -2968,13 +2968,14 @@ async fn run_scenario(scenario: &Scenario) -> Outcome {
     );
     println!(
         "G2   repair pending peak={} drops={pending_drops} duplicate admissions ratio={:.3} \
-         repairs={} requests={} re-requests after timeout={} live dropped={} in flight peak={} \
-         pulls peak={} pulled={} ops / {} bytes",
+         repairs={} requests={} re-requests after timeout={} given up={} live dropped={} \
+         in flight peak={} pulls peak={} pulled={} ops / {} bytes",
         repair.pending_peak,
         repair.duplicate_ratio(),
         repair.opened,
         repair.requests,
         repair.timeouts,
+        repair.given_up,
         repair.live_dropped,
         repair.in_flight_peak,
         repair.pulls_peak,
@@ -3144,9 +3145,12 @@ struct RepairTally {
     /// Repairs opened, and the `WantOps` frames they sent.
     opened: u64,
     requests: u64,
-    /// Requests sent again after one made no progress within its timeout.
+    /// Requests sent again after one made no progress within its timeout,
+    /// and repairs given up.
     timeouts: u64,
-    /// Pushed operations dropped for lying too far past their chain's tip.
+    given_up: u64,
+    /// Operations admission left to their chain's range for lying too far
+    /// past its tip.
     live_dropped: u64,
     /// The most range-repair operations one member had in flight.
     in_flight_peak: u64,
@@ -3172,6 +3176,7 @@ impl RepairTally {
             tally.opened += stats.opened;
             tally.requests += stats.requests;
             tally.timeouts += stats.timeouts;
+            tally.given_up += stats.given_up;
             tally.live_dropped += stats.live_dropped;
             tally.in_flight_peak = tally.in_flight_peak.max(stats.in_flight_peak);
             tally.pulls_peak = tally.pulls_peak.max(stats.pulls_peak);
@@ -3194,6 +3199,7 @@ impl RepairTally {
             opened: self.opened.saturating_sub(start.opened),
             requests: self.requests.saturating_sub(start.requests),
             timeouts: self.timeouts.saturating_sub(start.timeouts),
+            given_up: self.given_up.saturating_sub(start.given_up),
             live_dropped: self.live_dropped.saturating_sub(start.live_dropped),
             in_flight_peak: self.in_flight_peak,
             pulls_peak: self.pulls_peak,
@@ -3223,6 +3229,7 @@ impl RepairTally {
             .int("repairs_opened", self.opened)
             .int("repair_requests", self.requests)
             .int("re_requests_after_timeout", self.timeouts)
+            .int("repairs_given_up", self.given_up)
             .int("live_dropped_far_ahead", self.live_dropped)
             .int("repair_in_flight_peak", self.in_flight_peak)
             .int("pulls_in_flight_peak", self.pulls_peak)

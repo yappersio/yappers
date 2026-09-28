@@ -39,7 +39,7 @@ use crate::{HubApp, InitialVaultProtector, UnlockedLocalDevice};
 
 use super::{
     ScopedMessageContent, ScopedMessagePageRequest, ScopedOutgoingAttachment,
-    ScopedProjectionError, ScopedRoomError, authoring, governance, sync,
+    ScopedProjectionError, ScopedRoomError, authoring, governance, index, sync,
 };
 
 const READ_WRITE: RoomChannelAccessMode = RoomChannelAccessMode::READ_WRITE;
@@ -331,11 +331,18 @@ fn current_epoch(
         .expect("the channel has an epoch")
 }
 
-/// The accounts an admitted sealed key of `epoch_id` reached in `state`.
-fn sealed_accounts(state: &GovernanceState, epoch_id: ChannelKeyEpochId) -> BTreeSet<AccountId> {
-    state
-        .channel_epoch_key_grants(epoch_id)
-        .map(|grant| grant.unsigned.aad.target_account_id)
+/// The accounts a sealed key of `epoch_id` that counts reached in `state`,
+/// `account`'s governance, as its content index holds the seals (ADR 0055
+/// plan slice S46a).
+fn sealed_accounts(
+    account: &TestAccount,
+    state: &GovernanceState,
+    epoch_id: ChannelKeyEpochId,
+) -> BTreeSet<AccountId> {
+    index::counted_key_grants(account.app.store(), state, epoch_id, None)
+        .expect("read the sealed keys")
+        .into_iter()
+        .map(|counted| counted.target_account_id)
         .collect()
 }
 
@@ -474,7 +481,7 @@ fn a_role_holder_reads_the_channel_once_the_role_grant_seals_it_the_key() {
         .expect("grant the role the channel");
     let owner_staff = space_state(&owner, room_id);
     assert_eq!(
-        sealed_accounts(&owner_staff, epoch),
+        sealed_accounts(&owner, &owner_staff, epoch),
         BTreeSet::from([owner.account_id(), bob.account_id()]),
         "the grant's batch seals the current epoch to the role's holder alone"
     );
@@ -529,7 +536,7 @@ fn a_grant_to_everyone_gives_a_joiner_the_channel_without_a_member_grant() {
         .expect("the issuer seals the open channels to the joiner");
     let owner_general = space_state(&owner, room_id);
     let epoch = current_epoch(&owner, room_id, general);
-    let sealed = sealed_accounts(&owner_general, epoch);
+    let sealed = sealed_accounts(&owner, &owner_general, epoch);
     assert!(sealed.contains(&bob_account));
     let granted_to_bob =
         owner_general
@@ -585,8 +592,10 @@ fn revoking_a_member_grant_records_the_loss_and_rotates_the_key() {
             2_000,
         )
         .expect("create a private channel for bob and carol");
+    // The keys ride the owner's lane (ADR 0055 plan slice S46a).
     for member in [&bob, &carol] {
         import_channel(&owner, member, room_id, staff);
+        import_lane(&owner, member, room_id, staff);
     }
     send(&bob, room_id, staff, "bob before", 2_100);
     import_lane(&bob, &owner, room_id, staff);
@@ -625,7 +634,7 @@ fn revoking_a_member_grant_records_the_loss_and_rotates_the_key() {
     let rotated = current_epoch(&owner, room_id, staff);
     assert_ne!(rotated, replaced, "the revoke's batch rotates the key");
     assert_eq!(
-        sealed_accounts(&owner_staff, rotated),
+        sealed_accounts(&owner, &owner_staff, rotated),
         BTreeSet::from([owner.account_id(), carol.account_id()])
     );
     let again = owner_rooms.revoke_channel_access(owner.device(), room_id, staff, bob_grant, 3_010);

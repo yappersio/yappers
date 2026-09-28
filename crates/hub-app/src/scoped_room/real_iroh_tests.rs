@@ -170,7 +170,7 @@ const LARGE_MESSAGE_TEXT_BYTES: usize = CHANNEL_MESSAGE_TEXT_BYTES;
 /// 6 -- before the owner's own sync-loop task gets to write even the
 /// first): four full `ROOM_SCOPED_SESSION_OBJECTS_PER_BATCH`-sized
 /// `OpsPush` batches' worth, so no legitimate batching
-/// (`sync.rs::send_ops_push_batches`) could ever carry this as one frame.
+/// (`sync.rs::ops_push_frames_for`) could ever carry this as one frame.
 ///
 /// Their combined ciphertext -- `FLOW_CONTROL_MESSAGE_COUNT` times each
 /// object's own worst case at today's (attachment-free) text-only ceiling,

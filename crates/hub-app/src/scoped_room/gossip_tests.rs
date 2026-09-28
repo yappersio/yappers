@@ -316,9 +316,11 @@ fn channel_topic(room_id: RoomId, channel_id: RoomChannelId) -> RoomScopeId {
 }
 
 /// Readies `member` to author in `channel_id` with no session: it imports
-/// `owner`'s Space and channel history and opens its own writer lane, and
-/// `owner` imports that lane's opening, so a message `member` sends next is
-/// admissible at `owner` the moment it arrives. Returns the opening's id.
+/// `owner`'s Space and channel history and `owner`'s writer lane, which
+/// carries the channel's keys (ADR 0055 plan slice S46a), and opens its own
+/// writer lane, and `owner` imports that lane's opening, so a message
+/// `member` sends next is admissible at `owner` the moment it arrives.
+/// Returns the opening's id.
 fn open_member_lane(
     owner: &TestAccount,
     member: &TestAccount,
@@ -329,6 +331,7 @@ fn open_member_lane(
     for scope in [
         authoring::space_scope(room_id),
         authoring::channel_scope(room_id, channel_id),
+        own_lane(owner, room_id, channel_id),
     ] {
         let history = authoring::fetch_scope_operations(owner.app.store(), scope)
             .expect("read the owner's history");
@@ -1381,6 +1384,94 @@ async fn congested_peer_hears_announcements_until_its_pushes_drain() {
     drop(third_session);
 }
 
+/// SYNC-ROBUST (research recommendations 6 and 7): a device that lags on
+/// its admissions still fetches what is announced to it. Forty messages the
+/// owner sends before its driver runs make it a leaf; two stand-in members
+/// then announce one operation it lacks, and while the owner keeps sending,
+/// each announcer still gets its own graft within the leaf's graft delay,
+/// the core's two graft timers and a few steps -- well before a digest
+/// round would bring the operation.
+#[tokio::test(start_paused = true)]
+async fn a_leaf_grafts_every_announcer_under_an_admission_backlog() {
+    const BURST: u64 = 40;
+    const WITHIN: Duration = Duration::from_millis(600);
+    let owner = TestAccount::create("sr-a2-leaf-owner").await;
+    let member = TestAccount::create("sr-a2-leaf-member").await;
+    let third = TestAccount::create("sr-a2-leaf-third").await;
+    let (room_id, channel_id) = join_space_with_members(&owner, &[&member, &third], 1_000);
+
+    let (member_queue, mut member_frames) = sync::WriterQueue::new_for_test();
+    let member_id = member.account_id();
+    let member_session = SessionGossip::join(&owner.app, room_id, member_id, &member_queue)
+        .expect("register the member's stand-in session");
+    let (third_queue, mut third_frames) = sync::WriterQueue::new_for_test();
+    let third_id = third.account_id();
+    let third_session = SessionGossip::join(&owner.app, room_id, third_id, &third_queue)
+        .expect("register the third member's stand-in session");
+    settle().await;
+
+    // The burst lands on the room's broadcast before the driver takes any.
+    let rooms = owner.app.scoped_rooms();
+    for index in 0..BURST {
+        rooms
+            .send_text(
+                &owner.device,
+                room_id,
+                channel_id,
+                &format!("burst {index}"),
+                2_000 + index,
+            )
+            .expect("the owner sends text");
+    }
+    let topic = channel_topic(room_id, channel_id);
+    let lacking = RoomOperationId::from_bytes([0xC3; 32]);
+    let announced = [RoomScopedGossipAnnouncement {
+        operation_id: lacking,
+        round: 1,
+    }];
+    member_session.announced(topic, &announced).await;
+    third_session.announced(topic, &announced).await;
+
+    let started = tokio::time::Instant::now();
+    let (mut member_grafted, mut third_grafted) = (false, false);
+    let mut index = BURST;
+    while !(member_grafted && third_grafted) {
+        assert!(
+            tokio::time::Instant::now() < started + WITHIN,
+            "grafts within {WITHIN:?}: member {member_grafted}, third {third_grafted}"
+        );
+        rooms
+            .send_text(
+                &owner.device,
+                room_id,
+                channel_id,
+                &format!("more {index}"),
+                2_000 + index,
+            )
+            .expect("the owner sends text");
+        index += 1;
+        tokio::time::sleep(Duration::from_millis(10)).await;
+        if index == BURST + 1 {
+            let room = owner
+                .app
+                .scoped_room_runtime
+                .gossip_room(&owner.app, room_id)
+                .expect("the room's driver");
+            assert!(room.is_leaf(), "the burst made the owner a leaf");
+        }
+        let grafts = |kinds: Vec<RoomScopedFrameKind>| {
+            kinds
+                .iter()
+                .any(|kind| grafted_operation(kind) == Some(lacking))
+        };
+        member_grafted |= grafts(write_queued(&member_queue, &mut member_frames));
+        third_grafted |= grafts(write_queued(&third_queue, &mut third_frames));
+    }
+
+    drop(member_session);
+    drop(third_session);
+}
+
 /// SYNC-ROBUST (research recommendation 6): a push that waits past its
 /// deadline behind a slow write is dropped, and its operation announced to
 /// the peer instead on the control class, while the writer goes on. A real
@@ -1404,12 +1495,13 @@ async fn expired_push_is_announced_instead() {
     let want = RoomScopedFrameKind::WantOps {
         operation_ids: RoomScopedWantOpsList::new(wanted).expect("64 wanted ids"),
     };
-    queue
+    let asked = queue
         .enqueue_required(RoomScopedFrame {
             version: WireVersion::new(),
             kind: want,
         })
-        .expect("queue the WantOps");
+        .expect("encode the WantOps");
+    assert!(asked, "an idle queue takes the WantOps");
     let forwarded = RoomScopedGossipPushEntry {
         round: 1,
         operation,

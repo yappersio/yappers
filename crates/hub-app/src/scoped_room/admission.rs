@@ -103,8 +103,8 @@
 //!    pass through here, and stay immediately durable.
 //!    Nothing this module rejects, and no object this module cannot verify,
 //!    is ever stored. A sealed channel epoch key travels as an ordinary
-//!    `CHANNEL_KEY_EPOCH_SEALED` operation (ADR 0055 plan slice S27b2, owner
-//!    decision 26), authorized by step 3 like any other governance.
+//!    writer-lane `KEYS_SEALED` operation (ADR 0055 plan slice S46a), judged
+//!    by the content index like any other writer-lane content.
 //!
 //! A candidate's companion objects -- whether supplied on this exact call or
 //! carried forward from an earlier call's [`registry::PendingScopedOperation`]
@@ -948,6 +948,10 @@ impl ScopedRoomUseCases {
 
         let mut seen = BTreeSet::new();
         let mut candidates = Vec::new();
+        // ADR 0055 plan slice S46m: the peer each candidate came from, if
+        // any, whose budget of rejected governance records its rejection
+        // spends -- a buffered one's too, when a later call releases it.
+        let mut origins: BTreeMap<RoomOperationId, AccountId> = BTreeMap::new();
         for entry in existing_pending {
             for object in entry.objects {
                 if let Ok(digest) = derive_channel_object_commitment_digest(&object.commitment) {
@@ -956,6 +960,9 @@ impl ScopedRoomUseCases {
             }
             if let Some(token) = entry.token {
                 tokens.insert(entry.operation.unsigned.operation_id, token);
+            }
+            if let Some(origin) = entry.origin {
+                origins.insert(entry.operation.unsigned.operation_id, origin);
             }
             if seen.insert(entry.operation.unsigned.operation_id) {
                 candidates.push(entry.operation);
@@ -972,6 +979,9 @@ impl ScopedRoomUseCases {
             .iter()
             .map(|operation| operation.unsigned.operation_id)
             .collect();
+        if let Some(origin) = arrival.origin() {
+            origins.extend(supplied.iter().map(|operation_id| (*operation_id, origin)));
+        }
         for operation in operations {
             if seen.insert(operation.unsigned.operation_id) {
                 candidates.push(operation);
@@ -1292,13 +1302,7 @@ impl ScopedRoomUseCases {
         let mut changed_epochs = BTreeSet::new();
         let mut governance_admitted = false;
         if !governance_candidates.is_empty() {
-            let admitted = governance::admit(
-                &self.app,
-                room_id,
-                governance_candidates,
-                arrival.origin(),
-                &supplied,
-            )?;
+            let admitted = governance::admit(&self.app, room_id, governance_candidates, &origins)?;
             for (operation, outcome) in admitted.outcomes {
                 let operation_id = operation.unsigned.operation_id;
                 match outcome {
@@ -1429,6 +1433,30 @@ impl ScopedRoomUseCases {
         }
         #[cfg(test)]
         drop(_index_timer);
+        // SR-A1: an operation a peer brought, its signature verified, lying
+        // more than the live window past its chain's tip -- what this call
+        // stores counted -- waits for its chain's range repair rather than in
+        // the pending buffer, unless that range was given up lately and stays
+        // held back (`super::repair::Repairs::far_ahead`); one a Space
+        // mailbox staged stays in the intake.
+        let mut far = Vec::new();
+        if arrival.origin().is_some() {
+            let far_ids = self.app.scoped_room_runtime.repairs().far_ahead(
+                store,
+                room_id,
+                &waiting,
+                &newly_admitted,
+                arrival.origin(),
+            )?;
+            if !far_ids.is_empty() {
+                let (kept, left): (Vec<_>, Vec<_>) = waiting.into_iter().partition(|operation| {
+                    let operation_id = operation.unsigned.operation_id;
+                    staged.contains(&operation_id) || !far_ids.contains(&operation_id)
+                });
+                waiting = kept;
+                far = left;
+            }
+        }
         for operation in waiting {
             let operation_id = operation.unsigned.operation_id;
             report.pending.push(ScopedAdmissionPending {
@@ -1442,7 +1470,8 @@ impl ScopedRoomUseCases {
         drop_dependents(&mut report, &mut pending_operations, &staged, &mut dropped);
         // SR-A1: what the pending buffer's bound drops, with what rests on it,
         // is repaired once this call commits (`super::repair`), so an overflow
-        // never loses anything for good.
+        // never loses anything for good -- only what verified, so a forgery
+        // steers no repair.
         let dropped_before_trim = dropped.clone();
         trim_pending(&mut report, &pending_operations, &staged, &mut dropped);
         let mut overflowed = if dropped.len() > dropped_before_trim.len() {
@@ -1453,7 +1482,9 @@ impl ScopedRoomUseCases {
         drop_dependents(&mut report, &mut pending_operations, &staged, &mut dropped);
         overflowed.retain(|operation| {
             let operation_id = operation.unsigned.operation_id;
-            dropped.contains(&operation_id) && !dropped_before_trim.contains(&operation_id)
+            dropped.contains(&operation_id)
+                && !dropped_before_trim.contains(&operation_id)
+                && tokens.contains_key(&operation_id)
         });
         report.lane_gaps = lane_gaps(&report, &pending_operations);
 
@@ -1712,19 +1743,22 @@ impl ScopedRoomUseCases {
             let pending_objects = object_for_operation(&operation, &carried_objects);
             let stale = stale_waits.get(&operation_id).copied();
             let uncut = uncut_waits.get(&operation_id).copied();
+            let origin = origins.get(&operation_id).copied();
             pending_entries.push(registry::PendingScopedOperation {
                 operation,
                 token,
                 objects: pending_objects,
                 stale,
                 uncut,
+                origin,
             });
         }
         // ADR 0055 plan slice S46g: what this call dropped unadmitted keeps
-        // a topic pull running meanwhile from counting as a catch-up.
+        // a topic pull running meanwhile from counting as a catch-up, and so
+        // does what it left to a chain's range (SR-A1).
         self.app
             .scoped_room_runtime
-            .note_pending_drops(room_id, dropped.len());
+            .note_pending_drops(room_id, dropped.len() + far.len());
         overflowed.extend(
             self.app
                 .scoped_room_runtime
@@ -1740,6 +1774,7 @@ impl ScopedRoomUseCases {
             store,
             room_id,
             &overflowed,
+            &far,
             arrival.origin(),
         ) {
             tracing::warn!(

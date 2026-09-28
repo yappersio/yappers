@@ -278,6 +278,39 @@ impl Cuts {
         self.recompute(graph, &seeds)
     }
 
+    /// Numbers every loss again after a compaction of the graph: `map` holds
+    /// each old number's new one ([`Graph::compact`]). A loss without one was
+    /// removed already, so none is left.
+    pub(super) fn renumber(&mut self, map: &[Option<NodeId>]) {
+        let new = |node: &NodeId| map.get(*node).copied().flatten();
+        let set = |nodes: &BTreeSet<NodeId>| -> BTreeSet<NodeId> {
+            nodes.iter().filter_map(new).collect()
+        };
+        self.losses = set(&self.losses);
+        self.rankable = set(&self.rankable);
+        let edges = |edges: &BTreeMap<NodeId, BTreeSet<NodeId>>| -> BTreeMap<_, _> {
+            edges
+                .iter()
+                .filter_map(|(node, targets)| Some((new(node)?, set(targets))))
+                .collect()
+        };
+        self.edges = edges(&self.edges);
+        self.reverse = edges(&self.reverse);
+        self.component = self
+            .component
+            .iter()
+            .filter_map(|(node, component)| Some((new(node)?, *component)))
+            .collect();
+        for members in self.components.values_mut() {
+            *members = members.iter().filter_map(new).collect();
+        }
+        self.suppressed = self
+            .suppressed
+            .iter()
+            .filter_map(|(node, reason)| Some((new(node)?, *reason)))
+            .collect();
+    }
+
     /// Finds the components around `seeds` again: every loss the cut graph
     /// connects to one of them, either way, loses its component and
     /// suppression, and each rankable one gets the component of the

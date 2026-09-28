@@ -743,21 +743,23 @@ impl ScopedRoomUseCases {
                 state = governance::state(&self.app, room_id)?;
             }
             // A rotation always commits: at least its announcement.
-            if epoch_rotation::epoch_refresh(&state, channel_id) == EpochRefresh::Rotate {
+            if epoch_rotation::epoch_refresh(self.app.store(), &state, channel_id)?
+                == EpochRefresh::Rotate
+            {
                 self.rotate_channel_epoch(device, &state, channel_id, now_ms)?;
                 state = governance::state(&self.app, room_id)?;
             }
         }
-        let unsealed = epoch_rotation::unsealed_readers(&state, channel_id);
+        let unsealed = epoch_rotation::unsealed_readers(self.app.store(), &state, channel_id)?;
         if !unsealed.is_empty() {
             let grants = self.seal_current_epoch(device, author, &state, channel_id, &unsealed)?;
-            if self.commit_seals(device, author, channel_id, grants, now_ms)? {
+            if self.commit_seals(device, author, &state, channel_id, grants, now_ms)? {
                 state = governance::state(&self.app, room_id)?;
             }
         }
         let recipients = epoch_rotation::history_readers(&state, channel_id);
         let grants = self.seal_retained_epochs(device, author, &state, channel_id, &recipients)?;
-        if self.commit_seals(device, author, channel_id, grants, now_ms)? {
+        if self.commit_seals(device, author, &state, channel_id, grants, now_ms)? {
             state = governance::state(&self.app, room_id)?;
         }
         let every_member;
@@ -804,7 +806,8 @@ impl ScopedRoomUseCases {
         let manages_channels = state
             .permission_of(author.account_id())
             .is_some_and(|held| held.contains(RoomPermissions::MANAGE_CHANNELS));
-        let mut holders = epoch_rotation::EpochDeviceHolders::of(&state, channel_id);
+        let mut holders =
+            epoch_rotation::EpochDeviceHolders::of(self.app.store(), &state, channel_id)?;
         let revoked = accounts.iter().any(|account| {
             let devices = epoch_rotation::AccountDevices::of(account);
             let account_id = account.account_id();
@@ -815,7 +818,7 @@ impl ScopedRoomUseCases {
         if manages_channels && revoked {
             self.rotate_channel_epoch(device, &state, channel_id, now_ms)?;
             state = governance::state(&self.app, room_id)?;
-            holders = epoch_rotation::EpochDeviceHolders::of(&state, channel_id);
+            holders = epoch_rotation::EpochDeviceHolders::of(self.app.store(), &state, channel_id)?;
         }
         let mut grants = Vec::new();
         for account in accounts {
@@ -826,20 +829,22 @@ impl ScopedRoomUseCases {
                 self.seal_account_devices(device, author, &state, channel_id, account, &holders)?,
             );
         }
-        self.commit_seals(device, author, channel_id, grants, now_ms)?;
+        self.commit_seals(device, author, &state, channel_id, grants, now_ms)?;
         Ok(())
     }
 
     /// Commits `grants` -- the sweep's reseal of `channel_id`'s current epoch
     /// ([`Self::seal_current_epoch`]) or its retained history for every
-    /// reader of all of it ([`Self::seal_retained_epochs`]) -- as `author`'s
-    /// `device`'s `CHANNEL_KEY_EPOCH_SEALED` operations, in one batch of
-    /// their own. Returns whether it committed any: none when there are no
-    /// grants, as when this device cannot open the epoch.
+    /// reader of all of it ([`Self::seal_retained_epochs`]), sealed against
+    /// `state` -- as `author`'s `device`'s `KEYS_SEALED` operations in its own
+    /// lane of the channel, in one batch of their own. Returns whether it
+    /// committed any: none when there are no grants, as when this device
+    /// cannot open the epoch.
     fn commit_seals(
         &self,
         device: &DeviceKeyBundle,
         author: &AcceptedRoomAccountAuthority,
+        state: &GovernanceState,
         channel_id: RoomChannelId,
         grants: Vec<ChannelEpochKeyGrant>,
         now_ms: u64,
@@ -848,11 +853,12 @@ impl ScopedRoomUseCases {
             return Ok(false);
         }
         let room_id = author.room_id();
-        let sealed = authoring::author_channel_key_epoch_sealed_operations(
+        let sealed = authoring::author_keys_sealed_operations(
             &self.app,
             device,
             author,
-            authoring::channel_scope(room_id, channel_id),
+            state,
+            channel_id,
             &[],
             grants,
             now_ms,

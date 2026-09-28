@@ -120,12 +120,14 @@
 //!   [`ScopedRoomSessionRuntime::ensure_session_with`] serves one specific
 //!   fetch.
 //! - **A node-wide dial budget** ([`DialBudget`]): at most
-//!   [`MAX_CONCURRENT_DIALS`] attempts in flight, and a token bucket that
-//!   refills one dial per [`DIAL_TOKEN_INTERVAL`] up to a burst of the
-//!   outbound target. A pass's dials past it wait for a later pass, and a
-//!   rotation waits for a token before it closes anything. Dials asked for
-//!   once -- a redemption, a targeted fetch, an introduction -- skip the
-//!   bucket, though they count as in flight.
+//!   [`MAX_CONCURRENT_DIALS`] attempts dialing at once -- one still running
+//!   after [`DIAL_HOLD`] is most likely dialing an unreachable address and
+//!   holds none -- and a token bucket that refills one dial per
+//!   [`DIAL_TOKEN_INTERVAL`] up to a burst of the outbound target of every
+//!   room the device dials in. A pass's dials past it wait for a later
+//!   pass, and a rotation waits for a token before it closes anything. Dials
+//!   asked for once -- a redemption, a targeted fetch, an introduction --
+//!   skip the bucket, though they hold dials too.
 //! - **Per-pair backoff with full jitter** ([`schedule_retry`]): the n-th
 //!   retry of a pair waits a uniformly random delay up to
 //!   min([`REDIAL_BACKOFF_CAP`], [`REDIAL_BACKOFF_BASE`] x 2^n), for a dial
@@ -386,6 +388,13 @@ const UNAUTHORIZED_RETRY: Duration = Duration::from_secs(600);
 /// discipline"): enough that one unreachable peer never stalls the rest,
 /// few enough that concurrent handshakes cannot starve each other.
 const MAX_CONCURRENT_DIALS: usize = 3;
+/// SYNC-ROBUST: how long an attempt holds one of the
+/// [`MAX_CONCURRENT_DIALS`]. A live peer answers a dial and its handshake
+/// well within it, so an attempt still running is most likely dialing an
+/// unreachable address until its [`SCOPED_SESSION_ESTABLISH_DEADLINE`], and
+/// from then on only the token bucket bounds it: three unreachable peers
+/// never stall every room's dials.
+const DIAL_HOLD: Duration = Duration::from_secs(5);
 /// SYNC-ROBUST: the dial budget's refill, one dial token per this long.
 const DIAL_TOKEN_INTERVAL: Duration = Duration::from_secs(1);
 /// SYNC-ROBUST: the full-jitter ceiling of a pair's first retry; each
@@ -1296,11 +1305,12 @@ struct RetryState {
 
 /// SYNC-ROBUST (research recommendation 3): this device's budget for the
 /// dials its reconcile passes start: at most [`MAX_CONCURRENT_DIALS`]
-/// attempts in flight, and a token bucket refilling one dial per
-/// [`DIAL_TOKEN_INTERVAL`] up to a burst -- the outbound target, the active
-/// view's size -- so a device that lost its sessions refills its view at
-/// once, and one whose dials keep failing dials about once a second,
-/// however many rooms and members it has.
+/// attempts holding a dial ([`holding_dials`]), and a token bucket refilling
+/// one dial per [`DIAL_TOKEN_INTERVAL`] up to a burst -- the outbound target
+/// of every room the device dials in, its active views' size ([`Self::fit`])
+/// -- so a device that lost its sessions refills its views at once, and one
+/// whose dials keep failing dials about once a second, however many rooms
+/// and members it has.
 #[derive(Debug)]
 pub(super) struct DialBudget {
     /// The dial credit banked, one [`DIAL_TOKEN_INTERVAL`] per token.
@@ -1313,8 +1323,7 @@ pub(super) struct DialBudget {
 impl DialBudget {
     /// A full bucket of `burst` tokens at `now`.
     pub(super) fn new(burst: usize, now: Instant) -> Self {
-        let tokens = u32::try_from(burst.max(1)).unwrap_or(u32::MAX);
-        let burst = DIAL_TOKEN_INTERVAL.saturating_mul(tokens);
+        let burst = Self::tokens(burst);
         Self {
             credit: burst,
             burst,
@@ -1322,22 +1331,52 @@ impl DialBudget {
         }
     }
 
-    /// Whether a dial may start at `now` while `in_flight` attempts run.
-    pub(super) fn allows(&mut self, now: Instant, in_flight: usize) -> bool {
+    /// `tokens` dials' worth of credit, one at the least.
+    fn tokens(tokens: usize) -> Duration {
+        DIAL_TOKEN_INTERVAL.saturating_mul(u32::try_from(tokens.max(1)).unwrap_or(u32::MAX))
+    }
+
+    /// Sizes the bucket to `burst` tokens -- the outbound target of every
+    /// room the device dials in -- a room new to it bringing its own burst.
+    pub(super) fn fit(&mut self, burst: usize) {
+        let burst = Self::tokens(burst);
+        if burst > self.burst {
+            self.credit = self.credit.saturating_add(burst - self.burst);
+        }
+        self.burst = burst;
+        self.credit = self.credit.min(burst);
+    }
+
+    /// Whether a dial may start at `now` while `holding` attempts hold a
+    /// dial ([`holding_dials`]).
+    pub(super) fn allows(&mut self, now: Instant, holding: usize) -> bool {
         let elapsed = now.saturating_duration_since(self.refilled_at);
         self.credit = self.credit.saturating_add(elapsed).min(self.burst);
         self.refilled_at = now;
-        in_flight < MAX_CONCURRENT_DIALS && self.credit >= DIAL_TOKEN_INTERVAL
+        holding < MAX_CONCURRENT_DIALS && self.credit >= DIAL_TOKEN_INTERVAL
     }
 
     /// Takes one dial's token at `now` when [`Self::allows`] one.
-    pub(super) fn take(&mut self, now: Instant, in_flight: usize) -> bool {
-        let allowed = self.allows(now, in_flight);
+    pub(super) fn take(&mut self, now: Instant, holding: usize) -> bool {
+        let allowed = self.allows(now, holding);
         if allowed {
             self.credit -= DIAL_TOKEN_INTERVAL;
         }
         allowed
     }
+}
+
+/// SYNC-ROBUST: how many of the attempts that started at `started` still
+/// hold one of the [`MAX_CONCURRENT_DIALS`] at `now`: those younger than
+/// [`DIAL_HOLD`].
+pub(super) fn holding_dials<'a>(
+    now: Instant,
+    started: impl IntoIterator<Item = &'a Instant>,
+) -> usize {
+    started
+        .into_iter()
+        .filter(|at| now.saturating_duration_since(**at) < DIAL_HOLD)
+        .count()
 }
 
 /// SYNC-ROBUST: how a session this device did not stop itself ended, which
@@ -1783,6 +1822,9 @@ async fn run(
     // SYNC-ROBUST: the reconcile passes' dial budget (see the module doc's
     // "Reconnect discipline").
     let mut dial_budget = DialBudget::new(fanout.outbound_target_per_room, Instant::now());
+    // When each attempt of `in_flight` started, for the dials it holds
+    // ([`holding_dials`]).
+    let mut dial_started: HashMap<tokio::task::Id, Instant> = HashMap::new();
     let mut outbound_attempts: JoinSet<OutboundAttemptOutcome> = JoinSet::new();
     let mut inbound_accepts: JoinSet<Option<InboundEstablished>> = JoinSet::new();
     // ADR 0055 plan slice S23c2a: forwarded `RequestAttachmentPermit`
@@ -1912,7 +1954,9 @@ async fn run(
             // ADR 0055 plan slice M11h: a rotation's dial goes first, and
             // the rest of this pass counts it as in flight. SYNC-ROBUST: a
             // rotation waits for a dial token before it closes anything.
-            let rotating = rotation_due && dial_budget.allows(Instant::now(), in_flight.len());
+            let now = Instant::now();
+            let holding = holding_dials(now, dial_started.values());
+            let rotating = rotation_due && dial_budget.allows(now, holding);
             let mut targets = if rotating {
                 rotation_due = false;
                 rotate_sessions(
@@ -1973,11 +2017,21 @@ async fn run(
                 .unwrap_or_else(PoisonError::into_inner)
                 .take_dial_slots(targets, fanout.inbound_limit_per_room);
             // SYNC-ROBUST: each dial takes a token of the node's dial
-            // budget; what it has no token for waits for a later pass. An
-            // introduction, asked for once, skips it as a targeted dial does.
+            // budget, sized to every room it dials in; what it has no token
+            // for waits for a later pass. An introduction, asked for once,
+            // skips it as a targeted dial does.
+            let rooms: BTreeSet<RoomId> = session_keys
+                .iter()
+                .chain(&in_flight_keys)
+                .chain(&targets)
+                .map(|key| key.0)
+                .collect();
+            dial_budget.fit(fanout.outbound_target_per_room.saturating_mul(rooms.len()));
             for key in targets {
                 let budgeted = !introduced_keys.contains(&key);
-                if budgeted && !dial_budget.take(Instant::now(), in_flight.len()) {
+                let now = Instant::now();
+                let holding = holding_dials(now, dial_started.values());
+                if budgeted && !dial_budget.take(now, holding) {
                     #[cfg(test)]
                     super::metrics::record_session_event(
                         super::metrics::SessionEvent::DialDeferred,
@@ -1993,6 +2047,7 @@ async fn run(
                     plan.hints.get(&key).copied(),
                 ));
                 in_flight.insert(abort_handle.id(), key);
+                dial_started.insert(abort_handle.id(), now);
                 #[cfg(test)]
                 super::metrics::record_session_event(super::metrics::SessionEvent::Dialed);
             }
@@ -2042,6 +2097,7 @@ async fn run(
                             ticket,
                         ));
                         in_flight.insert(abort_handle.id(), key);
+                        dial_started.insert(abort_handle.id(), Instant::now());
                         redemption_replies.insert(abort_handle.id(), reply);
                         refresh_session_slots(&sessions, &in_flight, &session_slots);
                         #[cfg(test)]
@@ -2140,6 +2196,7 @@ async fn run(
                                 None,
                             ));
                             in_flight.insert(abort_handle.id(), key);
+                            dial_started.insert(abort_handle.id(), Instant::now());
                             ensure_session_replies.insert(abort_handle.id(), vec![reply]);
                             refresh_session_slots(&sessions, &in_flight, &session_slots);
                             #[cfg(test)]
@@ -2212,6 +2269,7 @@ async fn run(
                         Ok((task_id, attempt)) => (task_id, Some(attempt)),
                         Err(join_error) => (join_error.id(), None),
                     };
+                    dial_started.remove(&task_id);
                     let hidden_directory = directory
                         .lock()
                         .unwrap_or_else(PoisonError::into_inner)

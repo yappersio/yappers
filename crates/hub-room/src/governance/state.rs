@@ -22,7 +22,6 @@ use std::{
 };
 
 use hub_core::{
-    channel_epoch_key_grant::ChannelEpochKeyGrant,
     channel_key_epoch::derive_channel_key_epoch_id,
     ids::{
         AccountId, ChannelKeyEpochId, DeviceId, ManifestId, RoomCategoryId, RoomChannelId, RoomId,
@@ -154,7 +153,6 @@ pub struct GovernanceState {
     /// channel it names.
     ineffective_epochs: BTreeMap<ChannelKeyEpochId, RoomChannelId>,
     current_epochs: BTreeMap<RoomChannelId, ChannelKeyEpochId>,
-    key_grants: BTreeMap<(ChannelKeyEpochId, DeviceId), (RoomOperationId, ChannelEpochKeyGrant)>,
     categories: BTreeMap<RoomCategoryId, ScopedSpaceCategory>,
     placements: BTreeMap<RoomChannelId, ScopedChannelPlacement>,
     avatar: Option<ScopedSpaceAvatarState>,
@@ -310,7 +308,6 @@ impl GovernanceState {
             epochs: BTreeMap::new(),
             ineffective_epochs: BTreeMap::new(),
             current_epochs: BTreeMap::new(),
-            key_grants: BTreeMap::new(),
             categories: BTreeMap::new(),
             placements: BTreeMap::new(),
             avatar: None,
@@ -458,6 +455,7 @@ impl GovernanceState {
                             epoch_id,
                             epoch_id_body: announcement.epoch,
                             epoch: announcement.epoch.epoch,
+                            key_commitment: announcement.key_commitment,
                             operation_id,
                         },
                     );
@@ -468,25 +466,6 @@ impl GovernanceState {
                     let later = (announcement.epoch.epoch, operation_id);
                     if current.is_none_or(|current| later > current) {
                         self.current_epochs.insert(channel, epoch_id);
-                    }
-                }
-            }
-            (Action::ChannelKeyEpochSealed(sealed), _) => {
-                for grant in sealed.grants.as_slice() {
-                    let recipient = grant.unsigned.aad.recipient_membership_operation_id;
-                    let effective = ctx
-                        .lookup(recipient)
-                        .is_some_and(|node| graph.nodes[node].verdict.is_effective());
-                    if !effective {
-                        continue;
-                    }
-                    let key = (sealed.epoch_id, grant.unsigned.aad.target_device_id);
-                    let keep = self
-                        .key_grants
-                        .get(&key)
-                        .is_none_or(|(existing, _)| operation_id < *existing);
-                    if keep {
-                        self.key_grants.insert(key, (operation_id, grant.clone()));
                     }
                 }
             }
@@ -1753,32 +1732,6 @@ impl GovernanceState {
             let route = self.routes.get(&(*account_id, member.membership))?;
             Some((*account_id, route))
         })
-    }
-
-    /// The sealed grant an effective `CHANNEL_KEY_EPOCH_SEALED` gave
-    /// `device_id` in `epoch_id`, of the smallest operation id.
-    #[must_use]
-    pub fn channel_epoch_key_grant(
-        &self,
-        epoch_id: ChannelKeyEpochId,
-        device_id: DeviceId,
-    ) -> Option<&ChannelEpochKeyGrant> {
-        self.key_grants
-            .get(&(epoch_id, device_id))
-            .map(|(_, grant)| grant)
-    }
-
-    /// Every sealed grant for `epoch_id`, one per target device, ascending
-    /// by device.
-    pub fn channel_epoch_key_grants(
-        &self,
-        epoch_id: ChannelKeyEpochId,
-    ) -> impl Iterator<Item = &ChannelEpochKeyGrant> + '_ {
-        let first = (epoch_id, DeviceId::from_bytes([0; 32]));
-        let last = (epoch_id, DeviceId::from_bytes([u8::MAX; 32]));
-        self.key_grants
-            .range(first..=last)
-            .map(|(_, (_, grant))| grant)
     }
 
     /// Every live pin of the channel, as (pin, pinned message create),

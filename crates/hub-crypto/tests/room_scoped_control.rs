@@ -398,7 +398,6 @@ fn scoped_control_signature_rejects_rebound_denial_subject_cutoffs_and_observed_
                 | DecodedRoomScopedControlAction::ChannelPlacementSet(_)
                 | DecodedRoomScopedControlAction::SpaceAvatarSet(_)
                 | DecodedRoomScopedControlAction::SpaceJoinPolicySet(_)
-                | DecodedRoomScopedControlAction::ChannelKeyEpochSealed(_)
                 | DecodedRoomScopedControlAction::RoleDefined(_)
                 | DecodedRoomScopedControlAction::RoleUpdated(_)
                 | DecodedRoomScopedControlAction::RoleDeleted(_)

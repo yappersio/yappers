@@ -33,8 +33,9 @@ pub const CHANNEL_OBJECT_COMMITMENT_BYTES: usize = 446;
 pub const CHANNEL_OBJECT_PLAINTEXT_BYTES: usize = 16 * 1_024;
 /// V1 byte + four fixed 32-byte selectors + two maximum u32 varints + 32-byte nonce.
 pub const CHANNEL_KEY_EPOCH_ID_BODY_BYTES: usize = 171;
-/// V1 byte + channel key epoch id body + reason byte + optional 32-byte previous epoch id.
-pub const CHANNEL_KEY_EPOCH_ANNOUNCEMENT_ACTION_BYTES: usize = 206;
+/// V1 byte + channel key epoch id body + reason byte + optional 32-byte previous epoch id +
+/// 32-byte key commitment (ADR 0055 plan slice S46a).
+pub const CHANNEL_KEY_EPOCH_ANNOUNCEMENT_ACTION_BYTES: usize = 238;
 pub const ROOM_TARGET_INVITE_DEFAULT_LIFETIME_MS: u64 = 7 * 24 * 60 * 60 * 1_000;
 pub const FRIEND_REQUEST_REJECTION_COOLDOWN_MS: u64 = 24 * 60 * 60 * 1_000;
 pub const MEDIA_ADMISSION_LEASE_UNSIGNED_BYTES: usize = 254;
@@ -221,30 +222,28 @@ pub const ROOM_SPACE_JOIN_POLICY_SET_ACTION_BYTES: usize = 2;
 /// join policy's codes above) = 1 + 1 = 2. Every valid encoding is exactly
 /// this size, not merely bounded by it.
 pub const ROOM_SPACE_HISTORY_POLICY_SET_ACTION_BYTES: usize = 2;
-/// ADR 0055 plan slice S27b1, owner decision 26: bound on the number of
-/// sealed channel epoch key grants one `CHANNEL_KEY_EPOCH_SEALED` operation
-/// carries for a single epoch (the ADR's own "carries up to 16 sealed grants
-/// for one epoch"). This is one scoped operation's own body, bounded by
-/// `ROOM_SCOPED_CONTROL_BODY_BYTES` (8 KiB); a channel with more than 16
-/// currently authorized devices for one epoch simply sees more than one
-/// `CHANNEL_KEY_EPOCH_SEALED` operation (ADR 0055 plan slice S27b2:
-/// `hub_app::scoped_room::authoring::group_and_chunk_epoch_key_grants`).
-pub const ROOM_CHANNEL_KEY_EPOCH_SEALED_GRANTS: usize = 16;
-/// Exact maximum canonical `CHANNEL_KEY_EPOCH_SEALED` body (ADR 0055 plan
-/// slice S27b1, owner decision 26): V1 byte + 32-byte epoch id + one-byte
-/// Postcard varint length prefix (`ROOM_CHANNEL_KEY_EPOCH_SEALED_GRANTS`, 16,
-/// is well inside Postcard's one-byte varint range, same as every other
-/// closed-kind/count byte counted elsewhere in this file) for up to that
-/// many maximal `ChannelEpochKeyGrant`s (`CHANNEL_EPOCH_KEY_GRANT_BYTES`, 455
-/// each) = 1 + 32 + 1 + 16 * 455 = 7,314.
-pub const ROOM_CHANNEL_KEY_EPOCH_SEALED_ACTION_BYTES: usize = 1
-    + 32
+/// ADR 0055 plan slice S46a (decision 95): bound on the sealed channel epoch
+/// key grants one writer-lane `KEYS_SEALED` operation carries for a single
+/// epoch. A channel with more devices to seal one epoch to than this sees
+/// more than one `KEYS_SEALED` operation
+/// (`hub_app::scoped_room::authoring::group_and_chunk_epoch_key_grants`).
+pub const ROOM_SCOPED_KEYS_SEALED_GRANTS: usize = 128;
+/// Exact maximum canonical `KEYS_SEALED` writer-lane action (ADR 0055 plan
+/// slice S46a): V1 byte + one-byte Postcard varint action kind (4) + 32-byte
+/// epoch id + two-byte Postcard varint length prefix
+/// (`ROOM_SCOPED_KEYS_SEALED_GRANTS`, 128, is the first two-byte varint) for
+/// up to that many maximal `ChannelEpochKeyGrant`s
+/// (`CHANNEL_EPOCH_KEY_GRANT_BYTES`, 455 each) = 1 + 1 + 32 + 2 + 128 * 455 =
+/// 58,276.
+pub const ROOM_SCOPED_WRITER_KEYS_SEALED_ACTION_BYTES: usize = 1
     + 1
-    + ROOM_CHANNEL_KEY_EPOCH_SEALED_GRANTS
+    + 32
+    + 2
+    + ROOM_SCOPED_KEYS_SEALED_GRANTS
         * crate::channel_epoch_key_grant::CHANNEL_EPOCH_KEY_GRANT_BYTES;
 const _: () = assert!(
-    ROOM_CHANNEL_KEY_EPOCH_SEALED_ACTION_BYTES <= ROOM_SCOPED_CONTROL_BODY_BYTES,
-    "channel key epoch sealed action must fit the scoped control body budget"
+    ROOM_SCOPED_WRITER_KEYS_SEALED_ACTION_BYTES <= ROOM_OPERATION_BODY_BYTES,
+    "a KEYS_SEALED action must fit one scoped operation's body"
 );
 /// Exact maximum canonical `RoomPermissions` mask inside an action (ADR 0055
 /// plan slice S33a): `ALL_ASSIGNABLE` (0x1fff) is a two-byte Postcard varint,

@@ -21,10 +21,7 @@ use hub_core::{
     ids::{AccountId, RoomChannelId, RoomId, RoomOperationId},
     room_category::{RoomCategoryIdBody, derive_room_category_id},
     room_operation::RoomOperationKind,
-    room_scoped_control::{
-        DecodedRoomScopedControlAction, RoomChannelAccessGrantee, RoomChannelAccessMode,
-        decode_room_scoped_control_action,
-    },
+    room_scoped_control::{RoomChannelAccessGrantee, RoomChannelAccessMode},
     room_scoped_operation::{
         RoomScopedOperationIdBody, RoomScopedOperationUnsigned, SignedRoomScopedOperation,
         derive_room_scoped_operation_id,
@@ -91,32 +88,17 @@ impl TestAccount {
 }
 
 /// Creates a Space and one channel as `owner`, invites and admits `member`
-/// as a channel-access-granted member, and opens both devices' writer
-/// lanes -- the exact S6 sequence `super::tests::invitee_joins_and_both_exchange_text`
-/// already exercises, factored out so every multi-account test below does
-/// not repeat it. Consumes `base_ms .. base_ms + 65`; callers pick their own
-/// `now_ms` values above that.
+/// as a channel-access-granted member, hands `member` the channel and the
+/// owner's writer lane, which carries its key (ADR 0055 plan slice S46a),
+/// and opens both devices' writer lanes -- the exact S6 sequence
+/// `super::tests::invitee_joins_and_both_exchange_text` already exercises,
+/// factored out so every multi-account test below does not repeat it.
+/// Consumes `base_ms .. base_ms + 65`; callers pick their own `now_ms`
+/// values above that.
 fn setup_shared_channel(
     owner: &TestAccount,
     member: &TestAccount,
     base_ms: u64,
-) -> (RoomId, RoomChannelId) {
-    setup_shared_channel_with_sealed_keys(owner, member, base_ms, true)
-}
-
-/// [`setup_shared_channel`], optionally withholding from `member`'s
-/// channel-scope import every `CHANNEL_KEY_EPOCH_SEALED` operation that
-/// carries a key for one of `member`'s own devices (ADR 0055 plan slice
-/// S27b2): `member` then holds the channel and its access grant but no
-/// sealed epoch key for its device, the one way a message can still read as
-/// key-pending now that sealed keys travel as channel operations. The
-/// owner's own sealed key stays in: later operations of the owner's chain
-/// in that scope depend on it.
-fn setup_shared_channel_with_sealed_keys(
-    owner: &TestAccount,
-    member: &TestAccount,
-    base_ms: u64,
-    deliver_sealed_keys: bool,
 ) -> (RoomId, RoomChannelId) {
     let member_account = member.account_id();
 
@@ -201,34 +183,27 @@ fn setup_shared_channel_with_sealed_keys(
         )
         .unwrap();
 
-    let channel_ops: Vec<_> = authoring::fetch_scope_operations(
-        owner.app.store(),
-        authoring::channel_scope(room_id, channel_id),
-    )
-    .unwrap()
-    .into_iter()
-    .filter(|operation| {
-        deliver_sealed_keys
-            || !matches!(
-                decode_room_scoped_control_action(operation),
-                Ok(DecodedRoomScopedControlAction::ChannelKeyEpochSealed(action))
-                    if action
-                        .grants
-                        .as_slice()
-                        .iter()
-                        .any(|grant| grant.unsigned.aad.target_account_id == member_account)
-            )
-    })
-    .collect();
-    let report = member
-        .app
-        .scoped_rooms()
-        .import_operations(room_id, channel_ops, Vec::new())
-        .unwrap();
-    assert!(
-        report.rejected.is_empty(),
-        "channel import rejected: {report:?}"
+    let owner_lane = authoring::writer_scope(
+        room_id,
+        channel_id,
+        owner.account_id(),
+        space.genesis_operation_id,
     );
+    for scope in [authoring::channel_scope(room_id, channel_id), owner_lane] {
+        let report = member
+            .app
+            .scoped_rooms()
+            .import_operations(
+                room_id,
+                authoring::fetch_scope_operations(owner.app.store(), scope).unwrap(),
+                Vec::new(),
+            )
+            .unwrap();
+        assert!(
+            report.rejected.is_empty(),
+            "channel import rejected: {report:?}"
+        );
+    }
 
     owner
         .app
@@ -366,11 +341,8 @@ fn channel_lane(
 /// Moves one author's complete writer lane (its `OPENED` control operation
 /// plus every message so far) from `from_app` to `to_app`, along with every
 /// message's channel object. Mirrors `super::tests::move_message`,
-/// generalised to move a whole lane at once. No key material moves with the
-/// lane: `to_app` already holds the channel's epoch key grant from
-/// `setup_shared_channel`'s own channel-scope import (ADR 0055 plan slice
-/// S27b2: the grant rides as a `CHANNEL_KEY_EPOCH_SEALED` operation in that
-/// same scope).
+/// generalised to move a whole lane at once, with every key its author
+/// sealed there (ADR 0055 plan slice S46a).
 fn move_writer_lane(
     from_app: &Arc<HubApp>,
     to_app: &Arc<HubApp>,
@@ -561,23 +533,82 @@ fn recipient_reads_text_of_both_authors() {
     }
 }
 
+/// A member holding access to a channel but no sealed key of its epoch
+/// reads the owner's message as key-pending: the owner sends before
+/// `member` joins, after the channel's creation sealed its key, and nothing
+/// seals it to `member` since (ADR 0055 plan slice S46a: the owner's lane
+/// carries no key of `member`'s). An owner's send after the join would seal
+/// it the key first (`epoch_rotation`'s reseal).
 #[test]
 fn message_without_epoch_key_is_key_pending() {
     let owner = TestAccount::create("s7-owner-3");
     let member = TestAccount::create("s7-member-3");
-    // `member` never receives a sealed epoch key for its own device.
-    let (room_id, channel_id) =
-        setup_shared_channel_with_sealed_keys(&owner, &member, 1_000, false);
     let owner_account = owner.account_id();
-
-    let sent = owner
+    let rooms = owner.app.scoped_rooms();
+    let room_id = rooms
+        .create_space(owner.device(), "Space", 1_000)
+        .unwrap()
+        .room_id;
+    let channel_id = rooms
+        .create_channel(owner.device(), room_id, "general", 1_010)
+        .unwrap();
+    let sent = rooms
+        .send_text(owner.device(), room_id, channel_id, "no grant yet", 1_015)
+        .unwrap();
+    member
         .app
         .scoped_rooms()
-        .send_text(owner.device(), room_id, channel_id, "no grant yet", 5_000)
+        .register_account_authority(rooms.local_account_authority(room_id).unwrap());
+    rooms.register_account_authority(
+        member
+            .app
+            .scoped_rooms()
+            .local_account_authority(room_id)
+            .unwrap(),
+    );
+    let ticket = rooms
+        .invite(owner.device(), room_id, member.account_id(), 1_020)
         .unwrap();
+    let space_ops =
+        authoring::fetch_scope_operations(owner.app.store(), authoring::space_scope(room_id))
+            .unwrap();
+    member
+        .app
+        .scoped_rooms()
+        .import_operations(room_id, space_ops, Vec::new())
+        .unwrap();
+    let request = member
+        .app
+        .scoped_rooms()
+        .request_join(member.device(), &ticket, 1_030)
+        .unwrap();
+    let accept_op = member
+        .app
+        .scoped_rooms()
+        .accept_join(member.device(), &ticket, request, 1_040)
+        .unwrap();
+    let report = rooms
+        .import_operations(room_id, vec![accept_op.clone()], Vec::new())
+        .unwrap();
+    assert!(report.admitted.contains(&accept_op.unsigned.operation_id));
 
+    let report = member
+        .app
+        .scoped_rooms()
+        .import_operations(
+            room_id,
+            authoring::fetch_scope_operations(
+                owner.app.store(),
+                authoring::channel_scope(room_id, channel_id),
+            )
+            .unwrap(),
+            Vec::new(),
+        )
+        .unwrap();
+    assert!(report.rejected.is_empty(), "{report:?}");
     let owner_lane = channel_lane(&owner, room_id, channel_id, owner_account);
-    // Move the operation and its encrypted object; the key stays withheld.
+    // Move the operation and its encrypted object; no key of the member's
+    // rides the lane.
     move_writer_lane(
         &owner.app,
         &member.app,
@@ -1325,13 +1356,13 @@ fn moving_a_channel_updates_the_projected_order_and_writes_one_operation() {
         .unwrap()
     };
     // Each channel: CHANNEL_CREATED, the owner's own self-grant, the grant to
-    // everyone, its initial epoch announcement and the owner's sealed epoch
-    // key (five, from `create_channel`; ADR 0055 plan slices S27b2 and
-    // S34d), plus exactly one CHANNEL_PLACEMENT_SET from its own
-    // `move_channel` call.
-    assert_eq!(ops_for(channel_a).len(), 6);
-    assert_eq!(ops_for(channel_b).len(), 6);
-    assert_eq!(ops_for(channel_c).len(), 6);
+    // everyone and its initial epoch announcement (four, from
+    // `create_channel`, whose sealed key rides the owner's writer lane since
+    // ADR 0055 plan slice S46a), plus exactly one CHANNEL_PLACEMENT_SET from
+    // its own `move_channel` call.
+    assert_eq!(ops_for(channel_a).len(), 5);
+    assert_eq!(ops_for(channel_b).len(), 5);
+    assert_eq!(ops_for(channel_c).len(), 5);
 
     let channels = owner.app.scoped_rooms().channels(room_id).unwrap();
     let order: Vec<_> = channels.iter().map(|summary| summary.channel_id).collect();
@@ -1356,7 +1387,8 @@ fn moving_a_channel_updates_the_projected_order_and_writes_one_operation() {
             1_080,
         )
         .unwrap();
-    assert_eq!(ops_for(channel_b).len(), 7);
+    // One more CHANNEL_PLACEMENT_SET.
+    assert_eq!(ops_for(channel_b).len(), 6);
     let channels = owner.app.scoped_rooms().channels(room_id).unwrap();
     let order: Vec<_> = channels.iter().map(|summary| summary.channel_id).collect();
     assert_eq!(order, vec![channel_a, channel_b, channel_c]);
@@ -1882,6 +1914,14 @@ fn admit_to_shared_channel(
         .unwrap();
     import_from_owner(authoring::space_scope(room_id));
     import_from_owner(authoring::channel_scope(room_id, channel_id));
+    // The joiner's key rides the owner's lane (ADR 0055 plan slice S46a).
+    let owner_lane = channel_lane(owner, room_id, channel_id, owner.account_id());
+    import_from_owner(authoring::writer_scope(
+        room_id,
+        channel_id,
+        owner.account_id(),
+        owner_lane,
+    ));
 }
 
 /// What `account`'s own projection of `channel_id` shows for the message

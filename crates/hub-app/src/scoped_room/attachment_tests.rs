@@ -1015,6 +1015,8 @@ fn rotate_channel_epoch(
         },
         reason: ChannelKeyEpochReasonKind::ROTATED,
         previous_epoch_id: Some(derive_channel_key_epoch_id(&current).unwrap()),
+        // No key of the new epoch is ever sealed: any nonzero commitment.
+        key_commitment: nonce,
     };
     let control = RoomScopedControlAction::channel_key_epoch(&action).unwrap();
     // Signed with the header the owner's own evaluator drafts, as every

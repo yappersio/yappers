@@ -80,14 +80,14 @@
 //! ## Channel epoch key grants reach the new member too (owner decisions 20, 26)
 //!
 //! Step 4's epoch key grants are committed to the issuer's own store as
-//! ordinary `CHANNEL_KEY_EPOCH_SEALED` operations in each channel's own
-//! scope (ADR 0055 plan slice S27b2), each following the channel's heads --
-//! there is nothing join-exchange-specific left to do about them here. Once
-//! both sides fall through to the ordinary sync loop
+//! ordinary writer-lane `KEYS_SEALED` operations in the issuer's own lane of
+//! each channel (ADR 0055 plan slice S46a) -- there is nothing
+//! join-exchange-specific left to do about them here. Once both sides fall
+//! through to the ordinary sync loop
 //! ([`super::sync::spawn_from_established_stream`]), the new member already
 //! reads as a current Space/channel member from the issuer's own local
-//! state, so [`super::sync::visible_scopes_for_peer`] names its channel
-//! scope and [`super::sync::serve_want_ops`] (or, for a message sent after
+//! state, so [`super::sync::visible_scopes_for_peer`] names the channel's
+//! lanes and [`super::sync::serve_want_ops`] (or, for a message sent after
 //! the join finishes, the room's gossip driver in [`super::gossip`]) serves
 //! the sealed operation exactly like every other channel operation -- no
 //! separate per-device grant attachment step exists any more. Nothing about

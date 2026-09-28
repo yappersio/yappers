@@ -1165,11 +1165,11 @@ async fn duplicate_push_is_idempotent() {
     ops.extend(writer_ops);
 
     // `ops` carries the channel's own `CHANNEL_KEY_EPOCH` announcement
-    // alongside `CHANNEL_CREATED`/`CHANNEL_ACCESS_GRANTED` and member's own
-    // sealed `CHANNEL_KEY_EPOCH_SEALED` operation (ADR 0055 plan slice
-    // S27b2: `setup_pending_channel`'s own `grant_channel_access` call
-    // already committed it into the channel scope `channel_ops` reads back)
-    // -- no separate epoch key grant to push alongside this batch any more.
+    // alongside `CHANNEL_CREATED`/`CHANNEL_ACCESS_GRANTED`, and the owner's
+    // lane carries member's own sealed key as a `KEYS_SEALED` (ADR 0055 plan
+    // slice S46a: `setup_pending_channel`'s own `grant_channel_access` call
+    // committed it into the lane `writer_ops` reads back) -- no separate
+    // epoch key grant to push alongside this batch.
     let mut chase_rounds = sync::ChaseBudget::default();
     // ADR 0055 plan slice S26: `owner_account` is this batch's own real
     // origin -- member is importing exactly what owner authored.

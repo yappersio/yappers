@@ -394,7 +394,7 @@ use hub_core::{
     room_document::{RoomChannelIdBody, derive_room_channel_id},
     room_operation::RoomOperationKind,
     room_permissions::{RoomHistoryEntitlement, RoomPermissions},
-    room_scope::{RoomScopeKind, RoomScopedWriterLaneIdBody},
+    room_scope::RoomScopeKind,
     room_scoped_control::{
         RoomCategoryArchivedAction, RoomCategoryCreatedAction, RoomCategoryCreatedKind,
         RoomCategoryUpdatedAction, RoomChannelAccessGrantedAction, RoomChannelAccessGrantee,
@@ -411,9 +411,6 @@ use hub_core::{
         derive_room_scoped_operation_id,
     },
     room_scoped_support::RoomScopedSupportOperation,
-    room_scoped_writer::{
-        RoomScopedSegmentIdBody, RoomScopedWriterActionKind, RoomScopedWriterOpenedAction,
-    },
     room_target_join::{RoomTargetJoinRequestUnsigned, SignedRoomTargetJoinRequest},
     wire::WireVersion,
 };
@@ -1506,18 +1503,19 @@ impl ScopedRoomUseCases {
         let mut epoch_grants =
             self.seal_retained_epochs(device, &local_authority, &granted, channel_id, &whole)?;
         let recipients: Vec<(AccountId, RoomOperationId)> =
-            epoch_rotation::unsealed_readers(&granted, channel_id)
+            epoch_rotation::unsealed_readers(self.app.store(), &granted, channel_id)?
                 .into_iter()
                 .filter(|reader| !whole.contains(reader))
                 .collect();
         let current =
             self.seal_current_epoch(device, &local_authority, &granted, channel_id, &recipients)?;
         epoch_grants.extend(current);
-        let sealed_operations = authoring::author_channel_key_epoch_sealed_operations(
+        let sealed_operations = authoring::author_keys_sealed_operations(
             &self.app,
             device,
             &local_authority,
-            channel,
+            &granted,
+            channel_id,
             std::slice::from_ref(&signed),
             epoch_grants,
             now_ms,
@@ -1698,17 +1696,19 @@ impl ScopedRoomUseCases {
             let whole = epoch_rotation::reads_whole_history(&state, joiner_account_id, channel_id);
             let grants = if whole {
                 self.seal_retained_epochs(device, &local_authority, &state, channel_id, &joiner)?
-            } else if epoch_rotation::unsealed_readers(&state, channel_id).contains(&joiner[0]) {
+            } else if epoch_rotation::unsealed_readers(self.app.store(), &state, channel_id)?
+                .contains(&joiner[0])
+            {
                 self.seal_current_epoch(device, &local_authority, &state, channel_id, &joiner)?
             } else {
                 continue;
             };
-            let channel = authoring::channel_scope(room_id, channel_id);
-            let sealed = authoring::author_channel_key_epoch_sealed_operations(
+            let sealed = authoring::author_keys_sealed_operations(
                 &self.app,
                 device,
                 &local_authority,
-                channel,
+                &state,
+                channel_id,
                 &operations,
                 grants,
                 now_ms,
@@ -2495,7 +2495,6 @@ impl ScopedRoomUseCases {
 
         let local_authority = self.local_account_authority(room_id)?;
         let account_id = local_authority.account_id();
-        let manifest_id = local_authority.current_manifest().manifest_id;
         let store = self.app.store();
 
         let context_state = governance::state(&self.app, room_id)?;
@@ -2521,58 +2520,8 @@ impl ScopedRoomUseCases {
             return Ok(());
         }
 
-        let (author_seq, previous) = authoring::next_author_step(
-            store,
-            writer,
-            account_id,
-            device.device_id(),
-            device.generation(),
-        )?;
-        let causal_parents = authoring::causal_parents_excluding(store, writer, previous)?;
-
-        let mut entropy = OsEntropy;
-        let mut branch_nonce = [0_u8; 32];
-        entropy.fill(&mut branch_nonce)?;
-        let lane = RoomScopedWriterLaneIdBody {
-            version: WireVersion::new(),
-            scope: writer,
-            device_id: device.device_id(),
-            device_generation: device.generation(),
-        };
-        let segment = RoomScopedSegmentIdBody {
-            version: WireVersion::new(),
-            writer_lane: lane,
-            segment_sequence: 1,
-            predecessor_segment_ids: BoundedVec::new(Vec::new())?,
-            branch_nonce,
-        };
-        let action = RoomScopedWriterOpenedAction {
-            version: WireVersion::new(),
-            kind: RoomScopedWriterActionKind::OPENED,
-            next_segment: segment,
-        };
-        let authority = authoring::writer_authority(room_id, channel_id, membership)?;
-        let id_body = RoomScopedOperationIdBody {
-            version: WireVersion::new(),
-            scope: writer,
-            author_account_id: account_id,
-            author_device_id: device.device_id(),
-            author_device_generation: device.generation(),
-            author_manifest_id: manifest_id,
-            author_seq,
-            previous_operation_id: previous,
-            causal_parents,
-            authority,
-            created_at_ms: now_ms,
-            operation_kind: RoomOperationKind::WRITER_LANE_CONTROL,
-            operation_body: BoundedBytes::new(encode_canonical_body(&action)?)?,
-        };
-        let operation_id = derive_room_scoped_operation_id(&id_body)?;
-        let signed = device.sign_room_scoped_operation(RoomScopedOperationUnsigned {
-            version: WireVersion::new(),
-            operation_id,
-            id_body,
-        })?;
+        let step = authoring::next_step_after(store, writer, account_id, device, &[])?;
+        let signed = authoring::sign_writer_opened(device, &local_authority, writer, step, now_ms)?;
 
         index::require_content(&self.app, room_id, &signed)?;
 
@@ -3263,10 +3212,10 @@ impl ScopedRoomUseCases {
     /// buffer and are retried on this and every later call, including one
     /// supplying no new operations; `Reject`ed operations are dropped
     /// permanently and reported. A sealed channel epoch key travels as an
-    /// ordinary `CHANNEL_KEY_EPOCH_SEALED` operation now (ADR 0055 plan
-    /// slice S27b2, owner decision 26), so it follows exactly this same
-    /// pending/rejected treatment -- there is no longer a separate detached
-    /// grant that this call resolves or silently drops on its own.
+    /// ordinary writer-lane `KEYS_SEALED` operation (ADR 0055 plan slice
+    /// S46a), so it follows exactly this same pending/rejected treatment --
+    /// there is no separate detached grant that this call resolves or
+    /// silently drops on its own.
     ///
     /// This method's return type is the original, narrower S6 report shape,
     /// kept for source compatibility: `pending` names only the still-waiting
@@ -3304,25 +3253,24 @@ impl ScopedRoomUseCases {
     /// Resolves this device's own usable key for `epoch_id` in `channel_id`
     /// (ADR 0055 owner decision 20): the process-local cache
     /// (`registry::ScopedRoomRuntime::cached_channel_epoch_key`) if this
-    /// process has already opened it this run, else this device's own
-    /// durable self-sealed [`hub_core::channel_epoch_key_grant::ChannelEpochKeyGrant`],
-    /// read off the channel's effective `CHANNEL_KEY_EPOCH_SEALED`
-    /// operations (ADR 0055 plan slice S27b2, owner decision 26:
-    /// `hub_room::GovernanceState::channel_epoch_key_grant`, never a
-    /// detached store row any more), opened fresh with
-    /// [`hub_crypto::open_channel_epoch_key_grant`] and cached for the rest
-    /// of this process's lifetime.
+    /// process has already opened it this run, else a
+    /// [`hub_core::channel_epoch_key_grant::ChannelEpochKeyGrant`] sealed to
+    /// this device by a writer-lane `KEYS_SEALED` (ADR 0055 plan slice S46a),
+    /// opened fresh with [`hub_crypto::open_channel_epoch_key_grant`] and
+    /// cached for the rest of this process's lifetime. Of the grants sealed
+    /// to this device that count -- their seal has effect and so does their
+    /// recipient incarnation (`index::counted_key_grants`) -- each is opened
+    /// in operation-id order and the first whose key matches the epoch
+    /// announcement's commitment is kept (`derived`'s
+    /// `open_sealed_epoch_key`): a grant that does not open, or opens to any
+    /// other key, is skipped and never used.
     ///
-    /// `Ok(None)` -- never an error -- means the grant, or the grantor
-    /// authority needed to verify its signature, is not available locally
-    /// yet, so every caller here treats that exactly like a missing
-    /// per-message key grant used to: [`Self::send_text`] and
-    /// [`Self::messages`] surface it as
+    /// `Ok(None)` -- never an error -- means no such grant, or the grantor
+    /// authority needed to verify its signature, is available locally yet,
+    /// or the epoch is not one of the channel's, so every caller here treats
+    /// that exactly like a missing per-message key grant used to:
+    /// [`Self::send_text`] and [`Self::messages`] surface it as
     /// `ChannelEpochKeyUnavailable`/`KeyPending` rather than failing outright.
-    /// ADR 0055 plan slice S46f (the S46 design's section 3.7): a grant that
-    /// fails to open is skipped for the next one sealed to this device for
-    /// the epoch, in operation-id order (`derived`'s
-    /// `open_sealed_epoch_key`); `Ok(None)` when none opens.
     ///
     /// This device's own opened key material is never durably stored raw:
     /// `hub_crypto::ChannelEpochKey` exposes no public accessor for its own
@@ -3346,11 +3294,10 @@ impl ScopedRoomUseCases {
             return Ok(Some(cached));
         }
         let state = governance::state(&self.app, room_id)?;
-        let Some(first) = state.channel_epoch_key_grant(epoch_id, local_device.device_id()) else {
+        let Some(epoch) = state.channel_key_epoch_by_id(channel_id, epoch_id).copied() else {
             return Ok(None);
         };
-        let Some(epoch_key) =
-            self.open_sealed_epoch_key(room_id, channel_id, local_device, &state, first)?
+        let Some(epoch_key) = self.open_sealed_epoch_key(room_id, local_device, &state, &epoch)?
         else {
             return Ok(None);
         };
@@ -3717,12 +3664,11 @@ impl ScopedRoomUseCases {
     /// `previous_operation_id`/`causal_parents` naming only an earlier
     /// entry or something already durable) -- plus their companion channel
     /// objects, in one atomic [`RoomScopedAdmissionBatch`]. ADR 0055 plan
-    /// slice S27b2: a channel epoch announcement or access grant and the
-    /// `CHANNEL_KEY_EPOCH_SEALED` operation(s) that seal it are authored as
-    /// a chained sequence in the same author lane
-    /// ([`authoring::author_channel_key_epoch_sealed_operations`]) and
-    /// committed together here -- there is no separate detached grant list
-    /// on the batch.
+    /// slice S46a: a channel epoch announcement or access grant and the
+    /// writer-lane `KEYS_SEALED` operation(s) that seal it, in its author's
+    /// own lane of the channel
+    /// ([`authoring::author_keys_sealed_operations`]), are committed together
+    /// here -- there is no separate detached grant list on the batch.
     ///
     /// `invalidation_scopes` (ADR 0055 plan slice S18) is the exact
     /// `StateInvalidationScope` set this batch's own visible effect

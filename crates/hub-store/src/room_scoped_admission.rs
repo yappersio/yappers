@@ -27,13 +27,14 @@
 //! the batch leave them, so a parent listed after its child is never left a
 //! head.
 //!
-//! A sealed channel epoch key is an ordinary `CHANNEL_KEY_EPOCH_SEALED`
-//! operation (ADR 0055 owner decision 26, plan slice S27b2), admitted through
-//! the plain operation path above like any other, so this module has no
-//! key-grant-specific admission step or table -- see
-//! `hub_room::ScopedSpaceState::channel_epoch_key_grant` for where a sealed
-//! grant is read back out once folded. Plan slice S46d removed the last
-//! per-message key-grant tables along with their batch field.
+//! A sealed channel epoch key is an ordinary writer-lane `KEYS_SEALED`
+//! operation (ADR 0055 plan slice S46a), admitted through the plain
+//! operation path above like any other, so this module has no
+//! key-grant-specific admission step -- the content index's
+//! `room_scoped_key_grants` rows, which the index writer puts in the
+//! batch's own delta, are where a sealed grant is read back out. Plan slice
+//! S46d removed the last per-message key-grant tables along with their
+//! batch field.
 //!
 //! ADR 0055 plan slice S28a adds [`RoomScopedClosureCache`], an in-memory
 //! cache of each scope's decoded admission closure, to

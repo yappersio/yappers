@@ -114,10 +114,6 @@ fn draft_writes(
             epoch_id: derive_channel_key_epoch_id(&announcement.epoch)
                 .map_err(|_| GovernanceDraftError::Underivable)?,
         }],
-        Action::ChannelKeyEpochSealed(sealed) => vec![SubjectKey::Epoch {
-            channel_id: in_channel()?,
-            epoch_id: sealed.epoch_id,
-        }],
         Action::CategoryCreated(creation) => vec![SubjectKey::Category(
             derive_room_category_id(&creation.category)
                 .map_err(|_| GovernanceDraftError::Underivable)?,

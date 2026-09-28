@@ -23,11 +23,11 @@
 //! [`super::ScopedRoomUseCases::register_account_authority`]. See the S6
 //! report for the exact follow-up this defers. The epoch key cache is a pure
 //! performance amortization, never the sole record of a key: every entry is
-//! always re-derivable from this device's own durable, restart-safe
-//! `CHANNEL_KEY_EPOCH_SEALED` self-grant, folded from the channel's own
-//! operation log (ADR 0055 plan slice S27b2; see `super::mod`'s
-//! `resolve_channel_epoch_key`), so losing this cache (a restart, or simply
-//! never having warmed it) costs one extra HPKE-open, never data.
+//! always re-derivable from a durable, restart-safe grant sealed to this
+//! device by a writer-lane `KEYS_SEALED` (ADR 0055 plan slice S46a; see
+//! `super::mod`'s `resolve_channel_epoch_key`), so losing this cache (a
+//! restart, or simply never having warmed it) costs one extra HPKE-open,
+//! never data.
 
 use std::{
     collections::{BTreeMap, BTreeSet, VecDeque},
@@ -109,6 +109,10 @@ pub(super) struct PendingScopedOperation {
     /// brings, so no authority is asked for it; `None` while it waits on
     /// anything else.
     pub(super) uncut: Option<PendingWait>,
+    /// ADR 0055 plan slice S46m: the peer whose session it arrived over, if
+    /// any, whose budget of rejected governance records its rejection spends
+    /// when a later admission releases it (`super::governance::admit`).
+    pub(super) origin: Option<AccountId>,
 }
 
 /// ADR 0055 plan slices S37d and S37g: one pending operation's wait on what
@@ -303,8 +307,9 @@ pub(crate) struct ScopedRoomRuntime {
     /// reference, rebuild only where required" shape `authorities` above
     /// already uses for its own non-`Clone` secret-bearing value.
     channel_epoch_keys: Mutex<BTreeMap<ChannelKeyEpochId, Arc<ChannelEpochKey>>>,
-    /// ADR 0055 plan slice S46f: the epochs none of whose grants to this
-    /// device opened, until their channel's governance changes; see
+    /// ADR 0055 plan slices S46f and S46a: the epochs none of whose
+    /// counting grants to this device gave the announced key, until the
+    /// room's governance or those grants change; see
     /// [`Self::epoch_key_failures`].
     epoch_key_failures: super::derived::EpochKeyFailures,
     /// ADR 0055 plan slice S46e (the S46 design's M8): the channel topics
@@ -622,20 +627,25 @@ impl ScopedRoomRuntime {
     /// [`MAX_PENDING_IMPORT_OBJECT_BYTES`], the oldest whole entries (in
     /// `entries`' own order) are evicted -- operation and objects together
     /// -- until back within bound, per that constant's own doc comment. SR-A1:
-    /// returns the evicted operations, which the caller schedules for repair
-    /// (`super::repair`).
+    /// returns the evicted operations whose signatures verified, which the
+    /// caller schedules for repair (`super::repair`).
     pub(super) fn set_pending(
         &self,
         room_id: RoomId,
         mut entries: Vec<PendingScopedOperation>,
     ) -> Vec<SignedRoomScopedOperation> {
         let mut evicted = Vec::new();
+        let mut dropped = 0;
         while pending_object_bytes(&entries) > MAX_PENDING_IMPORT_OBJECT_BYTES
             && !entries.is_empty()
         {
-            evicted.push(entries.remove(0).operation);
+            let entry = entries.remove(0);
+            dropped += 1;
+            if entry.token.is_some() {
+                evicted.push(entry.operation);
+            }
         }
-        self.note_pending_drops(room_id, evicted.len());
+        self.note_pending_drops(room_id, dropped);
         #[cfg(test)]
         {
             let mut peaks = self

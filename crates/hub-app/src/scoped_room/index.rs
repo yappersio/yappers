@@ -28,6 +28,20 @@
 //! the stored operations and governance, so the index equals a rebuild from
 //! them once its fallout queue is empty.
 //!
+//! # Sealed keys
+//!
+//! A writer-lane `KEYS_SEALED` (ADR 0055 plan slice S46a) is content like
+//! any other: judged by its lane position, needing read access, bound to its
+//! epoch. Beside its content row, each grant it carries has a key-grant row
+//! under (epoch, target device, seal, index) holding its recipient
+//! incarnation and whether the seal has effect, and a seal-recipient row
+//! under (incarnation, seal) -- two rows per grant, whatever the room holds
+//! ([`counted_key_grants`]). A grant counts while its seal has effect and
+//! its recipient incarnation does ([`hub_room::GovernanceView::incarnation_effective`]),
+//! each grant on its own: a recipient not known yet holds back that grant
+//! alone. A grant coming to count for this device releases its epoch for
+//! the decrypt worker (`super::derived`).
+//!
 //! # Admission and fallout
 //!
 //! An admission judges its writer-lane candidates here ([`IndexBatch::judge`])
@@ -87,7 +101,10 @@ use hub_core::{
     room_scope::{RoomScopeIdBody, RoomScopeKind, derive_room_scope_id},
     room_scoped_control::{DecodedRoomScopedControlAction, decode_room_scoped_control_action},
     room_scoped_operation::SignedRoomScopedOperation,
-    room_scoped_writer::decode_room_scoped_writer_opened,
+    room_scoped_writer::{
+        RoomScopedWriterActionKind, decode_room_scoped_writer_keys_sealed,
+        decode_room_scoped_writer_opened, room_scoped_writer_action_kind,
+    },
 };
 use hub_room::{
     ContentNeed, GovernanceState, GovernanceView, LaneChainId, LaneChainOperations, LaneForks,
@@ -97,9 +114,9 @@ use hub_room::{
 use hub_store::{
     LANE_CHAIN_KEY_BYTES, RoomScopedIndexDelta, RoomScopedIndexTable, RoomScopedReadMarkerPosition,
     Store, chain_positions_key, chain_touches_key, content_key, epoch_content_key, fallout_key,
-    fingerprints_key, held_chains_key, index_meta_key, lane_chain_key, lanes_key, late_unread_key,
-    late_unread_range, loss_snapshots_key, message_ids_key, messages_key, refusals_key,
-    timeline_key, touches_key,
+    fingerprints_key, held_chains_key, index_meta_key, key_grants_key, lane_chain_key, lanes_key,
+    late_unread_key, late_unread_range, loss_snapshots_key, message_ids_key, messages_key,
+    refusals_key, seal_recipients_key, timeline_key, touches_key,
 };
 
 use super::{
@@ -132,8 +149,9 @@ const FALLOUT_READ_ROWS: usize = 64;
 /// profile, the content fingerprint or the content judge would make an index
 /// built under an older version read differently. A room whose meta row
 /// names any other version, or none, rebuilds before this device serves
-/// another read of it ([`ensure_index_ready`]).
-const INDEX_VERSION: u32 = 1;
+/// another read of it ([`ensure_index_ready`]). Version 2 (plan slice S46a)
+/// adds the `Read` need to every lane profile and the sealed-key rows.
+const INDEX_VERSION: u32 = 2;
 
 /// How many of one (account, room, channel)'s late unread arrivals this
 /// device keeps (design section 3.7, M8), the oldest dropped past it.
@@ -394,7 +412,9 @@ impl IndexChain {
     }
 }
 
-/// What kind of content a writer-lane operation is.
+/// What kind of content a writer-lane operation is: a lane `OPENED`, a
+/// message create, edit, attachment origin or reaction, a tombstone, or
+/// sealed epoch keys (ADR 0055 plan slice S46a).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum ContentKind {
     Opened,
@@ -403,6 +423,7 @@ pub(super) enum ContentKind {
     Attachment,
     Reaction,
     Tombstone,
+    KeysSealed,
 }
 
 impl ContentKind {
@@ -414,6 +435,7 @@ impl ContentKind {
             Self::Attachment => 3,
             Self::Reaction => 4,
             Self::Tombstone => 5,
+            Self::KeysSealed => 6,
         }
     }
 
@@ -425,6 +447,7 @@ impl ContentKind {
             3 => Ok(Self::Attachment),
             4 => Ok(Self::Reaction),
             5 => Ok(Self::Tombstone),
+            6 => Ok(Self::KeysSealed),
             _ => Err(corrupt()),
         }
     }
@@ -433,6 +456,7 @@ impl ContentKind {
     const fn need(self) -> ContentNeed {
         match self {
             Self::Opened => ContentNeed::Lane,
+            Self::KeysSealed => ContentNeed::Read,
             Self::Create | Self::Edit | Self::Attachment => ContentNeed::WriteSend,
             Self::Reaction => ContentNeed::ReadReact,
             Self::Tombstone => ContentNeed::Tombstone,
@@ -1080,17 +1104,27 @@ struct ParsedContent {
 
 impl ParsedContent {
     /// Decodes `operation`'s content as the fold does, refusing what it
-    /// refuses as it does: a writer-lane control other than `OPENED` is
-    /// `Unsupported`, and a publication or tombstone that does not decode is
-    /// `InvalidPayload`.
+    /// refuses as it does: sealed keys that are malformed or not their
+    /// author's own are `InvalidChannelKeyEpochSealedContext`, any other
+    /// writer-lane control but `OPENED` is `Unsupported`, and a publication
+    /// or tombstone that does not decode is `InvalidPayload`.
     fn of(operation: &SignedRoomScopedOperation) -> Result<Self, ScopedRejectReason> {
         match operation.unsigned.id_body.operation_kind {
             RoomOperationKind::WRITER_LANE_CONTROL => {
-                decode_room_scoped_writer_opened(operation)
-                    .map_err(|_| ScopedRejectReason::Unsupported)?;
+                let sealed = room_scoped_writer_action_kind(operation)
+                    == Ok(RoomScopedWriterActionKind::KEYS_SEALED);
+                let (kind, epoch) = if sealed {
+                    let action = decode_room_scoped_writer_keys_sealed(operation)
+                        .map_err(|_| ScopedRejectReason::InvalidChannelKeyEpochSealedContext)?;
+                    (ContentKind::KeysSealed, Some(action.epoch_id))
+                } else {
+                    decode_room_scoped_writer_opened(operation)
+                        .map_err(|_| ScopedRejectReason::Unsupported)?;
+                    (ContentKind::Opened, None)
+                };
                 Ok(Self {
-                    kind: ContentKind::Opened,
-                    epoch: None,
+                    kind,
+                    epoch,
                     target: None,
                     message_id: None,
                 })
@@ -1286,8 +1320,7 @@ impl<'a> Rows<'a> {
 
 /// Whether a governance operation changes nothing a content judgment reads
 /// (design section 5.1 "Skipping"): names and topics, categories and placements,
-/// the avatar, pins, the history policy, mailbox routes, new invites and
-/// sealed keys.
+/// the avatar, pins, the history policy, mailbox routes and new invites.
 fn content_neutral(operation: &SignedRoomScopedOperation) -> bool {
     matches!(
         decode_room_scoped_control_action(operation),
@@ -1302,8 +1335,7 @@ fn content_neutral(operation: &SignedRoomScopedOperation) -> bool {
             | DecodedRoomScopedControlAction::MessageUnpinned(_)
             | DecodedRoomScopedControlAction::SpaceHistoryPolicySet(_)
             | DecodedRoomScopedControlAction::SpaceMailboxRoute(_)
-            | DecodedRoomScopedControlAction::TargetInviteCreated(_)
-            | DecodedRoomScopedControlAction::ChannelKeyEpochSealed(_))
+            | DecodedRoomScopedControlAction::TargetInviteCreated(_))
     )
 }
 
@@ -1921,6 +1953,7 @@ impl<'a> IndexBatch<'a> {
             ContentKind::Edit | ContentKind::Reaction | ContentKind::Tombstone => {
                 self.store_touch(operation_id, &row)?;
             }
+            ContentKind::KeysSealed => self.write_seal(operation, &row)?,
             ContentKind::Attachment | ContentKind::Opened => {}
         }
         if let Some(epoch) = row.epoch {
@@ -2256,7 +2289,10 @@ impl<'a> IndexBatch<'a> {
             ContentKind::Reaction => {
                 validate_channel_reaction_context(&touching, &original).is_ok()
             }
-            ContentKind::Opened | ContentKind::Create | ContentKind::Attachment => false,
+            ContentKind::Opened
+            | ContentKind::Create
+            | ContentKind::Attachment
+            | ContentKind::KeysSealed => false,
         };
         Ok(if valid { Join::Valid } else { Join::Invalid })
     }
@@ -2371,6 +2407,7 @@ impl<'a> IndexBatch<'a> {
             return Ok(());
         }
         let was_listed = row.listed();
+        let was_effective = row.standing == ContentStanding::Effective;
         row.standing = standing;
         row.moderates = moderates;
         self.rows
@@ -2397,7 +2434,101 @@ impl<'a> IndexBatch<'a> {
             ContentKind::Edit | ContentKind::Reaction | ContentKind::Tombstone => {
                 self.recompute_touch(operation_id, &row)?;
             }
+            // Its grants count, or stop counting, with its effect.
+            ContentKind::KeysSealed => {
+                if was_effective != (standing == ContentStanding::Effective) {
+                    let operation = self
+                        .operation(row.chain.lane_scope, operation_id)?
+                        .ok_or_else(corrupt)?;
+                    self.write_seal(&operation, &row)?;
+                }
+            }
             ContentKind::Opened | ContentKind::Attachment => {}
+        }
+        Ok(())
+    }
+
+    /// Writes the key-grant and seal-recipient rows of `operation`, a
+    /// `KEYS_SEALED` stored as `row` (ADR 0055 plan slice S46a, see the
+    /// module doc's "Sealed keys"): two rows per grant, the key-grant row
+    /// recording whether the seal has effect. A seal with effect releases
+    /// its epoch for this device's decrypt worker, which tries the grants
+    /// sealed to it once more.
+    fn write_seal(
+        &mut self,
+        operation: &SignedRoomScopedOperation,
+        row: &ContentRow,
+    ) -> Result<(), ScopedRoomError> {
+        let action = decode_room_scoped_writer_keys_sealed(operation).map_err(|_| corrupt())?;
+        let operation_id = operation.unsigned.operation_id;
+        let effective = row.standing == ContentStanding::Effective;
+        for (index, grant) in action.grants.as_slice().iter().enumerate() {
+            let aad = &grant.unsigned.aad;
+            let index = u16::try_from(index).map_err(|_| corrupt())?;
+            let value = KeyGrantValue {
+                lane_scope: row.chain.lane_scope,
+                recipient: aad.recipient_membership_operation_id,
+                target_account_id: aad.target_account_id,
+                target_device_generation: aad.target_device_generation,
+                seal_effective: effective,
+            };
+            self.rows.put(
+                Table::KeyGrants,
+                &key_grants_key(action.epoch_id, aad.target_device_id, operation_id, index),
+                value.encode(),
+            );
+            self.rows.put(
+                Table::SealRecipients,
+                &seal_recipients_key(aad.recipient_membership_operation_id, operation_id),
+                Vec::new(),
+            );
+        }
+        if effective {
+            derived::release(&mut self.rows, self.room_id, action.epoch_id)?;
+        }
+        Ok(())
+    }
+
+    /// Releases, for this device's decrypt worker, the epoch of every seal
+    /// with effect naming one of `operations`, governance this batch stores,
+    /// as the incarnation its grant goes to: such a grant counts from the
+    /// moment its incarnation has effect (ADR 0055 plan slice S46a). One
+    /// range read of seal-recipient rows per acceptance or genesis, the
+    /// records that found an incarnation.
+    fn release_named_seals(
+        &mut self,
+        operations: &[SignedRoomScopedOperation],
+    ) -> Result<(), ScopedRoomError> {
+        for operation in operations {
+            let founding = matches!(
+                decode_room_scoped_control_action(operation),
+                Ok(DecodedRoomScopedControlAction::TargetInviteAccepted(_)
+                    | DecodedRoomScopedControlAction::SpaceCreated(_))
+            );
+            if !founding {
+                continue;
+            }
+            let incarnation = operation.unsigned.operation_id;
+            let (start, end) = (
+                seal_recipients_key(incarnation, RoomOperationId::from_bytes(ZERO_ID)),
+                seal_recipients_key(incarnation, RoomOperationId::from_bytes(MAX_ID)),
+            );
+            for (key, _) in self
+                .rows
+                .range(Table::SealRecipients, &start, &end, usize::MAX)?
+            {
+                let seal = RoomOperationId::from_bytes(
+                    key.get(32..64)
+                        .and_then(|bytes| bytes.try_into().ok())
+                        .ok_or_else(corrupt)?,
+                );
+                if let Some(row) = self.content(seal)?
+                    && row.standing == ContentStanding::Effective
+                    && let Some(epoch) = row.epoch
+                {
+                    derived::release(&mut self.rows, self.room_id, epoch)?;
+                }
+            }
         }
         Ok(())
     }
@@ -2511,7 +2642,7 @@ impl<'a> IndexBatch<'a> {
         if operations.is_empty() {
             return Ok(());
         }
-        derived::release_sealed(&mut self.rows, self.room_id, operations)?;
+        self.release_named_seals(operations)?;
         let planned: Vec<&SignedRoomScopedOperation> = operations
             .iter()
             .filter(|operation| !content_neutral(operation))
@@ -2950,7 +3081,10 @@ impl<'a> IndexBatch<'a> {
                     return rejected(ScopedRejectReason::InvalidReactionTarget);
                 }
             }
-            ContentKind::Opened | ContentKind::Create | ContentKind::Attachment => {}
+            ContentKind::Opened
+            | ContentKind::Create
+            | ContentKind::Attachment
+            | ContentKind::KeysSealed => {}
         }
         Ok(())
     }
@@ -3168,7 +3302,10 @@ impl<'a> IndexBatch<'a> {
             }
             ContentKind::Create => (DerivedKind::Revision, operation_id),
             ContentKind::Edit => (DerivedKind::Revision, row.target.ok_or_else(corrupt)?),
-            ContentKind::Opened | ContentKind::Attachment | ContentKind::Tombstone => {
+            ContentKind::Opened
+            | ContentKind::Attachment
+            | ContentKind::Tombstone
+            | ContentKind::KeysSealed => {
                 return Ok(None);
             }
         };
@@ -3300,6 +3437,111 @@ impl SnapshotRow {
         input.finish()?;
         Ok(row)
     }
+}
+
+/// A key-grant row's value (ADR 0055 plan slice S46a,
+/// `room_scoped_key_grants`): the lane of the seal carrying the grant, the
+/// grant's recipient incarnation and target, and whether the seal has
+/// effect.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct KeyGrantValue {
+    lane_scope: RoomScopeId,
+    recipient: RoomOperationId,
+    target_account_id: AccountId,
+    target_device_generation: u32,
+    seal_effective: bool,
+}
+
+impl KeyGrantValue {
+    fn encode(&self) -> Vec<u8> {
+        let mut out = RowWriter::default();
+        out.bytes(self.lane_scope.as_bytes());
+        out.bytes(self.recipient.as_bytes());
+        out.bytes(self.target_account_id.as_bytes());
+        out.u32(self.target_device_generation);
+        out.flag(self.seal_effective);
+        out.finish()
+    }
+
+    fn decode(bytes: &[u8]) -> Result<Self, ScopedRoomError> {
+        let mut input = RowReader(bytes);
+        let value = Self {
+            lane_scope: RoomScopeId::from_bytes(input.id()?),
+            recipient: RoomOperationId::from_bytes(input.id()?),
+            target_account_id: AccountId::from_bytes(input.id()?),
+            target_device_generation: input.u32()?,
+            seal_effective: input.flag()?,
+        };
+        input.finish()?;
+        Ok(value)
+    }
+}
+
+/// One sealed epoch key grant that counts (ADR 0055 plan slice S46a): its
+/// key-grant row's key, which names it, the account and device it is sealed
+/// to, and the grant itself.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) struct CountedKeyGrant {
+    pub(super) key: Vec<u8>,
+    pub(super) target_account_id: AccountId,
+    pub(super) target_device_id: DeviceId,
+    pub(super) target_device_generation: u32,
+    pub(super) grant: hub_core::channel_epoch_key_grant::ChannelEpochKeyGrant,
+}
+
+/// Every grant of `epoch_id` that counts in `state`, the room's governance
+/// -- sealed to `device_id`, or to any device for `None` -- in the order of
+/// its key-grant row: by device, then by the seal's operation id, then by
+/// its place in the seal (see the module doc's "Sealed keys"). One range
+/// read of the epoch's key-grant rows and one read of each counting seal.
+pub(super) fn counted_key_grants(
+    store: &Store,
+    state: &GovernanceState,
+    epoch_id: ChannelKeyEpochId,
+    device_id: Option<DeviceId>,
+) -> Result<Vec<CountedKeyGrant>, ScopedRoomError> {
+    let (low, high) = device_id.map_or(
+        (DeviceId::from_bytes(ZERO_ID), DeviceId::from_bytes(MAX_ID)),
+        |device_id| (device_id, device_id),
+    );
+    let (start, end) = (
+        key_grants_key(epoch_id, low, RoomOperationId::from_bytes(ZERO_ID), 0),
+        key_grants_key(
+            epoch_id,
+            high,
+            RoomOperationId::from_bytes(MAX_ID),
+            u16::MAX,
+        ),
+    );
+    let mut counted = Vec::new();
+    for (key, value) in store.room_scoped_index_range(Table::KeyGrants, &start, &end, usize::MAX)? {
+        let value = KeyGrantValue::decode(&value)?;
+        if !value.seal_effective
+            || !state.incarnation_effective(value.target_account_id, value.recipient)
+        {
+            continue;
+        }
+        let mut key_input = RowReader(&key);
+        key_input.id()?;
+        let target_device_id = DeviceId::from_bytes(key_input.id()?);
+        let seal = RoomOperationId::from_bytes(key_input.id()?);
+        let index: [u8; 2] = key_input.take(2)?.try_into().map_err(|_| corrupt())?;
+        let index = usize::from(u16::from_be_bytes(index));
+        key_input.finish()?;
+        let operation = store
+            .room_scoped_durable_operation(value.lane_scope, seal)?
+            .ok_or_else(corrupt)?;
+        let action = decode_room_scoped_writer_keys_sealed(&operation).map_err(|_| corrupt())?;
+        let grant = action.grants.as_slice().get(index).ok_or_else(corrupt)?;
+        counted.push(CountedKeyGrant {
+            key,
+            target_account_id: value.target_account_id,
+            target_device_id,
+            target_device_generation: value.target_device_generation,
+            grant: grant.clone(),
+        });
+    }
+    Ok(counted)
 }
 
 /// The key of a loss snapshot's marker for one subject in one channel: the
@@ -4515,7 +4757,7 @@ pub(super) fn force_stale_for_test(store: &Store, room_id: RoomId) -> Result<(),
 /// content table, not the fallout queue, the index meta or this device's
 /// own snapshots and refusals.
 #[cfg(test)]
-pub(super) const REBUILT_TABLES: [RoomScopedIndexTable; 12] = [
+pub(super) const REBUILT_TABLES: [RoomScopedIndexTable; 14] = [
     Table::ChainPositions,
     Table::Content,
     Table::Chains,
@@ -4527,6 +4769,8 @@ pub(super) const REBUILT_TABLES: [RoomScopedIndexTable; 12] = [
     Table::ChainTouches,
     Table::MessageIds,
     Table::EpochContent,
+    Table::KeyGrants,
+    Table::SealRecipients,
     Table::Fingerprints,
 ];
 

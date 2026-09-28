@@ -43,7 +43,7 @@ use crate::{HubApp, InitialVaultProtector};
 
 use super::{
     ScopedMessageContent, ScopedMessagePageRequest, ScopedSessionError, ScopedSessionVisibility,
-    authoring, governance, join, scoped_session_accept, scoped_session_initiate,
+    authoring, governance, index, join, scoped_session_accept, scoped_session_initiate,
 };
 
 const TEST_TIMEOUT: Duration = Duration::from_secs(5);
@@ -840,9 +840,10 @@ async fn issuer_with_invite_but_not_manage_channels_completes_a_join() {
         .expect("the channel has an epoch")
         .epoch_id;
     assert!(
-        greeter_channel
-            .channel_epoch_key_grants(epoch)
-            .any(|grant| grant.unsigned.aad.target_account_id == joiner_account),
+        index::counted_key_grants(greeter.app.store(), &greeter_channel, epoch, None)
+            .expect("read the greeter's sealed keys")
+            .iter()
+            .any(|counted| counted.target_account_id == joiner_account),
         "the greeter seals the channel's current epoch to the joiner"
     );
     let granted_to_joiner = greeter_channel

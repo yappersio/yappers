@@ -715,6 +715,9 @@ pub enum RoomScopedIndexTable {
     ChainTouches,
     MessageIds,
     EpochContent,
+    /// ADR 0055 plan slice S46a: [`KEY_GRANTS`] and [`SEAL_RECIPIENTS`].
+    KeyGrants,
+    SealRecipients,
     Fingerprints,
     Fallout,
     IndexMeta,
@@ -752,6 +755,8 @@ impl RoomScopedIndexTable {
             Self::ChainTouches => CHAIN_TOUCHES,
             Self::MessageIds => MESSAGE_IDS,
             Self::EpochContent => EPOCH_CONTENT,
+            Self::KeyGrants => KEY_GRANTS,
+            Self::SealRecipients => SEAL_RECIPIENTS,
             Self::Fingerprints => FINGERPRINTS,
             Self::Fallout => FALLOUT,
             Self::IndexMeta => INDEX_META,

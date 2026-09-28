@@ -211,6 +211,12 @@ fn room_with_members(
             .expect("grant channel access");
         step_ms += 40;
     }
+    // The channel's keys ride the owner's lane (ADR 0055 plan slice S46a).
+    let owner_membership = space_state(owner, room_id)
+        .channel_lane_basis(channel_id, owner.account_id())
+        .expect("the owner reads the channel");
+    let owner_lane =
+        authoring::writer_scope(room_id, channel_id, owner.account_id(), owner_membership);
     for member in members {
         import_scope(owner, member, room_id, authoring::space_scope(room_id));
         import_scope(
@@ -219,6 +225,7 @@ fn room_with_members(
             room_id,
             authoring::channel_scope(room_id, channel_id),
         );
+        import_scope(owner, member, room_id, owner_lane);
     }
     (room_id, channel_id)
 }
@@ -742,6 +749,15 @@ async fn unban_and_a_fresh_invite_found_a_new_membership_the_old_cutoffs_leave_a
         &bob,
         room_id,
         authoring::channel_scope(room_id, channel_id),
+    );
+    // The grant's key, and the rotation's before it, ride the owner's lane
+    // (ADR 0055 plan slice S46a).
+    let owner_membership = current_lane(&owner, room_id, channel_id, owner.account_id());
+    import_scope(
+        &owner,
+        &bob,
+        room_id,
+        authoring::writer_scope(room_id, channel_id, owner.account_id(), owner_membership),
     );
     bob.app
         .scoped_rooms()

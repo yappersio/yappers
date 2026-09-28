@@ -54,7 +54,7 @@ use hub_store::{LocalIdentity, RoomScopedIndexTable, gov_frontiers_key, gov_reco
 use crate::{HubApp, InitialVaultProtector, UnlockedLocalDevice};
 
 use super::{
-    admission::{ScopedAdmissionRejectReason, ScopedAdmissionReport},
+    admission::{ScopedAdmissionRejectReason, ScopedAdmissionRejection, ScopedAdmissionReport},
     authoring, governance,
 };
 
@@ -710,10 +710,11 @@ fn a_rejected_record_leaves_the_evaluator_and_decides_nothing() {
 
 /// The evaluator's removal and the rejection budget (ADR 0055 plan slice
 /// S46m): a member floods the owner, over its session, with 1,000 signed
-/// governance records the owner's evaluator rejects for their clocks. The
-/// first batch is judged, and each rejected record leaves the evaluator with
-/// no reload -- counted through the test hook -- until the member has spent
-/// `governance::REJECTION_BUDGET`; every later batch is dropped unjudged.
+/// governance records the owner's evaluator rejects for their clocks. Each
+/// rejected record leaves the evaluator with no reload -- counted through the
+/// test hook -- until the member has spent `governance::REJECTION_BUDGET`,
+/// in the first batch; the rest of it, and every later batch, is dropped
+/// unjudged.
 /// Nothing is stored, and the evaluator equals one loaded afresh.
 #[test]
 fn a_flood_of_rejected_records_costs_no_reload() {
@@ -764,8 +765,9 @@ fn a_flood_of_rejected_records_costs_no_reload() {
             }
         }
     }
-    assert_eq!(judged, BATCH, "only the first batch is judged");
-    assert_eq!(throttled, FLOOD - BATCH);
+    let budget = usize::try_from(governance::REJECTION_BUDGET).expect("a budget");
+    assert_eq!(judged, budget, "only the budget is judged");
+    assert_eq!(throttled, FLOOD - budget);
     assert_eq!(
         governance::loads(&owner.app),
         loads,
@@ -789,6 +791,107 @@ fn a_flood_of_rejected_records_costs_no_reload() {
         verdicts
     );
     assert_eq!(view_of(&space_state(&owner, room_id), &accounts), before);
+}
+
+/// The rejection budget through the pending buffer (ADR 0055 plan slice
+/// S46m, wave-3 review B2): a member pushes the owner 100 records that wait
+/// on a route of its the owner lacks, then the route. The route is admitted
+/// and releases the 100 in one batch, which the owner's evaluator rejects
+/// for their clocks: they are charged to the member that pushed them as they
+/// are judged, so no more than `governance::REJECTION_BUDGET` are judged and
+/// the rest are dropped unjudged, not rejected as governance; the member's
+/// next record is dropped too, and none cost a reload.
+#[test]
+fn rejections_released_from_the_pending_buffer_spend_their_pushers_budget() {
+    const STAGED: usize = 100;
+    let owner = TestAccount::create("s46m-staged-owner");
+    let member = TestAccount::create("s46m-staged-member");
+    let room_id = space_with_member(&owner, &member, 1_000);
+    let mut routes = sign_space(
+        &member,
+        room_id,
+        &[route(&member, 1), route(&member, 2)],
+        1_100,
+    );
+    governance::reload(&member.app, room_id);
+    let next = routes.pop().expect("the second route");
+    let first = routes.pop().expect("the first route");
+    let first_id = first.unsigned.operation_id;
+    let inflated = |raise: u64| {
+        resigned(member.device(), &next, |header| {
+            let mut writes = header.writes.clone().into_inner();
+            for write in &mut writes {
+                let mut entries = write.clock.entries.clone().into_inner();
+                for (_, seq) in &mut entries {
+                    *seq += raise;
+                }
+                write.clock.entries = BoundedVec::new(entries).expect("bound the clock");
+            }
+            header.writes = BoundedVec::new(writes).expect("bound the writes");
+        })
+    };
+    let staged: Vec<SignedRoomScopedOperation> = (0..STAGED)
+        .map(|index| inflated(u64::try_from(index).expect("an index") + 1))
+        .collect();
+    space_state(&owner, room_id);
+    let loads = governance::loads(&owner.app);
+    let rooms = owner.app.scoped_rooms();
+
+    let report = rooms
+        .admit_batch_from_peer(room_id, staged.clone(), Vec::new(), member.account_id())
+        .expect("stage the records");
+    assert!(report.admitted.is_empty(), "{report:?}");
+    assert!(report.rejected.is_empty(), "{report:?}");
+    assert_eq!(report.pending.len(), STAGED, "{report:?}");
+
+    let report = rooms
+        .admit_batch_from_peer(room_id, vec![first], Vec::new(), member.account_id())
+        .expect("release the records");
+    assert!(report.admitted.contains(&first_id), "{report:?}");
+    let (mut judged, mut dropped) = (BTreeSet::new(), BTreeSet::new());
+    for rejection in &report.rejected {
+        match &rejection.reason {
+            ScopedAdmissionRejectReason::Governance(_) => judged.insert(rejection.operation_id),
+            ScopedAdmissionRejectReason::GovernanceThrottled => {
+                dropped.insert(rejection.operation_id)
+            }
+            other => panic!("an unexpected rejection: {other:?}"),
+        };
+    }
+    let budget = usize::try_from(governance::REJECTION_BUDGET).expect("a budget");
+    assert_eq!(judged.len(), budget, "{report:?}");
+    assert_eq!(dropped.len(), STAGED - budget, "{report:?}");
+    let staged_ids: BTreeSet<RoomOperationId> = staged
+        .iter()
+        .map(|operation| operation.unsigned.operation_id)
+        .collect();
+    let released: BTreeSet<RoomOperationId> = judged.union(&dropped).copied().collect();
+    assert_eq!(released, staged_ids);
+
+    let late = inflated(1_000);
+    let late_id = late.unsigned.operation_id;
+    let report = rooms
+        .admit_batch_from_peer(room_id, vec![late], Vec::new(), member.account_id())
+        .expect("admit one more");
+    assert_eq!(
+        report.rejected,
+        vec![ScopedAdmissionRejection {
+            operation_id: late_id,
+            reason: ScopedAdmissionRejectReason::GovernanceThrottled,
+        }]
+    );
+    assert_eq!(
+        governance::loads(&owner.app),
+        loads,
+        "a rejected record costs no reload"
+    );
+    let space = authoring::space_scope(room_id);
+    assert!(holds(&owner, space, first_id));
+    assert!(
+        staged
+            .iter()
+            .all(|operation| !holds(&owner, space, operation.unsigned.operation_id))
+    );
 }
 
 /// Design test 12 (design section 3.1.3) over admission: a record that
@@ -1122,6 +1225,16 @@ fn admitting_messages_builds_no_governance_state() {
         &member,
         room_id,
         authoring::channel_scope(room_id, channel_id),
+    );
+    // The channel's key rides the owner's lane (ADR 0055 plan slice S46a).
+    let owner_membership = space_state(&owner, room_id)
+        .channel_lane_basis(channel_id, owner.account_id())
+        .expect("the owner reads the channel");
+    import_scope(
+        &owner,
+        &member,
+        room_id,
+        authoring::writer_scope(room_id, channel_id, owner.account_id(), owner_membership),
     );
     let controls: Vec<RoomScopedControlAction> = (0..GOVERNANCE_RECORDS).map(role).collect();
     author(&owner, room_id, &controls, 1_200);

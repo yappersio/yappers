@@ -1,4 +1,5 @@
 use std::{
+    collections::BTreeSet,
     future,
     sync::{
         Arc, Mutex,
@@ -12,12 +13,19 @@ use hub_core::{
     friend::FriendDisplayName,
     governance::GovernanceRefs,
     hub_card::HubCardUnsigned,
-    ids::{AccountId, IrohEndpointId, MailboxInboxId},
+    ids::{AccountId, IrohEndpointId, MailboxInboxId, OperationId, RelationshipEventId},
     manifest::{
         DirectAddresses, GovernanceProofOperations, ManifestGovernanceProof, ManifestProofBytes,
         RelayUrls,
     },
-    wire::{ContactState, ContentType, FriendSubmissionSecret, WireVersion},
+    relationship_policy::{
+        ContactBlocked, PrivateOperationParents, PrivateRelationshipParents,
+        PrivateRelationshipPolicyBody, PrivateRelationshipPolicyPayload,
+    },
+    wire::{
+        ContactState, ContentType, FriendSubmissionSecret, PrivateRelationshipPolicyCode,
+        WireVersion,
+    },
 };
 use hub_crypto::{
     AccountMnemonic, DeviceKeyBundle, EntropyError, EntropySource, IrohEndpointSecret,
@@ -27,7 +35,7 @@ use hub_net::{
     EndpointConfig, EndpointMode, FriendControlBody, HubConnection, HubProtocol,
     HubProtocolHandler, HubRouterBuilder, IrohEndpoint, IrohEndpointAddr, IrohSecretKey,
 };
-use hub_store::{InitialIdentity, OutboxDelivery, OutboxState};
+use hub_store::{InitialIdentity, OutboxDelivery, OutboxState, SourceSelector};
 use hub_viewbase::{ExternalContactEvidenceCatalog, ManifestCatalog, validate_complete_governance};
 use iroh::protocol::Router;
 use tokio::{sync::oneshot, task::JoinHandle};
@@ -36,7 +44,8 @@ use crate::{
     DeliveryRetryError, DeliveryRetryReport, DeliveryRetryTarget, FriendPrivateDecisionError,
     FriendPrivateDecisionWrite, FriendRequestIngress, HubApp, RelationshipDeliveryClosed,
     RelationshipDeliveryKey, StateInvalidationScope,
-    scoped_room::test_support::blocked_accounts_for_tests, sync::AccountDocumentDescriptor,
+    scoped_room::test_support::blocked_accounts_for_tests,
+    sync::{AccountDocumentDescriptor, DocumentActor, DocumentLimits},
 };
 
 const LOCAL_MNEMONIC: &str =
@@ -608,7 +617,8 @@ async fn unblock_lifts_the_block_without_restoring_the_friendship() {
         .unblock(&fixture.local.devices[0], peer, 3_600)
         .unwrap();
     assert_eq!(unblocked.peer_account, peer);
-    assert_eq!(unblocked.blocked_operation_id, blocked.operation_id);
+    assert_eq!(unblocked.unblocked.len(), 1);
+    assert_eq!(unblocked.unblocked[0].1, blocked.operation_id);
     assert_eq!(contact_state(app, local, peer), None);
     assert!(!blocked_accounts_for_tests(app).contains(&peer));
     let mut announced = false;
@@ -687,6 +697,174 @@ async fn unblock_of_a_contact_that_is_not_blocked_is_refused() {
         decisions.unblock(device, peer, 3_700),
         Err(FriendPrivateDecisionError::NotBlocked)
     ));
+}
+
+/// Publishes, on `fixture`'s app, a block of the peer by the local account's
+/// second device that names `request` and knows of no other policy: one
+/// concurrent with a block the first device wrote, as when both devices
+/// blocked the peer before either heard of the other's.
+fn publish_concurrent_block(
+    fixture: &AcceptedFixture,
+    request: RelationshipEventId,
+    created_at_ms: u64,
+) -> OperationId {
+    let app = &fixture.app;
+    let local = fixture.local.account_id();
+    let device = fixture.local.device(1);
+    let checkpoint = app.rebuild_account_view(local).unwrap();
+    let manifest = &checkpoint.snapshot.id_body.manifest;
+    let descriptor = AccountDocumentDescriptor::account_core(local).unwrap();
+    let selector = SourceSelector {
+        account_id: local,
+        device_id: device.device_id(),
+        device_generation: device.generation(),
+    };
+    let expected_head = app.store().local_sources().head(selector).unwrap();
+    let payload = PrivateRelationshipPolicyPayload {
+        version: WireVersion::new(),
+        policy_kind: PrivateRelationshipPolicyCode::BLOCK,
+        operation_parents: PrivateOperationParents::new(Vec::new()).unwrap(),
+        relationship_parents: PrivateRelationshipParents::new(vec![request]).unwrap(),
+        body: PrivateRelationshipPolicyBody::new(
+            encode_canonical_body(&ContactBlocked {
+                version: WireVersion::new(),
+                peer_account: fixture.peer.account_id(),
+                request_id: None,
+            })
+            .unwrap(),
+        )
+        .unwrap(),
+    };
+    let operation = super::sign_policy_operation(
+        &device,
+        manifest.manifest_id,
+        &descriptor,
+        expected_head,
+        &payload,
+        created_at_ms,
+    )
+    .unwrap();
+    let authored = device.prove_locally_authored(&operation).unwrap();
+    app.local_documents()
+        .publish_at_governance_frontier(
+            &authored,
+            expected_head,
+            manifest.id_body.governance_heads.as_slice(),
+            descriptor,
+            DocumentActor::new(device.device_id(), device.generation()).unwrap(),
+            DocumentLimits::production(),
+        )
+        .unwrap();
+    operation.unsigned.operation_id
+}
+
+/// Plan slice S40b (review m5): with two blocks standing at once -- one per
+/// device -- an unblock lifts both, and returns only once the contact is
+/// blocked no more.
+#[tokio::test]
+async fn unblock_lifts_every_block_that_stands() {
+    let fixture = AcceptedFixture::new();
+    let (local, peer) = (fixture.local.account_id(), fixture.peer.account_id());
+    let app = &fixture.app;
+    let request = authored_friend_request(&fixture.peer, &fixture.local)
+        .event
+        .unsigned
+        .event_id;
+    let first = app
+        .friend_private_decisions()
+        .block(&fixture.local.devices[0], peer, 3_500)
+        .unwrap();
+    let second = publish_concurrent_block(&fixture, request, 3_550);
+    assert_eq!(contact_state(app, local, peer), Some(ContactState::BLOCKED));
+
+    let unblocked = app
+        .friend_private_decisions()
+        .unblock(&fixture.local.devices[0], peer, 3_600)
+        .unwrap();
+    let lifted: BTreeSet<OperationId> = unblocked
+        .unblocked
+        .iter()
+        .map(|(_, block)| *block)
+        .collect();
+    assert_eq!(lifted, BTreeSet::from([first.operation_id, second]));
+    assert_eq!(contact_state(app, local, peer), None);
+    assert!(!blocked_accounts_for_tests(app).contains(&peer));
+}
+
+/// Plan slice S40b (review m6): a block names every request event of the
+/// pair -- the peer's request and the local account's own later one, each on
+/// its own lane -- not only the contact's current request.
+#[tokio::test]
+async fn a_block_names_every_request_of_the_pair() {
+    let fixture = AcceptedFixture::new();
+    let (local, peer) = (fixture.local.account_id(), fixture.peer.account_id());
+    let app = &fixture.app;
+    let original = authored_friend_request(&fixture.peer, &fixture.local)
+        .event
+        .unsigned
+        .event_id;
+    let decisions = app.friend_private_decisions();
+    let device = &fixture.local.devices[0];
+    decisions.block(device, peer, 3_500).unwrap();
+    decisions.unblock(device, peer, 3_600).unwrap();
+    let renewed = app
+        .friend_authoring()
+        .request(
+            fixture.local.device(0),
+            app.current_manifest_authority(local).unwrap(),
+            &fixture.local.card(),
+            &fixture.peer.card(),
+            FriendDisplayName::new("Local".to_owned()).unwrap(),
+            None,
+            3_700,
+            &mut PatternEntropy(171),
+        )
+        .unwrap()
+        .event
+        .unsigned
+        .event_id;
+
+    let checkpoint = app.rebuild_account_view(local).unwrap();
+    let named = super::pair_request_events(app, local, peer, &checkpoint, renewed).unwrap();
+    assert!(named.contains(&original), "the peer's request is not named");
+    assert!(
+        named.contains(&renewed),
+        "the local account's request is not named"
+    );
+    assert!(named.is_sorted(), "a policy's parents are sorted");
+
+    decisions.block(device, peer, 3_800).unwrap();
+    decisions.unblock(device, peer, 3_900).unwrap();
+    assert_eq!(contact_state(app, local, peer), None);
+}
+
+/// Plan slice S40b: a lane holding more requests than a block may name
+/// never crowds out another lane's latest request -- the crossing request
+/// the peer may have accepted -- nor the winner.
+#[test]
+fn a_crowded_lane_leaves_the_crossing_request_named() {
+    let id = |byte: u8| RelationshipEventId::from_bytes([byte; 32]);
+    let crowded: Vec<RelationshipEventId> = (1..=40).rev().map(id).collect();
+    let crossing = vec![id(200)];
+    let winner = id(100);
+
+    let named = super::block_request_parents(winner, &[crowded.clone(), crossing]);
+    assert_eq!(named.len(), hub_core::limits::RELATIONSHIP_CAUSAL_PARENTS);
+    assert!(
+        named.contains(&id(200)),
+        "the crossing request was crowded out"
+    );
+    assert!(named.contains(&winner), "the winner was crowded out");
+    assert!(
+        named.contains(&id(40)),
+        "the crowded lane lost its latest request"
+    );
+    assert!(named.is_sorted(), "a policy's parents are sorted");
+    assert_eq!(
+        named,
+        super::block_request_parents(winner, &[crowded, vec![id(200)]]),
+        "the choice is deterministic"
+    );
 }
 
 fn install_initial_account(

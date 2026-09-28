@@ -4,7 +4,10 @@ use redb::{ReadableDatabase, ReadableTable, ReadableTableMetadata, TableHandle};
 
 use crate::{StoreError, StoreResult, repository_usage, schema, source_log};
 
-pub const CURRENT_SCHEMA_VERSION: u64 = 73;
+/// Schema 74 (ADR 0055 plan slice S46a): no table changed, but key seals moved into writer lanes
+/// (`KEYS_SEALED`), epoch announcements carry `key_commitment`, and control kind 17 is refused,
+/// so a schema 73 store no longer decodes. Pre-release stores are reset, never migrated.
+pub const CURRENT_SCHEMA_VERSION: u64 = 74;
 
 pub(crate) fn initialize(database: &redb::Database) -> StoreResult<()> {
     let fresh = require_current_table_set(database)?;

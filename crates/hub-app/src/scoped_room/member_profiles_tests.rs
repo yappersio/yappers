@@ -24,7 +24,7 @@ use hub_core::{
     room_scope::derive_room_scope_id,
     room_scoped_session::{
         ROOM_SCOPED_SESSION_ALPN, RoomScopedFrame, RoomScopedFrameKind,
-        RoomScopedMemberProfileCards,
+        RoomScopedMemberProfileCards, RoomScopedWantOpsList,
     },
     wire::{Ed25519Signature, WireVersion},
 };
@@ -39,8 +39,8 @@ use tokio::sync::mpsc;
 use crate::{HubApp, InitialVaultProtector, ProfileTextUpdate};
 
 use super::{
-    EstablishedScopedSession, ScopedInviteTicket, authoring, join, scoped_session_accept,
-    scoped_session_initiate, sync, voice_presence,
+    EstablishedScopedSession, ScopedInviteTicket, authoring, gossip, join, member_profiles,
+    scoped_session_accept, scoped_session_initiate, sync, voice_presence,
 };
 
 /// Bound on waiting for what the live path delivers.
@@ -736,4 +736,95 @@ async fn a_non_member_session_receives_no_card() {
     assert_eq!(after, None, "a removed member received a card");
 
     peer.stop().await;
+}
+
+/// SYNC-ROBUST: an answer of member cards the writer refused a frame of goes
+/// out again on the session's next round, so the peer does not go without
+/// names for the session. A stand-in session's writer queue is filled past
+/// its reply cap first, so the owner's answer to the member's request is
+/// refused; once the queue is written, the round's retry sends the owner's
+/// card.
+#[tokio::test(start_paused = true)]
+async fn a_refused_profile_answer_is_sent_again() {
+    let owner = TestAccount::create("sr-a2-profile-owner", "Owner").await;
+    let member = TestAccount::create("sr-a2-profile-member", "Member").await;
+    let room_id = space_with_members(&owner, &[&member], 1_000);
+    let member_id = member.account_id();
+    let (queue, mut frames) = sync::WriterQueue::new_for_test();
+    let session_gossip = gossip::SessionGossip::join(&owner.app, room_id, member_id, &queue)
+        .expect("register the member's stand-in session");
+    let profiles = member_profiles::SessionMemberProfiles::join(
+        &owner.app,
+        room_id,
+        member_id,
+        &session_gossip,
+        &owner.device,
+    )
+    .expect("the session's member profiles");
+    settle().await;
+
+    // `WantOps` frames, never written, until the reply classes refuse one:
+    // two-kilobyte ones first, then one-id ones, so what room is left is
+    // smaller than any card frame.
+    let want = |ids: u8| RoomScopedFrame {
+        version: WireVersion::new(),
+        kind: RoomScopedFrameKind::WantOps {
+            operation_ids: RoomScopedWantOpsList::new(
+                (1..=ids)
+                    .map(|seed| RoomOperationId::from_bytes([seed; 32]))
+                    .collect(),
+            )
+            .expect("bounded wanted ids"),
+        },
+    };
+    for ids in [64, 1] {
+        while queue
+            .enqueue_required(want(ids))
+            .expect("encode the WantOps")
+        {}
+    }
+    let card = RoomScopedFrame {
+        version: WireVersion::new(),
+        kind: member_profiles(
+            room_id,
+            vec![signed_card(
+                &owner,
+                room_id,
+                owner.profile_revision(),
+                "Owner",
+            )],
+        ),
+    };
+    assert!(
+        !queue.enqueue_live(card).expect("encode the card"),
+        "the full reply classes refuse a card frame"
+    );
+    let mut held = Vec::new();
+    while let Ok(queued) = frames.try_recv() {
+        held.push(queued);
+    }
+    let owner_named = |frames: &mut mpsc::UnboundedReceiver<sync::QueuedFrame>| {
+        let mut named = false;
+        while let Ok(queued) = frames.try_recv() {
+            named |=
+                carried_name(&queued.frame.kind, owner.account_id()).as_deref() == Some("Owner");
+        }
+        named
+    };
+
+    profiles
+        .requested(space_topic(room_id), &queue)
+        .expect("answering never errors");
+    assert!(
+        !owner_named(&mut frames),
+        "the full queue refused the answer"
+    );
+    for queued in held {
+        queue.written_for_test(queued);
+    }
+    profiles.retry(&queue).expect("retrying never errors");
+    assert!(
+        owner_named(&mut frames),
+        "the round's retry sends the owner's card"
+    );
 }

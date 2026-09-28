@@ -25,7 +25,8 @@ use super::{
 };
 use crate::ScopedRejectReason;
 
-/// A record's dense number: its place in arrival order.
+/// A record's dense number: its place in arrival order, among the records
+/// a compaction kept ([`Graph::compact`]).
 pub(super) type NodeId = usize;
 
 /// What a judgment reads: one record by id, or the bucket of every present
@@ -76,7 +77,7 @@ pub(super) struct Node {
     pub(super) frontier: Option<Derived>,
     pub(super) verdict: GovernanceVerdict,
     /// Whether the record was removed ([`Graph::remove`]): its slot stays,
-    /// but no index reaches it.
+    /// reached by no index, until the next compaction drops it.
     pub(super) removed: bool,
 }
 
@@ -336,6 +337,68 @@ impl Graph {
         record.up = Vec::new();
         record.frontier = None;
         record.verdict = GovernanceVerdict::Pending(GovernanceWait::Missing(Vec::new()));
+    }
+
+    /// How many slots removed records hold ([`Graph::remove`]).
+    pub(super) fn removed_slots(&self) -> usize {
+        self.nodes.len() - self.by_id.len()
+    }
+
+    /// Drops every removed record's slot, with its operation, header and
+    /// action, numbering the others again in the same order. Returns each old
+    /// number's new one, `None` for a slot dropped: what every index outside
+    /// the graph renumbers by.
+    pub(super) fn compact(&mut self) -> Vec<Option<NodeId>> {
+        let mut map = Vec::with_capacity(self.nodes.len());
+        let mut next = 0;
+        for record in &self.nodes {
+            if record.removed {
+                map.push(None);
+            } else {
+                map.push(Some(next));
+                next += 1;
+            }
+        }
+        let renumber = |nodes: &mut Vec<NodeId>| {
+            *nodes = nodes
+                .iter()
+                .filter_map(|node| map.get(*node).copied().flatten())
+                .collect();
+        };
+        let mut kept = Vec::with_capacity(next);
+        for mut record in std::mem::take(&mut self.nodes) {
+            if record.removed {
+                continue;
+            }
+            renumber(&mut record.up);
+            if let Some(frontier) = &mut record.frontier {
+                for maxima in frontier.maxima.values_mut() {
+                    renumber(maxima);
+                }
+            }
+            kept.push(record);
+        }
+        self.nodes = kept;
+        self.by_id
+            .retain(|_, node| match map.get(*node).copied().flatten() {
+                Some(renumbered) => {
+                    *node = renumbered;
+                    true
+                }
+                None => false,
+            });
+        for chain in &mut self.chains {
+            renumber(&mut chain.nodes);
+        }
+        for nodes in self
+            .waiting
+            .values_mut()
+            .chain(self.namers.values_mut())
+            .chain(self.buckets.values_mut())
+        {
+            renumber(nodes);
+        }
+        map
     }
 
     /// Makes present every record of `added`, and every record waiting on

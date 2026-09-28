@@ -29,7 +29,7 @@ use hub_core::{
         AccountId, DeviceId, IrohEndpointId, ManifestId, RoomChannelId, RoomId, RoomOperationId,
         RoomScopeId,
     },
-    limits::ROOM_CHANNEL_KEY_EPOCH_SEALED_GRANTS,
+    limits::ROOM_SCOPED_KEYS_SEALED_GRANTS,
     room_operation::RoomOperationKind,
     room_scope::{RoomScopeIdBody, derive_room_scope_id},
     room_scoped_control::{
@@ -58,7 +58,7 @@ use crate::{
 
 use super::{
     ScopedEndpointHint, ScopedInviteTicket, ScopedMessagePageRequest, ScopedRoomSessionRuntime,
-    ScopedSessionError, ScopedSyncingState, admission, authoring, governance, projection,
+    ScopedSessionError, ScopedSyncingState, admission, authoring, governance, index, projection,
     scoped_session_accept, scoped_session_initiate,
     session_runtime::ScopedJoinLinkRedemption,
     sweep::{SweepTarget, SweptChannels},
@@ -412,8 +412,9 @@ fn admit(
 
 /// Creates a Space and one channel as `owner`, admits every one of
 /// `members` -- devices of other accounts -- through an invite, granting
-/// each access to the channel, and imports the owner's Space and channel
-/// scopes into every member. Returns the Space, the channel and each
+/// each access to the channel, and imports everything the owner holds of
+/// the Space and channel into every member ([`import_room`]), the keys its
+/// lane carries among it. Returns the Space, the channel and each
 /// member's invite ticket, in `members` order. Consumes
 /// `base_ms ..= base_ms + 20 + 40 * members.len()`.
 fn room_with_members(
@@ -459,13 +460,7 @@ fn room_with_members(
         step_ms += 40;
     }
     for member in members {
-        import_scope(owner, member, room_id, authoring::space_scope(room_id));
-        import_scope(
-            owner,
-            member,
-            room_id,
-            authoring::channel_scope(room_id, channel_id),
-        );
+        import_room(owner, member, room_id, channel_id);
     }
     (room_id, channel_id, tickets)
 }
@@ -508,9 +503,10 @@ fn current_epoch_devices(
     let Some(current) = state.channel_key_epoch(channel_id) else {
         return BTreeSet::new();
     };
-    state
-        .channel_epoch_key_grants(current.epoch_id)
-        .map(|grant| grant.unsigned.aad.target_device_id)
+    index::counted_key_grants(device.app.store(), &state, current.epoch_id, None)
+        .expect("read the sealed keys")
+        .into_iter()
+        .map(|counted| counted.target_device_id)
         .collect()
 }
 
@@ -1543,15 +1539,24 @@ async fn a_member_device_redeeming_its_accounts_invite_is_answered_already_membe
 
 /// Every operation `holder` holds in `channel_id`'s authority scope.
 fn channel_operations(holder: &Device, room_id: RoomId, channel_id: RoomChannelId) -> usize {
-    authoring::fetch_scope_operations(
-        holder.app.store(),
-        authoring::channel_scope(room_id, channel_id),
-    )
-    .expect("read the channel's operations")
-    .len()
+    let mut scopes = vec![authoring::channel_scope(room_id, channel_id)];
+    scopes.extend(
+        authoring::channel_writer_scopes(&holder.app, room_id, channel_id)
+            .expect("list the channel's writer lanes"),
+    );
+    scopes
+        .into_iter()
+        .map(|scope| {
+            authoring::fetch_scope_operations(holder.app.store(), scope)
+                .expect("read the channel's operations")
+                .len()
+        })
+        .sum()
 }
 
-/// Imports `from`'s authority scope of each of `channels` into `to`.
+/// Imports `from`'s authority scope and every writer lane of each of
+/// `channels` into `to`: a channel's keys ride its sealers' lanes (ADR 0055
+/// plan slice S46a).
 fn import_channels(from: &Device, to: &Device, room_id: RoomId, channels: &[RoomChannelId]) {
     for channel_id in channels {
         import_scope(
@@ -1560,6 +1565,11 @@ fn import_channels(from: &Device, to: &Device, room_id: RoomId, channels: &[Room
             room_id,
             authoring::channel_scope(room_id, *channel_id),
         );
+        for lane in authoring::channel_writer_scopes(&from.app, room_id, *channel_id)
+            .expect("list the channel's writer lanes")
+        {
+            import_scope(from, to, room_id, lane);
+        }
     }
 }
 
@@ -1568,11 +1578,13 @@ fn import_channels(from: &Device, to: &Device, room_id: RoomId, channels: &[Room
 /// it, in a Space of two channels. The account's own device seals first,
 /// and every other reader sweeps once that seal reached it, as each
 /// reader's deferred sweep does (`super::sweep`'s "Who seals a changed
-/// account's devices"): the pairing costs each channel one operation in
-/// all. The revocation costs each channel one rotation by the owner, its
-/// only `manage_channels` holder: its announcement and one operation per
-/// [`ROOM_CHANNEL_KEY_EPOCH_SEALED_GRANTS`] reader devices, and nothing from
-/// any other reader. Returns what each cost one channel.
+/// account's devices"): the pairing costs each channel one seal in the
+/// account's lane, opened for it first (ADR 0055 plan slice S46a), and
+/// nothing else. The revocation costs each channel one rotation by the
+/// owner, its only `manage_channels` holder: its announcement and one
+/// operation per [`ROOM_SCOPED_KEYS_SEALED_GRANTS`] reader devices in the
+/// owner's lane, and nothing from any other reader. Returns what each cost
+/// one channel.
 async fn channel_operations_for_a_pairing_and_a_revocation(members: usize) -> (usize, usize) {
     let seed = fresh_seed();
     let owner = Device::create("s37-seals-owner").await;
@@ -1652,16 +1664,19 @@ async fn channel_operations_for_a_pairing_and_a_revocation(members: usize) -> (u
 }
 
 /// Design test 8 at a size every run affords: a pairing costs a channel one
-/// operation, a revocation one rotation.
+/// seal after its sealer's lane opens, a revocation one rotation.
 #[tokio::test(start_paused = true)]
 async fn a_pairing_and_a_revocation_cost_a_channel_a_bounded_number_of_operations() {
     let members = 4;
     let (pairing, revocation) = channel_operations_for_a_pairing_and_a_revocation(members).await;
-    assert_eq!(pairing, 1, "one seal operation for the new device");
+    assert_eq!(
+        pairing, 2,
+        "the lane's OPENED and one seal for the new device"
+    );
     // The owner's device, each member's and the account's remaining one.
     let reader_devices = members + 2;
     assert!(
-        revocation <= 1 + reader_devices.div_ceil(ROOM_CHANNEL_KEY_EPOCH_SEALED_GRANTS),
+        revocation <= 1 + reader_devices.div_ceil(ROOM_SCOPED_KEYS_SEALED_GRANTS),
         "{revocation} operations for one rotation"
     );
 }
@@ -1674,10 +1689,13 @@ async fn a_pairing_and_a_revocation_cost_a_channel_a_bounded_number_of_operation
 async fn a_pairing_and_a_revocation_cost_a_channel_a_bounded_number_of_operations_at_500_members() {
     let members = 499;
     let (pairing, revocation) = channel_operations_for_a_pairing_and_a_revocation(members).await;
-    assert_eq!(pairing, 1, "one seal operation for the new device");
+    assert_eq!(
+        pairing, 2,
+        "the lane's OPENED and one seal for the new device"
+    );
     let reader_devices = members + 2;
     assert!(
-        revocation <= 1 + reader_devices.div_ceil(ROOM_CHANNEL_KEY_EPOCH_SEALED_GRANTS),
+        revocation <= 1 + reader_devices.div_ceil(ROOM_SCOPED_KEYS_SEALED_GRANTS),
         "{revocation} operations for one rotation"
     );
 }
@@ -1857,7 +1875,15 @@ async fn a_revoked_devices_operations_wait_for_its_loss_and_expire_typed_without
     revoke(&a, &d);
     register(&owner, &a, room_id);
 
-    let lane = lane_operations(&d, room_id, channel_id, a.account_id(), incarnation);
+    // The revoked device's own chain. The account's lane also holds what
+    // the other device wrote there: the lane's opening and the keys it
+    // sealed to the revoked device (ADR 0055 plan slice S46a).
+    let account_lane = lane_operations(&d, room_id, channel_id, a.account_id(), incarnation);
+    let lane: Vec<SignedRoomScopedOperation> = account_lane
+        .iter()
+        .filter(|operation| operation.unsigned.id_body.author_device_id == d.device_id())
+        .cloned()
+        .collect();
     let waiting = admission::ScopedAdmissionPendingReason::RevokedDeviceUncut {
         account_id: a.account_id(),
         device_id: d.device_id(),
@@ -1909,9 +1935,10 @@ async fn a_revoked_devices_operations_wait_for_its_loss_and_expire_typed_without
         room_id,
         authoring::channel_scope(room_id, channel_id),
     );
-    // Offered again as a pull would offer it, with the message's channel
+    // Offered again as a pull would offer it: the whole lane, whose opening
+    // the revoked device's chain rests on, with the message's channel
     // object, which the offers above left out.
-    import_operations(&d, &owner, room_id, lane.clone());
+    import_operations(&d, &owner, room_id, account_lane);
     let content = authoring::fetch_channel_content_state(&owner.app, room_id, channel_id)
         .expect("fold the channel's content");
     assert!(

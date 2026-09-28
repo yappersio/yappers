@@ -159,16 +159,21 @@
 //! - A device whose own admissions lag -- [`GOSSIP_LEAF_BACKLOG`] of them
 //!   waiting for the driver, or the broadcast outrunning it -- becomes a
 //!   leaf for [`GOSSIP_LEAF_HOLD`]: it announces what it would forward
-//!   rather than pushing it, so the trees route around it, and asks no
-//!   neighbour for an announced payload, which is most likely waiting in its
-//!   own backlog. Its own operations it still pushes. The session runtime
+//!   rather than pushing it, so the trees route around it. Its own
+//!   operations it still pushes, and it still fetches what is announced to
+//!   it: a graft naming an operation waits [`GOSSIP_LEAF_GRAFT_DELAY`] first
+//!   ([`GOSSIP_DEFERRED_GRAFTS`] at most), in case a push already in its
+//!   backlog brings the operation, and goes out only if it still lacks it.
+//!   Only eager forwarding stops. The session runtime
 //!   rotates no session of a room whose device lags
 //!   ([`ScopedGossipRoom::is_leaf`]): overload changes rates, never
 //!   topology.
 
 use std::{
     cmp::Reverse,
-    collections::{BTreeMap, BTreeSet, BinaryHeap, HashMap, VecDeque, btree_map, hash_map},
+    collections::{
+        BTreeMap, BTreeSet, BinaryHeap, HashMap, HashSet, VecDeque, btree_map, hash_map,
+    },
     sync::{
         Arc, Mutex, MutexGuard, PoisonError, Weak,
         atomic::{AtomicU64, Ordering},
@@ -203,7 +208,7 @@ use crate::HubApp;
 
 use super::{
     ScopedRoomError,
-    admission::ScopedAdmissionReport,
+    admission::{ScopedAdmissionRejectReason, ScopedAdmissionReport},
     index, objects,
     registry::{ScopedAdmissionPath, ScopedLiveAdmission},
     sync::{self, ScopedSyncError, WeakWriterQueue, WriterQueue},
@@ -254,6 +259,16 @@ const GOSSIP_LEAF_BACKLOG: usize = 32;
 /// SYNC-ROBUST: how long a device stays a leaf after it last lagged: long
 /// enough that the trees settle around it rather than flapping.
 const GOSSIP_LEAF_HOLD: Duration = Duration::from_secs(5);
+
+/// SYNC-ROBUST: how much later than the core asks a leaf sends a graft
+/// naming an operation, on top of the core's own 80 ms: long enough for a
+/// push already waiting in its sessions' backlog to be taken, short against
+/// the [`GOSSIP_ANNOUNCED_GRACE`] after which the pull path asks.
+const GOSSIP_LEAF_GRAFT_DELAY: Duration = Duration::from_millis(250);
+
+/// SYNC-ROBUST: the most grafts a leaf keeps deferred, the oldest leaving
+/// first; the pull path asks for what a dropped one named.
+const GOSSIP_DEFERRED_GRAFTS: usize = 1_024;
 
 /// Tells apart the sessions one peer holds with this device at once: a
 /// double dial settling, or a session replacing one that is still ending.
@@ -786,6 +801,8 @@ impl ScopedGossipRoom {
             pulled: BTreeMap::new(),
             nudged: BTreeMap::new(),
             awaiting: AwaitingVerdicts::default(),
+            deferred_grafts: VecDeque::new(),
+            deferred_keys: HashSet::new(),
         };
         let live = app.scoped_room_runtime.subscribe_live(room_id);
         tokio::spawn(driver.run(live, received));
@@ -1159,8 +1176,9 @@ impl SessionGossip {
     /// Records the verdicts of `report` in the room's table: the admission of
     /// `in_flight`, the operations this session marked, or of pulled ones
     /// (`in_flight` empty); `None` when that admission failed. An operation
-    /// of `in_flight` the report does not name is forgotten rather than left
-    /// in flight.
+    /// of `in_flight` the report does not name, or rejected without a verdict
+    /// on it ([`is_verdict`]), is forgotten rather than left in flight or
+    /// taken for rejected.
     pub(super) fn settle(
         &self,
         in_flight: &[RoomOperationId],
@@ -1176,8 +1194,15 @@ impl SessionGossip {
                 for pending in &report.pending {
                     seen.record(pending.operation_id, SeenState::Pending, None);
                 }
+                // A rejection for want of room or of the sender's budget is
+                // no verdict on the operation: an honest copy must still
+                // pass, so the entry is forgotten.
                 for rejection in &report.rejected {
-                    seen.record(rejection.operation_id, SeenState::Rejected, None);
+                    if is_verdict(&rejection.reason) {
+                        seen.record(rejection.operation_id, SeenState::Rejected, None);
+                    } else {
+                        seen.forget(&rejection.operation_id);
+                    }
                 }
             }
             for operation_id in in_flight {
@@ -1374,6 +1399,17 @@ impl AwaitingVerdicts {
     }
 }
 
+/// SYNC-ROBUST: a graft naming an operation that a leaf sends later (see the
+/// module doc's "Congested peers and lagging devices").
+#[derive(Clone, Copy, Debug)]
+struct DeferredGraft {
+    due: tokio::time::Instant,
+    topic: RoomScopeId,
+    to: AccountId,
+    operation: RoomOperationId,
+    round: u16,
+}
+
 /// One room's gossip driver task (see the module doc).
 struct GossipDriver {
     app: Weak<HubApp>,
@@ -1389,6 +1425,11 @@ struct GossipDriver {
     nudged: BTreeMap<RoomScopeId, tokio::time::Instant>,
     /// Second copies of pushed operations waiting on their verdict.
     awaiting: AwaitingVerdicts,
+    /// Grafts a leaf deferred, soonest first, one per operation and
+    /// announcer.
+    deferred_grafts: VecDeque<DeferredGraft>,
+    /// The operation and announcer of every graft of `deferred_grafts`.
+    deferred_keys: HashSet<(RoomOperationId, AccountId)>,
 }
 
 /// One driver loop step, decided inside its `select!` and handled outside
@@ -1453,6 +1494,16 @@ impl GossipDriver {
                 DriverStep::Sessions => {}
                 DriverStep::Timers => self.fire_timers(),
             }
+            // SYNC-ROBUST: the select above prefers admissions, events and
+            // sessions, so under a backlog the timer arm may never win;
+            // timers -- the core's grafts, the deferred ones and the nudge
+            // -- never starve behind a busy branch.
+            if self
+                .next_wake()
+                .is_some_and(|at| at <= tokio::time::Instant::now())
+            {
+                self.fire_timers();
+            }
             #[cfg(test)]
             self.record_core_size();
         }
@@ -1487,10 +1538,12 @@ impl GossipDriver {
             .unwrap_or_else(PoisonError::into_inner) = size;
     }
 
-    /// The soonest of the core's timers and the next nudge.
+    /// The soonest of the core's timers, the next nudge and the next
+    /// deferred graft.
     fn next_wake(&self) -> Option<tokio::time::Instant> {
         let core = self.timers.peek().map(|Reverse((at, _))| *at);
-        [core, self.next_nudge()].into_iter().flatten().min()
+        let graft = self.deferred_grafts.front().map(|graft| graft.due);
+        [core, self.next_nudge(), graft].into_iter().flatten().min()
     }
 
     /// When the next scope's nudge goes out, while any waits.
@@ -1904,7 +1957,7 @@ impl GossipDriver {
     }
 
     /// Hands the core every timer whose instant has passed, then sends the
-    /// nudge when it is due.
+    /// deferred grafts and the nudge that are due.
     fn fire_timers(&mut self) {
         let now = tokio::time::Instant::now();
         let mut actions = Vec::new();
@@ -1915,9 +1968,75 @@ impl GossipDriver {
             actions.extend(self.core.timer_fired(timer, now.into_std()));
         }
         self.perform(actions, &InHand::new(), false);
+        self.send_deferred_grafts(now);
         if self.next_nudge().is_some_and(|at| at <= now) {
             self.nudge(now);
         }
+    }
+
+    /// SYNC-ROBUST: defers a leaf's graft of `operation` from `to` on `topic`
+    /// by [`GOSSIP_LEAF_GRAFT_DELAY`], unless one of it from `to` already
+    /// waits -- the core's grafts of it from other announcers each wait their
+    /// own turn; past
+    /// [`GOSSIP_DEFERRED_GRAFTS`] the oldest is dropped.
+    fn defer_graft(
+        &mut self,
+        topic: RoomScopeId,
+        to: AccountId,
+        operation: RoomOperationId,
+        round: u16,
+    ) {
+        if !self.deferred_keys.insert((operation, to)) {
+            return;
+        }
+        self.deferred_grafts.push_back(DeferredGraft {
+            due: tokio::time::Instant::now() + GOSSIP_LEAF_GRAFT_DELAY,
+            topic,
+            to,
+            operation,
+            round,
+        });
+        if self.deferred_grafts.len() > GOSSIP_DEFERRED_GRAFTS
+            && let Some(oldest) = self.deferred_grafts.pop_front()
+        {
+            self.deferred_keys.remove(&(oldest.operation, oldest.to));
+        }
+    }
+
+    /// SYNC-ROBUST: sends every deferred graft due at `now` whose operation
+    /// this device still lacks, to its announcer while it neighbours the
+    /// topic.
+    fn send_deferred_grafts(&mut self, now: tokio::time::Instant) {
+        let mut ended = BTreeSet::new();
+        while let Some(graft) = self.deferred_grafts.front().copied()
+            && graft.due <= now
+        {
+            self.deferred_grafts.pop_front();
+            self.deferred_keys.remove(&(graft.operation, graft.to));
+            let announced = RoomGossipAnnouncement {
+                operation: graft.operation,
+                round: graft.round,
+            };
+            if !self.is_neighbour(graft.to, graft.topic)
+                || self
+                    .unknown(graft.to, graft.topic, vec![announced])
+                    .is_empty()
+            {
+                continue;
+            }
+            let kind = RoomScopedFrameKind::GossipGraft {
+                topic: graft.topic,
+                operation_id: Some(graft.operation),
+                round: graft.round,
+            };
+            self.send_control(graft.to, kind, &mut ended);
+        }
+        let at = gossip_now();
+        let actions = ended
+            .into_iter()
+            .flat_map(|peer| self.drop_peer(peer, at))
+            .collect();
+        self.perform(actions, &InHand::new(), false);
     }
 
     /// Sends each registered peer the Heads of every scope whose nudge is due
@@ -1992,8 +2111,8 @@ impl GossipDriver {
     /// on the newest session of each peer that still has a writer. A peer
     /// none of whose sessions does leaves every topic, and what that asks
     /// for is performed too. `requested` marks the pushes as a graft's
-    /// answer. SYNC-ROBUST: a leaf asks no neighbour for an announced
-    /// payload (see the module doc's "Congested peers and lagging devices").
+    /// answer. SYNC-ROBUST: a leaf defers a graft naming an operation (see
+    /// the module doc's "Congested peers and lagging devices").
     fn perform(&mut self, actions: Vec<RoomGossipAction>, in_hand: &InHand, requested: bool) {
         let leaf = self.shared.is_leaf();
         let mut actions = actions;
@@ -2023,7 +2142,8 @@ impl GossipDriver {
                         operation,
                         round,
                     } => {
-                        if leaf && operation.is_some() {
+                        if leaf && let Some(operation) = operation {
+                            self.defer_graft(topic, to, operation, round);
                             continue;
                         }
                         let graft = RoomScopedFrameKind::GossipGraft {
@@ -2369,6 +2489,19 @@ fn announced_only(actions: Vec<RoomGossipAction>, leaf: bool) -> Vec<RoomGossipA
             other => other,
         })
         .collect()
+}
+
+/// SYNC-ROBUST: whether a rejection for `reason` is a verdict on the
+/// operation itself. One for want of room in the pending buffer, for a
+/// dependency dropped so, or for the sender's governance rejection budget
+/// says nothing of it, and an honest copy of it must still be admitted.
+fn is_verdict(reason: &ScopedAdmissionRejectReason) -> bool {
+    !matches!(
+        reason,
+        ScopedAdmissionRejectReason::PendingBufferFull
+            | ScopedAdmissionRejectReason::DependencyDropped { .. }
+            | ScopedAdmissionRejectReason::GovernanceThrottled
+    )
 }
 
 /// Whether `actions` push `operation` to `peer`.
