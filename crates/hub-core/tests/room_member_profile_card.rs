@@ -53,6 +53,7 @@ fn unsigned() -> RoomMemberProfileCardUnsigned {
         profile_revision: 7,
         display_name: name("Ada"),
         issued_at_ms: ISSUED_AT_MS,
+        friend_code: None,
     }
 }
 
@@ -152,6 +153,7 @@ fn room_member_profile_card_meets_its_exact_bounds() {
         profile_revision: u64::MAX,
         display_name: name(&"a".repeat(DISPLAY_NAME_BYTES)),
         issued_at_ms: u64::MAX,
+        friend_code: MemberFriendCode::new(*b"7K2P9QXMAB"),
         ..unsigned()
     };
     assert_eq!(
@@ -162,13 +164,13 @@ fn room_member_profile_card_meets_its_exact_bounds() {
         encode_canonical_body(&signed(maximal)).unwrap().len(),
         ROOM_MEMBER_PROFILE_CARD_BYTES
     );
-    assert_eq!(ROOM_MEMBER_PROFILE_CARD_UNSIGNED_BYTES, 321);
-    assert_eq!(ROOM_MEMBER_PROFILE_CARD_BYTES, 386);
+    assert_eq!(ROOM_MEMBER_PROFILE_CARD_UNSIGNED_BYTES, 332);
+    assert_eq!(ROOM_MEMBER_PROFILE_CARD_BYTES, 397);
 
     // A display name one byte longer does not exist, and does not decode.
     assert!(ProfileDisplayName::new("a".repeat(DISPLAY_NAME_BYTES + 1)).is_err());
     let mut longer = vector("card.unsigned");
-    let name_at = longer.len() - 6 - 3 - 1;
+    let name_at = longer.len() - 1 - 6 - 3 - 1;
     assert_eq!(longer[name_at], 3);
     let issued_at = longer.split_off(name_at + 4);
     longer.truncate(name_at);
@@ -282,4 +284,31 @@ fn room_member_profile_card_rejects_zero_fields_and_invalid_names() {
     let signature_at = encoded.len() - 64;
     encoded[signature_at..].fill(0);
     assert!(decode_canonical_body::<RoomMemberProfileCard>(&encoded).is_err());
+}
+
+/// Plan slice FF1: a card carries a friend code of ten code characters or
+/// none; a code of any other character does not decode.
+#[test]
+fn room_member_profile_card_friend_code_is_ten_code_characters() {
+    assert_eq!(MemberFriendCode::new(*b"7K2P9QXMAU"), None);
+    assert_eq!(MemberFriendCode::new(*b"7k2p9qxmab"), None);
+    let code = MemberFriendCode::new(*b"7K2P9QXMAB").unwrap();
+    assert_eq!(code.as_str(), "7K2P9QXMAB");
+    let with_code = RoomMemberProfileCardUnsigned {
+        friend_code: Some(code),
+        ..unsigned()
+    };
+    let encoded = encode_canonical_body(&with_code).unwrap();
+    assert_eq!(
+        encoded.len(),
+        vector("card.unsigned").len() + MEMBER_FRIEND_CODE_CHARS
+    );
+    assert_eq!(
+        decode_canonical_body::<RoomMemberProfileCardUnsigned>(&encoded).unwrap(),
+        with_code
+    );
+    let mut invalid = encoded;
+    let last = invalid.len() - 1;
+    invalid[last] = b'U';
+    assert!(decode_canonical_body::<RoomMemberProfileCardUnsigned>(&invalid).is_err());
 }

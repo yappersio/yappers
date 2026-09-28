@@ -12,6 +12,7 @@ mod account_projection;
 mod account_protocol_server;
 mod account_recovery;
 mod account_recovery_discovery;
+mod account_short_codes;
 mod account_sync;
 mod account_sync_runtime;
 mod account_view_publication;
@@ -85,6 +86,7 @@ mod scoped_invite_link;
 mod scoped_join_link;
 mod scoped_room;
 mod search;
+mod short_codes;
 mod state_invalidation;
 mod stream_control_authoring;
 mod stream_progress;
@@ -133,6 +135,7 @@ pub use account_projection::{
 };
 pub use account_protocol_server::{AccountProtocolServer, AccountProtocolServerError};
 pub use account_recovery::AccountRecoveryError;
+pub use account_short_codes::AccountShortCodeError;
 pub use account_sync::{
     AccountDocumentSyncReport, AccountSyncDisposition, AccountSyncError, AccountSyncReport,
     AccountSyncStatus, AccountSyncUseCases, PeerAccountSyncStatus,
@@ -408,6 +411,10 @@ pub use scoped_room::{
     spawn_scoped_sync,
 };
 pub use search::{AuthoredProfileCard, KnownProfile, ProfileSearchError, ProfileSearchUseCases};
+pub use short_codes::{
+    MAX_SPACE_CODES, ResolvedShortCode, SHORT_CODE_REPUBLISH_EVERY, ShortCodeRepublishReport,
+    ShortCodeUseError, ShortCodes, SpaceShortCode, spawn_short_code_republisher,
+};
 pub use state_invalidation::{
     BoundedInvalidationScopes, MAX_STATE_INVALIDATION_SCOPES, StateInvalidation,
     StateInvalidationPublishError, StateInvalidationScope,
@@ -523,6 +530,9 @@ pub struct HubApp {
     /// rebuilt behind, so concurrent readers share one rebuild
     /// ([`Self::current_account_view`]).
     account_view_refreshes: Mutex<BTreeMap<hub_core::ids::AccountId, Arc<Mutex<()>>>>,
+    /// Plan slice FF1: the short codes this device shares, read from disk
+    /// once.
+    short_codes: short_codes::ShortCodeState,
     /// Test-only: how many rebuilds [`Self::current_account_view`] ran.
     #[cfg(test)]
     account_view_refresh_count: AtomicU64,
@@ -653,6 +663,7 @@ impl HubApp {
             scoped_voice_links: scoped_room::ScopedVoiceLinks::default(),
             space_mailbox_fanout_wake: tokio::sync::Notify::new(),
             account_view_refreshes: Mutex::new(BTreeMap::new()),
+            short_codes: short_codes::ShortCodeState::default(),
             #[cfg(test)]
             account_view_refresh_count: AtomicU64::new(0),
         }

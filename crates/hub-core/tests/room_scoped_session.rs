@@ -38,7 +38,9 @@ use hub_core::{
     presence_state::{
         PresenceFlags, PresenceIncarnation, PresenceStateUnsigned, SignedPresenceState,
     },
-    room_member_profile_card::{RoomMemberProfileCard, RoomMemberProfileCardUnsigned},
+    room_member_profile_card::{
+        MemberFriendCode, RoomMemberProfileCard, RoomMemberProfileCardUnsigned,
+    },
     room_scope::{RoomScopeGenerationIdBody, RoomScopeIdBody, RoomScopeKind, derive_room_scope_id},
     room_scoped_operation::SignedRoomScopedOperation,
     room_scoped_recovery::RoomScopedRecoveryTarget,
@@ -846,6 +848,7 @@ fn member_profile_unsigned(account: u8) -> RoomMemberProfileCardUnsigned {
         profile_revision: 1,
         display_name: ProfileDisplayName::new("Ada".to_owned()).unwrap(),
         issued_at_ms: 1_790_000_000_000,
+        friend_code: None,
     }
 }
 
@@ -2604,6 +2607,7 @@ fn member_profile_frames_meet_their_exact_bounds() {
             profile_revision: u64::MAX,
             display_name: ProfileDisplayName::new("a".repeat(128)).unwrap(),
             issued_at_ms: u64::MAX,
+            friend_code: MemberFriendCode::new(*b"7K2P9QXMAB"),
             ..member_profile_unsigned(account)
         })
     };
@@ -2616,7 +2620,7 @@ fn member_profile_frames_meet_their_exact_bounds() {
         encoded.len(),
         ROOM_SCOPED_SESSION_MEMBER_PROFILES_FRAME_BYTES
     );
-    assert_eq!(ROOM_SCOPED_SESSION_MEMBER_PROFILES_FRAME_BYTES, 3_123);
+    assert_eq!(ROOM_SCOPED_SESSION_MEMBER_PROFILES_FRAME_BYTES, 3_211);
     assert_eq!(
         encode_canonical_body(&frame(member_profiles_request_kind()))
             .unwrap()

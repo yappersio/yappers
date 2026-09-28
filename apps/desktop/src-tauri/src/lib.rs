@@ -14,6 +14,7 @@ mod scoped_moderation_commands;
 mod scoped_role_commands;
 mod scoped_settings_commands;
 mod scoped_voice_commands;
+mod short_code_commands;
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 mod single_instance;
 mod state;
@@ -205,7 +206,16 @@ pub fn run() {
             mailbox_commands::set_mailbox_settings,
             relay_commands::relay_settings,
             relay_commands::set_relay_settings,
-            relay_commands::test_relay
+            relay_commands::test_relay,
+            short_code_commands::friend_short_code,
+            short_code_commands::rotate_friend_short_code,
+            short_code_commands::create_space_short_code,
+            short_code_commands::space_short_codes,
+            short_code_commands::revoke_space_short_code,
+            short_code_commands::resolve_short_code,
+            short_code_commands::request_friend_by_code,
+            short_code_commands::request_friend_from_space,
+            short_code_commands::join_space_by_code
         ])
         .build(context)
         .expect("desktop runtime build failed");

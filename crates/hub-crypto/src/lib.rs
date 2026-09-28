@@ -38,6 +38,7 @@ pub mod recovery;
 pub mod room_scoped_session;
 pub mod root;
 pub mod seed;
+pub mod short_code;
 pub mod signing;
 pub mod space_avatar;
 pub mod space_mailbox;
@@ -135,6 +136,11 @@ pub use room_scoped_session::{
 };
 pub use root::RootSigningKey;
 pub use seed::{AccountMnemonic, AccountRecoveryMaterial};
+pub use short_code::{
+    OpenedShortTicket, SHORT_CODE_CHUNK_BYTES, SHORT_CODE_FRIEND_CHARS, SHORT_CODE_MAX_CHUNKS,
+    SHORT_CODE_MAX_TICKET_BYTES, SHORT_CODE_SPACE_CHARS, ShortCode, ShortCodeError, ShortCodeKind,
+    ShortTicketKind, open_short_ticket, seal_short_ticket, short_ticket_chunk_count,
+};
 pub use signing::{
     MediaAdmissionSigningKey, VerifiedReceipt, verify_account_governance_page_signature,
     verify_account_governance_request_signature, verify_audio_session_proof_signature,

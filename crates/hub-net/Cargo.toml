@@ -8,17 +8,20 @@ rust-version.workspace = true
 
 [dependencies]
 blake3.workspace = true
+data-encoding.workspace = true
 hub-core.workspace = true
 hub-crypto.workspace = true
 image.workspace = true
 iroh.workspace = true
 iroh-blobs.workspace = true
+iroh-dns.workspace = true
 iroh-gossip.workspace = true
 n0-future.workspace = true
 postcard.workspace = true
 rand_core.workspace = true
 thiserror.workspace = true
 tokio = { workspace = true, features = ["io-util"] }
+url.workspace = true
 zeroize.workspace = true
 zune-core.workspace = true
 zune-jpeg.workspace = true

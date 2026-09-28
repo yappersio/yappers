@@ -1,6 +1,7 @@
 //! Plan slice S47b (ADR 0039): the redacted, device-signed profile one
-//! member shows the other members of one Space -- its display name and
-//! nothing else.
+//! member shows the other members of one Space -- its display name and,
+//! since plan slice FF1, its personal short friend code, so any member can
+//! send it a friend request in one click, as on Discord.
 //!
 //! A [`RoomMemberProfileCard`] travels only in
 //! `RoomScopedFrameKind::MemberProfiles` frames on its Space's governance
@@ -44,6 +45,39 @@ pub struct RoomMemberProfileCardUnsigned {
     pub display_name: ProfileDisplayName,
     /// The signing device's clock when it made this card.
     pub issued_at_ms: u64,
+    /// Plan slice FF1: the member's personal short friend code, when it has
+    /// one: the code other members resolve to send it a friend request.
+    pub friend_code: Option<MemberFriendCode>,
+}
+
+/// Plan slice FF1: a personal short friend code as a member card carries
+/// it: ten characters of Crockford base32, normalized (`0-9`, `A-Z` without
+/// `I`, `L`, `O` and `U`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MemberFriendCode([u8; MEMBER_FRIEND_CODE_CHARS]);
+
+/// A member friend code's length.
+pub const MEMBER_FRIEND_CODE_CHARS: usize = 10;
+
+impl MemberFriendCode {
+    /// `chars` as a code; `None` unless every one is of the alphabet.
+    #[must_use]
+    pub fn new(chars: [u8; MEMBER_FRIEND_CODE_CHARS]) -> Option<Self> {
+        let code = Self(chars);
+        code.is_valid().then_some(code)
+    }
+
+    /// The code's characters.
+    #[must_use]
+    pub fn as_str(&self) -> &str {
+        std::str::from_utf8(&self.0).unwrap_or_default()
+    }
+
+    fn is_valid(&self) -> bool {
+        self.0
+            .iter()
+            .all(|byte| b"0123456789ABCDEFGHJKMNPQRSTVWXYZ".contains(byte))
+    }
 }
 
 impl RoomMemberProfileCardUnsigned {
@@ -72,6 +106,9 @@ impl RoomMemberProfileCardUnsigned {
         }
         if self.issued_at_ms == 0 {
             return Err(RoomMemberProfileCardShapeError::ZeroIssueTime);
+        }
+        if self.friend_code.is_some_and(|code| !code.is_valid()) {
+            return Err(RoomMemberProfileCardShapeError::InvalidFriendCode);
         }
         Ok(())
     }
@@ -156,6 +193,9 @@ pub enum RoomMemberProfileCardShapeError {
     InvalidDisplayName,
     #[error("room member profile card issue time must be nonzero")]
     ZeroIssueTime,
+    /// Plan slice FF1.
+    #[error("room member profile card friend code must be ten code characters")]
+    InvalidFriendCode,
     #[error("room member profile card device signature must not be zero")]
     ZeroSignature,
 }

@@ -18,7 +18,13 @@ use std::{sync::Arc, time::Duration};
 use hub_core::{
     codec::{decode_canonical_body, encode_canonical_body},
     domain::ProfileDisplayName,
-    ids::{AccountId, RoomId, RoomOperationId, RoomScopeId},
+    friend_invite::FriendInvite,
+    hub_card::{HubCard, HubCardUnsigned},
+    ids::{
+        AccountId, DeviceId, IrohEndpointId, MailboxInboxId, ManifestId, RoomId, RoomOperationId,
+        RoomScopeId,
+    },
+    manifest::{DirectAddresses, RelayUrls},
     message::MessageType,
     room_member_profile_card::{RoomMemberProfileCard, RoomMemberProfileCardUnsigned},
     room_scope::derive_room_scope_id,
@@ -26,12 +32,12 @@ use hub_core::{
         ROOM_SCOPED_SESSION_ALPN, RoomScopedFrame, RoomScopedFrameKind,
         RoomScopedMemberProfileCards, RoomScopedWantOpsList,
     },
-    wire::{Ed25519Signature, WireVersion},
+    wire::{Ed25519PublicKey, Ed25519Signature, FriendSubmissionSecret, WireVersion},
 };
 use hub_crypto::{DeviceKeyBundle, VaultPassword};
 use hub_net::{
     EndpointMode, MemoryNetwork, ScopedDialer, ScopedLink, ScopedListener, ScopedSendStream,
-    read_frame_generic, write_frame_generic,
+    read_frame_generic, short_code_registry::MemoryShortCodeRegistry, write_frame_generic,
 };
 use hub_store::LocalIdentity;
 use tokio::sync::mpsc;
@@ -486,6 +492,7 @@ fn signed_card(
             profile_revision: revision,
             display_name: ProfileDisplayName::new(name.to_owned()).expect("a name"),
             issued_at_ms: voice_presence::presence_now_ms().expect("the presence clock"),
+            friend_code: None,
         })
         .expect("sign a card")
 }
@@ -827,4 +834,86 @@ async fn a_refused_profile_answer_is_sent_again() {
         owner_named(&mut frames),
         "the round's retry sends the owner's card"
     );
+}
+
+/// A friend invite of `account`, well formed but signed by no one: what the
+/// friend code stands for does not matter to the member cards.
+fn friend_invite_of(account: &TestAccount) -> FriendInvite {
+    FriendInvite::new(HubCard {
+        version: WireVersion::new(),
+        unsigned: HubCardUnsigned {
+            version: WireVersion::new(),
+            account_id: account.account_id(),
+            rotation_epoch: 1,
+            signer_device_id: DeviceId::from_bytes([2; 32]),
+            signer_device_generation: 1,
+            signer_public_key: Ed25519PublicKey::from_bytes([3; 32]),
+            iroh_endpoint_id: IrohEndpointId::from_bytes([4; 32]),
+            route: None,
+            manifest_id: ManifestId::from_bytes([6; 32]),
+            manifest_generation: 1,
+            inline_manifest_proof: None,
+            mailbox_service_endpoint_id: IrohEndpointId::from_bytes([7; 32]),
+            mailbox_service_direct_addresses: DirectAddresses::new(Vec::new()).expect("empty"),
+            mailbox_service_relay_urls: RelayUrls::new(Vec::new()).expect("empty"),
+            mailbox_inbox_id: MailboxInboxId::from_bytes([8; 32]),
+            friend_submission_secret: FriendSubmissionSecret::from_bytes([9; 16]),
+        },
+        device_signature: Ed25519Signature::from_bytes([10; 64]),
+    })
+    .expect("a well-formed invite")
+}
+
+/// Plan slice FF1: a member's personal friend code reaches its peers in its
+/// member card without a rename -- the same profile revision with another
+/// code, issued later, supersedes the stored card -- so any member can send
+/// it a friend request.
+#[tokio::test(start_paused = true)]
+async fn a_member_s_friend_code_reaches_its_peers_without_a_rename() {
+    let owner = TestAccount::create("ff1-code-owner", "Owner").await;
+    let joiner = TestAccount::create("ff1-code-joiner", "Joiner").await;
+    let (room_id, ticket) = space_inviting(&owner, &joiner);
+    let joiner_id = joiner.account_id();
+
+    let network = MemoryNetwork::new();
+    let (owner_session, joiner_session) =
+        fresh_join(&network, &owner, &joiner, room_id, &ticket, (82, 83)).await;
+    let named = || name_of(&owner, room_id, joiner_id).as_deref() == Some("Joiner");
+    assert!(
+        eventually(LIVE_BOUND, named).await,
+        "the owner never showed the joiner's name"
+    );
+    let shared = || {
+        owner
+            .app
+            .scoped_rooms()
+            .member_friend_code(room_id, joiner_id)
+            .expect("read the member's card")
+    };
+    assert_eq!(shared(), None);
+
+    // The new card must be issued later than the one the join sent.
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    let registry = MemoryShortCodeRegistry::default();
+    let code = joiner
+        .app
+        .short_codes()
+        .friend_code(&registry, &friend_invite_of(&joiner))
+        .await
+        .expect("publish the friend code");
+    joiner
+        .app
+        .scoped_rooms()
+        .announce_member_profile(&joiner.device);
+    assert!(
+        eventually(LIVE_BOUND, || shared() == Some(code)).await,
+        "the owner never held the joiner's friend code"
+    );
+    assert_eq!(
+        name_of(&owner, room_id, joiner_id).as_deref(),
+        Some("Joiner")
+    );
+
+    let _ = joiner_session.stop().await;
+    let _ = owner_session.stop().await;
 }

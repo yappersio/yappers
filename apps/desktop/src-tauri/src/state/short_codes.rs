@@ -1,0 +1,327 @@
+//! Short codes on the desktop (plan slice FF1; see `hub_app`'s
+//! `short_codes` and `account_short_codes`): the personal friend code and its
+//! rotation, Space codes for an invite or a join link, resolving a typed
+//! code, and acting on one -- a friend request, a join -- through the same
+//! flows the long forms take (`request_friend_with_invite`,
+//! `scoped_redeem_invite_link`, `scoped_redeem_join_link`); a one-click friend
+//! request to a Space member goes through the friend code its member card
+//! carries. `scratchpad/friendcodes-contract.md` holds the commands' contract.
+//!
+//! Like `scoped_redeem_invite_link`, no method holds `self.operations`
+//! across a network call.
+
+use std::sync::Arc;
+
+use hub_app::{AccountShortCodeError, ResolvedShortCode, ShortCodeUseError, SpaceShortCode};
+use hub_core::limits::ROOM_TARGET_INVITE_DEFAULT_LIFETIME_MS;
+use hub_crypto::ShortCode;
+use serde::Serialize;
+
+use crate::network::DesktopShortCodeNetworkError;
+
+use super::friendship::{FriendControlResponse, parse_friend_display_name};
+use super::scoped_space_settings::ScopedRedeemJoinLinkResponse;
+use super::scoped_spaces::{map_scoped_room_error, parse_scoped_account_id, parse_scoped_room_id};
+use super::{DesktopState, DesktopStateError, encode_id, now_ms};
+
+/// How long a Space code for a join link lives: as long as an invite.
+const SPACE_JOIN_CODE_LIFETIME_MS: u64 = ROOM_TARGET_INVITE_DEFAULT_LIFETIME_MS;
+
+/// The personal friend code, as shown: `XXXXX-XXXXX`.
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FriendShortCodeResponse {
+    code: String,
+}
+
+/// A Space code this device shares.
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SpaceShortCodeDto {
+    /// As shown: `XXXX-XXXX`.
+    code: String,
+    space_id: String,
+    /// The invite it stands for; null for a join link.
+    invite_operation_id: Option<String>,
+    expires_at_ms: u64,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SpaceShortCodesResponse {
+    codes: Vec<SpaceShortCodeDto>,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RevokeSpaceShortCodeResponse {
+    revoked: bool,
+}
+
+/// What a typed code stands for.
+#[derive(Debug, Serialize)]
+#[serde(
+    tag = "kind",
+    rename_all = "snake_case",
+    rename_all_fields = "camelCase"
+)]
+pub enum ResolvedShortCodeResponse {
+    /// A personal friend code: the account a friend request would go to.
+    Friend { account_id: String },
+    /// A Space code for an invite, which joins at once.
+    SpaceInvite { space_id: String },
+    /// A Space code for a join link, whose Space may hold the request for
+    /// approval.
+    SpaceJoin { space_id: String },
+}
+
+fn space_short_code_dto(code: SpaceShortCode) -> SpaceShortCodeDto {
+    SpaceShortCodeDto {
+        code: code.code.display(),
+        space_id: encode_id(code.room_id.as_bytes()),
+        invite_operation_id: code
+            .invite_operation_id
+            .map(|operation_id| encode_id(operation_id.as_bytes())),
+        expires_at_ms: code.expires_at_ms,
+    }
+}
+
+/// Every short-code failure as the desktop's stable codes (see the
+/// contract).
+fn map_short_code_error(error: DesktopShortCodeNetworkError) -> DesktopStateError {
+    match error {
+        DesktopShortCodeNetworkError::Unconfigured
+        | DesktopShortCodeNetworkError::Supervisor(_) => {
+            DesktopStateError::FriendNetworkUnavailable
+        }
+        DesktopShortCodeNetworkError::ShortCode(error) => match error {
+            AccountShortCodeError::Code(error) => map_short_code_use_error(error),
+            AccountShortCodeError::Network(_) => DesktopStateError::FriendNetworkUnavailable,
+            AccountShortCodeError::Friend(_) => DesktopStateError::FriendInvitePreparation,
+            AccountShortCodeError::Scoped(error) => map_scoped_room_error(error),
+            AccountShortCodeError::MemberHasNoFriendCode
+            | AccountShortCodeError::MemberCodeMismatch => {
+                DesktopStateError::MemberFriendCodeUnavailable
+            }
+        },
+    }
+}
+
+fn map_short_code_use_error(error: ShortCodeUseError) -> DesktopStateError {
+    match error {
+        ShortCodeUseError::Malformed => DesktopStateError::CodeMalformed,
+        ShortCodeUseError::NotFound | ShortCodeUseError::Unreadable => {
+            DesktopStateError::CodeNotFound
+        }
+        ShortCodeUseError::Expired => DesktopStateError::CodeExpired,
+        ShortCodeUseError::Unreachable => DesktopStateError::CodeUnreachable,
+        ShortCodeUseError::TooManyCodes => DesktopStateError::SpaceCodesFull,
+        ShortCodeUseError::TicketMalformed
+        | ShortCodeUseError::TooLarge
+        | ShortCodeUseError::Storage
+        | ShortCodeUseError::EntropyUnavailable => DesktopStateError::ShortCodeFailed,
+    }
+}
+
+impl DesktopState {
+    /// Refuses unless an account is ready.
+    async fn require_ready_account(&self) -> Result<(), DesktopStateError> {
+        let _operation = self.operations.lock().await;
+        self.ready_account().map(|_| ())
+    }
+
+    /// The personal friend code, created and published the first time, with
+    /// a fresh friend invite published under it every time.
+    pub async fn friend_short_code(&self) -> Result<FriendShortCodeResponse, DesktopStateError> {
+        self.require_ready_account().await?;
+        let now = now_ms()?;
+        let mut network = self.network.lock().await;
+        let code = network
+            .friend_short_code(Arc::clone(&self.app), now)
+            .await
+            .map_err(map_short_code_error)?;
+        Ok(FriendShortCodeResponse {
+            code: code.display(),
+        })
+    }
+
+    /// A new personal friend code; the old one stops resolving once the
+    /// relay lets it lapse.
+    pub async fn rotate_friend_short_code(
+        &self,
+    ) -> Result<FriendShortCodeResponse, DesktopStateError> {
+        self.require_ready_account().await?;
+        let now = now_ms()?;
+        let mut network = self.network.lock().await;
+        let code = network
+            .rotate_friend_short_code(Arc::clone(&self.app), now)
+            .await
+            .map_err(map_short_code_error)?;
+        Ok(FriendShortCodeResponse {
+            code: code.display(),
+        })
+    }
+
+    /// A Space code for `space_id`: an invite of `target_account_id` when
+    /// given, which expires with the invite, else a join link, for seven
+    /// days. Cancelling the invite, or revoking the code, stops it.
+    pub async fn create_space_short_code(
+        &self,
+        space_id: String,
+        target_account_id: Option<String>,
+    ) -> Result<SpaceShortCodeDto, DesktopStateError> {
+        let issued_at = now_ms()?;
+        let link_text = match target_account_id {
+            Some(target_account_id) => {
+                self.scoped_create_invite_link(space_id, target_account_id)
+                    .await?
+                    .link_text
+            }
+            None => self.scoped_create_join_link(space_id).await?.link_text,
+        };
+        let expires_at_ms = issued_at
+            .checked_add(SPACE_JOIN_CODE_LIFETIME_MS)
+            .ok_or(DesktopStateError::ShortCodeFailed)?;
+        let now = now_ms()?;
+        let mut network = self.network.lock().await;
+        let code = network
+            .create_space_short_code(Arc::clone(&self.app), &link_text, expires_at_ms, now)
+            .await
+            .map_err(map_short_code_error)?;
+        Ok(space_short_code_dto(code))
+    }
+
+    /// The live Space codes this device shares for `space_id`.
+    pub fn space_short_codes(
+        &self,
+        space_id: String,
+    ) -> Result<SpaceShortCodesResponse, DesktopStateError> {
+        let room_id = parse_scoped_room_id(&space_id)?;
+        let codes = self
+            .app
+            .short_codes()
+            .space_codes(room_id, now_ms()?)
+            .map_err(map_short_code_use_error)?;
+        Ok(SpaceShortCodesResponse {
+            codes: codes.into_iter().map(space_short_code_dto).collect(),
+        })
+    }
+
+    /// Stops republishing the Space code `code`, which then lapses.
+    pub fn revoke_space_short_code(
+        &self,
+        code: String,
+    ) -> Result<RevokeSpaceShortCodeResponse, DesktopStateError> {
+        let code = ShortCode::parse(&code).map_err(|_| DesktopStateError::CodeMalformed)?;
+        let revoked = self
+            .app
+            .short_codes()
+            .revoke_space_code(&code)
+            .map_err(map_short_code_use_error)?;
+        Ok(RevokeSpaceShortCodeResponse { revoked })
+    }
+
+    async fn resolve_code(&self, code: &str) -> Result<ResolvedShortCode, DesktopStateError> {
+        self.require_ready_account().await?;
+        let now = now_ms()?;
+        let mut network = self.network.lock().await;
+        network
+            .resolve_short_code(Arc::clone(&self.app), code, now)
+            .await
+            .map_err(map_short_code_error)
+    }
+
+    /// What the code `code` stands for, without acting on it.
+    pub async fn resolve_short_code(
+        &self,
+        code: String,
+    ) -> Result<ResolvedShortCodeResponse, DesktopStateError> {
+        Ok(match self.resolve_code(&code).await? {
+            ResolvedShortCode::FriendInvite(invite) => ResolvedShortCodeResponse::Friend {
+                account_id: encode_id(invite.card().unsigned.account_id.as_bytes()),
+            },
+            ResolvedShortCode::SpaceInvite { link_text } => {
+                ResolvedShortCodeResponse::SpaceInvite {
+                    space_id: space_id_of_link(&link_text)?,
+                }
+            }
+            ResolvedShortCode::SpaceJoin { link_text } => ResolvedShortCodeResponse::SpaceJoin {
+                space_id: space_id_of_link(&link_text)?,
+            },
+        })
+    }
+
+    /// Sends a friend request to the account whose personal friend code
+    /// `code` names, as its friend invite would; refused `code_wrong_kind`
+    /// for a Space code.
+    pub async fn request_friend_by_code(
+        &self,
+        code: String,
+        display_name: String,
+    ) -> Result<FriendControlResponse, DesktopStateError> {
+        let display_name = parse_friend_display_name(display_name)?;
+        let ResolvedShortCode::FriendInvite(invite) = self.resolve_code(&code).await? else {
+            return Err(DesktopStateError::CodeWrongKind);
+        };
+        self.request_friend_with_invite(invite, display_name).await
+    }
+
+    /// Sends a friend request to `account_id`, a member of `space_id`,
+    /// through the friend code its member card carries; the receiver sees an
+    /// ordinary request. Refused `member_friend_code_unavailable` when the
+    /// member shares no code.
+    pub async fn request_friend_from_space(
+        &self,
+        space_id: String,
+        account_id: String,
+        display_name: String,
+    ) -> Result<FriendControlResponse, DesktopStateError> {
+        let room_id = parse_scoped_room_id(&space_id)?;
+        let account_id = parse_scoped_account_id(&account_id)?;
+        let display_name = parse_friend_display_name(display_name)?;
+        self.require_ready_account().await?;
+        let now = now_ms()?;
+        let invite = {
+            let mut network = self.network.lock().await;
+            network
+                .member_friend_invite(Arc::clone(&self.app), room_id, account_id, now)
+                .await
+                .map_err(map_short_code_error)?
+        };
+        self.request_friend_with_invite(invite, display_name).await
+    }
+
+    /// Joins the Space the Space code `code` names: at once through an
+    /// invite, or as a request the Space may hold for approval through a
+    /// join link. Refused `code_wrong_kind` for a friend code.
+    pub async fn join_space_by_code(
+        &self,
+        code: String,
+        display_name: Option<String>,
+    ) -> Result<ScopedRedeemJoinLinkResponse, DesktopStateError> {
+        match self.resolve_code(&code).await? {
+            ResolvedShortCode::FriendInvite(_) => Err(DesktopStateError::CodeWrongKind),
+            ResolvedShortCode::SpaceInvite { link_text } => {
+                let joined = self.scoped_redeem_invite_link(link_text).await?;
+                Ok(ScopedRedeemJoinLinkResponse::Joined {
+                    space_id: joined.space_id,
+                })
+            }
+            ResolvedShortCode::SpaceJoin { link_text } => {
+                self.scoped_redeem_join_link(link_text, display_name).await
+            }
+        }
+    }
+}
+
+/// The Space id a resolved invite or join link names.
+fn space_id_of_link(link_text: &str) -> Result<String, DesktopStateError> {
+    let room_id = if let Ok(link) = hub_app::ScopedInviteLink::parse(link_text) {
+        link.room_id()
+    } else {
+        hub_app::ScopedJoinLink::parse(link_text)
+            .map_err(|_| DesktopStateError::ShortCodeFailed)?
+            .room_id()
+    };
+    Ok(encode_id(room_id.as_bytes()))
+}

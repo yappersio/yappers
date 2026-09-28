@@ -110,6 +110,14 @@ impl From<DesktopStateError> for CommandError {
             DesktopStateError::FriendDecision => "friend_decision_failed",
             DesktopStateError::ContactNotBlocked => "contact_not_blocked",
             DesktopStateError::ContactCapacity => "contact_capacity",
+            DesktopStateError::CodeMalformed => "code_malformed",
+            DesktopStateError::CodeNotFound => "code_not_found",
+            DesktopStateError::CodeExpired => "code_expired",
+            DesktopStateError::CodeUnreachable => "code_unreachable",
+            DesktopStateError::CodeWrongKind => "code_wrong_kind",
+            DesktopStateError::SpaceCodesFull => "space_codes_full",
+            DesktopStateError::MemberFriendCodeUnavailable => "member_friend_code_unavailable",
+            DesktopStateError::ShortCodeFailed => "short_code_failed",
             DesktopStateError::ProfileTextTooLong => "profile_text_too_long",
             DesktopStateError::ProfileUpdate => "profile_update_failed",
             DesktopStateError::ProfileRefreshPending => "profile_refresh_pending",
@@ -1156,7 +1164,7 @@ fn emit_snapshot_result(
     }
 }
 
-fn emit_friend_result(
+pub(crate) fn emit_friend_result(
     app: &AppHandle,
     state: &DesktopState,
     result: Result<FriendControlResponse, DesktopStateError>,

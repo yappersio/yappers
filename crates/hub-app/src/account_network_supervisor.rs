@@ -4,14 +4,20 @@ use std::{
 };
 
 use hub_core::ids::{IrohEndpointId, ManifestId};
-use hub_net::{EndpointMode, IrohEndpointAddr};
+use hub_net::{
+    EndpointMode, IrohEndpointAddr,
+    short_code_registry::{PkarrShortCodeRegistry, ShortCodeRegistry},
+};
 use hub_store::{HubCardStoreError, LocalIdentity};
+use tokio::task::JoinHandle;
+use tokio_util::sync::{CancellationToken, DropGuard};
 
 use crate::{
     AccountContentRuntimeConfig, AccountNetworkReconcileReport, AccountNetworkRouteReport,
     AccountNetworkRuntime, AccountNetworkRuntimeConfig, AccountNetworkRuntimeError,
-    AccountProtocolServerError, AccountSyncRuntimeSnapshot, DefaultMailboxRoute, HubApp,
-    IncomingAudioSessions, LocalHubCardError,
+    AccountProtocolServerError, AccountShortCodeError, AccountSyncRuntimeSnapshot,
+    DefaultMailboxRoute, HubApp, IncomingAudioSessions, LocalHubCardError, ShortCodeUseError,
+    spawn_short_code_republisher,
 };
 
 const MAX_AUTHORITY_RESTART_ATTEMPTS: usize = 4;
@@ -177,6 +183,18 @@ pub struct AccountNetworkSupervisor {
     runtime: Option<AccountNetworkRuntime>,
     restart_count: u64,
     last_refresh_failure: Option<&'static str>,
+    /// Plan slice FF1: the short-code registry and its republisher, once
+    /// this account shares a code.
+    short_codes: Option<ShortCodeRuntime>,
+}
+
+/// The registry short codes go through and the task republishing them
+/// (`crate::short_codes`), until the supervisor shuts down or is dropped.
+struct ShortCodeRuntime {
+    registry: Arc<dyn ShortCodeRegistry>,
+    /// Stops the republisher when dropped.
+    stop: DropGuard,
+    republisher: JoinHandle<()>,
 }
 
 impl AccountNetworkSupervisor {
@@ -252,10 +270,44 @@ impl AccountNetworkSupervisor {
             runtime: None,
             restart_count: 0,
             last_refresh_failure: None,
+            short_codes: None,
         };
         let runtime = supervisor.start_stable_runtime().await?;
         supervisor.runtime = Some(runtime);
+        // Plan slice FF1: codes kept from an earlier run are republished.
+        if supervisor.app.short_codes().has_codes().unwrap_or(false)
+            && let Err(error) = supervisor.short_code_registry()
+        {
+            tracing::debug!(?error, "account network: short codes are not republished");
+        }
         Ok(supervisor)
+    }
+
+    /// Plan slice FF1: the registry short codes go through -- n0's pkarr
+    /// relay, reached with the running endpoint's TLS and DNS -- starting
+    /// its republisher the first time.
+    pub(crate) fn short_code_registry(
+        &mut self,
+    ) -> Result<Arc<dyn ShortCodeRegistry>, AccountShortCodeError> {
+        if let Some(short_codes) = &self.short_codes {
+            return Ok(Arc::clone(&short_codes.registry));
+        }
+        let registry: Arc<dyn ShortCodeRegistry> = Arc::new(
+            PkarrShortCodeRegistry::new(self.active_runtime()?.endpoint())
+                .map_err(|_| AccountShortCodeError::Code(ShortCodeUseError::Unreachable))?,
+        );
+        let cancel = CancellationToken::new();
+        let republisher = spawn_short_code_republisher(
+            Arc::clone(&self.app),
+            Arc::clone(&registry),
+            cancel.clone(),
+        );
+        self.short_codes = Some(ShortCodeRuntime {
+            registry: Arc::clone(&registry),
+            stop: cancel.drop_guard(),
+            republisher,
+        });
+        Ok(registry)
     }
 
     #[must_use]
@@ -659,6 +711,10 @@ impl AccountNetworkSupervisor {
     }
 
     pub async fn shutdown(mut self) -> Result<(), AccountNetworkSupervisorError> {
+        if let Some(short_codes) = self.short_codes.take() {
+            drop(short_codes.stop);
+            let _ = short_codes.republisher.await;
+        }
         let Some(runtime) = self.runtime.take() else {
             return Ok(());
         };

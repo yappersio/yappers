@@ -3082,11 +3082,13 @@ name = "hub-net"
 version = "0.1.0"
 dependencies = [
  "blake3",
+ "data-encoding",
  "hub-core",
  "hub-crypto",
  "image",
  "iroh",
  "iroh-blobs",
+ "iroh-dns",
  "iroh-gossip",
  "n0-future",
  "postcard",
@@ -3094,6 +3096,7 @@ dependencies = [
  "tempfile",
  "thiserror 2.0.18",
  "tokio",
+ "url",
  "zeroize",
  "zune-core",
  "zune-jpeg",

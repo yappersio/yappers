@@ -144,6 +144,7 @@ mod tests {
             profile_revision: 4,
             display_name: ProfileDisplayName::new("Ada".to_owned()).unwrap(),
             issued_at_ms: 1_790_000_000_000,
+            friend_code: None,
         }
     }
 

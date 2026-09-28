@@ -24,11 +24,13 @@ use hub_store::LocalIdentity;
 
 mod scoped;
 mod scoped_attachment;
+mod short_codes;
 pub use scoped::{
     DesktopScopedEndpointHintNetworkError, DesktopScopedJoinLinkCreateNetworkError,
     DesktopScopedJoinLinkRedemptionNetworkError, DesktopScopedSpaceAvatarFetchNetworkError,
 };
 pub use scoped_attachment::DesktopScopedAttachmentFetchNetworkError;
+pub use short_codes::DesktopShortCodeNetworkError;
 
 pub const HUB_NETWORK_DISABLED_ENV: &str = "HUB_NETWORK_DISABLED";
 pub const HUB_NETWORK_LOCAL_ONLY_ENV: &str = "HUB_NETWORK_LOCAL_ONLY";

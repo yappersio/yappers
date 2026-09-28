@@ -145,7 +145,7 @@ pub struct ScopedHistoryPolicyResponse {
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ScopedJoinLinkResponse {
-    link_text: String,
+    pub(super) link_text: String,
 }
 
 /// Mirrors [`ScopedJoinLinkRedemption`]'s own two outcomes.

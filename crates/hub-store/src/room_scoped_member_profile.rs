@@ -9,8 +9,11 @@
 //! name its members and to serve them to peers missing some. This table
 //! checks only a card's shape, never its signature or membership, and
 //! enforces on its own that a row's card names the row's room and account
-//! and that a row yields only to a card of a higher profile revision
-//! ([`RoomScopedMemberProfilePut`]): a member's shown name never goes back.
+//! and that a row yields only to a card of a higher profile revision, or
+//! (plan slice FF1) of the same revision with another friend code, issued
+//! later ([`RoomScopedMemberProfilePut`]): a member's shown name never goes
+//! back, and a new or rotated friend code reaches the Space without a
+//! rename.
 //!
 //! A put is committed without waiting for the disk (redb's
 //! `Durability::None`), riding the next immediately durable commit to this
@@ -42,16 +45,15 @@ pub const MAX_ROOM_SCOPED_MEMBER_PROFILES: usize = 65_536;
 pub enum RoomScopedMemberProfilePut {
     /// The card is its member's newest: it was stored.
     Stored,
-    /// The row held a card of the same or a higher profile revision: nothing
-    /// changed.
+    /// The row held a card this one does not supersede: nothing changed.
     Unchanged,
 }
 
 impl Store {
     /// Puts `card` as its (room, account) row, committed without waiting for
-    /// the disk (see the module doc), unless the row holds a card of the same
-    /// or a higher profile revision. Refuses a malformed card, and a new row
-    /// once the table holds [`MAX_ROOM_SCOPED_MEMBER_PROFILES`].
+    /// the disk (see the module doc), unless the row holds a card it does not
+    /// supersede. Refuses a malformed card, and a new row once the table
+    /// holds [`MAX_ROOM_SCOPED_MEMBER_PROFILES`].
     pub fn put_room_scoped_member_profile(
         &self,
         card: &RoomMemberProfileCard,
@@ -73,7 +75,7 @@ impl Store {
                 .map(|row| decode_row(key.as_slice(), row.value()))
                 .transpose()?;
             match held {
-                Some(held) if held.unsigned.profile_revision >= unsigned.profile_revision => {
+                Some(held) if !supersedes(unsigned, &held.unsigned) => {
                     RoomScopedMemberProfilePut::Unchanged
                 }
                 held => {
@@ -180,6 +182,18 @@ fn ensure_capacity(count: u64) -> Result<(), RoomScopedMemberProfileError> {
     Ok(())
 }
 
+/// Whether `card` replaces `held` (see the module doc): a higher profile
+/// revision, or the same revision with another friend code, issued later.
+fn supersedes(
+    card: &hub_core::room_member_profile_card::RoomMemberProfileCardUnsigned,
+    held: &hub_core::room_member_profile_card::RoomMemberProfileCardUnsigned,
+) -> bool {
+    card.profile_revision > held.profile_revision
+        || (card.profile_revision == held.profile_revision
+            && card.friend_code != held.friend_code
+            && card.issued_at_ms > held.issued_at_ms)
+}
+
 fn encode_key(room_id: RoomId, account_id: AccountId) -> [u8; KEY_BYTES] {
     let mut key = [0_u8; KEY_BYTES];
     key[..RoomId::BYTE_LEN].copy_from_slice(room_id.as_bytes());
@@ -251,7 +265,7 @@ mod tests {
     use hub_core::{
         domain::ProfileDisplayName,
         ids::{DeviceId, ManifestId},
-        room_member_profile_card::RoomMemberProfileCardUnsigned,
+        room_member_profile_card::{MemberFriendCode, RoomMemberProfileCardUnsigned},
         wire::{Ed25519PublicKey, Ed25519Signature, WireVersion},
     };
 
@@ -272,6 +286,7 @@ mod tests {
                 profile_revision: revision,
                 display_name: ProfileDisplayName::new(name.to_owned()).unwrap(),
                 issued_at_ms: 1_790_000_000_000,
+                friend_code: None,
             },
             device_signature: Ed25519Signature::from_bytes([9; 64]),
         }
@@ -380,5 +395,46 @@ mod tests {
             decode_row(&key, &value),
             Err(RoomScopedMemberProfileError::Corrupt)
         ));
+    }
+
+    /// Plan slice FF1: a card of the same revision replaces the row only
+    /// with another friend code, issued later; the same code again changes
+    /// nothing, so re-greetings never ripple through a Space.
+    #[test]
+    fn a_new_friend_code_of_the_same_revision_supersedes_only_when_later() {
+        let temp = tempfile::tempdir().unwrap();
+        let store = Store::open(Some(temp.path())).unwrap();
+        let with_code = |code: &[u8; 10], issued_at_ms: u64| {
+            let mut card = card(1, 3, 2, "Ada");
+            card.unsigned.friend_code = MemberFriendCode::new(*code);
+            card.unsigned.issued_at_ms = issued_at_ms;
+            card
+        };
+        store
+            .put_room_scoped_member_profile(&card(1, 3, 2, "Ada"))
+            .unwrap();
+        let first = with_code(b"7K2P9QXMAB", 1_790_000_001_000);
+        assert_eq!(
+            store.put_room_scoped_member_profile(&first).unwrap(),
+            RoomScopedMemberProfilePut::Stored
+        );
+        for unchanged in [
+            with_code(b"7K2P9QXMAB", 1_790_000_002_000),
+            with_code(b"4XH2K9MQ7R", 1_790_000_000_500),
+        ] {
+            assert_eq!(
+                store.put_room_scoped_member_profile(&unchanged).unwrap(),
+                RoomScopedMemberProfilePut::Unchanged
+            );
+        }
+        let rotated = with_code(b"4XH2K9MQ7R", 1_790_000_003_000);
+        assert_eq!(
+            store.put_room_scoped_member_profile(&rotated).unwrap(),
+            RoomScopedMemberProfilePut::Stored
+        );
+        let held = store
+            .room_scoped_member_profiles(RoomId::from_bytes([1; 32]))
+            .unwrap();
+        assert_eq!(held, vec![rotated]);
     }
 }

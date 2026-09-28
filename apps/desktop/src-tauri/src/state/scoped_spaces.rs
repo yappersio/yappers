@@ -160,8 +160,8 @@ pub struct ScopedSpaceMembersResponse {
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ScopedInviteLinkResponse {
-    link_text: String,
-    invite_operation_id: String,
+    pub(super) link_text: String,
+    pub(super) invite_operation_id: String,
 }
 
 #[derive(Debug, Serialize)]
@@ -173,7 +173,7 @@ pub struct ScopedCancelInviteResponse {
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ScopedRedeemInviteLinkResponse {
-    space_id: String,
+    pub(super) space_id: String,
 }
 
 /// The accounts whose reaction with one emoji to one message counts, in the
@@ -1203,6 +1203,18 @@ impl DesktopState {
         );
         device.lock();
         let cancellation_operation_id = result.map_err(map_scoped_room_error)?;
+        // Plan slice FF1: a short code of the cancelled invite is no longer
+        // republished, so it lapses at the relay.
+        if let Err(error) = self
+            .app
+            .short_codes()
+            .forget_invite(room_id, invite_operation_id)
+        {
+            tracing::warn!(
+                ?error,
+                "the cancelled invite's short code was not forgotten"
+            );
+        }
         Ok(ScopedCancelInviteResponse {
             cancellation_operation_id: encode_id(cancellation_operation_id.as_bytes()),
         })

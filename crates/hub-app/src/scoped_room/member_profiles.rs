@@ -33,7 +33,8 @@
 //! Space, is not this account's own, names a current member, verifies
 //! against the exact manifest of that member's accepted authority
 //! (`hub_crypto::verify_room_member_profile_card`) and carries a higher
-//! profile revision than the stored one
+//! profile revision than the stored one, or the same revision with another
+//! friend code, issued later
 //! (`hub_store::Store::put_room_scoped_member_profile`). A card taken goes
 //! at once to the newest session of every other peer that reads the Space
 //! topic, so a rename crosses the Space session by session; the Space's
@@ -42,8 +43,18 @@
 //! A new profile of this device reaches every Space it holds a session in
 //! through [`ScopedRoomUseCases::announce_member_profile`], which
 //! `crate::profile_publication`'s runtime calls when the profile revision
-//! moves. Every frame travels on the droppable live class: a card lost to a
-//! busy session comes again with the next session's greeting.
+//! moves, and the account network when the personal friend code is created
+//! or rotated. Every frame travels on the droppable live class: a card lost
+//! to a busy session comes again with the next session's greeting.
+//!
+//! ## The friend code
+//!
+//! Plan slice FF1: this device's card carries its personal short friend
+//! code when it keeps one (`crate::short_codes`), so any member can send it
+//! a friend request in one click, as on Discord
+//! ([`ScopedRoomUseCases::member_friend_code`]). Anyone in a shared Space
+//! can therefore ask to be its friend; the code opens only the friend
+//! invite it already hands out, and rotating it stops the old one.
 //!
 //! ## Removal
 //!
@@ -64,20 +75,22 @@ use std::{
 use hub_core::{
     ids::{AccountId, RoomId, RoomScopeId},
     limits::{MEMBER_PROFILES_SNAPSHOT_MAX_CARDS, ROOM_SCOPED_SESSION_MEMBER_PROFILE_CARDS},
-    room_member_profile_card::{RoomMemberProfileCard, RoomMemberProfileCardUnsigned},
+    room_member_profile_card::{
+        MemberFriendCode, RoomMemberProfileCard, RoomMemberProfileCardUnsigned,
+    },
     room_scope::derive_room_scope_id,
     room_scoped_session::{RoomScopedFrame, RoomScopedFrameKind, RoomScopedMemberProfileCards},
     view::ProfileView,
     wire::WireVersion,
 };
-use hub_crypto::{DeviceKeyBundle, verify_room_member_profile_card};
+use hub_crypto::{DeviceKeyBundle, ShortCode, verify_room_member_profile_card};
 use hub_room::GovernanceState;
 use hub_store::RoomScopedMemberProfilePut;
 
 use crate::{HubApp, StateInvalidationScope};
 
 use super::{
-    ScopedRoomUseCases, authoring, gossip, governance,
+    ScopedRoomError, ScopedRoomUseCases, authoring, gossip, governance,
     sync::{ScopedSyncError, WriterQueue},
     voice_presence::presence_now_ms,
 };
@@ -360,6 +373,25 @@ impl SessionMemberProfiles {
 }
 
 impl ScopedRoomUseCases {
+    /// Plan slice FF1: the personal friend code the current member
+    /// `account_id` of `room_id` shares in its stored card, if it shares one
+    /// (see the module doc's "The friend code").
+    pub fn member_friend_code(
+        &self,
+        room_id: RoomId,
+        account_id: AccountId,
+    ) -> Result<Option<ShortCode>, ScopedRoomError> {
+        let state = governance::state(&self.app, room_id)?;
+        if !state.is_member(account_id) {
+            return Ok(None);
+        }
+        Ok(stored_cards(&self.app, room_id)
+            .into_iter()
+            .find(|card| card.unsigned.account_id == account_id)
+            .and_then(|card| card.unsigned.friend_code)
+            .and_then(|code| ShortCode::parse(code.as_str()).ok()))
+    }
+
     /// Plan slice S47b: sends this device's current card, signed by
     /// `device`, to the newest session of every peer that reads the Space
     /// topic of every Space this device holds a session in -- what a new
@@ -483,6 +515,7 @@ fn local_card(
         profile_revision: profile.revision,
         display_name: profile.display_name,
         issued_at_ms: now_ms,
+        friend_code: local_friend_code(app),
     });
     match signed {
         Ok(card) => Some(card),
@@ -494,6 +527,13 @@ fn local_card(
             None
         }
     }
+}
+
+/// Plan slice FF1: the personal friend code this device keeps, as a card
+/// carries it.
+fn local_friend_code(app: &HubApp) -> Option<MemberFriendCode> {
+    let code = app.short_codes().current_friend_code().ok().flatten()?;
+    MemberFriendCode::new(code.as_str().as_bytes().try_into().ok()?)
 }
 
 /// The local account's current profile, kept by this app's member profile

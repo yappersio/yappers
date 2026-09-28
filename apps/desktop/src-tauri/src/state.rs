@@ -96,6 +96,7 @@ mod scoped_space_settings;
 mod scoped_spaces;
 mod scoped_voice;
 mod settings_file;
+mod short_codes;
 pub use scoped_attachments::{
     ScopedAttachmentSelectionRef, ScopedExportAttachmentResponse, ScopedFetchAttachmentResponse,
     ScopedSendAttachmentsResponse,
@@ -126,6 +127,10 @@ use scoped_voice::DesktopVoice;
 pub use scoped_voice::{
     ScopedVoiceDevicesResponse, ScopedVoiceParticipantsResponse, ScopedVoiceSpeakersResponse,
     ScopedVoiceStateResponse, ScopedVoiceTransmitResponse,
+};
+pub use short_codes::{
+    FriendShortCodeResponse, ResolvedShortCodeResponse, RevokeSpaceShortCodeResponse,
+    SpaceShortCodeDto, SpaceShortCodesResponse,
 };
 
 pub struct DesktopState {
@@ -563,6 +568,23 @@ pub enum DesktopStateError {
     /// Plan slice S40c: a block of a non-contact when the account holds as
     /// many contacts as it may.
     ContactCapacity,
+    /// Plan slice FF1: a short code that is not 8 or 10 code characters.
+    CodeMalformed,
+    /// Plan slice FF1: no record, or none that opens, stands under the code.
+    CodeNotFound,
+    /// Plan slice FF1: the code's ticket has expired.
+    CodeExpired,
+    /// Plan slice FF1: the short-code registry is unreachable.
+    CodeUnreachable,
+    /// Plan slice FF1: a friend code where a Space code was asked, or the
+    /// reverse.
+    CodeWrongKind,
+    /// Plan slice FF1: this device shares as many Space codes as it may.
+    SpaceCodesFull,
+    /// Plan slice FF1: the Space member shares no usable friend code.
+    MemberFriendCodeUnavailable,
+    /// Plan slice FF1: any other short-code failure.
+    ShortCodeFailed,
     ProfileTextTooLong,
     ProfileUpdate,
     ProfileRefreshPending,

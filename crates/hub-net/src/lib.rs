@@ -19,6 +19,7 @@ mod room_gossip;
 pub mod router;
 mod scoped_attachment_permit;
 pub mod scoped_link;
+pub mod short_code_registry;
 mod space_blob_request;
 pub mod streams;
 pub mod voice_link;

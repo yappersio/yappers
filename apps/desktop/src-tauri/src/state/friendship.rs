@@ -23,6 +23,17 @@ use super::{
 pub(super) const MAX_FRIEND_INVITE_INPUT_BYTES: usize = 4 * 1024;
 pub(super) const MAX_DISPLAY_NAME_INPUT_BYTES: usize = hub_core::limits::DISPLAY_NAME_BYTES;
 
+/// `display_name` as a friend request carries it, refused when too long
+/// or invalid.
+pub(super) fn parse_friend_display_name(
+    display_name: String,
+) -> Result<FriendDisplayName, DesktopStateError> {
+    if display_name.len() > MAX_DISPLAY_NAME_INPUT_BYTES {
+        return Err(DesktopStateError::DisplayNameTooLong);
+    }
+    FriendDisplayName::new(display_name).map_err(|_| DesktopStateError::InvalidDisplayName)
+}
+
 pub(super) fn normalize_friend_invite_input(input: &str) -> Zeroizing<String> {
     Zeroizing::new(
         input
@@ -231,11 +242,7 @@ impl DesktopState {
         if friend_invite.len() > MAX_FRIEND_INVITE_INPUT_BYTES {
             return Err(DesktopStateError::FriendInviteTooLong);
         }
-        if display_name.len() > MAX_DISPLAY_NAME_INPUT_BYTES {
-            return Err(DesktopStateError::DisplayNameTooLong);
-        }
-        let display_name = FriendDisplayName::new(display_name)
-            .map_err(|_| DesktopStateError::InvalidDisplayName)?;
+        let display_name = parse_friend_display_name(display_name)?;
         let normalized_invite = normalize_friend_invite_input(&friend_invite);
         if normalized_invite.len() > hub_core::friend_invite::FRIEND_INVITE_VISIBLE_CHARS {
             return Err(DesktopStateError::FriendInviteTooLong);
@@ -252,6 +259,18 @@ impl DesktopState {
                 DesktopStateError::InvalidFriendInvite
             }
         })?;
+        self.request_friend_with_invite(friend_invite, display_name)
+            .await
+    }
+
+    /// Sends a friend request to the account `friend_invite` names, as
+    /// `request_friend` does once it parsed its text; plan slice FF1's short
+    /// codes and Space members come here with the invite they resolved to.
+    pub(super) async fn request_friend_with_invite(
+        &self,
+        friend_invite: FriendInvite,
+        display_name: FriendDisplayName,
+    ) -> Result<FriendControlResponse, DesktopStateError> {
         if self.shutting_down.load(Ordering::Acquire) {
             return Err(DesktopStateError::FriendNetworkUnavailable);
         }

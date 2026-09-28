@@ -792,11 +792,12 @@ const _: () = assert!(
 /// manifest ids + five-byte manifest generation + 32-byte signer device id +
 /// five-byte signer generation + 32-byte signer key + ten-byte profile
 /// revision + display name (two-byte length prefix and 128 bytes) + ten-byte
-/// issue time = 321.
+/// issue time + (plan slice FF1) an optional ten-character friend code (one
+/// tag byte and ten bytes) = 332.
 pub const ROOM_MEMBER_PROFILE_CARD_UNSIGNED_BYTES: usize =
-    1 + 3 * 32 + 5 + 32 + 5 + 32 + 10 + 2 + DISPLAY_NAME_BYTES + 10;
+    1 + 3 * 32 + 5 + 32 + 5 + 32 + 10 + 2 + DISPLAY_NAME_BYTES + 10 + 1 + 10;
 /// Exact maximum canonical `RoomMemberProfileCard`: V1 byte + unsigned +
-/// 64-byte device signature = 386.
+/// 64-byte device signature = 397.
 pub const ROOM_MEMBER_PROFILE_CARD_BYTES: usize = 1 + ROOM_MEMBER_PROFILE_CARD_UNSIGNED_BYTES + 64;
 /// `MemberProfiles` carries at most this many cards per frame.
 pub const ROOM_SCOPED_SESSION_MEMBER_PROFILE_CARDS: usize = 8;
@@ -809,7 +810,7 @@ const _: () = assert!(
 pub const MEMBER_PROFILES_SNAPSHOT_MAX_CARDS: usize = 1_024;
 /// Exact maximum canonical `MemberProfiles` frame: V1 byte + tag byte +
 /// 32-byte topic + one-byte length prefix + eight maximal cards =
-/// 1 + 1 + 32 + 1 + 8 * 386 = 3,123.
+/// 1 + 1 + 32 + 1 + 8 * 397 = 3,211.
 pub const ROOM_SCOPED_SESSION_MEMBER_PROFILES_FRAME_BYTES: usize =
     1 + 1 + 32 + 1 + ROOM_SCOPED_SESSION_MEMBER_PROFILE_CARDS * ROOM_MEMBER_PROFILE_CARD_BYTES;
 /// Exact canonical `MemberProfilesRequest` frame: V1 byte + tag byte +
