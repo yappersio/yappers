@@ -74,9 +74,12 @@ impl MailboxPollRuntimeConfig {
 }
 
 impl Default for MailboxPollRuntimeConfig {
+    /// Polls every 10 seconds (owner, 2026-09-28): the backstop for whatever
+    /// waited in a mailbox while this device was unreachable, which 30
+    /// seconds made feel stuck.
     fn default() -> Self {
         Self {
-            interval: Duration::from_secs(30),
+            interval: Duration::from_secs(10),
             max_items: MAX_MAILBOX_FETCH_ITEMS as u16,
         }
     }

@@ -4,5 +4,7 @@
 <dict>
 	<key>NSMicrophoneUsageDescription</key>
 	<string>Hub uses the microphone for voice channels.</string>
+	<key>NSLocalNetworkUsageDescription</key>
+	<string>Hub connects directly to your devices and friends on the same network, so messages and voice skip the relay.</string>
 </dict>
 </plist>
