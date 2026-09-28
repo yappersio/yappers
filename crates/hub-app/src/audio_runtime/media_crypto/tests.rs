@@ -199,6 +199,29 @@ fn path_change_keeps_the_nonce_counter_and_replay_window() {
     ));
 }
 
+/// A rotation whose grant could not be queued is aborted by the link: past
+/// the acknowledgement deadline frames still seal under the current epoch,
+/// which the peer can open, and a fresh rotation can start.
+#[test]
+fn an_aborted_rotation_never_activates_and_a_new_one_can_start() {
+    let (mut cipher_a, _cipher_b) = established_pair();
+
+    cipher_a
+        .begin_rotation(&mut PatternEntropy(5), NOW_MS)
+        .unwrap();
+    cipher_a.abort_rotation();
+
+    let past_deadline = NOW_MS + ROTATION_ACK_DEADLINE_MS + 1;
+    let frame = cipher_a.seal_frame(b"after abort", past_deadline).unwrap();
+    assert_eq!(frame.key_epoch, 1, "the aborted epoch went live");
+    assert!(
+        cipher_a
+            .begin_rotation(&mut PatternEntropy(6), past_deadline)
+            .is_ok(),
+        "the aborted rotation still blocks a new one"
+    );
+}
+
 #[test]
 fn epoch_rotation_installs_new_keys_without_dropping_in_flight_frames() {
     let (mut cipher_a, mut cipher_b) = established_pair();

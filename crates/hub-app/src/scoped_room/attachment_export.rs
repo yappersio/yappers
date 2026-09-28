@@ -32,7 +32,7 @@
 //! unstripped container plaintext just to satisfy that check would mean
 //! either exposing the identity prefix at the destination or a second,
 //! separate copy-and-strip pass over the file. Using
-//! [`tempfile::NamedTempFile`] plus [`std::fs::hard_link`] directly gets the
+//! [`tempfile::NamedTempFile`] plus its no-replace `persist_noclobber` gets the
 //! same hidden-staging/no-replace-publish shape without that mismatch:
 //! [`hub_crypto::open_channel_attachment_with_epoch`] already provides its
 //! own complete authentication (AEAD plus the identity-prefix check) before
@@ -173,13 +173,13 @@ impl ScopedRoomUseCases {
 /// executor" doc for why): decrypts `bridge` into a fresh
 /// [`tempfile::NamedTempFile`] staged in `destination_parent`, then --
 /// solely once that call has returned `Ok`, meaning the ciphertext
-/// authenticated and its identity prefix matched -- links the staged file
-/// into place at `destination` with [`std::fs::hard_link`], which fails
-/// rather than silently overwriting if `destination` already exists. The
-/// hidden staging name is discarded either way once this returns: on
-/// success `destination` already holds its own independent link to the
-/// same data, and on failure nothing was ever exposed under the
-/// destination's own name.
+/// authenticated and its identity prefix matched -- moves the staged file
+/// into place at `destination` with
+/// [`tempfile::NamedTempFile::persist_noclobber`], a same-directory rename
+/// that fails rather than silently overwriting if `destination` already
+/// exists and needs no hard-link support (exFAT and FAT32 have none). On
+/// failure the staging file is dropped and nothing was ever exposed under
+/// the destination's own name.
 fn decrypt_and_publish_attachment(
     epoch_key: &ChannelEpochKey,
     commitment: &ChannelObjectCommitment,
@@ -195,6 +195,12 @@ fn decrypt_and_publish_attachment(
         staging.as_file_mut(),
     )?;
     staging.as_file().sync_all()?;
-    std::fs::hard_link(staging.path(), destination)?;
+    // A no-replace rename in the same directory (MoveFileExW without
+    // REPLACE_EXISTING on Windows, renamex_np/renameat2 NOREPLACE elsewhere),
+    // not a hard link: exFAT and FAT32 -- USB sticks and external disks the
+    // folder picker reaches -- have no hard links, so every save there failed.
+    staging
+        .persist_noclobber(destination)
+        .map_err(|error| error.error)?;
     Ok(verified.file_bytes())
 }

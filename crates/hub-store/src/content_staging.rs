@@ -159,11 +159,24 @@ impl ContentStagingFile {
         }
         verify_staged(&mut self.file, &self.path, verified, cancelled)?;
         require_not_cancelled(cancelled)?;
-        publish_no_replace(&self.path, destination)
-            .map_err(|source| io_error("publish staging file", destination, source))?;
+        let file = self.file;
+        match fs::hard_link(&self.path, destination) {
+            Ok(()) => drop(file),
+            Err(source) if source.kind() == std::io::ErrorKind::AlreadyExists => {
+                return Err(io_error("publish staging file", destination, source));
+            }
+            // exFAT and FAT32 -- USB sticks and external disks a folder picker
+            // reaches -- have no hard links. Close the exclusive handle (which
+            // blocks a rename on Windows), then move the staged file into place
+            // without replacing anything.
+            Err(_) => {
+                drop(file);
+                rename_no_replace(&self.path, destination)
+                    .map_err(|source| io_error("publish staging file", destination, source))?;
+            }
+        }
         sync_parent(&self.parent)
             .map_err(|source| io_error("sync destination parent", &self.parent, source))?;
-        drop(self.file);
         remove_if_present(&self.path)?;
         sync_parent(&self.parent)
             .map_err(|source| io_error("sync destination parent", &self.parent, source))?;
@@ -326,8 +339,17 @@ fn protected_read_options() -> OpenOptions {
     options
 }
 
-fn publish_no_replace(from: &Path, to: &Path) -> std::io::Result<()> {
-    fs::hard_link(from, to)
+/// Moves `from` to `to` in one directory, failing if `to` exists: tempfile's
+/// no-clobber persist (MoveFileExW without REPLACE_EXISTING on Windows,
+/// renamex_np or renameat2 NOREPLACE elsewhere). On failure the staged file
+/// stays for the caller's own cleanup.
+fn rename_no_replace(from: &Path, to: &Path) -> std::io::Result<()> {
+    tempfile::TempPath::from_path(from)
+        .persist_noclobber(to)
+        .map_err(|error| {
+            let _ = error.path.keep();
+            error.error
+        })
 }
 
 fn ensure_regular_file(file: &File, path: &Path) -> Result<fs::Metadata, ContentStagingError> {
@@ -387,4 +409,29 @@ pub enum ContentStagingError {
         #[source]
         source: std::io::Error,
     },
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The exFAT/FAT32 publish path: the staged file moves to a new name,
+    /// and a destination that exists is never replaced.
+    #[test]
+    fn rename_no_replace_moves_but_never_overwrites() {
+        let directory = tempfile::tempdir().unwrap();
+        let staged = directory.path().join(".staged");
+        let destination = directory.path().join("file.txt");
+        fs::write(&staged, b"new").unwrap();
+
+        rename_no_replace(&staged, &destination).unwrap();
+        assert!(!staged.exists());
+        assert_eq!(fs::read(&destination).unwrap(), b"new");
+
+        fs::write(&staged, b"other").unwrap();
+        let refused = rename_no_replace(&staged, &destination).unwrap_err();
+        assert_eq!(refused.kind(), std::io::ErrorKind::AlreadyExists);
+        assert_eq!(fs::read(&destination).unwrap(), b"new");
+        assert!(staged.exists(), "a refused move keeps the staged file");
+    }
 }

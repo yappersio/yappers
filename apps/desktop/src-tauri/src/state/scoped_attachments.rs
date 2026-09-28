@@ -165,10 +165,18 @@ pub struct ScopedExportAttachmentResponse {
 /// storage-layer fact, not a malformed request, so it is `StorageUnavailable`;
 /// `EntropyUnavailable` cannot be the caller's fault at all, so it is
 /// `Internal`.
+///
+/// Except `Invalid` and `Expired`: they carry the picker's own codes
+/// (`space_attachment_selection_invalid`/`_expired`), which the composer
+/// reads to drop the dead token and ask for the files again. Bucketed as
+/// `scoped_invalid_input`, a selection that outlived its 10 minutes was sent
+/// again on every retry and failed every time.
 fn map_scoped_attachment_selection_error(error: AttachmentSelectionError) -> DesktopStateError {
     use AttachmentSelectionError as E;
     let kind = match error {
-        E::Invalid | E::Expired | E::InUse | E::Capacity => ScopedErrorKind::InvalidInput,
+        E::Invalid => return DesktopStateError::SpaceAttachmentSelectionInvalid,
+        E::Expired => return DesktopStateError::SpaceAttachmentSelectionExpired,
+        E::InUse | E::Capacity => ScopedErrorKind::InvalidInput,
         E::SourceUnavailable => ScopedErrorKind::StorageUnavailable,
         E::EntropyUnavailable => ScopedErrorKind::Internal,
     };
@@ -774,6 +782,25 @@ mod tests {
     const SHORT_WAIT: Duration = Duration::from_secs(5);
     const COMMAND_WAIT: Duration = Duration::from_secs(15);
 
+    /// An expired or unknown selection reaches the composer as the picker's
+    /// own codes, which make it drop the token and ask for the files again,
+    /// instead of the generic `scoped_invalid_input` a retry resent forever.
+    #[test]
+    fn a_dead_selection_reports_the_specific_selection_codes() {
+        assert!(matches!(
+            map_scoped_attachment_selection_error(AttachmentSelectionError::Expired),
+            DesktopStateError::SpaceAttachmentSelectionExpired
+        ));
+        assert!(matches!(
+            map_scoped_attachment_selection_error(AttachmentSelectionError::Invalid),
+            DesktopStateError::SpaceAttachmentSelectionInvalid
+        ));
+        assert!(matches!(
+            map_scoped_attachment_selection_error(AttachmentSelectionError::InUse),
+            DesktopStateError::Scoped(ScopedErrorKind::InvalidInput)
+        ));
+    }
+
     /// Mirrors `scoped_space_settings.rs`'s own `ready_state` test-harness
     /// convention: a fresh account, no network, content storage initialized
     /// (needed for `content_blobs` to resolve at all). The returned
@@ -988,8 +1015,11 @@ mod tests {
         );
     }
 
+    /// A token no selection holds is `space_attachment_selection_invalid`,
+    /// the picker's own code, so the composer drops it and asks for the
+    /// files again rather than resending it.
     #[tokio::test]
-    async fn bad_selection_token_is_invalid_input() {
+    async fn bad_selection_token_is_an_invalid_selection() {
         let (_directory, state) = ready_state().await;
         let created = state
             .scoped_create_space("Bad Selection Space".to_owned())
@@ -1016,7 +1046,7 @@ mod tests {
             state
                 .scoped_send_attachments(space_id, channel_id, None, bogus)
                 .await,
-            Err(DesktopStateError::Scoped(ScopedErrorKind::InvalidInput))
+            Err(DesktopStateError::SpaceAttachmentSelectionInvalid)
         ));
     }
 

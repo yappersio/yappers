@@ -319,6 +319,13 @@ impl AudioMediaCipher {
         Ok(grant)
     }
 
+    /// Drops a pending rotation whose grant never left this device (a full
+    /// control queue), so its deadline cannot switch frames to a key the peer
+    /// was never granted; the next rotation mints a fresh key and grant.
+    pub(super) fn abort_rotation(&mut self) {
+        self.pending_rotation = None;
+    }
+
     /// Switches to the pending rotation's sealer once its bounded deadline
     /// has elapsed without the peer's acknowledging grant. A no-op when no
     /// rotation is pending or the deadline has not yet passed. Returns

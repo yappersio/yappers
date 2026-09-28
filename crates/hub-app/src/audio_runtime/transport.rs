@@ -294,9 +294,15 @@ impl DirectLink {
     pub(super) fn rotate_key(&mut self, now_ms: u64) -> Result<(), LiveAudioTransportError> {
         match self.cipher.begin_rotation(&mut OsEntropy, now_ms) {
             Ok(grant) => {
-                let _ = self
+                if self
                     .control_tx
-                    .try_send(MediaControlMessage::MediaKeyGrant(grant));
+                    .try_send(MediaControlMessage::MediaKeyGrant(grant))
+                    .is_err()
+                {
+                    // The peer never gets this grant, so the rotation must not
+                    // go live on its deadline; the next tick starts afresh.
+                    self.cipher.abort_rotation();
+                }
                 Ok(())
             }
             Err(AudioMediaCipherError::RotationInProgress) => Ok(()),
