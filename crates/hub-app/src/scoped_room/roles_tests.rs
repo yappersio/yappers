@@ -194,6 +194,8 @@ fn room_with_members(
             .expect("grant channel access");
         step_ms += 40;
     }
+    // The channel's keys ride the owner's lane (ADR 0055 plan slice S46a).
+    let owner_lane = lane_of(owner, room_id, channel_id, owner.account_id());
     for member in members {
         import_space(owner, member, room_id);
         import_scope(
@@ -202,6 +204,7 @@ fn room_with_members(
             room_id,
             authoring::channel_scope(room_id, channel_id),
         );
+        import_scope(owner, member, room_id, owner_lane);
     }
     (room_id, channel_id)
 }
@@ -238,6 +241,7 @@ fn channel_for(
             )
             .expect("grant channel access");
     }
+    let owner_lane = lane_of(owner, room_id, channel_id, owner.account_id());
     for member in members {
         import_scope(
             owner,
@@ -245,6 +249,7 @@ fn channel_for(
             room_id,
             authoring::channel_scope(room_id, channel_id),
         );
+        import_scope(owner, member, room_id, owner_lane);
     }
     channel_id
 }
@@ -1557,6 +1562,17 @@ fn a_transfer_hands_the_space_on_and_only_the_new_owner_appoints_admins() {
         room_id,
         authoring::channel_scope(room_id, quiet),
     );
+    // The keys the transfer sealed ahead of itself ride the old owner's
+    // lane of quiet, kept by its own record (ADR 0055 plan slice S46a).
+    let old_owner = space_state(&owner, room_id)
+        .membership(owner_account)
+        .expect("the old owner stays a member");
+    import_scope(
+        &owner,
+        &bob,
+        room_id,
+        authoring::writer_scope(room_id, quiet, owner_account, old_owner),
+    );
     assert_owned_by(&bob, room_id, transfer, bob_account);
     let bob_summary = summary_of(&bob, room_id);
     assert!(bob_summary.is_owner);
@@ -1680,4 +1696,59 @@ fn a_lagging_moderators_kick_of_the_new_owner_has_no_effect() {
         assert_eq!(state.membership(bob_account), Some(bob_membership));
         assert_owned_by(account, room_id, transfer, bob_account);
     }
+}
+
+/// Wave-3 review M3, end to end: the owner hands the Space to bob, sealing
+/// him the private channel `quiet`, while bob, not having seen the transfer,
+/// leaves. Once the devices exchange their Space scopes, every one holds the
+/// leave with effect and the transfer without: the owner stays owner and
+/// bob is out. The keys sealed to bob count for nothing -- the owner's next
+/// send in `quiet` rotates away from him -- and the owner can hand the Space
+/// on again.
+#[test]
+fn a_transfer_racing_the_new_owners_leave_leaves_the_old_owner_in_charge() {
+    let owner = TestAccount::create("s38-race-owner");
+    let bob = TestAccount::create("s38-race-bob");
+    let carol = TestAccount::create("s38-race-carol");
+    let owner_account = owner.account_id();
+    let bob_account = bob.account_id();
+    let carol_account = carol.account_id();
+    let (room_id, _) = room_with_members(&owner, &[&bob, &carol], 1_000);
+    let quiet = channel_for(&owner, &[&carol], room_id, "quiet", 1_200);
+    let owner_rooms = owner.app.scoped_rooms();
+    let transfer = owner_rooms
+        .transfer_ownership(owner.device(), room_id, bob_account, 2_000)
+        .expect("the owner hands the Space to bob");
+    let leave = bob
+        .app
+        .scoped_rooms()
+        .leave_space(bob.device(), room_id, 2_100)
+        .expect("bob, not having seen the transfer, leaves");
+
+    import_space(&bob, &owner, room_id);
+    import_space(&owner, &bob, room_id);
+    import_space(&owner, &carol, room_id);
+    for account in [&owner, &bob, &carol] {
+        let state = space_state(account, room_id);
+        assert_eq!(
+            state.ineffective_reason(transfer),
+            Some(ScopedRejectReason::OwnershipTargetNotMember)
+        );
+        assert!(state.is_effective(leave));
+        assert_eq!(state.owner_account_id(), Some(owner_account));
+        assert!(!state.is_member(bob_account));
+    }
+    assert!(member_of(&owner, room_id, owner_account).is_owner);
+    assert!(summary_of(&owner, room_id).is_owner);
+
+    let before = current_epoch(&owner, room_id, quiet);
+    send(&owner, room_id, quiet, "after bob left", 2_500);
+    assert_ne!(current_epoch(&owner, room_id, quiet), before);
+
+    let again = owner_rooms
+        .transfer_ownership(owner.device(), room_id, carol_account, 3_000)
+        .expect("the owner hands the Space on again");
+    assert_owned_by(&owner, room_id, again, carol_account);
+    import_space(&owner, &carol, room_id);
+    assert_owned_by(&carol, room_id, again, carol_account);
 }

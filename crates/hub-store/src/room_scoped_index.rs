@@ -46,7 +46,8 @@ use redb::{ReadableDatabase, TableDefinition};
 use crate::{
     Store, StoreError,
     room_scoped_admission::{
-        RoomScopedAdmissionError, configure_deferred_write, configure_durable_write,
+        RoomScopedAdmissionError, commit_deferred_write, commit_durable_write,
+        configure_deferred_write, configure_durable_write,
     },
 };
 
@@ -715,6 +716,9 @@ pub enum RoomScopedIndexTable {
     ChainTouches,
     MessageIds,
     EpochContent,
+    /// ADR 0055 plan slice S46a: [`KEY_GRANTS`] and [`SEAL_RECIPIENTS`].
+    KeyGrants,
+    SealRecipients,
     Fingerprints,
     Fallout,
     IndexMeta,
@@ -752,6 +756,8 @@ impl RoomScopedIndexTable {
             Self::ChainTouches => CHAIN_TOUCHES,
             Self::MessageIds => MESSAGE_IDS,
             Self::EpochContent => EPOCH_CONTENT,
+            Self::KeyGrants => KEY_GRANTS,
+            Self::SealRecipients => SEAL_RECIPIENTS,
             Self::Fingerprints => FINGERPRINTS,
             Self::Fallout => FALLOUT,
             Self::IndexMeta => INDEX_META,
@@ -947,15 +953,23 @@ impl Store {
         }
         let mut write = self.database().begin_write().map_err(StoreError::from)?;
         configure_durable_write(&mut write)?;
-        apply_index_delta_alone(write, delta)
+        match apply_index_delta_in_write(&write, delta) {
+            Ok(()) => commit_durable_write(self, write),
+            Err(error) => {
+                write.abort().map_err(StoreError::from)?;
+                Err(error)
+            }
+        }
     }
 
     /// [`Self::commit_room_scoped_index`] without waiting for the disk, as
     /// a relayed admission commits (ADR 0055 plan slice P1): every later
-    /// read sees `delta` at once, but it reaches the disk only with the next
-    /// immediately durable commit to this store. For rows a crash may lose
-    /// because they are derived again -- the decrypt worker's, whose queue
-    /// rows a lost commit removed come back with it, in commit order.
+    /// read sees `delta` at once, and it reaches the disk with the next
+    /// immediately durable commit to this store or the relayed flusher's
+    /// (plan slice PB-B), which counts it as a relayed commit. For rows a
+    /// crash may lose because they are derived again -- the decrypt
+    /// worker's, whose queue rows a lost commit removed come back with it,
+    /// in commit order.
     pub fn commit_room_scoped_index_deferred(
         &self,
         delta: &RoomScopedIndexDelta,
@@ -965,24 +979,12 @@ impl Store {
         }
         let mut write = self.database().begin_write().map_err(StoreError::from)?;
         configure_deferred_write(&mut write)?;
-        apply_index_delta_alone(write, delta)
-    }
-}
-
-/// Applies `delta` in `write`, configured already, and commits it; aborts
-/// on a failure.
-fn apply_index_delta_alone(
-    write: redb::WriteTransaction,
-    delta: &RoomScopedIndexDelta,
-) -> Result<(), RoomScopedAdmissionError> {
-    match apply_index_delta_in_write(&write, delta) {
-        Ok(()) => {
-            write.commit().map_err(StoreError::from)?;
-            Ok(())
-        }
-        Err(error) => {
-            write.abort().map_err(StoreError::from)?;
-            Err(error)
+        match apply_index_delta_in_write(&write, delta) {
+            Ok(()) => commit_deferred_write(self, write),
+            Err(error) => {
+                write.abort().map_err(StoreError::from)?;
+                Err(error)
+            }
         }
     }
 }

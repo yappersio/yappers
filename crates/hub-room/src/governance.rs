@@ -74,8 +74,9 @@
 //! authority hands it on. The transfers of one record write the `OWNER`
 //! subject (`SPACE_FIELD(owner)`), and of those standing on their own --
 //! the author owns the record, and the new owner's named incarnation has
-//! effect and no denial in the transfer's own causal past took it -- one
-//! that had seen another has no effect, its author having handed the Space
+//! effect, no denial in the transfer's own causal past took it and no leave
+//! that had not seen the transfer ended it -- one that had seen another has
+//! no effect, its author having handed the Space
 //! over already, and the conflict order picks one of the rest, which are
 //! concurrent: every device picks the same owner. [`GovernanceEvaluator::owner`]
 //! and the snapshot's view report the owner the chain ends with.
@@ -89,8 +90,9 @@
 //! for the content judge the ownership counts as an Admin appointment the
 //! transfer removed. A denial of an owner it faces -- the owner of the
 //! latest link it had seen, or of a later link whose frontier does not hold
-//! it, so a lagging chain's kick of the new owner meets the owner too -- and
-//! a role assigned to the owner the assignment had seen through its read of
+//! it, so a lagging chain's kick of the new owner meets the owner too; a
+//! leave, only the owner it had seen, since a leave racing a transfer to its
+//! author voids the transfer -- and a role assigned to the owner the assignment had seen through its read of
 //! `OWNER`, have no effect; Admin appointments and removals and the Space's
 //! deletion need the author's ownership to stand at the record.
 //!
@@ -483,7 +485,32 @@ impl GovernanceEvaluator {
         }
         self.propagate(dirty, &mut report.changed);
         self.snapshot = OnceLock::new();
+        if self.graph.removed_slots() * 2 > self.graph.by_id.len() {
+            self.compact();
+        }
         report
+    }
+
+    /// Drops the slots of removed records, once they outnumber half the
+    /// stored ones, and numbers every index by record again: amortized over
+    /// the removals that left them, O(1) each.
+    fn compact(&mut self) {
+        let map = self.graph.compact();
+        let new = |node: &NodeId| map.get(*node).copied().flatten();
+        let reads = std::mem::take(&mut self.reads);
+        self.reads = reads
+            .into_iter()
+            .enumerate()
+            .filter(|(node, _)| new(node).is_some())
+            .map(|(_, reads)| reads)
+            .collect();
+        self.reads.resize(self.graph.nodes.len(), Vec::new());
+        for readers in self.readers.values_mut() {
+            *readers = readers.iter().filter_map(new).collect();
+        }
+        self.readers.retain(|_, readers| !readers.is_empty());
+        self.deferred = self.deferred.iter().filter_map(new).collect();
+        self.cuts.renumber(&map);
     }
 
     /// Moves the clock future dates are judged against to `now_ms`, judging
@@ -509,16 +536,18 @@ impl GovernanceEvaluator {
         changed
     }
 
-    /// The number of stored records.
+    /// The number of record slots held: every stored record, and every
+    /// removed one whose slot the next compaction drops
+    /// ([`GovernanceEvaluator::remove`]).
     #[must_use]
     pub fn len(&self) -> usize {
-        self.graph.by_id.len()
+        self.graph.nodes.len()
     }
 
-    /// Whether no record is stored.
+    /// Whether no record slot is held.
     #[must_use]
     pub fn is_empty(&self) -> bool {
-        self.graph.by_id.is_empty()
+        self.graph.nodes.is_empty()
     }
 
     /// A stored record's verdict.

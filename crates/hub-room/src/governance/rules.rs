@@ -19,12 +19,11 @@ use hub_core::{
         RoomScopedChainCutoffs, RoomScopedDenialKind, validate_admin_removal_context,
         validate_category_created_context, validate_channel_access_revocation_context,
         validate_channel_created_context, validate_channel_key_epoch_context,
-        validate_channel_key_epoch_sealed_context, validate_device_revoked_context,
-        validate_message_unpin_context, validate_ownership_transfer_context,
-        validate_revocation_cutoff_context, validate_role_reference_context,
-        validate_role_unassignment_context, validate_scoped_denial_context,
-        validate_space_created_context, validate_target_invite_acceptance_context,
-        validate_target_invite_cancellation_context,
+        validate_device_revoked_context, validate_message_unpin_context,
+        validate_ownership_transfer_context, validate_revocation_cutoff_context,
+        validate_role_reference_context, validate_role_unassignment_context,
+        validate_scoped_denial_context, validate_space_created_context,
+        validate_target_invite_acceptance_context, validate_target_invite_cancellation_context,
     },
 };
 
@@ -1558,7 +1557,6 @@ impl<'a> Ctx<'a> {
             Action::ChannelKeyEpoch(announcement) => {
                 self.epoch_announced(node, &announcement.epoch, announcement.previous_epoch_id)
             }
-            Action::ChannelKeyEpochSealed(sealed) => self.epoch_sealed(node, sealed.epoch_id),
             Action::CategoryCreated(creation) => {
                 self.category_created(node, derive_room_category_id(&creation.category).ok())
             }
@@ -2205,37 +2203,6 @@ impl<'a> Ctx<'a> {
         )
     }
 
-    /// Sealed epoch keys (today's `authorize_channel_key_epoch_sealed`).
-    fn epoch_sealed(&self, node: NodeId, epoch_id: ChannelKeyEpochId) -> Judged<GovernanceVerdict> {
-        use ScopedRejectReason as Reason;
-        let record = self.record(node);
-        let Some(channel) = record.channel() else {
-            return Ok(reject(Reason::InvalidPayload));
-        };
-        self.channel_exists(channel)?;
-        if validate_channel_key_epoch_sealed_context(&record.operation).is_err() {
-            return Ok(reject(Reason::InvalidChannelKeyEpochSealedContext));
-        }
-        self.epoch_standing(channel, epoch_id)?;
-        let Action::ChannelKeyEpochSealed(action) = &record.action else {
-            return Ok(reject(Reason::InvalidChannelKeyEpochSealedContext));
-        };
-        for grant in action.grants.as_slice() {
-            let aad = &grant.unsigned.aad;
-            let membership_id = aad.recipient_membership_operation_id;
-            let membership = self
-                .lookup(membership_id)
-                .ok_or_else(|| missing(membership_id))?;
-            if !self.founds_incarnation(membership, aad.target_account_id) {
-                return Ok(reject(Reason::ChannelKeyEpochSealedMembershipMismatch));
-            }
-            if !self.verdict(membership).is_admitted() {
-                return Err(dependency());
-            }
-        }
-        self.require_channel(node, RoomPermissions::NONE, Reason::ChannelAccessDenied)
-    }
-
     fn category_created(
         &self,
         node: NodeId,
@@ -2482,10 +2449,19 @@ impl<'a> Ctx<'a> {
         if !verdict.is_admitted() {
             return Ok(verdict);
         }
-        if self.owner_facing(node, subject) {
+        // A leave meets only the owner it had seen: one racing a transfer to
+        // its own author voids that transfer instead (see
+        // [`Ctx::transfer_alone`]), so the Space never passes to an owner that
+        // left.
+        let leave = kind == RoomScopedDenialKind::MEMBER_LEFT;
+        let owner = if leave {
+            self.owner_seen_by(node) == Some(subject)
+        } else {
+            self.owner_facing(node, subject)
+        };
+        if owner {
             return Ok(no_effect(Reason::OwnerCannotBeDenied));
         }
-        let leave = kind == RoomScopedDenialKind::MEMBER_LEFT;
         if !verdict.is_effective() || leave || standing.owner {
             return Ok(verdict);
         }
@@ -2924,8 +2900,15 @@ impl<'a> Ctx<'a> {
     /// authority names an ownership record making its author owner, which
     /// has effect, and it names an incarnation of the new owner, with effect,
     /// that no denial in the transfer's own causal past takes -- the new
-    /// owner is a member at the transfer. A denial the transfer had not seen
-    /// meets the new owner instead (see [`Ctx::owner_facing`]).
+    /// owner is a member at the transfer -- and that no leave with effect
+    /// which had not seen the transfer ends, whether the transfer had seen
+    /// the leave or not: the new owner left, so the Space stays its old
+    /// owner's. A leave without effect -- signed by a revoked device, say --
+    /// ends nothing. Any other denial the
+    /// transfer had not seen meets the new owner instead (see
+    /// [`Ctx::owner_facing`]). Neither reads a verdict the transfer decides:
+    /// a leave that had not seen the transfer is judged against the owner it
+    /// had seen.
     fn transfer_alone(&self, node: NodeId) -> Judged<NodeId> {
         use ScopedRejectReason as Reason;
         let record = self.record(node);
@@ -2954,7 +2937,21 @@ impl<'a> Ctx<'a> {
             .takers(account, incarnation)
             .into_iter()
             .any(|denial| self.frontier_contains(node, denial));
-        if removed {
+        let left = self
+            .subject(SubjectId::Member(account))
+            .iter()
+            .any(|leave| {
+                let record = self.record(*leave);
+                matches!(
+                    &record.action,
+                    Action::Denial(denial)
+                        if denial.kind == RoomScopedDenialKind::MEMBER_LEFT
+                            && denial.grant_operation_id == Some(membership)
+                ) && record.author() == account
+                    && !self.frontier_contains(*leave, node)
+                    && self.verdict(*leave).is_effective()
+            });
+        if removed || left {
             return Err(no_effect(Reason::OwnershipTargetNotMember));
         }
         Ok(ownership)

@@ -23,7 +23,11 @@
 //! card of every current member but the asker, and this device's own, at
 //! most [`MEMBER_PROFILES_SNAPSHOT_MAX_CARDS`], in frames of eight. A peer
 //! that does not read the Space topic -- no member, or a removed one -- is
-//! neither greeted nor answered, and its frames are dropped whole.
+//! neither greeted nor answered, and its frames are dropped whole. A
+//! greeting or an answer counts as sent only once the writer queued every
+//! frame of it; one it refused a frame of goes out again on the session's
+//! next anti-entropy round (`SessionMemberProfiles::retry`), so a peer
+//! behind at the wrong moment does not go without names for the session.
 //!
 //! A `MemberProfiles` card (frame 31) is taken only when it names this
 //! Space, is not this account's own, names a current member, verifies
@@ -149,9 +153,12 @@ pub(super) struct SessionMemberProfiles {
     readers: gossip::GossipReaders,
     local_account_id: AccountId,
     device: Arc<DeviceKeyBundle>,
-    /// Whether the session greeted its peer.
+    /// Whether the session greeted its peer, every frame of it queued.
     greeted: AtomicBool,
-    /// Whether the session answered its peer's request.
+    /// Whether the peer asked for cards.
+    asked: AtomicBool,
+    /// Whether the session answered its peer's request, every frame of it
+    /// queued.
     answered: AtomicBool,
 }
 
@@ -176,6 +183,7 @@ impl SessionMemberProfiles {
             local_account_id,
             device: Arc::clone(device),
             greeted: AtomicBool::new(false),
+            asked: AtomicBool::new(false),
             answered: AtomicBool::new(false),
         })
     }
@@ -194,14 +202,21 @@ impl SessionMemberProfiles {
         }
     }
 
+    /// SYNC-ROBUST: sends again, on the session's anti-entropy round, a
+    /// greeting or an answer the writer refused a frame of (see the module
+    /// doc's "Sessions").
+    pub(super) fn retry(&self, queue: &WriterQueue) -> Result<(), ScopedSyncError> {
+        self.greet(queue);
+        self.answer(queue)
+    }
+
     /// This device's card and, when due, a request (see the module doc's
     /// "Sessions"); nothing while the peer does not read the Space topic,
-    /// and nothing more once greeted.
+    /// and nothing more once every frame of a greeting was queued.
     fn greet(&self, queue: &WriterQueue) {
         if self.greeted.load(Ordering::Acquire) || !self.readers.reads(self.peer, &self.topic) {
             return;
         }
-        self.greeted.store(true, Ordering::Release);
         let mut frames = local_card(&self.app, self.room_id, &self.device)
             .map(|card| card_frames(self.topic, vec![card]))
             .unwrap_or_default();
@@ -216,10 +231,18 @@ impl SessionMemberProfiles {
                 topic: self.topic,
             }));
         }
+        let mut queued = true;
         for frame in frames {
-            if let Err(error) = queue.enqueue_live(frame) {
-                tracing::debug!(?error, "scoped member profiles: a frame did not encode");
+            match queue.enqueue_live(frame) {
+                Ok(taken) => queued &= taken,
+                Err(error) => {
+                    queued = false;
+                    tracing::debug!(?error, "scoped member profiles: a frame did not encode");
+                }
             }
+        }
+        if queued {
+            self.greeted.store(true, Ordering::Release);
         }
     }
 
@@ -300,10 +323,18 @@ impl SessionMemberProfiles {
         topic: RoomScopeId,
         queue: &WriterQueue,
     ) -> Result<(), ScopedSyncError> {
-        if topic != self.topic
-            || !self.readers.reads(self.peer, &topic)
-            || self.answered.swap(true, Ordering::AcqRel)
-        {
+        if topic != self.topic || !self.readers.reads(self.peer, &topic) {
+            return Ok(());
+        }
+        self.asked.store(true, Ordering::Release);
+        self.answer(queue)
+    }
+
+    /// The answer to the peer's request, while it asked and no answer had
+    /// every frame queued: the stored card of every current member but the
+    /// peer, and this device's own.
+    fn answer(&self, queue: &WriterQueue) -> Result<(), ScopedSyncError> {
+        if !self.asked.load(Ordering::Acquire) || self.answered.load(Ordering::Acquire) {
             return Ok(());
         }
         let Ok(state) = governance::state(&self.app, self.room_id) else {
@@ -317,8 +348,12 @@ impl SessionMemberProfiles {
             })
             .collect();
         cards.extend(local_card(&self.app, self.room_id, &self.device));
+        let mut queued = true;
         for frame in card_frames(self.topic, cards) {
-            queue.enqueue_live(frame)?;
+            queued &= queue.enqueue_live(frame)?;
+        }
+        if queued {
+            self.answered.store(true, Ordering::Release);
         }
         Ok(())
     }

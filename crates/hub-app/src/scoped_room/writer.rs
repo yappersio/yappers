@@ -746,20 +746,20 @@ impl WriterQueue {
     /// Queues a C1 repair frame -- a heads round, a `WantOps` or its answer,
     /// an authority relay page, a permit request, a pull request -- never
     /// dropped once queued; refused before it is queued only past the reply
-    /// classes' memory cap (module doc "Classes").
-    pub(super) fn enqueue_required(&self, frame: RoomScopedFrame) -> Result<(), ScopedSyncError> {
+    /// classes' memory cap (module doc "Classes"). Returns whether it was
+    /// queued: a refused frame never reaches the peer, so the caller counts
+    /// it neither sent nor served.
+    pub(super) fn enqueue_required(&self, frame: RoomScopedFrame) -> Result<bool, ScopedSyncError> {
         let queued = QueuedFrame::new(frame, FrameClass::Repair)?;
-        self.shared().admit(queued, false);
-        Ok(())
+        Ok(self.shared().admit(queued, false))
     }
 
     /// Queues a C1 bulk frame: one of a topic pull window this side serves,
     /// or its end. As [`Self::enqueue_required`], behind live pushes but for
-    /// its guaranteed share.
-    pub(super) fn enqueue_bulk(&self, frame: RoomScopedFrame) -> Result<(), ScopedSyncError> {
+    /// its guaranteed share, and returning whether it was queued.
+    pub(super) fn enqueue_bulk(&self, frame: RoomScopedFrame) -> Result<bool, ScopedSyncError> {
         let queued = QueuedFrame::new(frame, FrameClass::Bulk)?;
-        self.shared().admit(queued, false);
-        Ok(())
+        Ok(self.shared().admit(queued, false))
     }
 
     /// Queues a C2 gossip push, stamped with its deadline: a graft's answer
@@ -948,6 +948,9 @@ pub(super) struct WrittenFrames {
     pub(super) wants: u64,
     /// `OpsPush` frames: anti-entropy delivering operations.
     pub(super) ops_pushes: u64,
+    /// SYNC-ROBUST (PB-D): operations carried by `GossipPush` frames, the
+    /// eager copies live delivery sends.
+    pub(super) pushed_operations: u64,
 }
 
 #[cfg(test)]
@@ -977,6 +980,10 @@ fn count_written(kind: &RoomScopedFrameKind, written: bool) {
         RoomScopedFrameKind::TopicPull(_) => frames.pulls += 1,
         RoomScopedFrameKind::WantOps { .. } => frames.wants += 1,
         RoomScopedFrameKind::OpsPush { .. } => frames.ops_pushes += 1,
+        RoomScopedFrameKind::GossipPush { entries, .. } => {
+            let copies = u64::try_from(entries.as_slice().len()).unwrap_or(u64::MAX);
+            frames.pushed_operations += copies;
+        }
         _ => {}
     }
     WRITTEN_FRAMES.set(frames);

@@ -4,7 +4,11 @@ use redb::{ReadableDatabase, ReadableTable, ReadableTableMetadata, TableHandle};
 
 use crate::{StoreError, StoreResult, repository_usage, schema, source_log};
 
-pub const CURRENT_SCHEMA_VERSION: u64 = 73;
+/// Schema 75 (ADR 0055 plan slice S46h): the admission log (`room_scoped_admission_log`, schema
+/// 66) is dropped. Schema 74 (plan slice S46a) changed no table, but key seals moved into writer
+/// lanes (`KEYS_SEALED`), epoch announcements carry `key_commitment`, and control kind 17 is
+/// refused. Pre-release stores are reset, never migrated.
+pub const CURRENT_SCHEMA_VERSION: u64 = 75;
 
 pub(crate) fn initialize(database: &redb::Database) -> StoreResult<()> {
     let fresh = require_current_table_set(database)?;
@@ -110,7 +114,6 @@ fn open_current_tables(write: &redb::WriteTransaction) -> StoreResult<()> {
         write.open_table(definition)?;
     }
     write.open_table(schema::ROOM_SCOPED_ADMISSION_REVISION)?;
-    write.open_table(schema::ROOM_SCOPED_ADMISSION_LOG)?;
     write.open_table(schema::CONTENT_TRANSFERS)?;
     write.open_table(schema::CONTENT_PINS)?;
     write.open_table(schema::CONTENT_LEASES)?;

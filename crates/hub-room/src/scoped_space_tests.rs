@@ -64,7 +64,7 @@ use hub_core::{
         derive_room_scope_id,
     },
     room_scoped_control::{
-        ChannelKeyEpochAnnouncementAction, ChannelKeyEpochReasonKind, ChannelKeyEpochSealedAction,
+        ChannelKeyEpochAnnouncementAction, ChannelKeyEpochReasonKind,
         DecodedRoomScopedControlAction, RoomAdminAppointedAction, RoomAdminRemovedAction,
         RoomCategoryArchivedAction, RoomCategoryCreatedAction, RoomCategoryCreatedKind,
         RoomCategoryUpdatedAction, RoomChannelAccessGrantedAction, RoomChannelAccessGrantee,
@@ -88,7 +88,8 @@ use hub_core::{
         SignedRoomScopedOperation, derive_room_scoped_operation_id,
     },
     room_scoped_writer::{
-        RoomScopedSegmentIdBody, RoomScopedWriterActionKind, RoomScopedWriterOpenedAction,
+        RoomScopedSegmentIdBody, RoomScopedWriterActionKind, RoomScopedWriterKeysSealedAction,
+        RoomScopedWriterOpenedAction,
     },
     room_target_join::RoomTargetJoinRequestUnsigned,
     wire::{ContentKeyCiphertext, Ed25519Signature, HpkeEncapsulation, KeyWrapSuite, WireVersion},
@@ -1120,6 +1121,7 @@ impl HistoryBuilder<'_> {
             epoch,
             reason,
             previous_epoch_id: previous.map(|body| derive_channel_key_epoch_id(&body).unwrap()),
+            key_commitment: self.nonce(),
         };
         let control = RoomScopedControlAction::channel_key_epoch(&action).unwrap();
         let draft = self.channel_draft(channel_id, &control);
@@ -1139,7 +1141,9 @@ impl HistoryBuilder<'_> {
     /// Seals one of a channel's epoch keys -- its current one or, since ADR
     /// 0055 plan slice S32, an earlier one it keeps -- to a random nonempty
     /// subset of the devices of the accounts holding access there, each
-    /// under its current membership incarnation (plan slices S34b and S34c).
+    /// under its current membership incarnation (plan slices S34b and S34c),
+    /// as a `KEYS_SEALED` in the lane of one of those accounts' devices (plan
+    /// slice S46a).
     fn seal_epoch_keys(&mut self) {
         let mut sealable: Vec<(RoomChannelId, BTreeMap<AccountId, RoomOperationId>)> = Vec::new();
         for channel_id in self.channel_ids() {
@@ -1157,7 +1161,10 @@ impl HistoryBuilder<'_> {
             return;
         }
         let (channel_id, holders) = sealable.swap_remove(self.rng.below(sealable.len()));
-        let author = self.governor();
+        let sealers: Vec<(&AccountId, &RoomOperationId)> = holders.iter().collect();
+        let (&sealer, &sealer_membership) = sealers[self.rng.below(sealers.len())];
+        let devices = self.devices_of(sealer);
+        let author = devices[self.rng.below(devices.len())];
         let epochs = self.epochs_of(channel_id);
         let epoch = epochs[self.rng.below(epochs.len())];
         let epoch_id = derive_channel_key_epoch_id(&epoch).unwrap();
@@ -1178,13 +1185,20 @@ impl HistoryBuilder<'_> {
             }
         }
         grants.sort_by_key(|grant| grant.unsigned.aad.target_device_id);
-        let action = ChannelKeyEpochSealedAction {
+        let action = RoomScopedWriterKeysSealedAction {
             version: WireVersion::new(),
+            kind: RoomScopedWriterActionKind::KEYS_SEALED,
             epoch_id,
             grants: BoundedVec::new(grants).unwrap(),
         };
-        let control = RoomScopedControlAction::channel_key_epoch_sealed(&action).unwrap();
-        let draft = self.channel_draft(channel_id, &control);
+        let draft = Draft {
+            scope: writer_scope(self.room, channel_id, sealer, sealer_membership),
+            authority: writer_authority(self.room, channel_id, sealer_membership),
+            kind: RoomOperationKind::WRITER_LANE_CONTROL,
+            payload: encode_canonical_body(&action).unwrap(),
+            parents: Vec::new(),
+            name_heads: false,
+        };
         self.sign(author, draft);
     }
 

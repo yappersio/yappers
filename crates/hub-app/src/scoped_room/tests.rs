@@ -29,18 +29,20 @@ use hub_core::{
         derive_room_scoped_operation_id,
     },
     room_scoped_session::RoomScopedFrameKind,
+    room_scoped_writer::decode_room_scoped_writer_keys_sealed,
     wire::WireVersion,
 };
 use hub_crypto::{DeviceKeyBundle, OsEntropy, VaultPassword};
 use hub_room::ScopedRejectReason;
-use hub_store::LocalIdentity;
+use hub_store::{LocalIdentity, ROOM_SCOPED_RELAYED_FLUSH_MAX_COMMITS};
 use tokio::sync::broadcast::error::TryRecvError;
+use tokio_util::sync::CancellationToken;
 
 use crate::{HubApp, InitialVaultProtector, StateInvalidationScope, UnlockedLocalDevice};
 
 use super::{
-    ScopedChannelNeighbors, ScopedRoomError, admission, authoring, governance, reduced_state_cache,
-    registry, sync,
+    ScopedChannelNeighbors, ScopedRoomError, admission, authoring, governance, index, registry,
+    relayed_flush, sync,
 };
 
 /// One locally created account plus its data directory, closed over its own
@@ -222,8 +224,8 @@ fn setup_space_membership(owner: &TestAccount, member: &TestAccount, base_ms: u6
 /// scope, resolves the key of the channel epoch its publication binds from
 /// `app`'s own store (ADR 0055 owner decision 20 and plan slice S32: the
 /// content key is derived from that epoch's key, never sealed per message)
-/// via `recipient_device`'s own `CHANNEL_KEY_EPOCH_SEALED` operation (ADR
-/// 0055 plan slice S27b2), opened fresh or read from the process cache,
+/// via a grant sealed to `recipient_device` by a writer-lane `KEYS_SEALED`
+/// (ADR 0055 plan slice S46a), opened fresh or read from the process cache,
 /// decrypts the channel object, and decodes its framed [`ChannelMessagePayload`]
 /// (ADR 0055 plan slice S23, owner decision 21), returning its `text`.
 /// Panics if the stored payload does not decode: every call site here reads
@@ -277,10 +279,10 @@ fn open_stored_message(
 }
 
 /// Resolves `device`'s own key for `channel_id`'s epoch `epoch_id`, exactly
-/// the way ordinary production reads do (ADR 0055 plan slice S27b2:
-/// `ScopedRoomUseCases::resolve_channel_epoch_key`, via the process-local
-/// cache or `device`'s own `CHANNEL_KEY_EPOCH_SEALED` operation, never a
-/// detached store row any more).
+/// the way ordinary production reads do
+/// (`ScopedRoomUseCases::resolve_channel_epoch_key`, via the process-local
+/// cache or a grant sealed to `device` by a writer-lane `KEYS_SEALED`, ADR
+/// 0055 plan slice S46a).
 fn channel_epoch_key(
     app: &Arc<HubApp>,
     room_id: RoomId,
@@ -298,11 +300,10 @@ fn channel_epoch_key(
 /// plus every message so far, including `operation_id`) from `from_app` to
 /// `to_app`, along with the target message's channel object. Moving the
 /// whole lane (not just the target message) carries the `OPENED` operation
-/// the message's own `previous_operation_id` depends on. No key material
-/// travels with the lane here: a recipient's own channel epoch key grant is
-/// a channel-wide `CHANNEL_KEY_EPOCH_SEALED` operation (ADR 0055 plan slice
-/// S27b2), delivered by importing (or syncing) the channel's own scope --
-/// exactly what every call site here already does before moving a lane.
+/// the message's own `previous_operation_id` depends on, and every
+/// `KEYS_SEALED` its author sealed there (ADR 0055 plan slice S46a): a
+/// recipient's key grant from the channel's creator or an access grant
+/// travels in the granter's lane, not in the channel's own scope.
 fn move_message(
     from_app: &Arc<HubApp>,
     to_app: &Arc<HubApp>,
@@ -792,11 +793,9 @@ fn invitee_joins_and_both_exchange_text() {
         )
         .unwrap();
     assert!(report.rejected.is_empty());
-    // ADR 0055 plan slice S27b2: `grant_channel_access` seals member's own
-    // epoch key grant as a `CHANNEL_KEY_EPOCH_SEALED` operation in the
-    // channel's own scope, so the `import_operations` call just above
-    // already delivered it to member alongside `CHANNEL_ACCESS_GRANTED` --
-    // no separate delivery step is needed any more.
+    // ADR 0055 plan slice S46a: `grant_channel_access` seals member's own
+    // epoch key grant as a `KEYS_SEALED` in the owner's writer lane, which
+    // `move_message` below carries to member before member sends.
 
     owner
         .app
@@ -2108,21 +2107,24 @@ fn missing_previous_is_pending_then_admitted() {
     let writer = authoring::writer_scope(room_id, channel_id, owner_account, lane);
     let writer_ops = authoring::fetch_scope_operations(owner.app.store(), writer)
         .expect("read writer lane operations");
-    let opened_op = writer_ops
-        .iter()
-        .find(|op| op.unsigned.id_body.operation_kind == RoomOperationKind::WRITER_LANE_CONTROL)
-        .cloned()
-        .expect("writer lane OPENED operation exists");
-    let first_op = writer_ops
-        .iter()
-        .find(|op| op.unsigned.operation_id == first.operation_id)
-        .cloned()
-        .expect("first message operation exists");
     let second_op = writer_ops
         .iter()
         .find(|op| op.unsigned.operation_id == second.operation_id)
         .cloned()
         .expect("second message operation exists");
+    // Everything the lane holds before the second message: its `OPENED`,
+    // the channel's sealed key (ADR 0055 plan slice S46a) and the first
+    // message.
+    let earlier: Vec<SignedRoomScopedOperation> = writer_ops
+        .iter()
+        .filter(|op| op.unsigned.operation_id != second.operation_id)
+        .cloned()
+        .collect();
+    assert!(
+        earlier
+            .iter()
+            .any(|op| op.unsigned.operation_id == first.operation_id)
+    );
 
     let report = importer
         .app
@@ -2144,7 +2146,7 @@ fn missing_previous_is_pending_then_admitted() {
     let report = importer
         .app
         .scoped_rooms()
-        .admit_batch(room_id, vec![opened_op, first_op], Vec::new())
+        .admit_batch(room_id, earlier, Vec::new())
         .unwrap();
     assert!(report.rejected.is_empty(), "{report:?}");
     assert!(report.pending.is_empty(), "{report:?}");
@@ -2215,11 +2217,10 @@ fn duplicate_batch_is_idempotent() {
     let epoch_id =
         derive_channel_key_epoch_id(&epoch.epoch_id_body).expect("derive channel key epoch id");
 
-    // ADR 0055 plan slice S27b2: `channel_ops` already carries owner's own
-    // sealed `CHANNEL_KEY_EPOCH_SEALED` operation alongside the channel's
-    // `CHANNEL_KEY_EPOCH` announcement, `CHANNEL_CREATED` and
-    // `CHANNEL_ACCESS_GRANTED` -- an epoch key grant is no longer a
-    // separate batch item admitted alongside operations, it *is* one.
+    // ADR 0055 plan slice S46a: `writer_ops` already carries owner's own
+    // `KEYS_SEALED` beside its lane's `OPENED` and message -- an epoch key
+    // grant is no separate batch item admitted alongside operations, it
+    // *is* one.
     let mut ops = space_ops(&owner.app, room_id);
     ops.extend(channel_ops(&owner.app, room_id, channel_id));
     ops.extend(writer_ops);
@@ -2235,10 +2236,11 @@ fn duplicate_batch_is_idempotent() {
     assert!(revision_after_first > 0);
     let imported_state =
         governance::state(&importer.app, room_id).expect("read the importer's governance");
+    let device = Some(owner.device().device_id());
     assert!(
-        imported_state
-            .channel_epoch_key_grant(epoch_id, owner.device().device_id())
-            .is_some(),
+        !index::counted_key_grants(importer.app.store(), &imported_state, epoch_id, device)
+            .expect("read the importer's sealed keys")
+            .is_empty(),
         "the epoch key grant must be durably admitted alongside the operations"
     );
 
@@ -2266,9 +2268,9 @@ fn duplicate_batch_is_idempotent() {
 /// affected room/channel, de-duplicated -- never once per operation. Owner
 /// authors a Space with two channels and sends messages into both (each
 /// channel accumulates `CHANNEL_CREATED`, the owner's own and everyone's
-/// `CHANNEL_ACCESS_GRANTED`, `CHANNEL_KEY_EPOCH` and its
-/// `CHANNEL_KEY_EPOCH_SEALED`, `WRITER_LANE_CONTROL` OPENED and one or two
-/// `MESSAGE` operations -- fifteen operations touching a channel scope, plus
+/// `CHANNEL_ACCESS_GRANTED` and `CHANNEL_KEY_EPOCH`, and in the owner's lane
+/// its `WRITER_LANE_CONTROL` OPENED and `KEYS_SEALED` and one or two
+/// `MESSAGE` operations -- fifteen operations touching a channel, plus
 /// one `SPACE_CREATED` that touches none, sixteen in total), all admitted by
 /// a fresh `importer` account in exactly one `admit_batch` call. If this
 /// published once per operation, this receiver would see sixteen events; it
@@ -2347,8 +2349,8 @@ fn admission_batch_publishes_once_per_affected_channel_deduplicated() {
         authoring::fetch_scope_operations(owner.app.store(), writer_b)
             .expect("read channel b writer lane operations"),
     );
-    // Two channels each gained the owner's sealed epoch key operation (ADR
-    // 0055 plan slice S27b2) and a grant to everyone (plan slice S34d).
+    // Two channels each gained the owner's sealed epoch keys in its lane (ADR
+    // 0055 plan slice S46a) and a grant to everyone (plan slice S34d).
     assert_eq!(ops.len(), 16);
 
     let mut invalidations = importer.app.subscribe_state_invalidations();
@@ -2434,17 +2436,16 @@ fn admission_that_admits_nothing_publishes_no_invalidation() {
     assert!(matches!(invalidations.try_recv(), Err(TryRecvError::Empty)));
 }
 
-/// ADR 0055 plan slice S27b2 (owner decision 26): a sealed epoch key no
-/// longer travels as a detached carrier a store can simply decline to keep
-/// for an epoch it has not admitted yet -- it is an ordinary
-/// `CHANNEL_KEY_EPOCH_SEALED` operation, so delivering it ahead of its own
-/// dependencies (here, every operation before it in the channel scope,
-/// including the `CHANNEL_KEY_EPOCH` announcement it seals) is `Pending` on
-/// that missing reference exactly like any other operation, never silently
+/// ADR 0055 plan slices S27b2 and S46a: a sealed epoch key never travels as
+/// a detached carrier a store can simply decline to keep for an epoch it
+/// has not admitted yet -- it is an ordinary writer-lane `KEYS_SEALED`, so
+/// delivering it ahead of what it rests on (here, the Space, the lane's
+/// `OPENED` and the `CHANNEL_KEY_EPOCH` announcement it seals) is `Pending`
+/// on a missing reference exactly like any other operation, never silently
 /// dropped the way the retired detached-grant path treated an unadmitted
 /// announcement.
 #[test]
-fn sealed_epoch_key_operation_before_its_announcement_is_pending() {
+fn keys_sealed_before_what_it_rests_on_is_pending() {
     let owner = TestAccount::create("s27b2-owner-1");
     let importer = TestAccount::create("s27b2-importer-1");
 
@@ -2468,19 +2469,17 @@ fn sealed_epoch_key_operation_before_its_announcement_is_pending() {
             .unwrap(),
     );
 
-    let sealed_op = channel_ops(&owner.app, room_id, channel_id)
+    let lane = channel_lane(&owner.app, room_id, channel_id, owner.account_id());
+    let writer = authoring::writer_scope(room_id, channel_id, owner.account_id(), lane);
+    let sealed_op = authoring::fetch_scope_operations(owner.app.store(), writer)
+        .expect("read the owner's writer lane")
         .into_iter()
-        .find(|operation| {
-            matches!(
-                decode_room_scoped_control_action(operation),
-                Ok(DecodedRoomScopedControlAction::ChannelKeyEpochSealed(_))
-            )
-        })
-        .expect("create_channel seals the owner's own epoch key as an operation");
+        .find(|operation| decode_room_scoped_writer_keys_sealed(operation).is_ok())
+        .expect("create_channel seals the owner's own epoch key in its lane");
     let sealed_operation_id = sealed_op.unsigned.operation_id;
 
     // Admit only the sealed operation, deliberately omitting every operation
-    // it causally depends on (`CHANNEL_CREATED`, the `CHANNEL_KEY_EPOCH`
+    // it depends on (the Space, the lane's `OPENED`, the `CHANNEL_KEY_EPOCH`
     // announcement it seals).
     let report = importer
         .app
@@ -2621,16 +2620,18 @@ fn pending_message_keeps_object_until_admitted() {
     let writer = authoring::writer_scope(room_id, channel_id, owner_account, lane);
     let lane_ops = authoring::fetch_scope_operations(owner.app.store(), writer)
         .expect("read writer lane operations");
-    let opened_op = lane_ops
-        .iter()
-        .find(|op| op.unsigned.id_body.operation_kind == RoomOperationKind::WRITER_LANE_CONTROL)
-        .cloned()
-        .expect("writer lane OPENED operation exists");
     let message_op = lane_ops
         .iter()
         .find(|op| op.unsigned.operation_id == sent.operation_id)
         .cloned()
         .expect("message operation exists");
+    // What the lane holds before the message: its `OPENED` and the keys it
+    // sealed, the importer's among them (ADR 0055 plan slice S46a).
+    let preceding: Vec<SignedRoomScopedOperation> = lane_ops
+        .iter()
+        .filter(|op| op.unsigned.operation_id != sent.operation_id)
+        .cloned()
+        .collect();
 
     let publication = hub_core::channel_publication::decode_scoped_channel_publication(&message_op)
         .expect("decode channel publication");
@@ -2644,8 +2645,8 @@ fn pending_message_keeps_object_until_admitted() {
         .expect("read channel object")
         .expect("channel object is durable");
 
-    // Round 1: push the `MESSAGE` alone, with its object, but *without* its
-    // lane's own `OPENED` operation. This is exactly the scenario the fix
+    // Round 1: push the `MESSAGE` alone, with its object, but *without* what
+    // its lane holds before it. This is exactly the scenario the fix
     // targets: the message is pending on a missing reference, and the
     // object supplied alongside it must not be silently dropped just
     // because it cannot be committed yet.
@@ -2666,15 +2667,15 @@ fn pending_message_keeps_object_until_admitted() {
         admission::ScopedAdmissionPendingReason::MissingReference { .. }
     ));
 
-    // Round 2: push only the `OPENED` operation -- no object, exactly like
-    // a real "chase" `WantOps`/`OpsPush` round that names only the missing
-    // reference. The fix must resolve round 1's buffered object from the
-    // pending entry itself and commit it alongside the now-admitted
-    // message.
+    // Round 2: push only the lane's earlier operations -- no object, exactly
+    // like a real "chase" `WantOps`/`OpsPush` round that names only the
+    // missing references. The fix must resolve round 1's buffered object
+    // from the pending entry itself and commit it alongside the
+    // now-admitted message.
     let report = importer
         .app
         .scoped_rooms()
-        .admit_batch(room_id, vec![opened_op], Vec::new())
+        .admit_batch(room_id, preceding, Vec::new())
         .unwrap();
     assert!(report.rejected.is_empty(), "{report:?}");
     assert!(report.pending.is_empty(), "{report:?}");
@@ -2729,12 +2730,15 @@ fn channel_creation_announces_first_epoch_and_seals_it() {
     assert_eq!(epoch.epoch, 1);
     let epoch_id = derive_channel_key_epoch_id(&epoch.epoch_id_body).unwrap();
 
-    // ADR 0055 plan slice S27b2: the self-sealed grant is folded from the
-    // channel's own `CHANNEL_KEY_EPOCH_SEALED` operation, not read back out
-    // of a detached store row.
-    let grant = state
-        .channel_epoch_key_grant(epoch_id, owner.device().device_id())
-        .expect("the owner's own device must already hold a self-sealed epoch key grant");
+    // ADR 0055 plan slice S46a: the self-sealed grant is a `KEYS_SEALED` in
+    // the owner's own lane, indexed as the key-grant rows it carries.
+    let device = Some(owner.device().device_id());
+    let grants = index::counted_key_grants(owner.app.store(), &state, epoch_id, device)
+        .expect("read the owner's sealed keys");
+    let grant = &grants
+        .first()
+        .expect("the owner's own device must already hold a self-sealed epoch key grant")
+        .grant;
     assert_eq!(grant.unsigned.aad.epoch_id, epoch_id);
     assert_eq!(
         grant.unsigned.aad.target_device_id,
@@ -3126,33 +3130,32 @@ fn message_count_does_not_grow_key_grants() {
     let epoch = state.channel_key_epoch(channel_id).unwrap();
     let epoch_id = derive_channel_key_epoch_id(&epoch.epoch_id_body).unwrap();
 
-    // ADR 0055 plan slice S27b2: grants are folded from admitted
-    // `CHANNEL_KEY_EPOCH_SEALED` operations, not read back out of a
-    // detached store row.
-    let mut stored_grants = 0;
-    for device_id in [
+    // ADR 0055 plan slice S46a: the grants are the key-grant rows of the
+    // `KEYS_SEALED` operations in the owner's lane.
+    let devices: Vec<DeviceId> =
+        index::counted_key_grants(owner.app.store(), &state, epoch_id, None)
+            .expect("read the sealed keys")
+            .into_iter()
+            .map(|counted| counted.target_device_id)
+            .collect();
+    let mut expected = vec![
         owner.device().device_id(),
         member_a.device().device_id(),
         member_b.device().device_id(),
-    ] {
-        if state.channel_epoch_key_grant(epoch_id, device_id).is_some() {
-            stored_grants += 1;
-        }
-    }
+    ];
+    expected.sort_unstable();
     assert_eq!(
-        stored_grants, 3,
+        devices, expected,
         "exactly one epoch key grant per device, independent of the five messages just sent"
     );
 }
 
-/// ADR 0055 plan slice S27b2 (owner decision 26): `grant_channel_access`
-/// commits the `CHANNEL_ACCESS_GRANTED` and the new member's own sealed
-/// `CHANNEL_KEY_EPOCH_SEALED` operation in one atomic batch, the sealed
-/// operation chained immediately after the access grant in the channel's
-/// own `CHANNEL_AUTHORITY` scope -- never a later, separate delivery step.
-/// The member, after importing only the channel scope's operations (one
-/// call), already holds everything needed to resolve the epoch key and
-/// read a message the owner sends afterwards.
+/// ADR 0055 plan slices S27b2 and S46a: `grant_channel_access` commits the
+/// `CHANNEL_ACCESS_GRANTED` and the new member's own sealed key, a
+/// `KEYS_SEALED` in the granter's writer lane, in one atomic batch -- never
+/// a later, separate delivery step. The member, after importing the channel
+/// scope and the owner's lane, holds everything needed to resolve the epoch
+/// key and read a message the owner sends afterwards.
 #[test]
 fn grant_channel_access_seals_the_members_device_in_the_same_batch() {
     let owner = TestAccount::create("s27b2-owner-2");
@@ -3214,6 +3217,14 @@ fn grant_channel_access_seals_the_members_device_in_the_same_batch() {
         .unwrap();
 
     let member_incarnation = accept_op.unsigned.operation_id;
+    let owner_lane = channel_lane(&owner.app, room_id, channel_id, owner_account);
+    let writer = authoring::writer_scope(room_id, channel_id, owner_account, owner_lane);
+    let lane_before: BTreeSet<RoomOperationId> =
+        authoring::fetch_scope_operations(owner.app.store(), writer)
+            .expect("read the owner's writer lane")
+            .iter()
+            .map(|operation| operation.unsigned.operation_id)
+            .collect();
     let access_grant_id = owner
         .app
         .scoped_rooms()
@@ -3232,34 +3243,34 @@ fn grant_channel_access_seals_the_members_device_in_the_same_batch() {
 
     // ADR 0055 plan slice S34b: the sealed key names the member's
     // membership incarnation, not the access grant it accompanies.
-    let channel_operations = channel_ops(&owner.app, room_id, channel_id);
-    let sealed_op = channel_operations
+    let lane_operations = authoring::fetch_scope_operations(owner.app.store(), writer)
+        .expect("read the owner's writer lane");
+    let sealed: Vec<&SignedRoomScopedOperation> = lane_operations
         .iter()
-        .find(|operation| {
-            matches!(
-                decode_room_scoped_control_action(operation),
-                Ok(DecodedRoomScopedControlAction::ChannelKeyEpochSealed(action))
-                    if action.grants.as_slice().iter().any(|grant| {
-                        grant.unsigned.aad.target_account_id == member_account
-                            && grant.unsigned.aad.recipient_membership_operation_id
-                                == member_incarnation
-                    })
-            )
-        })
-        .cloned()
-        .expect(
-            "grant_channel_access seals a CHANNEL_KEY_EPOCH_SEALED operation for the new grant",
-        );
-    assert_eq!(
-        sealed_op.unsigned.id_body.previous_operation_id,
-        Some(access_grant_id),
-        "the sealed operation must chain immediately after the access grant it accompanies"
+        .filter(|operation| !lane_before.contains(&operation.unsigned.operation_id))
+        .collect();
+    assert_eq!(sealed.len(), 1, "the grant's batch seals once: {sealed:?}");
+    let action = decode_room_scoped_writer_keys_sealed(sealed[0])
+        .expect("grant_channel_access seals a KEYS_SEALED for the new grant");
+    assert!(action.grants.as_slice().iter().any(|grant| {
+        grant.unsigned.aad.target_account_id == member_account
+            && grant.unsigned.aad.recipient_membership_operation_id == member_incarnation
+    }));
+    assert!(
+        channel_ops(&owner.app, room_id, channel_id)
+            .iter()
+            .any(|operation| operation.unsigned.operation_id == access_grant_id),
+        "the access grant is committed with it"
     );
 
     let report = member
         .app
         .scoped_rooms()
-        .import_operations(room_id, channel_operations, Vec::new())
+        .import_operations(
+            room_id,
+            channel_ops(&owner.app, room_id, channel_id),
+            Vec::new(),
+        )
         .unwrap();
     assert!(report.rejected.is_empty(), "{report:?}");
 
@@ -3279,7 +3290,6 @@ fn grant_channel_access_seals_the_members_device_in_the_same_batch() {
             1_070,
         )
         .unwrap();
-    let owner_lane = channel_lane(&owner.app, room_id, channel_id, owner_account);
     move_message(
         &owner.app,
         &member.app,
@@ -3302,10 +3312,10 @@ fn grant_channel_access_seals_the_members_device_in_the_same_batch() {
     assert_eq!(plaintext, Some("hello new member".to_string()));
 }
 
-/// ADR 0055 plan slice S27b2: this device's own epoch key is never held
-/// anywhere but the process-local cache and its own durable
-/// `CHANNEL_KEY_EPOCH_SEALED` operation -- there is no detached grant row
-/// left to fall back to. A restart clears the cache
+/// ADR 0055 plan slices S27b2 and S46a: this device's own epoch key is never
+/// held anywhere but the process-local cache and its own durable
+/// `KEYS_SEALED` in its lane -- there is no detached grant row left to fall
+/// back to. A restart clears the cache
 /// (`registry::ScopedRoomRuntime::channel_epoch_keys` lives only on the
 /// `HubApp` instance the restart replaces), so the owner reading its own
 /// message afterwards proves the key is resolved fresh from the sealed
@@ -3957,13 +3967,13 @@ fn edit_and_delete_publish_expected_scopes() {
     assert!(matches!(invalidations.try_recv(), Err(TryRecvError::Empty)));
 }
 
-// ADR 0055 plan slice S28b: the reduced-state cache, which since plan slice
-// S46m only the tests' fold oracle reads.
+// ADR 0055 plan slices S46d and S46m: admission folds nothing; the tests'
+// fold oracle (plan slice S46h) folds what the store holds.
 
 /// Creates a Space with one channel, opens the owner's writer lane there and
 /// sends `messages` messages, returning the Space, the channel, and the three
-/// scopes `send_text` itself folds: Space, channel and the owner's own
-/// writer lane. Consumes `1_000 .. 1_030 + 10 * messages`.
+/// scopes its content lives in: Space, channel and the owner's own writer
+/// lane. Consumes `1_000 .. 1_030 + 10 * messages`.
 fn setup_channel_with_messages(
     owner: &TestAccount,
     messages: u64,
@@ -4005,115 +4015,6 @@ fn setup_channel_with_messages(
     ];
     (room_id, channel_id, scopes)
 }
-
-/// Unchanged heads are served from the cache: the very same shared
-/// reduction, counted as a hit, with nothing extended or folded.
-#[test]
-fn a_fold_of_unchanged_heads_returns_the_cached_reduction() {
-    let owner = TestAccount::create("s28b-owner-1");
-    let (room_id, _, scopes) = setup_channel_with_messages(&owner, 2);
-    let cache = owner.app.scoped_room_runtime.reduced_states();
-    let store = owner.app.store();
-
-    let first = reduced_state_cache::reduce_scopes(cache, store, room_id, &scopes).unwrap();
-    let before = cache.counts();
-    let second = reduced_state_cache::reduce_scopes(cache, store, room_id, &scopes).unwrap();
-    let after = cache.counts();
-
-    assert!(Arc::ptr_eq(&first, &second));
-    assert_eq!(after.hits, before.hits + 1);
-    assert_eq!(after.extensions, before.extensions);
-    assert_eq!(after.full_folds, before.full_folds);
-}
-
-/// After `send_text`, the next fold of the same scopes extends the cached
-/// reduction by the new message instead of folding every operation again,
-/// and the result equals a fresh, uncached reduction of those scopes.
-#[test]
-fn a_fold_after_send_text_extends_the_cached_reduction() {
-    let owner = TestAccount::create("s28b-owner-2");
-    let (room_id, channel_id, scopes) = setup_channel_with_messages(&owner, 4);
-    let cache = owner.app.scoped_room_runtime.reduced_states();
-    let cached =
-        reduced_state_cache::reduce_scopes(cache, owner.app.store(), room_id, &scopes).unwrap();
-
-    let sent = owner
-        .app
-        .scoped_rooms()
-        .send_text(owner.device(), room_id, channel_id, "one more", 2_000)
-        .unwrap();
-    let extended = assert_read_extends(&owner.app, room_id, &scopes, "send_text");
-
-    assert!(!cached.state().is_admitted(sent.operation_id));
-    assert!(extended.state().is_admitted(sent.operation_id));
-}
-
-/// A governance operation among the operations the scopes gained always
-/// folds from scratch: `create_category` adds a Space-governance operation,
-/// so the next fold of the same scopes is a full fold, never an extension
-/// -- even though one new operation against a dozen cached is well inside
-/// the extension's own delta bound.
-#[test]
-fn a_fold_after_a_governance_operation_folds_from_scratch() {
-    let owner = TestAccount::create("s28b-owner-3");
-    let (room_id, _, scopes) = setup_channel_with_messages(&owner, 4);
-    let cache = owner.app.scoped_room_runtime.reduced_states();
-    let store = owner.app.store();
-    reduced_state_cache::reduce_scopes(cache, store, room_id, &scopes).unwrap();
-
-    let category_id = owner
-        .app
-        .scoped_rooms()
-        .create_category(owner.device(), room_id, "Topics", 2_000)
-        .unwrap();
-    let before = cache.counts();
-    let reduction = reduced_state_cache::reduce_scopes(cache, store, room_id, &scopes).unwrap();
-    let after = cache.counts();
-
-    assert_eq!(after.full_folds, before.full_folds + 1);
-    assert_eq!(after.extensions, before.extensions);
-    assert!(reduction.state().category(category_id).is_some());
-}
-
-/// The cache stays within its operation bound by evicting the least
-/// recently used reduction first. With room for the channel fold and the
-/// writer-lane fold together minus one operation, folding the Space, then
-/// the channel, then the writer lane keeps only the last: it is then served
-/// as a hit, while the evicted channel fold has to be folded again.
-#[test]
-fn reduced_state_cache_evicts_the_least_recently_used_fold() {
-    let owner = TestAccount::create("s28b-owner-5");
-    let (room_id, _, [space, channel, writer]) = setup_channel_with_messages(&owner, 2);
-    let store = owner.app.store();
-    let space_fold = [space];
-    let channel_fold = [space, channel];
-    let writer_fold = [space, channel, writer];
-    let fold_size = |scopes: &[RoomScopeIdBody]| {
-        let unbounded = reduced_state_cache::ReducedStateCache::default();
-        reduced_state_cache::reduce_scopes(&unbounded, store, room_id, scopes)
-            .unwrap()
-            .operation_count()
-    };
-    let capacity = fold_size(&channel_fold[..]) + fold_size(&writer_fold[..]) - 1;
-    let cache = reduced_state_cache::ReducedStateCache::with_capacity(capacity);
-
-    for scopes in [&space_fold[..], &channel_fold[..], &writer_fold[..]] {
-        reduced_state_cache::reduce_scopes(&cache, store, room_id, scopes).unwrap();
-        assert!(cache.cached_operations() <= capacity);
-    }
-    assert_eq!(cache.cached_operations(), fold_size(&writer_fold[..]));
-
-    let before = cache.counts();
-    reduced_state_cache::reduce_scopes(&cache, store, room_id, &writer_fold).unwrap();
-    reduced_state_cache::reduce_scopes(&cache, store, room_id, &channel_fold).unwrap();
-    let after = cache.counts();
-    assert_eq!(after.hits, before.hits + 1);
-    assert_eq!(after.full_folds, before.full_folds + 1);
-    assert!(cache.cached_operations() <= capacity);
-}
-
-// ADR 0055 plan slice P2: admission independent of a Space's size and
-// history -- the reduced-state cache fed from the store's admission log.
 
 /// Every operation `app` holds in `scopes`, reduced from scratch.
 fn full_fold(
@@ -4176,188 +4077,16 @@ fn import_channel_with_messages(
     (room_id, channel_id, scopes)
 }
 
-/// Asserts that folding `scopes` in `app` is served as a hit on the fold
-/// the cache already holds for them, and that it equals a full fold of what
-/// the store holds there; returns it.
-fn assert_fold_is_a_hit(
-    app: &Arc<HubApp>,
-    room_id: RoomId,
-    scopes: &[RoomScopeIdBody],
-    context: &str,
-) -> Arc<hub_room::ScopedSpaceReduction> {
-    let cache = app.scoped_room_runtime.reduced_states();
-    let before = cache.counts();
-    let cached = reduced_state_cache::reduce_scopes(cache, app.store(), room_id, scopes).unwrap();
-    let after = cache.counts();
-    assert_eq!(after.hits, before.hits + 1, "{context}: served as a hit");
-    assert_eq!(
-        after.extensions, before.extensions,
-        "{context}: nothing extended"
-    );
-    assert_eq!(
-        after.full_folds, before.full_folds,
-        "{context}: nothing folded from scratch"
-    );
-    assert_eq!(
-        *cached,
-        full_fold(app, room_id, scopes),
-        "{context}: equal to a full fold"
-    );
-    cached
-}
-
-/// Asserts that folding `scopes` in `app` extends the fold cached for them
-/// by what admissions stored since, folding nothing from scratch, and that
-/// it equals a full fold of what the store holds there.
-fn assert_read_extends(
-    app: &Arc<HubApp>,
-    room_id: RoomId,
-    scopes: &[RoomScopeIdBody],
-    context: &str,
-) -> Arc<hub_room::ScopedSpaceReduction> {
-    let cache = app.scoped_room_runtime.reduced_states();
-    let before = cache.counts();
-    let extended = reduced_state_cache::reduce_scopes(cache, app.store(), room_id, scopes).unwrap();
-    let after = cache.counts();
-    assert_eq!(
-        after.extensions,
-        before.extensions + 1,
-        "{context}: extended once"
-    );
-    assert_eq!(
-        after.full_folds, before.full_folds,
-        "{context}: nothing folded from scratch"
-    );
-    assert_eq!(
-        *extended,
-        full_fold(app, room_id, scopes),
-        "{context}: equal to a full fold"
-    );
-    extended
-}
-
-/// ADR 0055 plan slices S46d and S46m: admission folds nothing. A batch of
-/// messages it judges by the content index, and the next read of the
-/// channel's content extends its fold by them; a batch of governance it
-/// judges by the room's evaluator, and the next fold of the Space scope
-/// equals a full fold. After a batch of both, the channel's content fold is
-/// current for the store once one read has folded the governance in.
-#[test]
-fn admission_folds_nothing_and_a_read_extends_by_the_content_it_stored() {
-    let owner = TestAccount::create("p2-owner-1");
-    let importer = TestAccount::create("p2-importer-1");
-    let (room_id, channel_id, scopes) = import_channel_with_messages(&owner, &importer, 8);
-    let space = scopes[0];
-    let cache = importer.app.scoped_room_runtime.reduced_states();
-    let history =
-        reduced_state_cache::reduce_scopes(cache, importer.app.store(), room_id, &scopes).unwrap();
-    assert_eq!(*history, full_fold(&importer.app, room_id, &scopes));
-
-    let mut sent = Vec::new();
-    for index in 0..2_u64 {
-        let message = owner
-            .app
-            .scoped_rooms()
-            .send_text(owner.device(), room_id, channel_id, "more", 2_000 + index)
-            .unwrap();
-        sent.push(message.operation_id);
-    }
-    let messages = missing_operations(&owner, &importer, &scopes);
-    // The channel's governance, which the content index judges by.
-    reduced_state_cache::reduce_scopes(cache, importer.app.store(), room_id, &scopes[..2]).unwrap();
-    let before = cache.counts();
-    let report = importer
-        .app
-        .scoped_rooms()
-        .admit_batch(room_id, messages, Vec::new())
-        .unwrap();
-    let after = cache.counts();
-    for operation_id in &sent {
-        assert!(report.admitted.contains(operation_id), "{report:?}");
-    }
-    assert_eq!(
-        after.extensions, before.extensions,
-        "admission extends nothing"
-    );
-    assert_eq!(
-        after.full_folds, before.full_folds,
-        "admission folds nothing"
-    );
-    let extended = assert_read_extends(&importer.app, room_id, &scopes, "messages");
-    for operation_id in &sent {
-        assert!(extended.state().is_admitted(*operation_id));
-    }
-
-    let category_id = owner
-        .app
-        .scoped_rooms()
-        .create_category(owner.device(), room_id, "Topics", 2_010)
-        .unwrap();
-    let governance = missing_operations(&owner, &importer, &[space]);
-    let before = cache.counts();
-    let report = importer
-        .app
-        .scoped_rooms()
-        .admit_batch(room_id, governance, Vec::new())
-        .unwrap();
-    let after = cache.counts();
-    assert!(report.pending.is_empty(), "{report:?}");
-    assert!(report.rejected.is_empty(), "{report:?}");
-    assert_eq!(
-        after.extensions, before.extensions,
-        "admission extends nothing"
-    );
-    assert_eq!(
-        after.full_folds, before.full_folds,
-        "admission folds no governance"
-    );
-    let cached =
-        reduced_state_cache::reduce_scopes(cache, importer.app.store(), room_id, &[space]).unwrap();
-    assert_eq!(*cached, full_fold(&importer.app, room_id, &[space]));
-    assert!(cached.state().category(category_id).is_some());
-
-    let mixed_category_id = owner
-        .app
-        .scoped_rooms()
-        .create_category(owner.device(), room_id, "Links", 2_020)
-        .unwrap();
-    let mixed_message = owner
-        .app
-        .scoped_rooms()
-        .send_text(owner.device(), room_id, channel_id, "mixed", 2_030)
-        .unwrap();
-    let mixed = missing_operations(&owner, &importer, &scopes);
-    let report = importer
-        .app
-        .scoped_rooms()
-        .admit_batch(room_id, mixed, Vec::new())
-        .unwrap();
-    assert!(report.pending.is_empty(), "{report:?}");
-    assert!(report.rejected.is_empty(), "{report:?}");
-    // The channel's content fold was not redone under the room's lock: the
-    // next read folds the category in from scratch, and the read after that
-    // is a hit.
-    let before = cache.counts();
-    reduced_state_cache::reduce_scopes(cache, importer.app.store(), room_id, &scopes).unwrap();
-    assert_eq!(cache.counts().full_folds, before.full_folds + 1);
-    let cached = assert_fold_is_a_hit(&importer.app, room_id, &scopes, "mixed");
-    assert!(cached.state().category(mixed_category_id).is_some());
-    assert!(cached.state().is_admitted(mixed_message.operation_id));
-}
-
 /// ADR 0055 plan slice S46d: a message waiting for its predecessor is
-/// neither stored nor folded: a read of its channel's content while it
-/// waits equals a full fold of the store and holds none of it, and once the
-/// predecessor arrives and the pending buffer admits it, the next read
-/// extends by both.
+/// neither stored nor folded: a fold of its channel's content while it
+/// waits holds none of it, and once the predecessor arrives and the pending
+/// buffer admits it, a fold holds both.
 #[test]
 fn a_pending_message_is_neither_stored_nor_folded_until_its_predecessor_arrives() {
     let owner = TestAccount::create("p2-owner-2");
     let importer = TestAccount::create("p2-importer-2");
     let (room_id, channel_id, scopes) = import_channel_with_messages(&owner, &importer, 8);
     let writer = scopes[2];
-    let cache = importer.app.scoped_room_runtime.reduced_states();
-    reduced_state_cache::reduce_scopes(cache, importer.app.store(), room_id, &scopes).unwrap();
     let mut sent = Vec::new();
     for index in 0..2_u64 {
         let message = owner
@@ -4386,8 +4115,8 @@ fn a_pending_message_is_neither_stored_nor_folded_until_its_predecessor_arrives(
             .unwrap()
             .is_none()
     );
-    let cached = assert_fold_is_a_hit(&importer.app, room_id, &scopes, "pending");
-    assert!(!cached.contains(second_id));
+    let waiting = full_fold(&importer.app, room_id, &scopes);
+    assert!(!waiting.contains(second_id));
 
     let report = importer
         .app
@@ -4396,66 +4125,9 @@ fn a_pending_message_is_neither_stored_nor_folded_until_its_predecessor_arrives(
         .unwrap();
     assert!(report.admitted.contains(&first_id), "{report:?}");
     assert!(report.admitted.contains(&second_id), "{report:?}");
-    let extended = assert_read_extends(&importer.app, room_id, &scopes, "released");
-    assert!(extended.state().is_admitted(second_id));
-}
-
-/// A reader's fold of scopes many admissions grew reads, on its next miss,
-/// only what they gained since its revision -- from the store's admission
-/// log, never their histories -- and extends to a fold equal to a full one.
-/// No admission of a message meanwhile folds anything (ADR 0055 plan slice
-/// S46d): the content index judges it.
-#[test]
-fn cache_miss_after_many_admissions_reads_only_the_delta() {
-    let owner = TestAccount::create("p2-owner-3");
-    let importer = TestAccount::create("p2-importer-3");
-    let (room_id, channel_id, [space, _, writer]) =
-        import_channel_with_messages(&owner, &importer, 24);
-    let cache = importer.app.scoped_room_runtime.reduced_states();
-    let store = importer.app.store();
-    let reader_scopes = [space, writer];
-    let before_admissions =
-        reduced_state_cache::reduce_scopes(cache, store, room_id, &reader_scopes).unwrap();
-
-    let admissions = 4_u64;
-    for index in 0..admissions {
-        let message = owner
-            .app
-            .scoped_rooms()
-            .send_text(owner.device(), room_id, channel_id, "later", 2_000 + index)
-            .unwrap();
-        let operation =
-            authoring::find_scope_operation(owner.app.store(), writer, message.operation_id)
-                .unwrap()
-                .expect("sent message is stored");
-        let before = cache.counts();
-        let report = importer
-            .app
-            .scoped_rooms()
-            .admit_batch(room_id, vec![operation], Vec::new())
-            .unwrap();
-        let after = cache.counts();
-        assert_eq!(report.admitted, vec![message.operation_id]);
-        assert_eq!(after.extensions, before.extensions, "admission {index}");
-        assert_eq!(after.full_folds, before.full_folds, "admission {index}");
-    }
-
-    let before = cache.counts();
-    let after_admissions =
-        reduced_state_cache::reduce_scopes(cache, store, room_id, &reader_scopes).unwrap();
-    let after = cache.counts();
-    let read = after.operations_read - before.operations_read;
-    assert_eq!(read, admissions, "only the delta is read");
-    assert_eq!(after.extensions, before.extensions + 1);
-    assert_eq!(after.full_folds, before.full_folds);
-    assert_eq!(
-        after_admissions.operation_count(),
-        before_admissions.operation_count() + admissions as usize
-    );
-    assert_eq!(
-        *after_admissions,
-        full_fold(&importer.app, room_id, &reader_scopes)
-    );
+    let released = full_fold(&importer.app, room_id, &scopes);
+    assert!(released.state().is_admitted(first_id));
+    assert!(released.state().is_admitted(second_id));
 }
 
 // ADR 0055 plan slice P3: authoring's next author step from the store's
@@ -4529,6 +4201,17 @@ fn next_author_step_from_the_chain_tips_matches_the_scope_scan() {
         .import_operations(
             room_id,
             channel_ops(&owner.app, room_id, channel_id),
+            Vec::new(),
+        )
+        .unwrap();
+    assert!(report.rejected.is_empty(), "{report:?}");
+    // The member's key rides the owner's lane (ADR 0055 plan slice S46a).
+    let owner_lane = channel_lane(&owner.app, room_id, channel_id, owner.account_id());
+    let owner_writer = authoring::writer_scope(room_id, channel_id, owner.account_id(), owner_lane);
+    let report = member_rooms
+        .import_operations(
+            room_id,
+            authoring::fetch_scope_operations(owner.app.store(), owner_writer).unwrap(),
             Vec::new(),
         )
         .unwrap();
@@ -4617,4 +4300,168 @@ fn next_author_step_from_the_chain_tips_matches_the_scope_scan() {
         }
         assert!(chains >= 5, "every device's chains are indexed: {chains}");
     }
+}
+
+// ADR 0055 plan slice PB-B: relayed admissions reach the disk off the
+// admission path, through the relayed flusher.
+
+/// Has `owner` send `messages` messages to `channel_id`, starting at
+/// `base_ms`, and `importer` admit what it lacks of them in `scopes` one
+/// operation per batch -- one relayed commit each -- in each scope's author
+/// chain order.
+fn relay_new_messages(
+    owner: &TestAccount,
+    importer: &TestAccount,
+    room_id: RoomId,
+    channel_id: RoomChannelId,
+    scopes: &[RoomScopeIdBody],
+    messages: u64,
+    base_ms: u64,
+) {
+    for index in 0..messages {
+        owner
+            .app
+            .scoped_rooms()
+            .send_text(
+                owner.device(),
+                room_id,
+                channel_id,
+                "relayed",
+                base_ms + 10 * index,
+            )
+            .unwrap();
+    }
+    for scope in scopes {
+        let mut missing = missing_operations(owner, importer, std::slice::from_ref(scope));
+        missing.sort_by_key(|operation| operation.unsigned.id_body.author_seq);
+        for operation in missing {
+            let operation_id = operation.unsigned.operation_id;
+            let report = importer
+                .app
+                .scoped_rooms()
+                .import_operations(room_id, vec![operation], Vec::new())
+                .unwrap();
+            assert!(report.admitted.contains(&operation_id), "{report:?}");
+        }
+    }
+}
+
+/// Waits, a tenth of the flush interval at a time, until `app`'s store
+/// holds no relayed admission off the disk.
+async fn wait_until_flushed(app: &Arc<HubApp>) {
+    for _ in 0..100 {
+        if app.store().relayed_dirty_since().is_none() {
+            return;
+        }
+        tokio::time::sleep(relayed_flush::RELAYED_FLUSH_INTERVAL / 10).await;
+    }
+    panic!("the relayed flusher never flushed");
+}
+
+/// A relayed admission leaves the store dirty, and the flusher puts it on
+/// disk on its interval's first tick: not before, since nothing woke it,
+/// and not much after.
+#[tokio::test(start_paused = true)]
+async fn the_flusher_puts_a_relayed_admission_on_disk_within_its_interval() {
+    let interval = relayed_flush::RELAYED_FLUSH_INTERVAL;
+    let owner = TestAccount::create("pbb-owner-1");
+    let importer = TestAccount::create("pbb-importer-1");
+    let (room_id, channel_id, scopes) = import_channel_with_messages(&owner, &importer, 0);
+    let store = importer.app.store();
+    store.flush_relayed_admissions().unwrap();
+    let cancel = CancellationToken::new();
+    let flusher = relayed_flush::spawn(Arc::clone(&importer.app), cancel.clone());
+
+    relay_new_messages(&owner, &importer, room_id, channel_id, &scopes, 1, 2_000);
+    assert!(store.relayed_dirty_since().is_some());
+    let started = tokio::time::Instant::now();
+    tokio::time::sleep(interval / 2).await;
+    assert!(
+        store.relayed_dirty_since().is_some(),
+        "nothing flushes before the tick"
+    );
+    wait_until_flushed(&importer.app).await;
+    assert!(started.elapsed() <= interval + interval / 5);
+    assert_eq!(store.relayed_unflushed_commits(), 0);
+
+    cancel.cancel();
+    flusher.await.unwrap();
+}
+
+/// [`ROOM_SCOPED_RELAYED_FLUSH_MAX_COMMITS`] relayed commits wake the
+/// flusher, which puts them on disk at once rather than on its next tick.
+#[tokio::test(start_paused = true)]
+async fn the_flusher_flushes_at_once_after_the_bound_of_relayed_commits() {
+    let owner = TestAccount::create("pbb-owner-2");
+    let importer = TestAccount::create("pbb-importer-2");
+    let (room_id, channel_id, scopes) = import_channel_with_messages(&owner, &importer, 0);
+    let store = importer.app.store();
+    store.flush_relayed_admissions().unwrap();
+    let cancel = CancellationToken::new();
+    let flusher = relayed_flush::spawn(Arc::clone(&importer.app), cancel.clone());
+
+    relay_new_messages(
+        &owner,
+        &importer,
+        room_id,
+        channel_id,
+        &scopes,
+        ROOM_SCOPED_RELAYED_FLUSH_MAX_COMMITS,
+        2_000,
+    );
+    assert!(store.relayed_unflushed_commits() >= ROOM_SCOPED_RELAYED_FLUSH_MAX_COMMITS);
+    let started = tokio::time::Instant::now();
+    wait_until_flushed(&importer.app).await;
+    assert!(
+        started.elapsed() < relayed_flush::RELAYED_FLUSH_INTERVAL,
+        "woken, not ticked"
+    );
+    assert_eq!(store.relayed_unflushed_commits(), 0);
+
+    cancel.cancel();
+    flusher.await.unwrap();
+}
+
+/// Cancelling the flusher ends it at once, after a last flush of what still
+/// waits for the disk.
+#[tokio::test(start_paused = true)]
+async fn the_flusher_stops_on_cancel_after_a_last_flush() {
+    let owner = TestAccount::create("pbb-owner-3");
+    let importer = TestAccount::create("pbb-importer-3");
+    let (room_id, channel_id, scopes) = import_channel_with_messages(&owner, &importer, 0);
+    let cancel = CancellationToken::new();
+    let flusher = relayed_flush::spawn(Arc::clone(&importer.app), cancel.clone());
+    relay_new_messages(&owner, &importer, room_id, channel_id, &scopes, 1, 2_000);
+    assert!(importer.app.store().relayed_dirty_since().is_some());
+
+    cancel.cancel();
+    tokio::time::timeout(relayed_flush::RELAYED_FLUSH_INTERVAL / 10, flusher)
+        .await
+        .expect("the flusher stops at once")
+        .unwrap();
+    assert_eq!(importer.app.store().relayed_dirty_since(), None);
+    assert_eq!(importer.app.store().relayed_unflushed_commits(), 0);
+}
+
+/// An authored commit is on disk at once, and takes every relayed
+/// admission committed before it there with it; the author's own store
+/// never waits for the disk.
+#[test]
+fn an_authored_commit_is_durable_at_once_and_flushes_what_was_relayed() {
+    let owner = TestAccount::create("pbb-owner-4");
+    let importer = TestAccount::create("pbb-importer-4");
+    let (room_id, channel_id, scopes) = import_channel_with_messages(&owner, &importer, 0);
+    relay_new_messages(&owner, &importer, room_id, channel_id, &scopes, 1, 2_000);
+    assert_eq!(owner.app.store().relayed_dirty_since(), None);
+    let store = importer.app.store();
+    assert!(store.relayed_dirty_since().is_some());
+    assert!(store.relayed_unflushed_commits() > 0);
+
+    importer
+        .app
+        .scoped_rooms()
+        .create_space(importer.device(), "Own", 3_000)
+        .unwrap();
+    assert_eq!(store.relayed_dirty_since(), None);
+    assert_eq!(store.relayed_unflushed_commits(), 0);
 }

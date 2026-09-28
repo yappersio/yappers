@@ -2179,7 +2179,9 @@ fn counted_runtime(
 
 /// SYNC-ROBUST (research recommendation 3): the node's dial budget holds at
 /// most three dials at once, spends a burst of its outbound target, then
-/// refills one dial a second, never banking more than the burst.
+/// refills one dial a second, never banking more than the burst; a room new
+/// to it brings its own burst, and an attempt dialing past its hold -- most
+/// likely an unreachable peer -- no longer holds a dial.
 #[tokio::test(start_paused = true)]
 async fn dial_budget_holds_three_dials_at_once_and_refills_one_a_second() {
     let start = tokio::time::Instant::now();
@@ -2205,6 +2207,17 @@ async fn dial_budget_holds_three_dials_at_once_and_refills_one_a_second() {
     assert!(
         !budget.take(idle, 0),
         "the bucket banks no more than its burst"
+    );
+    budget.fit(10);
+    for dial in 0..5 {
+        assert!(budget.take(idle, 0), "the second room's dial {dial}");
+    }
+    assert!(!budget.take(idle, 0), "both rooms' bursts are spent");
+    let started = [idle, idle, idle - Duration::from_secs(5)];
+    assert_eq!(
+        session_runtime::holding_dials(idle, &started),
+        2,
+        "an attempt past its hold holds no dial"
     );
 }
 

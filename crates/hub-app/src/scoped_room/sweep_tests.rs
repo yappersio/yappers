@@ -34,7 +34,7 @@ use hub_store::LocalIdentity;
 use crate::{HubApp, InitialVaultProtector, UnlockedLocalDevice};
 
 use super::{
-    ScopedMessageContent, ScopedMessagePageRequest, authoring, epoch_rotation, governance,
+    ScopedMessageContent, ScopedMessagePageRequest, authoring, epoch_rotation, governance, index,
     registry::{ScopedAdmissionPath, ScopedLiveAdmission, ScopedLiveOperation},
     sweep::{SweepTarget, SweptChannels, sweep_trigger},
 };
@@ -284,12 +284,31 @@ fn current_epoch(
         .expect("the channel has an epoch")
 }
 
-/// The accounts an admitted sealed key of `epoch_id` reached in `state`.
-fn sealed_accounts(state: &GovernanceState, epoch_id: ChannelKeyEpochId) -> BTreeSet<AccountId> {
-    state
-        .channel_epoch_key_grants(epoch_id)
-        .map(|grant| grant.unsigned.aad.target_account_id)
+/// The accounts a sealed key of `epoch_id` that counts reached in `state`,
+/// `account`'s governance, as its content index holds the seals (ADR 0055
+/// plan slice S46a).
+fn sealed_accounts(
+    account: &TestAccount,
+    state: &GovernanceState,
+    epoch_id: ChannelKeyEpochId,
+) -> BTreeSet<AccountId> {
+    index::counted_key_grants(account.app.store(), state, epoch_id, None)
+        .expect("read the sealed keys")
+        .into_iter()
+        .map(|counted| counted.target_account_id)
         .collect()
+}
+
+/// Every current reader of `channel_id` in `state`, `account`'s governance,
+/// that no sealed key of its current epoch reaches
+/// ([`epoch_rotation::unsealed_readers`]).
+fn unsealed_readers(
+    account: &TestAccount,
+    state: &GovernanceState,
+    channel_id: RoomChannelId,
+) -> Vec<(AccountId, RoomOperationId)> {
+    epoch_rotation::unsealed_readers(account.app.store(), state, channel_id)
+        .expect("read the unsealed readers")
 }
 
 /// Sweeps every channel and every loss of `room_id` on `account`'s device at
@@ -389,7 +408,7 @@ fn an_appointed_admin_reads_a_private_channels_whole_history() {
     let owner_staff = space_state(&owner, room_id);
     for epoch_id in [first_epoch, second_epoch] {
         assert!(
-            sealed_accounts(&owner_staff, epoch_id).contains(&bob_account),
+            sealed_accounts(&owner, &owner_staff, epoch_id).contains(&bob_account),
             "the appointment's batch seals every epoch to bob"
         );
     }
@@ -434,6 +453,7 @@ fn a_removed_admin_stops_reading_a_private_channel_after_its_record_and_rotation
         .expect("appoint bob");
     import_space(&owner, &bob, room_id);
     import_channel(&owner, &bob, room_id, staff);
+    import_lane(&owner, &bob, room_id, staff);
     send(&bob, room_id, staff, "from bob", 2_200);
     import_lane(&bob, &owner, room_id, staff);
     let replaced = current_epoch(&owner, room_id, staff);
@@ -462,7 +482,7 @@ fn a_removed_admin_stops_reading_a_private_channel_after_its_record_and_rotation
     let rotated = current_epoch(&owner, room_id, staff);
     assert_ne!(rotated, replaced, "the removal's batch rotates the key");
     assert_eq!(
-        sealed_accounts(&owner_staff, rotated),
+        sealed_accounts(&owner, &owner_staff, rotated),
         BTreeSet::from([owner.account_id(), carol.account_id()])
     );
 
@@ -523,7 +543,7 @@ fn a_role_assignment_seals_the_subject_the_channels_key_in_its_batch() {
     send(&owner, room_id, staff, "before", 2_100);
     let epoch = current_epoch(&owner, room_id, staff);
     let granted = space_state(&owner, room_id);
-    assert!(!sealed_accounts(&granted, epoch).contains(&bob_account));
+    assert!(!sealed_accounts(&owner, &granted, epoch).contains(&bob_account));
 
     owner_rooms
         .assign_role(owner.device(), room_id, role_id, bob_account, 3_000)
@@ -534,11 +554,11 @@ fn a_role_assignment_seals_the_subject_the_channels_key_in_its_batch() {
         Some(READ_WRITE)
     );
     assert_eq!(
-        sealed_accounts(&owner_staff, epoch),
+        sealed_accounts(&owner, &owner_staff, epoch),
         BTreeSet::from([owner.account_id(), bob_account]),
         "the assignment's batch seals the current epoch to bob alone"
     );
-    assert!(epoch_rotation::unsealed_readers(&owner_staff, staff).is_empty());
+    assert!(unsealed_readers(&owner, &owner_staff, staff).is_empty());
 
     for member in [&bob, &carol] {
         import_space(&owner, member, room_id);
@@ -653,15 +673,15 @@ fn another_members_sweep_completes_a_role_assignment_by_a_member_outside_the_cha
         before_sweep.channel_access(carol_account, staff),
         Some(READ_WRITE)
     );
-    assert!(!sealed_accounts(&before_sweep, epoch).contains(&carol_account));
+    assert!(!sealed_accounts(&owner, &before_sweep, epoch).contains(&carol_account));
 
     sweep(&owner, room_id, 3_100);
     let swept = space_state(&owner, room_id);
     assert!(
-        sealed_accounts(&swept, epoch).contains(&carol_account),
+        sealed_accounts(&owner, &swept, epoch).contains(&carol_account),
         "the owner's sweep seals the current epoch to carol"
     );
-    assert!(epoch_rotation::unsealed_readers(&swept, staff).is_empty());
+    assert!(unsealed_readers(&owner, &swept, staff).is_empty());
 
     import_space(&owner, &carol, room_id);
     import_channel(&owner, &carol, room_id, staff);
@@ -701,6 +721,7 @@ fn two_sweeping_devices_converge_on_one_current_epoch() {
     for member in [&bob, &carol] {
         import_space(&owner, member, room_id);
         import_channel(&owner, member, room_id, staff);
+        import_lane(&owner, member, room_id, staff);
     }
     let left = current_epoch(&owner, room_id, staff);
 
@@ -711,8 +732,10 @@ fn two_sweeping_devices_converge_on_one_current_epoch() {
         .expect("carol leaves");
     for sweeper in [&owner, &bob] {
         import_space(&carol, sweeper, room_id);
+        let state = space_state(sweeper, room_id);
         assert_eq!(
-            epoch_rotation::epoch_refresh(&space_state(sweeper, room_id), staff),
+            epoch_rotation::epoch_refresh(sweeper.app.store(), &state, staff)
+                .expect("read the epoch's refresh"),
             epoch_rotation::EpochRefresh::Rotate,
             "the leave leaves staff's key with carol"
         );
@@ -728,13 +751,16 @@ fn two_sweeping_devices_converge_on_one_current_epoch() {
         "each sweep rotated on its own"
     );
 
+    // Each rotation's keys ride its sweeper's lane (ADR 0055 plan slice S46a).
     import_channel(&owner, &bob, room_id, staff);
+    import_lane(&owner, &bob, room_id, staff);
     import_channel(&bob, &owner, room_id, staff);
+    import_lane(&bob, &owner, room_id, staff);
     let converged = current_epoch(&owner, room_id, staff);
     assert_eq!(current_epoch(&bob, room_id, staff), converged);
     assert!([owner_rotation, bob_rotation].contains(&converged));
     assert_eq!(
-        sealed_accounts(&space_state(&owner, room_id), converged),
+        sealed_accounts(&owner, &space_state(&owner, room_id), converged),
         BTreeSet::from([owner.account_id(), bob_account])
     );
 
@@ -793,6 +819,7 @@ fn an_unassigned_role_holders_messages_stay_readable_after_its_record() {
     import_space(&owner, &bob, room_id);
     import_channel(&owner, &bob, room_id, staff);
     import_channel(&owner, &bob, room_id, general);
+    import_lane(&owner, &bob, room_id, staff);
     send(&bob, room_id, staff, "from bob", 2_200);
     import_lane(&bob, &owner, room_id, staff);
     let replaced = current_epoch(&owner, room_id, staff);
@@ -826,7 +853,7 @@ fn an_unassigned_role_holders_messages_stay_readable_after_its_record() {
         "the unassignment's batch rotates the key"
     );
     assert_eq!(
-        sealed_accounts(&space_state(&owner, room_id), rotated),
+        sealed_accounts(&owner, &space_state(&owner, room_id), rotated),
         BTreeSet::from([owner.account_id()])
     );
 }
@@ -868,6 +895,7 @@ fn revoking_a_role_grant_records_its_holders_lane() {
         .expect("create a private channel for the staff role");
     import_space(&owner, &bob, room_id);
     import_channel(&owner, &bob, room_id, staff);
+    import_lane(&owner, &bob, room_id, staff);
     send(&bob, room_id, staff, "from bob", 2_100);
     import_lane(&bob, &owner, room_id, staff);
     let role_grant = space_state(&owner, room_id)

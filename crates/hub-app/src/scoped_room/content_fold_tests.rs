@@ -232,7 +232,8 @@ fn join(owner: &TestAccount, member: &TestAccount, room_id: RoomId, at_ms: u64) 
 }
 
 /// A Space `owner` created with `member` in it and then one open channel,
-/// whose key reached both, which `member` holds the authority scope of.
+/// whose key reached both, which `member` holds the authority scope of and
+/// the owner's lane, which carries the key (ADR 0055 plan slice S46a).
 /// Consumes `at_ms ..= at_ms + 40`.
 fn room_with_member(
     owner: &TestAccount,
@@ -258,6 +259,7 @@ fn room_with_member(
         room_id,
         authoring::channel_scope(room_id, channel_id),
     );
+    import_lanes_of(owner, member, room_id, channel_id, owner.account_id());
     (room_id, channel_id)
 }
 
@@ -590,7 +592,7 @@ fn a_moderator_deletes_another_members_message_then_sends() {
 /// ADR 0055 plan slices S46d and S46m: a send folds none of its channel's
 /// content, whatever that content gained since: after a first send, the
 /// next one reads only the room's governance as the evaluator last built
-/// it, and reads, extends or folds nothing of the reduced-state cache.
+/// it.
 #[test]
 fn a_send_folds_none_of_its_channels_content() {
     let owner = TestAccount::create("s42c-fix-cache-owner");
@@ -604,14 +606,10 @@ fn a_send_folds_none_of_its_channels_content() {
         .send_text(member.device(), room_id, channel_id, "warm-up", 1_210)
         .expect("the first send");
 
-    let cache = member.app.scoped_room_runtime.reduced_states();
-    let before = cache.counts();
     let builds = governance::state_builds(&member.app);
     member_rooms
         .send_text(member.device(), room_id, channel_id, "served", 1_220)
         .expect("the next send");
-    let after = cache.counts();
-    assert_eq!(after, before, "the reduced-state cache is not read");
     assert_eq!(
         governance::state_builds(&member.app),
         builds,

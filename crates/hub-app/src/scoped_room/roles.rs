@@ -482,9 +482,15 @@ impl ScopedRoomUseCases {
             }
             let grants =
                 self.seal_retained_epochs(device, &author, &state, *channel_id, &recipients)?;
-            let channel = authoring::channel_scope(room_id, *channel_id);
-            let sealed = authoring::author_channel_key_epoch_sealed_operations(
-                &self.app, device, &author, channel, &batch, grants, now_ms,
+            let sealed = authoring::author_keys_sealed_operations(
+                &self.app,
+                device,
+                &author,
+                &state,
+                *channel_id,
+                &batch,
+                grants,
+                now_ms,
             )?;
             batch.extend(sealed);
         }
@@ -558,7 +564,7 @@ impl ScopedRoomUseCases {
     /// [`Self::author_role_operation`] for an assignment or an Admin
     /// appointment of `subject_account_id`, committed in one batch with the
     /// channel keys it entitles the subject to (see the module doc): in every
-    /// channel this device reads, the `CHANNEL_KEY_EPOCH_SEALED` operations
+    /// channel this device reads, the `KEYS_SEALED` operations
     /// `keys` names, each channel's chained after this device's last
     /// operation there. `before` is the room's governance every refusal was
     /// decided from, without the grant. A channel whose keys this device
@@ -619,7 +625,7 @@ impl ScopedRoomUseCases {
         Ok(operation_id)
     }
 
-    /// The `CHANNEL_KEY_EPOCH_SEALED` operations [`Self::author_role_grant`]
+    /// The `KEYS_SEALED` operations [`Self::author_role_grant`]
     /// authors in `channel_id` after `batch`, the uncommitted assignment or
     /// appointment of `subject_account_id` and the operations sealed with it
     /// so far, with `granted` the room's governance holding the assignment or
@@ -671,7 +677,8 @@ impl ScopedRoomUseCases {
                 if epoch_rotation::reads_whole_history(granted, subject_account_id, channel_id) {
                     self.seal_retained_epochs(device, author, granted, channel_id, &recipients)?
                 } else {
-                    let unsealed = epoch_rotation::unsealed_readers(granted, channel_id);
+                    let unsealed =
+                        epoch_rotation::unsealed_readers(self.app.store(), granted, channel_id)?;
                     if !unsealed.contains(&recipients[0]) {
                         return Ok(Vec::new());
                     }
@@ -679,9 +686,8 @@ impl ScopedRoomUseCases {
                 }
             }
         };
-        let channel = authoring::channel_scope(author.room_id(), channel_id);
-        authoring::author_channel_key_epoch_sealed_operations(
-            &self.app, device, author, channel, batch, grants, now_ms,
+        authoring::author_keys_sealed_operations(
+            &self.app, device, author, granted, channel_id, batch, grants, now_ms,
         )
     }
 

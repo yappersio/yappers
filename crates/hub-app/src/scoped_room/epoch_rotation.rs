@@ -4,21 +4,23 @@
 //! [`ScopedRoomUseCases::author_channel_epoch`] authors a channel's next
 //! epoch: its first (`INITIAL`) for a channel that has none, else a
 //! successor of its current one (`MEMBERSHIP_CHANGED`), under a fresh
-//! random key sealed to every current device of every current member
-//! holding effective access to the channel, as `CHANNEL_KEY_EPOCH_SEALED`
-//! operations chained right after the announcement. Every new channel
-//! object is encrypted under the channel's current epoch and binds its id,
-//! so what was written before a rotation stays readable to the devices that
-//! hold that earlier epoch, and nothing written after it is readable to a
-//! device that lost access, whatever ciphertext it obtains.
+//! random key the announcement commits to, sealed to every current device
+//! of every current member holding effective access to the channel, as
+//! writer-lane `KEYS_SEALED` operations in the author's own lane of the
+//! channel, in the announcement's batch (ADR 0055 plan slice S46a). Every
+//! new channel object is encrypted under the channel's current epoch and
+//! binds its id, so what was written before a rotation stays readable to
+//! the devices that hold that earlier epoch, and nothing written after it
+//! is readable to a device that lost access, whatever ciphertext it
+//! obtains.
 //!
 //! # When a channel rotates
 //!
 //! A channel needs a new epoch exactly when its current one reached an
-//! account that no longer holds effective access there: some admitted
-//! sealed key of the epoch targets a device of such an account
-//! ([`epoch_refresh`]). Only a `manage_channels` holder announces an epoch,
-//! and one rotates in three places:
+//! account that no longer holds effective access there: some sealed key of
+//! the epoch that counts (`super::index::counted_key_grants`) targets a
+//! device of such an account ([`epoch_refresh`]). Only a `manage_channels`
+//! holder announces an epoch, and one rotates in three places:
 //!
 //! - **Every loss.** A device authoring a kick, a ban, an unassignment, a
 //!   role deletion or an Admin removal (`super::denial`, `super::roles`)
@@ -130,10 +132,13 @@ use hub_core::{
     room_scoped_operation::SignedRoomScopedOperation,
     wire::{WireVersion, derive_encryption_key_id},
 };
-use hub_crypto::{ChannelEpochKey, DeviceKeyBundle, EntropySource, OsEntropy};
+use hub_crypto::{
+    ChannelEpochKey, DeviceKeyBundle, EntropySource, OsEntropy, derive_channel_epoch_key_commitment,
+};
 use hub_room::{AcceptedRoomAccountAuthority, GovernanceState, ScopedChannelHistory};
+use hub_store::Store;
 
-use super::{ScopedRoomError, ScopedRoomUseCases, authoring, governance};
+use super::{ScopedRoomError, ScopedRoomUseCases, authoring, governance, index};
 
 /// What a channel's current epoch needs before this device encrypts
 /// anything new under it (ADR 0055 plan slice S32; see the module doc).
@@ -153,46 +158,51 @@ pub(super) enum EpochRefresh {
 }
 
 /// What `channel_id`'s current epoch needs in `state`, the room's
-/// governance, before anything new is encrypted under it:
-/// [`EpochRefresh::Rotate`] once any admitted sealed key of it targets an
-/// account without effective access there
+/// governance, with the sealed keys `store` holds, before anything new is
+/// encrypted under it: [`EpochRefresh::Rotate`] once any sealed key of it
+/// that counts targets an account without effective access there
 /// ([`hub_room::GovernanceState::channel_lane_basis`]), else
 /// [`EpochRefresh::Reseal`] for every current member with effective access
-/// that no sealed key of it targets at all ([`unsealed_readers`]). Reads
-/// only admitted state, so every device with the same state decides the
-/// same.
-pub(super) fn epoch_refresh(state: &GovernanceState, channel_id: RoomChannelId) -> EpochRefresh {
+/// that no such key targets at all ([`unsealed_readers`]). Reads only stored
+/// state, so every device storing the same decides the same.
+pub(super) fn epoch_refresh(
+    store: &Store,
+    state: &GovernanceState,
+    channel_id: RoomChannelId,
+) -> Result<EpochRefresh, ScopedRoomError> {
     let Some(current) = state.channel_key_epoch(channel_id) else {
-        return EpochRefresh::Fresh;
+        return Ok(EpochRefresh::Fresh);
     };
-    let holders = epoch_holders(state, current.epoch_id);
+    let holders = epoch_holders(store, state, current.epoch_id)?;
     let exposed = holders
         .iter()
         .any(|account_id| state.channel_lane_basis(channel_id, *account_id).is_none());
     if exposed {
-        return EpochRefresh::Rotate;
+        return Ok(EpochRefresh::Rotate);
     }
     let unsealed = readers_without_key(state, channel_id, &holders);
-    if unsealed.is_empty() {
+    Ok(if unsealed.is_empty() {
         EpochRefresh::Fresh
     } else {
         EpochRefresh::Reseal(unsealed)
-    }
+    })
 }
 
 /// Every current member with effective access to `channel_id` in `state`
-/// that no admitted sealed key of the channel's current epoch targets, each
-/// under the membership incarnation it writes under (ADR 0055 plan slice
-/// S34d): whom a new access grant's batch, or a join's issuer, seals that
-/// epoch to. Empty for a channel with no epoch yet.
+/// that no sealed key of the channel's current epoch that counts targets,
+/// each under the membership incarnation it writes under (ADR 0055 plan
+/// slice S34d): whom a new access grant's batch, or a join's issuer, seals
+/// that epoch to. Empty for a channel with no epoch yet.
 pub(super) fn unsealed_readers(
+    store: &Store,
     state: &GovernanceState,
     channel_id: RoomChannelId,
-) -> Vec<(AccountId, RoomOperationId)> {
+) -> Result<Vec<(AccountId, RoomOperationId)>, ScopedRoomError> {
     let Some(current) = state.channel_key_epoch(channel_id) else {
-        return Vec::new();
+        return Ok(Vec::new());
     };
-    readers_without_key(state, channel_id, &epoch_holders(state, current.epoch_id))
+    let holders = epoch_holders(store, state, current.epoch_id)?;
+    Ok(readers_without_key(state, channel_id, &holders))
 }
 
 /// Every current member of `state` that reads `channel_id`'s whole retained
@@ -226,12 +236,17 @@ pub(super) fn reads_whole_history(
     state.channel_history(account_id, channel_id) == Some(ScopedChannelHistory::AllRetained)
 }
 
-/// Every account an admitted sealed key of `epoch_id` targets.
-fn epoch_holders(state: &GovernanceState, epoch_id: ChannelKeyEpochId) -> BTreeSet<AccountId> {
-    state
-        .channel_epoch_key_grants(epoch_id)
-        .map(|grant| grant.unsigned.aad.target_account_id)
-        .collect()
+/// Every account a sealed key of `epoch_id` that counts in `state` targets
+/// (ADR 0055 plan slice S46a, [`index::counted_key_grants`]).
+fn epoch_holders(
+    store: &Store,
+    state: &GovernanceState,
+    epoch_id: ChannelKeyEpochId,
+) -> Result<BTreeSet<AccountId>, ScopedRoomError> {
+    Ok(index::counted_key_grants(store, state, epoch_id, None)?
+        .into_iter()
+        .map(|counted| counted.target_account_id)
+        .collect())
 }
 
 /// Every current member with effective access to `channel_id` outside
@@ -288,32 +303,36 @@ impl AccountDevices {
 }
 
 /// ADR 0055 plan slice S37e: every device each account holds each epoch of
-/// one channel on, by the admitted sealed keys of a state -- gathered in one
-/// pass over the channel's grants, so a sweep checking many accounts reads
-/// them once per channel.
+/// one channel on, by the sealed keys that count -- gathered in one pass
+/// over the channel's grants, so a sweep checking many accounts reads them
+/// once per channel.
 pub(super) struct EpochDeviceHolders {
     holders: BTreeMap<(ChannelKeyEpochId, AccountId), BTreeSet<(DeviceId, u32)>>,
     none: BTreeSet<(DeviceId, u32)>,
 }
 
 impl EpochDeviceHolders {
-    /// Every grant of every epoch of `channel_id` in `state`.
-    pub(super) fn of(state: &GovernanceState, channel_id: RoomChannelId) -> Self {
+    /// Every grant that counts in `state` of every epoch of `channel_id`
+    /// ([`index::counted_key_grants`]).
+    pub(super) fn of(
+        store: &Store,
+        state: &GovernanceState,
+        channel_id: RoomChannelId,
+    ) -> Result<Self, ScopedRoomError> {
         let mut holders: BTreeMap<(ChannelKeyEpochId, AccountId), BTreeSet<(DeviceId, u32)>> =
             BTreeMap::new();
         for epoch in state.channel_key_epochs(channel_id) {
-            for grant in state.channel_epoch_key_grants(epoch.epoch_id) {
-                let aad = &grant.unsigned.aad;
+            for counted in index::counted_key_grants(store, state, epoch.epoch_id, None)? {
                 holders
-                    .entry((epoch.epoch_id, aad.target_account_id))
+                    .entry((epoch.epoch_id, counted.target_account_id))
                     .or_default()
-                    .insert((aad.target_device_id, aad.target_device_generation));
+                    .insert((counted.target_device_id, counted.target_device_generation));
             }
         }
-        Self {
+        Ok(Self {
             holders,
             none: BTreeSet::new(),
-        }
+        })
     }
 
     /// Every device of `account_id` a sealed key of `epoch_id` targets.
@@ -362,12 +381,16 @@ impl ScopedRoomUseCases {
     /// Authors `channel_id`'s next epoch (see the module doc) as `author`'s
     /// `device`: its first, reason `INITIAL`, when `state` holds none, else
     /// the successor of its current one, reason `MEMBERSHIP_CHANGED`, one
-    /// number higher. The fresh key is sealed to every current device of
-    /// every member holding effective access in `state`, under the
-    /// membership incarnation it writes under, the author's own included; a
-    /// member whose authority this device cannot resolve is sealed nothing
-    /// now, and [`Self::refresh_channel_epoch`] seals the epoch to it once
-    /// this device can.
+    /// number higher. The announcement commits to the fresh key
+    /// ([`derive_channel_epoch_key_commitment`], ADR 0055 plan slice S46a),
+    /// which is sealed to every current device of every member holding
+    /// effective access in `state`, under the membership incarnation it
+    /// writes under, the author's own included, as `KEYS_SEALED` operations
+    /// in the author's own lane of the channel
+    /// ([`authoring::author_keys_sealed_operations`]); a member whose
+    /// authority this device cannot resolve is sealed nothing now, and
+    /// [`Self::refresh_channel_epoch`] seals the epoch to it once this device
+    /// can.
     ///
     /// `context` holds every uncommitted operation of the same batch, the
     /// ones this epoch rests on among them, in dependency order -- a denial
@@ -416,18 +439,19 @@ impl ScopedRoomUseCases {
             nonce,
         };
         let epoch_id = derive_channel_key_epoch_id(&epoch_body)?;
+        let epoch_key = ChannelEpochKey::generate(&mut entropy)?;
         let action = ChannelKeyEpochAnnouncementAction {
             version: WireVersion::new(),
             epoch: epoch_body,
             reason,
             previous_epoch_id,
+            key_commitment: derive_channel_epoch_key_commitment(epoch_id, &epoch_key),
         };
         let control = RoomScopedControlAction::channel_key_epoch(&action)?;
         let announcement = governance::sign(
             &self.app, device, channel, author, &control, context, now_ms,
         )?;
 
-        let epoch_key = ChannelEpochKey::generate(&mut entropy)?;
         let mut grants = Vec::new();
         for (member_account_id, _) in state.members() {
             let Some(membership) = state.channel_lane_basis(channel_id, member_account_id) else {
@@ -445,8 +469,8 @@ impl ScopedRoomUseCases {
 
         let mut batch = context.to_vec();
         batch.push(announcement.clone());
-        let sealed = authoring::author_channel_key_epoch_sealed_operations(
-            &self.app, device, author, channel, &batch, grants, now_ms,
+        let sealed = authoring::author_keys_sealed_operations(
+            &self.app, device, author, state, channel_id, &batch, grants, now_ms,
         )?;
         let mut operations = Vec::with_capacity(1 + sealed.len());
         operations.push(announcement);
@@ -492,7 +516,7 @@ impl ScopedRoomUseCases {
         if self.complete_loss_records(device, room_id, channel_id, None, now_ms)? {
             state = governance::state(&self.app, room_id)?;
         }
-        match epoch_refresh(&state, channel_id) {
+        match epoch_refresh(self.app.store(), &state, channel_id)? {
             EpochRefresh::Fresh => {}
             EpochRefresh::Rotate => {
                 self.rotate_channel_epoch(device, &state, channel_id, now_ms)?;
@@ -525,24 +549,29 @@ impl ScopedRoomUseCases {
             return Ok(());
         }
         let recipients = history_readers(state, channel_id);
-        let lacking = state.channel_key_epochs(channel_id).any(|epoch| {
-            let holders = epoch_holders(state, epoch.epoch_id);
-            recipients
+        let mut lacking = false;
+        for epoch in state.channel_key_epochs(channel_id) {
+            let holders = epoch_holders(self.app.store(), state, epoch.epoch_id)?;
+            if recipients
                 .iter()
                 .any(|(account_id, _)| !holders.contains(account_id))
-        });
+            {
+                lacking = true;
+                break;
+            }
+        }
         if !lacking {
             return Ok(());
         }
         let room_id = state.room_id();
         let author = self.local_account_authority(room_id)?;
         let grants = self.seal_retained_epochs(device, &author, state, channel_id, &recipients)?;
-        let channel = authoring::channel_scope(room_id, channel_id);
-        let sealed = authoring::author_channel_key_epoch_sealed_operations(
+        let sealed = authoring::author_keys_sealed_operations(
             &self.app,
             device,
             &author,
-            channel,
+            state,
+            channel_id,
             &[],
             grants,
             now_ms,
@@ -599,12 +628,12 @@ impl ScopedRoomUseCases {
         let room_id = state.room_id();
         let author = self.local_account_authority(room_id)?;
         let grants = self.seal_current_epoch(device, &author, state, channel_id, &recipients)?;
-        let channel = authoring::channel_scope(room_id, channel_id);
-        let sealed = authoring::author_channel_key_epoch_sealed_operations(
+        let sealed = authoring::author_keys_sealed_operations(
             &self.app,
             device,
             &author,
-            channel,
+            state,
+            channel_id,
             &[],
             grants,
             now_ms,
@@ -688,7 +717,7 @@ impl ScopedRoomUseCases {
             BTreeMap::new();
         let mut grants = Vec::new();
         for epoch in state.channel_key_epochs(channel_id) {
-            let holders = epoch_holders(state, epoch.epoch_id);
+            let holders = epoch_holders(self.app.store(), state, epoch.epoch_id)?;
             let missing: Vec<(AccountId, RoomOperationId)> = recipients
                 .iter()
                 .filter(|(account_id, _)| !holders.contains(account_id))
@@ -821,7 +850,7 @@ impl ScopedRoomUseCases {
     ) -> Result<Option<AuthoredChannelEpoch>, ScopedRoomError> {
         let state = governance::state(&self.app, room_id)?;
         let deleted = state.is_archived() || state.is_channel_archived(channel_id);
-        if deleted || epoch_refresh(&state, channel_id) != EpochRefresh::Rotate {
+        if deleted || epoch_refresh(self.app.store(), &state, channel_id)? != EpochRefresh::Rotate {
             return Ok(None);
         }
         self.author_channel_epoch(device, author, &state, channel_id, context, now_ms)
@@ -833,7 +862,7 @@ impl ScopedRoomUseCases {
 /// `recipient`, under its membership incarnation
 /// `recipient_membership_operation_id` (ADR 0055 owner decisions 20, 26 and
 /// 31): one [`ChannelEpochKeyGrant`] per device, for
-/// [`authoring::author_channel_key_epoch_sealed_operations`] to carry.
+/// [`authoring::author_keys_sealed_operations`] to carry.
 pub(super) fn seal_epoch_to_account(
     device: &DeviceKeyBundle,
     grantor: &AcceptedRoomAccountAuthority,
@@ -884,10 +913,9 @@ pub(super) fn seal_epoch_to_devices(
             target_manifest_id: manifest.manifest_id,
             target_encryption_key_id: derive_encryption_key_id(&entry.encryption_public_key),
             recipient_membership_operation_id,
-            // ADR 0055 plan slice S27b2: the enclosing
-            // `CHANNEL_KEY_EPOCH_SEALED` operation is itself deduplicated and
-            // causally ordered, so this per-(grantor, target) sequence no
-            // longer orders anything -- see
+            // ADR 0055 plan slice S27b2: the enclosing `KEYS_SEALED`
+            // operation is itself deduplicated and causally ordered, so this
+            // per-(grantor, target) sequence no longer orders anything -- see
             // `ChannelEpochKeyGrantAad::validate_shape`, which only requires
             // it nonzero.
             grant_sequence: 1,

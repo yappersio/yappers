@@ -171,6 +171,7 @@ fn channel_key_epoch_announcement_round_trips_and_hits_exact_ceiling() {
         epoch: epoch_id_body(1, 1),
         reason: ChannelKeyEpochReasonKind::INITIAL,
         previous_epoch_id: None,
+        key_commitment: [13; 32],
     };
     let bytes = encode_canonical_body(&initial).unwrap();
     assert!(bytes.len() <= CHANNEL_KEY_EPOCH_ANNOUNCEMENT_ACTION_BYTES);
@@ -184,6 +185,7 @@ fn channel_key_epoch_announcement_round_trips_and_hits_exact_ceiling() {
         epoch: epoch_id_body(u32::MAX, u32::MAX),
         reason: ChannelKeyEpochReasonKind::ROTATED,
         previous_epoch_id: Some(ChannelKeyEpochId::from_bytes([9; 32])),
+        key_commitment: [13; 32],
     };
     let bytes = encode_canonical_body(&rotated).unwrap();
     assert_eq!(bytes.len(), CHANNEL_KEY_EPOCH_ANNOUNCEMENT_ACTION_BYTES);
@@ -200,6 +202,7 @@ fn channel_key_epoch_announcement_rejects_reason_previous_epoch_mismatch() {
         epoch: epoch_id_body(1, 1),
         reason: ChannelKeyEpochReasonKind::INITIAL,
         previous_epoch_id: Some(ChannelKeyEpochId::from_bytes([9; 32])),
+        key_commitment: [13; 32],
     };
     // INITIAL must not name a previous epoch.
     assert!(encode_canonical_body(&action).is_err());
@@ -215,6 +218,10 @@ fn channel_key_epoch_announcement_rejects_reason_previous_epoch_mismatch() {
 
     action.previous_epoch_id = Some(ChannelKeyEpochId::from_bytes([9; 32]));
     assert!(encode_canonical_body(&action).is_ok());
+
+    // ADR 0055 plan slice S46a: the key commitment must be nonzero.
+    action.key_commitment = [0; 32];
+    assert!(encode_canonical_body(&action).is_err());
 }
 
 #[test]
@@ -224,6 +231,7 @@ fn epoch_announcement_requires_matching_channel_scope_and_issuer() {
         epoch: epoch_id_body(1, 1),
         reason: ChannelKeyEpochReasonKind::INITIAL,
         previous_epoch_id: None,
+        key_commitment: [13; 32],
     };
     let room_id = action.epoch.room_id;
     let channel_id = action.epoch.channel_id;
@@ -321,6 +329,7 @@ fn rotated_from(
         },
         reason: ChannelKeyEpochReasonKind::ROTATED,
         previous_epoch_id: Some(previous_id),
+        key_commitment: [13; 32],
     }
 }
 
@@ -364,6 +373,7 @@ fn epoch_announcement_rejects_non_increasing_epoch() {
         epoch: epoch_id_body(1, 1),
         reason: ChannelKeyEpochReasonKind::INITIAL,
         previous_epoch_id: None,
+        key_commitment: [13; 32],
     });
     validate_channel_key_epoch_context(&initial, Some(&previous_body)).unwrap();
 }

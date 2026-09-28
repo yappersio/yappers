@@ -5,8 +5,10 @@ use std::{
 };
 
 use crate::{
-    DataDir, StoreError, StoreResult, data_dir::InstanceLock,
-    room_scoped_admission::RoomScopedClosureCache, schema_init,
+    DataDir, StoreError, StoreResult,
+    data_dir::InstanceLock,
+    room_scoped_admission::{RelayedDurability, RoomScopedClosureCache},
+    schema_init,
 };
 
 const DATABASE_FILE: &str = "hub.redb";
@@ -34,6 +36,10 @@ pub struct Store {
     /// the decode it counts happens outside the cache's own lock.
     #[cfg(test)]
     pub(crate) room_scoped_closure_rows_decoded: std::sync::atomic::AtomicU64,
+    /// ADR 0055 plan slice PB-B: which relayed admissions have not reached
+    /// the disk yet, and who flushes them (see
+    /// [`Self::flush_relayed_admissions`]).
+    pub(crate) relayed_durability: RelayedDurability,
     content_lease_clock: Instant,
     _lock: InstanceLock,
 }
@@ -60,6 +66,7 @@ impl Store {
             room_scoped_closure_cache: Mutex::new(RoomScopedClosureCache::default()),
             #[cfg(test)]
             room_scoped_closure_rows_decoded: std::sync::atomic::AtomicU64::new(0),
+            relayed_durability: RelayedDurability::default(),
             content_lease_clock: Instant::now(),
             _lock: instance_lock,
         };

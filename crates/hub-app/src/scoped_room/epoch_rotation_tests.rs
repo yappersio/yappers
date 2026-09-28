@@ -34,7 +34,7 @@ use super::{
     ScopedImportReport, ScopedMessageContent, ScopedMessagePageRequest, ScopedMessageView,
     authoring,
     epoch_rotation::{EpochRefresh, epoch_refresh},
-    governance,
+    governance, index,
 };
 
 /// One locally created account plus its data directory, closed over its own
@@ -153,8 +153,9 @@ fn import_scope(
 /// Creates a Space and one channel as `owner`, then admits every account in
 /// `members` as a member holding access to that channel -- each importing
 /// only what its own join needs -- and, once everyone has joined, imports
-/// the owner's whole Space and channel scopes into every member, so each
-/// starts from the owner's own view. Every pair registers the other's
+/// the owner's whole Space and channel scopes and its writer lane of the
+/// channel, which carries the channel's keys (ADR 0055 plan slice S46a),
+/// into every member, so each starts from the owner's own view. Every pair registers the other's
 /// account authority first: a join imports the Space scope, which already
 /// holds the earlier members' acceptances. Consumes
 /// `base_ms ..= base_ms + 20 + 40 * members.len()`.
@@ -234,9 +235,11 @@ fn room_with_members(
         step_ms += 40;
     }
     let channel = authoring::channel_scope(room_id, channel_id);
+    let owner_lane = writer_lane(owner, room_id, channel_id, owner);
     for member in members {
         import_scope(owner, member, room_id, authoring::space_scope(room_id));
         import_scope(owner, member, room_id, channel);
+        import_scope(owner, member, room_id, owner_lane);
     }
     (room_id, channel_id)
 }
@@ -301,12 +304,29 @@ fn rotated_epoch(
     rotated
 }
 
-/// The accounts the admitted sealed keys of `epoch_id` reach in `state`.
-fn sealed_accounts(state: &GovernanceState, epoch_id: ChannelKeyEpochId) -> BTreeSet<AccountId> {
-    state
-        .channel_epoch_key_grants(epoch_id)
-        .map(|grant| grant.unsigned.aad.target_account_id)
+/// The accounts the sealed keys of `epoch_id` that count reach in `state`,
+/// `account`'s governance, as its content index holds the seals (ADR 0055
+/// plan slice S46a).
+fn sealed_accounts(
+    account: &TestAccount,
+    state: &GovernanceState,
+    epoch_id: ChannelKeyEpochId,
+) -> BTreeSet<AccountId> {
+    index::counted_key_grants(account.app.store(), state, epoch_id, None)
+        .expect("read the sealed keys")
+        .into_iter()
+        .map(|counted| counted.target_account_id)
         .collect()
+}
+
+/// What `channel_id`'s current epoch needs in `state`, `account`'s
+/// governance ([`epoch_refresh`]).
+fn refresh(
+    account: &TestAccount,
+    state: &GovernanceState,
+    channel_id: RoomChannelId,
+) -> EpochRefresh {
+    epoch_refresh(account.app.store(), state, channel_id).expect("read the epoch's refresh")
 }
 
 /// `author`'s writer lane in `channel_id`, under the membership incarnation
@@ -467,8 +487,8 @@ fn kick_rotates_every_channel_the_kicked_member_could_read() {
     for (channel_id, replaced) in [(general, general_before), (random, random_before)] {
         let rotated = rotated_epoch(&owner, room_id, channel_id, &replaced);
         let state = space_state(&owner, room_id);
-        assert_eq!(sealed_accounts(&state, rotated.epoch_id), remaining);
-        assert_eq!(epoch_refresh(&state, channel_id), EpochRefresh::Fresh);
+        assert_eq!(sealed_accounts(&owner, &state, rotated.epoch_id), remaining);
+        assert_eq!(refresh(&owner, &state, channel_id), EpochRefresh::Fresh);
     }
     assert_eq!(
         current_epoch(&owner, room_id, staff),
@@ -606,7 +626,7 @@ fn leave_is_rotated_by_the_owners_next_send() {
     }
     let state = space_state(&owner, room_id);
     assert_eq!(state.channel_key_epoch(channel_id), Some(&replaced));
-    assert_eq!(epoch_refresh(&state, channel_id), EpochRefresh::Rotate);
+    assert_eq!(refresh(&owner, &state, channel_id), EpochRefresh::Rotate);
 
     let carol_first = send(&carol, room_id, channel_id, "carol first", 2_010);
     assert_eq!(bound(&carol, carol_first), replaced.epoch_id);
@@ -616,8 +636,8 @@ fn leave_is_rotated_by_the_owners_next_send() {
     let rotated = rotated_epoch(&owner, room_id, channel_id, &replaced);
     let state = space_state(&owner, room_id);
     let remaining = BTreeSet::from([owner.account_id(), carol.account_id()]);
-    assert_eq!(sealed_accounts(&state, rotated.epoch_id), remaining);
-    assert_eq!(epoch_refresh(&state, channel_id), EpochRefresh::Fresh);
+    assert_eq!(sealed_accounts(&owner, &state, rotated.epoch_id), remaining);
+    assert_eq!(refresh(&owner, &state, channel_id), EpochRefresh::Fresh);
     assert_eq!(bound(&owner, owner_first), rotated.epoch_id);
     let owner_second = send(&owner, room_id, channel_id, "owner second", 2_030);
     assert_eq!(current_epoch(&owner, room_id, channel_id), rotated);
@@ -701,12 +721,15 @@ fn member_a_rotation_could_not_reach_is_sealed_the_key_on_a_later_send() {
     let unreachable = send(&owner, room_id, channel_id, "unreachable", 2_010);
     let state = space_state(&owner, room_id);
     let owner_only = BTreeSet::from([owner.account_id()]);
-    assert_eq!(sealed_accounts(&state, rotated.epoch_id), owner_only);
+    assert_eq!(
+        sealed_accounts(&owner, &state, rotated.epoch_id),
+        owner_only
+    );
     let carol_membership = state
         .channel_lane_basis(channel_id, carol.account_id())
         .expect("carol holds channel access");
     let reseal = EpochRefresh::Reseal(vec![(carol.account_id(), carol_membership)]);
-    assert_eq!(epoch_refresh(&state, channel_id), reseal);
+    assert_eq!(refresh(&owner, &state, channel_id), reseal);
 
     import_scope(&owner, &carol, room_id, authoring::space_scope(room_id));
     let channel = authoring::channel_scope(room_id, channel_id);
@@ -729,8 +752,8 @@ fn member_a_rotation_could_not_reach_is_sealed_the_key_on_a_later_send() {
     let state = space_state(&owner, room_id);
     assert_eq!(state.channel_key_epoch(channel_id), Some(&rotated));
     let remaining = BTreeSet::from([owner.account_id(), carol.account_id()]);
-    assert_eq!(sealed_accounts(&state, rotated.epoch_id), remaining);
-    assert_eq!(epoch_refresh(&state, channel_id), EpochRefresh::Fresh);
+    assert_eq!(sealed_accounts(&owner, &state, rotated.epoch_id), remaining);
+    assert_eq!(refresh(&owner, &state, channel_id), EpochRefresh::Fresh);
     let resealed_epoch = bound_epoch(&owner, room_id, channel_id, resealed);
     assert_eq!(resealed_epoch, rotated.epoch_id);
 

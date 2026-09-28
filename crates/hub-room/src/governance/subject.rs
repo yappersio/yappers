@@ -222,12 +222,6 @@ pub(crate) fn action_references(action: &DecodedRoomScopedControlAction) -> Vec<
         },
         Action::TargetInviteAccepted(acceptance) => vec![acceptance.invite_operation_id],
         Action::TargetInviteCancelled(cancellation) => vec![cancellation.invite_operation_id],
-        Action::ChannelKeyEpochSealed(sealed) => sealed
-            .grants
-            .as_slice()
-            .iter()
-            .map(|grant| grant.unsigned.aad.recipient_membership_operation_id)
-            .collect(),
         Action::RoleUpdated(update) => vec![update.role_id],
         Action::RoleDeleted(deletion) => vec![deletion.role_id],
         Action::RoleAssigned(assignment) => vec![
@@ -322,10 +316,6 @@ pub(crate) fn implied_subject_keys<'a>(
         Action::ChannelKeyEpoch(announcement) => vec![SubjectKey::Epoch {
             channel_id: channel?,
             epoch_id: derive_channel_key_epoch_id(&announcement.epoch).ok()?,
-        }],
-        Action::ChannelKeyEpochSealed(sealed) => vec![SubjectKey::Epoch {
-            channel_id: channel?,
-            epoch_id: sealed.epoch_id,
         }],
         Action::CategoryCreated(creation) => vec![SubjectKey::Category(
             derive_room_category_id(&creation.category).ok()?,

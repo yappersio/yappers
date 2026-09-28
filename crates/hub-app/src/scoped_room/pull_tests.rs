@@ -12,7 +12,14 @@
 //! than sharing across sibling test modules. The sessions' handshakes pass
 //! their own clock, so every test authors against small constants.
 
-use std::{collections::BTreeSet, sync::Arc, time::Duration};
+use std::{
+    collections::BTreeSet,
+    sync::{
+        Arc,
+        atomic::{AtomicU64, Ordering},
+    },
+    time::Duration,
+};
 
 use hub_core::{
     channel_object::derive_channel_object_commitment_digest,
@@ -33,7 +40,9 @@ use hub_core::{
 };
 use hub_crypto::{DeviceKeyBundle, VaultPassword};
 use hub_net::{
-    EndpointMode, MemoryNetwork, ScopedDialer, ScopedLink, ScopedListener, write_frame_generic,
+    EndpointMode, MemoryNetwork, ScopedDialer, ScopedLink, ScopedListener,
+    scoped_link::{MemoryStreamWrite, MemoryWriteTap},
+    write_frame_generic,
 };
 use hub_store::{
     LANE_CHAIN_KEY_BYTES, LocalIdentity, RoomScopedAdmissionObject, RoomScopedRoomOrigin,
@@ -43,8 +52,10 @@ use crate::{HubApp, InitialVaultProtector};
 
 use super::{
     EstablishedScopedSession, ScopedInviteTicket, ScopedMessageContent, ScopedMessagePageRequest,
-    admission::ScopedLaneGap, authoring, governance, index, join, objects, scoped_session_accept,
-    scoped_session_initiate, sync,
+    admission::ScopedLaneGap,
+    authoring, governance, index, join, objects,
+    repair::{PullClaim, RepairSession},
+    scoped_session_accept, scoped_session_initiate, sync,
 };
 
 /// Bound, in virtual time, on waiting for what a session brings: well past
@@ -1372,6 +1383,9 @@ async fn a_pre_anchor_publication_admitted_live_reaches_a_from_grant_reader_with
         room_id,
         authoring::channel_scope(room_id, secret),
     );
+    // The channel's key rides the owner's lane (ADR 0055 plan slice S46a).
+    let owner_lane = lane_scope(&owner, room_id, secret, owner.account_id());
+    import_scope(&owner, &writer, room_id, owner_lane);
     let writer_rooms = writer.app.scoped_rooms();
     writer_rooms
         .ensure_writer_lane(&writer.device, room_id, secret, 1_540)
@@ -1979,6 +1993,8 @@ fn wants_written(
 /// SR-A1: a chain delivered backwards overflows the pending buffer, which
 /// drops what it cannot hold and schedules the chain's range repair; once a
 /// session runs, every message of the chain arrives, nothing lost for good.
+/// The repair the drop opened is what brings it: the session opens no repair
+/// of its own, and the chain is whole before its first anti-entropy round.
 #[tokio::test(start_paused = true)]
 async fn a_pending_buffer_overflow_converges() {
     const MESSAGES: u64 = 400;
@@ -2019,12 +2035,11 @@ async fn a_pending_buffer_overflow_converges() {
         runtime.pending_drops(room_id) > 0,
         "the pending buffer overflowed"
     );
-    assert!(
-        runtime.repairs().stats(room_id).opened > 0,
-        "what it dropped waits for a repair"
-    );
+    let opened = runtime.repairs().stats(room_id).opened;
+    assert!(opened > 0, "what it dropped waits for a repair");
 
     let network = MemoryNetwork::new();
+    let started = tokio::time::Instant::now();
     let (member_session, owner_session) =
         session_with_owner(&network, &member, &owner, room_id, (40, 41)).await;
     let lane_id = derive_room_scope_id(&lane).expect("the lane's scope id");
@@ -2038,6 +2053,17 @@ async fn a_pending_buffer_overflow_converges() {
     )
     .await;
     assert!(converged, "every message of the chain arrived");
+    assert!(
+        started.elapsed() < sync::SCOPED_SYNC_ANTI_ENTROPY_INTERVAL,
+        "the chain arrived before any anti-entropy round, in {:?}",
+        started.elapsed()
+    );
+    let stats = runtime.repairs().stats(room_id);
+    assert!(stats.requests > 0, "the repair asked the owner");
+    assert_eq!(
+        stats.opened, opened,
+        "no repair but the drop's own brought the chain"
+    );
     let _ = member_session.stop().await;
     let _ = owner_session.stop().await;
 }
@@ -2140,10 +2166,284 @@ async fn a_range_is_requested_once_and_reassigned_after_a_timeout() {
     drop(second);
 }
 
+/// SR-A1: a range the one session of a room kept failing, given up.
+struct GivenUp {
+    member: TestAccount,
+    room_id: RoomId,
+    gap: ScopedLaneGap,
+    /// The ids a request of the range names.
+    named: Vec<RoomOperationId>,
+    lone: RepairSession,
+    _queue: sync::WriterQueue,
+    frames: tokio::sync::mpsc::UnboundedReceiver<sync::QueuedFrame>,
+}
+
+/// SR-A1: a member storing the first three of twenty messages of the
+/// owner's lane wants the range up to the tenth of its one session, whose
+/// peer (`0x63`) never answers: the range is asked of it again, its timeout
+/// doubling, until it is given up after `REPAIR_MAX_ATTEMPTS` failures.
+async fn a_range_given_up_by_its_lone_candidate(name: &str) -> GivenUp {
+    const MESSAGES: u64 = 20;
+    let owner = TestAccount::create(&format!("{name}-owner")).await;
+    let member = TestAccount::create(&format!("{name}-member")).await;
+    let (room_id, channel_id) = join_space_with_members(&owner, &[&member], 1_000);
+    for index in 0..MESSAGES {
+        owner
+            .app
+            .scoped_rooms()
+            .send_text(
+                &owner.device,
+                room_id,
+                channel_id,
+                &format!("message {index}"),
+                3_000 + index,
+            )
+            .expect("the owner sends");
+    }
+    import_scope(
+        &owner,
+        &member,
+        room_id,
+        authoring::channel_scope(room_id, channel_id),
+    );
+    let (lane, chain) = owner_chain(&owner, room_id, channel_id);
+    import_as_is(&owner, &member, room_id, chain[..3].to_vec());
+    let wanted = &chain[9].unsigned;
+    let gap = ScopedLaneGap {
+        scope: lane,
+        device_id: wanted.id_body.author_device_id,
+        device_generation: wanted.id_body.author_device_generation,
+        seq: wanted.id_body.author_seq,
+        operation_id: wanted.operation_id,
+    };
+    let mut named = vec![chain[2].unsigned.operation_id, gap.operation_id];
+    named.sort_unstable();
+
+    let repairs = member.app.scoped_room_runtime.repairs();
+    let (queue, mut frames) = sync::WriterQueue::new_for_test();
+    let lone = repairs.join(room_id, AccountId::from_bytes([0x63; 32]), &queue, None);
+    lone.want_lanes(member.app.store(), &[&gap], |_| true, |_| false)
+        .expect("want the range");
+    // Timeouts of 2, 4, 8 and then 16 seconds: 78 seconds for seven.
+    tokio::time::sleep(Duration::from_secs(100)).await;
+    let asked = wants_written(&mut frames);
+    assert_eq!(
+        asked.len(),
+        7,
+        "asked once, and again after each of six failures"
+    );
+    assert!(asked.iter().all(|ids| *ids == named), "{asked:?}");
+    let stats = repairs.stats(room_id);
+    assert_eq!((stats.timeouts, stats.given_up), (7, 1));
+    GivenUp {
+        member,
+        room_id,
+        gap,
+        named,
+        lone,
+        _queue: queue,
+        frames,
+    }
+}
+
+/// SR-A1: a range whose one candidate keeps failing is given up; wanted
+/// again by that same peer, within the hold and past it, it stays given up,
+/// asking nobody, while no peer that did not fail it shows the gap.
+#[tokio::test(start_paused = true)]
+async fn a_lone_failing_candidate_is_given_up_and_held_back() {
+    let mut given_up = a_range_given_up_by_its_lone_candidate("sr-a1-lone").await;
+    let repairs = given_up.member.app.scoped_room_runtime.repairs();
+    let opened = repairs.stats(given_up.room_id).opened;
+    let store = given_up.member.app.store();
+    // Within the hold, then past it: the peer that failed the range showing
+    // its gap again does not open it.
+    for _ in 0..2 {
+        given_up
+            .lone
+            .want_lanes(store, &[&given_up.gap], |_| true, |_| false)
+            .expect("want the range again");
+        tokio::time::sleep(Duration::from_secs(20)).await;
+        assert!(
+            wants_written(&mut given_up.frames).is_empty(),
+            "a range given up lately is not asked for again"
+        );
+    }
+    assert_eq!(repairs.stats(given_up.room_id).opened, opened);
+}
+
+/// SR-A1: a range given up opens again the moment a peer that did not fail
+/// it shows its gap, well within the hold, and is asked of that peer at once.
+#[tokio::test(start_paused = true)]
+async fn an_honest_late_advertiser_lifts_a_hold() {
+    let mut given_up = a_range_given_up_by_its_lone_candidate("sr-a1-late").await;
+    let repairs = given_up.member.app.scoped_room_runtime.repairs();
+    let opened = repairs.stats(given_up.room_id).opened;
+    let (queue, mut frames) = sync::WriterQueue::new_for_test();
+    let late = repairs.join(
+        given_up.room_id,
+        AccountId::from_bytes([0x64; 32]),
+        &queue,
+        None,
+    );
+    assert!(wants_written(&mut frames).is_empty());
+    late.want_lanes(
+        given_up.member.app.store(),
+        &[&given_up.gap],
+        |_| true,
+        |_| false,
+    )
+    .expect("want the range of the late peer");
+    assert_eq!(
+        wants_written(&mut frames),
+        vec![given_up.named.clone()],
+        "the late peer is asked for the range at once"
+    );
+    assert!(wants_written(&mut given_up.frames).is_empty());
+    assert_eq!(repairs.stats(given_up.room_id).opened, opened + 1);
+    drop(late);
+}
+
+/// SR-A1 (M5): a topic pull of large operations, each of its windows ending
+/// within `REPAIR_PULL_GRACE` however few operations it brings, keeps its
+/// claim for as long as it runs, as it does while the room's pending buffer
+/// takes nothing; no other session of the room takes the topic over. Once a
+/// window asked for does not end in time, the claim goes.
+#[tokio::test(start_paused = true)]
+async fn a_slow_media_sized_pull_keeps_its_claim() {
+    let member = TestAccount::create("sr-a1-slow-pull").await;
+    let room_id = RoomId::from_bytes([0x71; 32]);
+    let topic = RoomScopeId::from_bytes([0x72; 32]);
+    let repairs = member.app.scoped_room_runtime.repairs();
+    let (first_queue, _first_frames) = sync::WriterQueue::new_for_test();
+    let (second_queue, _second_frames) = sync::WriterQueue::new_for_test();
+    let first = repairs.join(
+        room_id,
+        AccountId::from_bytes([0x65; 32]),
+        &first_queue,
+        None,
+    );
+    let second = repairs.join(
+        room_id,
+        AccountId::from_bytes([0x66; 32]),
+        &second_queue,
+        None,
+    );
+    assert_eq!(first.claim_pull(topic), PullClaim::Granted);
+    first.pull_asked(&topic);
+    first.pull_asked(&topic);
+    // A window of a few large operations ends every eight seconds, and the
+    // next is asked for: over a minute and a half, far below any rate of
+    // operations.
+    for _ in 0..12 {
+        tokio::time::sleep(Duration::from_secs(8)).await;
+        first.pull_progress(&topic);
+        first.pull_asked(&topic);
+        assert_eq!(second.claim_pull(topic), PullClaim::Elsewhere);
+        assert!(second.pulls_elsewhere().contains(&topic));
+    }
+    // The pending buffer takes nothing for half a minute: no window ends,
+    // and the claim does not age.
+    for _ in 0..6 {
+        tokio::time::sleep(Duration::from_secs(5)).await;
+        first.pull_paused();
+    }
+    assert_eq!(second.claim_pull(topic), PullClaim::Elsewhere);
+    assert!(first.pull_holds(&topic));
+    // A window asked for that does not end loses the claim.
+    tokio::time::sleep(Duration::from_secs(10)).await;
+    assert_eq!(second.claim_pull(topic), PullClaim::Granted);
+    assert!(!first.pull_holds(&topic));
+    drop(first);
+    drop(second);
+}
+
+/// SR-A1 (M1): a range asked for again, farther -- the peer lost what the
+/// first answer brought -- is answered again, whole, from the tip: what was
+/// sent is never taken for held there, only the requester's tip, which it
+/// showed it holds.
+#[tokio::test]
+async fn a_range_asked_again_is_answered_again() {
+    const MESSAGES: u64 = 30;
+    let owner = TestAccount::create("sr-a1-again-owner").await;
+    let member = TestAccount::create("sr-a1-again-member").await;
+    let (room_id, channel_id) = join_space_with_members(&owner, &[&member], 1_000);
+    for index in 0..MESSAGES {
+        owner
+            .app
+            .scoped_rooms()
+            .send_text(
+                &owner.device,
+                room_id,
+                channel_id,
+                &format!("message {index}"),
+                3_000 + index,
+            )
+            .expect("the owner sends");
+    }
+    let (lane, chain) = owner_chain(&owner, room_id, channel_id);
+    let tip = &chain[4].unsigned;
+    let first = &chain[10].unsigned;
+    let upto = &chain[20].unsigned;
+    let range = |upto: RoomOperationId| {
+        let mut range = vec![tip.operation_id, upto];
+        range.sort_unstable();
+        range
+    };
+
+    let (queue, mut frames) = sync::WriterQueue::new_for_test();
+    sync::serve_want_rounds_for_test(
+        &owner.app,
+        room_id,
+        member.account_id(),
+        &queue,
+        &[(lane, vec![tip.operation_id])],
+        &[range(first.operation_id), range(upto.operation_id)],
+    )
+    .await
+    .expect("answer both rounds");
+    // Each round's answer starts again at the chain's lowest position sent.
+    let mut rounds: Vec<Vec<u64>> = Vec::new();
+    while let Ok(queued) = frames.try_recv() {
+        if let RoomScopedFrameKind::OpsPush { ops, .. } = queued.frame.kind {
+            for operation in ops.as_slice() {
+                let seq = operation.unsigned.id_body.author_seq;
+                match rounds.last_mut() {
+                    Some(round) if round.last().is_some_and(|last| *last < seq) => {
+                        round.push(seq);
+                    }
+                    _ => rounds.push(vec![seq]),
+                }
+            }
+        }
+    }
+    let from = tip.id_body.author_seq + 1;
+    assert_eq!(
+        rounds,
+        vec![
+            (from..=first.id_body.author_seq).collect::<Vec<u64>>(),
+            (from..=upto.id_body.author_seq).collect::<Vec<u64>>(),
+        ],
+        "each round answered whole, from the tip"
+    );
+}
+
+/// SR-A1: the most bytes a session's own frames -- neither operations nor
+/// channel objects -- may take over one catch-up: heads and digests of the
+/// Space's few topics, gossip control, presence, profile cards and authority
+/// pages, each a few KiB at most, and none growing with what was missed.
+const SESSION_OVERHEAD_BYTES: u64 = 64 * 1024;
+
 /// SR-A1: a device that missed a stretch of a chain while away catches up
 /// over one session with little more than it missed -- the head its peer's
-/// heads name, then the chain's range from its own tip, a page at a time --
-/// at most 1.2 times the bytes of what it missed, channel objects included.
+/// heads name, then the chain's range from its own tip, a page at a time.
+/// Every operation it pulls is one it missed, and only once -- no page
+/// brings the tip it resumes from again -- bar the lane's head: lying far
+/// past the tip, it is asked for by id, then left to the range, which brings
+/// it again. The frames carrying operations and channel objects take at
+/// most 1.2 times the bytes of what it missed as it travels -- each
+/// operation, each object's commitment and ciphertext -- and the rest of the
+/// sync stream, every byte the peer wrote it, at most
+/// [`SESSION_OVERHEAD_BYTES`] more.
 #[tokio::test(start_paused = true)]
 async fn a_returning_peer_catches_up_with_little_more_than_it_missed() {
     const MISSED: u64 = 200;
@@ -2185,12 +2485,30 @@ async fn a_returning_peer_catches_up_with_little_more_than_it_missed() {
         .iter()
         .map(|(_, operation)| {
             let encoded = encode_canonical_body(operation).expect("encode an operation");
-            let object = object_of(&owner, operation).map_or(0, |object| object.ciphertext.len());
+            // An object travels as its commitment, again, and its ciphertext.
+            let object = object_of(&owner, operation).map_or(0, |object| {
+                let publication =
+                    decode_scoped_channel_publication(operation).expect("decode publication");
+                let commitment =
+                    encode_canonical_body(&publication.commitment).expect("encode a commitment");
+                commitment.len() + object.ciphertext.len()
+            });
             encoded.len() + object
         })
         .sum();
 
-    let network = MemoryNetwork::new();
+    // Every byte the member reads on its sync stream -- a link's first
+    // stream carries the handshake.
+    let (_, member_endpoint) = endpoint_id_from_seed(42);
+    let read = Arc::new(AtomicU64::new(0));
+    let counted = Arc::clone(&read);
+    let tap: MemoryWriteTap = Arc::new(move |write: MemoryStreamWrite<'_>| {
+        if write.reader == member_endpoint && write.stream != 0 {
+            let bytes = u64::try_from(write.bytes.len()).unwrap_or(u64::MAX);
+            counted.fetch_add(bytes, Ordering::Relaxed);
+        }
+    });
+    let network = MemoryNetwork::new().with_write_tap(tap);
     let (member_session, owner_session) =
         session_with_owner(&network, &member, &owner, room_id, (42, 43)).await;
     let caught_up = until(
@@ -2203,17 +2521,241 @@ async fn a_returning_peer_catches_up_with_little_more_than_it_missed() {
     )
     .await;
     assert!(caught_up, "the member caught up on everything it missed");
-    let pulled = member
-        .app
-        .scoped_room_runtime
-        .repairs()
-        .stats(room_id)
-        .pulled_bytes;
+    let stats = member.app.scoped_room_runtime.repairs().stats(room_id);
+    let read = read.load(Ordering::Relaxed);
+    let overhead = read.saturating_sub(stats.carrying_frame_bytes);
+    println!(
+        "returning peer: missed {} operations, {missed_bytes} bytes; pulled {} operations; \
+         read {read} bytes: {} in operation frames, {} in other frames, {overhead} beyond \
+         operation frames",
+        missed.len(),
+        stats.pulled_operations,
+        stats.carrying_frame_bytes,
+        stats.other_frame_bytes,
+    );
+    // What it missed -- all of it on the owner's lane, the channel scope
+    // missing nothing -- and the lane's head a second time.
+    let lane_id = derive_room_scope_id(&lane).expect("a scope id");
+    assert!(missed.iter().all(|(scope_id, _)| *scope_id == lane_id));
+    let exact = u64::try_from(missed.len() + 1).expect("a count");
+    assert_eq!(
+        stats.pulled_operations,
+        exact,
+        "the member pulled {} operations for the {} it missed",
+        stats.pulled_operations,
+        missed.len()
+    );
     let bound = missed_bytes as f64 * 1.2;
     assert!(
-        pulled as f64 <= bound,
-        "the member pulled {pulled} bytes for the {missed_bytes} it missed"
+        stats.carrying_frame_bytes as f64 <= bound,
+        "the member read {} bytes of operation frames for the {missed_bytes} it missed",
+        stats.carrying_frame_bytes
+    );
+    assert!(
+        overhead <= SESSION_OVERHEAD_BYTES,
+        "the member read {overhead} bytes beyond its operation frames"
     );
     let _ = member_session.stop().await;
     let _ = owner_session.stop().await;
+}
+
+/// PB-E: a member storing the first three messages of the owner's lane,
+/// thirty long, with the owner's chain of it.
+struct ChainFixture {
+    owner: TestAccount,
+    member: TestAccount,
+    room_id: RoomId,
+    lane: RoomScopeIdBody,
+    chain: Vec<SignedRoomScopedOperation>,
+}
+
+impl ChainFixture {
+    async fn new(name: &str) -> Self {
+        const MESSAGES: u64 = 30;
+        let owner = TestAccount::create(&format!("{name}-owner")).await;
+        let member = TestAccount::create(&format!("{name}-member")).await;
+        let (room_id, channel_id) = join_space_with_members(&owner, &[&member], 1_000);
+        for index in 0..MESSAGES {
+            owner
+                .app
+                .scoped_rooms()
+                .send_text(
+                    &owner.device,
+                    room_id,
+                    channel_id,
+                    &format!("message {index}"),
+                    3_000 + index,
+                )
+                .expect("the owner sends");
+        }
+        import_scope(
+            &owner,
+            &member,
+            room_id,
+            authoring::channel_scope(room_id, channel_id),
+        );
+        let (lane, chain) = owner_chain(&owner, room_id, channel_id);
+        import_as_is(&owner, &member, room_id, chain[..3].to_vec());
+        Self {
+            owner,
+            member,
+            room_id,
+            lane,
+            chain,
+        }
+    }
+
+    /// The lane gap of the chain's position `index`, as a pending operation
+    /// just above it shows it.
+    fn gap(&self, index: usize) -> ScopedLaneGap {
+        let wanted = &self.chain[index].unsigned;
+        ScopedLaneGap {
+            scope: self.lane,
+            device_id: wanted.id_body.author_device_id,
+            device_generation: wanted.id_body.author_device_generation,
+            seq: wanted.id_body.author_seq,
+            operation_id: wanted.operation_id,
+        }
+    }
+
+    /// Stores the chain's positions `range` in the member.
+    fn store(&self, range: std::ops::Range<usize>) {
+        import_as_is(
+            &self.owner,
+            &self.member,
+            self.room_id,
+            self.chain[range].to_vec(),
+        );
+    }
+}
+
+/// PB-E: a peer that answers slowly but surely is timed by its late answer.
+/// Its first request times out and goes to another peer, but its answer,
+/// admitted a second past that deadline, still times its round trip and
+/// ends its backoff, so its next request is not asked of another peer
+/// before an answer that slow could come.
+#[tokio::test(start_paused = true)]
+async fn a_slow_but_live_peer_is_not_asked_again_early() {
+    let fixture = ChainFixture::new("pb-e-slow").await;
+    let store = fixture.member.app.store();
+    let repairs = fixture.member.app.scoped_room_runtime.repairs();
+    let slow_account = AccountId::from_bytes([0x61; 32]);
+    let (slow_queue, mut slow_frames) = sync::WriterQueue::new_for_test();
+    let (fast_queue, mut fast_frames) = sync::WriterQueue::new_for_test();
+    let slow = repairs.join(fixture.room_id, slow_account, &slow_queue, None);
+    let fast = repairs.join(
+        fixture.room_id,
+        AccountId::from_bytes([0x62; 32]),
+        &fast_queue,
+        None,
+    );
+    slow.want_lanes(store, &[&fixture.gap(9)], |_| true, |_| false)
+        .expect("want the range");
+    assert_eq!(wants_written(&mut slow_frames).len(), 1);
+
+    // Past the slow peer's first timeout: the range goes to the other peer,
+    // and the slow peer's timeout doubles.
+    tokio::time::sleep(Duration::from_millis(2_100)).await;
+    assert_eq!(wants_written(&mut fast_frames).len(), 1);
+    assert_eq!(slow.timeout(), Duration::from_secs(4));
+
+    // The slow peer's answer lands three seconds after it was asked.
+    tokio::time::sleep(Duration::from_millis(900)).await;
+    fixture.store(3..10);
+    repairs.admitted(fixture.room_id, &fixture.chain[3..10], Some(slow_account));
+    // Three seconds, plus four times half of it.
+    let timeout = slow.timeout();
+    assert!(
+        (Duration::from_millis(8_500)..=Duration::from_millis(9_500)).contains(&timeout),
+        "the late answer timed the slow peer: {timeout:?}"
+    );
+
+    slow.want_lanes(store, &[&fixture.gap(19)], |_| true, |_| false)
+        .expect("want the next range");
+    assert_eq!(wants_written(&mut slow_frames).len(), 1);
+    tokio::time::sleep(Duration::from_secs(8)).await;
+    assert!(
+        wants_written(&mut fast_frames).is_empty(),
+        "the slow peer's range is not asked of another peer early"
+    );
+    assert!(wants_written(&mut slow_frames).is_empty());
+    assert_eq!(repairs.stats(fixture.room_id).timeouts, 1);
+    drop(slow);
+    drop(fast);
+}
+
+/// PB-E: a session's timeout doubles with each of its timeouts without
+/// progress (RFC 6298, section 5.5) and falls back to its round trip once
+/// an answer to a request asked of it once times one.
+#[tokio::test(start_paused = true)]
+async fn a_sessions_backoff_doubles_and_resets() {
+    let fixture = ChainFixture::new("pb-e-backoff").await;
+    let repairs = fixture.member.app.scoped_room_runtime.repairs();
+    let account = AccountId::from_bytes([0x61; 32]);
+    let (queue, mut frames) = sync::WriterQueue::new_for_test();
+    let lone = repairs.join(fixture.room_id, account, &queue, None);
+    lone.want_lanes(
+        fixture.member.app.store(),
+        &[&fixture.gap(9)],
+        |_| true,
+        |_| false,
+    )
+    .expect("want the range");
+    assert_eq!(lone.timeout(), Duration::from_secs(2));
+    tokio::time::sleep(Duration::from_millis(2_100)).await;
+    assert_eq!(lone.timeout(), Duration::from_secs(4));
+    tokio::time::sleep(Duration::from_secs(4)).await;
+    assert_eq!(lone.timeout(), Duration::from_secs(8));
+    assert_eq!(wants_written(&mut frames).len(), 3);
+
+    // An operation asked of it once, answered a second later: its round
+    // trip, one second plus four times half of it, and no backoff.
+    let asked = &fixture.chain[15];
+    lone.want_operations([(Some(fixture.lane), asked.unsigned.operation_id)]);
+    assert_eq!(wants_written(&mut frames).len(), 1);
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    repairs.admitted(fixture.room_id, std::slice::from_ref(asked), Some(account));
+    assert_eq!(lone.timeout(), Duration::from_secs(3));
+    drop(lone);
+}
+
+/// PB-E: a lane gap of one position waits for the live path's reordering
+/// before it is asked for; the missing position arriving within the grace
+/// closes it with no request. A gap of more positions is asked for at once.
+#[tokio::test(start_paused = true)]
+async fn a_lane_gap_closed_by_reordering_asks_nobody() {
+    let fixture = ChainFixture::new("pb-e-reorder").await;
+    let store = fixture.member.app.store();
+    let repairs = fixture.member.app.scoped_room_runtime.repairs();
+    let (queue, mut frames) = sync::WriterQueue::new_for_test();
+    let lone = repairs.join(
+        fixture.room_id,
+        AccountId::from_bytes([0x61; 32]),
+        &queue,
+        None,
+    );
+    lone.want_lanes(store, &[&fixture.gap(3)], |_| true, |_| false)
+        .expect("want the gap");
+    assert!(
+        wants_written(&mut frames).is_empty(),
+        "a one-position gap waits for reordering"
+    );
+    // Within the grace, `REPAIR_REORDER_MIN` before any round trip.
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    fixture.store(3..4);
+    tokio::time::sleep(Duration::from_secs(5)).await;
+    assert!(
+        wants_written(&mut frames).is_empty(),
+        "a gap reordering closed asks nobody"
+    );
+    assert_eq!(repairs.stats(fixture.room_id).requests, 0);
+
+    lone.want_lanes(store, &[&fixture.gap(9)], |_| true, |_| false)
+        .expect("want a longer gap");
+    assert_eq!(
+        wants_written(&mut frames).len(),
+        1,
+        "a gap of six positions is asked for at once"
+    );
+    drop(lone);
 }

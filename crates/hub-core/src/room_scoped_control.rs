@@ -11,7 +11,6 @@ use serde::{
 
 use crate::{
     bounded::{BoundedBytes, BoundedVec},
-    channel_epoch_key_grant::ChannelEpochKeyGrant,
     channel_key_epoch::{ChannelKeyEpochIdBody, derive_channel_key_epoch_id},
     codec::{
         CanonicalBody, CanonicalShapeError, CanonicalWireError, decode_canonical_body,
@@ -30,7 +29,6 @@ use crate::{
         ROOM_CATEGORY_CREATED_ACTION_BYTES, ROOM_CATEGORY_UPDATED_ACTION_BYTES,
         ROOM_CHANNEL_ACCESS_GRANTED_ACTION_BYTES, ROOM_CHANNEL_ACCESS_REVOKED_ACTION_BYTES,
         ROOM_CHANNEL_ARCHIVED_ACTION_BYTES, ROOM_CHANNEL_CREATED_ACTION_BYTES,
-        ROOM_CHANNEL_KEY_EPOCH_SEALED_ACTION_BYTES, ROOM_CHANNEL_KEY_EPOCH_SEALED_GRANTS,
         ROOM_CHANNEL_PLACEMENT_SET_ACTION_BYTES, ROOM_CHANNEL_UPDATED_ACTION_BYTES,
         ROOM_DEVICE_REVOKED_ACTION_BYTES, ROOM_MESSAGE_PINNED_ACTION_BYTES,
         ROOM_MESSAGE_UNPINNED_ACTION_BYTES, ROOM_OBSERVED_UNBAN_ACTION_BYTES,
@@ -116,12 +114,11 @@ closed_kind!(
     // like the category and avatar actions above, not something that gates
     // visibility the way a channel does.
     SPACE_JOIN_POLICY_SET = 16,
-    // ADR 0055 plan slice S27b1, owner decision 26: sealed channel epoch key
-    // grants for one epoch, moved into the channel's own operation log
-    // instead of riding a detached sync carrier outside it. Lives in the
-    // channel's own CHANNEL_AUTHORITY scope beside CHANNEL_KEY_EPOCH, not a
-    // scope of its own.
-    CHANNEL_KEY_EPOCH_SEALED = 17,
+    // Code 17 (CHANNEL_KEY_EPOCH_SEALED, plan slices S27b1-S27b2) is retired
+    // and reserved: sealed epoch keys travel in the sealer's own writer lane
+    // (`crate::room_scoped_writer::RoomScopedWriterActionKind::KEYS_SEALED`,
+    // ADR 0055 plan slice S46a, decision 95), and a control naming 17 fails
+    // to decode as an unknown kind.
     // ADR 0055 plan slice S33a, owner decision 30: Space roles and the system
     // Admin class. All seven live in SPACE_GOVERNANCE: a role is Space-wide
     // and names no channel, and an Admin reads every channel without any
@@ -784,15 +781,20 @@ impl RoomChannelPlacementSetAction {
 /// Announces which channel epoch key is now current and why. The enclosing
 /// scoped operation supplies room, channel and issuer proof; this payload
 /// carries no key material -- only the metadata every replica needs to agree
-/// on the current epoch (ADR 0055 owner decision 20). Its context checker
-/// binds it to the exact issuer and, when a previous epoch is named, checks
-/// that the named epoch strictly increases.
+/// on the current epoch (ADR 0055 owner decision 20) and, since ADR 0055
+/// plan slice S46a (decision 95), a commitment to the key itself
+/// (`hub_crypto::derive_channel_epoch_key_commitment`: BLAKE3 derive-key
+/// `hub.channel-epoch-key-commitment.v1` over the epoch id and the key), so a
+/// reader keeps a sealed key only when it matches. Its context checker binds
+/// it to the exact issuer and, when a previous epoch is named, checks that
+/// the named epoch strictly increases.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ChannelKeyEpochAnnouncementAction {
     pub version: WireVersion,
     pub epoch: ChannelKeyEpochIdBody,
     pub reason: ChannelKeyEpochReasonKind,
     pub previous_epoch_id: Option<ChannelKeyEpochId>,
+    pub key_commitment: [u8; 32],
 }
 
 impl ChannelKeyEpochAnnouncementAction {
@@ -800,6 +802,9 @@ impl ChannelKeyEpochAnnouncementAction {
         self.epoch
             .validate_shape()
             .map_err(|_| RoomScopedControlShapeError::InvalidChannelKeyEpoch)?;
+        if self.key_commitment == [0; 32] {
+            return Err(RoomScopedControlShapeError::ZeroIdentifier);
+        }
         match (self.reason, self.previous_epoch_id) {
             (ChannelKeyEpochReasonKind::INITIAL, None) => {}
             (
@@ -807,76 +812,6 @@ impl ChannelKeyEpochAnnouncementAction {
                 Some(id),
             ) if id.as_bytes() != &[0; 32] => {}
             _ => return Err(RoomScopedControlShapeError::InvalidEpochReason),
-        }
-        Ok(())
-    }
-}
-
-/// Carries up to [`ROOM_CHANNEL_KEY_EPOCH_SEALED_GRANTS`] sealed channel
-/// epoch keys for one epoch (ADR 0055 plan slice S27b1, owner decision 26):
-/// the issuer's exact-device [`ChannelEpochKeyGrant`]s for one of the
-/// channel's epochs -- its current one, or since plan slice S32 an earlier
-/// one the channel keeps -- carried by an ordinary control operation in the
-/// channel's own scope instead of riding a detached carrier outside it (ADR
-/// 0055 owner decision 20's original design). Operations already replicate
-/// through any connected graph of sessions, deduplicate by id and catch up
-/// after time offline, which the detached path did not.
-///
-/// This action carries no channel selector of its own: the enclosing
-/// operation's own `CHANNEL_AUTHORITY` scope supplies the channel, exactly
-/// as [`ChannelKeyEpochAnnouncementAction`] relies on that same scope rather
-/// than repeating the channel id inside its own body. Its context checker
-/// ([`validate_channel_key_epoch_sealed_context`]) binds every grant's
-/// grantor to the operation's own author; whether `epoch_id` names an
-/// admitted epoch of this channel is left to the reducer, which alone keeps
-/// the channel's epochs (see
-/// `hub_room::scoped_space::authorize_channel_key_epoch_sealed`).
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct ChannelKeyEpochSealedAction {
-    pub version: WireVersion,
-    pub epoch_id: ChannelKeyEpochId,
-    pub grants: BoundedVec<ChannelEpochKeyGrant, ROOM_CHANNEL_KEY_EPOCH_SEALED_GRANTS>,
-}
-
-impl ChannelKeyEpochSealedAction {
-    /// `epoch_id` must be nonzero. `grants` must be nonempty; every grant
-    /// must pass its own [`ChannelEpochKeyGrant::validate_shape`], name this
-    /// action's own `epoch_id` in its AAD, and share one grantor identity
-    /// (`grantor_account_id`/`grantor_device_id`/`grantor_device_generation`/
-    /// `grantor_manifest_id`) -- the issuer seals its own key once per
-    /// authorized device, never on another issuer's behalf, so one sealed
-    /// operation can never mix grants from two different issuers. Grants
-    /// must also be ordered by strictly ascending `target_device_id`, the
-    /// same canonical, duplicate-free ordering
-    /// [`RoomObservedUnbanAction::validate_shape`] already requires of its
-    /// own bounded id list.
-    pub fn validate_shape(&self) -> Result<(), RoomScopedControlShapeError> {
-        if self.epoch_id.as_bytes() == &[0; 32] {
-            return Err(RoomScopedControlShapeError::ZeroIdentifier);
-        }
-        let grants = self.grants.as_slice();
-        let Some(first) = grants.first() else {
-            return Err(RoomScopedControlShapeError::InvalidChannelKeyEpochSealedGrants);
-        };
-        for grant in grants {
-            grant
-                .validate_shape()
-                .map_err(|_| RoomScopedControlShapeError::InvalidChannelEpochKeyGrant)?;
-        }
-        let grantor = &first.unsigned.aad;
-        let consistent = grants.iter().all(|grant| {
-            let aad = &grant.unsigned.aad;
-            aad.epoch_id == self.epoch_id
-                && aad.grantor_account_id == grantor.grantor_account_id
-                && aad.grantor_device_id == grantor.grantor_device_id
-                && aad.grantor_device_generation == grantor.grantor_device_generation
-                && aad.grantor_manifest_id == grantor.grantor_manifest_id
-        });
-        let sorted = grants.windows(2).all(|pair| {
-            pair[0].unsigned.aad.target_device_id < pair[1].unsigned.aad.target_device_id
-        });
-        if !consistent || !sorted {
-            return Err(RoomScopedControlShapeError::InvalidChannelKeyEpochSealedGrants);
         }
         Ok(())
     }
@@ -1388,7 +1323,6 @@ pub enum DecodedRoomScopedControlAction {
     ChannelPlacementSet(RoomChannelPlacementSetAction),
     SpaceAvatarSet(RoomSpaceAvatarSetAction),
     SpaceJoinPolicySet(RoomSpaceJoinPolicySetAction),
-    ChannelKeyEpochSealed(ChannelKeyEpochSealedAction),
     RoleDefined(RoomRoleDefinedAction),
     RoleUpdated(RoomRoleUpdatedAction),
     RoleDeleted(RoomRoleDeletedAction),
@@ -1573,11 +1507,6 @@ impl RoomScopedControlAction {
     ) -> Result<Self, CanonicalWireError> {
         Self::encode(RoomScopedControlKind::SPACE_JOIN_POLICY_SET, body)
     }
-    pub fn channel_key_epoch_sealed(
-        body: &ChannelKeyEpochSealedAction,
-    ) -> Result<Self, CanonicalWireError> {
-        Self::encode(RoomScopedControlKind::CHANNEL_KEY_EPOCH_SEALED, body)
-    }
     pub fn role_defined(body: &RoomRoleDefinedAction) -> Result<Self, CanonicalWireError> {
         Self::encode(RoomScopedControlKind::ROLE_DEFINED, body)
     }
@@ -1702,10 +1631,6 @@ impl RoomScopedControlAction {
                 decode_canonical_body(self.body.as_slice())
                     .map(DecodedRoomScopedControlAction::SpaceJoinPolicySet)
             }
-            RoomScopedControlKind::CHANNEL_KEY_EPOCH_SEALED => {
-                decode_canonical_body(self.body.as_slice())
-                    .map(DecodedRoomScopedControlAction::ChannelKeyEpochSealed)
-            }
             RoomScopedControlKind::ROLE_DEFINED => decode_canonical_body(self.body.as_slice())
                 .map(DecodedRoomScopedControlAction::RoleDefined),
             RoomScopedControlKind::ROLE_UPDATED => decode_canonical_body(self.body.as_slice())
@@ -1825,11 +1750,6 @@ pub fn decode_room_scoped_control_action(
         // 23): the join policy is Space-wide governance, like the category
         // and avatar actions above, not a channel-scoped concern.
         DecodedRoomScopedControlAction::SpaceJoinPolicySet(_) => public,
-        // ADR 0055 plan slice S27b1, owner decision 26: sealed epoch-key
-        // grants live in the channel's own CHANNEL_AUTHORITY scope beside
-        // CHANNEL_KEY_EPOCH -- only current members of that channel ever see
-        // this scope's operations, and therefore these sealed keys.
-        DecodedRoomScopedControlAction::ChannelKeyEpochSealed(_) => channel,
         // ADR 0055 plan slice S33a, owner decision 30: roles and the Admin
         // class are Space-wide governance and name no channel.
         DecodedRoomScopedControlAction::RoleDefined(_)
@@ -2064,38 +1984,6 @@ pub fn validate_channel_key_epoch_context(
             Ok(())
         }
     }
-}
-
-/// Binding only; does not verify the device signature, issuer permission, or
-/// that `epoch_id` names an admitted epoch of the channel -- the reducer
-/// alone keeps the channel's epochs, so it checks that itself (see
-/// `hub_room::scoped_space::authorize_channel_key_epoch_sealed`). Every
-/// grant's grantor must bind to this operation's own author, the same
-/// exact-identity binding [`validate_channel_key_epoch_context`] already
-/// requires of a [`ChannelKeyEpochAnnouncementAction`]'s issuer selectors.
-pub fn validate_channel_key_epoch_sealed_context(
-    operation: &SignedRoomScopedOperation,
-) -> Result<(), ChannelKeyEpochSealedContextError> {
-    let DecodedRoomScopedControlAction::ChannelKeyEpochSealed(action) =
-        decode_room_scoped_control_action(operation)?
-    else {
-        return Err(ChannelKeyEpochSealedContextError::WrongAction);
-    };
-    let body = &operation.unsigned.id_body;
-    if body.scope.kind != RoomScopeKind::CHANNEL_AUTHORITY || body.scope.channel_id.is_none() {
-        return Err(ChannelKeyEpochSealedContextError::BindingMismatch);
-    }
-    let grantor_bound = action.grants.as_slice().iter().all(|grant| {
-        let aad = &grant.unsigned.aad;
-        aad.grantor_account_id == body.author_account_id
-            && aad.grantor_device_id == body.author_device_id
-            && aad.grantor_device_generation == body.author_device_generation
-            && aad.grantor_manifest_id == body.author_manifest_id
-    });
-    if !grantor_bound {
-        return Err(ChannelKeyEpochSealedContextError::BindingMismatch);
-    }
-    Ok(())
 }
 
 /// Binding only (ADR 0055 owner decision 28): a leave (`MEMBER_LEFT`) is
@@ -2526,15 +2414,6 @@ impl CanonicalBody for RoomSpaceJoinPolicySetAction {
             .map_err(|_| CanonicalShapeError::new("invalid space join policy set action"))
     }
 }
-impl private::Sealed for ChannelKeyEpochSealedAction {}
-impl CanonicalBody for ChannelKeyEpochSealedAction {
-    const BODY_NAME: &'static str = "channel-key-epoch-sealed-action-v1";
-    const MAX_BODY_BYTES: usize = ROOM_CHANNEL_KEY_EPOCH_SEALED_ACTION_BYTES;
-    fn validate_shape(&self) -> Result<(), CanonicalShapeError> {
-        self.validate_shape()
-            .map_err(|_| CanonicalShapeError::new("invalid channel key epoch sealed action"))
-    }
-}
 canonical!(
     RoomRoleDefinedAction,
     "room-role-defined-action-v1",
@@ -2667,13 +2546,6 @@ pub enum RoomScopedControlShapeError {
     InvalidSpaceAvatarImage,
     #[error("space avatar ciphertext size is inconsistent with its image reference")]
     InvalidCiphertextSize,
-    #[error("channel epoch key grant is invalid")]
-    InvalidChannelEpochKeyGrant,
-    #[error(
-        "channel key epoch sealed grants must be nonempty, name the sealed epoch, share one \
-         grantor and be sorted by strictly ascending target device"
-    )]
-    InvalidChannelKeyEpochSealedGrants,
     #[error("channel update names neither a new name nor a new topic")]
     EmptyChannelUpdate,
     #[error("channel topic is padded or holds a control character other than a line feed")]
@@ -2764,16 +2636,6 @@ pub enum ChannelKeyEpochContextError {
     Control(#[from] RoomScopedControlDecodeError),
     #[error(transparent)]
     Canonical(#[from] CanonicalWireError),
-}
-
-#[derive(Debug, thiserror::Error)]
-pub enum ChannelKeyEpochSealedContextError {
-    #[error("channel key epoch sealed context has the wrong control action")]
-    WrongAction,
-    #[error("channel key epoch sealed scope or grantor binding does not match")]
-    BindingMismatch,
-    #[error(transparent)]
-    Control(#[from] RoomScopedControlDecodeError),
 }
 
 #[derive(Debug, thiserror::Error)]

@@ -23,14 +23,14 @@
 //! [`super::ScopedRoomUseCases::register_account_authority`]. See the S6
 //! report for the exact follow-up this defers. The epoch key cache is a pure
 //! performance amortization, never the sole record of a key: every entry is
-//! always re-derivable from this device's own durable, restart-safe
-//! `CHANNEL_KEY_EPOCH_SEALED` self-grant, folded from the channel's own
-//! operation log (ADR 0055 plan slice S27b2; see `super::mod`'s
-//! `resolve_channel_epoch_key`), so losing this cache (a restart, or simply
-//! never having warmed it) costs one extra HPKE-open, never data.
+//! always re-derivable from a durable, restart-safe grant sealed to this
+//! device by a writer-lane `KEYS_SEALED` (ADR 0055 plan slice S46a; see
+//! `super::mod`'s `resolve_channel_epoch_key`), so losing this cache (a
+//! restart, or simply never having warmed it) costs one extra HPKE-open,
+//! never data.
 
 use std::{
-    collections::{BTreeMap, BTreeSet, VecDeque},
+    collections::{BTreeMap, BTreeSet, HashMap, VecDeque},
     sync::{Arc, Mutex, OnceLock, PoisonError},
 };
 
@@ -109,6 +109,146 @@ pub(super) struct PendingScopedOperation {
     /// brings, so no authority is asked for it; `None` while it waits on
     /// anything else.
     pub(super) uncut: Option<PendingWait>,
+    /// ADR 0055 plan slice S46m: the peer whose session it arrived over, if
+    /// any, whose budget of rejected governance records its rejection spends
+    /// when a later admission releases it (`super::governance::admit`).
+    pub(super) origin: Option<AccountId>,
+    /// PB-A (Phase B item 2): the operations its last judgement found
+    /// missing -- its `MissingReference`'s -- the admission of any of which
+    /// wakes it ([`ScopedRoomRuntime::pending_woken_by`]). Empty while it
+    /// waits on anything else, or on more than
+    /// [`MAX_PENDING_WAITS_PER_ENTRY`]: then only an admission judging the
+    /// whole buffer judges it again.
+    pub(super) waits_on: Vec<RoomOperationId>,
+}
+
+/// PB-A (Phase B item 2): how long a room admitting in woken mode
+/// (`super::admission::AdmitMode::Woken`) goes at most before one of its
+/// admissions judges its whole pending buffer again -- the backstop for any
+/// wait no operation id names.
+pub(super) const PENDING_SWEEP_INTERVAL: std::time::Duration = std::time::Duration::from_secs(1);
+
+/// PB-A (Phase B item 2): the most operation ids one pending entry is woken
+/// by ([`PendingScopedOperation::waits_on`]); one naming more waits for a
+/// sweep instead.
+pub(super) const MAX_PENDING_WAITS_PER_ENTRY: usize = 64;
+
+/// PB-A (review M2): how many admissions of a room judge only part of its
+/// pending buffer before one judges it whole again, however little time
+/// passed: the backstop [`PENDING_SWEEP_INTERVAL`] cannot give where
+/// admissions follow each other with no time passing, as on a paused test
+/// clock.
+pub(super) const PENDING_SWEEP_GROUPS: u32 = 64;
+
+/// PB-A (Phase B item 2): one room's pending buffer -- its entries, oldest
+/// first -- with its wake-up index: for each operation an entry waits on,
+/// the entries waiting on it. Rebuilt from the entries whenever they change,
+/// which bounds it by the buffer's own bound times
+/// [`MAX_PENDING_WAITS_PER_ENTRY`].
+#[derive(Default)]
+struct RoomPending {
+    entries: Vec<PendingScopedOperation>,
+    waiters: HashMap<RoomOperationId, Vec<RoomOperationId>>,
+    /// When an admission last judged the whole buffer, on the tokio clock.
+    last_sweep: Option<tokio::time::Instant>,
+    /// An admission moved the room's governance: the next one judges the
+    /// whole buffer.
+    sweep_requested: bool,
+    /// PB-A (review M2): the admissions that judged part of the buffer since
+    /// one last judged it whole.
+    groups_since_sweep: u32,
+}
+
+/// PB-A (review M2): what a room's trailing sweep
+/// ([`ScopedRoomRuntime::arm_trailing_sweep`]) does when it wakes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum TrailingSweep {
+    /// The pending buffer is empty: nothing to judge, and the sweep is
+    /// disarmed.
+    Done,
+    /// An admission judged the whole buffer since the sweep was armed: it
+    /// sleeps until the next sweep is due.
+    Wait(tokio::time::Instant),
+    /// A sweep is due: the sweep is disarmed, and runs.
+    Run,
+}
+
+impl RoomPending {
+    fn reindex(&mut self) {
+        self.waiters.clear();
+        for entry in &self.entries {
+            let waiter = entry.operation.unsigned.operation_id;
+            for missing in &entry.waits_on {
+                self.waiters.entry(*missing).or_default().push(waiter);
+            }
+        }
+    }
+
+    /// When the room's next admission judges the whole buffer at `now` or
+    /// after: `None` when it does at `now` -- asked to, never swept, or
+    /// [`PENDING_SWEEP_INTERVAL`] or [`PENDING_SWEEP_GROUPS`] passed -- else
+    /// when the interval passes.
+    fn next_sweep(&self, now: tokio::time::Instant) -> Option<tokio::time::Instant> {
+        if self.sweep_requested || self.groups_since_sweep >= PENDING_SWEEP_GROUPS {
+            return None;
+        }
+        let due = self.last_sweep? + PENDING_SWEEP_INTERVAL;
+        (due > now).then_some(due)
+    }
+
+    /// Every entry `dropped` leaves waiting on nothing that may still come --
+    /// waiting on one of them, or on one this drops in turn -- with the
+    /// dropped operation it waited on, in the order found.
+    fn dependents_of(
+        &self,
+        dropped: impl IntoIterator<Item = RoomOperationId>,
+    ) -> Vec<(RoomOperationId, RoomOperationId)> {
+        let mut gone: BTreeSet<RoomOperationId> = BTreeSet::new();
+        let mut walk: Vec<RoomOperationId> = dropped.into_iter().collect();
+        gone.extend(walk.iter().copied());
+        let mut dependents = Vec::new();
+        while let Some(missing) = walk.pop() {
+            for waiter in self.waiters.get(&missing).into_iter().flatten() {
+                if gone.insert(*waiter) {
+                    dependents.push((*waiter, missing));
+                    walk.push(*waiter);
+                }
+            }
+        }
+        dependents
+    }
+}
+
+/// PB-A (Phase B item 2): what [`ScopedRoomRuntime::apply_pending`] dropped
+/// beyond what its admission decided, and the buffer it left.
+#[derive(Debug, Default)]
+pub(super) struct AppliedPending {
+    /// Entries dropped because what they wait on was dropped, with the
+    /// dropped operation each waited on.
+    pub(super) dependency_dropped: Vec<(RoomOperationId, RoomOperationId)>,
+    /// Entries dropped, oldest first, for the buffer's own bound.
+    pub(super) trimmed: Vec<RoomOperationId>,
+    /// Of those trimmed, what rests on them, and the entries evicted past
+    /// the object bound, the operations whose signatures verified, which
+    /// the caller schedules for repair (`super::repair`), as an overflow,
+    /// each with the session it arrived over.
+    pub(super) overflowed: Vec<(SignedRoomScopedOperation, Option<AccountId>)>,
+    /// Every operation the buffer holds now.
+    pub(super) ids: BTreeSet<RoomOperationId>,
+}
+
+/// Test-only (PB-A): how many operations' admission stamps one app keeps
+/// ([`ScopedRoomRuntime::admitted_at`]), the oldest forgotten first.
+#[cfg(test)]
+const MAX_ADMITTED_STAMPS: usize = 65_536;
+
+/// Test-only (PB-A): when an admission's commit newly admitted each
+/// operation, on the tokio clock, with the order they came in.
+#[cfg(test)]
+#[derive(Default)]
+struct AdmittedStamps {
+    at: HashMap<RoomOperationId, tokio::time::Instant>,
+    order: VecDeque<RoomOperationId>,
 }
 
 /// ADR 0055 plan slices S37d and S37g: one pending operation's wait on what
@@ -290,7 +430,9 @@ pub(crate) struct ScopedRoomRuntime {
     /// ADR 0055 plan slice P3: the local account id, once the store's
     /// identity names one; see [`Self::local_account_id`].
     local_account_id: OnceLock<AccountId>,
-    pending: Mutex<BTreeMap<RoomId, Vec<PendingScopedOperation>>>,
+    /// PB-A: each room's pending buffer with its wake-up index
+    /// ([`RoomPending`]).
+    pending: Mutex<BTreeMap<RoomId, RoomPending>>,
     /// Lazily created per room, exactly like `pending` above; a room with no
     /// live subscriber yet has no entry, and publishing to one is a no-op
     /// rather than an error (`broadcast::Sender::send` failing only means
@@ -303,8 +445,9 @@ pub(crate) struct ScopedRoomRuntime {
     /// reference, rebuild only where required" shape `authorities` above
     /// already uses for its own non-`Clone` secret-bearing value.
     channel_epoch_keys: Mutex<BTreeMap<ChannelKeyEpochId, Arc<ChannelEpochKey>>>,
-    /// ADR 0055 plan slice S46f: the epochs none of whose grants to this
-    /// device opened, until their channel's governance changes; see
+    /// ADR 0055 plan slices S46f and S46a: the epochs none of whose
+    /// counting grants to this device gave the announced key, until the
+    /// room's governance or those grants change; see
     /// [`Self::epoch_key_failures`].
     epoch_key_failures: super::derived::EpochKeyFailures,
     /// ADR 0055 plan slice S46e (the S46 design's M8): the channel topics
@@ -333,11 +476,6 @@ pub(crate) struct ScopedRoomRuntime {
     /// evaluator loaded on first use from the store; see
     /// [`Self::governances`].
     governances: super::governance::RoomGovernances,
-    /// ADR 0055 plan slice S28b: the reduced Space states of today's fold,
-    /// which since plan slice S46m only tests read, as the oracle the
-    /// subject model and the content index are compared against.
-    #[cfg(test)]
-    reduced_states: super::reduced_state_cache::ReducedStateCache,
     /// ADR 0055 plan slice M11c: each room's gossip driver, started by the
     /// room's first session; see [`Self::gossip_room`].
     gossip_rooms: Mutex<BTreeMap<RoomId, gossip::ScopedGossipRoom>>,
@@ -391,10 +529,24 @@ pub(crate) struct ScopedRoomRuntime {
     /// SR-A1: each room's repairs and topic pulls across its sessions; see
     /// [`Self::repairs`].
     repairs: super::repair::Repairs,
+    /// PB-A (Phase B item 1): each room's admission queue; see
+    /// [`Self::admission_queues`].
+    admission_queues: super::admission::AdmissionQueues,
+    /// PB-A (review M2): the rooms whose trailing sweep is armed, at most
+    /// one each; see [`Self::arm_trailing_sweep`].
+    trailing_sweeps: Mutex<BTreeSet<RoomId>>,
+    /// Test-only (PB-A, review M1): how many passes the content step of the
+    /// last admission ran; see [`Self::content_passes`].
+    #[cfg(test)]
+    content_passes: std::sync::atomic::AtomicUsize,
     /// Test-only (SR-A1): per room, the most operations its pending buffer
     /// held after any admission; see [`Self::pending_peak`].
     #[cfg(test)]
     pending_peaks: Mutex<BTreeMap<RoomId, usize>>,
+    /// Test-only (PB-A): when an admission's commit newly admitted each
+    /// operation; see [`Self::admitted_at`].
+    #[cfg(test)]
+    admitted_stamps: Mutex<AdmittedStamps>,
     /// Test-only: how many times arrivals handed each operation to admission
     /// (`super::admission`), what the gossip tests bound per delivered
     /// message.
@@ -462,26 +614,317 @@ impl ScopedRoomRuntime {
     /// drops operations a previous call had already accepted as pending.
     pub(super) fn peek_pending(&self, room_id: RoomId) -> Vec<PendingScopedOperation> {
         let pending = self.pending.lock().unwrap_or_else(PoisonError::into_inner);
-        pending.get(&room_id).cloned().unwrap_or_default()
+        pending
+            .get(&room_id)
+            .map(|room| room.entries.clone())
+            .unwrap_or_default()
     }
 
     /// Runs `update` over the room's pending buffer in place, under its
     /// lock, with no copy of it (ADR 0055 plan slice S37d); an empty buffer
     /// left behind removes the room's entry. The companion-object bound of
     /// [`Self::set_pending`] needs no check: `update` only ever removes or
-    /// changes entries.
+    /// changes entries. PB-A: the wake-up index follows what `update`
+    /// removed.
     pub(super) fn update_pending<R>(
         &self,
         room_id: RoomId,
         update: impl FnOnce(&mut Vec<PendingScopedOperation>) -> R,
     ) -> R {
         let mut pending = self.pending.lock().unwrap_or_else(PoisonError::into_inner);
-        let entries = pending.entry(room_id).or_default();
-        let result = update(entries);
-        if entries.is_empty() {
+        let room = pending.entry(room_id).or_default();
+        let before = room.entries.len();
+        let result = update(&mut room.entries);
+        if room.entries.len() != before {
+            room.reindex();
+        }
+        if room.entries.is_empty() {
             pending.remove(&room_id);
         }
         result
+    }
+
+    /// PB-A (Phase B item 2): whether an admission of `room_id` in woken
+    /// mode at `now` judges the room's whole pending buffer: once
+    /// [`PENDING_SWEEP_INTERVAL`] passed since one last did, once
+    /// [`PENDING_SWEEP_GROUPS`] admissions judged only part of it, or once an
+    /// admission moved the room's governance since. An empty buffer is swept
+    /// for nothing.
+    pub(super) fn pending_sweep_due(&self, room_id: RoomId, now: tokio::time::Instant) -> bool {
+        let pending = self.pending.lock().unwrap_or_else(PoisonError::into_inner);
+        pending
+            .get(&room_id)
+            .is_none_or(|room| room.next_sweep(now).is_none())
+    }
+
+    /// PB-A (Phase B item 2): makes the next admission of `room_id` judge its
+    /// whole pending buffer.
+    pub(super) fn request_pending_sweep(&self, room_id: RoomId) {
+        let mut pending = self.pending.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(room) = pending.get_mut(&room_id) {
+            room.sweep_requested = true;
+        }
+    }
+
+    /// PB-A (review M2): arms `room_id`'s trailing sweep -- the admission of
+    /// its whole pending buffer that follows, with no further traffic, one
+    /// that judged only part of it -- unless one is armed already or the
+    /// buffer is empty; whether it did. At most one is armed per room, until
+    /// it wakes ([`Self::trailing_sweep`]).
+    pub(super) fn arm_trailing_sweep(&self, room_id: RoomId) -> bool {
+        // The armed set is locked first, here and when a trailing sweep
+        // wakes, so none misses what an admission leaves meanwhile.
+        let mut armed = self
+            .trailing_sweeps
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        let buffered = {
+            let pending = self.pending.lock().unwrap_or_else(PoisonError::into_inner);
+            pending
+                .get(&room_id)
+                .is_some_and(|room| !room.entries.is_empty())
+        };
+        buffered && armed.insert(room_id)
+    }
+
+    /// PB-A (review M2): what `room_id`'s armed trailing sweep does, woken at
+    /// `now` ([`TrailingSweep`]); it is disarmed unless it waits on.
+    pub(super) fn trailing_sweep(
+        &self,
+        room_id: RoomId,
+        now: tokio::time::Instant,
+    ) -> TrailingSweep {
+        let mut armed = self
+            .trailing_sweeps
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        let step = {
+            let pending = self.pending.lock().unwrap_or_else(PoisonError::into_inner);
+            match pending.get(&room_id) {
+                Some(room) if !room.entries.is_empty() => match room.next_sweep(now) {
+                    Some(due) => TrailingSweep::Wait(due),
+                    None => TrailingSweep::Run,
+                },
+                _ => TrailingSweep::Done,
+            }
+        };
+        if !matches!(step, TrailingSweep::Wait(_)) {
+            armed.remove(&room_id);
+        }
+        step
+    }
+
+    /// PB-A (Phase B item 2, review M1): copies of the entries of `room_id`'s
+    /// pending buffer that `operation_ids` wake, oldest first: each that is
+    /// one of them -- handed to admission again -- or waits on one of them,
+    /// or on one this wakes in turn, so a buffered chain wakes whole, however
+    /// long, and joins one pass of its admission in chain order. Bounded by
+    /// the buffer: each entry is visited once.
+    pub(super) fn pending_woken_by<'a>(
+        &self,
+        room_id: RoomId,
+        operation_ids: impl IntoIterator<Item = &'a RoomOperationId>,
+    ) -> Vec<PendingScopedOperation> {
+        let pending = self.pending.lock().unwrap_or_else(PoisonError::into_inner);
+        let Some(room) = pending.get(&room_id) else {
+            return Vec::new();
+        };
+        let mut woken: BTreeSet<RoomOperationId> = BTreeSet::new();
+        let mut walk: VecDeque<RoomOperationId> = VecDeque::new();
+        for operation_id in operation_ids {
+            if woken.insert(*operation_id) {
+                walk.push_back(*operation_id);
+            }
+        }
+        while let Some(operation_id) = walk.pop_front() {
+            for waiter in room.waiters.get(&operation_id).into_iter().flatten() {
+                if woken.insert(*waiter) {
+                    walk.push_back(*waiter);
+                }
+            }
+        }
+        room.entries
+            .iter()
+            .filter(|entry| woken.contains(&entry.operation.unsigned.operation_id))
+            .cloned()
+            .collect()
+    }
+
+    /// Test-only (PB-A): makes every entry of `room_id`'s pending buffer wait
+    /// on nothing an operation id names, as one waiting on more than
+    /// [`MAX_PENDING_WAITS_PER_ENTRY`] does.
+    #[cfg(test)]
+    pub(super) fn forget_pending_waits(&self, room_id: RoomId) {
+        let mut pending = self.pending.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(room) = pending.get_mut(&room_id) {
+            for entry in &mut room.entries {
+                entry.waits_on.clear();
+            }
+            room.reindex();
+        }
+    }
+
+    /// PB-A (Phase B item 2): copies of the entries of `room_id`'s pending
+    /// buffer `keep` picks, oldest first.
+    pub(super) fn pending_where(
+        &self,
+        room_id: RoomId,
+        keep: impl Fn(&PendingScopedOperation) -> bool,
+    ) -> Vec<PendingScopedOperation> {
+        let pending = self.pending.lock().unwrap_or_else(PoisonError::into_inner);
+        pending
+            .get(&room_id)
+            .map(|room| {
+                room.entries
+                    .iter()
+                    .filter(|entry| keep(entry))
+                    .cloned()
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
+    /// PB-A (Phase B item 2): every operation `room_id`'s pending buffer
+    /// holds.
+    pub(super) fn pending_ids(&self, room_id: RoomId) -> BTreeSet<RoomOperationId> {
+        let pending = self.pending.lock().unwrap_or_else(PoisonError::into_inner);
+        pending
+            .get(&room_id)
+            .map(|room| {
+                room.entries
+                    .iter()
+                    .map(|entry| entry.operation.unsigned.operation_id)
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
+    /// PB-A (Phase B item 2): applies what one admission of `room_id` that
+    /// judged only part of the pending buffer decided. Every entry of
+    /// `touched` -- what it was handed, and what it took from the buffer --
+    /// is replaced by its own entry in `updated`, still pending there, or
+    /// else leaves; an entry of `updated` the buffer did not hold joins at
+    /// its end. Then every entry waiting on an operation of `dropped`, which
+    /// the admission dropped unadmitted, leaves with what waits on it in
+    /// turn; the oldest entries past [`MAX_PENDING_IMPORT_OPERATIONS`] leave
+    /// with what waits on them; and the oldest past the object bound leave,
+    /// as [`Self::set_pending`] evicts them. The admission reports what this
+    /// dropped ([`AppliedPending`]).
+    pub(super) fn apply_pending(
+        &self,
+        room_id: RoomId,
+        touched: &BTreeSet<RoomOperationId>,
+        updated: Vec<PendingScopedOperation>,
+        dropped: &BTreeSet<RoomOperationId>,
+    ) -> AppliedPending {
+        let mut applied = AppliedPending::default();
+        let (evicted, held) = {
+            let mut pending = self.pending.lock().unwrap_or_else(PoisonError::into_inner);
+            let room = pending.entry(room_id).or_default();
+            room.groups_since_sweep = room.groups_since_sweep.saturating_add(1);
+            let mut fresh: BTreeMap<RoomOperationId, PendingScopedOperation> = BTreeMap::new();
+            let mut order = Vec::with_capacity(updated.len());
+            for entry in updated {
+                let operation_id = entry.operation.unsigned.operation_id;
+                order.push(operation_id);
+                fresh.insert(operation_id, entry);
+            }
+            let mut entries = Vec::with_capacity(room.entries.len() + fresh.len());
+            for entry in std::mem::take(&mut room.entries) {
+                let operation_id = entry.operation.unsigned.operation_id;
+                if let Some(replacement) = fresh.remove(&operation_id) {
+                    entries.push(replacement);
+                } else if !touched.contains(&operation_id) {
+                    entries.push(entry);
+                }
+            }
+            entries.extend(
+                order
+                    .into_iter()
+                    .filter_map(|operation_id| fresh.remove(&operation_id)),
+            );
+            room.entries = entries;
+            room.reindex();
+            // What waited on an operation the admission dropped goes with it.
+            let dependents = room.dependents_of(dropped.iter().copied());
+            let gone: BTreeSet<RoomOperationId> = dependents
+                .iter()
+                .map(|(operation_id, _)| *operation_id)
+                .collect();
+            room.entries
+                .retain(|entry| !gone.contains(&entry.operation.unsigned.operation_id));
+            applied.dependency_dropped = dependents;
+            // The buffer's own bound: the oldest go, with what waits on them,
+            // and each whose signature verified is repaired (SR-A1).
+            let excess = room
+                .entries
+                .len()
+                .saturating_sub(MAX_PENDING_IMPORT_OPERATIONS);
+            if excess > 0 {
+                room.reindex();
+                applied.trimmed = room
+                    .entries
+                    .iter()
+                    .take(excess)
+                    .map(|entry| entry.operation.unsigned.operation_id)
+                    .collect();
+                let trimmed_dependents = room.dependents_of(applied.trimmed.iter().copied());
+                let mut overflow: BTreeSet<RoomOperationId> =
+                    applied.trimmed.iter().copied().collect();
+                overflow.extend(
+                    trimmed_dependents
+                        .iter()
+                        .map(|(operation_id, _)| *operation_id),
+                );
+                applied.dependency_dropped.extend(trimmed_dependents);
+                let (gone, kept): (Vec<_>, Vec<_>) = std::mem::take(&mut room.entries)
+                    .into_iter()
+                    .partition(|entry| overflow.contains(&entry.operation.unsigned.operation_id));
+                room.entries = kept;
+                applied.overflowed.extend(
+                    gone.into_iter()
+                        .filter(|entry| entry.token.is_some())
+                        .map(|entry| (entry.operation, entry.origin)),
+                );
+            }
+            let mut evicted = 0;
+            while pending_object_bytes(&room.entries) > MAX_PENDING_IMPORT_OBJECT_BYTES
+                && !room.entries.is_empty()
+            {
+                let entry = room.entries.remove(0);
+                evicted += 1;
+                if entry.token.is_some() {
+                    applied.overflowed.push((entry.operation, entry.origin));
+                }
+            }
+            room.reindex();
+            applied.ids = room
+                .entries
+                .iter()
+                .map(|entry| entry.operation.unsigned.operation_id)
+                .collect();
+            let held = room.entries.len();
+            if held == 0 {
+                pending.remove(&room_id);
+            }
+            (evicted, held)
+        };
+        #[cfg(test)]
+        {
+            let mut peaks = self
+                .pending_peaks
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            let peak = peaks.entry(room_id).or_insert(0);
+            *peak = (*peak).max(held);
+        }
+        #[cfg(not(test))]
+        let _ = held;
+        self.note_pending_drops(
+            room_id,
+            applied.dependency_dropped.len() + applied.trimmed.len() + evicted,
+        );
+        applied
     }
 
     /// ADR 0055 plan slice S37d: remembers that an admission dropped each of
@@ -622,20 +1065,26 @@ impl ScopedRoomRuntime {
     /// [`MAX_PENDING_IMPORT_OBJECT_BYTES`], the oldest whole entries (in
     /// `entries`' own order) are evicted -- operation and objects together
     /// -- until back within bound, per that constant's own doc comment. SR-A1:
-    /// returns the evicted operations, which the caller schedules for repair
-    /// (`super::repair`).
+    /// returns the evicted operations whose signatures verified, which the
+    /// caller schedules for repair (`super::repair`). PB-A: the caller judged
+    /// the whole buffer, which counts as the room's latest sweep.
     pub(super) fn set_pending(
         &self,
         room_id: RoomId,
         mut entries: Vec<PendingScopedOperation>,
     ) -> Vec<SignedRoomScopedOperation> {
         let mut evicted = Vec::new();
+        let mut dropped = 0;
         while pending_object_bytes(&entries) > MAX_PENDING_IMPORT_OBJECT_BYTES
             && !entries.is_empty()
         {
-            evicted.push(entries.remove(0).operation);
+            let entry = entries.remove(0);
+            dropped += 1;
+            if entry.token.is_some() {
+                evicted.push(entry.operation);
+            }
         }
-        self.note_pending_drops(room_id, evicted.len());
+        self.note_pending_drops(room_id, dropped);
         #[cfg(test)]
         {
             let mut peaks = self
@@ -649,9 +1098,30 @@ impl ScopedRoomRuntime {
         if entries.is_empty() {
             pending.remove(&room_id);
         } else {
-            pending.insert(room_id, entries);
+            let room = pending.entry(room_id).or_default();
+            room.entries = entries;
+            room.reindex();
+            room.last_sweep = Some(tokio::time::Instant::now());
+            room.sweep_requested = false;
+            room.groups_since_sweep = 0;
         }
         evicted
+    }
+
+    /// Test-only (PB-A, review M1): records how many passes the content step
+    /// of an admission ran.
+    #[cfg(test)]
+    pub(super) fn note_content_passes(&self, passes: usize) {
+        self.content_passes
+            .store(passes, std::sync::atomic::Ordering::SeqCst);
+    }
+
+    /// Test-only (PB-A, review M1): how many passes the content step of the
+    /// last admission ran.
+    #[cfg(test)]
+    pub(super) fn content_passes(&self) -> usize {
+        self.content_passes
+            .load(std::sync::atomic::Ordering::SeqCst)
     }
 
     /// Test-only (SR-A1): the most operations `room_id`'s pending buffer
@@ -663,6 +1133,46 @@ impl ScopedRoomRuntime {
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
         peaks.get(&room_id).copied().unwrap_or(0)
+    }
+
+    /// Test-only (PB-A): stamps `operations`, which an admission's commit
+    /// newly admitted, as admitted `at`.
+    #[cfg(test)]
+    pub(super) fn note_admitted_at(
+        &self,
+        operations: impl IntoIterator<Item = RoomOperationId>,
+        at: tokio::time::Instant,
+    ) {
+        let mut stamps = self
+            .admitted_stamps
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        for operation_id in operations {
+            if stamps.at.insert(operation_id, at).is_none() {
+                stamps.order.push_back(operation_id);
+            }
+            if stamps.order.len() > MAX_ADMITTED_STAMPS
+                && let Some(oldest) = stamps.order.pop_front()
+            {
+                stamps.at.remove(&oldest);
+            }
+        }
+    }
+
+    /// Test-only (PB-A): when an admission's commit newly admitted
+    /// `operation_id`, on the tokio clock -- when it was delivered here, not
+    /// when a subscriber to the room's live admissions saw it -- if this app
+    /// admitted it among its last [`MAX_ADMITTED_STAMPS`].
+    #[cfg(test)]
+    pub(super) fn admitted_at(
+        &self,
+        operation_id: RoomOperationId,
+    ) -> Option<tokio::time::Instant> {
+        let stamps = self
+            .admitted_stamps
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        stamps.at.get(&operation_id).copied()
     }
 
     /// Subscribes to `room_id`'s live-admission broadcast, creating it (with
@@ -776,13 +1286,6 @@ impl ScopedRoomRuntime {
         &self.governances
     }
 
-    /// ADR 0055 plan slice S28b: the reduced-state cache the test-only fold
-    /// oracle folds through.
-    #[cfg(test)]
-    pub(super) const fn reduced_states(&self) -> &super::reduced_state_cache::ReducedStateCache {
-        &self.reduced_states
-    }
-
     /// ADR 0055 plan slice S34f: the introductions a use case asks of the
     /// local account's session runtime once it gives accounts a private
     /// channel (see `super::session_runtime::ScopedIntroductions`).
@@ -872,6 +1375,13 @@ impl ScopedRoomRuntime {
     /// (`super::repair`).
     pub(super) const fn repairs(&self) -> &super::repair::Repairs {
         &self.repairs
+    }
+
+    /// PB-A (Phase B item 1): every room's admission queue, which admits
+    /// what a room's sessions receive off the async workers
+    /// (`super::admission`'s `queue`).
+    pub(super) const fn admission_queues(&self) -> &super::admission::AdmissionQueues {
+        &self.admission_queues
     }
 
     /// ADR 0055 plan slice M11c: `room_id`'s gossip driver, started now when

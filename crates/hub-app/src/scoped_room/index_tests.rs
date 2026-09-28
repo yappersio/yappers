@@ -28,7 +28,7 @@ use hub_core::{
     },
     wire::WireVersion,
 };
-use hub_crypto::{DeviceKeyBundle, VaultPassword};
+use hub_crypto::{ChannelEpochKey, DeviceKeyBundle, OsEntropy, VaultPassword};
 use hub_room::ScopedRejectReason;
 use hub_store::{LocalIdentity, RoomScopedAdmissionObject, RoomScopedIndexTable};
 
@@ -37,7 +37,7 @@ use crate::{HubApp, InitialVaultProtector, UnlockedLocalDevice};
 use super::{
     ScopedImportReport,
     admission::ScopedAdmissionRejectReason,
-    authoring, derived, governance,
+    authoring, derived, epoch_rotation, governance,
     index::{self, ContentStanding},
     projection::ScopedMessagePageRequest,
 };
@@ -176,8 +176,9 @@ fn join(owner: &TestAccount, member: &TestAccount, room_id: RoomId, at_ms: u64) 
 }
 
 /// A Space `owner` created with `member` in it and one open channel, whose
-/// key reached both; `observers` hold the authorities of both and nothing
-/// of the Space. Consumes `1_000 ..= 1_040`.
+/// key reached both -- `member` holds the owner's lane, which carries it
+/// (ADR 0055 plan slice S46a); `observers` hold the authorities of both and
+/// nothing of the Space. Consumes `1_000 ..= 1_040`.
 fn room_with_member(
     owner: &TestAccount,
     member: &TestAccount,
@@ -199,6 +200,7 @@ fn room_with_member(
         .create_channel(owner.device(), room_id, "general", 1_040)
         .expect("create channel");
     import_governance(owner, member, room_id, channel_id);
+    import_lanes_of(owner, member, room_id, channel_id, owner.account_id());
     (room_id, channel_id)
 }
 
@@ -436,8 +438,10 @@ fn shown_state_converges() {
     // The member only has the Space scope from its own `join`, which
     // predates the channel; without the channel's own scope too (the exact
     // delivery `room_with_member` itself makes) it holds no access and
-    // cannot open its writer lane below.
+    // cannot open its writer lane below. The channel's key rides the
+    // owner's lane (ADR 0055 plan slice S46a).
     import_governance(&owner, &member, room_id, channel_id);
+    import_lanes_of(&owner, &member, room_id, channel_id, owner.account_id());
 
     // The member's first message the owner holds before kicking (kept by
     // the kick's cutoff) and a second it never holds until after (denied).
@@ -496,9 +500,11 @@ fn shown_state_converges() {
         room_id,
         authoring::channel_scope(room_id, channel_id),
     );
-    // Each lane's own `OPENED` is its first stored operation (`send`'s own
-    // `ensure_writer_lane`, authored once, ahead of any content) -- one more
-    // than the content alone, on both lanes.
+    // Each lane's own `OPENED` is its first stored operation, ahead of any
+    // content -- one more than the content alone, on both lanes. The owner's
+    // lane also holds the `KEYS_SEALED` that sealed the channel's first key
+    // to every member (ADR 0055 plan slice S46a: `create_channel` opened it
+    // for that).
     let member_ops = lane_operations_of(&member, room_id, channel_id, member.account_id());
     assert_eq!(
         member_ops.len(),
@@ -508,8 +514,8 @@ fn shown_state_converges() {
     let owner_ops = lane_operations_of(&owner, room_id, channel_id, owner.account_id());
     assert_eq!(
         owner_ops.len(),
-        6,
-        "the lane's own OPENED plus two creates, a reaction, an edit, a tombstone"
+        7,
+        "the lane's OPENED and KEYS_SEALED plus two creates, a reaction, an edit, a tombstone"
     );
     import(&member, &store_b, room_id, member_ops[..2].to_vec());
     import(&owner, &store_b, room_id, owner_ops[..3].to_vec());
@@ -1381,4 +1387,255 @@ fn a_plain_message_admission_writes_few_rows_and_queues_nothing() {
         .expect("run a worker transaction");
     assert!(chunk.emptied && chunk.channels.is_empty(), "{chunk:?}");
     assert_eq!(knobs.take_derives(), (0, 0), "the worker derives nothing");
+}
+
+// ---------------------------------------------------------------------------
+// ADR 0055 plan slice S46a: sealed keys in writer lanes.
+// ---------------------------------------------------------------------------
+
+/// `author`'s `KEYS_SEALED` of `grants` in its lane of `channel_id`, as
+/// its own store's next operation there, admitted into that store: the
+/// seal.
+fn commit_seal(
+    author: &TestAccount,
+    room_id: RoomId,
+    channel_id: RoomChannelId,
+    grants: Vec<hub_core::channel_epoch_key_grant::ChannelEpochKeyGrant>,
+    now_ms: u64,
+) -> SignedRoomScopedOperation {
+    let rooms = author.app.scoped_rooms();
+    let authority = rooms
+        .local_account_authority(room_id)
+        .expect("the author's authority");
+    let state = governance::state(&author.app, room_id).expect("read the author's governance");
+    let sealed = authoring::author_keys_sealed_operations(
+        &author.app,
+        author.device(),
+        &authority,
+        &state,
+        channel_id,
+        &[],
+        grants,
+        now_ms,
+    )
+    .expect("seal the grants");
+    import(author, author, room_id, sealed.clone());
+    sealed.last().cloned().expect("a seal")
+}
+
+/// ADR 0055 plan slice S46a: a seal's admission costs two rows per grant it
+/// carries -- its key-grant row and its seal-recipient row -- beside what
+/// any content operation costs, however much the room holds.
+#[test]
+fn a_seal_costs_its_admission_two_rows_per_grant() {
+    let owner = TestAccount::create("s46a-cost-owner");
+    let member = TestAccount::create("s46a-cost-member");
+    let third = TestAccount::create("s46a-cost-third");
+    let (room_id, channel_id) = room_with_member(&owner, &member, &[&third]);
+    let rooms = owner.app.scoped_rooms();
+    let epoch_id = governance::state(&owner.app, room_id)
+        .expect("read the owner's governance")
+        .channel_key_epoch(channel_id)
+        .expect("the channel has an epoch")
+        .epoch_id;
+    let author = rooms
+        .local_account_authority(room_id)
+        .expect("the owner's authority");
+    let key = ChannelEpochKey::generate(&mut OsEntropy).expect("a key");
+    let seal_to = |recipient: &TestAccount, incarnation: RoomOperationId| {
+        let recipient = recipient
+            .app
+            .scoped_rooms()
+            .local_account_authority(room_id)
+            .expect("the recipient's authority");
+        epoch_rotation::seal_epoch_to_account(
+            owner.device(),
+            &author,
+            epoch_id,
+            &key,
+            &recipient,
+            incarnation,
+        )
+        .expect("seal a grant")
+    };
+    let member_incarnation = membership(&owner, room_id, member.account_id());
+    let owner_incarnation = membership(&owner, room_id, owner.account_id());
+
+    let knobs = member.app.scoped_room_runtime.index_knobs();
+    let one = commit_seal(
+        &owner,
+        room_id,
+        channel_id,
+        seal_to(&member, member_incarnation),
+        1_100,
+    );
+    let _ = knobs.take_admission_rows();
+    import(&owner, &member, room_id, vec![one]);
+    let one = knobs
+        .take_admission_rows()
+        .expect("the first seal committed");
+
+    let mut grants = seal_to(&member, member_incarnation);
+    grants.extend(seal_to(&third, owner_incarnation));
+    let two = commit_seal(&owner, room_id, channel_id, grants, 1_110);
+    import(&owner, &member, room_id, vec![two]);
+    let two = knobs
+        .take_admission_rows()
+        .expect("the second seal committed");
+
+    for (rows, grants) in [(&one, 1), (&two, 2)] {
+        assert_eq!(
+            rows.index.get(&RoomScopedIndexTable::KeyGrants),
+            Some(&grants)
+        );
+        assert_eq!(
+            rows.index.get(&RoomScopedIndexTable::SealRecipients),
+            Some(&grants)
+        );
+    }
+    assert_eq!(two.total(), one.total() + 2, "{one:?} {two:?}");
+    assert_index_rebuilds(&member, room_id, "after both seals");
+}
+
+/// ADR 0055 plan slice S46a: two stores fed the same seals -- the owner's
+/// and a member's, in their own lanes -- and governance in different orders
+/// count the same grants and hold the same key-grant rows, each equal to a
+/// rebuild of it.
+#[test]
+fn two_stores_count_the_same_grants_whatever_order_their_seals_arrive_in() {
+    let owner = TestAccount::create("s46a-order-owner");
+    let member = TestAccount::create("s46a-order-member");
+    let store_a = TestAccount::create("s46a-order-a");
+    let store_b = TestAccount::create("s46a-order-b");
+    let (room_id, channel_id) = room_with_member(&owner, &member, &[&store_a, &store_b]);
+    send(&owner, room_id, channel_id, "from the owner", 1_100);
+    send(&member, room_id, channel_id, "from the member", 1_110);
+    let member_rooms = member.app.scoped_rooms();
+    let epoch_id = governance::state(&member.app, room_id)
+        .expect("read the member's governance")
+        .channel_key_epoch(channel_id)
+        .expect("the channel has an epoch")
+        .epoch_id;
+    let key = member_rooms
+        .resolve_channel_epoch_key(room_id, channel_id, member.device(), epoch_id)
+        .expect("resolve the member's key")
+        .expect("the member holds the key");
+    let member_authority = member_rooms
+        .local_account_authority(room_id)
+        .expect("the member's authority");
+    let owner_authority = owner
+        .app
+        .scoped_rooms()
+        .local_account_authority(room_id)
+        .expect("the owner's authority");
+    let grants = epoch_rotation::seal_epoch_to_account(
+        member.device(),
+        &member_authority,
+        epoch_id,
+        &key,
+        &owner_authority,
+        membership(&member, room_id, owner.account_id()),
+    )
+    .expect("seal the owner the key");
+    commit_seal(&member, room_id, channel_id, grants, 1_120);
+
+    import_governance(&owner, &store_a, room_id, channel_id);
+    import_lanes_of(&owner, &store_a, room_id, channel_id, owner.account_id());
+    import_lanes_of(&member, &store_a, room_id, channel_id, member.account_id());
+
+    import_lanes_of(&member, &store_b, room_id, channel_id, member.account_id());
+    import_lanes_of(&owner, &store_b, room_id, channel_id, owner.account_id());
+    import_governance(&owner, &store_b, room_id, channel_id);
+    // A last offer retries whatever waited on the governance.
+    import_lanes_of(&member, &store_b, room_id, channel_id, member.account_id());
+
+    let counted = |store: &TestAccount| {
+        let state = governance::state(&store.app, room_id).expect("read the store's governance");
+        index::counted_key_grants(store.app.store(), &state, epoch_id, None)
+            .expect("read the sealed keys")
+    };
+    let (a, b) = (counted(&store_a), counted(&store_b));
+    assert_eq!(a, b);
+    let targets: BTreeSet<AccountId> = a.iter().map(|grant| grant.target_account_id).collect();
+    assert_eq!(
+        targets,
+        BTreeSet::from([owner.account_id(), member.account_id()])
+    );
+    assert!(
+        a.iter()
+            .any(|grant| grant.grant.unsigned.aad.grantor_account_id == member.account_id()),
+        "the member's seal counts"
+    );
+    let sealed_rows = |store: &TestAccount| {
+        index::index_rows(store.app.store())
+            .expect("read the index")
+            .into_iter()
+            .filter(|((table, _), _)| {
+                matches!(
+                    table,
+                    RoomScopedIndexTable::KeyGrants | RoomScopedIndexTable::SealRecipients
+                )
+            })
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(sealed_rows(&store_a), sealed_rows(&store_b));
+    assert_index_rebuilds(&store_a, room_id, "governance first");
+    assert_index_rebuilds(&store_b, room_id, "lanes first");
+}
+
+/// ADR 0055 plan slice S46a: a seal its author made after its removal lies
+/// past the removal's cutoff of its lane: it is stored without effect, and
+/// its grants count for nobody.
+#[test]
+fn a_seal_by_a_removed_member_counts_for_nobody() {
+    let owner = TestAccount::create("s46a-removed-owner");
+    let member = TestAccount::create("s46a-removed-member");
+    let third = TestAccount::create("s46a-removed-third");
+    let kicked = kicked_member(&owner, &member, &third, 1, 0);
+    let (room_id, channel_id) = (kicked.room_id, kicked.channel_id);
+    let member_rooms = member.app.scoped_rooms();
+    let epoch_id = governance::state(&member.app, room_id)
+        .expect("read the member's governance")
+        .channel_key_epoch(channel_id)
+        .expect("the channel has an epoch")
+        .epoch_id;
+    let key = member_rooms
+        .resolve_channel_epoch_key(room_id, channel_id, member.device(), epoch_id)
+        .expect("resolve the member's key")
+        .expect("the member holds the key");
+    let member_authority = member_rooms
+        .local_account_authority(room_id)
+        .expect("the member's authority");
+    let owner_authority = owner
+        .app
+        .scoped_rooms()
+        .local_account_authority(room_id)
+        .expect("the owner's authority");
+    let grants = epoch_rotation::seal_epoch_to_account(
+        member.device(),
+        &member_authority,
+        epoch_id,
+        &key,
+        &owner_authority,
+        membership(&member, room_id, owner.account_id()),
+    )
+    .expect("seal the owner the key");
+    // The member has not heard of its kick: it seals on.
+    let seal = commit_seal(&member, room_id, channel_id, grants, 2_100);
+    import_lanes_of(&member, &owner, room_id, channel_id, member.account_id());
+
+    assert_eq!(
+        standing(&owner, seal.unsigned.operation_id),
+        ContentStanding::NoEffect(ScopedRejectReason::AfterDenialCutoff)
+    );
+    let state = governance::state(&owner.app, room_id).expect("read the owner's governance");
+    let counted = index::counted_key_grants(owner.app.store(), &state, epoch_id, None)
+        .expect("read the owner's sealed keys");
+    assert!(
+        counted
+            .iter()
+            .all(|grant| grant.grant.unsigned.aad.grantor_account_id != member.account_id()),
+        "{counted:?}"
+    );
+    assert_index_rebuilds(&owner, room_id, "after the removed member's seal");
 }

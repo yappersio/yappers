@@ -1036,8 +1036,10 @@ fn require_unprivileged(
 /// every membership incarnation the loss takes from, as `state`, the room's
 /// governance with the batch, reads them (ADR 0055 plan slice S34b),
 /// from this device's snapshot of the loss (plan slice S46d,
-/// `index::loss_lane_tips`). A device loss's record (plan slice S37g) states
-/// the revoked device's chains alone.
+/// `index::loss_lane_tips`), raised to the subject's operations of `batch`
+/// in those lanes -- the keys an ownership transfer seals ahead of itself
+/// (plan slices S38 and S46a). A device loss's record (plan slice S37g)
+/// states the revoked device's chains alone.
 fn loss_cutoffs(
     store: &Store,
     state: &GovernanceState,
@@ -1075,6 +1077,29 @@ fn loss_cutoffs(
     )?;
     for (membership, device_id, generation, author_seq, tip) in lane_tips {
         heads.insert((Some(membership), device_id, generation), (author_seq, tip));
+    }
+    for operation in batch {
+        let body = &operation.unsigned.id_body;
+        let lane = body.scope;
+        let Some(membership) = lane.authority_grant_id else {
+            continue;
+        };
+        let in_lane = lane.kind == RoomScopeKind::WRITER_LANE
+            && lane.channel_id == Some(channel_id)
+            && body.author_account_id == subject_account_id
+            && incarnations.contains(&membership);
+        if in_lane {
+            let tip = (body.author_seq, operation.unsigned.operation_id);
+            let chain = (
+                Some(membership),
+                body.author_device_id,
+                body.author_device_generation,
+            );
+            heads
+                .entry(chain)
+                .and_modify(|head| *head = (*head).max(tip))
+                .or_insert(tip);
+        }
     }
     if let Some(device) = device {
         heads.retain(|(_, device_id, generation), _| (*device_id, *generation) == device);

@@ -32,10 +32,6 @@ pub(crate) const ROOM_SCOPED_ADMISSION_OBJECTS: TableDefinition<&[u8], &[u8]> =
     TableDefinition::new("room_scoped_admission_objects");
 pub(crate) const ROOM_SCOPED_ADMISSION_REVISION: TableDefinition<&[u8], u64> =
     TableDefinition::new("room_scoped_admission_revision");
-// ADR 0055 plan slice P2: every operation an admission commit inserted, by
-// scope and the room revision that commit reached (schema 66).
-pub(crate) const ROOM_SCOPED_ADMISSION_LOG: TableDefinition<&[u8], &[u8]> =
-    TableDefinition::new("room_scoped_admission_log");
 pub(crate) const ROOM_SCOPED_READ_MARKERS: TableDefinition<&[u8], &[u8]> =
     TableDefinition::new("room_scoped_read_markers");
 // ADR 0055 plan slice M07e1, owner decision 57: the highest author sequence of
@@ -380,7 +376,7 @@ pub(crate) const REPOSITORY_TABLES: [TableDefinition<&[u8], &[u8]>; 33] = [
     HUB_CARD_CURRENT,
 ];
 
-pub(crate) const TABLE_NAMES: [&str; 159] = [
+pub(crate) const TABLE_NAMES: [&str; 158] = [
     "room_support_documents",
     "room_support_selectors",
     "room_support_operations",
@@ -397,7 +393,6 @@ pub(crate) const TABLE_NAMES: [&str; 159] = [
     "room_scoped_admission_heads",
     "room_scoped_admission_objects",
     "room_scoped_admission_revision",
-    "room_scoped_admission_log",
     "room_scoped_read_markers",
     "room_scoped_delivery_watermarks",
     "room_scoped_author_chain_tips",

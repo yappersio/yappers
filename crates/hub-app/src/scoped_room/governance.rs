@@ -33,10 +33,11 @@
 //!
 //! **Rejection budget.** A peer that sends a room more than
 //! [`REJECTION_BUDGET`] governance records the evaluator rejects within
-//! [`REJECTION_WINDOW`] has the rest of what it sends that window dropped
-//! unjudged ([`GovernanceOutcome::Throttled`]), to be pulled again later: a
-//! flood of signed but invalid records costs the room a bounded amount of
-//! judging under its lock.
+//! [`REJECTION_WINDOW`] -- judged on arrival, or later, released from the
+//! pending buffer, which keeps whose they were -- has the rest of what it
+//! sent dropped unjudged that window ([`GovernanceOutcome::Throttled`]), to
+//! be pulled again later: a flood of signed but invalid records costs the
+//! room a bounded amount of judging under its lock.
 //!
 //! **Authoring.** [`sign`] signs a record with the header the evaluator
 //! drafts (`hub_room::GovernanceEvaluator::draft_header`), inserts it, and
@@ -225,16 +226,19 @@ impl RoomGovernances {
         Arc::clone(rooms.entry(room_id).or_default())
     }
 
-    /// Whether `origin` spent its budget of rejected governance records in
-    /// `room_id` for the window running at `now`.
-    fn throttled(&self, room_id: RoomId, origin: AccountId, now: Instant) -> bool {
+    /// How many more of `origin`'s governance records `room_id`'s evaluator
+    /// may reject in the window running at `now`.
+    fn remaining(&self, room_id: RoomId, origin: AccountId, now: Instant) -> u32 {
         let rejections = self
             .rejections
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
-        rejections.get(&(room_id, origin)).is_some_and(|window| {
-            now.duration_since(window.since) < REJECTION_WINDOW && window.count >= REJECTION_BUDGET
-        })
+        match rejections.get(&(room_id, origin)) {
+            Some(window) if now.duration_since(window.since) < REJECTION_WINDOW => {
+                REJECTION_BUDGET.saturating_sub(window.count)
+            }
+            _ => REJECTION_BUDGET,
+        }
     }
 
     /// Counts `count` records of `origin`'s that `room_id`'s evaluator
@@ -843,6 +847,27 @@ pub(super) struct AdmittedGovernance {
     pub(super) changed: BTreeSet<RoomOperationId>,
     /// The epochs whose announcement's standing the batch changed.
     pub(super) changed_epochs: BTreeSet<(RoomChannelId, ChannelKeyEpochId)>,
+    /// PB-A (review m4): what the batch's rejections spend of each peer's
+    /// budget, which admission spends ([`charge`]) only once nothing of it
+    /// can fail any more.
+    pub(super) charges: GovernanceCharges,
+}
+
+/// PB-A (review m4): the rejections one batch charged each peer, judged at
+/// `at` ([`AdmittedGovernance::charges`]).
+pub(super) struct GovernanceCharges {
+    charged: BTreeMap<AccountId, u32>,
+    at: Instant,
+}
+
+/// PB-A (review m4): spends `charges` against the budgets of `room_id`'s
+/// peers, once the admission that judged them can no longer fail: one that
+/// fails is judged again, and must charge nobody twice.
+pub(super) fn charge(app: &HubApp, room_id: RoomId, charges: GovernanceCharges) {
+    let governances = app.scoped_room_runtime.governances();
+    for (origin, count) in charges.charged {
+        governances.charge(room_id, origin, count, charges.at);
+    }
 }
 
 /// Of `records`, the channel key epochs one of them announces, by channel:
@@ -928,21 +953,28 @@ fn lacking(
 }
 
 /// Admission's stage 2 for `candidates`, the governance candidates whose
-/// signatures verified (see the module documentation). `supplied` names the
-/// candidates the call carried itself, from `origin`'s session if any, whose
-/// rejections count against that peer's budget; the rest come from the
-/// pending buffer. The caller holds the room's lock and ends the changes
+/// signatures verified (see the module documentation). `origins` names the
+/// peer each candidate came from, if any -- over this call's session, or an
+/// earlier call's for one the pending buffer held -- whose budget its
+/// rejection spends. The caller holds the room's lock and ends the changes
 /// with [`landed`] once its commit lands.
 pub(super) fn admit(
     app: &HubApp,
     room_id: RoomId,
     candidates: Vec<SignedRoomScopedOperation>,
-    origin: Option<AccountId>,
-    supplied: &BTreeSet<RoomOperationId>,
+    origins: &BTreeMap<RoomOperationId, AccountId>,
 ) -> Result<AdmittedGovernance, ScopedRoomError> {
     let governances = app.scoped_room_runtime.governances();
     let now = Instant::now();
-    let throttled = origin.filter(|origin| governances.throttled(room_id, *origin, now));
+    // What each peer may still have rejected this window, spent as the
+    // batch is judged: once it is gone, the peer's other candidates are
+    // dropped unjudged.
+    let mut remaining: BTreeMap<AccountId, u32> = candidates
+        .iter()
+        .filter_map(|operation| origins.get(&operation.unsigned.operation_id).copied())
+        .map(|origin| (origin, governances.remaining(room_id, origin, now)))
+        .collect();
+    let mut charged: BTreeMap<AccountId, u32> = BTreeMap::new();
     let slot = governances.slot(room_id);
     let mut guard = slot.lock().unwrap_or_else(PoisonError::into_inner);
     if guard
@@ -956,11 +988,10 @@ pub(super) fn admit(
     let mut changed = governance.advance(admission_now_ms(app)?);
     let mut outcomes: Vec<(SignedRoomScopedOperation, Option<GovernanceOutcome>)> = Vec::new();
     let mut inputs: BTreeMap<RoomOperationId, GovernanceInput> = BTreeMap::new();
-    let mut dropped = 0_usize;
     for operation in candidates {
         let operation_id = operation.unsigned.operation_id;
-        if throttled.is_some() && supplied.contains(&operation_id) {
-            dropped += 1;
+        let origin = origins.get(&operation_id);
+        if origin.is_some_and(|origin| remaining.get(origin) == Some(&0)) {
             outcomes.push((operation, Some(GovernanceOutcome::Throttled)));
             continue;
         }
@@ -969,47 +1000,63 @@ pub(super) fn admit(
                 inputs.insert(operation_id, input);
                 outcomes.push((operation, None));
             }
-            Err(_) => outcomes.push((
-                operation,
-                Some(GovernanceOutcome::Reject(
-                    GovernanceRejection::InvalidHeader,
-                )),
-            )),
+            Err(_) => {
+                spend(&mut remaining, &mut charged, origin);
+                outcomes.push((
+                    operation,
+                    Some(GovernanceOutcome::Reject(
+                        GovernanceRejection::InvalidHeader,
+                    )),
+                ));
+            }
         }
     }
-    if let Some(origin) = throttled
-        && dropped > 0
-    {
-        tracing::debug!(
-            room = ?room_id,
-            peer = ?origin,
-            dropped,
-            "scoped governance: dropping a throttled peer's governance records unjudged"
-        );
-    }
-    // Every candidate the evaluator does not hold yet goes in, in one
-    // insert, save those waiting on a record neither it nor the batch holds.
-    // Every unstored record the insert made rejected leaves again, with
-    // every record naming it: a candidate among those is judged again
-    // without it, and a stored one waits on it again, as after a reload.
-    // Only what read them is judged again; references are acyclic, so the
-    // rounds end.
+    // The candidates the evaluator does not hold yet go in, save those
+    // waiting on a record neither it nor the batch holds, each once what it
+    // names of the batch is in ([`Plan`]): judged as it goes in, so no more
+    // of a peer's go in than its budget has left. Every unstored record an
+    // insert made rejected leaves again, with every record naming it: a
+    // candidate among those is judged again without it, and a stored one
+    // waits on it again, as after a reload. Only what read them is judged
+    // again; every round inserts a record for good, refuses one or rejects
+    // one, so the rounds end.
     let mut rejected: BTreeMap<RoomOperationId, GovernanceRejectReason> = BTreeMap::new();
+    let mut refused: BTreeMap<RoomOperationId, GovernanceRefusal> = BTreeMap::new();
     let mut moved = false;
-    let (mut missing, report) = loop {
+    let (mut missing, mut plan) = {
         let Some(governance) = guard.as_mut() else {
             return Err(ScopedRoomError::SpaceNotFound { room_id });
         };
         let missing = lacking(&governance.evaluator, &inputs);
-        let ready: Vec<GovernanceInput> = inputs
+        let plan = Plan::new(&governance.evaluator, &inputs, &missing, &refused);
+        (missing, plan)
+    };
+    loop {
+        let Some(governance) = guard.as_mut() else {
+            return Err(ScopedRoomError::SpaceNotFound { room_id });
+        };
+        let mut taken: BTreeMap<AccountId, u32> = BTreeMap::new();
+        let mut picked: Vec<RoomOperationId> = Vec::new();
+        for operation_id in &plan.ready {
+            if let Some(origin) = origins.get(operation_id) {
+                let left = remaining.get(origin).copied().unwrap_or(0);
+                let count = taken.entry(*origin).or_default();
+                if *count >= left {
+                    continue;
+                }
+                *count += 1;
+            }
+            picked.push(*operation_id);
+        }
+        if picked.is_empty() {
+            break;
+        }
+        let ready: Vec<GovernanceInput> = picked
             .iter()
-            .filter(|(operation_id, _)| {
-                !missing.contains_key(*operation_id)
-                    && governance.evaluator.verdict(**operation_id).is_none()
-            })
-            .map(|(_, input)| input.clone())
+            .filter_map(|operation_id| inputs.get(operation_id).cloned())
             .collect();
         let report = governance.evaluator.insert(ready);
+        refused.extend(report.refused.iter().copied());
         moved |= !report.changed.is_empty();
         changed.extend(report.changed.iter().copied());
         let evicted: Vec<(RoomOperationId, GovernanceRejectReason)> = report
@@ -1024,7 +1071,10 @@ pub(super) fn admit(
             .filter(|(operation_id, _)| !durable(app, &governance.evaluator, *operation_id))
             .collect();
         if evicted.is_empty() {
-            break (missing, report);
+            for operation_id in picked {
+                plan.done(operation_id);
+            }
+            continue;
         }
         let evicted_ids: BTreeSet<RoomOperationId> = evicted
             .iter()
@@ -1039,6 +1089,7 @@ pub(super) fn admit(
             });
             if !names_evicted && inputs.remove(&operation_id).is_some() {
                 rejected.insert(operation_id, reason);
+                spend(&mut remaining, &mut charged, origins.get(&operation_id));
             }
         }
         let evicted_ids: Vec<RoomOperationId> = evicted_ids.into_iter().collect();
@@ -1052,7 +1103,9 @@ pub(super) fn admit(
         if !stored.is_empty() {
             changed.extend(governance.evaluator.insert(stored).changed);
         }
-    };
+        missing = lacking(&governance.evaluator, &inputs);
+        plan = Plan::new(&governance.evaluator, &inputs, &missing, &refused);
+    }
     let Some(governance) = guard.as_mut() else {
         return Err(ScopedRoomError::SpaceNotFound { room_id });
     };
@@ -1060,20 +1113,30 @@ pub(super) fn admit(
         governance.changed();
     }
     changed.retain(|operation_id| governance.evaluator.verdict(*operation_id).is_some());
-    let refused: BTreeMap<RoomOperationId, GovernanceRefusal> =
-        report.refused.iter().copied().collect();
     let candidate_ids: BTreeSet<RoomOperationId> = outcomes
         .iter()
         .map(|(operation, _)| operation.unsigned.operation_id)
         .collect();
+    let mut dropped: BTreeMap<AccountId, usize> = BTreeMap::new();
     let mut resolved = Vec::with_capacity(outcomes.len());
     for (operation, outcome) in outcomes {
         let operation_id = operation.unsigned.operation_id;
+        // Never inserted: its peer's budget ran out, or it names a
+        // candidate that did, which it waits on in the pending buffer.
+        let unjudged = !rejected.contains_key(&operation_id)
+            && !missing.contains_key(&operation_id)
+            && !refused.contains_key(&operation_id)
+            && governance.evaluator.verdict(operation_id).is_none();
+        let exhausted = origins
+            .get(&operation_id)
+            .is_some_and(|origin| remaining.get(origin) == Some(&0));
         let outcome = match (outcome, rejected.get(&operation_id)) {
             (Some(outcome), _) => outcome,
             (None, Some(reason)) => {
                 GovernanceOutcome::Reject(GovernanceRejection::Evaluator(*reason))
             }
+            (None, None) if unjudged && exhausted => GovernanceOutcome::Throttled,
+            (None, None) if unjudged => GovernanceOutcome::Pending(Vec::new()),
             (None, None) => match (missing.remove(&operation_id), refused.get(&operation_id)) {
                 (Some(lacking), _) => GovernanceOutcome::Pending(lacking),
                 (None, Some(GovernanceRefusal::StoreBound)) => GovernanceOutcome::Refused,
@@ -1081,21 +1144,23 @@ pub(super) fn admit(
                 (None, None) => judged(&governance.evaluator, &operation),
             },
         };
+        if outcome == GovernanceOutcome::Throttled
+            && let Some(origin) = origins.get(&operation_id)
+        {
+            *dropped.entry(*origin).or_default() += 1;
+        }
         resolved.push((operation, outcome));
     }
-    if let Some(origin) = origin {
-        let charged = resolved
-            .iter()
-            .filter(|(operation, outcome)| {
-                matches!(outcome, GovernanceOutcome::Reject(_))
-                    && supplied.contains(&operation.unsigned.operation_id)
-            })
-            .count();
-        if charged > 0 {
-            let charged = u32::try_from(charged).unwrap_or(u32::MAX);
-            governances.charge(room_id, origin, charged, now);
-        }
+    for (origin, dropped) in dropped {
+        tracing::debug!(
+            room = ?room_id,
+            peer = ?origin,
+            dropped,
+            "scoped governance: dropping a throttled peer's governance records unjudged"
+        );
     }
+    // PB-A (review m4): spent by admission once it cannot fail ([`charge`]).
+    let charges = GovernanceCharges { charged, at: now };
     let released: Vec<SignedRoomScopedOperation> = changed
         .iter()
         .filter(|operation_id| !candidate_ids.contains(*operation_id))
@@ -1115,7 +1180,102 @@ pub(super) fn admit(
         released,
         changed,
         changed_epochs,
+        charges,
     })
+}
+
+/// The order admission's stage 2 inserts one batch's candidates in: each
+/// once every candidate it names is in the evaluator, or refused, so every
+/// candidate is judged as it goes in.
+struct Plan {
+    /// Each candidate still to go in, whose named candidates are all in, by
+    /// id.
+    ready: BTreeSet<RoomOperationId>,
+    /// Each other candidate still to go in, to how many of the candidates it
+    /// names are not in yet.
+    blocked: BTreeMap<RoomOperationId, usize>,
+    /// Each candidate not in yet, to the candidates naming it.
+    dependents: BTreeMap<RoomOperationId, Vec<RoomOperationId>>,
+}
+
+impl Plan {
+    /// The plan of `inputs` the evaluator does not hold, save those
+    /// `missing` names or `refused` refused.
+    fn new(
+        evaluator: &GovernanceEvaluator,
+        inputs: &BTreeMap<RoomOperationId, GovernanceInput>,
+        missing: &BTreeMap<RoomOperationId, Vec<(RoomScopeIdBody, RoomOperationId)>>,
+        refused: &BTreeMap<RoomOperationId, GovernanceRefusal>,
+    ) -> Self {
+        let waiting = |operation_id: &RoomOperationId| {
+            inputs.contains_key(operation_id)
+                && !missing.contains_key(operation_id)
+                && !refused.contains_key(operation_id)
+                && evaluator.verdict(*operation_id).is_none()
+        };
+        let mut plan = Self {
+            ready: BTreeSet::new(),
+            blocked: BTreeMap::new(),
+            dependents: BTreeMap::new(),
+        };
+        for (operation_id, input) in inputs {
+            if !waiting(operation_id) {
+                continue;
+            }
+            let mut blockers: Vec<RoomOperationId> = input
+                .references()
+                .into_iter()
+                .map(|(named, _)| named)
+                .filter(|named| named != operation_id && waiting(named))
+                .collect();
+            blockers.sort_unstable();
+            blockers.dedup();
+            if blockers.is_empty() {
+                plan.ready.insert(*operation_id);
+                continue;
+            }
+            plan.blocked.insert(*operation_id, blockers.len());
+            for blocker in blockers {
+                plan.dependents
+                    .entry(blocker)
+                    .or_default()
+                    .push(*operation_id);
+            }
+        }
+        plan
+    }
+
+    /// Records that `operation_id` went in, or was refused: what named it
+    /// may follow.
+    fn done(&mut self, operation_id: RoomOperationId) {
+        self.ready.remove(&operation_id);
+        for dependent in self.dependents.remove(&operation_id).unwrap_or_default() {
+            if let Some(count) = self.blocked.get_mut(&dependent) {
+                *count -= 1;
+                if *count == 0 {
+                    self.blocked.remove(&dependent);
+                    self.ready.insert(dependent);
+                }
+            }
+        }
+    }
+}
+
+/// Spends one of `origin`'s rejections, if the record came from a peer:
+/// from what its budget has left this batch, and into what it is charged.
+fn spend(
+    remaining: &mut BTreeMap<AccountId, u32>,
+    charged: &mut BTreeMap<AccountId, u32>,
+    origin: Option<&AccountId>,
+) {
+    let Some(origin) = origin else {
+        return;
+    };
+    if let Some(left) = remaining.get_mut(origin) {
+        *left = left.saturating_sub(1);
+    }
+    let count = charged.entry(*origin).or_default();
+    *count = count.saturating_add(1);
 }
 
 /// The outcome of a candidate the evaluator now holds.

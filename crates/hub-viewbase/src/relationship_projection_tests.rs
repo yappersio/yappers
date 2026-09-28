@@ -109,6 +109,58 @@ fn unblocking_a_block_that_saw_the_request_leaves_no_contact() {
     assert_eq!(contact.request_id, Some(request_id(&again)));
 }
 
+/// Plan slice S40b (review m6): with crossing requests, a block that names
+/// only one of them leaves the other -- and the peer's concurrent acceptance
+/// of it -- outside its causal past, so the friendship would return after
+/// the unblock; a block naming every request of the pair leaves no contact.
+#[test]
+fn a_block_naming_every_crossing_request_leaves_no_contact_after_unblock() {
+    let local = account(1);
+    let peer = account(2);
+    let from_peer = requested(peer, local, 1);
+    let from_local = requested(local, peer, 2);
+    let acceptance = accepted(peer, local, &from_local, 3);
+    let crossing = pair(
+        local,
+        peer,
+        vec![from_local.clone()],
+        vec![from_peer.clone(), acceptance],
+    );
+    let block_naming = |marker: u8, requests: Vec<RelationshipEventId>| {
+        policy(
+            local,
+            marker,
+            PrivateRelationshipPolicyCode::BLOCK,
+            encode_canonical_body(&ContactBlocked {
+                version: WireVersion::new(),
+                peer_account: peer,
+                request_id: Some(request_id(&from_peer)),
+            })
+            .unwrap(),
+            vec![],
+            requests,
+        )
+    };
+
+    let partial = block_naming(4, vec![event_id(&from_peer)]);
+    let partial_unblock = unblock(local, peer, 5, operation_id(&partial));
+    let restored = project(
+        &crossing,
+        policies(local, peer, &[&partial_unblock, &partial], &crossing),
+    );
+    assert_eq!(restored.contact().unwrap().state, ContactState::ACCEPTED);
+
+    let complete = block_naming(6, vec![event_id(&from_peer), event_id(&from_local)]);
+    let complete_unblock = unblock(local, peer, 7, operation_id(&complete));
+    let blocked = project(&crossing, policies(local, peer, &[&complete], &crossing));
+    assert_eq!(blocked.contact().unwrap().state, ContactState::BLOCKED);
+    let unblocked = project(
+        &crossing,
+        policies(local, peer, &[&complete_unblock, &complete], &crossing),
+    );
+    assert_eq!(unblocked.contact(), None);
+}
+
 #[test]
 fn unblocking_one_of_two_concurrent_blocks_leaves_other_active() {
     let local = account(1);

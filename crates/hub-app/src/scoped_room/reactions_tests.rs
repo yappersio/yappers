@@ -12,21 +12,21 @@
 use std::sync::Arc;
 
 use hub_core::{
+    channel_epoch_key_grant::ChannelEpochKeyGrant,
     channel_object::derive_channel_object_commitment_digest,
     channel_publication::decode_scoped_channel_publication,
     channel_reaction::ChannelReactionError,
     content::ContentFileName,
-    ids::{AccountId, RoomChannelId, RoomId, RoomMessageId, RoomOperationId},
+    ids::{AccountId, DeviceId, RoomChannelId, RoomId, RoomMessageId, RoomOperationId},
     room_operation::RoomOperationKind,
     room_permissions::RoomHistoryEntitlement,
     room_scope::RoomScopeIdBody,
-    room_scoped_control::{
-        DecodedRoomScopedControlAction, RoomChannelAccessGrantee, RoomChannelAccessMode,
-        decode_room_scoped_control_action,
-    },
+    room_scoped_control::{RoomChannelAccessGrantee, RoomChannelAccessMode},
+    room_scoped_operation::SignedRoomScopedOperation,
+    room_scoped_writer::decode_room_scoped_writer_keys_sealed,
     wire::{ContentKeyCiphertext, ContentType},
 };
-use hub_crypto::{DeviceKeyBundle, VaultPassword};
+use hub_crypto::{ChannelEpochKey, DeviceKeyBundle, OsEntropy, VaultPassword};
 use hub_net::FilesystemBlobStore;
 use hub_room::ScopedRejectReason;
 use hub_store::LocalIdentity;
@@ -36,7 +36,7 @@ use crate::{HubApp, InitialVaultProtector, UnlockedLocalDevice};
 use super::{
     MAX_SCOPED_PINNED_MESSAGES, ScopedImportReport, ScopedMessageContent, ScopedMessagePageRequest,
     ScopedMessageView, ScopedOutgoingAttachment, ScopedReactionSummary, ScopedRoomError, authoring,
-    derived, governance, index,
+    derived, epoch_rotation, governance, index,
 };
 
 const THUMBS_UP: &str = "\u{1f44d}";
@@ -863,8 +863,8 @@ fn reaction_before_a_late_join(owner: &TestAccount, late: &TestAccount) -> (Room
 
 /// Design section 3.7: a reaction whose epoch key this device cannot open
 /// waits under its epoch -- read once, never again -- until a key sealed
-/// for the epoch is stored; that admission releases the epoch, and the next
-/// read counts the reaction.
+/// for the epoch is stored with effect (ADR 0055 plan slice S46a); that
+/// admission releases the epoch, and the next read counts the reaction.
 #[test]
 fn a_reaction_whose_key_arrives_later_counts_once_its_grant_is_effective() {
     let owner = TestAccount::create("s46f-key-later-owner");
@@ -907,11 +907,78 @@ fn a_reaction_whose_key_arrives_later_counts_once_its_grant_is_effective() {
     assert!(queue_states(&late, room_id).is_empty());
 }
 
+/// The `KEYS_SEALED` in `sealer_account_id`'s lane of `channel_id`, as
+/// `holder` stores it, carrying a grant to `device_id`: its operation id and
+/// that grant.
+fn seal_to(
+    holder: &TestAccount,
+    sealer_account_id: AccountId,
+    room_id: RoomId,
+    channel_id: RoomChannelId,
+    device_id: DeviceId,
+) -> (RoomOperationId, ChannelEpochKeyGrant) {
+    let membership = governance::state(&holder.app, room_id)
+        .expect("read the holder's governance")
+        .channel_lane_basis(channel_id, sealer_account_id)
+        .expect("the sealer reads the channel");
+    let lane = authoring::writer_scope(room_id, channel_id, sealer_account_id, membership);
+    authoring::fetch_scope_operations(holder.app.store(), lane)
+        .expect("read the sealer's lane")
+        .into_iter()
+        .find_map(|operation| {
+            let action = decode_room_scoped_writer_keys_sealed(&operation).ok()?;
+            let grant = action
+                .grants
+                .into_inner()
+                .into_iter()
+                .find(|grant| grant.unsigned.aad.target_device_id == device_id)?;
+            Some((operation.unsigned.operation_id, grant))
+        })
+        .expect("a seal to the device")
+}
+
+/// `grants`, sealed by `sealer` as `KEYS_SEALED` in its lane of `channel_id`
+/// against its own store and not committed there, the seal's operation id
+/// sorting before `before`: the lane's new operations -- its `OPENED` first
+/// when it had none -- the seal last. Tries one creation time after another
+/// from `at_ms`, each giving other operation ids.
+fn seal_sorting_before(
+    sealer: &TestAccount,
+    room_id: RoomId,
+    channel_id: RoomChannelId,
+    grants: &[ChannelEpochKeyGrant],
+    before: RoomOperationId,
+    at_ms: u64,
+) -> Vec<SignedRoomScopedOperation> {
+    let rooms = sealer.app.scoped_rooms();
+    let author = rooms
+        .local_account_authority(room_id)
+        .expect("the sealer's authority");
+    let state = governance::state(&sealer.app, room_id).expect("read the sealer's governance");
+    (0..64_u64)
+        .find_map(|attempt| {
+            let sealed = authoring::author_keys_sealed_operations(
+                &sealer.app,
+                sealer.device(),
+                &author,
+                &state,
+                channel_id,
+                &[],
+                grants.to_vec(),
+                at_ms + attempt,
+            )
+            .expect("seal the grants");
+            let seal = sealed.last().expect("a seal");
+            (seal.unsigned.operation_id < before).then_some(sealed)
+        })
+        .expect("a seal sorting before the other")
+}
+
 /// Design section 3.7 (and the S46 review's M5): a key grant that fails to
 /// open is skipped for the next one sealed to the device for the epoch, in
-/// operation-id order. The owner seals the late member's key twice, the
-/// second time with a broken wrapped key under a smaller operation id, so
-/// the fold keeps the broken one.
+/// operation-id order (ADR 0055 plan slice S46a). The owner seals the late
+/// member's key twice, the second time with a broken wrapped key under a
+/// smaller operation id, which the late member then tries first.
 #[test]
 fn a_grant_that_fails_to_open_is_skipped_for_the_next() {
     let owner = TestAccount::create("s46f-bad-grant-owner");
@@ -924,66 +991,194 @@ fn a_grant_that_fails_to_open_is_skipped_for_the_next() {
     rooms
         .seal_open_channels(owner.device(), room_id, late.account_id(), 1_200)
         .expect("seal the channel's key to the late member");
-    let channel = authoring::channel_scope(room_id, channel_id);
-    let (good_id, good) = authoring::fetch_scope_operations(owner.app.store(), channel)
-        .expect("read the channel scope")
-        .into_iter()
-        .find_map(|operation| {
-            let Ok(DecodedRoomScopedControlAction::ChannelKeyEpochSealed(action)) =
-                decode_room_scoped_control_action(&operation)
-            else {
-                return None;
-            };
-            let grant =
-                action.grants.into_inner().into_iter().find(|grant| {
-                    grant.unsigned.aad.target_device_id == late.device().device_id()
-                })?;
-            Some((operation.unsigned.operation_id, grant))
-        })
-        .expect("the late member's grant");
+    let late_device = late.device().device_id();
+    let (good_id, good) = seal_to(&owner, owner.account_id(), room_id, channel_id, late_device);
     let mut broken = good.clone();
     let mut wrapped = *good.unsigned.wrapped_content_key.as_bytes();
     wrapped[0] ^= 1;
     broken.unsigned.wrapped_content_key = ContentKeyCiphertext::from_bytes(wrapped);
 
-    let author = rooms
-        .local_account_authority(room_id)
-        .expect("the owner's authority");
-    let bad = (0..64_u64)
-        .find_map(|attempt| {
-            let sealed = authoring::author_channel_key_epoch_sealed_operations(
-                &owner.app,
-                owner.device(),
-                &author,
-                channel,
-                &[],
-                vec![broken.clone()],
-                1_210 + attempt,
-            )
-            .expect("seal the broken grant")
-            .remove(0);
-            (sealed.unsigned.operation_id < good_id).then_some(sealed)
-        })
-        .expect("a broken seal sorting before the good one");
+    let bad = seal_sorting_before(
+        &owner,
+        room_id,
+        channel_id,
+        std::slice::from_ref(&broken),
+        good_id,
+        1_210,
+    );
     let report = rooms
-        .import_operations(room_id, vec![bad], Vec::new())
+        .import_operations(room_id, bad, Vec::new())
         .expect("the owner admits the broken seal");
     assert!(report.rejected.is_empty(), "{report:?}");
     catch_up(&owner, &late, room_id, channel_id);
 
     let state = governance::state(&late.app, room_id).expect("read the late member's governance");
     let epoch_id = good.unsigned.aad.epoch_id;
-    assert_eq!(
-        state.channel_epoch_key_grant(epoch_id, late.device().device_id()),
-        Some(&broken),
-        "the fold keeps the broken grant"
-    );
+    let counted = index::counted_key_grants(late.app.store(), &state, epoch_id, Some(late_device))
+        .expect("read the late member's sealed keys");
+    let grants: Vec<&ChannelEpochKeyGrant> = counted.iter().map(|counted| &counted.grant).collect();
+    assert_eq!(grants, [&broken, &good], "the broken grant is tried first");
     assert_eq!(
         view_of(&late, message).reactions,
         vec![chip(THUMBS_UP, 1, false)]
     );
     assert_eq!(
         view_of(&late, message).content,
+        ScopedMessageContent::Available {
+            text: Some(LONG_TEXT.to_owned()),
+            attachments: Vec::new(),
+        }
+    );
+}
+
+/// ADR 0055 plan slice S46a (owner rule: honesty and security first): a
+/// grant that opens to a key other than the one the epoch's announcement
+/// commits to is skipped and never used. The owner seals the late member a
+/// second, well-formed grant of a garbage key under a smaller operation id;
+/// the late member opens it first, finds it does not match the commitment,
+/// and reads with the next.
+#[test]
+fn a_grant_whose_key_misses_the_commitment_is_skipped_for_the_next() {
+    let owner = TestAccount::create("s46a-garbage-owner");
+    let late = TestAccount::create("s46a-garbage-late");
+    let (room_id, message) = reaction_before_a_late_join(&owner, &late);
+    let channel_id = message.channel_id;
+
+    let rooms = owner.app.scoped_rooms();
+    rooms
+        .seal_open_channels(owner.device(), room_id, late.account_id(), 1_200)
+        .expect("seal the channel's key to the late member");
+    let late_device = late.device().device_id();
+    let (good_id, good) = seal_to(&owner, owner.account_id(), room_id, channel_id, late_device);
+    let epoch_id = good.unsigned.aad.epoch_id;
+    let garbage = ChannelEpochKey::generate(&mut OsEntropy).expect("a garbage key");
+    let author = rooms
+        .local_account_authority(room_id)
+        .expect("the owner's authority");
+    let late_authority = late
+        .app
+        .scoped_rooms()
+        .local_account_authority(room_id)
+        .expect("the late member's authority");
+    let grants = epoch_rotation::seal_epoch_to_account(
+        owner.device(),
+        &author,
+        epoch_id,
+        &garbage,
+        &late_authority,
+        good.unsigned.aad.recipient_membership_operation_id,
+    )
+    .expect("seal the garbage key");
+    let bad = seal_sorting_before(&owner, room_id, channel_id, &grants, good_id, 1_210);
+    let report = rooms
+        .import_operations(room_id, bad, Vec::new())
+        .expect("the owner admits the garbage seal");
+    assert!(report.rejected.is_empty(), "{report:?}");
+    catch_up(&owner, &late, room_id, channel_id);
+
+    let state = governance::state(&late.app, room_id).expect("read the late member's governance");
+    let counted = index::counted_key_grants(late.app.store(), &state, epoch_id, Some(late_device))
+        .expect("read the late member's sealed keys");
+    assert_eq!(counted.len(), 2, "both grants count");
+    assert_ne!(counted[0].grant, good, "the garbage grant is tried first");
+    let key = late
+        .app
+        .scoped_rooms()
+        .resolve_channel_epoch_key(room_id, channel_id, late.device(), epoch_id)
+        .expect("resolve the late member's key")
+        .expect("the good grant gives the key");
+    let announced = state
+        .channel_key_epoch_by_id(channel_id, epoch_id)
+        .expect("the epoch is announced")
+        .key_commitment;
+    assert_eq!(
+        hub_crypto::derive_channel_epoch_key_commitment(epoch_id, &key),
+        announced
+    );
+    assert_eq!(
+        view_of(&late, message).reactions,
+        vec![chip(THUMBS_UP, 1, false)]
+    );
+}
+
+/// ADR 0055 plan slice S46a, griefing: a member that reads the channel seals
+/// garbage keys to another member's device, each under a smaller operation
+/// id than the owner's honest seal. The seals are admitted -- sealing needs
+/// read access alone -- but the reader skips every grant that misses the
+/// announcement's commitment and still decrypts everything.
+#[test]
+fn a_member_sealing_garbage_keys_to_others_holds_no_reader_back() {
+    let owner = TestAccount::create("s46a-grief-owner");
+    let griefer = TestAccount::create("s46a-grief-griefer");
+    let reader = TestAccount::create("s46a-grief-reader");
+    let (room_id, message) = reaction_before_a_late_join(&owner, &griefer);
+    let channel_id = message.channel_id;
+    for (a, b) in [(&owner, &reader), (&griefer, &reader)] {
+        register_each_other(a, b, room_id);
+    }
+    join(&owner, &reader, room_id, 1_150);
+    let rooms = owner.app.scoped_rooms();
+    for member in [&griefer, &reader] {
+        rooms
+            .seal_open_channels(owner.device(), room_id, member.account_id(), 1_200)
+            .expect("seal the channel's key to the member");
+    }
+    catch_up(&owner, &griefer, room_id, channel_id);
+
+    let reader_device = reader.device().device_id();
+    let (good_id, good) = seal_to(
+        &owner,
+        owner.account_id(),
+        room_id,
+        channel_id,
+        reader_device,
+    );
+    let epoch_id = good.unsigned.aad.epoch_id;
+    let garbage = ChannelEpochKey::generate(&mut OsEntropy).expect("a garbage key");
+    let griefer_authority = griefer
+        .app
+        .scoped_rooms()
+        .local_account_authority(room_id)
+        .expect("the griefer's authority");
+    let reader_authority = reader
+        .app
+        .scoped_rooms()
+        .local_account_authority(room_id)
+        .expect("the reader's authority");
+    let grants = epoch_rotation::seal_epoch_to_account(
+        griefer.device(),
+        &griefer_authority,
+        epoch_id,
+        &garbage,
+        &reader_authority,
+        good.unsigned.aad.recipient_membership_operation_id,
+    )
+    .expect("seal the garbage key");
+    let griefing = seal_sorting_before(&griefer, room_id, channel_id, &grants, good_id, 1_300);
+    catch_up(&owner, &reader, room_id, channel_id);
+    let report = reader
+        .app
+        .scoped_rooms()
+        .import_operations(room_id, griefing, Vec::new())
+        .expect("offer the griefer's seals");
+    assert!(report.rejected.is_empty(), "{report:?}");
+    assert!(report.pending.is_empty(), "{report:?}");
+
+    let state = governance::state(&reader.app, room_id).expect("read the reader's governance");
+    let counted = index::counted_key_grants(reader.app.store(), &state, epoch_id, None)
+        .expect("read the reader's sealed keys");
+    assert!(
+        counted
+            .iter()
+            .any(|counted| counted.grant.unsigned.aad.grantor_account_id == griefer.account_id()),
+        "the griefer's seal is admitted and counts"
+    );
+    assert_eq!(
+        view_of(&reader, message).reactions,
+        vec![chip(THUMBS_UP, 1, false)]
+    );
+    assert_eq!(
+        view_of(&reader, message).content,
         ScopedMessageContent::Available {
             text: Some(LONG_TEXT.to_owned()),
             attachments: Vec::new(),

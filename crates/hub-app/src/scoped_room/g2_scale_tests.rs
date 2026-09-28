@@ -60,7 +60,9 @@
 //!   `HUB_G2_LOSS_MODE=drop` drops it outright instead, which no QUIC stream
 //!   does.
 //! - Latency: from `send_text` returning to a receiver's admission of the
-//!   message (its live-admission broadcast, [`ArrivalLog`]), for messages
+//!   message (its commit stamp, as its live-admission broadcast announces
+//!   it, [`ArrivalLog`]; the broadcast's read when the stamp is gone, the
+//!   report's `unstamped_fallbacks`), for messages
 //!   sent while nothing but steady traffic runs, at every online member but
 //!   the sender and the slow receiver: p50, p95, p99 and max. The slow
 //!   receiver's own, and every other phase's, are reported beside it.
@@ -74,14 +76,24 @@
 //!   every admission, held by no store and shown in no list at the end.
 //! - Catch-up: from the churned members' return, the partition's heal and
 //!   the restart, until every online member holds everything sent before
-//!   it, checked every [`CHECK_EVERY`]; with the wire bytes and links
-//!   dialed meanwhile, and the returning members' sessions.
+//!   it, checked every [`HOLD_CHECK_EVERY`] by an existence read that
+//!   yields between members; with the wire bytes and links dialed
+//!   meanwhile, and the returning members' sessions.
 //! - Resources: process CPU time and working set (Windows) or resident set
 //!   (Linux) from the OS, in-process; every device's uplink and downlink by
 //!   frame kind through the network's write tap; the writer queues' largest
 //!   backlog and longest stretch over their soft budget, the pending
 //!   buffers and the gossip state, sampled every `HUB_G2_SAMPLE_S` seconds,
-//!   with a growth ratio of their last quarter over their second.
+//!   with a growth ratio of their last quarter over their second. Each
+//!   sample also carries the process's CPU seconds, every phase timer's
+//!   total (`admit_batch` and the admission commit's among them), the
+//!   expired live frames, the gossip leaves, the drivers' deferred grafts
+//!   sent and dropped and their leaf entries, and the runtime's alive
+//!   tasks, global queue depth and busy worker seconds.
+//! - Admissions by path ([`ADMISSION_PATHS`]): what every member's
+//!   live-admission broadcast announced, pushed, released, pulled or
+//!   authored, and the pulls' duplicates, what they brought minus the
+//!   distinct operations they admitted.
 //! - Repair (SYNC-ROBUST SR-A1, [`RepairTally`]): the pending buffers' peak
 //!   and drops, the duplicate admission ratio (hand-offs to admission over
 //!   distinct operations), the repairs opened, their requests and the
@@ -99,6 +111,16 @@
 //! figures divide by the online count. On any platform but Windows and
 //! Linux the process figures are `null`.
 //!
+//! # Workers
+//!
+//! The measured tests build their runtime by hand with
+//! `HUB_G2_WORKER_THREADS` workers (default [`DEFAULT_WORKER_THREADS`]) and
+//! record the count in the report's `config`. Every online member shares
+//! those workers, so too few of them measure the host's scheduling rather
+//! than the protocol: the gate runs with 24 on its 32-core host
+//! (`scripts/g2/run-g2.ps1`), and an 8-worker run is an optional stress
+//! figure.
+//!
 //! # Knobs
 //!
 //! All `HUB_G2_*`, read once, each test's defaults in its own doc:
@@ -107,9 +129,10 @@
 //! `RETRANSMIT_MS` (default twice the delay plus 25), `SEED`,
 //! `SLOW_READER_BPS` (`0` runs none), `WARM_S`, `CHURN_PEERS`,
 //! `CHURN_DOWN_S`, `PARTITION_SHARE`, `PARTITION_S`, `RESTART_PEERS`,
-//! `RESTART_DOWN_S`, `SETTLE_S`, `CATCH_UP_S`, `QUIESCE_S`, `SAMPLE_S`, and
-//! `REPORT_DIR`, where `<test name>.json` goes (default
-//! `target/g2/manual`). `RUST_LOG` installs a `tracing` subscriber.
+//! `RESTART_DOWN_S`, `SETTLE_S`, `CATCH_UP_S`, `QUIESCE_S`, `SAMPLE_S`,
+//! `WORKER_THREADS`, and `REPORT_DIR`, where `<test name>.json` goes
+//! (default `target/g2/manual`). `RUST_LOG` installs a `tracing`
+//! subscriber.
 //!
 //! # Voice
 //!
@@ -130,8 +153,8 @@ use std::{
     collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque},
     path::PathBuf,
     sync::{
-        Arc, Mutex, PoisonError,
-        atomic::{AtomicU8, AtomicU64, Ordering},
+        Arc, Mutex, PoisonError, RwLock, Weak,
+        atomic::{AtomicBool, AtomicU8, AtomicU64, Ordering},
     },
     time::Duration,
 };
@@ -159,7 +182,7 @@ use hub_net::{
     scoped_link::{MemoryLinkLoss, MemoryLossEffect, MemoryStreamWrite, MemoryWriteTap},
 };
 use hub_room::AcceptedRoomAccountAuthority;
-use hub_store::{LocalIdentity, RoomScopedAdmissionObject};
+use hub_store::{LocalIdentity, RoomScopedAdmissionObject, RoomScopedIndexTable, content_key};
 use tokio::{
     sync::{Semaphore, broadcast},
     task::JoinHandle,
@@ -173,6 +196,7 @@ use super::{
     MAX_SCOPED_MESSAGE_PAGE_MESSAGES, ScopedChannelSummary, ScopedInviteTicket,
     ScopedMessageContent, ScopedMessagePageRequest, ScopedRoleSummary, ScopedRoomSessionRuntime,
     ScopedSpaceMember, authoring, gossip::GossipStateSize, governance, metrics,
+    registry::ScopedAdmissionPath,
 };
 
 // ---------------------------------------------------------------------
@@ -189,8 +213,20 @@ const CATCH_UP_LIMIT: Duration = Duration::from_secs(300);
 /// and still count as bounded.
 const GROWTH_LIMIT: f64 = 2.0;
 
-/// How often a wait checks what every member holds.
+/// How often the session-graph wait checks every member's sessions.
 const CHECK_EVERY: Duration = Duration::from_millis(200);
+
+/// How often [`Harness::wait_until_held`] checks what every member holds:
+/// catch-ups and quiescence are timed to this.
+const HOLD_CHECK_EVERY: Duration = Duration::from_secs(1);
+
+/// The measured tests' runtime workers unless `HUB_G2_WORKER_THREADS` says
+/// otherwise; `scripts/g2/run-g2.ps1` runs the gate with 24.
+const DEFAULT_WORKER_THREADS: usize = 8;
+
+/// What a member's live-admission broadcast announced, by
+/// [`ScopedAdmissionPath`] ([`admission_path_index`]).
+const ADMISSION_PATHS: [&str; 4] = ["broadcast", "pushed", "released", "pulled"];
 
 /// About a QUIC stream's receive window (`noq`'s default, about 1.19 MiB;
 /// see `MemoryNetwork::with_stream_window`).
@@ -221,24 +257,24 @@ const PHASE_NAMES: [&str; 5] = ["steady", "churn", "partition", "restart", "warm
 /// reading at `HUB_G2_SLOW_READER_BPS` (32768) bytes a second.
 #[ignore = "plan gate G2 measurement: run alone via --exact, \
             see this crate's scoped_room::g2_scale_tests module doc"]
-#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
-async fn g2_steady_state() {
+#[test]
+fn g2_steady_state() {
     let length = env_secs("HUB_G2_DURATION_S", 300);
     let phases = vec![PhaseKind::Steady(length)];
     let scenario = Scenario::measured("g2_steady_state", 10, DEFAULT_SLOW_READER_BPS, phases);
-    run_scenario(&scenario).await.assert_invariants();
+    run_measured(&scenario).assert_invariants();
 }
 
 /// Plan gate G2's burst: [`g2_steady_state`]'s Space at `HUB_G2_RATE` (50)
 /// messages a second for `HUB_G2_DURATION_S` (60) seconds, no slow reader.
 #[ignore = "plan gate G2 measurement: run alone via --exact, \
             see this crate's scoped_room::g2_scale_tests module doc"]
-#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
-async fn g2_burst() {
+#[test]
+fn g2_burst() {
     let length = env_secs("HUB_G2_DURATION_S", 60);
     let phases = vec![PhaseKind::Steady(length)];
     let scenario = Scenario::measured("g2_burst", 50, 0, phases);
-    run_scenario(&scenario).await.assert_invariants();
+    run_measured(&scenario).assert_invariants();
 }
 
 /// Plan gate G2's churn, partition and restart, at `HUB_G2_RATE` (10)
@@ -249,8 +285,8 @@ async fn g2_burst() {
 /// (5) members restart, down `HUB_G2_RESTART_DOWN_S` (10) seconds.
 #[ignore = "plan gate G2 measurement: run alone via --exact, \
             see this crate's scoped_room::g2_scale_tests module doc"]
-#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
-async fn g2_churn_partition_restart() {
+#[test]
+fn g2_churn_partition_restart() {
     let phases = vec![
         PhaseKind::Steady(env_secs("HUB_G2_WARM_S", 60)),
         PhaseKind::Churn {
@@ -267,7 +303,19 @@ async fn g2_churn_partition_restart() {
         },
     ];
     let scenario = Scenario::measured("g2_churn_partition_restart", 10, 0, phases);
-    run_scenario(&scenario).await.assert_invariants();
+    run_measured(&scenario).assert_invariants();
+}
+
+/// Runs a measured `scenario` on a multi-threaded runtime of its own, as
+/// `#[tokio::test]` would, with `HUB_G2_WORKER_THREADS`
+/// ([`DEFAULT_WORKER_THREADS`]) workers.
+fn run_measured(scenario: &Scenario) -> Outcome {
+    tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(env_usize("HUB_G2_WORKER_THREADS", DEFAULT_WORKER_THREADS).max(1))
+        .enable_all()
+        .build()
+        .expect("build the measured runtime")
+        .block_on(run_scenario(scenario))
 }
 
 /// Plan gate G2's small deterministic version: 50 members, 10 online, 2
@@ -874,6 +922,16 @@ fn holds(app: &Arc<HubApp>, scope_id: RoomScopeId, operation_id: RoomOperationId
         .is_some()
 }
 
+/// Whether `app`'s store holds the content `operation_id`: an existence
+/// read of its content index row, which the admission's own commit writes,
+/// so nothing is decoded.
+fn holds_content(app: &Arc<HubApp>, operation_id: RoomOperationId) -> bool {
+    app.store()
+        .room_scoped_index_get(RoomScopedIndexTable::Content, &content_key(operation_id))
+        .expect("store lookup")
+        .is_some()
+}
+
 /// Imports into `app` every operation of `operations`, in causal order, that
 /// its store does not hold yet, [`IMPORT_CHUNK`] at a time; every one must
 /// be admitted.
@@ -1338,21 +1396,28 @@ fn tallies_bytes(tallies: &WireTallies) -> u64 {
     tallies.iter().map(|tally| tally.bytes).sum()
 }
 
+/// One writer's part of a [`WireCount`].
 #[derive(Default)]
-struct WireState {
-    /// Every stream direction's cursor, by link, stream and writer.
-    cursors: HashMap<(u64, u64, IrohEndpointId), FrameCursor>,
-    counting: bool,
-    counted: WireSnapshot,
+struct WriterShard {
+    /// Every stream direction this writer feeds, by link and stream.
+    cursors: HashMap<(u64, u64), FrameCursor>,
+    /// What it wrote while counting, by kind.
+    written: WireTallies,
+    /// The bytes its writes brought each reader while counting.
+    read: HashMap<IrohEndpointId, u64>,
 }
 
 /// Counts the frames and bytes every device writes, by kind, and the bytes
 /// it reads, through a [`MemoryNetwork`]'s write tap. The first stream of a
 /// link carries the handshake; every later one a sync loop. A write the
-/// network then loses still counts: its writer sent it.
+/// network then loses still counts: its writer sent it. Every writer counts
+/// into its own shard, so the tap never makes two writers wait on each
+/// other; the shard map is locked for writing only at a writer's first
+/// write.
 #[derive(Clone, Default)]
 struct WireCount {
-    state: Arc<Mutex<WireState>>,
+    counting: Arc<AtomicBool>,
+    shards: Arc<RwLock<HashMap<IrohEndpointId, Arc<Mutex<WriterShard>>>>>,
 }
 
 impl WireCount {
@@ -1361,22 +1426,37 @@ impl WireCount {
         Arc::new(move |write: MemoryStreamWrite<'_>| count.observe(write))
     }
 
-    fn lock(&self) -> std::sync::MutexGuard<'_, WireState> {
-        self.state.lock().unwrap_or_else(PoisonError::into_inner)
+    /// `writer`'s shard, made at its first write.
+    fn shard(&self, writer: IrohEndpointId) -> Arc<Mutex<WriterShard>> {
+        let shards = self.shards.read().unwrap_or_else(PoisonError::into_inner);
+        if let Some(shard) = shards.get(&writer) {
+            return Arc::clone(shard);
+        }
+        drop(shards);
+        let mut shards = self.shards.write().unwrap_or_else(PoisonError::into_inner);
+        Arc::clone(shards.entry(writer).or_default())
+    }
+
+    /// Every shard so far.
+    fn shards(&self) -> Vec<(IrohEndpointId, Arc<Mutex<WriterShard>>)> {
+        self.shards
+            .read()
+            .unwrap_or_else(PoisonError::into_inner)
+            .iter()
+            .map(|(writer, shard)| (*writer, Arc::clone(shard)))
+            .collect()
     }
 
     fn observe(&self, write: MemoryStreamWrite<'_>) {
-        let mut guard = self.lock();
-        let state = &mut *guard;
-        let counting = state.counting;
+        let shard = self.shard(write.writer);
+        let mut guard = shard.lock().unwrap_or_else(PoisonError::into_inner);
+        let shard = &mut *guard;
+        let counting = self.counting.load(Ordering::Relaxed);
         if counting {
-            *state.counted.read.entry(write.reader).or_default() += write.bytes.len() as u64;
+            *shard.read.entry(write.reader).or_default() += write.bytes.len() as u64;
         }
-        let written = &mut state.counted.written;
-        let cursor = state
-            .cursors
-            .entry((write.link, write.stream, write.writer))
-            .or_default();
+        let written = &mut shard.written;
+        let cursor = shard.cursors.entry((write.link, write.stream)).or_default();
         cursor.feed(write.bytes, |prefix, frame_len| {
             if !counting {
                 return;
@@ -1386,7 +1466,7 @@ impl WireCount {
             } else {
                 wire_kind(prefix)
             };
-            let tally = &mut written.entry(write.writer).or_default()[kind];
+            let tally = &mut written[kind];
             tally.frames += 1;
             tally.bytes += frame_len as u64;
         });
@@ -1394,21 +1474,32 @@ impl WireCount {
 
     /// Starts counting afresh.
     fn start(&self) {
-        let mut state = self.lock();
-        state.counted = WireSnapshot::default();
-        state.counting = true;
+        self.counting.store(false, Ordering::Relaxed);
+        for (_, shard) in self.shards() {
+            let mut shard = shard.lock().unwrap_or_else(PoisonError::into_inner);
+            shard.written = WireTallies::default();
+            shard.read.clear();
+        }
+        self.counting.store(true, Ordering::Relaxed);
     }
 
     /// What was counted since [`Self::start`], counting on.
     fn snapshot(&self) -> WireSnapshot {
-        self.lock().counted.clone()
+        let mut snapshot = WireSnapshot::default();
+        for (writer, shard) in self.shards() {
+            let shard = shard.lock().unwrap_or_else(PoisonError::into_inner);
+            snapshot.written.insert(writer, shard.written);
+            for (reader, bytes) in &shard.read {
+                *snapshot.read.entry(*reader).or_default() += bytes;
+            }
+        }
+        snapshot
     }
 
     /// Stops counting, returning what was counted since [`Self::start`].
     fn stop(&self) -> WireSnapshot {
-        let mut state = self.lock();
-        state.counting = false;
-        std::mem::take(&mut state.counted)
+        self.counting.store(false, Ordering::Relaxed);
+        self.snapshot()
     }
 }
 
@@ -1447,7 +1538,12 @@ impl Ledger {
 
     /// Milliseconds since the run began.
     fn now_ms(&self) -> u32 {
-        let elapsed = Instant::now().saturating_duration_since(self.epoch);
+        self.ms_at(Instant::now())
+    }
+
+    /// Milliseconds from the run's beginning to `at`.
+    fn ms_at(&self, at: Instant) -> u32 {
+        let elapsed = at.saturating_duration_since(self.epoch);
         u32::try_from(elapsed.as_millis()).unwrap_or(u32::MAX)
     }
 
@@ -1491,47 +1587,86 @@ fn message_text(index: u32) -> String {
     format!("g2-{index}")
 }
 
+/// One message's arrival at a member: its index, the ms since the run
+/// began, and whether that is its admission's commit stamp.
+type Arrival = (u32, u32, bool);
+
 /// When each `MESSAGE` a member admitted reached its store, as its
 /// live-admission broadcast announced it, read by a task of its own: by
 /// message index and ms since the run began, or by operation when the
-/// arrival beat its sender's own record.
+/// arrival beat its sender's own record. The time is the member's own stamp
+/// of the admission's commit (plan slice PB-A,
+/// `ScopedRoomRuntime::admitted_at`), read as the broadcast announces it;
+/// when the stamp is gone -- the member keeps only its latest ones -- it is
+/// the moment the task read the broadcast, a scheduling delay later, and
+/// the arrival says so.
 struct ArrivalLog {
-    arrivals: Arc<Mutex<Vec<(u32, u32)>>>,
-    early: Arc<Mutex<Vec<(RoomOperationId, u32)>>>,
+    arrivals: Arc<Mutex<Vec<Arrival>>>,
+    early: Arc<Mutex<Vec<(RoomOperationId, u32, bool)>>>,
     /// Broadcast events the task fell too far behind to read.
     lagged: Arc<AtomicU64>,
+    /// Every operation the broadcast announced, of any kind, by
+    /// [`ADMISSION_PATHS`] index.
+    by_path: Arc<[AtomicU64; ADMISSION_PATHS.len()]>,
     task: JoinHandle<()>,
+}
+
+/// `path`'s [`ADMISSION_PATHS`] index.
+fn admission_path_index(path: ScopedAdmissionPath) -> usize {
+    match path {
+        ScopedAdmissionPath::Broadcast => 0,
+        ScopedAdmissionPath::Pushed { .. } => 1,
+        ScopedAdmissionPath::Released => 2,
+        ScopedAdmissionPath::Pulled => 3,
+    }
 }
 
 impl ArrivalLog {
     fn watch(app: &Arc<HubApp>, room_id: RoomId, ledger: Arc<Ledger>) -> Self {
         let mut admissions = app.scoped_room_runtime.subscribe_live(room_id);
-        let arrivals: Arc<Mutex<Vec<(u32, u32)>>> = Arc::default();
-        let early: Arc<Mutex<Vec<(RoomOperationId, u32)>>> = Arc::default();
+        // Weak, so the task never keeps the member's store open past its
+        // data directory.
+        let stamps: Weak<HubApp> = Arc::downgrade(app);
+        let arrivals: Arc<Mutex<Vec<Arrival>>> = Arc::default();
+        let early: Arc<Mutex<Vec<(RoomOperationId, u32, bool)>>> = Arc::default();
         let lagged = Arc::new(AtomicU64::new(0));
+        let by_path: Arc<[AtomicU64; ADMISSION_PATHS.len()]> = Arc::default();
         let task_arrivals = Arc::clone(&arrivals);
         let task_early = Arc::clone(&early);
         let task_lagged = Arc::clone(&lagged);
+        let task_by_path = Arc::clone(&by_path);
         let task = tokio::spawn(async move {
             loop {
                 match admissions.recv().await {
                     Ok(admission) => {
-                        let at_ms = ledger.now_ms();
+                        let read_ms = ledger.now_ms();
+                        let app = stamps.upgrade();
+                        for live in &admission.operations {
+                            task_by_path[admission_path_index(live.path)]
+                                .fetch_add(1, Ordering::Relaxed);
+                        }
                         let messages = admission.operations.iter().filter(|live| {
                             live.operation.unsigned.id_body.operation_kind
                                 == RoomOperationKind::MESSAGE
                         });
                         for live in messages {
                             let operation_id = live.operation.unsigned.operation_id;
+                            let stamp = app
+                                .as_ref()
+                                .and_then(|app| app.scoped_room_runtime.admitted_at(operation_id));
+                            let (at_ms, stamped) = match stamp {
+                                Some(at) => (ledger.ms_at(at), true),
+                                None => (read_ms, false),
+                            };
                             match ledger.index(&operation_id) {
                                 Some(index) => task_arrivals
                                     .lock()
                                     .unwrap_or_else(PoisonError::into_inner)
-                                    .push((index, at_ms)),
+                                    .push((index, at_ms, stamped)),
                                 None => task_early
                                     .lock()
                                     .unwrap_or_else(PoisonError::into_inner)
-                                    .push((operation_id, at_ms)),
+                                    .push((operation_id, at_ms, stamped)),
                             }
                         }
                     }
@@ -1548,29 +1683,44 @@ impl ArrivalLog {
             arrivals,
             early,
             lagged,
+            by_path,
             task,
         }
     }
 
-    /// Every arrival of a message of `ledger`, by index and ms.
-    fn arrivals(&self, ledger: &Ledger) -> Vec<(u32, u32)> {
+    /// Every arrival of a message of `ledger`.
+    fn arrivals(&self, ledger: &Ledger) -> Vec<Arrival> {
         let mut arrivals = self
             .arrivals
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .clone();
         let early = self.early.lock().unwrap_or_else(PoisonError::into_inner);
-        arrivals.extend(
-            early
-                .iter()
-                .filter_map(|(operation_id, at_ms)| Some((ledger.index(operation_id)?, *at_ms))),
-        );
+        arrivals.extend(early.iter().filter_map(|(operation_id, at_ms, stamped)| {
+            Some((ledger.index(operation_id)?, *at_ms, *stamped))
+        }));
         arrivals
     }
 
     fn lagged(&self) -> u64 {
         self.lagged.load(Ordering::Relaxed)
     }
+
+    /// The operations announced so far, by [`ADMISSION_PATHS`] index.
+    fn by_path(&self) -> [u64; ADMISSION_PATHS.len()] {
+        std::array::from_fn(|index| self.by_path[index].load(Ordering::Relaxed))
+    }
+}
+
+/// Every member's [`ArrivalLog::by_path`] together.
+fn admissions_by_path(nodes: &[Node]) -> [u64; ADMISSION_PATHS.len()] {
+    let mut total = [0; ADMISSION_PATHS.len()];
+    for node in nodes {
+        for (sum, count) in total.iter_mut().zip(node.log.by_path()) {
+            *sum += count;
+        }
+    }
+    total
 }
 
 impl Drop for ArrivalLog {
@@ -1704,12 +1854,15 @@ impl Harness {
         }
     }
 
-    /// Waits, checking every [`CHECK_EVERY`] until `deadline`, until every
-    /// online member holds every one of `messages` its own sender did not
-    /// write and every governance operation; returns when it stopped and
-    /// how many were still missing. A writer lane admits in order, so each
-    /// member keeps a cursor per lane and only looks up the next message of
-    /// the lane it lacks.
+    /// Waits, checking every [`HOLD_CHECK_EVERY`] until `deadline`, until
+    /// every online member holds every one of `messages` its own sender did
+    /// not write and every governance operation; returns when it stopped
+    /// and how many were still missing. A writer lane admits in order, so
+    /// each member keeps a cursor per lane and only looks up the next
+    /// message of the lane it lacks, by an existence read
+    /// ([`holds_content`], with [`holds`] behind it for a row not written
+    /// yet). A check never holds a worker for long: it yields between
+    /// members.
     async fn wait_until_held(
         &self,
         messages: &[SentMessage],
@@ -1731,7 +1884,7 @@ impl Harness {
                     let lane_messages = &by_lane[lane_index];
                     let cursor = &mut cursors[index][lane_index];
                     while let Some(next) = lane_messages.get(*cursor)
-                        && holds(app, lane.scope_id, *next)
+                        && (holds_content(app, *next) || holds(app, lane.scope_id, *next))
                     {
                         *cursor += 1;
                     }
@@ -1742,12 +1895,13 @@ impl Harness {
                     .iter()
                     .filter(|(scope_id, operation_id)| !holds(app, *scope_id, *operation_id))
                     .count();
+                tokio::task::yield_now().await;
             }
             let now = Instant::now();
             if missing == 0 || now >= deadline {
                 return (now, missing);
             }
-            tokio::time::sleep(CHECK_EVERY).await;
+            tokio::time::sleep(HOLD_CHECK_EVERY).await;
         }
     }
 
@@ -1979,7 +2133,7 @@ fn inject_forged(
 // ---------------------------------------------------------------------
 
 /// What one sampling interval saw.
-#[derive(Clone, Copy, Debug, Default)]
+#[derive(Clone, Debug, Default)]
 struct Sample {
     at_s: f64,
     /// The largest backlog of one writer queue during the interval, and
@@ -1994,13 +2148,41 @@ struct Sample {
     gossip_bytes_max: usize,
     rss_bytes: Option<u64>,
     open_links: usize,
+    /// The process's CPU seconds since the window opened; `None` unless the
+    /// run measures the process.
+    cpu_s: Option<f64>,
+    /// Every phase timer that recorded since the window opened, its total
+    /// seconds -- `admit_batch` and the admission commit's among them --
+    /// and the [`SAMPLED_EVENTS`] counts; empty and `0` unless the run
+    /// measures the process.
+    phase_totals_s: Vec<(&'static str, f64)>,
+    sampled_events: [u64; SAMPLED_EVENTS.len()],
+    /// The sampled members that are gossip leaves at the sample.
+    leaf_nodes: usize,
+    /// The runtime's alive tasks, its global queue's depth, and its
+    /// workers' busy seconds since the window opened, every worker
+    /// together.
+    alive_tasks: usize,
+    global_queue_depth: usize,
+    workers_busy_s: f64,
 }
 
 impl Sample {
-    fn to_json(self) -> String {
+    fn to_json(&self) -> String {
         let rss = self
             .rss_bytes
             .map_or_else(|| String::from("null"), |bytes| bytes.to_string());
+        let cpu = match self.cpu_s {
+            Some(cpu) => json_number(cpu),
+            None => String::from("null"),
+        };
+        let phase_totals = self
+            .phase_totals_s
+            .iter()
+            .fold(Json::default(), |json, (name, seconds)| {
+                json.num(name, *seconds)
+            })
+            .end();
         Json::default()
             .num("at_s", self.at_s)
             .int("writer_backlog_bytes", self.writer_backlog_bytes)
@@ -2013,8 +2195,55 @@ impl Sample {
             .int("gossip_bytes_max", self.gossip_bytes_max)
             .raw("rss_bytes", rss)
             .int("open_links", self.open_links)
+            .raw("cpu_s", cpu)
+            .raw("phase_totals_s", phase_totals)
+            .raw("events", sampled_events_json(self.sampled_events))
+            .int("leaf_nodes", self.leaf_nodes)
+            .int("alive_tasks", self.alive_tasks)
+            .int("global_queue_depth", self.global_queue_depth)
+            .num("workers_busy_s", self.workers_busy_s)
             .end()
     }
+}
+
+/// The session events G2 samples, by name: the writers' expired live frames,
+/// and the gossip drivers' deferred grafts sent and dropped and their leaf
+/// entries.
+const SAMPLED_EVENTS: [(&str, metrics::SessionEvent); 4] = [
+    ("live_expired", metrics::SessionEvent::LiveExpired),
+    (
+        "graft_deferred_sent",
+        metrics::SessionEvent::GossipGraftDeferredSent,
+    ),
+    (
+        "graft_deferred_dropped",
+        metrics::SessionEvent::GossipGraftDeferredDropped,
+    ),
+    ("leaf_entered", metrics::SessionEvent::GossipLeafEntered),
+];
+
+/// The [`SAMPLED_EVENTS`] counts so far.
+fn sampled_events() -> [u64; SAMPLED_EVENTS.len()] {
+    SAMPLED_EVENTS.map(|(_, event)| metrics::session_event(event))
+}
+
+/// `counts`, of [`SAMPLED_EVENTS`], keyed by name.
+fn sampled_events_json(counts: [u64; SAMPLED_EVENTS.len()]) -> String {
+    SAMPLED_EVENTS
+        .iter()
+        .zip(counts)
+        .fold(Json::default(), |json, ((name, _), count)| {
+            json.int(name, count)
+        })
+        .end()
+}
+
+/// Every worker's busy seconds so far on the current runtime, together.
+fn workers_busy_s() -> f64 {
+    let runtime = tokio::runtime::Handle::current().metrics();
+    (0..runtime.num_workers())
+        .map(|worker| runtime.worker_total_busy_duration(worker).as_secs_f64())
+        .sum()
 }
 
 /// A task taking a [`Sample`] every interval, and one more when stopped.
@@ -2031,6 +2260,10 @@ struct SampleSources {
     network: MemoryNetwork,
     measure_process: bool,
     start: Instant,
+    /// The process's CPU seconds and the workers' busy seconds when the
+    /// window opened.
+    cpu_start: Option<f64>,
+    busy_start: f64,
 }
 
 impl Sampler {
@@ -2083,18 +2316,33 @@ impl SampleSources {
             .map(|app| app.scoped_room_runtime.peek_pending(self.room_id).len())
             .max()
             .unwrap_or(0);
-        let gossip_bytes_max = self
+        let rooms: Vec<_> = self
             .apps
             .iter()
             .filter_map(|app| app.scoped_room_runtime.gossip_room(app, self.room_id).ok())
+            .collect();
+        let gossip_bytes_max = rooms
+            .iter()
             .map(|room| room.state_size().approx_bytes())
             .max()
             .unwrap_or(0);
-        let rss_bytes = if self.measure_process {
-            process_usage().map(|usage| usage.rss_bytes)
+        let leaf_nodes = rooms.iter().filter(|room| room.is_leaf()).count();
+        let usage = if self.measure_process {
+            process_usage()
         } else {
             None
         };
+        let (phase_totals_s, sampled_events) = if self.measure_process {
+            let totals: Vec<(&'static str, f64)> = metrics::snapshot()
+                .into_iter()
+                .filter(|(_, phase)| phase.calls > 0)
+                .map(|(name, phase)| (name, phase.total_nanos as f64 / 1e9))
+                .collect();
+            (totals, sampled_events())
+        } else {
+            (Vec::new(), [0; SAMPLED_EVENTS.len()])
+        };
+        let runtime = tokio::runtime::Handle::current().metrics();
         Sample {
             at_s: self.start.elapsed().as_secs_f64(),
             writer_backlog_bytes,
@@ -2102,8 +2350,17 @@ impl SampleSources {
             queues_over_soft,
             pending_max,
             gossip_bytes_max,
-            rss_bytes,
+            rss_bytes: usage.map(|usage| usage.rss_bytes),
             open_links: self.network.link_counts().1,
+            cpu_s: usage
+                .zip(self.cpu_start)
+                .map(|(usage, start)| usage.cpu_seconds - start),
+            phase_totals_s,
+            sampled_events,
+            leaf_nodes,
+            alive_tasks: runtime.num_alive_tasks(),
+            global_queue_depth: runtime.global_queue_depth(),
+            workers_busy_s: workers_busy_s() - self.busy_start,
         }
     }
 }
@@ -2273,6 +2530,9 @@ struct Latencies {
     duplicate_admissions: u64,
     /// Broadcast events the logs missed.
     lagged: u64,
+    /// Latencies above timed to the broadcast's read, their receiver's
+    /// commit stamp gone.
+    unstamped: u64,
 }
 
 fn measure_latencies(harness: &Harness, sent: &[SentMessage], slow: Option<usize>) -> Latencies {
@@ -2280,10 +2540,11 @@ fn measure_latencies(harness: &Harness, sent: &[SentMessage], slow: Option<usize
     let mut slow_samples = Vec::new();
     let mut duplicate_admissions = 0;
     let mut lagged = 0;
+    let mut unstamped = 0;
     for (index, node) in harness.nodes.iter().enumerate() {
         lagged += node.log.lagged();
         let mut seen = vec![false; sent.len()];
-        for (message_index, at_ms) in node.log.arrivals(&harness.ledger) {
+        for (message_index, at_ms, stamped) in node.log.arrivals(&harness.ledger) {
             let Some(message) = sent.get(message_index as usize) else {
                 continue;
             };
@@ -2298,6 +2559,9 @@ fn measure_latencies(harness: &Harness, sent: &[SentMessage], slow: Option<usize
             *seen_before = true;
             if message.phase == PHASE_WARM_UP {
                 continue;
+            }
+            if !stamped {
+                unstamped += 1;
             }
             let latency = f64::from(at_ms.saturating_sub(message.at_ms));
             if Some(index) == slow {
@@ -2318,6 +2582,7 @@ fn measure_latencies(harness: &Harness, sent: &[SentMessage], slow: Option<usize
         by_phase,
         duplicate_admissions,
         lagged,
+        unstamped,
     }
 }
 
@@ -2615,6 +2880,8 @@ async fn run_scenario(scenario: &Scenario) -> Outcome {
     harness.wire.start();
     let (dialed_start, _) = harness.network.link_counts();
     let repair_start = RepairTally::of(&harness.nodes, room_id);
+    let paths_start = admissions_by_path(&harness.nodes);
+    let busy_start = workers_busy_s();
     harness.window_start = Instant::now();
     let window_start = harness.window_start;
     let forged = inject_forged(
@@ -2633,6 +2900,8 @@ async fn run_scenario(scenario: &Scenario) -> Outcome {
             network: harness.network.clone(),
             measure_process: scenario.measure_process,
             start: window_start,
+            cpu_start: usage_start.map(|usage| usage.cpu_seconds),
+            busy_start,
         },
         scenario.sample_every,
     );
@@ -2782,6 +3051,13 @@ async fn run_scenario(scenario: &Scenario) -> Outcome {
         .map(|node| node.account.app.scoped_room_runtime.pending_drops(room_id))
         .sum();
     let repair = RepairTally::of(&harness.nodes, room_id).since(repair_start);
+    let paths_end = admissions_by_path(&harness.nodes);
+    let by_path: [u64; ADMISSION_PATHS.len()] =
+        std::array::from_fn(|index| paths_end[index].saturating_sub(paths_start[index]));
+    let workers_busy = workers_busy_s() - busy_start;
+    let events_end = scenario.measure_process.then(sampled_events);
+    let runtime_metrics = tokio::runtime::Handle::current().metrics();
+    let worker_threads = runtime_metrics.num_workers();
     let sessions_end = {
         let mut sessions = 0;
         for node in &harness.nodes {
@@ -2803,6 +3079,8 @@ async fn run_scenario(scenario: &Scenario) -> Outcome {
         .int("online", online)
         .int("channels", scenario.channels)
         .int("rate", scenario.rate)
+        .int("worker_threads", worker_threads)
+        .num("hold_check_ms", HOLD_CHECK_EVERY.as_secs_f64() * 1000.0)
         .raw("profile", scenario.profile.to_json())
         .int("slow_reader_bps", scenario.slow_reader_bps)
         .raw(
@@ -2843,6 +3121,7 @@ async fn run_scenario(scenario: &Scenario) -> Outcome {
                 .map_or_else(|| String::from("null"), Percentiles::to_json),
         )
         .raw("by_phase", by_phase)
+        .int("unstamped_fallbacks", latencies.unstamped)
         .num("p95_limit_ms", P95_LIMIT_MS)
         .flag("p95_within_limit", latencies.healthy.p95 <= P95_LIMIT_MS)
         .end();
@@ -2862,6 +3141,42 @@ async fn run_scenario(scenario: &Scenario) -> Outcome {
         .int("admitted", forged.admitted)
         .int("held_at_end", forged_held)
         .int("shown_at_end", views.forged_shown)
+        .end();
+    // The broadcast announces only what was newly admitted, so its pulled
+    // count is the distinct operations pulls brought; the rest of what they
+    // brought was held already.
+    let pulled_new = by_path[admission_path_index(ScopedAdmissionPath::Pulled)];
+    let admissions = ADMISSION_PATHS
+        .iter()
+        .zip(by_path)
+        .fold(Json::default(), |json, (name, count)| json.int(name, count))
+        .int("pulled_new", pulled_new)
+        .int(
+            "pulled_duplicates",
+            repair.pulled_operations.saturating_sub(pulled_new),
+        )
+        .end();
+    let leaf_node_seconds: f64 = samples
+        .iter()
+        .map(|sample| sample.leaf_nodes as f64 * scenario.sample_every.as_secs_f64())
+        .sum();
+    let runtime_json = Json::default()
+        .int("worker_threads", worker_threads)
+        .num("workers_busy_s", workers_busy)
+        .num(
+            "workers_busy_share",
+            ratio(workers_busy, worker_threads) / seconds,
+        )
+        .int("alive_tasks_end", runtime_metrics.num_alive_tasks())
+        .int(
+            "global_queue_depth_end",
+            runtime_metrics.global_queue_depth(),
+        )
+        .num("leaf_node_seconds", leaf_node_seconds)
+        .raw(
+            "events",
+            events_end.map_or_else(|| String::from("null"), sampled_events_json),
+        )
         .end();
     let catch_up_json = json_array(catch_ups.iter().map(|catch_up| catch_up.to_json()));
     let (wire_json, uplink_mean, downlink_mean) = wire_report(&wire, online, seconds);
@@ -2905,6 +3220,8 @@ async fn run_scenario(scenario: &Scenario) -> Outcome {
         .raw("wire", wire_json)
         .raw("queues", queues)
         .raw("repair", repair.to_json(pending_drops))
+        .raw("admissions", admissions)
+        .raw("runtime", runtime_json)
         .raw(
             "samples",
             json_array(samples.iter().map(|sample| sample.to_json())),
@@ -2922,7 +3239,8 @@ async fn run_scenario(scenario: &Scenario) -> Outcome {
         .slow
         .map_or_else(|| String::from("none"), |slow| format!("{:.1}", slow.p95));
     println!(
-        "G2 {}: members={} online={online} rate={}/s window={seconds:.1}s setup={:.1}s",
+        "G2 {}: members={} online={online} rate={}/s window={seconds:.1}s setup={:.1}s \
+         workers={worker_threads}",
         scenario.name,
         scenario.members,
         scenario.rate,
@@ -2930,12 +3248,13 @@ async fn run_scenario(scenario: &Scenario) -> Outcome {
     );
     println!(
         "G2   latency healthy p50={:.1} p95={:.1} p99={:.1} max={:.1} ms (n={}), \
-         slow receiver p95={slow_p95} ms",
+         slow receiver p95={slow_p95} ms, unstamped={}",
         latencies.healthy.p50,
         latencies.healthy.p95,
         latencies.healthy.p99,
         latencies.healthy.max,
-        latencies.healthy.count
+        latencies.healthy.count,
+        latencies.unstamped
     );
     println!(
         "G2   delivery messages={} undelivered={undelivered} lost={} duplicates={} \
@@ -2968,18 +3287,29 @@ async fn run_scenario(scenario: &Scenario) -> Outcome {
     );
     println!(
         "G2   repair pending peak={} drops={pending_drops} duplicate admissions ratio={:.3} \
-         repairs={} requests={} re-requests after timeout={} live dropped={} in flight peak={} \
-         pulls peak={} pulled={} ops / {} bytes",
+         repairs={} requests={} re-requests after timeout={} given up={} live dropped={} \
+         in flight peak={} pulls peak={} pulled={} ops / {} bytes",
         repair.pending_peak,
         repair.duplicate_ratio(),
         repair.opened,
         repair.requests,
         repair.timeouts,
+        repair.given_up,
         repair.live_dropped,
         repair.in_flight_peak,
         repair.pulls_peak,
         repair.pulled_operations,
         repair.pulled_bytes
+    );
+    println!(
+        "G2   admissions {} pulled new={pulled_new}, workers busy={workers_busy:.1}s, \
+         leaf node-seconds={leaf_node_seconds:.0}",
+        ADMISSION_PATHS
+            .iter()
+            .zip(by_path)
+            .map(|(name, count)| format!("{name}={count}"))
+            .collect::<Vec<_>>()
+            .join(" ")
     );
     println!("G2   sessions {}", metrics::session_events());
     if let Some(end) = usage_end {
@@ -3144,9 +3474,12 @@ struct RepairTally {
     /// Repairs opened, and the `WantOps` frames they sent.
     opened: u64,
     requests: u64,
-    /// Requests sent again after one made no progress within its timeout.
+    /// Requests sent again after one made no progress within its timeout,
+    /// and repairs given up.
     timeouts: u64,
-    /// Pushed operations dropped for lying too far past their chain's tip.
+    given_up: u64,
+    /// Operations admission left to their chain's range for lying too far
+    /// past its tip.
     live_dropped: u64,
     /// The most range-repair operations one member had in flight.
     in_flight_peak: u64,
@@ -3172,6 +3505,7 @@ impl RepairTally {
             tally.opened += stats.opened;
             tally.requests += stats.requests;
             tally.timeouts += stats.timeouts;
+            tally.given_up += stats.given_up;
             tally.live_dropped += stats.live_dropped;
             tally.in_flight_peak = tally.in_flight_peak.max(stats.in_flight_peak);
             tally.pulls_peak = tally.pulls_peak.max(stats.pulls_peak);
@@ -3194,6 +3528,7 @@ impl RepairTally {
             opened: self.opened.saturating_sub(start.opened),
             requests: self.requests.saturating_sub(start.requests),
             timeouts: self.timeouts.saturating_sub(start.timeouts),
+            given_up: self.given_up.saturating_sub(start.given_up),
             live_dropped: self.live_dropped.saturating_sub(start.live_dropped),
             in_flight_peak: self.in_flight_peak,
             pulls_peak: self.pulls_peak,
@@ -3223,6 +3558,7 @@ impl RepairTally {
             .int("repairs_opened", self.opened)
             .int("repair_requests", self.requests)
             .int("re_requests_after_timeout", self.timeouts)
+            .int("repairs_given_up", self.given_up)
             .int("live_dropped_far_ahead", self.live_dropped)
             .int("repair_in_flight_peak", self.in_flight_peak)
             .int("pulls_in_flight_peak", self.pulls_peak)

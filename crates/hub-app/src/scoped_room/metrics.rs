@@ -7,8 +7,8 @@
 //!
 //! This whole module is compiled only under `#[cfg(test)]` (see
 //! `scoped_room/mod.rs`'s own `#[cfg(test)] mod metrics;`), and every call
-//! site in `admission.rs`/`authoring.rs`/`reduced_state_cache.rs`, and since
-//! PERF1 `index.rs`/`gossip.rs`/`derived.rs`, that records into it is itself
+//! site in `admission.rs`/`authoring.rs`, and since PERF1
+//! `index.rs`/`gossip.rs`/`derived.rs`, that records into it is itself
 //! wrapped in `#[cfg(test)]` (two lines: a
 //! `Timer::start` binding, dropped at the end of its own tight scope), so a
 //! non-test build carries zero cost -- no atomics, no [`Instant::now`], not
@@ -73,33 +73,23 @@ use std::{
 };
 
 /// One phase of the admission/read path B1a measures. See this module's own
-/// doc and the instrumentation call sites in `admission.rs`/`authoring.rs`/
-/// `reduced_state_cache.rs` for exactly what each one brackets.
+/// doc and the instrumentation call sites in `admission.rs`/`authoring.rs`
+/// for exactly what each one brackets.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Phase {
     /// The store read plus decode in `authoring::fetch_scope_operations`:
-    /// every call, whether reached from a fold from scratch or from an
-    /// authoring/read call that reads a scope's whole history.
+    /// every authoring or read call that reads a scope's whole history.
     FetchScopeOperations,
-    /// Every full reduction: a `reduced_state_cache` fold from scratch --
-    /// no entry, or a delta it cannot extend -- which only tests run since
-    /// plan slice S46m.
-    ReduceScopedSpace,
-    /// Every `hub_room::extend_scoped_space` call (ADR 0055 plan slice
-    /// S28b): a `reduced_state_cache` entry extended by the operations its
-    /// scopes gained.
-    ExtendScopedSpace,
     /// The per-operation historical signature check in `admit_batch`
     /// (`hub_room::verify_scoped_support_signature`).
     VerifySignature,
-    /// The durable commit at the end of `admit_batch`
-    /// (`hub_store::Store::commit_room_scoped_admission`).
-    AdmissionCommit,
-    /// The store's admission-log read behind every `reduced_state_cache`
-    /// entry found (ADR 0055 plan slice P2,
-    /// `hub_store::Store::room_scoped_admitted_since`): only the room's
-    /// revision when it has not moved.
-    ReadAdmittedDelta,
+    /// The immediately durable commit at the end of `admit_batch`, a join
+    /// acceptance's (`hub_store::Store::commit_room_scoped_admission`).
+    AdmissionCommitDurable,
+    /// The commit at the end of `admit_batch` that defers durability to the
+    /// relayed flusher, a pulled or pushed batch's
+    /// (`hub_store::Store::commit_room_scoped_relayed_admission`).
+    AdmissionCommitDeferred,
     /// `admit_batch` pooling its candidates: the pending buffer and the
     /// room's staged mailbox intake.
     GatherCandidates,
@@ -155,17 +145,15 @@ pub(super) enum Phase {
 /// Kept in sync with [`Phase`]'s own variant count; a mismatch here is a
 /// compile error at [`COUNTERS`]'s definition (array length vs
 /// [`Phase::ALL`]'s length), never a silent truncation.
-const PHASE_COUNT: usize = 21;
+const PHASE_COUNT: usize = 19;
 
 impl Phase {
     /// Every phase, in the fixed order [`snapshot`] reports them.
     const ALL: [Phase; PHASE_COUNT] = [
         Phase::FetchScopeOperations,
-        Phase::ReduceScopedSpace,
-        Phase::ExtendScopedSpace,
         Phase::VerifySignature,
-        Phase::AdmissionCommit,
-        Phase::ReadAdmittedDelta,
+        Phase::AdmissionCommitDurable,
+        Phase::AdmissionCommitDeferred,
         Phase::GatherCandidates,
         Phase::CandidateChecks,
         Phase::ResolveAuthority,
@@ -186,26 +174,24 @@ impl Phase {
     const fn index(self) -> usize {
         match self {
             Phase::FetchScopeOperations => 0,
-            Phase::ReduceScopedSpace => 1,
-            Phase::ExtendScopedSpace => 2,
-            Phase::VerifySignature => 3,
-            Phase::AdmissionCommit => 4,
-            Phase::ReadAdmittedDelta => 5,
-            Phase::GatherCandidates => 6,
-            Phase::CandidateChecks => 7,
-            Phase::ResolveAuthority => 8,
-            Phase::SelectObjects => 9,
-            Phase::PublishAdmission => 10,
-            Phase::SettlePending => 11,
-            Phase::AdmitBatch => 12,
-            Phase::IndexContent => 13,
-            Phase::IndexFallout => 14,
-            Phase::DeriveQueue => 15,
-            Phase::LateUnread => 16,
-            Phase::Objectless => 17,
-            Phase::GovernanceRows => 18,
-            Phase::GossipForward => 19,
-            Phase::DecryptChunk => 20,
+            Phase::VerifySignature => 1,
+            Phase::AdmissionCommitDurable => 2,
+            Phase::AdmissionCommitDeferred => 3,
+            Phase::GatherCandidates => 4,
+            Phase::CandidateChecks => 5,
+            Phase::ResolveAuthority => 6,
+            Phase::SelectObjects => 7,
+            Phase::PublishAdmission => 8,
+            Phase::SettlePending => 9,
+            Phase::AdmitBatch => 10,
+            Phase::IndexContent => 11,
+            Phase::IndexFallout => 12,
+            Phase::DeriveQueue => 13,
+            Phase::LateUnread => 14,
+            Phase::Objectless => 15,
+            Phase::GovernanceRows => 16,
+            Phase::GossipForward => 17,
+            Phase::DecryptChunk => 18,
         }
     }
 
@@ -216,11 +202,9 @@ impl Phase {
     pub(super) const fn name(self) -> &'static str {
         match self {
             Phase::FetchScopeOperations => "fetch_scope_operations",
-            Phase::ReduceScopedSpace => "reduce_scoped_space",
-            Phase::ExtendScopedSpace => "extend_scoped_space",
             Phase::VerifySignature => "verify_signature",
-            Phase::AdmissionCommit => "admission_commit",
-            Phase::ReadAdmittedDelta => "read_admitted_delta",
+            Phase::AdmissionCommitDurable => "admission_commit_durable",
+            Phase::AdmissionCommitDeferred => "admission_commit_deferred",
             Phase::GatherCandidates => "gather_candidates",
             Phase::CandidateChecks => "candidate_checks",
             Phase::ResolveAuthority => "resolve_authority",
@@ -517,10 +501,16 @@ pub(super) enum SessionEvent {
     ReplyRefused,
     /// A gossip frame a session could not hand its room's busy driver.
     GossipEventDropped,
+    /// A leaf's deferred graft sent once due (plan slice PB-C).
+    GossipGraftDeferredSent,
+    /// A leaf's deferred graft dropped, the oldest past the cap.
+    GossipGraftDeferredDropped,
+    /// A device that was no leaf becoming one, having lagged.
+    GossipLeafEntered,
 }
 
 /// Kept in sync with [`SessionEvent`]'s variant count, as [`PHASE_COUNT`] is.
-const SESSION_EVENT_COUNT: usize = 17;
+const SESSION_EVENT_COUNT: usize = 20;
 
 impl SessionEvent {
     /// Every event, in the fixed order [`SessionEventsSnapshot`] prints them.
@@ -542,6 +532,9 @@ impl SessionEvent {
         SessionEvent::ControlDropped,
         SessionEvent::ReplyRefused,
         SessionEvent::GossipEventDropped,
+        SessionEvent::GossipGraftDeferredSent,
+        SessionEvent::GossipGraftDeferredDropped,
+        SessionEvent::GossipLeafEntered,
     ];
 
     const fn index(self) -> usize {
@@ -563,6 +556,9 @@ impl SessionEvent {
             SessionEvent::ControlDropped => 14,
             SessionEvent::ReplyRefused => 15,
             SessionEvent::GossipEventDropped => 16,
+            SessionEvent::GossipGraftDeferredSent => 17,
+            SessionEvent::GossipGraftDeferredDropped => 18,
+            SessionEvent::GossipLeafEntered => 19,
         }
     }
 
@@ -586,6 +582,9 @@ impl SessionEvent {
             SessionEvent::ControlDropped => "control_dropped",
             SessionEvent::ReplyRefused => "reply_refused",
             SessionEvent::GossipEventDropped => "gossip_event_dropped",
+            SessionEvent::GossipGraftDeferredSent => "gossip_graft_deferred_sent",
+            SessionEvent::GossipGraftDeferredDropped => "gossip_graft_deferred_dropped",
+            SessionEvent::GossipLeafEntered => "gossip_leaf_entered",
         }
     }
 }
@@ -628,4 +627,9 @@ pub(super) fn session_events() -> SessionEventsSnapshot {
         counts[event.index()] = SESSION_EVENTS[event.index()].load(Ordering::Relaxed);
     }
     SessionEventsSnapshot(counts)
+}
+
+/// One session event's count so far, for G2's samples (plan slice PB-C).
+pub(super) fn session_event(event: SessionEvent) -> u64 {
+    SESSION_EVENTS[event.index()].load(Ordering::Relaxed)
 }

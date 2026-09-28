@@ -27,13 +27,14 @@
 //! the batch leave them, so a parent listed after its child is never left a
 //! head.
 //!
-//! A sealed channel epoch key is an ordinary `CHANNEL_KEY_EPOCH_SEALED`
-//! operation (ADR 0055 owner decision 26, plan slice S27b2), admitted through
-//! the plain operation path above like any other, so this module has no
-//! key-grant-specific admission step or table -- see
-//! `hub_room::ScopedSpaceState::channel_epoch_key_grant` for where a sealed
-//! grant is read back out once folded. Plan slice S46d removed the last
-//! per-message key-grant tables along with their batch field.
+//! A sealed channel epoch key is an ordinary writer-lane `KEYS_SEALED`
+//! operation (ADR 0055 plan slice S46a), admitted through the plain
+//! operation path above like any other, so this module has no
+//! key-grant-specific admission step -- the content index's
+//! `room_scoped_key_grants` rows, which the index writer puts in the
+//! batch's own delta, are where a sealed grant is read back out. Plan slice
+//! S46d removed the last per-message key-grant tables along with their
+//! batch field.
 //!
 //! ADR 0055 plan slice S28a adds [`RoomScopedClosureCache`], an in-memory
 //! cache of each scope's decoded admission closure, to
@@ -54,22 +55,20 @@
 //! for operations a device received from peers: B1 at fifty members found
 //! the durable commit, one disk flush per admission, costing 12.6 ms on
 //! average. A relayed commit is visible at once but reaches the disk only
-//! with the next immediately durable commit to the store -- at the latest
-//! the relayed commit that brings its room's revision to a multiple of
-//! sixteen -- since a peer holds every such operation and anti-entropy
-//! fetches it again after a crash. Authored and every other commit stay
-//! immediately durable, and redb keeps commits in order, so a crash loses
-//! only a suffix of relayed commits and nothing durable names what it lost.
+//! with the next immediately durable commit to the store, since a peer holds
+//! every such operation and anti-entropy fetches it again after a crash.
+//! Since plan slice PB-B no relayed commit waits for the disk at all: the
+//! store notes which relayed commits are not on disk yet
+//! ([`Store::relayed_dirty_since`]), and hub-app's flusher puts them there
+//! off the admission path ([`Store::flush_relayed_admissions`]), about once
+//! a second and early after [`ROOM_SCOPED_RELAYED_FLUSH_MAX_COMMITS`] of
+//! them. Authored and every other commit stay immediately durable, and redb
+//! keeps commits in order, so a crash loses only a suffix of relayed commits
+//! and nothing durable names what it lost.
 //!
-//! ADR 0055 plan slice P2 adds the admission log: every operation a commit
-//! inserts is also recorded under its scope and the room revision that commit
-//! reached, in the same transaction, so
-//! [`Store::room_scoped_admitted_since`] reads what a set of scopes gained
-//! after a revision without walking their histories. B1 found hub-app's
-//! reduced-state cache reading a scope's whole closure on every admission
-//! only to extend its cached reduction by the few operations it lacked. A
-//! relayed commit's rows share its deferred durability, and a crash that
-//! loses the commit loses its revision and its rows with it.
+//! Plan slice S46h dropped P2's admission log: since plan slice S46m nothing
+//! in production folds a scope's history, so nothing reads what a scope
+//! gained after a revision.
 //!
 //! ADR 0055 plan slice P3 adds the author chain tips: every commit also
 //! records, for each author chain it extends -- one device generation of one
@@ -78,8 +77,8 @@
 //! [`Store::room_scoped_author_chain_tip`] tells where a device's chain ends
 //! with one point read. B1 found hub-app reading a scope's whole closure on
 //! every authored operation only to find its own device's highest sequence
-//! in it. Like the admission log, a tip follows only what an admission commit
-//! inserts, and a relayed commit's tips share its deferred durability.
+//! in it. A tip follows only what an admission commit inserts, and a relayed
+//! commit's tips share its deferred durability.
 //!
 //! Plan slice S46d adds the batch's [`RoomScopedIndexDelta`]: the content
 //! index rows hub-app's index writer derived for the batch's operations,
@@ -87,7 +86,11 @@
 //! admission and its index rows are durable together or not at all. An index
 //! write alone never bumps the revision.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    sync::{Arc, Mutex, PoisonError},
+    time::Instant,
+};
 
 use crate::{
     Store, StoreError, room_scoped_durable,
@@ -138,37 +141,6 @@ fn scope_registry_key(room_id: RoomId, scope_id: RoomScopeId) -> [u8; 64] {
     key[..32].copy_from_slice(room_id.as_bytes());
     key[32..].copy_from_slice(scope_id.as_bytes());
     key
-}
-
-/// `scope_id(32) ++ revision(8, big-endian) ++ operation_id(32)`: one
-/// [`schema::ROOM_SCOPED_ADMISSION_LOG`] row, so a scope's rows sort by the
-/// room revision their commit reached (ADR 0055 plan slice P2).
-fn admission_log_key(
-    scope_id: RoomScopeId,
-    revision: u64,
-    operation_id: RoomOperationId,
-) -> [u8; 72] {
-    let mut key = [0_u8; 72];
-    key[..32].copy_from_slice(scope_id.as_bytes());
-    key[32..40].copy_from_slice(&revision.to_be_bytes());
-    key[40..].copy_from_slice(operation_id.as_bytes());
-    key
-}
-
-/// The inclusive key range of `scope_id`'s admission log rows from
-/// `first_revision` through `last_revision`.
-fn admission_log_range(
-    scope_id: RoomScopeId,
-    first_revision: u64,
-    last_revision: u64,
-) -> ([u8; 72], [u8; 72]) {
-    let mut start = [0_u8; 72];
-    start[..32].copy_from_slice(scope_id.as_bytes());
-    start[32..40].copy_from_slice(&first_revision.to_be_bytes());
-    let mut end = [u8::MAX; 72];
-    end[..32].copy_from_slice(scope_id.as_bytes());
-    end[32..40].copy_from_slice(&last_revision.to_be_bytes());
-    (start, end)
 }
 
 /// One [`schema::ROOM_SCOPED_AUTHOR_CHAIN_TIPS`] key's length (ADR 0055 plan
@@ -294,19 +266,6 @@ pub struct RoomScopedAdmissionScopeHeads {
     pub scope_id: RoomScopeId,
     pub generation_id: RoomScopeGenerationId,
     pub heads: Vec<RoomOperationId>,
-}
-
-/// What [`Store::room_scoped_admitted_since`] read, in one snapshot of the
-/// store (ADR 0055 plan slice P2).
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct RoomScopedAdmittedSince {
-    /// The room's scoped revision in that snapshot.
-    pub revision: u64,
-    /// Every operation admitted into the scopes asked about after the
-    /// revision asked from, through `revision`, by scope in the order asked,
-    /// then by revision and operation id; `None` when there were more than
-    /// the call's bound, of which none is read.
-    pub operations: Option<Vec<SignedRoomScopedOperation>>,
 }
 
 /// One author chain (ADR 0055 plan slice P3): the operations
@@ -473,13 +432,107 @@ fn write_revision_in_write(
     Ok(())
 }
 
-/// Every how many of one room's admissions a relayed commit is made
-/// immediately durable anyway (ADR 0055 plan slice P1; see
-/// [`Store::commit_room_scoped_relayed_admission`]): a relayed commit whose
-/// resulting room revision is a multiple of this flushes every commit before
-/// it, so a crash loses fewer than this many of the room's relayed
-/// admissions.
-const ROOM_SCOPED_RELAYED_FLUSH_EVERY: u64 = 16;
+/// How many relayed admission commits may wait for the disk before the
+/// store wakes its flusher early (ADR 0055 plan slice PB-B; see
+/// [`Store::set_relayed_flush_waker`]), so a crash under a burst loses at
+/// most about this many of them rather than a whole flush interval's worth.
+pub const ROOM_SCOPED_RELAYED_FLUSH_MAX_COMMITS: u64 = 256;
+
+/// What a store calls once [`ROOM_SCOPED_RELAYED_FLUSH_MAX_COMMITS`] relayed
+/// commits wait for the disk (ADR 0055 plan slice PB-B): it must only wake
+/// the flusher, never block or write, since it runs right after an
+/// admission's commit.
+pub type RelayedFlushWaker = Arc<dyn Fn() + Send + Sync>;
+
+/// Which of a store's relayed commits are not on disk yet (ADR 0055 plan
+/// slice PB-B), and who flushes them. A relayed commit is every commit that
+/// does not wait for the disk: a relayed admission's, and the decrypt
+/// worker's deferred index rows'. Commits are counted, so an immediately
+/// durable commit clears only the relayed commits made before it began,
+/// never one that landed after it.
+#[derive(Default)]
+pub(crate) struct RelayedDurability {
+    state: Mutex<RelayedState>,
+    waker: Mutex<Option<RelayedFlushWaker>>,
+}
+
+#[derive(Default)]
+struct RelayedState {
+    /// Every relayed commit this store made since it opened.
+    committed: u64,
+    /// How many of those an immediately durable commit put on disk.
+    durable: u64,
+    /// When the oldest relayed commit not on disk yet was made.
+    dirty_since: Option<Instant>,
+}
+
+impl RelayedDurability {
+    fn state(&self) -> std::sync::MutexGuard<'_, RelayedState> {
+        self.state.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// How many relayed commits were made so far: read while a write
+    /// transaction is open, every one of them is in it (redb has one writer).
+    fn committed(&self) -> u64 {
+        self.state().committed
+    }
+
+    /// One relayed commit landed: the store is dirty since then, if it was
+    /// not already, and the flusher is woken when this commit makes
+    /// [`ROOM_SCOPED_RELAYED_FLUSH_MAX_COMMITS`] waiting.
+    fn note_relayed(&self) {
+        let wake = {
+            let mut state = self.state();
+            state.committed += 1;
+            state.dirty_since.get_or_insert_with(Instant::now);
+            state.committed - state.durable == ROOM_SCOPED_RELAYED_FLUSH_MAX_COMMITS
+        };
+        if !wake {
+            return;
+        }
+        let waker = self
+            .waker
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone();
+        if let Some(waker) = waker {
+            waker();
+        }
+    }
+
+    /// An immediately durable commit landed, carrying the first `covered`
+    /// relayed commits to disk with it.
+    fn note_durable(&self, covered: u64) {
+        let mut state = self.state();
+        state.durable = state.durable.max(covered);
+        if state.durable == state.committed {
+            state.dirty_since = None;
+        }
+    }
+}
+
+/// Commits `write`, configured to defer durability, and records it as one
+/// more relayed commit off the disk (ADR 0055 plan slice PB-B).
+pub(crate) fn commit_deferred_write(
+    store: &Store,
+    write: redb::WriteTransaction,
+) -> Result<(), RoomScopedAdmissionError> {
+    write.commit().map_err(StoreError::from)?;
+    store.relayed_durability.note_relayed();
+    Ok(())
+}
+
+/// Commits `write`, configured immediately durable, and records that it put
+/// every relayed commit made before it on disk (ADR 0055 plan slice PB-B).
+pub(crate) fn commit_durable_write(
+    store: &Store,
+    write: redb::WriteTransaction,
+) -> Result<(), RoomScopedAdmissionError> {
+    let covered = store.relayed_durability.committed();
+    write.commit().map_err(StoreError::from)?;
+    store.relayed_durability.note_durable(covered);
+    Ok(())
+}
 
 /// How durable one scoped admission write transaction is made (ADR 0055 plan
 /// slice P1).
@@ -894,9 +947,10 @@ impl Store {
     /// committed without waiting for the disk: every later read sees the
     /// batch at once, but it reaches the disk only with the next immediately
     /// durable commit to this store -- this device's own next authored
-    /// operation, any other durable write, the relayed commit that brings the
-    /// room's revision to a multiple of sixteen, which this call makes
-    /// durable itself, or the store closing cleanly.
+    /// operation, any other durable write, the flusher's next flush
+    /// ([`Self::flush_relayed_admissions`], plan slice PB-B), or the store
+    /// closing cleanly. The store is dirty from then on
+    /// ([`Self::relayed_dirty_since`]).
     ///
     /// A crash before then loses the batch, and only relayed batches like it:
     /// redb commits in order, so an immediately durable commit keeps every
@@ -913,13 +967,8 @@ impl Store {
         let mut write = self.database().begin_write().map_err(StoreError::from)?;
         match commit_batch_in_transaction(&write, batch, AdmissionFault::None) {
             Ok(outcome) => {
-                let durability = if outcome.revision % ROOM_SCOPED_RELAYED_FLUSH_EVERY == 0 {
-                    ScopedCommitDurability::Immediate
-                } else {
-                    ScopedCommitDurability::Deferred
-                };
-                configure_write(&mut write, durability)?;
-                write.commit().map_err(StoreError::from)?;
+                configure_deferred_write(&mut write)?;
+                commit_deferred_write(self, write)?;
                 Ok(outcome)
             }
             Err(error) => {
@@ -963,91 +1012,72 @@ impl Store {
             .unwrap_or(0))
     }
 
-    /// Every operation admitted into `scope_ids` -- scopes of `room_id` --
-    /// after the room's scoped revision `after_revision`, with the revision
-    /// the read saw, all from one snapshot (ADR 0055 plan slice P2): a range
-    /// read of the admission log per scope, so the cost is that of what the
-    /// scopes gained, never of their histories. At `after_revision` or
-    /// above, nothing is read beyond the revision itself. More than
-    /// `max_operations` of them read as `None`, before any is decoded.
-    ///
-    /// Only an admission commit logs what it inserts, so an operation some
-    /// other path put in the durable table first (support-staging recovery,
-    /// [`Store::insert_verified_room_scoped_operation`]) is never read here,
-    /// even once a scope's heads reach it.
-    pub fn room_scoped_admitted_since(
-        &self,
-        room_id: RoomId,
-        scope_ids: &[RoomScopeId],
-        after_revision: u64,
-        max_operations: usize,
-    ) -> Result<RoomScopedAdmittedSince, RoomScopedAdmissionError> {
-        let read = self.database().begin_read().map_err(StoreError::from)?;
-        let revisions = read
-            .open_table(schema::ROOM_SCOPED_ADMISSION_REVISION)
-            .map_err(StoreError::from)?;
-        let revision = revisions
-            .get(room_id.as_bytes().as_slice())
-            .map_err(StoreError::from)?
-            .map(|value| value.value())
-            .unwrap_or(0);
-        if revision <= after_revision {
-            return Ok(RoomScopedAdmittedSince {
-                revision,
-                operations: Some(Vec::new()),
-            });
+    /// When the oldest relayed admission this store has not put on disk yet
+    /// was committed (ADR 0055 plan slice PB-B), `None` while every one is on
+    /// disk: an immediately durable commit clears it, and so does
+    /// [`Self::flush_relayed_admissions`].
+    pub fn relayed_dirty_since(&self) -> Option<Instant> {
+        self.relayed_durability.state().dirty_since
+    }
+
+    /// How many relayed admission commits wait for the disk (ADR 0055 plan
+    /// slice PB-B).
+    pub fn relayed_unflushed_commits(&self) -> u64 {
+        let state = self.relayed_durability.state();
+        state.committed - state.durable
+    }
+
+    /// Registers `waker`, replacing any earlier one, to be called once
+    /// [`ROOM_SCOPED_RELAYED_FLUSH_MAX_COMMITS`] relayed commits wait for the
+    /// disk (ADR 0055 plan slice PB-B).
+    pub fn set_relayed_flush_waker(&self, waker: RelayedFlushWaker) {
+        *self
+            .relayed_durability
+            .waker
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = Some(waker);
+    }
+
+    /// Removes `waker` if it is still the registered one (ADR 0055 plan
+    /// slice PB-B), so a flusher that stops never removes the waker of one
+    /// that started after it.
+    pub fn clear_relayed_flush_waker(&self, waker: &RelayedFlushWaker) {
+        let mut registered = self
+            .relayed_durability
+            .waker
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        if registered
+            .as_ref()
+            .is_some_and(|current| Arc::ptr_eq(current, waker))
+        {
+            *registered = None;
         }
-        let log = read
-            .open_table(schema::ROOM_SCOPED_ADMISSION_LOG)
-            .map_err(StoreError::from)?;
-        let mut logged: Vec<(RoomScopeId, RoomOperationId)> = Vec::new();
-        for scope_id in scope_ids {
-            let (start, end) = admission_log_range(*scope_id, after_revision + 1, revision);
-            for entry in log
-                .range(start.as_slice()..=end.as_slice())
-                .map_err(StoreError::from)?
-            {
-                let (key, _value) = entry.map_err(StoreError::from)?;
-                let operation_bytes: [u8; 32] = key
-                    .value()
-                    .get(40..)
-                    .and_then(|bytes| bytes.try_into().ok())
-                    .ok_or_else(corrupt)?;
-                if logged.len() == max_operations {
-                    return Ok(RoomScopedAdmittedSince {
-                        revision,
-                        operations: None,
-                    });
-                }
-                logged.push((*scope_id, RoomOperationId::from_bytes(operation_bytes)));
-            }
+    }
+
+    /// Puts every relayed admission committed so far on disk (ADR 0055 plan
+    /// slice PB-B): an empty write transaction committed immediately durable,
+    /// two-phase and with quick repair, as every durable scoped write is.
+    /// redb 4.1 begins every write transaction from the latest root,
+    /// non-durable commits included, and its durable commit fsyncs the pages
+    /// those commits wrote before it writes a header naming that root, so an
+    /// empty durable commit persists them all. Returns whether the store was
+    /// dirty; a clean store writes nothing.
+    pub fn flush_relayed_admissions(&self) -> Result<bool, RoomScopedAdmissionError> {
+        if self.relayed_dirty_since().is_none() {
+            return Ok(false);
         }
-        let table = read
-            .open_table(schema::ROOM_SCOPED_DURABLE_OPERATIONS)
-            .map_err(StoreError::from)?;
-        let mut operations = Vec::with_capacity(logged.len());
-        for (scope_id, operation_id) in logged {
-            let key = operation_key(scope_id, operation_id);
-            let raw = table
-                .get(key.as_slice())
-                .map_err(StoreError::from)?
-                .ok_or_else(corrupt)?;
-            let operation =
-                room_scoped_durable::decode_operation_row(raw.value(), scope_id, operation_id)?;
-            operations.push(operation);
-        }
-        Ok(RoomScopedAdmittedSince {
-            revision,
-            operations: Some(operations),
-        })
+        let mut write = self.database().begin_write().map_err(StoreError::from)?;
+        configure_durable_write(&mut write)?;
+        commit_durable_write(self, write)?;
+        Ok(true)
     }
 
     /// Where `chain` ends: the greatest operation, by `author_seq` and then
     /// by operation id, that an admission commit inserted into it, or `None`
     /// when none has (ADR 0055 plan slice P3). One point read, however long
-    /// the chain. Like [`Self::room_scoped_admitted_since`], only an
-    /// admission commit maintains it, so an operation some other path put in
-    /// the durable table is never counted.
+    /// the chain. Only an admission commit maintains it, so an operation some
+    /// other path put in the durable table is never counted.
     pub fn room_scoped_author_chain_tip(
         &self,
         chain: &RoomScopedAuthorChain,
@@ -1282,7 +1312,7 @@ fn commit_room_scoped_admission_inner(
     configure_durable_write(&mut write)?;
     match commit_batch_in_transaction(&write, batch, fault) {
         Ok(outcome) => {
-            write.commit().map_err(StoreError::from)?;
+            commit_durable_write(store, write)?;
             Ok(outcome)
         }
         Err(error) => {
@@ -1326,9 +1356,6 @@ fn commit_batch_in_transaction(
     // good.
     let mut batch_dependencies: Vec<(RoomScopeId, RoomScopeGenerationId, Vec<RoomOperationId>)> =
         Vec::new();
-    // Every newly inserted operation, for the admission log once the
-    // batch's revision is known (ADR 0055 plan slice P2).
-    let mut logged: Vec<(RoomScopeId, RoomOperationId)> = Vec::new();
     // The greatest newly inserted operation of every author chain the batch
     // extends, raised into the chain tips once the batch is in (ADR 0055
     // plan slice P3).
@@ -1403,7 +1430,6 @@ fn commit_batch_in_transaction(
                 generation_id,
                 room_scoped_durable::direct_dependencies(operation),
             ));
-            logged.push((scope_id, operation_id));
             let chain = RoomScopedAuthorChain {
                 room_id: batch.room_id,
                 scope_id,
@@ -1507,17 +1533,6 @@ fn commit_batch_in_transaction(
     } else {
         current_revision
     };
-    if !logged.is_empty() {
-        let mut table = write
-            .open_table(schema::ROOM_SCOPED_ADMISSION_LOG)
-            .map_err(StoreError::from)?;
-        for (scope_id, operation_id) in logged {
-            let key = admission_log_key(scope_id, revision, operation_id);
-            table
-                .insert(key.as_slice(), b"".as_slice())
-                .map_err(StoreError::from)?;
-        }
-    }
 
     Ok(RoomScopedAdmissionOutcome {
         revision,
@@ -1874,11 +1889,11 @@ mod tests {
         operation
     }
 
-    /// ADR 0055 plan slice P1: a relayed commit leaves the disk for later --
-    /// every later read still sees it at once -- unless it brings the room's
-    /// revision to a multiple of `ROOM_SCOPED_RELAYED_FLUSH_EVERY`, which it
-    /// makes durable itself; an ordinary commit and one of this device's own
-    /// authored operations are always immediately durable.
+    /// ADR 0055 plan slices P1 and PB-B: a relayed commit leaves the disk
+    /// for later -- every later read still sees it at once -- and leaves the
+    /// store dirty, however many there are; an ordinary commit and one of
+    /// this device's own authored operations are always immediately durable,
+    /// and each clears the store.
     #[test]
     fn relayed_commits_defer_durability_while_authored_ones_are_immediate() {
         let dir = tempfile::tempdir().unwrap();
@@ -1886,9 +1901,10 @@ mod tests {
         let account = Account::new(FIRST_MNEMONIC, 1, 1);
         let scope_id = derive_room_scope_id(&scope_log_scope(ROOM)).unwrap();
         let _ = take_commit_durabilities();
+        assert_eq!(store.relayed_dirty_since(), None);
 
         let mut previous = None;
-        for seq in 1..=ROOM_SCOPED_RELAYED_FLUSH_EVERY {
+        for seq in 1..=16_u64 {
             let operation = account.message(ROOM, seq, previous, seq as u8);
             let operation_id = operation.unsigned.operation_id;
             store
@@ -1906,17 +1922,19 @@ mod tests {
             );
             previous = Some(operation_id);
         }
-        let mut expected: Vec<ScopedCommitDurability> = (1..ROOM_SCOPED_RELAYED_FLUSH_EVERY)
-            .map(|_| ScopedCommitDurability::Deferred)
-            .collect();
-        expected.push(ScopedCommitDurability::Immediate);
-        assert_eq!(take_commit_durabilities(), expected);
+        assert_eq!(
+            take_commit_durabilities(),
+            vec![ScopedCommitDurability::Deferred; 16]
+        );
+        assert!(store.relayed_dirty_since().is_some());
+        assert_eq!(store.relayed_unflushed_commits(), 16);
 
         let ordinary = account.message(ROOM, 17, previous, 17);
         let authored = account.message(ROOM, 18, Some(ordinary.unsigned.operation_id), 18);
         store
             .commit_room_scoped_admission(&batch_of(&account, ROOM, vec![ordinary]), 64)
             .unwrap();
+        assert_eq!(store.relayed_dirty_since(), None);
         store
             .commit_room_scoped_authored_admission(
                 &batch_of(&account, ROOM, vec![authored]),
@@ -1929,11 +1947,95 @@ mod tests {
             take_commit_durabilities(),
             vec![ScopedCommitDurability::Immediate; 2]
         );
+        assert_eq!(store.relayed_unflushed_commits(), 0);
+    }
+
+    /// ADR 0055 plan slice PB-B: a flush of a dirty store is one empty,
+    /// immediately durable commit that clears it; a clean store writes
+    /// nothing; the waker is called once, when the
+    /// [`ROOM_SCOPED_RELAYED_FLUSH_MAX_COMMITS`]th relayed commit waits; and
+    /// only the registered waker itself clears it.
+    #[test]
+    fn a_flush_clears_a_dirty_store_and_the_waker_calls_at_the_bound() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(Some(dir.path())).unwrap();
+        let account = Account::new(FIRST_MNEMONIC, 1, 1);
+        let wakes = Arc::new(AtomicUsize::new(0));
+        let counted = Arc::clone(&wakes);
+        let waker: RelayedFlushWaker = Arc::new(move || {
+            counted.fetch_add(1, Ordering::Relaxed);
+        });
+        store.set_relayed_flush_waker(Arc::clone(&waker));
+        let _ = take_commit_durabilities();
+        assert!(!store.flush_relayed_admissions().unwrap());
+        assert!(
+            take_commit_durabilities().is_empty(),
+            "a clean store writes nothing"
+        );
+
+        let operation = account.message(ROOM, 1, None, 1);
+        let operation_id = operation.unsigned.operation_id;
+        store
+            .commit_room_scoped_relayed_admission(&batch_of(&account, ROOM, vec![operation]), 64)
+            .unwrap();
+        assert!(store.relayed_dirty_since().is_some());
+        assert!(store.flush_relayed_admissions().unwrap());
+        assert_eq!(store.relayed_dirty_since(), None);
+        assert_eq!(
+            take_commit_durabilities(),
+            vec![
+                ScopedCommitDurability::Deferred,
+                ScopedCommitDurability::Immediate,
+            ]
+        );
+
+        // Re-admitting the same operation commits nothing new, but each
+        // relayed commit still counts towards the bound.
+        let again = batch_of(&account, ROOM, vec![account.message(ROOM, 1, None, 1)]);
+        for commit in 1..=ROOM_SCOPED_RELAYED_FLUSH_MAX_COMMITS + 1 {
+            store
+                .commit_room_scoped_relayed_admission(&again, 64)
+                .unwrap();
+            let expected = usize::from(commit >= ROOM_SCOPED_RELAYED_FLUSH_MAX_COMMITS);
+            assert_eq!(wakes.load(Ordering::Relaxed), expected, "after {commit}");
+        }
+        assert!(store.flush_relayed_admissions().unwrap());
+        assert_eq!(store.relayed_unflushed_commits(), 0);
+
+        let other: RelayedFlushWaker = Arc::new(|| {});
+        store.clear_relayed_flush_waker(&other);
+        for _ in 0..ROOM_SCOPED_RELAYED_FLUSH_MAX_COMMITS {
+            store
+                .commit_room_scoped_relayed_admission(&again, 64)
+                .unwrap();
+        }
+        assert_eq!(wakes.load(Ordering::Relaxed), 2, "another waker kept it");
+        assert!(store.flush_relayed_admissions().unwrap());
+        store.clear_relayed_flush_waker(&waker);
+        for _ in 0..ROOM_SCOPED_RELAYED_FLUSH_MAX_COMMITS {
+            store
+                .commit_room_scoped_relayed_admission(&again, 64)
+                .unwrap();
+        }
+        assert_eq!(wakes.load(Ordering::Relaxed), 2, "its own cleared it");
+        assert!(store.flush_relayed_admissions().unwrap());
+        drop(store);
+        let reopened = Store::open(Some(dir.path())).unwrap();
+        let scope_id = derive_room_scope_id(&scope_log_scope(ROOM)).unwrap();
+        assert!(
+            reopened
+                .room_scoped_durable_operation(scope_id, operation_id)
+                .unwrap()
+                .is_some()
+        );
     }
 
     /// PERF1: the decrypt worker's index commits leave the disk for later,
     /// as a relayed admission does, and every later read sees them at once;
-    /// the index writer's other commits stay immediately durable.
+    /// they leave the store dirty for the relayed flusher (plan slice PB-B)
+    /// until the index writer's other commits, immediately durable, clear it.
     #[test]
     fn deferred_index_commits_are_visible_at_once_and_leave_the_disk_for_later() {
         use crate::room_scoped_index::{RoomScopedIndexDelta, RoomScopedIndexTable};
@@ -1950,9 +2052,15 @@ mod tests {
                 .unwrap(),
             Some(vec![2; 32])
         );
+        assert!(
+            store.relayed_dirty_since().is_some(),
+            "the flusher covers it"
+        );
+        assert_eq!(store.relayed_unflushed_commits(), 1);
         let mut durable = RoomScopedIndexDelta::default();
         durable.delete(RoomScopedIndexTable::MessagePayloadRefs, &[1; 32]);
         store.commit_room_scoped_index(&durable).unwrap();
+        assert_eq!(store.relayed_dirty_since(), None);
         store
             .commit_room_scoped_index_deferred(&RoomScopedIndexDelta::default())
             .unwrap();

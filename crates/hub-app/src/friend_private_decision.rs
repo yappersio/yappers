@@ -1,16 +1,24 @@
+use std::collections::BTreeMap;
+
 use hub_core::{
     bounded::LimitError,
     codec::{CanonicalWireError, encode_canonical_body},
     governance::{DomainOperationPayload, OperationIdBody, SignedOpUnsigned, derive_operation_id},
     ids::{AccountId, FriendRequestId, OperationId, RelationshipEventId},
+    limits::RELATIONSHIP_CAUSAL_PARENTS,
+    relationship::SignedRelationshipEvent,
     relationship_policy::{
         ContactBlocked, ContactUnblocked, PrivateOperationParents, PrivateRelationshipParents,
         PrivateRelationshipPolicyBody, PrivateRelationshipPolicyPayload, RequestIgnored,
     },
-    wire::{ContactState, DeviceOperationKind, PrivateRelationshipPolicyCode, WireVersion},
+    wire::{
+        ContactState, DeviceOperationKind, PrivateRelationshipPolicyCode, RelationshipEventKind,
+        WireVersion,
+    },
 };
 use hub_crypto::{CryptoError, DeviceKeyBundle};
-use hub_store::{SourceHead, SourceSelector, SourceStoreError, StoreError};
+use hub_store::{RelationshipStoreError, SourceHead, SourceSelector, SourceStoreError, StoreError};
+use hub_viewbase::RelationshipLaneSelector;
 
 use crate::{
     HubApp, RebuildAccountViewError, RelationshipCloseIntent, RelationshipDeliveryKey,
@@ -45,13 +53,14 @@ pub struct FriendPrivateDecisionOutcome {
     pub write: FriendPrivateDecisionWrite,
 }
 
-/// What [`FriendPrivateDecisionAuthoring::unblock`] wrote (plan slice S40b):
-/// the unblock's own operation, which names the block it lifts.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+/// What [`FriendPrivateDecisionAuthoring::unblock`] wrote (plan slice S40b).
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct FriendUnblockOutcome {
     pub peer_account: AccountId,
-    pub operation_id: OperationId,
-    pub blocked_operation_id: OperationId,
+    /// Every unblock written, as (its operation, the block it lifts), in the
+    /// order written: one per block of the pair that stood, since blocks from
+    /// two devices can stand at once.
+    pub unblocked: Vec<(OperationId, OperationId)>,
 }
 
 #[derive(Clone, Copy)]
@@ -101,14 +110,17 @@ impl<'app> FriendPrivateDecisionAuthoring<'app> {
 
     /// Plan slice S40b: lifts the local account's block of `peer_account`,
     /// durably, as `device`, the way [`Self::block`] wrote it: a signed
-    /// private policy naming the block, published into the account core.
-    /// Like Discord, unblocking restores no friendship: the block closed every
-    /// request it saw (the contact reducer's rule), so the peer then has no
-    /// contact here and either side may send a new request. Every surface
-    /// reading the blocks hears of it -- Space sessions, the blocked-author
-    /// flag, voice, presence and typing -- through the account's state
-    /// invalidation. Refused with [`FriendPrivateDecisionError::NotBlocked`]
-    /// when the contact is not blocked.
+    /// private policy naming the block, published into the account core --
+    /// one per block that stands, since two devices may have blocked the peer
+    /// concurrently, so it returns only once the contact is blocked no more.
+    /// Like Discord, unblocking restores no friendship: a block closes every
+    /// request it names, and it names every request of the pair (the contact
+    /// reducer's rule), so the peer then has no contact here and either side
+    /// may send a new request. Every surface reading the blocks hears of it
+    /// -- Space sessions, the blocked-author flag, voice, presence and typing
+    /// -- through the account's state invalidation. Refused with
+    /// [`FriendPrivateDecisionError::NotBlocked`] when the contact is not
+    /// blocked.
     pub fn unblock(
         &self,
         device: &DeviceKeyBundle,
@@ -126,12 +138,44 @@ impl<'app> FriendPrivateDecisionAuthoring<'app> {
             return Err(FriendPrivateDecisionError::LocalDeviceMismatch);
         }
         let account_id = identity.account_id();
+        let mut unblocked: Vec<(OperationId, OperationId)> = Vec::new();
+        while let Some(lifted) =
+            self.lift_winning_block(device, account_id, peer_account, created_at_ms)?
+        {
+            // Each unblock lifts a block no earlier one did: one that won
+            // again would mean the reducer took none of them.
+            if unblocked.iter().any(|(_, block)| *block == lifted.1) {
+                return Err(FriendPrivateDecisionError::OperationRejected);
+            }
+            unblocked.push(lifted);
+        }
+        if unblocked.is_empty() {
+            return Err(FriendPrivateDecisionError::NotBlocked);
+        }
+        self.app.notify_account_state_changed(account_id);
+        Ok(FriendUnblockOutcome {
+            peer_account,
+            unblocked,
+        })
+    }
+
+    /// Writes one unblock of the block that wins for `peer_account` now and
+    /// returns it with that block; `None` when no block stands. Refused when
+    /// the rebuilt view still shows the same block winning.
+    fn lift_winning_block(
+        &self,
+        device: &DeviceKeyBundle,
+        account_id: AccountId,
+        peer_account: AccountId,
+        created_at_ms: u64,
+    ) -> Result<Option<(OperationId, OperationId)>, FriendPrivateDecisionError> {
         for _ in 0..MAX_SOURCE_HEAD_RETRIES {
             let checkpoint = self.app.rebuild_account_view(account_id)?;
             let manifest = &checkpoint.snapshot.id_body.manifest;
             validate_device(manifest, device)?;
-            let blocked_operation_id = existing_block(&checkpoint, peer_account)?
-                .ok_or(FriendPrivateDecisionError::NotBlocked)?;
+            let Some(blocked_operation_id) = existing_block(&checkpoint, peer_account)? else {
+                return Ok(None);
+            };
             let descriptor = AccountDocumentDescriptor::account_core(account_id)?;
             let selector = SourceSelector {
                 account_id,
@@ -174,12 +218,10 @@ impl<'app> FriendPrivateDecisionAuthoring<'app> {
                     if existing_block(&checkpoint, peer_account)? == Some(blocked_operation_id) {
                         return Err(FriendPrivateDecisionError::OperationRejected);
                     }
-                    self.app.notify_account_state_changed(account_id);
-                    return Ok(FriendUnblockOutcome {
-                        peer_account,
-                        operation_id: operation.unsigned.operation_id,
+                    return Ok(Some((
+                        operation.unsigned.operation_id,
                         blocked_operation_id,
-                    });
+                    )));
                 }
                 Err(PublicationError::Source(SourceStoreError::HeadConflict { .. })) => continue,
                 Err(error) => {
@@ -248,6 +290,18 @@ impl<'app> FriendPrivateDecisionAuthoring<'app> {
                 device_generation: device.generation(),
             };
             let expected_head = self.app.store().local_sources().head(selector)?;
+            // Plan slice S40b: a block names every request of the pair, so it
+            // closes each one and its unblock restores no friendship.
+            let relationship_parents = match kind {
+                FriendPrivateDecisionKind::Ignored => vec![context.requested_event_id],
+                FriendPrivateDecisionKind::Blocked => pair_request_events(
+                    self.app,
+                    account_id,
+                    peer_account,
+                    &checkpoint,
+                    context.requested_event_id,
+                )?,
+            };
             let operation = build_operation(
                 device,
                 manifest.manifest_id,
@@ -255,6 +309,7 @@ impl<'app> FriendPrivateDecisionAuthoring<'app> {
                 expected_head,
                 context,
                 kind,
+                relationship_parents,
                 created_at_ms,
             )?;
             let local = device.prove_locally_authored(&operation)?;
@@ -294,6 +349,89 @@ impl<'app> FriendPrivateDecisionAuthoring<'app> {
         }
         Err(FriendPrivateDecisionError::ConcurrentSourceUpdates)
     }
+}
+
+/// Plan slice S40b: the request events a block of `peer_account` names as
+/// its relationship parents, so the contact reducer closes each of them:
+/// `winner`, the contact's current request, and every `CONTACT_REQUESTED`
+/// event on a lane of the pair in either direction, walked from each lane's
+/// trusted head back through its predecessors -- crossing requests, and one
+/// the peer accepted concurrently, included. Every one is an event this
+/// device holds on an accepted chain -- the view's trusted head and its
+/// stored predecessors -- so a sibling device can fetch it too. Chosen by
+/// [`block_request_parents`].
+fn pair_request_events(
+    app: &HubApp,
+    local_account: AccountId,
+    peer_account: AccountId,
+    checkpoint: &hub_core::account_view::AccountViewCheckpoint,
+    winner: RelationshipEventId,
+) -> Result<Vec<RelationshipEventId>, FriendPrivateDecisionError> {
+    let mut lanes: Vec<Vec<RelationshipEventId>> = Vec::new();
+    for head in checkpoint.snapshot.id_body.relationship_heads.as_slice() {
+        let direction = (head.event_account, head.peer_account);
+        if direction != (local_account, peer_account) && direction != (peer_account, local_account)
+        {
+            continue;
+        }
+        let selector = RelationshipLaneSelector {
+            event_account: head.event_account,
+            peer_account: head.peer_account,
+            device_id: head.device_id,
+            device_generation: head.device_generation,
+        };
+        let Some(lane) = app
+            .store()
+            .relationships()
+            .load_lane(local_account, selector)?
+        else {
+            continue;
+        };
+        let events: BTreeMap<RelationshipEventId, &SignedRelationshipEvent> = lane
+            .events
+            .iter()
+            .map(|event| (event.unsigned.event_id, event))
+            .collect();
+        let mut requests = Vec::new();
+        let mut cursor = Some(head.event_id);
+        for _ in 0..events.len() {
+            let Some(event) = cursor.and_then(|event_id| events.get(&event_id)) else {
+                break;
+            };
+            if event.unsigned.id_body.event_kind == RelationshipEventKind::CONTACT_REQUESTED {
+                requests.push(event.unsigned.event_id);
+            }
+            cursor = event.unsigned.id_body.previous_event_id;
+        }
+        lanes.push(requests);
+    }
+    Ok(block_request_parents(winner, &lanes))
+}
+
+/// The relationship parents of a block (plan slice S40b), from `winner` and
+/// `lanes`, each lane's requests latest first, in the view's head order:
+/// `winner` first, then round by round the next latest request of every
+/// lane, up to [`RELATIONSHIP_CAUSAL_PARENTS`] -- so however many requests
+/// one lane holds, every lane keeps its latest ones, the crossing request on
+/// the other lane included. Sorted, as a policy's parents are.
+fn block_request_parents(
+    winner: RelationshipEventId,
+    lanes: &[Vec<RelationshipEventId>],
+) -> Vec<RelationshipEventId> {
+    let mut named = vec![winner];
+    let deepest = lanes.iter().map(Vec::len).max().unwrap_or(0);
+    'rounds: for round in 0..deepest {
+        for request in lanes.iter().filter_map(|lane| lane.get(round)) {
+            if named.len() == RELATIONSHIP_CAUSAL_PARENTS {
+                break 'rounds;
+            }
+            if !named.contains(request) {
+                named.push(*request);
+            }
+        }
+    }
+    named.sort_unstable();
+    named
 }
 
 fn begin_block_close(
@@ -438,6 +576,7 @@ fn build_operation(
     expected_head: Option<SourceHead>,
     context: DecisionContext,
     kind: FriendPrivateDecisionKind,
+    relationship_parents: Vec<RelationshipEventId>,
     created_at_ms: u64,
 ) -> Result<hub_core::governance::SignedOp, FriendPrivateDecisionError> {
     let (policy_kind, body) = match kind {
@@ -463,7 +602,7 @@ fn build_operation(
         version: WireVersion::new(),
         policy_kind,
         operation_parents: PrivateOperationParents::new(Vec::new())?,
-        relationship_parents: PrivateRelationshipParents::new(vec![context.requested_event_id])?,
+        relationship_parents: PrivateRelationshipParents::new(relationship_parents)?,
         body: PrivateRelationshipPolicyBody::new(body)?,
     };
     sign_policy_operation(
@@ -547,6 +686,8 @@ pub enum FriendPrivateDecisionError {
     Store(#[from] StoreError),
     #[error(transparent)]
     Source(#[from] SourceStoreError),
+    #[error(transparent)]
+    Relationship(#[from] RelationshipStoreError),
     #[error(transparent)]
     Document(#[from] DocumentError),
     #[error(transparent)]

@@ -58,10 +58,11 @@
 //!   `scope` fields of its payload, `proto::DeliveryScope::{Swarm, Neighbors}`,
 //!   and `topic::Timer::{Swarm, Gossip}`, whose payloads stay opaque.
 //! - `topic::Config { membership: proto::HyparviewConfig, broadcast:
-//!   proto::PlumtreeConfig, .. }`: `active_view_capacity` and
-//!   `message_id_retention` are set here; the PlumTree timeouts (graft after
-//!   80 ms, retry after 40 ms, lazy dispatch after 5 ms, 30 s message cache,
-//!   eviction every second) and the 4 KiB message size are the defaults.
+//!   proto::PlumtreeConfig, .. }`: `active_view_capacity`,
+//!   `message_id_retention` and the PlumTree timers
+//!   ([`ROOM_GOSSIP_GRAFT_TIMEOUT`], [`ROOM_GOSSIP_GRAFT_RETRY`],
+//!   [`ROOM_GOSSIP_DISPATCH_TIMEOUT`]) are set here; the 30 s message cache,
+//!   eviction every second and the 4 KiB message size are the defaults.
 //! - A message id is `blake3::hash(content)`, checked on every received push.
 //! - Postcard layouts, because the message fields are private:
 //!   `plumtree::Message` variant 0 is `Gossip { id: [u8; 32], content: bytes,
@@ -121,6 +122,29 @@ pub const ROOM_GOSSIP_MAX_ROUND: u16 = ROOM_SCOPED_SESSION_GOSSIP_MAX_ROUND;
 /// How long the core remembers an operation it was fed or announced. A
 /// duplicate push within it prunes its sender; see the module docs.
 pub const ROOM_GOSSIP_DUPLICATE_WINDOW: Duration = Duration::from_secs(90);
+
+/// SYNC-ROBUST (PB-D): how long after an announcement of an operation it
+/// lacks the core grafts the announcer (PlumTree's `graft_timeout_1`). An
+/// eager push crosses a hop only once the forwarding device has admitted
+/// it, so a push is not late until well past a round trip plus an
+/// admission; iroh-gossip's 80 ms default, which its source calls a guess,
+/// grafted before the eager copy had any chance to arrive.
+pub const ROOM_GOSSIP_GRAFT_TIMEOUT: Duration = Duration::from_millis(300);
+
+/// SYNC-ROBUST (PB-D): how long the core waits for a graft's answer before
+/// it grafts the next announcer (PlumTree's `graft_timeout_2`). The paper
+/// asks for about one round trip; the answer also waits for the grafted
+/// device to admit and push it, so the rule is at least one round trip plus
+/// an admission. The 40 ms default is below a 100 ms round trip, so every
+/// announcer was grafted before the first answer could arrive: every graft
+/// turns its link eager, the next message comes down all of them and is
+/// pruned again -- G2 measured 4.8 eager copies per delivery.
+pub const ROOM_GOSSIP_GRAFT_RETRY: Duration = Duration::from_millis(200);
+
+/// SYNC-ROBUST (PB-D): how long the core gathers announcements for a peer
+/// before it sends them (PlumTree's `dispatch_timeout`): one frame per
+/// peer and topic for a burst, instead of the 5 ms default's many.
+pub const ROOM_GOSSIP_DISPATCH_TIMEOUT: Duration = Duration::from_millis(20);
 
 /// Ids a topic tracks that were announced but never admitted; further
 /// announcements are dropped until older ones age out.
@@ -252,6 +276,8 @@ impl RoomGossipCore {
         };
         state.expire(now, &mut actions);
         if state.neighbours.insert(peer) {
+            // PlumTree takes a new neighbour as eager.
+            state.eager.insert(peer);
             state.feed(
                 ProtoIn::RecvMessage(peer, neighbour_message()),
                 now,
@@ -277,6 +303,7 @@ impl RoomGossipCore {
         if !state.neighbours.remove(&peer) {
             return actions;
         }
+        state.eager.remove(&peer);
         if state.neighbours.is_empty() {
             // Nothing reaches a topic without neighbours: drop it with its
             // timers, whose tokens are ignored from now on.
@@ -420,6 +447,8 @@ impl RoomGossipCore {
         let now = self.advance(now);
         let mut actions = Vec::new();
         if let Some(state) = self.topic_from(topic, from, now, &mut actions) {
+            // A graft makes its sender eager.
+            state.eager.insert(from);
             let message = graft_message(operation.as_ref(), clamp_round(round));
             state.feed(ProtoIn::RecvMessage(from, message), now, &mut actions);
         }
@@ -437,6 +466,8 @@ impl RoomGossipCore {
         let now = self.advance(now);
         let mut actions = Vec::new();
         if let Some(state) = self.topic_from(topic, from, now, &mut actions) {
+            // A prune makes its sender lazy.
+            state.eager.remove(&from);
             state.feed(
                 ProtoIn::RecvMessage(from, prune_message()),
                 now,
@@ -459,6 +490,18 @@ impl RoomGossipCore {
             state.feed(ProtoIn::TimerExpired(proto_timer), now, &mut actions);
         }
         actions
+    }
+
+    /// SYNC-ROBUST (PB-D): whether `peer` is in `topic`'s eager set: a link
+    /// the tree pushes along both ways. An announcement from such a peer
+    /// means it chose not to push -- it lags, or this device's queue toward
+    /// it is congested -- so the caller grafts it at once rather than
+    /// waiting [`ROOM_GOSSIP_GRAFT_TIMEOUT`] for a push that is not coming.
+    #[must_use]
+    pub fn is_eager(&self, topic: &RoomScopeId, peer: AccountId) -> bool {
+        self.topics
+            .get(topic)
+            .is_some_and(|state| state.eager.contains(&peer))
     }
 
     /// The size of `topic`'s state, or `None` once it has no neighbours.
@@ -502,6 +545,11 @@ struct TopicGossip {
     incarnation: u64,
     proto: ProtoState<AccountId, TopicRng>,
     neighbours: BTreeSet<AccountId>,
+    /// SYNC-ROBUST (PB-D): the neighbours PlumTree holds eager, mirrored from
+    /// what moves them, since the proto keeps its sets private: a new
+    /// neighbour and a graft either way make a peer eager, a prune either
+    /// way makes it lazy. Always a subset of `neighbours`.
+    eager: BTreeSet<AccountId>,
     operations: TrackedOperations,
     timers: BTreeMap<u64, ProtoTimer<AccountId>>,
     next_timer: u64,
@@ -514,6 +562,7 @@ impl TopicGossip {
             incarnation,
             proto: ProtoState::with_rng(me, None, proto_config(), TopicRng::new(seed, &topic)),
             neighbours: BTreeSet::new(),
+            eager: BTreeSet::new(),
             operations: TrackedOperations::default(),
             timers: BTreeMap::new(),
             next_timer: 0,
@@ -549,6 +598,18 @@ impl TopicGossip {
                     // announcement queued for it before its removal.
                     if self.neighbours.contains(&to) {
                         let encoded = postcard::to_allocvec(&message).expect(ENCODABLE);
+                        let (variant, _) =
+                            postcard::take_from_bytes::<u32>(&encoded).expect(PINNED_LAYOUT);
+                        // The proto moved `to` as it sent this.
+                        match variant {
+                            GRAFT_VARIANT => {
+                                self.eager.insert(to);
+                            }
+                            PRUNE_VARIANT => {
+                                self.eager.remove(&to);
+                            }
+                            _ => {}
+                        }
                         actions.extend(self.send_action(to, &encoded));
                     }
                 }
@@ -810,6 +871,9 @@ fn proto_config() -> ProtoConfig {
             ..HyparviewConfig::default()
         },
         broadcast: PlumtreeConfig {
+            graft_timeout_1: ROOM_GOSSIP_GRAFT_TIMEOUT,
+            graft_timeout_2: ROOM_GOSSIP_GRAFT_RETRY,
+            dispatch_timeout: ROOM_GOSSIP_DISPATCH_TIMEOUT,
             // The duplicate window holds only while the proto remembers ids
             // at least as long.
             message_id_retention: ROOM_GOSSIP_DUPLICATE_WINDOW,
@@ -875,4 +939,24 @@ fn neighbour_message() -> ProtoMessage<AccountId> {
     let encoded = postcard::to_allocvec(&(NEIGHBOR_VARIANT, HIGH_PRIORITY_VARIANT, None::<()>))
         .expect(ENCODABLE);
     ProtoMessage::Swarm(postcard::from_bytes(&encoded).expect(PINNED_LAYOUT))
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::Duration;
+
+    use super::{ROOM_GOSSIP_DUPLICATE_WINDOW, proto_config};
+
+    /// SYNC-ROBUST (PB-D): the proto runs with the PlumTree timers this
+    /// module sets, never the defaults, and the retry waits at least a
+    /// 100 ms round trip plus an admission.
+    #[test]
+    fn proto_config_pins_the_plumtree_timers() {
+        let broadcast = proto_config().broadcast;
+        assert_eq!(broadcast.graft_timeout_1, Duration::from_millis(300));
+        assert_eq!(broadcast.graft_timeout_2, Duration::from_millis(200));
+        assert_eq!(broadcast.dispatch_timeout, Duration::from_millis(20));
+        assert_eq!(broadcast.message_id_retention, ROOM_GOSSIP_DUPLICATE_WINDOW);
+        assert!(broadcast.graft_timeout_2 < broadcast.graft_timeout_1);
+    }
 }

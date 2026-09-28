@@ -28,7 +28,7 @@ use crate::{HubApp, InitialVaultProtector, StateInvalidationScope, UnlockedLocal
 
 use super::{
     ScopedChannelSummary, ScopedJoinRequestError, ScopedMessagePageRequest,
-    ScopedMessageSearchError, ScopedProjectionError, ScopedRoomError, authoring, governance,
+    ScopedMessageSearchError, ScopedProjectionError, ScopedRoomError, authoring, governance, index,
     sweep::{SweepTarget, SweptChannels},
     sync::visible_scopes_for_peer,
 };
@@ -178,9 +178,10 @@ fn holds_current_key(
         .channel_key_epoch(channel_id)
         .expect("the channel has an epoch")
         .epoch_id;
-    state
-        .channel_epoch_key_grants(epoch_id)
-        .any(|grant| grant.unsigned.aad.target_account_id == account_id)
+    index::counted_key_grants(holder.app.store(), &state, epoch_id, None)
+        .expect("read the sealed keys")
+        .iter()
+        .any(|counted| counted.target_account_id == account_id)
 }
 
 #[test]
@@ -618,6 +619,10 @@ fn a_deleted_channel_opens_no_writer_lane() {
     let channel_id = rooms
         .create_channel(device, room_id, "general", 1_010)
         .expect("create channel");
+    // The channel's first keys opened the owner's lane (ADR 0055 plan slice
+    // S46a); nothing opens another once the channel is deleted.
+    let lanes = authoring::channel_writer_scopes(&owner.app, room_id, channel_id)
+        .expect("list the channel's lanes");
     rooms
         .archive_channel(device, room_id, channel_id, 1_020)
         .expect("delete the channel");
@@ -626,10 +631,10 @@ fn a_deleted_channel_opens_no_writer_lane() {
         rooms.ensure_writer_lane(device, room_id, channel_id, 1_030),
         Err(ScopedRoomError::ChannelArchived { .. })
     ));
-    assert!(
+    assert_eq!(
         authoring::channel_writer_scopes(&owner.app, room_id, channel_id)
-            .expect("list the channel's lanes")
-            .is_empty()
+            .expect("list the channel's lanes"),
+        lanes
     );
 }
 
