@@ -117,7 +117,7 @@ pub use relationship_private::{
     PrivateRelationshipPolicyInput, PrivateRelationshipPolicyKind,
     PrivateRelationshipPolicyReduceError, PrivateRelationshipPolicyReduction,
     PrivateRelationshipPolicyRejectionReason, RejectedPrivateRelationshipPolicy,
-    reduce_private_relationship_policies,
+    blocked_policy_peers, reduce_private_relationship_policies,
 };
 pub use relationship_projection::{
     DeniedRelationshipDirection, DeniedRelationshipLane,

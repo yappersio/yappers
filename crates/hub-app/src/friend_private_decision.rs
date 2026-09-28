@@ -5,7 +5,7 @@ use hub_core::{
     codec::{CanonicalWireError, encode_canonical_body},
     governance::{DomainOperationPayload, OperationIdBody, SignedOpUnsigned, derive_operation_id},
     ids::{AccountId, FriendRequestId, OperationId, RelationshipEventId},
-    limits::RELATIONSHIP_CAUSAL_PARENTS,
+    limits::{RELATIONSHIP_CAUSAL_PARENTS, RELATIONSHIP_CONTACT_VIEWS},
     relationship::SignedRelationshipEvent,
     relationship_policy::{
         ContactBlocked, ContactUnblocked, PrivateOperationParents, PrivateRelationshipParents,
@@ -16,12 +16,14 @@ use hub_core::{
         WireVersion,
     },
 };
-use hub_crypto::{CryptoError, DeviceKeyBundle};
+use hub_crypto::{CryptoError, DeviceKeyBundle, OsEntropy};
 use hub_store::{RelationshipStoreError, SourceHead, SourceSelector, SourceStoreError, StoreError};
 use hub_viewbase::RelationshipLaneSelector;
 
 use crate::{
-    HubApp, RebuildAccountViewError, RelationshipCloseIntent, RelationshipDeliveryKey,
+    AcceptFriendRequestError, EndedFriendship, HubApp, LocalHubCardError, RebuildAccountViewError,
+    RelationshipCloseIntent, RelationshipDeliveryKey,
+    relationship_authoring::standing_friendships,
     sync::{
         AccountDocumentDescriptor, DocumentActor, DocumentError, DocumentLimits, PublicationError,
     },
@@ -63,13 +65,23 @@ pub struct FriendUnblockOutcome {
     pub unblocked: Vec<(OperationId, OperationId)>,
 }
 
+/// What [`FriendPrivateDecisionAuthoring::block_ending_friendship`] wrote
+/// (plan slice S40c): the block, and every friendship it ended.
+#[derive(Debug)]
+pub struct FriendBlockOutcome {
+    pub decision: FriendPrivateDecisionOutcome,
+    pub ended: Vec<EndedFriendship>,
+}
+
 #[derive(Clone, Copy)]
 struct DecisionContext {
     peer_account: AccountId,
-    request_id: FriendRequestId,
-    requested_event_id: RelationshipEventId,
+    /// The contact's request and its requested event; `None` for a block of
+    /// an account no request stands with (plan slice S40c).
+    request: Option<(FriendRequestId, RelationshipEventId)>,
     existing_policy: Option<OperationId>,
-    state: ContactState,
+    /// `None` when the peer has no contact here.
+    state: Option<ContactState>,
 }
 
 impl<'app> FriendPrivateDecisionAuthoring<'app> {
@@ -93,6 +105,15 @@ impl<'app> FriendPrivateDecisionAuthoring<'app> {
         )
     }
 
+    /// Blocks `peer_account`: a signed private policy published into the
+    /// account core, which only this account's devices read. Anyone may be
+    /// blocked, as on Discord (plan slice S40c): a friend, a pending or
+    /// ignored request, or an account nothing stands with at all -- a Space
+    /// member picked from the member list. Refused with
+    /// [`FriendPrivateDecisionError::ContactCapacity`] when the account view
+    /// holds as many contacts as it may. The peer learns nothing of it; to
+    /// end a friendship on its side too, block with
+    /// [`Self::block_ending_friendship`].
     pub fn block(
         &self,
         device: &DeviceKeyBundle,
@@ -106,6 +127,62 @@ impl<'app> FriendPrivateDecisionAuthoring<'app> {
             FriendPrivateDecisionKind::Blocked,
             created_at_ms,
         )
+    }
+
+    /// Plan slice S40c: blocks `peer_account` as [`Self::block`] does and,
+    /// as on Discord, ends any friendship between the two for both sides
+    /// without telling the peer of the block: every friendship the pair
+    /// still holds is removed with an ordinary removal
+    /// ([`crate::FriendRequestAuthoring::end_friendship`]) that the peer's
+    /// device already understands, so its contact closes and it shows no
+    /// friend and no DM, just as after an unfriend. The block is written
+    /// first; a removal that then fails leaves it standing, and blocking again
+    /// sends what is still owed. Only a friendship needs the device's local
+    /// HubCard, the removal's return card; without one it is refused with
+    /// [`FriendPrivateDecisionError::LocalHubCardUnavailable`].
+    pub fn block_ending_friendship(
+        &self,
+        device: &DeviceKeyBundle,
+        peer_account: AccountId,
+        created_at_ms: u64,
+    ) -> Result<FriendBlockOutcome, FriendPrivateDecisionError> {
+        let decision = self.block(device, peer_account, created_at_ms)?;
+        let account_id = self
+            .app
+            .store()
+            .local_identity()?
+            .ok_or(FriendPrivateDecisionError::AccountNotInitialized)?
+            .account_id();
+        if standing_friendships(self.app, account_id, peer_account)
+            .map_err(end_friendship_error)?
+            .is_empty()
+        {
+            return Ok(FriendBlockOutcome {
+                decision,
+                ended: Vec::new(),
+            });
+        }
+        let local_card = self
+            .app
+            .prepared_local_hub_card(created_at_ms)?
+            .ok_or(FriendPrivateDecisionError::LocalHubCardUnavailable)?;
+        let authority = self
+            .app
+            .current_manifest_authority(account_id)
+            .map_err(|error| end_friendship_error(error.into()))?;
+        let ended = self
+            .app
+            .friend_authoring()
+            .end_friendship(
+                device,
+                authority,
+                local_card.card(),
+                peer_account,
+                created_at_ms,
+                &mut OsEntropy,
+            )
+            .map_err(end_friendship_error)?;
+        Ok(FriendBlockOutcome { decision, ended })
     }
 
     /// Plan slice S40b: lifts the local account's block of `peer_account`,
@@ -268,7 +345,10 @@ impl<'app> FriendPrivateDecisionAuthoring<'app> {
                 });
             }
             let context = decision_context(&checkpoint, peer_account, request_id, kind)?;
-            if state_matches(context.state, kind) {
+            if context
+                .state
+                .is_some_and(|state| state_matches(state, kind))
+            {
                 return Ok(FriendPrivateDecisionOutcome {
                     peer_account: context.peer_account,
                     operation_id: context
@@ -279,6 +359,15 @@ impl<'app> FriendPrivateDecisionAuthoring<'app> {
                 });
             }
             require_transition(context.state, kind)?;
+            // Plan slice S40c: a block of an account with no contact here adds
+            // one, which the account view must still have room for.
+            if kind == FriendPrivateDecisionKind::Blocked
+                && context.state.is_none()
+                && checkpoint.snapshot.id_body.contacts.as_slice().len()
+                    >= RELATIONSHIP_CONTACT_VIEWS
+            {
+                return Err(FriendPrivateDecisionError::ContactCapacity);
+            }
             if kind == FriendPrivateDecisionKind::Blocked && close_intent.is_none() {
                 close_intent = Some(begin_block_close(self.app, account_id, peer_account));
             }
@@ -293,13 +382,18 @@ impl<'app> FriendPrivateDecisionAuthoring<'app> {
             // Plan slice S40b: a block names every request of the pair, so it
             // closes each one and its unblock restores no friendship.
             let relationship_parents = match kind {
-                FriendPrivateDecisionKind::Ignored => vec![context.requested_event_id],
+                FriendPrivateDecisionKind::Ignored => {
+                    let (_, requested) = context
+                        .request
+                        .ok_or(FriendPrivateDecisionError::RelationshipUnavailable)?;
+                    vec![requested]
+                }
                 FriendPrivateDecisionKind::Blocked => pair_request_events(
                     self.app,
                     account_id,
                     peer_account,
                     &checkpoint,
-                    context.requested_event_id,
+                    context.request.map(|(_, requested)| requested),
                 )?,
             };
             let operation = build_operation(
@@ -353,7 +447,7 @@ impl<'app> FriendPrivateDecisionAuthoring<'app> {
 
 /// Plan slice S40b: the request events a block of `peer_account` names as
 /// its relationship parents, so the contact reducer closes each of them:
-/// `winner`, the contact's current request, and every `CONTACT_REQUESTED`
+/// `winner`, the contact's current request if any, and every `CONTACT_REQUESTED`
 /// event on a lane of the pair in either direction, walked from each lane's
 /// trusted head back through its predecessors -- crossing requests, and one
 /// the peer accepted concurrently, included. Every one is an event this
@@ -365,7 +459,7 @@ fn pair_request_events(
     local_account: AccountId,
     peer_account: AccountId,
     checkpoint: &hub_core::account_view::AccountViewCheckpoint,
-    winner: RelationshipEventId,
+    winner: Option<RelationshipEventId>,
 ) -> Result<Vec<RelationshipEventId>, FriendPrivateDecisionError> {
     let mut lanes: Vec<Vec<RelationshipEventId>> = Vec::new();
     for head in checkpoint.snapshot.id_body.relationship_heads.as_slice() {
@@ -410,15 +504,16 @@ fn pair_request_events(
 
 /// The relationship parents of a block (plan slice S40b), from `winner` and
 /// `lanes`, each lane's requests latest first, in the view's head order:
-/// `winner` first, then round by round the next latest request of every
-/// lane, up to [`RELATIONSHIP_CAUSAL_PARENTS`] -- so however many requests
-/// one lane holds, every lane keeps its latest ones, the crossing request on
-/// the other lane included. Sorted, as a policy's parents are.
+/// `winner` first, if any, then round by round the next latest request of
+/// every lane, up to [`RELATIONSHIP_CAUSAL_PARENTS`] -- so however many
+/// requests one lane holds, every lane keeps its latest ones, the crossing
+/// request on the other lane included. Sorted, as a policy's parents are;
+/// empty for a pair that never held a request (plan slice S40c).
 fn block_request_parents(
-    winner: RelationshipEventId,
+    winner: Option<RelationshipEventId>,
     lanes: &[Vec<RelationshipEventId>],
 ) -> Vec<RelationshipEventId> {
-    let mut named = vec![winner];
+    let mut named: Vec<RelationshipEventId> = winner.into_iter().collect();
     let deepest = lanes.iter().map(Vec::len).max().unwrap_or(0);
     'rounds: for round in 0..deepest {
         for request in lanes.iter().filter_map(|lane| lane.get(round)) {
@@ -455,29 +550,27 @@ fn decision_context(
         .contacts
         .as_slice()
         .iter()
-        .find(|contact| contact.peer_account == peer_account)
-        .ok_or(FriendPrivateDecisionError::RelationshipUnavailable)?;
-    let request_id = contact
-        .request_id
-        .ok_or(FriendPrivateDecisionError::RelationshipUnavailable)?;
-    let requested = contact
-        .requested
-        .as_ref()
-        .ok_or(FriendPrivateDecisionError::RelationshipUnavailable)?;
+        .find(|contact| contact.peer_account == peer_account);
+    let requested = contact.and_then(|contact| contact.requested.as_ref());
+    let request = contact
+        .and_then(|contact| contact.request_id)
+        .zip(requested.map(|requested| requested.event_id));
     if kind == FriendPrivateDecisionKind::Ignored {
+        let (Some((request_id, _)), Some(requested)) = (request, requested) else {
+            return Err(FriendPrivateDecisionError::RelationshipUnavailable);
+        };
         if supplied_request_id != Some(request_id) {
             return Err(FriendPrivateDecisionError::RelationshipUnavailable);
         }
-        if requested.event_account != contact.peer_account {
+        if requested.event_account != peer_account {
             return Err(FriendPrivateDecisionError::InboundRequestRequired);
         }
     }
     Ok(DecisionContext {
-        peer_account: contact.peer_account,
-        request_id,
-        requested_event_id: requested.event_id,
-        existing_policy: contact.private_policy_operation_id,
-        state: contact.state,
+        peer_account,
+        request,
+        existing_policy: contact.and_then(|contact| contact.private_policy_operation_id),
+        state: contact.map(|contact| contact.state),
     })
 }
 
@@ -531,16 +624,13 @@ fn state_matches(state: ContactState, kind: FriendPrivateDecisionKind) -> bool {
 }
 
 fn require_transition(
-    state: ContactState,
+    state: Option<ContactState>,
     kind: FriendPrivateDecisionKind,
 ) -> Result<(), FriendPrivateDecisionError> {
     let allowed = match kind {
-        FriendPrivateDecisionKind::Ignored => state == ContactState::PENDING,
-        FriendPrivateDecisionKind::Blocked => {
-            state == ContactState::PENDING
-                || state == ContactState::IGNORED
-                || state == ContactState::ACCEPTED
-        }
+        FriendPrivateDecisionKind::Ignored => state == Some(ContactState::PENDING),
+        // Plan slice S40c: anyone may be blocked, a contact or not.
+        FriendPrivateDecisionKind::Blocked => state != Some(ContactState::BLOCKED),
     };
     allowed
         .then_some(())
@@ -580,21 +670,26 @@ fn build_operation(
     created_at_ms: u64,
 ) -> Result<hub_core::governance::SignedOp, FriendPrivateDecisionError> {
     let (policy_kind, body) = match kind {
-        FriendPrivateDecisionKind::Ignored => (
-            PrivateRelationshipPolicyCode::IGNORE,
-            encode_canonical_body(&RequestIgnored {
-                version: WireVersion::new(),
-                request_id: context.request_id,
-                peer_account: context.peer_account,
-                requested_event_id: context.requested_event_id,
-            })?,
-        ),
+        FriendPrivateDecisionKind::Ignored => {
+            let (request_id, requested_event_id) = context
+                .request
+                .ok_or(FriendPrivateDecisionError::RelationshipUnavailable)?;
+            (
+                PrivateRelationshipPolicyCode::IGNORE,
+                encode_canonical_body(&RequestIgnored {
+                    version: WireVersion::new(),
+                    request_id,
+                    peer_account: context.peer_account,
+                    requested_event_id,
+                })?,
+            )
+        }
         FriendPrivateDecisionKind::Blocked => (
             PrivateRelationshipPolicyCode::BLOCK,
             encode_canonical_body(&ContactBlocked {
                 version: WireVersion::new(),
                 peer_account: context.peer_account,
-                request_id: Some(context.request_id),
+                request_id: context.request.map(|(request_id, _)| request_id),
             })?,
         ),
     };
@@ -668,6 +763,14 @@ pub enum FriendPrivateDecisionError {
     /// Plan slice S40b: an unblock of a contact that is not blocked.
     #[error("the contact is not blocked")]
     NotBlocked,
+    /// Plan slice S40c: a block of an account with no contact here, when the
+    /// account view holds as many contacts as it may.
+    #[error("the account holds as many contacts as it may")]
+    ContactCapacity,
+    /// Plan slice S40c: a block that ends a friendship, on a device that has
+    /// no local HubCard for the removal to carry.
+    #[error("local HubCard is unavailable; publish hub-key first")]
+    LocalHubCardUnavailable,
     #[error("existing private relationship policy is unavailable")]
     ExistingPolicyUnavailable,
     #[error("local source sequence is exhausted")]
@@ -694,8 +797,22 @@ pub enum FriendPrivateDecisionError {
     Publication(Box<PublicationError>),
     #[error(transparent)]
     Rebuild(#[from] RebuildAccountViewError),
+    #[error(transparent)]
+    LocalHubCard(#[from] LocalHubCardError),
+    /// Plan slice S40c: the block stands, but a friendship it ends was not
+    /// removed.
+    #[error(transparent)]
+    EndFriendship(Box<AcceptFriendRequestError>),
+}
+
+fn end_friendship_error(error: AcceptFriendRequestError) -> FriendPrivateDecisionError {
+    FriendPrivateDecisionError::EndFriendship(Box::new(error))
 }
 
 #[cfg(test)]
 #[path = "friend_private_decision/lifecycle_tests.rs"]
 pub(crate) mod lifecycle_tests;
+
+#[cfg(test)]
+#[path = "friend_private_decision/block_tests.rs"]
+mod block_tests;

@@ -247,8 +247,9 @@ pub use friend_packet_outbound::{
     retry_friend_deliveries, send_friend_packet,
 };
 pub use friend_private_decision::{
-    FriendPrivateDecisionAuthoring, FriendPrivateDecisionError, FriendPrivateDecisionKind,
-    FriendPrivateDecisionOutcome, FriendPrivateDecisionWrite, FriendUnblockOutcome,
+    FriendBlockOutcome, FriendPrivateDecisionAuthoring, FriendPrivateDecisionError,
+    FriendPrivateDecisionKind, FriendPrivateDecisionOutcome, FriendPrivateDecisionWrite,
+    FriendUnblockOutcome,
 };
 pub use friend_request_outbound::{
     FriendControlDelivery, FriendControlOutboundError, FriendDeliveryPath, send_friend_accept,
@@ -347,7 +348,8 @@ pub use rebuild::{
     rebuild_account_from_store_with_evidence,
 };
 pub use relationship_authoring::{
-    AcceptFriendRequestError, AcceptedFriendRequest, AuthoredFriendRequest, FriendRequestAuthoring,
+    AcceptFriendRequestError, AcceptedFriendRequest, AuthoredFriendRequest, EndedFriendship,
+    FriendRequestAuthoring,
 };
 pub use relationship_delivery::{
     RelationshipAccountCloseIntent, RelationshipCloseIntent, RelationshipDeliveryClosed,

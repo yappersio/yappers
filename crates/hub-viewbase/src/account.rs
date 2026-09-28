@@ -64,6 +64,14 @@ pub struct AccountRelationshipView {
     contact: Option<ContactView>,
 }
 
+impl AccountRelationshipView {
+    /// The pair's contact, `None` when nothing stands between the two.
+    #[must_use]
+    pub fn contact(&self) -> Option<&ContactView> {
+        self.contact.as_ref()
+    }
+}
+
 pub fn project_account_relationship(
     public_pair: &RelationshipPairReduction,
     private_policies: &PrivateRelationshipPolicyReduction,

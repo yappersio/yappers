@@ -1,5 +1,5 @@
 use std::{
-    collections::{BTreeMap, HashSet},
+    collections::{BTreeMap, BTreeSet, HashSet},
     sync::{Arc, PoisonError},
 };
 
@@ -13,6 +13,7 @@ use hub_core::{
     document::RelationshipDocumentIdBody,
     governance::SignedOp,
     ids::{AccountId, PacketId},
+    limits::{ACCOUNT_PEER_GOVERNANCE_FRONTIERS_, RELATIONSHIP_CONTACT_VIEWS},
     peer_governance::{
         PeerGovernanceEvidenceSetHashBody, PeerGovernanceFrontier,
         derive_peer_governance_evidence_set_hash,
@@ -37,7 +38,7 @@ use hub_viewbase::{
     RelationshipDirectionInput, RelationshipDirectionQuarantine, RelationshipDocument,
     RelationshipDocumentError, RelationshipLaneInput, RelationshipLaneQuarantine,
     RelationshipLaneReduction, RelationshipLaneSelector, RelationshipPairInput, SourceReduceError,
-    SourceReduction, ValidatedAccountViewCheckpoint, build_account_view,
+    SourceReduction, ValidatedAccountViewCheckpoint, blocked_policy_peers, build_account_view,
     prepare_account_view_checkpoint, project_account_relationship, reduce_account,
     reduce_private_relationship_policies, reduce_relationship_direction, reduce_relationship_lane,
     reduce_relationship_pair, reduce_source_generation, validate_complete_governance,
@@ -845,6 +846,56 @@ fn reduce_relationships(
             public_pair: &pair,
         })?;
         views.push(project_account_relationship(&pair, &policies)?);
+    }
+    // Plan slice S40c: an account blocked with nothing else between the two
+    // -- no request, so no relationship document reserved -- has its pair
+    // reduced over no public event, so the block shows as a contact and
+    // every surface reading the blocks refuses it. Only a standing block adds
+    // a view, in account order, while the view's bounds leave room.
+    let reserved: BTreeSet<AccountId> = evidence
+        .reservations()
+        .iter()
+        .map(|reservation| reservation.descriptor.peer_account)
+        .collect();
+    let mut contacts = views.iter().filter(|view| view.contact().is_some()).count();
+    for peer_account in blocked_policy_peers(local_account, source_operations) {
+        if reserved.contains(&peer_account) {
+            continue;
+        }
+        if views.len() >= ACCOUNT_PEER_GOVERNANCE_FRONTIERS_
+            || contacts >= RELATIONSHIP_CONTACT_VIEWS
+        {
+            break;
+        }
+        let local_direction = reduce_relationship_direction(RelationshipDirectionInput {
+            event_account: local_account,
+            peer_account,
+            lanes: &[],
+            quarantine: direction_quarantine(evidence, local_account, peer_account)?,
+        })?;
+        let peer_direction = reduce_relationship_direction(RelationshipDirectionInput {
+            event_account: peer_account,
+            peer_account: local_account,
+            lanes: &[],
+            quarantine: direction_quarantine(evidence, peer_account, local_account)?,
+        })?;
+        let pair = reduce_relationship_pair(RelationshipPairInput {
+            local_account,
+            peer_account,
+            local_direction: &local_direction,
+            peer_direction: &peer_direction,
+        })?;
+        let policies = reduce_private_relationship_policies(PrivateRelationshipPolicyInput {
+            local_account,
+            peer_account,
+            source_operations,
+            public_pair: &pair,
+        })?;
+        let view = project_account_relationship(&pair, &policies)?;
+        if view.contact().is_some() {
+            contacts += 1;
+            views.push(view);
+        }
     }
     Ok(views)
 }

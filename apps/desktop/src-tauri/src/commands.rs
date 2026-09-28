@@ -109,6 +109,7 @@ impl From<DesktopStateError> for CommandError {
             DesktopStateError::DeviceUnlock => "device_unlock_failed",
             DesktopStateError::FriendDecision => "friend_decision_failed",
             DesktopStateError::ContactNotBlocked => "contact_not_blocked",
+            DesktopStateError::ContactCapacity => "contact_capacity",
             DesktopStateError::ProfileTextTooLong => "profile_text_too_long",
             DesktopStateError::ProfileUpdate => "profile_update_failed",
             DesktopStateError::ProfileRefreshPending => "profile_refresh_pending",
