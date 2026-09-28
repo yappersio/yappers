@@ -1563,7 +1563,7 @@ async fn congested_peer_hears_announcements_until_its_pushes_drain() {
 async fn a_leaf_grafts_every_announcer_under_an_admission_backlog() {
     const BURST: u64 = 40;
     // The second announcer's graft: the core's graft timeout and retry, the
-    // leaf's delay (750 ms in all), and room for the steps between.
+    // leaf's delay (530 ms in all), and room for the steps between.
     const WITHIN: Duration = Duration::from_millis(1_200);
     let owner = TestAccount::create("sr-a2-leaf-owner").await;
     let member = TestAccount::create("sr-a2-leaf-member").await;
