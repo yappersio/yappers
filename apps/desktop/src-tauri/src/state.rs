@@ -560,6 +560,9 @@ pub enum DesktopStateError {
     FriendDecision,
     /// Plan slice S40b: an unblock of a contact that is not blocked.
     ContactNotBlocked,
+    /// Plan slice S40c: a block of a non-contact when the account holds as
+    /// many contacts as it may.
+    ContactCapacity,
     ProfileTextTooLong,
     ProfileUpdate,
     ProfileRefreshPending,
@@ -2003,6 +2006,11 @@ impl DesktopState {
             .await
     }
 
+    /// Plan slice S40c: blocks `peer_account_id`, friend or not -- a Space
+    /// member from the member list included -- and ends any friendship with
+    /// them for both sides without telling them of the block
+    /// (`FriendPrivateDecisionAuthoring::block_ending_friendship`). Refused
+    /// `contact_capacity` when the account holds as many contacts as it may.
     pub async fn block_contact(
         &self,
         peer_account_id: String,
@@ -2028,7 +2036,7 @@ impl DesktopState {
             let result = self
                 .app
                 .friend_private_decisions()
-                .block(device.signing_device(), peer_account, now_ms()?)
+                .block_ending_friendship(device.signing_device(), peer_account, now_ms()?)
                 .map(|_| ());
             device.lock();
             let mutation_revision = self.revision.fetch_add(1, Ordering::AcqRel) + 1;
@@ -2951,6 +2959,7 @@ pub(super) fn map_device_unlock_error(error: LocalDeviceUnlockError) -> DesktopS
 fn map_friend_decision_error(error: FriendPrivateDecisionError) -> DesktopStateError {
     match error {
         FriendPrivateDecisionError::NotBlocked => DesktopStateError::ContactNotBlocked,
+        FriendPrivateDecisionError::ContactCapacity => DesktopStateError::ContactCapacity,
         _ => DesktopStateError::FriendDecision,
     }
 }

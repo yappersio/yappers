@@ -1,4 +1,7 @@
-use std::borrow::Borrow;
+use std::{
+    borrow::Borrow,
+    collections::{BTreeMap, BTreeSet},
+};
 
 use hub_core::{
     bounded::BoundedBytes,
@@ -10,11 +13,13 @@ use hub_core::{
         FriendSmallAvatar,
     },
     hub_card::HubCard,
-    ids::{AccountId, FriendRequestId},
+    ids::{AccountId, FriendRequestId, RelationshipEventId},
+    manifest::DeviceManifest,
     relationship::{
-        RelationshipCausalParents, RelationshipContactAccepted, RelationshipContactRequested,
-        RelationshipEventIdBody, RelationshipEventUnsigned, RelationshipLaneEvents,
-        RelationshipLaneProof, SignedRelationshipEvent, derive_relationship_event_id,
+        RelationshipCausalParents, RelationshipContactAccepted, RelationshipContactRemoved,
+        RelationshipContactRequested, RelationshipEventIdBody, RelationshipEventUnsigned,
+        RelationshipLaneEvents, RelationshipLaneProof, SignedRelationshipEvent,
+        derive_relationship_event_id,
     },
     relationship_proof::RelationshipLaneProofCarrier,
     relationship_publication::RelationshipDocumentRecord,
@@ -230,6 +235,155 @@ impl<'app> FriendRequestAuthoring<'app> {
             return Err(AcceptFriendRequestError::LocalHubCardMismatch);
         }
         let requested_event = self.pending_request(local_account, peer_account, request_id)?;
+        let peer_route = self
+            .app
+            .store()
+            .hub_cards()
+            .current(peer_account)?
+            .ok_or(AcceptFriendRequestError::PeerRouteUnavailable)?;
+        let requested_event_id = requested_event.unsigned.event_id;
+        let (event, delivery) = self.enqueue_decision(
+            device,
+            &local,
+            local_hub_card,
+            peer_route.manifest(),
+            DecisionDraft {
+                peer_account,
+                request_id,
+                decision_kind: FriendDecisionKind::ACCEPTED,
+                event_kind: RelationshipEventKind::CONTACT_ACCEPTED,
+                event_body: encode_canonical_body(&RelationshipContactAccepted {
+                    version: WireVersion::new(),
+                    request_id,
+                    peer_account,
+                    requested_event_id,
+                })?,
+                causal_parent: requested_event_id,
+            },
+            created_at_ms,
+            entropy,
+        )?;
+        let checkpoint = self.app.rebuild_account_view(local_account)?;
+        require_contact_state(
+            &checkpoint,
+            peer_account,
+            request_id,
+            ContactState::ACCEPTED,
+            delivery.envelope.delivery_id,
+        )?;
+        self.app.notify_account_state_changed(local_account);
+        let authority = self
+            .app
+            .prepare_packet_authority(&delivery.envelope, device)?;
+        Ok(AcceptedFriendRequest {
+            decision: FriendDecisionBody {
+                version: WireVersion::new(),
+                authority: authority.carrier,
+                packet: delivery.envelope.clone(),
+            },
+            authority_plan: authority.page_plan,
+            event,
+            delivery,
+            checkpoint,
+        })
+    }
+
+    /// Plan slice S40c: ends every friendship the local account still holds
+    /// with `peer_account` in public ([`standing_friendships`]), each with an
+    /// ordinary removal -- a `CONTACT_REMOVED` event on the local lane, queued
+    /// for the peer as a `REMOVED` friend decision -- which the peer's device
+    /// already understands: its contact closes, so neither side shows the
+    /// other as a friend, and nothing in it says why. Blocking a friend sends
+    /// it ([`crate::FriendPrivateDecisionAuthoring::block_ending_friendship`]),
+    /// so the peer learns of no block. Returns nothing when no friendship
+    /// stands.
+    #[allow(clippy::too_many_arguments)]
+    pub fn end_friendship<E: EntropySource, D: Borrow<DeviceKeyBundle>>(
+        &self,
+        device: D,
+        local_manifest_authority: impl Into<LocalManifestAuthority>,
+        local_hub_card: &HubCard,
+        peer_account: AccountId,
+        created_at_ms: u64,
+        entropy: &mut E,
+    ) -> Result<Vec<EndedFriendship>, AcceptFriendRequestError> {
+        let device = device.borrow();
+        let local = validate_local_manifest_authority(local_manifest_authority.into())?;
+        validate_local_device(&local, device)?;
+        let local_account = local.manifest.id_body.account_id;
+        let verified_card = verify_hub_card(local_hub_card, &local.manifest)?;
+        if verified_card.card().unsigned.account_id != local_account {
+            return Err(AcceptFriendRequestError::LocalHubCardMismatch);
+        }
+        let standing = standing_friendships(self.app, local_account, peer_account)?;
+        if standing.is_empty() {
+            return Ok(Vec::new());
+        }
+        let peer_route = self
+            .app
+            .store()
+            .hub_cards()
+            .current(peer_account)?
+            .ok_or(AcceptFriendRequestError::PeerRouteUnavailable)?;
+        let mut ended = Vec::with_capacity(standing.len());
+        for (accepted_event_id, request_id) in standing {
+            let (event, delivery) = self.enqueue_decision(
+                device,
+                &local,
+                local_hub_card,
+                peer_route.manifest(),
+                DecisionDraft {
+                    peer_account,
+                    request_id,
+                    decision_kind: FriendDecisionKind::REMOVED,
+                    event_kind: RelationshipEventKind::CONTACT_REMOVED,
+                    event_body: encode_canonical_body(&RelationshipContactRemoved {
+                        version: WireVersion::new(),
+                        request_id,
+                        peer_account,
+                        accepted_event_id,
+                    })?,
+                    causal_parent: accepted_event_id,
+                },
+                created_at_ms,
+                entropy,
+            )?;
+            let authority = self
+                .app
+                .prepare_packet_authority(&delivery.envelope, device)?;
+            ended.push(EndedFriendship {
+                decision: FriendDecisionBody {
+                    version: WireVersion::new(),
+                    authority: authority.carrier,
+                    packet: delivery.envelope.clone(),
+                },
+                authority_plan: authority.page_plan,
+                event,
+                delivery,
+            });
+        }
+        self.app.rebuild_account_view(local_account)?;
+        self.app.notify_account_state_changed(local_account);
+        Ok(ended)
+    }
+
+    /// Authors `draft` as the next event of `device`'s lane toward the peer,
+    /// naming `draft.causal_parent`, and queues it for the peer, whose current
+    /// manifest is `peer_manifest`, as a friend decision carrying the lane's
+    /// active proof and `local_hub_card`; returns the event and its delivery.
+    #[allow(clippy::too_many_arguments)]
+    fn enqueue_decision<E: EntropySource>(
+        &self,
+        device: &DeviceKeyBundle,
+        local: &ValidatedManifestAuthority,
+        local_hub_card: &HubCard,
+        peer_manifest: &DeviceManifest,
+        draft: DecisionDraft,
+        created_at_ms: u64,
+        entropy: &mut E,
+    ) -> Result<(SignedRelationshipEvent, OutboxDelivery), AcceptFriendRequestError> {
+        let local_account = local.manifest.id_body.account_id;
+        let peer_account = draft.peer_account;
         let selector = RelationshipLaneSelector {
             event_account: local_account,
             peer_account,
@@ -246,12 +400,6 @@ impl<'app> FriendRequestAuthoring<'app> {
             .iter()
             .max_by_key(|event| event.unsigned.id_body.lane_seq);
         let lane_seq = next_lane_seq(previous)?;
-        let selected = RelationshipContactAccepted {
-            version: WireVersion::new(),
-            request_id,
-            peer_account,
-            requested_event_id: requested_event.unsigned.event_id,
-        };
         let id_body = RelationshipEventIdBody {
             version: WireVersion::new(),
             account_id: local_account,
@@ -261,12 +409,10 @@ impl<'app> FriendRequestAuthoring<'app> {
             author_manifest_id: local.manifest.manifest_id,
             lane_seq,
             previous_event_id: previous.map(|event| event.unsigned.event_id),
-            causal_parents: RelationshipCausalParents::new(vec![
-                requested_event.unsigned.event_id,
-            ])?,
+            causal_parents: RelationshipCausalParents::new(vec![draft.causal_parent])?,
             created_at_ms,
-            event_kind: RelationshipEventKind::CONTACT_ACCEPTED,
-            event_body: BoundedBytes::new(encode_canonical_body(&selected)?)?,
+            event_kind: draft.event_kind,
+            event_body: BoundedBytes::new(draft.event_body)?,
         };
         let event = device.sign_relationship_event(RelationshipEventUnsigned {
             version: WireVersion::new(),
@@ -286,18 +432,12 @@ impl<'app> FriendRequestAuthoring<'app> {
         let proof = active_lane_proof(&reduction, &event)?;
         let payload = FriendDecisionPayload {
             version: WireVersion::new(),
-            request_id,
-            decision_kind: FriendDecisionKind::ACCEPTED,
+            request_id: draft.request_id,
+            decision_kind: draft.decision_kind,
             proof,
             return_hub_card: local_hub_card.clone(),
         };
         let plaintext = encode_canonical_body(&payload)?;
-        let peer_route = self
-            .app
-            .store()
-            .hub_cards()
-            .current(peer_account)?
-            .ok_or(AcceptFriendRequestError::PeerRouteUnavailable)?;
         let record = RelationshipDocumentRecord::relationship_event(&event)?;
         let records = [record];
         let sender = SenderSelector {
@@ -317,7 +457,7 @@ impl<'app> FriendRequestAuthoring<'app> {
                     encrypt_packet_with_nonce(
                         device,
                         &local.manifest,
-                        peer_route.manifest(),
+                        peer_manifest,
                         PacketMetadata {
                             delivery_id: allocation.delivery_id,
                             delivery_revision: allocation.delivery_revision,
@@ -344,29 +484,7 @@ impl<'app> FriendRequestAuthoring<'app> {
             .app
             .activity()
             .publish_sent(device, &local.manifest, &delivery.envelope);
-        let checkpoint = self.app.rebuild_account_view(local_account)?;
-        require_contact_state(
-            &checkpoint,
-            peer_account,
-            request_id,
-            ContactState::ACCEPTED,
-            delivery.envelope.delivery_id,
-        )?;
-        self.app.notify_account_state_changed(local_account);
-        let authority = self
-            .app
-            .prepare_packet_authority(&delivery.envelope, device)?;
-        Ok(AcceptedFriendRequest {
-            decision: FriendDecisionBody {
-                version: WireVersion::new(),
-                authority: authority.carrier,
-                packet: delivery.envelope.clone(),
-            },
-            authority_plan: authority.page_plan,
-            event,
-            delivery,
-            checkpoint,
-        })
+        Ok((event, delivery))
     }
 
     fn pending_request(
@@ -432,6 +550,73 @@ impl<'app> FriendRequestAuthoring<'app> {
         }
         Err(AcceptFriendRequestError::PendingRequestUnavailable)
     }
+}
+
+/// One friend decision [`FriendRequestAuthoring::enqueue_decision`] authors:
+/// its event's kind and canonical body, the one event it names, and the
+/// decision packet's request and kind.
+struct DecisionDraft {
+    peer_account: AccountId,
+    request_id: FriendRequestId,
+    decision_kind: FriendDecisionKind,
+    event_kind: RelationshipEventKind,
+    event_body: Vec<u8>,
+    causal_parent: RelationshipEventId,
+}
+
+/// Plan slice S40c: every friendship `local_account` and `peer_account` still
+/// hold in public, as (its acceptance, its request): an acceptance on a lane
+/// of the pair, in either direction, that no removal on any lane of the pair
+/// names -- read from every lane this device holds that the account view
+/// trusts. A block hides the contact from the local account alone; each of
+/// these the peer still shows as a friendship until a removal ends it.
+pub(crate) fn standing_friendships(
+    app: &HubApp,
+    local_account: AccountId,
+    peer_account: AccountId,
+) -> Result<Vec<(RelationshipEventId, FriendRequestId)>, AcceptFriendRequestError> {
+    let checkpoint = app
+        .store()
+        .account_views()
+        .load_current_checkpoint(local_account)?
+        .ok_or(AcceptFriendRequestError::AccountViewUnavailable)?;
+    let mut accepted = BTreeMap::new();
+    let mut removed = BTreeSet::new();
+    for head in checkpoint.snapshot.id_body.relationship_heads.as_slice() {
+        let direction = (head.event_account, head.peer_account);
+        if direction != (local_account, peer_account) && direction != (peer_account, local_account)
+        {
+            continue;
+        }
+        let selector = RelationshipLaneSelector {
+            event_account: head.event_account,
+            peer_account: head.peer_account,
+            device_id: head.device_id,
+            device_generation: head.device_generation,
+        };
+        let Some(lane) = app
+            .store()
+            .relationships()
+            .load_lane(local_account, selector)?
+        else {
+            continue;
+        };
+        for event in &lane.events {
+            let body = &event.unsigned.id_body;
+            let bytes = body.event_body.as_slice();
+            if body.event_kind == RelationshipEventKind::CONTACT_ACCEPTED {
+                let selected = decode_canonical_body::<RelationshipContactAccepted>(bytes)?;
+                accepted.insert(event.unsigned.event_id, selected.request_id);
+            } else if body.event_kind == RelationshipEventKind::CONTACT_REMOVED {
+                let selected = decode_canonical_body::<RelationshipContactRemoved>(bytes)?;
+                removed.insert(selected.accepted_event_id);
+            }
+        }
+    }
+    Ok(accepted
+        .into_iter()
+        .filter(|(event_id, _)| !removed.contains(event_id))
+        .collect())
 }
 
 fn next_lane_seq(
@@ -535,6 +720,16 @@ pub struct AcceptedFriendRequest {
     pub event: SignedRelationshipEvent,
     pub delivery: OutboxDelivery,
     pub checkpoint: hub_core::account_view::AccountViewCheckpoint,
+}
+
+/// One friendship [`FriendRequestAuthoring::end_friendship`] ended: the
+/// removal, and the decision that carries it to the peer.
+#[derive(Debug)]
+pub struct EndedFriendship {
+    pub decision: FriendDecisionBody,
+    pub authority_plan: hub_core::sender_authority::ArtifactAuthorityPagePlan,
+    pub event: SignedRelationshipEvent,
+    pub delivery: OutboxDelivery,
 }
 
 #[derive(Debug)]

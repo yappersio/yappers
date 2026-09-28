@@ -277,6 +277,30 @@ enum Status {
     Rejected(PrivateRelationshipPolicyRejectionReason),
 }
 
+/// Plan slice S40c: every account `local_account`'s accepted source
+/// operations name in a block policy, whatever else stands between the two.
+/// An account blocked with no request between them has no relationship
+/// document to reduce, so the account view reduces these pairs too, and the
+/// block shows as a contact however it came about.
+#[must_use]
+pub fn blocked_policy_peers(
+    local_account: AccountId,
+    source_operations: &[&AcceptedSourceOperation],
+) -> BTreeSet<AccountId> {
+    source_operations
+        .iter()
+        .filter_map(
+            |accepted| match decode_candidate(local_account, accepted.operation()) {
+                Some(Ok(Candidate {
+                    body: PolicyBody::Block(body),
+                    ..
+                })) if body.peer_account != local_account => Some(body.peer_account),
+                _ => None,
+            },
+        )
+        .collect()
+}
+
 pub fn reduce_private_relationship_policies(
     input: PrivateRelationshipPolicyInput<'_>,
 ) -> Result<PrivateRelationshipPolicyReduction, PrivateRelationshipPolicyReduceError> {

@@ -825,7 +825,7 @@ async fn a_block_names_every_request_of_the_pair() {
         .event_id;
 
     let checkpoint = app.rebuild_account_view(local).unwrap();
-    let named = super::pair_request_events(app, local, peer, &checkpoint, renewed).unwrap();
+    let named = super::pair_request_events(app, local, peer, &checkpoint, Some(renewed)).unwrap();
     assert!(named.contains(&original), "the peer's request is not named");
     assert!(
         named.contains(&renewed),
@@ -848,7 +848,7 @@ fn a_crowded_lane_leaves_the_crossing_request_named() {
     let crossing = vec![id(200)];
     let winner = id(100);
 
-    let named = super::block_request_parents(winner, &[crowded.clone(), crossing]);
+    let named = super::block_request_parents(Some(winner), &[crowded.clone(), crossing]);
     assert_eq!(named.len(), hub_core::limits::RELATIONSHIP_CAUSAL_PARENTS);
     assert!(
         named.contains(&id(200)),
@@ -862,7 +862,7 @@ fn a_crowded_lane_leaves_the_crossing_request_named() {
     assert!(named.is_sorted(), "a policy's parents are sorted");
     assert_eq!(
         named,
-        super::block_request_parents(winner, &[crowded, vec![id(200)]]),
+        super::block_request_parents(Some(winner), &[crowded, vec![id(200)]]),
         "the choice is deterministic"
     );
 }
