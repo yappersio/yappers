@@ -945,10 +945,10 @@ fn mark_channel_read_stores_reads_back_and_never_regresses() {
     );
 }
 
-/// ADR 0055 plan slice S18: `mark_channel_read` publishes the same scope
-/// set legacy's own `rooms::read_state::mark_channel_read` publishes for
-/// the same action (`SpaceList`, `Space`, `SpaceChannel`), and only when
-/// the call actually advances the marker -- mirroring
+/// ADR 0055 plan slice S18, MC3 F1-c: `mark_channel_read` publishes
+/// `SpaceList` alone -- the caller that marked the channel updates its own
+/// unread count, and nothing the channel or Space scopes stand for moved --
+/// and only when the call actually advances the marker -- mirroring
 /// `mark_channel_read_stores_reads_back_and_never_regresses`'s own
 /// advance/regress/idempotent sequence, with an invalidation subscription
 /// added to check each step's publish (or deliberate non-publish).
@@ -981,14 +981,7 @@ fn mark_channel_read_publishes_invalidation_only_when_marker_advances() {
     assert_eq!(advance_invalidation.account_id, owner_account);
     assert_eq!(
         advance_invalidation.scopes.as_ref(),
-        &[
-            StateInvalidationScope::SpaceList,
-            StateInvalidationScope::Space { room_id },
-            StateInvalidationScope::SpaceChannel {
-                room_id,
-                channel_id,
-            },
-        ]
+        &[StateInvalidationScope::SpaceList]
     );
     assert!(matches!(invalidations.try_recv(), Err(TryRecvError::Empty)));
 

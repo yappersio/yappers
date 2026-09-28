@@ -1943,8 +1943,18 @@ impl ScopedRoomUseCases {
             let immediate = arrivals
                 .iter()
                 .any(|arrival| matches!(arrival, ScopedArrival::JoinAcceptance { .. }));
+            let committing = crate::latency_trace::enabled().then(std::time::Instant::now);
             let committed =
                 self.commit_admitted(room_id, immediate, verified, objects_to_commit, index_rows)?;
+            tracing::info!(
+                target: "hub_latency",
+                room = %crate::latency_trace::Short(room_id.as_bytes()),
+                ops = newly_admitted.len(),
+                op = %crate::latency_trace::first_operation(&newly_admitted),
+                immediate,
+                commit_us = crate::latency_trace::micros_since(committing),
+                "admit.committed"
+            );
             // PB-A: when each operation was delivered here, for the tests'
             // harness.
             #[cfg(test)]
@@ -2438,8 +2448,13 @@ impl ScopedRoomUseCases {
     ///
     /// Every operation in one call shares a single `room_id` (step 1 above
     /// rejects anything naming another one), so `Space { room_id }` is
-    /// included once, unconditionally. Each operation additionally names a
-    /// channel through its own `scope.channel_id` exactly when it was
+    /// included at most once -- and only when an operation outside a writer
+    /// lane landed (MC3 F1-d): a Space or channel record may change the
+    /// members, roles, moderation or channels the Space scope stands for,
+    /// while a writer lane's content (messages, their edits and tombstones,
+    /// reactions, key seals) changes only what its channel shows, so a batch
+    /// of content names its channels alone. Each operation additionally
+    /// names a channel through its own `scope.channel_id` exactly when it was
     /// written into a `CHANNEL_AUTHORITY` or `WRITER_LANE` scope
     /// (`authoring::channel_scope`/`writer_scope` both set it;
     /// `authoring::space_scope` never does), so reading it straight off the
@@ -2479,7 +2494,7 @@ impl ScopedRoomUseCases {
     /// hundred messages into one busy channel still names that channel
     /// once, then the deduplicated set is chunked to
     /// `MAX_STATE_INVALIDATION_SCOPES - 1` entries per publish (the one
-    /// remaining slot in every chunk is the room-wide scope above). A batch
+    /// remaining slot in every chunk is for the room-wide scope above). A batch
     /// that legitimately touches more channels than one event can hold
     /// therefore still publishes only a handful of events -- never the
     /// one-event-per-operation a naive per-operation publish would
@@ -2508,15 +2523,20 @@ impl ScopedRoomUseCases {
         let mut local_membership_founded = false;
         let mut roles_changed = false;
         let mut space_summary_changed = false;
+        // MC3 F1-d: whether anything outside a writer lane landed.
+        let mut space_changed = false;
         for operation in newly_admitted {
-            if let Some(channel_id) = operation.unsigned.id_body.scope.channel_id {
+            let scope = &operation.unsigned.id_body.scope;
+            if let Some(channel_id) = scope.channel_id {
                 channel_ids.insert(channel_id);
+                space_changed |= scope.kind != RoomScopeKind::WRITER_LANE;
                 // ADR 0055 plan slice S41c: the Space list counts the
                 // channels that exist, are not deleted and the local account
                 // reads.
                 space_summary_changed |= changes_space_summary(operation, local_account_id);
                 continue;
             }
+            space_changed = true;
             match decode_room_scoped_control_action(operation) {
                 Ok(DecodedRoomScopedControlAction::Denial(action)) => {
                     every_channel = true;
@@ -2587,7 +2607,10 @@ impl ScopedRoomUseCases {
         const CHANNELS_PER_EVENT: usize = MAX_STATE_INVALIDATION_SCOPES - 1;
         let channel_ids: Vec<RoomChannelId> = channel_ids.into_iter().collect();
         for chunk in channel_ids.chunks(CHANNELS_PER_EVENT) {
-            let mut scopes = vec![StateInvalidationScope::Space { room_id }];
+            let mut scopes = Vec::with_capacity(chunk.len() + 1);
+            if space_changed {
+                scopes.push(StateInvalidationScope::Space { room_id });
+            }
             scopes.extend(chunk.iter().copied().map(|channel_id| {
                 StateInvalidationScope::SpaceChannel {
                     room_id,

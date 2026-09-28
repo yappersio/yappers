@@ -46,6 +46,7 @@ mod friend_request_outbound;
 mod friends;
 mod hub_card_bootstrap_import;
 mod inbox_processing_runtime;
+mod latency_trace;
 mod local_device;
 mod local_hub_card;
 mod mailbox_inbox;

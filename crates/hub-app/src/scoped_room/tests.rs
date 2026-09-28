@@ -686,17 +686,15 @@ fn space_channel_and_message_authoring_publish_chosen_scopes_only() {
         .scoped_rooms()
         .send_text(owner.device(), room_id, channel_id, "hello space", 1_030)
         .unwrap();
+    // MC3 F1-d: a message names its channel alone, never the Space.
     let sent = invalidations.try_recv().expect("send_text invalidation");
     assert_eq!(sent.account_id, owner_account);
     assert_eq!(
         sent.scopes.as_ref(),
-        &[
-            StateInvalidationScope::Space { room_id },
-            StateInvalidationScope::SpaceChannel {
-                room_id,
-                channel_id,
-            },
-        ]
+        &[StateInvalidationScope::SpaceChannel {
+            room_id,
+            channel_id,
+        }]
     );
 
     assert!(matches!(invalidations.try_recv(), Err(TryRecvError::Empty)));
@@ -2436,6 +2434,159 @@ fn admission_that_admits_nothing_publishes_no_invalidation() {
     assert!(matches!(invalidations.try_recv(), Err(TryRecvError::Empty)));
 }
 
+/// MC3 F1-d: admitting a peer's writer-lane content -- its lane's opening,
+/// its key seals and a message -- names the channel alone, never the Space:
+/// nothing the Space scope stands for (members, roles, moderation, the
+/// channels themselves) changed. The Space and channel records are admitted
+/// first, before the subscription, so the one event checked is the
+/// content's.
+#[test]
+fn message_admission_publishes_its_channel_scope_only() {
+    let owner = TestAccount::create("mc3-owner-1");
+    let importer = TestAccount::create("mc3-importer-1");
+
+    let space = owner
+        .app
+        .scoped_rooms()
+        .create_space(owner.device(), "Space", 1_000)
+        .unwrap();
+    let room_id = space.room_id;
+    let channel_id = owner
+        .app
+        .scoped_rooms()
+        .create_channel(owner.device(), room_id, "general", 1_010)
+        .unwrap();
+    owner
+        .app
+        .scoped_rooms()
+        .ensure_writer_lane(owner.device(), room_id, channel_id, 1_020)
+        .unwrap();
+    owner
+        .app
+        .scoped_rooms()
+        .send_text(owner.device(), room_id, channel_id, "hello", 1_030)
+        .unwrap();
+
+    importer.app.scoped_rooms().register_account_authority(
+        owner
+            .app
+            .scoped_rooms()
+            .local_account_authority(room_id)
+            .unwrap(),
+    );
+    let mut structure = space_ops(&owner.app, room_id);
+    structure.extend(channel_ops(&owner.app, room_id, channel_id));
+    let founded = importer
+        .app
+        .scoped_rooms()
+        .admit_batch(room_id, structure, Vec::new())
+        .unwrap();
+    assert!(founded.rejected.is_empty(), "{founded:?}");
+    assert!(founded.pending.is_empty(), "{founded:?}");
+
+    let lane = channel_lane(&owner.app, room_id, channel_id, owner.account_id());
+    let writer = authoring::writer_scope(room_id, channel_id, owner.account_id(), lane);
+    let content = authoring::fetch_scope_operations(owner.app.store(), writer)
+        .expect("read the owner's writer lane operations");
+    assert!(!content.is_empty());
+
+    let mut invalidations = importer.app.subscribe_state_invalidations();
+    let admitted = importer
+        .app
+        .scoped_rooms()
+        .admit_batch(room_id, content, Vec::new())
+        .unwrap();
+    assert!(admitted.rejected.is_empty(), "{admitted:?}");
+    assert!(admitted.pending.is_empty(), "{admitted:?}");
+
+    let invalidation = invalidations.try_recv().expect("admission invalidation");
+    assert_eq!(invalidation.account_id, importer.account_id());
+    assert_eq!(
+        invalidation.scopes.as_ref(),
+        &[StateInvalidationScope::SpaceChannel {
+            room_id,
+            channel_id,
+        }]
+    );
+    assert!(matches!(invalidations.try_recv(), Err(TryRecvError::Empty)));
+}
+
+/// MC3 F1-d: a channel record -- here a rename, in the channel's own scope
+/// -- still names the Space beside its channel, since the channels are part
+/// of what the Space scope stands for.
+#[test]
+fn channel_record_admission_still_names_the_space() {
+    let owner = TestAccount::create("mc3-owner-2");
+    let importer = TestAccount::create("mc3-importer-2");
+
+    let space = owner
+        .app
+        .scoped_rooms()
+        .create_space(owner.device(), "Space", 1_000)
+        .unwrap();
+    let room_id = space.room_id;
+    let channel_id = owner
+        .app
+        .scoped_rooms()
+        .create_channel(owner.device(), room_id, "general", 1_010)
+        .unwrap();
+
+    importer.app.scoped_rooms().register_account_authority(
+        owner
+            .app
+            .scoped_rooms()
+            .local_account_authority(room_id)
+            .unwrap(),
+    );
+    let mut structure = space_ops(&owner.app, room_id);
+    structure.extend(channel_ops(&owner.app, room_id, channel_id));
+    let founded = importer
+        .app
+        .scoped_rooms()
+        .admit_batch(room_id, structure, Vec::new())
+        .unwrap();
+    assert!(founded.rejected.is_empty(), "{founded:?}");
+    assert!(founded.pending.is_empty(), "{founded:?}");
+
+    owner
+        .app
+        .scoped_rooms()
+        .update_channel(
+            owner.device(),
+            room_id,
+            channel_id,
+            Some("renamed"),
+            None,
+            1_020,
+        )
+        .unwrap();
+    let renamed_ops = channel_ops(&owner.app, room_id, channel_id);
+    let mut invalidations = importer.app.subscribe_state_invalidations();
+    let renamed = importer
+        .app
+        .scoped_rooms()
+        .admit_batch(room_id, renamed_ops, Vec::new())
+        .unwrap();
+    assert!(renamed.rejected.is_empty(), "{renamed:?}");
+    assert!(renamed.pending.is_empty(), "{renamed:?}");
+
+    let mut named = Vec::new();
+    while let Ok(invalidation) = invalidations.try_recv() {
+        named.extend(invalidation.scopes.as_ref().iter().copied());
+    }
+    assert!(
+        named.contains(&StateInvalidationScope::Space { room_id }),
+        "{named:?}"
+    );
+    assert!(
+        named.contains(&StateInvalidationScope::SpaceChannel {
+            room_id,
+            channel_id,
+        }),
+        "{named:?}"
+    );
+}
+
 /// ADR 0055 plan slices S27b2 and S46a: a sealed epoch key never travels as
 /// a detached carrier a store can simply decline to keep for an epoch it
 /// has not admitted yet -- it is an ordinary writer-lane `KEYS_SEALED`, so
@@ -3877,13 +4028,13 @@ fn move_channel_rejects_neighbors_that_are_no_longer_ordered() {
 }
 
 /// ADR 0055 plan slice S21/S18: `edit_text` and `delete_message` each
-/// publish exactly `[Space, SpaceChannel]` -- the same two scopes
-/// `send_text` already publishes for the identical reason (an edit or a
-/// delete changes this channel's own message list, and this Space's own
-/// "last activity"). Each subscription starts right before the one action
-/// under test, matching `cancel_invite_publishes_expected_scope`'s own
-/// convention, so the plumbing around it cannot leave a leftover event for
-/// the assertion below to accidentally pick up.
+/// publish exactly `[SpaceChannel]` -- the one scope `send_text` publishes
+/// for the identical reason (an edit or a delete changes this channel's own
+/// message list, and nothing the Space scope stands for, MC3 F1-d). Each
+/// subscription starts right before the one action under test, matching
+/// `cancel_invite_publishes_expected_scope`'s own convention, so the
+/// plumbing around it cannot leave a leftover event for the assertion below
+/// to accidentally pick up.
 #[test]
 fn edit_and_delete_publish_expected_scopes() {
     let owner = TestAccount::create("s21-owner-7");
@@ -3928,13 +4079,10 @@ fn edit_and_delete_publish_expected_scopes() {
     assert_eq!(edited.account_id, owner_account);
     assert_eq!(
         edited.scopes.as_ref(),
-        &[
-            StateInvalidationScope::Space { room_id },
-            StateInvalidationScope::SpaceChannel {
-                room_id,
-                channel_id,
-            },
-        ]
+        &[StateInvalidationScope::SpaceChannel {
+            room_id,
+            channel_id,
+        }]
     );
     assert!(matches!(invalidations.try_recv(), Err(TryRecvError::Empty)));
 
@@ -3956,13 +4104,10 @@ fn edit_and_delete_publish_expected_scopes() {
     assert_eq!(deleted.account_id, owner_account);
     assert_eq!(
         deleted.scopes.as_ref(),
-        &[
-            StateInvalidationScope::Space { room_id },
-            StateInvalidationScope::SpaceChannel {
-                room_id,
-                channel_id,
-            },
-        ]
+        &[StateInvalidationScope::SpaceChannel {
+            room_id,
+            channel_id,
+        }]
     );
     assert!(matches!(invalidations.try_recv(), Err(TryRecvError::Empty)));
 }

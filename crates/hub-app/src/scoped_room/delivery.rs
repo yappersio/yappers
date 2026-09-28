@@ -380,6 +380,13 @@ impl SessionDelivery {
                 channel_id,
             })
             .collect();
+        tracing::info!(
+            target: "hub_latency",
+            room = %crate::latency_trace::Short(self.room_id.as_bytes()),
+            chains = rose.len(),
+            channels = scopes.len(),
+            "delivery.raise"
+        );
         // Best-effort, like every other invalidation publish: the raise has
         // landed, and a reader not woken sees it on its next read.
         for chunk in scopes.chunks(MAX_STATE_INVALIDATION_SCOPES) {

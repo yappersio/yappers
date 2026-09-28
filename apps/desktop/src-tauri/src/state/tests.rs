@@ -1652,6 +1652,39 @@ async fn event_binding_covers_pre_account_session_and_recovering_identity() {
     );
 }
 
+/// MC3 F1-b: a batch of Space scopes goes out while `operations` is held;
+/// one the frontend answers with a snapshot still waits for it, and one of
+/// another account goes nowhere.
+#[tokio::test]
+async fn scoped_invalidation_is_emitted_without_waiting_for_operations() {
+    let directory = tempfile::tempdir().unwrap();
+    let state = DesktopState::open(Some(directory.path())).unwrap();
+    state.create_account().await.unwrap();
+    let account_id = state.event_account_id().unwrap();
+
+    let operation = state.operations.lock().await;
+    let before = state.revision();
+    let scoped = tokio::time::timeout(
+        std::time::Duration::from_secs(5),
+        state.apply_state_invalidation(account_id, false),
+    )
+    .await
+    .expect("a scoped batch must not wait for operations");
+    assert_eq!(scoped, Some(before + 1));
+
+    let serialized = state.apply_state_invalidation(account_id, true);
+    tokio::pin!(serialized);
+    tokio::select! {
+        result = &mut serialized => panic!("an account batch went out: {result:?}"),
+        () = tokio::task::yield_now() => {}
+    }
+    drop(operation);
+    assert_eq!(serialized.await, Some(before + 2));
+
+    let other = AccountId::from_bytes([7; AccountId::BYTE_LEN]);
+    assert_eq!(state.apply_state_invalidation(other, false).await, None);
+}
+
 #[cfg(windows)]
 #[tokio::test]
 async fn account_network_starts_after_onboarding_and_stops_explicitly() {
@@ -1698,7 +1731,7 @@ async fn account_network_starts_after_onboarding_and_stops_explicitly() {
     let account_id = state.event_account_id().unwrap();
     let revision_before_invalidation = state.revision();
     let external_revision = state
-        .apply_state_invalidation(account_id, true)
+        .refresh_network_after_invalidation(account_id)
         .await
         .unwrap();
     assert_eq!(external_revision, revision_before_invalidation + 1);
@@ -1722,7 +1755,7 @@ async fn account_network_starts_after_onboarding_and_stops_explicitly() {
     ));
 
     let transition = state.network_owner_transition.lock().await;
-    let queued_change = state.apply_state_invalidation(account_id, true);
+    let queued_change = state.refresh_network_after_invalidation(account_id);
     tokio::pin!(queued_change);
     tokio::select! {
         result = &mut queued_change => panic!("route refresh completed while transition held: {result:?}"),

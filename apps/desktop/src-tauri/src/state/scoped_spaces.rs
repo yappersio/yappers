@@ -18,6 +18,7 @@ use hub_core::ids::{AccountId, RoomChannelId, RoomId, RoomMessageId, RoomOperati
 use hub_core::room_scoped_control::RoomChannelType;
 use serde::{Deserialize, Serialize};
 
+use crate::latency_trace::CommandTrace;
 use crate::network::{
     DesktopScopedEndpointHintNetworkError, DesktopScopedInviteRedemptionNetworkError,
 };
@@ -780,7 +781,9 @@ fn scoped_invite_redemption_error_kind(error: &ScopedInviteRedemptionError) -> S
 impl DesktopState {
     /// ADR 0055 plan slice S7b1a.
     pub async fn scoped_list_spaces(&self) -> Result<ScopedSpaceListResponse, DesktopStateError> {
+        let mut trace = CommandTrace::start("list_spaces");
         let _operation = self.operations.lock().await;
+        trace.locked();
         self.ready_account()?;
         let rooms = self.app.scoped_rooms();
         let spaces = rooms.list_spaces().map_err(map_scoped_projection_error)?;
@@ -824,8 +827,10 @@ impl DesktopState {
         &self,
         space_id: String,
     ) -> Result<ScopedSpaceChannelsResponse, DesktopStateError> {
+        let mut trace = CommandTrace::start("space_channels");
         let room_id = parse_scoped_room_id(&space_id)?;
         let _operation = self.operations.lock().await;
+        trace.locked();
         self.ready_account()?;
         let scoped = self.app.scoped_rooms();
         let channels = scoped
@@ -925,6 +930,7 @@ impl DesktopState {
         before: Option<String>,
         limit: usize,
     ) -> Result<ScopedMessagePageResponse, DesktopStateError> {
+        let mut trace = CommandTrace::start("channel_messages");
         let room_id = parse_scoped_room_id(&space_id)?;
         let channel_id = parse_scoped_channel_id(&channel_id)?;
         let before = before
@@ -934,7 +940,9 @@ impl DesktopState {
         let (device, binding) = self
             .unlock_device_outside_operations(DesktopStateError::DeviceUnlock)
             .await?;
+        trace.unlocked();
         let _operation = self.operations.lock().await;
+        trace.locked();
         if !self.device_binding_is_current(&binding, &device) {
             device.lock();
             return Err(scoped_stale_binding());
@@ -947,6 +955,9 @@ impl DesktopState {
         );
         device.lock();
         let page = result.map_err(map_scoped_projection_error)?;
+        if let Some(newest) = page.messages.first() {
+            trace.operation(newest.create_operation_id.as_bytes());
+        }
         Ok(ScopedMessagePageResponse {
             messages: page.messages.into_iter().map(scoped_message_dto).collect(),
             next_cursor: page.next_cursor.map(encode_scoped_message_cursor),
@@ -961,13 +972,16 @@ impl DesktopState {
         channel_id: String,
         text: String,
     ) -> Result<ScopedMessageSentResponse, DesktopStateError> {
+        let mut trace = CommandTrace::start("send_message");
         let room_id = parse_scoped_room_id(&space_id)?;
         let channel_id = parse_scoped_channel_id(&channel_id)?;
         let now = now_ms()?;
         let (device, binding) = self
             .unlock_device_outside_operations(DesktopStateError::DeviceUnlock)
             .await?;
+        trace.unlocked();
         let _operation = self.operations.lock().await;
+        trace.locked();
         if !self.device_binding_is_current(&binding, &device) {
             device.lock();
             return Err(scoped_stale_binding());
@@ -979,6 +993,7 @@ impl DesktopState {
         })();
         device.lock();
         let sent = result.map_err(map_scoped_room_error)?;
+        trace.operation(sent.operation_id.as_bytes());
         // Plan slice S45c: sending ends this device's typing there, best
         // effort.
         let _ = self
@@ -1068,10 +1083,13 @@ impl DesktopState {
         channel_id: String,
         operation_id: String,
     ) -> Result<ScopedMarkChannelReadResponse, DesktopStateError> {
+        let mut trace = CommandTrace::start("mark_channel_read");
         let room_id = parse_scoped_room_id(&space_id)?;
         let channel_id = parse_scoped_channel_id(&channel_id)?;
         let operation_id = parse_scoped_operation_id(&operation_id)?;
+        trace.operation(operation_id.as_bytes());
         let _operation = self.operations.lock().await;
+        trace.locked();
         self.ready_account()?;
         self.app
             .scoped_rooms()
@@ -1088,8 +1106,10 @@ impl DesktopState {
         &self,
         space_id: String,
     ) -> Result<ScopedSpaceMembersResponse, DesktopStateError> {
+        let mut trace = CommandTrace::start("space_members");
         let room_id = parse_scoped_room_id(&space_id)?;
         let _operation = self.operations.lock().await;
+        trace.locked();
         self.ready_account()?;
         let members = self
             .app

@@ -4,7 +4,10 @@ use hub_core::ids::{AccountId, DeliveryId, RoomChannelId, RoomId};
 use tokio::sync::broadcast;
 
 pub const MAX_STATE_INVALIDATION_SCOPES: usize = 16;
-pub(crate) const STATE_INVALIDATION_BROADCAST_CAPACITY: usize = 64;
+/// How many invalidations a receiver may fall behind before it lags (MC3
+/// F1-b): the desktop answers a lag with a full refresh of everything it
+/// shows, so a burst of admissions and the reads they wake must fit.
+pub(crate) const STATE_INVALIDATION_BROADCAST_CAPACITY: usize = 1024;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum StateInvalidationScope {
@@ -140,6 +143,12 @@ impl StateInvalidationPublisher {
         };
         state.sequence = sequence;
         let _ = self.sender.send(event.clone());
+        tracing::info!(
+            target: "hub_latency",
+            seq = sequence,
+            scopes = %crate::latency_trace::Scopes(event.scopes.as_slice()),
+            "inval.published"
+        );
         Ok(event)
     }
 }

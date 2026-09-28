@@ -121,24 +121,27 @@ impl ScopedRoomUseCases {
             candidate,
         )?;
         if previous != Some(selected) {
-            // Same exact scope set legacy's own read-state use case
-            // publishes for this action: the channel list's unread badge
-            // (`SpaceList`), this Space's own detail and this channel all
-            // depend on where this device's read marker currently sits.
-            // Never published for a call that leaves the marker exactly
-            // where it was (an older or already-seen `candidate`, per this
-            // table's own idempotence) -- re-marking an already-read
-            // message must stay silent, not re-invalidate on every replay.
-            let _ = self.app.publish_state_invalidation(
-                local_account_id,
-                [
-                    StateInvalidationScope::SpaceList,
-                    StateInvalidationScope::Space { room_id },
-                    StateInvalidationScope::SpaceChannel {
-                        room_id,
-                        channel_id,
-                    },
-                ],
+            // MC3 F1-c: the Space list only, for whatever sums a Space's
+            // unread state. The marker is this device's own, and the count
+            // it changes -- this channel's unread count in the channel list,
+            // and the Space totals built from it -- is updated by the caller
+            // that marked it, from this call's result, as the desktop
+            // frontend does. Naming the channel or the Space too would make
+            // every reader refetch the channel's messages and the Space's
+            // members, roles and moderation, none of which the marker moves,
+            // after every message it reads. Never published for a call that
+            // leaves the marker exactly where it was (an older or
+            // already-seen `candidate`, per this table's own idempotence) --
+            // re-marking an already-read message must stay silent, not
+            // re-invalidate on every replay.
+            let _ = self
+                .app
+                .publish_state_invalidation(local_account_id, [StateInvalidationScope::SpaceList]);
+            tracing::info!(
+                target: "hub_latency",
+                channel = %crate::latency_trace::Short(channel_id.as_bytes()),
+                op = %crate::latency_trace::Short(operation_id.as_bytes()),
+                "mark.read"
             );
         }
         // ADR 0055 plan slice S46e (design section 3.7, M8): every late
@@ -243,11 +246,14 @@ impl ScopedRoomUseCases {
         };
         let candidate = RoomScopedReadMarkerPosition::new(created_at_ms, operation_id);
         store.advance_room_scoped_read_marker(local_account_id, room_id, channel_id, candidate)?;
+        // No reader marked this one, so no reader updates the channel list's
+        // unread count itself: the channel's own scope asks it to read the
+        // list again (MC3 F1-c). The Space scope stays out, as for every
+        // marker: nothing it stands for moved.
         let _ = self.app.publish_state_invalidation(
             local_account_id,
             [
                 StateInvalidationScope::SpaceList,
-                StateInvalidationScope::Space { room_id },
                 StateInvalidationScope::SpaceChannel {
                     room_id,
                     channel_id,
