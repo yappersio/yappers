@@ -175,20 +175,38 @@ pub enum RelayChoice {
 }
 
 impl RelayChoice {
-    /// The relay mode an endpoint binds with, `None` to keep its preset's.
+    /// The relay mode an endpoint binds with: the build's default relays
+    /// ([`default_relay_map`]) or the user's own.
     pub(crate) fn relay_mode(&self) -> Option<RelayMode> {
         match self {
-            Self::Default => None,
+            Self::Default => Some(RelayMode::Custom(default_relay_map())),
             Self::Custom(custom) => Some(RelayMode::Custom(custom.relay_map())),
         }
     }
 }
 
-/// The build's default relays: n0's production relays today. The one place
-/// that defines them, so an operator-bundled list can replace it.
+/// The operator's relays the build ships with (plan milestone M15): the
+/// project's own `iroh-relay` 1.1.0 on its VPS, under a free sslip.io name
+/// until the project picks a domain. Each serves HTTPS on 443 and QUIC
+/// address discovery on the default port.
+pub const BUNDLED_RELAY_URLS: &[&str] = &["https://relay.example.net"];
+
+/// The build's default relays: the bundled operator relays
+/// ([`BUNDLED_RELAY_URLS`]), then n0's production relays as a fallback. iroh
+/// picks the home relay by latency and dials a peer's home relay whether or
+/// not it is listed, so a device reaches peers on either set. The one place
+/// that defines them.
 #[must_use]
 pub fn default_relay_map() -> RelayMap {
-    RelayMode::Default.relay_map()
+    let map: RelayMap = BUNDLED_RELAY_URLS
+        .iter()
+        .map(|url| {
+            url.parse::<RelayUrl>()
+                .expect("a bundled relay URL is a valid relay URL")
+        })
+        .collect();
+    map.extend(&RelayMode::Default.relay_map());
+    map
 }
 
 /// What the account endpoint's relays are doing, for the settings and the

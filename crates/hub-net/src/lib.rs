@@ -93,9 +93,9 @@ pub use protocols::{
     reserve_fetch_response_components, reserve_space_fetch_response_bytes,
 };
 pub use relays::{
-    CustomRelays, CustomRelaysError, MAX_CUSTOM_RELAYS, RelayChoice, RelayFallbackTask,
-    RelayFallbackTimings, RelayProbeError, RelayRouteStatus, RelayStatusPublisher,
-    RelayStatusUpdate, default_relay_map, probe_relay, spawn_relay_fallback,
+    BUNDLED_RELAY_URLS, CustomRelays, CustomRelaysError, MAX_CUSTOM_RELAYS, RelayChoice,
+    RelayFallbackTask, RelayFallbackTimings, RelayProbeError, RelayRouteStatus,
+    RelayStatusPublisher, RelayStatusUpdate, default_relay_map, probe_relay, spawn_relay_fallback,
 };
 pub use resources::{
     AUTHORITY_EXCHANGE_DIRECTION_BYTE_LIMIT, AUTHORITY_EXCHANGE_GLOBAL_HARD_MAX,

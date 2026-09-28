@@ -4,8 +4,8 @@ use std::{
 };
 
 use hub_net::{
-    EndpointConfig, EndpointMode, HubConnection, HubDialer, HubProtocol, HubProtocolHandler,
-    HubRouterBuilder, HubTransportPath,
+    BUNDLED_RELAY_URLS, CustomRelays, EndpointConfig, EndpointMode, HubConnection, HubDialer,
+    HubProtocol, HubProtocolHandler, HubRouterBuilder, HubTransportPath, RelayChoice,
 };
 use iroh::{SecretKey, protocol::AcceptError};
 use tokio::time::timeout;
@@ -38,7 +38,24 @@ impl HubProtocolHandler for DatagramEcho {
 #[tokio::test]
 #[ignore = "requires public Iroh relay"]
 async fn relay_only_endpoints_measure_relay_transport_and_rtt() {
-    let server = EndpointConfig::new(SecretKey::from_bytes(&[93; 32]), EndpointMode::RelayOnly)
+    measure_relay_only(RelayChoice::Default, [93; 32], [94; 32]).await;
+}
+
+/// The project's own relay (plan milestone M15) carries relay-only traffic on
+/// its own: both endpoints name only it. `HUB_TEST_RELAY_URL` checks another
+/// relay; the default is the first bundled one.
+#[tokio::test]
+#[ignore = "requires the project's public relay"]
+async fn the_bundled_relay_carries_relay_only_traffic() {
+    let url =
+        std::env::var("HUB_TEST_RELAY_URL").unwrap_or_else(|_| BUNDLED_RELAY_URLS[0].to_owned());
+    let relays = RelayChoice::Custom(CustomRelays::parse(&[url.as_str()]).unwrap());
+    measure_relay_only(relays, [95; 32], [96; 32]).await;
+}
+
+async fn measure_relay_only(relays: RelayChoice, server_key: [u8; 32], client_key: [u8; 32]) {
+    let server = EndpointConfig::new(SecretKey::from_bytes(&server_key), EndpointMode::RelayOnly)
+        .relays(relays.clone())
         .bind()
         .await
         .unwrap();
@@ -48,7 +65,8 @@ async fn relay_only_endpoints_measure_relay_transport_and_rtt() {
         .spawn()
         .unwrap();
     router.endpoint().online().await;
-    let client = EndpointConfig::new(SecretKey::from_bytes(&[94; 32]), EndpointMode::RelayOnly)
+    let client = EndpointConfig::new(SecretKey::from_bytes(&client_key), EndpointMode::RelayOnly)
+        .relays(relays)
         .bind()
         .await
         .unwrap();

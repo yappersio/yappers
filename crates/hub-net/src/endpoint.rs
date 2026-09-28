@@ -263,7 +263,7 @@ mod tests {
         assert_eq!(
             EndpointConfig::new(SecretKey::from_bytes(&[0x43; 32]), EndpointMode::Public)
                 .relay_mode(),
-            None
+            Some(RelayMode::Custom(crate::relays::default_relay_map()))
         );
     }
 

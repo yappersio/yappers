@@ -91,9 +91,28 @@ fn custom_relay_lists_hold_one_to_three_distinct_urls() {
 }
 
 #[test]
-fn only_a_custom_choice_changes_the_relay_mode() {
+fn the_default_relays_are_the_bundled_ones_then_n0s() {
+    let map = default_relay_map();
+    for url in BUNDLED_RELAY_URLS {
+        assert!(
+            map.contains(&url.parse::<RelayUrl>().unwrap()),
+            "{url} is bundled"
+        );
+    }
+    let n0 = RelayMode::Default.relay_map();
+    for url in n0.urls::<Vec<_>>() {
+        assert!(map.contains(&url), "n0's {url} stays as a fallback");
+    }
+    assert_eq!(map.len(), BUNDLED_RELAY_URLS.len() + n0.len());
+    assert_eq!(
+        RelayChoice::Default.relay_mode(),
+        Some(RelayMode::Custom(default_relay_map()))
+    );
+}
+
+#[test]
+fn a_custom_choice_takes_only_the_users_relays() {
     assert_eq!(RelayChoice::default(), RelayChoice::Default);
-    assert_eq!(RelayChoice::Default.relay_mode(), None);
     let custom = CustomRelays::parse(&["https://relay.example.org"]).unwrap();
     assert_eq!(
         RelayChoice::Custom(custom.clone()).relay_mode(),
