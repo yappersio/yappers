@@ -221,27 +221,8 @@
     clip-path: var(--messages-plate-clip);
   }
 
-  [data-scope="messages-chooser"][data-part="card"]:hover {
-    box-shadow: inset 0 0 0 var(--hub-line-width) var(--hub-line-accent);
-  }
-
-  /* The focus ring inside the chamfer (design-system 6.3): the card's own outline would be clipped. */
-  [data-scope="messages-chooser"][data-part="card"]:focus-visible {
-    outline: none;
-  }
-
-  [data-scope="messages-chooser"][data-part="card"]::after {
-    content: "";
-    position: absolute;
-    inset: 0;
-    box-shadow: inset 0 0 0 var(--hub-focus-width) var(--hub-focus-ring);
-    opacity: 0;
-    pointer-events: none;
-  }
-
-  [data-scope="messages-chooser"][data-part="card"]:focus-visible::after {
-    opacity: 1;
-  }
+  /* The card's edge, lime on hover, and its focus ring inside the chamfer (design-system 6.3)
+     are one notched ring (styles/skins/relay-notch.css). */
 
   [data-scope="messages-invite"][data-part="icon"],
   [data-scope="messages-header"][data-part="person"],

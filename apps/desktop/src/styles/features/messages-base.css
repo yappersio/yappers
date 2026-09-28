@@ -300,9 +300,12 @@
   align-content: center;
 }
 
+/* The people sit centred under the prompt (THEME2): one friend is one centred card, never a
+   card stranded at the start of an empty row. */
 [data-scope="messages-chooser"][data-part="cards"] {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(10.5rem, 1fr));
+  grid-template-columns: repeat(auto-fit, minmax(10.5rem, 13rem));
+  justify-content: center;
   gap: var(--hub-space-3);
   inline-size: min(100%, 44rem);
   margin: 0;

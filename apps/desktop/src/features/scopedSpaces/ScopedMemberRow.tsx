@@ -375,6 +375,14 @@ function relationItem(
         disabled: sending,
         onSelect,
       };
+    case "removeFriend":
+      return {
+        id: action,
+        label: text.memberRemoveFriend,
+        tone: "danger",
+        icon: <UserMinus aria-hidden="true" size={15} />,
+        onSelect,
+      };
     case "block":
       return { id: action, label: text.memberBlock, tone: "danger", icon: <Ban aria-hidden="true" size={15} />, onSelect };
     case "unblock":

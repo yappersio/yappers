@@ -82,6 +82,9 @@ export const settingsMessages = {
   autoTunedNote: "Chosen for this device's graphics.",
   keepChanges: "Keep changes",
   cancelPreview: "Cancel preview",
+  /** The bar that keeps a previewed look (THEME2). */
+  previewBarLabel: "Preview",
+  previewNote: "You're previewing changes. Keep them, or they're undone when you leave.",
   resetAppearance: "Reset appearance",
   resetAppearanceConfirmTitle: "Reset appearance?",
   resetAppearanceConfirmBody:

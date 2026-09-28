@@ -63,7 +63,7 @@ function space(spaceId: string, name: string, extra: Partial<SwitcherSpaceItem> 
   };
 }
 
-function switcherProps(items: SwitcherItem[], currentId: string | null, hidden: ReadonlySet<number> = new Set()): SwitcherProps {
+function switcherProps(items: SwitcherItem[], currentId: string | null): SwitcherProps {
   const noop = () => undefined;
   return {
     items,
@@ -76,19 +76,6 @@ function switcherProps(items: SwitcherItem[], currentId: string | null, hidden: 
     onPrepare: noop,
     onContextMenu: noop,
     accountId: "account-a",
-    hidden,
-    onOverflow: noop,
-    moreProps: () => ({
-      ref: noop,
-      tabIndex: -1,
-      "aria-label": `More, ${hidden.size} hidden`,
-      "aria-haspopup": "menu",
-      "aria-expanded": false,
-      "data-switcher-more": "",
-      onClick: noop,
-      onKeyDown: noop,
-      onFocus: noop,
-    }),
     itemProps: (index): SwitcherItemBindings => {
       const item = items[index];
       return {
@@ -145,14 +132,17 @@ describe("Aperture lens row", () => {
     expect(findAll(lenses[3], { "data-part": "sync-ring" })).toHaveLength(1);
   });
 
-  it("keeps hidden items inert and out of view, and shows the More lens only then", () => {
-    const none = parseMarkup(render(<SpaceSwitcher {...switcherProps(items, "space:tokyo")} />));
-    const more = findAll(none, { "data-scope": "switcher", "data-part": "entry", "data-kind": "more" })[0];
-    expect(more.attrs["data-overflow"]).toBe("");
-    const some = parseMarkup(render(<SpaceSwitcher {...switcherProps(items, "space:tokyo", new Set([3, 4]))} />));
-    const entries = findAll(some, { "data-scope": "switcher", "data-part": "entry" });
-    expect(entries.filter((entry) => entry.attrs["data-overflow"] === "").map((entry) => entry.attrs["data-index"])).toEqual(["3", "4"]);
-    expect(entries.find((entry) => entry.attrs["data-kind"] === "more")?.attrs["data-overflow"]).toBeUndefined();
+  it("scrolls its lenses instead of hiding any, with create and join pinned after the row (no More)", () => {
+    const root = parseMarkup(render(<SpaceSwitcher {...switcherProps(items, "space:tokyo")} />));
+    const list = findAll(root, { "data-scope": "switcher", "data-part": "list" })[0];
+    const actions = findAll(root, { "data-scope": "switcher", "data-part": "actions" })[0];
+    expect(list.attrs["data-scroller"]).toBe("");
+    const inList = findAll(list, { "data-scope": "switcher", "data-part": "entry" }).map((entry) => entry.attrs["data-kind"]);
+    expect(inList.every((kind) => kind === "space" || kind === "group")).toBe(true);
+    const pinned = findAll(actions, { "data-scope": "switcher", "data-part": "entry" }).map((entry) => entry.attrs["data-kind"]);
+    expect(pinned.every((kind) => kind === "create" || kind === "join")).toBe(true);
+    expect(findAll(root, { "data-kind": "more" })).toHaveLength(0);
+    expect(findAll(root, { "data-overflow": "" })).toHaveLength(0);
   });
 });
 
@@ -207,14 +197,15 @@ describe("Aperture small decor", () => {
     expect(findAll(root, { "data-part": "mark" })[0].attrs["aria-hidden"]).toBe("true");
   });
 
-  it("welcomes to the channel in its own language, with the promise", () => {
+  // THEME2: the start is the small glass only; the welcome is the channel view's own line.
+  it("draws the channel start as a decorative glass, with no words of its own", () => {
     const markup = render(
       <ChannelStart channel={{ id: "c", name: "genel" }} space={{ id: "s", name: "Istanbul" }} place={defaultSpacePlace("s")} />,
       "tr",
     );
-    expect(markup).toContain("#");
-    expect(markup).toContain("kanal\u0131na ho\u015f geldin");
-    expect(markup).toContain('data-part="text"');
+    expect(markup).toContain('aria-hidden="true"');
+    expect(markup).toContain('data-part="glass"');
+    expect(markup).not.toContain("kanal\u0131na ho\u015f geldin");
   });
 
   it("draws the check alone when sent and both strokes when delivered", () => {

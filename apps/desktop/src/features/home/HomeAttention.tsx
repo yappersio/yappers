@@ -1,4 +1,4 @@
-import { HardDrive, RotateCw, Users, WifiOff } from "lucide-react";
+import { BellDot, HardDrive, RotateCw, Users, WifiOff } from "lucide-react";
 import { useState } from "react";
 import { Link } from "react-router";
 
@@ -10,16 +10,24 @@ import {
 } from "../../app/router/routeDescriptors";
 import { formatNumber } from "../../i18n/format";
 import { useI18n } from "../../i18n/I18nProvider";
+import { HubBadge } from "../../shared/ui/primitive/HubBadge";
 import { HubCallout } from "../../shared/ui/primitive/HubCallout";
 import { HubEmptyState } from "../../shared/ui/primitive/HubEmptyState";
 import { HubScrollArea } from "../../shared/ui/overlay/HubScrollArea";
-import { deriveHomeAttention, type HomeAttention as HomeAttentionItem } from "./homeModel";
+import type { HomeAttention as HomeAttentionItem } from "./homeModel";
+import { HomePanel } from "./HomePanel";
+import { HomeUnreadSpaces, useUnreadSpaces } from "./HomeUnreadSpaces";
+import { HomeVoiceCard } from "./HomeVoiceCard";
+import { useScopedVoiceStore } from "../scopedSpaces/scopedVoiceStore";
 
 /**
- * Home's Attention card (design-system 10.10): a fixed-height card beside the
- * hero, three rows visible with the rest reachable by scroll, so an item
- * appearing never moves the page. "Refreshing" is not an attention item (the
- * status pill already shows it, design-system 10.10).
+ * Home's Attention panel (design-system 10.10, THEME2): the first of the
+ * panels under the hero. With nothing to show it is a calm, centred
+ * all-clear in the row; with something to show it takes the whole first row
+ * and, past a set height, scrolls inside it. In order (owner 2026-09-29): the
+ * voice card while in a call, the attention items (friend requests and the
+ * rest), then the Spaces with unread messages. "Refreshing" is not an
+ * attention item (the status pill already shows it, design-system 10.10).
  */
 export function HomeAttention({
   accountId,
@@ -31,35 +39,49 @@ export function HomeAttention({
   const { localeTag, messages } = useI18n();
   const text = messages.home;
   const shown = items.filter((item) => item.kind !== "refreshing");
+  const inVoice = useScopedVoiceStore((state) => state.voice?.channel != null);
+  const unread = useUnreadSpaces(accountId);
+  const calm = shown.length === 0 && unread.length === 0 && !inVoice;
 
   return (
-    <section
-      data-scope="home-attention"
-      data-part="root"
-      aria-labelledby="home-attention-title"
+    <HomePanel
+      id="home-attention-title"
+      panel="attention"
+      icon={<BellDot size={16} />}
+      title={text.attention}
+      busy={!calm}
+      meta={
+        shown.length > 0 ? (
+          <HubBadge kind="attention" tone="warning" size="sm" value={shown.length} />
+        ) : undefined
+      }
     >
-      <h2
-        id="home-attention-title"
-        data-scope="home-attention"
-        data-part="title"
-        data-type="panel-title"
-      >
-        {text.attention}
-      </h2>
-      {shown.length === 0 ? (
-        <HubEmptyState kind="nothing-needs-you" size="inline" description={text.attentionEmpty} />
+      {calm ? (
+        <div data-scope="home-attention" data-part="empty">
+          <HubEmptyState kind="nothing-needs-you" size="inline" description={text.attentionEmpty} />
+        </div>
       ) : (
         <HubScrollArea tier="a" label={text.attention} className="home-attention-scroll">
-          <ul data-scope="home-attention" data-part="list">
-            {shown.map((item) => (
-              <li key={attentionKey(item)} data-scope="home-attention" data-part="item">
-                <AttentionCallout accountId={accountId} item={item} localeTag={localeTag} />
-              </li>
-            ))}
-          </ul>
+          <div data-scope="home-attention" data-part="stack">
+            {(inVoice || shown.length > 0) && (
+              <div data-scope="home-attention" data-part="now">
+                <HomeVoiceCard accountId={accountId} />
+                {shown.length > 0 && (
+                  <ul data-scope="home-attention" data-part="list">
+                    {shown.map((item) => (
+                      <li key={attentionKey(item)} data-scope="home-attention" data-part="item">
+                        <AttentionCallout accountId={accountId} item={item} localeTag={localeTag} />
+                      </li>
+                    ))}
+                  </ul>
+                )}
+              </div>
+            )}
+            {unread.length > 0 && <HomeUnreadSpaces accountId={accountId} rows={unread} />}
+          </div>
         </HubScrollArea>
       )}
-    </section>
+    </HomePanel>
   );
 }
 

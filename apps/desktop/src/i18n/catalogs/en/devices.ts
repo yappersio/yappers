@@ -11,7 +11,7 @@ export const deviceMessages = {
   // `features/home/IdentityConstellation.tsx` (P7, deleted when unused);
   // this device (P8's own map) has no expandable overflow any more.
   showAllDevices: (count: number) => `Show all ${count} devices`,
-  hideAllDevices: "Hide full device list",
+  hideAllDevices: "Show fewer",
   archiveTitle: "Revoked generations",
   ledgerTitle: "Device ledger",
   ledgerDescription:

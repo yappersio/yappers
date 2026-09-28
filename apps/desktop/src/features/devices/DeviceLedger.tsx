@@ -29,7 +29,9 @@ export function DeviceLedger({
     <section className="device-ledger" aria-labelledby="device-ledger-title">
       <div className="device-section-heading">
         <div>
-          <h2 id="device-ledger-title">{messages.devices.ledgerTitle}</h2>
+          <h2 id="device-ledger-title" data-type="section-label">
+            {messages.devices.ledgerTitle}
+          </h2>
           <p className="hub-visually-hidden">{messages.devices.ledgerDescription}</p>
         </div>
       </div>

@@ -1630,12 +1630,13 @@
   --hub-text-body: var(--pixel-plate-ink);
   --hub-text-secondary: var(--pixel-plate-ink-2);
   --hub-text-tertiary: var(--pixel-plate-ink-3);
-  position: relative;
-  display: inline-flex;
-  align-items: center;
-  gap: 12px;
-  margin: 120px 0 0 24px;
-  padding: 8px 12px;
+  position: absolute;
+  inset-inline-start: var(--hub-space-5);
+  inset-block-end: var(--hub-space-5);
+  max-inline-size: calc(100% - 2 * var(--hub-space-5));
+  column-gap: var(--hub-space-3);
+  margin: 0;
+  padding: var(--hub-space-2-5) var(--hub-space-4);
   background: var(--pixel-cream);
   color: var(--pixel-plate-ink);
   box-shadow:

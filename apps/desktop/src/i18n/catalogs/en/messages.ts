@@ -47,7 +47,7 @@ export const messagesMessages = {
   choosePanelPerson: "Add a person…",
   placePerson: "Place the person",
   addPanel: "Add conversation",
-  replaceFocusedPanel: "Replace the focused panel",
+  replaceFocusedPanel: "Replace panel",
   splitPanelLeft: "Add to the left",
   splitPanelRight: "Add to the right",
   splitPanelAbove: "Add above",
@@ -70,7 +70,7 @@ export const messagesMessages = {
   movePanelRight: "Move right",
   movePanelAbove: "Move up",
   movePanelBelow: "Move down",
-  swapWithFocused: "Swap with the focused panel",
+  swapWithFocused: "Swap panels",
   equalizePanels: "Make panels equal",
   closePanel: "Close panel",
   canvasConstraintRejected:
@@ -259,7 +259,7 @@ export const messagesMessages = {
   send: "Send",
   sending: "Sending…",
   sent: "Sent",
-  retrySend: "Try sending again",
+  retrySend: "Send again",
   discardMessage: "Discard",
   sendFailed: (code: string) => {
     const platformVaultError = platformVaultErrorMessage(code);

@@ -131,9 +131,13 @@ export function DevicesRoute({
           >
             {messages.devices.title}
           </h1>
-          <div data-scope="devices-header" data-part="actions">
-            {primaryAction}
-          </div>
+          {/* With only this device, the empty state below holds the one Pair action (THEME2: never
+              the same button twice on one screen). */}
+          {!onlyThisDevice && (
+            <div data-scope="devices-header" data-part="actions">
+              {primaryAction}
+            </div>
+          )}
         </div>
       </StageHeaderSlot>
 

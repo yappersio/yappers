@@ -29,6 +29,7 @@ export const activityMessages = {
   next: "Next",
   empty: "No activity yet.",
   detailsTitle: "Packet detail",
+  technicalDetails: "Technical details",
   openDetails: (peerName: string) => `Open details for ${peerName}`,
   retry: "Retry",
   cancelDelivery: "Cancel delivery",

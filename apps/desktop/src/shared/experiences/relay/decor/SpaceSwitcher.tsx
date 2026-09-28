@@ -7,25 +7,27 @@
 // is in the Space's voice. A 3 px lime marker slides to the current door, and
 // to the target door while a jump runs (the door column stays live through
 // the portal; the door you leave drops its current look at once). Inactive
-// doors glitch once every 7 s, phase-shifted per Space (ambient). Under the
-// doors, one dashed "+ JOIN" plate holds the create and join buttons; groups
-// ride as 24 px squares with a folder glyph and their Space count (between
-// the doors where they are docked, else under the plate, with "More").
+// doors in view glitch once every 7 s, phase-shifted per Space (ambient).
+// Groups ride as 24 px squares with a folder glyph and their Space count,
+// between the doors where they are docked, else after them. Under the doors,
+// one dashed "+ JOIN" plate holds the create and join buttons, pinned.
 //
 // Behaviour is the host's: every item spreads `useSwitcherItem` on its one
-// button, and overflow follows the contract (a whole prefix plus the current
-// Space, then "More"; hidden items are inert). What fits is a pure model of
-// the column's rows (`doorLayout.ts`) over the room the column has, so
-// hiding an item never changes the next measurement. The foot's tag and
-// barcode give way before a door does. The column's head, marker and foot
-// are decoration (`aria-hidden`).
+// button. More doors than the column holds scroll (owner 2026-09-29,
+// useSwitcherScroller): the doors scroll down under the head and over the
+// plate, the column's ends fade where there are more, the marker rides with
+// its door, and the current door scrolls into view. The foot's tag and
+// barcode give way first, when the doors would not all fit with them (a pure
+// model of the column's rows, `doorLayout.ts`). The column's head, marker and
+// foot are decoration (`aria-hidden`).
 
-import { Folder, MoreHorizontal, Plus, RotateCcw } from "lucide-react";
-import { createRef, useEffect, useLayoutEffect, useMemo, useRef, type RefObject } from "react";
+import { Folder, Plus, RotateCcw } from "lucide-react";
+import { createRef, useEffect, useLayoutEffect, useMemo, useRef, useState, type RefObject } from "react";
 
 import { BUILD_VERSION } from "../../../../app/shell/buildInfo";
 import type { SwitcherItem, SwitcherSpaceItem } from "../../../../app/shell/switcherModel";
 import { useSwitcherItem } from "../../../../app/shell/useSwitcherItem";
+import { useShownInSwitcher, useSwitcherScroller } from "../../../../app/shell/useSwitcherScroller";
 import { useI18n } from "../../../../i18n/I18nProvider";
 import { useDecor, type SpaceSwitcherProps } from "../../../theme/decorSlots";
 import { userTextLang } from "../../../theme/userTextLang";
@@ -40,7 +42,7 @@ import { HubTooltip } from "../../../ui/primitive/HubTooltip";
 import { markedWord } from "../catalogParts";
 import { doorIndex, doorIndexStore } from "../doorIndex";
 import { DOOR_FLICKER_MS, DOOR_GLITCH_KEYS, DOOR_GLITCH_MS, EASE, MARKER_MS } from "../portal/curves";
-import { DOOR_COLUMN, doorColumnOverflow, lastDoor, type DoorColumnEntry } from "./doorLayout";
+import { DOOR_COLUMN, doorColumnOverflow, type DoorColumnEntry } from "./doorLayout";
 import { Barcode } from "./Texture";
 
 const SKELETON_ITEMS = 4;
@@ -105,20 +107,31 @@ function SpaceDoor({
   index,
   item,
   position,
-  hidden,
 }: {
   props: SpaceSwitcherProps;
   index: number;
   item: SwitcherSpaceItem;
   position: number;
-  hidden: boolean;
 }) {
   const bindings = useSwitcherItem(props, index);
   const Peek = useDecor("SpacePeek");
   const lang = userTextLang(item.name);
   const active = bindings["aria-current"] === "page";
+  // A door scrolled out of the column's view stands still.
+  const [element, setElement] = useState<HTMLButtonElement | null>(null);
+  const shown = useShownInSwitcher(element);
   const door = (
-    <button type="button" data-scope="switcher" data-part="item" data-door="space" {...bindings}>
+    <button
+      type="button"
+      data-scope="switcher"
+      data-part="item"
+      data-door="space"
+      {...bindings}
+      ref={(node) => {
+        bindings.ref(node);
+        setElement(node);
+      }}
+    >
       <span data-scope="relay-door" data-part="head" aria-hidden="true">
         <span data-scope="relay-door" data-part="plate" />
         <span data-scope="relay-door" data-part="code" lang={lang}>
@@ -128,7 +141,7 @@ function SpaceDoor({
           {doorIndex(position)}
         </span>
       </span>
-      <DoorArt item={item} still={active || hidden} />
+      <DoorArt item={item} still={active || !shown} />
       <span data-scope="relay-door" data-part="name" aria-hidden="true" lang={lang}>
         {item.name}
       </span>
@@ -197,29 +210,6 @@ function PlateButton({ props, index }: { props: SpaceSwitcherProps; index: numbe
   );
 }
 
-function MoreDoor({ props }: { props: SpaceSwitcherProps }) {
-  const bindings = props.moreProps();
-  const count = props.hidden.size;
-  const attention = [...props.hidden].some((index) => {
-    const item = props.items[index];
-    return item?.kind === "space" && item.unread !== null && item.unread > 0;
-  });
-  return (
-    <HubTooltip content={bindings["aria-label"]}>
-      <button type="button" data-scope="switcher" data-part="item" data-door="more" data-action="" {...bindings}>
-        {count > 0 ? (
-          <span data-scope="relay-door" data-part="action-label" aria-hidden="true">
-            +{formatCount(count)}
-          </span>
-        ) : (
-          <MoreHorizontal size={14} aria-hidden="true" />
-        )}
-        {attention && <span data-scope="relay-door" data-part="dot" aria-hidden="true" />}
-      </button>
-    </HubTooltip>
-  );
-}
-
 function isAction(item: SwitcherItem): boolean {
   return item.kind === "create" || item.kind === "join";
 }
@@ -234,7 +224,7 @@ function doorOffsets(list: HTMLElement, container: Element | null): Map<string, 
   for (const entry of list.querySelectorAll<HTMLElement>(':scope > [data-part="entry"][data-door-entry]')) {
     const door = entry.querySelector<HTMLElement>('[data-door="space"]');
     const key = door?.dataset.switcherItem;
-    if (key === undefined || entry.dataset.overflow !== undefined) continue;
+    if (key === undefined) continue;
     let top = 0;
     for (let node: HTMLElement | null = entry; node !== null && node !== container; node = node.offsetParent as HTMLElement | null) {
       top += node.offsetTop;
@@ -275,7 +265,6 @@ interface Entity {
 
 function EntityEntry({ props, entity, position }: { props: SpaceSwitcherProps; entity: Entity; position: number }) {
   const { item, index } = entity;
-  const hidden = props.hidden.has(index);
   return (
     <li
       data-scope="switcher"
@@ -284,11 +273,9 @@ function EntityEntry({ props, entity, position }: { props: SpaceSwitcherProps; e
       data-index={index}
       data-door-entry={item.kind === "space" ? "" : undefined}
       data-row={item.kind === "space" ? undefined : ""}
-      data-overflow={hidden ? "" : undefined}
-      inert={hidden || undefined}
     >
       {item.kind === "space" ? (
-        <SpaceDoor props={props} index={index} item={item} position={position} hidden={hidden} />
+        <SpaceDoor props={props} index={index} item={item} position={position} />
       ) : (
         <CompactDoor props={props} index={index} />
       )}
@@ -301,16 +288,16 @@ export function SpaceSwitcher(props: SpaceSwitcherProps) {
   const text = messages.experienceRelay.doors;
   const tag = markedWord(text.tag);
   const column = useRef<HTMLDivElement>(null);
+  const doors = useRef<HTMLDivElement>(null);
   const list = useRef<HTMLUListElement>(null);
   const marker = useRef<HTMLSpanElement>(null);
-  const { items, currentId, status, hidden } = props;
+  const { items, currentId, status } = props;
   const spaces = items.filter((item): item is SwitcherSpaceItem => item.kind === "space");
   const entities: Entity[] = items.map((item, index) => ({ item, index })).filter(({ item }) => !isAction(item));
   const actions = items.map((item, index) => ({ item, index })).filter(({ item }) => isAction(item));
   const kinds = entities.map(({ item }): DoorColumnEntry => (item.kind === "space" ? "door" : "square"));
-  const split = lastDoor(kinds);
-  const leading = entities.slice(0, split + 1);
-  const trailing = entities.slice(split + 1);
+  const contentKey = useMemo(() => ({ items, status }), [items, status]);
+  useSwitcherScroller(doors, { orientation: "vertical", currentId, contentKey });
 
   // Door indices, published for the place card and the portal HUD.
   const positions = new Map<string, number>();
@@ -323,10 +310,10 @@ export function SpaceSwitcher(props: SpaceSwitcherProps) {
     if (!sameIndices(indices, state.indices) || current !== state.current) doorIndexStore.setState({ indices, current });
   });
 
-  // What fits, from the room alone: the column's height less its head and
-  // foot. The foot's tag and barcode give way first (`data-compact`).
-  const layout = useRef({ kinds, entities, currentId, plate: actions.length > 0, onOverflow: props.onOverflow });
-  layout.current = { kinds, entities, currentId, plate: actions.length > 0, onOverflow: props.onOverflow };
+  // The foot's tag and barcode give way when the doors would not all fit with them
+  // (`data-compact`), from the room alone: the column's height less its head and foot.
+  const layout = useRef({ kinds, entities, currentId, plate: actions.length > 0 });
+  layout.current = { kinds, entities, currentId, plate: actions.length > 0 };
   useLayoutEffect(() => {
     const root = column.current;
     if (root === null) return undefined;
@@ -339,11 +326,8 @@ export function SpaceSwitcher(props: SpaceSwitcherProps) {
       const room = root.clientHeight - (head?.offsetHeight ?? 0) - (hazard?.offsetHeight ?? 0) + DOOR_COLUMN.gap;
       const currentEntry = current.entities.findIndex(({ item }) => item.id === current.currentId);
       const full = doorColumnOverflow(current.kinds, currentEntry, room - (extra?.offsetHeight ?? 0), current.plate);
-      const compact = full.length > 0;
-      if (compact) root.dataset.compact = "";
+      if (full.length > 0) root.dataset.compact = "";
       else delete root.dataset.compact;
-      const hide = compact ? doorColumnOverflow(current.kinds, currentEntry, room, current.plate) : full;
-      current.onOverflow(hide.map((position) => current.entities[position].index));
     };
     measure();
     const observer = new ResizeObserver(measure);
@@ -406,7 +390,7 @@ export function SpaceSwitcher(props: SpaceSwitcherProps) {
     if (element === null || bar === null) return;
     offsets.current = doorOffsets(element, bar.offsetParent);
     placeMarker(bar, offsets.current, jumpTarget() ?? currentId, true);
-  }, [currentId, hidden, items]);
+  }, [currentId, items]);
 
   const entry = (entity: Entity) => (
     <EntityEntry key={entity.item.id} props={props} entity={entity} position={positions.get(entity.item.id) ?? 0} />
@@ -417,7 +401,7 @@ export function SpaceSwitcher(props: SpaceSwitcherProps) {
         <span>{text.head}</span>
         <b>{doorIndex(spaces.length)}</b>
       </div>
-      <div data-scope="relay-doors" data-part="doors">
+      <div ref={doors} data-scope="relay-doors" data-part="doors" data-orientation="vertical" data-scroller="">
         <span ref={marker} data-scope="relay-doors" data-part="marker" data-state="hidden" aria-hidden="true" />
         <ul ref={list} data-scope="switcher" data-part="list" data-orientation="vertical" data-status={status}>
           {status === "loading" &&
@@ -436,27 +420,18 @@ export function SpaceSwitcher(props: SpaceSwitcherProps) {
               </HubButton>
             </li>
           )}
-          {leading.map(entry)}
-          {actions.length > 0 && (
-            <li data-scope="switcher" data-part="entry" data-kind="actions">
-              {actions.map(({ item, index }) => (
-                <PlateButton key={item.id} props={props} index={index} />
-              ))}
-            </li>
-          )}
-          {trailing.map(entry)}
-          <li
-            data-scope="switcher"
-            data-part="entry"
-            data-kind="more"
-            data-row=""
-            data-overflow={hidden.size === 0 ? "" : undefined}
-            inert={hidden.size === 0 || undefined}
-          >
-            <MoreDoor props={props} />
-          </li>
+          {entities.map(entry)}
         </ul>
       </div>
+      {actions.length > 0 && (
+        <ul data-scope="switcher" data-part="actions" data-orientation="vertical">
+          <li data-scope="switcher" data-part="entry" data-kind="actions">
+            {actions.map(({ item, index }) => (
+              <PlateButton key={item.id} props={props} index={index} />
+            ))}
+          </li>
+        </ul>
+      )}
       <div data-scope="relay-doors" data-part="foot" aria-hidden="true">
         <div data-scope="relay-doors" data-part="foot-extra">
           <div data-scope="relay-doors" data-part="foot-extra-inner">

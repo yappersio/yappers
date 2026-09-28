@@ -73,6 +73,38 @@
   gap: var(--hub-space-3);
 }
 
+/* The preview bar (THEME2): while a previewed look or motion setting waits to be kept, it rides
+   the bottom of the view, above the page's end, like an unsaved-changes bar. */
+[data-scope="settings-page"][data-part="preview-bar"] {
+  position: sticky;
+  inset-block-end: var(--hub-space-4);
+  z-index: var(--hub-layer-local-raised);
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--hub-space-2) var(--hub-space-4);
+  padding: var(--hub-space-2-5) var(--hub-space-3) var(--hub-space-2-5) var(--hub-space-4);
+  border-radius: var(--hub-radius-panel);
+  background: var(--hub-surface-overlay);
+  box-shadow:
+    inset 0 0 0 var(--hub-line-width) var(--hub-line-default),
+    var(--hub-shadow-float);
+}
+
+[data-scope="settings-page"][data-part="preview-note"] {
+  flex: 1 1 16rem;
+  min-width: 0;
+  margin: 0;
+  color: var(--hub-text-primary);
+}
+
+[data-scope="settings-page"][data-part="preview-actions"] {
+  display: flex;
+  flex: none;
+  gap: var(--hub-gap-actions);
+}
+
 .settings-group > [data-scope="surface"][data-part="header"] {
   padding: var(--hub-space-4) var(--hub-space-5) 0;
 }

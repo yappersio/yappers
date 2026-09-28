@@ -46,9 +46,11 @@
   gap: var(--hub-space-2);
   padding-inline: var(--hub-space-4);
   min-height: var(--hub-control-md);
+  max-inline-size: 100%;
   color: var(--hub-action-secondary-fg);
   font: var(--hub-type-button);
   letter-spacing: var(--hub-type-button-tracking);
+  white-space: nowrap;
   cursor: pointer;
   transition: color var(--hub-motion-control) var(--hub-ease-standard);
 }
@@ -137,6 +139,8 @@
   display: grid;
   align-items: center;
   justify-items: center;
+  min-width: 0;
+  max-inline-size: 100%;
 }
 [data-scope="button"][data-part="label-stack"] > * {
   grid-area: 1 / 1;
@@ -144,10 +148,20 @@
     opacity var(--hub-motion-control) var(--hub-ease-standard),
     visibility var(--hub-motion-control);
 }
-/* Legacy children (an icon beside text) stay on one line. */
+/* A label is one line, never wrapped (THEME2): a width that forces it ends it with an ellipsis
+   (the full label then shows as a truncation tooltip, HubButton). Legacy children (an icon
+   beside text) stay on one line too. */
 [data-scope="button"][data-part="label"],
 [data-scope="button"][data-part="busy-label"],
 [data-scope="button"][data-part="done-label"] {
+  display: block;
+  min-width: 0;
+  max-inline-size: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+[data-scope="button"]:is([data-part="label"], [data-part="busy-label"], [data-part="done-label"]):has(> *) {
   display: inline-flex;
   align-items: center;
   gap: var(--hub-space-1-5);
@@ -431,9 +445,7 @@
 [data-scope="search-field"][data-part="control"][data-invalid][data-focus]::before,
 [data-scope="number-field"][data-part="control"][data-invalid]:focus-within::before,
 [data-scope="text-area"][data-part="control"][data-invalid]:focus-within::before {
-  box-shadow:
-    inset 0 0 0 2px var(--hub-danger),
-    0 0 0 4px var(--hub-danger-soft);
+  box-shadow: inset 0 0 0 2px var(--hub-danger);
 }
 /* Sizes (6.11): one height per size class, from the component tokens a
    surface may set (onboarding sets roomier ones). */
@@ -557,15 +569,6 @@
 [data-scope="choice-cards"][data-part="item"]:has(> [data-part="item-input"]:focus-visible) {
   outline: var(--hub-focus-width) var(--hub-focus-style) var(--hub-focus-ring);
   outline-offset: var(--hub-focus-offset);
-}
-/* The inner halo of 6.3 (Open Sky, Horizon) on the card, whose ::after is free. */
-[data-scope="choice-cards"][data-part="item"]:has(> [data-part="item-input"]:focus-visible)::after {
-  content: "";
-  position: absolute;
-  inset: 0;
-  border-radius: inherit;
-  box-shadow: inset 0 0 0 var(--hub-focus-width) var(--hub-focus-halo);
-  pointer-events: none;
 }
 
 /* ---------------------------------------------------------------------- */
@@ -741,6 +744,55 @@
   pointer-events: none;
 }
 [data-scope="choice-cards"][data-part="message"] { color: var(--hub-danger-ink); }
+
+/* Compact cards (THEME2): the glyph in a small tile beside the label and its description, never
+   a 16:9 box around a 20 px icon; the empty tag slot takes no line. */
+[data-scope="choice-cards"][data-part="root"][data-variant="compact"] [data-part="items"] {
+  grid-template-columns: repeat(auto-fit, minmax(11rem, 1fr));
+  gap: var(--hub-space-2);
+}
+[data-scope="choice-cards"][data-part="root"][data-variant="compact"] [data-part="item"] {
+  grid-template-columns: minmax(0, 1fr);
+  align-content: center;
+  row-gap: 2px;
+  min-block-size: 56px;
+  padding: var(--hub-space-2-5) var(--hub-space-3);
+}
+[data-scope="choice-cards"][data-part="root"][data-variant="compact"] [data-part="item"]:has(> [data-part="item-preview"]) {
+  grid-template-columns: auto minmax(0, 1fr);
+  grid-template-areas:
+    "preview label"
+    "preview description";
+  column-gap: var(--hub-space-3);
+}
+[data-scope="choice-cards"][data-part="root"][data-variant="compact"] [data-part="item-preview"] {
+  grid-area: preview;
+  display: grid;
+  place-items: center;
+  align-self: center;
+  inline-size: 36px;
+  block-size: 36px;
+  aspect-ratio: auto;
+  color: var(--hub-text-secondary);
+}
+[data-scope="choice-cards"][data-part="root"][data-variant="compact"] [data-part="item"][data-state="checked"] [data-part="item-preview"] {
+  color: var(--hub-accent-ink);
+}
+[data-scope="choice-cards"][data-part="root"][data-variant="compact"] [data-part="item-tag"]:empty {
+  display: none;
+}
+[data-scope="choice-cards"][data-part="root"][data-variant="compact"] [data-part="item-label"] {
+  grid-area: label;
+  align-self: end;
+  font-weight: 600;
+}
+[data-scope="choice-cards"][data-part="root"][data-variant="compact"] [data-part="item-description"] {
+  grid-area: description;
+  align-self: start;
+}
+[data-scope="choice-cards"][data-part="root"][data-variant="compact"] [data-part="item"]:not(:has(> [data-part="item-preview"])) :is([data-part="item-label"], [data-part="item-description"]) {
+  grid-area: auto;
+}
 [data-scope="choice-cards"][data-part="item"][data-busy] { cursor: progress; }
 [data-scope="choice-cards"][data-part="item"][data-disabled] { cursor: default; opacity: 0.6; }
 
@@ -1493,6 +1545,21 @@ div[data-scope="divider"][data-part="root"]::after {
   color: var(--hub-text-on-accent);
 }
 [data-scope="avatar"][data-part="status"]:empty { display: none; }
+/* The presence dot (THEME2): on the avatar's own bottom-end corner, a quarter of its size (never
+   under 8 px), ringed in the surface it sits on, so it never hangs below or outside the avatar. */
+[data-scope="avatar"][data-part="presence"] {
+  position: absolute;
+  inset-block-end: 0;
+  inset-inline-end: 0;
+  z-index: var(--hub-layer-local-overlay);
+  inline-size: max(8px, 28%);
+  block-size: max(8px, 28%);
+  border-radius: var(--hub-radius-avatar);
+  background: var(--hub-text-tertiary);
+  box-shadow: 0 0 0 2px var(--hub-avatar-presence-ring, var(--hub-surface-raised));
+  pointer-events: none;
+}
+[data-scope="avatar"][data-part="presence"][data-presence="online"] { background: var(--hub-positive); }
 
 /* ---------------------------------------------------------------------- */
 /* Forced colours (design-system 3.8). P1A's a11y.css maps the tokens and

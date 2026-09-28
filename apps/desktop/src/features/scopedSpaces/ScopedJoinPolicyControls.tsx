@@ -207,6 +207,7 @@ export function ScopedJoinPolicyControls({
   return (
     <div data-scope="space-join-policy" data-part="root">
       <HubChoiceCards
+        variant="compact"
         legend={text.joinPolicyHeading}
         value={policy}
         debounceMs={0}

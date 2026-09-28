@@ -42,6 +42,12 @@ export interface HubChoiceCardsProps {
   message?: ReactNode;
   disabled?: boolean;
   className?: string;
+  /**
+   * "preview" (the default): a card over a 16:9 preview (the experience picker, backdrops).
+   * "compact" (THEME2): a small icon tile beside the label and description, for choices whose
+   * preview is only a glyph (channel type, channel access, join policy).
+   */
+  variant?: "preview" | "compact";
 }
 
 // design-system 6.19: after 300ms a still-preparing card shows its spinner.
@@ -68,6 +74,7 @@ export function HubChoiceCards({
   message,
   disabled = false,
   className,
+  variant = "preview",
 }: HubChoiceCardsProps) {
   const name = useId();
   const frameId = useId();
@@ -111,6 +118,7 @@ export function HubChoiceCards({
       className={["hub-choice-cards", className].filter(Boolean).join(" ")}
       data-scope="choice-cards"
       data-part="root"
+      data-variant={variant === "compact" ? "compact" : undefined}
       aria-labelledby={labelledBy}
       onKeyDown={handleKeyDown}
     >

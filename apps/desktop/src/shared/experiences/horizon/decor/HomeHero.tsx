@@ -11,7 +11,6 @@ import { useEffect, useRef, useState } from "react";
 
 import { useI18n } from "../../../../i18n/I18nProvider";
 import type { HomeHeroProps } from "../../../theme/decorSlots";
-import { userTextLang } from "../../../theme/userTextLang";
 import { derivePlace } from "../../../ui/art/placeModel";
 import { textures } from "../../../ui/portal/textureCache";
 import { HubAvatar } from "../../../ui/primitive/HubAvatar";
@@ -73,19 +72,7 @@ export function HomeHero({ place, profile, children }: HomeHeroProps) {
           </p>
         )}
         {profile !== null && (
-          <>
-            <HubAvatar seed={profile.accountId} name={profile.displayName ?? ""} size="xl" />
-            {profile.displayName !== null && (
-              <p
-                data-scope="home-hero"
-                data-part="name"
-                data-type="page-title"
-                lang={userTextLang(profile.displayName)}
-              >
-                {profile.displayName}
-              </p>
-            )}
-          </>
+          <HubAvatar seed={profile.accountId} name={profile.displayName ?? ""} size="xl" />
         )}
         {children}
       </div>

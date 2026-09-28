@@ -61,26 +61,25 @@
   cursor: pointer;
 }
 
+/* The long ticket's fallback: one quiet line under the friend code, no card of its own. */
 [data-scope="people-nav"][data-part="invite"] {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
   gap: var(--hub-space-2);
-  padding: var(--hub-space-2);
-  border-radius: var(--hub-radius-panel);
-  background: var(--hub-surface-raised);
+  padding-inline: var(--hub-space-2);
 }
 
-/* The QR button's Turkish label ("Arkadaş daveti QR kodunu göster") is wider
-   than this card. A button's label-stack sizes itself to its own content and
-   centres it (6.7's crossfade centring, for when idle/busy/done labels swap),
-   so with the button's usual single-line `white-space: nowrap` the oversized,
-   centred label overlapped the icon on one side and ran past the card's edge
-   on the other (MC2 finding 2). Wrapping it instead keeps it inside the icon's
-   gap and the card, like any other multi-line button label. */
-[data-scope="people-nav"][data-part="invite"] [data-scope="button"][data-part="root"] {
-  white-space: normal;
+[data-scope="people-nav"][data-part="invite-note"] {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  column-gap: var(--hub-space-2);
+  row-gap: var(--hub-space-1);
+  margin: 0;
+  color: var(--hub-text-tertiary);
 }
+
 
 /* ------------------------------------------------------------------------------------------ */
 /* Stage: the collection title, search, and the collection's or search's rows                  */
@@ -113,12 +112,13 @@
   min-width: min(100%, 22rem);
 }
 
+/* The list starts at the page inset, under the header's title (the spacing standard, THEME2). */
 [data-scope="people-stage"][data-part="body"] {
   display: grid;
-  gap: var(--hub-space-4);
-  width: min(100%, var(--hub-layout-canvas-max));
-  margin-inline: auto;
-  padding: var(--hub-space-4) var(--hub-space-6) var(--hub-space-8);
+  align-content: start;
+  gap: var(--hub-gap-section);
+  width: min(100%, var(--hub-page-max));
+  padding: var(--hub-space-3) var(--hub-inset-page) var(--hub-inset-page-bottom);
 }
 
 [data-scope="people-stage"][data-part="error"] {
@@ -158,7 +158,7 @@
 
 [data-scope="person-section"][data-part="root"] {
   display: grid;
-  gap: var(--hub-space-2);
+  gap: var(--hub-gap-label);
   min-width: 0;
 }
 
@@ -176,7 +176,7 @@
 
 [data-scope="person-section"][data-part="list"] {
   display: grid;
-  gap: var(--hub-space-0-5);
+  gap: var(--hub-gap-rows);
   margin: 0;
   padding: 0;
   list-style: none;
@@ -192,9 +192,9 @@
   grid-template-columns: auto minmax(0, 1fr) auto;
   align-items: center;
   gap: var(--hub-space-3);
-  min-height: var(--hub-layout-person-h);
-  padding-inline: var(--hub-space-2);
-  border-radius: var(--hub-radius-control);
+  min-height: calc(var(--hub-layout-person-h) + var(--hub-space-2));
+  padding: var(--hub-space-1) var(--hub-space-3);
+  border-radius: var(--hub-radius-row);
   color: var(--hub-text-primary);
   cursor: pointer;
 }
@@ -204,6 +204,19 @@
 }
 
 /* Above LIST_ANIMATE_MAX the rows window over the stage's scrolling area at the look's row height. */
+/* A collection with nobody in it (THEME2): the pack's art, a short title and one true line,
+   centred in the list's room rather than a lone sentence at its top. */
+[data-scope="person-section"][data-part="empty"] {
+  display: grid;
+  place-items: center;
+  min-block-size: min(24rem, 56vh);
+  padding-block: var(--hub-gap-section);
+}
+
+[data-scope="person-section"][data-part="empty"] [data-scope="empty-state"][data-part="description"] {
+  max-inline-size: 36ch;
+}
+
 [data-scope="person-section"][data-part="list"][data-windowed] {
   display: block;
   position: relative;

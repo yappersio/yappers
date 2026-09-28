@@ -2844,7 +2844,8 @@
 .hub-exp-relay [data-scope="voice-panel"] [data-voice-part="panel-leave"] {
   gap: 7px;
   background: var(--hub-voice-button-bg);
-  box-shadow: inset 0 0 0 var(--hub-line-width) var(--relay-leave-edge, var(--hub-danger));
+  /* Its orange edge is the danger button's notched ring (styles/skins/relay-notch.css). */
+  box-shadow: none;
   color: var(--hub-danger);
   font: 700 12px/1 var(--hub-font-display);
   font-stretch: var(--hub-type-display-stretch);

@@ -176,7 +176,6 @@ describe("ScopedChannelSidebar (rendering a mocked store's channels entry)", () 
             channelSettingsChannelId={null}
             onOpenChannelSettings={null}
             onOpenStage={() => {}}
-            onCreateChannel={isOwner ? () => {} : null}
           />
         </I18nProvider>
       </MemoryRouter>,
@@ -209,12 +208,12 @@ describe("ScopedChannelSidebar (rendering a mocked store's channels entry)", () 
     expect(closed).toContain("100+ unread");
   });
 
-  // Owner decision (2026-09-28): on desktop a channel moves by drag and drop
+  // Owner decisions (2026-09-28): on desktop a channel moves by drag and drop
   // with a live preview, or Alt+Arrow and the row's context menu; the row
-  // shows no move buttons.
-  it("lets the owner drag every row by its handle, with no move buttons on the row", () => {
+  // shows no move control at all -- no buttons, no handle.
+  it("lets the owner drag every row itself, with no handle or move buttons on the row", () => {
     const html = render(true, null);
-    expect(hasPart(html, "channel-row", "drag-handle")).toBe(true);
+    expect(hasPart(html, "channel-row", "drag-handle")).toBe(false);
     expect(byRole(html, "toolbar", "Move #off-topic")).toBeNull();
     expect(html).not.toContain("Move channel up");
     expect(hasPart(html, "channel-row", "moves")).toBe(false);

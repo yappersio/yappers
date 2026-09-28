@@ -325,9 +325,7 @@
 }
 
 [data-scope="combobox"][data-part="input"][data-invalid]:focus-visible {
-  box-shadow:
-    inset 0 0 0 1px var(--hub-danger),
-    0 0 0 4px var(--hub-danger-soft);
+  box-shadow: inset 0 0 0 2px var(--hub-danger);
 }
 
 [data-scope="select"][data-part="trigger"][data-disabled] {

@@ -7,7 +7,6 @@
 import { useMemo, useRef } from "react";
 
 import type { HomeHeroProps } from "../../../theme/decorSlots";
-import { userTextLang } from "../../../theme/userTextLang";
 import { placeKey } from "../../../ui/art/placeModel";
 import { between, subRandom } from "../../../ui/art/seed";
 import { useAmbientLoop } from "../../../ui/motion/ambientPolicy";
@@ -45,14 +44,7 @@ export function HomeHero({ place, profile, children }: HomeHeroProps) {
       </div>
       <div data-scope="home-hero" data-part="content">
         {profile !== null && (
-          <>
-            <HubAvatar seed={profile.accountId} name={profile.displayName ?? ""} size="xl" />
-            {profile.displayName !== null && (
-              <p data-scope="home-hero" data-part="name" data-type="page-title" lang={userTextLang(profile.displayName)}>
-                {profile.displayName}
-              </p>
-            )}
-          </>
+          <HubAvatar seed={profile.accountId} name={profile.displayName ?? ""} size="xl" />
         )}
         {children}
       </div>

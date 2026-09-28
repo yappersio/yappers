@@ -345,8 +345,37 @@ export function NavSlot({ label, header, children }: { label: string; header?: R
 /** The route's title and actions at the top of the stage. */
 export function StageHeaderSlot({ children }: { children?: ReactNode }) {
   const hosts = useContext(RegionHostsContext);
+  const hosted = hosts !== null;
+  useLayoutEffect(() => {
+    if (!hosted) return undefined;
+    setStageHeaderCount(stageHeaderCount + 1);
+    return () => setStageHeaderCount(stageHeaderCount - 1);
+  }, [hosted]);
   if (hosts === null) return <>{children}</>;
   return createPortal(children, hosts.stageHeader);
+}
+
+// How many stage headers the routes render now (THEME2): a route with none (Home, an empty
+// Spaces screen) leaves the stage header empty, and the stage then collapses that strip instead
+// of showing a bar that holds only the context toggle.
+let stageHeaderCount = 0;
+const stageHeaderListeners = new Set<() => void>();
+
+function setStageHeaderCount(next: number) {
+  stageHeaderCount = next;
+  for (const listener of stageHeaderListeners) listener();
+}
+
+/** Whether a route renders a `StageHeaderSlot` now. */
+export function useStageHeaderPresent(): boolean {
+  return useSyncExternalStore(
+    (listener) => {
+      stageHeaderListeners.add(listener);
+      return () => stageHeaderListeners.delete(listener);
+    },
+    () => stageHeaderCount > 0,
+    () => false,
+  );
 }
 
 /**

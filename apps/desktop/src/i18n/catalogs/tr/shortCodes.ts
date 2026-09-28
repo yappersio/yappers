@@ -48,7 +48,7 @@ export const shortCodesMessages: MessageCatalog["shortCodes"] = {
   spaceCodePreparing: "Davet kodu hazırlanıyor…",
   spaceCodeRetry: "Yeniden dene",
   spaceCodeExpires: (date: string) => `${date} tarihine kadar geçerli`,
-  copyLongLink: "Uzun bağlantıyı kopyala",
+  copyLongLink: "Bağlantıyı kopyala",
   longLinkCopied: "Uzun bağlantı kopyalandı",
   revokeCode: "Kodu iptal et",
   revokeTitle: "Bu davet kodu iptal edilsin mi?",

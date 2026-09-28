@@ -27,23 +27,24 @@ import type { MessageCatalog } from "../../i18n/types";
 import type { ConfirmActionResult, ConfirmRequest } from "../../shared/ui/overlay/confirmQueue";
 import { useConfirm } from "../../shared/ui/overlay/useConfirm";
 import { announceMessage } from "../../shared/ui/primitive/liveAnnouncer";
+import { isContactFriend, removeFriendRequest, runRemoveFriend } from "../people/removeFriend";
 import { isContactBlocked, runUnblockContact, unblockContactRequest } from "../people/unblockContact";
 
-export type MemberRelationAction = "message" | "addFriend" | "block" | "unblock";
+export type MemberRelationAction = "message" | "addFriend" | "removeFriend" | "block" | "unblock";
 
 /** The reader's standing with an account: its contact state, or null when it is no contact. */
 export type MemberRelation = ContactSnapshot["state"] | null;
 
 /**
  * What another member's menu offers the reader for that person (pure), in
- * menu order: Message for a friend; Add friend when there is no friendship
- * and no request pending (none, or one the reader ignored); then Block, or
- * Unblock for someone blocked (who gets nothing else).
+ * menu order: Message and Remove friend for a friend; Add friend when there
+ * is no friendship and no request pending (none, or one the reader ignored);
+ * then Block, or Unblock for someone blocked (who gets nothing else).
  */
 export function memberRelationActions(relation: MemberRelation): MemberRelationAction[] {
   switch (relation) {
     case "accepted":
-      return ["message", "block"];
+      return ["message", "removeFriend", "block"];
     case "pending":
       return ["block"];
     case "blocked":
@@ -170,6 +171,17 @@ export function useMemberRelation(
           return;
         case "addFriend":
           if (!sending.has(accountId)) addFriend(accountId, name);
+          return;
+        case "removeFriend":
+          void confirm(
+            removeFriendRequest(
+              accountId,
+              name,
+              text,
+              () => runRemoveFriend(accountId, onSnapshot, text),
+              () => isContactFriend(accountId),
+            ),
+          );
           return;
         case "block":
           void confirm(

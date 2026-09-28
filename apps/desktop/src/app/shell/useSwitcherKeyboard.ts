@@ -7,9 +7,8 @@
 // model, so both behave alike). Skins never handle keys themselves: the host
 // builds each item's bindings from this.
 //
-// Items a skin could not fit are hidden: the keys skip them, and the "More"
-// item (index `labels.length`) joins the stops at the end while any is
-// hidden, opening the menu of the hidden items.
+// Every item is a stop: a skin with more Spaces than it can show scrolls
+// them (useSwitcherScroller), and moving focus onto an item scrolls it in.
 
 import { startTransition, useCallback, useRef, useState } from "react";
 
@@ -76,14 +75,6 @@ export function switcherTypeahead(
   );
 }
 
-/** The roving stops in order: every shown item, then "More" (`count`) while any item is hidden (pure). */
-export function switcherStops(count: number, hidden: ReadonlySet<number>): number[] {
-  const stops: number[] = [];
-  for (let index = 0; index < count; index += 1) if (!hidden.has(index)) stops.push(index);
-  if (hidden.size > 0) stops.push(count);
-  return stops;
-}
-
 export interface SwitcherKeyboard {
   /** The item holding the roving tab stop. */
   focusIndex: number;
@@ -98,22 +89,19 @@ export interface SwitcherKeyboard {
 
 /**
  * Roving focus over `labels.length` items. `initialIndex` is where the tab
- * stop starts (the current Space, else the first item); `hidden` are the
- * items the skin could not fit, reached through "More" (`labels.length`).
+ * stop starts (the current Space, else the first item).
  */
 export function useSwitcherKeyboard(
   labels: readonly string[],
   initialIndex: number,
   locale: string,
-  hidden: ReadonlySet<number>,
 ): SwitcherKeyboard {
   const [chosen, setChosen] = useState<number | null>(null);
   const elements = useRef(new Map<number, HTMLElement>());
   const typeahead = useRef<Typeahead>(EMPTY_TYPEAHEAD);
   const count = labels.length;
-  const stops = switcherStops(count, hidden);
   const wanted = chosen ?? initialIndex;
-  const focusIndex = stops.includes(wanted) ? wanted : (stops.find((stop) => stop >= wanted) ?? stops[0] ?? 0);
+  const focusIndex = count === 0 ? 0 : Math.min(Math.max(wanted, 0), count - 1);
 
   const moveTo = useCallback((index: number) => {
     setChosen(index);
@@ -134,29 +122,18 @@ export function useSwitcherKeyboard(
       if (index !== chosen) startTransition(() => setChosen(index));
     },
     keyDown(index, event) {
-      const position = Math.max(stops.indexOf(index), 0);
-      const action = switcherKeyAction(event, position, stops.length);
+      const action = switcherKeyAction(event, index, count);
       switch (action.kind) {
         case "move":
           event.preventDefault();
-          moveTo(stops[action.index] ?? index);
+          moveTo(action.index);
           return null;
         case "typeahead": {
-          // Over the shown items only; "More" has no name to type.
-          const shown = stops.filter((stop) => stop < count);
-          const from = Math.max(shown.indexOf(index), 0);
-          const result = switcherTypeahead(
-            shown.map((stop) => labels[stop] ?? ""),
-            typeahead.current,
-            action.char,
-            performance.now(),
-            from,
-            locale,
-          );
+          const result = switcherTypeahead(labels, typeahead.current, action.char, performance.now(), index, locale);
           typeahead.current = result.typeahead;
           if (result.index === -1) return null;
           event.preventDefault();
-          moveTo(shown[result.index] ?? index);
+          moveTo(result.index);
           return null;
         }
         case "activate":

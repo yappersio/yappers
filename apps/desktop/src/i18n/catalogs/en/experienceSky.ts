@@ -7,6 +7,8 @@ export const experienceSkyMessages = {
   header: {
     refreshing: "Catching up\u2026",
     failed: "Couldn't refresh",
+    /** The strip's calm line: the one fact that is always true. */
+    encrypted: "End-to-end encrypted",
   },
   /** The channel start's title; `{name}` is the channel's name, set in its own language. */
   channelStart: "Welcome to #{name}",

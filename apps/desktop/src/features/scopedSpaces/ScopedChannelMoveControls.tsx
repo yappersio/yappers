@@ -1,5 +1,6 @@
-import { ChevronDown, ChevronUp, FolderInput, GripVertical } from "lucide-react";
-import { useMemo, useRef, useState, type KeyboardEvent, type PointerEventHandler } from "react";
+import type { DragControls } from "motion/react";
+import { ChevronDown, ChevronUp, FolderInput } from "lucide-react";
+import { useMemo, useRef, useState, type KeyboardEvent, type PointerEvent } from "react";
 
 import type { ScopedCategorySummary, ScopedChannelSummary } from "../../bridge/scopedSpacesBridge";
 import { useI18n } from "../../i18n/I18nProvider";
@@ -161,26 +162,18 @@ export function handleChannelMoveKeyDown(event: KeyboardEvent<HTMLElement>, move
 }
 
 /**
- * The pointer-only affordance that starts a channel row's drag (owner
- * decision, 2026-09-28): shown on the row's hover/focus, never the row
- * itself, so the row's own link keeps its ordinary click and nothing sits
- * over the channel name at rest. Decorative only (`aria-hidden`, no tab
- * stop): a screen-reader or keyboard-only reader reorders with
- * `handleChannelMoveKeyDown` or the row's context menu instead, both of
- * which this handle takes no part in.
+ * Starts a channel row's drag from the row itself (owner decisions,
+ * 2026-09-28): nothing on the row shows a move control, on hover, focus or
+ * selection. Only the primary button starts it, and Motion's pan threshold
+ * keeps a click a click: the link still opens the channel and the voice row
+ * still joins. The row's own tools (the settings gear) never start a drag.
+ * A screen-reader or keyboard-only reader reorders with
+ * `handleChannelMoveKeyDown` or the row's context menu instead.
  */
-export function ChannelDragHandle({ onPointerDown }: { onPointerDown: PointerEventHandler<HTMLSpanElement> }) {
-  return (
-    <span
-      aria-hidden="true"
-      tabIndex={-1}
-      data-scope="channel-row"
-      data-part="drag-handle"
-      onPointerDown={onPointerDown}
-    >
-      <GripVertical aria-hidden="true" size={14} />
-    </span>
-  );
+export function startRowDrag(event: PointerEvent<HTMLElement>, controls: DragControls): void {
+  if (event.button !== 0) return;
+  if (event.target instanceof Element && event.target.closest('[data-part="tool"]') !== null) return;
+  controls.start(event);
 }
 
 /** Focuses a channel row's link (a voice row's first control) in the Space's list, wherever it now sits. */

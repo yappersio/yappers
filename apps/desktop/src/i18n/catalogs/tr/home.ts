@@ -6,8 +6,8 @@ export const homeMessages: MessageCatalog["home"] = {
   contextTitle: "Ağ",
   spacesSectionTitle: "Space'ler",
   peopleSectionTitle: "Kişiler",
-  showAllSpaces: "Tüm Space'leri göster",
-  showAllPeople: "Tüm kişileri göster",
+  showAllSpaces: "Tümünü göster",
+  showAllPeople: "Tümünü göster",
   noSpacesYet: "Henüz Space yok.",
   noPeopleYet: "Henüz kişi yok.",
   syncingSpaceName: "Senkronize olan Space",
@@ -15,22 +15,30 @@ export const homeMessages: MessageCatalog["home"] = {
   syncingSpaceNoPeer: "Bir üyenin ulaşılabilir olması bekleniyor",
   spaceUnreadCount: (count: number) => `${count} okunmamış`,
   setUpProfileTitle: "Profilini oluştur",
-  greeting: (
-    period: "morning" | "afternoon" | "evening" | "night",
-    name: string,
-  ): string => {
+  greetingLead: (period: "morning" | "afternoon" | "evening" | "night"): string => {
     switch (period) {
       case "morning":
-        return `Günaydın, ${name}`;
+        return "Günaydın,";
       case "afternoon":
-        return `İyi günler, ${name}`;
+        return "İyi günler,";
       case "evening":
-        return `İyi akşamlar, ${name}`;
+        return "İyi akşamlar,";
       case "night":
-        return `İyi geceler, ${name}`;
+        return "İyi geceler,";
     }
   },
   devicesTitle: "Cihazların",
+  devicesCount: (count: number) => `${count} cihaz`,
+  pairDeviceHint: "Hub'ı başka bir bilgisayarda da kullan: onu bu cihazla eşleştir.",
+  allDevices: "Tüm cihazlar",
+  voicePeople: "Odadakiler",
+  voicePeopleMore: (count: number) => `+${count}`,
+  voiceGoToRoom: "Odaya git",
+  unreadSpacesTitle: "Space'lerde okunmamış",
+  unreadSpacesAll: "Tümünü gör",
+  unreadSpacesMoreChannels: (count: number) => `+${count}`,
+  unreadSpaceLabel: (space: string, count: string, channel: string) =>
+    `${space}: ${count} okunmamış. #${channel} kanalını aç`,
   openDeviceDetails: (name: string, generation: number) =>
     `${name} için ayrıntıları aç, ${generation}. nesil`,
   moreDevices: (count: number) => `+${count} daha`,

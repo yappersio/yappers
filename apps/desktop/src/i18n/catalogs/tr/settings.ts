@@ -15,7 +15,7 @@ export const settingsMessages: MessageCatalog["settings"] = {
   sectionContribution: "İçerik katkısı",
   sectionNetwork: "Aktarma sunucuları",
   sectionDevices: "Cihazlar ve yetki",
-  sectionAbout: "Hakkında ve tanılama",
+  sectionAbout: "Hakkında",
   sectionVoice: "Ses",
   scopeAccount: "Hesap",
   scopeDevice: "Bu cihaz",
@@ -82,6 +82,8 @@ export const settingsMessages: MessageCatalog["settings"] = {
   autoTunedNote: "Bu cihazın grafikleri için seçildi.",
   keepChanges: "Değişiklikleri koru",
   cancelPreview: "Önizlemeyi iptal et",
+  previewBarLabel: "Önizleme",
+  previewNote: "Değişiklikleri önizliyorsun. Koru; yoksa bu sayfadan çıkınca geri alınır.",
   resetAppearance: "Görünümü sıfırla",
   resetAppearanceConfirmTitle: "Görünüm sıfırlansın mı?",
   resetAppearanceConfirmBody:
@@ -117,7 +119,7 @@ export const settingsMessages: MessageCatalog["settings"] = {
   voiceDescription:
     "Space ses kanallarının kullandığı mikrofon ve hoparlör ile nasıl konuştuğun. Yalnızca bu cihazda saklanır.",
   voiceKeyboardTitle: "Klavye",
-  aboutTitle: "Hakkında ve tanılama",
+  aboutTitle: "Hakkında",
   aboutDescription:
     "Yalnızca yerel projeksiyon bilgileri. Bu değerler bir sürüm veya sağlık iddiası değildir.",
   schemaVersion: "Şema sürümü",

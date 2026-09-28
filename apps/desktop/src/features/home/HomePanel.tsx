@@ -1,0 +1,54 @@
+import type { ReactNode } from "react";
+
+/**
+ * One of Home's panels (THEME2): a titled card in the row under the hero --
+ * your friend code, what needs you, your devices -- drawn in the look's card
+ * dialect (`home-panel` parts, styles/skins/people-home.css). The panels of
+ * one row share their height, so a quiet panel never reads as a hole.
+ */
+export function HomePanel({
+  id,
+  panel,
+  icon,
+  title,
+  meta,
+  busy = false,
+  children,
+}: {
+  id: string;
+  panel: "code" | "attention" | "devices";
+  icon: ReactNode;
+  title: string;
+  /** A count or a link at the header's end. */
+  meta?: ReactNode;
+  /** A panel with things to show takes the whole first row (THEME2: Needs attention). */
+  busy?: boolean;
+  children: ReactNode;
+}) {
+  return (
+    <section
+      data-scope="home-panel"
+      data-part="root"
+      data-panel={panel}
+      data-busy={busy ? "" : undefined}
+      aria-labelledby={id}
+    >
+      <header data-scope="home-panel" data-part="header">
+        <span data-scope="home-panel" data-part="icon" aria-hidden="true">
+          {icon}
+        </span>
+        <h2 id={id} data-scope="home-panel" data-part="title" data-type="section-label">
+          {title}
+        </h2>
+        {meta !== undefined && (
+          <span data-scope="home-panel" data-part="meta">
+            {meta}
+          </span>
+        )}
+      </header>
+      <div data-scope="home-panel" data-part="body">
+        {children}
+      </div>
+    </section>
+  );
+}

@@ -82,13 +82,13 @@ describe("Pixel City's place header", () => {
 });
 
 describe("Pixel City's channel start", () => {
-  it("says the channel's messages are end-to-end encrypted and live on members' devices, never 'not on a server'", () => {
+  // THEME2: the start is the place's landmark sprite only; the welcome and the encryption note
+  // are the channel view's own lines in every look (features/scopedSpaces/ScopedChannelStart).
+  it("draws the place's landmark as a decorative mark, with no words of its own", () => {
     const root = render(<ChannelStart channel={{ id: "general", name: "general" }} space={TOKYO} place={ARTWORK} />);
-    const text = textContent(root);
-    expect(text).toContain("Welcome to #general");
-    expect(text).toContain("Tokyo Crew");
-    expect(text).toContain("end-to-end encrypted and live on members\u2019 devices");
-    expect(text).not.toMatch(/server/i);
+    const start = part(root, "channel-start", "root");
+    expect(start?.attrs["aria-hidden"]).toBe("true");
+    expect(textContent(root)).toBe("");
   });
 });
 

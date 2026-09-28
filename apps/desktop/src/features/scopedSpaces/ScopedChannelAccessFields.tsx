@@ -56,6 +56,7 @@ export function ScopedChannelAccessFields({
   return (
     <div data-scope="channel-access" data-part="root">
       <HubChoiceCards
+        variant="compact"
         legend={text.channelAccessLegend}
         value={kind}
         disabled={disabled}

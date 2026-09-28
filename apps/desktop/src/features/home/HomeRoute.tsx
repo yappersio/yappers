@@ -1,4 +1,4 @@
-import { ArrowLeftRight, ArrowRight } from "lucide-react";
+import { ArrowLeftRight, ArrowRight, PenLine, UserPlus } from "lucide-react";
 import { useEffect, useState } from "react";
 
 import { ContextSlot } from "../../app/shell/RegionSlots";
@@ -6,7 +6,6 @@ import { homePlace } from "../../app/shell/spaceTravel";
 import {
   commandErrorCode,
   getRecentActivity,
-  prepareFriendInvite,
   type ActivityItemSnapshot,
   type AppSnapshot,
   type ContactSnapshot,
@@ -19,15 +18,14 @@ import { shortId } from "../../shared/format/shortId";
 import { useDecor } from "../../shared/theme/decorSlots";
 import { userTextLang } from "../../shared/theme/userTextLang";
 import { HubButton } from "../../shared/ui/primitive/HubButton";
-import { HubCopyField } from "../../shared/ui/primitive/HubCopyField";
 import { HubEmptyState } from "../../shared/ui/primitive/HubEmptyState";
-import { useCanonicalStore } from "../../state/canonical/canonicalStore";
 import { useUtilityStore } from "../../state/utility/utilityStore";
 import type { RefreshState } from "../../state/canonical/canonicalStore";
 import { FriendCodeCard } from "../people/FriendCodeCard";
 import { HomeAttention } from "./HomeAttention";
 import { HomeDevices } from "./HomeDevices";
 import { HomeNav } from "./HomeNav";
+import { HomePanel } from "./HomePanel";
 import { deriveHomeAttention } from "./homeModel";
 
 /** The local time of day, for the hero's greeting (design-system 10.10). */
@@ -42,10 +40,13 @@ function greetingPeriod(hour: number): GreetingPeriod {
 }
 
 /**
- * Home (design-system 9.6, 10.10): the nav column's Spaces and People lists
- * (`HomeNav`), the hero place with your identity and quick actions, the
- * fixed-height Attention card, "Your devices", and the context column's
- * `ContextCard` slot followed by recent network activity.
+ * Home (design-system 9.6, 10.10; recomposed in THEME2): the nav column's
+ * Spaces and People lists (`HomeNav`); on the stage, the hero -- your place
+ * as the look draws it, with the greeting, your status and Edit profile --
+ * and under it one row of panels: your friend code, what needs you and your
+ * devices; the context column's `ContextCard` slot followed by recent
+ * network activity. The hero carries only the greeting and one action, so no
+ * look ever clips or crowds it; the code has its own panel.
  */
 export function HomeRoute({
   accountId,
@@ -66,14 +67,7 @@ export function HomeRoute({
   const text = messages.home;
   const HomeHero = useDecor("HomeHero");
   const openModal = useUtilityStore((state) => state.openModal);
-  const acceptSnapshot = useCanonicalStore((state) => state.acceptSnapshot);
-  const friendInvite = useCanonicalStore((state) =>
-    state.loadState.kind === "ready" && state.loadState.snapshot.account.state === "ready"
-      ? state.loadState.snapshot.account.friendInvite
-      : null,
-  );
   const [period] = useState(() => greetingPeriod(new Date().getHours()));
-  const [preparingInvite, setPreparingInvite] = useState(false);
 
   const pendingCount = contacts.filter((contact) => contact.state === "pending").length;
   const attention = deriveHomeAttention({
@@ -82,16 +76,8 @@ export function HomeRoute({
     networkState: backend.network.state,
     refreshState,
   });
-
-  async function prepareInvite() {
-    if (preparingInvite) return;
-    setPreparingInvite(true);
-    try {
-      acceptSnapshot(await prepareFriendInvite());
-    } finally {
-      setPreparingInvite(false);
-    }
-  }
+  const editProfile = () =>
+    void openModal({ kind: "profile-edit", target: { accountId }, origin: "profile-trigger" });
 
   return (
     <>
@@ -105,100 +91,73 @@ export function HomeRoute({
         >
           {text.title}
         </h1>
-        <div data-scope="home" data-part="hero-row">
-          <HomeHero place={homePlace()} profile={profile === null ? null : {
-            accountId,
-            displayName: profile.displayName,
-            status: profile.status,
-          }}>
+        <HomeHero place={homePlace()} profile={profile === null ? null : {
+          accountId,
+          displayName: profile.displayName,
+          status: profile.status,
+        }}>
+          <div data-scope="home-hero" data-part="identity">
             {profile === null ? (
-              <div data-scope="home-hero" data-part="setup">
-                <p data-scope="home-hero" data-part="greeting">{text.setUpProfileTitle}</p>
-                <HubButton
-                  type="button"
-                  variant="primary"
-                  size="sm"
-                  data-focus-origin="profile-trigger"
-                  onClick={() =>
-                    void openModal({ kind: "profile-edit", target: { accountId }, origin: "profile-trigger" })
-                  }
-                >
-                  {messages.profile.editProfile}
-                </HubButton>
-              </div>
+              <p data-scope="home-hero" data-part="greeting" data-type="page-title">
+                {text.setUpProfileTitle}
+              </p>
             ) : (
-              <div data-scope="home-hero" data-part="details">
-                <p data-scope="home-hero" data-part="greeting">
-                  {text.greeting(period, profile.displayName)}
+              <>
+                <p data-scope="home-hero" data-part="greeting" data-type="page-title">
+                  <span data-scope="home-hero" data-part="greeting-lead">
+                    {text.greetingLead(period)}
+                  </span>{" "}
+                  <span
+                    data-scope="home-hero"
+                    data-part="greeting-name"
+                    lang={userTextLang(profile.displayName ?? "")}
+                  >
+                    {profile.displayName}
+                  </span>
                 </p>
                 {profile.status !== null && profile.status.length > 0 && (
-                  <p data-scope="home-hero" data-part="status" dir="auto" lang={userTextLang(profile.status)}>
+                  <p
+                    data-scope="home-hero"
+                    data-part="status"
+                    data-type="body"
+                    dir="auto"
+                    lang={userTextLang(profile.status)}
+                  >
                     {profile.status}
                   </p>
                 )}
-                {/* The short friend code (plan slice FF1) is the way to add friends: Copy,
-                 * Show QR and Change code, exactly as on People's own nav (`FriendCodeCard`).
-                 * The long `hubfriend2:` ticket below is only its fallback, quiet and never
-                 * the hero's main invite affordance. */}
-                <FriendCodeCard accountId={accountId} />
-                <div data-scope="home-hero" data-part="actions">
-                  <div data-scope="home-hero" data-part="invite-fallback" aria-label={messages.people.friendInvite}>
-                    {friendInvite === null ? (
-                      <HubButton
-                        type="button"
-                        variant="quiet"
-                        size="sm"
-                        busy={preparingInvite}
-                        onClick={() => void prepareInvite()}
-                      >
-                        {messages.people.prepareFriendInvite}
-                      </HubButton>
-                    ) : (
-                      <>
-                        <HubCopyField
-                          value={friendInvite}
-                          label={messages.people.friendInvite}
-                          copyLabel={messages.ui.copyField.copy}
-                          copiedLabel={messages.ui.copyField.copied}
-                          failedLabel={messages.ui.copyField.failed}
-                          format="middle"
-                        />
-                        <HubButton
-                          type="button"
-                          variant="quiet"
-                          size="sm"
-                          data-focus-origin="friend-code-qr-trigger"
-                          onClick={() =>
-                            void openModal({
-                              kind: "friend-code-qr",
-                              target: { accountId },
-                              origin: "friend-code-qr-trigger",
-                            })
-                          }
-                        >
-                          {messages.people.showFriendInviteQr}
-                        </HubButton>
-                      </>
-                    )}
-                  </div>
-                  <HubButton
-                    type="button"
-                    variant="secondary"
-                    size="sm"
-                    data-focus-origin="profile-trigger"
-                    onClick={() =>
-                      void openModal({ kind: "profile-edit", target: { accountId }, origin: "profile-trigger" })
-                    }
-                  >
-                    {messages.profile.editProfile}
-                  </HubButton>
-                </div>
-              </div>
+              </>
             )}
-          </HomeHero>
+          </div>
+          <div data-scope="home-hero" data-part="actions">
+            <HubButton
+              type="button"
+              variant={profile === null ? "primary" : "secondary"}
+              size="sm"
+              icon={<PenLine aria-hidden="true" size={14} />}
+              data-focus-origin="profile-trigger"
+              onClick={editProfile}
+            >
+              {messages.profile.editProfile}
+            </HubButton>
+          </div>
+        </HomeHero>
+        {/* Needs attention leads the row (owner 2026-09-29: the call, requests and unread Spaces
+            come first); with something to show it takes the whole row (styles/features/home.css). */}
+        <div data-scope="home" data-part="panels">
           <HomeAttention accountId={accountId} items={attention} />
+          <HomePanel
+            id="home-code-title"
+            panel="code"
+            icon={<UserPlus size={16} />}
+            title={messages.shortCodes.friendCodeTitle}
+          >
+            {/* The short friend code (plan slice FF1) is the way to add friends: Copy,
+             * Show QR and Change code, exactly as on People's own nav. */}
+            <FriendCodeCard accountId={accountId} showTitle={false} />
+          </HomePanel>
+          <HomeDevices accountId={accountId} devices={devices} />
         </div>
-        <HomeDevices accountId={accountId} devices={devices} />
       </section>
       <ContextSlot title={text.contextTitle}>
         <HomeContext backend={backend} devices={devices} contacts={contacts} />
@@ -264,7 +223,7 @@ function HomeContext({
           id="home-context-activity-title"
           data-scope="home-context"
           data-part="activity-title"
-          data-type="panel-title"
+          data-type="section-label"
         >
           {messages.home.recentActivityTitle}
         </h3>

@@ -105,9 +105,10 @@ describe("every reader's person actions on another member (owner, 2026-09-28)", 
     expect(labels(memberMenuItems(view(), context(false), TEXT))).toEqual(["Add friend", "Block\u2026"]);
   });
 
-  it("follows the contact state: Message for a friend, no Add friend while a request is pending, Unblock once blocked", () => {
+  it("follows the contact state: Message and Remove friend for a friend, no Add friend while a request is pending, Unblock once blocked", () => {
     expect(labels(memberMenuItems(view(), context(false, vi.fn(), "accepted"), TEXT))).toEqual([
       "Message",
+      "Remove friend\u2026",
       "Block\u2026",
     ]);
     expect(labels(memberMenuItems(view(), context(false, vi.fn(), "pending"), TEXT))).toEqual(["Block\u2026"]);
@@ -164,12 +165,23 @@ describe("every reader's person actions on another member (owner, 2026-09-28)", 
     if (block !== undefined && "onSelect" in block) void block.onSelect();
     expect(onRelation).toHaveBeenCalledWith("block", MERT, "Mert");
   });
+
+  it("ends a friendship through Remove friend, a danger item, only for a friend", () => {
+    const onRelation = vi.fn();
+    const items = memberMenuItems(view(), context(false, vi.fn(), "accepted", onRelation), TEXT);
+    const remove = items.find((entry) => entry.id === "removeFriend");
+    expect(remove !== undefined && "tone" in remove ? remove.tone : null).toBe("danger");
+    if (remove !== undefined && "onSelect" in remove) void remove.onSelect();
+    expect(onRelation).toHaveBeenCalledWith("removeFriend", MERT, "Mert");
+    const stranger = memberMenuItems(view(), context(false, vi.fn(), null, vi.fn()), TEXT);
+    expect(stranger.some((entry) => entry.id === "removeFriend")).toBe(false);
+  });
 });
 
 describe("memberRelationActions", () => {
   it("maps each contact state to its person actions", () => {
     expect(memberRelationActions(null)).toEqual(["addFriend", "block"]);
-    expect(memberRelationActions("accepted")).toEqual(["message", "block"]);
+    expect(memberRelationActions("accepted")).toEqual(["message", "removeFriend", "block"]);
     expect(memberRelationActions("pending")).toEqual(["block"]);
     expect(memberRelationActions("ignored")).toEqual(["addFriend", "block"]);
     expect(memberRelationActions("blocked")).toEqual(["unblock"]);

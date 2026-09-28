@@ -13,7 +13,7 @@ import { defaultSpacePlace } from "../../../../state/appearance/spaceArtStore";
 import { hasPart, parseMarkup, textContent, type MarkupNode } from "../../../../test/markup";
 import { DeliveryTickArt } from "./DeliveryTickArt";
 import { SpaceHeader } from "./SpaceHeader";
-import { SpaceSwitcher, arcOverflow } from "./SpaceSwitcher";
+import { SpaceSwitcher } from "./SpaceSwitcher";
 import { Wordmark } from "./Wordmark";
 
 type Locale = "en" | "tr";
@@ -65,11 +65,7 @@ function space(
   };
 }
 
-function switcherProps(
-  items: SwitcherItem[],
-  currentId: string | null,
-  hidden: ReadonlySet<number> = new Set(),
-): SwitcherProps {
+function switcherProps(items: SwitcherItem[], currentId: string | null): SwitcherProps {
   const noop = () => undefined;
   return {
     items,
@@ -82,19 +78,6 @@ function switcherProps(
     onPrepare: noop,
     onContextMenu: noop,
     accountId: "account-a",
-    hidden,
-    onOverflow: noop,
-    moreProps: () => ({
-      ref: noop,
-      tabIndex: -1,
-      "aria-label": `More, ${hidden.size} hidden`,
-      "aria-haspopup": "menu",
-      "aria-expanded": false,
-      "data-switcher-more": "",
-      onClick: noop,
-      onKeyDown: noop,
-      onFocus: noop,
-    }),
     itemProps: (index): SwitcherItemBindings => {
       const item = items[index];
       return {
@@ -162,20 +145,14 @@ describe("Horizon arc", () => {
     expect(beaconParts(entries[1], "voice")).toHaveLength(1);
   });
 
-  it("keeps hidden beacons inert and reports only beacons beyond reach, never the current one", () => {
-    const props = switcherProps(items, "space:tokyo", new Set([2]));
-    const root = parseMarkup(render(<SpaceSwitcher {...props} />));
-    const hidden = findAll(root, {
-      "data-scope": "switcher",
-      "data-part": "entry",
-      "data-overflow": "",
-    });
-    expect(hidden.map((entry) => entry.attrs["data-index"])).toEqual(["2"]);
-    expect(hidden[0].attrs.inert).toBeDefined();
-    const arc = [0, 1, 2, 3, 4, 5, 6];
-    expect(arcOverflow(arc, 0, 0)).toEqual([3, 4, 5, 6]);
-    expect(arcOverflow(arc, 3, 6)).toEqual([0]);
-    expect(arcOverflow(arc, 6, 0)).toEqual([1, 2, 3]);
+  it("keeps beacons beyond reach on the arc's end, out of the pointer's way but never inert (the keys bring each to the apex)", () => {
+    const many: SwitcherItem[] = Array.from({ length: 7 }, (_, index) => space(`s${index}`, `Space ${index}`));
+    const root = parseMarkup(render(<SpaceSwitcher {...switcherProps(many, "space:s0")} />));
+    const far = findAll(root, { "data-scope": "switcher", "data-part": "entry", "data-far": "" });
+    expect(far.map((entry) => entry.attrs["data-index"])).toEqual(["3", "4", "5", "6"]);
+    for (const entry of far) expect(entry.attrs.inert).toBeUndefined();
+    // No "More": every Space is on the arc.
+    expect(findAll(root, { "data-kind": "more" })).toHaveLength(0);
   });
 });
 

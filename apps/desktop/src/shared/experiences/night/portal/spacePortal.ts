@@ -28,6 +28,7 @@
 
 import { experienceNightMessages as enNight } from "../../../../i18n/catalogs/en/experienceNight";
 import { experienceNightMessages as trNight } from "../../../../i18n/catalogs/tr/experienceNight";
+import { syncSwitcherScroll } from "../../../../app/shell/useSwitcherScroller";
 import type { PlaceRef } from "../../../../state/appearance/spaceArtStore";
 import { shortId } from "../../../format/shortId";
 import type { PortalDirector, PortalRequest, PreparedPortal, RegionTarget } from "../../../theme/themePack";
@@ -808,6 +809,7 @@ export function createRingFlight(options: RingFlightOptions): PortalDirector {
         halo = copy.halo;
         stripFrame = prepainted(copy.frame);
         ctx.root.append(stripFrame);
+        syncSwitcherScroll(strip, stripFrame);
         if (train !== null) {
           const box = zoomed(strip.getBoundingClientRect(), zoom);
           trainLight = el(doc, "train", {

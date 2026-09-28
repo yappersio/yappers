@@ -86,7 +86,7 @@ export const spaceAdminMessages: MessageCatalog["spaceAdmin"] = {
   inviteByNameSection: "Bir kişiyi davet et",
   inviteSwitchToLinkDetail:
     "Kod ya da bağlantı paylaşmak için katılımı elinde kod olan herkese aç: onay beklemeden hemen katılırlar. Bunu Space ayarlarından geri alabilirsin.",
-  inviteSwitchToLink: "Kodu olan herkese aç ve kod oluştur",
+  inviteSwitchToLink: "Kodla katılıma aç",
   inviteSwitchingToLink: "Bağlantıyla katılım açılıyor…",
   inviteLinkNeedsManager: "Bu Space'i yöneten biri kod ya da bağlantıyla katılıma izin verebilir.",
   // Space settings.
@@ -103,7 +103,7 @@ export const spaceAdminMessages: MessageCatalog["spaceAdmin"] = {
   membersLoading: "Üyeler yükleniyor…",
   transferLabel: "Yeni sahip",
   transferPlaceholder: "Bir üye seç",
-  transferShowAll: "Tüm üyeleri göster",
+  transferShowAll: "Tümünü göster",
   transferHint: "Bir şey değişmeden önce iki kez onaylarsın.",
   transferPickRequired: "Listeden bir üye seç.",
   transferNobody: "Bu Space'te devredebileceğin başka kimse yok.",
@@ -131,5 +131,5 @@ export const spaceAdminMessages: MessageCatalog["spaceAdmin"] = {
   joinLinkLabel: "Katılma bağlantısı",
   // Channel settings.
   granteeKinds: { everyone: "herkes", role: "rol", member: "üye" },
-  granteeShowAll: "Eklenebilecek herkesi göster",
+  granteeShowAll: "Tümünü göster",
 };

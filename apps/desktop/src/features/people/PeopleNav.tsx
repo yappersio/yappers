@@ -5,7 +5,6 @@ import type { ProfileSnapshot } from "../../bridge/backend";
 import { useI18n } from "../../i18n/I18nProvider";
 import { HubBadge } from "../../shared/ui/primitive/HubBadge";
 import { HubButton, HubIconButton } from "../../shared/ui/primitive/HubButton";
-import { HubCopyField } from "../../shared/ui/primitive/HubCopyField";
 import { useUtilityStore } from "../../state/utility/utilityStore";
 import { FriendCodeCard } from "./FriendCodeCard";
 import type { PeopleCollection } from "./PeopleList";
@@ -20,8 +19,9 @@ const COLLECTION_ICON: Record<PeopleCollection, typeof UsersRound> = {
 /**
  * People's nav column (design-system 9.6, 10.11): the collections (Friends,
  * Pending, Ignored, Blocked, each with a count), "Add friend", "Your friend
- * code" (`FriendCodeCard`, plan slice FF1) and, as its fallback, the long
- * invite (Prepare invite when there is none, else a CopyField and Show QR).
+ * code" (`FriendCodeCard` compact, plan slice FF1) and, as its quiet
+ * fallback, one line for the long invite: its QR dialog (with the invite to
+ * copy) when there is one, else Retry friend invite.
  * The collections switch which list the stage shows; they are not routes, so
  * they use the nav-item anatomy directly as same-page selections.
  */
@@ -113,46 +113,41 @@ export function PeopleNav({
             );
           })}
         </ul>
-        <FriendCodeCard accountId={accountId} />
+        <FriendCodeCard accountId={accountId} compact />
         <div data-scope="people-nav" data-part="invite" aria-label={text.friendInvite}>
           {friendInvite === null ? (
+            // The long ticket is only the short code's fallback: when it is missing, one quiet
+            // line says so, with a compact retry beside it -- never a standing button.
+            <p data-scope="people-nav" data-part="invite-note" data-type="caption">
+              <span>{text.friendInviteUnavailable}</span>
+              <HubButton
+                type="button"
+                variant="link"
+                size="xs"
+                busy={preparingInvite}
+                icon={<RefreshCw aria-hidden="true" size={12} />}
+                onClick={onPrepareInvite}
+              >
+                {text.prepareFriendInvite}
+              </HubButton>
+            </p>
+          ) : (
             <HubButton
               type="button"
               variant="quiet"
               size="sm"
-              busy={preparingInvite}
-              icon={<RefreshCw aria-hidden="true" />}
-              onClick={onPrepareInvite}
+              icon={<QrCode aria-hidden="true" size={14} />}
+              data-focus-origin="friend-code-qr-trigger"
+              onClick={() =>
+                void openModal({
+                  kind: "friend-code-qr",
+                  target: { accountId },
+                  origin: "friend-code-qr-trigger",
+                })
+              }
             >
-              {text.prepareFriendInvite}
+              {text.showFriendInviteQr}
             </HubButton>
-          ) : (
-            <>
-              <HubCopyField
-                value={friendInvite}
-                label={text.friendInvite}
-                copyLabel={messages.ui.copyField.copy}
-                copiedLabel={messages.ui.copyField.copied}
-                failedLabel={messages.ui.copyField.failed}
-                format="middle"
-              />
-              <HubButton
-                type="button"
-                variant="quiet"
-                size="sm"
-                icon={<QrCode aria-hidden="true" />}
-                data-focus-origin="friend-code-qr-trigger"
-                onClick={() =>
-                  void openModal({
-                    kind: "friend-code-qr",
-                    target: { accountId },
-                    origin: "friend-code-qr-trigger",
-                  })
-                }
-              >
-                {text.showFriendInviteQr}
-              </HubButton>
-            </>
           )}
         </div>
       </div>

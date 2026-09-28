@@ -112,7 +112,7 @@ export const scopedSpacesMessages = {
   attachFiles: "Attach files",
   selectedFiles: "Selected files",
   removeFile: (fileName: string) => `Remove ${fileName}`,
-  clearSelectedFiles: "Clear selected files",
+  clearSelectedFiles: "Remove files",
 
   unreadCount: (display: string) => `${display} unread`,
 
@@ -195,6 +195,7 @@ export const scopedSpacesMessages = {
   memberAddFriendSending: "Sending request…",
   memberBlock: "Block…",
   memberUnblock: "Unblock…",
+  memberRemoveFriend: "Remove friend…",
   // Ownership transfer (S38): the owner hands the Space to another member.
   transferOwnership: "Transfer ownership",
   transferOwnershipEllipsis: "Transfer ownership…",
@@ -342,8 +343,8 @@ export const scopedSpacesMessages = {
   inviteRecipientPlaceholder: "Choose a friend…",
   inviteRecipientRequired: "Choose a friend to invite.",
   inviteNoFriends: "You have no accepted friends yet.",
-  inviteUseAccountId: "Paste an account id instead",
-  inviteUseFriendPicker: "Choose a friend instead",
+  inviteUseAccountId: "Paste an account id",
+  inviteUseFriendPicker: "Choose a friend",
   inviteAccountIdLabel: "Account id",
   inviteAccountIdPlaceholder: "64-character account id",
   inviteAccountIdInvalid: "Enter a valid account id.",
@@ -458,6 +459,8 @@ export const scopedSpacesMessages = {
   readOnlyLabel: "Read only",
   timelineDegradedTitle: "Couldn't refresh this channel",
   channelStartText: (channelName: string) => `This is the start of #${channelName}.`,
+  channelStartLine: "This is the start of the channel.",
+  channelE2eeNote: "End-to-end encrypted; history lives on members' devices.",
   authorYou: "You",
   today: "Today",
   yesterday: "Yesterday",

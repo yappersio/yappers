@@ -14,22 +14,32 @@ export const homeMessages = {
   syncingSpaceNoPeer: "Waiting for a member to be reachable",
   spaceUnreadCount: (count: number) => `${count} unread`,
   setUpProfileTitle: "Set up your profile",
-  greeting: (
-    period: "morning" | "afternoon" | "evening" | "night",
-    name: string,
-  ): string => {
+  /** The greeting before the display name ("Good evening, Deniz"); the name follows it. */
+  greetingLead: (period: "morning" | "afternoon" | "evening" | "night"): string => {
     switch (period) {
       case "morning":
-        return `Good morning, ${name}`;
+        return "Good morning,";
       case "afternoon":
-        return `Good afternoon, ${name}`;
+        return "Good afternoon,";
       case "evening":
-        return `Good evening, ${name}`;
+        return "Good evening,";
       case "night":
-        return `Good night, ${name}`;
+        return "Good night,";
     }
   },
   devicesTitle: "Your devices",
+  devicesCount: (count: number) => `${count} ${count === 1 ? "device" : "devices"}`,
+  pairDeviceHint: "Use Hub on another computer too: pair it with this one.",
+  allDevices: "All devices",
+  voicePeople: "In the room",
+  voicePeopleMore: (count: number) => `+${count}`,
+  voiceGoToRoom: "Go to room",
+  /** The unread Spaces under the attention items (owner 2026-09-29). */
+  unreadSpacesTitle: "Unread in Spaces",
+  unreadSpacesAll: "See all",
+  unreadSpacesMoreChannels: (count: number) => `+${count}`,
+  unreadSpaceLabel: (space: string, count: string, channel: string) =>
+    `${space}: ${count} unread. Open #${channel}`,
   openDeviceDetails: (name: string, generation: number) =>
     `Open details for ${name}, generation ${generation}`,
   moreDevices: (count: number) => `+${count} more`,

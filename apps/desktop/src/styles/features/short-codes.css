@@ -50,9 +50,6 @@
   gap: var(--hub-space-2);
 }
 
-[data-scope="short-code"][data-part="actions"] [data-scope="button"][data-part="root"] {
-  white-space: normal;
-}
 
 [data-scope="short-code"][data-part="message"] {
   min-block-size: 1lh;

@@ -17,7 +17,7 @@ import { defaultSpacePlace } from "../../state/appearance/spaceArtStore";
 import { byRole, countRole, hasPart, isPressed } from "../../test/markup";
 import { SpaceHeader } from "./decor-defaults/SpaceHeader";
 import { SpacePeek } from "./decor-defaults/SpacePeek";
-import { SpaceSwitcher, overflowingItems } from "./decor-defaults/SpaceSwitcher";
+import { SpaceSwitcher } from "./decor-defaults/SpaceSwitcher";
 import { IdentityStrip } from "./IdentityStrip";
 import {
   ContextSlot,
@@ -38,7 +38,6 @@ import { Brand } from "./TitleStrip";
 import type { SwitcherItemBindings, SwitcherProps } from "./useSwitcherItem";
 import { WindowChromeStrip } from "./WindowChromeStrip";
 import { WindowControls } from "./WindowControls";
-import { switcherStops } from "./useSwitcherKeyboard";
 
 type Locale = "en" | "tr";
 
@@ -79,7 +78,6 @@ function switcherProps(
   items: SwitcherItem[],
   currentId: string | null,
   status: SwitcherProps["status"] = "ready",
-  hidden: ReadonlySet<number> = new Set(),
 ): SwitcherProps {
   const noop = () => undefined;
   return {
@@ -93,19 +91,6 @@ function switcherProps(
     onPrepare: noop,
     onContextMenu: noop,
     accountId: "account-a",
-    hidden,
-    onOverflow: noop,
-    moreProps: () => ({
-      ref: noop,
-      tabIndex: -1,
-      "aria-label": `More, ${hidden.size} hidden`,
-      "aria-haspopup": "menu",
-      "aria-expanded": false,
-      "data-switcher-more": "",
-      onClick: noop,
-      onKeyDown: noop,
-      onFocus: noop,
-    }),
     itemProps: (index): SwitcherItemBindings => {
       const item = items[index];
       return {
@@ -171,8 +156,10 @@ describe("default switcher", () => {
     expect(byRole(html, "button", "\u015ei\u015fli")?.attrs.tabindex).toBe("-1");
     expect(hasPart(html, "switcher", "voice")).toBe(true);
     expect(hasPart(html, "switcher", "badge")).toBe(true);
-    // The four items, and More, inert while nothing is hidden.
-    expect(countRole(html, "button")).toBe(5);
+    // The four items: two Spaces in the scroller, create and join pinned after it.
+    expect(countRole(html, "button")).toBe(4);
+    expect(html).toMatch(/<ul[^>]*data-part="list"[^>]*data-scroller=""/);
+    expect(html).toMatch(/<ul[^>]*data-part="actions"/);
   });
 
   it("keeps user-written names in their own language", () => {
@@ -188,35 +175,16 @@ describe("default switcher", () => {
     expect(byRole(failed, "button", "Yeniden dene")).not.toBeNull();
   });
 
-  it("takes hidden items out of layout and keys, and names them in More", () => {
-    const items = [space("a", "Alpha"), space("b", "Beta"), space("c", "Gamma")];
-    const html = render(<SpaceSwitcher {...switcherProps(items, "space:a", "ready", new Set([1, 2]))} />);
-    const entry = (index: number) => new RegExp(`<li[^>]*data-index="${index}"[^>]*>`).exec(html)?.[0] ?? "";
-    expect(entry(0)).not.toContain("data-overflow");
-    expect(entry(1)).toContain('data-overflow=""');
-    expect(entry(1)).toContain("inert");
-    expect(byRole(html, "button", "More, 2 hidden")?.attrs["aria-haspopup"]).toBe("menu");
-    expect(html).toContain("+2");
-    const none = render(<SpaceSwitcher {...switcherProps(items, "space:a")} />);
-    expect(/<li[^>]*data-kind="more"[^>]*>/.exec(none)?.[0]).toContain("data-overflow");
-  });
-});
-
-describe("switcher overflow", () => {
-  it("keeps a whole prefix, the current item and room for More", () => {
-    // Five 40 px items, 4 px gaps, 36 px More.
-    const sizes = [40, 40, 40, 40, 40];
-    expect(overflowingItems(sizes, 4, 216, 40, -1)).toEqual([]);
-    expect(overflowingItems(sizes, 4, 150, 40, -1)).toEqual([2, 3, 4]);
-    // The current item (index 4) always shows, the prefix gives way.
-    expect(overflowingItems(sizes, 4, 150, 40, 4)).toEqual([1, 2, 3]);
-    // Nothing but the current item and More fit.
-    expect(overflowingItems(sizes, 4, 60, 40, 2)).toEqual([0, 1, 3, 4]);
-  });
-
-  it("walks the shown items, then More, with the keys", () => {
-    expect(switcherStops(4, new Set())).toEqual([0, 1, 2, 3]);
-    expect(switcherStops(4, new Set([2, 3]))).toEqual([0, 1, 4]);
+  it("keeps every Space in the scroller and create and join pinned after it (no More)", () => {
+    const html = render(<SpaceSwitcher {...switcherProps(items, "space:tokyo")} />);
+    const list = /<ul[^>]*data-part="list"[^>]*>([\s\S]*?)<\/ul>/.exec(html)?.[1] ?? "";
+    const actions = /<ul[^>]*data-part="actions"[^>]*>([\s\S]*?)<\/ul>/.exec(html)?.[1] ?? "";
+    expect(list.match(/<li[^>]*data-kind="space"/g)?.length).toBe(2);
+    expect(list).not.toContain('data-kind="create"');
+    expect(actions).toContain('data-kind="create"');
+    expect(actions).toContain('data-kind="join"');
+    expect(html).not.toContain("data-overflow");
+    expect(html).not.toContain('data-kind="more"');
   });
 });
 
@@ -467,24 +435,26 @@ describe("shell route", () => {
 describe("identity strip", () => {
   const profile: ProfileSnapshot = { displayName: "Deniz", about: null, status: null, hasAvatar: false, revision: 1 };
 
-  it("shows the name, the second line and the node id in the profile button, then mute, deafen and settings", () => {
+  it("shows the name, the second line and the node id in the profile button, then only settings", () => {
     const html = render(<IdentityStrip accountId="account-a" profile={profile} deviceId="7f3a9c21ab" online />);
     expect(hasPart(html, "identity-strip", "root")).toBe(true);
     expect(html).toContain('aria-label="Your account"');
     expect(html).toContain("This device");
     expect(html).toContain("Node 7F3A\u00b79C21");
     expect(byRole(html, "button", "Deniz. Edit profile")?.attrs["data-focus-origin"]).toBe("profile-trigger");
-    expect(byRole(html, "img", "Online")).not.toBeNull();
-    // Outside a voice channel the voice toggles wait, disabled.
-    expect(byRole(html, "button", "Mute")?.attrs["aria-disabled"]).toBe("true");
-    expect(byRole(html, "button", "Deafen")?.attrs["aria-disabled"]).toBe("true");
+    // Presence is a dot on the avatar's own corner, and in words for assistive technology.
+    expect(hasPart(html, "avatar", "presence")).toBe(true);
+    expect(html).toContain(">Online<");
+    // Mute and Deafen live in the voice panel only (owner 2026-09-28): the strip keeps Settings.
+    expect(byRole(html, "button", "Mute")).toBeNull();
+    expect(byRole(html, "button", "Deafen")).toBeNull();
     expect(byRole(html, "button", "Settings")).not.toBeNull();
   });
 
   it("asks to set up a profile before one exists, and claims no presence it does not know", () => {
     const html = render(<IdentityStrip accountId="account-a" profile={null} deviceId={null} online={null} />, "tr");
     expect(html).toContain("Profilini olu\u015ftur");
-    expect(hasPart(html, "identity-strip", "presence")).toBe(false);
+    expect(hasPart(html, "avatar", "presence")).toBe(false);
     expect(hasPart(html, "identity-strip", "node")).toBe(false);
   });
 });

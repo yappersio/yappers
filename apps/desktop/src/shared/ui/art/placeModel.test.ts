@@ -70,7 +70,7 @@ describe("the place model (design-system 11.4)", () => {
     expect(tokyo.landmark.kind).toBe("lattice-tower");
     expect(tokyo.artwork).toEqual({ id: "tokyo", latitude: 35.6586, longitude: 139.7454 });
     const istanbul = derivePlace({ kind: "artwork", id: "istanbul" });
-    expect(istanbul.landmark.kind).toBe("dome-minarets");
+    expect(istanbul.landmark.kind).toBe("round-tower");
     expect(istanbul.artwork?.latitude).toBe(41.0086);
   });
 });

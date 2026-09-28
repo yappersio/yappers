@@ -32,6 +32,7 @@
 
 import { experienceSkyMessages as enSky } from "../../../../i18n/catalogs/en/experienceSky";
 import { experienceSkyMessages as trSky } from "../../../../i18n/catalogs/tr/experienceSky";
+import { syncSwitcherScroll } from "../../../../app/shell/useSwitcherScroller";
 import type { LookId } from "../../../theme/experiences";
 import type {
   PortalContext,
@@ -770,6 +771,7 @@ export function preparedIris(
   });
   if (strip !== null) {
     strip.append(mirrorClone(ctx.regions.chrome, req.arrivalKey));
+    syncSwitcherScroll(ctx.regions.chrome, strip);
     observer.observe(ctx.regions.chrome, { subtree: true, childList: true, attributes: true, characterData: true });
   }
   return {
@@ -777,7 +779,10 @@ export function preparedIris(
       observer.disconnect();
       const drift = worldDrift(ctx);
       for (const box of scene.drifts) box.style.transform = drift;
-      if (strip !== null && changed) strip.replaceChildren(mirrorClone(ctx.regions.chrome, req.arrivalKey));
+      if (strip !== null && changed) {
+        strip.replaceChildren(mirrorClone(ctx.regions.chrome, req.arrivalKey));
+        syncSwitcherScroll(ctx.regions.chrome, strip);
+      }
       const glides = strip === null ? [] : mirrorFollows(ctx.regions.chrome, strip);
       const covered = runPhase([...phaseA, ...glides], phases, scene.marker);
       onCover?.(phases[phases.length - 1]);

@@ -5,13 +5,15 @@
 // Space's sync state reads and, after a failed load, Retry sits. The strip
 // keeps its place and says only what is true: "Catching up..." with the
 // refresh glyph while the Space refreshes, "Couldn't refresh" when that
-// failed, nothing when all is well (the mockup's peer count and last sync
-// are not known yet). Its text is one live region that stays mounted, so
-// every change is announced. The header grid (the name, the member count,
+// failed, and when all is well the one fact that is always true, "End-to-end
+// encrypted" with the lock (THEME2: never an empty strip; the mockup's peer
+// count and last sync are not known yet). The refresh text is one live
+// region that stays mounted, so every change is announced; the calm line
+// sits outside it. The header grid (the name, the member count,
 // Invite) is the Space navigation's (styles/skins/spaces.css); the parts of
 // this slot join it.
 
-import { ChevronDown, RefreshCw, Waypoints } from "lucide-react";
+import { ChevronDown, Lock, RefreshCw, Waypoints } from "lucide-react";
 
 import { useI18n } from "../../../../i18n/I18nProvider";
 import type { SpaceHeaderProps } from "../../../theme/decorSlots";
@@ -25,7 +27,8 @@ export function SpaceHeader({ space, status, facts, onRetry, menu }: SpaceHeader
   const shellText = messages.shell.spaceHeader;
   const lang = userTextLang(space.name);
   const format = new Intl.NumberFormat(localeTag);
-  const Glyph = status === "refreshing" ? RefreshCw : Waypoints;
+  const Glyph = status === "refreshing" ? RefreshCw : status === "error" ? Waypoints : Lock;
+  const calm = status !== "refreshing" && status !== "error";
   const online = facts?.online ?? null;
   const members = facts?.members ?? null;
   const syncing = facts?.syncing ?? null;
@@ -93,6 +96,11 @@ export function SpaceHeader({ space, status, facts, onRetry, menu }: SpaceHeader
         <p data-scope="space-header" data-part="status" data-type="meta" role="status">
           {status === "error" ? text.failed : status === "refreshing" ? text.refreshing : ""}
         </p>
+        {calm && (
+          <span data-scope="space-header" data-part="e2ee" data-type="meta">
+            {text.encrypted}
+          </span>
+        )}
         {status === "error" && onRetry !== undefined && (
           <HubButton variant="quiet" size="xs" onClick={onRetry}>
             {shellText.retry}

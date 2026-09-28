@@ -9,7 +9,7 @@ export const commandMessages: MessageCatalog["command"] = {
   label: "Komut paleti",
   placeholder: "Space'leri, kişileri, yerleri ve ayarları ara",
   closeHint: "Esc ile kapat",
-  clearRecents: "Son kullanılanları temizle",
+  clearRecents: "Geçmişi temizle",
   empty: (query: string) => `"${query}" için eşleşme yok`,
   emptyQuery: "Son kullanılanlar ve öneriler",
   groups: {

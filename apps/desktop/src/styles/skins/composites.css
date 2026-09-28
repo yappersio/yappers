@@ -99,6 +99,9 @@
   }
 
   [data-scope="composer"][data-part="bar"] {
+    --_cut: var(--hub-cut-m);
+    --_line: var(--hub-line-default);
+    --_line-w: var(--hub-line-width);
     clip-path: polygon(
       0 0,
       calc(100% - var(--hub-cut-m)) 0,
@@ -106,6 +109,84 @@
       100% 100%,
       0 100%
     );
+  }
+
+  [data-scope="composer"][data-part="bar"]:focus-within {
+    --_line: var(--hub-focus-ring);
+    --_line-w: 2px;
+  }
+
+  /* The edge is one notched ring (THEME2, styles/skins/relay-notch.css): the hairline, and the
+     focus ring in its place, run round the cut in one piece. */
+  [data-scope="composer"][data-part="bar"]::before,
+  [data-scope="composer"][data-part="bar"]:focus-within::before {
+    background: var(--_line);
+    box-shadow: none;
+    clip-path: polygon(
+      evenodd,
+      0 0,
+      calc(100% - var(--_cut)) 0,
+      100% var(--_cut),
+      100% 100%,
+      0 100%,
+      0 0,
+      var(--_line-w) var(--_line-w),
+      var(--_line-w) calc(100% - var(--_line-w)),
+      calc(100% - var(--_line-w)) calc(100% - var(--_line-w)),
+      calc(100% - var(--_line-w)) calc(var(--_cut) + var(--_line-w) * 0.4142),
+      calc(100% - var(--_cut) - var(--_line-w) * 0.4142) var(--_line-w),
+      var(--_line-w) var(--_line-w)
+    );
+    forced-color-adjust: none;
+  }
+
+  /* The send's focus ring sits inside its chamfer, drawn by its slot (both of the send's layers
+     are its fills): lime over the idle fill, ink over the lime one. */
+  [data-scope="composer"][data-part="send"]:focus-visible {
+    outline: none;
+  }
+
+  [data-scope="composer"][data-part="send-slot"] {
+    --_cut: var(--hub-cut-s);
+    --_line: transparent;
+    --_line-w: 0px;
+    position: relative;
+  }
+
+  [data-scope="composer"][data-part="send-slot"]:has(> [data-part="send"]:focus-visible) {
+    --_line: var(--hub-focus-ring);
+    --_line-w: var(--hub-focus-width);
+  }
+
+  [data-scope="composer"][data-part="send-slot"]:has(
+      > [data-part="send"]:is([data-phase="ready"], [data-phase="sending"], [data-phase="confirmed"]):focus-visible
+    ) {
+    --_line: var(--hub-action-primary-fg);
+  }
+
+  [data-scope="composer"][data-part="send-slot"]::after {
+    content: "";
+    position: absolute;
+    inset: 0;
+    z-index: var(--hub-layer-local-raised);
+    background: var(--_line);
+    clip-path: polygon(
+      evenodd,
+      0 0,
+      calc(100% - var(--_cut)) 0,
+      100% var(--_cut),
+      100% 100%,
+      0 100%,
+      0 0,
+      var(--_line-w) var(--_line-w),
+      var(--_line-w) calc(100% - var(--_line-w)),
+      calc(100% - var(--_line-w)) calc(100% - var(--_line-w)),
+      calc(100% - var(--_line-w)) calc(var(--_cut) + var(--_line-w) * 0.4142),
+      calc(100% - var(--_cut) - var(--_line-w) * 0.4142) var(--_line-w),
+      var(--_line-w) var(--_line-w)
+    );
+    forced-color-adjust: none;
+    pointer-events: none;
   }
 
   [data-scope="composer"][data-part="send"]::before,

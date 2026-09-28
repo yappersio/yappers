@@ -8,17 +8,18 @@
 // disc with audio lines, and a new message sends one sonar ring from its
 // Space's beacon. Groups stand on the arc too, with a folder lens.
 //
-// The focus is the current Space; keyboard focus inside the arc re-centres it
-// on the focused beacon, and the mouse wheel over a beacon steps it along the
-// arc, so every Space can be reached. Beacons beyond reach (|k| > 2.9) are
-// the hidden items of the overflow contract (inert, reported to the host);
-// "More" lists them. When the focus moves, every beacon glides to its new
-// place on the arc (transform and opacity transitions on the look's
-// `--spring-ring`). Create, join and More are the glass pills beside "Jump
-// to" (the mockup's new-Space pill). Behaviour is the host's: every item
-// spreads `useSwitcherItem` on its one button.
+// Many Spaces scroll along the arc (owner 2026-09-29): the focus is the
+// current Space; keyboard focus inside the arc re-centres it on the focused
+// beacon, and the mouse wheel over the arc steps it along, so every Space can
+// be reached. Beacons beyond reach (|k| > 2.9) fade out at the arc's ends
+// (`data-far`): the pointer passes through them, the arrow keys still reach
+// them and bring each to the apex. When the focus moves, every beacon glides
+// to its new place on the arc (transform and opacity transitions on the
+// look's `--spring-ring`). Create and join are the glass pills beside "Jump
+// to" (the mockup's new-Space pill), pinned off the arc. Behaviour is the
+// host's: every item spreads `useSwitcherItem` on its one button.
 
-import { AudioLines, Folder, Link2, MoreHorizontal, Plus, RotateCcw } from "lucide-react";
+import { AudioLines, Folder, Link2, Plus, RotateCcw } from "lucide-react";
 import {
   useEffect,
   useLayoutEffect,
@@ -38,7 +39,7 @@ import { useAmbientLoop } from "../../../ui/motion/ambientPolicy";
 import { HubHoverCard } from "../../../ui/overlay/HubHoverCard";
 import { HubButton } from "../../../ui/primitive/HubButton";
 import { HubTooltip } from "../../../ui/primitive/HubTooltip";
-import { BEACON_REACH, beaconPose, poseProperties, type BeaconPose } from "../geometry";
+import { beaconPose, poseProperties, type BeaconPose } from "../geometry";
 import { ORBIT_MS, sonarAnimation } from "../portal/curves";
 import { useLens } from "./useLens";
 
@@ -119,13 +120,11 @@ function BeaconEntry({
   props,
   index,
   pose,
-  hidden,
   onFocusBeacon,
 }: {
   props: SpaceSwitcherProps;
   index: number;
   pose: BeaconPose;
-  hidden: boolean;
   onFocusBeacon(): void;
 }) {
   const base = useSwitcherItem(props, index);
@@ -162,8 +161,7 @@ function BeaconEntry({
       data-part="entry"
       data-kind={item.kind}
       data-index={index}
-      data-overflow={hidden ? "" : undefined}
-      inert={hidden || undefined}
+      data-far={pose.reachable ? undefined : ""}
       data-arc=""
       style={poseStyle(pose)}
     >
@@ -197,7 +195,11 @@ function BeaconEntry({
         </span>
       )}
       <span data-scope="horizon-beacon" data-part="label" aria-hidden="true" lang={lang}>
-        {name}
+        {/* The text is its own box, so a long name ends in an ellipsis while the label's pool
+            (its ::before) keeps its soft edge (THEME2: no label runs into its neighbour's). */}
+        <span data-scope="horizon-beacon" data-part="label-text">
+          {name}
+        </span>
       </span>
     </li>
   );
@@ -218,46 +220,10 @@ function ActionPill({ props, index }: { props: SpaceSwitcherProps; index: number
   );
 }
 
-function MorePill({ props }: { props: SpaceSwitcherProps }) {
-  const bindings = props.moreProps();
-  const count = props.hidden.size;
-  const attention = [...props.hidden].some((index) => {
-    const item = props.items[index];
-    return (item?.kind === "space" || item?.kind === "group") && item.unread !== null && item.unread > 0;
-  });
-  return (
-    <li
-      data-scope="switcher"
-      data-part="entry"
-      data-kind="more"
-      data-overflow={count === 0 ? "" : undefined}
-      inert={count === 0 || undefined}
-    >
-      <HubTooltip content={bindings["aria-label"]}>
-        <button type="button" data-scope="switcher" data-part="item" data-pill="" data-action="" {...bindings}>
-          {count > 0 ? (
-            <span data-scope="horizon-beacon" data-part="more">+{formatCount(count)}</span>
-          ) : (
-            <MoreHorizontal size={16} aria-hidden="true" />
-          )}
-          {attention && <span data-scope="horizon-beacon" data-part="dot" aria-hidden="true" />}
-        </button>
-      </HubTooltip>
-    </li>
-  );
-}
-
-/** The item indices beyond reach of `center` on the arc (never the current Space's). */
-export function arcOverflow(arcIndices: readonly number[], center: number, current: number): number[] {
-  return arcIndices.filter(
-    (itemIndex, position) => itemIndex !== current && Math.abs(position - center) > BEACON_REACH,
-  );
-}
-
 export function SpaceSwitcher(props: SpaceSwitcherProps) {
   const { messages } = useI18n();
   const list = useRef<HTMLUListElement>(null);
-  const { items, currentId, status, hidden, onOverflow } = props;
+  const { items, currentId, status } = props;
   const arc = items.flatMap((item, index) => (isArcItem(item) ? [index] : []));
   const actions = items.flatMap((item, index) =>
     item.kind === "create" || item.kind === "join" ? [index] : [],
@@ -298,14 +264,6 @@ export function SpaceSwitcher(props: SpaceSwitcherProps) {
   const rest = currentPosition >= 0 ? currentPosition : (resting.current ?? Math.floor(last / 2));
   const center = Math.min(last, moved ?? rest);
   useEffect(() => setMoved(null), [currentId]);
-
-  const overflow = arcOverflow(arc, center, currentIndex);
-  const overflowKey = overflow.join(",");
-  const report = useRef(onOverflow);
-  report.current = onOverflow;
-  useLayoutEffect(() => {
-    report.current(overflowKey === "" ? [] : overflowKey.split(",").map(Number));
-  }, [overflowKey]);
 
   const wheel = useRef(0);
   const onWheel = (event: WheelEvent<HTMLUListElement>) => {
@@ -366,14 +324,12 @@ export function SpaceSwitcher(props: SpaceSwitcherProps) {
           props={props}
           index={itemIndex}
           pose={beaconPose(position - center, width)}
-          hidden={hidden.has(itemIndex)}
           onFocusBeacon={() => setMoved(position)}
         />
       ))}
       {actions.map((itemIndex) => (
         <ActionPill key={items[itemIndex].id} props={props} index={itemIndex} />
       ))}
-      <MorePill props={props} />
     </ul>
   );
 }

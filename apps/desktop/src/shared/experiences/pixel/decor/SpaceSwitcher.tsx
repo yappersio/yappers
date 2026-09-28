@@ -6,24 +6,28 @@
 // its landmark, one this device is in voice with a stepped equaliser; one
 // still syncing stands as a scaffold. A dithered column of light rises
 // behind the current landmark in steps and sinks when a portal leaves it.
-// A crane creates a Space, a door joins one, and "+N" opens what does not
-// fit. Lit windows and beacons blink in steps (ambient). Folders stand as
-// a sign with their count. At idle it makes every Space's portal picture,
-// so a travel's Prepare finds them.
+// A crane creates a Space and a door joins one. Lit windows and beacons
+// blink in steps (ambient). Folders stand as a sign with their count. At
+// idle it makes every Space's portal picture, so a travel's Prepare finds
+// them.
 //
 // Behaviour is the host's: every item spreads `useSwitcherItem` on its one
 // focusable element (roving focus, keys, activation, prepare on hover, the
-// context menu). Only whole items show: the skyline measures what fits
-// between its start and the search plate, keeps a prefix and the current
-// Space, and reports the rest.
+// context menu). More landmarks than the bar holds scroll (owner 2026-09-29,
+// useSwitcherScroller): the landmarks run along the static ground between
+// the skyline's start and the crane, each re-standing on the fisheye horizon
+// where it now is as it moves (a base per x, written straight to its entry),
+// the ends fade in two pixel steps where the street goes on, the wheel
+// scrolls it, and the current landmark scrolls into view. The crane and the
+// door stay pinned after the street.
 
 import { Folder } from "lucide-react";
-import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore, type CSSProperties, type RefObject } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type CSSProperties, type RefObject } from "react";
 import { useStore } from "zustand";
 
-import { overflowingItems } from "../../../../app/shell/decor-defaults/SpaceSwitcher";
 import type { SwitcherItem, SwitcherSpaceItem } from "../../../../app/shell/switcherModel";
 import { useSwitcherItem } from "../../../../app/shell/useSwitcherItem";
+import { switcherSections, useSwitcherScroller } from "../../../../app/shell/useSwitcherScroller";
 import { useI18n } from "../../../../i18n/I18nProvider";
 import { appliedAppearanceStore } from "../../../theme/applyAppearance";
 import { useDecor, type SpaceSwitcherProps } from "../../../theme/decorSlots";
@@ -70,31 +74,23 @@ function formatCount(value: number): string {
   return value > 99 ? "99+" : String(value);
 }
 
-/** An item's box width. */
-function boxWidth(item: SwitcherItem): number {
-  return item.kind === "space" || item.kind === "group" ? SPACE_W : ACTION_W;
+/** The landmarks' centres along the street, from its start (x 0): 96 px apart. */
+function streetCentres(count: number): number[] {
+  return Array.from({ length: count }, (_, position) => SPACE_W / 2 + position * LANDMARK_PITCH);
 }
 
-/** Each item's centre x from the skyline's first centre, in order (hidden items take no room). */
-function centres(items: readonly SwitcherItem[], hidden: ReadonlySet<number>, first: number): number[] {
-  const out: number[] = [];
-  let edge = first - SPACE_W / 2;
+/** The pinned actions' centres from the street's end: the crane after a lead, the door right after it. */
+function actionCentres(items: readonly SwitcherItem[]): { xs: number[]; width: number } {
+  const xs: number[] = [];
+  let edge = 0;
   let previous: SwitcherItem | null = null;
-  items.forEach((item, index) => {
-    if (hidden.has(index)) {
-      out.push(Number.NaN);
-      return;
-    }
-    const width = boxWidth(item);
-    if (previous !== null) {
-      const lead = item.kind === "create" ? CREATE_LEAD : item.kind === "join" && previous.kind === "create" ? JOIN_LEAD : LANDMARK_PITCH - SPACE_W;
-      edge += lead;
-    }
-    out.push(edge + width / 2);
-    edge += width;
+  for (const item of items) {
+    edge += item.kind === "join" && previous?.kind === "create" ? JOIN_LEAD : CREATE_LEAD;
+    xs.push(edge + ACTION_W / 2);
+    edge += ACTION_W;
     previous = item;
-  });
-  return out;
+  }
+  return { xs, width: edge };
 }
 
 // ---------------------------------------------------------------------------
@@ -151,7 +147,7 @@ function LiveBars() {
 // ---------------------------------------------------------------------------
 // The "you are here" light column.
 
-function Beacon({ height, rise }: { height: number; rise: boolean }) {
+function Beacon({ rise }: { rise: boolean }) {
   const frame = useRef<HTMLSpanElement>(null);
   const column = useRef<HTMLSpanElement>(null);
   const bands = useRef<HTMLSpanElement>(null);
@@ -197,7 +193,6 @@ function Beacon({ height, rise }: { height: number; rise: boolean }) {
       data-scope="switcher"
       data-part="beacon"
       aria-hidden="true"
-      style={{ "--_height": `${height}px` } as CSSProperties}
     >
       <span ref={column} data-scope="switcher" data-part="beacon-column">
         <span ref={bands} data-scope="switcher" data-part="beacon-bands">
@@ -306,26 +301,6 @@ function SwitcherEntry({ props, index }: { props: SpaceSwitcherProps; index: num
   }
 }
 
-function MoreEntry({ props }: { props: SpaceSwitcherProps }) {
-  const bindings = props.moreProps();
-  const attention = [...props.hidden].some((index) => {
-    const item = props.items[index];
-    return item?.kind === "space" && ((item.unread ?? 0) > 0 || (item.attention ?? 0) > 0);
-  });
-  return (
-    <HubTooltip content={bindings["aria-label"]}>
-      <button type="button" data-scope="switcher" data-part="item" data-action="more" {...bindings}>
-        <span data-scope="switcher" data-part="label" aria-hidden="true">
-          {attention && <i data-scope="switcher" data-part="dot" />}
-          <span data-scope="switcher" data-part="name" data-numeric="">
-            +{formatCount(props.hidden.size)}
-          </span>
-        </span>
-      </button>
-    </HubTooltip>
-  );
-}
-
 /** The room from the skyline's start to the search plate, less the kept gap. */
 function availableWidth(list: HTMLElement): number {
   const bar = list.closest<HTMLElement>('[data-scope="shell"][data-part="titlebar"]');
@@ -340,8 +315,7 @@ const NO_WINDOW = { width: 1440, height: 900 };
 export function SpaceSwitcher(props: SpaceSwitcherProps) {
   const { messages } = useI18n();
   const list = useRef<HTMLUListElement>(null);
-  const { items, currentId, orientation, status, hidden, onOverflow } = props;
-  const currentIndex = currentId === null ? -1 : items.findIndex((item) => item.id === currentId);
+  const { items, currentId, orientation, status } = props;
   const size = useSyncExternalStore(windowSizeStore.subscribe, windowSizeStore.getSnapshot, () => NO_WINDOW);
   // The portal's pictures of every Space, made at idle ahead of any travel (the current one first).
   const look = useStore(appliedAppearanceStore, (state) => state.effective.look);
@@ -362,90 +336,115 @@ export function SpaceSwitcher(props: SpaceSwitcherProps) {
     settled.current = true;
   }, []);
 
-  const layout = useRef({ currentIndex, onOverflow });
-  useLayoutEffect(() => {
-    layout.current = { currentIndex, onOverflow };
-  });
+  const { places: street, actions } = switcherSections(items);
+  const xs = streetCentres(street.length);
+  const pinned = actionCentres(actions.map((index) => items[index]));
+  const content = street.length === 0 ? 0 : (street.length - 1) * LANDMARK_PITCH + SPACE_W;
 
-  // What fits is measured by the observer's first report (after layout, before paint), never in the commit.
+  // The street's room: from its start to the search plate, less the kept gap and the pinned
+  // crane and door (observed, never in a commit).
+  const [room, setRoom] = useState(Number.POSITIVE_INFINITY);
   useLayoutEffect(() => {
     const element = list.current;
     if (element === null) return undefined;
     const bar = element.closest('[data-scope="shell"][data-part="titlebar"]');
-    const measure = () => {
-      const { currentIndex: current, onOverflow: report } = layout.current;
-      const sizes = items.map(boxWidth);
-      const gap = LANDMARK_PITCH - SPACE_W;
-      report(overflowingItems(sizes, gap, availableWidth(element), ACTION_W + gap, current));
-    };
+    const measure = () => setRoom(availableWidth(element));
     const observer = new ResizeObserver(measure);
     observer.observe(element);
     if (bar !== null) observer.observe(bar);
     return () => observer.disconnect();
-  }, [items, currentIndex, status]);
+  }, []);
+  // A street a few pixels too long takes them from the gap kept before the search plate rather
+  // than scrolling by a hair.
+  const fits = content <= room - pinned.width + TRAIL_ROOM;
+  const width = fits ? content : Math.max(Math.min(content, room - pinned.width), Math.min(content, SPACE_W));
 
-  const first = LANDMARK_FIRST_X;
-  const xs = centres(items, hidden, first);
-  const offset = first - SPACE_W / 2;
-  const baseOf = (x: number) => (Number.isNaN(x) ? 0 : size.width > 0 ? horizonY(x, size.width) : 60);
-  const moreX = (() => {
-    const shown = xs.filter((x) => !Number.isNaN(x));
-    const last = shown.length === 0 ? offset : Math.max(...shown) + SPACE_W / 2;
-    return last + (LANDMARK_PITCH - SPACE_W) + ACTION_W / 2;
-  })();
+  // The street starts where the skyline's first landmark stood; a landmark's base is the
+  // horizon under its centre on screen, so it keeps standing on the ground as the street moves.
+  const start = LANDMARK_FIRST_X - SPACE_W / 2;
+  const baseOf = useCallback(
+    (x: number) => (Number.isNaN(x) ? 0 : size.width > 0 ? horizonY(x, size.width) : 60),
+    [size.width],
+  );
+  const restand = useCallback(
+    (scroller: HTMLElement) => {
+      const left = scroller.scrollLeft;
+      for (const entry of scroller.querySelectorAll<HTMLElement>(':scope > [data-part="entry"][data-centre]')) {
+        const centre = Number(entry.dataset.centre);
+        entry.style.setProperty("--_horizon", `${baseOf(start + centre - left)}px`);
+      }
+    },
+    [baseOf, start],
+  );
+  const contentKey = useMemo(() => ({ items, status, width }), [items, status, width]);
+  useSwitcherScroller(list, { orientation, currentId, contentKey, onScroll: restand });
 
   return (
-    <ul ref={list} data-scope="switcher" data-part="list" data-orientation={orientation} data-status={status}>
-      {status === "loading" &&
-        Array.from({ length: SKELETON_ITEMS }, (_, index) => (
-          <li key={`skeleton-${index}`} data-scope="switcher" data-part="entry" data-kind="skeleton" aria-hidden="true">
-            <HubSkeleton shape="rect" width="short" />
-          </li>
-        ))}
-      {status === "error" && (
-        <li data-scope="switcher" data-part="entry" data-kind="error" role="alert">
-          <span data-scope="switcher" data-part="error" data-type="caption">
-            {messages.shell.switcher.error}
-          </span>
-          <HubButton size="xs" variant="ghost" onClick={props.onRetry}>
-            {messages.shell.switcher.retry}
-          </HubButton>
-        </li>
-      )}
-      {items.map((item, index) => {
-        const x = xs[index];
-        const horizon = baseOf(x);
-        const style = {
-          "--_x": `${Number.isNaN(x) ? 0 : x - offset}px`,
-          "--_horizon": `${horizon}px`,
-        } as CSSProperties;
-        return (
-          <li
-            key={item.id}
-            data-scope="switcher"
-            data-part="entry"
-            data-kind={item.kind}
-            data-index={index}
-            data-current={item.id === currentId ? "" : undefined}
-            data-overflow={hidden.has(index) ? "" : undefined}
-            inert={hidden.has(index) || undefined}
-            style={style}
-          >
-            {item.id === currentId && <Beacon height={horizon} rise={settled.current} />}
-            <SwitcherEntry props={props} index={index} />
-          </li>
-        );
-      })}
-      <li
+    <>
+      <ul
+        ref={list}
         data-scope="switcher"
-        data-part="entry"
-        data-kind="more"
-        data-overflow={hidden.size === 0 ? "" : undefined}
-        inert={hidden.size === 0 || undefined}
-        style={{ "--_x": `${moreX - offset}px`, "--_horizon": `${baseOf(moreX)}px` } as CSSProperties}
+        data-part="list"
+        data-orientation={orientation}
+        data-status={status}
+        data-scroller=""
+        style={{ "--pixel-street-w": `${width}px` } as CSSProperties}
       >
-        <MoreEntry props={props} />
-      </li>
-    </ul>
+        {status === "loading" &&
+          Array.from({ length: SKELETON_ITEMS }, (_, index) => (
+            <li key={`skeleton-${index}`} data-scope="switcher" data-part="entry" data-kind="skeleton" aria-hidden="true">
+              <HubSkeleton shape="rect" width="short" />
+            </li>
+          ))}
+        {status === "error" && (
+          <li data-scope="switcher" data-part="entry" data-kind="error" role="alert">
+            <span data-scope="switcher" data-part="error" data-type="caption">
+              {messages.shell.switcher.error}
+            </span>
+            <HubButton size="xs" variant="ghost" onClick={props.onRetry}>
+              {messages.shell.switcher.retry}
+            </HubButton>
+          </li>
+        )}
+        {street.map((index, position) => {
+          const item = items[index];
+          const x = xs[position];
+          const style = { "--_x": `${x}px`, "--_horizon": `${baseOf(start + x)}px` } as CSSProperties;
+          return (
+            <li
+              key={item.id}
+              data-scope="switcher"
+              data-part="entry"
+              data-kind={item.kind}
+              data-index={index}
+              data-centre={x}
+              data-current={item.id === currentId ? "" : undefined}
+              style={style}
+            >
+              {item.id === currentId && <Beacon rise={settled.current} />}
+              <SwitcherEntry props={props} index={index} />
+            </li>
+          );
+        })}
+      </ul>
+      {actions.length > 0 && (
+        <ul
+          data-scope="switcher"
+          data-part="actions"
+          data-orientation={orientation}
+          style={{ "--pixel-street-w": `${width}px`, "--pixel-actions-w": `${pinned.width}px` } as CSSProperties}
+        >
+          {actions.map((index, position) => {
+            const x = pinned.xs[position];
+            const style = { "--_x": `${x}px`, "--_horizon": `${baseOf(start + width + x)}px` } as CSSProperties;
+            return (
+              <li key={items[index].id} data-scope="switcher" data-part="entry" data-kind={items[index].kind} data-index={index} style={style}>
+                <SwitcherEntry props={props} index={index} />
+              </li>
+            );
+          })}
+        </ul>
+      )}
+    </>
   );
 }

@@ -1,4 +1,4 @@
-import { Hash, Lock, Megaphone, Plus, RotateCcw, Settings } from "lucide-react";
+import { Hash, Lock, Megaphone, RotateCcw, Settings } from "lucide-react";
 import { Reorder, useDragControls } from "motion/react";
 import { memo, useMemo, useState, type KeyboardEvent, type MouseEvent } from "react";
 import { NavLink } from "react-router";
@@ -19,8 +19,8 @@ import { HubSkeleton, HubSkeletonGroup } from "../../shared/ui/primitive/HubSkel
 import { HubVisuallyHidden } from "../../shared/ui/primitive/HubVisuallyHidden";
 
 import {
-  ChannelDragHandle,
   handleChannelMoveKeyDown,
+  startRowDrag,
   useScopedChannelMoves,
   type ScopedChannelMoves,
 } from "./ScopedChannelMoveControls";
@@ -87,8 +87,6 @@ export interface ScopedChannelSidebarProps {
   onOpenChannelSettings: ((channelId: string) => void) | null;
   /** Opens a voice channel's stage (its route, D9). */
   onOpenStage(channelId: string): void;
-  /** Opens the create-channel dialog (an empty list offers it to those who may create one). */
-  onCreateChannel: (() => void) | null;
 }
 
 /**
@@ -98,10 +96,10 @@ export interface ScopedChannelSidebarProps {
  * (hash, lock or megaphone, the name, the unread badge capped at "100+",
  * `aria-current` on the open one, `data-private` and `data-read-only`),
  * voice channels as P5's rows with their participants. The owner reorders a
- * row by dragging it (a hover/focus-shown handle, `ChannelDragHandle`),
- * with Alt+ArrowUp/ArrowDown and the row's context menu as the same moves'
- * accessible, no-visible-button path (`ScopedChannelMoveControls.tsx`,
- * owner decision 2026-09-28); a failed move is a toast and the row's
+ * row by dragging the row itself -- nothing appears on hover, focus or
+ * selection (owner decisions 2026-09-28) -- with Alt+ArrowUp/ArrowDown and
+ * the row's context menu as the same moves' accessible path
+ * (`ScopedChannelMoveControls.tsx`); a failed move is a toast and the row's
  * position is unchanged.
  *
  * The list owns the voice subscription (who speaks, up to ten times a
@@ -122,7 +120,6 @@ export function ScopedChannelSidebar({
   channelSettingsChannelId,
   onOpenChannelSettings,
   onOpenStage,
-  onCreateChannel,
 }: ScopedChannelSidebarProps) {
   const { messages } = useI18n();
   const text = messages.scopedSpaces;
@@ -176,24 +173,13 @@ export function ScopedChannelSidebar({
         />
       )}
 
+      {/* No channels: the stage beside it shows the designed empty state and its Create button
+          (ScopedSpacesEmpty), so the list says it once, quietly, instead of a second copy of the
+          same art, sentence and button (THEME2). */}
       {phase === "empty" && (
-        <HubEmptyState
-          kind="no-channels"
-          size="panel"
-          description={text.sidebarEmpty}
-          actions={
-            onCreateChannel === null ? undefined : (
-              <HubButton
-                variant="secondary"
-                size="sm"
-                icon={<Plus aria-hidden="true" size={16} />}
-                onClick={onCreateChannel}
-              >
-                {text.createChannel}
-              </HubButton>
-            )
-          }
-        />
+        <p data-scope="channel-list" data-part="empty" data-type="caption">
+          {text.noChannelsTitle}
+        </p>
       )}
 
       {phase === "ready" &&
@@ -479,7 +465,6 @@ const TextRow = memo(function TextRow({
           />
         </span>
       )}
-      {isOwner && <ChannelDragHandle onPointerDown={(event) => dragControls.start(event)} />}
       {menu !== null && (
         <HubContextMenuLayer
           label={text.channelActions(channel.name)}
@@ -499,6 +484,7 @@ const TextRow = memo(function TextRow({
       layout="position"
       dragListener={false}
       dragControls={dragControls}
+      onPointerDown={(event) => startRowDrag(event, dragControls)}
       onDragStart={() => setDragging(true)}
       onDragEnd={endDrag}
       onKeyDown={(event) => handleChannelMoveKeyDown(event, moves)}
@@ -579,7 +565,6 @@ function VoiceRow({
         onOpenSettings={onOpenSettings === null ? null : () => onOpenSettings(channel.channelId)}
         menuEntries={isOwner ? moves.menuEntries : undefined}
       />
-      {isOwner && <ChannelDragHandle onPointerDown={(event) => dragControls.start(event)} />}
     </>
   );
 
@@ -590,6 +575,7 @@ function VoiceRow({
       layout="position"
       dragListener={false}
       dragControls={dragControls}
+      onPointerDown={(event) => startRowDrag(event, dragControls)}
       onDragStart={() => setDragging(true)}
       onDragEnd={endDrag}
       onKeyDown={(event) => handleChannelMoveKeyDown(event, moves)}

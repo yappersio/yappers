@@ -1299,6 +1299,19 @@
     color: var(--hub-danger-ink);
   }
 
+  /* The calm line when all is well (THEME2); the empty live region gives its gap back. */
+  [data-scope="space-header"][data-part="sync"] [data-part="status"]:empty {
+    margin-inline-end: calc(-1 * var(--hub-space-2));
+  }
+
+  [data-scope="space-header"][data-part="e2ee"] {
+    min-width: 0;
+    overflow: hidden;
+    font: 400 12px / 1.35 var(--hub-font-ui);
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
   /* The link map: flight lines between round windows on a pale sky card. */
   [data-scope="link-map"][data-part="card"] {
     fill: var(--hub-field-bg);

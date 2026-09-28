@@ -7,6 +7,7 @@ export const peopleMessages = {
   addFriend: "Add person",
   friendInvite: "Friend invite",
   prepareFriendInvite: "Retry friend invite",
+  friendInviteUnavailable: "The long invite link isn't ready.",
   showFriendInviteQr: "Show friend invite QR",
   friendInviteQr: "Friend invite QR",
   friendInviteQrDetail:
@@ -16,7 +17,7 @@ export const peopleMessages = {
   searchResultCount: (count: number) =>
     `${count} ${count === 1 ? "result" : "results"}`,
   actions: "Actions",
-  addUsingFriendInvite: "Add using this friend invite",
+  addUsingFriendInvite: "Add with this invite",
   pending: "Pending",
   accepted: "Accepted",
   ignored: "Ignored",
@@ -45,12 +46,28 @@ export const peopleMessages = {
   unblockTitle: (name: string) => `Unblock ${name}?`,
   unblockDetail: "You won't be friends again; you can send a new request.",
   unblockNotBlocked: "This person isn't blocked anymore.",
+  removeFriend: "Remove friend",
+  removeFriendPerson: (name: string) => `Remove ${name} from friends`,
+  removeFriendTitle: (name: string) => `Remove ${name}?`,
+  removeFriendDetail:
+    "You will no longer be friends on either side. Either of you can send a new request later.",
+  removeFriendNotFriend: "This person isn't your friend anymore.",
+  dismissOutcome: "Dismiss",
   relationshipError: (code: string) =>
     platformVaultErrorMessage(code) ?? `Action failed (${code}).`,
   noPending: "No pending relationships.",
   noAccepted: "No accepted people yet.",
   noIgnored: "No ignored people.",
   noBlocked: "No blocked people.",
+  /** The collections' designed empty states (THEME2): a short title, one true line. */
+  emptyAcceptedTitle: "No friends yet",
+  emptyAcceptedDetail: "Share your friend code, or add someone with theirs.",
+  emptyPendingTitle: "No requests",
+  emptyPendingDetail: "Friend requests you send or get wait here.",
+  emptyIgnoredTitle: "Nobody ignored",
+  emptyIgnoredDetail: "Requests you ignore wait here, out of the way.",
+  emptyBlockedTitle: "Nobody blocked",
+  emptyBlockedDetail: "People you block can't message you or send requests.",
   noSearchResults: "No matching people in this group.",
   profileRequiredForRequest:
     "Set an account profile before sending a friend request.",

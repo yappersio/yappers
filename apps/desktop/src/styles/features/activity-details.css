@@ -13,7 +13,62 @@
 .activity-details {
   display: flex;
   flex-direction: column;
-  gap: var(--hub-space-4);
+  gap: var(--hub-gap-group);
+  padding: var(--hub-inset-panel-top) var(--hub-inset-panel) var(--hub-inset-panel);
+}
+
+/* Who and what, in words, before the technical record (THEME2). */
+.activity-details-summary {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  align-items: start;
+  gap: var(--hub-space-3);
+  padding-block-end: var(--hub-space-4);
+  border-block-end: var(--hub-line-width) solid var(--hub-line-subtle);
+}
+
+.activity-details-direction {
+  display: grid;
+  place-items: center;
+  inline-size: 36px;
+  block-size: 36px;
+  border-radius: var(--hub-radius-md);
+  background: var(--hub-surface-sunken);
+  color: var(--hub-text-secondary);
+}
+
+.activity-details-copy {
+  display: grid;
+  gap: 2px;
+  min-width: 0;
+}
+
+.activity-details-copy > * {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.activity-details-copy > strong {
+  color: var(--hub-text-primary);
+}
+
+.activity-details-copy > span {
+  color: var(--hub-text-secondary);
+}
+
+.activity-details-state:is([data-state="sent"], [data-state="received"]) {
+  color: var(--hub-positive-ink);
+}
+
+.activity-details-state:is([data-state="failed"], [data-state="expired"], [data-state="blocked"]) {
+  color: var(--hub-danger-ink);
+}
+
+.activity-details-heading {
+  margin: 0;
+  color: var(--hub-text-tertiary);
 }
 
 .activity-metadata {
@@ -56,9 +111,9 @@
 }
 
 .activity-action-pending { color: var(--hub-text-tertiary); }
-.activity-action-success { color: var(--hub-text-accent); }
-.activity-action-warning { color: var(--hub-accent-strong); }
-.activity-action-error { color: var(--hub-accent-strong); }
+.activity-action-success { color: var(--hub-positive-ink); }
+.activity-action-warning { color: var(--hub-warning-ink); }
+.activity-action-error { color: var(--hub-danger-ink); }
 
 /* ------------------------------------------------------------------ */
 /* The recent-50 sidebar. */

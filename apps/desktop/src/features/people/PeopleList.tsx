@@ -12,6 +12,7 @@ import type { RelationshipMutationSession } from "./peopleSessionStore";
 import type { FriendRequestSession } from "./friendRequestSession";
 import { ContactSection } from "./ContactSection";
 import { FriendRequestOutcomePanel } from "./FriendRequestOutcomePanel";
+import { peopleSessionStore } from "./peopleSessionStore";
 
 export type PeopleCollection = "accepted" | "pending" | "ignored" | "blocked";
 
@@ -36,6 +37,7 @@ export function PeopleList({
   onAction,
   onBlock,
   onUnblock,
+  onRemoveFriend,
   onMessage,
   friendInviteActionAvailable,
   onAddUsingInvite,
@@ -56,6 +58,7 @@ export function PeopleList({
   onAction(contact: ContactSnapshot, action: "accept" | "ignore"): void;
   onBlock(contact: ContactSnapshot): void;
   onUnblock(contact: ContactSnapshot): void;
+  onRemoveFriend(contact: ContactSnapshot): void;
   onMessage(contact: ContactSnapshot): void;
   friendInviteActionAvailable: boolean;
   onAddUsingInvite(): void;
@@ -66,7 +69,9 @@ export function PeopleList({
   const text = messages.people;
   const searchWrapRef = useRef<HTMLDivElement>(null);
   const bodyRef = useRef<HTMLDivElement>(null);
-  useStageNotices(true);
+  // The notice line is reserved only while a request's outcome can show there: a quiet list sits
+  // right under its header, with no empty band above it.
+  useStageNotices(requestSession.phase !== "idle");
 
   useEffect(
     () =>
@@ -126,7 +131,10 @@ export function PeopleList({
         </div>
       </StageHeaderSlot>
       <StageNoticeSlot>
-        <FriendRequestOutcomePanel session={requestSession} />
+        <FriendRequestOutcomePanel
+          session={requestSession}
+          onDismiss={() => peopleSessionStore.getState().dismiss(accountId)}
+        />
       </StageNoticeSlot>
       <div
         ref={bodyRef}
@@ -188,6 +196,7 @@ export function PeopleList({
                 messageOwnerAccountId={accountId}
                 onAction={onAction}
                 onBlock={onBlock}
+                onRemoveFriend={onRemoveFriend}
                 onMessage={onMessage}
                 searchResult
               />
@@ -240,6 +249,7 @@ export function PeopleList({
             onAction={onAction}
             onBlock={onBlock}
             onUnblock={onUnblock}
+            onRemoveFriend={onRemoveFriend}
             onMessage={onMessage}
           />
         )}
@@ -260,6 +270,7 @@ function CollectionSection({
   onAction,
   onBlock,
   onUnblock,
+  onRemoveFriend,
   onMessage,
 }: {
   collection: PeopleCollection;
@@ -273,6 +284,7 @@ function CollectionSection({
   onAction(contact: ContactSnapshot, action: "accept" | "ignore"): void;
   onBlock(contact: ContactSnapshot): void;
   onUnblock(contact: ContactSnapshot): void;
+  onRemoveFriend(contact: ContactSnapshot): void;
   onMessage(contact: ContactSnapshot): void;
 }) {
   const { messages } = useI18n();
@@ -283,10 +295,12 @@ function CollectionSection({
         <ContactSection
           state="accepted"
           title={text.accepted}
+          titleHidden
           icon={<UsersRound aria-hidden="true" size={16} />}
           contacts={library.accepted}
           duplicateNameAccountIds={library.duplicateNameAccountIds}
-          empty={text.noAccepted}
+          empty={text.emptyAcceptedDetail}
+          emptyArt={{ kind: "no-friends", title: text.emptyAcceptedTitle }}
           relationship={relationship}
           highlightedContactId={highlightedContactId}
           onHighlightChange={onHighlightChange}
@@ -295,6 +309,7 @@ function CollectionSection({
           messageOwnerAccountId={accountId}
           onAction={onAction}
           onBlock={onBlock}
+          onRemoveFriend={onRemoveFriend}
           onMessage={onMessage}
         />
       );
@@ -303,10 +318,12 @@ function CollectionSection({
         <ContactSection
           state="pending"
           title={text.pending}
+          titleHidden
           icon={<Clock3 aria-hidden="true" size={16} />}
           contacts={library.pending}
           duplicateNameAccountIds={library.duplicateNameAccountIds}
-          empty={text.noPending}
+          empty={text.emptyPendingDetail}
+          emptyArt={{ kind: "no-requests", title: text.emptyPendingTitle }}
           showProfileDetails={false}
           relationship={relationship}
           highlightedContactId={highlightedContactId}
@@ -322,10 +339,12 @@ function CollectionSection({
         <ContactSection
           state="ignored"
           title={text.ignored}
+          titleHidden
           icon={<EyeOff aria-hidden="true" size={16} />}
           contacts={library.ignored}
           duplicateNameAccountIds={library.duplicateNameAccountIds}
-          empty={text.noIgnored}
+          empty={text.emptyIgnoredDetail}
+          emptyArt={{ kind: "no-ignored", title: text.emptyIgnoredTitle }}
           relationship={relationship}
           highlightedContactId={highlightedContactId}
           onHighlightChange={onHighlightChange}
@@ -340,10 +359,12 @@ function CollectionSection({
         <ContactSection
           state="blocked"
           title={text.blocked}
+          titleHidden
           icon={<Ban aria-hidden="true" size={16} />}
           contacts={library.blocked}
           duplicateNameAccountIds={library.duplicateNameAccountIds}
-          empty={text.noBlocked}
+          empty={text.emptyBlockedDetail}
+          emptyArt={{ kind: "no-blocked", title: text.emptyBlockedTitle }}
           relationship={relationship}
           highlightedContactId={highlightedContactId}
           onHighlightChange={onHighlightChange}

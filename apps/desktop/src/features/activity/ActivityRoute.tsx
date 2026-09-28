@@ -49,7 +49,9 @@ export function ActivityRoute({
     [contacts],
   );
 
-  useStageNotices(true);
+  // The notice line is reserved only while a refresh failed: a healthy stream starts right under
+  // its header (the spacing standard, THEME2).
+  useStageNotices(page.status === "degraded");
 
   useEffect(() => {
     void activityQueryAdapter.openPage(cursor, revision);
@@ -196,13 +198,31 @@ export function ActivityRoute({
         )}
 
         <footer className="activity-route-pagination">
-          <HubButton ref={previousButton} type="button" variant="quiet" onClick={previousPage} disabled={backStack.length === 0}>
-            {messages.activity.previous}
-          </HubButton>
-          <span>{messages.activity.pageNumber(backStack.length + 1)}</span>
-          <HubButton ref={nextButton} type="button" variant="quiet" onClick={nextPage} disabled={page.nextCursor === null}>
-            {messages.activity.next}
-          </HubButton>
+          <span className="activity-route-page" data-type="caption">
+            {messages.activity.pageNumber(backStack.length + 1)}
+          </span>
+          <span className="activity-route-pager">
+            <HubButton
+              ref={previousButton}
+              type="button"
+              variant="quiet"
+              size="sm"
+              onClick={previousPage}
+              disabled={backStack.length === 0}
+            >
+              {messages.activity.previous}
+            </HubButton>
+            <HubButton
+              ref={nextButton}
+              type="button"
+              variant="quiet"
+              size="sm"
+              onClick={nextPage}
+              disabled={page.nextCursor === null}
+            >
+              {messages.activity.next}
+            </HubButton>
+          </span>
         </footer>
       </main>
 

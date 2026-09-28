@@ -682,7 +682,7 @@
   [data-scope="space-members"][data-part="title"] {
     grid-column: 1;
     margin-top: 6px;
-    font: 700 22px/1 var(--hub-font-display);
+    font: 700 17px/1.1 var(--hub-font-display);
     font-stretch: 87.5%;
     letter-spacing: 0.05em;
     text-transform: uppercase;

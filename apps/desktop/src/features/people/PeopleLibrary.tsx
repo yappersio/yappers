@@ -34,6 +34,7 @@ import {
   type RelationshipMutationSession,
 } from "./peopleSessionStore";
 import { contactDisplayName, useKnownMemberNames } from "./personName";
+import { isContactFriend, removeFriendRequest, runRemoveFriend } from "./removeFriend";
 import { isContactBlocked, runUnblockContact, unblockContactRequest } from "./unblockContact";
 
 /**
@@ -163,6 +164,21 @@ export function PeopleLibrary({
     );
   }
 
+  function requestRemoveFriend(contact: ContactSnapshot) {
+    if (contact.state !== "accepted") return;
+    const peerAccountId = contact.accountId;
+    const text = messages.people;
+    void confirm(
+      removeFriendRequest(
+        peerAccountId,
+        contactDisplayName(contact, memberNames),
+        text,
+        () => runRemoveFriend(peerAccountId, onSnapshot, text),
+        () => isContactFriend(peerAccountId),
+      ),
+    );
+  }
+
   function openAddFriend() {
     setErrorCode(null);
     void openModal({ kind: "friend-request", target: { accountId }, origin: "add-person-trigger" });
@@ -219,6 +235,7 @@ export function PeopleLibrary({
         onAction={(contact, action) => void runRelationshipAction(contact, action)}
         onBlock={openBlockContact}
         onUnblock={requestUnblock}
+        onRemoveFriend={requestRemoveFriend}
         onMessage={(contact) => executeMessagesContactIntent(accountId, contact.accountId, navigate)}
         friendInviteActionAvailable={friendInviteActionAvailable}
         onAddUsingInvite={addUsingInvite}

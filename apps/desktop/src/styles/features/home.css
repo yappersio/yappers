@@ -1,106 +1,232 @@
 /*
- * Home (design-system 10.10): the hero row (your place, the Attention
- * card), "Your devices", and the nav column's Spaces and People lists.
- * Imported into hub.features by styles/imports/p7.css; the experiences'
- * dialects (if any) live in styles/skins/people-home.css. The hero's own
- * anatomy (`home-hero` root/art/content/name) is the pack's or P2A's
- * default (design-system 2.7); this file only styles the content HomeRoute
- * places inside it.
+ * Home (design-system 10.10, recomposed in THEME2): the hero (your place with
+ * the greeting, your status and Edit profile), one row of panels under it
+ * (your friend code, what needs you, your devices), and the nav column's
+ * Spaces and People lists. Imported into hub.features by styles/imports/p7.css;
+ * the looks' dialects live in styles/skins/people-home.css (panels) and in
+ * each pack's styles/skins/shell-<look>.css (the hero's art and placement).
+ * The hero's anatomy (`home-hero` root/art/content) is the pack's or P2A's
+ * default (design-system 2.7); this file lays out what HomeRoute places in
+ * `content`: the avatar, the identity (greeting, status) and the actions.
  */
 
 /* ------------------------------------------------------------------------------------------ */
-/* Stage: the hero row and "Your devices"                                                      */
+/* Stage: the hero, then the panels                                                            */
 
 [data-scope="home"][data-part="root"] {
   display: grid;
-  gap: var(--hub-space-6);
   align-content: start;
-  padding: var(--hub-space-4) var(--hub-space-6) var(--hub-space-8);
+  gap: var(--hub-gap-section);
+  inline-size: min(100%, var(--hub-page-max));
+  margin-inline: auto;
+  padding: var(--hub-inset-page-top) var(--hub-inset-page) var(--hub-inset-page-bottom);
 }
 
-[data-scope="home"][data-part="hero-row"] {
+/* The hero's content: avatar | greeting and status | actions. Each pack places `content` (under
+ * the art, over its foot or on a plate); this grid is the same in every look. */
+[data-scope="home-hero"][data-part="content"] {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) minmax(280px, 360px);
-  gap: var(--hub-space-4);
-  align-items: start;
-}
-
-@container hub-stage (max-width: 860px) {
-  [data-scope="home"][data-part="hero-row"] {
-    grid-template-columns: minmax(0, 1fr);
-  }
-}
-
-/*
- * The pack's own `content` row (design-system 4.x.1: "greeting, avatar and
- * actions sit on the paper beside the window") lays out the avatar, the
- * name, and whatever HomeRoute passes as children in one row or grid; this
- * "details" wrapper keeps HomeRoute's own greeting, status and actions as
- * ONE item in that layout, stacked in a column, instead of several
- * top-level children competing for width against the name.
- */
-[data-scope="home-hero"][data-part="name"] {
-  /* The pack's own name never wraps mid-word or shrinks away when the row
-     is tight; HomeRoute's own "details" block gives way instead. */
-  flex-shrink: 0;
-  white-space: nowrap;
-}
-
-[data-scope="home-hero"][data-part="setup"],
-[data-scope="home-hero"][data-part="details"] {
-  display: grid;
-  gap: var(--hub-space-2);
-  justify-items: start;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  grid-template-areas: "avatar identity actions";
+  align-items: center;
+  column-gap: var(--hub-space-4);
+  row-gap: var(--hub-space-2);
   min-width: 0;
-  flex: 1 1 auto;
 }
 
-[data-scope="home-hero"][data-part="setup"] > *,
-[data-scope="home-hero"][data-part="details"] > * {
+[data-scope="home-hero"][data-part="content"] > [data-scope="avatar"] {
+  grid-area: avatar;
+}
+
+[data-scope="home-hero"][data-part="identity"] {
+  grid-area: identity;
+  display: grid;
+  gap: var(--hub-space-1);
+  min-width: 0;
+}
+
+[data-scope="home-hero"][data-part="greeting"],
+[data-scope="home-hero"][data-part="status"] {
   margin: 0;
   min-width: 0;
-  max-width: 100%;
 }
 
 [data-scope="home-hero"][data-part="greeting"] {
   color: var(--hub-text-primary);
+  overflow-wrap: break-word;
+}
+
+[data-scope="home-hero"][data-part="greeting-name"] {
+  white-space: nowrap;
 }
 
 [data-scope="home-hero"][data-part="status"] {
+  overflow: hidden;
   color: var(--hub-text-secondary);
-  overflow-wrap: anywhere;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 [data-scope="home-hero"][data-part="actions"] {
+  grid-area: actions;
   display: flex;
   flex-wrap: wrap;
-  align-items: center;
+  justify-content: flex-end;
   gap: var(--hub-space-2);
-  margin-top: var(--hub-space-3);
+}
+
+/* A narrow stage stacks the actions under the greeting rather than squeezing it. */
+@container hub-stage (max-width: 560px) {
+  [data-scope="home-hero"][data-part="content"] {
+    grid-template-columns: auto minmax(0, 1fr);
+    grid-template-areas:
+      "avatar identity"
+      "avatar actions";
+  }
+
+  [data-scope="home-hero"][data-part="actions"] {
+    justify-content: flex-start;
+  }
 }
 
 /* ------------------------------------------------------------------------------------------ */
-/* Attention card (design-system 10.10): a fixed height, three rows visible                    */
+/* Panels: two columns (the devices panel across both), three once the stage is wide           */
 
-[data-scope="home-attention"][data-part="root"] {
+[data-scope="home"][data-part="panels"] {
   display: grid;
-  grid-template-rows: auto minmax(0, 1fr);
-  gap: var(--hub-space-2);
-  min-width: 0;
-  padding: var(--hub-space-4);
-  border-radius: var(--hub-radius-panel);
-  background: var(--hub-surface-raised);
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  align-items: stretch;
+  gap: var(--hub-gap-group);
 }
 
-[data-scope="home-attention"][data-part="title"] {
-  margin: 0;
+[data-scope="home"][data-part="panels"] > [data-panel="devices"] {
+  grid-column: 1 / -1;
+}
+
+@container hub-stage (min-width: 1080px) {
+  [data-scope="home"][data-part="panels"] {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+
+  [data-scope="home"][data-part="panels"] > [data-panel="devices"] {
+    grid-column: auto;
+  }
+}
+
+@container hub-stage (max-width: 620px) {
+  [data-scope="home"][data-part="panels"] {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+[data-scope="home-panel"][data-part="root"] {
+  position: relative;
+  display: grid;
+  grid-template-rows: auto minmax(0, 1fr);
+  gap: var(--hub-gap-label);
+  min-width: 0;
+  min-block-size: 11.5rem;
+  padding: var(--hub-inset-card-top) var(--hub-inset-card) var(--hub-inset-card);
+  border-radius: var(--hub-radius-xl);
+  background: var(--hub-surface-raised);
+  box-shadow:
+    var(--hub-shadow-raised),
+    inset 0 0 0 var(--hub-line-width) var(--hub-line-subtle);
+}
+
+[data-scope="home-panel"][data-part="header"] {
+  display: flex;
+  align-items: center;
+  gap: var(--hub-space-2);
+  min-width: 0;
+  min-block-size: var(--hub-control-xs);
+}
+
+[data-scope="home-panel"][data-part="icon"] {
+  display: inline-grid;
+  flex: none;
+  place-items: center;
   color: var(--hub-text-tertiary);
 }
 
+[data-scope="home-panel"][data-part="icon"] svg {
+  inline-size: var(--hub-icon-md);
+  block-size: var(--hub-icon-md);
+}
+
+[data-scope="home-panel"][data-part="title"] {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  padding-block: 0.14em;
+  margin-block: -0.14em;
+  margin-inline: 0;
+  color: var(--hub-text-secondary);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+[data-scope="home-panel"][data-part="meta"] {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: var(--hub-space-2);
+  color: var(--hub-text-tertiary);
+}
+
+[data-scope="home-panel"][data-part="meta"] a {
+  color: var(--hub-text-link);
+  font: var(--hub-type-caption);
+  text-decoration: none;
+}
+
+[data-scope="home-panel"][data-part="meta"] a:hover {
+  text-decoration: underline;
+}
+
+[data-scope="home-panel"][data-part="body"] {
+  display: grid;
+  align-content: start;
+  min-width: 0;
+  min-height: 0;
+}
+
+/* The friend code inside its panel: the panel is the card, so the code card's own chrome steps
+ * back and its code reads large. */
+[data-scope="home-panel"] [data-scope="short-code"][data-part="root"] {
+  padding: 0;
+  border: 0;
+  border-radius: 0;
+  background: none;
+  box-shadow: none;
+}
+
+[data-scope="home-panel"] [data-scope="short-code"][data-part="code"] {
+  font-size: calc(var(--hub-type-body-size) * 1.75);
+}
+
+/* ------------------------------------------------------------------------------------------ */
+/* Attention (design-system 10.10): an all-clear centred in the panel, else the items scroll   */
+
+[data-scope="home-attention"][data-part="empty"] {
+  display: grid;
+  place-items: center;
+  block-size: 100%;
+}
+
+[data-scope="home-attention"][data-part="empty"] [data-scope="empty-state"][data-part="root"] {
+  padding: var(--hub-space-2);
+}
+
+[data-scope="home-attention"][data-part="empty"] [data-scope="empty-state"][data-part="art"] {
+  inline-size: 56px;
+  block-size: 56px;
+}
+
 .home-attention-scroll {
-  /* Three callout rows visible; the rest scrolls, so an arriving item never
-     grows the card (design-system 8.1, 10.10). */
-  block-size: 13.5rem;
+  /* Past this the panel scrolls inside itself (design-system 8.1, 10.10); a busy panel, a row
+     of its own, gets more room below. */
+  max-block-size: 13.5rem;
 }
 
 [data-scope="home-attention"][data-part="list"] {
@@ -111,53 +237,60 @@
   list-style: none;
 }
 
-[data-scope="home-attention"][data-part="empty"] {
-  display: grid;
-  align-content: center;
-  justify-items: center;
-  block-size: 13.5rem;
-}
-
 /* ------------------------------------------------------------------------------------------ */
-/* Your devices (design-system 10.10): a static LinkMap paired with a real list                */
+/* Your devices (design-system 10.10): rows, the static LinkMap beside them when there are     */
+/* others, the way to add one when this device is alone                                        */
 
 [data-scope="home-devices"][data-part="root"] {
   display: grid;
-  gap: var(--hub-space-3);
-  padding-top: var(--hub-space-2);
-  border-top: var(--hub-line-width) solid var(--hub-line-subtle);
+  grid-template-columns: minmax(0, 1fr);
+  align-items: start;
+  gap: var(--hub-space-4);
 }
 
-[data-scope="home-devices"][data-part="title"] {
-  margin: 0;
-  color: var(--hub-text-tertiary);
+[data-scope="home-devices"][data-part="root"]:not([data-alone]) {
+  grid-template-columns: minmax(180px, 220px) minmax(0, 1fr);
+}
+
+@container hub-stage (min-width: 1080px) {
+  [data-scope="home-devices"][data-part="root"]:not([data-alone]) {
+    grid-template-columns: minmax(0, 1fr);
+  }
 }
 
 [data-scope="home-devices"][data-part="map"] {
-  max-inline-size: 290px;
+  max-inline-size: 240px;
+}
+
+[data-scope="home-devices"][data-part="rows"] {
+  display: grid;
+  gap: var(--hub-space-2);
+  min-width: 0;
 }
 
 [data-scope="home-devices"][data-part="list"] {
-  display: flex;
-  flex-wrap: wrap;
-  gap: var(--hub-space-2);
+  display: grid;
+  gap: var(--hub-space-1);
   margin: 0;
   padding: 0;
   list-style: none;
 }
 
 [data-scope="home-devices"][data-part="device"] {
-  display: inline-flex;
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
   align-items: center;
-  gap: var(--hub-space-1-5);
-  padding: var(--hub-space-1-5) var(--hub-space-2-5);
-  border-radius: var(--hub-radius-pill);
-  border: var(--hub-line-width) solid var(--hub-line-default);
-  background: var(--hub-surface-raised);
+  gap: var(--hub-space-3);
+  inline-size: 100%;
+  min-block-size: var(--hub-layout-person-h);
+  padding: var(--hub-space-1-5) var(--hub-space-2);
+  border-radius: var(--hub-radius-row);
   color: var(--hub-text-primary);
+  text-align: start;
+  cursor: pointer;
 }
 
-[data-scope="home-devices"][data-part="device"]:is(:hover, :focus-visible) {
+[data-scope="home-devices"][data-part="device"]:hover {
   background: var(--hub-surface-hover);
 }
 
@@ -165,27 +298,86 @@
   background: var(--hub-surface-pressed);
 }
 
+[data-scope="home-devices"][data-part="device-icon"] {
+  display: inline-grid;
+  place-items: center;
+  inline-size: var(--hub-control-md);
+  block-size: var(--hub-control-md);
+  border-radius: var(--hub-radius-md);
+  background: var(--hub-surface-sunken);
+  color: var(--hub-text-secondary);
+}
+
+[data-scope="home-devices"][data-part="device-copy"] {
+  display: grid;
+  min-width: 0;
+}
+
+[data-scope="home-devices"]:is([data-part="device-name"], [data-part="device-meta"]) {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+[data-scope="home-devices"][data-part="device-meta"] {
+  color: var(--hub-text-tertiary);
+}
+
+[data-scope="home-devices"][data-part="device-id"] {
+  font-family: var(--hub-font-mono);
+  font-variant-numeric: tabular-nums;
+}
+
 [data-scope="home-devices"][data-part="state-dot"] {
-  inline-size: var(--hub-space-1-5);
-  block-size: var(--hub-space-1-5);
+  inline-size: var(--hub-space-2);
+  block-size: var(--hub-space-2);
   border-radius: var(--hub-radius-pill);
   background: var(--hub-text-tertiary);
 }
 
-[data-scope="home-devices"][data-part="device"][data-state="active"] [data-scope="home-devices"][data-part="state-dot"] {
-  background: var(--hub-positive-ink);
+[data-scope="home-devices"][data-part="state-dot"][data-state="active"] {
+  background: var(--hub-positive);
 }
 
-[data-scope="home-devices"][data-part="device"][data-state="conflict"] [data-scope="home-devices"][data-part="state-dot"] {
-  background: var(--hub-warning-ink);
+[data-scope="home-devices"][data-part="state-dot"][data-state="conflict"] {
+  background: var(--hub-warning);
 }
 
-[data-scope="home-devices"][data-part="device"][data-state="revoked"] [data-scope="home-devices"][data-part="state-dot"] {
-  background: var(--hub-danger-ink);
+[data-scope="home-devices"][data-part="state-dot"][data-state="revoked"] {
+  background: var(--hub-danger);
 }
 
 [data-scope="home-devices"][data-part="show-more"] {
+  justify-self: start;
+  padding-inline: var(--hub-space-2);
   color: var(--hub-text-link);
+}
+
+[data-scope="home-devices"][data-part="pair"] {
+  display: grid;
+  justify-items: start;
+  gap: var(--hub-space-2);
+  padding: var(--hub-space-3) var(--hub-space-2) 0;
+  border-block-start: var(--hub-line-width) solid var(--hub-line-subtle);
+}
+
+[data-scope="home-devices"][data-part="pair-hint"] {
+  margin: 0;
+  color: var(--hub-text-secondary);
+}
+
+[data-scope="home-devices"][data-part="pair-link"] {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--hub-space-1-5);
+  color: var(--hub-text-link);
+  font: var(--hub-type-button);
+  text-decoration: none;
+}
+
+[data-scope="home-devices"][data-part="pair-link"]:hover {
+  text-decoration: underline;
 }
 
 /* ------------------------------------------------------------------------------------------ */
@@ -345,4 +537,219 @@
 [data-scope="home-context"][data-part="activity-state"][data-state="unavailable"],
 [data-scope="home-context"][data-part="activity-state"][data-state="blocked"] {
   color: var(--hub-danger-ink);
+}
+
+/* ------------------------------------------------------------------------------------------ */
+/* The voice card (owner 2026-09-28): at the top of "Needs attention" while this device is in  */
+/* a voice channel, in the look's own voice-panel surface and live colour.                     */
+
+[data-scope="home-panel"][data-part="body"] {
+  gap: var(--hub-gap-label);
+}
+
+[data-scope="home-voice"][data-part="root"] {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  /* The faces and the two actions start where the words do, past the icon. */
+  grid-template-areas:
+    "icon copy"
+    ". people"
+    ". actions";
+  align-items: center;
+  gap: var(--hub-space-2-5) var(--hub-space-3);
+  min-width: 0;
+  padding: var(--hub-space-3);
+  border-radius: var(--hub-radius-lg);
+  background: var(--hub-voice-panel-bg);
+  box-shadow: var(--hub-voice-panel-edge);
+  color: var(--hub-voice-panel-fg);
+}
+
+[data-scope="home-voice"][data-part="icon"] {
+  grid-area: icon;
+  display: inline-grid;
+  place-items: center;
+  color: var(--hub-voice-panel-live);
+}
+
+[data-scope="home-voice"][data-part="copy"] {
+  grid-area: copy;
+  display: grid;
+  min-width: 0;
+}
+
+[data-scope="home-voice"]:is([data-part="state"], [data-part="place"]) {
+  margin: 0;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+[data-scope="home-voice"][data-part="state"] {
+  color: var(--hub-voice-panel-live);
+  font-weight: 600;
+}
+
+[data-scope="home-voice"][data-part="place"] {
+  color: var(--hub-voice-panel-fg);
+  font-weight: 600;
+}
+
+[data-scope="home-voice"][data-part="people"] {
+  grid-area: people;
+  display: flex;
+  align-items: center;
+  gap: var(--hub-space-1-5);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+[data-scope="home-voice"][data-part="more"] {
+  color: var(--hub-voice-panel-fg-muted);
+}
+
+[data-scope="home-voice"][data-part="actions"] {
+  grid-area: actions;
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--hub-gap-actions);
+}
+
+/* ------------------------------------------------------------------------------------------ */
+/* Needs attention, in order (owner 2026-09-29): the voice card, the attention items, then the */
+/* unread Spaces, one stack on the panel's rhythm.                                             */
+
+/* With something to show, Needs attention leads: the whole first row, the call and the items
+   beside the unread Spaces when there is room, one above the other when there is not. */
+[data-scope="home"][data-part="panels"] > [data-panel="attention"][data-busy] {
+  grid-column: 1 / -1;
+  min-block-size: 0;
+}
+
+/* Two columns and a leading row of its own: the friend code and the devices share the next. */
+[data-scope="home"][data-part="panels"] > [data-panel="attention"][data-busy] ~ [data-panel="devices"] {
+  grid-column: auto;
+}
+
+/* Three columns and a leading row of its own: the friend code and the devices share the next. */
+@container hub-stage (min-width: 1080px) {
+  [data-scope="home"][data-part="panels"] > [data-panel="attention"][data-busy] ~ [data-panel="devices"] {
+    grid-column: span 2;
+  }
+}
+
+[data-scope="home-panel"][data-panel="attention"][data-busy] .home-attention-scroll {
+  max-block-size: 22rem;
+}
+
+[data-scope="home-attention"][data-part="stack"] {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 17rem), 1fr));
+  align-items: start;
+  gap: var(--hub-gap-group) var(--hub-gap-section);
+  min-width: 0;
+}
+
+[data-scope="home-attention"][data-part="now"] {
+  display: grid;
+  align-content: start;
+  gap: var(--hub-space-2);
+  min-width: 0;
+}
+
+[data-scope="home-unread"][data-part="root"] {
+  display: grid;
+  gap: var(--hub-space-2);
+  min-width: 0;
+}
+
+[data-scope="home-unread"][data-part="header"] {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: var(--hub-space-2);
+  padding-inline: var(--hub-space-1);
+}
+
+[data-scope="home-unread"][data-part="title"] {
+  margin: 0;
+  color: var(--hub-text-tertiary);
+}
+
+[data-scope="home-unread"][data-part="all"] {
+  flex: none;
+  color: var(--hub-text-link);
+  text-decoration: none;
+  white-space: nowrap;
+}
+
+[data-scope="home-unread"][data-part="all"]:hover {
+  text-decoration: underline;
+}
+
+[data-scope="home-unread"][data-part="list"] {
+  display: grid;
+  gap: var(--hub-gap-rows);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+/* A row: the Space's icon or place, its name over the unread channels, the total at the end. */
+[data-scope="home-unread"][data-part="row"] {
+  display: grid;
+  grid-template-columns: 32px minmax(0, 1fr) auto;
+  align-items: center;
+  gap: var(--hub-space-3);
+  min-block-size: 48px;
+  padding: var(--hub-space-1-5) var(--hub-space-2);
+  border-radius: var(--hub-radius-row);
+  color: var(--hub-text-secondary);
+  text-decoration: none;
+  transition: background var(--hub-motion-micro) var(--hub-ease-standard);
+}
+
+[data-scope="home-unread"][data-part="row"]:hover {
+  background: var(--hub-surface-nav-hover);
+}
+
+[data-scope="home-unread"][data-part="icon"] {
+  display: grid;
+  place-items: center;
+  inline-size: 32px;
+  block-size: 32px;
+}
+
+[data-scope="home-nav"][data-part="space-thumb"][data-size="32"] {
+  inline-size: 32px;
+  block-size: 32px;
+  border-radius: var(--hub-radius-md);
+}
+
+[data-scope="home-unread"][data-part="copy"] {
+  display: grid;
+  gap: 1px;
+  min-width: 0;
+}
+
+[data-scope="home-unread"]:is([data-part="name"], [data-part="channels"]) {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+[data-scope="home-unread"][data-part="name"] {
+  color: var(--hub-text-primary);
+  font-weight: 600;
+}
+
+[data-scope="home-unread"][data-part="channels"] {
+  color: var(--hub-text-tertiary);
+}
+
+[data-scope="home-unread"][data-part="channel"] + :is([data-part="channel"], [data-part="more"]) {
+  margin-inline-start: 0.75em;
 }

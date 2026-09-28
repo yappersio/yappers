@@ -2,82 +2,98 @@
  * P7 People, profile and Home skins: one block per experience, nested under .hub-exp-<id>
  * (design-system 2.5); imported into hub.skins by styles/imports/p7.css.
  *
- * Home and People have no mockup (design-system 10.1): the HomeHero and
- * ContextCard art is each pack's own (design-system 4.x.1), already built.
- * What is left here is this package's own card-like furniture -- the
- * Attention card, the device chips, a row's shared highlight -- given the
- * same per-look treatment each pack already gives its other card surfaces
- * (styles/skins/messages.css, styles/skins/spaces.css), so Home and People
- * read as part of the same experience rather than a token-only fallback.
+ * Home and People have no mockup (design-system 10.1): the HomeHero and ContextCard art is each
+ * pack's own (design-system 4.x.1). What is here is Home's panels (THEME2: your friend code,
+ * what needs you, your devices) and a People row's shared highlight, in the card language each
+ * look already speaks elsewhere (styles/skins/messages.css, styles/skins/spaces.css). No glow:
+ * a highlight is a fill or a hairline, never a bloom.
  */
 
-/* Open Sky: soft raised cards, as the chooser's and the invite's. */
+/* Open Sky: white paper cards with the sky-tinted shadow, on the white stage. */
 .hub-exp-sky {
-  [data-scope="home-attention"][data-part="root"],
-  [data-scope="home-devices"][data-part="device"],
-  [data-scope="people-nav"][data-part="invite"] {
-    box-shadow: var(--hub-shadow-raised);
+  [data-scope="home-panel"][data-part="root"] {
+    border-radius: var(--hub-radius-xl);
   }
 }
 
-/* Night Transit: ink glass, neon edges; the highlighted row glows on its line. */
+/* Night Transit: ink panels with a hairline edge; the panel label in the line's condensed caps. */
 .hub-exp-night {
-  [data-scope="home-attention"][data-part="root"],
-  [data-scope="people-nav"][data-part="invite"] {
-    box-shadow: inset 0 0 0 var(--hub-line-width) var(--hub-line-default);
-  }
-
-  [data-scope="home-devices"][data-part="device"] {
+  [data-scope="home-panel"][data-part="root"] {
+    border-radius: var(--hub-radius-lg);
     background: var(--hub-surface-raised);
     box-shadow: inset 0 0 0 var(--hub-line-width) var(--hub-line-default);
   }
 
-  [data-scope="home-devices"][data-part="device"]:is(:hover, :focus-visible) {
-    box-shadow: inset 0 0 0 var(--hub-line-width) var(--hub-line-accent);
+  [data-scope="home-panel"][data-part="icon"] {
+    color: var(--hub-accent);
   }
 
   [data-scope="person-row"][data-part="highlight"] {
-    box-shadow: var(--hub-glow-accent);
-  }
-}
-
-/* Aperture: quiet floating sheets with a soft shadow. */
-.hub-exp-lens {
-  [data-scope="home-attention"][data-part="root"],
-  [data-scope="home-devices"][data-part="device"],
-  [data-scope="people-nav"][data-part="invite"] {
-    box-shadow: var(--hub-shadow-raised);
-  }
-}
-
-/* Horizon: the environment's quiet glass, a thin accent edge on hover. */
-.hub-exp-horizon {
-  [data-scope="home-devices"][data-part="device"]:is(:hover, :focus-visible) {
     box-shadow: inset 0 0 0 var(--hub-line-width) var(--hub-line-accent);
   }
 }
 
-/* Pixel City: sharp corners everywhere, never a literal 2px (design-system 11.6). */
+/* Aperture: quiet white sheets with the soft instrument shadow and engraved labels. */
+.hub-exp-lens {
+  [data-scope="home-panel"][data-part="root"] {
+    border-radius: var(--hub-radius-lg);
+  }
+}
+
+/* Horizon: smoked glass cards with the specular rim, rounder than the controls. */
+.hub-exp-horizon {
+  [data-scope="home-panel"][data-part="root"] {
+    border-radius: 20px;
+    background: var(--hub-surface-raised);
+    box-shadow:
+      var(--hub-rim),
+      inset 0 0 0 var(--hub-line-width) var(--hub-line-subtle);
+  }
+}
+
+/* Pixel City: framed panels with a shelf, sharp corners, never a literal 2 px (design-system
+   11.6). */
 .hub-exp-pixel {
-  [data-scope="home-attention"][data-part="root"],
-  [data-scope="home-devices"][data-part="device"],
-  [data-scope="person-row"][data-part="highlight"],
-  [data-scope="person-row"][data-part="root"],
-  [data-scope="people-nav"][data-part="invite"] {
+  [data-scope="home-panel"][data-part="root"] {
+    border-radius: 0;
+    background: var(--hub-surface-raised);
+    box-shadow:
+      inset 0 0 0 var(--hub-px) var(--hub-line-strong),
+      0 calc(var(--hub-px) * 2) 0 0 var(--hub-line-strong);
+  }
+
+  :is([data-scope="home-devices"][data-part="device"], [data-scope="home-devices"][data-part="device-icon"], [data-scope="home-voice"][data-part="root"]),
+  [data-scope="person-row"]:is([data-part="highlight"], [data-part="root"]) {
     border-radius: 0;
   }
 }
 
-/* Relay: poster plates, a lime edge on the row a pointer or focus rests on. */
+/* Relay: black plates with a hairline and the chamfered corner; the panels are numbered
+   sections ("01 // FRIEND CODE"), as the concept numbers the channel list's. */
 .hub-exp-relay {
-  [data-scope="home-attention"][data-part="root"],
-  [data-scope="people-nav"][data-part="invite"] {
-    box-shadow: inset 0 0 0 var(--hub-line-width) var(--hub-line-default);
+  [data-scope="home"][data-part="panels"] {
+    counter-reset: relay-home-panel;
   }
 
-  [data-scope="home-devices"][data-part="device"] {
+  [data-scope="home-panel"][data-part="root"] {
+    counter-increment: relay-home-panel;
     border-radius: 0;
     background: var(--hub-surface-raised);
+    /* The edge is the notched ring (styles/skins/relay-notch.css). */
+    clip-path: polygon(0 0, calc(100% - var(--hub-cut-m)) 0, 100% var(--hub-cut-m), 100% 100%, 0 100%);
+  }
+
+  [data-scope="home-panel"][data-part="title"]::before {
+    content: counter(relay-home-panel, decimal-leading-zero) " // " / "";
+    color: var(--hub-accent);
+  }
+
+  [data-scope="home-panel"][data-part="icon"] {
+    display: none;
+  }
+
+  :is([data-scope="home-devices"][data-part="device"], [data-scope="home-devices"][data-part="device-icon"], [data-scope="home-voice"][data-part="root"]) {
+    border-radius: 0;
   }
 
   [data-scope="person-row"][data-part="highlight"] {

@@ -31,6 +31,12 @@ export interface HubAvatarProps extends HTMLAttributes<HTMLSpanElement> {
   flags?: HubAvatarFlags;
   /** The larger stage ring (the voice stage), design-system 6.27. */
   stage?: boolean;
+  /**
+   * A presence dot on the avatar's bottom-end corner, inside the avatar's own box and scaled
+   * with it (THEME2): only what the app knows (this device's own network, a member's reported
+   * state). Decorative: the owner of the avatar states the same in words.
+   */
+  presence?: "online" | "offline" | null;
   /** A visible name already sits next to this avatar, so the avatar itself is `aria-hidden` instead of duplicating it. Default true (standalone). */
   standalone?: boolean;
   /** Legacy: superseded by `name`. */
@@ -84,6 +90,7 @@ export function HubAvatar({
   speaking = false,
   flags,
   stage = false,
+  presence = null,
   standalone = true,
   label,
   fallback,
@@ -129,6 +136,9 @@ export function HubAvatar({
       )}
       <span data-scope="avatar" data-part="status" />
       <SpeakingRing size={pixelSize} speaking={speaking} stage={stage} />
+      {presence !== null && (
+        <span data-scope="avatar" data-part="presence" data-presence={presence} aria-hidden="true" />
+      )}
       {flag !== null && (
         <span data-scope="avatar" data-part="badge" aria-hidden="true">
           {flag === "deafened" ? <VolumeX size={10} /> : flag === "muted" ? <MicOff size={10} /> : <Radio size={10} />}

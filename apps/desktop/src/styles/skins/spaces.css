@@ -958,10 +958,6 @@
     text-align: center;
   }
 
-  [data-scope="channel-row"][data-part="drag-handle"] {
-    inset-inline-end: 14px;
-  }
-
   /* .chhead: 68 px of frosted glass over the history, a hairline under it; the window onto the place, the title, the
    * tools */
   [data-scope="channel-header"][data-part="root"] {
@@ -2308,6 +2304,15 @@
         var(--pixel-shelf-composer, var(--hub-shadow-raised));
     }
 
+    /* Focus recolours the frame itself (THEME2): one pixel frame, never a ring inside it. */
+    [data-scope="composer"][data-part="root"]:has([data-part="bar"]:focus-within) {
+      --_fc: var(--hub-focus-ring);
+    }
+
+    [data-scope="composer"][data-part="bar"]:focus-within::before {
+      box-shadow: none;
+    }
+
     [data-scope="composer"][data-part="bar"] {
       align-items: center;
       gap: 4px;
@@ -2581,7 +2586,7 @@
   [data-scope="channel-header"][data-part="glyph"] {
     display: block;
     color: var(--hub-accent);
-    font: 700 27px/1 var(--hub-font-display);
+    font: 700 20px/1.1 var(--hub-font-display);
     font-stretch: 87.5%;
   }
 
@@ -2591,7 +2596,7 @@
 
   [data-scope="channel-header"][data-part="title"] {
     padding-block: 0;
-    font: 700 27px/1 var(--hub-font-display);
+    font: 700 20px/1.1 var(--hub-font-display);
     font-stretch: 87.5%;
     letter-spacing: 0.025em;
     text-transform: uppercase;
@@ -2917,10 +2922,6 @@
     [data-scope="composer"][data-part="send-slot"] {
       inline-size: 38px;
       margin-inline-start: 4px;
-    }
-
-    [data-scope="composer"][data-part="send"] {
-      background: var(--hub-action-idle-bg);
     }
 
     /* .cmp-foot.micro: 22 px, "ENTER TO SEND" at the end */

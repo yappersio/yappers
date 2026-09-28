@@ -88,7 +88,7 @@ export const spaceAdminMessages = {
   inviteByNameSection: "Invite one person",
   inviteSwitchToLinkDetail:
     "To share a code or link, let anyone who has one join: they join right away, without approval. You can change this back in Space settings.",
-  inviteSwitchToLink: "Let anyone with a code join, and make one",
+  inviteSwitchToLink: "Open to anyone with a code",
   inviteSwitchingToLink: "Allowing links…",
   inviteLinkNeedsManager: "Someone who manages this Space can allow joining by code or link.",
   // Space settings.
@@ -106,7 +106,7 @@ export const spaceAdminMessages = {
   membersLoading: "Loading members…",
   transferLabel: "New owner",
   transferPlaceholder: "Pick a member",
-  transferShowAll: "Show every member",
+  transferShowAll: "Show all",
   transferHint: "You confirm twice before anything changes.",
   transferPickRequired: "Choose a member from the list.",
   transferNobody: "There is nobody else in this Space to hand it to.",
@@ -134,5 +134,5 @@ export const spaceAdminMessages = {
   joinLinkLabel: "Join link",
   // Channel settings.
   granteeKinds: { everyone: "everyone", role: "role", member: "member" },
-  granteeShowAll: "Show everyone who can be added",
+  granteeShowAll: "Show all",
 } as const;

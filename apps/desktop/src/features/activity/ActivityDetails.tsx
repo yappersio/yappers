@@ -1,4 +1,4 @@
-import { Trash2, RefreshCw } from "lucide-react";
+import { ArrowDownLeft, ArrowUpRight, Trash2, RefreshCw } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 
 import {
@@ -10,6 +10,7 @@ import {
 } from "../../bridge/backend";
 import { useI18n } from "../../i18n/I18nProvider";
 import { formatBytes, formatDateTime } from "../../i18n/format";
+import { userTextLang } from "../../shared/theme/userTextLang";
 import { HubButton } from "../../shared/ui/primitive/HubButton";
 import { useConfirm } from "../../shared/ui/overlay/useConfirm";
 
@@ -92,6 +93,30 @@ export function ActivityDetails({
 
   return (
     <div className="activity-details">
+      {/* Who and what first, in words; the technical record under it (THEME2). */}
+      <header className="activity-details-summary">
+        <span className="activity-details-direction" aria-hidden="true">
+          {item.direction === "incoming" ? <ArrowDownLeft size={18} /> : <ArrowUpRight size={18} />}
+        </span>
+        <span className="activity-details-copy">
+          <strong data-type="panel-title" lang={userTextLang(peerName)}>
+            {peerName}
+          </strong>
+          <span data-type="caption">
+            {messages.activity.packetKind(item.packetKind)}
+            {" \u00b7 "}
+            {messages.activity.direction(item.direction)}
+          </span>
+          <span data-type="caption" data-state={item.state} className="activity-details-state">
+            {messages.activity.state(item.state)}
+            {" \u00b7 "}
+            {formatDateTime(item.createdAtMs, localeTag)}
+          </span>
+        </span>
+      </header>
+      <h3 className="activity-details-heading" data-type="section-label">
+        {messages.activity.technicalDetails}
+      </h3>
       <dl className="activity-metadata">
         <MetaRow label={messages.activity.packetId} value={item.packetId} />
         <MetaRow label={messages.activity.deliveryId} value={item.deliveryId} />

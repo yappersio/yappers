@@ -19,6 +19,20 @@
   /* hit targets */
   --hub-hit-min: 24px;
 
+  /* The spacing standard (THEME2, owner 2026-09-28): one set of insets and gaps for every page,
+     panel and list in every look. Page: a route's stage header and content share one inline
+     inset, so a title, a search field and the list under them start on the same line. Panel: the
+     nav and context columns' content. Card: panels, groups and cards inside a page. */
+  --hub-inset-page: 24px; --hub-inset-page-top: 20px; --hub-inset-page-bottom: 32px;
+  --hub-inset-panel: 12px; --hub-inset-panel-top: 12px;
+  --hub-inset-card: 20px; --hub-inset-card-top: 16px;
+  --hub-gap-section: 24px;    /* between a page's sections and between cards */
+  --hub-gap-group: 16px;      /* between groups inside a section or a card */
+  --hub-gap-label: 10px;      /* a section label to its content */
+  --hub-gap-actions: 8px;     /* between the buttons of one action row */
+  --hub-gap-rows: 4px;        /* between the rows of one list */
+  --hub-page-max: 1200px;     /* a page's content never runs wider */
+
   /* layer roots (design-system 7.1); local order inside a root */
   --hub-layer-app: 0; --hub-layer-sheet: 40; --hub-layer-floating: 60; --hub-layer-toast: 70;
   --hub-layer-drag: 72; --hub-layer-tooltip: 74; --hub-layer-modal: 80; --hub-layer-modal-2: 90;

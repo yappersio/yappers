@@ -124,7 +124,7 @@
   --hub-field-bg-hover: rgba(14, 21, 40, 0.8);
   --hub-field-border: rgba(150, 180, 255, 0.15);
   --hub-field-border-hover: rgba(150, 180, 255, 0.26);
-  --hub-field-focus: inset 0 0 0 2px rgba(69, 227, 255, 0.75), 0 0 0 4px rgba(69, 227, 255, 0.08);
+  --hub-field-focus: inset 0 0 0 2px rgba(69, 227, 255, 0.75);
   --hub-switch-track: rgba(150, 180, 255, 0.2);
   --hub-switch-track-on: #45e3ff;
   --hub-switch-thumb: #eef3ff;

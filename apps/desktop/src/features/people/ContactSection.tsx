@@ -6,6 +6,7 @@ import {
   MessageCircle,
   MoreHorizontal,
   Undo2,
+  UserMinus,
 } from "lucide-react";
 import { motion } from "motion/react";
 import {
@@ -29,6 +30,7 @@ import { contactDisplayName, useKnownMemberNames } from "./personName";
 import { useMessagesContactPointerSource } from "../../app/targets/useMessagesContactPointerSource";
 import { HubAvatar } from "../../shared/ui/primitive/HubAvatar";
 import { HubEmptyState } from "../../shared/ui/primitive/HubEmptyState";
+import type { EmptyArtKind } from "../../shared/theme/decorSlots";
 import { HubRow } from "../../shared/ui/primitive/HubRow";
 import { HubSpinner } from "../../shared/ui/primitive/HubSpinner";
 import {
@@ -56,6 +58,26 @@ interface WindowMetrics {
 
 /** The windowed list's metrics until the first measure. */
 const FIRST_METRICS: WindowMetrics = { origin: 0, row: 44, gap: 2 };
+
+/** A People row's More and context menu entries (THEME2 adds Remove friend). */
+export type ContactMenuItemId = "ignore" | "remove-friend" | "block" | "unblock";
+
+/**
+ * The ids of a row's menu entries, in menu order (pure): Ignore for a request
+ * that can be ignored, Remove friend for an accepted friend, Block, and
+ * Unblock in the Blocked collection -- each only where the list can run it.
+ */
+export function contactMenuItemIds(
+  contact: ContactSnapshot,
+  can: { removeFriend: boolean; unblock: boolean },
+): ContactMenuItemId[] {
+  const ids: ContactMenuItemId[] = [];
+  if (contact.canIgnore && contact.requestId !== null) ids.push("ignore");
+  if (contact.state === "accepted" && can.removeFriend) ids.push("remove-friend");
+  if (contact.canBlock) ids.push("block");
+  if (contact.state === "blocked" && can.unblock) ids.push("unblock");
+  return ids;
+}
 
 /** What a key pressed on a person row asks for. */
 export type PersonRowIntent =
@@ -106,10 +128,12 @@ export function personRowIntent(
 export function ContactSection({
   state,
   title,
+  titleHidden = false,
   icon,
   contacts,
   duplicateNameAccountIds,
   empty,
+  emptyArt,
   showProfileDetails = true,
   relationship,
   highlightedContactId,
@@ -120,15 +144,20 @@ export function ContactSection({
   onAction,
   onBlock,
   onUnblock,
+  onRemoveFriend,
   onMessage,
   searchResult = false,
 }: {
   state: ContactSnapshot["state"];
   title: string;
+  /** A collection's own page already names it in its header: the title stays for assistive technology only. */
+  titleHidden?: boolean;
   icon: ReactNode;
   contacts: ContactSnapshot[];
   duplicateNameAccountIds: Set<string>;
   empty?: string;
+  /** A collection's designed empty state (THEME2): the pack's art and a short title over `empty`. */
+  emptyArt?: { kind: EmptyArtKind; title: string };
   showProfileDetails?: boolean;
   relationship: RelationshipMutationSession;
   highlightedContactId: string | null;
@@ -140,6 +169,8 @@ export function ContactSection({
   onBlock(contact: ContactSnapshot): void;
   /** The Blocked collection's Unblock (a confirmation first). */
   onUnblock?(contact: ContactSnapshot): void;
+  /** An accepted friend's Remove friend (a confirmation first). */
+  onRemoveFriend?(contact: ContactSnapshot): void;
   onMessage?(contact: ContactSnapshot): void;
   searchResult?: boolean;
 }) {
@@ -255,34 +286,45 @@ export function ContactSection({
     const busy =
       relationship.contactAccountId === contact.accountId &&
       (relationship.phase === "pending" || relationship.phase === "awaiting_canonical");
-    const secondaryItems: HubMenuItem[] = [];
-    if (contact.canIgnore && contact.requestId !== null) {
-      secondaryItems.push({
-        id: "ignore",
-        label: messages.people.ignore,
-        icon: <EyeOff aria-hidden="true" size={16} />,
-        disabled: busy,
-        onSelect: () => onAction(contact, "ignore"),
-      });
-    }
-    if (contact.canBlock) {
-      secondaryItems.push({
-        id: "block",
-        label: messages.people.block,
-        icon: <Ban aria-hidden="true" size={16} />,
-        disabled: busy,
-        onSelect: () => onBlock(contact),
-      });
-    }
-    if (contact.state === "blocked" && onUnblock !== undefined) {
-      secondaryItems.push({
-        id: "unblock",
-        label: messages.people.unblock,
-        icon: <Undo2 aria-hidden="true" size={16} />,
-        disabled: busy,
-        onSelect: () => onUnblock(contact),
-      });
-    }
+    const secondaryItems: HubMenuItem[] = contactMenuItemIds(contact, {
+      removeFriend: onRemoveFriend !== undefined,
+      unblock: onUnblock !== undefined,
+    }).map((id): HubMenuItem => {
+      switch (id) {
+        case "ignore":
+          return {
+            id,
+            label: messages.people.ignore,
+            icon: <EyeOff aria-hidden="true" size={16} />,
+            disabled: busy,
+            onSelect: () => onAction(contact, "ignore"),
+          };
+        case "remove-friend":
+          return {
+            id,
+            label: messages.people.removeFriend,
+            icon: <UserMinus aria-hidden="true" size={16} />,
+            disabled: busy,
+            onSelect: () => onRemoveFriend?.(contact),
+          };
+        case "block":
+          return {
+            id,
+            label: messages.people.block,
+            icon: <Ban aria-hidden="true" size={16} />,
+            disabled: busy,
+            onSelect: () => onBlock(contact),
+          };
+        case "unblock":
+          return {
+            id,
+            label: messages.people.unblock,
+            icon: <Undo2 aria-hidden="true" size={16} />,
+            disabled: busy,
+            onSelect: () => onUnblock?.(contact),
+          };
+      }
+    });
     const content = (
       <>
         {highlightedContactId === contact.accountId &&
@@ -445,7 +487,12 @@ export function ContactSection({
 
   return (
     <section data-scope="person-section" data-part="root" data-contact-state={state}>
-      <h2 data-scope="person-section" data-part="title" data-type="section-label">
+      <h2
+        data-scope="person-section"
+        data-part="title"
+        data-type="section-label"
+        className={titleHidden ? "hub-visually-hidden" : undefined}
+      >
         {icon}
         <span>{title}</span>
         <span
@@ -457,7 +504,19 @@ export function ContactSection({
         </span>
       </h2>
       {contacts.length === 0 ? (
-        <HubEmptyState description={empty ?? ""} role="status" size="inline" />
+        emptyArt !== undefined ? (
+          <div data-scope="person-section" data-part="empty">
+            <HubEmptyState
+              kind={emptyArt.kind}
+              title={emptyArt.title}
+              description={empty ?? ""}
+              role="status"
+              size="panel"
+            />
+          </div>
+        ) : (
+          <HubEmptyState description={empty ?? ""} role="status" size="inline" />
+        )
       ) : (
         <ul
           ref={listRef}

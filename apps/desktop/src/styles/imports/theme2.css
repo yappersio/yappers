@@ -1,0 +1,8 @@
+/*
+ * THEME2 import manifest (design-system 2.5): the cross-look polish of the UI completion pass
+ * (owner 2026-09-28). Imported last by styles/index.css, so its hub.skins rules follow every
+ * pack's skin. The package has no pre-existing stylesheets.
+ */
+@import url("../skins/theme2.css") layer(hub.skins);
+@import url("../skins/relay-notch.css") layer(hub.skins);
+@import url("../skins/switcher-scroll.css") layer(hub.skins);

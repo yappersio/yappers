@@ -117,13 +117,16 @@ export const HubButton = forwardRef<HTMLButtonElement, HubButtonProps>(function 
     "data-scope": "button",
     "data-part": part,
     "data-type": "button",
+    // A label never wraps (THEME2): a width that really forces it ends it with an ellipsis, and
+    // the full label then shows as a truncation tooltip.
+    "data-truncate": "",
     "data-inactive": part === activeLabel ? undefined : "",
     // Only a label another label replaces leaves the accessible name; the
     // active one stays named even while the indicator covers it.
     "aria-hidden": part === activeLabel ? undefined : true,
   });
 
-  return (
+  const button = (
     <button
       ref={ref}
       type="button"
@@ -183,6 +186,14 @@ export const HubButton = forwardRef<HTMLButtonElement, HubButtonProps>(function 
         />
       )}
     </button>
+  );
+  // Only a plain-text label can be repeated in a tooltip; the tooltip opens only when it is cut.
+  return typeof children === "string" ? (
+    <HubTooltip kind="truncation" content={children}>
+      {button}
+    </HubTooltip>
+  ) : (
+    button
   );
 });
 

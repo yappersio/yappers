@@ -66,8 +66,6 @@ export const shellMessages = {
     error: "Spaces could not be loaded.",
     retry: "Retry",
     create: "New Space",
-    more: (count: number, hasUnread: boolean) =>
-      hasUnread ? `More, ${count} hidden, unread` : `More, ${count} hidden`,
     join: "Join with a code or link",
     unread: (count: number) => `${count} unread`,
     voiceLive: "voice connected",

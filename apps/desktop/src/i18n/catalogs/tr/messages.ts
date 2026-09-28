@@ -23,7 +23,7 @@ export const messagesMessages: MessageCatalog["messages"] = {
   canvasNamePlaceholder: "Hafta sonu planları",
   canvasNameInvalid: "Kontrol karakteri içermeyen kısa bir ad gir.",
   canvasCreateFailed: "Tuval bu cihazda oluşturulamadı.",
-  renameCanvas: "Tuvali yeniden adlandır",
+  renameCanvas: "Yeniden adlandır",
   renameCanvasTitle: "Tuvali yeniden adlandır",
   canvasRenameFailed: "Yeni ad bu cihaza kaydedilemedi.",
   canvasModalUnavailable:
@@ -49,7 +49,7 @@ export const messagesMessages: MessageCatalog["messages"] = {
   choosePanelPerson: "Bir kişi ekle…",
   placePerson: "Kişiyi yerleştir",
   addPanel: "Konuşma ekle",
-  replaceFocusedPanel: "Odaktaki paneli değiştir",
+  replaceFocusedPanel: "Paneli değiştir",
   splitPanelLeft: "Sola ekle",
   splitPanelRight: "Sağa ekle",
   splitPanelAbove: "Üste ekle",
@@ -72,7 +72,7 @@ export const messagesMessages: MessageCatalog["messages"] = {
   movePanelRight: "Sağa taşı",
   movePanelAbove: "Yukarı taşı",
   movePanelBelow: "Aşağı taşı",
-  swapWithFocused: "Odaktaki panelle yer değiştir",
+  swapWithFocused: "Yer değiştir",
   equalizePanels: "Panelleri eşitle",
   closePanel: "Paneli kapat",
   canvasConstraintRejected:
@@ -205,7 +205,7 @@ export const messagesMessages: MessageCatalog["messages"] = {
     `${name} ve bu cihazdaki düzeni kaldırılacak.`,
   deleteCanvasBoundary: "Konuşmaların ve geçmişleri yerinde kalır.",
   confirmDeleteCanvas: "Tuvali sil",
-  retryDeleteCanvas: "Silmeyi yeniden dene",
+  retryDeleteCanvas: "Tekrar dene",
   deleteCanvasFailed: (
     code: "ui_layout_write_failed" | "ui_layout_delete_unavailable",
   ) =>
@@ -267,7 +267,7 @@ export const messagesMessages: MessageCatalog["messages"] = {
   send: "Gönder",
   sending: "Gönderiliyor…",
   sent: "Gönderildi",
-  retrySend: "Yeniden göndermeyi dene",
+  retrySend: "Tekrar gönder",
   discardMessage: "Vazgeç",
   sendFailed: (code: string) => {
     const platformVaultError = platformVaultErrorMessage(code);
@@ -324,7 +324,7 @@ export const messagesMessages: MessageCatalog["messages"] = {
   deliveryRefreshFailed:
     "Onaylı alındı bilgisi olmayan mesajlar, bu düzelene kadar işaretsiz görünür.",
   retryDeliveryFacts: "Yeniden dene",
-  retryDelivery: "İletimi yeniden dene",
+  retryDelivery: "Tekrar dene",
   retryRequested: "Yeniden deneme istendi.",
   retryFailedTitle: "Yeniden deneme başlamadı",
   cancelDelivery: "İletimi iptal et",
@@ -354,7 +354,7 @@ export const messagesMessages: MessageCatalog["messages"] = {
   localControls: "Bu cihazda",
   localControlsDetail:
     "Geçmiş ve okundu durumu her cihazında ayrı tutulur.",
-  clearThisDeviceEllipsis: "Bu cihazdaki kopyayı temizle…",
+  clearThisDeviceEllipsis: "Bu cihazdan temizle…",
   clearThisDeviceTitle: "Bu cihazdaki kopya temizlensin mi?",
   clearThisDeviceDetail: (name: string) =>
     `${name} ile konuşman ve okundu durumu bu cihazdan kaldırılır. Bu geri alınamaz.`,
@@ -363,7 +363,7 @@ export const messagesMessages: MessageCatalog["messages"] = {
   clearConfirmWord: "temizle",
   clearConfirmPrompt: (word: string) => `Onaylamak için "${word}" yaz`,
   clearConfirmMismatch: "Eşleşmiyor. Kelimeyi küçük harflerle aynen yaz.",
-  confirmClearThisDevice: "Bu cihazdaki kopyayı temizle",
+  confirmClearThisDevice: "Bu cihazdan temizle",
   blockEllipsis: "Engelle…",
   blockPerson: "Engelle",
   blockTitle: (name: string) => `${name} engellensin mi?`,

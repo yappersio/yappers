@@ -6,7 +6,7 @@ import type { MessageCatalog } from "../../i18n/types";
 import type { ConfirmRequest } from "../../shared/ui/overlay/confirmQueue";
 import { HubDialog } from "../../shared/ui/overlay/HubDialog";
 import { useConfirm } from "../../shared/ui/overlay/useConfirm";
-import { HubButton } from "../../shared/ui/primitive/HubButton";
+import { HubButton, HubIconButton } from "../../shared/ui/primitive/HubButton";
 import { HubQrFrame } from "../../shared/ui/primitive/HubQrFrame";
 import { HubSkeleton } from "../../shared/ui/primitive/HubSkeleton";
 import { ShortCodeCard } from "../shortCodes/ShortCodeCard";
@@ -37,18 +37,32 @@ export function changeFriendCodeRequest(
 }
 
 /**
- * "Your friend code" in People's nav (plan slice FF1): the personal code
- * (`XXXXX-XXXXX`) others type into Add person, with Copy code, Show QR (a
- * dialog) and Change code behind its confirmation. Opening People reads it
- * once per account (which also lets Space member cards carry it); a failure
- * says why with Try again.
+ * "Your friend code" (plan slice FF1): the personal code (`XXXXX-XXXXX`)
+ * others type into Add person, with Copy code, Show QR (a dialog) and Change
+ * code behind its confirmation. Opening People or Home reads it once per
+ * account (which also lets Space member cards carry it); a failure says why
+ * with Try again. `showTitle` false leaves the title to a surrounding panel
+ * (Home); `compact` (People's narrow nav) keeps every action on one line,
+ * Show QR and Change code as labelled icon buttons.
  */
-export function FriendCodeCard({ accountId }: { accountId: string }) {
+export function FriendCodeCard({
+  accountId,
+  showTitle = true,
+  compact = false,
+}: {
+  accountId: string;
+  showTitle?: boolean;
+  compact?: boolean;
+}) {
   const { messages } = useI18n();
   const text = messages.shortCodes;
   const confirm = useConfirm();
   const entry = useFriendCode(accountId);
   const [qrOpen, setQrOpen] = useState(false);
+  const changeCode = () =>
+    void confirm(
+      changeFriendCodeRequest(text, messages.people.error, () => rotateFriendCode(accountId)),
+    );
 
   useEffect(() => {
     void loadFriendCode(accountId);
@@ -87,32 +101,43 @@ export function FriendCodeCard({ accountId }: { accountId: string }) {
           code={code}
           caption={text.friendCodeDetail}
           actions={
-            <>
-              <HubButton
-                type="button"
-                variant="quiet"
-                size="sm"
-                icon={<QrCode aria-hidden="true" size={14} />}
-                onClick={() => setQrOpen(true)}
-              >
-                {text.showQr}
-              </HubButton>
-              <HubButton
-                type="button"
-                variant="quiet"
-                size="sm"
-                icon={<RefreshCw aria-hidden="true" size={14} />}
-                onClick={() =>
-                  void confirm(
-                    changeFriendCodeRequest(text, messages.people.error, () =>
-                      rotateFriendCode(accountId),
-                    ),
-                  )
-                }
-              >
-                {text.changeCode}
-              </HubButton>
-            </>
+            compact ? (
+              <>
+                <HubIconButton
+                  size="sm"
+                  label={text.showQr}
+                  icon={<QrCode aria-hidden="true" size={16} />}
+                  onClick={() => setQrOpen(true)}
+                />
+                <HubIconButton
+                  size="sm"
+                  label={text.changeCode}
+                  icon={<RefreshCw aria-hidden="true" size={16} />}
+                  onClick={changeCode}
+                />
+              </>
+            ) : (
+              <>
+                <HubButton
+                  type="button"
+                  variant="quiet"
+                  size="sm"
+                  icon={<QrCode aria-hidden="true" size={14} />}
+                  onClick={() => setQrOpen(true)}
+                >
+                  {text.showQr}
+                </HubButton>
+                <HubButton
+                  type="button"
+                  variant="quiet"
+                  size="sm"
+                  icon={<RefreshCw aria-hidden="true" size={14} />}
+                  onClick={changeCode}
+                >
+                  {text.changeCode}
+                </HubButton>
+              </>
+            )
           }
         />
         <HubDialog
@@ -137,10 +162,17 @@ export function FriendCodeCard({ accountId }: { accountId: string }) {
   }
 
   return (
-    <section data-scope="friend-code" data-part="root">
-      <h3 data-scope="friend-code" data-part="title" data-type="section-label">
-        {text.friendCodeTitle}
-      </h3>
+    <section
+      data-scope="friend-code"
+      data-part="root"
+      data-compact={compact ? "" : undefined}
+      aria-label={showTitle ? undefined : text.friendCodeTitle}
+    >
+      {showTitle && (
+        <h3 data-scope="friend-code" data-part="title" data-type="section-label">
+          {text.friendCodeTitle}
+        </h3>
+      )}
       {body}
     </section>
   );

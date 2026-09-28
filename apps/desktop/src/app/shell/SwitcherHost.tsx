@@ -7,8 +7,9 @@
 // `join` go to the Spaces route with an intent.
 // Its context menu (and Shift+F10) pins, moves, groups and leaves, through
 // the Dock document's existing actions and the moderation confirmation; a
-// pointer drag reorders docked items with a preview in the drag layer. The
-// items a skin cannot fit are listed by the "More" item's menu.
+// pointer drag reorders docked items with a preview in the drag layer. A
+// skin with more Spaces than it can show scrolls them, with `create` and
+// `join` pinned after the scroll (useSwitcherScroller; owner 2026-09-29).
 
 import { ArrowDown, ArrowUp, FolderInput, FolderMinus, FolderPlus, LogOut, Pin, PinOff } from "lucide-react";
 import { useCallback, useMemo, useRef, useState, type KeyboardEvent, type MouseEvent, type PointerEvent } from "react";
@@ -49,7 +50,7 @@ import {
   type SwitcherItem,
   type SwitcherSpaceItem,
 } from "./switcherModel";
-import type { SwitcherItemBindings, SwitcherMoreBindings, SwitcherProps, SwitcherStatus } from "./useSwitcherItem";
+import type { SwitcherItemBindings, SwitcherProps, SwitcherStatus } from "./useSwitcherItem";
 import { useSwitcherKeyboard, type SwitcherOrientation } from "./useSwitcherKeyboard";
 import { usePrepareSpace } from "./usePortalPrepare";
 import { useShellMetrics } from "./RegionSlots";
@@ -126,17 +127,6 @@ interface MenuSession {
   anchor: HTMLElement | null;
 }
 
-interface MoreSession {
-  anchor: HTMLElement;
-  keyboard: boolean;
-}
-
-const NO_HIDDEN: ReadonlySet<number> = new Set();
-
-function sameSet(a: ReadonlySet<number>, b: readonly number[]): boolean {
-  return a.size === b.length && b.every((index) => a.has(index));
-}
-
 interface DragState {
   item: SwitcherSpaceItem;
   pointerId: number;
@@ -165,8 +155,6 @@ export function SwitcherHost({ accountId, data }: { accountId: string; data: Swi
   const openModal = useUtilityStore((state) => state.openModal);
   const folders = useUiLayoutStore((state) => state.document?.dock.folders ?? null);
   const [menu, setMenu] = useState<MenuSession | null>(null);
-  const [more, setMore] = useState<MoreSession | null>(null);
-  const [hidden, setHidden] = useState<ReadonlySet<number>>(NO_HIDDEN);
   const [group, setGroup] = useState<{ item: SwitcherGroupItem; anchor: HTMLElement } | null>(null);
   const drag = useRef<DragState | null>(null);
   const suppressClick = useRef(false);
@@ -176,10 +164,7 @@ export function SwitcherHost({ accountId, data }: { accountId: string; data: Swi
   const currentId = currentSpaceId === null ? null : `space:${currentSpaceId}`;
   const names = useMemo(() => items.map((item) => itemName(item)), [items]);
   const currentIndex = items.findIndex((item) => item.id === currentId);
-  const keyboard = useSwitcherKeyboard(names, Math.max(currentIndex, 0), locale, hidden);
-  const onOverflow = useCallback((next: readonly number[]) => {
-    setHidden((current) => (sameSet(current, next) ? current : next.length === 0 ? NO_HIDDEN : new Set(next)));
-  }, []);
+  const keyboard = useSwitcherKeyboard(names, Math.max(currentIndex, 0), locale);
 
   const commit = useCallback(
     async (action: Promise<UiLayoutCommitResult>) => {
@@ -366,46 +351,6 @@ export function SwitcherHost({ accountId, data }: { accountId: string; data: Swi
     }
   }
 
-  const moreIndex = items.length;
-  const hiddenUnread = useMemo(
-    () =>
-      [...hidden].some((index) => {
-        const item = items[index];
-        return item?.kind === "space" && item.unread !== null && item.unread > 0;
-      }),
-    [hidden, items],
-  );
-  const moreProps = (): SwitcherMoreBindings => {
-    const open = (element: HTMLElement, viaKeyboard: boolean) =>
-      setMore((session) => (session === null ? { anchor: element, keyboard: viaKeyboard } : null));
-    return {
-      ref: (element) => keyboard.register(moreIndex, element),
-      tabIndex: hidden.size > 0 && keyboard.focusIndex === moreIndex ? 0 : -1,
-      "aria-label": text.more(hidden.size, hiddenUnread),
-      "aria-haspopup": "menu",
-      "aria-expanded": more !== null,
-      "data-switcher-more": "",
-      onClick(event: MouseEvent<HTMLElement>) {
-        open(event.currentTarget, event.detail === 0);
-      },
-      onKeyDown(event: KeyboardEvent<HTMLElement>) {
-        const action = keyboard.keyDown(moreIndex, event);
-        if (action === "activate" || action === "menu") open(event.currentTarget, true);
-      },
-      onFocus: () => keyboard.focused(moreIndex),
-    };
-  };
-
-  const moreEntries = (session: MoreSession): HubMenuEntry[] =>
-    [...hidden]
-      .sort((a, b) => a - b)
-      .filter((index) => items[index] !== undefined)
-      .map((index): HubMenuEntry => ({
-        id: items[index].id,
-        label: labelOf(index),
-        onSelect: () => activate(items[index], session.anchor.getBoundingClientRect(), session.keyboard, session.anchor),
-      }));
-
   const itemProps = (index: number): SwitcherItemBindings => {
     const item = items[index];
     const label = labelOf(index);
@@ -492,9 +437,6 @@ export function SwitcherHost({ accountId, data }: { accountId: string; data: Swi
       );
     },
     itemProps,
-    hidden,
-    onOverflow,
-    moreProps,
     accountId,
   };
 
@@ -508,16 +450,6 @@ export function SwitcherHost({ accountId, data }: { accountId: string; data: Swi
           position={menu.position}
           anchor={menu.anchor}
           onClose={() => setMenu(null)}
-        />
-      )}
-      {more !== null && (
-        <HubContextMenuLayer
-          label={text.more(hidden.size, hiddenUnread)}
-          items={moreEntries(more)}
-          position={menuPoint(more.anchor, orientation)}
-          anchor={more.keyboard ? more.anchor : null}
-          focusFallback={() => more.anchor}
-          onClose={() => setMore(null)}
         />
       )}
       {group !== null && (

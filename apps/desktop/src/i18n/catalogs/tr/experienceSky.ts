@@ -6,6 +6,7 @@ export const experienceSkyMessages: MessageCatalog["experienceSky"] = {
   header: {
     refreshing: "Yeti\u015fiyor\u2026",
     failed: "Yenilenemedi",
+    encrypted: "Uçtan uca şifreli",
   },
   channelStart: "#{name} kanal\u0131na ho\u015f geldin",
   portal: {

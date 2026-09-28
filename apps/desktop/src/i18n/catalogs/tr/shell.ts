@@ -64,9 +64,7 @@ export const shellMessages: MessageCatalog["shell"] = {
     error: "Space'ler yüklenemedi.",
     retry: "Yeniden dene",
     create: "Yeni Space",
-    more: (count: number, hasUnread: boolean) =>
-      hasUnread ? `Daha fazla, ${count} gizli, okunmamış` : `Daha fazla, ${count} gizli`,
-    join: "Kod ya da bağlantıyla katıl",
+    join: "Kodla katıl",
     unread: (count: number) => `${count} okunmamış`,
     voiceLive: "sese bağlı",
     refreshing: "yenileniyor",

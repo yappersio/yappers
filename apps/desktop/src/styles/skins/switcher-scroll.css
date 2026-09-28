@@ -1,0 +1,240 @@
+/*
+ * The switcher's scroll (owner 2026-09-29, THEME2's many-Spaces test). Every look's list of
+ * places is one scroller (app/shell/useSwitcherScroller.ts): a row scrolls sideways (the wheel
+ * too), a column scrolls down, there is no scrollbar in the chrome, and the list's edge fades
+ * where there is more to see. `create` and `join` sit after it in their own list
+ * (`data-part="actions"`), pinned. Horizon's arc steps along itself instead (its own wheel and
+ * keys); Pixel's street and Relay's doors are shaped below. Imported into hub.skins by
+ * styles/imports/theme2.css.
+ */
+
+/* ------------------------------------------------------------------------------------------ */
+/* Every look                                                                                 */
+
+[data-scope="switcher"][data-part="root"] {
+  display: flex;
+  align-items: center;
+  min-width: 0;
+}
+
+:is([data-scope="switcher"][data-part="list"], [data-scope="relay-doors"][data-part="doors"])[data-scroller] {
+  --_fade: 28px;
+  flex: 0 1 auto;
+  min-width: 0;
+  min-height: 0;
+  overscroll-behavior: contain;
+  scrollbar-width: none;
+}
+
+:is([data-scope="switcher"][data-part="list"], [data-scope="relay-doors"][data-part="doors"])[data-scroller]::-webkit-scrollbar {
+  display: none;
+}
+
+[data-scope="switcher"][data-part="list"][data-scroller]:not([data-orientation="vertical"]) {
+  overflow: auto hidden;
+}
+
+:is([data-scope="switcher"][data-part="list"], [data-scope="relay-doors"][data-part="doors"])[data-scroller][data-orientation="vertical"] {
+  overflow: hidden auto;
+}
+
+/* The edges fade where the list goes on. */
+[data-scroller]:not([data-orientation="vertical"])[data-scroll-before]:not([data-scroll-after]) {
+  mask-image: linear-gradient(to right, transparent, #000 var(--_fade));
+}
+
+[data-scroller]:not([data-orientation="vertical"])[data-scroll-after]:not([data-scroll-before]) {
+  mask-image: linear-gradient(to left, transparent, #000 var(--_fade));
+}
+
+[data-scroller]:not([data-orientation="vertical"])[data-scroll-before][data-scroll-after] {
+  mask-image: linear-gradient(to right, transparent, #000 var(--_fade), #000 calc(100% - var(--_fade)), transparent);
+}
+
+[data-scroller][data-orientation="vertical"][data-scroll-before]:not([data-scroll-after]) {
+  mask-image: linear-gradient(to bottom, transparent, #000 var(--_fade));
+}
+
+[data-scroller][data-orientation="vertical"][data-scroll-after]:not([data-scroll-before]) {
+  mask-image: linear-gradient(to top, transparent, #000 var(--_fade));
+}
+
+[data-scroller][data-orientation="vertical"][data-scroll-before][data-scroll-after] {
+  mask-image: linear-gradient(to bottom, transparent, #000 var(--_fade), #000 calc(100% - var(--_fade)), transparent);
+}
+
+/* The pinned actions: a short list of their own, laid out like the places. */
+[data-scope="switcher"][data-part="actions"] {
+  position: relative;
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: var(--hub-space-1);
+  margin: 0;
+  padding: var(--hub-space-0-5) var(--hub-space-1);
+  list-style: none;
+}
+
+[data-scope="switcher"][data-part="actions"][data-orientation="vertical"] {
+  flex-direction: column;
+}
+
+/* ------------------------------------------------------------------------------------------ */
+/* Open Sky: the windows scroll along the flight line (drawn on the list's own background, so  */
+/* it runs the whole row and scrolls with it); room at the ends keeps a halo whole.            */
+
+.hub-exp-sky {
+  [data-scope="switcher"][data-part="list"][data-scroller] {
+    --_fade: 22px;
+    padding-inline: 8px;
+    background: var(--sky-flight-dots) 0 50% / 7px 2px repeat-x local;
+    scroll-padding-inline: 16px;
+  }
+
+  [data-scope="switcher"][data-part="list"][data-scroller]::before {
+    content: none;
+  }
+
+  [data-scope="switcher"][data-part="actions"] {
+    gap: var(--hub-space-3);
+    height: 100%;
+    padding: 0 var(--hub-space-0-5) 0 var(--hub-space-2);
+  }
+}
+
+/* ------------------------------------------------------------------------------------------ */
+/* Aperture: the lens row scrolls in the sidebar's top; `+` and the link after it.             */
+
+.hub-exp-lens {
+  [data-layout="lens"] [data-scope="switcher"][data-part="list"][data-scroller] {
+    --_fade: 18px;
+    padding-inline: 16px 6px;
+    scroll-padding-inline: 16px;
+  }
+
+  [data-layout="lens"] [data-scope="switcher"][data-part="actions"] {
+    gap: 8px;
+    height: 100%;
+    padding: 0 16px 0 2px;
+  }
+}
+
+/* ------------------------------------------------------------------------------------------ */
+/* Night Transit: the line runs as far as it has stations; the dashed ones end it, pinned.     */
+
+.hub-exp-night {
+  [data-scope="switcher"][data-part="list"][data-scroller] {
+    flex: 0 1 auto;
+    scroll-padding-inline: 24px;
+  }
+
+  [data-scope="switcher"][data-part="actions"] {
+    gap: 0;
+    height: 100%;
+    padding: 0;
+  }
+
+  [data-scope="switcher"][data-part="actions"] > [data-part="entry"] {
+    height: 100%;
+  }
+
+  /* A station you are not at names itself briefly, so the line shows more than one of them;
+     the one you are at keeps the long name (the hover card has every name in full). */
+  [data-scope="switcher"][data-part="item"]:not([data-current]) [data-part="label"] {
+    max-width: 128px;
+  }
+}
+
+/* ------------------------------------------------------------------------------------------ */
+/* Horizon: beacons beyond reach wait at the arc's ends; the pointer passes through them, the  */
+/* keys bring each to the apex (the arc is the scroll).                                        */
+
+.hub-exp-horizon [data-scope="switcher"][data-part="entry"][data-far] {
+  pointer-events: none;
+}
+
+/* ------------------------------------------------------------------------------------------ */
+/* Pixel City: the street of landmarks scrolls over the still ground between the skyline's     */
+/* start and the crane; its ends fade in two pixel steps. Over its own width only, it takes    */
+/* the pointer (the wheel), the bar elsewhere still drags the window.                          */
+
+.hub-exp-pixel [data-layout="pixel"] {
+  [data-scope="switcher"][data-part="root"] {
+    display: block;
+  }
+
+  [data-scope="switcher"][data-part="list"][data-scroller] {
+    position: absolute;
+    inset-block: 0;
+    inset-inline-start: 0;
+    width: var(--pixel-street-w);
+    height: 100%;
+  }
+
+  [data-scope="switcher"][data-part="list"][data-scroller]:is([data-scroll-before], [data-scroll-after]) {
+    pointer-events: auto;
+  }
+
+  [data-scope="switcher"][data-part="list"][data-scroller][data-scroll-before]:not([data-scroll-after]) {
+    mask-image: linear-gradient(to right, transparent 0 8px, rgb(0 0 0 / 0.5) 8px 16px, #000 16px);
+  }
+
+  [data-scope="switcher"][data-part="list"][data-scroller][data-scroll-after]:not([data-scroll-before]) {
+    mask-image: linear-gradient(to left, transparent 0 8px, rgb(0 0 0 / 0.5) 8px 16px, #000 16px);
+  }
+
+  [data-scope="switcher"][data-part="list"][data-scroller][data-scroll-before][data-scroll-after] {
+    mask-image: linear-gradient(
+      to right,
+      transparent 0 8px,
+      rgb(0 0 0 / 0.5) 8px 16px,
+      #000 16px calc(100% - 16px),
+      rgb(0 0 0 / 0.5) calc(100% - 16px) calc(100% - 8px),
+      transparent calc(100% - 8px)
+    );
+  }
+
+  [data-scope="switcher"][data-part="actions"] {
+    position: absolute;
+    inset-block: 0;
+    inset-inline-start: var(--pixel-street-w);
+    display: block;
+    width: var(--pixel-actions-w);
+    height: 100%;
+    padding: 0;
+  }
+}
+
+/* ------------------------------------------------------------------------------------------ */
+/* Relay: the doors scroll down between the head and the pinned "+ JOIN" plate; the scroller   */
+/* is 8 px wider each side, so the marker at a door's end rides inside it.                     */
+
+.hub-exp-relay {
+  /* The doors take their own height, up to the column's room: the plate sits right under the
+     last door, and the foot stays at the column's end. */
+  [data-scope="relay-doors"][data-part="doors"][data-scroller] {
+    --_fade: 32px;
+    flex: 0 1 auto;
+    width: 80px;
+    margin-inline: -8px;
+    padding-inline: 8px;
+    padding-block-end: 8px;
+    box-sizing: content-box;
+    scroll-padding-block: 24px;
+  }
+
+  [data-scope="relay-doors"][data-part="marker"] {
+    inset-inline-end: 0;
+  }
+
+  [data-layout="relay"] [data-scope="switcher"][data-part="actions"] {
+    flex: none;
+    display: block;
+    width: 80px;
+    padding: 0;
+  }
+
+  [data-scope="relay-doors"][data-part="foot"] {
+    margin-block-start: auto;
+  }
+}

@@ -331,10 +331,10 @@
 }
 
 /* ---------------------------------------------------------------------- */
-/* Relay: chamfered parts (6 on buttons, 10 on fields and cards) with the
-   outline drawn on ::before in the boundary colour, the diagonal included
-   (a one-line gradient in the cut corner); focus turns the outline lime and
-   draws the ring inside the chamfer. Tabs are numbered, badges are square
+/* Relay: chamfered parts (6 on buttons, 10 on fields and cards); their fills
+   keep to the notch and their lines are one notched ring each, the diagonal
+   included (styles/skins/relay-notch.css, THEME2); focus turns the line lime
+   and draws it inside the chamfer. Tabs are numbered, badges are square
    Fira, the stepper reads "01 // 02", dividers are "//", progress is a
    barcode and the QR code sits in corner brackets. */
 
@@ -369,23 +369,15 @@
     &::before,
     &:hover::before {
       clip-path: polygon(0 0, calc(100% - var(--_cut)) 0, 100% var(--_cut), 100% 100%, 0 100%);
-      background:
-        linear-gradient(
-            to bottom left,
-            transparent 50%,
-            var(--_line) 50% calc(50% + var(--_line-w)),
-            transparent calc(50% + var(--_line-w))
-          )
-          top right / var(--_cut) var(--_cut) no-repeat,
-        var(--_fill);
-      box-shadow: inset 0 0 0 var(--_line-w) var(--_line);
+      background: var(--_fill);
+      box-shadow: none;
     }
   }
   [data-scope="button"][data-part="root"]::before,
   [data-scope="icon-button"][data-part="root"]::before {
     clip-path: polygon(0 0, calc(100% - var(--_cut)) 0, 100% var(--_cut), 100% 100%, 0 100%);
   }
-  /* Secondary: ink-3 with a 1 px line, the diagonal included. */
+  /* Secondary: ink-3 with a 1 px line (the ring), the diagonal included. */
   [data-scope="button"][data-part="root"][data-variant="secondary"] {
     --_fill: var(--hub-action-secondary-bg);
   }
@@ -394,11 +386,8 @@
   }
   [data-scope="button"][data-part="root"][data-variant="secondary"]::before,
   [data-scope="button"][data-part="root"][data-variant="secondary"]:hover::before {
-    background:
-      linear-gradient(to bottom left, transparent 50%, var(--hub-line-default) 50% calc(50% + 1px), transparent calc(50% + 1px))
-        top right / var(--_cut) var(--_cut) no-repeat,
-      var(--_fill);
-    box-shadow: inset 0 0 0 1px var(--hub-line-default);
+    background: var(--_fill);
+    box-shadow: none;
   }
   /* Ghost and icon buttons stay transparent; lime text or icon on hover. */
   [data-scope="button"][data-part="root"][data-variant="ghost"]:hover:not([aria-disabled="true"]),
@@ -409,24 +398,10 @@
   [data-scope="icon-button"][data-part="root"]:hover:not(:disabled)::before {
     background: transparent;
   }
-  /* The focus ring sits inside the chamfer (6.3). */
+  /* The focus ring sits inside the chamfer (6.3): the notched ring in the focus colour
+     (styles/skins/relay-notch.css). */
   :is([data-scope="button"], [data-scope="icon-button"])[data-part="root"]:focus-visible {
     outline: none;
-  }
-  :is([data-scope="button"], [data-scope="icon-button"])[data-part="root"]:focus-visible::after {
-    content: "";
-    position: absolute;
-    inset: 0;
-    clip-path: polygon(0 0, calc(100% - var(--_cut)) 0, 100% var(--_cut), 100% 100%, 0 100%);
-    background: linear-gradient(
-        to bottom left,
-        transparent 50%,
-        var(--hub-focus-ring) 50% calc(50% + var(--hub-focus-width)),
-        transparent calc(50% + var(--hub-focus-width))
-      )
-      top right / var(--_cut) var(--_cut) no-repeat;
-    box-shadow: inset 0 0 0 var(--hub-focus-width) var(--hub-focus-ring);
-    pointer-events: none;
   }
 
   [data-scope="choice-cards"][data-part="item"],
@@ -434,9 +409,6 @@
   [data-scope="surface"][data-part="root"][data-material="raised"] {
     --_cut: var(--hub-cut-m);
     clip-path: polygon(0 0, calc(100% - var(--_cut)) 0, 100% var(--_cut), 100% 100%, 0 100%);
-  }
-  [data-scope="choice-cards"][data-part="item"]:has(> [data-part="item-input"]:focus-visible) {
-    outline-offset: calc(var(--hub-focus-width) * -1);
   }
   [data-scope="badge"][data-part="root"] {
     border-radius: 0;

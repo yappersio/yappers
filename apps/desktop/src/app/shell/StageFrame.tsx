@@ -17,7 +17,7 @@ import { setToastAnchor } from "../../shared/ui/overlay/toast";
 import { HubIconButton } from "../../shared/ui/primitive/HubButton";
 import type { ContextMode } from "./ContextColumn";
 import { mountHost } from "./NavColumn";
-import { useShellMetrics } from "./RegionSlots";
+import { useShellMetrics, useStageHeaderPresent } from "./RegionSlots";
 import { useShellArrivalFallback } from "./spaceTravel";
 
 // ---------------------------------------------------------------------------
@@ -91,6 +91,7 @@ export function StageFrame({
   const { contextToggle } = useShellMetrics();
   const composer = composerDeclaration.usePresent();
   const notices = noticeDeclaration.usePresent();
+  const header = useStageHeaderPresent();
   const composerRef = useRef(composer);
   composerRef.current = composer;
   useShellArrivalFallback(pathname);
@@ -147,7 +148,7 @@ export function StageFrame({
       data-has-composer={composer ? "" : undefined}
       tabIndex={-1}
     >
-      <div data-scope="shell" data-part="stage-header">
+      <div data-scope="shell" data-part="stage-header" data-empty={header ? undefined : ""}>
         <div ref={mountHost(headerHost)} data-scope="shell" data-part="stage-header-host" />
         {toggle !== null && (
           <div data-scope="shell" data-part="stage-header-end">

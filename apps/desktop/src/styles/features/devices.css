@@ -34,7 +34,23 @@
 }
 
 .device-section-heading h2 {
-  color: var(--hub-text-secondary);
+  margin: 0;
+  color: var(--hub-text-tertiary);
+}
+
+/* The ledger in the nav column sits on the nav's spacing standard (THEME2): the same insets and
+   section-label title as People's and Activity's columns. */
+.device-ledger {
+  display: grid;
+  align-content: start;
+  gap: var(--hub-space-2);
+  padding: var(--hub-space-2) var(--hub-space-2) var(--hub-space-4);
+}
+
+.device-ledger > .device-section-heading {
+  min-block-size: var(--hub-control-sm);
+  margin-block-end: 0;
+  padding-inline: var(--hub-space-2);
 }
 
 /* ------------------------------------------------------------------ */
@@ -43,8 +59,8 @@
 .devices-route {
   display: flex;
   flex-direction: column;
-  gap: var(--hub-space-6);
-  padding: var(--hub-space-4);
+  gap: var(--hub-gap-section);
+  padding: var(--hub-space-3) var(--hub-inset-page) var(--hub-inset-page-bottom);
   inline-size: 100%;
 }
 

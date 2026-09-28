@@ -12,6 +12,7 @@ import {
   ignoreContact,
   markConversationRead,
   pickSpaceAttachments,
+  removeFriend,
   removeSpaceAttachmentSelectionFile,
   resumeAccountBackup,
   resumeDevicePairing,
@@ -122,6 +123,10 @@ describe("desktop bridge contact contract", () => {
     });
     await unblockContact("peer-id");
     expect(invoke).toHaveBeenLastCalledWith("unblock_contact", {
+      peerAccountId: "peer-id",
+    });
+    await removeFriend("peer-id");
+    expect(invoke).toHaveBeenLastCalledWith("remove_friend", {
       peerAccountId: "peer-id",
     });
   });

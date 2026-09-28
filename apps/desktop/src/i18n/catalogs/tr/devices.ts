@@ -12,9 +12,9 @@ export const deviceMessages: MessageCatalog["devices"] = {
   // `features/home/IdentityConstellation.tsx` (P7, kullanılmayınca silinecek)
   // için tutuluyor; bu cihaz haritasında (P8) artık taşan bir liste yok.
   showAllDevices: (count: number) => `${count} cihazın tümünü göster`,
-  hideAllDevices: "Tam cihaz listesini gizle",
+  hideAllDevices: "Daha az göster",
   archiveTitle: "İptal edilmiş nesiller",
-  ledgerTitle: "Cihaz kayıt defteri",
+  ledgerTitle: "Cihaz listesi",
   ledgerDescription:
     "Cihaz nesilleri, yerel kimliğe ve tam arka uç durumuna göre sıralanır.",
   securityNotesTitle: "Yetki notları",
@@ -49,7 +49,7 @@ export const deviceMessages: MessageCatalog["devices"] = {
   generationLabel: "Nesil",
   endpoint: "Iroh uç nokta kimliği",
   endpointNotProjected: "Yansıtılmadı",
-  copyDeviceId: "Cihaz kimliğini kopyala",
+  copyDeviceId: "Kimliği kopyala",
   copyEndpointId: "Uç nokta kimliğini kopyala",
   copyManifestId: "Manifest kimliğini kopyala",
   deviceIdCopied: "Cihaz kimliği kopyalandı.",
@@ -107,7 +107,7 @@ export const deviceMessages: MessageCatalog["devices"] = {
   seedWords: "Kurtarma kelimeleri",
   seedWordN: (index: number) => `${index}. kurtarma kelimesi`,
   showSeedWords: "Kelimeleri göster",
-  pairNewDevice: "Yeni cihaz eşleştir",
+  pairNewDevice: "Cihaz eşleştir",
   pairNewDeviceSubtitle: "Yeni cihazda görünen eşleştirme kodunu gir",
   pairingCode: "Eşleştirme kodu",
   pair: "Eşleştir",

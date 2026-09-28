@@ -179,10 +179,11 @@ function HomeSpaceRow({
   );
 }
 
-function HomeSpaceThumb({ place }: { place: PlaceRef }) {
-  const art = usePlaceArt({ place, kind: "thumb", size: 24 });
+/** A Space's place, small: Home's nav rows (24) and its unread Spaces (32). */
+export function HomeSpaceThumb({ place, size = 24 }: { place: PlaceRef; size?: 24 | 32 }) {
+  const art = usePlaceArt({ place, kind: "thumb", size });
   return (
-    <span data-scope="home-nav" data-part="space-thumb">
+    <span data-scope="home-nav" data-part="space-thumb" data-size={size}>
       {art.status === "url" && <img src={art.url} alt="" />}
     </span>
   );

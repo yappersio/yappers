@@ -1,0 +1,135 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+
+import { removeFriend, type AppSnapshot, type ContactSnapshot } from "../../bridge/backend";
+import { enCatalog } from "../../i18n/catalogs/en";
+import { trCatalog } from "../../i18n/catalogs/tr";
+import { canonicalStore } from "../../state/canonical/canonicalStore";
+
+import { contactMenuItemIds } from "./ContactSection";
+import {
+  isContactFriend,
+  removeFriendErrorMessage,
+  removeFriendRequest,
+  runRemoveFriend,
+} from "./removeFriend";
+
+vi.mock("../../bridge/backend", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../bridge/backend")>()),
+  removeFriend: vi.fn(),
+}));
+
+const TEXT = enCatalog.people;
+const YUKI = "b".repeat(64);
+
+function contact(state: ContactSnapshot["state"]): ContactSnapshot {
+  return {
+    accountId: YUKI,
+    state,
+    requestId: state === "pending" ? "request-1" : null,
+    profile: { displayName: "Yuki", about: null, status: null, hasAvatar: false, revision: 1 },
+    canAccept: state === "pending",
+    canIgnore: state === "pending",
+    canBlock: state !== "blocked",
+  };
+}
+
+beforeEach(() => {
+  vi.mocked(removeFriend).mockReset();
+});
+
+describe("removeFriendRequest", () => {
+  it("asks before ending the friendship, saying either side may ask again", async () => {
+    const run = vi.fn(async () => ({ ok: true as const }));
+    const request = removeFriendRequest(YUKI, "Yuki", TEXT, run, () => true);
+    expect(request.title).toBe("Remove Yuki?");
+    expect(request.description).toBe(
+      "You will no longer be friends on either side. Either of you can send a new request later.",
+    );
+    expect(request.confirmLabel).toBe("Remove friend");
+    expect(request.tone).toBe("danger");
+    expect(run).not.toHaveBeenCalled();
+    await expect(request.action?.(new AbortController().signal)).resolves.toEqual({ ok: true });
+    expect(run).toHaveBeenCalledTimes(1);
+  });
+
+  it("has Turkish words", () => {
+    const request = removeFriendRequest(
+      YUKI,
+      "Yuki",
+      trCatalog.people,
+      async () => ({ ok: true }),
+      () => true,
+    );
+    expect(request.title).toBe("Yuki arkadaşlıktan çıkarılsın mı?");
+    expect(request.description).toBe(
+      "Artık iki tarafta da arkadaş olmayacaksınız. İkiniz de daha sonra yeni bir istek gönderebilirsiniz.",
+    );
+    expect(request.confirmLabel).toBe("Arkadaşlıktan çıkar");
+  });
+
+  it("closes on its own once the person is no friend anymore", () => {
+    let still = true;
+    const request = removeFriendRequest(YUKI, "Yuki", TEXT, async () => ({ ok: true }), () => still);
+    still = false;
+    expect(request.target?.isCurrent()).toBe(false);
+    expect(request.target?.invalidatedMessage).toBe("This person isn't your friend anymore.");
+  });
+});
+
+describe("runRemoveFriend", () => {
+  it("ends the friendship and refreshes the lists from the snapshot it returns", async () => {
+    const snapshot = { revision: 9 } as unknown as AppSnapshot;
+    vi.mocked(removeFriend).mockResolvedValue(snapshot);
+    const onSnapshot = vi.fn();
+    await expect(runRemoveFriend(YUKI, onSnapshot, TEXT)).resolves.toEqual({ ok: true });
+    expect(removeFriend).toHaveBeenCalledWith(YUKI);
+    expect(onSnapshot).toHaveBeenCalledWith(snapshot);
+  });
+
+  it("maps contact_not_friend to its words and refreshes nothing", async () => {
+    vi.mocked(removeFriend).mockRejectedValue({ code: "contact_not_friend" });
+    const onSnapshot = vi.fn();
+    await expect(runRemoveFriend(YUKI, onSnapshot, TEXT)).resolves.toEqual({
+      ok: false,
+      message: "This person isn't your friend anymore.",
+    });
+    expect(onSnapshot).not.toHaveBeenCalled();
+  });
+
+  it("says block's other refusals in People's own words", () => {
+    expect(removeFriendErrorMessage("friend_network_unavailable", TEXT)).toBe("Connection is not ready.");
+    expect(removeFriendErrorMessage("backend_unavailable", TEXT)).toBe("Action could not be completed.");
+  });
+});
+
+describe("isContactFriend", () => {
+  afterEach(() => canonicalStore.setState(canonicalStore.getInitialState(), true));
+
+  it("reads the canonical snapshot's contacts", () => {
+    expect(isContactFriend(YUKI)).toBe(false);
+    canonicalStore.setState({
+      loadState: {
+        kind: "ready",
+        snapshot: { account: { state: "ready", contacts: [contact("accepted")] } },
+      },
+    } as unknown as Partial<ReturnType<typeof canonicalStore.getState>>);
+    expect(isContactFriend(YUKI)).toBe(true);
+    expect(isContactFriend("c".repeat(64))).toBe(false);
+  });
+});
+
+describe("a People row's menu", () => {
+  const all = { removeFriend: true, unblock: true };
+
+  it("offers Remove friend for an accepted contact, before Block", () => {
+    expect(contactMenuItemIds(contact("accepted"), all)).toEqual(["remove-friend", "block"]);
+  });
+
+  it("offers it to nobody else, and only where the list can run it", () => {
+    expect(contactMenuItemIds(contact("pending"), all)).toEqual(["ignore", "block"]);
+    expect(contactMenuItemIds(contact("blocked"), all)).toEqual(["unblock"]);
+    expect(contactMenuItemIds(contact("accepted"), { removeFriend: false, unblock: true })).toEqual([
+      "block",
+    ]);
+  });
+});

@@ -1,16 +1,16 @@
-// Default beginning-of-channel block (design-system 2.7): the channel name in
-// the channel-title role. The sentence around it belongs to the timeline
-// head; packs replace this block with their own motif.
+// Default beginning-of-channel mark (design-system 2.7, compacted in THEME2): a
+// small "#" tile. The welcome, the start line and the encryption note belong
+// to the timeline head (ScopedChannelView), the same words in every look;
+// packs replace this mark with their own small motif.
 
-import { userTextLang } from "../userTextLang";
 import type { ChannelStartProps } from "../decorSlots";
 
-export function ChannelStart({ channel }: ChannelStartProps) {
+export function ChannelStart(_props: ChannelStartProps) {
   return (
-    <div data-scope="channel-start" data-part="root">
-      <span data-part="title" data-type="channel-title" data-truncate="">
-        #<span lang={userTextLang(channel.name)}>{channel.name}</span>
+    <span data-scope="channel-start" data-part="root" aria-hidden="true">
+      <span data-scope="channel-start" data-part="mark">
+        #
       </span>
-    </div>
+    </span>
   );
 }

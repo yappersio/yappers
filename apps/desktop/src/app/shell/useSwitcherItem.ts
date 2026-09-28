@@ -52,19 +52,6 @@ export interface SwitcherItemBindings {
   onLostPointerCapture(event: PointerEvent<HTMLElement>): void;
 }
 
-/** What a skin spreads on its "More" item. */
-export interface SwitcherMoreBindings {
-  ref(element: HTMLElement | null): void;
-  tabIndex: 0 | -1;
-  "aria-label": string;
-  "aria-haspopup": "menu";
-  "aria-expanded": boolean;
-  "data-switcher-more": "";
-  onClick(event: MouseEvent<HTMLElement>): void;
-  onKeyDown(event: KeyboardEvent<HTMLElement>): void;
-  onFocus(): void;
-}
-
 /** The `SpaceSwitcher` slot's props (design-system 9.5, plan 5.6). */
 export interface SwitcherProps {
   items: SwitcherItem[];
@@ -81,12 +68,6 @@ export interface SwitcherProps {
   onPrepare(item: SwitcherItem, origin?: DOMRect): void;
   onContextMenu(item: SwitcherItem, at: { x: number; y: number } | HTMLElement): void;
   itemProps(index: number): SwitcherItemBindings;
-  /** The items the skin reported it could not fit (never the current Space). */
-  hidden: ReadonlySet<number>;
-  /** The skin reports the items it hides, after measuring; the same set again is ignored. */
-  onOverflow(hidden: readonly number[]): void;
-  /** The "More" item's bindings (a tab stop only while something is hidden). */
-  moreProps(): SwitcherMoreBindings;
   /** The signed-in account. */
   accountId: string;
 }

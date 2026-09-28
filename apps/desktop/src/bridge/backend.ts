@@ -780,6 +780,15 @@ export function unblockContact(peerAccountId: string): Promise<AppSnapshot> {
   return invoke<AppSnapshot>("unblock_contact", { peerAccountId });
 }
 
+/**
+ * Ends the friendship with an accepted contact on both sides (THEME2, owner 2026-09-28). Nothing
+ * is blocked: either side may send a new request later. Refused with `contact_not_friend` when the
+ * contact is not an accepted friend; otherwise with block's error codes.
+ */
+export function removeFriend(peerAccountId: string): Promise<AppSnapshot> {
+  return invoke<AppSnapshot>("remove_friend", { peerAccountId });
+}
+
 export function commandErrorCode(error: unknown): string {
   if (typeof error === "object" && error !== null && "code" in error) {
     return String((error as BackendCommandError).code);

@@ -30,6 +30,8 @@ export interface PeopleSessionState {
   ): boolean;
   fail(accountId: string, generation: number, errorCode: string): boolean;
   abandon(accountId: string, generation: number): boolean;
+  /** Closes a settled or failed request's outcome (its Dismiss); a pending one stays. */
+  dismiss(accountId: string): boolean;
   beginRelationship(
     accountId: string,
     contactAccountId: string,
@@ -174,6 +176,13 @@ export function createPeopleSessionStore(): PeopleSessionStore {
     abandon: (accountId, generation) => {
       const state = get();
       if (!state.isCurrent(accountId, generation)) return false;
+      set({ request: abandonFriendRequest(state.request) });
+      return true;
+    },
+    dismiss: (accountId) => {
+      const state = get();
+      if (state.accountId !== accountId) return false;
+      if (state.request.phase !== "settled" && state.request.phase !== "failed") return false;
       set({ request: abandonFriendRequest(state.request) });
       return true;
     },

@@ -181,6 +181,7 @@ export function ScopedCreateChannelFields({
         />
       </HubField>
       <HubChoiceCards
+        variant="compact"
         legend={text.channelTypeLegend}
         value={channelType}
         debounceMs={0}

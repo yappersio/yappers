@@ -103,7 +103,7 @@ const LAYER_SPECS: ReadonlyArray<{ depth: SkylineDepth; count: [number, number];
 
 const ARTWORKS = {
   tokyo: { archetype: "highrise", landmark: "lattice-tower", latitude: 35.6586, longitude: 139.7454 },
-  istanbul: { archetype: "old-city", landmark: "dome-minarets", latitude: 41.0086, longitude: 28.9802 },
+  istanbul: { archetype: "old-city", landmark: "round-tower", latitude: 41.0086, longitude: 28.9802 },
 } as const;
 
 /** The cache key of a place. */

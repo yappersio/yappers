@@ -124,7 +124,7 @@
   --hub-field-bg-hover: #0d1b29;
   --hub-field-border: #3d78a0;
   --hub-field-border-hover: #63a2dc;
-  --hub-field-focus: 0 0 0 2px #63a2dc;
+  --hub-field-focus: inset 0 0 0 2px #63a2dc;
   --hub-switch-track: #1e3a52;
   --hub-switch-track-on: #2c74b7;
   --hub-switch-thumb: #eef4f8;

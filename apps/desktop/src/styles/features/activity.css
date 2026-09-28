@@ -10,11 +10,23 @@
 /* ------------------------------------------------------------------ */
 /* Filters (N). */
 
+/* The filter rail: a titled column at the panel inset (the spacing standard, THEME2): the
+ * section title with Clear on one line, the three selects each under its label, then Needs
+ * attention under a hairline. */
 [data-scope="activity-filters"][data-part="root"] {
   display: flex;
   flex-direction: column;
-  gap: var(--hub-space-4);
-  padding: var(--hub-space-1) var(--hub-space-2-5) var(--hub-space-3);
+  gap: var(--hub-gap-group);
+  padding: var(--hub-inset-panel-top) var(--hub-inset-panel) var(--hub-inset-panel);
+}
+
+[data-scope="activity-filters"][data-part="header"] {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--hub-space-2);
+  min-block-size: var(--hub-control-sm);
+  padding-inline: var(--hub-space-1);
 }
 
 [data-scope="activity-filters"][data-part="title"] {
@@ -25,7 +37,8 @@
 [data-scope="activity-filters"][data-part="fields"] {
   display: flex;
   flex-direction: column;
-  gap: var(--hub-space-3);
+  gap: var(--hub-space-4);
+  padding-inline: var(--hub-space-1);
 }
 
 [data-scope="activity-filters"][data-part="actions"] {
@@ -33,7 +46,7 @@
   flex-direction: column;
   align-items: flex-start;
   gap: var(--hub-space-2);
-  padding-block-start: var(--hub-space-3);
+  padding: var(--hub-space-4) var(--hub-space-1) 0;
   border-block-start: var(--hub-line-width) solid var(--hub-line-subtle);
 }
 
@@ -58,8 +71,9 @@
 
 [data-scope="activity-header"][data-part="status"] {
   display: flex;
-  flex: none;
+  flex: 0 1 auto;
   align-items: center;
+  justify-content: flex-end;
   gap: var(--hub-space-3);
   min-width: 0;
 }
@@ -84,7 +98,7 @@
 /* Below this, the traffic motif (240 x 48, decorative) would leave no room
  * for the network-state text beside it: the text wins the space, never
  * clipped without indication (design-system 10.16). */
-@container hub-stage (width < 640px) {
+@container hub-stage (width < 820px) {
   [data-scope="activity-traffic"][data-part="root"] {
     display: none;
   }
@@ -154,15 +168,19 @@
 /* One content-transfer or delivery row, shared by the stream and the
    status pill's read-only sidebar (design-system 10.16, "the same rows"). */
 
+/* One row (THEME2): the direction mark, who (and what, in words, under it), the state and the
+ * time, all left-aligned. In the stream the state and time sit in fixed columns so every row
+ * lines up; the status pill's narrow sidebar keeps them at their own width. */
 [data-scope="activity-row"][data-part="root"] {
   display: grid;
-  grid-template-columns: auto minmax(0, 1fr) auto auto;
+  grid-template-columns: 32px minmax(0, 1fr) auto auto;
   align-items: center;
   gap: var(--hub-space-3);
-  min-block-size: var(--hub-layout-row-h);
-  padding-inline: var(--hub-space-2);
+  min-block-size: calc(var(--hub-layout-person-h) + var(--hub-space-1));
+  padding: var(--hub-space-1-5) var(--hub-space-3);
   border-radius: var(--hub-radius-row);
   color: var(--hub-text-secondary);
+  text-align: start;
   transition: background var(--hub-motion-micro) var(--hub-ease-standard);
 }
 
@@ -183,7 +201,11 @@
 [data-scope="activity-row"][data-part="direction"] {
   display: grid;
   place-items: center;
-  color: var(--hub-text-tertiary);
+  inline-size: 32px;
+  block-size: 32px;
+  border-radius: var(--hub-radius-md);
+  background: var(--hub-surface-sunken);
+  color: var(--hub-text-secondary);
 }
 
 [data-scope="activity-row"][data-part="summary"] {
@@ -212,54 +234,80 @@
 [data-scope="activity-row"][data-part="state"] {
   display: flex;
   align-items: center;
-  gap: var(--hub-space-1);
-  color: var(--hub-text-tertiary);
-}
-
-[data-scope="activity-row"][data-state="sent"][data-part="state"],
-[data-scope="activity-row"][data-state="received"][data-part="state"] {
-  color: var(--hub-text-accent);
-}
-
-[data-scope="activity-row"][data-state="failed"][data-part="state"],
-[data-scope="activity-row"][data-state="expired"][data-part="state"],
-[data-scope="activity-row"][data-state="blocked"][data-part="state"] {
-  color: var(--hub-accent-strong);
-}
-
-[data-scope="activity-row"][data-part="time"] {
-  color: var(--hub-text-tertiary);
+  gap: var(--hub-space-1-5);
+  min-width: 0;
+  overflow: hidden;
+  color: var(--hub-text-secondary);
   white-space: nowrap;
 }
 
+[data-scope="activity-row"][data-part="state"] > span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+[data-scope="activity-row"][data-part="root"]:is([data-state="sent"], [data-state="received"])
+  [data-part="state"] {
+  color: var(--hub-positive-ink);
+}
+
+[data-scope="activity-row"][data-part="root"]:is([data-state="pending"], [data-state="retrying"])
+  [data-part="state"] {
+  color: var(--hub-warning-ink);
+}
+
+[data-scope="activity-row"][data-part="root"]:is([data-state="failed"], [data-state="expired"], [data-state="blocked"])
+  [data-part="state"] {
+  color: var(--hub-danger-ink);
+}
+
+.activity-list [data-scope="activity-row"][data-part="root"] {
+  grid-template-columns: 32px minmax(0, 1fr) minmax(6rem, 9rem) minmax(6rem, 8rem);
+}
+
+/* A content-transfer row has no state column: its time still lands in the time column. */
+[data-scope="activity-row"][data-part="root"][data-kind="provider"] > [data-part="time"] {
+  grid-column: -2;
+}
+
+[data-scope="activity-row"][data-part="time"] {
+  min-width: 0;
+  overflow: hidden;
+  color: var(--hub-text-tertiary);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* A row is a button: its text starts at the start, never centred by the button's UA default. */
 .activity-row-trigger {
   display: block;
   inline-size: 100%;
+  padding: 0;
   border: 0;
   background: none;
+  color: inherit;
+  text-align: start;
   cursor: pointer;
 }
 
 /* ------------------------------------------------------------------ */
 /* Stream, empty/filter states and pagination (S). */
 
+/* The stream at the page inset, under the header's title (the spacing standard, THEME2), at a
+ * reading width: a short row in a very wide one would read as a sparse list. */
 .activity-route {
   display: flex;
   flex-direction: column;
-  gap: var(--hub-space-4);
-  padding: var(--hub-space-4);
+  gap: var(--hub-gap-group);
+  padding: var(--hub-space-3) var(--hub-inset-page) var(--hub-inset-page-bottom);
   inline-size: 100%;
-  /* A comfortable reading width, never the full stage edge-to-edge: a short
-   * row ("Direct message", a size, a relative time) in a very wide one
-   * reads as a sparse, badly laid out list rather than a designed one. */
-  max-inline-size: var(--hub-layout-reading-max);
-  margin-inline: auto;
+  max-inline-size: calc(var(--hub-layout-reading-max) + 2 * var(--hub-inset-page));
 }
 
 .activity-list {
   display: flex;
   flex-direction: column;
-  gap: var(--hub-space-0-5);
+  gap: var(--hub-gap-rows);
   list-style: none;
   margin: 0;
   padding: 0;
@@ -276,8 +324,19 @@
 .activity-route-pagination {
   display: flex;
   align-items: center;
-  justify-content: center;
+  justify-content: space-between;
   gap: var(--hub-space-4);
+  padding: var(--hub-space-3) var(--hub-space-3) 0;
+  border-block-start: var(--hub-line-width) solid var(--hub-line-subtle);
+}
+
+.activity-route-page {
+  color: var(--hub-text-tertiary);
+}
+
+.activity-route-pager {
+  display: flex;
+  gap: var(--hub-gap-actions);
 }
 
 .activity-stream-skeleton {

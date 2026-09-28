@@ -8,59 +8,30 @@
 // them, so an item's width never depends on its data and a count arriving
 // or growing moves nothing.
 //
-// Only whole items show. The row measures what fits (the current Space
-// always does, and the "More" item takes the end whenever something does
-// not), hides the rest from layout and keys, and reports them to the host,
-// whose "More" menu lists them. Nothing scrolls and nothing is cut.
+// More Spaces than fit scroll (owner 2026-09-29): the places are one
+// scroller (useSwitcherScroller: the wheel scrolls a row sideways, the edges
+// fade where there is more, the current Space scrolls into view), and
+// `create` and `join` sit after it, pinned, so they never scroll away.
 
-import { Folder, Laptop, Link2, MoreHorizontal, Plus, RotateCcw } from "lucide-react";
-import { useLayoutEffect, useRef } from "react";
+import { Folder, Link2, Plus, RotateCcw } from "lucide-react";
+import { useMemo, useRef } from "react";
 
 import { ScopedSpaceAvatar } from "../../../features/scopedSpaces/ScopedSpaceAvatar";
 import { useI18n } from "../../../i18n/I18nProvider";
 import { useDecor, type SpaceSwitcherProps } from "../../../shared/theme/decorSlots";
 import { userTextLang } from "../../../shared/theme/userTextLang";
 import { HubHoverCard } from "../../../shared/ui/overlay/HubHoverCard";
-import { HubAvatar } from "../../../shared/ui/primitive/HubAvatar";
 import { HubBadge } from "../../../shared/ui/primitive/HubBadge";
 import { HubButton } from "../../../shared/ui/primitive/HubButton";
 import { HubSkeleton } from "../../../shared/ui/primitive/HubSkeleton";
 import { HubTooltip } from "../../../shared/ui/primitive/HubTooltip";
-import { shortId } from "../../../shared/format/shortId";
 import { useSwitcherItem } from "../useSwitcherItem";
+import { switcherSections, useSwitcherScroller } from "../useSwitcherScroller";
 
 const SKELETON_ITEMS = 4;
 
 function formatCount(value: number): string {
   return value > 99 ? "99+" : String(value);
-}
-
-/**
- * Which items fit along `available` (pure): a prefix of the row in order,
- * plus the current item wherever it sits, and room for "More" (`more`)
- * whenever anything is left out. Returns the indices left out.
- */
-export function overflowingItems(
-  sizes: readonly number[],
-  gap: number,
-  available: number,
-  more: number,
-  current: number,
-): number[] {
-  const all = sizes.reduce((sum, size) => sum + size, 0) + gap * Math.max(sizes.length - 1, 0);
-  if (all <= available) return [];
-  let used = more + (current >= 0 ? (sizes[current] ?? 0) + gap : 0);
-  const hidden: number[] = [];
-  let full = false;
-  sizes.forEach((size, index) => {
-    if (index === current) return;
-    if (!full && used + size + gap <= available) used += size + gap;
-    else {
-      full = true;
-      hidden.push(index);
-    }
-  });
-  return hidden;
 }
 
 function SwitcherEntry({ props, index }: { props: SpaceSwitcherProps; index: number }) {
@@ -145,123 +116,55 @@ function SwitcherEntry({ props, index }: { props: SpaceSwitcherProps; index: num
   }
 }
 
-function MoreEntry({ props }: { props: SpaceSwitcherProps }) {
-  const bindings = props.moreProps();
-  const count = props.hidden.size;
-  const attention = [...props.hidden].some((index) => {
-    const item = props.items[index];
-    return item?.kind === "space" && item.unread !== null && item.unread > 0;
-  });
-  return (
-    <HubTooltip content={bindings["aria-label"]}>
-      <button type="button" data-scope="switcher" data-part="item" data-action="" {...bindings}>
-        <span data-scope="switcher" data-part="thumb-frame" aria-hidden="true">
-          <span data-scope="switcher" data-part="thumb" data-glyph="">
-            {count > 0 ? (
-              <span data-scope="switcher" data-part="code" data-type="badge" data-long="">
-                +{formatCount(count)}
-              </span>
-            ) : (
-              <MoreHorizontal size={16} />
-            )}
-          </span>
-          {attention && (
-            <span data-scope="switcher" data-part="badge" data-kind="dot">
-              <HubBadge kind="dot" />
-            </span>
-          )}
-        </span>
-      </button>
-    </HubTooltip>
-  );
-}
-
 export function SpaceSwitcher(props: SpaceSwitcherProps) {
   const { messages } = useI18n();
   const list = useRef<HTMLUListElement>(null);
-  const { items, currentId, orientation, status, hidden, onOverflow } = props;
-  const currentIndex = currentId === null ? -1 : items.findIndex((item) => item.id === currentId);
-
-  // Measure what fits whenever the row, its items, the current item or the
-  // list's state change (observed, never per frame). Hidden entries keep
-  // their size out of flow, so every width is known without showing them;
-  // the skeleton and error entries keep their room first.
-  const layout = useRef({ currentIndex, onOverflow, orientation });
-  layout.current = { currentIndex, onOverflow, orientation };
-  useLayoutEffect(() => {
-    const element = list.current;
-    if (element === null) return undefined;
-    const measure = () => {
-      const { currentIndex: current, onOverflow: report, orientation: axis } = layout.current;
-      const vertical = axis === "vertical";
-      const size = (entry: HTMLElement) => (vertical ? entry.offsetHeight : entry.offsetWidth);
-      const entries = [...element.querySelectorAll<HTMLElement>(':scope > [data-part="entry"][data-index]')];
-      const fixed = [...element.querySelectorAll<HTMLElement>(':scope > [data-part="entry"]:is([data-kind="skeleton"], [data-kind="error"])')];
-      const style = getComputedStyle(element);
-      const gap = Number.parseFloat(vertical ? style.rowGap : style.columnGap) || 0;
-      const padding = vertical
-        ? Number.parseFloat(style.paddingTop) + Number.parseFloat(style.paddingBottom)
-        : Number.parseFloat(style.paddingLeft) + Number.parseFloat(style.paddingRight);
-      const taken = fixed.reduce((sum, entry) => sum + size(entry) + gap, 0);
-      const available = (vertical ? element.clientHeight : element.clientWidth) - padding - taken;
-      const more = element.querySelector<HTMLElement>(':scope > [data-part="entry"][data-kind="more"]');
-      report(
-        overflowingItems(entries.map(size), gap, available, (more === null ? 0 : size(more)) + gap, current),
-      );
-    };
-    measure();
-    const observer = new ResizeObserver(measure);
-    observer.observe(element);
-    for (const entry of element.children) observer.observe(entry);
-    return () => observer.disconnect();
-  }, [items, currentIndex, orientation, status]);
+  const { items, currentId, orientation, status } = props;
+  const { places, actions } = switcherSections(items);
+  const contentKey = useMemo(() => ({ items, status }), [items, status]);
+  useSwitcherScroller(list, { orientation, currentId, contentKey });
 
   return (
-    <ul
-      ref={list}
-      data-scope="switcher"
-      data-part="list"
-      data-orientation={orientation}
-      data-status={status}
-    >
-      {status === "loading" &&
-        Array.from({ length: SKELETON_ITEMS }, (_, index) => (
-          <li key={`skeleton-${index}`} data-scope="switcher" data-part="entry" data-kind="skeleton" aria-hidden="true">
-            <HubSkeleton shape="control" width="short" />
+    <>
+      <ul
+        ref={list}
+        data-scope="switcher"
+        data-part="list"
+        data-orientation={orientation}
+        data-status={status}
+        data-scroller=""
+      >
+        {status === "loading" &&
+          Array.from({ length: SKELETON_ITEMS }, (_, index) => (
+            <li key={`skeleton-${index}`} data-scope="switcher" data-part="entry" data-kind="skeleton" aria-hidden="true">
+              <HubSkeleton shape="control" width="short" />
+            </li>
+          ))}
+        {status === "error" && (
+          <li data-scope="switcher" data-part="entry" data-kind="error" role="alert">
+            <span data-scope="switcher" data-part="error" data-type="caption">
+              {messages.shell.switcher.error}
+            </span>
+            <HubButton size="xs" variant="ghost" icon={<RotateCcw size={14} aria-hidden="true" />} onClick={props.onRetry}>
+              {messages.shell.switcher.retry}
+            </HubButton>
+          </li>
+        )}
+        {places.map((index) => (
+          <li key={items[index].id} data-scope="switcher" data-part="entry" data-kind={items[index].kind} data-index={index}>
+            <SwitcherEntry props={props} index={index} />
           </li>
         ))}
-      {status === "error" && (
-        <li data-scope="switcher" data-part="entry" data-kind="error" role="alert">
-          <span data-scope="switcher" data-part="error" data-type="caption">
-            {messages.shell.switcher.error}
-          </span>
-          <HubButton size="xs" variant="ghost" icon={<RotateCcw size={14} aria-hidden="true" />} onClick={props.onRetry}>
-            {messages.shell.switcher.retry}
-          </HubButton>
-        </li>
+      </ul>
+      {actions.length > 0 && (
+        <ul data-scope="switcher" data-part="actions" data-orientation={orientation}>
+          {actions.map((index) => (
+            <li key={items[index].id} data-scope="switcher" data-part="entry" data-kind={items[index].kind} data-index={index}>
+              <SwitcherEntry props={props} index={index} />
+            </li>
+          ))}
+        </ul>
       )}
-      {items.map((item, index) => (
-        <li
-          key={item.id}
-          data-scope="switcher"
-          data-part="entry"
-          data-kind={item.kind}
-          data-index={index}
-          data-overflow={hidden.has(index) ? "" : undefined}
-          inert={hidden.has(index) || undefined}
-        >
-          <SwitcherEntry props={props} index={index} />
-        </li>
-      ))}
-      <li
-        data-scope="switcher"
-        data-part="entry"
-        data-kind="more"
-        data-overflow={hidden.size === 0 ? "" : undefined}
-        inert={hidden.size === 0 || undefined}
-      >
-        <MoreEntry props={props} />
-      </li>
-    </ul>
+    </>
   );
 }

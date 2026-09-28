@@ -617,7 +617,6 @@ export const SpaceScene = memo(function SpaceScene({
       channelSettingsChannelId={settingsChannelId}
       onOpenChannelSettings={canManageChannels ? openChannelSettings : null}
       onOpenStage={openStage}
-      onCreateChannel={canManageChannels ? createChannel : null}
     />
   );
 

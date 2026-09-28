@@ -16,7 +16,6 @@ import type { ScopedMessage } from "../../bridge/scopedMessageDto";
 import type { ScopedRoleSummary } from "../../bridge/scopedRolesBridge";
 import type { ScopedChannelSummary, ScopedSpaceMember } from "../../bridge/scopedSpacesBridge";
 import { useI18n } from "../../i18n/I18nProvider";
-import { useDecor } from "../../shared/theme/decorSlots";
 import type { ExperienceId } from "../../shared/theme/experiences";
 import { useAppearance } from "../../shared/theme/useAppearance";
 import { usePlaceArt } from "../../shared/ui/art/usePlaceArt";
@@ -29,6 +28,7 @@ import type { PlaceRef } from "../../state/appearance/spaceArtStore";
 import { visiblePendingRows } from "../../state/sendQueue";
 
 import type { ChatSecurityWording } from "./ChatSecurityNote";
+import { ScopedChannelStart } from "./ScopedChannelStart";
 import { ScopedChannelTimeline } from "./ScopedChannelTimeline";
 import { ScopedComposer } from "./ScopedComposer";
 import { ScopedErrorCode } from "./ScopedSpacesEmpty";
@@ -49,6 +49,7 @@ import { scopedLastEditable, scopedNewDividerId } from "./scopedTimelineAdapter"
 
 /** Loading skeletons appear only after this long (design-system 10.1). */
 export const SKELETON_DELAY_MS = 150;
+
 const SKELETON_GROUPS = 8;
 
 /**
@@ -58,10 +59,8 @@ const SKELETON_GROUPS = 8;
  * block there) (design-system 10.2).
  */
 type EmptyVariant = "welcome" | "caption" | "start";
-const EMPTY_VARIANT: Partial<Record<ExperienceId, EmptyVariant>> = {
-  sky: "welcome",
-  horizon: "caption",
-};
+// THEME2: every look now opens an empty channel with the same compact start as a loaded one.
+const EMPTY_VARIANT: Partial<Record<ExperienceId, EmptyVariant>> = {};
 
 export interface ScopedChannelViewProps {
   accountId: string;
@@ -138,7 +137,6 @@ export const ScopedChannelView = memo(function ScopedChannelView({
   const { messages } = useI18n();
   const text = messages.scopedSpaces;
   const { effective } = useAppearance();
-  const ChannelStart = useDecor("ChannelStart");
   const channelId = channel.channelId;
   const data = entry?.kind === "messages" ? entry : null;
   const pages = useMemo(() => data?.messages ?? [], [data]);
@@ -252,20 +250,16 @@ export const ScopedChannelView = memo(function ScopedChannelView({
   }, [accountId]);
   const endEdit = useCallback(() => setEditingId(null), []);
 
+  // The channel's start (ScopedChannelStart, THEME2): the look's small mark and two short lines.
   const head = useMemo(
     () => (
-      <div data-scope="space-channel" data-part="start">
-        <ChannelStart
-          channel={{ id: channelId, name: channel.name }}
-          space={{ id: spaceId, name: spaceName }}
-          place={place}
-        />
-        <p data-scope="space-channel" data-part="start-text" data-type="body">
-          {text.channelStartText(channel.name)}
-        </p>
-      </div>
+      <ScopedChannelStart
+        channel={{ id: channelId, name: channel.name }}
+        space={{ id: spaceId, name: spaceName }}
+        place={place}
+      />
     ),
-    [ChannelStart, channel.name, channelId, place, spaceId, spaceName, text],
+    [channel.name, channelId, place, spaceId, spaceName],
   );
 
   // An empty channel the reader can write in puts the caret in the composer.

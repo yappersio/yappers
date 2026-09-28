@@ -201,17 +201,6 @@ export const SCAFFOLD: LandmarkSprite = {
   ],
 };
 
-/** A mosque's dome between two minarets (the landmark library's `dome-minarets`). */
-const DOME_MINARETS: LandmarkSprite = {
-  palette: { W: "#f7f2e4", w: "#cfc6b2", T: "#c0603f", t: "#8e3f2a", k: "#1b2530", Y: "#ffd98a" },
-  rows: [
-    "..k.............k..", "..t.............t..", "..T......k......T..", "..W......t......W..", "..w.....TTT.....w..",
-    "..W...TTTTTTT...W..", "..W..TTTTTTTTT..W..", "..W.tTTTTTTTTTt.W..", "..w.ttttttttttt.w..", "..W.WWWWWWWWWWW.W..",
-    ".tTtwWWkWWWkWWwtTt.", ".WWWWWWkWWWkWWWWWW.", ".WWYWWWWWWWWWWWYWW.", ".WWYWWkkWWWkkWWYWW.", "wwwwwwkkwwwkkwwwwww",
-    "wwwwwwwwwwwwwwwwwww",
-  ],
-};
-
 const CLOCK_TOWER: LandmarkSprite = {
   palette: { W: "#f3e6c4", w: "#cdb382", T: "#c0603f", t: "#8e3f2a", C: "#fffcf2", k: "#1b2530", Y: "#ffd66e" },
   rows: [
@@ -238,15 +227,6 @@ const RADIO_MAST: LandmarkSprite = {
     "....R....", "....A....", "....A....", "...rAr...", "....A....", "...aAa...", "...AaA...", "...rAr...", "...AaA...",
     "...aAa...", "..aA.Aa..", "..rA.Ar..", "..Aa.aA..", "..aA.Aa..", "..A...A..", ".rA...Ar.", ".Aa...aA.", ".aA...Aa.",
     ".A.....A.", "rA.....Ar", "A.......A",
-  ],
-};
-
-const PAGODA: LandmarkSprite = {
-  palette: { R: "#c8442b", r: "#8e3020", W: "#f3e6c4", w: "#cdb382", k: "#1b2530", Y: "#ffd66e", G: "#2b6285" },
-  rows: [
-    ".......k.......", ".......k.......", "......GGG......", "....GGGGGGG....", "..rGGGGGGGGGr..", "....WRWRWRW....",
-    "....wRYRYRw....", "...GGGGGGGGG...", ".rGGGGGGGGGGGr.", "...WRWRWRWRW...", "...wRYRWRYRw...", "..GGGGGGGGGGG..",
-    "rGGGGGGGGGGGGGr", "..WRWRWRWRWRW..", "..wRYRWkWRYRw..", "..wRRRWkWRRRw..", "wwwwwwwwwwwwwww",
   ],
 };
 
@@ -279,14 +259,6 @@ const WIND_TURBINES: LandmarkSprite = {
   ],
 };
 
-const TORII: LandmarkSprite = {
-  palette: { R: "#d9482b", r: "#9b2d1a", k: "#1b2530" },
-  rows: [
-    "kkkkkkkkkkkkkkk", ".RRRRRRRRRRRRR.", "...rR.....Rr...", "..RRRRRRRRRRR..", "...rR..R..Rr...", "...rR.....Rr...",
-    "...rR.....Rr...", "...rR.....Rr...", "...rR.....Rr...", "...rR.....Rr...", "..kkkk...kkkk..",
-  ],
-};
-
 const KILN: LandmarkSprite = {
   palette: { B: "#bf5f3f", b: "#8e3f2a", s: "#cfd6dc", S: "#e4ecf2", k: "#1b2530", Y: "#ffd66e" },
   rows: [
@@ -298,17 +270,14 @@ const KILN: LandmarkSprite = {
 /** Every landmark of the library, as Pixel City draws it. */
 export const LANDMARK_SPRITES: Readonly<Record<LandmarkKind, LandmarkSprite>> = {
   "lattice-tower": TOKYO,
-  "dome-minarets": DOME_MINARETS,
   "round-tower": GALATA,
   "clock-tower": CLOCK_TOWER,
   lighthouse: LIGHTHOUSE,
   "radio-mast": RADIO_MAST,
-  pagoda: PAGODA,
   "suspension-bridge": SUSPENSION_BRIDGE,
   "ferris-wheel": FERRIS_WHEEL,
   observatory: HOME_DOME,
   "wind-turbines": WIND_TURBINES,
-  torii: TORII,
   kiln: KILN,
 };
 

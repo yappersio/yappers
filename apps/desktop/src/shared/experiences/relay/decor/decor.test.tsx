@@ -67,7 +67,7 @@ function space(spaceId: string, name: string, extra: Partial<SwitcherSpaceItem> 
   };
 }
 
-function switcherProps(items: SwitcherItem[], currentId: string | null, hidden: ReadonlySet<number> = new Set()): SwitcherProps {
+function switcherProps(items: SwitcherItem[], currentId: string | null): SwitcherProps {
   const noop = () => undefined;
   return {
     items,
@@ -80,19 +80,6 @@ function switcherProps(items: SwitcherItem[], currentId: string | null, hidden: 
     onPrepare: noop,
     onContextMenu: noop,
     accountId: "account-a",
-    hidden,
-    onOverflow: noop,
-    moreProps: () => ({
-      ref: noop,
-      tabIndex: -1,
-      "aria-label": `More, ${hidden.size} hidden`,
-      "aria-haspopup": "menu",
-      "aria-expanded": false,
-      "data-switcher-more": "",
-      onClick: noop,
-      onKeyDown: noop,
-      onFocus: noop,
-    }),
     itemProps: (index): SwitcherItemBindings => {
       const item = items[index];
       return {
@@ -146,12 +133,12 @@ describe("Relay door column", () => {
     },
   ];
 
-  it("renders doors, one '+ JOIN' plate of two buttons, then the squares after the last door and More", () => {
+  it("renders the doors and the squares after the last door, then one pinned '+ JOIN' plate of two buttons", () => {
     const html = render(<SpaceSwitcher {...switcherProps(items, "space:tokyo")} />);
     const root = parseMarkup(html);
     const entries = findAll(root, { "data-scope": "switcher", "data-part": "entry" });
-    expect(entries.map((entry) => entry.attrs["data-kind"])).toEqual(["space", "group", "space", "actions", "group", "more"]);
-    const plate = entries[3];
+    expect(entries.map((entry) => entry.attrs["data-kind"])).toEqual(["space", "group", "space", "group", "actions"]);
+    const plate = entries[4];
     const buttons = findAll(plate, { "data-door": "action" });
     expect(buttons.map((button) => button.attrs["data-action"])).toEqual(["create", "join"]);
     expect(textContent(plate)).toContain("Join");
@@ -161,13 +148,15 @@ describe("Relay door column", () => {
     expect(badges).toEqual(["3", "12"]);
   });
 
-  it("keeps a hidden door in the list, inert and marked, and counts it on More", () => {
-    const html = render(<SpaceSwitcher {...switcherProps(items, "space:tokyo", new Set([2]))} />);
-    const root = parseMarkup(html);
-    const hidden = findAll(root, { "data-scope": "switcher", "data-part": "entry", "data-index": "2" })[0];
-    expect(hidden.attrs["data-overflow"]).toBe("");
-    expect(hidden.attrs.inert).toBeDefined();
-    expect(byRole(html, "button", "More, 1 hidden")).not.toBeNull();
+  it("scrolls its doors instead of hiding any, with the + JOIN plate pinned under them (no More)", () => {
+    const root = parseMarkup(render(<SpaceSwitcher {...switcherProps(items, "space:tokyo")} />));
+    const doors = findAll(root, { "data-scope": "relay-doors", "data-part": "doors" })[0];
+    expect(doors.attrs["data-scroller"]).toBe("");
+    expect(findAll(doors, { "data-kind": "actions" })).toHaveLength(0);
+    const plate = findAll(root, { "data-scope": "switcher", "data-part": "actions" })[0];
+    expect(findAll(plate, { "data-kind": "actions" })).toHaveLength(1);
+    expect(findAll(root, { "data-kind": "more" })).toHaveLength(0);
+    expect(findAll(root, { "data-overflow": "" })).toHaveLength(0);
   });
 
   it("writes the foot's tag with its lime word in both languages", () => {
@@ -253,16 +242,14 @@ describe("Relay Space peek", () => {
 describe("Relay channel origin", () => {
   const props = { channel: { id: "c1", name: "genel" }, space: { id: "tokyo", name: "Tokyo Crew" }, place: defaultSpacePlace("tokyo") };
 
-  it("welcomes to the channel with its name in the document's language (user text never forces English)", () => {
-    const en = parseMarkup(render(<ChannelStart {...props} />));
-    const title = findAll(en, { "data-scope": "channel-start", "data-part": "title" })[0];
-    expect(textContent(title)).toBe("Welcome to #genel");
-    const tr = parseMarkup(render(<ChannelStart {...props} />, "tr"));
-    const trTitle = findAll(tr, { "data-scope": "channel-start", "data-part": "title" })[0];
-    expect(textContent(trTitle)).toBe("#genel kanal\u0131na ho\u015f geldin");
-    expect(trTitle.children.every((child) => child.attrs.lang === undefined)).toBe(true);
-    const facts = findAll(en, { "data-scope": "channel-start", "data-part": "facts" })[0];
-    expect(textContent(facts)).toBe("E2EEEnd-to-end encrypted. // History lives on members' devices");
+  // THEME2: the origin is the small lime "#" tile only; the welcome and the encryption note are
+  // the channel view's own lines in every look (features/scopedSpaces/ScopedChannelStart).
+  it("draws the channel origin as a decorative mark, with no words of its own", () => {
+    const root = parseMarkup(render(<ChannelStart {...props} />));
+    const start = findAll(root, { "data-scope": "channel-start", "data-part": "root" })[0];
+    expect(start.attrs["aria-hidden"]).toBe("true");
+    expect(findAll(root, { "data-scope": "channel-start", "data-part": "mark" })).toHaveLength(1);
+    expect(textContent(start)).toBe("#");
   });
 });
 

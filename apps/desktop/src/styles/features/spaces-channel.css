@@ -241,35 +241,6 @@
   display: none;
 }
 
-/* The drag handle (owner decision 2026-09-28): one grip glyph at the row's
- * end, shown on hover and focus exactly where the old up/down/move-to
- * toolbar sat. A single icon never crowds the channel name and grows no
- * tooltip that could cover the row above it -- the two faults that toolbar
- * had. Pointer-only (`ChannelDragHandle` is `aria-hidden`, never a tab
- * stop): Alt+ArrowUp/ArrowDown and the row's own context menu are the
- * keyboard and screen-reader path (`ScopedChannelMoveControls.tsx`). */
-[data-scope="channel-row"][data-part="drag-handle"] {
-  position: absolute;
-  inset-block-start: 0;
-  inset-inline-end: var(--hub-space-1);
-  z-index: var(--hub-layer-local-raised);
-  display: grid;
-  place-items: center;
-  block-size: var(--hub-layout-row-h);
-  inline-size: 20px;
-  color: var(--hub-text-tertiary);
-  cursor: grab;
-  opacity: 0;
-  pointer-events: none;
-  touch-action: none;
-  transition: opacity var(--hub-motion-micro) var(--hub-ease-standard);
-}
-
-[data-scope="channel-row"][data-part="root"]:is(:hover, :focus-within) > [data-part="drag-handle"] {
-  opacity: 1;
-  pointer-events: auto;
-}
-
 /* The lifted row while dragging (owner decision 2026-09-28): raised above
  * its siblings in the look's own elevation language (each skin's own
  * surface and shadow tokens), while the other rows animate aside to open
@@ -282,12 +253,6 @@
   border-radius: var(--hub-radius-row);
   background: var(--hub-surface-overlay-solid);
   box-shadow: var(--hub-shadow-raised);
-  cursor: grabbing;
-}
-
-[data-scope="channel-row"][data-part="root"][data-dragging] > [data-part="drag-handle"] {
-  opacity: 1;
-  pointer-events: none;
   cursor: grabbing;
 }
 
@@ -593,15 +558,50 @@
   color: var(--hub-text-tertiary);
 }
 
+/* The channel's start (THEME2): the look's small mark beside two short lines -- the welcome, and
+ * the start with the encryption note -- the same compact block in every look. */
 [data-scope="space-channel"][data-part="start"] {
   display: grid;
-  gap: var(--hub-space-1-5);
-  padding: var(--hub-space-6) var(--hub-space-5) var(--hub-space-3);
+  grid-template-columns: auto minmax(0, 1fr);
+  align-items: center;
+  gap: var(--hub-space-3);
+  padding: var(--hub-space-6) var(--hub-space-5) var(--hub-space-4);
 }
 
-[data-scope="space-channel"][data-part="start-text"] {
+[data-scope="space-channel"][data-part="start-mark"] {
+  display: inline-grid;
+  place-items: center;
+  inline-size: 40px;
+  block-size: 40px;
+}
+
+[data-scope="space-channel"][data-part="start-copy"] {
+  display: grid;
+  gap: var(--hub-space-0-5);
+  min-width: 0;
+}
+
+[data-scope="space-channel"][data-part="start-title"] {
+  margin: 0;
+  overflow: hidden;
+  color: var(--hub-text-primary);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+[data-scope="space-channel"][data-part="start-line"] {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  column-gap: var(--hub-space-2);
   margin: 0;
   color: var(--hub-text-tertiary);
+}
+
+[data-scope="space-channel"][data-part="start-e2ee"] {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--hub-space-1);
 }
 
 /* Where the messages will sit: the skins give the avatar's inset and size and the text's gap. */
@@ -1162,4 +1162,11 @@
 
 [data-scope="message-row"][data-part="marker-icon"] {
   flex: none;
+}
+
+/* No channels yet: one quiet line; the stage beside it holds the art and Create (THEME2). */
+[data-scope="channel-list"][data-part="empty"] {
+  margin: 0;
+  padding: var(--hub-space-2) var(--hub-space-4);
+  color: var(--hub-text-tertiary);
 }

@@ -46,7 +46,7 @@
    SHELL GRID (4.6 "Shell", 9.9): 40 title bar; 96 doors, 264 nav, stage, 272 context.
    ====================================================================== */
 .hub-exp-relay [data-scope="shell"][data-part="root"] {
-  --hub-sysnav-labels: icons;
+  --hub-sysnav-labels: always;
   /* The doors stack: menus, the folder popover and the peek open beside them. */
   --hub-switcher-orientation: vertical;
   /* The status line states the node id, the jump and the call's paths. */
@@ -66,13 +66,6 @@
   --hub-chrome-text-muted: var(--hub-text-secondary);
   color: var(--hub-text-primary);
   font: 400 13.5px/1.4 var(--hub-font-ui);
-}
-
-/* The numbered tabs show their labels from 1280 px; below, "01" to "06" with tooltips. */
-@media (width >= 1280px) {
-  .hub-exp-relay [data-scope="shell"][data-part="root"] {
-    --hub-sysnav-labels: always;
-  }
 }
 
 .hub-exp-relay [data-scope="shell"][data-part="layout"][data-layout="relay"] {
@@ -136,7 +129,9 @@
   }
 }
 
-/* Numbered tabs: "01 HOME" ... "06 DEVICES"; the settings gear sits after the search. */
+/* Tabs (owner 2026-09-28): an icon and the label in condensed caps at every width, never bare
+ * numbers; the mockup's "01" prefix joins them once the window is wide enough. The settings gear
+ * sits after the search. */
 .hub-exp-relay [data-layout="relay"] [data-scope="sysnav"][data-part="root"] {
   display: flex;
   align-items: stretch;
@@ -159,9 +154,9 @@
 }
 
 .hub-exp-relay [data-layout="relay"] [data-scope="sysnav"][data-part="item"][data-kind="destination"] {
-  gap: 6px;
+  gap: 7px;
   height: auto;
-  padding: 0 11px;
+  padding: 0 10px;
   border-radius: 0;
   color: var(--hub-text-secondary);
   font: 600 12.5px/1 var(--hub-font-display);
@@ -172,15 +167,42 @@
 }
 
 .hub-exp-relay [data-layout="relay"] [data-scope="sysnav"][data-part="item"][data-kind="destination"]::before {
-  content: counter(relay-tab, decimal-leading-zero);
+  content: none;
   color: var(--hub-text-tertiary);
   font: 500 9px/1 var(--hub-font-mono);
   font-stretch: 100%;
   letter-spacing: 0;
 }
 
+@media (width >= 1440px) {
+  .hub-exp-relay [data-layout="relay"] [data-scope="sysnav"][data-part="item"][data-kind="destination"]::before {
+    content: counter(relay-tab, decimal-leading-zero) / "";
+  }
+}
+
 .hub-exp-relay [data-layout="relay"] [data-scope="sysnav"][data-part="item"][data-kind="destination"] [data-part="icon"] {
-  display: none;
+  display: inline-grid;
+  place-items: center;
+  flex: none;
+}
+
+.hub-exp-relay [data-layout="relay"] [data-scope="sysnav"][data-part="item"][data-kind="destination"] [data-part="icon"] svg {
+  width: 14px;
+  height: 14px;
+}
+
+.hub-exp-relay [data-layout="relay"] [data-scope="sysnav"][data-part="item"][data-kind="destination"][aria-current="page"] [data-part="icon"] {
+  color: var(--hub-accent);
+}
+
+/* A narrow window keeps every tab's icon and label by tightening the tabs, never by dropping
+ * the words. */
+@media (width < 1180px) {
+  .hub-exp-relay [data-layout="relay"] [data-scope="sysnav"][data-part="item"][data-kind="destination"] {
+    gap: 5px;
+    padding: 0 7px;
+    letter-spacing: 0.05em;
+  }
 }
 
 .hub-exp-relay [data-layout="relay"] [data-scope="sysnav"][data-part="label"] {
@@ -234,11 +256,6 @@
 
 .hub-exp-relay [data-layout="relay"] [data-scope="sysnav"][data-part="badge"] [data-scope="badge"][data-part="label"] {
   display: block;
-}
-
-/* Below 1280 px the tabs show only their numbers (labels in tooltips and names). */
-.hub-exp-relay [data-scope="shell"][data-sysnav="icons"] [data-layout="relay"] [data-scope="sysnav"][data-part="label"] {
-  display: none;
 }
 
 /*
@@ -1219,7 +1236,7 @@
    rule (styles/base/type.css): the name's own JSX carries data-truncate. */
 .hub-exp-relay [data-scope="space-header"][data-part="name"] {
   color: var(--hub-text-on-art);
-  font: 700 33px/0.9 var(--hub-font-display);
+  font: 700 24px/1 var(--hub-font-display);
   font-stretch: 87.5%;
   letter-spacing: 0.015em;
   text-transform: uppercase;
@@ -1721,18 +1738,26 @@
 /* ======================================================================
    HOME HERO AND ONBOARDING STAGE (4.6.1)
    ====================================================================== */
+/* The poster (the art, left) and the greeting column beside it, bottom-aligned like a poster's
+ * caption block: the avatar, the greeting in condensed caps, the status, Edit profile. */
 .hub-exp-relay [data-scope="home-hero"][data-part="root"] {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) minmax(0, 0.8fr);
-  gap: 24px;
+  grid-template-columns: minmax(0, 1.35fr) minmax(0, 1fr);
   align-items: end;
+  gap: var(--hub-space-6);
+  min-height: 0;
+  overflow: visible;
+  border-radius: 0;
 }
 
 .hub-exp-relay [data-scope="home-hero"][data-part="art"] {
   position: relative;
+  inset: auto;
+  z-index: auto;
   height: 220px;
   overflow: hidden;
   background: var(--relay-black);
+  box-shadow: inset 0 0 0 1px var(--hub-line-default);
 }
 
 .hub-exp-relay [data-scope="home-hero"][data-part="art"]::after {
@@ -1751,17 +1776,37 @@
 }
 
 .hub-exp-relay [data-scope="home-hero"][data-part="content"] {
-  display: grid;
-  gap: 10px;
+  grid-template-columns: minmax(0, 1fr);
+  grid-template-areas:
+    "avatar"
+    "identity"
+    "actions";
+  align-content: end;
   justify-items: start;
+  row-gap: var(--hub-space-3);
+  padding: 0 0 var(--hub-space-1);
 }
 
-.hub-exp-relay [data-scope="home-hero"][data-part="name"] {
+.hub-exp-relay [data-scope="home-hero"][data-part="greeting"] {
   color: var(--hub-text-primary);
-  font: 700 33px/0.95 var(--hub-font-display);
-  font-stretch: 87.5%;
+  font: 700 26px/1.05 var(--hub-font-display);
+  font-stretch: 75%;
   letter-spacing: 0.015em;
   text-transform: uppercase;
+}
+
+.hub-exp-relay [data-scope="home-hero"][data-part="greeting-lead"] {
+  color: var(--hub-text-secondary);
+}
+
+.hub-exp-relay [data-scope="home-hero"][data-part="actions"] {
+  justify-content: flex-start;
+}
+
+@container hub-stage (max-width: 700px) {
+  .hub-exp-relay [data-scope="home-hero"][data-part="root"] {
+    grid-template-columns: minmax(0, 1fr);
+  }
 }
 
 .hub-exp-relay [data-scope="onboarding-stage"][data-part="root"] {

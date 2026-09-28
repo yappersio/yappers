@@ -193,7 +193,6 @@ export function HubSlider({
           aria-disabled={disabled || undefined}
           data-scope="slider"
           data-part="thumb"
-          data-focus-halo
           style={{ "--p": ratio } as CSSProperties}
           onKeyDown={handleKeyDown}
           onFocus={() => setFocused(true)}

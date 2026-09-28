@@ -1,0 +1,251 @@
+/*
+ * Relay's notched frames (THEME2, owner 2026-09-29: "the border breaks at the diagonal").
+ *
+ * A notched part draws its line as one ring: a layer in the line's colour clipped to the notch
+ * minus the same notch inset by the line's width (an even-odd polygon). The line runs round
+ * the cut in one piece, as thick on the diagonal as on the sides (the inner cut is shortened by
+ * (sqrt 2 - 1) x the width) and anti-aliased like every clip-path edge. It is never an inset
+ * shadow or an outline under a clip-path (the clip cuts those off at the corner) and never a
+ * hard-stop gradient in the corner (stair-stepped at 125 %). The part's fill stays its own,
+ * clipped to the outer notch. The overlays draw theirs as two layers of the same geometry
+ * (styles/skins/overlays.css).
+ *
+ * A notched part sets --_cut (the notch), --_line (the line's colour; transparent draws none)
+ * and --_line-w (its width). Focus redraws the same ring in the focus colour at the focus
+ * width, inside the notch; the lime primary takes it in ink so it shows.
+ *
+ * Imported into hub.skins by styles/imports/theme2.css, after the look's other skins.
+ */
+
+.hub-exp-relay {
+  /* ---------------------------------------------------------------------------------------- */
+  /* The parts: their notch and their line.                                                    */
+
+  :is([data-scope="button"], [data-scope="icon-button"])[data-part="root"] {
+    --_cut: var(--hub-cut-s);
+    --_line: transparent;
+    --_line-w: 0px;
+  }
+
+  [data-scope="button"][data-part="root"][data-variant="secondary"] {
+    --_line: var(--hub-line-default);
+    --_line-w: var(--hub-line-width);
+  }
+
+  [data-scope="button"][data-part="root"][data-variant="danger"] {
+    --_line: var(--relay-leave-edge);
+    --_line-w: var(--hub-line-width);
+  }
+
+  /* The fields set their own line (styles/skins/primitives.css): the boundary colour, lime and
+     2 px while focused, danger while invalid. */
+
+  [data-scope="home-panel"][data-part="root"] {
+    --_cut: var(--hub-cut-m);
+    --_line: var(--hub-line-default);
+    --_line-w: var(--hub-line-width);
+  }
+
+  [data-scope="messages-chooser"][data-part="card"] {
+    --_cut: var(--hub-cut-m);
+    --_line: var(--hub-line-subtle);
+    --_line-w: var(--hub-line-width);
+  }
+
+  [data-scope="messages-chooser"][data-part="card"]:hover {
+    --_line: var(--hub-line-accent);
+  }
+
+  [data-scope="choice-cards"][data-part="item"] {
+    --_cut: var(--hub-cut-m);
+    --_line: var(--hub-line-subtle);
+    --_line-w: var(--hub-line-width);
+  }
+
+  [data-scope="choice-cards"][data-part="item"][data-state="checked"] {
+    --_line: var(--hub-accent);
+    --_line-w: 2px;
+  }
+
+  [data-scope="checkbox"][data-part="control"] {
+    --_cut: 3px;
+    --_line: var(--hub-check-border);
+    --_line-w: var(--hub-line-width);
+  }
+
+  [data-scope="checkbox"][data-part="root"]:is([data-state="checked"], [data-state="indeterminate"]) [data-part="control"] {
+    --_line: var(--hub-check-on-bg);
+  }
+
+  [data-scope="checkbox"][data-part="root"][data-invalid] [data-part="control"] {
+    --_line: var(--hub-danger);
+  }
+
+  /* A message bubble of the soft or accent appearance: its edge colour, the bubble's notch. */
+  [data-scope="message-row"][data-part="row"]:not([data-emoji-only]) :is([data-part="body"], [data-part="attachments"]:not(:has(> [data-scope="messages-invite"]))) {
+    --_cut: var(--hub-cut-s);
+    --_line: var(--messages-bubble-edge, transparent);
+    --_line-w: var(--hub-line-width);
+  }
+
+  /* The classic view's reading plate over a background: the frame colour, the plate's notch. */
+  [data-scope="messages-surface"][data-view="classic"]:not([data-appearance-background="none"])
+    > [data-scope="messages-conversation"] {
+    --_cut: var(--hub-cut-m);
+    --_line: var(--messages-frame, transparent);
+    --_line-w: var(--hub-line-width);
+  }
+
+  /* Onboarding's entry plates (the choice of path) and its panel (notched at two corners). */
+  [data-scope="onboarding"][data-part="choice"] {
+    --_cut: var(--hub-cut-m);
+    --_line: var(--hub-line-subtle);
+    --_line-w: var(--hub-line-width);
+    position: relative;
+  }
+
+  [data-scope="onboarding-card"][data-part="root"] {
+    --_cut: var(--hub-cut-l);
+    --_line: var(--hub-line-subtle);
+    --_line-w: var(--hub-line-width);
+  }
+
+  /* ---------------------------------------------------------------------------------------- */
+  /* Focus: the same ring in the focus colour, inside the notch.                               */
+
+  :is([data-scope="button"], [data-scope="icon-button"])[data-part="root"]:focus-visible,
+  [data-scope="messages-chooser"][data-part="card"]:focus-visible,
+  [data-scope="choice-cards"][data-part="item"]:has(> [data-part="item-input"]:focus-visible),
+  [data-scope="checkbox"][data-part="input"]:focus-visible + [data-part="control"] {
+    --_line: var(--hub-focus-ring);
+    --_line-w: var(--hub-focus-width);
+    outline: none;
+  }
+
+  [data-scope="button"][data-part="root"][data-variant="primary"]:focus-visible {
+    --_line: var(--hub-surface-chrome-solid);
+  }
+
+  /* ---------------------------------------------------------------------------------------- */
+  /* The fills keep to the outer notch and drop the old inset edges.                           */
+
+  :is([data-scope="button"], [data-scope="icon-button"])[data-part="root"]::before,
+  :is([data-scope="button"], [data-scope="icon-button"])[data-part="root"]:hover::before {
+    box-shadow: none;
+  }
+
+  [data-scope="home-panel"][data-part="root"],
+  [data-scope="messages-chooser"][data-part="card"],
+  [data-scope="messages-chooser"][data-part="card"]:hover,
+  [data-scope="choice-cards"][data-part="item"],
+  [data-scope="checkbox"][data-part="control"],
+  [data-scope="checkbox"][data-part="root"] [data-part="control"] {
+    box-shadow: none;
+  }
+
+  [data-scope="choice-cards"][data-part="selection"] {
+    display: none;
+  }
+
+  [data-scope="message-row"][data-part="row"]:not([data-emoji-only]) :is([data-part="body"], [data-part="attachments"]:not(:has(> [data-scope="messages-invite"]))) {
+    position: relative;
+    outline: none;
+  }
+
+  [data-scope="messages-surface"][data-view="classic"]:not([data-appearance-background="none"])
+    > [data-scope="messages-conversation"] {
+    outline: none;
+  }
+
+  /* ---------------------------------------------------------------------------------------- */
+  /* The ring.                                                                                 */
+
+  :is(
+      :is([data-scope="button"], [data-scope="icon-button"])[data-part="root"],
+      :is(
+          [data-scope="text-field"],
+          [data-scope="secret-field"],
+          [data-scope="search-field"],
+          [data-scope="number-field"],
+          [data-scope="text-area"]
+        )[data-part="control"]:not([data-scope="composer"] *),
+      [data-scope="home-panel"][data-part="root"],
+      [data-scope="messages-chooser"][data-part="card"],
+      [data-scope="choice-cards"][data-part="item"],
+      [data-scope="checkbox"][data-part="control"],
+      [data-scope="onboarding"][data-part="choice"],
+      [data-scope="message-row"][data-part="row"]:not([data-emoji-only]) :is([data-part="body"], [data-part="attachments"]:not(:has(> [data-scope="messages-invite"])))
+    )::after,
+  [data-scope="messages-surface"][data-view="classic"]:not([data-appearance-background="none"])
+    > [data-scope="messages-conversation"]::before {
+    content: "";
+    position: absolute;
+    inset: 0;
+    z-index: var(--hub-layer-local-raised);
+    border-radius: 0;
+    background: var(--_line, transparent);
+    box-shadow: none;
+    opacity: 1;
+    clip-path: polygon(
+      evenodd,
+      0 0,
+      calc(100% - var(--_cut)) 0,
+      100% var(--_cut),
+      100% 100%,
+      0 100%,
+      0 0,
+      var(--_line-w) var(--_line-w),
+      var(--_line-w) calc(100% - var(--_line-w)),
+      calc(100% - var(--_line-w)) calc(100% - var(--_line-w)),
+      calc(100% - var(--_line-w)) calc(var(--_cut) + var(--_line-w) * 0.4142),
+      calc(100% - var(--_cut) - var(--_line-w) * 0.4142) var(--_line-w),
+      var(--_line-w) var(--_line-w)
+    );
+    forced-color-adjust: none;
+    pointer-events: none;
+  }
+
+  /* Onboarding's panel is notched at its top-right and bottom-left corners: the ring follows both. */
+  [data-scope="onboarding-card"][data-part="root"]::after {
+    content: "";
+    position: absolute;
+    inset: 0;
+    z-index: var(--hub-layer-local-raised);
+    background: var(--_line);
+    clip-path: polygon(
+      evenodd,
+      0 0,
+      calc(100% - var(--_cut)) 0,
+      100% var(--_cut),
+      100% 100%,
+      var(--_cut) 100%,
+      0 calc(100% - var(--_cut)),
+      0 0,
+      var(--_line-w) var(--_line-w),
+      var(--_line-w) calc(100% - var(--_cut) - var(--_line-w) * 0.4142),
+      calc(var(--_cut) + var(--_line-w) * 0.4142) calc(100% - var(--_line-w)),
+      calc(100% - var(--_line-w)) calc(100% - var(--_line-w)),
+      calc(100% - var(--_line-w)) calc(var(--_cut) + var(--_line-w) * 0.4142),
+      calc(100% - var(--_cut) - var(--_line-w) * 0.4142) var(--_line-w),
+      var(--_line-w) var(--_line-w)
+    );
+    forced-color-adjust: none;
+    pointer-events: none;
+  }
+}
+
+@media (forced-colors: active) {
+  .hub-exp-relay [data-scope="button"][data-part="root"][data-variant="danger"] {
+    --_line: ButtonText;
+  }
+
+  .hub-exp-relay
+    :is(
+      :is([data-scope="button"], [data-scope="icon-button"])[data-part="root"]:focus-visible,
+      [data-scope="messages-chooser"][data-part="card"]:focus-visible,
+      [data-scope="choice-cards"][data-part="item"]:has(> [data-part="item-input"]:focus-visible),
+      [data-scope="checkbox"][data-part="input"]:focus-visible + [data-part="control"]
+    ) {
+    --_line: Highlight;
+  }
+}

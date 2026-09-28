@@ -110,6 +110,40 @@ function crowdChannelMessages(key) {
   return { [key]: crowdMessages(600) };
 }
 
+/**
+ * The generic crowd Spaces' names: long and mixed English and Turkish (THEME2's many-Spaces
+ * dock test, owner 2026-09-29), so every look's switcher meets names that cannot fit.
+ */
+const CROWD_SPACE_NAMES = [
+  "Weekend Mountain Hiking and Photography Club",
+  "\u00c7ok Uzun \u0130simli Bir Topluluk Alan\u0131 Deneme",
+  "Istanbul Frontend Developers Meetup Group",
+  "Ankara K\u00fclt\u00fcr ve Sanat Payla\u015f\u0131m A\u011f\u0131",
+  "Late Night Synthwave Listening Sessions",
+  "Boardgame Evenings at the Corner Caf\u00e9",
+  "Open Source Rust Contributors Worldwide",
+  "Kad\u0131k\u00f6y Bisiklet Turlar\u0131 ve Kamp Ekibi",
+  "Family Recipes and Sunday Dinner Planning",
+  "Photography Critique Circle for Beginners",
+  "Remote Workers Coffee Break Corner",
+  "\u00dcniversite Mezunlar\u0131 Kariyer Dan\u0131\u015fma Grubu",
+  "Indie Game Jam Team Alpha Centauri",
+  "Neighbourhood Garden and Compost Volunteers",
+  "Classic Film Noir Appreciation Society",
+  "Marathon Training Plan Accountability Group",
+  "Karadeniz Yayla Festivali Organizasyon Komitesi",
+  "Tabletop Role Playing Campaign Thursdays",
+  "Language Exchange: Turkish, Japanese, German",
+  "Home Studio Recording and Mixing Tips",
+  "Mahalle Kom\u015fular\u0131 Dayan\u0131\u015fma A\u011f\u0131",
+  "Startup Founders Morning Standup Circle",
+  "Vintage Mechanical Keyboard Collectors",
+  "Astronomy Night Sky Observation Crew",
+  "Grandparents Photo Sharing and Stories",
+  "Deep Sea Diving Trip Planning 2027",
+  "Hafta Sonu Kahvalt\u0131 ve Sohbet Bulu\u015fmas\u0131",
+];
+
 /** Twenty-seven generic crowd Spaces, five to twelve members each (plus the local account), and the two named ones below and the 500-member Space (thirty in total). */
 function genericCrowdSpaces() {
   const spaces = [];
@@ -120,7 +154,7 @@ function genericCrowdSpaces() {
     );
     spaces.push({
       key: `crowd-space-${index}`,
-      name: `Crowd Space ${index + 1}`,
+      name: CROWD_SPACE_NAMES[index],
       owner: members[0],
       admins: [],
       avatar: null,
@@ -132,7 +166,7 @@ function genericCrowdSpaces() {
       joinRequests: [],
       categories: [],
       channels: [{ key: "general", category: null, access: open, unread: index % 4 }],
-      messages: { general: [[members[0], 5, `Welcome to Crowd Space ${index + 1}`]] },
+      messages: { general: [[members[0], 5, `Welcome to ${CROWD_SPACE_NAMES[index]}`]] },
       voice: {},
     });
   }

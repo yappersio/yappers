@@ -62,9 +62,20 @@ export function ActivityFilterPanel({
   return (
     <NavSlot label={text.filters}>
       <div data-scope="activity-filters" data-part="root" aria-labelledby="activity-filters-title">
-        <h2 id="activity-filters-title" data-scope="activity-filters" data-part="title" data-type="section-label">
-          {text.filters}
-        </h2>
+        <div data-scope="activity-filters" data-part="header">
+          <h2 id="activity-filters-title" data-scope="activity-filters" data-part="title" data-type="section-label">
+            {text.filters}
+          </h2>
+          <HubButton
+            type="button"
+            variant="link"
+            size="xs"
+            disabled={cleared}
+            onClick={() => onChange(initialActivityFilters)}
+          >
+            {text.clearFilters}
+          </HubButton>
+        </div>
         <div data-scope="activity-filters" data-part="fields">
           <HubSelect
             label={text.directionFilter}
@@ -94,15 +105,6 @@ export function ActivityFilterPanel({
             onCheckedChange={(checked) => onChange({ ...filters, needsAttention: checked })}
             label={text.needsAttention}
           />
-          <HubButton
-            type="button"
-            variant="quiet"
-            size="compact"
-            disabled={cleared}
-            onClick={() => onChange(initialActivityFilters)}
-          >
-            {text.clearFilters}
-          </HubButton>
         </div>
       </div>
     </NavSlot>

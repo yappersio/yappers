@@ -2041,12 +2041,53 @@
   /* ---------------------------------------------------------------------------------------- */
   /* The Home hero and the onboarding stage.                                                    */
 
+  /* The band, and over its foot, on the readability gradient: the artwork's name and
+     coordinates, your avatar, the greeting and Edit profile. */
+  [data-scope="home-hero"][data-part="root"] {
+    position: relative;
+    display: block;
+    min-height: 0;
+    overflow: visible;
+    border-radius: 26px;
+  }
+
   [data-scope="home-hero"][data-part="art"] {
     position: relative;
+    inset: auto;
+    z-index: auto;
     height: 220px;
     overflow: hidden;
     border-radius: 26px;
     background: var(--horizon-world);
+  }
+
+  [data-scope="home-hero"][data-part="art"]::after {
+    content: "";
+    position: absolute;
+    inset: 40% 0 0;
+    background: linear-gradient(180deg, transparent, rgba(6, 14, 32, 0.78));
+    pointer-events: none;
+  }
+
+  [data-scope="home-hero"][data-part="content"] {
+    position: absolute;
+    inset-inline: 0;
+    inset-block-end: 0;
+    grid-template-areas:
+      "avatar place actions"
+      "avatar identity actions";
+    row-gap: var(--hub-space-1);
+    padding: var(--hub-space-4) var(--hub-space-6) var(--hub-space-5);
+  }
+
+  [data-scope="home-hero"][data-part="greeting"] {
+    color: var(--hub-text-on-art);
+    text-shadow: var(--hub-text-on-art-shadow);
+  }
+
+  [data-scope="home-hero"][data-part="status"] {
+    color: var(--hub-text-on-art);
+    opacity: 0.86;
   }
 
   [data-scope="home-hero"][data-part="world"] {
@@ -2070,8 +2111,10 @@
   }
 
   [data-scope="home-hero"][data-part="place"] {
+    grid-area: place;
     margin: 0;
-    color: var(--hub-text-secondary);
+    color: var(--hub-text-on-art);
+    opacity: 0.8;
     font: 500 10.5px/14px var(--hub-font-mono);
     letter-spacing: 0.06em;
     text-transform: uppercase;

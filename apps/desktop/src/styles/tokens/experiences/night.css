@@ -71,15 +71,15 @@
   --hub-type-display-stretch: 75%;
   --hub-type-display-tracking: 0.12em;
   --hub-type-display-case: uppercase;
-  --hub-type-page-title: 600 30px/1 var(--hub-font-display);
+  --hub-type-page-title: 600 24px/1.1 var(--hub-font-display);
   --hub-type-page-title-stretch: 75%;
   --hub-type-page-title-tracking: 0.01em;
   --hub-type-page-title-case: none;
-  --hub-type-space-title: 600 28px/1 var(--hub-font-display);
+  --hub-type-space-title: 600 22px/1.1 var(--hub-font-display);
   --hub-type-space-title-stretch: 75%;
   --hub-type-space-title-tracking: 0.005em;
   --hub-type-space-title-case: none;
-  --hub-type-channel-title: 600 24px/1 var(--hub-font-display);
+  --hub-type-channel-title: 600 20px/1.1 var(--hub-font-display);
   --hub-type-channel-title-stretch: 75%;
   --hub-type-channel-title-tracking: 0.01em;
   --hub-type-channel-title-case: none;
@@ -87,7 +87,7 @@
   --hub-type-panel-title-stretch: 75%;
   --hub-type-panel-title-tracking: 0.12em;
   --hub-type-panel-title-case: uppercase;
-  --hub-type-dialog-title: 600 22px/1.1 var(--hub-font-display);
+  --hub-type-dialog-title: 600 20px/1.15 var(--hub-font-display);
   --hub-type-dialog-title-stretch: 75%;
   --hub-type-dialog-title-tracking: 0.02em;
   --hub-type-dialog-title-case: none;

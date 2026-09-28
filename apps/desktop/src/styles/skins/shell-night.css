@@ -979,7 +979,7 @@
 .hub-exp-night [data-scope="space-header"][data-part="name"] {
   min-width: 0;
   margin: 0;
-  font: 600 28px/1 var(--hub-font-display);
+  font: 600 22px/1.1 var(--hub-font-display);
   letter-spacing: 0.005em;
   color: var(--hub-text-primary);
   text-shadow: var(--night-sign-name-shadow);
@@ -1553,22 +1553,31 @@
   box-shadow: var(--night-window-glow);
 }
 
+/* The platform-sign strip along the banner's foot: avatar, the greeting in condensed caps over
+ * the ink band, the status, and Edit profile at its end. */
 .hub-exp-night [data-scope="home-hero"][data-part="content"] {
   position: absolute;
   inset-inline: 0;
   inset-block-end: 0;
-  display: flex;
-  align-items: center;
-  gap: var(--hub-space-3);
-  padding: var(--hub-space-3) var(--hub-space-4);
+  padding: var(--hub-space-3) var(--hub-space-4) var(--hub-space-3) var(--hub-space-5);
   border-block-start: 1px solid var(--hub-line-default);
   background: var(--night-identity-bg);
 }
 
-.hub-exp-night [data-scope="home-hero"][data-part="name"] {
-  font: 600 28px/1 var(--hub-font-display);
+.hub-exp-night [data-scope="home-hero"][data-part="greeting"] {
   color: var(--hub-text-on-art);
+  font: 600 24px/1.05 var(--hub-font-display);
+  font-stretch: 75%;
+  letter-spacing: 0.01em;
   text-shadow: var(--hub-text-on-art-shadow);
+}
+
+.hub-exp-night [data-scope="home-hero"][data-part="greeting-lead"] {
+  color: var(--hub-text-secondary);
+}
+
+.hub-exp-night [data-scope="home-hero"][data-part="status"] {
+  color: var(--hub-text-secondary);
 }
 
 .hub-exp-night [data-scope="onboarding-stage"][data-part="backdrop"] {

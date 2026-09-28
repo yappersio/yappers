@@ -52,7 +52,7 @@ export const scopedSpacesMessages: MessageCatalog["scopedSpaces"] = {
   timelineLoading: "Mesajlar yükleniyor…",
   timelineErrorTitle: "Mesajlar kullanılamıyor",
   timelineLabel: (channelName: string) => `${channelName} kanalındaki mesajlar`,
-  loadOlder: "Daha eski mesajları yükle",
+  loadOlder: "Eskileri yükle",
   loadingOlder: "Daha eski mesajlar yükleniyor…",
 
   editedMarker: "(düzenlendi)",
@@ -90,7 +90,7 @@ export const scopedSpacesMessages: MessageCatalog["scopedSpaces"] = {
   attachFiles: "Dosya ekle",
   selectedFiles: "Seçilen dosyalar",
   removeFile: (fileName: string) => `${fileName} dosyasını kaldır`,
-  clearSelectedFiles: "Seçilen dosyaları temizle",
+  clearSelectedFiles: "Dosyaları kaldır",
 
   unreadCount: (display: string) => `${display} okunmadı`,
 
@@ -174,6 +174,7 @@ export const scopedSpacesMessages: MessageCatalog["scopedSpaces"] = {
   memberAddFriendSending: "İstek gönderiliyor…",
   memberBlock: "Engelle…",
   memberUnblock: "Engeli kaldır…",
+  memberRemoveFriend: "Arkadaşlıktan çıkar…",
   // Ownership transfer (S38).
   transferOwnership: "Sahipliği devret",
   transferOwnershipEllipsis: "Sahipliği devret…",
@@ -320,12 +321,12 @@ export const scopedSpacesMessages: MessageCatalog["scopedSpaces"] = {
   inviteRecipientPlaceholder: "Bir arkadaş seç…",
   inviteRecipientRequired: "Davet etmek için bir arkadaş seç.",
   inviteNoFriends: "Henüz kabul edilmiş bir arkadaşın yok.",
-  inviteUseAccountId: "Bunun yerine bir hesap kimliği yapıştır",
-  inviteUseFriendPicker: "Bunun yerine bir arkadaş seç",
+  inviteUseAccountId: "Hesap kimliği yapıştır",
+  inviteUseFriendPicker: "Arkadaş seç",
   inviteAccountIdLabel: "Hesap kimliği",
   inviteAccountIdPlaceholder: "64 karakterlik hesap kimliği",
   inviteAccountIdInvalid: "Geçerli bir hesap kimliği gir.",
-  inviteCreate: "Davet bağlantısı oluştur",
+  inviteCreate: "Bağlantı oluştur",
   inviteCreating: "Davet bağlantısı oluşturuluyor…",
   copyLink: "Bağlantıyı kopyala",
   copied: "Kopyalandı",
@@ -338,7 +339,7 @@ export const scopedSpacesMessages: MessageCatalog["scopedSpaces"] = {
   inviteSendingDm: "Gönderiliyor…",
   inviteSendDmSent: "Mesaj olarak gönderildi.",
 
-  joinWithLink: "Kod ya da bağlantıyla katıl",
+  joinWithLink: "Kodla katıl",
   joinWithLinkTitle: "Bir Space'e katıl",
   joinLinkRequired: "Bir davet kodu gir ya da bir bağlantı yapıştır.",
   joinDisplayNameLabel: "Görünen ad",
@@ -364,7 +365,7 @@ export const scopedSpacesMessages: MessageCatalog["scopedSpaces"] = {
         return "Bağlantısı olan herkes";
     }
   },
-  joinLinkCreate: "Katılım bağlantısı oluştur",
+  joinLinkCreate: "Bağlantı oluştur",
   joinLinkCreating: "Katılım bağlantısı oluşturuluyor…",
   joinLinkUnavailable:
     "Bağlantı oluşturmadan önce ilkeyi bağlantılara izin verecek şekilde ayarla.",
@@ -439,6 +440,8 @@ export const scopedSpacesMessages: MessageCatalog["scopedSpaces"] = {
   readOnlyLabel: "Salt okunur",
   timelineDegradedTitle: "Bu kanal yenilenemedi",
   channelStartText: (channelName: string) => `#${channelName} kanalının başlangıcı.`,
+  channelStartLine: "Bu kanalın başlangıcı.",
+  channelE2eeNote: "Uçtan uca şifreli; geçmiş üyelerin cihazlarında durur.",
   authorYou: "Sen",
   today: "Bugün",
   yesterday: "Dün",
