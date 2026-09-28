@@ -122,6 +122,7 @@ pub fn run() {
             commands::ignore_contact,
             commands::block_contact,
             commands::unblock_contact,
+            commands::remove_friend,
             commands::update_profile,
             #[cfg(not(any(target_os = "android", target_os = "ios")))]
             window_lifecycle::reveal_main_window,

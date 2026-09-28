@@ -26,8 +26,9 @@ use hub_viewbase::validate_complete_governance;
 use tempfile::TempDir;
 
 use crate::{
-    AccountContactState, CurrentManifestAuthority, EndedFriendship, FriendPrivateDecisionWrite,
-    FriendRequestIngress, HubApp, scoped_room::test_support::blocked_accounts_for_tests,
+    AccountContactState, CurrentManifestAuthority, EndedFriendship, FriendPrivateDecisionError,
+    FriendPrivateDecisionWrite, FriendRequestIngress, HubApp,
+    scoped_room::test_support::blocked_accounts_for_tests,
 };
 
 const ALICE_WORDS: &str =
@@ -210,6 +211,41 @@ async fn blocking_a_friend_ends_the_friendship_on_both_sides() {
         contact_state(&bob, alice.account_id),
         Some(AccountContactState::Blocked)
     );
+}
+
+/// Owner, 2026-09-28 ("adding a friend has no unfriend"): removing a friend
+/// ends the friendship on both sides with the removal a block sends, and
+/// records no block; removing again, or removing a non-friend, is refused.
+#[tokio::test]
+async fn removing_a_friend_ends_the_friendship_on_both_sides_without_a_block() {
+    let Friends { alice, bob } = friends().await;
+    let decisions = bob.app.friend_private_decisions();
+
+    let mut ended = decisions
+        .remove_friend(&bob.device, alice.account_id, 3_000)
+        .unwrap();
+    assert_eq!(ended.len(), 1, "one friendship stood");
+    let removal = ended.remove(0);
+    assert_eq!(
+        removal.event.unsigned.id_body.event_kind,
+        RelationshipEventKind::CONTACT_REMOVED
+    );
+    assert_eq!(removal.delivery.envelope.to_account, alice.account_id);
+    assert_eq!(contact_state(&bob, alice.account_id), None);
+    assert!(blocked_accounts_for_tests(&bob.app).is_empty());
+
+    deliver_removal(&alice, removal);
+    assert_eq!(
+        contact_state(&alice, bob.account_id),
+        None,
+        "the peer still lists the friendship"
+    );
+    assert!(blocked_accounts_for_tests(&alice.app).is_empty());
+
+    assert!(matches!(
+        decisions.remove_friend(&bob.device, alice.account_id, 3_100),
+        Err(FriendPrivateDecisionError::NotFriends)
+    ));
 }
 
 /// Plan slice S40c: an account with nothing between it and the blocker --

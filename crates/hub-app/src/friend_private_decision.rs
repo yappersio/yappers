@@ -147,6 +147,42 @@ impl<'app> FriendPrivateDecisionAuthoring<'app> {
         created_at_ms: u64,
     ) -> Result<FriendBlockOutcome, FriendPrivateDecisionError> {
         let decision = self.block(device, peer_account, created_at_ms)?;
+        let ended = self.end_standing_friendships(device, peer_account, created_at_ms)?;
+        Ok(FriendBlockOutcome { decision, ended })
+    }
+
+    /// Removes a friend without blocking it (owner, 2026-09-28: "adding a
+    /// friend has no unfriend"), as on Discord: every friendship the pair
+    /// still holds ends for both sides with the same ordinary removal a block
+    /// sends ([`crate::FriendRequestAuthoring::end_friendship`]), so the
+    /// peer's contact closes too, nothing records a block, and either side
+    /// may send a new request later. Refused with
+    /// [`FriendPrivateDecisionError::NotFriends`] when no friendship stands,
+    /// and with [`FriendPrivateDecisionError::LocalHubCardUnavailable`]
+    /// without the device's local HubCard, the removal's return card.
+    pub fn remove_friend(
+        &self,
+        device: &DeviceKeyBundle,
+        peer_account: AccountId,
+        created_at_ms: u64,
+    ) -> Result<Vec<EndedFriendship>, FriendPrivateDecisionError> {
+        let ended = self.end_standing_friendships(device, peer_account, created_at_ms)?;
+        if ended.is_empty() {
+            return Err(FriendPrivateDecisionError::NotFriends);
+        }
+        Ok(ended)
+    }
+
+    /// Ends every friendship the local account still holds with
+    /// `peer_account`, for [`Self::block_ending_friendship`] and
+    /// [`Self::remove_friend`]; nothing when none stands, which needs no
+    /// local HubCard.
+    fn end_standing_friendships(
+        &self,
+        device: &DeviceKeyBundle,
+        peer_account: AccountId,
+        created_at_ms: u64,
+    ) -> Result<Vec<EndedFriendship>, FriendPrivateDecisionError> {
         let account_id = self
             .app
             .store()
@@ -157,10 +193,7 @@ impl<'app> FriendPrivateDecisionAuthoring<'app> {
             .map_err(end_friendship_error)?
             .is_empty()
         {
-            return Ok(FriendBlockOutcome {
-                decision,
-                ended: Vec::new(),
-            });
+            return Ok(Vec::new());
         }
         let local_card = self
             .app
@@ -170,8 +203,7 @@ impl<'app> FriendPrivateDecisionAuthoring<'app> {
             .app
             .current_manifest_authority(account_id)
             .map_err(|error| end_friendship_error(error.into()))?;
-        let ended = self
-            .app
+        self.app
             .friend_authoring()
             .end_friendship(
                 device,
@@ -181,8 +213,7 @@ impl<'app> FriendPrivateDecisionAuthoring<'app> {
                 created_at_ms,
                 &mut OsEntropy,
             )
-            .map_err(end_friendship_error)?;
-        Ok(FriendBlockOutcome { decision, ended })
+            .map_err(end_friendship_error)
     }
 
     /// Plan slice S40b: lifts the local account's block of `peer_account`,
@@ -763,6 +794,9 @@ pub enum FriendPrivateDecisionError {
     /// Plan slice S40b: an unblock of a contact that is not blocked.
     #[error("the contact is not blocked")]
     NotBlocked,
+    /// A friend removal for an account that is no friend here.
+    #[error("the contact is not a friend")]
+    NotFriends,
     /// Plan slice S40c: a block of an account with no contact here, when the
     /// account view holds as many contacts as it may.
     #[error("the account holds as many contacts as it may")]

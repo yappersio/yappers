@@ -109,6 +109,7 @@ impl From<DesktopStateError> for CommandError {
             DesktopStateError::DeviceUnlock => "device_unlock_failed",
             DesktopStateError::FriendDecision => "friend_decision_failed",
             DesktopStateError::ContactNotBlocked => "contact_not_blocked",
+            DesktopStateError::ContactNotFriend => "contact_not_friend",
             DesktopStateError::ContactCapacity => "contact_capacity",
             DesktopStateError::CodeMalformed => "code_malformed",
             DesktopStateError::CodeNotFound => "code_not_found",
@@ -852,6 +853,26 @@ pub async fn unblock_contact(
     state: State<'_, DesktopState>,
 ) -> Result<AppSnapshot, CommandError> {
     let result = state.unblock_contact(peer_account_id).await;
+    match result {
+        Ok(snapshot) => {
+            emit_revision(&app, snapshot.revision());
+            Ok(snapshot)
+        }
+        Err(error) => {
+            emit_revision(&app, state.revision());
+            Err(error.into())
+        }
+    }
+}
+
+/// Removes a friend without blocking it; the friendship ends on both sides.
+#[tauri::command]
+pub async fn remove_friend(
+    peer_account_id: String,
+    app: AppHandle,
+    state: State<'_, DesktopState>,
+) -> Result<AppSnapshot, CommandError> {
+    let result = state.remove_friend(peer_account_id).await;
     match result {
         Ok(snapshot) => {
             emit_revision(&app, snapshot.revision());

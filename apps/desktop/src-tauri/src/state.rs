@@ -565,6 +565,8 @@ pub enum DesktopStateError {
     FriendDecision,
     /// Plan slice S40b: an unblock of a contact that is not blocked.
     ContactNotBlocked,
+    /// A friend removal for an account that is no friend here.
+    ContactNotFriend,
     /// Plan slice S40c: a block of a non-contact when the account holds as
     /// many contacts as it may.
     ContactCapacity,
@@ -2107,6 +2109,46 @@ impl DesktopState {
             .await
     }
 
+    /// Removes a friend without blocking it
+    /// (`FriendPrivateDecisionAuthoring::remove_friend`): the friendship ends
+    /// on both sides, nothing records a block, and either side may send a
+    /// new request later. Refused `contact_not_friend` when the contact is
+    /// not a friend.
+    pub async fn remove_friend(
+        &self,
+        peer_account_id: String,
+    ) -> Result<AppSnapshot, DesktopStateError> {
+        let peer_account = parse_account_id(&peer_account_id)?;
+        if self.shutting_down.load(Ordering::Acquire) {
+            return Err(DesktopStateError::FriendNetworkUnavailable);
+        }
+        let context = self
+            .capture_network_operation_context(DesktopStateError::FriendNetworkUnavailable)
+            .await?;
+        let device = self
+            .app
+            .unlock_local_device_platform_user()
+            .await
+            .map_err(map_device_unlock_error)?;
+        let (result, mutation_revision) = {
+            let _operation = self.operations.lock().await;
+            if !self.network_operation_is_current(context) {
+                device.lock();
+                return Err(DesktopStateError::FriendNetworkUnavailable);
+            }
+            let result = self
+                .app
+                .friend_private_decisions()
+                .remove_friend(device.signing_device(), peer_account, now_ms()?)
+                .map(|_| ());
+            device.lock();
+            let mutation_revision = self.revision.fetch_add(1, Ordering::AcqRel) + 1;
+            (result, mutation_revision)
+        };
+        self.commit_contact_mutation(context, result, mutation_revision)
+            .await
+    }
+
     pub async fn approve_pairing(
         &self,
         pairing_code: String,
@@ -2981,6 +3023,7 @@ pub(super) fn map_device_unlock_error(error: LocalDeviceUnlockError) -> DesktopS
 fn map_friend_decision_error(error: FriendPrivateDecisionError) -> DesktopStateError {
     match error {
         FriendPrivateDecisionError::NotBlocked => DesktopStateError::ContactNotBlocked,
+        FriendPrivateDecisionError::NotFriends => DesktopStateError::ContactNotFriend,
         FriendPrivateDecisionError::ContactCapacity => DesktopStateError::ContactCapacity,
         _ => DesktopStateError::FriendDecision,
     }
