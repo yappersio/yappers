@@ -168,6 +168,10 @@ export const scopedSpacesMessages: MessageCatalog["scopedSpaces"] = {
   removeAdminDetail:
     "Yalnızca rollerinin ve bu Space'in varsayılan izinlerinin verdiği izinler kalır.",
   removingAdmin: "Çıkarılıyor…",
+  memberMessage: "Mesaj",
+  memberAddFriend: "Arkadaş ekle",
+  memberBlock: "Engelle…",
+  memberUnblock: "Engeli kaldır…",
   // Ownership transfer (S38).
   transferOwnership: "Sahipliği devret",
   transferOwnershipEllipsis: "Sahipliği devret…",

@@ -36,6 +36,10 @@ export const peopleMessages: MessageCatalog["people"] = {
     `${name} engellensin mi? Bu kişiden gelecek ileriki bağlantı istekleri ve mesajlar reddedilecek.`,
   blockContactBoundary: "Bu, saklanan yerel mesaj geçmişini silmez.",
   unblock: "Engeli kaldır",
+  blockMemberTitle: (name: string) => `${name} engellensin mi?`,
+  blockMemberDetail:
+    "Mesajları daraltılır, seste onu duymazsın ve istekleri reddedilir. Arkadaşlığınız biter. Ona haber verilmez. Engeli Kişiler'den kaldırabilirsin.",
+  blockMemberAlready: "Bu kişi zaten engelli.",
   unblockPerson: (name: string) => `${name} kişisinin engelini kaldır`,
   unblockTitle: (name: string) => `${name} kişisinin engeli kaldırılsın mı?`,
   unblockDetail: "Arkadaşlığınız geri gelmez; istersen yeni bir istek gönderebilirsin.",
@@ -121,6 +125,8 @@ export const peopleMessages: MessageCatalog["people"] = {
     const platformVaultError = platformVaultErrorMessage(code);
     if (platformVaultError !== null) return platformVaultError;
     switch (code) {
+      case "contact_capacity":
+        return "Kişi listen dolu, bu yüzden başka kimseyi engelleyemezsin.";
       case "invalid_friend_invite":
         return "Arkadaş daveti geçersiz.";
       case "legacy_friend_code_unsupported":

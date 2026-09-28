@@ -8,7 +8,6 @@ import {
   type ContactSnapshot,
 } from "../../bridge/backend";
 import { useI18n } from "../../i18n/I18nProvider";
-import { shortId } from "../../shared/format/shortId";
 import { HubDialog } from "../../shared/ui/overlay/HubDialog";
 import { HubButton } from "../../shared/ui/primitive/HubButton";
 import { beginModalAsyncOperation } from "../../shared/utility/modalAsyncOperation";
@@ -16,6 +15,7 @@ import {
   peopleSessionStore,
   type RelationshipMutationClaim,
 } from "./peopleSessionStore";
+import { contactDisplayName, useKnownMemberNames } from "./personName";
 
 /**
  * Block confirmation (design-system 7.5, 10.11): a danger alert dialog
@@ -51,7 +51,7 @@ export function BlockContactModal({
     peerAccountId: contact.accountId,
     snapshotRevision,
   });
-  const displayName = contact.profile?.displayName ?? shortId(contact.accountId);
+  const displayName = contactDisplayName(contact, useKnownMemberNames());
 
   useEffect(() => {
     mounted.current = true;

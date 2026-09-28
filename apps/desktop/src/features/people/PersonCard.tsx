@@ -4,12 +4,12 @@ import { useNavigate } from "react-router";
 import { executeMessagesContactIntent } from "../../app/targets/messagesContactHandoff";
 import type { ContactSnapshot } from "../../bridge/backend";
 import { useI18n } from "../../i18n/I18nProvider";
-import { shortId } from "../../shared/format/shortId";
 import { userTextLang } from "../../shared/theme/userTextLang";
 import { HubAvatar } from "../../shared/ui/primitive/HubAvatar";
 import { HubButton } from "../../shared/ui/primitive/HubButton";
 import { HubCopyField } from "../../shared/ui/primitive/HubCopyField";
 import type { RelationshipMutationSession } from "./peopleSessionStore";
+import { contactDisplayName, useKnownMemberNames } from "./personName";
 
 /**
  * The People context column's selected person (design-system 9.6, 10.11):
@@ -35,7 +35,7 @@ export function PersonCard({
   const { messages } = useI18n();
   const text = messages.people;
   const navigate = useNavigate();
-  const name = contact.profile?.displayName ?? shortId(contact.accountId);
+  const name = contactDisplayName(contact, useKnownMemberNames());
   const about = contact.profile?.about ?? null;
   const busy =
     relationship.contactAccountId === contact.accountId &&

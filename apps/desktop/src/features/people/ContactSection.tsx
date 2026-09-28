@@ -25,6 +25,7 @@ import type { ContactSnapshot } from "../../bridge/backend";
 import { useI18n } from "../../i18n/I18nProvider";
 import { shortId } from "../../shared/format/shortId";
 import type { RelationshipMutationSession } from "./peopleSessionStore";
+import { contactDisplayName, useKnownMemberNames } from "./personName";
 import { useMessagesContactPointerSource } from "../../app/targets/useMessagesContactPointerSource";
 import { HubAvatar } from "../../shared/ui/primitive/HubAvatar";
 import { HubEmptyState } from "../../shared/ui/primitive/HubEmptyState";
@@ -143,6 +144,7 @@ export function ContactSection({
   searchResult?: boolean;
 }) {
   const { messages } = useI18n();
+  const memberNames = useKnownMemberNames();
   const windowed = contacts.length > LIST_ANIMATE_MAX;
   const listRef = useRef<HTMLUListElement>(null);
   const rows = useRef(new Map<string, HTMLElement>());
@@ -249,7 +251,7 @@ export function ContactSection({
   }
 
   function renderContact(contact: ContactSnapshot, index: number, offset?: number) {
-    const displayName = contact.profile?.displayName ?? shortId(contact.accountId);
+    const displayName = contactDisplayName(contact, memberNames);
     const busy =
       relationship.contactAccountId === contact.accountId &&
       (relationship.phase === "pending" || relationship.phase === "awaiting_canonical");

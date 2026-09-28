@@ -36,6 +36,10 @@ export const peopleMessages = {
   blockContactBoundary:
     "This does not erase retained local message history.",
   unblock: "Unblock",
+  blockMemberTitle: (name: string) => `Block ${name}?`,
+  blockMemberDetail:
+    "Their messages collapse, you won't hear them in voice, and their requests are refused. A friendship ends. They aren't told. You can unblock them in People.",
+  blockMemberAlready: "This person is already blocked.",
   unblockPerson: (name: string) => `Unblock ${name}`,
   unblockTitle: (name: string) => `Unblock ${name}?`,
   unblockDetail: "You won't be friends again; you can send a new request.",
@@ -129,6 +133,8 @@ export const peopleMessages = {
     const platformVaultError = platformVaultErrorMessage(code);
     if (platformVaultError !== null) return platformVaultError;
     switch (code) {
+      case "contact_capacity":
+        return "Your contact list is full, so no one else can be blocked.";
       case "invalid_friend_invite":
         return "Friend invite is invalid.";
       case "legacy_friend_code_unsupported":

@@ -1,5 +1,5 @@
 import { RefreshCw, Search, ShieldCheck, TriangleAlert, UserPlus, X, Zap } from "lucide-react";
-import { useMemo, useState, type ReactNode } from "react";
+import { useCallback, useMemo, useState, type ReactNode } from "react";
 import { useStore } from "zustand";
 
 import { useSpacePresence } from "../../app/shell/spacePresence";
@@ -27,6 +27,7 @@ import type { MemberRowContext } from "./ScopedMemberRow";
 import { ScopedMemberSections } from "./ScopedMemberSections";
 import { useScopedModeration } from "./ScopedModerationDialog";
 import { useScopedOwnershipTransfer } from "./ScopedOwnershipTransfer";
+import { useMemberRelation, type MemberRelation } from "./memberRelation";
 import {
   createMemberViewCache,
   filterMemberViews,
@@ -77,7 +78,9 @@ function pad2(count: number): string {
  *
  * The rows (`ScopedMemberSections`) window above `LIST_ANIMATE_MAX`. A row's
  * tools follow ADR 0055 plan slices S36a and S36b: Manage roles, and More
- * with remove, ban, the owner's Admin changes and ownership transfer, or
+ * with every reader's person actions (Message, Add friend, Block or
+ * Unblock, `memberRelation.ts`), then remove, ban, the owner's Admin changes
+ * and ownership transfer, or
  * Leave Space on the reader's own row, each behind its confirmation
  * (`useScopedModeration`, `useScopedOwnershipTransfer`), also as the row's
  * context menu;
@@ -174,6 +177,10 @@ export function ScopedMemberPanel({
   // Presence changes re-render with a fresh clock for "last seen".
   const nowMs = useMemo(() => Date.now(), [presence]);
   const standing = useMemo<ScopedLocalStanding>(() => ({ isOwner, permissions }), [isOwner, permissions]);
+  // Every reader's person actions on a member follow the contact state.
+  const relations = useMemo(() => new Map(contacts.map((contact) => [contact.accountId, contact.state])), [contacts]);
+  const relationOf = useCallback((id: string): MemberRelation => relations.get(id) ?? null, [relations]);
+  const relate = useMemberRelation(accountId, onSnapshot);
   const context = useMemo<Omit<MemberRowContext, "register">>(
     () => ({
       spaceId,
@@ -185,8 +192,22 @@ export function ScopedMemberPanel({
       nowMs,
       onModerate: moderate,
       onTransfer: transfer.start,
+      relationOf,
+      onRelation: relate,
     }),
-    [moderate, moderation, nowMs, permissions, presence, rolesEntry, spaceId, standing, transfer.start],
+    [
+      moderate,
+      moderation,
+      nowMs,
+      permissions,
+      presence,
+      relate,
+      relationOf,
+      rolesEntry,
+      spaceId,
+      standing,
+      transfer.start,
+    ],
   );
 
   const title =

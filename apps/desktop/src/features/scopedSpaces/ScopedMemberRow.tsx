@@ -2,11 +2,14 @@ import {
   Ban,
   Crown,
   LogOut,
+  MessageCircle,
   MoreHorizontal,
   ShieldMinus,
   ShieldPlus,
   TriangleAlert,
+  Undo2,
   UserMinus,
+  UserPlus,
 } from "lucide-react";
 import { memo, useCallback, useState, type KeyboardEvent, type MouseEvent } from "react";
 
@@ -19,10 +22,11 @@ import {
   HubContextMenuLayer,
   HubMenu,
   type ContextMenuPosition,
-  type HubMenuItem,
+  type HubMenuEntry,
 } from "../../shared/ui/primitive/HubMenu";
 
 import { ScopedMemberRolesControl } from "./ScopedMemberRolesControl";
+import { memberRelationActions, type MemberRelation, type MemberRelationAction } from "./memberRelation";
 import { lastSeenAgo, type MemberView } from "./memberSections";
 import type { ScopedModerationTarget } from "./scopedModerationActions";
 import {
@@ -63,6 +67,10 @@ export interface MemberRowContext {
    * `focusTarget` (the member's row) after it, or when its opener is gone.
    */
   onTransfer(accountId: string, name: string, focusTarget: () => HTMLElement | null): void;
+  /** The reader's standing with an account (its contact state, or null): which person actions show. */
+  relationOf(accountId: string): MemberRelation;
+  /** Runs a person action (Message, Add friend, Block, Unblock) for any reader. */
+  onRelation(action: MemberRelationAction, accountId: string, name: string): void;
 }
 
 type SpacesText = ReturnType<typeof useI18n>["messages"]["scopedSpaces"];
@@ -272,10 +280,18 @@ function memberRowOf(accountId: string): HTMLElement | null {
  * own row, else `scopedMemberMenuActions` for this member, each behind its
  * confirmation. Nothing before the reader's standing is known.
  */
-export function memberMenuItems(view: MemberView, context: MemberRowContext, text: SpacesText): HubMenuItem[] {
+export function memberMenuItems(view: MemberView, context: MemberRowContext, text: SpacesText): HubMenuEntry[] {
   const { moderation, standing, onModerate, onTransfer } = context;
   const member = view.member;
-  const items: HubMenuItem[] = [];
+  const items: HubMenuEntry[] = [];
+  const accountId = member.accountId;
+  // Every reader's person actions on another member, before the gated ones.
+  if (!member.isLocal) {
+    for (const action of memberRelationActions(context.relationOf(accountId))) {
+      items.push(relationItem(action, () => context.onRelation(action, accountId, view.name), text));
+    }
+  }
+  const gatedFrom = items.length;
   if (moderation !== null && member.isLocal && !member.isOwner && moderation.canLeave) {
     items.push({
       id: "leave",
@@ -285,7 +301,6 @@ export function memberMenuItems(view: MemberView, context: MemberRowContext, tex
       onSelect: () => onModerate({ kind: "leave" }, view.name),
     });
   }
-  const accountId = member.accountId;
   for (const action of scopedMemberMenuActions(standing, moderation, member)) {
     switch (action) {
       case "kick":
@@ -334,7 +349,23 @@ export function memberMenuItems(view: MemberView, context: MemberRowContext, tex
         break;
     }
   }
+  // The gated actions stand apart from the person actions.
+  if (gatedFrom > 0 && items.length > gatedFrom) items.splice(gatedFrom, 0, { kind: "separator", id: "gated" });
   return items;
+}
+
+/** One person action as a menu item. */
+function relationItem(action: MemberRelationAction, onSelect: () => void, text: SpacesText): HubMenuEntry {
+  switch (action) {
+    case "message":
+      return { id: action, label: text.memberMessage, icon: <MessageCircle aria-hidden="true" size={15} />, onSelect };
+    case "addFriend":
+      return { id: action, label: text.memberAddFriend, icon: <UserPlus aria-hidden="true" size={15} />, onSelect };
+    case "block":
+      return { id: action, label: text.memberBlock, tone: "danger", icon: <Ban aria-hidden="true" size={15} />, onSelect };
+    case "unblock":
+      return { id: action, label: text.memberUnblock, icon: <Undo2 aria-hidden="true" size={15} />, onSelect };
+  }
 }
 
 /**
@@ -348,7 +379,7 @@ function MemberTools({
   context,
 }: {
   view: MemberView;
-  items: readonly HubMenuItem[];
+  items: readonly HubMenuEntry[];
   tabIndex: number;
   context: MemberRowContext;
 }) {

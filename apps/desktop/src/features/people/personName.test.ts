@@ -1,0 +1,91 @@
+import { describe, expect, it } from "vitest";
+
+import type { ContactSnapshot } from "../../bridge/backend";
+import type { ScopedQueryEntry } from "../scopedSpaces/scopedSpaceQueryStore";
+
+import { contactDisplayName, knownMemberNames } from "./personName";
+
+const YUKI = "b".repeat(64);
+const MERT = "d".repeat(64);
+
+function contact(state: ContactSnapshot["state"], displayName: string | null): ContactSnapshot {
+  return {
+    accountId: YUKI,
+    state,
+    requestId: null,
+    profile:
+      displayName === null ? null : { displayName, about: null, status: null, hasAvatar: false, revision: 1 },
+    canAccept: false,
+    canIgnore: false,
+    canBlock: state !== "blocked",
+  };
+}
+
+function members(names: Record<string, string | null>): ScopedQueryEntry {
+  return {
+    kind: "members",
+    spaceId: "a".repeat(64),
+    status: "ready",
+    requestGeneration: 1,
+    errorCode: null,
+    members: Object.entries(names).map(([accountId, displayName]) => ({
+      accountId,
+      isOwner: false,
+      isLocal: false,
+      displayName,
+      membershipOperationId: "e".repeat(64),
+      isAdmin: false,
+      roleIds: [],
+    })),
+  };
+}
+
+describe("the name People shows", () => {
+  const memberNames = knownMemberNames({ "members:a": members({ [YUKI]: "Yuki Sato", [MERT]: "  " }) });
+
+  it("takes a Space member's own name first for a blocked person", () => {
+    expect(contactDisplayName(contact("blocked", "Old name"), memberNames)).toBe("Yuki Sato");
+  });
+
+  it("then the contact's cached name, then the short id", () => {
+    expect(contactDisplayName(contact("blocked", "Old name"), new Map())).toBe("Old name");
+    expect(contactDisplayName(contact("blocked", null), new Map())).toBe("bbbbbbb\u2026bbbbb");
+    expect(contactDisplayName(contact("blocked", "  "), new Map())).toBe("bbbbbbb\u2026bbbbb");
+  });
+
+  it("keeps a friend's own profile name, the one the reader knows them by", () => {
+    expect(contactDisplayName(contact("accepted", "Yuki"), memberNames)).toBe("Yuki");
+    expect(contactDisplayName(contact("accepted", null), memberNames)).toBe("Yuki Sato");
+  });
+
+  it("collects member and voice names, skipping blank ones", () => {
+    const names = knownMemberNames({
+      "members:a": members({ [YUKI]: "Yuki Sato", [MERT]: " " }),
+      "voice:a": {
+        kind: "voiceParticipants",
+        spaceId: "a".repeat(64),
+        channelId: "c".repeat(64),
+        status: "ready",
+        requestGeneration: 1,
+        errorCode: null,
+        participants: [
+          {
+            accountId: MERT,
+            displayName: "Mert Kaya",
+            deviceId: "d1",
+            muted: false,
+            deafened: false,
+            sinceMs: 1,
+            isLocal: false,
+            link: null,
+            blocked: false,
+          },
+        ],
+      },
+    });
+    expect([...names.entries()]).toEqual([
+      [YUKI, "Yuki Sato"],
+      [MERT, "Mert Kaya"],
+    ]);
+  });
+});

@@ -3,9 +3,11 @@ import { describe, expect, it, vi } from "vitest";
 import type { ScopedSpaceMember } from "../../bridge/scopedSpacesBridge";
 import { SCOPED_PERMISSIONS } from "../../bridge/scopedValidation";
 import { enCatalog } from "../../i18n/catalogs/en";
-import type { HubMenuItem } from "../../shared/ui/primitive/HubMenu";
+import type { ScopedPermission } from "../../bridge/scopedRolesBridge";
+import type { HubMenuEntry } from "../../shared/ui/primitive/HubMenu";
 
 import { memberMenuItems, opensContextMenu, type MemberRowContext } from "./ScopedMemberRow";
+import { memberRelationActions, type MemberRelation } from "./memberRelation";
 import { memberViews } from "./memberSections";
 
 const SPACE_ID = "a".repeat(64);
@@ -36,11 +38,20 @@ const [MERT_VIEW] = memberViews(
   [],
 );
 
-function context(isOwner: boolean, onTransfer = vi.fn()): MemberRowContext {
+const REGULAR: readonly ScopedPermission[] = ["send_message", "view_channel"];
+
+function context(
+  isOwner: boolean,
+  onTransfer = vi.fn(),
+  relation: MemberRelation = null,
+  onRelation = vi.fn(),
+): MemberRowContext {
   return {
     spaceId: SPACE_ID,
-    standing: { isOwner, permissions: SCOPED_PERMISSIONS },
-    moderation: { canKick: true, canBan: true, canUnban: true, canLeave: true, bans: [] },
+    standing: { isOwner, permissions: isOwner ? SCOPED_PERMISSIONS : REGULAR },
+    moderation: isOwner
+      ? { canKick: true, canBan: true, canUnban: true, canLeave: true, bans: [] }
+      : { canKick: false, canBan: false, canUnban: false, canLeave: true, bans: [] },
     rolesEntry: null,
     held: SCOPED_PERMISSIONS,
     hidingSelf: false,
@@ -48,11 +59,13 @@ function context(isOwner: boolean, onTransfer = vi.fn()): MemberRowContext {
     register: () => {},
     onModerate: () => {},
     onTransfer,
+    relationOf: () => relation,
+    onRelation,
   };
 }
 
-function labels(items: readonly HubMenuItem[]): string[] {
-  return items.map((item) => item.label);
+function labels(items: readonly HubMenuEntry[]): string[] {
+  return items.map((item) => ("label" in item ? (item.label ?? "") : "---"));
 }
 
 describe("a member row's menu (More and the context menu)", () => {
@@ -65,8 +78,8 @@ describe("a member row's menu (More and the context menu)", () => {
 
   it("offers Transfer ownership to the owner only", () => {
     if (MERT_VIEW === undefined) throw new Error("no view");
-    expect(labels(memberMenuItems(MERT_VIEW, context(true), TEXT))).toContain("Transfer ownership…");
-    expect(labels(memberMenuItems(MERT_VIEW, context(false), TEXT))).not.toContain("Transfer ownership…");
+    expect(labels(memberMenuItems(MERT_VIEW, context(true), TEXT))).toContain("Transfer ownership\u2026");
+    expect(labels(memberMenuItems(MERT_VIEW, context(false), TEXT))).not.toContain("Transfer ownership\u2026");
   });
 
   it("starts the transfer for that member, with focus landing on the member's row", () => {
@@ -75,7 +88,68 @@ describe("a member row's menu (More and the context menu)", () => {
     const item = memberMenuItems(MERT_VIEW, context(true, onTransfer), TEXT).find(
       (entry) => entry.id === "transferOwnership",
     );
-    void item?.onSelect();
+    if (item !== undefined && "onSelect" in item) void item.onSelect();
     expect(onTransfer).toHaveBeenCalledWith(MERT, "Mert", expect.any(Function));
+  });
+});
+
+describe("every reader's person actions on another member (owner, 2026-09-28)", () => {
+  function view() {
+    if (MERT_VIEW === undefined) throw new Error("no view");
+    return MERT_VIEW;
+  }
+
+  it("offers a regular member Add friend and Block for someone who is no contact, and nothing gated", () => {
+    expect(labels(memberMenuItems(view(), context(false), TEXT))).toEqual(["Add friend", "Block\u2026"]);
+  });
+
+  it("follows the contact state: Message for a friend, no Add friend while a request is pending, Unblock once blocked", () => {
+    expect(labels(memberMenuItems(view(), context(false, vi.fn(), "accepted"), TEXT))).toEqual([
+      "Message",
+      "Block\u2026",
+    ]);
+    expect(labels(memberMenuItems(view(), context(false, vi.fn(), "pending"), TEXT))).toEqual(["Block\u2026"]);
+    expect(labels(memberMenuItems(view(), context(false, vi.fn(), "ignored"), TEXT))).toEqual([
+      "Add friend",
+      "Block\u2026",
+    ]);
+    expect(labels(memberMenuItems(view(), context(false, vi.fn(), "blocked"), TEXT))).toEqual(["Unblock\u2026"]);
+  });
+
+  it("keeps the owner's gated actions after the person actions, apart", () => {
+    const owner = labels(memberMenuItems(view(), context(true), TEXT));
+    expect(owner.slice(0, 3)).toEqual(["Add friend", "Block\u2026", "---"]);
+    expect(owner).toContain("Remove from Space");
+    expect(owner).toContain("Transfer ownership\u2026");
+  });
+
+  it("gives the reader's own row no person actions, only Leave Space", () => {
+    const [own] = memberViews(
+      [{ ...MERT_MEMBER, accountId: LOCAL, isLocal: true }],
+      null,
+      { localAccountId: LOCAL, localName: null, youLabel: "You", contacts: [], memberNames: new Map() },
+      [],
+    );
+    if (own === undefined) throw new Error("no view");
+    expect(labels(memberMenuItems(own, context(false), TEXT))).toEqual(["Leave Space"]);
+  });
+
+  it("runs the chosen action for that member", () => {
+    const onRelation = vi.fn();
+    const block = memberMenuItems(view(), context(false, vi.fn(), null, onRelation), TEXT).find(
+      (entry) => entry.id === "block",
+    );
+    if (block !== undefined && "onSelect" in block) void block.onSelect();
+    expect(onRelation).toHaveBeenCalledWith("block", MERT, "Mert");
+  });
+});
+
+describe("memberRelationActions", () => {
+  it("maps each contact state to its person actions", () => {
+    expect(memberRelationActions(null)).toEqual(["addFriend", "block"]);
+    expect(memberRelationActions("accepted")).toEqual(["message", "block"]);
+    expect(memberRelationActions("pending")).toEqual(["block"]);
+    expect(memberRelationActions("ignored")).toEqual(["addFriend", "block"]);
+    expect(memberRelationActions("blocked")).toEqual(["unblock"]);
   });
 });

@@ -33,6 +33,7 @@ import {
   usePeopleSessionStore,
   type RelationshipMutationSession,
 } from "./peopleSessionStore";
+import { contactDisplayName, useKnownMemberNames } from "./personName";
 import { isContactBlocked, runUnblockContact, unblockContactRequest } from "./unblockContact";
 
 /**
@@ -71,6 +72,7 @@ export function PeopleLibrary({
   const requestSession = sessionAccountId === accountId ? storedRequestSession : initialFriendRequestSession;
   const openModal = useUtilityStore((state) => state.openModal);
   const confirm = useConfirm();
+  const memberNames = useKnownMemberNames();
   const library = useMemo(() => buildPeopleLibrary(contacts, query), [contacts, query]);
   const friendInviteProposal = isFriendInvite(query.trim());
   const friendInviteActionAvailable = friendInviteProposal && profile !== null;
@@ -153,7 +155,7 @@ export function PeopleLibrary({
     void confirm(
       unblockContactRequest(
         peerAccountId,
-        contact.profile?.displayName ?? shortId(peerAccountId),
+        contactDisplayName(contact, memberNames),
         text,
         () => runUnblockContact(peerAccountId, onSnapshot, text),
         () => isContactBlocked(peerAccountId),

@@ -188,6 +188,11 @@ export const scopedSpacesMessages = {
   removeAdminDetail:
     "They keep only the permissions their roles and this Space's defaults give them.",
   removingAdmin: "Removing…",
+  // A member's person actions, for every reader.
+  memberMessage: "Message",
+  memberAddFriend: "Add friend",
+  memberBlock: "Block…",
+  memberUnblock: "Unblock…",
   // Ownership transfer (S38): the owner hands the Space to another member.
   transferOwnership: "Transfer ownership",
   transferOwnershipEllipsis: "Transfer ownership…",

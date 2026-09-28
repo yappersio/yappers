@@ -240,9 +240,12 @@ describe("ScopedMemberPanel", () => {
 
 // ADR 0055 plan slice S36a: kick, ban, unban and leave.
 describe("ScopedMemberPanel moderation", () => {
-  it("offers no moderation control before the local account's standing is known", () => {
+  it("offers only the person actions on other rows before the local account's standing is known", () => {
     const html = render(false, readyEntry, null);
-    expect(html).not.toContain("Member actions for");
+    // Message, Add friend, Block: every reader's, whatever the standing.
+    expect(html).toContain(memberActionsLabel(OTHER_ACCOUNT_ID, LOCAL_ACCOUNT_ID));
+    // No Leave Space on the reader's own row yet.
+    expect(html).not.toContain(memberActionsLabel(LOCAL_ACCOUNT_ID, LOCAL_ACCOUNT_ID));
     expect(html).not.toContain(">Banned<");
   });
 
@@ -254,11 +257,11 @@ describe("ScopedMemberPanel moderation", () => {
     expect(html).not.toContain(memberActionsLabel(OWNER_ACCOUNT_ID, OWNER_ACCOUNT_ID));
   });
 
-  it("offers a member without kick or ban a menu on its own row only (Leave Space)", () => {
+  it("offers a member without kick or ban Leave Space on its own row and the person actions on every other", () => {
     const html = render(false, readyEntry, moderationEntry(memberStanding));
     expect(html).toContain(memberActionsLabel(LOCAL_ACCOUNT_ID, LOCAL_ACCOUNT_ID));
-    expect(html).not.toContain(memberActionsLabel(OTHER_ACCOUNT_ID, LOCAL_ACCOUNT_ID));
-    expect(html).not.toContain(memberActionsLabel(OWNER_ACCOUNT_ID, LOCAL_ACCOUNT_ID));
+    expect(html).toContain(memberActionsLabel(OTHER_ACCOUNT_ID, LOCAL_ACCOUNT_ID));
+    expect(html).toContain(memberActionsLabel(OWNER_ACCOUNT_ID, LOCAL_ACCOUNT_ID));
   });
 
   it("shows who is banned, with Unban, only to an account that may unban", () => {
@@ -288,7 +291,8 @@ describe("ScopedMemberPanel moderation", () => {
     });
     expect(html).toContain("Member actions are unavailable");
     expect(html).toContain("Local storage is unavailable on this device right now.");
-    expect(html).not.toContain("Member actions for");
+    // The person actions stay; no Leave Space without the standing.
+    expect(html).not.toContain(memberActionsLabel(LOCAL_ACCOUNT_ID, LOCAL_ACCOUNT_ID));
   });
 });
 
@@ -421,7 +425,7 @@ describe("ScopedMemberPanel roles and Admins", () => {
     expect(html).toContain(">Moderators<");
   });
 
-  it("keeps kick and ban off an Admin's row for anyone but the owner", () => {
+  it("gives every other row the person actions, whoever reads it", () => {
     const moderator = render(
       false,
       membersSeenBy(LOCAL_ACCOUNT_ID),
@@ -429,9 +433,11 @@ describe("ScopedMemberPanel roles and Admins", () => {
       moderatorPermissions,
       rolesEntry,
     );
-    expect(moderator).not.toContain(memberActionsLabel(ADMIN_ACCOUNT_ID, LOCAL_ACCOUNT_ID));
+    // Every row has the person actions; which gated ones an Admin's row offers is
+    // `scopedMemberMenuActions`'s rule (scopedRoleModel.test.ts, ScopedMemberRow.test.tsx).
+    expect(moderator).toContain(memberActionsLabel(ADMIN_ACCOUNT_ID, LOCAL_ACCOUNT_ID));
     expect(moderator).toContain(memberActionsLabel(OTHER_ACCOUNT_ID, LOCAL_ACCOUNT_ID));
-    expect(moderator).not.toContain(memberActionsLabel(OWNER_ACCOUNT_ID, LOCAL_ACCOUNT_ID));
+    expect(moderator).toContain(memberActionsLabel(OWNER_ACCOUNT_ID, LOCAL_ACCOUNT_ID));
 
     const owner = render(
       true,
@@ -542,6 +548,8 @@ describe("ScopedMemberSections windowing", () => {
             nowMs: 0,
             onModerate: () => {},
             onTransfer: () => {},
+            relationOf: () => null,
+            onRelation: () => {},
           }}
         />
       </I18nProvider>,
