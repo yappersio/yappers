@@ -124,12 +124,14 @@ pub const ROOM_GOSSIP_MAX_ROUND: u16 = ROOM_SCOPED_SESSION_GOSSIP_MAX_ROUND;
 pub const ROOM_GOSSIP_DUPLICATE_WINDOW: Duration = Duration::from_secs(90);
 
 /// SYNC-ROBUST (PB-D): how long after an announcement of an operation it
-/// lacks the core grafts the announcer (PlumTree's `graft_timeout_1`). An
-/// eager push crosses a hop only once the forwarding device has admitted
-/// it, so a push is not late until well past a round trip plus an
-/// admission; iroh-gossip's 80 ms default, which its source calls a guess,
-/// grafted before the eager copy had any chance to arrive.
-pub const ROOM_GOSSIP_GRAFT_TIMEOUT: Duration = Duration::from_millis(300);
+/// lacks the core grafts the announcer (PlumTree's `graft_timeout_1`). It
+/// stays short, iroh-gossip's 80 ms: every delivery that needs a graft waits
+/// it, and PB-D's first 300 ms raised B1's p95 with one sender from 48 to
+/// 262 ms. The graft storm G2 measured came from the retry below, not from
+/// this timeout; an eager peer that only announces is grafted at once by the
+/// driver. Measured at 80/200/20 ms: B1 p95 15 ms with one sender and
+/// 106 ms with 100, G2 burst p95 632 ms.
+pub const ROOM_GOSSIP_GRAFT_TIMEOUT: Duration = Duration::from_millis(80);
 
 /// SYNC-ROBUST (PB-D): how long the core waits for a graft's answer before
 /// it grafts the next announcer (PlumTree's `graft_timeout_2`). The paper
@@ -953,10 +955,12 @@ mod tests {
     #[test]
     fn proto_config_pins_the_plumtree_timers() {
         let broadcast = proto_config().broadcast;
-        assert_eq!(broadcast.graft_timeout_1, Duration::from_millis(300));
+        assert_eq!(broadcast.graft_timeout_1, Duration::from_millis(80));
         assert_eq!(broadcast.graft_timeout_2, Duration::from_millis(200));
         assert_eq!(broadcast.dispatch_timeout, Duration::from_millis(20));
         assert_eq!(broadcast.message_id_retention, ROOM_GOSSIP_DUPLICATE_WINDOW);
-        assert!(broadcast.graft_timeout_2 < broadcast.graft_timeout_1);
+        // The first graft is short for latency; the retry waits out a round
+        // trip plus an admission, so announcers are not all grafted at once.
+        assert!(broadcast.graft_timeout_2 > broadcast.graft_timeout_1);
     }
 }

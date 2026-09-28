@@ -255,10 +255,10 @@ const GOSSIP_PULL_NUDGE_WINDOW: Duration = Duration::from_secs(5);
 /// Plan slice P1: how long after a neighbour first announced an operation
 /// the pull path leaves it to the graft the announcement starts (see the
 /// module doc's "Pulled operations"). SYNC-ROBUST (PB-D): the core grafts an
-/// announcer [`ROOM_GOSSIP_GRAFT_TIMEOUT`] (300 ms) after its announcement
+/// announcer [`ROOM_GOSSIP_GRAFT_TIMEOUT`] (80 ms) after its announcement
 /// and the next one [`ROOM_GOSSIP_GRAFT_RETRY`] (200 ms) later; a leaf sends
 /// each [`GOSSIP_LEAF_GRAFT_DELAY`] later still. The grace covers both
-/// grafts of a leaf, 750 ms, and the second one's answer -- a round trip
+/// grafts of a leaf, 530 ms, and the second one's answer -- a round trip
 /// and an admission -- with room to spare, so the pull path never races a
 /// graft that is still on its way.
 pub(super) const GOSSIP_ANNOUNCED_GRACE: Duration = Duration::from_millis(1_500);
