@@ -1497,7 +1497,6 @@ mod tests {
             ScopedErrorKind::NetworkUnavailable.code(),
             ScopedErrorKind::StorageUnavailable.code(),
             ScopedErrorKind::AudioUnavailable.code(),
-            ScopedErrorKind::ChannelHistoryFull.code(),
             ScopedErrorKind::Internal.code(),
         ];
         for code in codes {

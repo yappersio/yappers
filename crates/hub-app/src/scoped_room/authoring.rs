@@ -532,47 +532,38 @@ pub(super) fn channel_content_scopes(
 
 /// `channel_id`'s whole content fold (ADR 0055 plan slice S31b): its Space
 /// and channel scopes plus every writer lane this store holds of it
-/// ([`channel_content_scopes`]). It decides whether one of the channel's
-/// messages shows (admitted with effect), waits (not admitted, until a
-/// denial's channel record for its lane arrives) or never shows (admitted
-/// without effect), and it folds every edit, tombstone and reaction of it.
+/// ([`channel_content_scopes`]), folded from scratch by the joint reducer. It
+/// decides whether one of the channel's messages shows (admitted with
+/// effect), waits (not admitted, until a denial's channel record for its
+/// lane arrives) or never shows (admitted without effect), and it folds
+/// every edit, tombstone and reaction of it.
 ///
-/// Since plan slices S46e and S46f nothing in production folds it: reads,
-/// reactions and attachments go through the content index (`super::index`),
-/// and a writer-lane operation is judged by its lane position there. Tests
-/// keep it as the oracle the index is compared against, until plan slice
-/// S46h removes it with the fold ceiling.
-///
-/// Returned as the reduction itself, whose operation count is what
-/// `hub_room::MAX_SCOPED_SPACE_OPERATIONS` bounds (see
-/// [`super::reduced_state_cache::ReducedStateCache::operation_ceiling`]).
-#[cfg(test)]
-pub(super) fn fetch_channel_content(
-    app: &HubApp,
-    room_id: RoomId,
-    channel_id: RoomChannelId,
-) -> Result<Arc<hub_room::ScopedSpaceReduction>, ScopedRoomError> {
-    let store = app.store();
-    let known = store.room_scoped_known_scopes(room_id)?;
-    let scopes = channel_content_scopes(&known, room_id, channel_id);
-    super::reduced_state_cache::reduce_scopes(
-        app.scoped_room_runtime.reduced_states(),
-        store,
-        room_id,
-        &scopes,
-    )
-}
-
-/// The state of [`fetch_channel_content`].
+/// Nothing in production folds it: reads, reactions and attachments go
+/// through the content index (`super::index`), and a writer-lane operation
+/// is judged by its lane position there (plan slices S46e and S46f). Tests
+/// keep it as the oracle the index is compared against (plan slice S46h). A
+/// fold the reducer refuses -- past its operation limit, say -- fails the
+/// test.
 #[cfg(test)]
 pub(super) fn fetch_channel_content_state(
     app: &HubApp,
     room_id: RoomId,
     channel_id: RoomChannelId,
 ) -> Result<Arc<hub_room::ScopedSpaceState>, ScopedRoomError> {
-    Ok(Arc::clone(
-        fetch_channel_content(app, room_id, channel_id)?.state(),
-    ))
+    let store = app.store();
+    let known = store.room_scoped_known_scopes(room_id)?;
+    let mut operations: BTreeMap<RoomOperationId, SignedRoomScopedOperation> = BTreeMap::new();
+    for scope in channel_content_scopes(&known, room_id, channel_id) {
+        for operation in fetch_scope_operations(store, scope)? {
+            operations
+                .entry(operation.unsigned.operation_id)
+                .or_insert(operation);
+        }
+    }
+    let operations: Vec<SignedRoomScopedOperation> = operations.into_values().collect();
+    let state = hub_room::reduce_scoped_space(room_id, &operations)
+        .expect("the joint reducer folds the channel's content");
+    Ok(Arc::new(state))
 }
 
 /// Refuses anything `account_id` would author in `room_id` unless the

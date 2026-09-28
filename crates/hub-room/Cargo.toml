@@ -6,9 +6,19 @@ edition.workspace = true
 license.workspace = true
 rust-version.workspace = true
 
+[features]
+# ADR 0055 plan slice S46h: compiles the joint fold, the oracle the subject
+# model and the content index are tested against; nothing in production
+# runs it.
+fold-oracle = []
+
 [dependencies]
 automerge.workspace = true
 hub-core.workspace = true
 hub-crypto.workspace = true
 hub-viewbase.workspace = true
 thiserror.workspace = true
+
+[dev-dependencies]
+# The crate's own integration tests read the joint fold too.
+hub-room = { path = ".", features = ["fold-oracle"] }

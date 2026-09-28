@@ -53,8 +53,8 @@ use hub_core::{
 };
 use hub_crypto::{DeviceKeyBundle, VaultPassword};
 use hub_net::{
-    EndpointMode, MemoryNetwork, ScopedDialer, ScopedLink, ScopedListener, ScopedSendStream,
-    read_frame_generic, write_frame_generic,
+    EndpointMode, MemoryNetwork, ROOM_GOSSIP_GRAFT_TIMEOUT, ScopedDialer, ScopedLink,
+    ScopedListener, ScopedSendStream, read_frame_generic, write_frame_generic,
 };
 use hub_store::{LocalIdentity, RoomScopedAdmissionObject};
 use tokio::sync::mpsc;
@@ -64,7 +64,7 @@ use crate::{HubApp, InitialVaultProtector};
 use super::{
     EstablishedScopedSession, ScopedMessageContent, ScopedMessagePageRequest,
     ScopedRoomSessionRuntime, authoring,
-    gossip::{SeenState, SessionGossip},
+    gossip::{GOSSIP_ANNOUNCED_GRACE, SeenState, SessionGossip},
     governance, scoped_session_accept, scoped_session_initiate, sync,
 };
 
@@ -951,6 +951,109 @@ async fn gossip_ihave_for_a_held_operation_causes_no_graft() {
     peer.stop().await;
 }
 
+/// SYNC-ROBUST (PB-D): a neighbour the tree holds eager that announces an
+/// operation instead of pushing it -- a leaf, or congested toward this
+/// device -- is grafted at once, not after the core's graft timeout. The
+/// member's session is new, so the owner holds it eager; it announces a
+/// message the owner lacks, then answers the graft with the push, and the
+/// owner holds the message well before the graft timeout would have passed.
+#[tokio::test(start_paused = true)]
+async fn an_eager_neighbour_that_only_announces_is_grafted_at_once() {
+    let owner = TestAccount::create("pb-d-eager-owner").await;
+    let member = TestAccount::create("pb-d-eager-member").await;
+    let (room_id, channel_id) = join_space_with_members(&owner, &[&member], 1_000);
+    open_member_lane(&owner, &member, room_id, channel_id, 2_500);
+    let (message, objects) = authored(&member, room_id, channel_id, "announced only", 2_600);
+    let message_id = message.unsigned.operation_id;
+    let member_lane = lane_id(&owner, room_id, channel_id, member.account_id());
+
+    let network = MemoryNetwork::new();
+    let mut peer = ManualPeer::connect(&network, &member, &owner, room_id, (140, 141)).await;
+    let topic = channel_topic(room_id, channel_id);
+    let started = tokio::time::Instant::now();
+    peer.write(ihave(topic, message_id)).await;
+    let grafted = peer
+        .next_frame(ROOM_GOSSIP_GRAFT_TIMEOUT / 2, grafted_operation)
+        .await;
+    assert_eq!(
+        grafted,
+        Some(message_id),
+        "the owner grafts its eager neighbour at once"
+    );
+    peer.write(push(topic, message, objects)).await;
+    let sessions = [&peer.owner_session];
+    assert!(
+        arrives(
+            &owner,
+            member_lane,
+            message_id,
+            ROOM_GOSSIP_GRAFT_TIMEOUT,
+            &sessions
+        )
+        .await,
+        "the grafted message never arrived"
+    );
+    assert!(
+        started.elapsed() < ROOM_GOSSIP_GRAFT_TIMEOUT,
+        "the owner held the message only after {:?}",
+        started.elapsed()
+    );
+
+    peer.stop().await;
+}
+
+/// SYNC-ROBUST (PB-D): an announced operation that no graft brings -- the
+/// announcer's answer refused toward a congested device, say, and no later
+/// operation of its chain showing a gap -- goes to repair once the
+/// announcement's grace has passed, and arrives within the grace and one
+/// repair round, never at the next digest round. The member announces a
+/// message the owner lacks and leaves the owner's graft unanswered; the
+/// owner then asks for it by `WantOps`, and holds it once answered.
+#[tokio::test(start_paused = true)]
+async fn an_announced_operation_no_graft_brings_is_repaired_after_the_grace() {
+    let owner = TestAccount::create("pb-d-unanswered-owner").await;
+    let member = TestAccount::create("pb-d-unanswered-member").await;
+    let (room_id, channel_id) = join_space_with_members(&owner, &[&member], 1_000);
+    open_member_lane(&owner, &member, room_id, channel_id, 2_500);
+    let (message, objects) = authored(&member, room_id, channel_id, "never pushed", 2_600);
+    let message_id = message.unsigned.operation_id;
+    let member_lane = lane_id(&owner, room_id, channel_id, member.account_id());
+
+    let network = MemoryNetwork::new();
+    let mut peer = ManualPeer::connect(&network, &member, &owner, room_id, (150, 151)).await;
+    let topic = channel_topic(room_id, channel_id);
+    let started = tokio::time::Instant::now();
+    peer.write(ihave(topic, message_id)).await;
+    let bound = GOSSIP_ANNOUNCED_GRACE + Duration::from_secs(1);
+    let asked = peer
+        .next_frame(bound, |kind| wants(kind, message_id).then_some(()))
+        .await;
+    assert!(
+        asked.is_some(),
+        "the owner never asked for the announced message within {bound:?}"
+    );
+    peer.write(ops_push(vec![message], objects)).await;
+    let sessions = [&peer.owner_session];
+    assert!(
+        arrives(
+            &owner,
+            member_lane,
+            message_id,
+            Duration::from_secs(1),
+            &sessions
+        )
+        .await,
+        "the repaired message never arrived"
+    );
+    assert!(
+        started.elapsed() < bound + Duration::from_secs(1),
+        "the owner held the message only after {:?}",
+        started.elapsed()
+    );
+
+    peer.stop().await;
+}
+
 /// ADR 0055 plan slice M11c: a graft for an operation the fan-out core no
 /// longer caches -- pushed to the member when the owner authored it, then
 /// kept past the core's 30 s message cache -- is answered from the store.
@@ -1189,6 +1292,71 @@ async fn steady_space_delivers_live_messages_by_eager_push_alone() {
     }
 }
 
+/// SYNC-ROBUST (PB-D): once the trees have formed, steady gossip pushes each
+/// message to each member about once. Twelve members on their own runtimes;
+/// three warm-up messages, whose duplicate copies prune the redundant eager
+/// links; then twenty messages, two a second, counting every eager copy any
+/// session writes. The bound: a converged tree delivers each message once
+/// per member, and a message that still races down two eager links prunes
+/// one of them for good. Twelve devices hold at most sixty sessions (five
+/// dials each), so the window has at most 120 such races -- one per link
+/// direction -- against 220 deliveries: at most about 1.55 copies per
+/// delivery, under the target of 2 (G2 measured 4.8 with the old timers).
+#[tokio::test(start_paused = true)]
+async fn steady_gossip_pushes_each_message_about_once_per_member() {
+    const MEMBERS: usize = 11;
+    const WARM_UP: usize = 3;
+    const MESSAGES: usize = 20;
+    let (owner, members, room_id, channel_id) = space_of("pb-d-copies", MEMBERS).await;
+
+    let network = MemoryNetwork::new();
+    let runtimes: Vec<ScopedRoomSessionRuntime> = std::iter::once(&owner)
+        .chain(&members)
+        .map(|account| spawn_runtime(&network, account))
+        .collect();
+    let accounts: Vec<AccountId> = std::iter::once(&owner)
+        .chain(&members)
+        .map(TestAccount::account_id)
+        .collect();
+    settle_session_graph(&runtimes, &accounts, room_id).await;
+
+    let owner_lane = lane_id(&owner, room_id, channel_id, owner.account_id());
+    for index in 0..WARM_UP {
+        let warm_up = send(&owner, room_id, channel_id, &format!("warm-up {index}"));
+        all_hold(&members, owner_lane, warm_up).await;
+        tokio::time::sleep(Duration::from_millis(500)).await;
+    }
+    tokio::time::sleep(Duration::from_secs(1)).await;
+
+    let _ = sync::take_written_frames();
+    let mut sent = Vec::with_capacity(MESSAGES);
+    for index in 0..MESSAGES {
+        sent.push(send(
+            &owner,
+            room_id,
+            channel_id,
+            &format!("copies {index}"),
+        ));
+        tokio::time::sleep(Duration::from_millis(500)).await;
+    }
+    for operation_id in &sent {
+        all_hold(&members, owner_lane, *operation_id).await;
+    }
+    // Late copies land before anything is counted.
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    let written = sync::take_written_frames();
+    let deliveries = u64::try_from(MEMBERS * MESSAGES).expect("a small count");
+    assert!(
+        written.pushed_operations * 10 <= deliveries * 20,
+        "{} eager copies for {deliveries} deliveries, more than 2 per delivery",
+        written.pushed_operations
+    );
+
+    for runtime in runtimes {
+        let _ = runtime.shutdown().await;
+    }
+}
+
 /// `owner` sends `count` messages in `channel_id`, half a second of virtual
 /// time apart, each named after `label`; every id is added to `sent`.
 async fn send_stream(
@@ -1388,13 +1556,15 @@ async fn congested_peer_hears_announcements_until_its_pushes_drain() {
 /// its admissions still fetches what is announced to it. Forty messages the
 /// owner sends before its driver runs make it a leaf; two stand-in members
 /// then announce one operation it lacks, and while the owner keeps sending,
-/// each announcer still gets its own graft within the leaf's graft delay,
-/// the core's two graft timers and a few steps -- well before a digest
+/// each announcer still gets its own graft within the core's graft timeout
+/// and retry, the leaf's graft delay and a few steps -- well before a digest
 /// round would bring the operation.
 #[tokio::test(start_paused = true)]
 async fn a_leaf_grafts_every_announcer_under_an_admission_backlog() {
     const BURST: u64 = 40;
-    const WITHIN: Duration = Duration::from_millis(600);
+    // The second announcer's graft: the core's graft timeout and retry, the
+    // leaf's delay (750 ms in all), and room for the steps between.
+    const WITHIN: Duration = Duration::from_millis(1_200);
     let owner = TestAccount::create("sr-a2-leaf-owner").await;
     let member = TestAccount::create("sr-a2-leaf-member").await;
     let third = TestAccount::create("sr-a2-leaf-third").await;
@@ -2085,6 +2255,7 @@ async fn idle_twenty_member_space_sends_only_digests_in_its_rounds() {
         pulls: 0,
         wants: 0,
         ops_pushes: 0,
+        pushed_operations: 0,
     };
     assert_eq!(
         written, expected,
@@ -2406,8 +2577,9 @@ async fn announced_operation_is_not_pulled_before_its_graft_times_out() {
     }
     // Within the grace: the owner grafts the message, and wants nothing.
     let mut grafted = false;
+    let within_grace = GOSSIP_ANNOUNCED_GRACE - Duration::from_millis(100);
     let wanted = peer
-        .next_frame(Duration::from_millis(900), |kind| {
+        .next_frame(within_grace, |kind| {
             grafted |= grafted_operation(kind) == Some(message_id);
             wants(kind, message_id).then_some(())
         })

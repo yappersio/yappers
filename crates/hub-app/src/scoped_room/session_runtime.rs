@@ -988,6 +988,9 @@ pub(crate) struct ScopedRoomSessionRuntime {
     /// Plan slice M07d: the task keeping the account's Space mailbox routes,
     /// once [`Self::keep_space_mailbox_routes`] started one.
     mailbox_routes: Option<JoinHandle<()>>,
+    /// ADR 0055 plan slice PB-B: the task putting what these sessions admit
+    /// on disk (`super::relayed_flush`).
+    relayed_flush: JoinHandle<()>,
 }
 
 impl ScopedRoomSessionRuntime {
@@ -1034,6 +1037,7 @@ impl ScopedRoomSessionRuntime {
         let cancel = CancellationToken::new();
         let task_cancel = cancel.clone();
         let (commands_tx, commands_rx) = mpsc::channel(COMMAND_CHANNEL_CAPACITY);
+        let relayed_flush = super::relayed_flush::spawn(Arc::clone(&app), cancel.clone());
         let join = tokio::spawn(run(
             app,
             identity,
@@ -1049,6 +1053,7 @@ impl ScopedRoomSessionRuntime {
             join,
             commands: commands_tx,
             mailbox_routes: None,
+            relayed_flush,
         }
     }
 
@@ -1060,8 +1065,9 @@ impl ScopedRoomSessionRuntime {
     }
 
     /// Signals the loop to stop, tears down every tracked session and
-    /// in-flight attempt, and awaits the task's own clean exit, and the
-    /// Space mailbox route keeper's if one runs.
+    /// in-flight attempt, and awaits the task's own clean exit, the relayed
+    /// flusher's after its last flush, and the Space mailbox route keeper's
+    /// if one runs.
     pub(crate) async fn shutdown(self) -> Result<(), ScopedRoomSessionRuntimeError> {
         self.cancel.cancel();
         let sessions = self.join.await;
@@ -1069,8 +1075,10 @@ impl ScopedRoomSessionRuntime {
             Some(mailbox_routes) => mailbox_routes.await,
             None => Ok(()),
         };
+        let flush = self.relayed_flush.await;
         sessions
             .and(routes)
+            .and(flush)
             .map_err(|_join_error| ScopedRoomSessionRuntimeError::TaskPanicked)
     }
 

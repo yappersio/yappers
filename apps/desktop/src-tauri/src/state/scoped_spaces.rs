@@ -48,11 +48,6 @@ pub(crate) enum ScopedErrorKind {
     StorageUnavailable,
     /// This machine's audio devices could not be listed (plan slice V8).
     AudioUnavailable,
-    /// A channel's, or the Space's, history has reached the operations one
-    /// fold may hold (ADR 0055 plan slice S42c): a write that would add to it
-    /// is refused, reactions already near it, and a channel past it cannot
-    /// be read on this device.
-    ChannelHistoryFull,
     Internal,
 }
 
@@ -67,7 +62,6 @@ impl ScopedErrorKind {
             Self::NetworkUnavailable => "scoped_network_unavailable",
             Self::StorageUnavailable => "scoped_storage_unavailable",
             Self::AudioUnavailable => "scoped_audio_unavailable",
-            Self::ChannelHistoryFull => "scoped_channel_history_full",
             Self::Internal => "scoped_internal",
         }
     }
@@ -664,11 +658,6 @@ pub(super) fn scoped_room_error_kind(error: &ScopedRoomError) -> ScopedErrorKind
         | E::MessageAlreadyDeleted { .. }
         | E::MessageHeldBack { .. }
         | E::StagedAttachmentsStale { .. } => ScopedErrorKind::Rejected,
-        // The reducer's only refusal to fold a Space's operations these
-        // commands reach is its ceiling: they fold one Space's own.
-        E::ChannelHistoryFull { .. } | E::SpaceHistoryFull { .. } | E::ScopedSpace(_) => {
-            ScopedErrorKind::ChannelHistoryFull
-        }
         E::Store(_)
         | E::PeerGovernance(_)
         | E::Manifest(_)
@@ -1228,8 +1217,7 @@ impl DesktopState {
     /// that reaction when `present` is false (ADR 0055 plan slice S42d). The
     /// reaction is encrypted, so this unlocks the device. A toggle that
     /// changes nothing authors nothing and answers the deciding reaction's
-    /// operation id; a channel whose history is nearly full refuses it
-    /// (`scoped_channel_history_full`).
+    /// operation id.
     pub async fn scoped_set_reaction(
         &self,
         space_id: String,
@@ -1411,26 +1399,6 @@ mod tests {
         let state = DesktopState::open(Some(directory.path())).unwrap();
         state.create_account().await.unwrap();
         (directory, state)
-    }
-
-    /// ADR 0055 plan slice S42c's fix: a history at the fold ceiling has one
-    /// code of its own, never a storage fault.
-    #[test]
-    fn a_full_history_maps_to_its_own_code() {
-        let room_id = RoomId::from_bytes([1; 32]);
-        let channel_id = RoomChannelId::from_bytes([2; 32]);
-        for error in [
-            ScopedRoomError::ChannelHistoryFull {
-                room_id,
-                channel_id,
-            },
-            ScopedRoomError::SpaceHistoryFull { room_id },
-        ] {
-            assert_eq!(
-                scoped_room_error_kind(&error),
-                ScopedErrorKind::ChannelHistoryFull
-            );
-        }
     }
 
     #[tokio::test]

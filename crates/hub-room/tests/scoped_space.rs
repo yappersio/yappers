@@ -81,9 +81,8 @@ use hub_room::{
     ContentNeed, LanePosition, LaneVerdict, ScopedAttachmentOrigin, ScopedAuthorization,
     ScopedChannelHistory, ScopedHistoryAnchor, ScopedRejectReason, ScopedSpaceError,
     ScopedSpaceMailboxRoute, ScopedSpaceReduction, ScopedSpaceRole, ScopedSpaceState,
-    ScopedVoiceStanding, authorize_scoped_operation, extend_scoped_space,
-    extend_scoped_space_owned, lane_profile, reduce_scoped_space, reduce_scoped_space_extensible,
-    retract_unadmitted,
+    ScopedVoiceStanding, authorize_scoped_operation, extend_scoped_space, lane_profile,
+    reduce_scoped_space, reduce_scoped_space_extensible,
 };
 
 const OWNER: AccountId = AccountId::from_bytes([1; 32]);
@@ -6360,78 +6359,6 @@ fn extension_equals_a_full_reduction_for_random_message_histories() {
     );
     assert!(saw_rejection, "no seed produced a rejected operation");
     assert!(saw_reaction, "no seed produced an admitted reaction");
-}
-
-/// ADR 0055 plan slice P2: a reduction extended by value equals a full
-/// reduction whether its state was shared, and so copied, or taken over in
-/// place -- and a shared state is left as it was -- and retracting
-/// operations a reduction folded without admitting them leaves exactly the
-/// reduction of the rest, while an admitted id among them is ignored: the
-/// reduced-state cache's own shape for a batch whose candidates did not all
-/// admit.
-#[test]
-fn owned_extension_and_retraction_equal_a_full_reduction_for_random_message_histories() {
-    let space = build_property_space();
-    let mut saw_retraction = false;
-    for seed in 1..=PROPERTY_SEEDS {
-        let history = random_message_history(&space, seed);
-        let mut all = space.governance.clone();
-        all.extend_from_slice(&history);
-        let full = reduce_scoped_space_extensible(space.room, &all).unwrap();
-
-        let mut rng = SplitMix64(seed.wrapping_mul(0x9E37_79B9_7F4A_7C15));
-        let split = rng.below(history.len() + 1);
-        let mut prefix = space.governance.clone();
-        prefix.extend_from_slice(&history[..split]);
-        let previous = reduce_scoped_space_extensible(space.room, &prefix).unwrap();
-        let copied = extend_scoped_space_owned(previous.clone(), &history[split..])
-            .unwrap()
-            .unwrap_or_else(|| panic!("seed {seed}: a message-kind delta extends"));
-        assert_eq!(
-            copied, full,
-            "seed {seed}: copied extension from step {split}"
-        );
-        assert_eq!(
-            previous,
-            reduce_scoped_space_extensible(space.room, &prefix).unwrap(),
-            "seed {seed}: a shared state is left as it was"
-        );
-        let in_place = extend_scoped_space_owned(previous, &history[split..])
-            .unwrap()
-            .unwrap_or_else(|| panic!("seed {seed}: a message-kind delta extends"));
-        assert_eq!(
-            in_place, full,
-            "seed {seed}: in-place extension from step {split}"
-        );
-
-        let retracted: BTreeSet<RoomOperationId> = history
-            .iter()
-            .map(|operation| operation.unsigned.operation_id)
-            .filter(|operation_id| !full.state().is_admitted(*operation_id))
-            .filter(|_| rng.below(2) == 0)
-            .collect();
-        saw_retraction |= !retracted.is_empty();
-        let rest: Vec<SignedRoomScopedOperation> = all
-            .iter()
-            .filter(|operation| !retracted.contains(&operation.unsigned.operation_id))
-            .cloned()
-            .collect();
-        let expected = reduce_scoped_space_extensible(space.room, &rest).unwrap();
-        let mut operation_ids = retracted;
-        if let Some(admitted) = history
-            .iter()
-            .map(|operation| operation.unsigned.operation_id)
-            .find(|operation_id| full.state().is_admitted(*operation_id))
-        {
-            operation_ids.insert(admitted);
-        }
-        assert_eq!(
-            retract_unadmitted(full, &operation_ids),
-            expected,
-            "seed {seed}: retraction"
-        );
-    }
-    assert!(saw_retraction, "no seed retracted an unadmitted operation");
 }
 
 // ADR 0055 plan slice S31a, owner decision 28: kick, ban, unban and leave,

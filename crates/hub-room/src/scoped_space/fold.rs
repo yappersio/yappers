@@ -1,0 +1,7865 @@
+//! Pure, deterministic authority reducer for one Space on the scoped
+//! protocol, genesis generation only (ADR 0055, plan slice S3): the joint
+//! fold, which since plan slice S46h nothing in production runs. The
+//! subject-model governance (`crate::governance`) and the content index
+//! replaced it; it stays as the oracle both are tested against, compiled
+//! only for tests and under the `fold-oracle` feature.
+//!
+//! [`reduce_scoped_space`] takes an unordered set of structurally valid,
+//! signature-verified [`SignedRoomScopedOperation`]s for one room and folds
+//! them into a [`ScopedSpaceState`]. The result is identical for any
+//! permutation of the input: governance operations are folded first and
+//! message-kind operations second (see "Two phases" below), and within each
+//! phase operations are placed into one canonical order (a topological sort
+//! over `previous_operation_id`/`causal_parents`, tie-broken by operation
+//! ID, independent of input order), then repeatedly evaluated in that order
+//! until a full pass admits nothing new, which makes the final state a
+//! deterministic fixed point of the input set rather than of its arrival
+//! order.
+//!
+//! [`reduce_scoped_space_extensible`] runs the same fold but returns a
+//! [`ScopedSpaceReduction`], which also keeps every operation it could not
+//! admit, and [`extend_scoped_space`] continues such a reduction's second
+//! phase with new message-kind operations instead of refolding the whole set
+//! (ADR 0055 plan slice S28b). That is exact only because every message-kind
+//! fold (`MESSAGE`, `MODERATION`, `WRITER_LANE_CONTROL`) is independent of
+//! the order its operations are applied in: admitting one never blocks
+//! admitting another (an edit of a deleted message, a second tombstone and a
+//! second `OPENED` of an open lane are all admitted, as no-ops where they
+//! change nothing), and applying them commutes (a message's winning edit is
+//! the one with the greatest `(created_at_ms, operation_id)`, never the one
+//! applied last). Governance folds are not order-independent in that sense
+//! -- several are plain overwrites that canonical order decides -- so any
+//! governance operation always takes the full fold.
+//!
+//! [`authorize_scoped_operation`] is the pure per-operation decision this
+//! reducer is built from: given the state admitted so far and one candidate
+//! operation, it returns [`ScopedAuthorization::Admit`],
+//! [`ScopedAuthorization::NoEffect`] (admitted as causal evidence only, see
+//! "Denials" below), [`ScopedAuthorization::Pending`] (naming the exact
+//! missing evidence, which may simply not have arrived yet), or
+//! [`ScopedAuthorization::Reject`] (a permanent, typed reason). It
+//! authenticates nothing: signature and historical-manifest verification
+//! are the caller's responsibility, exactly as for every other
+//! scoped-support helper in this crate.
+//!
+//! Non-claims: this module does not implement invite expiry beyond the
+//! strict `[issued_at, expires_at)` window already checked by `hub-core`,
+//! writer-lane rollover/repair, or any generation beyond genesis. Every one
+//! of those is a typed [`ScopedRejectReason::Unsupported`] rejection, never a
+//! panic. Message edit and delete (ADR 0055 plan slice S21) *are*
+//! implemented: see [`authorize_message_edited`] and [`authorize_moderation`].
+//! So is an attachment's own origin admission (ADR 0055 plan slice S23,
+//! owner decision 21): see [`authorize_attachment`] for what that is -- and,
+//! just as importantly, is not. So are kick, ban, unban and leave (plan
+//! slice S31a, owner decision 28): see "Denials" below. So are roles and the
+//! system Admin class (plan slice S33a, owner decision 30): see "Roles and
+//! the Admin class" below. Writer lanes belong to membership incarnations
+//! (plan slice S34b, owner decision 31): see "Writer lanes" below. A
+//! channel's access list and private channels (plan slice S34c, owner
+//! decision 32): see "Channel access" below. So are voice channels (plan
+//! milestone M12): see "Voice channels" below. So are Space mailbox routes
+//! (plan milestone M07): see "Space mailbox routes" below. So is history
+//! entitlement (plan slice S35): see "History entitlement" below. So are
+//! channel and Space names, topics and deletion, pins and reactions (plan
+//! slices S41b and S42b): see "Channel and Space settings", "Pins" and
+//! "Reactions" below. So are device losses (plan slice S37g, owner decision
+//! 88): see "Device losses" below. So are ownership transfers and invites
+//! whose issuer lost the right to invite (plan slices S38 and S39): see
+//! "Ownership" below.
+//!
+//! # Two phases
+//!
+//! The fold runs in two phases (ADR 0055 plan slice S30). Phase one folds
+//! the governance operations (the Space and channel authority scopes) to
+//! their fixed point; phase two folds the message-kind operations (writer
+//! lane control, messages, edits, tombstones, attachments) to theirs against
+//! the governance state phase one ended with; a final pass then records
+//! every permanent rejection against the final state. Content is therefore
+//! judged against final governance, never against whatever governance
+//! canonical order happened to fold before it, which is what a revocation
+//! concurrent with content needs in order to converge. While permissions
+//! only grow, the result equals that of one fixed point over both kinds.
+//!
+//! The split is sound because governance is decidable from governance
+//! alone. No governance authorization or fold reads what only content
+//! populates (writer lanes, deleted messages, message edits, attachment
+//! origins). Governance does resolve operation-id references against the
+//! admitted set content shares -- its own direct dependencies, an
+//! acceptance's or cancellation's invite, an access grant's membership or
+//! role, an access revocation's grant, a sealed grant's recipient membership,
+//! a kick's membership, an unban's bans and a revocation cutoff record's
+//! revocation -- but none of them admits on a content operation: a direct
+//! dependency that resolves to an operation of another scope, content
+//! included, is a `CrossScopeDependency` rejection
+//! (see [`validate_governance_dependencies`]), and the others go on to look
+//! the id up in governance state no content operation ever writes, or decode
+//! it as the governance action it must be, which fails and rejects even for
+//! content without effect. So content can only turn a governance verdict
+//! from `Pending` into `Reject`, never into `Admit` or `NoEffect`: a fixed
+//! point over both kinds admits exactly the governance phase one admits,
+//! and a governance operation phase one leaves unadmitted is never
+//! admissible against the final state either.
+//!
+//! # Denials
+//!
+//! A kick, ban or leave (ADR 0055 owner decision 28) states, chain by chain,
+//! what its author had admitted of its subject: the Space-scope denial lists
+//! the subject's Space-scope author chains, and each channel's own cutoff
+//! record (`REVOCATION_CUTOFF`, in that channel's scope) lists the subject's
+//! channel-authority chains and writer lanes there. An operation of the
+//! subject at or below its chain's cutoff is judged with the permission it
+//! had; one above it, or in a chain the list leaves out, lost that
+//! permission. Concurrent cutoffs intersect, so the smallest wins. Wall
+//! clocks and arrival order never decide anything.
+//!
+//! An operation that lost its permission this way is admitted *without
+//! effect* ([`ScopedAuthorization::NoEffect`]) rather than rejected: it is
+//! signed, well-formed causal evidence that other members may already have
+//! built on, so it stays admitted and every operation naming it still
+//! resolves, while nothing reads it as having happened. So is every
+//! operation that rests on such an operation -- a join through an invite
+//! without effect, an access grant naming a membership without effect,
+//! content in the lane of a membership without effect, or in a lane whose
+//! only access grant has none.
+//!
+//! A denial concurrent with operations of its subject makes them lose their
+//! permission retroactively, which one pass over canonical order cannot see
+//! when it folds such an operation first. Phase one therefore folds again
+//! with every denial and revocation cutoff record the previous pass admitted
+//! enforced from the start, until a pass admits exactly what it enforced --
+//! at once for a Space with neither -- or it would repeat an earlier pass
+//! (see [`admit_enforcing`]). Each pass is a pure function of the operation
+//! set, so the result is too.
+//!
+//! Content is judged in phase two against the final denials and records
+//! only: a subject's content in a lane whose membership incarnation a
+//! denial ended waits (`Pending`) until that channel's record for the
+//! denial is admitted, never silently accepted, and is then judged against
+//! its lane's cutoff. That depends on nothing but final governance and the
+//! operation itself, which keeps [`extend_scoped_space`] exact. A record is
+//! authored by a `manage_channels` holder, which also completes a loss whose
+//! author could not see the channel ([`ScopedSpaceState::unrecorded_losses`]),
+//! or by the revocation's own author: a kick's or a ban's while it stands as
+//! a member, a leave's always (see [`authorize_revocation_cutoff`]); every
+//! author but the leaver needs access to the channel as well (see "Channel
+//! access" below). Every other loss of permission reaches a channel the same
+//! way (see "Losses in channels" below).
+//!
+//! # Channel key epochs
+//!
+//! A channel's key rotates when a member loses access (ADR 0055 owner
+//! decision 20, plan slice S32), and every admitted epoch of it stays
+//! resolvable by id ([`ScopedSpaceState::channel_key_epoch_by_id`]), current
+//! or not: a channel object publication binds the epoch whose key encrypted
+//! it, so what was written before a rotation is still opened with the key
+//! it was written under. A successor announcement may name any admitted
+//! epoch of its channel with a smaller number, not only the current one, so
+//! of two concurrent rotations both are admitted; the channel's current
+//! epoch is the admitted one with the highest number, and among equal
+//! numbers the first one canonical order admits, which is the one a
+//! rotation concurrent with it used to lose to. Sealed keys admit for any
+//! admitted epoch of their channel. An operation naming an epoch waits
+//! (`Pending`) while no announcement of it is admitted, is rejected when it
+//! names another channel's epoch, and has no effect when only an
+//! announcement without effect announced it. Epochs are governance, so a
+//! publication is judged against the final epochs like every other piece of
+//! governance it reads, which keeps [`extend_scoped_space`] exact.
+//!
+//! # Roles and the Admin class
+//!
+//! A role (ADR 0055 plan slice S33a, owner decision 30) is a named
+//! permission mask in the Space scope, defined, updated and deleted by
+//! `manage_roles` holders and assigned to one membership incarnation of a
+//! member, with which the assignment ends. A system Admin holds every
+//! assignable bit; only the owner appoints or removes one, and only the owner
+//! kicks or bans one. A member's permission is the Space's default member
+//! mask united with the masks of the roles it holds, every assignable bit for
+//! an Admin and for the owner ([`ScopedSpaceState::permission_of`]).
+//!
+//! Grants count as the fold admits them, like memberships: an assignment, an
+//! appointment and a role write give their bits from their admission on.
+//! Revocations -- an unassignment, a role deletion, a mask reduction, an
+//! Admin removal -- are judged at each operation's own position: one takes a
+//! bit away from a Space-scope operation unless its own author had seen that
+//! operation, so revoke beats a concurrent use; a channel's operations lie
+//! outside what any Space-scope operation sees, so there a revocation takes a
+//! bit through its records in that channel (see "Losses in channels" below).
+//! Removal also beats a concurrent addition: an assignment or appointment
+//! concurrent with an unassignment, deletion or removal of the same role and
+//! subject has no effect, and a new one must follow the removal. Concurrent
+//! updates of one role intersect their masks, and the one with the greatest
+//! `(created_at_ms, operation_id)` names the role. Whether one operation had
+//! seen another is read off the highest position of each Space-scope chain in
+//! its causal past, the measure a denial's cutoffs state explicitly.
+//!
+//! An operation that would grant a bit its author lacks at its position,
+//! that assigns a role to its own author or adds bits to a role its author
+//! holds, or that assigns to or alters an Admin or the owner, has no effect.
+//! Each governance pass enforces from its start the role updates, deletions
+//! and removals the previous pass admitted, as it does denials.
+//!
+//! # Losses in channels
+//!
+//! A channel's operations cannot show whether a Space-scope revocation had
+//! seen them (ADR 0055 plan slice S34a, owner decision 33): no governance
+//! operation names another scope's operation as a dependency (see
+//! [`validate_governance_dependencies`]), and a position an author declared
+//! for itself could always leave the revocation out. So every loss reaches a
+//! channel the way a denial does: through a revocation cutoff record in that
+//! channel's scope, stating the subject's chains there as the record's author
+//! had admitted them. A loss is a revocation, one of its subjects, and what it
+//! takes from that subject: a denial the membership incarnations it ends (an
+//! effective ban also every incarnation no denial ended); an unassignment its
+//! assignment's role bits; a role deletion the role's bits from every holder;
+//! an update the bits its mask drops from the mask it had seen, from every
+//! holder; an Admin removal the Admin class. A role or Admin loss takes a
+//! grant only while the grant stands at it: never one that follows the loss,
+//! nor one whose incarnation a denial the loss had seen ended.
+//!
+//! An operation of the subject in the channel -- in its channel-authority
+//! chain or one of its writer lanes -- that needs something a loss took keeps
+//! it at or below that chain's cutoff in the loss's records there, has no
+//! effect above it, and waits (`Pending`) while the channel holds no record of
+//! the loss for that subject, which cuts nothing yet. Concurrent records of
+//! one loss for one subject intersect. An operation that gets what it needs
+//! from a source no loss took never waits, and grants give their bits from
+//! their admission on, as in the Space scope. A denial's record decides
+//! membership too: in the channel-authority chain an operation above its
+//! cutoff counts only by following that record, which only a member again
+//! after the denial can author, and then under a later incarnation; a writer
+//! lane belongs to one membership incarnation (see "Writer lanes" below), so
+//! content above the cutoff of a denial ending that incarnation never
+//! counts. A record may follow the very operations it keeps, so a governance
+//! pass judges a channel against the losses and records the previous pass
+//! admitted, never those it admits itself (see [`ScopedLossIndex`]).
+//!
+//! Content is judged this way against final governance at its own lane
+//! position, so [`extend_scoped_space`] stays exact: a publication needs
+//! `send_message`, a tombstone of another member's message
+//! `delete_others_messages`, from the standing of its lane's incarnation --
+//! the default member mask, its roles and the Admin class. Judging an
+//! operation against its author's losses reads a table of every account's
+//! sources and losses built at most once for each state the fold reaches
+//! ([`ScopedLossIndex`]), never a causal walk.
+//!
+//! # Writer lanes
+//!
+//! A writer lane belongs to its author's membership incarnation (ADR 0055
+//! plan slice S34b, owner decision 31): its scope names the operation that
+//! founded the incarnation -- the Space genesis for the owner, the accepting
+//! `TARGET_INVITE_ACCEPTED` for anyone else -- and its authority names that
+//! same operation as a public one. A lane naming anything but an incarnation
+//! of its own author is rejected, and one naming an incarnation without
+//! effect has none either. Access to the channel is not part of the lane's
+//! identity: its operations hold access at their own position (see "Channel
+//! access" below and [`lane_standing`]), and wait while nothing gives them any.
+//! A denial ends every lane of the incarnation it ends, cut at that channel's
+//! record, and a member who joins again writes in the lanes of its new
+//! incarnation. Every sealed channel epoch key likewise names its
+//! recipient's incarnation.
+//!
+//! # Channel access
+//!
+//! A channel's access list lives in its own scope (ADR 0055 plan slice S34c,
+//! owner decision 32): `CHANNEL_ACCESS_GRANTED` names one membership
+//! incarnation of a member, a role or everyone, read-write or read-only, and
+//! `CHANNEL_ACCESS_REVOKED` ends one such grant. An account has access to a
+//! channel when it is the owner, an effective Admin, or a member whose
+//! current incarnation a live member grant names, who holds a role a live
+//! role grant names, or while a live grant to everyone stands
+//! ([`ScopedSpaceState::channel_access`]); it reads and writes when any of
+//! those is read-write, the owner and the Admin class always. A grant is live
+//! until a revocation of it is admitted, and a grant concurrent with a
+//! revocation of the same grantee -- neither in the other's causal past, both
+//! in the channel's one scope -- has no effect, as removal beats a concurrent
+//! addition for roles. A channel with no live grant to everyone is private
+//! ([`ScopedSpaceState::is_private`]).
+//!
+//! Content needs access and a publication read-write access beside
+//! `send_message`; channel governance needs access beside its own bit:
+//! `manage_channels` to grant, revoke, announce an epoch or place the
+//! channel, and none to seal an epoch key to a device. A revocation cutoff
+//! record needs access beside its author's usual standing, except a
+//! leaver's record of its own leave, which needs neither. Creating the
+//! channel needs no access, and its creator's first operation after the
+//! creation may grant the creator itself access with `manage_channels`
+//! alone, which is how a member outside the Admin class founds a private
+//! channel it can read.
+//!
+//! Access is judged at each operation's own position, like permission bits
+//! (see "Losses in channels" above): a revocation is a loss of its grant's
+//! access for each of its subjects -- a member grant's incarnation, the
+//! holders of a role grant's role, every member for a grant to everyone --
+//! recorded in the channel by a `REVOCATION_CUTOFF` naming it; a role's
+//! unassignment or deletion takes the access a role grant gave through it,
+//! and an Admin removal the Admin class's. An operation that gets access
+//! from a source no loss took never waits for a record.
+//!
+//! # Voice channels
+//!
+//! A channel's type is the one its `CHANNEL_CREATED` names (plan milestone
+//! M12), text or voice, and no later operation carries or changes it. Who
+//! sees a voice channel follows its access exactly as for a text channel.
+//! Taking part is [`ScopedSpaceState::voice_standing`]: an account that
+//! reads the channel and holds `join_voice` listens, and one that also reads
+//! and writes it and holds `speak` speaks; the owner and the Admin class
+//! always speak. A role or a revocation that takes `speak` away mutes, one
+//! that takes `join_voice` or access away removes. Voice itself never enters
+//! this reducer, and a voice channel admits no content yet: a message, an
+//! edit, an attachment or a tombstone in one is rejected
+//! (`VoiceChannelContent`).
+//!
+//! # Space mailbox routes
+//!
+//! A member advertises the hosted mailbox that takes Space mailbox entries
+//! for it in a `SPACE_MAILBOX_ROUTE` (plan milestone M07, slice M07d, owner
+//! decision 41), which lives in the Space scope and names no subject: its
+//! author is the member it routes to, so a member only ever authors its own
+//! route, and an author that is no member at the route's position has none
+//! (`SpaceMailboxRouteNotMember`). A route belongs to the membership
+//! incarnation it was authored under -- the owner's genesis, or the latest of
+//! its author's joins in its causal past -- and ends with it: a kicked,
+//! banned or departed member has no route, and a member who joins again
+//! advertises a new one. Of one incarnation's routes the one the fold applies
+//! last is live ([`ScopedSpaceState::mailbox_route`]): a route is applied
+//! after every operation it follows, and of concurrent ones canonical order
+//! decides, as it does for the Space avatar.
+//!
+//! # History entitlement
+//!
+//! What of a channel's history an account reads (ADR 0055 plan slice S35)
+//! is [`ScopedSpaceState::channel_history`]: all of it for the owner and the
+//! Admin class, and otherwise the most a live access source reaching it
+//! gives. A grant to a member or a role gives what its own `history` field
+//! says; a grant to everyone -- an open channel -- gives what the member's
+//! join gives, and no more than the grant's own field. A join gives the
+//! Space's history policy in its own acceptance's causal past: of the
+//! `SPACE_HISTORY_POLICY_SET`s with effect there, the one the fold applied
+//! last, and `ALL_RETAINED` when there is none, so a join concurrent with a
+//! policy change follows only what it had seen, and a rejoin is judged
+//! afresh ([`ScopedSpaceState::join_history`]). The policy itself needs
+//! `manage_space` and folds by the plain overwrite the join policy does
+//! ([`ScopedSpaceState::history_policy`]).
+//!
+//! `ALL_RETAINED` reads every retained epoch; `FROM_GRANT` is shown only the
+//! channel content from its anchor -- the join acceptance or the grant it
+//! reads under -- on ([`ScopedChannelHistory::shows`]), and nothing before
+//! is hidden from admission, which dependencies still need. No content
+//! operation can causally include its anchor: a writer lane's operations
+//! name only operations of their own lane as dependencies (see
+//! [`validate_direct_dependencies`]), so nothing places content relative to a
+//! join or a grant, and the content's signed creation time against the
+//! anchor's decides instead. Neither is a cryptographic boundary inside the
+//! epoch current at the anchor, whose key the reader holds: like Matrix's
+//! `joined` history visibility it relies on honest clients, and any member
+//! can hand history on anyway.
+//!
+//! # Channel and Space settings
+//!
+//! A channel's name and topic are `CHANNEL_UPDATED` controls in its own
+//! authority scope (ADR 0055 plan slice S41b), so only its readers ever
+//! learn them, and the Space's name is a `SPACE_UPDATED` in the Space scope.
+//! Each field is a plain overwrite in canonical order, as for categories,
+//! and an empty topic clears the topic. A channel update needs
+//! `manage_channels` and access to the channel, a Space update
+//! `manage_space`, and one whose author lost them concurrently has no
+//! effect.
+//!
+//! `CHANNEL_ARCHIVED` deletes a channel and `SPACE_ARCHIVED`, which only the
+//! owner authors, the Space: terminal and idempotent, the first one the fold
+//! applies is kept ([`ScopedSpaceState::is_channel_archived`],
+//! [`ScopedSpaceState::is_archived`]). Nothing admits differently once
+//! either stands -- an update concurrent with or after a deletion is
+//! admitted but never shown -- while nobody takes part in a deleted
+//! channel's voice ([`ScopedSpaceState::voice_standing`]) or types in it
+//! ([`ScopedSpaceState::typing_standing`]). Hiding what a deletion deletes
+//! is the read side's.
+//!
+//! # Pins
+//!
+//! A channel's pins are an observed-remove set in its authority scope (ADR
+//! 0055 plan slice S41b): `MESSAGE_PINNED` names a message create, which
+//! governance cannot read and never resolves, and `MESSAGE_UNPINNED` names
+//! one pin of the same channel in its causal past, which it ends. A pin
+//! concurrent with an unpin stays live, and a pin following a live pin of
+//! the same message is refused as a duplicate. Both need
+//! `delete_others_messages` and access to the channel
+//! ([`ScopedSpaceState::live_pins`]).
+//!
+//! # Reactions
+//!
+//! A reaction is a `REACTION` publication in its reactor's writer lane (ADR
+//! 0055 plan slice S42b) naming its target create in clear, whose emoji and
+//! present flag only its encrypted object carries. It needs lane standing,
+//! its bound epoch, `add_reactions` and read access, and waits until its
+//! target is admitted, which must be a `MESSAGE_CREATED` of the same
+//! channel (see [`authorize_reaction`]). Admitting one is a set insert
+//! ([`ScopedSpaceState::reactions`]), so reactions are message-kind folds
+//! [`extend_scoped_space`] continues exactly; which of them counts is
+//! decided on read, after decryption.
+//!
+//! # Device losses
+//!
+//! A device its account revoked keeps signing operations under an older
+//! manifest of the account in which it was active, and the caller's
+//! historical signer check admits them (ADR 0055 plan slice S37g, owner
+//! decision 88). So a revocation is a loss too, and reaches every scope
+//! through a record, as a denial does. A `DEVICE_REVOKED` in the Space scope,
+//! authored by another device of the same account -- one that ever joined,
+//! needing no standing, as a leaver's own record needs none -- states the
+//! revoked device's Space-scope chain as its author had admitted it. Each
+//! channel's `REVOCATION_CUTOFF` naming it states that device's chains there
+//! -- its channel-authority chain and its writer lanes under every
+//! incarnation of its account -- authored by the same account without any
+//! bit or access, as a leaver states its own chains, or by a
+//! `manage_channels` holder with access (see [`authorize_device_revoked`] and
+//! [`authorize_revocation_cutoff`]).
+//!
+//! Every operation of the revoked device at that generation that would be
+//! admitted with effect is judged against them ([`device_cut`]), governance,
+//! content and records alike. In the Space scope it keeps its effect only
+//! when it lies in the causal past of every loss of its device, which the
+//! loss's cutoff covers, so a fork the device signs below its cutoff has
+//! none; in a channel's authority scope, likewise, only when it lies in the
+//! causal past of every record there of every such loss. In a writer lane
+//! it keeps its effect at or below its chain's cutoff in those records: this
+//! fold judges a lane by sequence alone, so it does not tell a fork below a
+//! lane cutoff apart, though every record names its chain's last operation
+//! since plan slice S46b and the lane judge's fork verdict reads that tip's
+//! path (see "Content judge" below). A channel operation
+//! of the device waits while a loss of its device has no record there,
+//! since an unrecorded chain is cut at 0. Concurrent losses of one device
+//! intersect, and so do the records of each in one channel. A loss
+//! following an effective loss of the same device has none, and a record of
+//! it by another account than the device's is owed only where that account
+//! no longer reads the channel.
+//! The Space scope reads the losses admitted so far and those the previous
+//! governance pass admitted; a channel, as for every other loss, only those
+//! of the previous pass (see [`ScopedLossIndex`]), so a record never waits on
+//! an operation that waits on it. Nothing here reads a manifest: that the
+//! loss's author is active, and the revoked device not, in the manifest the
+//! loss names is the caller's to check, as every signature is.
+//!
+//! # Ownership
+//!
+//! The owner hands the Space to another member with an
+//! `OWNERSHIP_TRANSFERRED` naming the new owner and the membership
+//! incarnation that makes it one (ADR 0055 plan slice S38). The Space's
+//! ownership is a chain: its genesis makes the founder owner, and each
+//! transfer with effect hands over the link before it. Every rule that says
+//! "owner" reads that chain, never the genesis author: the owner now
+//! ([`ScopedSpaceState::owner_account_id`]) holds every bit, reads and
+//! writes every channel, appoints and removes Admins and deletes the Space.
+//!
+//! An operation of the Space scope stands as the owner's where its author
+//! owns a link it had seen that no transfer the fold knows hands over
+//! without having seen the operation, as a revocation takes a grant (see
+//! "Roles and the Admin class"). Only the owner transfers, never to itself,
+//! and only to an incarnation of the new owner that no denial the transfer
+//! had seen took; of two concurrent transfers of one link, canonical order
+//! admits the first, whose loss then takes the link from the other. The old
+//! owner stays a member of its incarnation -- the genesis for the founder --
+//! with no Admin appointment unless one exists, and an operation it signed
+//! without having been owner there, or after a transfer took the ownership,
+//! stands as a member's that had held every bit. A denial of an owner it
+//! faces has no effect -- the owner of the latest link it had seen, or of a
+//! later link that had not seen the denial, so a lagging kick of the new
+//! owner meets the owner too (see [`ScopedSpaceState::owner_facing`]) -- and
+//! so has a role assigned to the owner the assignment had seen. A leave meets
+//! only the owner it had seen: a leave racing a transfer to its author voids
+//! the transfer, so the Space never passes to an owner that left.
+//!
+//! A transfer reaches a channel as every other loss does, through a record
+//! there naming it (see "Losses in channels"): the ownership it took counts
+//! there, and for the content judge, as an Admin appointment of the old
+//! owner's incarnation that the transfer removed. The old owner records its
+//! own transfer with no standing, as a leaver records its leave.
+//!
+//! An acceptance also rests on its invite's issuer's right to invite (plan
+//! slice S39): a denial of the issuer that had seen the invite, a role or
+//! Admin revocation, or a transfer of the issuer's ownership leaves the
+//! acceptance without effect when it takes `invite` from the issuer there
+//! and lies in the acceptance's causal past, or is concurrent with it and
+//! signed no later -- a lagging device's leave or kick signed after the
+//! acceptance keeps it. An invite the owner issued thus loses effect only
+//! through a transfer, and only when the old owner's member standing lacks
+//! `invite`.
+//!
+//! # Content judge
+//!
+//! How a writer-lane position stands against final governance (plan slice
+//! S46b) lives in the `judge` module, which reads governance through the
+//! [`GovernanceView`] trait this fold implements; [`lane_standing_at`]
+//! judges one position with missing statements read as keeping or as the
+//! fold reads them. The `profile` module turns those judgments into a lane
+//! chain's segments between statement cutoffs ([`lane_profile`]) and gives a
+//! forked chain's fork verdict ([`LaneChainOperations::forks`]), and the
+//! `fingerprint` module digests what a (channel, account) pair's lanes are
+//! judged against ([`content_fingerprint`]). This fold's own content
+//! judgment is the judge's in the fold's reading.
+
+use std::{
+    fmt,
+    sync::{Arc, OnceLock},
+};
+
+use hub_core::{
+    channel_epoch_key_grant::ChannelEpochKeyGrant,
+    channel_key_epoch::derive_channel_key_epoch_id,
+    channel_publication::{
+        ChannelObjectPublication, ChannelPublicationKind, decode_scoped_channel_publication,
+        validate_channel_message_edit_context,
+    },
+    channel_reaction::validate_channel_reaction_context,
+    channel_tombstone::{decode_scoped_channel_tombstone, validate_channel_tombstone_context},
+    ids::{ManifestId, RoomChannelId, RoomId},
+    room_category::derive_room_category_id,
+    room_operation::RoomOperationKind,
+    room_permissions::RoomHistoryEntitlement,
+    room_scope::RoomScopeKind,
+    room_scoped_control::{
+        ChannelKeyEpochAnnouncementAction, DecodedRoomScopedControlAction,
+        RoomAdminAppointedAction, RoomAdminRemovedAction, RoomCategoryArchivedAction,
+        RoomCategoryCreatedAction, RoomCategoryUpdatedAction, RoomChannelAccessGrantedAction,
+        RoomChannelAccessGrantee, RoomChannelAccessMode, RoomChannelAccessRevokedAction,
+        RoomChannelPlacementSetAction, RoomDeviceRevokedAction, RoomMessagePinnedAction,
+        RoomMessageUnpinnedAction, RoomObservedUnbanAction, RoomOwnershipTransferredAction,
+        RoomRevocationCutoffAction, RoomRoleAssignedAction, RoomRoleDefinedAction,
+        RoomRoleDeletedAction, RoomRoleUnassignedAction, RoomRoleUpdatedAction,
+        RoomScopedDenialAction, RoomScopedDenialKind, RoomScopedJoinPolicy,
+        RoomTargetInviteAcceptanceAction, RoomTargetInviteCancellationAction,
+        decode_room_scoped_control_action, validate_admin_removal_context,
+        validate_category_created_context, validate_channel_access_revocation_context,
+        validate_channel_created_context, validate_channel_key_epoch_context,
+        validate_device_revoked_context, validate_message_unpin_context,
+        validate_ownership_transfer_context, validate_revocation_cutoff_context,
+        validate_role_reference_context, validate_role_unassignment_context,
+        validate_scoped_denial_context, validate_space_created_context,
+        validate_target_invite_acceptance_context, validate_target_invite_cancellation_context,
+    },
+    room_scoped_operation::{RoomScopedOperationIdBody, SignedRoomScopedOperation},
+    room_scoped_writer::{
+        RoomScopedWriterActionKind, decode_room_scoped_writer_keys_sealed,
+        decode_room_scoped_writer_opened, room_scoped_writer_action_kind,
+    },
+};
+
+use super::{
+    judge::{
+        ChannelAccess, RecordVerdict, Standing, both, channel_access, lane_device_cut,
+        lane_permission_at,
+    },
+    *,
+};
+
+// The content judge's constructors only the fold uses: what a grant's mode
+// gives, the mode an access level reads as, a standing no missing record
+// decides, and one incarnation's access joined into another's.
+
+impl AccessLevel {
+    /// What a grant of `mode` gives.
+    fn of(mode: RoomChannelAccessMode) -> Self {
+        if mode == RoomChannelAccessMode::READ_WRITE {
+            Self::Write
+        } else {
+            Self::Read
+        }
+    }
+
+    /// The mode it reads as, `None` for no access.
+    fn mode(self) -> Option<RoomChannelAccessMode> {
+        match self {
+            Self::None => None,
+            Self::Read => Some(RoomChannelAccessMode::READ_ONLY),
+            Self::Write => Some(RoomChannelAccessMode::READ_WRITE),
+        }
+    }
+}
+
+impl ChannelAccess {
+    /// Joins `other`, what one membership incarnation gives, which counts
+    /// for sure only when the incarnation is held for sure.
+    fn absorb(&mut self, other: Self, sure: bool) {
+        if sure {
+            self.kept = self.kept.max(other.kept);
+        }
+        self.reach = self.reach.max(other.reach);
+        self.had = self.had.max(other.had);
+    }
+}
+
+impl Standing {
+    /// Neither a member there nor ever one, so `lost` means nothing.
+    const NONE: Self = Self {
+        kept: None,
+        reach: None,
+        had: None,
+        lost: ScopedRejectReason::AfterDenialCutoff,
+        access: ChannelAccess::NONE,
+    };
+
+    /// A standing no missing record decides: `kept` there for sure, having
+    /// held `had` before `lost` took bits away, with no channel access.
+    fn settled(
+        kept: Option<RoomPermissions>,
+        had: Option<RoomPermissions>,
+        lost: ScopedRejectReason,
+    ) -> Self {
+        Self {
+            kept,
+            reach: kept,
+            had,
+            lost,
+            access: ChannelAccess::NONE,
+        }
+    }
+}
+
+/// Bounds the number of operations accepted by one [`reduce_scoped_space`]
+/// call. Chosen to match [`crate::MAX_SCOPED_LOG_ACTIONS`], the existing
+/// per-document scope-log action bound: this reducer processes at most one
+/// room's genesis-generation operations across all three scopes (space
+/// governance, channel authority, writer lane), the same order of magnitude
+/// as one scope-log document's own action limit.
+pub const MAX_SCOPED_SPACE_OPERATIONS: usize = crate::MAX_SCOPED_LOG_ACTIONS;
+
+/// One admitted `ATTACHMENT` publication's writer scope (ADR 0055 plan
+/// slice S23, owner decision 21): the exact (channel, account, membership
+/// incarnation) triple [`writer_lane_context`] resolved when this origin was
+/// admitted (plan slice S34b, owner decision 31) -- the same shape
+/// [`ScopedSpaceState::writer_lane_devices`] already keys on. This is the
+/// entire admission fact this reducer keeps about an attachment; see
+/// [`authorize_attachment`]'s doc comment for what it deliberately does not
+/// keep.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ScopedAttachmentOrigin {
+    pub channel_id: RoomChannelId,
+    pub account_id: AccountId,
+    pub membership_operation_id: RoomOperationId,
+}
+
+/// The Space's current join-policy operation (ADR 0055 plan slice S25a,
+/// owner decision 23): the exact `SPACE_JOIN_POLICY_SET` operation id that
+/// set the current policy, alongside the policy value itself.
+/// `SPACE_JOIN_POLICY_SET` folds by the same plain-overwrite rule as
+/// `CategoryUpdated`/`ChannelPlacementSet`/`SpaceAvatarSet` (see
+/// [`apply_admitted_governance`]): it carries no reference to "the state it
+/// expected to update", so two concurrent sets simply both apply in
+/// [`reduce_scoped_space`]'s canonical operation order, and whichever is
+/// last to apply wins. `None` on [`ScopedSpaceState`] (no
+/// `SPACE_JOIN_POLICY_SET` admitted yet) reads as `INVITE_ONLY` -- see
+/// [`ScopedSpaceState::join_policy`] -- a Space is invite-only until its
+/// owner opens it, never the reverse.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ScopedSpaceJoinPolicyState {
+    pub operation_id: RoomOperationId,
+    pub policy: RoomScopedJoinPolicy,
+}
+
+/// One `MESSAGE_PINNED` with effect (ADR 0055 plan slice S41b): the message
+/// create it names and every `MESSAGE_UNPINNED` with effect naming it. It is
+/// live while no unpin names it; an ended pin stays, so a later pin can be
+/// judged against what its own causal past held live.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct ScopedPin {
+    message_create_operation_id: RoomOperationId,
+    unpins: BTreeSet<RoomOperationId>,
+}
+
+/// One admitted denial with effect (ADR 0055 owner decision 28): a kick,
+/// ban or leave of `subject_account_id`, the subject's Space-scope chain
+/// cutoffs it states, and the membership incarnations it ends.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ScopedSpaceDenial {
+    pub kind: RoomScopedDenialKind,
+    pub subject_account_id: AccountId,
+    pub cutoffs: ScopedChainCutoffs,
+    /// The founding operations of the incarnations this denial ends: the one
+    /// a kick or a leave names; for a ban, every incarnation of its subject
+    /// founded in the ban's causal past that no denial there already ended.
+    pub ended: BTreeSet<RoomOperationId>,
+    /// Where the denial stands in the Space scope, which tells whether a
+    /// later revocation had seen it (ADR 0055 plan slice S34a), and whether
+    /// it had seen a transfer to its subject or an acceptance of its
+    /// subject's invite (plan slices S38 and S39).
+    place: ScopedSpacePlace,
+}
+
+/// One admitted device loss with effect (ADR 0055 plan slice S37g, owner
+/// decision 88): the device of `subject_account_id` its account revoked, at
+/// its generation, the manifest the loss names, and the device's Space-scope
+/// chain cutoff it states. Of that device's Space-scope operations it keeps
+/// exactly those in its own causal past; each channel's records of it cut
+/// the device's chains there (see "Device losses" in the module
+/// documentation).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ScopedDeviceLoss {
+    pub subject_account_id: AccountId,
+    pub device_id: DeviceId,
+    pub device_generation: u32,
+    pub revoking_manifest_id: ManifestId,
+    pub cutoffs: ScopedChainCutoffs,
+    /// The device's Space-scope operations in the loss's causal past: the
+    /// only ones of that scope it keeps, whatever sequence a fork claims.
+    space_past: BTreeSet<RoomOperationId>,
+}
+
+impl ScopedDeviceLoss {
+    /// The Space-scope chain of the device this loss revoked.
+    fn device(&self) -> SpaceChain {
+        (
+            self.subject_account_id,
+            self.device_id,
+            self.device_generation,
+        )
+    }
+}
+
+/// Device losses with effect (ADR 0055 plan slice S37g), by their own
+/// operation id and indexed by the device each revoked, so judging an
+/// operation reads only its own device's losses.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+struct DeviceLosses {
+    by_id: BTreeMap<RoomOperationId, ScopedDeviceLoss>,
+    by_device: BTreeMap<SpaceChain, BTreeSet<RoomOperationId>>,
+}
+
+impl DeviceLosses {
+    fn insert(&mut self, loss_id: RoomOperationId, loss: ScopedDeviceLoss) {
+        self.by_device
+            .entry(loss.device())
+            .or_default()
+            .insert(loss_id);
+        self.by_id.insert(loss_id, loss);
+    }
+
+    fn get(&self, loss_id: RoomOperationId) -> Option<&ScopedDeviceLoss> {
+        self.by_id.get(&loss_id)
+    }
+
+    /// Every loss, in ascending operation id order.
+    fn iter(&self) -> impl Iterator<Item = (RoomOperationId, &ScopedDeviceLoss)> {
+        self.by_id.iter().map(|(loss_id, loss)| (*loss_id, loss))
+    }
+
+    /// Every loss of `device`, in ascending operation id order.
+    fn of(&self, device: SpaceChain) -> impl Iterator<Item = (RoomOperationId, &ScopedDeviceLoss)> {
+        self.by_device
+            .get(&device)
+            .into_iter()
+            .flatten()
+            .filter_map(move |loss_id| Some((*loss_id, self.by_id.get(loss_id)?)))
+    }
+}
+
+/// One channel's cutoff of one loss for one of its subjects (ADR 0055 owner
+/// decisions 28 and 33): the intersection of every admitted
+/// `REVOCATION_CUTOFF` record of that revocation for that subject in that
+/// channel, and those records' own operation ids.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ScopedRevocationRecord {
+    pub record_operation_ids: BTreeSet<RoomOperationId>,
+    pub cutoffs: ScopedChainCutoffs,
+    /// Of a device loss's records (ADR 0055 plan slice S37g), the revoked
+    /// device's operations in the channel's authority scope that lie in the
+    /// causal past of every one of them: the only ones of that scope they
+    /// keep, whatever sequence a fork claims. Empty for any other loss.
+    authority_past: BTreeSet<RoomOperationId>,
+}
+
+/// One ownership transfer with effect (ADR 0055 plan slice S38): the
+/// ownership record it hands over -- the genesis, or the transfer that made
+/// its author owner -- the new owner, the membership incarnation it hands
+/// the Space over under, and where it stands, which tells what it had seen.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct ScopedOwnershipTransfer {
+    from: RoomOperationId,
+    new_owner: AccountId,
+    membership_operation_id: RoomOperationId,
+    place: ScopedSpacePlace,
+}
+
+/// One link of the Space's chain of ownership (ADR 0055 plan slice S38):
+/// its genesis, or a transfer with effect handing over the link before;
+/// whom it makes owner under which membership incarnation, and, for a
+/// transfer, where it stands.
+struct ScopedOwnership<'a> {
+    record: RoomOperationId,
+    owner: AccountId,
+    membership_operation_id: RoomOperationId,
+    place: Option<&'a ScopedSpacePlace>,
+}
+
+/// Why the Space's ownership does not stand for a Space-scope operation's
+/// author at the operation's own position (ADR 0055 plan slice S38).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Unowned {
+    /// A transfer that had not seen the operation took every link the
+    /// author owned there.
+    Lost,
+    /// The author owned no link it had seen there.
+    Never,
+}
+
+/// One Space-scope author chain: account, device and device generation.
+type SpaceChain = (AccountId, DeviceId, u32);
+
+/// Where one Space-scope operation stands (ADR 0055 plan slice S33a): its
+/// own chain position and, for every Space-scope chain its causal past
+/// holds, the highest `author_seq` of it there. An operation at or below
+/// that position of its own chain is one this operation's author had seen
+/// -- the measure a denial's cutoffs state explicitly, under which a device
+/// forking its own chain can place a fork beneath what was seen.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct ScopedSpacePlace {
+    chain: SpaceChain,
+    author_seq: u64,
+    seen: Arc<BTreeMap<SpaceChain, u64>>,
+    /// The operation's own signing time: what orders a loss concurrent with
+    /// an acceptance against it (plan slice S39, see [`RoleView`]).
+    created_at_ms: u64,
+}
+
+impl ScopedSpacePlace {
+    fn of(state: &ScopedSpaceState, operation: &SignedRoomScopedOperation) -> Self {
+        let body = &operation.unsigned.id_body;
+        Self {
+            chain: space_chain(body),
+            author_seq: body.author_seq,
+            seen: Arc::new(space_positions(state, operation)),
+            created_at_ms: body.created_at_ms,
+        }
+    }
+
+    /// Whether this operation's author had seen the operation at `other`.
+    fn has_seen(&self, other: &Self) -> bool {
+        holds_position(&self.seen, other.chain, other.author_seq)
+    }
+
+    /// Whether this operation's author had seen `operation`, which it can
+    /// only have if `operation` is in the Space scope.
+    fn has_seen_operation(&self, operation: &RoomScopedOperationIdBody) -> bool {
+        operation.scope.kind == RoomScopeKind::SPACE_GOVERNANCE
+            && holds_position(&self.seen, space_chain(operation), operation.author_seq)
+    }
+}
+
+/// One role write with effect, its definition or an update (ADR 0055 plan
+/// slice S33a, owner decision 30).
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct ScopedRoleWrite {
+    name: RoomChannelName,
+    permissions: RoomPermissions,
+    created_at_ms: u64,
+    place: ScopedSpacePlace,
+    /// The bits of the role's mask as this write had seen it -- its frontier
+    /// among the role's writes this one had seen -- that this write's mask
+    /// drops (ADR 0055 plan slice S34a): what an update reducing the mask
+    /// takes from every holder. None for a definition.
+    removed: RoomPermissions,
+}
+
+/// One role whose definition has effect (ADR 0055 plan slice S33a, owner
+/// decision 30): every write of it with effect, keyed by operation id, the
+/// definition's being the role id, and every deletion of it with effect.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct ScopedRoleRecord {
+    writes: BTreeMap<RoomOperationId, ScopedRoleWrite>,
+    deletions: BTreeMap<RoomOperationId, ScopedSpacePlace>,
+}
+
+/// Of `writes`, a set of one role's writes, the ones no other one there
+/// follows: the frontier whose masks intersect and whose greatest
+/// `(created_at_ms, operation_id)` names the role.
+fn role_frontier<'a>(
+    writes: &[(RoomOperationId, &'a ScopedRoleWrite)],
+) -> Vec<(RoomOperationId, &'a ScopedRoleWrite)> {
+    writes
+        .iter()
+        .filter(|(operation_id, write)| {
+            !writes.iter().any(|(other_id, other)| {
+                other_id != operation_id && other.place.has_seen(&write.place)
+            })
+        })
+        .copied()
+        .collect()
+}
+
+/// The mask `writes`, a set of one role's writes, resolve it to: their
+/// frontier's masks intersected, no bit at all for no write.
+fn frontier_mask(writes: &[(RoomOperationId, &ScopedRoleWrite)]) -> RoomPermissions {
+    role_frontier(writes)
+        .into_iter()
+        .map(|(_, write)| write.permissions)
+        .reduce(RoomPermissions::intersection)
+        .unwrap_or(RoomPermissions::NONE)
+}
+
+/// One role assignment or Admin appointment with effect (ADR 0055 plan
+/// slice S33a, owner decision 30): the role, `None` for an appointment, and
+/// the subject's membership incarnation it names, with which it ends.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct ScopedRoleGrant {
+    role_id: Option<RoomOperationId>,
+    account_id: AccountId,
+    membership_operation_id: RoomOperationId,
+    place: ScopedSpacePlace,
+}
+
+/// One role unassignment or Admin removal with effect (ADR 0055 plan slice
+/// S33a, owner decision 30): the role and subject of the grant it names, the
+/// role `None` for an Admin removal. It ends every grant of that role to
+/// that subject that does not follow it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct ScopedRoleRemoval {
+    role_id: Option<RoomOperationId>,
+    account_id: AccountId,
+    place: ScopedSpacePlace,
+}
+
+impl ScopedRoleRemoval {
+    /// Whether this removal ends `grant`: a grant of its role and subject
+    /// that does not follow it.
+    fn ends(&self, grant: &ScopedRoleGrant) -> bool {
+        self.role_id == grant.role_id
+            && self.account_id == grant.account_id
+            && !grant.place.has_seen(&self.place)
+    }
+}
+
+/// One effective `CHANNEL_ACCESS_GRANTED` (ADR 0055 plan slices S34b, S34c
+/// and S35): its channel, whom it grants access there, how far that access
+/// goes and how much of the channel's history it gives.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct ScopedAccessGrant {
+    channel_id: RoomChannelId,
+    grantee: RoomChannelAccessGrantee,
+    mode: RoomChannelAccessMode,
+    history: RoomHistoryEntitlement,
+}
+
+/// One effective `CHANNEL_ACCESS_REVOKED` (ADR 0055 plan slice S34c): its
+/// channel, the grant it ends and that grant's grantee, and every operation
+/// in its causal past, which tells a grant of the same grantee it saw from
+/// one concurrent with it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct ScopedAccessRevocation {
+    channel_id: RoomChannelId,
+    grant_operation_id: RoomOperationId,
+    grantee: RoomChannelAccessGrantee,
+    past: Arc<BTreeSet<RoomOperationId>>,
+}
+
+/// Denials, revocation cutoff records, role updates and deletions, role and
+/// Admin removals, channel access revocations, device losses and ownership
+/// transfers an earlier pass of the same governance phase admitted with
+/// effect, enforced from the start of the next pass (see "Denials", "Roles
+/// and the Admin class", "Losses in channels", "Channel access", "Device
+/// losses" and "Ownership" in the module documentation and
+/// [`admit_enforcing`]).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+struct ScopedEnforcement {
+    denials: BTreeMap<RoomOperationId, ScopedSpaceDenial>,
+    records: BTreeMap<RecordKey, ScopedRevocationRecord>,
+    roles: BTreeMap<RoomOperationId, ScopedRoleRecord>,
+    role_removals: BTreeMap<RoomOperationId, ScopedRoleRemoval>,
+    access_revocations: BTreeMap<RoomOperationId, ScopedAccessRevocation>,
+    device_losses: DeviceLosses,
+    transfers: BTreeMap<RoomOperationId, ScopedOwnershipTransfer>,
+}
+
+impl ScopedEnforcement {
+    /// Every revocation this enforcement holds, by operation id.
+    #[cfg(test)]
+    fn operations(&self) -> BTreeSet<RoomOperationId> {
+        let mut operations: BTreeSet<RoomOperationId> = self.denials.keys().copied().collect();
+        operations.extend(
+            self.records
+                .values()
+                .flat_map(|record| record.record_operation_ids.iter().copied()),
+        );
+        for role in self.roles.values() {
+            operations.extend(role.writes.keys().copied());
+            operations.extend(role.deletions.keys().copied());
+        }
+        operations.extend(self.role_removals.keys().copied());
+        operations.extend(self.access_revocations.keys().copied());
+        operations.extend(self.device_losses.by_id.keys().copied());
+        operations.extend(self.transfers.keys().copied());
+        operations
+    }
+}
+
+/// Which revocation cutoff record: its revocation, channel and subject.
+type RecordKey = (RoomOperationId, RoomChannelId, AccountId);
+
+/// Genesis-generation authority state for one Space, folded from an
+/// authorization-admitted subset of its scoped operations.
+///
+/// Non-claims mirror [`authorize_scoped_operation`]: this state carries no
+/// writer-lane rollover and no operation beyond genesis generation.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ScopedSpaceState {
+    room_id: RoomId,
+    genesis: Option<ScopedSpaceGenesis>,
+    /// Account to its latest membership incarnation: the genesis operation
+    /// for the founder, the accepting `TARGET_INVITE_ACCEPTED` operation for
+    /// every other member. An incarnation a denial ended, or an account an
+    /// effective ban holds, is no current membership (see
+    /// [`ScopedSpaceState::membership`]).
+    memberships: BTreeMap<AccountId, RoomOperationId>,
+    /// Every effective membership incarnation's founding operation to its
+    /// account, ended or not (ADR 0055 owner decision 28).
+    incarnations: BTreeMap<RoomOperationId, AccountId>,
+    invites: BTreeMap<RoomOperationId, ScopedSpaceInvite>,
+    channels: BTreeMap<RoomChannelId, ScopedSpaceChannel>,
+    /// Every effective `CHANNEL_ACCESS_GRANTED`, keyed by its own operation
+    /// id, revoked or not (ADR 0055 plan slice S34c).
+    access_grants: BTreeMap<RoomOperationId, ScopedAccessGrant>,
+    /// (channel, account) to every effective member grant there naming one
+    /// of the account's incarnations; a live one naming its current
+    /// incarnation gives it access there (see
+    /// [`ScopedSpaceState::channel_access`]).
+    channel_access_grants: BTreeMap<(RoomChannelId, AccountId), BTreeSet<RoomOperationId>>,
+    /// Each channel to every effective grant there to a role or to everyone
+    /// (ADR 0055 plan slice S34c).
+    shared_access_grants: BTreeMap<RoomChannelId, BTreeSet<RoomOperationId>>,
+    /// Every effective `CHANNEL_ACCESS_REVOKED`, keyed by its own operation
+    /// id (ADR 0055 plan slice S34c): a grant one names is live no more.
+    access_revocations: BTreeMap<RoomOperationId, ScopedAccessRevocation>,
+    /// (channel, account, membership incarnation) to the set of that writer
+    /// lane's device lanes that have an admitted `OPENED` (ADR 0055 plan
+    /// slice S34b, owner decision 31).
+    writer_lanes: BTreeMap<(RoomChannelId, AccountId, RoomOperationId), BTreeSet<(DeviceId, u32)>>,
+    /// Every admitted channel key epoch of every channel, keyed by its id
+    /// (ADR 0055 plan slice S32): an epoch stays once admitted, current or
+    /// not, so an object bound to it resolves its epoch.
+    channel_key_epochs: BTreeMap<ChannelKeyEpochId, ScopedChannelKeyEpoch>,
+    /// Each channel's current epoch: of its admitted epochs, the one with the
+    /// highest number, the first one admitted among equal numbers.
+    current_channel_key_epochs: BTreeMap<RoomChannelId, ChannelKeyEpochId>,
+    /// Every admitted category, active or archived (ADR 0055 plan slice S20).
+    categories: BTreeMap<RoomCategoryId, ScopedSpaceCategory>,
+    /// Every channel's current placement, once at least one
+    /// `CHANNEL_PLACEMENT_SET` has been admitted for it.
+    channel_placements: BTreeMap<RoomChannelId, ScopedChannelPlacement>,
+    /// The Space's current members-only avatar, once at least one
+    /// `SPACE_AVATAR_SET` has been admitted (ADR 0055 plan slice S24a, owner
+    /// decision 22). `None` covers both "never set" and "explicitly cleared".
+    space_avatar: Option<ScopedSpaceAvatarState>,
+    /// The Space's current join policy, once at least one
+    /// `SPACE_JOIN_POLICY_SET` has been admitted (ADR 0055 plan slice S25a,
+    /// owner decision 23). `None` means the implicit `INVITE_ONLY` default
+    /// still holds -- see [`ScopedSpaceState::join_policy`].
+    join_policy: Option<ScopedSpaceJoinPolicyState>,
+    /// Every admitted `SPACE_HISTORY_POLICY_SET` with effect, keyed by its own
+    /// operation id, to the position the fold applied it at and the history
+    /// it sets (ADR 0055 plan slice S35): the one applied last is the Space's
+    /// policy ([`ScopedSpaceState::history_policy`]), and a join reads the one
+    /// applied last of those in its own causal past.
+    history_policies: BTreeMap<RoomOperationId, (usize, RoomHistoryEntitlement)>,
+    /// Every effective join's `TARGET_INVITE_ACCEPTED` to the history policy
+    /// in its causal past (ADR 0055 plan slice S35; see
+    /// [`ScopedSpaceState::join_history`]).
+    join_histories: BTreeMap<RoomOperationId, RoomHistoryEntitlement>,
+    /// (account, membership incarnation) to the route the fold applied last
+    /// among that incarnation's admitted `SPACE_MAILBOX_ROUTE`s with effect
+    /// (plan slice M07d), ended or not: only the current incarnation's is
+    /// live (see [`ScopedSpaceState::mailbox_route`]).
+    mailbox_routes: BTreeMap<(AccountId, RoomOperationId), ScopedSpaceMailboxRoute>,
+    /// The name the fold applied last among the admitted `SPACE_UPDATED`s
+    /// with effect (ADR 0055 plan slice S41b): a plain overwrite, `None`
+    /// while the genesis name stands (see [`ScopedSpaceState::name`]).
+    space_name: Option<RoomName>,
+    /// The first admitted `SPACE_ARCHIVED` with effect the fold applied (ADR
+    /// 0055 plan slice S41b): the Space is deleted for good once one is.
+    archived: Option<RoomOperationId>,
+    /// Each channel's pins with effect, live or ended, keyed by the pin's own
+    /// operation id (ADR 0055 plan slice S41b).
+    pins: BTreeMap<RoomChannelId, BTreeMap<RoomOperationId, ScopedPin>>,
+    /// Each message create to every admitted `REACTION` publication with
+    /// effect naming it (ADR 0055 plan slice S42b): a set insert, so the
+    /// order reactions fold in never matters. Which of them counts is the
+    /// decrypting read side's to decide.
+    reactions: BTreeMap<RoomOperationId, BTreeSet<RoomOperationId>>,
+    /// Every writer-lane `KEYS_SEALED` admitted with effect (ADR 0055 plan
+    /// slice S46a, decision 95), by epoch and then by operation id: the
+    /// grants its sealer's lane carried. Which of them counts for a device is
+    /// decided on read ([`ScopedSpaceState::channel_epoch_key_grants`]), so
+    /// the order the fold applies seals and memberships in never matters.
+    sealed_keys: BTreeMap<ChannelKeyEpochId, BTreeMap<RoomOperationId, Vec<ChannelEpochKeyGrant>>>,
+    /// Every message create with an admitted tombstone (ADR 0055 plan slice
+    /// S21), keyed by the create's own operation id. Deletion is terminal --
+    /// nothing in this reducer ever removes an entry once added -- and wins
+    /// over every edit of the same message on read (see
+    /// [`ScopedSpaceState::is_message_deleted`]), never at admission: an
+    /// edit of a deleted message and a second tombstone are both still
+    /// admitted (ADR 0055 plan slice S28b; see [`authorize_message_edited`]
+    /// and [`authorize_moderation`]), so whether a tombstone folded before
+    /// or after them never changes what is admitted.
+    deleted_messages: BTreeSet<RoomOperationId>,
+    /// Each message create's winning edit (ADR 0055 plan slice S21), keyed
+    /// by the create's own operation id: the admitted `MESSAGE_EDITED` with
+    /// the greatest `(created_at_ms, operation_id)` -- the G9 display order
+    /// -- stored as exactly that pair so [`apply_admitted_message`] can
+    /// compare each newly admitted edit against it. Which edit folds last
+    /// never decides the winner (ADR 0055 plan slice S28b), so the result is
+    /// the same however a fold's operations are split across
+    /// [`extend_scoped_space`] calls.
+    message_edits: BTreeMap<RoomOperationId, (u64, RoomOperationId)>,
+    /// Every admitted `ATTACHMENT` publication's origin (ADR 0055 plan slice
+    /// S23, owner decision 21), keyed by its own operation id. Admission
+    /// only -- see [`authorize_attachment`]'s doc comment for the exact
+    /// boundary between what this reducer decides about an attachment and
+    /// what it leaves entirely to the layer that decrypts message payloads.
+    attachment_origins: BTreeMap<RoomOperationId, ScopedAttachmentOrigin>,
+    /// Every admitted denial with effect: kicks, bans and leaves (ADR 0055
+    /// owner decision 28).
+    denials: BTreeMap<RoomOperationId, ScopedSpaceDenial>,
+    /// Each ban an admitted unban with effect observed, to those unbans: a
+    /// ban no unban observed is effective.
+    unbans: BTreeMap<RoomOperationId, BTreeSet<RoomOperationId>>,
+    /// (revocation, channel, subject) to that channel's intersected cutoff
+    /// records of that loss (ADR 0055 owner decisions 28 and 33).
+    revocation_records: BTreeMap<RecordKey, ScopedRevocationRecord>,
+    /// Every admitted device loss with effect, by its own operation id and
+    /// by the device it revoked (ADR 0055 plan slice S37g, owner decision
+    /// 88).
+    device_losses: DeviceLosses,
+    /// Every role whose definition has effect, keyed by role id, with its
+    /// writes and deletions (ADR 0055 plan slice S33a, owner decision 30).
+    roles: BTreeMap<RoomOperationId, ScopedRoleRecord>,
+    /// Every role assignment and Admin appointment with effect, keyed by its
+    /// own operation id, ended or not.
+    role_grants: BTreeMap<RoomOperationId, ScopedRoleGrant>,
+    /// Every role unassignment and Admin removal with effect, keyed by its
+    /// own operation id.
+    role_removals: BTreeMap<RoomOperationId, ScopedRoleRemoval>,
+    /// Every ownership transfer with effect, keyed by its own operation id
+    /// (ADR 0055 plan slice S38).
+    transfers: BTreeMap<RoomOperationId, ScopedOwnershipTransfer>,
+    /// What the governance phase enforced ahead of admission in its last
+    /// pass (see [`admit_enforcing`]).
+    enforced: Arc<ScopedEnforcement>,
+    /// Every account's sources of permission and their losses, built from
+    /// the governance above on first need (ADR 0055 plan slice S34a).
+    losses: LossIndexCache,
+    /// Every (channel, author) pair of a channel-authority operation the fold
+    /// left waiting (ADR 0055 plan slice S34a): its author holds a chain in
+    /// that channel which a record of one of its losses there must list, even
+    /// while nothing of that chain is admitted.
+    waiting_channel_authors: BTreeSet<(RoomChannelId, AccountId)>,
+    /// Every writer lane, as (channel, account, membership incarnation), of a
+    /// content operation the fold left waiting (ADR 0055 plan slice S34c):
+    /// a lane its account may hold through a role, everyone or the Admin
+    /// class, which no member grant names, but which a record of a loss of
+    /// that incarnation there must still list.
+    waiting_lanes: BTreeSet<(RoomChannelId, AccountId, RoomOperationId)>,
+    /// Every admitted operation, keyed by ID, retained so a later operation
+    /// can resolve a direct dependency or a target-invite/channel-access
+    /// reference against the exact evidence that admitted it. Shared behind
+    /// an `Arc` (ADR 0055 plan slice S28b) so cloning a state -- where every
+    /// [`extend_scoped_space`] starts -- never deep-copies an operation.
+    admitted: BTreeMap<RoomOperationId, Arc<SignedRoomScopedOperation>>,
+    /// Every admitted operation that has no effect, and why (ADR 0055 owner
+    /// decision 28): causal evidence other operations may name, never read
+    /// as having happened.
+    ineffective: BTreeMap<RoomOperationId, ScopedRejectReason>,
+    rejected: BTreeMap<RoomOperationId, ScopedRejectReason>,
+}
+
+impl ScopedSpaceState {
+    fn empty(room_id: RoomId) -> Self {
+        Self {
+            room_id,
+            genesis: None,
+            memberships: BTreeMap::new(),
+            incarnations: BTreeMap::new(),
+            invites: BTreeMap::new(),
+            channels: BTreeMap::new(),
+            access_grants: BTreeMap::new(),
+            channel_access_grants: BTreeMap::new(),
+            shared_access_grants: BTreeMap::new(),
+            access_revocations: BTreeMap::new(),
+            writer_lanes: BTreeMap::new(),
+            channel_key_epochs: BTreeMap::new(),
+            current_channel_key_epochs: BTreeMap::new(),
+            categories: BTreeMap::new(),
+            channel_placements: BTreeMap::new(),
+            space_avatar: None,
+            join_policy: None,
+            history_policies: BTreeMap::new(),
+            join_histories: BTreeMap::new(),
+            mailbox_routes: BTreeMap::new(),
+            space_name: None,
+            archived: None,
+            pins: BTreeMap::new(),
+            reactions: BTreeMap::new(),
+            sealed_keys: BTreeMap::new(),
+            deleted_messages: BTreeSet::new(),
+            message_edits: BTreeMap::new(),
+            attachment_origins: BTreeMap::new(),
+            denials: BTreeMap::new(),
+            unbans: BTreeMap::new(),
+            revocation_records: BTreeMap::new(),
+            device_losses: DeviceLosses::default(),
+            roles: BTreeMap::new(),
+            role_grants: BTreeMap::new(),
+            role_removals: BTreeMap::new(),
+            transfers: BTreeMap::new(),
+            enforced: Arc::default(),
+            losses: LossIndexCache::default(),
+            waiting_channel_authors: BTreeSet::new(),
+            waiting_lanes: BTreeSet::new(),
+            admitted: BTreeMap::new(),
+            ineffective: BTreeMap::new(),
+            rejected: BTreeMap::new(),
+        }
+    }
+
+    #[must_use]
+    pub const fn room_id(&self) -> RoomId {
+        self.room_id
+    }
+
+    /// The Space's owner now (ADR 0055 plan slice S38): its founder, or the
+    /// new owner of the latest ownership transfer with effect. `None` before
+    /// genesis.
+    #[must_use]
+    pub fn owner_account_id(&self) -> Option<AccountId> {
+        self.ownership_chain(self.transfers.iter())
+            .last()
+            .map(|link| link.owner)
+    }
+
+    /// The Space's chain of ownership over `transfers` (ADR 0055 plan slice
+    /// S38): its genesis, then the transfer handing over each link -- the
+    /// one of least id, should several.
+    fn ownership_chain<'a>(
+        &'a self,
+        transfers: impl Iterator<Item = (&'a RoomOperationId, &'a ScopedOwnershipTransfer)>,
+    ) -> Vec<ScopedOwnership<'a>> {
+        let Some(genesis) = self.genesis.as_ref() else {
+            return Vec::new();
+        };
+        let mut handing: BTreeMap<RoomOperationId, (RoomOperationId, &ScopedOwnershipTransfer)> =
+            BTreeMap::new();
+        for (transfer_id, transfer) in transfers {
+            let kept = handing
+                .entry(transfer.from)
+                .or_insert((*transfer_id, transfer));
+            if *transfer_id < kept.0 {
+                *kept = (*transfer_id, transfer);
+            }
+        }
+        let mut chain = vec![ScopedOwnership {
+            record: genesis.operation_id,
+            owner: genesis.founder_account_id,
+            membership_operation_id: genesis.operation_id,
+            place: None,
+        }];
+        while let Some((transfer_id, transfer)) =
+            chain.last().and_then(|last| handing.remove(&last.record))
+        {
+            chain.push(ScopedOwnership {
+                record: transfer_id,
+                owner: transfer.new_owner,
+                membership_operation_id: transfer.membership_operation_id,
+                place: Some(&transfer.place),
+            });
+        }
+        chain
+    }
+
+    /// Every ownership transfer a governance authorization knows of: the
+    /// ones admitted so far and, ahead of their own admission, the ones the
+    /// previous pass admitted (see [`admit_enforcing`]).
+    fn known_transfers(
+        &self,
+    ) -> impl Iterator<Item = (&RoomOperationId, &ScopedOwnershipTransfer)> {
+        let admitted = &self.transfers;
+        let enforced = self
+            .enforced
+            .transfers
+            .iter()
+            .filter(move |(operation_id, _)| !admitted.contains_key(*operation_id));
+        admitted.iter().chain(enforced)
+    }
+
+    /// The owner of the chain the previous pass enforced, and the
+    /// incarnation it owns the Space under: whom a channel and the content
+    /// judge read as the owner, as they read every loss the previous pass
+    /// admitted (see [`ScopedLossIndex`]).
+    fn enforced_owner(&self) -> Option<(AccountId, RoomOperationId)> {
+        self.ownership_chain(self.enforced.transfers.iter())
+            .last()
+            .map(|link| (link.owner, link.membership_operation_id))
+    }
+
+    /// The link of the chain the fold knows through which `operation`'s
+    /// author owns the Space at the operation's own position, a Space-scope
+    /// one (ADR 0055 plan slice S38): one making it owner that the operation
+    /// had seen -- the genesis always -- and that no transfer hands over
+    /// without having seen the operation, the operation itself aside.
+    fn owned_link(
+        &self,
+        operation: &SignedRoomScopedOperation,
+    ) -> Result<RoomOperationId, Unowned> {
+        let body = &operation.unsigned.id_body;
+        let chain = self.ownership_chain(self.known_transfers());
+        let mut place = None;
+        let mut unowned = Unowned::Never;
+        for (index, link) in chain.iter().enumerate() {
+            if link.owner != body.author_account_id {
+                continue;
+            }
+            let seen = match link.place {
+                None => true,
+                Some(link_place) => place
+                    .get_or_insert_with(|| ScopedSpacePlace::of(self, operation))
+                    .has_seen(link_place),
+            };
+            if !seen {
+                continue;
+            }
+            let kept = chain.get(index + 1).is_none_or(|next| {
+                next.record == operation.unsigned.operation_id
+                    || next.place.is_some_and(|next| next.has_seen_operation(body))
+            });
+            if kept {
+                return Ok(link.record);
+            }
+            unowned = Unowned::Lost;
+        }
+        Err(unowned)
+    }
+
+    /// Whether the denial at `place` faces `account` as the Space's owner
+    /// (ADR 0055 plan slice S38), judged against the chain the fold knows:
+    /// `account` owns the latest link the denial had seen, or a later one
+    /// that had not seen the denial -- a denial from a chain that never saw a
+    /// transfer to its subject meets the new owner all the same.
+    fn owner_facing(&self, place: &ScopedSpacePlace, account: AccountId) -> bool {
+        let chain = self.ownership_chain(self.known_transfers());
+        let seen = chain
+            .iter()
+            .rposition(|link| {
+                link.place
+                    .is_none_or(|link_place| place.has_seen(link_place))
+            })
+            .unwrap_or(0);
+        chain
+            .iter()
+            .enumerate()
+            .skip(seen)
+            .take_while(|(index, link)| {
+                *index == seen
+                    || link
+                        .place
+                        .is_none_or(|link_place| !link_place.has_seen(place))
+            })
+            .any(|(_, link)| link.owner == account)
+    }
+
+    /// Whom the operation at `place` had seen own the Space (ADR 0055 plan
+    /// slice S38): the owner the latest link of the chain the fold knows
+    /// that it had seen makes, the founder while it had seen no transfer.
+    fn owner_seen_at(&self, place: &ScopedSpacePlace) -> Option<AccountId> {
+        self.ownership_chain(self.known_transfers())
+            .iter()
+            .rev()
+            .find(|link| {
+                link.place
+                    .is_none_or(|link_place| place.has_seen(link_place))
+            })
+            .map(|link| link.owner)
+    }
+
+    /// The Space's current name (ADR 0055 plan slice S41b): the one the fold
+    /// applied last among its `SPACE_UPDATED`s, else its genesis name. `None`
+    /// before genesis.
+    #[must_use]
+    pub fn name(&self) -> Option<&RoomName> {
+        let genesis = self.genesis.as_ref()?;
+        Some(self.space_name.as_ref().unwrap_or(&genesis.name))
+    }
+
+    /// Whether the Space is deleted (ADR 0055 plan slice S41b): its owner
+    /// admitted a `SPACE_ARCHIVED`, which nothing undoes.
+    #[must_use]
+    pub fn is_archived(&self) -> bool {
+        self.archived.is_some()
+    }
+
+    #[must_use]
+    pub fn default_member_permissions(&self) -> Option<RoomPermissions> {
+        self.genesis
+            .as_ref()
+            .map(|genesis| genesis.default_member_permissions)
+    }
+
+    #[must_use]
+    pub fn genesis_operation_id(&self) -> Option<RoomOperationId> {
+        self.genesis.as_ref().map(|genesis| genesis.operation_id)
+    }
+
+    /// The account's current membership incarnation: its latest one, unless
+    /// a kick, ban or leave ended it or an effective ban holds the account
+    /// (ADR 0055 owner decision 28).
+    #[must_use]
+    pub fn membership(&self, account_id: AccountId) -> Option<RoomOperationId> {
+        let founding = *self.memberships.get(&account_id)?;
+        if self.incarnation_ended(founding) || self.is_banned(account_id) {
+            return None;
+        }
+        Some(founding)
+    }
+
+    #[must_use]
+    pub fn is_member(&self, account_id: AccountId) -> bool {
+        self.membership(account_id).is_some()
+    }
+
+    /// Whether the account ever joined the Space by this state: it founded it,
+    /// or an acceptance of an invite of it took effect, whether or not a
+    /// kick, ban or leave ended that membership since (ADR 0055 plan slice
+    /// S37f). One map lookup, for a caller that must tell a removed account
+    /// from a stranger without reading the Space's history.
+    #[must_use]
+    pub fn has_joined(&self, account_id: AccountId) -> bool {
+        self.memberships.contains_key(&account_id)
+    }
+
+    /// Every current member and its current membership incarnation, in
+    /// ascending account order (see [`ScopedSpaceState::membership`]).
+    pub fn members(&self) -> impl Iterator<Item = (AccountId, RoomOperationId)> + '_ {
+        self.memberships
+            .keys()
+            .filter_map(|account_id| Some((*account_id, self.membership(*account_id)?)))
+    }
+
+    /// Whether an effective ban holds the account: an admitted ban with
+    /// effect that no admitted unban with effect observed (ADR 0055 owner
+    /// decision 28).
+    #[must_use]
+    pub fn is_banned(&self, account_id: AccountId) -> bool {
+        self.effective_bans(account_id).next().is_some()
+    }
+
+    /// Every effective ban of the account, by its operation id: what an
+    /// unban of it must name.
+    pub fn effective_bans(
+        &self,
+        account_id: AccountId,
+    ) -> impl Iterator<Item = RoomOperationId> + '_ {
+        self.denials
+            .iter()
+            .filter(move |(denial_id, denial)| {
+                denial.kind == RoomScopedDenialKind::ACCOUNT_BANNED
+                    && denial.subject_account_id == account_id
+                    && !self.unbans.contains_key(*denial_id)
+            })
+            .map(|(denial_id, _)| *denial_id)
+    }
+
+    /// The admitted denial with effect `denial_operation_id` names, if any.
+    #[must_use]
+    pub fn denial(&self, denial_operation_id: RoomOperationId) -> Option<&ScopedSpaceDenial> {
+        self.denials.get(&denial_operation_id)
+    }
+
+    /// The admitted device loss with effect `loss_operation_id` names, if any
+    /// (ADR 0055 plan slice S37g, owner decision 88).
+    #[must_use]
+    pub fn device_loss(&self, loss_operation_id: RoomOperationId) -> Option<&ScopedDeviceLoss> {
+        self.device_losses.get(loss_operation_id)
+    }
+
+    /// Every admitted device loss with effect, in ascending operation id
+    /// order (ADR 0055 plan slice S37g).
+    pub fn device_losses(&self) -> impl Iterator<Item = (RoomOperationId, &ScopedDeviceLoss)> {
+        self.device_losses.iter()
+    }
+
+    /// Whether an admitted device loss with effect revoked `account_id`'s
+    /// device `device_id` at `device_generation` (ADR 0055 plan slice S37g):
+    /// what an operation of that device, signed under an older manifest of
+    /// its account, needs before it is judged at all (owner decision 88).
+    #[must_use]
+    pub fn device_lost(
+        &self,
+        account_id: AccountId,
+        device_id: DeviceId,
+        device_generation: u32,
+    ) -> bool {
+        let device = (account_id, device_id, device_generation);
+        self.device_losses.of(device).next().is_some()
+    }
+
+    /// Every loss of `device` a Space-scope authorization enforces: the ones
+    /// admitted so far and, ahead of their own admission, the ones the
+    /// previous pass admitted (see [`admit_enforcing`]).
+    fn known_device_losses(&self, device: SpaceChain) -> impl Iterator<Item = &ScopedDeviceLoss> {
+        let admitted = &self.device_losses;
+        let enforced = self
+            .enforced
+            .device_losses
+            .of(device)
+            .filter(move |(loss_id, _)| admitted.get(*loss_id).is_none());
+        admitted.of(device).chain(enforced).map(|(_, loss)| loss)
+    }
+
+    /// `channel_id`'s intersected cutoff record of the loss `revocation_id`
+    /// for `subject_account_id` (ADR 0055 owner decisions 28 and 33), once at
+    /// least one such record is admitted with effect.
+    #[must_use]
+    pub fn revocation_record(
+        &self,
+        revocation_id: RoomOperationId,
+        channel_id: RoomChannelId,
+        subject_account_id: AccountId,
+    ) -> Option<&ScopedRevocationRecord> {
+        self.revocation_records
+            .get(&(revocation_id, channel_id, subject_account_id))
+    }
+
+    /// Every loss that cuts one of its subject's chains in `channel_id` but
+    /// has no cutoff record there yet, as (revocation, subject) pairs in
+    /// ascending order (ADR 0055 plan slices S33b, S34a and S34c): a writer
+    /// lane of a membership incarnation the loss takes from -- one a member
+    /// grant with effect names there, or one with content admitted or
+    /// waiting there, whatever gave it access -- whose content waits for that
+    /// record (see [`lane_standing`]), or the subject's own chain in the
+    /// channel's authority scope, admitted or waiting, which only that record
+    /// cuts (see [`channel_standing`]). A channel access revocation is a loss
+    /// in its own channel only. A loss's author records every channel it can
+    /// see; these are the ones it could not, which a `manage_channels` holder
+    /// records instead. A device loss (ADR 0055 plan slice S37g) takes every
+    /// incarnation of its account, and so is owed a record wherever that
+    /// account holds a chain. Reads only the channel scope this state folds.
+    #[must_use]
+    pub fn unrecorded_losses(
+        &self,
+        channel_id: RoomChannelId,
+    ) -> BTreeSet<(RoomOperationId, AccountId)> {
+        self.unrecorded_losses_among(channel_id, &self.channel_content_lanes(channel_id))
+    }
+
+    /// [`Self::unrecorded_losses`] with `content_lanes` -- every (account,
+    /// membership incarnation) holding content in the channel's writer lanes
+    /// -- given by the caller rather than read from the content this state
+    /// folds: a state of the channel's governance alone judges its losses
+    /// against the lanes a content index lists (ADR 0055 plan slice S46f).
+    #[must_use]
+    pub fn unrecorded_losses_among(
+        &self,
+        channel_id: RoomChannelId,
+        content_lanes: &BTreeSet<(AccountId, RoomOperationId)>,
+    ) -> BTreeSet<(RoomOperationId, AccountId)> {
+        let mut unrecorded = BTreeSet::new();
+        let mut channel_authors: Option<BTreeSet<AccountId>> = None;
+        for (account_id, losses) in &self.loss_index().accounts {
+            let granted_lanes: BTreeSet<RoomOperationId> = self
+                .channel_access_grants
+                .get(&(channel_id, *account_id))
+                .into_iter()
+                .flatten()
+                .filter_map(|grant_id| self.access_grants.get(grant_id))
+                .filter_map(|grant| match grant.grantee {
+                    RoomChannelAccessGrantee::Member {
+                        membership_operation_id,
+                        ..
+                    } => Some(membership_operation_id),
+                    _ => None,
+                })
+                .collect();
+            for revocation_id in losses.revocations() {
+                let elsewhere = losses
+                    .access
+                    .get(&revocation_id)
+                    .is_some_and(|loss| loss.channel_id != channel_id);
+                let key = (revocation_id, channel_id, *account_id);
+                if elsewhere
+                    || self.revocation_records.contains_key(&key)
+                    || self.enforced.records.contains_key(&key)
+                {
+                    continue;
+                }
+                let taken = losses.taken_incarnations(revocation_id);
+                if taken.is_empty() {
+                    continue;
+                }
+                let cuts_lane = taken.iter().any(|founding| {
+                    granted_lanes.contains(founding)
+                        || content_lanes.contains(&(*account_id, *founding))
+                });
+                if !cuts_lane {
+                    let authors = channel_authors
+                        .get_or_insert_with(|| self.channel_authority_authors(channel_id));
+                    if !authors.contains(account_id) {
+                        continue;
+                    }
+                }
+                unrecorded.insert((revocation_id, *account_id));
+            }
+        }
+        unrecorded
+    }
+
+    /// Every account the loss `revocation_id` takes something from (ADR 0055
+    /// plan slice S34a, owner decision 33): the subject of a denial, of an
+    /// unassignment's assignment and of an Admin removal's appointment, and
+    /// every holder of a role a deletion or a mask reduction took from; for a
+    /// channel access revocation (plan slice S34c) the subject of a member
+    /// grant, every holder of a role grant's role, and every account that
+    /// was ever a member for a grant to everyone -- never the owner, who reads
+    /// every channel whatever a grant says -- and for a device loss (plan
+    /// slice S37g) the account whose device it revoked, the owner's included.
+    /// Empty for an operation that is no loss with effect.
+    #[must_use]
+    pub fn loss_subjects(&self, revocation_id: RoomOperationId) -> BTreeSet<AccountId> {
+        self.loss_index()
+            .accounts
+            .iter()
+            .filter(|(_, losses)| !losses.taken_incarnations(revocation_id).is_empty())
+            .map(|(account_id, _)| *account_id)
+            .collect()
+    }
+
+    /// The membership incarnations of `subject_account_id` whose standing
+    /// the loss `revocation_id` takes (ADR 0055 plan slice S34a): the ones a
+    /// denial ends -- for a ban in force, also every incarnation no denial
+    /// ended -- or the incarnations of the role and Admin grants a role or
+    /// Admin loss takes, or those a revoked channel access grant gave access
+    /// (plan slice S34c), or for a device loss every incarnation of its
+    /// account (plan slice S37g). A channel's record of the loss lists the
+    /// subject's writer lanes of these incarnations there (plan slice S34b),
+    /// beside its channel-authority chains -- for a device loss, only the
+    /// revoked device's. Empty when the loss takes nothing from the subject.
+    #[must_use]
+    pub fn loss_incarnations(
+        &self,
+        revocation_id: RoomOperationId,
+        subject_account_id: AccountId,
+    ) -> BTreeSet<RoomOperationId> {
+        self.loss_index()
+            .accounts
+            .get(&subject_account_id)
+            .map(|losses| losses.taken_incarnations(revocation_id))
+            .unwrap_or_default()
+    }
+
+    /// Every account with an operation in `channel_id`'s own authority scope
+    /// admitted, with effect or without, or left waiting: each holds a chain
+    /// there.
+    fn channel_authority_authors(&self, channel_id: RoomChannelId) -> BTreeSet<AccountId> {
+        let admitted = self
+            .admitted
+            .values()
+            .map(|operation| &operation.unsigned.id_body)
+            .filter(|body| {
+                body.scope.kind == RoomScopeKind::CHANNEL_AUTHORITY
+                    && body.scope.channel_id == Some(channel_id)
+            })
+            .map(|body| body.author_account_id);
+        let waiting = self
+            .waiting_channel_authors
+            .iter()
+            .filter(|(waiting_channel_id, _)| *waiting_channel_id == channel_id)
+            .map(|(_, account_id)| *account_id);
+        admitted.chain(waiting).collect()
+    }
+
+    /// Every writer lane of `channel_id`, as (account, membership
+    /// incarnation), with an operation admitted, with effect or without, or
+    /// left waiting (ADR 0055 plan slice S34c): each holds a chain there,
+    /// whatever gave its account access.
+    fn channel_content_lanes(
+        &self,
+        channel_id: RoomChannelId,
+    ) -> BTreeSet<(AccountId, RoomOperationId)> {
+        let admitted = self
+            .admitted
+            .values()
+            .map(|operation| operation.unsigned.id_body.scope)
+            .filter(|scope| {
+                scope.kind == RoomScopeKind::WRITER_LANE && scope.channel_id == Some(channel_id)
+            })
+            .filter_map(|scope| Some((scope.subject_account_id?, scope.authority_grant_id?)));
+        let waiting = self
+            .waiting_lanes
+            .iter()
+            .filter(|(waiting_channel_id, _, _)| *waiting_channel_id == channel_id)
+            .map(|(_, account_id, membership)| (*account_id, *membership));
+        admitted.chain(waiting).collect()
+    }
+
+    /// Every account's sources of permission and their losses, as the fold
+    /// knows them (see [`ScopedLossIndex`]), built on first need.
+    fn loss_index(&self) -> &ScopedLossIndex {
+        self.losses.get_or_build(self)
+    }
+
+    /// The account's current permission mask (ADR 0055 plan slice S33a,
+    /// owner decision 30): every assignable bit for the owner and for a
+    /// system Admin, and for any other current member
+    /// [`ScopedSpaceGenesis::default_member_permissions`] united with the
+    /// masks of the roles it holds ([`ScopedSpaceState::member_roles`]);
+    /// `None` for a non-member, a removed or banned account, or before
+    /// genesis.
+    #[must_use]
+    pub fn permission_of(&self, account_id: AccountId) -> Option<RoomPermissions> {
+        let genesis = self.genesis.as_ref()?;
+        if !self.is_member(account_id) {
+            return None;
+        }
+        if self.owner_account_id() == Some(account_id) || self.is_admin(account_id) {
+            return Some(RoomPermissions::ALL_ASSIGNABLE);
+        }
+        let mut held = genesis.default_member_permissions;
+        for role_id in self.member_roles(account_id) {
+            if let Some(role) = self.role(role_id) {
+                held = held.union(role.permissions);
+            }
+        }
+        Some(held)
+    }
+
+    /// Whether the account is a system Admin (ADR 0055 plan slice S33a,
+    /// owner decision 30): a current member with an Admin appointment of its
+    /// current membership incarnation that no Admin removal ended. The owner
+    /// is a class of its own, never an Admin. An Admin reads every channel's
+    /// retained history; plan slice S34 grants it channels without an access
+    /// grant.
+    #[must_use]
+    pub fn is_admin(&self, account_id: AccountId) -> bool {
+        let Some(membership) = self.membership(account_id) else {
+            return false;
+        };
+        self.role_grants.values().any(|grant| {
+            grant.role_id.is_none()
+                && grant.account_id == account_id
+                && grant.membership_operation_id == membership
+                && !self.grant_removed(grant)
+        })
+    }
+
+    /// Every role the account holds, by role id (ADR 0055 plan slice S33a,
+    /// owner decision 30): each one assigned to its current membership
+    /// incarnation by an assignment no unassignment ended, and not deleted.
+    /// Empty for a non-member.
+    #[must_use]
+    pub fn member_roles(&self, account_id: AccountId) -> BTreeSet<RoomOperationId> {
+        let Some(membership) = self.membership(account_id) else {
+            return BTreeSet::new();
+        };
+        self.role_grants
+            .values()
+            .filter(|grant| {
+                grant.account_id == account_id
+                    && grant.membership_operation_id == membership
+                    && !self.grant_removed(grant)
+            })
+            .filter_map(|grant| grant.role_id)
+            .filter(|role_id| {
+                self.roles
+                    .get(role_id)
+                    .is_some_and(|role| role.deletions.is_empty())
+            })
+            .collect()
+    }
+
+    /// One role as it stands (ADR 0055 plan slice S33a, owner decision 30):
+    /// `None` for an id no definition with effect founded, and for a deleted
+    /// role.
+    #[must_use]
+    pub fn role(&self, role_id: RoomOperationId) -> Option<ScopedSpaceRole> {
+        let role = self.roles.get(&role_id)?;
+        if !role.deletions.is_empty() {
+            return None;
+        }
+        let writes: Vec<(RoomOperationId, &ScopedRoleWrite)> = role
+            .writes
+            .iter()
+            .map(|(operation_id, write)| (*operation_id, write))
+            .collect();
+        let frontier = role_frontier(&writes);
+        let (_, namer) = frontier
+            .iter()
+            .max_by_key(|(operation_id, write)| (write.created_at_ms, *operation_id))?;
+        Some(ScopedSpaceRole {
+            role_id,
+            name: namer.name.clone(),
+            permissions: frontier_mask(&writes),
+        })
+    }
+
+    /// Every role that stands, in ascending role id order (see
+    /// [`ScopedSpaceState::role`]).
+    pub fn roles(&self) -> impl Iterator<Item = ScopedSpaceRole> + '_ {
+        self.roles.keys().filter_map(|role_id| self.role(*role_id))
+    }
+
+    /// Every assignment of `role_id` to the account's current membership
+    /// incarnation that no unassignment ended, by operation id (ADR 0055
+    /// plan slice S33b): each is what an unassignment of the role from the
+    /// account names. Empty for a non-member, and for a role that does not
+    /// stand (see [`ScopedSpaceState::role`]), which nobody holds.
+    #[must_use]
+    pub fn role_assignments(
+        &self,
+        account_id: AccountId,
+        role_id: RoomOperationId,
+    ) -> BTreeSet<RoomOperationId> {
+        let stands = self
+            .roles
+            .get(&role_id)
+            .is_some_and(|role| role.deletions.is_empty());
+        if !stands {
+            return BTreeSet::new();
+        }
+        self.current_grants(account_id, Some(role_id))
+    }
+
+    /// Every Admin appointment of the account's current membership
+    /// incarnation that no Admin removal ended, by operation id (ADR 0055
+    /// plan slice S33b): each is what a removal of the account's Admin
+    /// standing names. Empty exactly when [`ScopedSpaceState::is_admin`] is
+    /// false.
+    #[must_use]
+    pub fn admin_appointments(&self, account_id: AccountId) -> BTreeSet<RoomOperationId> {
+        self.current_grants(account_id, None)
+    }
+
+    /// Every grant of `role_id` -- an Admin appointment for `None` -- to the
+    /// account's current membership incarnation that no removal ended.
+    fn current_grants(
+        &self,
+        account_id: AccountId,
+        role_id: Option<RoomOperationId>,
+    ) -> BTreeSet<RoomOperationId> {
+        let Some(membership) = self.membership(account_id) else {
+            return BTreeSet::new();
+        };
+        self.role_grants
+            .iter()
+            .filter(|(_, grant)| {
+                grant.role_id == role_id
+                    && grant.account_id == account_id
+                    && grant.membership_operation_id == membership
+                    && !self.grant_removed(grant)
+            })
+            .map(|(grant_id, _)| *grant_id)
+            .collect()
+    }
+
+    /// Whether an admitted role unassignment or Admin removal with effect
+    /// ended `grant`.
+    fn grant_removed(&self, grant: &ScopedRoleGrant) -> bool {
+        self.role_removals
+            .values()
+            .any(|removal| removal.ends(grant))
+    }
+
+    /// The role `role_id` as a governance authorization knows it, once its
+    /// definition is admitted with effect: its writes and deletions admitted
+    /// so far and, ahead of their own admission, the ones the previous pass
+    /// admitted (see [`admit_enforcing`]).
+    fn known_role(&self, role_id: RoomOperationId) -> Option<ScopedRoleRecord> {
+        let mut role = self.roles.get(&role_id)?.clone();
+        if let Some(enforced) = self.enforced.roles.get(&role_id) {
+            for (operation_id, write) in &enforced.writes {
+                role.writes
+                    .entry(*operation_id)
+                    .or_insert_with(|| write.clone());
+            }
+            for (operation_id, place) in &enforced.deletions {
+                role.deletions
+                    .entry(*operation_id)
+                    .or_insert_with(|| place.clone());
+            }
+        }
+        Some(role)
+    }
+
+    /// Every role unassignment and Admin removal a governance authorization
+    /// knows of: the ones admitted so far and, ahead of their own admission,
+    /// the ones the previous pass admitted (see [`admit_enforcing`]).
+    fn known_removals(&self) -> impl Iterator<Item = (&RoomOperationId, &ScopedRoleRemoval)> {
+        let admitted = &self.role_removals;
+        let enforced = self
+            .enforced
+            .role_removals
+            .iter()
+            .filter(move |(operation_id, _)| !admitted.contains_key(*operation_id));
+        admitted.iter().chain(enforced)
+    }
+
+    /// Test-only: the revocations the fold's last enforcement pass enforced
+    /// ahead of their admission that its result does not admit with effect
+    /// -- only ever there when [`admit_enforcing`]'s passes ended without
+    /// settling (difference 3 of the `governance` module: mutual losses are
+    /// ranked there, settled by passes here). The fold judged operations
+    /// against them all the same.
+    #[cfg(test)]
+    pub(crate) fn unsettled_revocations(&self) -> BTreeSet<RoomOperationId> {
+        let admitted = ScopedEnforcement {
+            denials: self.denials.clone(),
+            records: self.revocation_records.clone(),
+            roles: role_changes(&self.roles),
+            role_removals: self.role_removals.clone(),
+            access_revocations: self.access_revocations.clone(),
+            device_losses: self.device_losses.clone(),
+            transfers: self.transfers.clone(),
+        };
+        let admitted = admitted.operations();
+        self.enforced
+            .operations()
+            .into_iter()
+            .filter(|operation_id| !admitted.contains(operation_id))
+            .collect()
+    }
+
+    #[must_use]
+    pub fn invite(&self, invite_operation_id: RoomOperationId) -> Option<&ScopedSpaceInvite> {
+        self.invites.get(&invite_operation_id)
+    }
+
+    #[must_use]
+    pub fn channel(&self, channel_id: RoomChannelId) -> Option<&ScopedSpaceChannel> {
+        self.channels.get(&channel_id)
+    }
+
+    /// The channel's type (plan milestone M12): the one its `CHANNEL_CREATED`
+    /// names, for good. `None` for an unknown channel.
+    #[must_use]
+    pub fn channel_type(&self, channel_id: RoomChannelId) -> Option<RoomChannelType> {
+        self.channels
+            .get(&channel_id)
+            .map(|channel| channel.channel_type)
+    }
+
+    /// Whether the channel is deleted (ADR 0055 plan slice S41b): a
+    /// `CHANNEL_ARCHIVED` of it is admitted, which nothing undoes. False for
+    /// an unknown channel.
+    #[must_use]
+    pub fn is_channel_archived(&self, channel_id: RoomChannelId) -> bool {
+        self.channels
+            .get(&channel_id)
+            .is_some_and(|channel| channel.archived.is_some())
+    }
+
+    /// How the account may take part in the voice channel now (plan
+    /// milestone M12, ADR 0055 owner decisions 30 and 32; see "Voice
+    /// channels" in the module documentation): `Speak` when it reads and
+    /// writes the channel and holds `join_voice` and `speak`, `Listen` when it
+    /// reads the channel and holds `join_voice` but lacks read-write access or
+    /// `speak`. The owner and an effective Admin read and write every channel and hold
+    /// every bit, so they always speak. `None` for a text or unknown channel,
+    /// for a deleted channel or Space (ADR 0055 plan slice S41b), for an
+    /// account that does not read the channel (a non-member, a removed or
+    /// banned account, a member a private channel leaves out) and for one
+    /// without `join_voice`.
+    #[must_use]
+    pub fn voice_standing(
+        &self,
+        account_id: AccountId,
+        channel_id: RoomChannelId,
+    ) -> Option<ScopedVoiceStanding> {
+        if self.channel_type(channel_id)? != RoomChannelType::VOICE
+            || self.is_archived()
+            || self.is_channel_archived(channel_id)
+        {
+            return None;
+        }
+        let access = self.channel_access(account_id, channel_id)?;
+        let permissions = self.permission_of(account_id)?;
+        if !permissions.contains(RoomPermissions::JOIN_VOICE) {
+            return None;
+        }
+        let speaks = access == RoomChannelAccessMode::READ_WRITE
+            && permissions.contains(RoomPermissions::SPEAK);
+        if speaks {
+            Some(ScopedVoiceStanding::Speak)
+        } else {
+            Some(ScopedVoiceStanding::Listen)
+        }
+    }
+
+    /// Whether the account's typing signals in the channel count now (plan
+    /// slice S44d): the channel is a text channel, neither it nor its Space
+    /// is deleted, and the account reads and writes it now
+    /// ([`ScopedSpaceState::channel_access`]) -- the owner and an effective
+    /// Admin always, a member through any read-write source reaching it.
+    /// False for a voice or unknown channel, a read-only reader, and an
+    /// account that does not read the channel at all (a non-member, a removed
+    /// or banned account, a member a private channel leaves out).
+    #[must_use]
+    pub fn typing_standing(&self, account_id: AccountId, channel_id: RoomChannelId) -> bool {
+        if self.channel_type(channel_id) != Some(RoomChannelType::TEXT)
+            || self.is_archived()
+            || self.is_channel_archived(channel_id)
+        {
+            return false;
+        }
+        self.channel_access(account_id, channel_id) == Some(RoomChannelAccessMode::READ_WRITE)
+    }
+
+    /// The membership incarnation the account writes under in the channel
+    /// now (ADR 0055 plan slices S34b, S34c and S34d, owner decisions 31 and
+    /// 32): its current membership incarnation, while it holds access there
+    /// through any source [`ScopedSpaceState::channel_access`] counts -- the
+    /// owner, the Admin class, a member grant, a role grant or a grant to
+    /// everyone -- the writer lane its next content goes to, and the
+    /// incarnation a key sealed to it names. `None` for a non-member, a
+    /// removed or banned account, and a member without access there. A
+    /// removed or banned account's lanes stay -- their cut prefixes still
+    /// stand -- but none of them is current.
+    #[must_use]
+    pub fn channel_lane_basis(
+        &self,
+        channel_id: RoomChannelId,
+        account_id: AccountId,
+    ) -> Option<RoomOperationId> {
+        self.channel_access(account_id, channel_id)?;
+        self.membership(account_id)
+    }
+
+    /// Every live access grant of the channel -- one with effect that no
+    /// revocation with effect names -- by its own operation id, with its
+    /// grantee and mode (ADR 0055 plan slice S34d): the channel's access list,
+    /// what a revocation names and what a second grant to the same grantee
+    /// would duplicate. Empty for an unknown channel.
+    #[must_use]
+    pub fn live_access_grants(
+        &self,
+        channel_id: RoomChannelId,
+    ) -> BTreeMap<RoomOperationId, (RoomChannelAccessGrantee, RoomChannelAccessMode)> {
+        self.access_grants
+            .iter()
+            .filter(|(grant_id, grant)| {
+                grant.channel_id == channel_id && self.grant_live(**grant_id)
+            })
+            .map(|(grant_id, grant)| (*grant_id, (grant.grantee, grant.mode)))
+            .collect()
+    }
+
+    /// How the account may use the channel now (ADR 0055 plan slice S34c,
+    /// owner decision 32): `READ_WRITE` for the owner and an effective
+    /// Admin, and for any other current member the strongest mode of the
+    /// live grants there that reach it -- a member grant naming its current
+    /// membership incarnation, a role grant naming a role it holds, a grant
+    /// to everyone. `None` for a non-member, a removed or banned account, an
+    /// unknown channel and a member none of them reaches.
+    #[must_use]
+    pub fn channel_access(
+        &self,
+        account_id: AccountId,
+        channel_id: RoomChannelId,
+    ) -> Option<RoomChannelAccessMode> {
+        if !self.channels.contains_key(&channel_id) {
+            return None;
+        }
+        let membership = self.membership(account_id)?;
+        if self.owner_account_id() == Some(account_id) || self.is_admin(account_id) {
+            return Some(RoomChannelAccessMode::READ_WRITE);
+        }
+        let roles = self.member_roles(account_id);
+        let member_grants = self
+            .channel_access_grants
+            .get(&(channel_id, account_id))
+            .into_iter()
+            .flatten();
+        let shared_grants = self
+            .shared_access_grants
+            .get(&channel_id)
+            .into_iter()
+            .flatten();
+        let mut level = AccessLevel::None;
+        for grant_id in member_grants.chain(shared_grants) {
+            let Some(grant) = self.access_grants.get(grant_id) else {
+                continue;
+            };
+            let reaches = match grant.grantee {
+                RoomChannelAccessGrantee::Member {
+                    membership_operation_id,
+                    ..
+                } => membership_operation_id == membership,
+                RoomChannelAccessGrantee::Role { role_id } => roles.contains(&role_id),
+                RoomChannelAccessGrantee::Everyone => true,
+            };
+            if reaches && self.grant_live(*grant_id) {
+                level = level.max(AccessLevel::of(grant.mode));
+            }
+        }
+        level.mode()
+    }
+
+    /// How much of the channel's history the account reads now (ADR 0055
+    /// plan slice S35; see "History entitlement" in the module
+    /// documentation): all of it for the owner and an effective Admin, and
+    /// for any other current member the most any live source
+    /// [`ScopedSpaceState::channel_access`] counts gives it -- a member or
+    /// role grant its own `history`, a grant to everyone the member's join
+    /// history ([`ScopedSpaceState::join_history`]) and never more than that
+    /// grant's own `history`. `ALL_RETAINED` from any source reads everything;
+    /// of `FROM_GRANT` sources the earliest anchor shows most. `None` exactly
+    /// when `channel_access` is.
+    #[must_use]
+    pub fn channel_history(
+        &self,
+        account_id: AccountId,
+        channel_id: RoomChannelId,
+    ) -> Option<ScopedChannelHistory> {
+        if !self.channels.contains_key(&channel_id) {
+            return None;
+        }
+        let membership = self.membership(account_id)?;
+        if self.owner_account_id() == Some(account_id) || self.is_admin(account_id) {
+            return Some(ScopedChannelHistory::AllRetained);
+        }
+        let roles = self.member_roles(account_id);
+        let member_grants = self
+            .channel_access_grants
+            .get(&(channel_id, account_id))
+            .into_iter()
+            .flatten();
+        let shared_grants = self
+            .shared_access_grants
+            .get(&channel_id)
+            .into_iter()
+            .flatten();
+        let mut earliest: Option<ScopedHistoryAnchor> = None;
+        for grant_id in member_grants.chain(shared_grants) {
+            let Some(grant) = self.access_grants.get(grant_id) else {
+                continue;
+            };
+            let reaches = match grant.grantee {
+                RoomChannelAccessGrantee::Member {
+                    membership_operation_id,
+                    ..
+                } => membership_operation_id == membership,
+                RoomChannelAccessGrantee::Role { role_id } => roles.contains(&role_id),
+                RoomChannelAccessGrantee::Everyone => true,
+            };
+            if !reaches || !self.grant_live(*grant_id) {
+                continue;
+            }
+            let granted = (grant.history == RoomHistoryEntitlement::FROM_GRANT)
+                .then(|| self.history_anchor(*grant_id));
+            // Of an open channel's two anchors, the later one: the member
+            // reads what both its join and the grant give it.
+            let anchor = if grant.grantee == RoomChannelAccessGrantee::Everyone {
+                let joined = self.join_history(membership);
+                let joined = (joined == Some(RoomHistoryEntitlement::FROM_GRANT))
+                    .then(|| self.history_anchor(membership));
+                joined.max(granted)
+            } else {
+                granted
+            };
+            let Some(anchor) = anchor else {
+                return Some(ScopedChannelHistory::AllRetained);
+            };
+            earliest = Some(earliest.map_or(anchor, |current| current.min(anchor)));
+        }
+        earliest.map(ScopedChannelHistory::FromAnchor)
+    }
+
+    /// `operation_id`'s anchor: its own signed creation time, or -- failing
+    /// closed for an operation the fold does not hold, which an effective
+    /// grant or incarnation never is -- the latest time there is.
+    fn history_anchor(&self, operation_id: RoomOperationId) -> ScopedHistoryAnchor {
+        let created_at_ms = match self.admitted.get(&operation_id) {
+            Some(operation) => operation.unsigned.id_body.created_at_ms,
+            None => u64::MAX,
+        };
+        ScopedHistoryAnchor {
+            created_at_ms,
+            operation_id,
+        }
+    }
+
+    /// Every current member with access to the channel now (ADR 0055 plan
+    /// slice S34c; see [`ScopedSpaceState::channel_access`]), in ascending
+    /// account order: the accounts whose devices may hold its keys.
+    #[must_use]
+    pub fn channel_readers(&self, channel_id: RoomChannelId) -> BTreeSet<AccountId> {
+        self.members()
+            .map(|(account_id, _)| account_id)
+            .filter(|account_id| self.channel_access(*account_id, channel_id).is_some())
+            .collect()
+    }
+
+    /// Whether the channel is private now (ADR 0055 plan slice S34c, owner
+    /// decision 32): it exists and no live grant to everyone stands in it, so
+    /// only its access list, the owner and the Admin class read it.
+    #[must_use]
+    pub fn is_private(&self, channel_id: RoomChannelId) -> bool {
+        let open = self
+            .shared_access_grants
+            .get(&channel_id)
+            .into_iter()
+            .flatten()
+            .filter(|grant_id| self.grant_live(**grant_id))
+            .filter_map(|grant_id| self.access_grants.get(grant_id))
+            .any(|grant| grant.grantee == RoomChannelAccessGrantee::Everyone);
+        self.channels.contains_key(&channel_id) && !open
+    }
+
+    /// Whether no admitted revocation with effect names the grant
+    /// `grant_id` (ADR 0055 plan slice S34c).
+    fn grant_live(&self, grant_id: RoomOperationId) -> bool {
+        !self
+            .access_revocations
+            .values()
+            .any(|revocation| revocation.grant_operation_id == grant_id)
+    }
+
+    /// Every channel access revocation a governance authorization knows of:
+    /// the ones admitted so far and, ahead of their own admission, the ones
+    /// the previous pass admitted (see [`admit_enforcing`]).
+    fn known_access_revocations(
+        &self,
+    ) -> impl Iterator<Item = (&RoomOperationId, &ScopedAccessRevocation)> {
+        let admitted = &self.access_revocations;
+        let enforced = self
+            .enforced
+            .access_revocations
+            .iter()
+            .filter(move |(operation_id, _)| !admitted.contains_key(*operation_id));
+        admitted.iter().chain(enforced)
+    }
+
+    /// Every access grant with effect to `grantee` in `channel_id`, revoked
+    /// or not (ADR 0055 plan slice S34c).
+    fn grants_to(
+        &self,
+        channel_id: RoomChannelId,
+        grantee: RoomChannelAccessGrantee,
+    ) -> impl Iterator<Item = RoomOperationId> + '_ {
+        let grants = match grantee {
+            RoomChannelAccessGrantee::Member { account_id, .. } => {
+                self.channel_access_grants.get(&(channel_id, account_id))
+            }
+            RoomChannelAccessGrantee::Role { .. } | RoomChannelAccessGrantee::Everyone => {
+                self.shared_access_grants.get(&channel_id)
+            }
+        };
+        grants
+            .into_iter()
+            .flatten()
+            .copied()
+            .filter(move |grant_id| {
+                self.access_grants
+                    .get(grant_id)
+                    .is_some_and(|grant| grant.channel_id == channel_id && grant.grantee == grantee)
+            })
+    }
+
+    /// Whether an admitted denial with effect ended the incarnation
+    /// `founding` founded.
+    fn incarnation_ended(&self, founding: RoomOperationId) -> bool {
+        self.denials
+            .values()
+            .any(|denial| denial.ended.contains(&founding))
+    }
+
+    /// Every denial of `account_id` a governance authorization enforces: the
+    /// ones admitted so far and, ahead of their own admission, the ones the
+    /// previous pass admitted (see [`admit_enforcing`]).
+    fn denials_of(&self, account_id: AccountId) -> Vec<(RoomOperationId, &ScopedSpaceDenial)> {
+        let mut denials: BTreeMap<RoomOperationId, &ScopedSpaceDenial> = BTreeMap::new();
+        for (denial_id, denial) in self.enforced.denials.iter().chain(&self.denials) {
+            if denial.subject_account_id == account_id {
+                denials.insert(*denial_id, denial);
+            }
+        }
+        denials.into_iter().collect()
+    }
+
+    /// Whether `revocation`, admitted with effect, is a loss of `subject` a
+    /// channel's record may state (ADR 0055 owner decision 33): a denial of
+    /// it, an unassignment or Admin removal of one of its grants, a deletion
+    /// or mask reduction of a role it was assigned with effect, a revocation
+    /// of a channel access grant naming it, a role it was assigned with
+    /// effect, or everyone while it ever was a member (plan slice S34c), or a
+    /// loss of one of its devices (plan slice S37g), or its own transfer of
+    /// the Space's ownership (plan slice S38). Nothing else is a loss of the
+    /// owner -- the one the previous pass enforced (see
+    /// [`ScopedSpaceState::enforced_owner`]) -- whom no denial or grant
+    /// reaches.
+    fn is_loss_of(&self, revocation: &SignedRoomScopedOperation, subject: AccountId) -> bool {
+        let revocation_id = revocation.unsigned.operation_id;
+        // A device loss is its own account's, the owner's included (ADR 0055
+        // plan slice S37g).
+        if let Some(loss) = self.device_losses.get(revocation_id) {
+            return loss.subject_account_id == subject;
+        }
+        if self.transfers.contains_key(&revocation_id) {
+            return revocation.unsigned.id_body.author_account_id == subject;
+        }
+        if self
+            .enforced_owner()
+            .is_some_and(|(owner, _)| owner == subject)
+        {
+            return false;
+        }
+        let assigned = |role_id: RoomOperationId| {
+            self.role_grants
+                .values()
+                .any(|grant| grant.role_id == Some(role_id) && grant.account_id == subject)
+        };
+        match decode_room_scoped_control_action(revocation) {
+            Ok(DecodedRoomScopedControlAction::Denial(denial)) => {
+                denial.subject_account_id == subject && self.denials.contains_key(&revocation_id)
+            }
+            Ok(
+                DecodedRoomScopedControlAction::RoleUnassigned(_)
+                | DecodedRoomScopedControlAction::AdminRemoved(_),
+            ) => self
+                .role_removals
+                .get(&revocation_id)
+                .is_some_and(|removal| removal.account_id == subject),
+            Ok(DecodedRoomScopedControlAction::RoleDeleted(action)) => {
+                let deleted = self
+                    .roles
+                    .get(&action.role_id)
+                    .is_some_and(|role| role.deletions.contains_key(&revocation_id));
+                deleted && assigned(action.role_id)
+            }
+            Ok(DecodedRoomScopedControlAction::RoleUpdated(action)) => {
+                let reduces = self
+                    .roles
+                    .get(&action.role_id)
+                    .and_then(|role| role.writes.get(&revocation_id))
+                    .is_some_and(|write| write.removed != RoomPermissions::NONE);
+                reduces && assigned(action.role_id)
+            }
+            Ok(DecodedRoomScopedControlAction::ChannelAccessRevoked(_)) => self
+                .access_revocations
+                .get(&revocation_id)
+                .is_some_and(|revocation| match revocation.grantee {
+                    RoomChannelAccessGrantee::Member { account_id, .. } => account_id == subject,
+                    RoomChannelAccessGrantee::Role { role_id } => assigned(role_id),
+                    RoomChannelAccessGrantee::Everyone => self.ever_member(subject),
+                }),
+            _ => false,
+        }
+    }
+
+    /// Whether `account_id` ever held an effective membership incarnation.
+    #[must_use]
+    pub fn ever_member(&self, account_id: AccountId) -> bool {
+        self.incarnations
+            .values()
+            .any(|account| *account == account_id)
+    }
+
+    /// The devices with an admitted `OPENED` in the account's writer lane
+    /// of its membership incarnation `membership_operation_id` in the
+    /// channel (ADR 0055 plan slice S34b, owner decision 31).
+    #[must_use]
+    pub fn writer_lane_devices(
+        &self,
+        channel_id: RoomChannelId,
+        account_id: AccountId,
+        membership_operation_id: RoomOperationId,
+    ) -> Option<&BTreeSet<(DeviceId, u32)>> {
+        self.writer_lanes
+            .get(&(channel_id, account_id, membership_operation_id))
+    }
+
+    /// The channel's current epoch, if one has been announced and admitted
+    /// yet: of its admitted epochs, the one with the highest number, and
+    /// among equal numbers the first one admitted (ADR 0055 plan slice S32;
+    /// see "Channel key epochs" in the module documentation). Every new
+    /// object is encrypted under it.
+    #[must_use]
+    pub fn channel_key_epoch(&self, channel_id: RoomChannelId) -> Option<&ScopedChannelKeyEpoch> {
+        let epoch_id = self.current_channel_key_epochs.get(&channel_id)?;
+        self.channel_key_epochs.get(epoch_id)
+    }
+
+    /// One admitted epoch of `channel_id` by its id, current or not (ADR
+    /// 0055 plan slice S32): the epoch an object bound to `epoch_id` was
+    /// encrypted under. `None` for an epoch not admitted (yet), and for one
+    /// of another channel.
+    #[must_use]
+    pub fn channel_key_epoch_by_id(
+        &self,
+        channel_id: RoomChannelId,
+        epoch_id: ChannelKeyEpochId,
+    ) -> Option<&ScopedChannelKeyEpoch> {
+        self.channel_key_epochs
+            .get(&epoch_id)
+            .filter(|epoch| epoch.epoch_id_body.channel_id == channel_id)
+    }
+
+    /// How `epoch_id` stands for content of `channel_id` binding it (ADR
+    /// 0055 plan slices S32 and S46d): `Admit` for an admitted epoch of the
+    /// channel, current or not; `Reject(ChannelKeyEpochMismatch)` for
+    /// another channel's; `NoEffect(IneffectiveReference)` when only an
+    /// announcement without effect announced it; and `Pending` while no
+    /// announcement of it is admitted at all.
+    #[must_use]
+    pub fn channel_key_epoch_verdict(
+        &self,
+        channel_id: RoomChannelId,
+        epoch_id: ChannelKeyEpochId,
+    ) -> ScopedAuthorization {
+        match channel_key_epoch_standing(self, channel_id, epoch_id) {
+            Ok(_) => ScopedAuthorization::Admit,
+            Err(verdict) => verdict,
+        }
+    }
+
+    /// Whether `membership` founds a membership incarnation of `account_id`,
+    /// ended or not, with effect or without (ADR 0055 plan slices S34b and
+    /// S46d): what a writer lane of the account names.
+    #[must_use]
+    pub fn founds_incarnation(&self, membership: RoomOperationId, account_id: AccountId) -> bool {
+        is_incarnation_of(self, membership, account_id)
+    }
+
+    /// Every admitted epoch of `channel_id`, current or not, in ascending
+    /// epoch id order (ADR 0055 plan slice S34d): the channel's retained
+    /// history, which the owner and every Admin read, so an Admin
+    /// appointment seals each of them.
+    pub fn channel_key_epochs(
+        &self,
+        channel_id: RoomChannelId,
+    ) -> impl Iterator<Item = &ScopedChannelKeyEpoch> + '_ {
+        self.channel_key_epochs
+            .values()
+            .filter(move |epoch| epoch.epoch_id_body.channel_id == channel_id)
+    }
+
+    /// One category's current record, active or archived. `None` covers
+    /// both "never admitted" and "not yet folded" uniformly -- the same
+    /// contract [`ScopedSpaceState::channel`] already has for a channel id.
+    #[must_use]
+    pub fn category(&self, category_id: RoomCategoryId) -> Option<&ScopedSpaceCategory> {
+        self.categories.get(&category_id)
+    }
+
+    /// Every admitted category, active and archived alike, in ascending id
+    /// order. Unlike the other accessors on this type this is a bulk
+    /// listing rather than a point lookup: a category sidebar fundamentally
+    /// needs to enumerate every category to render, not look one up by an
+    /// id it already has (the way a channel or an invite is always reached
+    /// through some other reference first). Filtering archived categories
+    /// out of what a UI displays is the caller's job, exactly as filtering
+    /// an unresolved [`ScopedChannelPlacement::category_id`] to
+    /// "uncategorised" is.
+    pub fn categories(&self) -> impl Iterator<Item = (RoomCategoryId, &ScopedSpaceCategory)> {
+        self.categories.iter().map(|(id, category)| (*id, category))
+    }
+
+    /// A channel's current placement, if at least one `CHANNEL_PLACEMENT_SET`
+    /// has been admitted for it. `None` means "never placed", which the read
+    /// side treats the same as an explicit uncategorised placement at
+    /// whatever default order it chooses -- this reducer does not invent an
+    /// implicit placement for a channel that has never received one.
+    #[must_use]
+    pub fn channel_placement(&self, channel_id: RoomChannelId) -> Option<&ScopedChannelPlacement> {
+        self.channel_placements.get(&channel_id)
+    }
+
+    /// The Space's current members-only avatar, if at least one
+    /// `SPACE_AVATAR_SET` has been admitted (ADR 0055 plan slice S24a, owner
+    /// decision 22). `None` covers "never set", "not yet folded" and
+    /// "explicitly cleared" uniformly -- the same contract every other point
+    /// accessor on this type already has (see
+    /// [`ScopedSpaceState::channel`]'s doc comment).
+    #[must_use]
+    pub fn space_avatar(&self) -> Option<&ScopedSpaceAvatarState> {
+        self.space_avatar.as_ref()
+    }
+
+    /// The Space's current join policy (ADR 0055 plan slice S25a, owner
+    /// decision 23): `INVITE_ONLY` until at least one `SPACE_JOIN_POLICY_SET`
+    /// has been admitted -- a Space is invite-only until its owner opens it
+    /// -- then whichever policy [`reduce_scoped_space`]'s canonical
+    /// operation order last applied. Unlike every point accessor above (see
+    /// [`ScopedSpaceState::channel`]'s doc comment), this never returns an
+    /// absence: a join policy is always well-defined, even before genesis.
+    #[must_use]
+    pub fn join_policy(&self) -> RoomScopedJoinPolicy {
+        self.join_policy
+            .as_ref()
+            .map_or(RoomScopedJoinPolicy::INVITE_ONLY, |state| state.policy)
+    }
+
+    /// The exact `SPACE_JOIN_POLICY_SET` operation id that set the Space's
+    /// current join policy, if at least one has been admitted (ADR 0055 plan
+    /// slice S25a, owner decision 23). `None` means the policy is still the
+    /// implicit `INVITE_ONLY` default [`ScopedSpaceState::join_policy`]
+    /// returns for a Space no such operation has ever touched.
+    #[must_use]
+    pub fn join_policy_operation_id(&self) -> Option<RoomOperationId> {
+        self.join_policy.as_ref().map(|state| state.operation_id)
+    }
+
+    /// The history a member joining now reads (ADR 0055 plan slice S35):
+    /// `ALL_RETAINED` -- comparable chat apps show a new member the history
+    /// -- until a `SPACE_HISTORY_POLICY_SET` is admitted, then whichever one
+    /// the fold applied last, the plain overwrite
+    /// [`ScopedSpaceState::join_policy`] follows. A join already admitted
+    /// reads the policy in its own causal past instead
+    /// ([`ScopedSpaceState::join_history`]); one that follows every setting
+    /// reads this one.
+    #[must_use]
+    pub fn history_policy(&self) -> RoomHistoryEntitlement {
+        match self.latest_history_policy() {
+            Some((_, history)) => history,
+            None => RoomHistoryEntitlement::ALL_RETAINED,
+        }
+    }
+
+    /// The exact `SPACE_HISTORY_POLICY_SET` operation id that set
+    /// [`ScopedSpaceState::history_policy`], once one is admitted with effect
+    /// (ADR 0055 plan slice S35).
+    #[must_use]
+    pub fn history_policy_operation_id(&self) -> Option<RoomOperationId> {
+        self.latest_history_policy()
+            .map(|(operation_id, _)| operation_id)
+    }
+
+    /// The setting the fold applied last, with the history it sets.
+    fn latest_history_policy(&self) -> Option<(RoomOperationId, RoomHistoryEntitlement)> {
+        self.history_policies
+            .iter()
+            .max_by_key(|(_, (applied, _))| *applied)
+            .map(|(operation_id, (_, history))| (*operation_id, *history))
+    }
+
+    /// The history the membership incarnation `membership_operation_id`
+    /// founds a reader of an open channel with (ADR 0055 plan slice S35):
+    /// `ALL_RETAINED` for the owner's genesis, and for a join the Space's
+    /// history policy in its acceptance's causal past, which a rejoin reads
+    /// afresh. `None` for an operation that founds no effective incarnation.
+    #[must_use]
+    pub fn join_history(
+        &self,
+        membership_operation_id: RoomOperationId,
+    ) -> Option<RoomHistoryEntitlement> {
+        if self.genesis_operation_id() == Some(membership_operation_id) {
+            return Some(RoomHistoryEntitlement::ALL_RETAINED);
+        }
+        self.join_histories.get(&membership_operation_id).copied()
+    }
+
+    /// The account's live Space mailbox route (plan slice M07d): the route of
+    /// its current membership incarnation the fold applied last. `None` for
+    /// a non-member, a kicked, banned or departed account, and a member whose
+    /// current incarnation advertised none.
+    #[must_use]
+    pub fn mailbox_route(&self, account_id: AccountId) -> Option<&ScopedSpaceMailboxRoute> {
+        let membership = self.membership(account_id)?;
+        self.mailbox_routes.get(&(account_id, membership))
+    }
+
+    /// Every current member's live Space mailbox route, in ascending account
+    /// order (see [`ScopedSpaceState::mailbox_route`]): whom a Space mailbox
+    /// entry can reach while it is offline.
+    pub fn mailbox_routes(
+        &self,
+    ) -> impl Iterator<Item = (AccountId, &ScopedSpaceMailboxRoute)> + '_ {
+        self.members().filter_map(|(account_id, membership)| {
+            let route = self.mailbox_routes.get(&(account_id, membership))?;
+            Some((account_id, route))
+        })
+    }
+
+    /// The first sealed grant of `epoch_id` that counts for `device_id`, by
+    /// its seal's operation id (see [`Self::channel_epoch_key_grants`]).
+    #[must_use]
+    pub fn channel_epoch_key_grant(
+        &self,
+        epoch_id: ChannelKeyEpochId,
+        device_id: DeviceId,
+    ) -> Option<&ChannelEpochKeyGrant> {
+        self.channel_epoch_key_grants(epoch_id)
+            .find(|grant| grant.unsigned.aad.target_device_id == device_id)
+    }
+
+    /// Every sealed grant of `epoch_id` that counts, one per target device
+    /// -- of its seals admitted with effect, the one with the smallest
+    /// operation id -- in ascending device order (ADR 0055 plan slices S32
+    /// and S46a): a grant counts while its recipient incarnation is one of
+    /// its target account's (per-grant waiting), whatever arrived first.
+    pub fn channel_epoch_key_grants(
+        &self,
+        epoch_id: ChannelKeyEpochId,
+    ) -> impl Iterator<Item = &ChannelEpochKeyGrant> + '_ {
+        let mut first: BTreeMap<DeviceId, &ChannelEpochKeyGrant> = BTreeMap::new();
+        let sealed = self.sealed_keys.get(&epoch_id).into_iter().flatten();
+        for grant in sealed.flat_map(|(_, grants)| grants) {
+            let aad = &grant.unsigned.aad;
+            let recipient = aad.recipient_membership_operation_id;
+            if is_incarnation_of(self, recipient, aad.target_account_id) {
+                first.entry(aad.target_device_id).or_insert(grant);
+            }
+        }
+        first.into_values()
+    }
+
+    /// Whether the message this create founded has an admitted tombstone
+    /// (ADR 0055 plan slice S21). `create_operation_id` is the
+    /// `MESSAGE_CREATED` operation's own id, the same key
+    /// [`ScopedSpaceState::message_edit`] uses -- a read side that already
+    /// holds a message's create id can check both with no extra lookup.
+    /// Delete beats edit unconditionally: once this is `true`, the message
+    /// reads as deleted regardless of what `message_edit` returns for the
+    /// same id.
+    #[must_use]
+    pub fn is_message_deleted(&self, create_operation_id: RoomOperationId) -> bool {
+        self.deleted_messages.contains(&create_operation_id)
+    }
+
+    /// The winning admitted `MESSAGE_EDITED` operation id for the message
+    /// this create founded, if any (ADR 0055 plan slice S21): the edit with
+    /// the greatest `(created_at_ms, operation_id)`, the same G9 order the
+    /// read side lists messages in, whatever order the edits folded in (plan
+    /// slice S28b). `None` covers both "never edited" and "not yet folded",
+    /// the same contract every other point accessor on this type already
+    /// has (see [`ScopedSpaceState::channel`]'s doc comment). Meaningless
+    /// once [`ScopedSpaceState::is_message_deleted`] is `true` for the same
+    /// id -- the caller checks deletion first.
+    #[must_use]
+    pub fn message_edit(&self, create_operation_id: RoomOperationId) -> Option<RoomOperationId> {
+        self.message_edits
+            .get(&create_operation_id)
+            .map(|(_, operation_id)| *operation_id)
+    }
+
+    /// Every live pin of the channel, as (pin operation id, pinned message
+    /// create) in ascending pin order (ADR 0055 plan slice S41b): each pin
+    /// with effect no unpin with effect names. The message create is never
+    /// resolved here; the read side shows the pins whose messages it can
+    /// show. Empty for an unknown channel.
+    pub fn live_pins(
+        &self,
+        channel_id: RoomChannelId,
+    ) -> impl Iterator<Item = (RoomOperationId, RoomOperationId)> + '_ {
+        self.pins
+            .get(&channel_id)
+            .into_iter()
+            .flatten()
+            .filter(|(_, pin)| pin.unpins.is_empty())
+            .map(|(pin_id, pin)| (*pin_id, pin.message_create_operation_id))
+    }
+
+    /// Every admitted `REACTION` publication with effect naming this message
+    /// create, in ascending operation id order (ADR 0055 plan slice S42b).
+    /// Which of them counts -- per reacting account and emoji, the one with
+    /// the greatest `(created_at_ms, operation_id)`, if it is present -- is
+    /// the decrypting read side's to decide, as is hiding every reaction of a
+    /// deleted message.
+    pub fn reactions(
+        &self,
+        create_operation_id: RoomOperationId,
+    ) -> impl Iterator<Item = RoomOperationId> + '_ {
+        self.reactions
+            .get(&create_operation_id)
+            .into_iter()
+            .flatten()
+            .copied()
+    }
+
+    /// Whether `operation_id` is an admitted `ATTACHMENT` publication, and if
+    /// so, the exact channel and writer scope it was admitted in (ADR 0055
+    /// plan slice S23, owner decision 21). `None` covers both "never
+    /// admitted" and "not yet folded", the same contract every other point
+    /// accessor on this type already has (see
+    /// [`ScopedSpaceState::channel`]'s doc comment).
+    ///
+    /// This is the entire admission fact this reducer records for an
+    /// attachment. Whether some message's encrypted reference actually binds
+    /// this exact origin in its own channel, whether that message (or its
+    /// reference) is still live, and whether the attachment is still
+    /// referenced by any live message at all are questions this accessor
+    /// cannot answer and does not try to -- see [`authorize_attachment`]'s
+    /// doc comment for why, and for where those questions are answered
+    /// instead.
+    #[must_use]
+    pub fn attachment_origin(
+        &self,
+        operation_id: RoomOperationId,
+    ) -> Option<ScopedAttachmentOrigin> {
+        self.attachment_origins.get(&operation_id).copied()
+    }
+
+    /// Whether `operation_id` is admitted, with effect or without (see
+    /// [`ScopedSpaceState::is_effective`]): admitted operations are stored
+    /// and relayed as causal evidence either way.
+    #[must_use]
+    pub fn is_admitted(&self, operation_id: RoomOperationId) -> bool {
+        self.admitted.contains_key(&operation_id)
+    }
+
+    /// Whether `operation_id` is admitted with effect (ADR 0055 owner
+    /// decision 28): an operation a denial took the permission from, or one
+    /// resting on such an operation, is admitted without effect and never
+    /// shown.
+    #[must_use]
+    pub fn is_effective(&self, operation_id: RoomOperationId) -> bool {
+        self.admitted.contains_key(&operation_id) && !self.ineffective.contains_key(&operation_id)
+    }
+
+    /// Why an admitted operation has no effect, if it has none.
+    #[must_use]
+    pub fn ineffective_reason(&self, operation_id: RoomOperationId) -> Option<&ScopedRejectReason> {
+        self.ineffective.get(&operation_id)
+    }
+
+    #[must_use]
+    pub fn rejection_reason(&self, operation_id: RoomOperationId) -> Option<&ScopedRejectReason> {
+        self.rejected.get(&operation_id)
+    }
+}
+
+/// Error from [`reduce_scoped_space`] or [`extend_scoped_space`] itself,
+/// before any per-operation authorization runs.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
+pub enum ScopedSpaceError {
+    #[error("scoped space operation count {actual} exceeds the maximum of {limit}")]
+    OperationLimit { actual: usize, limit: usize },
+    #[error("scoped space operation belongs to a different room than requested")]
+    WrongRoom,
+}
+
+/// A reduction that can be continued (ADR 0055 plan slice S28b): the folded
+/// [`ScopedSpaceState`] plus every folded operation it could not admit,
+/// pending or rejected, which [`extend_scoped_space`] retries alongside the
+/// operations it adds exactly as a full fold of the larger set would. The
+/// state is shared behind an `Arc`, so a caller caching reductions hands the
+/// same state to every reader without copying it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ScopedSpaceReduction {
+    state: Arc<ScopedSpaceState>,
+    unadmitted: BTreeMap<RoomOperationId, Arc<SignedRoomScopedOperation>>,
+}
+
+impl ScopedSpaceReduction {
+    /// The folded state, shared: cloning the `Arc` is the whole cost of
+    /// handing it to another reader.
+    #[must_use]
+    pub fn state(&self) -> &Arc<ScopedSpaceState> {
+        &self.state
+    }
+
+    /// Whether this reduction folded `operation_id`, admitted or not.
+    #[must_use]
+    pub fn contains(&self, operation_id: RoomOperationId) -> bool {
+        self.state.admitted.contains_key(&operation_id)
+            || self.unadmitted.contains_key(&operation_id)
+    }
+
+    /// How many distinct operations this reduction folded, admitted or not.
+    #[must_use]
+    pub fn operation_count(&self) -> usize {
+        self.state.admitted.len() + self.unadmitted.len()
+    }
+
+    fn into_state(self) -> ScopedSpaceState {
+        Arc::unwrap_or_clone(self.state)
+    }
+}
+
+/// Folds an unordered, structurally valid, signature-verified set of scoped
+/// operations for `room_id` into a [`ScopedSpaceState`]. Deterministic and
+/// permutation-invariant: see the module documentation.
+pub fn reduce_scoped_space(
+    room_id: RoomId,
+    operations: &[SignedRoomScopedOperation],
+) -> Result<ScopedSpaceState, ScopedSpaceError> {
+    reduce_scoped_space_extensible(room_id, operations).map(ScopedSpaceReduction::into_state)
+}
+
+/// [`reduce_scoped_space`], returned as a [`ScopedSpaceReduction`] that
+/// [`extend_scoped_space`] can continue (ADR 0055 plan slice S28b).
+pub fn reduce_scoped_space_extensible(
+    room_id: RoomId,
+    operations: &[SignedRoomScopedOperation],
+) -> Result<ScopedSpaceReduction, ScopedSpaceError> {
+    if operations.len() > MAX_SCOPED_SPACE_OPERATIONS {
+        return Err(ScopedSpaceError::OperationLimit {
+            actual: operations.len(),
+            limit: MAX_SCOPED_SPACE_OPERATIONS,
+        });
+    }
+    let mut candidates = BTreeMap::new();
+    for operation in operations {
+        if operation.unsigned.id_body.scope.room_id != room_id {
+            return Err(ScopedSpaceError::WrongRoom);
+        }
+        candidates
+            .entry(operation.unsigned.operation_id)
+            .or_insert_with(|| Arc::new(operation.clone()));
+    }
+    Ok(fold_to_fixed_point(
+        ScopedSpaceState::empty(room_id),
+        candidates,
+    ))
+}
+
+/// Continues `previous` with `delta` (ADR 0055 plan slice S28b). The result
+/// equals [`reduce_scoped_space_extensible`] over every operation `previous`
+/// folded plus `delta`, but only `delta` and the operations `previous` could
+/// not admit are evaluated: nothing `previous` admitted is authorized or
+/// applied again, and the final rejection pass is redone over whatever is
+/// still unadmitted.
+///
+/// `Ok(None)` means an extension would not be exact and the caller must
+/// fold the whole set instead: some `delta` operation is not message-kind
+/// (`MESSAGE`, `MODERATION`, `WRITER_LANE_CONTROL`) or is already admitted
+/// in `previous`, or `previous` holds an unadmitted operation that is not
+/// message-kind. With no governance operation arriving or still waiting,
+/// phase one of a full fold would reproduce `previous`'s governance exactly
+/// (see "Two phases" in the module documentation), so an extension only
+/// continues phase two: message-kind admission depends only on that final
+/// governance and on which operations are admitted, and admitting one
+/// message-kind operation never blocks another, so evaluating only the
+/// unadmitted and new operations reaches the same fixed point a full fold
+/// does. Governance folds give no such guarantee (several are plain
+/// overwrites decided by canonical order), which is why a governance
+/// operation, arriving or waiting, always takes the full fold.
+///
+/// Fails exactly as [`reduce_scoped_space`] would over the combined set: a
+/// `delta` operation from another room, or more than
+/// [`MAX_SCOPED_SPACE_OPERATIONS`] distinct operations in total.
+///
+/// The continued state starts as a copy of `previous`'s, whose cost grows
+/// with everything `previous` holds.
+pub fn extend_scoped_space(
+    previous: &ScopedSpaceReduction,
+    delta: &[SignedRoomScopedOperation],
+) -> Result<Option<ScopedSpaceReduction>, ScopedSpaceError> {
+    if !extends_exactly(previous, delta)? {
+        return Ok(None);
+    }
+    continue_fold(previous.clone(), delta).map(Some)
+}
+
+/// Whether extending `previous` by `delta` is exact (see
+/// [`extend_scoped_space`]); a `delta` operation from another room fails.
+fn extends_exactly(
+    previous: &ScopedSpaceReduction,
+    delta: &[SignedRoomScopedOperation],
+) -> Result<bool, ScopedSpaceError> {
+    let room_id = previous.state.room_id;
+    if delta
+        .iter()
+        .any(|operation| operation.unsigned.id_body.scope.room_id != room_id)
+    {
+        return Err(ScopedSpaceError::WrongRoom);
+    }
+    let governance_waiting = previous
+        .unadmitted
+        .values()
+        .any(|operation| !is_message_kind(operation));
+    let inexact_delta = delta.iter().any(|operation| {
+        !is_message_kind(operation) || previous.state.is_admitted(operation.unsigned.operation_id)
+    });
+    Ok(!governance_waiting && !inexact_delta)
+}
+
+/// Continues `previous`'s second phase with `delta`, once
+/// [`extends_exactly`] allowed it. The state is taken over when nothing else
+/// shares it and copied otherwise; either way its losses index carries over
+/// (see [`LossIndexCache::carried`]), since no governance changes.
+fn continue_fold(
+    previous: ScopedSpaceReduction,
+    delta: &[SignedRoomScopedOperation],
+) -> Result<ScopedSpaceReduction, ScopedSpaceError> {
+    let ScopedSpaceReduction {
+        state,
+        unadmitted: mut candidates,
+    } = previous;
+    for operation in delta {
+        candidates
+            .entry(operation.unsigned.operation_id)
+            .or_insert_with(|| Arc::new(operation.clone()));
+    }
+    let total = state.admitted.len() + candidates.len();
+    if total > MAX_SCOPED_SPACE_OPERATIONS {
+        return Err(ScopedSpaceError::OperationLimit {
+            actual: total,
+            limit: MAX_SCOPED_SPACE_OPERATIONS,
+        });
+    }
+    let losses = state.losses.carried();
+    let mut state = Arc::unwrap_or_clone(state);
+    state.losses = losses;
+    state.rejected.clear();
+    state.waiting_channel_authors.clear();
+    state.waiting_lanes.clear();
+    Ok(fold_to_fixed_point(state, candidates))
+}
+
+/// Whether `operation` has one of the three message-kind operation kinds,
+/// whose folds are independent of the order they are applied in (see the
+/// module documentation): the kinds [`fold_to_fixed_point`]'s second phase
+/// folds, and the only kinds [`extend_scoped_space`] folds incrementally.
+fn is_message_kind(operation: &SignedRoomScopedOperation) -> bool {
+    matches!(
+        operation.unsigned.id_body.operation_kind,
+        RoomOperationKind::MESSAGE
+            | RoomOperationKind::MODERATION
+            | RoomOperationKind::WRITER_LANE_CONTROL
+    )
+}
+
+/// The two-phase fold [`reduce_scoped_space_extensible`] and
+/// [`extend_scoped_space`] share (see "Two phases" in the module
+/// documentation): the governance operations in `unadmitted` are admitted
+/// into `state` first, by [`admit_enforcing`], then the message-kind ones
+/// against the governance that leaves, by [`admit_to_fixed_point`];
+/// whatever is still unadmitted is then settled against the final state
+/// ([`settle_unadmitted`]). An extension hands this no governance operation,
+/// so for it only the second phase does anything.
+fn fold_to_fixed_point(
+    mut state: ScopedSpaceState,
+    unadmitted: BTreeMap<RoomOperationId, Arc<SignedRoomScopedOperation>>,
+) -> ScopedSpaceReduction {
+    let (mut content, mut governance): (BTreeMap<_, _>, BTreeMap<_, _>) = unadmitted
+        .into_iter()
+        .partition(|(_, operation)| is_message_kind(operation));
+    admit_enforcing(&mut state, &mut governance);
+    admit_to_fixed_point(&mut state, &mut content);
+    let mut unadmitted = governance;
+    unadmitted.append(&mut content);
+    settle_unadmitted(&mut state, &unadmitted);
+
+    ScopedSpaceReduction {
+        state: Arc::new(state),
+        unadmitted,
+    }
+}
+
+/// Evaluates every operation a fold left unadmitted once more against its
+/// final state: records each permanent rejection, the author of each
+/// channel-authority operation left waiting and the writer lane of each
+/// content operation left waiting, each of which holds a chain in its
+/// channel (see [`ScopedSpaceState::unrecorded_losses`]).
+fn settle_unadmitted(
+    state: &mut ScopedSpaceState,
+    unadmitted: &BTreeMap<RoomOperationId, Arc<SignedRoomScopedOperation>>,
+) {
+    for (operation_id, operation) in unadmitted {
+        match authorize_scoped_operation(state, operation) {
+            ScopedAuthorization::Reject(reason) => {
+                state.rejected.insert(*operation_id, reason);
+            }
+            ScopedAuthorization::Pending { .. } => {
+                let body = &operation.unsigned.id_body;
+                let scope = body.scope;
+                if let Some(channel_id) = scope.channel_id {
+                    if scope.kind == RoomScopeKind::CHANNEL_AUTHORITY {
+                        state
+                            .waiting_channel_authors
+                            .insert((channel_id, body.author_account_id));
+                    } else if let (Some(account_id), Some(membership)) =
+                        (scope.subject_account_id, scope.authority_grant_id)
+                    {
+                        state
+                            .waiting_lanes
+                            .insert((channel_id, account_id, membership));
+                    }
+                }
+            }
+            ScopedAuthorization::Admit | ScopedAuthorization::NoEffect(_) => {}
+        }
+    }
+}
+
+/// Bound on the passes [`admit_enforcing`] takes. A Space with no denial,
+/// role update or deletion, role or Admin removal, channel access revocation
+/// or device loss takes one pass, and one whose revocations' authors never
+/// lose their own standing to another revocation two or three; more are
+/// needed only when they do, and a set of such revocations that never
+/// settles stops here, deterministically.
+const MAX_ENFORCEMENT_PASSES: usize = 8;
+
+/// The governance phase of [`fold_to_fixed_point`] (see "Denials", "Roles
+/// and the Admin class", "Losses in channels" and "Channel access" in the
+/// module documentation): [`admit_to_fixed_point`] from `state`, pass after
+/// pass, each pass enforcing from its start every denial, revocation cutoff
+/// record, role update, role deletion, role or Admin removal, channel access
+/// revocation and device loss the previous pass admitted with effect, so an
+/// operation canonical order folds before a concurrent denial of its author,
+/// or a concurrent revocation of a permission or an access it uses, is still
+/// judged against it. The phase ends with the first pass that admits exactly
+/// what it enforced, or would repeat an earlier pass's enforcement, or
+/// reaches [`MAX_ENFORCEMENT_PASSES`]; that pass is the phase's result.
+/// Every pass folds the same operations from the same state in the same
+/// canonical order, so the result depends only on the operation set.
+fn admit_enforcing(
+    state: &mut ScopedSpaceState,
+    unadmitted: &mut BTreeMap<RoomOperationId, Arc<SignedRoomScopedOperation>>,
+) {
+    if unadmitted.is_empty() {
+        return;
+    }
+    let base = state.clone();
+    let mut enforcement = (*base.enforced).clone();
+    let mut passes: Vec<ScopedEnforcement> = Vec::new();
+    loop {
+        let mut attempt = base.clone();
+        attempt.enforced = Arc::new(enforcement.clone());
+        let mut remaining = unadmitted.clone();
+        admit_to_fixed_point(&mut attempt, &mut remaining);
+        let admitted = ScopedEnforcement {
+            denials: attempt.denials.clone(),
+            records: attempt.revocation_records.clone(),
+            roles: role_changes(&attempt.roles),
+            role_removals: attempt.role_removals.clone(),
+            access_revocations: attempt.access_revocations.clone(),
+            device_losses: attempt.device_losses.clone(),
+            transfers: attempt.transfers.clone(),
+        };
+        passes.push(enforcement);
+        if passes.contains(&admitted) || passes.len() == MAX_ENFORCEMENT_PASSES {
+            *state = attempt;
+            *unadmitted = remaining;
+            return;
+        }
+        enforcement = admitted;
+    }
+}
+
+/// What of `roles` a later pass of [`admit_enforcing`] enforces ahead of
+/// admission (ADR 0055 plan slice S33a): each role's updates and deletions,
+/// leaving out its definition, which every operation naming the role, or
+/// using a grant of it, finds admitted already.
+fn role_changes(
+    roles: &BTreeMap<RoomOperationId, ScopedRoleRecord>,
+) -> BTreeMap<RoomOperationId, ScopedRoleRecord> {
+    roles
+        .iter()
+        .filter_map(|(role_id, role)| {
+            let mut changes = role.clone();
+            changes.writes.remove(role_id);
+            let changed = !changes.writes.is_empty() || !changes.deletions.is_empty();
+            changed.then_some((*role_id, changes))
+        })
+        .collect()
+}
+
+/// One phase of [`fold_to_fixed_point`], or one pass of [`admit_enforcing`]:
+/// `unadmitted` is evaluated against `state` in canonical order
+/// ([`canonical_operation_order`]), round after round, until a full round
+/// admits nothing new; every operation admitted, with effect or without,
+/// leaves `unadmitted` and is applied to `state`. An operation that is not
+/// yet admittable (Pending or even a currently-Reject-worthy ordering
+/// artifact, such as a channel creation evaluated before its Space genesis)
+/// is simply retried next round, so a decision only ever hardens once the
+/// state stops changing.
+fn admit_to_fixed_point(
+    state: &mut ScopedSpaceState,
+    unadmitted: &mut BTreeMap<RoomOperationId, Arc<SignedRoomScopedOperation>>,
+) {
+    let order = canonical_operation_order(unadmitted);
+    loop {
+        let mut progressed = false;
+        for operation_id in &order {
+            let Some(operation) = unadmitted.get(operation_id) else {
+                continue;
+            };
+            let ineffective = match authorize_scoped_operation(state, operation) {
+                ScopedAuthorization::Admit => None,
+                ScopedAuthorization::NoEffect(reason) => Some(reason),
+                ScopedAuthorization::Pending { .. } | ScopedAuthorization::Reject(_) => continue,
+            };
+            if let Some(operation) = unadmitted.remove(operation_id) {
+                match ineffective {
+                    None => apply_admitted_operation(state, operation),
+                    Some(reason) => apply_ineffective_operation(state, operation, reason),
+                }
+                progressed = true;
+            }
+        }
+        if !progressed {
+            break;
+        }
+    }
+}
+
+/// A topological order over `previous_operation_id`/`causal_parents` edges
+/// restricted to operations present in `by_id`, tie-broken by operation ID.
+/// This depends only on the operation *set*, never on `by_id`'s iteration or
+/// the caller's original input order, which is what makes
+/// [`reduce_scoped_space`]'s fixed point permutation-invariant. An edge to an
+/// operation outside `by_id` is simply ignored: that operation is already
+/// admitted (by the first phase, or in the reduction [`extend_scoped_space`]
+/// continues), absent, or folded by the other phase, which a direct
+/// dependency may never legitimately name (see
+/// [`validate_governance_dependencies`] and [`validate_direct_dependencies`]).
+/// A cycle (malformed or adversarial input; unreachable through validly
+/// signed chains) leaves its members out of the topological prefix; they are
+/// appended afterwards in ID order so every operation is still scheduled
+/// exactly once.
+fn canonical_operation_order(
+    by_id: &BTreeMap<RoomOperationId, Arc<SignedRoomScopedOperation>>,
+) -> Vec<RoomOperationId> {
+    let mut in_degree: BTreeMap<RoomOperationId, usize> = BTreeMap::new();
+    let mut dependents: BTreeMap<RoomOperationId, Vec<RoomOperationId>> = BTreeMap::new();
+    for operation_id in by_id.keys() {
+        in_degree.insert(*operation_id, 0);
+    }
+    for (operation_id, operation) in by_id {
+        let body = &operation.unsigned.id_body;
+        let mut dependencies = body.causal_parents.as_slice().to_vec();
+        if let Some(previous) = body.previous_operation_id {
+            dependencies.push(previous);
+        }
+        dependencies.sort_unstable();
+        dependencies.dedup();
+        for dependency in dependencies {
+            if by_id.contains_key(&dependency) {
+                if let Some(degree) = in_degree.get_mut(operation_id) {
+                    *degree += 1;
+                }
+                dependents
+                    .entry(dependency)
+                    .or_default()
+                    .push(*operation_id);
+            }
+        }
+    }
+
+    let mut ready: BTreeSet<RoomOperationId> = in_degree
+        .iter()
+        .filter(|(_, degree)| **degree == 0)
+        .map(|(operation_id, _)| *operation_id)
+        .collect();
+    let mut ordered: BTreeSet<RoomOperationId> = BTreeSet::new();
+    let mut order = Vec::with_capacity(by_id.len());
+    while let Some(next) = ready.iter().next().copied() {
+        ready.remove(&next);
+        ordered.insert(next);
+        order.push(next);
+        if let Some(children) = dependents.get(&next) {
+            for child in children {
+                if let Some(degree) = in_degree.get_mut(child) {
+                    *degree = degree.saturating_sub(1);
+                    if *degree == 0 {
+                        ready.insert(*child);
+                    }
+                }
+            }
+        }
+    }
+    if order.len() != by_id.len() {
+        for operation_id in by_id.keys() {
+            if !ordered.contains(operation_id) {
+                order.push(*operation_id);
+            }
+        }
+    }
+    order
+}
+
+/// The pure per-operation decision [`reduce_scoped_space`] is built from.
+/// Never mutates or authenticates anything: signature and historical-manifest
+/// verification remain the caller's responsibility.
+pub fn authorize_scoped_operation(
+    state: &ScopedSpaceState,
+    operation: &SignedRoomScopedOperation,
+) -> ScopedAuthorization {
+    let body = &operation.unsigned.id_body;
+    if body.scope.room_id != state.room_id {
+        return ScopedAuthorization::Reject(ScopedRejectReason::WrongRoom);
+    }
+    let verdict = match body.operation_kind {
+        RoomOperationKind::GOVERNANCE => authorize_governance(state, operation),
+        RoomOperationKind::WRITER_LANE_CONTROL => authorize_writer_lane_control(state, operation),
+        RoomOperationKind::MESSAGE => authorize_message(state, operation),
+        RoomOperationKind::MODERATION => authorize_moderation(state, operation),
+        _ => ScopedAuthorization::Reject(ScopedRejectReason::Unsupported),
+    };
+    match verdict {
+        ScopedAuthorization::Admit => {
+            device_cut(state, operation).unwrap_or(ScopedAuthorization::Admit)
+        }
+        verdict => verdict,
+    }
+}
+
+/// How the losses of `operation`'s author device judge an operation that
+/// would otherwise be admitted with effect (ADR 0055 plan slice S37g, owner
+/// decision 88; see "Device losses" in the module documentation): `None`
+/// while no loss of that device reaches it or every one keeps it. In the
+/// Space scope each known loss keeps it only when it lies in that loss's
+/// causal past; in a channel, each loss the previous pass admitted judges it
+/// through its records there, the operation waiting while one has none: in
+/// the channel's authority scope by their causal past, in a writer lane by
+/// sequence. A cut wins over a missing record, since a record can only
+/// lower what another keeps. Rejections, waits and verdicts without effect
+/// stand as they are: a cut takes only effect away.
+fn device_cut(
+    state: &ScopedSpaceState,
+    operation: &SignedRoomScopedOperation,
+) -> Option<ScopedAuthorization> {
+    let body = &operation.unsigned.id_body;
+    let device = space_chain(body);
+    let account_id = body.author_account_id;
+    let cut = ScopedAuthorization::NoEffect(ScopedRejectReason::DeviceRevoked);
+    let Some(channel_id) = body.scope.channel_id else {
+        let mut known = state.known_device_losses(device).peekable();
+        known.peek()?;
+        let operation_id = operation.unsigned.operation_id;
+        let kept = known.all(|loss| loss.space_past.contains(&operation_id));
+        return (!kept).then_some(cut);
+    };
+    if body.scope.kind == RoomScopeKind::WRITER_LANE
+        && let Some(membership) = body.scope.authority_grant_id
+    {
+        let position = LaneChainId::in_lane(operation, channel_id, membership).at(body.author_seq);
+        return lane_device_cut(state, &position, StatementReading::Kept);
+    }
+    let mut missing = false;
+    for (loss_id, _) in state.enforced.device_losses.of(device) {
+        let Some(record) = state
+            .enforced
+            .records
+            .get(&(loss_id, channel_id, account_id))
+        else {
+            missing = true;
+            continue;
+        };
+        if !record
+            .authority_past
+            .contains(&operation.unsigned.operation_id)
+        {
+            return Some(cut);
+        }
+    }
+    if missing {
+        return Some(ScopedAuthorization::Pending {
+            missing: Vec::new(),
+        });
+    }
+    None
+}
+
+fn authorize_governance(
+    state: &ScopedSpaceState,
+    operation: &SignedRoomScopedOperation,
+) -> ScopedAuthorization {
+    if let Err(verdict) = validate_governance_dependencies(state, operation) {
+        return verdict;
+    }
+    let decoded = match decode_room_scoped_control_action(operation) {
+        Ok(decoded) => decoded,
+        Err(_) => return ScopedAuthorization::Reject(ScopedRejectReason::InvalidPayload),
+    };
+    match decoded {
+        DecodedRoomScopedControlAction::SpaceCreated(_) => {
+            authorize_space_created(state, operation)
+        }
+        DecodedRoomScopedControlAction::ChannelCreated(_) => {
+            authorize_channel_created(state, operation)
+        }
+        DecodedRoomScopedControlAction::TargetInviteCreated(_) => {
+            authorize_target_invite_created(state, operation)
+        }
+        DecodedRoomScopedControlAction::TargetInviteAccepted(action) => {
+            authorize_target_invite_accepted(state, operation, &action)
+        }
+        DecodedRoomScopedControlAction::TargetInviteCancelled(action) => {
+            authorize_target_invite_cancelled(state, operation, &action)
+        }
+        DecodedRoomScopedControlAction::ChannelAccessGranted(action) => {
+            authorize_channel_access_granted(state, operation, &action)
+        }
+        DecodedRoomScopedControlAction::ChannelKeyEpoch(action) => {
+            authorize_channel_key_epoch(state, operation, &action)
+        }
+        DecodedRoomScopedControlAction::CategoryCreated(action) => {
+            authorize_category_created(state, operation, &action)
+        }
+        DecodedRoomScopedControlAction::CategoryUpdated(action) => {
+            authorize_category_updated(state, operation, &action)
+        }
+        DecodedRoomScopedControlAction::CategoryArchived(action) => {
+            authorize_category_archived(state, operation, &action)
+        }
+        DecodedRoomScopedControlAction::ChannelPlacementSet(action) => {
+            authorize_channel_placement_set(state, operation, &action)
+        }
+        DecodedRoomScopedControlAction::SpaceAvatarSet(_) => {
+            authorize_space_avatar_set(state, operation)
+        }
+        DecodedRoomScopedControlAction::SpaceJoinPolicySet(_) => {
+            authorize_space_join_policy_set(state, operation)
+        }
+        DecodedRoomScopedControlAction::Denial(action) => {
+            authorize_denial(state, operation, &action)
+        }
+        DecodedRoomScopedControlAction::ObservedUnban(action) => {
+            authorize_observed_unban(state, operation, &action)
+        }
+        DecodedRoomScopedControlAction::RevocationCutoff(action) => {
+            authorize_revocation_cutoff(state, operation, &action)
+        }
+        DecodedRoomScopedControlAction::RoleDefined(action) => {
+            authorize_role_defined(state, operation, &action)
+        }
+        DecodedRoomScopedControlAction::RoleUpdated(action) => {
+            authorize_role_updated(state, operation, &action)
+        }
+        DecodedRoomScopedControlAction::RoleDeleted(action) => {
+            authorize_role_deleted(state, operation, &action)
+        }
+        DecodedRoomScopedControlAction::RoleAssigned(action) => {
+            authorize_role_assigned(state, operation, &action)
+        }
+        DecodedRoomScopedControlAction::RoleUnassigned(action) => {
+            authorize_role_unassigned(state, operation, &action)
+        }
+        DecodedRoomScopedControlAction::AdminAppointed(action) => {
+            authorize_admin_appointed(state, operation, &action)
+        }
+        DecodedRoomScopedControlAction::AdminRemoved(action) => {
+            authorize_admin_removed(state, operation, &action)
+        }
+        DecodedRoomScopedControlAction::ChannelAccessRevoked(action) => {
+            authorize_channel_access_revoked(state, operation, &action)
+        }
+        DecodedRoomScopedControlAction::SpaceMailboxRoute(_) => {
+            authorize_space_mailbox_route(state, operation)
+        }
+        DecodedRoomScopedControlAction::SpaceHistoryPolicySet(_) => {
+            authorize_space_history_policy_set(state, operation)
+        }
+        DecodedRoomScopedControlAction::ChannelUpdated(_) => authorize_channel_setting(
+            state,
+            operation,
+            ScopedRejectReason::ChannelUpdatePermissionDenied,
+        ),
+        DecodedRoomScopedControlAction::ChannelArchived(_) => authorize_channel_setting(
+            state,
+            operation,
+            ScopedRejectReason::ChannelArchivePermissionDenied,
+        ),
+        DecodedRoomScopedControlAction::SpaceUpdated(_) => {
+            authorize_space_updated(state, operation)
+        }
+        DecodedRoomScopedControlAction::SpaceArchived(_) => {
+            authorize_space_archived(state, operation)
+        }
+        DecodedRoomScopedControlAction::MessagePinned(action) => {
+            authorize_message_pinned(state, operation, &action)
+        }
+        DecodedRoomScopedControlAction::MessageUnpinned(action) => {
+            authorize_message_unpinned(state, operation, &action)
+        }
+        DecodedRoomScopedControlAction::DeviceRevoked(action) => {
+            authorize_device_revoked(state, operation, &action)
+        }
+        DecodedRoomScopedControlAction::OwnershipTransferred(action) => {
+            authorize_ownership_transferred(state, operation, &action)
+        }
+    }
+}
+
+/// The `SPACE_GOVERNANCE`/`CHANNEL_AUTHORITY` counterpart of the writer-lane
+/// dependency check below: `previous_operation_id` (a device's own chain)
+/// and `causal_parents` (same-scope cross-device references, such as an
+/// acceptance naming its invite) that are not yet admitted anywhere are
+/// named as missing evidence, never a rejection and never silently masked
+/// by a downstream check -- such as permission -- that would otherwise blame
+/// the wrong cause for an operation that simply has not seen its
+/// predecessor yet.
+///
+/// A dependency that resolves to an admitted operation of another scope is a
+/// `CrossScopeDependency` rejection, as it is for content (ADR 0055 plan
+/// slices S30 and S34a). A message-kind operation lives in a writer lane,
+/// never in a governance scope, and admitting on it would make governance
+/// depend on content, which the two phases (see the module documentation)
+/// rule out. And a channel's operation that followed a Space-scope one could
+/// claim a position against a revocation there that no other device can
+/// weigh, so a channel learns of every loss through a record in its own
+/// scope instead (see "Losses in channels" in the module documentation),
+/// while a Space-scope operation never follows what only a channel's members
+/// see. Until such an operation is admitted, the dependency is simply
+/// missing, like any other. Unlike [`validate_direct_dependencies`], this
+/// does not check sequence continuity: this slice has no per-device
+/// chain-continuity rule for governance-scope operations (see the
+/// accompanying report).
+fn validate_governance_dependencies(
+    state: &ScopedSpaceState,
+    operation: &SignedRoomScopedOperation,
+) -> Result<(), ScopedAuthorization> {
+    let body = &operation.unsigned.id_body;
+    let mut candidates = body.causal_parents.as_slice().to_vec();
+    if let Some(previous) = body.previous_operation_id {
+        candidates.push(previous);
+    }
+    candidates.sort_unstable();
+    candidates.dedup();
+
+    let mut missing = Vec::new();
+    for candidate_id in candidates {
+        match state.admitted.get(&candidate_id) {
+            None => missing.push((body.scope, candidate_id)),
+            Some(parent) if parent.unsigned.id_body.scope != body.scope => {
+                return Err(ScopedAuthorization::Reject(
+                    ScopedRejectReason::CrossScopeDependency,
+                ));
+            }
+            Some(_) => {}
+        }
+    }
+    if missing.is_empty() {
+        Ok(())
+    } else {
+        Err(ScopedAuthorization::Pending { missing })
+    }
+}
+
+fn authorize_space_created(
+    state: &ScopedSpaceState,
+    operation: &SignedRoomScopedOperation,
+) -> ScopedAuthorization {
+    if validate_space_created_context(operation).is_err() {
+        return ScopedAuthorization::Reject(ScopedRejectReason::InvalidSpaceCreatedContext);
+    }
+    if state.genesis.is_some() {
+        return ScopedAuthorization::Reject(ScopedRejectReason::DuplicateSpaceGenesis);
+    }
+    ScopedAuthorization::Admit
+}
+
+fn authorize_channel_created(
+    state: &ScopedSpaceState,
+    operation: &SignedRoomScopedOperation,
+) -> ScopedAuthorization {
+    if validate_channel_created_context(operation).is_err() {
+        return ScopedAuthorization::Reject(ScopedRejectReason::InvalidChannelCreatedContext);
+    }
+    let body = &operation.unsigned.id_body;
+    // `validate_channel_created_context` only binds the carried channel body
+    // to this scope; it does not require this to be the channel scope's
+    // structurally first operation, so the reducer enforces that itself.
+    let is_channel_genesis_sequence = body.author_seq == 1
+        && body.previous_operation_id.is_none()
+        && body.causal_parents.is_empty();
+    if !is_channel_genesis_sequence {
+        return ScopedAuthorization::Reject(ScopedRejectReason::InvalidChannelCreatedContext);
+    }
+    let Some(channel_id) = body.scope.channel_id else {
+        return ScopedAuthorization::Reject(ScopedRejectReason::InvalidChannelCreatedContext);
+    };
+    if state.channels.contains_key(&channel_id) {
+        return ScopedAuthorization::Reject(ScopedRejectReason::ChannelAlreadyExists);
+    }
+    require_permission(
+        state,
+        operation,
+        RoomPermissions::MANAGE_CHANNELS,
+        ScopedRejectReason::ChannelCreatePermissionDenied,
+    )
+}
+
+/// An invite its issuer authored after a denial's cutoff took the invite
+/// permission away has no effect, and neither has a join through it (ADR
+/// 0055 owner decision 28).
+fn authorize_target_invite_created(
+    state: &ScopedSpaceState,
+    operation: &SignedRoomScopedOperation,
+) -> ScopedAuthorization {
+    require_permission(
+        state,
+        operation,
+        RoomPermissions::INVITE,
+        ScopedRejectReason::InvitePermissionDenied,
+    )
+}
+
+fn authorize_target_invite_accepted(
+    state: &ScopedSpaceState,
+    operation: &SignedRoomScopedOperation,
+    action: &RoomTargetInviteAcceptanceAction,
+) -> ScopedAuthorization {
+    let body = &operation.unsigned.id_body;
+    // Conventional MVP choice (no ADR text pins this down): a target invite
+    // is accepted by a self-authored operation from the target account
+    // itself, matching how every other self-service join in this codebase
+    // works. See the accompanying report for the recorded gap.
+    if body.author_account_id != action.target_account_id {
+        return ScopedAuthorization::Reject(ScopedRejectReason::InvalidTargetInviteContext);
+    }
+    let Some(invitation) = state.admitted.get(&action.invite_operation_id) else {
+        return ScopedAuthorization::Pending {
+            missing: vec![(body.authority.space_proof.scope, action.invite_operation_id)],
+        };
+    };
+    let Some(invite) = state.invites.get(&action.invite_operation_id) else {
+        // An invite without effect is admitted but never recorded as one, and
+        // a join through it has no effect either.
+        let joined_through_ineffective =
+            state.ineffective.contains_key(&action.invite_operation_id)
+                && validate_target_invite_acceptance_context(invitation, operation).is_ok();
+        return if joined_through_ineffective {
+            ScopedAuthorization::NoEffect(ScopedRejectReason::IneffectiveReference)
+        } else {
+            ScopedAuthorization::Reject(ScopedRejectReason::InvalidTargetInviteContext)
+        };
+    };
+    if invite.cancelled {
+        return ScopedAuthorization::Reject(ScopedRejectReason::TargetInviteAlreadyCancelled);
+    }
+    if invite.accepted_by.is_some() {
+        return ScopedAuthorization::Reject(ScopedRejectReason::TargetInviteAlreadyAccepted);
+    }
+    if validate_target_invite_acceptance_context(invitation, operation).is_err() {
+        return ScopedAuthorization::Reject(ScopedRejectReason::InvalidTargetInviteContext);
+    }
+    if let Err(verdict) = join_standing(state, operation, invitation) {
+        return verdict;
+    }
+    if !issuer_invites_at(state, invitation, operation) {
+        return ScopedAuthorization::NoEffect(ScopedRejectReason::InviteIssuerLostRight);
+    }
+    ScopedAuthorization::Admit
+}
+
+/// Whether an invite's issuer still holds `invite` at an acceptance of it
+/// (ADR 0055 plan slice S39; see "Ownership" in the module documentation),
+/// each loss counting only as [`RoleView::at_acceptance`] says: through the
+/// ownership it held at the invite while no transfer the fold knows took it
+/// there, else as a member there -- no denial of it that had seen the
+/// invite and takes the incarnation the invite was issued under (see
+/// [`route_incarnation`]) counts, and its default mask and the grants the
+/// fold knows, as the revocations that count leave them (see
+/// [`granted_at`]), hold `invite`.
+fn issuer_invites_at(
+    state: &ScopedSpaceState,
+    invitation: &SignedRoomScopedOperation,
+    acceptance: &SignedRoomScopedOperation,
+) -> bool {
+    let invite = &invitation.unsigned.id_body;
+    let view = RoleView::at_acceptance(state, acceptance);
+    if let Ok(link) = state.owned_link(invitation) {
+        let chain = state.ownership_chain(state.known_transfers());
+        let taker = chain
+            .iter()
+            .position(|owned| owned.record == link)
+            .and_then(|index| chain.get(index + 1));
+        let kept =
+            taker.is_none_or(|taker| taker.place.is_some_and(|taker| !view.revoked_by(taker)));
+        if kept {
+            return true;
+        }
+    }
+    let denials = state.denials_of(invite.author_account_id);
+    // The incarnation the invite was issued under: a denial takes the right
+    // only from it -- a kick or leave ending it, or a ban.
+    let incarnation = (!denials.is_empty())
+        .then(|| route_incarnation(state, invitation))
+        .flatten();
+    let takes = |denial: &ScopedSpaceDenial| {
+        denial.kind == RoomScopedDenialKind::ACCOUNT_BANNED
+            || incarnation.is_none_or(|incarnation| denial.ended.contains(&incarnation))
+    };
+    if denials.iter().any(|(_, denial)| {
+        takes(*denial) && denial.place.has_seen_operation(invite) && view.revoked_by(&denial.place)
+    }) {
+        return false;
+    }
+    // The incarnations the invite's own past had ended before it: a denial
+    // taking the invite's own incarnation counted above, or does not count.
+    let ended: BTreeSet<RoomOperationId> = denials
+        .iter()
+        .filter(|(_, denial)| denial.place.has_seen_operation(invite) && !takes(denial))
+        .flat_map(|(_, denial)| denial.ended.iter().copied())
+        .collect();
+    granted_at(state, invite.author_account_id, &view, &ended)
+        .kept
+        .contains(RoomPermissions::INVITE)
+}
+
+/// Whether a join may found a membership despite earlier denials of the
+/// joining account (ADR 0055 owner decision 28). A join its denials' own
+/// authors had already admitted -- at or below every denial's cutoff for
+/// its chain -- stands, and those denials end it. A later join stands only
+/// through an invite issued after each such denial, so no invite from
+/// before a kick, ban or leave ever revives; and after a ban only through
+/// an invite that also follows an admitted unban of that ban, so a join
+/// concurrent with a ban, or made while it holds, has no effect even once
+/// the ban is lifted.
+fn join_standing(
+    state: &ScopedSpaceState,
+    operation: &SignedRoomScopedOperation,
+    invitation: &SignedRoomScopedOperation,
+) -> Result<(), ScopedAuthorization> {
+    let body = &operation.unsigned.id_body;
+    let device = body.author_device_id;
+    let generation = body.author_device_generation;
+    let mut invite_past = None;
+    for (denial_id, denial) in state.denials_of(body.author_account_id) {
+        if body.author_seq <= denial.cutoffs.cutoff(None, device, generation) {
+            continue;
+        }
+        let past = invite_past.get_or_insert_with(|| causal_past(state, invitation));
+        if !past.contains(&denial_id) {
+            return Err(ScopedAuthorization::NoEffect(
+                ScopedRejectReason::StaleInviteAfterDenial,
+            ));
+        }
+        let unbanned = state
+            .unbans
+            .get(&denial_id)
+            .is_some_and(|unbans| unbans.iter().any(|unban_id| past.contains(unban_id)));
+        if denial.kind == RoomScopedDenialKind::ACCOUNT_BANNED && !unbanned {
+            return Err(ScopedAuthorization::NoEffect(
+                ScopedRejectReason::BannedAccountJoin,
+            ));
+        }
+    }
+    Ok(())
+}
+
+fn authorize_target_invite_cancelled(
+    state: &ScopedSpaceState,
+    operation: &SignedRoomScopedOperation,
+    action: &RoomTargetInviteCancellationAction,
+) -> ScopedAuthorization {
+    let body = &operation.unsigned.id_body;
+    let Some(invitation) = state.admitted.get(&action.invite_operation_id) else {
+        return ScopedAuthorization::Pending {
+            missing: vec![(body.authority.space_proof.scope, action.invite_operation_id)],
+        };
+    };
+    let Some(invite) = state.invites.get(&action.invite_operation_id) else {
+        // Cancelling an invite without effect changes nothing.
+        let cancels_ineffective = state.ineffective.contains_key(&action.invite_operation_id)
+            && validate_target_invite_cancellation_context(invitation, operation).is_ok();
+        return if cancels_ineffective {
+            ScopedAuthorization::NoEffect(ScopedRejectReason::IneffectiveReference)
+        } else {
+            ScopedAuthorization::Reject(ScopedRejectReason::InvalidTargetInviteContext)
+        };
+    };
+    if invite.cancelled {
+        return ScopedAuthorization::Reject(ScopedRejectReason::TargetInviteAlreadyCancelled);
+    }
+    if invite.accepted_by.is_some() {
+        return ScopedAuthorization::Reject(ScopedRejectReason::TargetInviteAlreadyAccepted);
+    }
+    if validate_target_invite_cancellation_context(invitation, operation).is_err() {
+        return ScopedAuthorization::Reject(ScopedRejectReason::InvalidTargetInviteContext);
+    }
+    // Conventional MVP choice: cancellation follows the same permission bit
+    // as issuance (INVITE), not issuer identity, so an owner or another
+    // invite-capable member may withdraw an invite too.
+    require_permission(
+        state,
+        operation,
+        RoomPermissions::INVITE,
+        ScopedRejectReason::InvitePermissionDenied,
+    )
+}
+
+/// Grants access to a channel (ADR 0055 plan slices S34b and S34c, owner
+/// decision 32): to one membership incarnation of a member, every holder of
+/// a role, or every member.
+///
+/// A member grant's membership must be the subject's latest incarnation, or
+/// one a denial ended (ADR 0055 owner decision 28; see [`grant_membership`]):
+/// a grant concurrent with a kick, ban or leave of that incarnation is still
+/// admitted -- its issuer may already have built on it -- but it never gives
+/// the subject a current lane, and the lanes of that incarnation keep only
+/// what that denial's channel record lists, which for content its author had
+/// not seen is nothing. Only a grant under a later incarnation, which
+/// causally follows the denial, gives access again. A role grant names a role
+/// definition of this Space (see [`granted_role_standing`]). A membership or
+/// a role definition that itself has no effect leaves the grant without
+/// effect too.
+///
+/// The grant needs `manage_channels` and access to the channel at its own
+/// position, but for the channel creator's own first grant to itself (see
+/// [`is_founding_self_grant`]), which needs the bit alone. One following a
+/// live grant to the same grantee in its own causal past is refused as a
+/// duplicate, and one concurrent with a revocation of a grant to the same
+/// grantee has no effect: removal beats a concurrent addition, as it does
+/// for roles.
+fn authorize_channel_access_granted(
+    state: &ScopedSpaceState,
+    operation: &SignedRoomScopedOperation,
+    action: &RoomChannelAccessGrantedAction,
+) -> ScopedAuthorization {
+    let body = &operation.unsigned.id_body;
+    let Some(channel_id) = body.scope.channel_id else {
+        return ScopedAuthorization::Reject(ScopedRejectReason::InvalidPayload);
+    };
+    let grantee = action.grantee;
+    let named = match grantee {
+        RoomChannelAccessGrantee::Member {
+            account_id,
+            membership_operation_id,
+        } => grant_membership(state, operation, account_id, membership_operation_id),
+        RoomChannelAccessGrantee::Role { role_id } => {
+            granted_role_standing(state, operation, role_id)
+        }
+        RoomChannelAccessGrantee::Everyone => Ok(()),
+    };
+    if let Err(verdict) = named {
+        return verdict;
+    }
+    // The channel itself carries no operation-ID reference a `Pending` could
+    // name; within one closed `reduce_scoped_space` call there is nothing
+    // further to wait for, so an unknown channel is a hard rejection rather
+    // than a named gap. See the accompanying report for this recorded gap.
+    if !state.channels.contains_key(&channel_id) {
+        return ScopedAuthorization::Reject(ScopedRejectReason::UnknownChannel);
+    }
+    // The grant's causal past, walked only once a grant to the same grantee
+    // or a revocation of one makes it matter.
+    let mut past: Option<BTreeSet<RoomOperationId>> = None;
+    let earlier: Vec<RoomOperationId> = state.grants_to(channel_id, grantee).collect();
+    if !earlier.is_empty() {
+        let past = past.get_or_insert_with(|| causal_past(state, operation));
+        let revoked_in_past: BTreeSet<RoomOperationId> = state
+            .access_revocations
+            .iter()
+            .filter(|(revocation_id, _)| past.contains(*revocation_id))
+            .map(|(_, revocation)| revocation.grant_operation_id)
+            .collect();
+        let follows_live_grant = earlier
+            .iter()
+            .any(|grant_id| past.contains(grant_id) && !revoked_in_past.contains(grant_id));
+        if follows_live_grant {
+            return ScopedAuthorization::Reject(ScopedRejectReason::ChannelAccessAlreadyGranted);
+        }
+    }
+    // Conventional MVP choice: issuance is gated on manage_channels, the
+    // closest existing permission bit to "manage a channel's membership";
+    // the owner holds it and every channel without a special case.
+    let verdict = if is_founding_self_grant(state, operation, channel_id, grantee) {
+        require_permission(
+            state,
+            operation,
+            RoomPermissions::MANAGE_CHANNELS,
+            ScopedRejectReason::ChannelAccessGrantPermissionDenied,
+        )
+    } else {
+        require_channel_permission(
+            state,
+            operation,
+            RoomPermissions::MANAGE_CHANNELS,
+            ScopedRejectReason::ChannelAccessGrantPermissionDenied,
+        )
+    };
+    if verdict != ScopedAuthorization::Admit {
+        return verdict;
+    }
+    let grant_id = operation.unsigned.operation_id;
+    let unseen_by: Vec<RoomOperationId> = state
+        .known_access_revocations()
+        .filter(|(_, revocation)| {
+            revocation.channel_id == channel_id
+                && revocation.grantee == grantee
+                && !revocation.past.contains(&grant_id)
+        })
+        .map(|(revocation_id, _)| *revocation_id)
+        .collect();
+    if !unseen_by.is_empty() {
+        let past = past.get_or_insert_with(|| causal_past(state, operation));
+        if unseen_by
+            .iter()
+            .any(|revocation_id| !past.contains(revocation_id))
+        {
+            return ScopedAuthorization::NoEffect(ScopedRejectReason::ConcurrentRemoval);
+        }
+    }
+    ScopedAuthorization::Admit
+}
+
+/// How the role `role_id` a channel's access grant names stands for it (ADR
+/// 0055 plan slice S34c): `Pending` until an operation of that id is
+/// admitted, reported in the Space scope roles live in; rejected when that
+/// is no role definition of this Space
+/// ([`validate_role_reference_context`]); and without effect when the
+/// definition has none. A channel's operation has no position against the
+/// Space scope, so a grant to a deleted role is admitted all the same, and
+/// gives nothing, as nobody holds a deleted role.
+fn granted_role_standing(
+    state: &ScopedSpaceState,
+    operation: &SignedRoomScopedOperation,
+    role_id: RoomOperationId,
+) -> Result<(), ScopedAuthorization> {
+    let Some(definition) = state.admitted.get(&role_id) else {
+        let scope = operation.unsigned.id_body.authority.space_proof.scope;
+        return Err(ScopedAuthorization::Pending {
+            missing: vec![(scope, role_id)],
+        });
+    };
+    if validate_role_reference_context(definition, operation).is_err() {
+        return Err(ScopedAuthorization::Reject(
+            ScopedRejectReason::InvalidRoleContext,
+        ));
+    }
+    if !state.roles.contains_key(&role_id) {
+        return Err(ScopedAuthorization::NoEffect(
+            ScopedRejectReason::IneffectiveReference,
+        ));
+    }
+    Ok(())
+}
+
+/// Whether `operation`, a grant to `grantee` in `channel_id`, is the
+/// channel's creator granting itself access in its first operation after the
+/// creation (ADR 0055 plan slice S34c): the next operation of the creation's
+/// own device chain, a member grant naming its own author. It needs
+/// `manage_channels` but no access, which its author cannot hold before it
+/// unless it is the owner or an Admin, so a member outside that class founds
+/// a private channel it can read; any later grant needs access like all
+/// channel governance, and a second such grant after a revocation of the
+/// first is concurrent with that revocation and has no effect.
+fn is_founding_self_grant(
+    state: &ScopedSpaceState,
+    operation: &SignedRoomScopedOperation,
+    channel_id: RoomChannelId,
+    grantee: RoomChannelAccessGrantee,
+) -> bool {
+    let body = &operation.unsigned.id_body;
+    let RoomChannelAccessGrantee::Member { account_id, .. } = grantee else {
+        return false;
+    };
+    let Some(channel) = state.channels.get(&channel_id) else {
+        return false;
+    };
+    if account_id != body.author_account_id
+        || body.author_seq != 2
+        || body.previous_operation_id != Some(channel.operation_id)
+    {
+        return false;
+    }
+    state
+        .admitted
+        .get(&channel.operation_id)
+        .is_some_and(|creation| space_chain(&creation.unsigned.id_body) == space_chain(body))
+}
+
+/// Revokes one access grant of its own channel (ADR 0055 plan slice S34c,
+/// owner decision 32). The grant must be admitted -- `Pending` until it is,
+/// in the channel's own scope, where it lives -- and bind as an access grant
+/// of this channel ([`validate_channel_access_revocation_context`]), and the
+/// revocation must causally follow it, since it names only a grant its author
+/// saw. Revoking a grant that itself has no effect changes nothing. It needs
+/// `manage_channels` and access to the channel at its own position. Once it
+/// is admitted the grant is live no more, a grant to the same grantee
+/// concurrent with it has no effect, and what the grant's subjects did in the
+/// channel stands as this revocation's cutoff records there say (see "Channel
+/// access" in the module documentation). A second revocation of the same
+/// grant is a loss of its own, as a second unassignment of a role is.
+fn authorize_channel_access_revoked(
+    state: &ScopedSpaceState,
+    operation: &SignedRoomScopedOperation,
+    action: &RoomChannelAccessRevokedAction,
+) -> ScopedAuthorization {
+    let body = &operation.unsigned.id_body;
+    let Some(channel_id) = body.scope.channel_id else {
+        return ScopedAuthorization::Reject(ScopedRejectReason::InvalidPayload);
+    };
+    if !state.channels.contains_key(&channel_id) {
+        return ScopedAuthorization::Reject(ScopedRejectReason::UnknownChannel);
+    }
+    let grant_id = action.grant_operation_id;
+    let Some(grant) = state.admitted.get(&grant_id) else {
+        return ScopedAuthorization::Pending {
+            missing: vec![(body.scope, grant_id)],
+        };
+    };
+    if validate_channel_access_revocation_context(grant, operation).is_err() {
+        return ScopedAuthorization::Reject(
+            ScopedRejectReason::InvalidChannelAccessRevocationContext,
+        );
+    }
+    if !causal_past(state, operation).contains(&grant_id) {
+        return ScopedAuthorization::Reject(ScopedRejectReason::ChannelAccessGrantNotCovered);
+    }
+    if !state.access_grants.contains_key(&grant_id) {
+        return ScopedAuthorization::NoEffect(ScopedRejectReason::IneffectiveReference);
+    }
+    require_channel_permission(
+        state,
+        operation,
+        RoomPermissions::MANAGE_CHANNELS,
+        ScopedRejectReason::ChannelAccessRevokePermissionDenied,
+    )
+}
+
+/// Whether `membership` founds an incarnation of `subject` that a channel
+/// access grant, a role assignment or an Admin appointment `operation` may
+/// name (ADR 0055 owner decisions 28 and 30): `Pending` until it is
+/// admitted; its latest incarnation, or one a denial ended, which the grant
+/// then never outlives; without effect for a membership that has none
+/// itself; otherwise a mismatch.
+fn grant_membership(
+    state: &ScopedSpaceState,
+    operation: &SignedRoomScopedOperation,
+    subject: AccountId,
+    membership: RoomOperationId,
+) -> Result<(), ScopedAuthorization> {
+    let Some(founding) = state.admitted.get(&membership) else {
+        let scope = operation.unsigned.id_body.authority.space_proof.scope;
+        return Err(ScopedAuthorization::Pending {
+            missing: vec![(scope, membership)],
+        });
+    };
+    let latest = state.memberships.get(&subject) == Some(&membership);
+    let ended = state.incarnations.get(&membership) == Some(&subject)
+        && state.incarnation_ended(membership);
+    if latest || ended {
+        return Ok(());
+    }
+    // A membership without effect is admitted but never recorded as one,
+    // and a grant under it has no effect either.
+    if state.ineffective.contains_key(&membership) && is_acceptance_of(founding, subject) {
+        Err(ScopedAuthorization::NoEffect(
+            ScopedRejectReason::IneffectiveReference,
+        ))
+    } else {
+        Err(ScopedAuthorization::Reject(
+            ScopedRejectReason::MembershipMismatch,
+        ))
+    }
+}
+
+/// Announces a channel key epoch (ADR 0055 owner decision 20).
+///
+/// The channel must exist, else `Reject(UnknownChannel)`: like channel
+/// access grants, an epoch id names no operation a `Pending` could point
+/// to, so an unknown channel is a hard rejection within this closed
+/// reduction rather than a named gap.
+///
+/// A channel keeps every epoch it admits (plan slice S32; see "Channel key
+/// epochs" in the module documentation), so the announcement's own
+/// `previous_epoch_id` (an opaque [`hub_core::ids::ChannelKeyEpochId`]
+/// hash, not an operation ID) resolves against all of them, not only the
+/// current one:
+/// - No previous named: the channel's first epoch --
+///   `ChannelKeyEpochAnnouncementAction::validate_shape` already forces
+///   `INITIAL` whenever `previous_epoch_id` is absent -- which a channel that
+///   already has an epoch refuses (`ChannelKeyEpochAlreadyInitialized`).
+/// - A previous named: it must stand for this channel as
+///   [`channel_key_epoch_standing`] decides -- `Pending` until an
+///   announcement of it is admitted, rejected when it is another channel's
+///   -- and then [`validate_channel_key_epoch_context`] checks the strictly
+///   increasing epoch number and the issuer/scope binding against its body.
+///   It need not be the current epoch: of two rotations concurrent with each
+///   other, both name the same predecessor and both are admitted, and
+///   [`apply_admitted_governance`] keeps the first one admitted current.
+///
+/// An epoch id already admitted is refused too
+/// (`ChannelKeyEpochAlreadyInitialized`): an epoch is announced once. It
+/// needs `manage_channels` and access to the channel (ADR 0055 plan slice
+/// S34c).
+fn authorize_channel_key_epoch(
+    state: &ScopedSpaceState,
+    operation: &SignedRoomScopedOperation,
+    action: &ChannelKeyEpochAnnouncementAction,
+) -> ScopedAuthorization {
+    let body = &operation.unsigned.id_body;
+    let Some(channel_id) = body.scope.channel_id else {
+        return ScopedAuthorization::Reject(ScopedRejectReason::InvalidPayload);
+    };
+    if !state.channels.contains_key(&channel_id) {
+        return ScopedAuthorization::Reject(ScopedRejectReason::UnknownChannel);
+    }
+    let context_previous = match action.previous_epoch_id {
+        None if state.current_channel_key_epochs.contains_key(&channel_id) => {
+            return ScopedAuthorization::Reject(
+                ScopedRejectReason::ChannelKeyEpochAlreadyInitialized,
+            );
+        }
+        None => None,
+        Some(previous_id) => match channel_key_epoch_standing(state, channel_id, previous_id) {
+            Ok(previous) => Some(&previous.epoch_id_body),
+            Err(verdict) => return verdict,
+        },
+    };
+    if validate_channel_key_epoch_context(operation, context_previous).is_err() {
+        return ScopedAuthorization::Reject(ScopedRejectReason::InvalidChannelKeyEpochContext);
+    }
+    let Ok(epoch_id) = derive_channel_key_epoch_id(&action.epoch) else {
+        return ScopedAuthorization::Reject(ScopedRejectReason::InvalidPayload);
+    };
+    if state.channel_key_epochs.contains_key(&epoch_id) {
+        return ScopedAuthorization::Reject(ScopedRejectReason::ChannelKeyEpochAlreadyInitialized);
+    }
+    require_channel_permission(
+        state,
+        operation,
+        RoomPermissions::MANAGE_CHANNELS,
+        ScopedRejectReason::ChannelKeyEpochPermissionDenied,
+    )
+}
+
+/// How `epoch_id` stands for an operation of `channel_id` naming it (ADR
+/// 0055 plan slice S32): the admitted epoch when it is one of this
+/// channel's, current or not; `Reject(ChannelKeyEpochMismatch)` when it is
+/// another channel's; `NoEffect(IneffectiveReference)` when only an
+/// announcement without effect announced it; and `Pending` while no
+/// announcement of it is admitted at all -- with an empty missing list,
+/// since an epoch id names no operation.
+fn channel_key_epoch_standing(
+    state: &ScopedSpaceState,
+    channel_id: RoomChannelId,
+    epoch_id: ChannelKeyEpochId,
+) -> Result<&ScopedChannelKeyEpoch, ScopedAuthorization> {
+    if let Some(epoch) = state.channel_key_epochs.get(&epoch_id) {
+        return if epoch.epoch_id_body.channel_id == channel_id {
+            Ok(epoch)
+        } else {
+            Err(ScopedAuthorization::Reject(
+                ScopedRejectReason::ChannelKeyEpochMismatch,
+            ))
+        };
+    }
+    let announced_without_effect = state.ineffective.keys().find_map(|operation_id| {
+        let operation = state.admitted.get(operation_id)?;
+        let Ok(DecodedRoomScopedControlAction::ChannelKeyEpoch(action)) =
+            decode_room_scoped_control_action(operation)
+        else {
+            return None;
+        };
+        (derive_channel_key_epoch_id(&action.epoch).ok()? == epoch_id).then_some(action.epoch)
+    });
+    Err(match announced_without_effect {
+        Some(epoch) if epoch.channel_id != channel_id => {
+            ScopedAuthorization::Reject(ScopedRejectReason::ChannelKeyEpochMismatch)
+        }
+        Some(_) => ScopedAuthorization::NoEffect(ScopedRejectReason::IneffectiveReference),
+        None => ScopedAuthorization::Pending {
+            missing: Vec::new(),
+        },
+    })
+}
+
+/// Founds a category (ADR 0055 plan slice S20). `validate_category_created_context`
+/// binds the carried id body to this operation's own scope (room match);
+/// this function adds the two facts only the reducer's accumulated state
+/// can supply: the derived identity must not already be admitted (mirrors
+/// `authorize_channel_created`'s `ChannelAlreadyExists` guard -- a
+/// collision only really happens on a replayed/duplicate operation, since
+/// the id's nonce is random, but the check costs nothing and matches every
+/// other "created" action's own defence in depth), and the author must
+/// hold `manage_channels`.
+fn authorize_category_created(
+    state: &ScopedSpaceState,
+    operation: &SignedRoomScopedOperation,
+    action: &RoomCategoryCreatedAction,
+) -> ScopedAuthorization {
+    if validate_category_created_context(operation).is_err() {
+        return ScopedAuthorization::Reject(ScopedRejectReason::InvalidCategoryCreatedContext);
+    }
+    let Ok(category_id) = derive_room_category_id(&action.category) else {
+        return ScopedAuthorization::Reject(ScopedRejectReason::InvalidPayload);
+    };
+    if state.categories.contains_key(&category_id) {
+        return ScopedAuthorization::Reject(ScopedRejectReason::CategoryAlreadyExists);
+    }
+    require_permission(
+        state,
+        operation,
+        RoomPermissions::MANAGE_CHANNELS,
+        ScopedRejectReason::CategoryCreatePermissionDenied,
+    )
+}
+
+/// Renames and/or moves a category (ADR 0055 plan slice S20). The category
+/// must already be admitted, else `Reject(UnknownCategory)`: like a channel
+/// access grant's channel id, `category_id` names no operation a `Pending`
+/// could point to, so a category this reduction has never admitted is a
+/// hard rejection rather than a named gap -- if the matching
+/// `CATEGORY_CREATED` simply has not been folded yet this round,
+/// `reduce_scoped_space`'s fixed-point loop retries this operation next
+/// round once it has (exactly as an out-of-order `CHANNEL_ACCESS_GRANTED`
+/// self-heals against a not-yet-admitted channel).
+///
+/// Deliberately does not compare against the category's current name/order
+/// or reject an update to an already-archived category: see
+/// `ScopedSpaceCategory`'s doc comment for why plain overwrite is this
+/// action's entire concurrency story, and `RoomCategoryArchivedAction`'s
+/// doc comment for why archival leaves a category's other fields alone.
+fn authorize_category_updated(
+    state: &ScopedSpaceState,
+    operation: &SignedRoomScopedOperation,
+    action: &RoomCategoryUpdatedAction,
+) -> ScopedAuthorization {
+    if !state.categories.contains_key(&action.category_id) {
+        return ScopedAuthorization::Reject(ScopedRejectReason::UnknownCategory);
+    }
+    require_permission(
+        state,
+        operation,
+        RoomPermissions::MANAGE_CHANNELS,
+        ScopedRejectReason::CategoryUpdatePermissionDenied,
+    )
+}
+
+/// Archives a category (ADR 0055 plan slice S20), terminal like target
+/// invite cancellation: the category must exist (`Reject(UnknownCategory)`,
+/// same self-healing reasoning as `authorize_category_updated`) and must
+/// not already be archived (`Reject(CategoryAlreadyArchived)`, mirroring
+/// `TargetInviteAlreadyCancelled`). That second check is also this action's
+/// entire concurrency story: two concurrent archives of the same category
+/// both name the same, unambiguous terminal state, so whichever is first in
+/// `reduce_scoped_space`'s canonical operation order is admitted and the
+/// other is rejected as redundant -- deterministic without any additional
+/// causal-descent bookkeeping the legacy (pre-scoped) category system needs
+/// to distinguish a concurrent archive from a stale sequential one.
+fn authorize_category_archived(
+    state: &ScopedSpaceState,
+    operation: &SignedRoomScopedOperation,
+    action: &RoomCategoryArchivedAction,
+) -> ScopedAuthorization {
+    let Some(category) = state.categories.get(&action.category_id) else {
+        return ScopedAuthorization::Reject(ScopedRejectReason::UnknownCategory);
+    };
+    if category.archived {
+        return ScopedAuthorization::Reject(ScopedRejectReason::CategoryAlreadyArchived);
+    }
+    require_permission(
+        state,
+        operation,
+        RoomPermissions::MANAGE_CHANNELS,
+        ScopedRejectReason::CategoryArchivePermissionDenied,
+    )
+}
+
+/// Places a channel in a category and/or an order (ADR 0055 plan slice
+/// S20). The channel this placement lives in must exist
+/// (`Reject(UnknownChannel)`, same shape as `authorize_channel_key_epoch`'s
+/// own check), but `action.category_id` is deliberately **not** resolved
+/// against [`ScopedSpaceState::category`] here, whether the id is unknown
+/// to this reduction or names an archived category.
+///
+/// Owner decision 17 (ADR 0055, "scoped dependencies") forces `Pending`
+/// only for a same-scope structural reference -- an operation's own
+/// `previous_operation_id` or same-scope `causal_parents`, which
+/// [`validate_governance_dependencies`] already applies uniformly to every
+/// governance operation before this function ever runs. A placement's
+/// `category_id` is neither of those: it is a cross-scope semantic
+/// reference (this operation lives in the channel's own
+/// `CHANNEL_AUTHORITY` scope; categories live in `SPACE_GOVERNANCE`) that
+/// names no operation id a `Pending` verdict could point to, so decision 17
+/// does not reach it, and this reducer does not invent a stall for it: an
+/// admission budget that depended on Space-governance arrival order would
+/// make a channel's visibility hostage to unrelated category timing, and a
+/// hard rejection (the `UnknownChannel`-style treatment
+/// `authorize_channel_access_granted` gives an unresolved channel id) would
+/// make a channel's placement fail permanently just because its category
+/// was created a moment later or was archived after the fact. Instead this
+/// action is admitted whenever its own channel exists and the author holds
+/// `manage_channels` and, since ADR 0055 plan slice S34c, access to the
+/// channel, and the read side treats a `category_id` that
+/// [`ScopedSpaceState::category`] does not resolve to a current, active
+/// category as uncategorised (see [`ScopedChannelPlacement`]'s doc
+/// comment) -- so a channel is never hidden by its category's state.
+fn authorize_channel_placement_set(
+    state: &ScopedSpaceState,
+    operation: &SignedRoomScopedOperation,
+    _action: &RoomChannelPlacementSetAction,
+) -> ScopedAuthorization {
+    let body = &operation.unsigned.id_body;
+    let Some(channel_id) = body.scope.channel_id else {
+        return ScopedAuthorization::Reject(ScopedRejectReason::InvalidPayload);
+    };
+    if !state.channels.contains_key(&channel_id) {
+        return ScopedAuthorization::Reject(ScopedRejectReason::UnknownChannel);
+    }
+    require_channel_permission(
+        state,
+        operation,
+        RoomPermissions::MANAGE_CHANNELS,
+        ScopedRejectReason::ChannelPlacementPermissionDenied,
+    )
+}
+
+/// Sets or clears the Space's members-only avatar (ADR 0055 plan slice S24a,
+/// owner decision 22). Unlike `authorize_category_created`/
+/// `authorize_channel_created`, no dedicated context validator is needed:
+/// `RoomSpaceAvatarSetAction` embeds no room-bound identity of its own to
+/// bind (its `avatar`, when present, carries only the legacy image
+/// reference and crypto material, not a scope or room selector), so there is
+/// nothing beyond scope partition to check -- and that partition is already
+/// enforced by `decode_room_scoped_control_action`'s own SPACE_GOVERNANCE-only
+/// allow-list before this function is ever reached, exactly as it already is
+/// for `authorize_target_invite_created`, which needs no separate scope
+/// check for the identical reason. The Space owner holds every assignable
+/// bit (including `manage_space`); an ordinary member holds only the
+/// Space's default permissions and is refused. Concurrency is a plain
+/// overwrite, exactly like `CategoryUpdated`/`ChannelPlacementSet`: see
+/// [`apply_admitted_governance`]'s own `SpaceAvatarSet` arm.
+fn authorize_space_avatar_set(
+    state: &ScopedSpaceState,
+    operation: &SignedRoomScopedOperation,
+) -> ScopedAuthorization {
+    require_permission(
+        state,
+        operation,
+        RoomPermissions::MANAGE_SPACE,
+        ScopedRejectReason::SpaceAvatarPermissionDenied,
+    )
+}
+
+/// Sets the Space's join policy (ADR 0055 plan slice S25a, owner decision
+/// 23). Unlike `authorize_category_created`/`authorize_channel_created`, no
+/// dedicated context validator is needed: `RoomSpaceJoinPolicySetAction`
+/// embeds no room-bound identity of its own to bind -- it carries only a
+/// closed policy code, not a scope or room selector -- so there is nothing
+/// beyond scope partition to check, and that partition is already enforced
+/// by `decode_room_scoped_control_action`'s own SPACE_GOVERNANCE-only
+/// allow-list before this function is ever reached, exactly as it already is
+/// for `authorize_space_avatar_set`. The Space owner holds every assignable
+/// bit (including `manage_space`); an ordinary member holds only the Space's
+/// default permissions and is refused. Concurrency is a plain overwrite,
+/// exactly like `CategoryUpdated`/`ChannelPlacementSet`/`SpaceAvatarSet`: see
+/// [`apply_admitted_governance`]'s own `SpaceJoinPolicySet` arm.
+fn authorize_space_join_policy_set(
+    state: &ScopedSpaceState,
+    operation: &SignedRoomScopedOperation,
+) -> ScopedAuthorization {
+    require_permission(
+        state,
+        operation,
+        RoomPermissions::MANAGE_SPACE,
+        ScopedRejectReason::SpaceJoinPolicyPermissionDenied,
+    )
+}
+
+/// Sets the Space's history policy for new members (ADR 0055 plan slice S35;
+/// see "History entitlement" in the module documentation), under exactly the
+/// rule [`authorize_space_join_policy_set`] gives the join policy: no context
+/// beyond the Space-scope partition `decode_room_scoped_control_action`
+/// already enforced, `manage_space` at its own position, and a plain
+/// overwrite in [`apply_admitted_governance`].
+fn authorize_space_history_policy_set(
+    state: &ScopedSpaceState,
+    operation: &SignedRoomScopedOperation,
+) -> ScopedAuthorization {
+    require_permission(
+        state,
+        operation,
+        RoomPermissions::MANAGE_SPACE,
+        ScopedRejectReason::SpaceHistoryPolicyPermissionDenied,
+    )
+}
+
+/// Renames a channel, sets its topic or deletes it (ADR 0055 plan slice
+/// S41b; see "Channel and Space settings" in the module documentation). The
+/// channel must exist (`Reject(UnknownChannel)`, the rule
+/// [`authorize_channel_placement_set`] follows), and the author needs
+/// `manage_channels` and access to the channel at its own position, else
+/// `denied`: one that lost either concurrently has no effect. Nothing here
+/// looks at whether the channel is already deleted -- a second deletion is
+/// an idempotent no-op, and an update concurrent with or after a deletion
+/// is admitted but never shown -- so which of them folds first never
+/// decides what is admitted.
+fn authorize_channel_setting(
+    state: &ScopedSpaceState,
+    operation: &SignedRoomScopedOperation,
+    denied: ScopedRejectReason,
+) -> ScopedAuthorization {
+    let Some(channel_id) = operation.unsigned.id_body.scope.channel_id else {
+        return ScopedAuthorization::Reject(ScopedRejectReason::InvalidPayload);
+    };
+    if !state.channels.contains_key(&channel_id) {
+        return ScopedAuthorization::Reject(ScopedRejectReason::UnknownChannel);
+    }
+    require_channel_permission(state, operation, RoomPermissions::MANAGE_CHANNELS, denied)
+}
+
+/// Renames the Space (ADR 0055 plan slice S41b) under exactly the rule
+/// [`authorize_space_join_policy_set`] gives the join policy: `manage_space`
+/// at its own position, and a plain overwrite in
+/// [`apply_admitted_governance`]. A rename after the Space's deletion is
+/// admitted but never shown.
+fn authorize_space_updated(
+    state: &ScopedSpaceState,
+    operation: &SignedRoomScopedOperation,
+) -> ScopedAuthorization {
+    require_permission(
+        state,
+        operation,
+        RoomPermissions::MANAGE_SPACE,
+        ScopedRejectReason::SpaceUpdatePermissionDenied,
+    )
+}
+
+/// Deletes the Space (ADR 0055 plan slice S41b): owner-only, checked like an
+/// Admin appointment ([`authorize_admin_appointed`]). Terminal and
+/// idempotent: a second deletion is admitted as a no-op and the first one
+/// the fold applies is kept.
+fn authorize_space_archived(
+    state: &ScopedSpaceState,
+    operation: &SignedRoomScopedOperation,
+) -> ScopedAuthorization {
+    if let Err(unowned) = state.owned_link(operation) {
+        return not_owner(unowned, ScopedRejectReason::SpaceArchiveNotOwner);
+    }
+    ScopedAuthorization::Admit
+}
+
+/// The verdict of an owner-only operation whose author the Space's ownership
+/// does not stand for at its position (ADR 0055 plan slice S38): without
+/// effect when a transfer took an ownership it had held, refused when it
+/// never owned the Space there.
+fn not_owner(unowned: Unowned, reason: ScopedRejectReason) -> ScopedAuthorization {
+    match unowned {
+        Unowned::Lost => ScopedAuthorization::NoEffect(reason),
+        Unowned::Never => ScopedAuthorization::Reject(reason),
+    }
+}
+
+/// Hands the Space over (ADR 0055 plan slice S38; see "Ownership" in the
+/// module documentation): never to its own author, which must own the Space
+/// at the transfer's position (see [`not_owner`]), and to a membership
+/// incarnation a grant may name ([`grant_membership`]) that no denial the
+/// transfer had seen took; one it had not seen meets the new owner instead
+/// (see [`ScopedSpaceState::owner_facing`]). Of two concurrent transfers of
+/// one link, canonical order admits the first, whose loss takes the link
+/// from the other.
+fn authorize_ownership_transferred(
+    state: &ScopedSpaceState,
+    operation: &SignedRoomScopedOperation,
+    action: &RoomOwnershipTransferredAction,
+) -> ScopedAuthorization {
+    if validate_ownership_transfer_context(operation).is_err() {
+        return ScopedAuthorization::Reject(ScopedRejectReason::InvalidOwnershipTransferContext);
+    }
+    if let Err(unowned) = state.owned_link(operation) {
+        return not_owner(unowned, ScopedRejectReason::OwnershipTransferNotOwner);
+    }
+    let subject = action.new_owner_account_id;
+    let membership = action.new_owner_membership_operation_id;
+    if let Err(verdict) = grant_membership(state, operation, subject, membership) {
+        return verdict;
+    }
+    if new_owner_removed(state, operation, subject, membership) {
+        return ScopedAuthorization::NoEffect(ScopedRejectReason::OwnershipTargetNotMember);
+    }
+    ScopedAuthorization::Admit
+}
+
+/// Whether a denial the transfer `operation` had seen took the incarnation
+/// `membership` of its new owner `subject` (ADR 0055 plan slice S38): a kick
+/// or leave ending it, or a ban it was not founded after -- or whether the
+/// new owner left that incarnation without having seen the transfer, seen by
+/// it or not, so the Space stays its old owner's.
+fn new_owner_removed(
+    state: &ScopedSpaceState,
+    operation: &SignedRoomScopedOperation,
+    subject: AccountId,
+    membership: RoomOperationId,
+) -> bool {
+    let mut place = None;
+    let mut founding_past = None;
+    state
+        .denials_of(subject)
+        .into_iter()
+        .any(|(denial_id, denial)| {
+            let racing_leave = denial.kind == RoomScopedDenialKind::MEMBER_LEFT
+                && !denial.place.has_seen_operation(&operation.unsigned.id_body);
+            if racing_leave {
+                return denial.ended.contains(&membership);
+            }
+            let seen = place
+                .get_or_insert_with(|| ScopedSpacePlace::of(state, operation))
+                .has_seen(&denial.place);
+            if !seen {
+                return false;
+            }
+            if denial.kind != RoomScopedDenialKind::ACCOUNT_BANNED {
+                return denial.ended.contains(&membership);
+            }
+            let past = founding_past.get_or_insert_with(|| {
+                state
+                    .admitted
+                    .get(&membership)
+                    .map(|founding| causal_past(state, founding))
+                    .unwrap_or_default()
+            });
+            !past.contains(&denial_id)
+        })
+}
+
+/// Pins a message of its own channel (ADR 0055 plan slice S41b; see "Pins"
+/// in the module documentation). The channel must exist, and a pin that
+/// follows a live pin of the same message -- one in its causal past that no
+/// unpin in its causal past ended -- is refused as a duplicate
+/// (`PinAlreadyLive`), which depends on that past alone. The pinned message
+/// is not resolved: governance cannot read content, and the read side shows
+/// only the pins whose messages it can show. It needs
+/// `delete_others_messages` and access to the channel at its own position.
+fn authorize_message_pinned(
+    state: &ScopedSpaceState,
+    operation: &SignedRoomScopedOperation,
+    action: &RoomMessagePinnedAction,
+) -> ScopedAuthorization {
+    let Some(channel_id) = operation.unsigned.id_body.scope.channel_id else {
+        return ScopedAuthorization::Reject(ScopedRejectReason::InvalidPayload);
+    };
+    if !state.channels.contains_key(&channel_id) {
+        return ScopedAuthorization::Reject(ScopedRejectReason::UnknownChannel);
+    }
+    let target = action.message_create_operation_id;
+    let same_target: Vec<(&RoomOperationId, &ScopedPin)> = state
+        .pins
+        .get(&channel_id)
+        .into_iter()
+        .flatten()
+        .filter(|(_, pin)| pin.message_create_operation_id == target)
+        .collect();
+    if !same_target.is_empty() {
+        let past = causal_past(state, operation);
+        let follows_live_pin = same_target.iter().any(|(pin_id, pin)| {
+            past.contains(*pin_id) && !pin.unpins.iter().any(|unpin| past.contains(unpin))
+        });
+        if follows_live_pin {
+            return ScopedAuthorization::Reject(ScopedRejectReason::PinAlreadyLive);
+        }
+    }
+    require_channel_permission(
+        state,
+        operation,
+        RoomPermissions::DELETE_OTHERS_MESSAGES,
+        ScopedRejectReason::PinPermissionDenied,
+    )
+}
+
+/// Ends one pin of its own channel (ADR 0055 plan slice S41b; see "Pins" in
+/// the module documentation). The pin must be a `MESSAGE_PINNED` of this
+/// channel ([`validate_message_unpin_context`]) in the unpin's own causal
+/// past, else `Reject(UnknownPin)`: once the unpin's direct dependencies are
+/// admitted, so is everything in its past, so a pin not admitted by then is
+/// none it could have seen. Ending a pin without effect changes nothing. It
+/// needs `delete_others_messages` and access to the channel at its own
+/// position; a second unpin of the same pin is admitted as a no-op.
+fn authorize_message_unpinned(
+    state: &ScopedSpaceState,
+    operation: &SignedRoomScopedOperation,
+    action: &RoomMessageUnpinnedAction,
+) -> ScopedAuthorization {
+    let Some(channel_id) = operation.unsigned.id_body.scope.channel_id else {
+        return ScopedAuthorization::Reject(ScopedRejectReason::InvalidPayload);
+    };
+    if !state.channels.contains_key(&channel_id) {
+        return ScopedAuthorization::Reject(ScopedRejectReason::UnknownChannel);
+    }
+    let pin_id = action.pin_operation_id;
+    let Some(pin) = state.admitted.get(&pin_id) else {
+        return ScopedAuthorization::Reject(ScopedRejectReason::UnknownPin);
+    };
+    let seen = reached_in_causal_past(state, operation, &BTreeSet::from([pin_id]));
+    if validate_message_unpin_context(pin, operation).is_err() || !seen.contains(&pin_id) {
+        return ScopedAuthorization::Reject(ScopedRejectReason::UnknownPin);
+    }
+    let effective = state
+        .pins
+        .get(&channel_id)
+        .is_some_and(|pins| pins.contains_key(&pin_id));
+    if !effective {
+        return ScopedAuthorization::NoEffect(ScopedRejectReason::IneffectiveReference);
+    }
+    require_channel_permission(
+        state,
+        operation,
+        RoomPermissions::DELETE_OTHERS_MESSAGES,
+        ScopedRejectReason::PinPermissionDenied,
+    )
+}
+
+/// The history policy a join reads (ADR 0055 plan slice S35): of the
+/// `SPACE_HISTORY_POLICY_SET`s with effect in `acceptance`'s causal past, the
+/// one the fold applied last -- the Space's own plain overwrite, judged within
+/// that past alone, which one following every setting shares -- and
+/// `ALL_RETAINED`, the genesis default, when there is none. A setting
+/// concurrent with the join is never in its past, whatever the fold applied
+/// first. Walks nothing while the Space has no setting.
+fn join_history_policy(
+    state: &ScopedSpaceState,
+    acceptance: &SignedRoomScopedOperation,
+) -> RoomHistoryEntitlement {
+    if state.history_policies.is_empty() {
+        return RoomHistoryEntitlement::ALL_RETAINED;
+    }
+    let settings: BTreeSet<RoomOperationId> = state.history_policies.keys().copied().collect();
+    let latest = reached_in_causal_past(state, acceptance, &settings)
+        .iter()
+        .filter_map(|setting| state.history_policies.get(setting))
+        .max_by_key(|(applied, _)| *applied)
+        .map(|(_, history)| *history);
+    latest.unwrap_or(RoomHistoryEntitlement::ALL_RETAINED)
+}
+
+/// Admits a member's own Space mailbox route (plan slice M07d; see "Space
+/// mailbox routes" in the module documentation). The route names no subject
+/// and needs no permission bit, only membership at its own position: one
+/// whose author a denial had taken it from has no effect, and one whose
+/// author never was a member, or that follows none of its author's joins,
+/// is refused. `decode_room_scoped_control_action` already refused it
+/// outside the Space scope.
+fn authorize_space_mailbox_route(
+    state: &ScopedSpaceState,
+    operation: &SignedRoomScopedOperation,
+) -> ScopedAuthorization {
+    let verdict = require_permission(
+        state,
+        operation,
+        RoomPermissions::NONE,
+        ScopedRejectReason::SpaceMailboxRouteNotMember,
+    );
+    if verdict != ScopedAuthorization::Admit {
+        return verdict;
+    }
+    match route_incarnation(state, operation) {
+        Some(_) => ScopedAuthorization::Admit,
+        None => ScopedAuthorization::Reject(ScopedRejectReason::SpaceMailboxRouteNotMember),
+    }
+}
+
+/// The membership incarnation a `SPACE_MAILBOX_ROUTE` belongs to (plan slice
+/// M07d): the Space genesis for a founder that never joined again; for any
+/// other author the latest of its effective incarnations in the route's
+/// causal past -- the one none of the others follows, the greatest id should
+/// several qualify. `None` when the route follows none of them. A member
+/// that joined once, as nearly every one has, costs a walk down the route's
+/// past only as far as its join.
+fn route_incarnation(
+    state: &ScopedSpaceState,
+    operation: &SignedRoomScopedOperation,
+) -> Option<RoomOperationId> {
+    let author = operation.unsigned.id_body.author_account_id;
+    let genesis = state.genesis_operation_id();
+    if genesis.is_some() && state.memberships.get(&author) == genesis.as_ref() {
+        return genesis;
+    }
+    let founded: BTreeSet<RoomOperationId> = state
+        .incarnations
+        .iter()
+        .filter(|(_, account)| **account == author)
+        .map(|(founding, _)| *founding)
+        .collect();
+    let followed: Vec<RoomOperationId> = reached_in_causal_past(state, operation, &founded)
+        .into_iter()
+        .collect();
+    if followed.len() <= 1 {
+        return followed.first().copied();
+    }
+    let pasts: Vec<BTreeSet<RoomOperationId>> = followed
+        .iter()
+        .filter_map(|founding| state.admitted.get(founding))
+        .map(|founding| causal_past(state, founding))
+        .collect();
+    followed
+        .iter()
+        .copied()
+        .filter(|founding| !pasts.iter().any(|other| other.contains(founding)))
+        .max()
+}
+
+/// Admits `operation` if its author held `permission` at the operation's own
+/// position (see [`governance_standing`]), else rejects it with `denied`.
+/// One whose author had the permission until a denial of it, or a role or
+/// Admin revocation, took it away there is admitted without effect instead,
+/// and one in a channel scope that holds it only if a record not arrived yet
+/// keeps it waits.
+fn require_permission(
+    state: &ScopedSpaceState,
+    operation: &SignedRoomScopedOperation,
+    permission: RoomPermissions,
+    denied: ScopedRejectReason,
+) -> ScopedAuthorization {
+    governance_standing(state, operation).verdict(permission, denied)
+}
+
+/// [`require_permission`] for an operation in a channel's authority scope,
+/// which also needs access to the channel at its own position (ADR 0055 plan
+/// slice S34c): the verdict of whichever requirement it fails worst (see
+/// [`both`]), a missing permission reported before missing access.
+fn require_channel_permission(
+    state: &ScopedSpaceState,
+    operation: &SignedRoomScopedOperation,
+    permission: RoomPermissions,
+    denied: ScopedRejectReason,
+) -> ScopedAuthorization {
+    let standing = governance_standing(state, operation);
+    both(
+        standing.verdict(permission, denied),
+        standing
+            .access
+            .verdict(AccessLevel::Read, ScopedRejectReason::ChannelAccessDenied),
+    )
+}
+
+/// How a governance operation's author stands at the operation's own
+/// position (ADR 0055 owner decisions 28, 30 and 33). The owner holds every
+/// assignable bit: in a channel's scope the owner of the chain the previous
+/// pass enforced, in the Space scope an author the ownership stands for at
+/// the operation (plan slice S38, see [`ScopedSpaceState::owned_link`]). In
+/// a channel's scope any other author stands as its losses' records there
+/// say (see [`channel_standing`]), an ownership a transfer took counting as
+/// an Admin appointment the transfer removed. In the Space scope its
+/// membership there is judged against its denials first (see
+/// [`membership_at`]), and a member's permission there is then the Space's
+/// default member mask united with what its role assignments and Admin
+/// appointments give it there (see [`granted_at`]), having held every bit
+/// where a transfer took its ownership.
+fn governance_standing(
+    state: &ScopedSpaceState,
+    operation: &SignedRoomScopedOperation,
+) -> Standing {
+    let Some(genesis) = state.genesis.as_ref() else {
+        return Standing::NONE;
+    };
+    let body = &operation.unsigned.id_body;
+    let author = body.author_account_id;
+    if let Some(channel_id) = body.scope.channel_id {
+        if state
+            .enforced_owner()
+            .is_some_and(|(owner, _)| owner == author)
+        {
+            return Standing::OWNER;
+        }
+        return channel_standing(state, operation, channel_id);
+    }
+    let lost_ownership = match state.owned_link(operation) {
+        Ok(_) => return Standing::OWNER,
+        Err(unowned) => unowned == Unowned::Lost,
+    };
+    let view = RoleView::new(state, operation);
+    let standing = match membership_at(state, operation) {
+        MembershipAt::None => Standing::NONE,
+        MembershipAt::JoinedWithoutEffect => Standing::settled(
+            None,
+            Some(genesis.default_member_permissions),
+            ScopedRejectReason::IneffectiveReference,
+        ),
+        MembershipAt::Lost => Standing::settled(
+            None,
+            Some(granted_at(state, author, &view, &BTreeSet::new()).had),
+            ScopedRejectReason::AfterDenialCutoff,
+        ),
+        MembershipAt::Member(ended) => {
+            let granted = granted_at(state, author, &view, &ended);
+            Standing::settled(
+                Some(granted.kept),
+                Some(granted.had),
+                ScopedRejectReason::PermissionRevoked,
+            )
+        }
+    };
+    if lost_ownership {
+        Standing {
+            had: Some(RoomPermissions::ALL_ASSIGNABLE),
+            ..standing
+        }
+    } else {
+        standing
+    }
+}
+
+/// A Space-scope governance operation's author's membership at the
+/// operation's own position (ADR 0055 owner decision 28), for an author the
+/// ownership does not stand for there.
+enum MembershipAt {
+    /// No effective membership, there or ever.
+    None,
+    /// Its only joins have no effect.
+    JoinedWithoutEffect,
+    /// A denial took its membership away before the operation.
+    Lost,
+    /// A member there. These are the founding operations of its
+    /// incarnations that denials the operation follows ended: role
+    /// assignments and Admin appointments of those no longer count there.
+    Member(BTreeSet<RoomOperationId>),
+}
+
+/// `operation`'s author's membership at a Space-scope operation's own
+/// position (ADR 0055 owner decision 28). An account no denial names is a
+/// member there exactly when it is a current member, as before any denial
+/// existed. For a denied account that ever held an effective membership, an
+/// operation at or below every denial's cutoff for its chain was admitted by
+/// every denier and is judged as a member's. One above some denial's cutoff
+/// counts only if it causally follows the founding of a later incarnation of
+/// its author -- a rejoin -- that itself causally follows each such denial;
+/// otherwise it was concurrent with the denial of the incarnation it was
+/// authored under, or followed it without a rejoin, and has no effect. A
+/// channel's operations stand as that channel's records say instead (see
+/// [`channel_standing`]).
+///
+/// Without an effective membership ever, an account is no member whatever
+/// denial names it; one whose only join has no effect loses it the same way
+/// the join did.
+fn membership_at(state: &ScopedSpaceState, operation: &SignedRoomScopedOperation) -> MembershipAt {
+    let body = &operation.unsigned.id_body;
+    let author = body.author_account_id;
+    let mut denials = state.denials_of(author);
+    // A leave is its own subject's operation, never judged against itself.
+    denials.retain(|(denial_id, _)| *denial_id != operation.unsigned.operation_id);
+    if denials.is_empty() || !state.ever_member(author) {
+        return if state.is_member(author) {
+            MembershipAt::Member(BTreeSet::new())
+        } else if joined_without_effect(state, author) {
+            MembershipAt::JoinedWithoutEffect
+        } else {
+            MembershipAt::None
+        };
+    }
+    let device = body.author_device_id;
+    let generation = body.author_device_generation;
+    let after: Vec<(RoomOperationId, &ScopedSpaceDenial)> = denials
+        .iter()
+        .filter(|(_, denial)| body.author_seq > denial.cutoffs.cutoff(None, device, generation))
+        .copied()
+        .collect();
+    if after.is_empty() {
+        return MembershipAt::Member(BTreeSet::new());
+    }
+    let past = causal_past(state, operation);
+    let rejoined = state.incarnations.iter().any(|(founding, account)| {
+        *account == author
+            && past.contains(founding)
+            && state
+                .admitted
+                .get(founding)
+                .is_some_and(|founding_operation| {
+                    let founding_past = causal_past(state, founding_operation);
+                    after
+                        .iter()
+                        .all(|(denial_id, _)| founding_past.contains(denial_id))
+                })
+    });
+    if !rejoined {
+        return MembershipAt::Lost;
+    }
+    let ended = after
+        .iter()
+        .flat_map(|(_, denial)| denial.ended.iter().copied())
+        .collect();
+    MembershipAt::Member(ended)
+}
+
+/// What role assignments and Admin appointments give an author at one
+/// position, beside the Space's default member mask (see [`granted_at`]).
+struct Granted {
+    kept: RoomPermissions,
+    had: RoomPermissions,
+}
+
+/// What `author` holds at the Space-scope operation `view` judges at (ADR
+/// 0055 plan slice S33a, owner decision 30): the Space's default member
+/// mask, every assignable bit for an Admin appointment, and a role's mask
+/// there (see [`RoleView::role_mask`]) for a role assignment -- counting only
+/// grants of its incarnations outside `ended`. `had` counts every such
+/// grant, `kept` leaves out each one a revocation the fold knows of takes
+/// away there. `author` is the operation's own, or (plan slice S39) the
+/// issuer of the invite the operation accepts.
+fn granted_at(
+    state: &ScopedSpaceState,
+    author: AccountId,
+    view: &RoleView<'_>,
+    ended: &BTreeSet<RoomOperationId>,
+) -> Granted {
+    let default = state
+        .default_member_permissions()
+        .unwrap_or(RoomPermissions::NONE);
+    let mut granted = Granted {
+        kept: default,
+        had: default,
+    };
+    for grant in state.role_grants.values() {
+        if grant.account_id != author || ended.contains(&grant.membership_operation_id) {
+            continue;
+        }
+        let Some(role_id) = grant.role_id else {
+            granted.had = RoomPermissions::ALL_ASSIGNABLE;
+            if !view.removed(grant) {
+                granted.kept = RoomPermissions::ALL_ASSIGNABLE;
+            }
+            continue;
+        };
+        let Some(role) = state.known_role(role_id) else {
+            continue;
+        };
+        granted.had = granted.had.union(view.role_mask_had(&role));
+        if !view.removed(grant) && !view.deleted(&role) {
+            granted.kept = granted.kept.union(view.role_mask(&role));
+        }
+    }
+    granted
+}
+
+/// Where a Space-scope governance operation stands against the role writes
+/// and the role and Admin revocations the fold knows of (ADR 0055 plan slice
+/// S33a, owner decision 30).
+///
+/// A revocation -- an unassignment, a role deletion, an Admin removal --
+/// takes a grant away from the operation unless its own author had seen the
+/// operation, so revoke beats a concurrent use and only one that follows the
+/// operation leaves it standing. A role's mask follows the same line: the
+/// operation reads the role through every write of it that had not seen the
+/// operation, so a reduction concurrent with it counts. A channel's
+/// operations lie outside what any Space-scope operation can see, and stand
+/// as their losses' records in that channel say instead (see
+/// [`channel_standing`]).
+struct RoleView<'a> {
+    state: &'a ScopedSpaceState,
+    operation: &'a RoomScopedOperationIdBody,
+    /// Where the operation stands when it is an acceptance judging its
+    /// invite's issuer (see [`RoleView::at_acceptance`]).
+    acceptance: Option<ScopedSpacePlace>,
+}
+
+impl<'a> RoleView<'a> {
+    fn new(state: &'a ScopedSpaceState, operation: &'a SignedRoomScopedOperation) -> Self {
+        Self {
+            state,
+            operation: &operation.unsigned.id_body,
+            acceptance: None,
+        }
+    }
+
+    /// The view an acceptance judges its invite's issuer through (ADR 0055
+    /// plan slice S39): a loss or role write counts there only when it lies
+    /// in the acceptance's causal past, or is concurrent with it and signed
+    /// no later, so a lagging device's loss signed after the acceptance
+    /// never voids it.
+    fn at_acceptance(
+        state: &'a ScopedSpaceState,
+        acceptance: &'a SignedRoomScopedOperation,
+    ) -> Self {
+        Self {
+            acceptance: Some(ScopedSpacePlace::of(state, acceptance)),
+            ..Self::new(state, acceptance)
+        }
+    }
+
+    /// Whether the revocation or role write at `place` counts here: its own
+    /// author had not seen this operation, and at an acceptance it is one
+    /// [`RoleView::at_acceptance`] counts.
+    fn revoked_by(&self, place: &ScopedSpacePlace) -> bool {
+        !place.has_seen_operation(self.operation)
+            && self
+                .acceptance
+                .as_ref()
+                .is_none_or(|at| place.created_at_ms <= at.created_at_ms || at.has_seen(place))
+    }
+
+    /// Whether an unassignment or Admin removal the fold knows of ends
+    /// `grant` and takes it away here.
+    fn removed(&self, grant: &ScopedRoleGrant) -> bool {
+        self.state
+            .known_removals()
+            .any(|(_, removal)| removal.ends(grant) && self.revoked_by(&removal.place))
+    }
+
+    /// Whether a deletion of `role` takes it away here.
+    fn deleted(&self, role: &ScopedRoleRecord) -> bool {
+        role.deletions.values().any(|place| self.revoked_by(place))
+    }
+
+    /// `role`'s mask here: the one its writes that had not seen this
+    /// operation resolve it to (see the type's documentation).
+    fn role_mask(&self, role: &ScopedRoleRecord) -> RoomPermissions {
+        let unseen: Vec<(RoomOperationId, &ScopedRoleWrite)> = role
+            .writes
+            .iter()
+            .filter(|(_, write)| self.revoked_by(&write.place))
+            .map(|(operation_id, write)| (*operation_id, write))
+            .collect();
+        frontier_mask(&unseen)
+    }
+
+    /// Every bit `role` gives here before any reduction: the masks of the
+    /// writes it is read through (see [`RoleView::role_mask`]), united.
+    fn role_mask_had(&self, role: &ScopedRoleRecord) -> RoomPermissions {
+        role.writes
+            .values()
+            .filter(|write| self.revoked_by(&write.place))
+            .fold(RoomPermissions::NONE, |mask, write| {
+                mask.union(write.permissions)
+            })
+    }
+}
+
+/// Every account's sources of permission and the losses that took them (ADR
+/// 0055 plan slice S34a, owner decision 33): what judging an operation in a
+/// channel against its author's losses reads, instead of walking causal
+/// history. Built at most once for each state the fold reaches
+/// ([`LossIndexCache`]) from the membership incarnations, role definitions,
+/// role and Admin grants and unbans admitted so far -- grants give their bits
+/// from their admission on -- and from the denials, role updates, role
+/// deletions and removals the previous governance pass admitted, as the
+/// channel records that judge them are (see [`admit_enforcing`]). A channel
+/// is judged against no loss the current pass admits: a record may follow
+/// the very operations it keeps, which must be admitted before it, so an
+/// operation weighed against a loss whose record the pass had not admitted
+/// yet would wait for a record that waits for it. Every pass thereby judges
+/// a channel against fixed losses, and once the phase settles they are the
+/// ones it admitted. Channel access revocations (plan slice S34c) count the
+/// same way: the ones the previous pass admitted, each a loss of its grant's
+/// access for every subject of the grant.
+#[derive(Debug, Default)]
+struct ScopedLossIndex {
+    accounts: BTreeMap<AccountId, AccountLosses>,
+    /// Each channel access grant to the revocations of it the previous pass
+    /// admitted.
+    grant_revocations: BTreeMap<RoomOperationId, Vec<RoomOperationId>>,
+}
+
+/// One account's sources of permission and their losses (see
+/// [`ScopedLossIndex`]).
+#[derive(Debug, Default)]
+struct AccountLosses {
+    /// Each membership incarnation with effect, to every denial that takes
+    /// it: each one that ended it and, while none did, each ban of the
+    /// account in force.
+    incarnations: BTreeMap<RoomOperationId, BTreeSet<RoomOperationId>>,
+    /// Each denial of the account, to the incarnations it takes.
+    denials: BTreeMap<RoomOperationId, BTreeSet<RoomOperationId>>,
+    /// Each role assignment and Admin appointment of the account with
+    /// effect, by its own operation id.
+    grants: BTreeMap<RoomOperationId, GrantLosses>,
+    /// Each channel access revocation of a grant that gave the account
+    /// access (ADR 0055 plan slice S34c), to the channel it takes access in
+    /// and the incarnations it took access from.
+    access: BTreeMap<RoomOperationId, AccessLoss>,
+    /// Each loss of one of the account's devices (ADR 0055 plan slice
+    /// S37g): it takes every incarnation's chains of that device, and no
+    /// permission or access of the account's.
+    devices: BTreeSet<RoomOperationId>,
+}
+
+/// One channel access revocation as a loss of one account (see
+/// [`AccountLosses::access`]).
+#[derive(Debug)]
+struct AccessLoss {
+    channel_id: RoomChannelId,
+    incarnations: BTreeSet<RoomOperationId>,
+}
+
+impl AccountLosses {
+    /// Every revocation that takes something from the account.
+    fn revocations(&self) -> BTreeSet<RoomOperationId> {
+        let role_losses = self
+            .grants
+            .values()
+            .flat_map(|grant| grant.losses.iter().map(|loss| loss.revocation_id));
+        let access_losses = self.access.keys().copied();
+        self.denials
+            .keys()
+            .copied()
+            .chain(role_losses)
+            .chain(access_losses)
+            .chain(self.devices.iter().copied())
+            .collect()
+    }
+
+    /// The incarnations whose standing `revocation_id` takes from the
+    /// account: the ones a denial takes, those of the grants a role or Admin
+    /// loss takes, or those a revoked channel access grant gave access -- and
+    /// for a device loss every one, whose lanes the device may write in.
+    fn taken_incarnations(&self, revocation_id: RoomOperationId) -> BTreeSet<RoomOperationId> {
+        if let Some(taken) = self.denials.get(&revocation_id) {
+            return taken.clone();
+        }
+        if self.devices.contains(&revocation_id) {
+            return self.incarnations.keys().copied().collect();
+        }
+        if let Some(loss) = self.access.get(&revocation_id) {
+            return loss.incarnations.clone();
+        }
+        self.grants
+            .values()
+            .filter(|grant| {
+                grant
+                    .losses
+                    .iter()
+                    .any(|loss| loss.revocation_id == revocation_id)
+            })
+            .map(|grant| grant.membership_operation_id)
+            .collect()
+    }
+
+    /// Every bit the account ever held: `default` and every grant's.
+    fn had(&self, default: RoomPermissions) -> RoomPermissions {
+        self.grants
+            .values()
+            .fold(default, |had, grant| had.union(grant.had))
+    }
+}
+
+/// One role's writes and deletions, as grants of it lose bits to them (see
+/// [`ScopedLossIndex`]).
+struct RoleLosses {
+    standing: RoomPermissions,
+    had: RoomPermissions,
+    deletions: Vec<(RoomOperationId, ScopedSpacePlace)>,
+    reductions: Vec<RoleReduction>,
+}
+
+/// One update of a role that dropped bits of the mask it had seen, and the
+/// ones of them no later write of the role gives again.
+struct RoleReduction {
+    update_id: RoomOperationId,
+    bits: RoomPermissions,
+    place: ScopedSpacePlace,
+}
+
+impl RoleLosses {
+    fn of(role: &ScopedRoleRecord) -> Self {
+        let writes: Vec<(RoomOperationId, &ScopedRoleWrite)> = role
+            .writes
+            .iter()
+            .map(|(operation_id, write)| (*operation_id, write))
+            .collect();
+        let reductions = writes
+            .iter()
+            .filter_map(|(update_id, update)| {
+                let given_again = writes
+                    .iter()
+                    .filter(|(other_id, other)| {
+                        other_id != update_id && other.place.has_seen(&update.place)
+                    })
+                    .fold(RoomPermissions::NONE, |mask, (_, other)| {
+                        mask.union(other.permissions)
+                    });
+                let bits = update.removed.difference(given_again);
+                (bits != RoomPermissions::NONE).then(|| RoleReduction {
+                    update_id: *update_id,
+                    bits,
+                    place: update.place.clone(),
+                })
+            })
+            .collect();
+        Self {
+            standing: frontier_mask(&writes),
+            had: writes
+                .iter()
+                .fold(RoomPermissions::NONE, |mask, (_, write)| {
+                    mask.union(write.permissions)
+                }),
+            deletions: role
+                .deletions
+                .iter()
+                .map(|(deletion_id, place)| (*deletion_id, place.clone()))
+                .collect(),
+            reductions,
+        }
+    }
+}
+
+impl ScopedLossIndex {
+    fn build(state: &ScopedSpaceState) -> Self {
+        let enforced = &state.enforced;
+        let mut accounts: BTreeMap<AccountId, AccountLosses> = BTreeMap::new();
+        for (founding, account_id) in &state.incarnations {
+            accounts
+                .entry(*account_id)
+                .or_default()
+                .incarnations
+                .insert(*founding, BTreeSet::new());
+        }
+        let denials = &enforced.denials;
+        for (denial_id, denial) in denials {
+            let account = accounts.entry(denial.subject_account_id).or_default();
+            for founding in &denial.ended {
+                if let Some(enders) = account.incarnations.get_mut(founding) {
+                    enders.insert(*denial_id);
+                }
+            }
+            account.denials.insert(*denial_id, denial.ended.clone());
+        }
+        // A ban in force also takes every incarnation of its subject that no
+        // denial ended.
+        let unended: BTreeMap<AccountId, Vec<RoomOperationId>> = accounts
+            .iter()
+            .map(|(account_id, losses)| {
+                let founded = losses
+                    .incarnations
+                    .iter()
+                    .filter(|(_, enders)| enders.is_empty())
+                    .map(|(founding, _)| *founding)
+                    .collect();
+                (*account_id, founded)
+            })
+            .collect();
+        for (denial_id, denial) in denials {
+            let in_force = denial.kind == RoomScopedDenialKind::ACCOUNT_BANNED
+                && !state.unbans.contains_key(denial_id);
+            if !in_force {
+                continue;
+            }
+            let subject = denial.subject_account_id;
+            let (Some(account), Some(founded)) =
+                (accounts.get_mut(&subject), unended.get(&subject))
+            else {
+                continue;
+            };
+            for founding in founded {
+                if let Some(enders) = account.incarnations.get_mut(founding) {
+                    enders.insert(*denial_id);
+                }
+                account
+                    .denials
+                    .entry(*denial_id)
+                    .or_default()
+                    .insert(*founding);
+            }
+        }
+
+        // A role gives its definition's bits from the definition's admission
+        // on; its updates and deletions count as the losses above do.
+        let roles: BTreeMap<RoomOperationId, RoleLosses> = state
+            .roles
+            .iter()
+            .filter_map(|(role_id, role)| {
+                let definition = role.writes.get(role_id)?;
+                let mut known = ScopedRoleRecord {
+                    writes: BTreeMap::from([(*role_id, definition.clone())]),
+                    deletions: BTreeMap::new(),
+                };
+                if let Some(changes) = enforced.roles.get(role_id) {
+                    known.writes.extend(changes.writes.clone());
+                    known.deletions.extend(changes.deletions.clone());
+                }
+                Some((*role_id, RoleLosses::of(&known)))
+            })
+            .collect();
+        for (grant_id, grant) in &state.role_grants {
+            let Some(account) = accounts.get_mut(&grant.account_id) else {
+                continue;
+            };
+            let enders: Vec<&ScopedSpaceDenial> = account
+                .incarnations
+                .get(&grant.membership_operation_id)
+                .into_iter()
+                .flatten()
+                .filter_map(|denial_id| denials.get(denial_id))
+                .collect();
+            // A loss takes the grant only while it stands at the loss: the
+            // grant does not follow it, and no denial it had seen took the
+            // grant's incarnation.
+            let stands_at = |place: &ScopedSpacePlace| {
+                !grant.place.has_seen(place)
+                    && !enders.iter().any(|denial| place.has_seen(&denial.place))
+            };
+            let mut losses = Vec::new();
+            for (removal_id, removal) in &enforced.role_removals {
+                if removal.ends(grant) && stands_at(&removal.place) {
+                    losses.push(GrantLoss {
+                        revocation_id: *removal_id,
+                        bits: RoomPermissions::ALL_ASSIGNABLE,
+                        reduction: false,
+                    });
+                }
+            }
+            let (standing, had) = match grant.role_id {
+                None => (
+                    RoomPermissions::ALL_ASSIGNABLE,
+                    RoomPermissions::ALL_ASSIGNABLE,
+                ),
+                Some(role_id) => {
+                    let Some(role) = roles.get(&role_id) else {
+                        continue;
+                    };
+                    for (deletion_id, place) in &role.deletions {
+                        if stands_at(place) {
+                            losses.push(GrantLoss {
+                                revocation_id: *deletion_id,
+                                bits: RoomPermissions::ALL_ASSIGNABLE,
+                                reduction: false,
+                            });
+                        }
+                    }
+                    for reduction in &role.reductions {
+                        if stands_at(&reduction.place) {
+                            losses.push(GrantLoss {
+                                revocation_id: reduction.update_id,
+                                bits: reduction.bits,
+                                reduction: true,
+                            });
+                        }
+                    }
+                    (role.standing, role.had)
+                }
+            };
+            account.grants.insert(
+                *grant_id,
+                GrantLosses {
+                    role_id: grant.role_id,
+                    membership_operation_id: grant.membership_operation_id,
+                    standing,
+                    had,
+                    losses,
+                },
+            );
+        }
+
+        // An ownership a transfer took counts as an Admin appointment of the
+        // incarnation it was held under that the transfer removed (ADR 0055
+        // plan slice S38).
+        let chain = state.ownership_chain(enforced.transfers.iter());
+        for pair in chain.windows(2) {
+            let (held, taker) = (&pair[0], &pair[1]);
+            let Some(account) = accounts.get_mut(&held.owner) else {
+                continue;
+            };
+            account.grants.insert(
+                held.record,
+                GrantLosses {
+                    role_id: None,
+                    membership_operation_id: held.membership_operation_id,
+                    standing: RoomPermissions::ALL_ASSIGNABLE,
+                    had: RoomPermissions::ALL_ASSIGNABLE,
+                    losses: vec![GrantLoss {
+                        revocation_id: taker.record,
+                        bits: RoomPermissions::ALL_ASSIGNABLE,
+                        reduction: false,
+                    }],
+                },
+            );
+        }
+
+        // A channel access revocation takes its grant's access from every
+        // incarnation the grant reached: a member grant's, those assigned a
+        // role grant's role, and every one for a grant to everyone -- but the
+        // owner's, which reads every channel whatever a grant says.
+        let owner = state.enforced_owner().map(|(owner, _)| owner);
+        let mut grant_revocations: BTreeMap<RoomOperationId, Vec<RoomOperationId>> =
+            BTreeMap::new();
+        for (revocation_id, revocation) in &enforced.access_revocations {
+            grant_revocations
+                .entry(revocation.grant_operation_id)
+                .or_default()
+                .push(*revocation_id);
+            let reached: Vec<(AccountId, RoomOperationId)> = match revocation.grantee {
+                RoomChannelAccessGrantee::Member {
+                    account_id,
+                    membership_operation_id,
+                } => vec![(account_id, membership_operation_id)],
+                RoomChannelAccessGrantee::Role { role_id } => state
+                    .role_grants
+                    .values()
+                    .filter(|grant| grant.role_id == Some(role_id))
+                    .map(|grant| (grant.account_id, grant.membership_operation_id))
+                    .collect(),
+                RoomChannelAccessGrantee::Everyone => accounts
+                    .iter()
+                    .flat_map(|(account_id, losses)| {
+                        losses
+                            .incarnations
+                            .keys()
+                            .map(move |founding| (*account_id, *founding))
+                    })
+                    .collect(),
+            };
+            for (account_id, founding) in reached {
+                if Some(account_id) == owner {
+                    continue;
+                }
+                let Some(account) = accounts.get_mut(&account_id) else {
+                    continue;
+                };
+                account
+                    .access
+                    .entry(*revocation_id)
+                    .or_insert_with(|| AccessLoss {
+                        channel_id: revocation.channel_id,
+                        incarnations: BTreeSet::new(),
+                    })
+                    .incarnations
+                    .insert(founding);
+            }
+        }
+        // A device loss takes its device's chains under every incarnation of
+        // its account (ADR 0055 plan slice S37g).
+        for (loss_id, loss) in enforced.device_losses.iter() {
+            accounts
+                .entry(loss.subject_account_id)
+                .or_default()
+                .devices
+                .insert(loss_id);
+        }
+        Self {
+            accounts,
+            grant_revocations,
+        }
+    }
+}
+
+/// A [`ScopedLossIndex`] built at most once for one state (ADR 0055 plan
+/// slice S34a): every change to the governance it reads starts an empty one
+/// ([`apply_admitted_governance`]). Derived data, so it takes no part in
+/// comparing states, and a clone starts empty; a state continued without any
+/// governance change shares its predecessor's ([`Self::carried`]).
+#[derive(Default)]
+struct LossIndexCache(OnceLock<Arc<ScopedLossIndex>>);
+
+impl LossIndexCache {
+    fn get_or_build(&self, state: &ScopedSpaceState) -> &ScopedLossIndex {
+        self.0
+            .get_or_init(|| Arc::new(ScopedLossIndex::build(state)))
+    }
+
+    /// This cache's index, if built, for a state that continues this one
+    /// with no governance change (ADR 0055 plan slice P2: see
+    /// [`continue_fold`]): the index reads only
+    /// governance, so it holds for that state too, and an extension no
+    /// longer rebuilds it -- a cost that grew with the member count.
+    fn carried(&self) -> Self {
+        match self.0.get() {
+            Some(index) => Self(OnceLock::from(Arc::clone(index))),
+            None => Self::default(),
+        }
+    }
+}
+
+impl Clone for LossIndexCache {
+    fn clone(&self) -> Self {
+        Self::default()
+    }
+}
+
+impl PartialEq for LossIndexCache {
+    fn eq(&self, _other: &Self) -> bool {
+        true
+    }
+}
+
+impl Eq for LossIndexCache {}
+
+impl fmt::Debug for LossIndexCache {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str("LossIndexCache")
+    }
+}
+
+/// Today's fold as the content judge reads it (ADR 0055 plan slice S46b):
+/// the losses and statements the fold's last governance pass enforced (see
+/// [`ScopedLossIndex`]), which at the end of a fold are its final ones.
+impl GovernanceView for ScopedSpaceState {
+    fn owner(&self) -> Option<(AccountId, RoomOperationId)> {
+        self.enforced_owner()
+    }
+
+    fn default_mask(&self) -> RoomPermissions {
+        self.default_member_permissions()
+            .unwrap_or(RoomPermissions::NONE)
+    }
+
+    fn channel_kind(&self, channel_id: RoomChannelId) -> Option<RoomChannelType> {
+        self.channel_type(channel_id)
+    }
+
+    fn account_incarnations(&self, account_id: AccountId) -> impl Iterator<Item = RoomOperationId> {
+        self.loss_index()
+            .accounts
+            .get(&account_id)
+            .into_iter()
+            .flat_map(|losses| losses.incarnations.keys().copied())
+    }
+
+    fn incarnation_effective(&self, account_id: AccountId, membership: RoomOperationId) -> bool {
+        self.incarnations.get(&membership) == Some(&account_id)
+    }
+
+    fn incarnation_denials(
+        &self,
+        account_id: AccountId,
+        membership: RoomOperationId,
+    ) -> impl Iterator<Item = RoomOperationId> {
+        self.loss_index()
+            .accounts
+            .get(&account_id)
+            .and_then(|losses| losses.incarnations.get(&membership))
+            .into_iter()
+            .flatten()
+            .copied()
+    }
+
+    fn incarnation_grants(
+        &self,
+        account_id: AccountId,
+        membership: RoomOperationId,
+    ) -> impl Iterator<Item = &GrantLosses> {
+        self.loss_index()
+            .accounts
+            .get(&account_id)
+            .into_iter()
+            .flat_map(|losses| losses.grants.values())
+            .filter(move |grant| grant.membership_operation_id == membership)
+    }
+
+    /// The incarnation's sources of access (ADR 0055 plan slice S34c, owner
+    /// decision 32): an Admin appointment of it, which reads and writes and
+    /// which an Admin removal takes; a member grant naming it; a role grant
+    /// for each assignment of its role to it, which a revocation of the
+    /// grant takes, and so does the assignment's unassignment or the role's
+    /// deletion; and a grant to everyone. A revocation of a grant takes that
+    /// grant's source. Grants give access from their admission on; losses
+    /// count as the previous pass admitted them (see [`ScopedLossIndex`]).
+    fn access_sources(
+        &self,
+        channel_id: RoomChannelId,
+        account_id: AccountId,
+        membership: RoomOperationId,
+    ) -> Vec<AccessSource> {
+        let index = self.loss_index();
+        let revocations_of = |grant_id: &RoomOperationId| -> Vec<RoomOperationId> {
+            index
+                .grant_revocations
+                .get(grant_id)
+                .cloned()
+                .unwrap_or_default()
+        };
+        let assignments: Vec<&GrantLosses> =
+            self.incarnation_grants(account_id, membership).collect();
+        let mut sources: Vec<AccessSource> = assignments
+            .iter()
+            .filter(|grant| grant.role_id.is_none())
+            .map(|appointment| AccessSource {
+                level: AccessLevel::Write,
+                losses: appointment
+                    .losses
+                    .iter()
+                    .map(|loss| loss.revocation_id)
+                    .collect(),
+            })
+            .collect();
+        let member = RoomChannelAccessGrantee::Member {
+            account_id,
+            membership_operation_id: membership,
+        };
+        let member_grants = self
+            .channel_access_grants
+            .get(&(channel_id, account_id))
+            .into_iter()
+            .flatten();
+        let shared_grants = self
+            .shared_access_grants
+            .get(&channel_id)
+            .into_iter()
+            .flatten();
+        for grant_id in member_grants.chain(shared_grants) {
+            let Some(grant) = self.access_grants.get(grant_id) else {
+                continue;
+            };
+            let level = AccessLevel::of(grant.mode);
+            match grant.grantee {
+                RoomChannelAccessGrantee::Role { role_id } => {
+                    let holders = assignments
+                        .iter()
+                        .filter(|assignment| assignment.role_id == Some(role_id));
+                    for assignment in holders {
+                        let mut losses = revocations_of(grant_id);
+                        let removals = assignment.losses.iter().filter(|loss| !loss.reduction);
+                        losses.extend(removals.map(|loss| loss.revocation_id));
+                        sources.push(AccessSource { level, losses });
+                    }
+                }
+                RoomChannelAccessGrantee::Everyone => sources.push(AccessSource {
+                    level,
+                    losses: revocations_of(grant_id),
+                }),
+                grantee if grantee == member => sources.push(AccessSource {
+                    level,
+                    losses: revocations_of(grant_id),
+                }),
+                RoomChannelAccessGrantee::Member { .. } => {}
+            }
+        }
+        sources
+    }
+
+    fn ineffective_access_grant(
+        &self,
+        channel_id: RoomChannelId,
+        account_id: AccountId,
+        membership: RoomOperationId,
+    ) -> bool {
+        has_ineffective_access_grant(self, channel_id, account_id, membership)
+    }
+
+    fn account_device_losses(
+        &self,
+        account_id: AccountId,
+    ) -> impl Iterator<Item = (RoomOperationId, DeviceId, u32)> {
+        self.enforced
+            .device_losses
+            .iter()
+            .filter(move |(_, loss)| loss.subject_account_id == account_id)
+            .map(|(loss_id, loss)| (loss_id, loss.device_id, loss.device_generation))
+    }
+
+    fn statement(
+        &self,
+        loss_id: RoomOperationId,
+        channel_id: RoomChannelId,
+        account_id: AccountId,
+    ) -> Option<&ScopedChainCutoffs> {
+        self.enforced
+            .records
+            .get(&(loss_id, channel_id, account_id))
+            .map(|record| &record.cutoffs)
+    }
+}
+
+/// Where one operation sits among its author's chains in its channel: what
+/// a revocation cutoff record's cutoffs judge (ADR 0055 owner decisions 28
+/// and 33).
+struct ChainPosition {
+    channel_id: RoomChannelId,
+    author: AccountId,
+    /// The writer lane's membership incarnation, `None` for the
+    /// channel-authority chain.
+    writer_membership_operation_id: Option<RoomOperationId>,
+    device_id: DeviceId,
+    device_generation: u32,
+    author_seq: u64,
+}
+
+impl ChainPosition {
+    fn of(
+        operation: &SignedRoomScopedOperation,
+        channel_id: RoomChannelId,
+        writer_membership_operation_id: Option<RoomOperationId>,
+    ) -> Self {
+        let body = &operation.unsigned.id_body;
+        Self {
+            channel_id,
+            author: body.author_account_id,
+            writer_membership_operation_id,
+            device_id: body.author_device_id,
+            device_generation: body.author_device_generation,
+            author_seq: body.author_seq,
+        }
+    }
+
+    /// The channel's intersected records of the loss `revocation_id` for
+    /// this position's author that judge it: the ones the previous pass
+    /// admitted (see [`ScopedLossIndex`]).
+    fn record<'a>(
+        &self,
+        state: &'a ScopedSpaceState,
+        revocation_id: RoomOperationId,
+    ) -> Option<&'a ScopedRevocationRecord> {
+        state
+            .enforced
+            .records
+            .get(&(revocation_id, self.channel_id, self.author))
+    }
+
+    /// How the loss `revocation_id`'s records in this channel judge this
+    /// position.
+    fn verdict(&self, state: &ScopedSpaceState, revocation_id: RoomOperationId) -> RecordVerdict {
+        let Some(record) = self.record(state, revocation_id) else {
+            return RecordVerdict::Missing;
+        };
+        let cutoff = record.cutoffs.cutoff(
+            self.writer_membership_operation_id,
+            self.device_id,
+            self.device_generation,
+        );
+        if self.author_seq <= cutoff {
+            RecordVerdict::Keeps
+        } else {
+            RecordVerdict::Cuts
+        }
+    }
+
+    /// Whether `past`, the operation's causal past, holds one of the loss
+    /// `revocation_id`'s records in this channel.
+    fn follows_record(
+        &self,
+        state: &ScopedSpaceState,
+        revocation_id: RoomOperationId,
+        past: &BTreeSet<RoomOperationId>,
+    ) -> bool {
+        self.record(state, revocation_id).is_some_and(|record| {
+            record
+                .record_operation_ids
+                .iter()
+                .any(|record_id| past.contains(record_id))
+        })
+    }
+}
+
+/// How `operation`'s author, other than the owner, stands in `channel_id`'s
+/// authority scope at the operation's own position (ADR 0055 plan slice
+/// S34a, owner decision 33; see "Losses in channels" in the module
+/// documentation).
+///
+/// A denial whose record here cuts the operation ends its membership, unless
+/// the operation follows that record, which only a member again after the
+/// denial authors: the incarnations the denial took are then behind it. Of
+/// its other incarnations with effect, one each of whose denials has a record
+/// here keeping the operation -- or that no denial took -- holds for sure, and
+/// one a denial without a record here took holds only within reach, since
+/// that record, once it arrives, may cut it. Its permission is then the
+/// Space's default member mask and what the role and Admin grants of the
+/// incarnations it holds give it there ([`GrantLosses::bits`]), and its
+/// access to the channel what the sources of those incarnations give it
+/// there (plan slice S34c; see [`GovernanceView::access_sources`]).
+fn channel_standing(
+    state: &ScopedSpaceState,
+    operation: &SignedRoomScopedOperation,
+    channel_id: RoomChannelId,
+) -> Standing {
+    let Some(genesis) = state.genesis.as_ref() else {
+        return Standing::NONE;
+    };
+    let default = genesis.default_member_permissions;
+    let author = operation.unsigned.id_body.author_account_id;
+    let index = state.loss_index();
+    let Some(losses) = index
+        .accounts
+        .get(&author)
+        .filter(|losses| !losses.incarnations.is_empty())
+    else {
+        // What rests on a join without effect has none either, whatever it
+        // needs.
+        return if joined_without_effect(state, author) {
+            Standing {
+                access: ChannelAccess {
+                    had: AccessLevel::Write,
+                    ..ChannelAccess::NONE
+                },
+                ..Standing::settled(
+                    None,
+                    Some(default),
+                    ScopedRejectReason::IneffectiveReference,
+                )
+            }
+        } else {
+            Standing::NONE
+        };
+    };
+    let position = ChainPosition::of(operation, channel_id, None);
+    let verdict = |revocation_id: RoomOperationId| position.verdict(state, revocation_id);
+    let access_of = |founding: RoomOperationId| {
+        channel_access(
+            &state.access_sources(channel_id, author, founding),
+            &verdict,
+        )
+    };
+    let lost = || {
+        let mut access = ChannelAccess::NONE;
+        for founding in losses.incarnations.keys() {
+            access.had = access.had.max(access_of(*founding).had);
+        }
+        Standing {
+            access,
+            ..Standing::settled(
+                None,
+                Some(losses.had(default)),
+                ScopedRejectReason::AfterDenialCutoff,
+            )
+        }
+    };
+    let mut behind = BTreeSet::new();
+    let mut past = None;
+    for (denial_id, taken) in &losses.denials {
+        if taken.is_empty() || verdict(*denial_id) != RecordVerdict::Cuts {
+            continue;
+        }
+        let past = past.get_or_insert_with(|| causal_past(state, operation));
+        if !position.follows_record(state, *denial_id, past) {
+            return lost();
+        }
+        behind.extend(taken.iter().copied());
+    }
+    let held: BTreeMap<RoomOperationId, bool> = losses
+        .incarnations
+        .iter()
+        .filter(|(founding, _)| !behind.contains(*founding))
+        .map(|(founding, denials)| {
+            let sure = denials
+                .iter()
+                .all(|denial_id| verdict(*denial_id) == RecordVerdict::Keeps);
+            (*founding, sure)
+        })
+        .collect();
+    if held.is_empty() {
+        return lost();
+    }
+    let member = held.values().any(|sure| *sure);
+    let (mut kept, mut reach, mut had) = (default, default, default);
+    for grant in losses.grants.values() {
+        let Some(sure) = held.get(&grant.membership_operation_id) else {
+            continue;
+        };
+        let bits = grant.bits(&verdict);
+        if *sure {
+            kept = kept.union(bits.kept);
+        }
+        reach = reach.union(bits.reach);
+        had = had.union(grant.had);
+    }
+    let mut access = ChannelAccess::NONE;
+    for (founding, sure) in &held {
+        access.absorb(access_of(*founding), *sure);
+    }
+    Standing {
+        kept: member.then_some(kept),
+        reach: Some(reach),
+        had: Some(had),
+        lost: ScopedRejectReason::PermissionRevoked,
+        access,
+    }
+}
+
+/// Whether the operation at `place` had seen an effective grant of `role_id`
+/// (`None` for an Admin appointment) to `account`, and neither a removal
+/// ending it nor a denial ending its incarnation (ADR 0055 plan slice S33a):
+/// the standing an operation acting on `account` is judged against.
+fn grant_seen_at(
+    state: &ScopedSpaceState,
+    place: &ScopedSpacePlace,
+    role_id: Option<RoomOperationId>,
+    account: AccountId,
+) -> bool {
+    let ended: BTreeSet<RoomOperationId> = state
+        .denials_of(account)
+        .into_iter()
+        .filter(|(denial_id, _)| {
+            state
+                .admitted
+                .get(denial_id)
+                .is_some_and(|denial| place.has_seen_operation(&denial.unsigned.id_body))
+        })
+        .flat_map(|(_, denial)| denial.ended.iter().copied())
+        .collect();
+    state.role_grants.values().any(|grant| {
+        grant.role_id == role_id
+            && grant.account_id == account
+            && !ended.contains(&grant.membership_operation_id)
+            && place.has_seen(&grant.place)
+            && !state
+                .role_removals
+                .values()
+                .any(|removal| removal.ends(grant) && place.has_seen(&removal.place))
+    })
+}
+
+/// Whether `account` is an Admin to the operation at `place` acting on it
+/// (ADR 0055 plan slice S33a, owner decision 30): whether that operation had
+/// seen an Admin appointment of it and nothing that ended the appointment
+/// (see [`grant_seen_at`]). An Admin appointed concurrently with the
+/// operation is none to it, as a revoke beats a concurrent grant.
+fn admin_seen_at(state: &ScopedSpaceState, place: &ScopedSpacePlace, account: AccountId) -> bool {
+    grant_seen_at(state, place, None, account)
+}
+
+/// Whether an unassignment of `role_id` (an Admin removal for `None`) from
+/// `account` the fold knows of is concurrent with the addition at `place`:
+/// neither had seen the other, and removal beats a concurrent addition (ADR
+/// 0055 plan slice S33a, owner decision 30).
+fn removed_concurrently(
+    state: &ScopedSpaceState,
+    place: &ScopedSpacePlace,
+    role_id: Option<RoomOperationId>,
+    account: AccountId,
+) -> bool {
+    state.known_removals().any(|(_, removal)| {
+        removal.role_id == role_id
+            && removal.account_id == account
+            && !place.has_seen(&removal.place)
+            && !removal.place.has_seen(place)
+    })
+}
+
+/// Every Space-scope chain in `operation`'s causal past, to the highest
+/// `author_seq` of it there (see [`ScopedSpacePlace`]).
+fn space_positions(
+    state: &ScopedSpaceState,
+    operation: &SignedRoomScopedOperation,
+) -> BTreeMap<SpaceChain, u64> {
+    let mut positions = BTreeMap::new();
+    for ancestor_id in causal_past(state, operation) {
+        let Some(ancestor) = state.admitted.get(&ancestor_id) else {
+            continue;
+        };
+        let ancestor = &ancestor.unsigned.id_body;
+        if ancestor.scope.kind != RoomScopeKind::SPACE_GOVERNANCE {
+            continue;
+        }
+        let position = positions.entry(space_chain(ancestor)).or_insert(0);
+        *position = ancestor.author_seq.max(*position);
+    }
+    positions
+}
+
+/// `body`'s author chain.
+fn space_chain(body: &RoomScopedOperationIdBody) -> SpaceChain {
+    (
+        body.author_account_id,
+        body.author_device_id,
+        body.author_device_generation,
+    )
+}
+
+/// Whether `positions` hold `chain` at `author_seq` or beyond.
+fn holds_position(
+    positions: &BTreeMap<SpaceChain, u64>,
+    chain: SpaceChain,
+    author_seq: u64,
+) -> bool {
+    positions
+        .get(&chain)
+        .is_some_and(|position| author_seq <= *position)
+}
+
+/// Whether `account_id` joined only through a membership that has no effect
+/// (ADR 0055 owner decision 28): an admitted acceptance of its own that a
+/// denial or a join refusal left without effect.
+fn joined_without_effect(state: &ScopedSpaceState, account_id: AccountId) -> bool {
+    state.ineffective.keys().any(|operation_id| {
+        state
+            .admitted
+            .get(operation_id)
+            .is_some_and(|operation| is_acceptance_of(operation, account_id))
+    })
+}
+
+/// Whether `operation` is a `TARGET_INVITE_ACCEPTED` by which `account_id`
+/// joined, with effect or without: one of its membership incarnations.
+fn is_acceptance_of(operation: &SignedRoomScopedOperation, account_id: AccountId) -> bool {
+    matches!(
+        decode_room_scoped_control_action(operation),
+        Ok(DecodedRoomScopedControlAction::TargetInviteAccepted(acceptance))
+            if acceptance.target_account_id == account_id
+    )
+}
+
+/// Every admitted operation in `operation`'s causal past, through direct
+/// dependencies only (its previous operation and causal parents, then
+/// theirs): a dependency is admitted before anything naming it, so the walk
+/// never needs an operation that is not.
+fn causal_past(
+    state: &ScopedSpaceState,
+    operation: &SignedRoomScopedOperation,
+) -> BTreeSet<RoomOperationId> {
+    let mut past = BTreeSet::new();
+    let mut frontier = direct_dependencies(operation);
+    while let Some(operation_id) = frontier.pop() {
+        if !past.insert(operation_id) {
+            continue;
+        }
+        if let Some(ancestor) = state.admitted.get(&operation_id) {
+            frontier.extend(direct_dependencies(ancestor));
+        }
+    }
+    past
+}
+
+/// Of `targets`, the admitted operations in `operation`'s causal past: the
+/// walk [`causal_past`] takes, down each device's own chain first, stopping
+/// once it has met every target.
+fn reached_in_causal_past(
+    state: &ScopedSpaceState,
+    operation: &SignedRoomScopedOperation,
+    targets: &BTreeSet<RoomOperationId>,
+) -> BTreeSet<RoomOperationId> {
+    let mut reached = BTreeSet::new();
+    let mut walked = BTreeSet::new();
+    let mut frontier = direct_dependencies(operation);
+    while reached.len() < targets.len() {
+        let Some(operation_id) = frontier.pop() else {
+            break;
+        };
+        if !walked.insert(operation_id) {
+            continue;
+        }
+        if targets.contains(&operation_id) {
+            reached.insert(operation_id);
+        }
+        if let Some(ancestor) = state.admitted.get(&operation_id) {
+            frontier.extend(direct_dependencies(ancestor));
+        }
+    }
+    reached
+}
+
+fn direct_dependencies(operation: &SignedRoomScopedOperation) -> Vec<RoomOperationId> {
+    let body = &operation.unsigned.id_body;
+    let mut dependencies = body.causal_parents.as_slice().to_vec();
+    dependencies.extend(body.previous_operation_id);
+    dependencies
+}
+
+/// Whether `cutoffs` keep every operation of `subject` in `operation`'s own
+/// scope and causal past (ADR 0055 owner decisions 28 and 33): a denial or a
+/// revocation cutoff record states at least what its author had admitted, so
+/// it can never take effect away from an operation it itself follows. With
+/// `device`, a device loss's (plan slice S37g), only that device's
+/// operations count: its cutoffs state no other.
+fn cutoffs_cover_causal_past(
+    state: &ScopedSpaceState,
+    operation: &SignedRoomScopedOperation,
+    subject: AccountId,
+    device: Option<(DeviceId, u32)>,
+    cutoffs: &ScopedChainCutoffs,
+) -> bool {
+    let scope = operation.unsigned.id_body.scope;
+    causal_past(state, operation)
+        .iter()
+        .filter_map(|operation_id| state.admitted.get(operation_id))
+        .all(|ancestor| {
+            let ancestor = &ancestor.unsigned.id_body;
+            let chain = (ancestor.author_device_id, ancestor.author_device_generation);
+            ancestor.author_account_id != subject
+                || ancestor.scope != scope
+                || device.is_some_and(|device| device != chain)
+                || ancestor.author_seq <= cutoffs.cutoff(None, chain.0, chain.1)
+        })
+}
+
+/// Whether `membership` founds a membership incarnation of `account_id`,
+/// ended or not, with effect or without (ADR 0055 plan slice S34b): the
+/// Space genesis for the owner, an admitted `TARGET_INVITE_ACCEPTED` of its
+/// own for anyone else. What a writer lane and a sealed key name.
+fn is_incarnation_of(
+    state: &ScopedSpaceState,
+    membership: RoomOperationId,
+    account_id: AccountId,
+) -> bool {
+    if state.incarnations.get(&membership) == Some(&account_id) {
+        return true;
+    }
+    state.ineffective.contains_key(&membership)
+        && state
+            .admitted
+            .get(&membership)
+            .is_some_and(|founding| is_acceptance_of(founding, account_id))
+}
+
+/// Whether a member grant admitted without effect names `membership`, an
+/// incarnation of `account_id`, in `channel_id` (ADR 0055 plan slices S34b
+/// and S34c): the only access a lane of that incarnation there could have
+/// had, when nothing else gives it any.
+fn has_ineffective_access_grant(
+    state: &ScopedSpaceState,
+    channel_id: RoomChannelId,
+    account_id: AccountId,
+    membership: RoomOperationId,
+) -> bool {
+    let member = RoomChannelAccessGrantee::Member {
+        account_id,
+        membership_operation_id: membership,
+    };
+    state.ineffective.keys().any(|operation_id| {
+        state.admitted.get(operation_id).is_some_and(|operation| {
+            let body = &operation.unsigned.id_body;
+            body.operation_kind == RoomOperationKind::GOVERNANCE
+                && body.scope.channel_id == Some(channel_id)
+                && matches!(
+                    decode_room_scoped_control_action(operation),
+                    Ok(DecodedRoomScopedControlAction::ChannelAccessGranted(action))
+                        if action.grantee == member
+                )
+        })
+    })
+}
+
+/// A kick (`GRANT_REVOKED`), ban (`ACCOUNT_BANNED`) or leave (`MEMBER_LEFT`)
+/// in the Space scope (ADR 0055 owner decision 28).
+///
+/// A kick or ban is authored by someone other than its subject, a leave by
+/// its subject ([`validate_scoped_denial_context`]); one of an owner it faces
+/// has no effect (plan slice S38, see [`ScopedSpaceState::owner_facing`]). A
+/// kick or leave names one of its
+/// subject's membership incarnations -- `Pending` until that acceptance is
+/// admitted, the genesis for the founder -- and ends exactly that one; a ban
+/// names none (see [`ScopedSpaceDenial::ended`]).
+/// The cutoffs must keep every Space-scope operation of the subject in the
+/// denial's own causal past. A kick needs `kick`, a ban `ban`, and a leave
+/// only its author's membership at that position; a denial whose author lost
+/// that permission to a denial of its own has no effect, and so has a kick or
+/// ban of an Admin its author had seen by anyone but the owner (plan slice
+/// S33a, owner decision 30). A denial decodes in the Space scope only; a
+/// channel's own access ends through a `CHANNEL_ACCESS_REVOKED` there (plan
+/// slice S34c, see [`authorize_channel_access_revoked`]).
+fn authorize_denial(
+    state: &ScopedSpaceState,
+    operation: &SignedRoomScopedOperation,
+    action: &RoomScopedDenialAction,
+) -> ScopedAuthorization {
+    let body = &operation.unsigned.id_body;
+    if validate_scoped_denial_context(operation).is_err() {
+        return ScopedAuthorization::Reject(ScopedRejectReason::InvalidDenialContext);
+    }
+    if let Some(membership) = action.grant_operation_id {
+        if !state.admitted.contains_key(&membership) {
+            return ScopedAuthorization::Pending {
+                missing: vec![(body.authority.space_proof.scope, membership)],
+            };
+        }
+        if !is_incarnation_of(state, membership, action.subject_account_id) {
+            return ScopedAuthorization::Reject(ScopedRejectReason::DenialMembershipMismatch);
+        }
+    }
+    let cutoffs = ScopedChainCutoffs::from_list(&action.cutoffs);
+    if !cutoffs_cover_causal_past(state, operation, action.subject_account_id, None, &cutoffs) {
+        return ScopedAuthorization::Reject(ScopedRejectReason::DenialCutoffBelowCausalPast);
+    }
+    let (needed, denied) = match action.kind {
+        RoomScopedDenialKind::GRANT_REVOKED => (
+            RoomPermissions::KICK,
+            ScopedRejectReason::KickPermissionDenied,
+        ),
+        RoomScopedDenialKind::ACCOUNT_BANNED => (
+            RoomPermissions::BAN,
+            ScopedRejectReason::BanPermissionDenied,
+        ),
+        // A leave needs no permission bit, only a membership to leave.
+        _ => (
+            RoomPermissions::NONE,
+            ScopedRejectReason::DenialMembershipMismatch,
+        ),
+    };
+    let verdict = require_permission(state, operation, needed, denied);
+    if !matches!(
+        verdict,
+        ScopedAuthorization::Admit | ScopedAuthorization::NoEffect(_)
+    ) {
+        return verdict;
+    }
+    let place = ScopedSpacePlace::of(state, operation);
+    // A leave meets only the owner it had seen: one racing a transfer to its
+    // own author voids that transfer instead (see [`new_owner_removed`]).
+    let owner = if action.kind == RoomScopedDenialKind::MEMBER_LEFT {
+        state.owner_seen_at(&place) == Some(action.subject_account_id)
+    } else {
+        state.owner_facing(&place, action.subject_account_id)
+    };
+    if owner {
+        return ScopedAuthorization::NoEffect(ScopedRejectReason::OwnerCannotBeDenied);
+    }
+    let by_owner = state.owned_link(operation).is_ok();
+    if verdict != ScopedAuthorization::Admit
+        || action.kind == RoomScopedDenialKind::MEMBER_LEFT
+        || by_owner
+    {
+        return verdict;
+    }
+    if admin_seen_at(state, &place, action.subject_account_id) {
+        return ScopedAuthorization::NoEffect(ScopedRejectReason::PrivilegedSubject);
+    }
+    verdict
+}
+
+/// An unban (ADR 0055 owner decision 28): names 1-128 bans it saw, every
+/// one of them an admitted ban of its subject in its own causal past, and
+/// needs `unban`. It lifts exactly those bans, so a concurrent ban it never
+/// saw stays in force, and it restores no membership: the account joins
+/// again only through a new invite (see [`join_standing`]).
+fn authorize_observed_unban(
+    state: &ScopedSpaceState,
+    operation: &SignedRoomScopedOperation,
+    action: &RoomObservedUnbanAction,
+) -> ScopedAuthorization {
+    let body = &operation.unsigned.id_body;
+    let mut missing = Vec::new();
+    for ban_id in action.observed_ban_ids.as_slice() {
+        let Some(ban) = state.admitted.get(ban_id) else {
+            missing.push((body.authority.space_proof.scope, *ban_id));
+            continue;
+        };
+        let bans_subject = matches!(
+            decode_room_scoped_control_action(ban),
+            Ok(DecodedRoomScopedControlAction::Denial(denial))
+                if denial.kind == RoomScopedDenialKind::ACCOUNT_BANNED
+                    && denial.subject_account_id == action.subject_account_id
+        );
+        if !bans_subject {
+            return ScopedAuthorization::Reject(ScopedRejectReason::InvalidUnbanContext);
+        }
+    }
+    if !missing.is_empty() {
+        return ScopedAuthorization::Pending { missing };
+    }
+    let past = causal_past(state, operation);
+    if action
+        .observed_ban_ids
+        .as_slice()
+        .iter()
+        .any(|ban_id| !past.contains(ban_id))
+    {
+        return ScopedAuthorization::Reject(ScopedRejectReason::UnbanDoesNotCoverBan);
+    }
+    require_permission(
+        state,
+        operation,
+        RoomPermissions::UNBAN,
+        ScopedRejectReason::UnbanPermissionDenied,
+    )
+}
+
+/// One channel's cutoff record of a revocation for one of its subjects (ADR
+/// 0055 owner decisions 28 and 33): in that channel's own scope, naming an
+/// admitted revocation (`Pending` until it is admitted, reported in the Space
+/// scope, since a channel's operation names no Space-scope dependency) that
+/// is a loss of that subject -- a denial of it, an unassignment or Admin
+/// removal of one of its grants, a deletion or mask reduction of a role it
+/// was assigned, or since plan slice S34c a revocation of this channel's
+/// access grant that gave it access -- whose cutoffs keep every
+/// channel-scope operation of the subject in its own causal past. A
+/// `manage_channels` holder authors it; so does the revocation's own author,
+/// needing no bit beyond its standing as a member at the record's position
+/// (ADR 0055 plan slice S33b), since a moderator holding `kick`, `ban` or
+/// `manage_roles` alone must record what its own revocation took or leave
+/// its subject's operations pending there; either needs access to the
+/// channel as well (plan slice S34c), having nothing of the channel to state
+/// otherwise; and so does, for a leave, the leaving member itself, with no
+/// access needed, for an ownership transfer (plan slice S38) the old owner
+/// that authored it, the same way, and for a device loss (plan slice S37g)
+/// any other device of the account whose device it revoked, the same way --
+/// whose cutoffs then state that device's chains alone, and must keep that
+/// device's operations in its own causal past -- while a `manage_channels`
+/// holder of another account records a device loss only in a channel that
+/// account no longer reads. A record of a revocation without effect has
+/// none either.
+fn authorize_revocation_cutoff(
+    state: &ScopedSpaceState,
+    operation: &SignedRoomScopedOperation,
+    action: &RoomRevocationCutoffAction,
+) -> ScopedAuthorization {
+    let body = &operation.unsigned.id_body;
+    let Some(channel_id) = body.scope.channel_id else {
+        return ScopedAuthorization::Reject(ScopedRejectReason::InvalidPayload);
+    };
+    if !state.channels.contains_key(&channel_id) {
+        return ScopedAuthorization::Reject(ScopedRejectReason::UnknownChannel);
+    }
+    let Some(revocation) = state.admitted.get(&action.revocation_id) else {
+        return ScopedAuthorization::Pending {
+            missing: vec![(body.authority.space_proof.scope, action.revocation_id)],
+        };
+    };
+    if validate_revocation_cutoff_context(revocation, operation).is_err() {
+        return ScopedAuthorization::Reject(ScopedRejectReason::InvalidRevocationCutoffContext);
+    }
+    if state.ineffective.contains_key(&action.revocation_id) {
+        return ScopedAuthorization::NoEffect(ScopedRejectReason::IneffectiveReference);
+    }
+    if !state.is_loss_of(revocation, action.subject_account_id) {
+        return ScopedAuthorization::Reject(ScopedRejectReason::InvalidRevocationCutoffContext);
+    }
+    let device = state
+        .device_losses
+        .get(action.revocation_id)
+        .map(|loss| (loss.device_id, loss.device_generation));
+    let cutoffs = ScopedChainCutoffs::from_list(&action.cutoffs);
+    if !cutoffs_cover_causal_past(
+        state,
+        operation,
+        action.subject_account_id,
+        device,
+        &cutoffs,
+    ) {
+        return ScopedAuthorization::Reject(ScopedRejectReason::DenialCutoffBelowCausalPast);
+    }
+    let leaves = state
+        .denials
+        .get(&action.revocation_id)
+        .is_some_and(|denial| denial.kind == RoomScopedDenialKind::MEMBER_LEFT);
+    let transfers = state.transfers.contains_key(&action.revocation_id);
+    let own_chains = leaves || transfers || device.is_some();
+    if own_chains && body.author_account_id == action.subject_account_id {
+        return ScopedAuthorization::Admit;
+    }
+    let needed = if body.author_account_id == revocation.unsigned.id_body.author_account_id {
+        RoomPermissions::NONE
+    } else {
+        RoomPermissions::MANAGE_CHANNELS
+    };
+    let verdict = require_channel_permission(
+        state,
+        operation,
+        needed,
+        ScopedRejectReason::RevocationCutoffPermissionDenied,
+    );
+    // ADR 0055 plan slice S37g: another account records a device loss only
+    // in a channel the device's own account no longer reads, and so records
+    // no more itself.
+    let subject_reads = device.is_some()
+        && state
+            .channel_access(action.subject_account_id, channel_id)
+            .is_some();
+    if verdict == ScopedAuthorization::Admit && subject_reads {
+        return ScopedAuthorization::Reject(ScopedRejectReason::DeviceLossRecordNotOwed);
+    }
+    verdict
+}
+
+/// A device loss (ADR 0055 plan slice S37g, owner decision 88; see "Device
+/// losses" in the module documentation): authored by another device of the
+/// account whose device it revoked ([`validate_device_revoked_context`]), an
+/// account that ever joined the Space -- the owner's included -- whose cutoff
+/// must keep every Space-scope operation of that device in the loss's own
+/// causal past. It needs no bit and no standing at its position, as a
+/// leaver's own record needs none: nothing the revoked device authored can
+/// take effect from its own loss, not even a leave of its account the loss
+/// had not seen. A loss that follows an effective loss of the same device
+/// has no effect, so a device's losses are only ever concurrent ones. That
+/// the author is active in the manifest it names, or one descending from it,
+/// and the revoked device is not, is the caller's to verify.
+fn authorize_device_revoked(
+    state: &ScopedSpaceState,
+    operation: &SignedRoomScopedOperation,
+    action: &RoomDeviceRevokedAction,
+) -> ScopedAuthorization {
+    if validate_device_revoked_context(operation).is_err() {
+        return ScopedAuthorization::Reject(ScopedRejectReason::InvalidDeviceLossContext);
+    }
+    if !state.ever_member(action.subject_account_id) {
+        return ScopedAuthorization::Reject(ScopedRejectReason::DeviceLossNotMember);
+    }
+    let device = Some((action.device_id, action.device_generation));
+    let cutoffs = ScopedChainCutoffs::from_list(&action.cutoffs);
+    if !cutoffs_cover_causal_past(
+        state,
+        operation,
+        action.subject_account_id,
+        device,
+        &cutoffs,
+    ) {
+        return ScopedAuthorization::Reject(ScopedRejectReason::DenialCutoffBelowCausalPast);
+    }
+    let lost = (
+        action.subject_account_id,
+        action.device_id,
+        action.device_generation,
+    );
+    let past = causal_past(state, operation);
+    if state
+        .device_losses
+        .of(lost)
+        .any(|(loss_id, _)| past.contains(&loss_id))
+    {
+        return ScopedAuthorization::NoEffect(ScopedRejectReason::DeviceAlreadyLost);
+    }
+    ScopedAuthorization::Admit
+}
+
+/// Defines a role (ADR 0055 plan slice S33a, owner decision 30): needs
+/// `manage_roles`, and has no effect when its author does not hold every bit
+/// it puts into the role at the definition's own position.
+fn authorize_role_defined(
+    state: &ScopedSpaceState,
+    operation: &SignedRoomScopedOperation,
+    action: &RoomRoleDefinedAction,
+) -> ScopedAuthorization {
+    require_grant(state, operation, action.permissions)
+}
+
+/// Replaces a role's name and mask (ADR 0055 plan slice S33a, owner
+/// decision 30). The role must stand for the update (see
+/// [`role_standing`]); it needs `manage_roles`, and has no effect when its
+/// author does not hold every bit of the new mask at its position, nor when
+/// it adds bits to a role its author holds as it had seen it -- which would
+/// keep those bits for the author through the loss of whatever else gave
+/// them. A concurrent deletion leaves an update standing: the role is gone
+/// either way.
+fn authorize_role_updated(
+    state: &ScopedSpaceState,
+    operation: &SignedRoomScopedOperation,
+    action: &RoomRoleUpdatedAction,
+) -> ScopedAuthorization {
+    let place = ScopedSpacePlace::of(state, operation);
+    let role = match role_standing(state, operation, action.role_id, &place) {
+        Ok(role) => role,
+        Err(verdict) => return verdict,
+    };
+    let verdict = require_grant(state, operation, action.permissions);
+    if verdict != ScopedAuthorization::Admit {
+        return verdict;
+    }
+    let author = operation.unsigned.id_body.author_account_id;
+    let current = RoleView::new(state, operation).role_mask(&role);
+    let adds = !current.contains(action.permissions);
+    let holds = grant_seen_at(state, &place, Some(action.role_id), author);
+    if adds && holds {
+        return ScopedAuthorization::NoEffect(ScopedRejectReason::RoleSelfEscalation);
+    }
+    ScopedAuthorization::Admit
+}
+
+/// Deletes a role (ADR 0055 plan slice S33a, owner decision 30): the role
+/// must stand for the deletion (see [`role_standing`]) -- a concurrent
+/// deletion does not change that, so two concurrent ones are both admitted
+/// -- and it needs `manage_roles`.
+fn authorize_role_deleted(
+    state: &ScopedSpaceState,
+    operation: &SignedRoomScopedOperation,
+    action: &RoomRoleDeletedAction,
+) -> ScopedAuthorization {
+    let place = ScopedSpacePlace::of(state, operation);
+    if let Err(verdict) = role_standing(state, operation, action.role_id, &place) {
+        return verdict;
+    }
+    require_permission(
+        state,
+        operation,
+        RoomPermissions::MANAGE_ROLES,
+        ScopedRejectReason::RolePermissionDenied,
+    )
+}
+
+/// Assigns a role to one membership incarnation of its subject (ADR 0055
+/// plan slice S33a, owner decision 30). The role must stand for the
+/// assignment (see [`role_standing`]) and the membership must be one it may
+/// name (see [`grant_membership`]). It needs `manage_roles`, and has no
+/// effect when its author does not hold every bit of the role's mask at its
+/// position; when a deletion of the role, or an unassignment of it from the
+/// subject, is concurrent with it, since removal beats a concurrent
+/// addition; when it assigns to the owner or to an Admin its author had
+/// seen (plan slice S38: the owner its author had seen own the Space); and
+/// when it assigns to its own author, which could keep bits for the author
+/// through the loss of whatever else gave them.
+fn authorize_role_assigned(
+    state: &ScopedSpaceState,
+    operation: &SignedRoomScopedOperation,
+    action: &RoomRoleAssignedAction,
+) -> ScopedAuthorization {
+    let place = ScopedSpacePlace::of(state, operation);
+    let role = match role_standing(state, operation, action.role_id, &place) {
+        Ok(role) => role,
+        Err(verdict) => return verdict,
+    };
+    let subject = action.subject_account_id;
+    let membership = action.subject_membership_operation_id;
+    if let Err(verdict) = grant_membership(state, operation, subject, membership) {
+        return verdict;
+    }
+    let mask = RoleView::new(state, operation).role_mask(&role);
+    let verdict = require_grant(state, operation, mask);
+    if verdict != ScopedAuthorization::Admit {
+        return verdict;
+    }
+    let deleted_concurrently = role
+        .deletions
+        .values()
+        .any(|deletion| !deletion.has_seen(&place));
+    if deleted_concurrently || removed_concurrently(state, &place, Some(action.role_id), subject) {
+        return ScopedAuthorization::NoEffect(ScopedRejectReason::ConcurrentRemoval);
+    }
+    if state.owner_seen_at(&place) == Some(subject) || admin_seen_at(state, &place, subject) {
+        return ScopedAuthorization::NoEffect(ScopedRejectReason::PrivilegedSubject);
+    }
+    if subject == operation.unsigned.id_body.author_account_id {
+        return ScopedAuthorization::NoEffect(ScopedRejectReason::RoleSelfEscalation);
+    }
+    ScopedAuthorization::Admit
+}
+
+/// Unassigns a role (ADR 0055 plan slice S33a, owner decision 30), naming
+/// the assignment it had seen: `Pending` until that is admitted, rejected
+/// when it is no assignment of this room or the unassignment had not seen
+/// it, and without effect when the assignment has none. It needs
+/// `manage_roles`, and has no effect when its subject is an Admin its author
+/// had seen, unless the owner authored it. It ends every assignment of that
+/// role to that subject it does not causally precede (see
+/// [`ScopedRoleRemoval::ends`]).
+fn authorize_role_unassigned(
+    state: &ScopedSpaceState,
+    operation: &SignedRoomScopedOperation,
+    action: &RoomRoleUnassignedAction,
+) -> ScopedAuthorization {
+    let assignment_id = action.assignment_operation_id;
+    let binds = |assignment: &SignedRoomScopedOperation| {
+        validate_role_unassignment_context(assignment, operation).is_ok()
+    };
+    let place = match removal_standing(state, operation, assignment_id, binds) {
+        Ok(place) => place,
+        Err(verdict) => return verdict,
+    };
+    let Some(grant) = state.role_grants.get(&assignment_id) else {
+        // An assignment without effect is admitted but never recorded as
+        // one, and unassigning it changes nothing.
+        return ScopedAuthorization::NoEffect(ScopedRejectReason::IneffectiveReference);
+    };
+    let verdict = require_permission(
+        state,
+        operation,
+        RoomPermissions::MANAGE_ROLES,
+        ScopedRejectReason::RolePermissionDenied,
+    );
+    let by_owner = state.owned_link(operation).is_ok();
+    if verdict == ScopedAuthorization::Admit
+        && !by_owner
+        && admin_seen_at(state, &place, grant.account_id)
+    {
+        return ScopedAuthorization::NoEffect(ScopedRejectReason::PrivilegedSubject);
+    }
+    verdict
+}
+
+/// Appoints an Admin (ADR 0055 plan slice S33a, owner decision 30):
+/// owner-only (see [`not_owner`]), naming a membership an appointment may
+/// name (see [`grant_membership`]), and without effect when it names the
+/// owner, its own author, or when an Admin removal of its subject is
+/// concurrent with it.
+fn authorize_admin_appointed(
+    state: &ScopedSpaceState,
+    operation: &SignedRoomScopedOperation,
+    action: &RoomAdminAppointedAction,
+) -> ScopedAuthorization {
+    if let Err(unowned) = state.owned_link(operation) {
+        return not_owner(unowned, ScopedRejectReason::AdminPermissionDenied);
+    }
+    let subject = action.subject_account_id;
+    let membership = action.subject_membership_operation_id;
+    if let Err(verdict) = grant_membership(state, operation, subject, membership) {
+        return verdict;
+    }
+    if subject == operation.unsigned.id_body.author_account_id {
+        return ScopedAuthorization::NoEffect(ScopedRejectReason::PrivilegedSubject);
+    }
+    let place = ScopedSpacePlace::of(state, operation);
+    if removed_concurrently(state, &place, None, subject) {
+        return ScopedAuthorization::NoEffect(ScopedRejectReason::ConcurrentRemoval);
+    }
+    ScopedAuthorization::Admit
+}
+
+/// Removes an Admin (ADR 0055 plan slice S33a, owner decision 30):
+/// owner-only (see [`not_owner`]), naming the appointment it had seen --
+/// `Pending` until that is admitted, rejected when it is no appointment of
+/// this room or the removal had not seen it, and without effect when the
+/// appointment has none. It
+/// ends every appointment of that subject it does not causally precede (see
+/// [`ScopedRoleRemoval::ends`]).
+fn authorize_admin_removed(
+    state: &ScopedSpaceState,
+    operation: &SignedRoomScopedOperation,
+    action: &RoomAdminRemovedAction,
+) -> ScopedAuthorization {
+    if let Err(unowned) = state.owned_link(operation) {
+        return not_owner(unowned, ScopedRejectReason::AdminPermissionDenied);
+    }
+    let appointment_id = action.appointment_operation_id;
+    let binds = |appointment: &SignedRoomScopedOperation| {
+        validate_admin_removal_context(appointment, operation).is_ok()
+    };
+    if let Err(verdict) = removal_standing(state, operation, appointment_id, binds) {
+        return verdict;
+    }
+    if !state.role_grants.contains_key(&appointment_id) {
+        // An appointment without effect is admitted but never recorded as
+        // one, and removing it changes nothing.
+        return ScopedAuthorization::NoEffect(ScopedRejectReason::IneffectiveReference);
+    }
+    ScopedAuthorization::Admit
+}
+
+/// How the grant `grant_id` an unassignment or Admin removal names stands
+/// for it (ADR 0055 plan slice S33a): `Pending` until it is admitted, and
+/// rejected when `binds` finds it no grant the removal may name or the
+/// removal had not seen it. Returns the removal's own place.
+fn removal_standing(
+    state: &ScopedSpaceState,
+    operation: &SignedRoomScopedOperation,
+    grant_id: RoomOperationId,
+    binds: impl Fn(&SignedRoomScopedOperation) -> bool,
+) -> Result<ScopedSpacePlace, ScopedAuthorization> {
+    let Some(grant) = state.admitted.get(&grant_id) else {
+        let scope = operation.unsigned.id_body.authority.space_proof.scope;
+        return Err(ScopedAuthorization::Pending {
+            missing: vec![(scope, grant_id)],
+        });
+    };
+    if !binds(grant) {
+        return Err(ScopedAuthorization::Reject(
+            ScopedRejectReason::InvalidRoleContext,
+        ));
+    }
+    let place = ScopedSpacePlace::of(state, operation);
+    if !place.has_seen_operation(&grant.unsigned.id_body) {
+        return Err(ScopedAuthorization::Reject(
+            ScopedRejectReason::RoleReferenceNotCovered,
+        ));
+    }
+    Ok(place)
+}
+
+/// How the role `role_id` stands for `operation`, a `ROLE_UPDATED`,
+/// `ROLE_DELETED` or `ROLE_ASSIGNED` at `place` naming it (ADR 0055 plan
+/// slice S33a, owner decision 30), returning the role as the fold knows it:
+/// `Pending` until an operation of that id is admitted; rejected when that
+/// is no role definition of this room, when the operation had not seen it,
+/// or when it had seen the role's deletion; and without effect when the
+/// definition has none.
+fn role_standing(
+    state: &ScopedSpaceState,
+    operation: &SignedRoomScopedOperation,
+    role_id: RoomOperationId,
+    place: &ScopedSpacePlace,
+) -> Result<ScopedRoleRecord, ScopedAuthorization> {
+    let Some(definition) = state.admitted.get(&role_id) else {
+        let scope = operation.unsigned.id_body.authority.space_proof.scope;
+        return Err(ScopedAuthorization::Pending {
+            missing: vec![(scope, role_id)],
+        });
+    };
+    if validate_role_reference_context(definition, operation).is_err() {
+        return Err(ScopedAuthorization::Reject(
+            ScopedRejectReason::InvalidRoleContext,
+        ));
+    }
+    if !place.has_seen_operation(&definition.unsigned.id_body) {
+        return Err(ScopedAuthorization::Reject(
+            ScopedRejectReason::RoleReferenceNotCovered,
+        ));
+    }
+    let Some(role) = state.known_role(role_id) else {
+        // A definition without effect is admitted but never recorded as a
+        // role, and nothing naming it has effect either.
+        return Err(ScopedAuthorization::NoEffect(
+            ScopedRejectReason::IneffectiveReference,
+        ));
+    };
+    let follows_deletion = role
+        .deletions
+        .values()
+        .any(|deletion| place.has_seen(deletion));
+    if follows_deletion {
+        return Err(ScopedAuthorization::Reject(ScopedRejectReason::RoleDeleted));
+    }
+    Ok(role)
+}
+
+/// [`require_permission`] for `manage_roles`, then that the author holds
+/// every bit of `bits` at the operation's own position: an operation that
+/// would grant a bit its author lacks there has no effect (ADR 0055 plan
+/// slice S33a, owner decision 30).
+fn require_grant(
+    state: &ScopedSpaceState,
+    operation: &SignedRoomScopedOperation,
+    bits: RoomPermissions,
+) -> ScopedAuthorization {
+    let standing = governance_standing(state, operation);
+    let verdict = standing.verdict(
+        RoomPermissions::MANAGE_ROLES,
+        ScopedRejectReason::RolePermissionDenied,
+    );
+    if verdict == ScopedAuthorization::Admit && !standing.holds(bits) {
+        return ScopedAuthorization::NoEffect(ScopedRejectReason::RoleGrantExceedsAuthor);
+    }
+    verdict
+}
+
+/// The membership incarnations a ban ends (see [`ScopedSpaceDenial::ended`]):
+/// every effective incarnation of `subject` founded in the ban's causal past
+/// that no denial in that past already ended. A concurrent kick of one of
+/// them therefore intersects with the ban, while a kick the ban's author
+/// had seen stays that incarnation's only cut.
+fn ban_ended_incarnations(
+    state: &ScopedSpaceState,
+    operation: &SignedRoomScopedOperation,
+    subject: AccountId,
+) -> BTreeSet<RoomOperationId> {
+    let past = causal_past(state, operation);
+    let already_ended: BTreeSet<RoomOperationId> = state
+        .denials
+        .iter()
+        .filter(|(denial_id, denial)| {
+            denial.subject_account_id == subject && past.contains(*denial_id)
+        })
+        .flat_map(|(_, denial)| denial.ended.iter().copied())
+        .collect();
+    state
+        .incarnations
+        .iter()
+        .filter(|(founding, account)| {
+            **account == subject && past.contains(*founding) && !already_ended.contains(*founding)
+        })
+        .map(|(founding, _)| *founding)
+        .collect()
+}
+
+/// Common writer-lane context for every content operation (ADR 0055 plan
+/// slice S34b, owner decision 31): resolves the exact (channel, account,
+/// membership incarnation) triple the operation's `WRITER_LANE` scope
+/// claims, distinguishing genuinely missing evidence (an incarnation never
+/// seen anywhere in this reduction, reported in the Space scope it belongs
+/// to) from evidence that is present but contradicts the claim (an admitted
+/// operation that founds no incarnation of the lane's own author). An
+/// incarnation without effect still resolves here; [`lane_standing`] then
+/// leaves the lane's content without effect too.
+fn writer_lane_context(
+    state: &ScopedSpaceState,
+    operation: &SignedRoomScopedOperation,
+) -> Result<(RoomChannelId, AccountId, RoomOperationId), ScopedAuthorization> {
+    let body = &operation.unsigned.id_body;
+    let scope = body.scope;
+    let (Some(channel_id), Some(account_id), Some(membership)) = (
+        scope.channel_id,
+        scope.subject_account_id,
+        scope.authority_grant_id,
+    ) else {
+        return Err(ScopedAuthorization::Reject(
+            ScopedRejectReason::InvalidWriterLaneScope,
+        ));
+    };
+    if !state.admitted.contains_key(&membership) {
+        return Err(ScopedAuthorization::Pending {
+            missing: vec![(body.authority.space_proof.scope, membership)],
+        });
+    }
+    if !is_incarnation_of(state, membership, account_id) {
+        return Err(ScopedAuthorization::Reject(
+            ScopedRejectReason::WriterMembershipMismatch,
+        ));
+    }
+    Ok((channel_id, account_id, membership))
+}
+
+/// How a content operation stands in its own lane at its own position (ADR
+/// 0055 owner decisions 28, 31, 32 and 33): the content judge's
+/// [`judge::lane_permission_at`] in the `Kept` reading, the fold's own,
+/// returning its author's standing there.
+fn lane_standing(
+    state: &ScopedSpaceState,
+    operation: &SignedRoomScopedOperation,
+    channel_id: RoomChannelId,
+    membership: RoomOperationId,
+) -> Result<Standing, ScopedAuthorization> {
+    let position = LaneChainId::in_lane(operation, channel_id, membership)
+        .at(operation.unsigned.id_body.author_seq);
+    lane_permission_at(state, &position, StatementReading::Kept)
+}
+
+/// The checks every content operation starts with: its writer lane context,
+/// its direct dependencies, then how its author stands in its lane (see
+/// [`lane_standing`]), which it returns.
+fn content_standing(
+    state: &ScopedSpaceState,
+    operation: &SignedRoomScopedOperation,
+) -> Result<Standing, ScopedAuthorization> {
+    let (channel_id, _, membership) = writer_lane_context(state, operation)?;
+    validate_direct_dependencies(state, operation)?;
+    lane_standing(state, operation, channel_id, membership)
+}
+
+/// Refuses content in a voice channel (plan milestone M12): a voice channel
+/// carries no messages, edits, attachments, reactions or tombstones yet. Its type never
+/// changes and content is judged against final governance (see "Two phases"
+/// in the module documentation), so the refusal is permanent. Content naming
+/// a channel this state does not hold yet goes on to its usual checks.
+fn refuse_voice_content(
+    state: &ScopedSpaceState,
+    operation: &SignedRoomScopedOperation,
+) -> Result<(), ScopedAuthorization> {
+    let Some(channel_id) = operation.unsigned.id_body.scope.channel_id else {
+        return Ok(());
+    };
+    if state.channel_type(channel_id) == Some(RoomChannelType::VOICE) {
+        return Err(ScopedAuthorization::Reject(
+            ScopedRejectReason::VoiceChannelContent,
+        ));
+    }
+    Ok(())
+}
+
+/// [`content_standing`] for a channel object publication, then the epoch it
+/// binds (ADR 0055 plan slice S32): an admitted epoch of the publication's
+/// own channel, current or not, as [`channel_key_epoch_standing`] decides --
+/// `Pending` until an announcement of it is admitted, rejected when it is
+/// another channel's -- and last `send_message` and read-write access to the
+/// channel at its lane position (ADR 0055 plan slices S34a and S34c): each
+/// rejected for an author that never held it there, without effect for one
+/// a loss took it from, waiting while a record that may keep it has not
+/// arrived (see [`both`]); a missing `send_message` is reported before
+/// read-only access. Lane standing comes first, so what a denial left
+/// without effect has none whatever it binds. Before all of it, a
+/// publication in a voice channel is refused ([`refuse_voice_content`]).
+fn publication_standing(
+    state: &ScopedSpaceState,
+    operation: &SignedRoomScopedOperation,
+    publication: &ChannelObjectPublication,
+) -> Result<(), ScopedAuthorization> {
+    refuse_voice_content(state, operation)?;
+    let (channel_id, _, membership) = writer_lane_context(state, operation)?;
+    validate_direct_dependencies(state, operation)?;
+    let standing = lane_standing(state, operation, channel_id, membership)?;
+    channel_key_epoch_standing(state, channel_id, publication.epoch_id)?;
+    let sends = standing.verdict(
+        RoomPermissions::SEND_MESSAGE,
+        ScopedRejectReason::SendMessagePermissionDenied,
+    );
+    let writes = standing
+        .access
+        .verdict(AccessLevel::Write, ScopedRejectReason::ChannelReadOnly);
+    match both(sends, writes) {
+        ScopedAuthorization::Admit => Ok(()),
+        verdict => Err(verdict),
+    }
+}
+
+/// Direct-dependency resolution for one writer-lane operation, generalising
+/// the same structural rule `scoped_support_dependency::validate_scoped_support_dependency`
+/// checks against a signature-verified operation pair: same-lane
+/// (account/device/device-generation) predecessors must be the exact next
+/// sequence, same-lane causal parents must be strictly earlier, cross-lane
+/// causal parents may be any order, and every dependency must resolve inside
+/// this operation's own scope. This reducer takes already
+/// signature-verified input, so it resolves dependencies against
+/// [`ScopedSpaceState::admitted`] directly rather than through that helper's
+/// `VerifiedScopedSupportSignature` wrapper.
+fn validate_direct_dependencies(
+    state: &ScopedSpaceState,
+    operation: &SignedRoomScopedOperation,
+) -> Result<(), ScopedAuthorization> {
+    let body = &operation.unsigned.id_body;
+    let mut candidates = body.causal_parents.as_slice().to_vec();
+    if let Some(previous) = body.previous_operation_id {
+        candidates.push(previous);
+    }
+    candidates.sort_unstable();
+    candidates.dedup();
+
+    let mut missing = Vec::new();
+    for candidate_id in candidates {
+        let Some(parent) = state.admitted.get(&candidate_id) else {
+            missing.push((body.scope, candidate_id));
+            continue;
+        };
+        let parent_body = &parent.unsigned.id_body;
+        if parent_body.scope != body.scope {
+            return Err(ScopedAuthorization::Reject(
+                ScopedRejectReason::CrossScopeDependency,
+            ));
+        }
+        let is_previous = body.previous_operation_id == Some(candidate_id);
+        let same_lane = parent_body.author_account_id == body.author_account_id
+            && parent_body.author_device_id == body.author_device_id
+            && parent_body.author_device_generation == body.author_device_generation;
+        if is_previous {
+            if !same_lane || parent_body.author_seq.checked_add(1) != Some(body.author_seq) {
+                return Err(ScopedAuthorization::Reject(
+                    ScopedRejectReason::InvalidWriterLanePredecessor,
+                ));
+            }
+        } else if same_lane && parent_body.author_seq >= body.author_seq {
+            return Err(ScopedAuthorization::Reject(
+                ScopedRejectReason::InvalidWriterLanePredecessor,
+            ));
+        }
+    }
+    if missing.is_empty() {
+        Ok(())
+    } else {
+        Err(ScopedAuthorization::Pending { missing })
+    }
+}
+
+/// Admits a `WRITER_LANE_CONTROL` `OPENED`: the device's own writer lane
+/// context, direct dependencies and lane standing, exactly as
+/// [`authorize_message_created`] checks them for a create, and nothing more.
+/// An `OPENED` for a device lane that is already open is admitted as an
+/// idempotent no-op (ADR 0055 plan slice S28b) -- its apply is a set insert
+/// -- never rejected: rejecting it would make whichever of two concurrent
+/// opens folds first the admitted one, so what is admitted, and everything
+/// chained after the other open, would depend on fold order. A `KEYS_SEALED`
+/// (ADR 0055 plan slice S46a) is judged by [`authorize_keys_sealed`].
+fn authorize_writer_lane_control(
+    state: &ScopedSpaceState,
+    operation: &SignedRoomScopedOperation,
+) -> ScopedAuthorization {
+    if room_scoped_writer_action_kind(operation) == Ok(RoomScopedWriterActionKind::KEYS_SEALED) {
+        return authorize_keys_sealed(state, operation);
+    }
+    // ROLLED/REPAIRED transitions decode to a different, larger payload shape
+    // than OPENED; rollover/repair is deferred (M04), so anything this OPENED
+    // decoder rejects is out of this slice's scope, not a panic.
+    if decode_room_scoped_writer_opened(operation).is_err() {
+        return ScopedAuthorization::Reject(ScopedRejectReason::Unsupported);
+    }
+    match content_standing(state, operation) {
+        Ok(_) => ScopedAuthorization::Admit,
+        Err(verdict) => verdict,
+    }
+}
+
+/// Admits a writer-lane `KEYS_SEALED` (ADR 0055 plan slice S46a, decision
+/// 95): sealed keys of one epoch of the lane's channel, each grant bound to
+/// the operation's own author as its grantor
+/// ([`decode_room_scoped_writer_keys_sealed`]), judged as content -- the
+/// lane's context, direct dependencies and standing, the epoch as a
+/// publication's ([`channel_key_epoch_standing`]), and read access at the
+/// sealer's lane position: any reader may hand a key on, and a key that
+/// reached a device without access is what the next rotation fixes. No
+/// recipient holds the whole operation back: each grant counts once its
+/// recipient incarnation is known ([`ScopedSpaceState::channel_epoch_key_grants`]).
+fn authorize_keys_sealed(
+    state: &ScopedSpaceState,
+    operation: &SignedRoomScopedOperation,
+) -> ScopedAuthorization {
+    let Ok(action) = decode_room_scoped_writer_keys_sealed(operation) else {
+        return ScopedAuthorization::Reject(
+            ScopedRejectReason::InvalidChannelKeyEpochSealedContext,
+        );
+    };
+    let standing = match content_standing(state, operation) {
+        Ok(standing) => standing,
+        Err(verdict) => return verdict,
+    };
+    let Some(channel_id) = operation.unsigned.id_body.scope.channel_id else {
+        return ScopedAuthorization::Reject(ScopedRejectReason::InvalidPayload);
+    };
+    if let Err(verdict) = channel_key_epoch_standing(state, channel_id, action.epoch_id) {
+        return verdict;
+    }
+    standing
+        .access
+        .verdict(AccessLevel::Read, ScopedRejectReason::ChannelAccessDenied)
+}
+
+fn authorize_message(
+    state: &ScopedSpaceState,
+    operation: &SignedRoomScopedOperation,
+) -> ScopedAuthorization {
+    let publication = match decode_scoped_channel_publication(operation) {
+        Ok(publication) => publication,
+        Err(_) => return ScopedAuthorization::Reject(ScopedRejectReason::InvalidPayload),
+    };
+    match publication.kind {
+        ChannelPublicationKind::MESSAGE_CREATED => {
+            authorize_message_created(state, operation, &publication)
+        }
+        ChannelPublicationKind::MESSAGE_EDITED => {
+            authorize_message_edited(state, operation, &publication)
+        }
+        // Attachments ride this same MESSAGE operation kind as a distinct
+        // publication kind (ADR 0055 plan slice S23, owner decision 21): see
+        // `authorize_attachment`.
+        ChannelPublicationKind::ATTACHMENT => authorize_attachment(state, operation, &publication),
+        // Reactions ride it too (ADR 0055 plan slice S42b): see
+        // `authorize_reaction`.
+        ChannelPublicationKind::REACTION => authorize_reaction(state, operation, &publication),
+        // `decode_scoped_channel_publication` already rejects a METADATA
+        // publication carried by a MESSAGE-kind envelope -- the only way
+        // this function is ever reached -- so every publication kind this
+        // match can actually see on honest input is covered above. This arm
+        // exists only because `ChannelPublicationKind` is a bounded newtype
+        // over `u16`, not a real exhaustive enum the compiler can check
+        // without one.
+        _ => ScopedAuthorization::Reject(ScopedRejectReason::Unsupported),
+    }
+}
+
+/// Admits a `MESSAGE_CREATED`: its writer lane context, direct dependencies,
+/// lane standing, bound epoch and `send_message` (see
+/// [`publication_standing`]). A message its author wrote after a denial's
+/// cutoff for its lane, or after a loss of `send_message` in the channel, is
+/// admitted without effect.
+fn authorize_message_created(
+    state: &ScopedSpaceState,
+    operation: &SignedRoomScopedOperation,
+    publication: &ChannelObjectPublication,
+) -> ScopedAuthorization {
+    match publication_standing(state, operation, publication) {
+        Ok(_) => ScopedAuthorization::Admit,
+        Err(verdict) => verdict,
+    }
+}
+
+/// Admits an `ATTACHMENT` publication (ADR 0055 plan slice S23, owner
+/// decision 21): an attachment's own immutable channel-object publication in
+/// its creator's writer scope. Exactly [`authorize_message_created`]'s own
+/// checks -- the same [`publication_standing`] a `MESSAGE_CREATED` passes,
+/// bound epoch included -- and nothing more, because
+/// `decode_scoped_channel_publication` (already run by the
+/// caller, `authorize_message`) and `ChannelObjectPublication::validate_shape`
+/// (via `ChannelObjectIdentity::validate_shape`'s `ATTACHMENT` branch) have
+/// already forced this operation into the author's own `WRITER_LANE` scope
+/// with no message identity before this function ever runs. There is no
+/// edit/create-pair context to resolve here the way
+/// [`authorize_message_edited`] resolves one: an attachment is immutable, one
+/// publication is its entire history.
+///
+/// **What this deliberately does not do, and why.** An attachment
+/// *reference* -- which message points at this origin, under what file name,
+/// media type and size -- lives inside that message's own encrypted payload
+/// (`hub_core::channel_message_payload::ChannelMessageAttachmentReference`),
+/// and this reducer decrypts nothing; it only ever sees signed operations and
+/// the plaintext canonical bodies carried directly on them. So this function,
+/// and [`ScopedSpaceState::attachment_origin`] which records its result, only
+/// ever decide "is this operation an admitted `ATTACHMENT` publication, and
+/// in which channel and writer scope". They do not and cannot decide whether
+/// some message's reference actually binds this origin in the same channel,
+/// whether a tombstone on that message disables the reference, or whether
+/// this attachment is still referenced by any live message at all -- those
+/// are all resolved later, by the layer that decrypts message payloads (a
+/// later ADR 0055 plan slice S23 part, in `hub-app`). Nothing here, or
+/// anywhere else in this reducer, adds a field to any signed carrier that
+/// would expose a reference (its file name, media type or size) in
+/// plaintext: that would leak those facts outside the message key, which
+/// owner decision 21 forbids. Deleting an attachment origin itself is
+/// likewise out of scope here -- a tombstone only ever targets a
+/// `MESSAGE_CREATED` (see [`authorize_moderation`] and
+/// `hub_core::channel_tombstone`) -- so a message's references, not the
+/// origin publication, are what the decrypting read side disables.
+fn authorize_attachment(
+    state: &ScopedSpaceState,
+    operation: &SignedRoomScopedOperation,
+    publication: &ChannelObjectPublication,
+) -> ScopedAuthorization {
+    match publication_standing(state, operation, publication) {
+        Ok(_) => ScopedAuthorization::Admit,
+        Err(verdict) => verdict,
+    }
+}
+
+/// Admits a `REACTION` publication (ADR 0055 plan slice S42b; see
+/// "Reactions" in the module documentation): a reaction to a message in its
+/// reactor's own writer lane, whose emoji and present flag only its
+/// encrypted object carries. Checks run in this order:
+///
+/// 1. A reaction in a voice channel is refused ([`refuse_voice_content`]).
+/// 2. Its writer lane context and direct dependencies, then its lane
+///    standing ([`lane_standing`]), as for every content operation: a
+///    reaction its author wrote after a denial's cutoff for its lane has no
+///    effect.
+/// 3. The epoch it binds, as [`channel_key_epoch_standing`] decides.
+/// 4. `add_reactions` and read access to the channel at its lane position
+///    (see [`both`]): a read-only reader reacts, as in comparable chat apps;
+///    one that lost either to a loss recorded in this channel has no effect.
+/// 5. Its target create is admitted, else `Pending` naming it in the channel
+///    scope its authority proves -- the tombstone pattern
+///    ([`authorize_moderation`] step 2), since the create routinely lives in
+///    another member's lane.
+/// 6. The target is a `MESSAGE_CREATED` of the same channel
+///    ([`validate_channel_reaction_context`]), else `InvalidReactionTarget`.
+///
+/// Whether the target is deleted is deliberately not checked, as for an
+/// edit (ADR 0055 plan slice S28b): admission never depends on whether a
+/// tombstone folded first, and a deleted message shows no reactions on read.
+fn authorize_reaction(
+    state: &ScopedSpaceState,
+    operation: &SignedRoomScopedOperation,
+    publication: &ChannelObjectPublication,
+) -> ScopedAuthorization {
+    match reaction_standing(state, operation, publication) {
+        Ok(()) => ScopedAuthorization::Admit,
+        Err(verdict) => verdict,
+    }
+}
+
+/// The checks [`authorize_reaction`] runs, in its order.
+fn reaction_standing(
+    state: &ScopedSpaceState,
+    operation: &SignedRoomScopedOperation,
+    publication: &ChannelObjectPublication,
+) -> Result<(), ScopedAuthorization> {
+    refuse_voice_content(state, operation)?;
+    let (channel_id, _, membership) = writer_lane_context(state, operation)?;
+    validate_direct_dependencies(state, operation)?;
+    let standing = lane_standing(state, operation, channel_id, membership)?;
+    channel_key_epoch_standing(state, channel_id, publication.epoch_id)?;
+    let reacts = standing.verdict(
+        RoomPermissions::ADD_REACTIONS,
+        ScopedRejectReason::ReactionPermissionDenied,
+    );
+    let reads = standing
+        .access
+        .verdict(AccessLevel::Read, ScopedRejectReason::ChannelAccessDenied);
+    match both(reacts, reads) {
+        ScopedAuthorization::Admit => {}
+        verdict => return Err(verdict),
+    }
+    // `ChannelObjectPublication::validate_shape`, already run by the
+    // caller's `decode_scoped_channel_publication`, forces this to `Some`
+    // whenever `publication.kind` is `REACTION`.
+    let Some(target_id) = publication.original_create_operation_id else {
+        return Err(ScopedAuthorization::Reject(
+            ScopedRejectReason::InvalidPayload,
+        ));
+    };
+    let Some(target) = state.admitted.get(&target_id) else {
+        let body = &operation.unsigned.id_body;
+        let scope = body
+            .authority
+            .channel_proof
+            .map_or(body.scope, |proof| proof.scope);
+        return Err(ScopedAuthorization::Pending {
+            missing: vec![(scope, target_id)],
+        });
+    };
+    if validate_channel_reaction_context(operation, target).is_err() {
+        return Err(ScopedAuthorization::Reject(
+            ScopedRejectReason::InvalidReactionTarget,
+        ));
+    }
+    Ok(())
+}
+
+/// Admits a `MESSAGE_EDITED` publication (ADR 0055 plan slice S21): a
+/// revision of an already-admitted `MESSAGE_CREATED` in the same message
+/// identity. The fresh object nonce a revision carries already gives it an
+/// independent content key (see `derive_channel_message_key` in
+/// `hub-crypto`), so this function's whole job is admission, not crypto.
+///
+/// Checks run in this order, each for its own reason:
+///
+/// 1. **The editor's own writer lane, direct dependencies, lane standing,
+///    bound epoch and `send_message`** ([`publication_standing`]), exactly
+///    as [`authorize_message_created`] checks them for a create:
+///    structurally an edit is just another operation in its author's own
+///    `WRITER_LANE` chain, and needs the same evidence a create does before
+///    anything about *which* message it edits is even considered. An edit
+///    after a denial's cutoff for its lane has no effect, whatever it edits.
+///    Its epoch need not be its create's: an edit is encrypted under
+///    whatever epoch is current when it is written (plan slice S32).
+/// 2. **The referenced create is admitted.** `original_create_operation_id`
+///    is a [`RoomOperationId`] reference, the same shape of evidence
+///    `authorize_target_invite_accepted`'s `invite_operation_id` and
+///    `authorize_channel_access_granted`'s member `membership_operation_id`
+///    already resolve against [`ScopedSpaceState::admitted`]: absent means
+///    "not in this reduction yet", not "wrong", so this is `Pending` naming
+///    the exact id, never a hard `Reject`. Owner decision 17 (ADR 0055,
+///    "scoped dependencies") only *forces* `Pending` for a same-scope
+///    structural reference (`previous_operation_id`/same-scope
+///    `causal_parents`); it does not reach a cross-carrier semantic
+///    reference like this one, the same distinction
+///    `authorize_channel_placement_set`'s doc comment draws for a
+///    placement's `category_id`. But unlike that `category_id`, this
+///    reference names an operation, and step 4 below cannot be decided
+///    without it (the create is what tells us who the message's author is).
+///    So this reducer extends decision 17's non-punitive-on-reordering
+///    treatment to this reference too, on the same reasoning the two
+///    governance examples above already establish: missing evidence that
+///    may simply not have arrived yet must not turn a valid edit into a
+///    permanent rejection. It cannot stall forever, because the create is
+///    admitted or rejected entirely on its own terms the moment it arrives,
+///    and `reduce_scoped_space`'s fixed-point loop then retries this edit
+///    automatically.
+///
+///    This particular reference happens to be same-scope in practice (an
+///    edit and its create both end up in the editor's own `WRITER_LANE`,
+///    since step 4 forces editor == author) -- but that is a consequence of
+///    this action's own rule, not of decision 17 reaching further than the
+///    governance cases above. Contrast [`authorize_moderation`], whose
+///    equivalent reference is routinely cross-scope.
+/// 3. **[`validate_channel_message_edit_context`] accepts the pair**: kind
+///    checks, the exact create-operation-id binding, matching message
+///    identity, a genuinely different content id. A pair that fails this is
+///    definite, known-bad evidence, not something a later arrival could
+///    fix, so `Reject`, never `Pending`.
+/// 4. **The editor is the original author.** `hub-core`'s own identity shape
+///    rules (`ChannelObjectIdentity::validate_shape`'s
+///    `message.author_account_id == self.author_account_id` rule, combined
+///    with `decode_scoped_channel_publication`'s envelope/identity
+///    cross-check) already make it impossible to construct a *shape-valid*
+///    edit whose message identity resolves to someone else's create and
+///    still pass step 3 -- so on honest wire data this can never actually
+///    fire. It stays an explicit, direct comparison of the two operations'
+///    own `author_account_id` anyway, the same belt-and-suspenders choice
+///    [`writer_lane_context`] already makes for the grant it resolves:
+///    "nobody edits someone else's message, whatever their permissions" is a
+///    rule this reducer states plainly, not one a reader has to re-derive
+///    from a chain of shape invariants in a different crate.
+///
+/// Deliberately **not** checked: whether the message is already deleted
+/// (ADR 0055 plan slice S28b). An edit of a deleted message is admitted like
+/// any other: rejecting it would make admission depend on whether the
+/// tombstone happened to fold first, and [`extend_scoped_space`] relies on
+/// no message-kind admission ever depending on fold order. Delete still
+/// beats edit, on read -- [`ScopedSpaceState::is_message_deleted`] wins over
+/// [`ScopedSpaceState::message_edit`] whatever the latter reports (see
+/// [`ScopedSpaceState`]'s `deleted_messages` field doc comment). Refusing to
+/// *author* such an edit is a caller's own rule, not an admission rule.
+fn authorize_message_edited(
+    state: &ScopedSpaceState,
+    operation: &SignedRoomScopedOperation,
+    publication: &ChannelObjectPublication,
+) -> ScopedAuthorization {
+    if let Err(verdict) = publication_standing(state, operation, publication) {
+        return verdict;
+    }
+    let body = &operation.unsigned.id_body;
+    // `ChannelObjectPublication::validate_shape`, already run by the
+    // caller's `decode_scoped_channel_publication`, forces this to `Some`
+    // whenever `publication.kind` is `MESSAGE_EDITED`.
+    let Some(create_operation_id) = publication.original_create_operation_id else {
+        return ScopedAuthorization::Reject(ScopedRejectReason::InvalidPayload);
+    };
+    let Some(original) = state.admitted.get(&create_operation_id) else {
+        let scope = body
+            .authority
+            .channel_proof
+            .map_or(body.scope, |proof| proof.scope);
+        return ScopedAuthorization::Pending {
+            missing: vec![(scope, create_operation_id)],
+        };
+    };
+    if validate_channel_message_edit_context(operation, original).is_err() {
+        return ScopedAuthorization::Reject(ScopedRejectReason::InvalidMessageEditContext);
+    }
+    if original.unsigned.id_body.author_account_id != body.author_account_id {
+        return ScopedAuthorization::Reject(ScopedRejectReason::MessageEditAuthorMismatch);
+    }
+    ScopedAuthorization::Admit
+}
+
+/// Admits a `MODERATION` operation carrying a channel message tombstone
+/// (ADR 0055 plan slice S21): deletes an already-admitted message, possibly
+/// on behalf of an actor other than its author.
+///
+/// Checks mirror [`authorize_message_edited`], with the differences that
+/// function's own doc comment predicts:
+///
+/// 1. **The actor's own writer lane, direct dependencies and lane
+///    standing** (see [`content_standing`]): a tombstone its actor wrote
+///    after a denial's cutoff for the actor's lane has no effect.
+///    `decode_scoped_channel_tombstone` already requires this operation's
+///    own scope to be a `WRITER_LANE` (and, via
+///    `RoomScopedOperationIdBody::validate_shape`, that lane's subject is
+///    the actor) and same-channel with the message it targets -- see that
+///    function's own doc comment for exactly what it enforces, which this
+///    function does not repeat. It is the *actor's* lane, not the message
+///    author's, whenever they differ, so a moderator deletes through their
+///    own chain, never the victim's.
+/// 2. **The target create is admitted**, else `Pending` naming it -- same
+///    reasoning as [`authorize_message_edited`] step 2: a
+///    [`RoomOperationId`] reference this reducer cannot decide the
+///    operation without (here, to learn the message's author for step 4),
+///    so absence is missing evidence, not contradicted evidence. Unlike an
+///    edit's reference to its own create, this one is routinely
+///    **cross-scope**: the tombstone lives in the actor's own
+///    `WRITER_LANE`, but the create it names lives in the *original
+///    author's* `WRITER_LANE` -- a different scope whenever the actor is
+///    not the author. Decision 17 does not distinguish same- from
+///    cross-scope operation-id references -- it simply does not reach a
+///    semantic reference like this one either way (see
+///    [`authorize_message_edited`] step 2) -- so this reducer applies the
+///    identical "missing evidence, not contradicted evidence" reasoning
+///    regardless of which side of that split a given tombstone lands on.
+///    The scope named in the `Pending` tuple is the best this reducer can
+///    state without the very evidence it is waiting for: the channel
+///    authority scope every `WRITER_LANE` operation's own authority already
+///    proves (`body.authority.channel_proof`, guaranteed `Some` for a
+///    `WRITER_LANE` operation by `RoomScopedOperationAuthority::validate_shape`),
+///    not the exact writer lane the create turns out to live in -- this
+///    reducer cannot name that lane yet because it does not yet know the
+///    author, which is exactly the fact it is waiting on the create to
+///    supply. This cannot stall forever: the create is admitted or rejected
+///    entirely on its own terms the moment it arrives, independent of this
+///    tombstone, and `reduce_scoped_space`'s fixed-point loop retries this
+///    operation automatically once it has.
+/// 3. **[`validate_channel_tombstone_context`] accepts the pair**: the
+///    create really is a `MESSAGE_CREATED`, the tombstone's claimed
+///    operation id really is the create's, and the create's message
+///    identity really is the one the tombstone names. Known-bad evidence,
+///    so `Reject`, never `Pending`.
+/// 4. **The actor holds deletion authority**: either they are the message's
+///    own author (deleting your own message needs no extra bit, the same
+///    way every self-service action in this reducer works), or they held
+///    [`RoomPermissions::DELETE_OTHERS_MESSAGES`] at the tombstone's own lane
+///    position (ADR 0055 plan slice S34a; see [`lane_standing`]) -- from the
+///    default member mask, a role or the Admin class of their lane's
+///    incarnation, where no loss recorded in this channel took it. A
+///    tombstone whose actor lost the bit to such a loss has no effect, and
+///    one that holds it only if a loss's record not arrived yet keeps it
+///    waits.
+///
+/// A tombstone of a message that itself has no effect is still admitted:
+/// the message was admitted as causal evidence, and a moderator may have
+/// deleted it before learning that its author's permission was gone.
+///
+/// Deliberately **not** checked: whether the message is already deleted
+/// (ADR 0055 plan slice S28b). A second tombstone for the same create is
+/// admitted as an idempotent no-op -- [`apply_admitted_moderation`] only
+/// inserts into a set -- rather than rejected the way a second
+/// `CATEGORY_ARCHIVED` is: rejecting it would make which of two concurrent
+/// tombstones is admitted, and everything chained after the other one,
+/// depend on fold order, which [`extend_scoped_space`] relies on never
+/// happening for a message-kind operation.
+fn authorize_moderation(
+    state: &ScopedSpaceState,
+    operation: &SignedRoomScopedOperation,
+) -> ScopedAuthorization {
+    let tombstone = match decode_scoped_channel_tombstone(operation) {
+        Ok(tombstone) => tombstone,
+        Err(_) => return ScopedAuthorization::Reject(ScopedRejectReason::InvalidPayload),
+    };
+    if let Err(verdict) = refuse_voice_content(state, operation) {
+        return verdict;
+    }
+    let standing = match content_standing(state, operation) {
+        Ok(standing) => standing,
+        Err(verdict) => return verdict,
+    };
+    let body = &operation.unsigned.id_body;
+    let create_operation_id = tombstone.original_create_operation_id;
+    let Some(original) = state.admitted.get(&create_operation_id) else {
+        let scope = body
+            .authority
+            .channel_proof
+            .map_or(body.scope, |proof| proof.scope);
+        return ScopedAuthorization::Pending {
+            missing: vec![(scope, create_operation_id)],
+        };
+    };
+    if validate_channel_tombstone_context(operation, original).is_err() {
+        return ScopedAuthorization::Reject(ScopedRejectReason::InvalidMessageTombstoneContext);
+    }
+    if original.unsigned.id_body.author_account_id == body.author_account_id {
+        return ScopedAuthorization::Admit;
+    }
+    standing.verdict(
+        RoomPermissions::DELETE_OTHERS_MESSAGES,
+        ScopedRejectReason::MessageDeletePermissionDenied,
+    )
+}
+
+/// Applies an operation `authorize_scoped_operation` has already admitted.
+/// Trusts that admission without re-checking it, and never fails: every
+/// value it reads back out has already round-tripped through decoding once
+/// during authorization. An `OPENED` for a device lane that is already open
+/// is a no-op set insert (see [`authorize_writer_lane_control`]).
+fn apply_admitted_operation(
+    state: &mut ScopedSpaceState,
+    operation: Arc<SignedRoomScopedOperation>,
+) {
+    let operation_id = operation.unsigned.operation_id;
+    let body = &operation.unsigned.id_body;
+    match body.operation_kind {
+        RoomOperationKind::GOVERNANCE => {
+            apply_admitted_governance(state, &operation, operation_id, body);
+        }
+        RoomOperationKind::WRITER_LANE_CONTROL => {
+            if let Ok(action) = decode_room_scoped_writer_keys_sealed(&operation) {
+                state
+                    .sealed_keys
+                    .entry(action.epoch_id)
+                    .or_default()
+                    .insert(operation_id, action.grants.into_inner());
+            } else if let (Some(channel_id), Some(account_id), Some(membership)) = (
+                body.scope.channel_id,
+                body.scope.subject_account_id,
+                body.scope.authority_grant_id,
+            ) {
+                state
+                    .writer_lanes
+                    .entry((channel_id, account_id, membership))
+                    .or_default()
+                    .insert((body.author_device_id, body.author_device_generation));
+            }
+        }
+        RoomOperationKind::MESSAGE => apply_admitted_message(state, &operation, operation_id),
+        RoomOperationKind::MODERATION => apply_admitted_moderation(state, &operation),
+        _ => {}
+    }
+    state.admitted.insert(operation_id, operation);
+}
+
+/// Admits an operation `authorize_scoped_operation` found to have no effect
+/// (ADR 0055 owner decision 28): it joins the admitted set, so every
+/// operation naming it still resolves, and nothing else changes.
+fn apply_ineffective_operation(
+    state: &mut ScopedSpaceState,
+    operation: Arc<SignedRoomScopedOperation>,
+    reason: ScopedRejectReason,
+) {
+    let operation_id = operation.unsigned.operation_id;
+    state.ineffective.insert(operation_id, reason);
+    state.admitted.insert(operation_id, operation);
+}
+
+/// `MESSAGE_CREATED` needs no bookkeeping beyond `admitted` itself (its own
+/// `apply_admitted_operation` insert, right after this call returns).
+/// `MESSAGE_EDITED` records its create's winning edit: the greater of the
+/// current winner's and this edit's `(created_at_ms, operation_id)`, the G9
+/// order (ADR 0055 plan slice S28b). Comparing keys, rather than letting the
+/// last edit applied overwrite the rest the way `CategoryUpdated`'s fields
+/// do, makes the winner the same whatever order the edits fold in -- across
+/// [`extend_scoped_space`] calls as much as within one canonical order.
+/// `ATTACHMENT` (ADR 0055 plan slice S23, owner decision 21) records its own
+/// origin: a plain first-write, since `authorize_attachment` already
+/// required a fresh `WRITER_LANE` operation id, which cannot collide with
+/// one already admitted. `REACTION` (ADR 0055 plan slice S42b) joins its
+/// target's reactions: a set insert, so reactions fold in any order.
+fn apply_admitted_message(
+    state: &mut ScopedSpaceState,
+    operation: &SignedRoomScopedOperation,
+    operation_id: RoomOperationId,
+) {
+    let Ok(publication) = decode_scoped_channel_publication(operation) else {
+        return;
+    };
+    let body = &operation.unsigned.id_body;
+    match publication.kind {
+        ChannelPublicationKind::MESSAGE_EDITED => {
+            if let Some(create_operation_id) = publication.original_create_operation_id {
+                let key = (body.created_at_ms, operation_id);
+                let winner = state
+                    .message_edits
+                    .entry(create_operation_id)
+                    .or_insert(key);
+                if key > *winner {
+                    *winner = key;
+                }
+            }
+        }
+        ChannelPublicationKind::ATTACHMENT => {
+            if let (Some(channel_id), Some(account_id), Some(membership_operation_id)) = (
+                body.scope.channel_id,
+                body.scope.subject_account_id,
+                body.scope.authority_grant_id,
+            ) {
+                state.attachment_origins.insert(
+                    operation_id,
+                    ScopedAttachmentOrigin {
+                        channel_id,
+                        account_id,
+                        membership_operation_id,
+                    },
+                );
+            }
+        }
+        ChannelPublicationKind::REACTION => {
+            if let Some(create_operation_id) = publication.original_create_operation_id {
+                state
+                    .reactions
+                    .entry(create_operation_id)
+                    .or_default()
+                    .insert(operation_id);
+            }
+        }
+        _ => {}
+    }
+}
+
+/// Records a tombstone's target as deleted: a set insert, so a second
+/// tombstone for the same create (admitted as an idempotent no-op, see
+/// [`authorize_moderation`]) changes nothing, and the order two tombstones
+/// fold in never matters.
+fn apply_admitted_moderation(state: &mut ScopedSpaceState, operation: &SignedRoomScopedOperation) {
+    let Ok(tombstone) = decode_scoped_channel_tombstone(operation) else {
+        return;
+    };
+    state
+        .deleted_messages
+        .insert(tombstone.original_create_operation_id);
+}
+
+/// Applies an admitted governance operation with effect, and starts the
+/// state's losses index afresh, since whatever this changes can change a
+/// loss or a source of permission (see [`LossIndexCache`]).
+fn apply_admitted_governance(
+    state: &mut ScopedSpaceState,
+    operation: &SignedRoomScopedOperation,
+    operation_id: RoomOperationId,
+    body: &RoomScopedOperationIdBody,
+) {
+    state.losses = LossIndexCache::default();
+    let Ok(decoded) = decode_room_scoped_control_action(operation) else {
+        return;
+    };
+    match decoded {
+        DecodedRoomScopedControlAction::SpaceCreated(action) => {
+            state
+                .memberships
+                .insert(action.genesis.creator_account_id, operation_id);
+            state
+                .incarnations
+                .insert(operation_id, action.genesis.creator_account_id);
+            state.genesis = Some(ScopedSpaceGenesis {
+                founder_account_id: action.genesis.creator_account_id,
+                name: action.name,
+                default_member_permissions: action.default_member_permissions,
+                operation_id,
+            });
+        }
+        DecodedRoomScopedControlAction::ChannelCreated(action) => {
+            if let Some(channel_id) = body.scope.channel_id {
+                state.channels.insert(
+                    channel_id,
+                    ScopedSpaceChannel {
+                        operation_id,
+                        name: action.name,
+                        topic: None,
+                        channel_type: action.channel_type,
+                        archived: None,
+                    },
+                );
+            }
+        }
+        DecodedRoomScopedControlAction::TargetInviteCreated(action) => {
+            state.invites.insert(
+                operation_id,
+                ScopedSpaceInvite {
+                    issuer_account_id: body.author_account_id,
+                    target_account_id: action.target_account_id,
+                    issued_at_ms: body.created_at_ms,
+                    expires_at_ms: action.expires_at_ms,
+                    accepted_by: None,
+                    cancelled: false,
+                },
+            );
+        }
+        DecodedRoomScopedControlAction::TargetInviteAccepted(action) => {
+            if let Some(invite) = state.invites.get_mut(&action.invite_operation_id) {
+                invite.accepted_by = Some(operation_id);
+            }
+            state
+                .memberships
+                .insert(action.target_account_id, operation_id);
+            state
+                .incarnations
+                .insert(operation_id, action.target_account_id);
+            let history = join_history_policy(state, operation);
+            state.join_histories.insert(operation_id, history);
+        }
+        DecodedRoomScopedControlAction::TargetInviteCancelled(action) => {
+            if let Some(invite) = state.invites.get_mut(&action.invite_operation_id) {
+                invite.cancelled = true;
+            }
+        }
+        DecodedRoomScopedControlAction::ChannelAccessGranted(action) => {
+            if let Some(channel_id) = body.scope.channel_id {
+                state.access_grants.insert(
+                    operation_id,
+                    ScopedAccessGrant {
+                        channel_id,
+                        grantee: action.grantee,
+                        mode: action.mode,
+                        history: action.history,
+                    },
+                );
+                let index = match action.grantee {
+                    RoomChannelAccessGrantee::Member { account_id, .. } => state
+                        .channel_access_grants
+                        .entry((channel_id, account_id))
+                        .or_default(),
+                    RoomChannelAccessGrantee::Role { .. } | RoomChannelAccessGrantee::Everyone => {
+                        state.shared_access_grants.entry(channel_id).or_default()
+                    }
+                };
+                index.insert(operation_id);
+            }
+        }
+        // Only an admitted revocation with effect ends its grant, which its
+        // authorization found with effect in the same channel (ADR 0055 plan
+        // slice S34c).
+        DecodedRoomScopedControlAction::ChannelAccessRevoked(action) => {
+            let grantee = state
+                .access_grants
+                .get(&action.grant_operation_id)
+                .map(|grant| grant.grantee);
+            if let (Some(channel_id), Some(grantee)) = (body.scope.channel_id, grantee) {
+                let past = Arc::new(causal_past(state, operation));
+                state.access_revocations.insert(
+                    operation_id,
+                    ScopedAccessRevocation {
+                        channel_id,
+                        grant_operation_id: action.grant_operation_id,
+                        grantee,
+                        past,
+                    },
+                );
+            }
+        }
+        // Every admitted epoch stays (ADR 0055 plan slice S32). The current
+        // one moves only to a strictly higher number, so of two concurrent
+        // rotations naming the same predecessor, the first one canonical
+        // order admits stays current and the other stays resolvable.
+        DecodedRoomScopedControlAction::ChannelKeyEpoch(action) => {
+            if let Some(channel_id) = body.scope.channel_id
+                && let Ok(epoch_id) = derive_channel_key_epoch_id(&action.epoch)
+            {
+                let supersedes = state
+                    .channel_key_epoch(channel_id)
+                    .is_none_or(|current| action.epoch.epoch > current.epoch);
+                state.channel_key_epochs.insert(
+                    epoch_id,
+                    ScopedChannelKeyEpoch {
+                        epoch_id,
+                        epoch_id_body: action.epoch,
+                        epoch: action.epoch.epoch,
+                        key_commitment: action.key_commitment,
+                        operation_id,
+                    },
+                );
+                if supersedes {
+                    state
+                        .current_channel_key_epochs
+                        .insert(channel_id, epoch_id);
+                }
+            }
+        }
+        // `authorize_category_created` already rejected a colliding id, so
+        // this insert is a plain first-write; `derive_room_category_id`
+        // failing here would mean the payload changed shape between
+        // authorization and application, which cannot happen within one
+        // `reduce_scoped_space` call (see this function's own doc comment).
+        DecodedRoomScopedControlAction::CategoryCreated(action) => {
+            if let Ok(category_id) = derive_room_category_id(&action.category) {
+                state.categories.insert(
+                    category_id,
+                    ScopedSpaceCategory {
+                        operation_id,
+                        name: action.name,
+                        order_key: action.order_key,
+                        archived: false,
+                    },
+                );
+            }
+        }
+        // Plain field overwrite, applied in `reduce_scoped_space`'s
+        // canonical order: see `ScopedSpaceCategory`'s doc comment for why
+        // that alone makes concurrent updates fold deterministically.
+        DecodedRoomScopedControlAction::CategoryUpdated(action) => {
+            if let Some(category) = state.categories.get_mut(&action.category_id) {
+                if let Some(name) = action.name {
+                    category.name = name;
+                }
+                if let Some(order_key) = action.order_key {
+                    category.order_key = order_key;
+                }
+            }
+        }
+        // Only the `archived` flag; name and order_key are left exactly as
+        // last admitted (see `ScopedSpaceCategory`'s doc comment).
+        DecodedRoomScopedControlAction::CategoryArchived(action) => {
+            if let Some(category) = state.categories.get_mut(&action.category_id) {
+                category.archived = true;
+            }
+        }
+        // Plain overwrite, same rule as CategoryUpdated: the channel's
+        // scope (not the action) supplies which channel this placement is
+        // for, exactly as ChannelAccessGranted/ChannelKeyEpoch read their
+        // channel id from `body.scope.channel_id` rather than the action.
+        DecodedRoomScopedControlAction::ChannelPlacementSet(action) => {
+            if let Some(channel_id) = body.scope.channel_id {
+                state.channel_placements.insert(
+                    channel_id,
+                    ScopedChannelPlacement {
+                        category_id: action.category_id,
+                        order_key: action.order_key,
+                    },
+                );
+            }
+        }
+        // Plain overwrite, same rule as CategoryUpdated/ChannelPlacementSet:
+        // a `None` avatar overwrites to "no avatar", an ordinary outcome,
+        // not a distinct "clear" operation.
+        DecodedRoomScopedControlAction::SpaceAvatarSet(action) => {
+            state.space_avatar = action.avatar.map(|avatar| ScopedSpaceAvatarState {
+                operation_id,
+                avatar,
+            });
+        }
+        // Plain overwrite, same rule as CategoryUpdated/ChannelPlacementSet/
+        // SpaceAvatarSet: whichever SPACE_JOIN_POLICY_SET
+        // `reduce_scoped_space`'s canonical order applies last wins.
+        DecodedRoomScopedControlAction::SpaceJoinPolicySet(action) => {
+            state.join_policy = Some(ScopedSpaceJoinPolicyState {
+                operation_id,
+                policy: action.policy,
+            });
+        }
+        // The same plain overwrite, kept as the order the fold applied each
+        // setting in, since a join reads the last one of those in its own
+        // causal past (ADR 0055 plan slice S35, `join_history_policy`).
+        DecodedRoomScopedControlAction::SpaceHistoryPolicySet(action) => {
+            let applied = state.history_policies.len();
+            state
+                .history_policies
+                .insert(operation_id, (applied, action.history));
+        }
+        DecodedRoomScopedControlAction::Denial(action) => {
+            let ended = match action.grant_operation_id {
+                Some(membership) => BTreeSet::from([membership]),
+                None => ban_ended_incarnations(state, operation, action.subject_account_id),
+            };
+            let place = ScopedSpacePlace::of(state, operation);
+            state.denials.insert(
+                operation_id,
+                ScopedSpaceDenial {
+                    kind: action.kind,
+                    subject_account_id: action.subject_account_id,
+                    cutoffs: ScopedChainCutoffs::from_list(&action.cutoffs),
+                    ended,
+                    place,
+                },
+            );
+        }
+        DecodedRoomScopedControlAction::ObservedUnban(action) => {
+            for ban_id in action.observed_ban_ids.into_inner() {
+                state.unbans.entry(ban_id).or_default().insert(operation_id);
+            }
+        }
+        // Concurrent losses of one device intersect where they are read (see
+        // `device_cut`); each keeps its own records, and the device's
+        // Space-scope operations in its causal past, all admitted before it.
+        DecodedRoomScopedControlAction::DeviceRevoked(action) => {
+            let device = (
+                action.subject_account_id,
+                action.device_id,
+                action.device_generation,
+            );
+            let space_past = causal_past(state, operation)
+                .into_iter()
+                .filter(|ancestor_id| {
+                    state.admitted.get(ancestor_id).is_some_and(|ancestor| {
+                        let ancestor = &ancestor.unsigned.id_body;
+                        ancestor.scope.kind == RoomScopeKind::SPACE_GOVERNANCE
+                            && space_chain(ancestor) == device
+                    })
+                })
+                .collect();
+            state.device_losses.insert(
+                operation_id,
+                ScopedDeviceLoss {
+                    subject_account_id: action.subject_account_id,
+                    device_id: action.device_id,
+                    device_generation: action.device_generation,
+                    revoking_manifest_id: action.revoking_manifest_id,
+                    cutoffs: ScopedChainCutoffs::from_list(&action.cutoffs),
+                    space_past,
+                },
+            );
+        }
+        // Concurrent records of one loss for one subject in one channel
+        // intersect, in whatever order they fold.
+        // A device loss's records keep, in the channel's authority scope, only
+        // the revoked device's operations in the causal past of every one.
+        DecodedRoomScopedControlAction::RevocationCutoff(action) => {
+            if let Some(channel_id) = body.scope.channel_id {
+                let key = (action.revocation_id, channel_id, action.subject_account_id);
+                let cutoffs = ScopedChainCutoffs::from_list(&action.cutoffs);
+                let authority_past: BTreeSet<RoomOperationId> =
+                    match state.device_losses.get(action.revocation_id) {
+                        Some(loss) => {
+                            let device = loss.device();
+                            causal_past(state, operation)
+                                .into_iter()
+                                .filter(|ancestor_id| {
+                                    state.admitted.get(ancestor_id).is_some_and(|ancestor| {
+                                        let ancestor = &ancestor.unsigned.id_body;
+                                        ancestor.scope == body.scope
+                                            && space_chain(ancestor) == device
+                                    })
+                                })
+                                .collect()
+                        }
+                        None => BTreeSet::new(),
+                    };
+                let record = match state.revocation_records.remove(&key) {
+                    Some(mut record) => {
+                        record.cutoffs = record.cutoffs.intersect(&cutoffs);
+                        record.record_operation_ids.insert(operation_id);
+                        record.authority_past = record
+                            .authority_past
+                            .intersection(&authority_past)
+                            .copied()
+                            .collect();
+                        record
+                    }
+                    None => ScopedRevocationRecord {
+                        record_operation_ids: BTreeSet::from([operation_id]),
+                        cutoffs,
+                        authority_past,
+                    },
+                };
+                state.revocation_records.insert(key, record);
+            }
+        }
+        // A role's id is its definition's operation id, which is also that
+        // write's key among the role's writes.
+        DecodedRoomScopedControlAction::RoleDefined(action) => {
+            let write = ScopedRoleWrite {
+                name: action.name,
+                permissions: action.permissions,
+                created_at_ms: body.created_at_ms,
+                place: ScopedSpacePlace::of(state, operation),
+                removed: RoomPermissions::NONE,
+            };
+            state.roles.insert(
+                operation_id,
+                ScopedRoleRecord {
+                    writes: BTreeMap::from([(operation_id, write)]),
+                    deletions: BTreeMap::new(),
+                },
+            );
+        }
+        // Every write stays: which ones resolve the role depends on how they
+        // follow one another, never on the order they fold in. What an update
+        // drops of the mask it had seen -- the writes of the role in its own
+        // causal past, all admitted before it -- is what it takes from the
+        // role's holders (ADR 0055 plan slice S34a).
+        DecodedRoomScopedControlAction::RoleUpdated(action) => {
+            let place = ScopedSpacePlace::of(state, operation);
+            if let Some(role) = state.roles.get_mut(&action.role_id) {
+                let seen: Vec<(RoomOperationId, &ScopedRoleWrite)> = role
+                    .writes
+                    .iter()
+                    .filter(|(_, write)| place.has_seen(&write.place))
+                    .map(|(write_id, write)| (*write_id, write))
+                    .collect();
+                let removed = frontier_mask(&seen).difference(action.permissions);
+                let write = ScopedRoleWrite {
+                    name: action.name,
+                    permissions: action.permissions,
+                    created_at_ms: body.created_at_ms,
+                    place,
+                    removed,
+                };
+                role.writes.insert(operation_id, write);
+            }
+        }
+        DecodedRoomScopedControlAction::RoleDeleted(action) => {
+            let place = ScopedSpacePlace::of(state, operation);
+            if let Some(role) = state.roles.get_mut(&action.role_id) {
+                role.deletions.insert(operation_id, place);
+            }
+        }
+        DecodedRoomScopedControlAction::RoleAssigned(action) => {
+            let grant = ScopedRoleGrant {
+                role_id: Some(action.role_id),
+                account_id: action.subject_account_id,
+                membership_operation_id: action.subject_membership_operation_id,
+                place: ScopedSpacePlace::of(state, operation),
+            };
+            state.role_grants.insert(operation_id, grant);
+        }
+        DecodedRoomScopedControlAction::RoleUnassigned(action) => {
+            record_role_removal(state, operation, action.assignment_operation_id);
+        }
+        DecodedRoomScopedControlAction::AdminAppointed(action) => {
+            let grant = ScopedRoleGrant {
+                role_id: None,
+                account_id: action.subject_account_id,
+                membership_operation_id: action.subject_membership_operation_id,
+                place: ScopedSpacePlace::of(state, operation),
+            };
+            state.role_grants.insert(operation_id, grant);
+        }
+        DecodedRoomScopedControlAction::AdminRemoved(action) => {
+            record_role_removal(state, operation, action.appointment_operation_id);
+        }
+        // The link its authorization found its author to own is the one it
+        // hands over.
+        DecodedRoomScopedControlAction::OwnershipTransferred(action) => {
+            if let Ok(from) = state.owned_link(operation) {
+                let transfer = ScopedOwnershipTransfer {
+                    from,
+                    new_owner: action.new_owner_account_id,
+                    membership_operation_id: action.new_owner_membership_operation_id,
+                    place: ScopedSpacePlace::of(state, operation),
+                };
+                state.transfers.insert(operation_id, transfer);
+            }
+        }
+        // Plain overwrite per incarnation, like `SpaceAvatarSet`: a route is
+        // applied after everything it follows, and canonical order decides
+        // between concurrent ones.
+        DecodedRoomScopedControlAction::SpaceMailboxRoute(route) => {
+            if let Some(membership_operation_id) = route_incarnation(state, operation) {
+                state.mailbox_routes.insert(
+                    (body.author_account_id, membership_operation_id),
+                    ScopedSpaceMailboxRoute {
+                        operation_id,
+                        membership_operation_id,
+                        route,
+                    },
+                );
+            }
+        }
+        // Plain overwrite per field, the rule CategoryUpdated follows; an
+        // empty topic clears the topic (ADR 0055 plan slice S41b).
+        DecodedRoomScopedControlAction::ChannelUpdated(action) => {
+            let channel = body
+                .scope
+                .channel_id
+                .and_then(|channel_id| state.channels.get_mut(&channel_id));
+            if let Some(channel) = channel {
+                if let Some(name) = action.name {
+                    channel.name = name;
+                }
+                if let Some(topic) = action.topic {
+                    channel.topic = (!topic.as_str().is_empty()).then_some(topic);
+                }
+            }
+        }
+        // Terminal: the first deletion the fold applies is kept, and a later
+        // one changes nothing.
+        DecodedRoomScopedControlAction::ChannelArchived(_) => {
+            let channel = body
+                .scope
+                .channel_id
+                .and_then(|channel_id| state.channels.get_mut(&channel_id));
+            if let Some(channel) = channel {
+                channel.archived = channel.archived.or(Some(operation_id));
+            }
+        }
+        DecodedRoomScopedControlAction::SpaceUpdated(action) => {
+            state.space_name = Some(action.name);
+        }
+        DecodedRoomScopedControlAction::SpaceArchived(_) => {
+            state.archived = state.archived.or(Some(operation_id));
+        }
+        DecodedRoomScopedControlAction::MessagePinned(action) => {
+            if let Some(channel_id) = body.scope.channel_id {
+                state.pins.entry(channel_id).or_default().insert(
+                    operation_id,
+                    ScopedPin {
+                        message_create_operation_id: action.message_create_operation_id,
+                        unpins: BTreeSet::new(),
+                    },
+                );
+            }
+        }
+        // An unpin ends the pin it names and no other: a pin concurrent with
+        // it, of the same message or not, stays live (an observed-remove set).
+        DecodedRoomScopedControlAction::MessageUnpinned(action) => {
+            let pin = body
+                .scope
+                .channel_id
+                .and_then(|channel_id| state.pins.get_mut(&channel_id))
+                .and_then(|pins| pins.get_mut(&action.pin_operation_id));
+            if let Some(pin) = pin {
+                pin.unpins.insert(operation_id);
+            }
+        }
+    }
+}
+
+/// Records an unassignment or Admin removal with effect (ADR 0055 plan slice
+/// S33a): the role and subject of the grant it names, which its
+/// authorization found to have effect.
+fn record_role_removal(
+    state: &mut ScopedSpaceState,
+    operation: &SignedRoomScopedOperation,
+    grant_id: RoomOperationId,
+) {
+    let Some(grant) = state.role_grants.get(&grant_id) else {
+        return;
+    };
+    let removal = ScopedRoleRemoval {
+        role_id: grant.role_id,
+        account_id: grant.account_id,
+        place: ScopedSpacePlace::of(state, operation),
+    };
+    state
+        .role_removals
+        .insert(operation.unsigned.operation_id, removal);
+}
+
+#[cfg(test)]
+#[path = "../scoped_space_tests.rs"]
+mod tests;

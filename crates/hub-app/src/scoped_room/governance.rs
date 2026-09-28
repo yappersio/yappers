@@ -847,6 +847,27 @@ pub(super) struct AdmittedGovernance {
     pub(super) changed: BTreeSet<RoomOperationId>,
     /// The epochs whose announcement's standing the batch changed.
     pub(super) changed_epochs: BTreeSet<(RoomChannelId, ChannelKeyEpochId)>,
+    /// PB-A (review m4): what the batch's rejections spend of each peer's
+    /// budget, which admission spends ([`charge`]) only once nothing of it
+    /// can fail any more.
+    pub(super) charges: GovernanceCharges,
+}
+
+/// PB-A (review m4): the rejections one batch charged each peer, judged at
+/// `at` ([`AdmittedGovernance::charges`]).
+pub(super) struct GovernanceCharges {
+    charged: BTreeMap<AccountId, u32>,
+    at: Instant,
+}
+
+/// PB-A (review m4): spends `charges` against the budgets of `room_id`'s
+/// peers, once the admission that judged them can no longer fail: one that
+/// fails is judged again, and must charge nobody twice.
+pub(super) fn charge(app: &HubApp, room_id: RoomId, charges: GovernanceCharges) {
+    let governances = app.scoped_room_runtime.governances();
+    for (origin, count) in charges.charged {
+        governances.charge(room_id, origin, count, charges.at);
+    }
 }
 
 /// Of `records`, the channel key epochs one of them announces, by channel:
@@ -1138,9 +1159,8 @@ pub(super) fn admit(
             "scoped governance: dropping a throttled peer's governance records unjudged"
         );
     }
-    for (origin, count) in charged {
-        governances.charge(room_id, origin, count, now);
-    }
+    // PB-A (review m4): spent by admission once it cannot fail ([`charge`]).
+    let charges = GovernanceCharges { charged, at: now };
     let released: Vec<SignedRoomScopedOperation> = changed
         .iter()
         .filter(|operation_id| !candidate_ids.contains(*operation_id))
@@ -1160,6 +1180,7 @@ pub(super) fn admit(
         released,
         changed,
         changed_epochs,
+        charges,
     })
 }
 

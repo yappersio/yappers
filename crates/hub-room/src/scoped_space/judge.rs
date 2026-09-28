@@ -24,7 +24,7 @@ use hub_core::{
     room_operation::RoomOperationKind,
     room_permissions::RoomPermissions,
     room_scope::RoomScopeKind,
-    room_scoped_control::{RoomChannelAccessMode, RoomChannelType},
+    room_scoped_control::RoomChannelType,
     room_scoped_operation::SignedRoomScopedOperation,
     room_scoped_writer::{RoomScopedWriterActionKind, room_scoped_writer_action_kind},
 };
@@ -584,26 +584,6 @@ pub enum AccessLevel {
     Write,
 }
 
-impl AccessLevel {
-    /// What a grant of `mode` gives.
-    pub(super) fn of(mode: RoomChannelAccessMode) -> Self {
-        if mode == RoomChannelAccessMode::READ_WRITE {
-            Self::Write
-        } else {
-            Self::Read
-        }
-    }
-
-    /// The mode it reads as, `None` for no access.
-    pub(super) fn mode(self) -> Option<RoomChannelAccessMode> {
-        match self {
-            Self::None => None,
-            Self::Read => Some(RoomChannelAccessMode::READ_ONLY),
-            Self::Write => Some(RoomChannelAccessMode::READ_WRITE),
-        }
-    }
-}
-
 /// The access to a channel an operation's author holds at the operation's
 /// own position (ADR 0055 plan slice S34c), as [`Standing`] holds its
 /// permission: `kept` for sure, `reach` should every record it waits for keep
@@ -651,16 +631,6 @@ impl ChannelAccess {
         }
     }
 
-    /// Joins `other`, what one membership incarnation gives, which counts
-    /// for sure only when the incarnation is held for sure.
-    pub(super) fn absorb(&mut self, other: Self, sure: bool) {
-        if sure {
-            self.kept = self.kept.max(other.kept);
-        }
-        self.reach = self.reach.max(other.reach);
-        self.had = self.had.max(other.had);
-    }
-
     /// `Admit` when it reaches `needed` for sure, `Pending` when only should
     /// every record it waits for keep it, `NoEffect` when a loss took it,
     /// else `Reject(denied)`.
@@ -701,15 +671,6 @@ pub(super) struct Standing {
 }
 
 impl Standing {
-    /// Neither a member there nor ever one, so `lost` means nothing.
-    pub(super) const NONE: Self = Self {
-        kept: None,
-        reach: None,
-        had: None,
-        lost: ScopedRejectReason::AfterDenialCutoff,
-        access: ChannelAccess::NONE,
-    };
-
     /// The owner's: every assignable bit and every channel, for as long as
     /// it owns the Space.
     pub(super) const OWNER: Self = Self {
@@ -719,22 +680,6 @@ impl Standing {
         lost: ScopedRejectReason::AfterDenialCutoff,
         access: ChannelAccess::OWNER,
     };
-
-    /// A standing no missing record decides: `kept` there for sure, having
-    /// held `had` before `lost` took bits away, with no channel access.
-    pub(super) fn settled(
-        kept: Option<RoomPermissions>,
-        had: Option<RoomPermissions>,
-        lost: ScopedRejectReason,
-    ) -> Self {
-        Self {
-            kept,
-            reach: kept,
-            had,
-            lost,
-            access: ChannelAccess::NONE,
-        }
-    }
 
     /// Whether the author holds every bit of `needed` there for sure.
     pub(super) fn holds(&self, needed: RoomPermissions) -> bool {

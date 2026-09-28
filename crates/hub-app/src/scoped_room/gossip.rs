@@ -79,7 +79,7 @@
 //! digest round. And no heads round, digest mismatch, nudge or missing
 //! reference asks for an operation gossip is bringing: one a session is
 //! admitting from a push, or one a neighbour announced within
-//! [`GOSSIP_ANNOUNCED_GRACE`] (1 s), which the core grafts. Once the grace
+//! [`GOSSIP_ANNOUNCED_GRACE`] (1.5 s), which the core grafts. Once the grace
 //! has passed without it arriving, the next round asks for it, so the pull
 //! path still recovers whatever gossip loses.
 //!
@@ -164,10 +164,24 @@
 //!   it: a graft naming an operation waits [`GOSSIP_LEAF_GRAFT_DELAY`] first
 //!   ([`GOSSIP_DEFERRED_GRAFTS`] at most), in case a push already in its
 //!   backlog brings the operation, and goes out only if it still lacks it.
-//!   Only eager forwarding stops. The session runtime
-//!   rotates no session of a room whose device lags
-//!   ([`ScopedGossipRoom::is_leaf`]): overload changes rates, never
-//!   topology.
+//!   Only eager forwarding stops.
+//! - An announcement from a neighbour the tree holds eager
+//!   (`RoomGossipCore::is_eager`) means that neighbour chose not to push --
+//!   it is a leaf, or congested toward this device -- so its operation is
+//!   grafted at once rather than after the core's graft timeout (PB-D); an
+//!   announcement from a lazy neighbour keeps the timeout, as the eager copy
+//!   usually arrives first. A graft of an operation from one announcer
+//!   goes out again only after [`GOSSIP_REGRAFT_BACKOFF`] ([`RecentGrafts`]):
+//!   a new announcement of it from there past that means the answer did not
+//!   come -- refused toward a congested device -- and it is asked again.
+//! - An operation announced to this device and still missing once
+//!   [`GOSSIP_ANNOUNCED_GRACE`] has passed goes to the room's repairs, its
+//!   announcer asked first ([`AnnouncedMissing`]): the tail of a burst shows
+//!   no gap in any chain, so nothing else asks for it before the next digest
+//!   round.
+//!
+//! The session runtime rotates no session of a room whose device lags
+//! ([`ScopedGossipRoom::is_leaf`]): overload changes rates, never topology.
 
 use std::{
     cmp::Reverse,
@@ -198,8 +212,8 @@ use hub_core::{
     wire::WireVersion,
 };
 use hub_net::{
-    ROOM_GOSSIP_DUPLICATE_WINDOW, RoomGossipAction, RoomGossipAnnouncement, RoomGossipCore,
-    RoomGossipTimer,
+    ROOM_GOSSIP_DUPLICATE_WINDOW, ROOM_GOSSIP_GRAFT_RETRY, ROOM_GOSSIP_GRAFT_TIMEOUT,
+    RoomGossipAction, RoomGossipAnnouncement, RoomGossipCore, RoomGossipTimer,
 };
 use hub_store::Store;
 use tokio::sync::{Notify, broadcast, mpsc, watch};
@@ -209,7 +223,7 @@ use crate::HubApp;
 use super::{
     ScopedRoomError,
     admission::{ScopedAdmissionRejectReason, ScopedAdmissionReport},
-    index, objects,
+    authoring, index, objects,
     registry::{ScopedAdmissionPath, ScopedLiveAdmission},
     sync::{self, ScopedSyncError, WeakWriterQueue, WriterQueue},
 };
@@ -240,10 +254,22 @@ const GOSSIP_PULL_NUDGE_WINDOW: Duration = Duration::from_secs(5);
 
 /// Plan slice P1: how long after a neighbour first announced an operation
 /// the pull path leaves it to the graft the announcement starts (see the
-/// module doc's "Pulled operations"). The core grafts an announcer 80 ms
-/// after its announcement and each further one 40 ms later, so a second
-/// leaves room for several grafts' round trips.
-const GOSSIP_ANNOUNCED_GRACE: Duration = Duration::from_secs(1);
+/// module doc's "Pulled operations"). SYNC-ROBUST (PB-D): the core grafts an
+/// announcer [`ROOM_GOSSIP_GRAFT_TIMEOUT`] (300 ms) after its announcement
+/// and the next one [`ROOM_GOSSIP_GRAFT_RETRY`] (200 ms) later; a leaf sends
+/// each [`GOSSIP_LEAF_GRAFT_DELAY`] later still. The grace covers both
+/// grafts of a leaf, 750 ms, and the second one's answer -- a round trip
+/// and an admission -- with room to spare, so the pull path never races a
+/// graft that is still on its way.
+pub(super) const GOSSIP_ANNOUNCED_GRACE: Duration = Duration::from_millis(1_500);
+
+const _: () = assert!(
+    GOSSIP_LEAF_GRAFT_DELAY.as_millis()
+        + ROOM_GOSSIP_GRAFT_TIMEOUT.as_millis()
+        + ROOM_GOSSIP_GRAFT_RETRY.as_millis()
+        + ROOM_GOSSIP_GRAFT_RETRY.as_millis()
+        <= GOSSIP_ANNOUNCED_GRACE.as_millis()
+);
 
 /// Plan slice P1: operation ids one room keeps its neighbours'
 /// announcements of, and ids it keeps asked for on a nudge -- the core's
@@ -261,10 +287,25 @@ const GOSSIP_LEAF_BACKLOG: usize = 32;
 const GOSSIP_LEAF_HOLD: Duration = Duration::from_secs(5);
 
 /// SYNC-ROBUST: how much later than the core asks a leaf sends a graft
-/// naming an operation, on top of the core's own 80 ms: long enough for a
-/// push already waiting in its sessions' backlog to be taken, short against
-/// the [`GOSSIP_ANNOUNCED_GRACE`] after which the pull path asks.
+/// naming an operation, on top of the core's own
+/// [`ROOM_GOSSIP_GRAFT_TIMEOUT`]: long enough for a push already waiting in
+/// its sessions' backlog to be taken, short enough that both grafts of a
+/// leaf and the second one's answer still fit in the
+/// [`GOSSIP_ANNOUNCED_GRACE`] after which the pull path asks.
 const GOSSIP_LEAF_GRAFT_DELAY: Duration = Duration::from_millis(250);
+
+/// SYNC-ROBUST (PB-D): how long after a graft of an operation from one
+/// announcer another graft of it from there may go out: past the core's own
+/// timer graft of it ([`ROOM_GOSSIP_GRAFT_TIMEOUT`] after the announcement),
+/// which it suppresses, and past the next announcer's turn
+/// ([`ROOM_GOSSIP_GRAFT_RETRY`] later), so only an answer that did not come
+/// is asked again.
+const GOSSIP_REGRAFT_BACKOFF: Duration = Duration::from_millis(500);
+
+const _: () = assert!(
+    GOSSIP_REGRAFT_BACKOFF.as_millis()
+        >= ROOM_GOSSIP_GRAFT_TIMEOUT.as_millis() + ROOM_GOSSIP_GRAFT_RETRY.as_millis()
+);
 
 /// SYNC-ROBUST: the most grafts a leaf keeps deferred, the oldest leaving
 /// first; the pull path asks for what a dropped one named.
@@ -633,7 +674,13 @@ impl GossipShared {
 
     /// This device lags now: it is a leaf for [`GOSSIP_LEAF_HOLD`] more.
     fn lagging(&self) {
-        *self.leaf_until() = Some(tokio::time::Instant::now() + GOSSIP_LEAF_HOLD);
+        let now = tokio::time::Instant::now();
+        let mut leaf_until = self.leaf_until();
+        #[cfg(test)]
+        if !leaf_until.is_some_and(|until| now < until) {
+            super::metrics::record_session_event(super::metrics::SessionEvent::GossipLeafEntered);
+        }
+        *leaf_until = Some(now + GOSSIP_LEAF_HOLD);
     }
 
     /// Plan slice P1: whether gossip is bringing `operation` to this device
@@ -802,7 +849,9 @@ impl ScopedGossipRoom {
             nudged: BTreeMap::new(),
             awaiting: AwaitingVerdicts::default(),
             deferred_grafts: VecDeque::new(),
-            deferred_keys: HashSet::new(),
+            grafted: RecentGrafts::default(),
+            announced_missing: AnnouncedMissing::default(),
+            space_topic: derive_room_scope_id(&authoring::space_scope(room_id)).ok(),
         };
         let live = app.scoped_room_runtime.subscribe_live(room_id);
         tokio::spawn(driver.run(live, received));
@@ -1399,6 +1448,120 @@ impl AwaitingVerdicts {
     }
 }
 
+/// SYNC-ROBUST (PB-D): the grafts naming an operation the driver sent or
+/// deferred, by operation and announcer, each with when it went out, kept
+/// for [`GOSSIP_ANNOUNCED_GRACE`] -- past it the pull path asks -- and at
+/// most [`GOSSIP_RECENT_CAPACITY`] of them, the oldest leaving first. An
+/// eager announcer is grafted at once, and the core's own graft timer would
+/// graft it again; this keeps it to one graft per
+/// [`GOSSIP_REGRAFT_BACKOFF`].
+#[derive(Default)]
+struct RecentGrafts {
+    grafted: HashMap<(RoomOperationId, AccountId), tokio::time::Instant>,
+    /// Every graft by when it went out, oldest first; one a later graft of
+    /// the same key replaced is skipped as it comes up.
+    order: VecDeque<(tokio::time::Instant, RoomOperationId, AccountId)>,
+}
+
+impl RecentGrafts {
+    /// Notes a graft of `operation` from `to` at `now`: `false`, and nothing
+    /// noted, when one went out less than [`GOSSIP_REGRAFT_BACKOFF`] ago.
+    fn note(
+        &mut self,
+        operation: RoomOperationId,
+        to: AccountId,
+        now: tokio::time::Instant,
+    ) -> bool {
+        while let Some((at, _, _)) = self.order.front().copied()
+            && now.saturating_duration_since(at) >= GOSSIP_ANNOUNCED_GRACE
+        {
+            self.forget_oldest();
+        }
+        if self
+            .grafted
+            .get(&(operation, to))
+            .is_some_and(|at| now.saturating_duration_since(*at) < GOSSIP_REGRAFT_BACKOFF)
+        {
+            return false;
+        }
+        self.grafted.insert((operation, to), now);
+        self.order.push_back((now, operation, to));
+        while self.order.len() > GOSSIP_RECENT_CAPACITY {
+            self.forget_oldest();
+        }
+        true
+    }
+
+    /// Drops the oldest graft of `order`, and its key unless a later graft
+    /// of it replaced it.
+    fn forget_oldest(&mut self) {
+        if let Some((at, operation, to)) = self.order.pop_front()
+            && self.grafted.get(&(operation, to)) == Some(&at)
+        {
+            self.grafted.remove(&(operation, to));
+        }
+    }
+}
+
+/// SYNC-ROBUST (PB-D): operations announced to this device that it did not
+/// hold, each with its topic and first announcer, waiting out
+/// [`GOSSIP_ANNOUNCED_GRACE`]; one still missing then goes to the room's
+/// repairs (see the module doc's "Congested peers and lagging devices"). At
+/// most [`GOSSIP_RECENT_CAPACITY`] of them, one per operation, the oldest
+/// leaving first.
+#[derive(Default)]
+struct AnnouncedMissing {
+    /// Soonest due first.
+    waiting: VecDeque<(
+        tokio::time::Instant,
+        RoomOperationId,
+        RoomScopeId,
+        AccountId,
+    )>,
+    operations: HashSet<RoomOperationId>,
+}
+
+impl AnnouncedMissing {
+    /// Waits out the grace for `operation`, announced by `announcer` on
+    /// `topic` at `now`, unless it already waits.
+    fn note(
+        &mut self,
+        operation: RoomOperationId,
+        topic: RoomScopeId,
+        announcer: AccountId,
+        now: tokio::time::Instant,
+    ) {
+        if !self.operations.insert(operation) {
+            return;
+        }
+        let due = now + GOSSIP_ANNOUNCED_GRACE;
+        self.waiting.push_back((due, operation, topic, announcer));
+        while self.waiting.len() > GOSSIP_RECENT_CAPACITY
+            && let Some((_, oldest, _, _)) = self.waiting.pop_front()
+        {
+            self.operations.remove(&oldest);
+        }
+    }
+
+    /// When the next one is due.
+    fn next_due(&self) -> Option<tokio::time::Instant> {
+        self.waiting.front().map(|(due, ..)| *due)
+    }
+
+    /// Every one due at `now`, which stops waiting.
+    fn due(&mut self, now: tokio::time::Instant) -> Vec<(RoomOperationId, RoomScopeId, AccountId)> {
+        let mut due = Vec::new();
+        while let Some((at, operation, topic, announcer)) = self.waiting.front().copied()
+            && at <= now
+        {
+            self.waiting.pop_front();
+            self.operations.remove(&operation);
+            due.push((operation, topic, announcer));
+        }
+        due
+    }
+}
+
 /// SYNC-ROBUST: a graft naming an operation that a leaf sends later (see the
 /// module doc's "Congested peers and lagging devices").
 #[derive(Clone, Copy, Debug)]
@@ -1429,7 +1592,11 @@ struct GossipDriver {
     /// announcer.
     deferred_grafts: VecDeque<DeferredGraft>,
     /// The operation and announcer of every graft of `deferred_grafts`.
-    deferred_keys: HashSet<(RoomOperationId, AccountId)>,
+    grafted: RecentGrafts,
+    /// Announced operations waiting out the grace before repair asks.
+    announced_missing: AnnouncedMissing,
+    /// The Space's governance topic, whose repairs go first.
+    space_topic: Option<RoomScopeId>,
 }
 
 /// One driver loop step, decided inside its `select!` and handled outside
@@ -1538,12 +1705,16 @@ impl GossipDriver {
             .unwrap_or_else(PoisonError::into_inner) = size;
     }
 
-    /// The soonest of the core's timers, the next nudge and the next
-    /// deferred graft.
+    /// The soonest of the core's timers, the next nudge, the next deferred
+    /// graft and the next announced operation due for repair.
     fn next_wake(&self) -> Option<tokio::time::Instant> {
         let core = self.timers.peek().map(|Reverse((at, _))| *at);
         let graft = self.deferred_grafts.front().map(|graft| graft.due);
-        [core, self.next_nudge(), graft].into_iter().flatten().min()
+        let missing = self.announced_missing.next_due();
+        [core, self.next_nudge(), graft, missing]
+            .into_iter()
+            .flatten()
+            .min()
     }
 
     /// When the next scope's nudge goes out, while any waits.
@@ -1820,6 +1991,25 @@ impl GossipDriver {
                 let unknown = self.unknown(from, topic, announcements);
                 if !unknown.is_empty() {
                     actions.extend(self.core.ihave(topic, from, &unknown, now));
+                    let at = tokio::time::Instant::now();
+                    for announcement in &unknown {
+                        self.announced_missing
+                            .note(announcement.operation, topic, from, at);
+                    }
+                    // SYNC-ROBUST (PB-D): an eager neighbour that announces
+                    // instead of pushing -- it lags, or its queue toward us is
+                    // congested -- is not going to push; it is grafted at
+                    // once, not after the core's graft timeout.
+                    if self.core.is_eager(&topic, from) {
+                        actions.extend(unknown.iter().map(|announcement| {
+                            RoomGossipAction::Graft {
+                                topic,
+                                to: from,
+                                operation: Some(announcement.operation),
+                                round: announcement.round,
+                            }
+                        }));
+                    }
                 }
             }
             GossipEvent::Graft {
@@ -1969,16 +2159,46 @@ impl GossipDriver {
         }
         self.perform(actions, &InHand::new(), false);
         self.send_deferred_grafts(now);
+        self.repair_announced_missing(now);
         if self.next_nudge().is_some_and(|at| at <= now) {
             self.nudge(now);
         }
     }
 
+    /// SYNC-ROBUST (PB-D): hands the room's repairs every announced
+    /// operation whose grace ended by `now` and that this device still
+    /// lacks, its announcer asked first ([`AnnouncedMissing`]).
+    fn repair_announced_missing(&mut self, now: tokio::time::Instant) {
+        let due = self.announced_missing.due(now);
+        if due.is_empty() {
+            return;
+        }
+        let Some(app) = self.app.upgrade() else {
+            return;
+        };
+        let missing: Vec<(RoomOperationId, RoomScopeId, bool, AccountId)> = due
+            .into_iter()
+            .filter(|(operation, topic, announcer)| {
+                let announced = RoomGossipAnnouncement {
+                    operation: *operation,
+                    round: 0,
+                };
+                !self.unknown(*announcer, *topic, vec![announced]).is_empty()
+            })
+            .map(|(operation, topic, announcer)| {
+                (operation, topic, Some(topic) == self.space_topic, announcer)
+            })
+            .collect();
+        app.scoped_room_runtime
+            .repairs()
+            .want_announced(self.room_id, &missing);
+    }
+
     /// SYNC-ROBUST: defers a leaf's graft of `operation` from `to` on `topic`
-    /// by [`GOSSIP_LEAF_GRAFT_DELAY`], unless one of it from `to` already
-    /// waits -- the core's grafts of it from other announcers each wait their
-    /// own turn; past
-    /// [`GOSSIP_DEFERRED_GRAFTS`] the oldest is dropped.
+    /// by [`GOSSIP_LEAF_GRAFT_DELAY`] -- the core's grafts of it from other
+    /// announcers each wait their own turn -- the caller having checked it is
+    /// the only one ([`RecentGrafts`]); past [`GOSSIP_DEFERRED_GRAFTS`] the
+    /// oldest is dropped.
     fn defer_graft(
         &mut self,
         topic: RoomScopeId,
@@ -1986,9 +2206,6 @@ impl GossipDriver {
         operation: RoomOperationId,
         round: u16,
     ) {
-        if !self.deferred_keys.insert((operation, to)) {
-            return;
-        }
         self.deferred_grafts.push_back(DeferredGraft {
             due: tokio::time::Instant::now() + GOSSIP_LEAF_GRAFT_DELAY,
             topic,
@@ -1997,9 +2214,12 @@ impl GossipDriver {
             round,
         });
         if self.deferred_grafts.len() > GOSSIP_DEFERRED_GRAFTS
-            && let Some(oldest) = self.deferred_grafts.pop_front()
+            && self.deferred_grafts.pop_front().is_some()
         {
-            self.deferred_keys.remove(&(oldest.operation, oldest.to));
+            #[cfg(test)]
+            super::metrics::record_session_event(
+                super::metrics::SessionEvent::GossipGraftDeferredDropped,
+            );
         }
     }
 
@@ -2012,7 +2232,6 @@ impl GossipDriver {
             && graft.due <= now
         {
             self.deferred_grafts.pop_front();
-            self.deferred_keys.remove(&(graft.operation, graft.to));
             let announced = RoomGossipAnnouncement {
                 operation: graft.operation,
                 round: graft.round,
@@ -2030,6 +2249,10 @@ impl GossipDriver {
                 round: graft.round,
             };
             self.send_control(graft.to, kind, &mut ended);
+            #[cfg(test)]
+            super::metrics::record_session_event(
+                super::metrics::SessionEvent::GossipGraftDeferredSent,
+            );
         }
         let at = gossip_now();
         let actions = ended
@@ -2142,9 +2365,18 @@ impl GossipDriver {
                         operation,
                         round,
                     } => {
-                        if leaf && let Some(operation) = operation {
-                            self.defer_graft(topic, to, operation, round);
-                            continue;
+                        if let Some(operation) = operation {
+                            // One graft per operation and announcer: the
+                            // core's timer graft of an operation grafted at
+                            // once, or deferred, goes no further.
+                            let now = tokio::time::Instant::now();
+                            if !self.grafted.note(operation, to, now) {
+                                continue;
+                            }
+                            if leaf {
+                                self.defer_graft(topic, to, operation, round);
+                                continue;
+                            }
                         }
                         let graft = RoomScopedFrameKind::GossipGraft {
                             topic,

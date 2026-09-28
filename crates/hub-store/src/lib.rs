@@ -43,10 +43,10 @@ mod peer_governance_refresh;
 mod room_scoped_admission;
 pub use room_scoped_admission::{
     MAX_ROOM_SCOPED_ADMISSION_OBJECTS, MAX_ROOM_SCOPED_ADMISSION_OPERATIONS,
-    MAX_ROOM_SCOPED_KNOWN_ROOMS, RoomScopedAdmissionBatch, RoomScopedAdmissionError,
-    RoomScopedAdmissionItem, RoomScopedAdmissionObject, RoomScopedAdmissionOutcome,
-    RoomScopedAdmissionScopeHeads, RoomScopedAdmittedSince, RoomScopedAuthorChain,
-    RoomScopedAuthorChainTip,
+    MAX_ROOM_SCOPED_KNOWN_ROOMS, ROOM_SCOPED_RELAYED_FLUSH_MAX_COMMITS, RelayedFlushWaker,
+    RoomScopedAdmissionBatch, RoomScopedAdmissionError, RoomScopedAdmissionItem,
+    RoomScopedAdmissionObject, RoomScopedAdmissionOutcome, RoomScopedAdmissionScopeHeads,
+    RoomScopedAuthorChain, RoomScopedAuthorChainTip,
 };
 mod room_scoped_delivery;
 pub use room_scoped_delivery::{

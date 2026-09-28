@@ -196,11 +196,9 @@ mod read_marker;
 // `hub_net::scoped_link::MemoryNetwork` -- see that file's own module doc.
 #[cfg(test)]
 mod real_iroh_tests;
-// ADR 0055 plan slice S28b: the reduced-state cache today's fold goes
-// through, held by `registry::ScopedRoomRuntime`; since plan slice S46m only
-// tests fold, as the oracle.
-#[cfg(test)]
-mod reduced_state_cache;
+// ADR 0055 plan slice PB-B: puts relayed admissions on disk off the
+// admission path, beside each scoped session runtime.
+mod relayed_flush;
 // `pub(crate)`: `HubApp` (crate root) names `registry::ScopedRoomRuntime`
 // directly in its own struct definition; see that type's own doc comment.
 pub(crate) mod registry;
@@ -333,7 +331,7 @@ pub use typing::ScopedTypingChange;
 // `pub(crate)`: the avatar-fetch counterpart of `projection::scoped_message_view`
 // -- `crate::scoped_attachment_fetch` (outside `scoped_room`) resolves the
 // Space's current avatar ciphertext identity through this, never through its
-// own copy of `authoring`/`hub_room::reduce_scoped_space`; not part of this
+// own copy of `authoring`; not part of this
 // crate's own public API.
 pub(crate) use space_avatar::ScopedSpaceAvatarReference;
 // `pub(crate)`: `crate::account_network_runtime` (outside this module)
@@ -832,25 +830,6 @@ pub enum ScopedRoomError {
         channel_id: RoomChannelId,
         message_id: RoomMessageId,
     },
-    /// ADR 0055 plan slice S42c: `channel_id`'s content fold has no room
-    /// left for what a local write would add to it under the operations one
-    /// fold may hold (`hub_room::MAX_SCOPED_SPACE_OPERATIONS`), refused
-    /// before anything is committed, so this device never writes the
-    /// operation past the ceiling that would make the channel unreadable to
-    /// everyone. Writer-lane content counts for nothing here since ADR 0055
-    /// plan slice S46d, so only the channel's governance can fill it.
-    #[error("room {room_id:?} channel {channel_id:?} history is full")]
-    ChannelHistoryFull {
-        room_id: RoomId,
-        channel_id: RoomChannelId,
-    },
-    /// ADR 0055 plan slice S42c: the Space scope's fold has no room left for
-    /// what a local write would add to it under the operations one fold may
-    /// hold (`hub_room::MAX_SCOPED_SPACE_OPERATIONS`), refused before
-    /// anything is committed, as [`Self::ChannelHistoryFull`] is for a
-    /// channel.
-    #[error("room {room_id:?} Space history is full")]
-    SpaceHistoryFull { room_id: RoomId },
     /// ADR 0055 plan slice S41c, owner decision 71: `channel_id` is deleted
     /// here, so nothing is written to it or read of its content any more
     /// (`channel_settings::require_live_channel`).
@@ -942,8 +921,6 @@ pub enum ScopedRoomError {
     /// commits needs.
     #[error(transparent)]
     Signature(#[from] hub_room::ScopedSupportSignatureError),
-    #[error(transparent)]
-    ScopedSpace(#[from] hub_room::ScopedSpaceError),
     /// ADR 0055 plan slice S46m: the room's governance has no header to
     /// give a record this device is about to sign -- it names a record this
     /// device does not hold, or its subjects do not derive.

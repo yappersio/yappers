@@ -1,0 +1,419 @@
+//! PB-A (Phase B item 1): each room's admission queue -- what its sessions
+//! hand it while a group runs goes through one admission and one commit,
+//! each submitter learns the outcome, and neither a failed group, a
+//! panicking drainer, a full queue nor a dropped submitter loses anything.
+
+use std::{
+    collections::BTreeMap,
+    sync::Arc,
+    task::{Context, Waker},
+};
+
+use hub_core::{
+    ids::{AccountId, RoomId, RoomOperationId},
+    room_scoped_operation::SignedRoomScopedOperation,
+};
+
+use super::{
+    AdmissionSubmission, GroupAdmission, QueuedAdmissionError, ScopedArrival, admit_queued,
+    pending_tests::{TestAccount, id, lane_scope, pulled, rename, send, space_with_channels},
+    queue::MAX_QUEUED_SUBMISSIONS,
+};
+use crate::{
+    HubApp,
+    scoped_room::{ScopedRoomError, authoring, registry::ScopedAdmissionPath},
+};
+
+/// Queues `submission` for `room_id` on a task of its own, as a session
+/// does.
+fn submit(
+    app: &Arc<HubApp>,
+    room_id: RoomId,
+    submission: AdmissionSubmission,
+) -> tokio::task::JoinHandle<Result<Arc<GroupAdmission>, QueuedAdmissionError>> {
+    let app = Arc::clone(app);
+    tokio::spawn(async move { admit_queued(&app, room_id, submission).await })
+}
+
+/// PB-A: what a room's sessions hand it while its drainer is busy goes
+/// through one admission and one commit, and every submitter shares its
+/// outcome.
+#[tokio::test]
+async fn queued_submissions_share_one_group_and_one_commit() {
+    let owner = TestAccount::create("pb-a-group-owner");
+    let importer = TestAccount::create("pb-a-group-importer");
+    let (room_id, channels) = space_with_channels(&owner, &importer, &["general"]);
+    let messages: Vec<SignedRoomScopedOperation> = (0..3)
+        .map(|index| send(&owner, room_id, channels[0], 2_000 + 10 * index))
+        .collect();
+    let app = &importer.app;
+    let queues = app.scoped_room_runtime.admission_queues();
+    let _ = app.scoped_room_runtime.index_knobs().take_admission_rows();
+
+    queues.hold(true);
+    let submitters: Vec<_> = messages
+        .iter()
+        .map(|message| submit(app, room_id, pulled(vec![message.clone()])))
+        .collect();
+    queues.wait_queued(messages.len()).await;
+    queues.hold(false);
+    let mut outcomes = Vec::new();
+    for submitter in submitters {
+        let outcome = submitter.await.expect("the submitter ran");
+        outcomes.push(outcome.expect("the group was admitted"));
+    }
+
+    assert_eq!(queues.groups(), vec![messages.len()]);
+    assert!(
+        outcomes
+            .iter()
+            .all(|outcome| Arc::ptr_eq(outcome, &outcomes[0]))
+    );
+    for message in &messages {
+        let report = &outcomes[0].report;
+        assert!(report.admitted.contains(&id(message)), "{report:?}");
+    }
+    let rows = app
+        .scoped_room_runtime
+        .index_knobs()
+        .take_admission_rows()
+        .expect("the group committed");
+    assert_eq!(rows.operations, messages.len());
+}
+
+/// `operation` as a gossip session hands it: a live push from `from` at
+/// `round`.
+fn live_push(
+    operation: &SignedRoomScopedOperation,
+    from: AccountId,
+    round: u16,
+) -> AdmissionSubmission {
+    AdmissionSubmission {
+        operations: vec![operation.clone()],
+        objects: Vec::new(),
+        arrival: ScopedArrival::Pushed {
+            from,
+            rounds: BTreeMap::from([(id(operation), round)]),
+        },
+    }
+}
+
+/// PB-A: a group publishes one live admission per session its operations
+/// came over, each operation with how it came, so the room's gossip driver
+/// forwards each push as it would have admitted alone. The group is two
+/// peers' live pushes: one of live pushes takes no pulled submission (review
+/// m7).
+#[tokio::test]
+async fn a_group_publishes_one_live_admission_per_session() {
+    let owner = TestAccount::create("pb-a-live-owner");
+    let importer = TestAccount::create("pb-a-live-importer");
+    let (room_id, channels) = space_with_channels(&owner, &importer, &["general"]);
+    let first = send(&owner, room_id, channels[0], 2_000);
+    let second = send(&owner, room_id, channels[0], 2_010);
+    let first_pusher = AccountId::from_bytes([7; 32]);
+    let second_pusher = AccountId::from_bytes([8; 32]);
+    let app = &importer.app;
+    let queues = app.scoped_room_runtime.admission_queues();
+    let mut live = app.scoped_room_runtime.subscribe_live(room_id);
+
+    queues.hold(true);
+    let first_push = submit(app, room_id, live_push(&first, first_pusher, 2));
+    let second_push = submit(app, room_id, live_push(&second, second_pusher, 3));
+    queues.wait_queued(2).await;
+    queues.hold(false);
+    first_push.await.expect("ran").expect("admitted");
+    second_push.await.expect("ran").expect("admitted");
+    assert_eq!(queues.groups(), vec![2]);
+
+    let mut paths: BTreeMap<RoomOperationId, (Option<AccountId>, ScopedAdmissionPath)> =
+        BTreeMap::new();
+    for _ in 0..2 {
+        let admission = live.recv().await.expect("a live admission");
+        for operation in admission.operations {
+            paths.insert(id(&operation.operation), (admission.origin, operation.path));
+        }
+    }
+    assert_eq!(
+        paths.get(&id(&first)),
+        Some(&(
+            Some(first_pusher),
+            ScopedAdmissionPath::Pushed {
+                from: first_pusher,
+                round: 2,
+            },
+        ))
+    );
+    assert_eq!(
+        paths.get(&id(&second)),
+        Some(&(
+            Some(second_pusher),
+            ScopedAdmissionPath::Pushed {
+                from: second_pusher,
+                round: 3,
+            },
+        ))
+    );
+}
+
+/// PB-A: a group whose admission fails admits each of its submissions alone
+/// once more, so only the submission that fails alone fails -- its session
+/// ends -- while the others are admitted.
+#[tokio::test]
+async fn a_poisoned_submission_fails_alone_and_the_others_are_admitted() {
+    let owner = TestAccount::create("pb-a-poison-owner");
+    let importer = TestAccount::create("pb-a-poison-importer");
+    let (room_id, channels) = space_with_channels(&owner, &importer, &["first", "second", "third"]);
+    let good = send(&owner, room_id, channels[0], 2_000);
+    let poisoned = send(&owner, room_id, channels[1], 2_010);
+    let also_good = send(&owner, room_id, channels[2], 2_020);
+    let app = &importer.app;
+    let queues = app.scoped_room_runtime.admission_queues();
+    queues.poison(id(&poisoned));
+
+    queues.hold(true);
+    let submitters = [&good, &poisoned, &also_good]
+        .map(|message| submit(app, room_id, pulled(vec![message.clone()])));
+    queues.wait_queued(3).await;
+    queues.hold(false);
+    let mut outcomes = Vec::new();
+    for submitter in submitters {
+        outcomes.push(submitter.await.expect("the submitter ran"));
+    }
+
+    assert_eq!(
+        queues.groups(),
+        vec![3, 1, 1, 1],
+        "the group, then each submission alone"
+    );
+    assert!(
+        matches!(
+            outcomes[1],
+            Err(QueuedAdmissionError::Admission(
+                ScopedRoomError::SpaceNotFound { .. }
+            ))
+        ),
+        "{:?}",
+        outcomes[1]
+    );
+    for (outcome, message) in [(&outcomes[0], &good), (&outcomes[2], &also_good)] {
+        let outcome = outcome.as_ref().expect("admitted alone");
+        let report = &outcome.report;
+        assert!(report.admitted.contains(&id(message)), "{report:?}");
+    }
+    let lane = lane_scope(&owner, room_id, channels[1]);
+    let stored = authoring::find_scope_operation(app.store(), lane, id(&poisoned)).unwrap();
+    assert!(stored.is_none());
+}
+
+/// PB-A: a group's admission that panics fails the group's submitters --
+/// each learns it at once, as from a panicked session task -- and the next
+/// submission is admitted all the same.
+#[tokio::test]
+async fn a_panicking_drainer_fails_its_submitters_and_the_next_submission_recovers() {
+    let owner = TestAccount::create("pb-a-panic-owner");
+    let importer = TestAccount::create("pb-a-panic-importer");
+    let (room_id, channels) = space_with_channels(&owner, &importer, &["general"]);
+    let message = send(&owner, room_id, channels[0], 2_000);
+    let app = &importer.app;
+    let queues = app.scoped_room_runtime.admission_queues();
+
+    queues.panic_next();
+    let failed = admit_queued(app, room_id, pulled(vec![message.clone()])).await;
+    assert!(
+        matches!(failed, Err(QueuedAdmissionError::WorkerGone)),
+        "{failed:?}"
+    );
+    let admitted = admit_queued(app, room_id, pulled(vec![message.clone()]))
+        .await
+        .expect("the next submission is admitted");
+    let report = &admitted.report;
+    assert!(report.admitted.contains(&id(&message)), "{report:?}");
+}
+
+/// PB-A: a submitter that finds its room's queue full waits for room rather
+/// than dropping anything, and is admitted once the queue drained.
+#[tokio::test]
+async fn a_full_queue_makes_the_next_submitter_wait_for_room() {
+    let owner = TestAccount::create("pb-a-full-queue-owner");
+    let importer = TestAccount::create("pb-a-full-queue-importer");
+    let (room_id, _) = space_with_channels(&owner, &importer, &["general"]);
+    let app = &importer.app;
+    let queues = app.scoped_room_runtime.admission_queues();
+
+    queues.hold(true);
+    let submitters: Vec<_> = (0..MAX_QUEUED_SUBMISSIONS)
+        .map(|_| submit(app, room_id, pulled(Vec::new())))
+        .collect();
+    queues.wait_queued(MAX_QUEUED_SUBMISSIONS).await;
+    let mut next = std::pin::pin!(admit_queued(app, room_id, pulled(Vec::new())));
+    let mut context = Context::from_waker(Waker::noop());
+    let waiting = next.as_mut().poll(&mut context).is_pending();
+    let queued = queues.queued();
+    // Released before any assertion, so a failing one never leaves a
+    // drainer held.
+    queues.hold(false);
+    assert!(waiting);
+    assert_eq!(queued, MAX_QUEUED_SUBMISSIONS, "it waits for room");
+    for submitter in submitters {
+        let outcome = submitter.await.expect("the submitter ran");
+        outcome.expect("admitted");
+    }
+    next.await.expect("admitted once the queue had room");
+    assert_eq!(queues.groups(), vec![MAX_QUEUED_SUBMISSIONS, 1]);
+}
+
+/// PB-A: a submitter dropped while it waits -- its session ended -- still has
+/// its submission admitted: its peer sent it in good faith.
+#[tokio::test]
+async fn a_dropped_submitter_is_admitted_all_the_same() {
+    let owner = TestAccount::create("pb-a-dropped-owner");
+    let importer = TestAccount::create("pb-a-dropped-importer");
+    let (room_id, channels) = space_with_channels(&owner, &importer, &["general"]);
+    let message = send(&owner, room_id, channels[0], 2_000);
+    let app = &importer.app;
+    let queues = app.scoped_room_runtime.admission_queues();
+
+    queues.hold(true);
+    let dropped = submit(app, room_id, pulled(vec![message.clone()]));
+    queues.wait_queued(1).await;
+    dropped.abort();
+    let cancelled = dropped.await.is_err_and(|error| error.is_cancelled());
+    queues.hold(false);
+    assert!(cancelled);
+    // Queued after it, so admitted with it or after it.
+    admit_queued(app, room_id, pulled(Vec::new()))
+        .await
+        .expect("admitted");
+    let lane = lane_scope(&owner, room_id, channels[0]);
+    let stored = authoring::find_scope_operation(app.store(), lane, id(&message)).unwrap();
+    assert!(stored.is_some());
+}
+
+/// PB-A: an admission stamps when its commit admitted each operation, which
+/// the scale harness counts as the operation's delivery.
+#[tokio::test]
+async fn a_group_stamps_when_it_admitted_each_operation() {
+    let owner = TestAccount::create("pb-a-stamp-owner");
+    let importer = TestAccount::create("pb-a-stamp-importer");
+    let (room_id, channels) = space_with_channels(&owner, &importer, &["general"]);
+    let message = send(&owner, room_id, channels[0], 2_000);
+    let unsent = send(&owner, room_id, channels[0], 2_010);
+    let app = &importer.app;
+
+    let before = tokio::time::Instant::now();
+    admit_queued(app, room_id, pulled(vec![message.clone()]))
+        .await
+        .expect("admitted");
+    let stamp = app
+        .scoped_room_runtime
+        .admitted_at(id(&message))
+        .expect("stamped");
+    assert!(before <= stamp && stamp <= tokio::time::Instant::now());
+    assert_eq!(app.scoped_room_runtime.admitted_at(id(&unsent)), None);
+}
+
+/// PB-A (Phase B item 2, review m3): a group that moved the room's
+/// governance is followed at once, with no further traffic, by the room's
+/// trailing sweep -- an empty submission in the room's queue, the second
+/// group -- which judges, here admits, what only an admission of the whole
+/// buffer judges: a rename waiting on the one the group admitted, whose wait
+/// no operation id names.
+#[tokio::test(start_paused = true)]
+async fn a_group_that_moves_the_governance_is_followed_by_a_sweep() {
+    let owner = TestAccount::create("pb-a-follow-owner");
+    let importer = TestAccount::create("pb-a-follow-importer");
+    let (room_id, _) = space_with_channels(&owner, &importer, &["general"]);
+    let first = rename(&owner, room_id, "First", 2_000);
+    let second = rename(&owner, room_id, "Second", 2_010);
+    let app = &importer.app;
+    let runtime = &app.scoped_room_runtime;
+    let report = app
+        .scoped_rooms()
+        .admit_batch(room_id, vec![second.clone()], Vec::new())
+        .unwrap();
+    assert_eq!(report.pending.len(), 1, "{report:?}");
+    runtime.forget_pending_waits(room_id);
+    let mut live = runtime.subscribe_live(room_id);
+
+    let group = admit_queued(app, room_id, pulled(vec![first.clone()]))
+        .await
+        .expect("admitted");
+    assert!(
+        group.report.admitted.contains(&id(&first)),
+        "{:?}",
+        group.report
+    );
+    assert!(
+        !group.report.admitted.contains(&id(&second)),
+        "{:?}",
+        group.report
+    );
+    let mut published = Vec::new();
+    while !published.contains(&id(&second)) {
+        let admission = live.recv().await.expect("a live admission");
+        published.extend(
+            admission
+                .operations
+                .iter()
+                .map(|operation| id(&operation.operation)),
+        );
+    }
+    assert_eq!(runtime.admission_queues().groups(), vec![1, 1]);
+    let space = authoring::space_scope(room_id);
+    let stored = authoring::find_scope_operation(app.store(), space, id(&second)).unwrap();
+    assert!(stored.is_some());
+}
+
+/// PB-A (review m7): live pushes go before what was pulled -- a group of
+/// them takes none of the pulled submissions waiting, even older ones --
+/// and those follow, oldest first, in the next group.
+#[tokio::test]
+async fn live_pushes_are_admitted_before_pulled_submissions() {
+    let owner = TestAccount::create("pb-a-push-first-owner");
+    let importer = TestAccount::create("pb-a-push-first-importer");
+    let (room_id, channels) = space_with_channels(&owner, &importer, &["first", "second", "third"]);
+    let early = send(&owner, room_id, channels[0], 2_000);
+    let pushed = send(&owner, room_id, channels[1], 2_010);
+    let late = send(&owner, room_id, channels[2], 2_020);
+    let pusher = AccountId::from_bytes([7; 32]);
+    let app = &importer.app;
+    let queues = app.scoped_room_runtime.admission_queues();
+
+    queues.hold(true);
+    let first_pull = submit(app, room_id, pulled(vec![early.clone()]));
+    queues.wait_queued(1).await;
+    let push = submit(
+        app,
+        room_id,
+        AdmissionSubmission {
+            operations: vec![pushed.clone()],
+            objects: Vec::new(),
+            arrival: ScopedArrival::Pushed {
+                from: pusher,
+                rounds: BTreeMap::from([(id(&pushed), 1)]),
+            },
+        },
+    );
+    queues.wait_queued(2).await;
+    let second_pull = submit(app, room_id, pulled(vec![late.clone()]));
+    queues.wait_queued(3).await;
+    queues.hold(false);
+    let first_pull = first_pull.await.expect("ran").expect("admitted");
+    let push = push.await.expect("ran").expect("admitted");
+    let second_pull = second_pull.await.expect("ran").expect("admitted");
+
+    assert_eq!(
+        queues.groups(),
+        vec![1, 2],
+        "the push alone, then the pulls"
+    );
+    assert!(push.report.admitted.contains(&id(&pushed)));
+    assert!(
+        !push.report.admitted.contains(&id(&early)),
+        "{:?}",
+        push.report
+    );
+    assert!(Arc::ptr_eq(&first_pull, &second_pull));
+    assert!(first_pull.report.admitted.contains(&id(&early)));
+    assert!(first_pull.report.admitted.contains(&id(&late)));
+}

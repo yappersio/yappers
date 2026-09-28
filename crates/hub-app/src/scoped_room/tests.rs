@@ -34,14 +34,15 @@ use hub_core::{
 };
 use hub_crypto::{DeviceKeyBundle, OsEntropy, VaultPassword};
 use hub_room::ScopedRejectReason;
-use hub_store::LocalIdentity;
+use hub_store::{LocalIdentity, ROOM_SCOPED_RELAYED_FLUSH_MAX_COMMITS};
 use tokio::sync::broadcast::error::TryRecvError;
+use tokio_util::sync::CancellationToken;
 
 use crate::{HubApp, InitialVaultProtector, StateInvalidationScope, UnlockedLocalDevice};
 
 use super::{
-    ScopedChannelNeighbors, ScopedRoomError, admission, authoring, governance, index,
-    reduced_state_cache, registry, sync,
+    ScopedChannelNeighbors, ScopedRoomError, admission, authoring, governance, index, registry,
+    relayed_flush, sync,
 };
 
 /// One locally created account plus its data directory, closed over its own
@@ -3966,13 +3967,13 @@ fn edit_and_delete_publish_expected_scopes() {
     assert!(matches!(invalidations.try_recv(), Err(TryRecvError::Empty)));
 }
 
-// ADR 0055 plan slice S28b: the reduced-state cache, which since plan slice
-// S46m only the tests' fold oracle reads.
+// ADR 0055 plan slices S46d and S46m: admission folds nothing; the tests'
+// fold oracle (plan slice S46h) folds what the store holds.
 
 /// Creates a Space with one channel, opens the owner's writer lane there and
 /// sends `messages` messages, returning the Space, the channel, and the three
-/// scopes `send_text` itself folds: Space, channel and the owner's own
-/// writer lane. Consumes `1_000 .. 1_030 + 10 * messages`.
+/// scopes its content lives in: Space, channel and the owner's own writer
+/// lane. Consumes `1_000 .. 1_030 + 10 * messages`.
 fn setup_channel_with_messages(
     owner: &TestAccount,
     messages: u64,
@@ -4014,115 +4015,6 @@ fn setup_channel_with_messages(
     ];
     (room_id, channel_id, scopes)
 }
-
-/// Unchanged heads are served from the cache: the very same shared
-/// reduction, counted as a hit, with nothing extended or folded.
-#[test]
-fn a_fold_of_unchanged_heads_returns_the_cached_reduction() {
-    let owner = TestAccount::create("s28b-owner-1");
-    let (room_id, _, scopes) = setup_channel_with_messages(&owner, 2);
-    let cache = owner.app.scoped_room_runtime.reduced_states();
-    let store = owner.app.store();
-
-    let first = reduced_state_cache::reduce_scopes(cache, store, room_id, &scopes).unwrap();
-    let before = cache.counts();
-    let second = reduced_state_cache::reduce_scopes(cache, store, room_id, &scopes).unwrap();
-    let after = cache.counts();
-
-    assert!(Arc::ptr_eq(&first, &second));
-    assert_eq!(after.hits, before.hits + 1);
-    assert_eq!(after.extensions, before.extensions);
-    assert_eq!(after.full_folds, before.full_folds);
-}
-
-/// After `send_text`, the next fold of the same scopes extends the cached
-/// reduction by the new message instead of folding every operation again,
-/// and the result equals a fresh, uncached reduction of those scopes.
-#[test]
-fn a_fold_after_send_text_extends_the_cached_reduction() {
-    let owner = TestAccount::create("s28b-owner-2");
-    let (room_id, channel_id, scopes) = setup_channel_with_messages(&owner, 4);
-    let cache = owner.app.scoped_room_runtime.reduced_states();
-    let cached =
-        reduced_state_cache::reduce_scopes(cache, owner.app.store(), room_id, &scopes).unwrap();
-
-    let sent = owner
-        .app
-        .scoped_rooms()
-        .send_text(owner.device(), room_id, channel_id, "one more", 2_000)
-        .unwrap();
-    let extended = assert_read_extends(&owner.app, room_id, &scopes, "send_text");
-
-    assert!(!cached.state().is_admitted(sent.operation_id));
-    assert!(extended.state().is_admitted(sent.operation_id));
-}
-
-/// A governance operation among the operations the scopes gained always
-/// folds from scratch: `create_category` adds a Space-governance operation,
-/// so the next fold of the same scopes is a full fold, never an extension
-/// -- even though one new operation against a dozen cached is well inside
-/// the extension's own delta bound.
-#[test]
-fn a_fold_after_a_governance_operation_folds_from_scratch() {
-    let owner = TestAccount::create("s28b-owner-3");
-    let (room_id, _, scopes) = setup_channel_with_messages(&owner, 4);
-    let cache = owner.app.scoped_room_runtime.reduced_states();
-    let store = owner.app.store();
-    reduced_state_cache::reduce_scopes(cache, store, room_id, &scopes).unwrap();
-
-    let category_id = owner
-        .app
-        .scoped_rooms()
-        .create_category(owner.device(), room_id, "Topics", 2_000)
-        .unwrap();
-    let before = cache.counts();
-    let reduction = reduced_state_cache::reduce_scopes(cache, store, room_id, &scopes).unwrap();
-    let after = cache.counts();
-
-    assert_eq!(after.full_folds, before.full_folds + 1);
-    assert_eq!(after.extensions, before.extensions);
-    assert!(reduction.state().category(category_id).is_some());
-}
-
-/// The cache stays within its operation bound by evicting the least
-/// recently used reduction first. With room for the channel fold and the
-/// writer-lane fold together minus one operation, folding the Space, then
-/// the channel, then the writer lane keeps only the last: it is then served
-/// as a hit, while the evicted channel fold has to be folded again.
-#[test]
-fn reduced_state_cache_evicts_the_least_recently_used_fold() {
-    let owner = TestAccount::create("s28b-owner-5");
-    let (room_id, _, [space, channel, writer]) = setup_channel_with_messages(&owner, 2);
-    let store = owner.app.store();
-    let space_fold = [space];
-    let channel_fold = [space, channel];
-    let writer_fold = [space, channel, writer];
-    let fold_size = |scopes: &[RoomScopeIdBody]| {
-        let unbounded = reduced_state_cache::ReducedStateCache::default();
-        reduced_state_cache::reduce_scopes(&unbounded, store, room_id, scopes)
-            .unwrap()
-            .operation_count()
-    };
-    let capacity = fold_size(&channel_fold[..]) + fold_size(&writer_fold[..]) - 1;
-    let cache = reduced_state_cache::ReducedStateCache::with_capacity(capacity);
-
-    for scopes in [&space_fold[..], &channel_fold[..], &writer_fold[..]] {
-        reduced_state_cache::reduce_scopes(&cache, store, room_id, scopes).unwrap();
-        assert!(cache.cached_operations() <= capacity);
-    }
-    assert_eq!(cache.cached_operations(), fold_size(&writer_fold[..]));
-
-    let before = cache.counts();
-    reduced_state_cache::reduce_scopes(&cache, store, room_id, &writer_fold).unwrap();
-    reduced_state_cache::reduce_scopes(&cache, store, room_id, &channel_fold).unwrap();
-    let after = cache.counts();
-    assert_eq!(after.hits, before.hits + 1);
-    assert_eq!(after.full_folds, before.full_folds + 1);
-    assert!(cache.cached_operations() <= capacity);
-}
-
-// ADR 0055 plan slice P2: admission independent of a Space's size and
-// history -- the reduced-state cache fed from the store's admission log.
 
 /// Every operation `app` holds in `scopes`, reduced from scratch.
 fn full_fold(
@@ -4185,188 +4077,16 @@ fn import_channel_with_messages(
     (room_id, channel_id, scopes)
 }
 
-/// Asserts that folding `scopes` in `app` is served as a hit on the fold
-/// the cache already holds for them, and that it equals a full fold of what
-/// the store holds there; returns it.
-fn assert_fold_is_a_hit(
-    app: &Arc<HubApp>,
-    room_id: RoomId,
-    scopes: &[RoomScopeIdBody],
-    context: &str,
-) -> Arc<hub_room::ScopedSpaceReduction> {
-    let cache = app.scoped_room_runtime.reduced_states();
-    let before = cache.counts();
-    let cached = reduced_state_cache::reduce_scopes(cache, app.store(), room_id, scopes).unwrap();
-    let after = cache.counts();
-    assert_eq!(after.hits, before.hits + 1, "{context}: served as a hit");
-    assert_eq!(
-        after.extensions, before.extensions,
-        "{context}: nothing extended"
-    );
-    assert_eq!(
-        after.full_folds, before.full_folds,
-        "{context}: nothing folded from scratch"
-    );
-    assert_eq!(
-        *cached,
-        full_fold(app, room_id, scopes),
-        "{context}: equal to a full fold"
-    );
-    cached
-}
-
-/// Asserts that folding `scopes` in `app` extends the fold cached for them
-/// by what admissions stored since, folding nothing from scratch, and that
-/// it equals a full fold of what the store holds there.
-fn assert_read_extends(
-    app: &Arc<HubApp>,
-    room_id: RoomId,
-    scopes: &[RoomScopeIdBody],
-    context: &str,
-) -> Arc<hub_room::ScopedSpaceReduction> {
-    let cache = app.scoped_room_runtime.reduced_states();
-    let before = cache.counts();
-    let extended = reduced_state_cache::reduce_scopes(cache, app.store(), room_id, scopes).unwrap();
-    let after = cache.counts();
-    assert_eq!(
-        after.extensions,
-        before.extensions + 1,
-        "{context}: extended once"
-    );
-    assert_eq!(
-        after.full_folds, before.full_folds,
-        "{context}: nothing folded from scratch"
-    );
-    assert_eq!(
-        *extended,
-        full_fold(app, room_id, scopes),
-        "{context}: equal to a full fold"
-    );
-    extended
-}
-
-/// ADR 0055 plan slices S46d and S46m: admission folds nothing. A batch of
-/// messages it judges by the content index, and the next read of the
-/// channel's content extends its fold by them; a batch of governance it
-/// judges by the room's evaluator, and the next fold of the Space scope
-/// equals a full fold. After a batch of both, the channel's content fold is
-/// current for the store once one read has folded the governance in.
-#[test]
-fn admission_folds_nothing_and_a_read_extends_by_the_content_it_stored() {
-    let owner = TestAccount::create("p2-owner-1");
-    let importer = TestAccount::create("p2-importer-1");
-    let (room_id, channel_id, scopes) = import_channel_with_messages(&owner, &importer, 8);
-    let space = scopes[0];
-    let cache = importer.app.scoped_room_runtime.reduced_states();
-    let history =
-        reduced_state_cache::reduce_scopes(cache, importer.app.store(), room_id, &scopes).unwrap();
-    assert_eq!(*history, full_fold(&importer.app, room_id, &scopes));
-
-    let mut sent = Vec::new();
-    for index in 0..2_u64 {
-        let message = owner
-            .app
-            .scoped_rooms()
-            .send_text(owner.device(), room_id, channel_id, "more", 2_000 + index)
-            .unwrap();
-        sent.push(message.operation_id);
-    }
-    let messages = missing_operations(&owner, &importer, &scopes);
-    // The channel's governance, which the content index judges by.
-    reduced_state_cache::reduce_scopes(cache, importer.app.store(), room_id, &scopes[..2]).unwrap();
-    let before = cache.counts();
-    let report = importer
-        .app
-        .scoped_rooms()
-        .admit_batch(room_id, messages, Vec::new())
-        .unwrap();
-    let after = cache.counts();
-    for operation_id in &sent {
-        assert!(report.admitted.contains(operation_id), "{report:?}");
-    }
-    assert_eq!(
-        after.extensions, before.extensions,
-        "admission extends nothing"
-    );
-    assert_eq!(
-        after.full_folds, before.full_folds,
-        "admission folds nothing"
-    );
-    let extended = assert_read_extends(&importer.app, room_id, &scopes, "messages");
-    for operation_id in &sent {
-        assert!(extended.state().is_admitted(*operation_id));
-    }
-
-    let category_id = owner
-        .app
-        .scoped_rooms()
-        .create_category(owner.device(), room_id, "Topics", 2_010)
-        .unwrap();
-    let governance = missing_operations(&owner, &importer, &[space]);
-    let before = cache.counts();
-    let report = importer
-        .app
-        .scoped_rooms()
-        .admit_batch(room_id, governance, Vec::new())
-        .unwrap();
-    let after = cache.counts();
-    assert!(report.pending.is_empty(), "{report:?}");
-    assert!(report.rejected.is_empty(), "{report:?}");
-    assert_eq!(
-        after.extensions, before.extensions,
-        "admission extends nothing"
-    );
-    assert_eq!(
-        after.full_folds, before.full_folds,
-        "admission folds no governance"
-    );
-    let cached =
-        reduced_state_cache::reduce_scopes(cache, importer.app.store(), room_id, &[space]).unwrap();
-    assert_eq!(*cached, full_fold(&importer.app, room_id, &[space]));
-    assert!(cached.state().category(category_id).is_some());
-
-    let mixed_category_id = owner
-        .app
-        .scoped_rooms()
-        .create_category(owner.device(), room_id, "Links", 2_020)
-        .unwrap();
-    let mixed_message = owner
-        .app
-        .scoped_rooms()
-        .send_text(owner.device(), room_id, channel_id, "mixed", 2_030)
-        .unwrap();
-    let mixed = missing_operations(&owner, &importer, &scopes);
-    let report = importer
-        .app
-        .scoped_rooms()
-        .admit_batch(room_id, mixed, Vec::new())
-        .unwrap();
-    assert!(report.pending.is_empty(), "{report:?}");
-    assert!(report.rejected.is_empty(), "{report:?}");
-    // The channel's content fold was not redone under the room's lock: the
-    // next read folds the category in from scratch, and the read after that
-    // is a hit.
-    let before = cache.counts();
-    reduced_state_cache::reduce_scopes(cache, importer.app.store(), room_id, &scopes).unwrap();
-    assert_eq!(cache.counts().full_folds, before.full_folds + 1);
-    let cached = assert_fold_is_a_hit(&importer.app, room_id, &scopes, "mixed");
-    assert!(cached.state().category(mixed_category_id).is_some());
-    assert!(cached.state().is_admitted(mixed_message.operation_id));
-}
-
 /// ADR 0055 plan slice S46d: a message waiting for its predecessor is
-/// neither stored nor folded: a read of its channel's content while it
-/// waits equals a full fold of the store and holds none of it, and once the
-/// predecessor arrives and the pending buffer admits it, the next read
-/// extends by both.
+/// neither stored nor folded: a fold of its channel's content while it
+/// waits holds none of it, and once the predecessor arrives and the pending
+/// buffer admits it, a fold holds both.
 #[test]
 fn a_pending_message_is_neither_stored_nor_folded_until_its_predecessor_arrives() {
     let owner = TestAccount::create("p2-owner-2");
     let importer = TestAccount::create("p2-importer-2");
     let (room_id, channel_id, scopes) = import_channel_with_messages(&owner, &importer, 8);
     let writer = scopes[2];
-    let cache = importer.app.scoped_room_runtime.reduced_states();
-    reduced_state_cache::reduce_scopes(cache, importer.app.store(), room_id, &scopes).unwrap();
     let mut sent = Vec::new();
     for index in 0..2_u64 {
         let message = owner
@@ -4395,8 +4115,8 @@ fn a_pending_message_is_neither_stored_nor_folded_until_its_predecessor_arrives(
             .unwrap()
             .is_none()
     );
-    let cached = assert_fold_is_a_hit(&importer.app, room_id, &scopes, "pending");
-    assert!(!cached.contains(second_id));
+    let waiting = full_fold(&importer.app, room_id, &scopes);
+    assert!(!waiting.contains(second_id));
 
     let report = importer
         .app
@@ -4405,66 +4125,9 @@ fn a_pending_message_is_neither_stored_nor_folded_until_its_predecessor_arrives(
         .unwrap();
     assert!(report.admitted.contains(&first_id), "{report:?}");
     assert!(report.admitted.contains(&second_id), "{report:?}");
-    let extended = assert_read_extends(&importer.app, room_id, &scopes, "released");
-    assert!(extended.state().is_admitted(second_id));
-}
-
-/// A reader's fold of scopes many admissions grew reads, on its next miss,
-/// only what they gained since its revision -- from the store's admission
-/// log, never their histories -- and extends to a fold equal to a full one.
-/// No admission of a message meanwhile folds anything (ADR 0055 plan slice
-/// S46d): the content index judges it.
-#[test]
-fn cache_miss_after_many_admissions_reads_only_the_delta() {
-    let owner = TestAccount::create("p2-owner-3");
-    let importer = TestAccount::create("p2-importer-3");
-    let (room_id, channel_id, [space, _, writer]) =
-        import_channel_with_messages(&owner, &importer, 24);
-    let cache = importer.app.scoped_room_runtime.reduced_states();
-    let store = importer.app.store();
-    let reader_scopes = [space, writer];
-    let before_admissions =
-        reduced_state_cache::reduce_scopes(cache, store, room_id, &reader_scopes).unwrap();
-
-    let admissions = 4_u64;
-    for index in 0..admissions {
-        let message = owner
-            .app
-            .scoped_rooms()
-            .send_text(owner.device(), room_id, channel_id, "later", 2_000 + index)
-            .unwrap();
-        let operation =
-            authoring::find_scope_operation(owner.app.store(), writer, message.operation_id)
-                .unwrap()
-                .expect("sent message is stored");
-        let before = cache.counts();
-        let report = importer
-            .app
-            .scoped_rooms()
-            .admit_batch(room_id, vec![operation], Vec::new())
-            .unwrap();
-        let after = cache.counts();
-        assert_eq!(report.admitted, vec![message.operation_id]);
-        assert_eq!(after.extensions, before.extensions, "admission {index}");
-        assert_eq!(after.full_folds, before.full_folds, "admission {index}");
-    }
-
-    let before = cache.counts();
-    let after_admissions =
-        reduced_state_cache::reduce_scopes(cache, store, room_id, &reader_scopes).unwrap();
-    let after = cache.counts();
-    let read = after.operations_read - before.operations_read;
-    assert_eq!(read, admissions, "only the delta is read");
-    assert_eq!(after.extensions, before.extensions + 1);
-    assert_eq!(after.full_folds, before.full_folds);
-    assert_eq!(
-        after_admissions.operation_count(),
-        before_admissions.operation_count() + admissions as usize
-    );
-    assert_eq!(
-        *after_admissions,
-        full_fold(&importer.app, room_id, &reader_scopes)
-    );
+    let released = full_fold(&importer.app, room_id, &scopes);
+    assert!(released.state().is_admitted(first_id));
+    assert!(released.state().is_admitted(second_id));
 }
 
 // ADR 0055 plan slice P3: authoring's next author step from the store's
@@ -4637,4 +4300,168 @@ fn next_author_step_from_the_chain_tips_matches_the_scope_scan() {
         }
         assert!(chains >= 5, "every device's chains are indexed: {chains}");
     }
+}
+
+// ADR 0055 plan slice PB-B: relayed admissions reach the disk off the
+// admission path, through the relayed flusher.
+
+/// Has `owner` send `messages` messages to `channel_id`, starting at
+/// `base_ms`, and `importer` admit what it lacks of them in `scopes` one
+/// operation per batch -- one relayed commit each -- in each scope's author
+/// chain order.
+fn relay_new_messages(
+    owner: &TestAccount,
+    importer: &TestAccount,
+    room_id: RoomId,
+    channel_id: RoomChannelId,
+    scopes: &[RoomScopeIdBody],
+    messages: u64,
+    base_ms: u64,
+) {
+    for index in 0..messages {
+        owner
+            .app
+            .scoped_rooms()
+            .send_text(
+                owner.device(),
+                room_id,
+                channel_id,
+                "relayed",
+                base_ms + 10 * index,
+            )
+            .unwrap();
+    }
+    for scope in scopes {
+        let mut missing = missing_operations(owner, importer, std::slice::from_ref(scope));
+        missing.sort_by_key(|operation| operation.unsigned.id_body.author_seq);
+        for operation in missing {
+            let operation_id = operation.unsigned.operation_id;
+            let report = importer
+                .app
+                .scoped_rooms()
+                .import_operations(room_id, vec![operation], Vec::new())
+                .unwrap();
+            assert!(report.admitted.contains(&operation_id), "{report:?}");
+        }
+    }
+}
+
+/// Waits, a tenth of the flush interval at a time, until `app`'s store
+/// holds no relayed admission off the disk.
+async fn wait_until_flushed(app: &Arc<HubApp>) {
+    for _ in 0..100 {
+        if app.store().relayed_dirty_since().is_none() {
+            return;
+        }
+        tokio::time::sleep(relayed_flush::RELAYED_FLUSH_INTERVAL / 10).await;
+    }
+    panic!("the relayed flusher never flushed");
+}
+
+/// A relayed admission leaves the store dirty, and the flusher puts it on
+/// disk on its interval's first tick: not before, since nothing woke it,
+/// and not much after.
+#[tokio::test(start_paused = true)]
+async fn the_flusher_puts_a_relayed_admission_on_disk_within_its_interval() {
+    let interval = relayed_flush::RELAYED_FLUSH_INTERVAL;
+    let owner = TestAccount::create("pbb-owner-1");
+    let importer = TestAccount::create("pbb-importer-1");
+    let (room_id, channel_id, scopes) = import_channel_with_messages(&owner, &importer, 0);
+    let store = importer.app.store();
+    store.flush_relayed_admissions().unwrap();
+    let cancel = CancellationToken::new();
+    let flusher = relayed_flush::spawn(Arc::clone(&importer.app), cancel.clone());
+
+    relay_new_messages(&owner, &importer, room_id, channel_id, &scopes, 1, 2_000);
+    assert!(store.relayed_dirty_since().is_some());
+    let started = tokio::time::Instant::now();
+    tokio::time::sleep(interval / 2).await;
+    assert!(
+        store.relayed_dirty_since().is_some(),
+        "nothing flushes before the tick"
+    );
+    wait_until_flushed(&importer.app).await;
+    assert!(started.elapsed() <= interval + interval / 5);
+    assert_eq!(store.relayed_unflushed_commits(), 0);
+
+    cancel.cancel();
+    flusher.await.unwrap();
+}
+
+/// [`ROOM_SCOPED_RELAYED_FLUSH_MAX_COMMITS`] relayed commits wake the
+/// flusher, which puts them on disk at once rather than on its next tick.
+#[tokio::test(start_paused = true)]
+async fn the_flusher_flushes_at_once_after_the_bound_of_relayed_commits() {
+    let owner = TestAccount::create("pbb-owner-2");
+    let importer = TestAccount::create("pbb-importer-2");
+    let (room_id, channel_id, scopes) = import_channel_with_messages(&owner, &importer, 0);
+    let store = importer.app.store();
+    store.flush_relayed_admissions().unwrap();
+    let cancel = CancellationToken::new();
+    let flusher = relayed_flush::spawn(Arc::clone(&importer.app), cancel.clone());
+
+    relay_new_messages(
+        &owner,
+        &importer,
+        room_id,
+        channel_id,
+        &scopes,
+        ROOM_SCOPED_RELAYED_FLUSH_MAX_COMMITS,
+        2_000,
+    );
+    assert!(store.relayed_unflushed_commits() >= ROOM_SCOPED_RELAYED_FLUSH_MAX_COMMITS);
+    let started = tokio::time::Instant::now();
+    wait_until_flushed(&importer.app).await;
+    assert!(
+        started.elapsed() < relayed_flush::RELAYED_FLUSH_INTERVAL,
+        "woken, not ticked"
+    );
+    assert_eq!(store.relayed_unflushed_commits(), 0);
+
+    cancel.cancel();
+    flusher.await.unwrap();
+}
+
+/// Cancelling the flusher ends it at once, after a last flush of what still
+/// waits for the disk.
+#[tokio::test(start_paused = true)]
+async fn the_flusher_stops_on_cancel_after_a_last_flush() {
+    let owner = TestAccount::create("pbb-owner-3");
+    let importer = TestAccount::create("pbb-importer-3");
+    let (room_id, channel_id, scopes) = import_channel_with_messages(&owner, &importer, 0);
+    let cancel = CancellationToken::new();
+    let flusher = relayed_flush::spawn(Arc::clone(&importer.app), cancel.clone());
+    relay_new_messages(&owner, &importer, room_id, channel_id, &scopes, 1, 2_000);
+    assert!(importer.app.store().relayed_dirty_since().is_some());
+
+    cancel.cancel();
+    tokio::time::timeout(relayed_flush::RELAYED_FLUSH_INTERVAL / 10, flusher)
+        .await
+        .expect("the flusher stops at once")
+        .unwrap();
+    assert_eq!(importer.app.store().relayed_dirty_since(), None);
+    assert_eq!(importer.app.store().relayed_unflushed_commits(), 0);
+}
+
+/// An authored commit is on disk at once, and takes every relayed
+/// admission committed before it there with it; the author's own store
+/// never waits for the disk.
+#[test]
+fn an_authored_commit_is_durable_at_once_and_flushes_what_was_relayed() {
+    let owner = TestAccount::create("pbb-owner-4");
+    let importer = TestAccount::create("pbb-importer-4");
+    let (room_id, channel_id, scopes) = import_channel_with_messages(&owner, &importer, 0);
+    relay_new_messages(&owner, &importer, room_id, channel_id, &scopes, 1, 2_000);
+    assert_eq!(owner.app.store().relayed_dirty_since(), None);
+    let store = importer.app.store();
+    assert!(store.relayed_dirty_since().is_some());
+    assert!(store.relayed_unflushed_commits() > 0);
+
+    importer
+        .app
+        .scoped_rooms()
+        .create_space(importer.device(), "Own", 3_000)
+        .unwrap();
+    assert_eq!(store.relayed_dirty_since(), None);
+    assert_eq!(store.relayed_unflushed_commits(), 0);
 }

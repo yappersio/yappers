@@ -2558,3 +2558,204 @@ async fn a_returning_peer_catches_up_with_little_more_than_it_missed() {
     let _ = member_session.stop().await;
     let _ = owner_session.stop().await;
 }
+
+/// PB-E: a member storing the first three messages of the owner's lane,
+/// thirty long, with the owner's chain of it.
+struct ChainFixture {
+    owner: TestAccount,
+    member: TestAccount,
+    room_id: RoomId,
+    lane: RoomScopeIdBody,
+    chain: Vec<SignedRoomScopedOperation>,
+}
+
+impl ChainFixture {
+    async fn new(name: &str) -> Self {
+        const MESSAGES: u64 = 30;
+        let owner = TestAccount::create(&format!("{name}-owner")).await;
+        let member = TestAccount::create(&format!("{name}-member")).await;
+        let (room_id, channel_id) = join_space_with_members(&owner, &[&member], 1_000);
+        for index in 0..MESSAGES {
+            owner
+                .app
+                .scoped_rooms()
+                .send_text(
+                    &owner.device,
+                    room_id,
+                    channel_id,
+                    &format!("message {index}"),
+                    3_000 + index,
+                )
+                .expect("the owner sends");
+        }
+        import_scope(
+            &owner,
+            &member,
+            room_id,
+            authoring::channel_scope(room_id, channel_id),
+        );
+        let (lane, chain) = owner_chain(&owner, room_id, channel_id);
+        import_as_is(&owner, &member, room_id, chain[..3].to_vec());
+        Self {
+            owner,
+            member,
+            room_id,
+            lane,
+            chain,
+        }
+    }
+
+    /// The lane gap of the chain's position `index`, as a pending operation
+    /// just above it shows it.
+    fn gap(&self, index: usize) -> ScopedLaneGap {
+        let wanted = &self.chain[index].unsigned;
+        ScopedLaneGap {
+            scope: self.lane,
+            device_id: wanted.id_body.author_device_id,
+            device_generation: wanted.id_body.author_device_generation,
+            seq: wanted.id_body.author_seq,
+            operation_id: wanted.operation_id,
+        }
+    }
+
+    /// Stores the chain's positions `range` in the member.
+    fn store(&self, range: std::ops::Range<usize>) {
+        import_as_is(
+            &self.owner,
+            &self.member,
+            self.room_id,
+            self.chain[range].to_vec(),
+        );
+    }
+}
+
+/// PB-E: a peer that answers slowly but surely is timed by its late answer.
+/// Its first request times out and goes to another peer, but its answer,
+/// admitted a second past that deadline, still times its round trip and
+/// ends its backoff, so its next request is not asked of another peer
+/// before an answer that slow could come.
+#[tokio::test(start_paused = true)]
+async fn a_slow_but_live_peer_is_not_asked_again_early() {
+    let fixture = ChainFixture::new("pb-e-slow").await;
+    let store = fixture.member.app.store();
+    let repairs = fixture.member.app.scoped_room_runtime.repairs();
+    let slow_account = AccountId::from_bytes([0x61; 32]);
+    let (slow_queue, mut slow_frames) = sync::WriterQueue::new_for_test();
+    let (fast_queue, mut fast_frames) = sync::WriterQueue::new_for_test();
+    let slow = repairs.join(fixture.room_id, slow_account, &slow_queue, None);
+    let fast = repairs.join(
+        fixture.room_id,
+        AccountId::from_bytes([0x62; 32]),
+        &fast_queue,
+        None,
+    );
+    slow.want_lanes(store, &[&fixture.gap(9)], |_| true, |_| false)
+        .expect("want the range");
+    assert_eq!(wants_written(&mut slow_frames).len(), 1);
+
+    // Past the slow peer's first timeout: the range goes to the other peer,
+    // and the slow peer's timeout doubles.
+    tokio::time::sleep(Duration::from_millis(2_100)).await;
+    assert_eq!(wants_written(&mut fast_frames).len(), 1);
+    assert_eq!(slow.timeout(), Duration::from_secs(4));
+
+    // The slow peer's answer lands three seconds after it was asked.
+    tokio::time::sleep(Duration::from_millis(900)).await;
+    fixture.store(3..10);
+    repairs.admitted(fixture.room_id, &fixture.chain[3..10], Some(slow_account));
+    // Three seconds, plus four times half of it.
+    let timeout = slow.timeout();
+    assert!(
+        (Duration::from_millis(8_500)..=Duration::from_millis(9_500)).contains(&timeout),
+        "the late answer timed the slow peer: {timeout:?}"
+    );
+
+    slow.want_lanes(store, &[&fixture.gap(19)], |_| true, |_| false)
+        .expect("want the next range");
+    assert_eq!(wants_written(&mut slow_frames).len(), 1);
+    tokio::time::sleep(Duration::from_secs(8)).await;
+    assert!(
+        wants_written(&mut fast_frames).is_empty(),
+        "the slow peer's range is not asked of another peer early"
+    );
+    assert!(wants_written(&mut slow_frames).is_empty());
+    assert_eq!(repairs.stats(fixture.room_id).timeouts, 1);
+    drop(slow);
+    drop(fast);
+}
+
+/// PB-E: a session's timeout doubles with each of its timeouts without
+/// progress (RFC 6298, section 5.5) and falls back to its round trip once
+/// an answer to a request asked of it once times one.
+#[tokio::test(start_paused = true)]
+async fn a_sessions_backoff_doubles_and_resets() {
+    let fixture = ChainFixture::new("pb-e-backoff").await;
+    let repairs = fixture.member.app.scoped_room_runtime.repairs();
+    let account = AccountId::from_bytes([0x61; 32]);
+    let (queue, mut frames) = sync::WriterQueue::new_for_test();
+    let lone = repairs.join(fixture.room_id, account, &queue, None);
+    lone.want_lanes(
+        fixture.member.app.store(),
+        &[&fixture.gap(9)],
+        |_| true,
+        |_| false,
+    )
+    .expect("want the range");
+    assert_eq!(lone.timeout(), Duration::from_secs(2));
+    tokio::time::sleep(Duration::from_millis(2_100)).await;
+    assert_eq!(lone.timeout(), Duration::from_secs(4));
+    tokio::time::sleep(Duration::from_secs(4)).await;
+    assert_eq!(lone.timeout(), Duration::from_secs(8));
+    assert_eq!(wants_written(&mut frames).len(), 3);
+
+    // An operation asked of it once, answered a second later: its round
+    // trip, one second plus four times half of it, and no backoff.
+    let asked = &fixture.chain[15];
+    lone.want_operations([(Some(fixture.lane), asked.unsigned.operation_id)]);
+    assert_eq!(wants_written(&mut frames).len(), 1);
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    repairs.admitted(fixture.room_id, std::slice::from_ref(asked), Some(account));
+    assert_eq!(lone.timeout(), Duration::from_secs(3));
+    drop(lone);
+}
+
+/// PB-E: a lane gap of one position waits for the live path's reordering
+/// before it is asked for; the missing position arriving within the grace
+/// closes it with no request. A gap of more positions is asked for at once.
+#[tokio::test(start_paused = true)]
+async fn a_lane_gap_closed_by_reordering_asks_nobody() {
+    let fixture = ChainFixture::new("pb-e-reorder").await;
+    let store = fixture.member.app.store();
+    let repairs = fixture.member.app.scoped_room_runtime.repairs();
+    let (queue, mut frames) = sync::WriterQueue::new_for_test();
+    let lone = repairs.join(
+        fixture.room_id,
+        AccountId::from_bytes([0x61; 32]),
+        &queue,
+        None,
+    );
+    lone.want_lanes(store, &[&fixture.gap(3)], |_| true, |_| false)
+        .expect("want the gap");
+    assert!(
+        wants_written(&mut frames).is_empty(),
+        "a one-position gap waits for reordering"
+    );
+    // Within the grace, `REPAIR_REORDER_MIN` before any round trip.
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    fixture.store(3..4);
+    tokio::time::sleep(Duration::from_secs(5)).await;
+    assert!(
+        wants_written(&mut frames).is_empty(),
+        "a gap reordering closed asks nobody"
+    );
+    assert_eq!(repairs.stats(fixture.room_id).requests, 0);
+
+    lone.want_lanes(store, &[&fixture.gap(9)], |_| true, |_| false)
+        .expect("want a longer gap");
+    assert_eq!(
+        wants_written(&mut frames).len(),
+        1,
+        "a gap of six positions is asked for at once"
+    );
+    drop(lone);
+}

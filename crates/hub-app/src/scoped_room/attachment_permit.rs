@@ -53,10 +53,6 @@
 //! indistinguishable, collapsing steps 1 and 2 into one refusal reason. It
 //! is one point read of the origin's content row, which names its lane and
 //! channel (ADR 0055 plan slice S46f); nothing folds the channel's content.
-//! A channel whose governance passes the fold's operation ceiling cannot
-//! prove the attachment live, so the permit is refused
-//! ([`RoomScopedAttachmentPermitRefusal::NOT_LIVE`]) rather than failing,
-//! and the session carrying the request goes on.
 
 use hub_core::{
     channel_publication::ChannelPublicationKind,
@@ -199,18 +195,13 @@ impl ScopedRoomUseCases {
         }
 
         // Step 4: liveness -- see that method's own doc for cost and key
-        // material. A channel whose governance passes the operation ceiling
-        // cannot prove it.
-        let live = match self.channel_has_live_attachment_reference(
+        // material.
+        let live = self.channel_has_live_attachment_reference(
             room_id,
             origin.channel_id,
             origin_operation_id,
             local_device,
-        ) {
-            Ok(live) => live,
-            Err(ScopedRoomError::ScopedSpace(_)) => false,
-            Err(error) => return Err(error),
-        };
+        )?;
         if !live {
             return Ok(ScopedAttachmentPermitOutcome::Refused(
                 RoomScopedAttachmentPermitRefusal::NOT_LIVE,

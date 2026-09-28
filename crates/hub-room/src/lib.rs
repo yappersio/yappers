@@ -28,15 +28,21 @@ pub use scoped_log_staging::{
 pub use scoped_space::{
     AccessLevel, AccessSource, ContentNeed, GovernanceView, GrantLoss, GrantLosses, LaneChainId,
     LaneChainOperations, LaneForks, LaneOverlay, LanePosition, LaneProfile, LaneSegment,
-    LaneStanding, LaneVerdict, MAX_SCOPED_SPACE_OPERATIONS, ScopedAttachmentOrigin,
-    ScopedAuthorization, ScopedChainCutoffs, ScopedChannelHistory, ScopedChannelKeyEpoch,
-    ScopedDeviceLoss, ScopedHistoryAnchor, ScopedRejectReason, ScopedRevocationRecord,
-    ScopedSpaceAvatarState, ScopedSpaceChannel, ScopedSpaceDenial, ScopedSpaceError,
-    ScopedSpaceGenesis, ScopedSpaceInvite, ScopedSpaceJoinPolicyState, ScopedSpaceMailboxRoute,
-    ScopedSpaceReduction, ScopedSpaceRole, ScopedSpaceState, ScopedVoiceStanding, StatementReading,
-    StatementTip, authorize_scoped_operation, content_fingerprint, extend_scoped_space,
-    extend_scoped_space_owned, lane_profile, lane_standing_at, reduce_scoped_space,
-    reduce_scoped_space_extensible, retract_unadmitted,
+    LaneStanding, LaneVerdict, ScopedAuthorization, ScopedChainCutoffs, ScopedChannelHistory,
+    ScopedChannelKeyEpoch, ScopedHistoryAnchor, ScopedRejectReason, ScopedSpaceAvatarState,
+    ScopedSpaceChannel, ScopedSpaceGenesis, ScopedSpaceInvite, ScopedSpaceMailboxRoute,
+    ScopedSpaceRole, ScopedVoiceStanding, StatementReading, StatementTip, content_fingerprint,
+    lane_profile, lane_standing_at,
+};
+/// The joint fold (plan slice S46h): the oracle the subject model and the
+/// content index are tested against, for tests and the `fold-oracle` feature
+/// only.
+#[cfg(any(test, feature = "fold-oracle"))]
+pub use scoped_space::{
+    MAX_SCOPED_SPACE_OPERATIONS, ScopedAttachmentOrigin, ScopedDeviceLoss, ScopedRevocationRecord,
+    ScopedSpaceDenial, ScopedSpaceError, ScopedSpaceJoinPolicyState, ScopedSpaceReduction,
+    ScopedSpaceState, authorize_scoped_operation, extend_scoped_space, reduce_scoped_space,
+    reduce_scoped_space_extensible,
 };
 pub use scoped_support_dependency::{
     ScopedSupportDependencyError, required_scoped_support_dependencies,

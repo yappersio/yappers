@@ -133,8 +133,8 @@
 //! the pure S3 reducer, or a read of the content index.
 
 use std::{
-    collections::{BTreeMap, BTreeSet},
-    sync::{Arc, PoisonError},
+    collections::{BTreeMap, BTreeSet, btree_map},
+    sync::{Arc, PoisonError, TryLockError},
 };
 
 use hub_core::{
@@ -166,6 +166,14 @@ use super::{
     objects, registry,
 };
 use crate::{MAX_STATE_INVALIDATION_SCOPES, StateInvalidationScope};
+
+#[cfg(test)]
+mod pending_tests;
+mod queue;
+#[cfg(test)]
+mod queue_tests;
+
+pub(super) use queue::{AdmissionQueues, QueuedAdmissionError, admit_queued};
 
 /// Typed reason one batch operation is still pending after
 /// [`ScopedRoomUseCases::admit_batch`]. Owner decision 17: evidence that is
@@ -361,7 +369,7 @@ pub struct ScopedAdmissionReport {
 /// what the room's gossip driver does with it. An operation the batch did
 /// not carry, released from the pending buffer by it, is always
 /// [`registry::ScopedAdmissionPath::Released`].
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub(super) enum ScopedArrival {
     /// Imported with no session, or pulled over the session with `origin`:
     /// an `OpsPush` answering `WantOps`, or the re-admission a relayed
@@ -379,7 +387,7 @@ pub(super) enum ScopedArrival {
 
 impl ScopedArrival {
     /// The session this batch arrived on, if any.
-    fn origin(&self) -> Option<AccountId> {
+    pub(super) fn origin(&self) -> Option<AccountId> {
         match self {
             Self::Pulled { origin } => *origin,
             Self::JoinAcceptance { origin } => Some(*origin),
@@ -387,16 +395,9 @@ impl ScopedArrival {
         }
     }
 
-    /// How `operation_id`, newly admitted by this batch, was admitted:
-    /// `supplied` names what the batch carried itself.
-    fn path(
-        &self,
-        supplied: &BTreeSet<RoomOperationId>,
-        operation_id: RoomOperationId,
-    ) -> registry::ScopedAdmissionPath {
-        if !supplied.contains(&operation_id) {
-            return registry::ScopedAdmissionPath::Released;
-        }
+    /// How `operation_id`, which this arrival carried and its admission
+    /// newly admitted, was admitted.
+    fn supplied_path(&self, operation_id: RoomOperationId) -> registry::ScopedAdmissionPath {
         match self {
             Self::Pulled { .. } => registry::ScopedAdmissionPath::Pulled,
             Self::JoinAcceptance { .. } => registry::ScopedAdmissionPath::Broadcast,
@@ -409,6 +410,151 @@ impl ScopedArrival {
             },
         }
     }
+}
+
+/// PB-A (Phase B item 1): one batch handed to
+/// [`ScopedRoomUseCases::admit_group`] -- a session's push or pull answer,
+/// or a direct caller's operations -- with how it arrived.
+#[derive(Clone, Debug)]
+pub(super) struct AdmissionSubmission {
+    pub(super) operations: Vec<SignedRoomScopedOperation>,
+    pub(super) objects: Vec<RoomScopedAdmissionObject>,
+    pub(super) arrival: ScopedArrival,
+}
+
+/// PB-A (Phase B item 2): how much of the room's pending buffer one
+/// admission judges again.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum AdmitMode {
+    /// The whole buffer, as every direct caller always did.
+    Full,
+    /// The buffered entries of the operations the group is handed, what
+    /// waits on those or on what the group stores
+    /// (`registry::PendingScopedOperation::waits_on`), every buffered content
+    /// operation once the group's governance moved, and the whole buffer
+    /// once [`registry::PENDING_SWEEP_INTERVAL`] passed since an admission
+    /// last judged it, once [`registry::PENDING_SWEEP_GROUPS`] admissions
+    /// judged it only in part, or once an admission moved the room's
+    /// governance since: the room's admission queue's mode (`queue`). What
+    /// it leaves in the buffer arms the room's trailing sweep, which judges
+    /// the whole buffer with no further traffic.
+    Woken,
+}
+
+/// PB-A (Phase B item 1): what one admission group reports to each of its
+/// submitters.
+#[derive(Debug, Default)]
+pub(super) struct GroupAdmission {
+    /// What the group decided of every operation it judged: what it was
+    /// handed, what it woke and what it dropped. In [`AdmitMode::Full`], the
+    /// whole pending buffer.
+    pub(super) report: ScopedAdmissionReport,
+    /// Every operation the room's pending buffer, or its staged mailbox
+    /// intake, holds once the group ran.
+    pub(super) pending_ids: BTreeSet<RoomOperationId>,
+    /// What each writer-lane operation the group newly admitted touches
+    /// (`index::touch_target`), read off the operation.
+    pub(super) touch_targets: BTreeMap<RoomOperationId, Option<RoomOperationId>>,
+    /// PB-A (review m1, m2): the session each operation the group judged
+    /// arrived over, where one did: the submission's that carried it, else
+    /// the one its buffered entry names. A session chases, and counts
+    /// progress from, only what came over it or over none.
+    pub(super) origins: BTreeMap<RoomOperationId, AccountId>,
+    /// PB-A: every author an operation the room's pending buffer holds once
+    /// the group ran waits on the authority of -- one unknown here, or one
+    /// newer than the one known, but a newer one of the local account's own,
+    /// which account sync brings -- judged by the group or not: what every
+    /// admission, judging the whole buffer, reported pending before. Each
+    /// session that receives anything asks its own peer for them, so the
+    /// session that brought such an operation, which may have ended since, is
+    /// never the only one that asks.
+    pub(super) awaited_authors: BTreeSet<AccountId>,
+}
+
+/// PB-A: the session `operation_id` arrived over, in a group admitted with
+/// `arrivals` (`supplied_by` naming the one that carried each operation):
+/// its own submission's; for one the pending buffer held, the one
+/// submission's when the group is one with a session -- as every admission
+/// attributed what it released before -- and otherwise, a sweep no session
+/// handed it among them, the session its own entry names.
+fn arrival_origin(
+    arrivals: &[ScopedArrival],
+    supplied_by: &BTreeMap<RoomOperationId, usize>,
+    origins: &BTreeMap<RoomOperationId, AccountId>,
+    operation_id: RoomOperationId,
+) -> Option<AccountId> {
+    match supplied_by.get(&operation_id) {
+        Some(index) => arrivals.get(*index).and_then(ScopedArrival::origin),
+        None => match arrivals {
+            [only] => only.origin().or(origins.get(&operation_id).copied()),
+            _ => origins.get(&operation_id).copied(),
+        },
+    }
+}
+
+/// PB-A: how `operation_id`, newly admitted by a group admitted with
+/// `arrivals`, was admitted: as its submission carried it, or released
+/// from the pending buffer.
+fn arrival_path(
+    arrivals: &[ScopedArrival],
+    supplied_by: &BTreeMap<RoomOperationId, usize>,
+    operation_id: RoomOperationId,
+) -> registry::ScopedAdmissionPath {
+    match supplied_by
+        .get(&operation_id)
+        .and_then(|index| arrivals.get(*index))
+    {
+        Some(arrival) => arrival.supplied_path(operation_id),
+        None => registry::ScopedAdmissionPath::Released,
+    }
+}
+
+/// PB-A: `items` grouped by `origin`, each group in the order first seen.
+fn by_origin<T>(
+    items: Vec<T>,
+    origin: impl Fn(&T) -> Option<AccountId>,
+) -> Vec<(Option<AccountId>, Vec<T>)> {
+    let mut groups: Vec<(Option<AccountId>, Vec<T>)> = Vec::new();
+    for item in items {
+        let key = origin(&item);
+        match groups.iter_mut().find(|(group, _)| *group == key) {
+            Some((_, group)) => group.push(item),
+            None => groups.push((key, vec![item])),
+        }
+    }
+    groups
+}
+
+/// PB-A (Phase B item 2): whether `entry`, buffered, may be judged again in
+/// the middle of an admission, by step 4 alone: a writer-lane operation
+/// whose signature verified and that waits on neither an author's authority
+/// nor a device's loss, which only step 2 of an admission judging the whole
+/// buffer judges.
+fn wakeable_content(entry: &registry::PendingScopedOperation) -> bool {
+    entry.operation.unsigned.id_body.scope.kind == RoomScopeKind::WRITER_LANE
+        && entry.token.is_some()
+        && entry.stale.is_none()
+        && entry.uncut.is_none()
+}
+
+/// The order step 4 judges writer-lane candidates in: each chain in order.
+fn content_order(
+    operation: &SignedRoomScopedOperation,
+) -> (
+    Option<hub_core::ids::RoomScopeId>,
+    DeviceId,
+    u32,
+    u64,
+    RoomOperationId,
+) {
+    let body = &operation.unsigned.id_body;
+    (
+        derive_room_scope_id(&body.scope).ok(),
+        body.author_device_id,
+        body.author_device_generation,
+        body.author_seq,
+        operation.unsigned.operation_id,
+    )
 }
 
 /// Narrows one [`ScopedAdmissionRejectReason`] down to the S3 reducer's own
@@ -775,24 +921,43 @@ impl ScopedRoomUseCases {
     /// stays for the next admission to judge. Returns every
     /// author still waited on, the local account's own left out: account
     /// sync, not a peer, brings its governance. Takes the room lock, like an
-    /// admission, so no admission replaces the buffer in between.
+    /// admission, so no admission replaces the buffer in between. PB-A: only
+    /// when it is free -- the round runs on its session's async worker, and a
+    /// group's admission holds the lock off them -- else the round counts and
+    /// drops nothing, and only reads which authors the buffer waits on.
     pub(super) fn stale_authority_round(
         &self,
         room_id: RoomId,
     ) -> Result<BTreeSet<AccountId>, ScopedRoomError> {
         let owner = self.room_owner(room_id)?;
-        let _guard = owner.lock().unwrap_or_else(PoisonError::into_inner);
+        let guard = match owner.try_lock() {
+            Ok(guard) => Some(guard),
+            Err(TryLockError::Poisoned(poisoned)) => Some(poisoned.into_inner()),
+            Err(TryLockError::WouldBlock) => None,
+        };
+        let counts = guard.is_some();
         let local_account_id = self.local_account_id()?;
         let now = tokio::time::Instant::now();
         let runtime = &self.app.scoped_room_runtime;
         let mut waited_on = BTreeSet::new();
         let mut expired = Vec::new();
-        runtime.update_pending(room_id, |entries| {
+        let unverified = runtime.update_pending(room_id, |entries| {
+            let unverified = entries.iter().any(|entry| entry.token.is_none());
+            if !counts {
+                waited_on.extend(
+                    entries
+                        .iter()
+                        .filter(|entry| entry.stale.is_some())
+                        .map(|entry| entry.operation.unsigned.id_body.author_account_id)
+                        .filter(|author| *author != local_account_id),
+                );
+                return unverified;
+            }
             if entries
                 .iter()
                 .all(|entry| entry.stale.is_none() && entry.uncut.is_none())
             {
-                return;
+                return unverified;
             }
             entries.retain_mut(|entry| {
                 // ADR 0055 plan slice S37g: a wait for a device loss counts
@@ -845,13 +1010,22 @@ impl ScopedRoomUseCases {
                 }
             }
             runtime.note_pending_drops(room_id, gone.len());
+            entries.iter().any(|entry| entry.token.is_none())
         });
         runtime.note_stale_expired(room_id, expired);
+        // PB-A (review M2): an authority may land with no admission -- a
+        // session's handshake persists its peer's -- and only an admission of
+        // the whole buffer judges what waited on it, so every round that finds
+        // an operation waiting on its author's authority has one follow.
+        if unverified {
+            runtime.request_pending_sweep(room_id);
+            queue::arm_trailing_sweep(&self.app, room_id);
+        }
         Ok(waited_on)
     }
 
     /// The full S10 inbound admission pipeline, with no known origin
-    /// session (see [`Self::admit_batch_from_peer`]'s own doc for why that
+    /// session (see `Self::admit_batch_from_peer`'s own doc for why that
     /// matters): every operation this call admits is published with no
     /// origin (ADR 0055 plan slice S26) and as pulled (ADR 0055 plan slice
     /// M11c), so the gossip driver never re-broadcasts it and nudges every
@@ -871,10 +1045,12 @@ impl ScopedRoomUseCases {
     }
 
     /// [`Self::admit_batch`], attributed to the peer account whose session
-    /// this batch was pulled over (ADR 0055 plan slice S26): the
-    /// re-admission a relayed authority starts in `super::sync`. See
+    /// this batch was pulled over (ADR 0055 plan slice S26). See
     /// `registry::ScopedLiveAdmission::origin`'s own doc for what the
-    /// distinction is for.
+    /// distinction is for. Test-only since PB-A: the re-admission a relayed
+    /// authority starts in `super::sync` goes through the room's admission
+    /// queue like every batch a session hands its room.
+    #[cfg(test)]
     pub(super) fn admit_batch_from_peer(
         &self,
         room_id: RoomId,
@@ -891,7 +1067,7 @@ impl ScopedRoomUseCases {
     /// The full S10 inbound admission pipeline: see the module documentation
     /// for the exact per-operation order and the one atomic commit this
     /// performs. Shared body behind [`Self::admit_batch`] and
-    /// [`Self::admit_batch_from_peer`], and the entry point of every caller
+    /// `Self::admit_batch_from_peer`, and the entry point of every caller
     /// that knows more of how a batch arrived ([`ScopedArrival`]):
     /// `super::sync`'s inbound `OpsPush` and `GossipPush` handling and
     /// `super::join`'s issuer-side acceptance admission.
@@ -902,18 +1078,69 @@ impl ScopedRoomUseCases {
         objects: Vec<RoomScopedAdmissionObject>,
         arrival: ScopedArrival,
     ) -> Result<ScopedAdmissionReport, ScopedRoomError> {
+        let submission = AdmissionSubmission {
+            operations,
+            objects,
+            arrival,
+        };
+        self.admit_group(room_id, vec![submission], AdmitMode::Full)
+            .map(|group| group.report)
+    }
+
+    /// PB-A (Phase B items 1 and 2): the full S10 inbound admission
+    /// pipeline for one group of `submissions`, each with how it arrived, in
+    /// exactly one pass and one commit -- [`Self::admit_batch_with_arrival`]'s
+    /// for one, and the room's admission queue's (`queue`) for everything a
+    /// room's sessions handed it while its previous group ran. An operation
+    /// two submissions carry is the first's. `mode` says how much of the
+    /// room's pending buffer the group judges again ([`AdmitMode`]).
+    pub(super) fn admit_group(
+        &self,
+        room_id: RoomId,
+        submissions: Vec<AdmissionSubmission>,
+        mode: AdmitMode,
+    ) -> Result<GroupAdmission, ScopedRoomError> {
         #[cfg(test)]
         let _admit_batch_timer = super::metrics::Timer::start(super::metrics::Phase::AdmitBatch);
         #[cfg(test)]
-        self.app.scoped_room_runtime.count_admissions(&operations);
+        for submission in &submissions {
+            self.app
+                .scoped_room_runtime
+                .count_admissions(&submission.operations);
+        }
         let owner = self.room_owner(room_id)?;
         let _guard = owner.lock().unwrap_or_else(PoisonError::into_inner);
         let store = self.app.store();
+        let runtime = &self.app.scoped_room_runtime;
         // ADR 0055 plan slice S46d: fallout a crash left queued is applied
         // first, so every candidate is judged against a current index.
         index::drain(&self.app, room_id)?;
         #[cfg(test)]
         let _gather_timer = super::metrics::Timer::start(super::metrics::Phase::GatherCandidates);
+
+        // PB-A: which submission carried each operation -- the first that
+        // did -- and how each submission arrived.
+        let mut arrivals: Vec<ScopedArrival> = Vec::with_capacity(submissions.len());
+        let mut supplied_by: BTreeMap<RoomOperationId, usize> = BTreeMap::new();
+        let mut operations = Vec::new();
+        let mut objects = Vec::new();
+        for (position, submission) in submissions.into_iter().enumerate() {
+            for operation in submission.operations {
+                if let btree_map::Entry::Vacant(entry) =
+                    supplied_by.entry(operation.unsigned.operation_id)
+                {
+                    entry.insert(position);
+                    operations.push(operation);
+                }
+            }
+            objects.extend(submission.objects);
+            arrivals.push(submission.arrival);
+        }
+        #[cfg(test)]
+        if runtime.admission_queues().poisoned(supplied_by.keys()) {
+            return Err(ScopedRoomError::SpaceNotFound { room_id });
+        }
+        let now = tokio::time::Instant::now();
 
         // Pool every candidate operation together with every companion
         // object available for this call -- both what this call was
@@ -921,8 +1148,25 @@ impl ScopedRoomUseCases {
         // alongside a still-pending operation (see the module doc and
         // `registry::PendingScopedOperation`). Later insertions win on a
         // key collision, but a byte-identical resend is expected to be the
-        // only way that happens in practice.
-        let existing_pending = self.app.scoped_room_runtime.peek_pending(room_id);
+        // only way that happens in practice. PB-A (Phase B item 2): the
+        // whole buffer when `mode`, or the room's sweep, says so; else only
+        // what an operation the group was handed wakes -- its own buffered
+        // entry, and what waits on it -- and what else the group stores wakes
+        // its own waiters in step 4.
+        let sweep = mode == AdmitMode::Full || runtime.pending_sweep_due(room_id, now);
+        let existing_pending = if sweep {
+            runtime.peek_pending(room_id)
+        } else {
+            runtime.pending_woken_by(room_id, supplied_by.keys())
+        };
+        // PB-A: every operation the group handles that the buffer may hold:
+        // what it was handed and what it took from the buffer.
+        let mut touched: BTreeSet<RoomOperationId> = supplied_by.keys().copied().collect();
+        touched.extend(
+            existing_pending
+                .iter()
+                .map(|entry| entry.operation.unsigned.operation_id),
+        );
         // ADR 0055 plan slice S37d: how long each buffered operation has
         // waited on a newer authority of its author so far, and since plan
         // slice S37g on a loss of its revoked signing device.
@@ -936,7 +1180,6 @@ impl ScopedRoomUseCases {
             .collect();
         let mut stale_waits: BTreeMap<RoomOperationId, registry::PendingWait> = BTreeMap::new();
         let mut uncut_waits: BTreeMap<RoomOperationId, registry::PendingWait> = BTreeMap::new();
-        let now = tokio::time::Instant::now();
         let mut carried_objects: BTreeMap<
             ChannelObjectCommitmentDigest,
             RoomScopedAdmissionObject,
@@ -974,13 +1217,12 @@ impl ScopedRoomUseCases {
             }
         }
         // ADR 0055 plan slice M11c: what this call was handed itself, as
-        // opposed to what it re-evaluates from the pending buffer.
-        let supplied: BTreeSet<RoomOperationId> = operations
-            .iter()
-            .map(|operation| operation.unsigned.operation_id)
-            .collect();
-        if let Some(origin) = arrival.origin() {
-            origins.extend(supplied.iter().map(|operation_id| (*operation_id, origin)));
+        // opposed to what it re-evaluates from the pending buffer -- PB-A:
+        // each operation from the session its own submission arrived over.
+        for (operation_id, position) in &supplied_by {
+            if let Some(origin) = arrivals.get(*position).and_then(ScopedArrival::origin) {
+                origins.insert(*operation_id, origin);
+            }
         }
         for operation in operations {
             if seen.insert(operation.unsigned.operation_id) {
@@ -1301,6 +1543,7 @@ impl ScopedRoomUseCases {
         let mut governance_changed = BTreeSet::new();
         let mut changed_epochs = BTreeSet::new();
         let mut governance_admitted = false;
+        let mut governance_charges = None;
         if !governance_candidates.is_empty() {
             let admitted = governance::admit(&self.app, room_id, governance_candidates, &origins)?;
             for (operation, outcome) in admitted.outcomes {
@@ -1362,8 +1605,31 @@ impl ScopedRoomUseCases {
             governance_admitted = true;
             governance_changed = admitted.changed;
             changed_epochs = admitted.changed_epochs;
+            governance_charges = Some(admitted.charges);
         }
         newly_admitted.extend(stored_governance.iter().cloned());
+        // PB-A (Phase B item 2): governance that moved may release any
+        // waiting content -- a grant, a membership, a denial, an epoch -- so
+        // a group judging part of the buffer judges every buffered content
+        // operation again with its own, and the room's next admission judges
+        // the whole buffer.
+        let governance_moved = !stored_governance.is_empty() || !governance_changed.is_empty();
+        let mut waiting = content;
+        if !sweep && governance_moved {
+            let buffered = runtime.pending_where(room_id, |entry| {
+                !touched.contains(&entry.operation.unsigned.operation_id) && wakeable_content(entry)
+            });
+            waiting.extend(self.take_woken(
+                room_id,
+                buffered,
+                local_account_id,
+                &mut resolved_authorities,
+                &mut touched,
+                &mut tokens,
+                &mut carried_objects,
+                &mut origins,
+            )?);
+        }
 
         // Step 4 (ADR 0055 plan slice S46d): the content index first plans
         // what the admitted governance changes of it, then judges every
@@ -1374,28 +1640,28 @@ impl ScopedRoomUseCases {
         index_batch.plan_governance(&changed_epochs, &stored_governance)?;
         #[cfg(test)]
         let _index_timer = super::metrics::Timer::start(super::metrics::Phase::IndexContent);
-        let mut waiting = content;
-        waiting.sort_by_cached_key(|operation| {
-            let body = &operation.unsigned.id_body;
-            (
-                derive_room_scope_id(&body.scope).ok(),
-                body.author_device_id,
-                body.author_device_generation,
-                body.author_seq,
-                operation.unsigned.operation_id,
-            )
-        });
+        waiting.sort_by_cached_key(content_order);
         let mut missing_of: BTreeMap<RoomOperationId, Vec<(RoomScopeIdBody, RoomOperationId)>> =
             BTreeMap::new();
+        // PB-A (review M1): what a pass leaves waiting is judged again only
+        // once a later pass stores what it names -- at once when it names
+        // nothing -- and waits parked meanwhile.
+        let mut parked: Vec<SignedRoomScopedOperation> = Vec::new();
+        #[cfg(test)]
+        let mut passes = 0_usize;
         loop {
-            let mut stored_any = false;
+            #[cfg(test)]
+            {
+                passes += 1;
+            }
+            let mut stored = BTreeSet::new();
             let mut next = Vec::new();
             for operation in waiting {
                 let operation_id = operation.unsigned.operation_id;
                 match index_batch.judge(&operation)? {
                     ContentJudgment::Store(row) => {
                         index_batch.store(&operation, row)?;
-                        stored_any = true;
+                        stored.insert(operation_id);
                         report.admitted.push(operation_id);
                         admitted_ops.insert(operation_id, operation.clone());
                         newly_admitted.push(operation);
@@ -1426,11 +1692,57 @@ impl ScopedRoomUseCases {
                     }
                 }
             }
-            waiting = next;
-            if !stored_any || waiting.is_empty() {
+            if stored.is_empty() {
+                parked.extend(next);
                 break;
             }
+            let (mut retry, still): (Vec<_>, Vec<_>) = next
+                .into_iter()
+                .chain(std::mem::take(&mut parked))
+                .partition(|operation| {
+                    missing_of
+                        .get(&operation.unsigned.operation_id)
+                        .is_none_or(|missing| {
+                            missing.is_empty()
+                                || missing.iter().any(|(_, named)| stored.contains(named))
+                        })
+                });
+            parked = still;
+            // PB-A (Phase B item 2, review M1): what this pass stored wakes
+            // what the buffer holds waiting on it, directly or through
+            // another buffered operation, judged in the next pass in chain
+            // order.
+            if !sweep {
+                let buffered: Vec<registry::PendingScopedOperation> = runtime
+                    .pending_woken_by(room_id, stored.iter())
+                    .into_iter()
+                    .filter(|entry| {
+                        !touched.contains(&entry.operation.unsigned.operation_id)
+                            && wakeable_content(entry)
+                    })
+                    .collect();
+                if !buffered.is_empty() {
+                    retry.extend(self.take_woken(
+                        room_id,
+                        buffered,
+                        local_account_id,
+                        &mut resolved_authorities,
+                        &mut touched,
+                        &mut tokens,
+                        &mut carried_objects,
+                        &mut origins,
+                    )?);
+                }
+            }
+            if retry.is_empty() {
+                break;
+            }
+            retry.sort_by_cached_key(content_order);
+            waiting = retry;
         }
+        waiting = parked;
+        #[cfg(test)]
+        runtime.note_content_passes(passes);
         #[cfg(test)]
         drop(_index_timer);
         // SR-A1: an operation a peer brought, its signature verified, lying
@@ -1440,22 +1752,21 @@ impl ScopedRoomUseCases {
         // held back (`super::repair::Repairs::far_ahead`); one a Space
         // mailbox staged stays in the intake.
         let mut far = Vec::new();
-        if arrival.origin().is_some() {
-            let far_ids = self.app.scoped_room_runtime.repairs().far_ahead(
-                store,
-                room_id,
-                &waiting,
-                &newly_admitted,
-                arrival.origin(),
-            )?;
-            if !far_ids.is_empty() {
-                let (kept, left): (Vec<_>, Vec<_>) = waiting.into_iter().partition(|operation| {
-                    let operation_id = operation.unsigned.operation_id;
-                    staged.contains(&operation_id) || !far_ids.contains(&operation_id)
-                });
-                waiting = kept;
-                far = left;
-            }
+        let far_ids = self.far_ahead_ids(
+            room_id,
+            &waiting,
+            &newly_admitted,
+            &arrivals,
+            &supplied_by,
+            &origins,
+        )?;
+        if !far_ids.is_empty() {
+            let (kept, left): (Vec<_>, Vec<_>) = waiting.into_iter().partition(|operation| {
+                let operation_id = operation.unsigned.operation_id;
+                staged.contains(&operation_id) || !far_ids.contains(&operation_id)
+            });
+            waiting = kept;
+            far = left;
         }
         for operation in waiting {
             let operation_id = operation.unsigned.operation_id;
@@ -1471,21 +1782,24 @@ impl ScopedRoomUseCases {
         // SR-A1: what the pending buffer's bound drops, with what rests on it,
         // is repaired once this call commits (`super::repair`), so an overflow
         // never loses anything for good -- only what verified, so a forgery
-        // steers no repair.
-        let dropped_before_trim = dropped.clone();
-        trim_pending(&mut report, &pending_operations, &staged, &mut dropped);
-        let mut overflowed = if dropped.len() > dropped_before_trim.len() {
-            pending_operations.clone()
-        } else {
-            Vec::new()
-        };
-        drop_dependents(&mut report, &mut pending_operations, &staged, &mut dropped);
-        overflowed.retain(|operation| {
-            let operation_id = operation.unsigned.operation_id;
-            dropped.contains(&operation_id)
-                && !dropped_before_trim.contains(&operation_id)
-                && tokens.contains_key(&operation_id)
-        });
+        // steers no repair. PB-A: a group that judged only part of the buffer
+        // leaves the bound, and what rests on what it dropped, to the buffer
+        // itself once it commits (`registry::ScopedRoomRuntime::apply_pending`).
+        let mut overflowed = Vec::new();
+        if sweep {
+            let dropped_before_trim = dropped.clone();
+            trim_pending(&mut report, &pending_operations, &staged, &mut dropped);
+            if dropped.len() > dropped_before_trim.len() {
+                overflowed = pending_operations.clone();
+            }
+            drop_dependents(&mut report, &mut pending_operations, &staged, &mut dropped);
+            overflowed.retain(|operation| {
+                let operation_id = operation.unsigned.operation_id;
+                dropped.contains(&operation_id)
+                    && !dropped_before_trim.contains(&operation_id)
+                    && tokens.contains_key(&operation_id)
+            });
+        }
         report.lane_gaps = lane_gaps(&report, &pending_operations);
 
         // Step 5a: which channel objects this batch may store -- exactly
@@ -1624,9 +1938,23 @@ impl ScopedRoomUseCases {
             }
             // One that does not land leaves the evaluator ahead of the
             // store, which the room's lock drops (`governance::RoomLock`).
+            // PB-A: only a join acceptance, admitted alone, waits for the
+            // disk; a group is relayed operations.
+            let immediate = arrivals
+                .iter()
+                .any(|arrival| matches!(arrival, ScopedArrival::JoinAcceptance { .. }));
             let committed =
-                self.commit_admitted(room_id, &arrival, verified, objects_to_commit, index_rows);
-            Some(committed?)
+                self.commit_admitted(room_id, immediate, verified, objects_to_commit, index_rows)?;
+            // PB-A: when each operation was delivered here, for the tests'
+            // harness.
+            #[cfg(test)]
+            runtime.note_admitted_at(
+                newly_admitted
+                    .iter()
+                    .map(|operation| operation.unsigned.operation_id),
+                tokio::time::Instant::now(),
+            );
+            Some(committed)
         };
         if governance_admitted {
             governance::landed(&self.app, room_id);
@@ -1639,6 +1967,7 @@ impl ScopedRoomUseCases {
             index::drain(&self.app, room_id)?;
         }
 
+        let mut touch_targets = BTreeMap::new();
         if committed.is_some() {
             report.newly_admitted = newly_admitted
                 .iter()
@@ -1655,21 +1984,38 @@ impl ScopedRoomUseCases {
             // call newly admitted (never an idempotent re-admission already
             // reported above, and never a rejection) for the room's gossip
             // driver to fan out -- each with how it was admitted (ADR 0055
-            // plan slice M11c).
-            let operations = newly_admitted
-                .iter()
-                .map(|operation| registry::ScopedLiveOperation {
-                    operation: operation.clone(),
-                    path: arrival.path(&supplied, operation.unsigned.operation_id),
+            // plan slice M11c). PB-A: one event per session a group's
+            // operations arrived over, by position in `newly_admitted`.
+            let partitions = by_origin((0..newly_admitted.len()).collect(), |position: &usize| {
+                newly_admitted.get(*position).and_then(|operation| {
+                    arrival_origin(
+                        &arrivals,
+                        &supplied_by,
+                        &origins,
+                        operation.unsigned.operation_id,
+                    )
                 })
-                .collect();
-            self.app.scoped_room_runtime.publish_live(
-                room_id,
-                registry::ScopedLiveAdmission {
-                    operations,
-                    origin: arrival.origin(),
-                },
-            );
+            });
+            for (origin, positions) in &partitions {
+                let operations = positions
+                    .iter()
+                    .filter_map(|position| newly_admitted.get(*position))
+                    .map(|operation| {
+                        let operation_id = operation.unsigned.operation_id;
+                        registry::ScopedLiveOperation {
+                            operation: operation.clone(),
+                            path: arrival_path(&arrivals, &supplied_by, operation_id),
+                        }
+                    })
+                    .collect();
+                runtime.publish_live(
+                    room_id,
+                    registry::ScopedLiveAdmission {
+                        operations,
+                        origin: *origin,
+                    },
+                );
+            }
             // ADR 0055 plan slice S18: this is the *only* path that can
             // wake a reader for an operation admitted from a peer -- see
             // this module's own top doc and `scoped_room::mod`'s
@@ -1685,12 +2031,33 @@ impl ScopedRoomUseCases {
             // to hold the Space.
             self.record_admitted_membership_origin(room_id, &newly_admitted);
             // SR-A1: what this call admitted moves the room's repairs on,
-            // whatever path brought it.
-            self.app.scoped_room_runtime.repairs().admitted(
-                room_id,
-                &newly_admitted,
-                arrival.origin(),
-            );
+            // whatever path brought it -- PB-A: each with the session it
+            // arrived over, whose round trips it samples.
+            if let [(origin, _)] = partitions.as_slice() {
+                runtime
+                    .repairs()
+                    .admitted(room_id, &newly_admitted, *origin);
+            } else {
+                for (origin, positions) in &partitions {
+                    let admitted: Vec<SignedRoomScopedOperation> = positions
+                        .iter()
+                        .filter_map(|position| newly_admitted.get(*position).cloned())
+                        .collect();
+                    runtime.repairs().admitted(room_id, &admitted, *origin);
+                }
+            }
+            touch_targets = newly_admitted
+                .iter()
+                .filter(|operation| {
+                    operation.unsigned.id_body.scope.kind == RoomScopeKind::WRITER_LANE
+                })
+                .map(|operation| {
+                    (
+                        operation.unsigned.operation_id,
+                        index::touch_target(operation),
+                    )
+                })
+                .collect();
         }
 
         // ADR 0055 plan slice M07f: a staged operation this call settled
@@ -1729,12 +2096,34 @@ impl ScopedRoomUseCases {
         // verified, if it did, before buffering it, exactly the fix this
         // module doc describes. A staged one stays in the intake instead,
         // its proof kept beside it.
+        // PB-A (Phase B item 2): what each still-pending operation waits on,
+        // the admission of which wakes it again.
+        let waits: BTreeMap<RoomOperationId, Vec<RoomOperationId>> = report
+            .pending
+            .iter()
+            .filter_map(|pending| match &pending.reason {
+                ScopedAdmissionPendingReason::MissingReference { missing }
+                    if missing.len() <= registry::MAX_PENDING_WAITS_PER_ENTRY =>
+                {
+                    Some((
+                        pending.operation_id,
+                        missing
+                            .iter()
+                            .map(|(_, operation_id)| *operation_id)
+                            .collect(),
+                    ))
+                }
+                _ => None,
+            })
+            .collect();
         let mut pending_entries = Vec::with_capacity(pending_operations.len());
         let mut staged_tokens = BTreeMap::new();
+        let mut staged_pending = BTreeSet::new();
         for operation in pending_operations {
             let operation_id = operation.unsigned.operation_id;
             let token = tokens.remove(&operation_id);
             if staged.contains(&operation_id) {
+                staged_pending.insert(operation_id);
                 if let Some(token) = token {
                     staged_tokens.insert(operation_id, token);
                 }
@@ -1744,6 +2133,7 @@ impl ScopedRoomUseCases {
             let stale = stale_waits.get(&operation_id).copied();
             let uncut = uncut_waits.get(&operation_id).copied();
             let origin = origins.get(&operation_id).copied();
+            let waits_on = waits.get(&operation_id).cloned().unwrap_or_default();
             pending_entries.push(registry::PendingScopedOperation {
                 operation,
                 token,
@@ -1751,52 +2141,255 @@ impl ScopedRoomUseCases {
                 stale,
                 uncut,
                 origin,
+                waits_on,
             });
         }
         // ADR 0055 plan slice S46g: what this call dropped unadmitted keeps
         // a topic pull running meanwhile from counting as a catch-up, and so
         // does what it left to a chain's range (SR-A1).
-        self.app
-            .scoped_room_runtime
-            .note_pending_drops(room_id, dropped.len() + far.len());
-        overflowed.extend(
-            self.app
-                .scoped_room_runtime
-                .set_pending(room_id, pending_entries),
-        );
-        self.app
-            .scoped_room_runtime
-            .set_staged_tokens(room_id, staged_tokens);
+        runtime.note_pending_drops(room_id, dropped.len() + far.len());
+        // PB-A (Phase B item 2): a group that judged the whole buffer
+        // replaces it; one that judged part of it changes that part, and the
+        // buffer applies its bound and what rests on what the group dropped,
+        // whose drops the group reports as its own.
+        let mut pending_ids = if sweep {
+            overflowed.extend(runtime.set_pending(room_id, pending_entries));
+            runtime.pending_ids(room_id)
+        } else {
+            let applied = runtime.apply_pending(room_id, &touched, pending_entries, &dropped);
+            let gone: BTreeSet<RoomOperationId> = applied
+                .dependency_dropped
+                .iter()
+                .map(|(operation_id, _)| *operation_id)
+                .chain(applied.trimmed.iter().copied())
+                .collect();
+            report
+                .pending
+                .retain(|pending| !gone.contains(&pending.operation_id));
+            for operation_id in applied.trimmed {
+                report.rejected.push(ScopedAdmissionRejection {
+                    operation_id,
+                    reason: ScopedAdmissionRejectReason::PendingBufferFull,
+                });
+            }
+            for (operation_id, missing) in applied.dependency_dropped {
+                report.rejected.push(ScopedAdmissionRejection {
+                    operation_id,
+                    reason: ScopedAdmissionRejectReason::DependencyDropped { missing },
+                });
+            }
+            for (operation, origin) in applied.overflowed {
+                if let Some(origin) = origin {
+                    origins.insert(operation.unsigned.operation_id, origin);
+                }
+                overflowed.push(operation);
+            }
+            applied.ids
+        };
+        let buffered = !pending_ids.is_empty();
+        pending_ids.extend(staged_pending);
+        if governance_moved {
+            runtime.request_pending_sweep(room_id);
+        }
+        // PB-A (review M2, m3): what this group left in the buffer, judged in
+        // part, or after governance this group stored, may wait on what only
+        // a judgement of the whole buffer releases -- an author's authority
+        // that landed, a source of access -- so an admission of the whole
+        // buffer follows, with no further traffic (`queue`'s trailing sweep):
+        // once the sweep is due, or at once after a governance move.
+        if buffered && (!sweep || !stored_governance.is_empty()) {
+            queue::arm_trailing_sweep(&self.app, room_id);
+        }
+        runtime.set_staged_tokens(room_id, staged_tokens);
         // SR-A1: best-effort, like the publishes above -- the commit has
         // landed, and a repair not opened here opens again from the room's
-        // next heads round.
-        if let Err(error) = self.app.scoped_room_runtime.repairs().dropped(
-            store,
-            room_id,
-            &overflowed,
-            &far,
-            arrival.origin(),
-        ) {
-            tracing::warn!(
-                room = ?room_id,
-                ?error,
-                "scoped admission: the pending buffer's overflow was not scheduled for repair"
-            );
+        // next heads round. PB-A: each with the session it arrived over.
+        let dropped_by_origin = by_origin(
+            overflowed
+                .into_iter()
+                .map(|operation| (false, operation))
+                .chain(far.into_iter().map(|operation| (true, operation)))
+                .collect(),
+            |(_, operation): &(bool, SignedRoomScopedOperation)| {
+                arrival_origin(
+                    &arrivals,
+                    &supplied_by,
+                    &origins,
+                    operation.unsigned.operation_id,
+                )
+            },
+        );
+        for (origin, operations) in dropped_by_origin {
+            let (far, overflowed): (Vec<_>, Vec<_>) =
+                operations.into_iter().partition(|(far, _)| *far);
+            let far: Vec<SignedRoomScopedOperation> =
+                far.into_iter().map(|(_, operation)| operation).collect();
+            let overflowed: Vec<SignedRoomScopedOperation> = overflowed
+                .into_iter()
+                .map(|(_, operation)| operation)
+                .collect();
+            if let Err(error) = runtime
+                .repairs()
+                .dropped(store, room_id, &overflowed, &far, origin)
+            {
+                tracing::warn!(
+                    room = ?room_id,
+                    ?error,
+                    "scoped admission: the pending buffer's overflow was not scheduled for repair"
+                );
+            }
         }
+        // PB-A (review m4): the rejections step 3 charged spend their peers'
+        // budgets only now, nothing failing after: a group that fails is
+        // judged again, and must charge nobody twice.
+        if let Some(charges) = governance_charges {
+            governance::charge(&self.app, room_id, charges);
+        }
+        // PB-A: whose authority the buffer's operations wait on, read off
+        // their entries: one without a proof waits on its author's.
+        let awaited_authors = runtime.update_pending(room_id, |entries| {
+            let mut authors = BTreeSet::new();
+            for entry in entries.iter().filter(|entry| entry.token.is_none()) {
+                let author = entry.operation.unsigned.id_body.author_account_id;
+                if entry.stale.is_none() || Some(author) != local_account_id {
+                    authors.insert(author);
+                }
+            }
+            authors
+        });
 
-        Ok(report)
+        Ok(GroupAdmission {
+            report,
+            pending_ids,
+            touch_targets,
+            origins,
+            awaited_authors,
+        })
+    }
+
+    /// PB-A (Phase B item 2): of `entries`, buffered content woken in the
+    /// middle of an admission ([`wakeable_content`]), what this group judges
+    /// in step 4 -- each that is neither durable nor at a position its chain
+    /// refused, as step 1 checks, and signed by a device its author's current
+    /// manifest holds active, as step 2 checks; any other stays buffered for
+    /// a sweep -- merged into the group's pools and marked `touched`.
+    #[allow(clippy::too_many_arguments)]
+    fn take_woken(
+        &self,
+        room_id: RoomId,
+        entries: Vec<registry::PendingScopedOperation>,
+        local_account_id: Option<AccountId>,
+        resolved_authorities: &mut BTreeMap<AccountId, Arc<AcceptedRoomAccountAuthority>>,
+        touched: &mut BTreeSet<RoomOperationId>,
+        tokens: &mut BTreeMap<RoomOperationId, VerifiedRoomScopedOperation>,
+        carried_objects: &mut BTreeMap<ChannelObjectCommitmentDigest, RoomScopedAdmissionObject>,
+        origins: &mut BTreeMap<RoomOperationId, AccountId>,
+    ) -> Result<Vec<SignedRoomScopedOperation>, ScopedRoomError> {
+        let store = self.app.store();
+        let mut woken = Vec::new();
+        for entry in entries {
+            let operation_id = entry.operation.unsigned.operation_id;
+            if touched.contains(&operation_id) {
+                continue;
+            }
+            let scope_id = derive_room_scope_id(&entry.operation.unsigned.id_body.scope)?;
+            if store
+                .room_scoped_durable_operation(scope_id, operation_id)?
+                .is_some()
+                || index::refused(store, &entry.operation)?
+            {
+                continue;
+            }
+            let author = entry.operation.unsigned.id_body.author_account_id;
+            if local_account_id != Some(author) {
+                let authority = match resolved_authorities.get(&author) {
+                    Some(authority) => Arc::clone(authority),
+                    None => match self.resolve_authority(room_id, author) {
+                        Ok(authority) => {
+                            resolved_authorities.insert(author, Arc::clone(&authority));
+                            authority
+                        }
+                        Err(_) => continue,
+                    },
+                };
+                if !signed_by_active_device(&authority, &entry.operation) {
+                    continue;
+                }
+            }
+            let registry::PendingScopedOperation {
+                operation,
+                token,
+                objects,
+                origin,
+                ..
+            } = entry;
+            let Some(token) = token else {
+                continue;
+            };
+            touched.insert(operation_id);
+            tokens.insert(operation_id, token);
+            for object in objects {
+                if let Ok(digest) = derive_channel_object_commitment_digest(&object.commitment) {
+                    carried_objects.entry(digest).or_insert(object);
+                }
+            }
+            if let Some(origin) = origin {
+                origins.insert(operation_id, origin);
+            }
+            woken.push(operation);
+        }
+        Ok(woken)
+    }
+
+    /// SR-A1's far-ahead check ([`super::repair::Repairs::far_ahead`]) over
+    /// `waiting`, what a group leaves pending, of which `stored` is what it
+    /// stores: for one submission, over all of it with that submission's
+    /// session, as every admission checked it; for a group, over what each
+    /// session brought, with that session. Nothing without a session.
+    fn far_ahead_ids(
+        &self,
+        room_id: RoomId,
+        waiting: &[SignedRoomScopedOperation],
+        stored: &[SignedRoomScopedOperation],
+        arrivals: &[ScopedArrival],
+        supplied_by: &BTreeMap<RoomOperationId, usize>,
+        origins: &BTreeMap<RoomOperationId, AccountId>,
+    ) -> Result<BTreeSet<RoomOperationId>, ScopedRoomError> {
+        let store = self.app.store();
+        let repairs = self.app.scoped_room_runtime.repairs();
+        if let [only] = arrivals {
+            return match only.origin() {
+                Some(origin) => repairs.far_ahead(store, room_id, waiting, stored, Some(origin)),
+                None => Ok(BTreeSet::new()),
+            };
+        }
+        let groups = by_origin(waiting.to_vec(), |operation| {
+            arrival_origin(
+                arrivals,
+                supplied_by,
+                origins,
+                operation.unsigned.operation_id,
+            )
+        });
+        let mut far = BTreeSet::new();
+        for (origin, operations) in groups {
+            if origin.is_some() {
+                far.extend(repairs.far_ahead(store, room_id, &operations, stored, origin)?);
+            }
+        }
+        Ok(far)
     }
 
     /// Step 5's commit of `operations`, the proofs of what this call newly
     /// admitted, `objects`, the channel objects they may store, and `index`,
     /// the content index's rows beside them, in one atomic admission commit
-    /// -- relayed, not waiting for the disk, unless `arrival` is a join
+    /// -- relayed, not waiting for the disk, unless `immediate`, for a join
     /// acceptance (see the module doc) -- returning the room revision it
     /// reached.
     fn commit_admitted(
         &self,
         room_id: RoomId,
-        arrival: &ScopedArrival,
+        immediate: bool,
         operations: Vec<VerifiedRoomScopedOperation>,
         objects: Vec<RoomScopedAdmissionObject>,
         index: RoomScopedIndexDelta,
@@ -1813,25 +2406,23 @@ impl ScopedRoomUseCases {
             objects: BoundedVec::new(objects)?,
             index,
         };
-        // B1a: timed narrowly around the commit call alone, so the live-push
-        // and invalidation calls after it (genuinely separate costs) never
-        // count against `AdmissionCommit`.
-        #[cfg(test)]
-        let _admission_commit_timer =
-            super::metrics::Timer::start(super::metrics::Phase::AdmissionCommit);
         let store = self.app.store();
         let limit = super::authoring::SCOPED_ROOM_WORK_LIMIT;
         // ADR 0055 plan slice P1: operations that arrived from peers are
         // committed without waiting for the disk; the joiner's acceptance
         // the issuer of a join exchange admits stays immediately durable,
-        // since the issuer confirms it to the joiner.
-        let outcome = match arrival {
-            ScopedArrival::JoinAcceptance { .. } => {
-                store.commit_room_scoped_admission(&batch, limit)?
-            }
-            ScopedArrival::Pulled { .. } | ScopedArrival::Pushed { .. } => {
-                store.commit_room_scoped_relayed_admission(&batch, limit)?
-            }
+        // since the issuer confirms it to the joiner. Each commit is timed
+        // narrowly, by durability.
+        let outcome = if immediate {
+            #[cfg(test)]
+            let _timer =
+                super::metrics::Timer::start(super::metrics::Phase::AdmissionCommitDurable);
+            store.commit_room_scoped_admission(&batch, limit)?
+        } else {
+            #[cfg(test)]
+            let _timer =
+                super::metrics::Timer::start(super::metrics::Phase::AdmissionCommitDeferred);
+            store.commit_room_scoped_relayed_admission(&batch, limit)?
         };
         Ok(outcome.revision)
     }

@@ -17,8 +17,9 @@ use std::{
 
 use hub_core::ids::{AccountId, RoomOperationId, RoomScopeId};
 use hub_net::{
-    ROOM_GOSSIP_DUPLICATE_WINDOW, ROOM_GOSSIP_MAX_ROUND, RoomGossipAction, RoomGossipAnnouncement,
-    RoomGossipCore, RoomGossipTimer, RoomGossipTopicStats,
+    ROOM_GOSSIP_DISPATCH_TIMEOUT, ROOM_GOSSIP_DUPLICATE_WINDOW, ROOM_GOSSIP_GRAFT_TIMEOUT,
+    ROOM_GOSSIP_MAX_ROUND, RoomGossipAction, RoomGossipAnnouncement, RoomGossipCore,
+    RoomGossipTimer, RoomGossipTopicStats,
 };
 
 const TOPIC: RoomScopeId = RoomScopeId::from_bytes([0x5a; 32]);
@@ -221,7 +222,7 @@ fn duplicate_push_prunes_its_sender_only_within_the_duplicate_window() {
         vec![(account(2), operation(2), 0), (account(4), operation(2), 0)]
     );
     assert_eq!(
-        node.advance(node.at(2_010)),
+        node.advance(node.at(2_000) + ROOM_GOSSIP_DISPATCH_TIMEOUT),
         vec![RoomGossipAction::IHave {
             topic: TOPIC,
             to: account(3),
@@ -246,6 +247,59 @@ fn duplicate_push_prunes_its_sender_only_within_the_duplicate_window() {
     );
 }
 
+/// SYNC-ROBUST (PB-D): the core mirrors PlumTree's eager set: a new
+/// neighbour is eager, a prune either way makes it lazy, and a graft either
+/// way makes it eager again.
+#[test]
+fn eager_set_follows_neighbours_prunes_and_grafts() {
+    let mut node = Harness::new(1, &[2, 3]);
+    assert!(node.core.is_eager(&TOPIC, account(2)));
+    assert!(!node.core.is_eager(&TOPIC, account(4)), "no neighbour");
+    // A duplicate push prunes its sender.
+    let actions = node.core.broadcast(TOPIC, operation(1), node.at(0));
+    node.keep(actions);
+    let actions = node
+        .core
+        .duplicate_push(TOPIC, account(2), operation(1), node.at(1));
+    node.keep(actions);
+    assert!(
+        !node.core.is_eager(&TOPIC, account(2)),
+        "pruned by this device"
+    );
+    // A graft from it makes it eager again.
+    let actions = node.core.graft(TOPIC, account(2), None, 0, node.at(2));
+    node.keep(actions);
+    assert!(
+        node.core.is_eager(&TOPIC, account(2)),
+        "grafted by the peer"
+    );
+    // A prune from the other makes it lazy.
+    let actions = node.core.prune(TOPIC, account(3), node.at(3));
+    node.keep(actions);
+    assert!(
+        !node.core.is_eager(&TOPIC, account(3)),
+        "pruned by the peer"
+    );
+    // An announcement from a lazy peer grafts it after the timeout, which
+    // makes it eager again.
+    let actions = node.core.ihave(
+        TOPIC,
+        account(3),
+        &[announcement(operation(2), 1)],
+        node.at(4),
+    );
+    node.keep(actions);
+    let grafted = grafts(&node.advance(node.at(4) + ROOM_GOSSIP_GRAFT_TIMEOUT));
+    assert_eq!(grafted, vec![(account(3), Some(operation(2)), 1)]);
+    assert!(
+        node.core.is_eager(&TOPIC, account(3)),
+        "grafted by this device"
+    );
+    let actions = node.core.neighbour_down(TOPIC, account(3), node.at(5_000));
+    node.keep(actions);
+    assert!(!node.core.is_eager(&TOPIC, account(3)), "gone");
+}
+
 #[test]
 fn announcement_of_a_missing_operation_grafts_its_announcer() {
     let mut node = Harness::new(1, &[2, 3]);
@@ -257,7 +311,7 @@ fn announcement_of_a_missing_operation_grafts_its_announcer() {
     );
     assert!(node.keep(actions).is_empty());
     assert_eq!(
-        node.advance(node.at(80)),
+        node.advance(node.at(0) + ROOM_GOSSIP_GRAFT_TIMEOUT),
         vec![RoomGossipAction::Graft {
             topic: TOPIC,
             to: account(2),
@@ -265,9 +319,13 @@ fn announcement_of_a_missing_operation_grafts_its_announcer() {
             round: 2,
         }]
     );
-    let actions = node
-        .core
-        .admitted_push(TOPIC, account(2), operation(1), 2, node.at(100));
+    let actions = node.core.admitted_push(
+        TOPIC,
+        account(2),
+        operation(1),
+        2,
+        node.at(20) + ROOM_GOSSIP_GRAFT_TIMEOUT,
+    );
     assert_eq!(
         pushes(&node.keep(actions)),
         vec![(account(3), operation(1), 3)]
@@ -380,7 +438,7 @@ fn removed_neighbour_gets_no_announcement_queued_before_its_removal() {
     // ...which must stay home once its session is gone.
     let actions = node.core.neighbour_down(TOPIC, account(3), node.at(3));
     assert!(node.keep(actions).is_empty());
-    let dispatched = node.advance(node.at(10));
+    let dispatched = node.advance(node.at(2) + ROOM_GOSSIP_DISPATCH_TIMEOUT);
     assert!(dispatched.is_empty(), "{dispatched:?}");
 }
 
@@ -485,7 +543,7 @@ fn rounds_are_clamped_to_the_wire_bound() {
     );
     node.keep(actions);
     assert_eq!(
-        grafts(&node.advance(node.at(100))),
+        grafts(&node.advance(node.at(1) + ROOM_GOSSIP_GRAFT_TIMEOUT)),
         vec![(account(3), Some(operation(2)), ROOM_GOSSIP_MAX_ROUND)]
     );
 }

@@ -948,6 +948,9 @@ pub(super) struct WrittenFrames {
     pub(super) wants: u64,
     /// `OpsPush` frames: anti-entropy delivering operations.
     pub(super) ops_pushes: u64,
+    /// SYNC-ROBUST (PB-D): operations carried by `GossipPush` frames, the
+    /// eager copies live delivery sends.
+    pub(super) pushed_operations: u64,
 }
 
 #[cfg(test)]
@@ -977,6 +980,10 @@ fn count_written(kind: &RoomScopedFrameKind, written: bool) {
         RoomScopedFrameKind::TopicPull(_) => frames.pulls += 1,
         RoomScopedFrameKind::WantOps { .. } => frames.wants += 1,
         RoomScopedFrameKind::OpsPush { .. } => frames.ops_pushes += 1,
+        RoomScopedFrameKind::GossipPush { entries, .. } => {
+            let copies = u64::try_from(entries.as_slice().len()).unwrap_or(u64::MAX);
+            frames.pushed_operations += copies;
+        }
         _ => {}
     }
     WRITTEN_FRAMES.set(frames);

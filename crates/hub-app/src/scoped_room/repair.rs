@@ -48,9 +48,17 @@
 //! goes to a peer that has not failed it, while one is left; one that lands,
 //! by any path, closes. A session's timeout follows its round trips as TCP
 //! reckons one: the smoothed round trip plus four times its variation,
-//! doubled for each attempt of a repair. The operations in flight are bounded
-//! per session and per room, and the operation ids per session, so what the
-//! repairs bring never outruns what the pending buffer and admission take.
+//! doubled for each of the session's timeouts without progress since its
+//! last round trip was timed (RFC 6298, section 5.5). PB-E: a round trip is
+//! timed by the first admission answering a request of the session, however
+//! late -- after its flight timed out and went elsewhere too -- and never by
+//! a request asked of the same session again before an answer (Karn's rule);
+//! before any, by the session's digest and the heads answering it. A lane gap
+//! of at most [`REPAIR_REORDER_POSITIONS`] positions waits a little for the
+//! live path's reordering first ([`reorder_grace`]). The operations in
+//! flight are bounded per session and per room, and the operation ids per
+//! session, so what the repairs bring never outruns what the pending buffer
+//! and admission take.
 //!
 //! ## Topic pulls
 //!
@@ -61,11 +69,12 @@
 //! pull's end, so a returning device pulls what it missed once, not once per
 //! session. A pull one of whose windows, asked for, does not end within
 //! [`REPAIR_PULL_GRACE`] -- or [`REPAIR_PULL_ROUND_TRIPS`] of its session's
-//! round trips, when longer -- loses its claim: its session gives it up, the
-//! other sessions' heads of the topic go ahead, and another session may pull
-//! it instead. How much a window brings does not matter, so a slow pull of
-//! large operations keeps its claim, and while the room's pending buffer
-//! takes nothing no claim ages ([`RepairSession::pull_paused`]).
+//! round trips, when longer, at most [`REPAIR_PULL_PATIENCE_MAX`] -- loses
+//! its claim: its session gives it up, the other sessions' heads of the
+//! topic go ahead, and another session may pull it instead. How much a
+//! window brings does not matter, so a slow pull of large operations keeps
+//! its claim, and while the room's pending buffer takes nothing no claim
+//! ages ([`RepairSession::pull_paused`]).
 //!
 //! ## Bounds
 //!
@@ -177,7 +186,7 @@ const REPAIR_ABANDON_HOLD: Duration = sync::SCOPED_SYNC_ANTI_ENTROPY_INTERVAL;
 /// every five minutes rather than without end.
 const REPAIR_ABANDON_RECALL: Duration = Duration::from_secs(300);
 
-/// SR-A1: a session's timeout before any of its repairs made progress.
+/// SR-A1: a session's timeout before any of its round trips was timed.
 const REPAIR_TIMEOUT_INITIAL: Duration = Duration::from_secs(2);
 
 /// SR-A1: the least timeout a session's round trips may bring it to: past
@@ -187,13 +196,30 @@ const REPAIR_TIMEOUT_MIN: Duration = Duration::from_millis(500);
 /// SR-A1: the most a timeout, backed off or not, may reach.
 const REPAIR_TIMEOUT_MAX: Duration = Duration::from_secs(30);
 
-/// SR-A1: how many times a repair's timeout doubles over its attempts.
+/// SR-A1: how many times a session's timeout doubles over its timeouts
+/// without progress (PB-E: RFC 6298, section 5.5).
 const REPAIR_BACKOFF_DOUBLINGS: u32 = 3;
 
+/// PB-E: how many of its requests a session remembers, answered or not, to
+/// time their answers, the oldest forgotten first: as many as the room keeps
+/// repairs. One older than [`REPAIR_TIMEOUT_MAX`] is forgotten too.
+const REPAIR_SESSION_OUTSTANDING: usize = REPAIR_MAX_REPAIRS;
+
+/// PB-E: the most positions a lane gap may span and still wait for the live
+/// path's reordering ([`reorder_grace`]).
+const REPAIR_REORDER_POSITIONS: u64 = 2;
+
+/// PB-E: the least a lane gap waits for reordering.
+const REPAIR_REORDER_MIN: Duration = Duration::from_millis(100);
+
+/// PB-E: the most a lane gap waits for reordering: every lost push nobody
+/// announced waits this long at most before it is asked for.
+const REPAIR_REORDER_MAX: Duration = Duration::from_millis(500);
+
 /// SR-A1: how long a gap whose missing operation gossip is bringing waits
-/// before it is asked for: gossip's own grace for an announcement's grafts
-/// (`super::gossip`'s `GOSSIP_ANNOUNCED_GRACE`).
-const REPAIR_ARRIVING_GRACE: Duration = Duration::from_secs(1);
+/// before it is asked for: gossip's own grace for an announcement's grafts,
+/// so a range does not race a leaf's second graft.
+const REPAIR_ARRIVING_GRACE: Duration = super::gossip::GOSSIP_ANNOUNCED_GRACE;
 
 /// SR-A1: how long a repair waits before it is asked for again when the
 /// session it went to could not take the request.
@@ -213,8 +239,21 @@ const REPAIR_PULL_GRACE: Duration = Duration::from_secs(10);
 /// wait for a window to end, when longer than [`REPAIR_PULL_GRACE`].
 const REPAIR_PULL_ROUND_TRIPS: u32 = 8;
 
+/// PB-E: the most a topic pull may wait for a window to end, however slow
+/// its session's round trips: a stalled pull gives its claim up within it.
+const REPAIR_PULL_PATIENCE_MAX: Duration = Duration::from_secs(60);
+
 /// One session of a room, as its repairs know it.
 type SessionKey = u64;
+
+/// PB-E: how long a lane gap of at most [`REPAIR_REORDER_POSITIONS`]
+/// positions waits for reordering before it is asked for, in the manner of
+/// TCP RACK: half the smoothed round trip of the session that showed it, at
+/// least [`REPAIR_REORDER_MIN`] and at most [`REPAIR_REORDER_MAX`] -- short,
+/// since every lost push nobody announced waits it.
+fn reorder_grace(srtt: Option<Duration>) -> Duration {
+    (srtt.unwrap_or_default() / 2).clamp(REPAIR_REORDER_MIN, REPAIR_REORDER_MAX)
+}
 
 /// What one repair repairs: a writer-lane chain by its key, or one operation.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -375,6 +414,16 @@ struct Repair {
     /// Not asked for before.
     not_before: Instant,
     flight: Option<Flight>,
+    /// PB-A: for a range of a chain this device stores nothing of, the
+    /// session last asked again at once for the position it had just
+    /// answered ([`RepairState::arrived`]).
+    chased: Option<SessionKey>,
+    /// PB-D: opened by the gossip backstop ([`Repairs::want_announced`]) and
+    /// wanted by nothing else yet. Asked once: a request of it that makes no
+    /// progress drops it, holding nothing back and backing no session off,
+    /// so it never shuts out the ranges and heads rounds that bring the same
+    /// operation. Another want of it makes it an ordinary repair.
+    announced: bool,
 }
 
 impl Repair {
@@ -442,7 +491,6 @@ impl Repair {
 /// One repair's request in flight.
 struct Flight {
     session: SessionKey,
-    sent_at: Instant,
     deadline: Instant,
     /// The operation ids it named.
     named: Vec<RoomOperationId>,
@@ -455,8 +503,18 @@ struct Flight {
     by_id: bool,
     /// Something it asked for landed.
     progressed: bool,
-    /// Its session's round trip was sampled from it.
-    sampled: bool,
+}
+
+/// PB-E: one request a session's peer was sent and has not answered.
+#[derive(Clone, Copy, Debug)]
+struct Outstanding {
+    sent_at: Instant,
+    /// For a range, the positions of its chain an answer brings: past the
+    /// first, up to the second.
+    span: (u64, u64),
+    /// It was asked of the session again before an answer, which then times
+    /// nothing (Karn's rule).
+    repeated: bool,
 }
 
 /// One session of the room, as its repairs know it.
@@ -475,6 +533,12 @@ struct RepairPeer {
     /// Its smoothed round trip, once sampled, and its variation.
     srtt: Option<Duration>,
     rttvar: Duration,
+    /// PB-E: how many times its timeout doubled since its last sample.
+    backoff: u32,
+    /// PB-E: its requests not yet answered, by what they ask for, and by
+    /// when each was sent, the oldest first.
+    outstanding: BTreeMap<RepairKey, Outstanding>,
+    outstanding_order: VecDeque<(Instant, RepairKey)>,
 }
 
 impl RepairPeer {
@@ -499,17 +563,24 @@ impl RepairPeer {
         }
     }
 
-    /// How long a request of its may make no progress.
+    /// How long a request of its may make no progress: its smoothed round
+    /// trip plus four times the variation -- [`REPAIR_TIMEOUT_INITIAL`]
+    /// before any was timed -- doubled for each of its timeouts without
+    /// progress since, at most [`REPAIR_BACKOFF_DOUBLINGS`] times.
     fn timeout(&self) -> Duration {
         self.srtt
             .map_or(REPAIR_TIMEOUT_INITIAL, |srtt| {
                 srtt.saturating_add(self.rttvar.saturating_mul(4))
             })
             .clamp(REPAIR_TIMEOUT_MIN, REPAIR_TIMEOUT_MAX)
+            .saturating_mul(1 << self.backoff)
+            .min(REPAIR_TIMEOUT_MAX)
     }
 
-    /// Takes one round trip, `rtt`, into its estimate (RFC 6298).
+    /// Takes one round trip, `rtt`, into its estimate (RFC 6298), which
+    /// ends its backoff.
     fn sample(&mut self, rtt: Duration) {
+        self.backoff = 0;
         match self.srtt {
             None => {
                 self.srtt = Some(rtt);
@@ -521,6 +592,80 @@ impl RepairPeer {
                 self.srtt = Some(srtt.saturating_mul(7).saturating_add(rtt) / 8);
             }
         }
+    }
+
+    /// Forgets the requests sent [`REPAIR_TIMEOUT_MAX`] or longer before
+    /// `now`: an answer that late times nothing.
+    fn forget_outstanding(&mut self, now: Instant) {
+        while let Some((sent_at, oldest)) = self.outstanding_order.front().copied()
+            && now.saturating_duration_since(sent_at) >= REPAIR_TIMEOUT_MAX
+        {
+            self.outstanding_order.pop_front();
+            self.forget(sent_at, &oldest);
+        }
+    }
+
+    /// Forgets the request for `key` sent at `sent_at`, if still outstanding.
+    fn forget(&mut self, sent_at: Instant, key: &RepairKey) {
+        if self
+            .outstanding
+            .get(key)
+            .is_some_and(|outstanding| outstanding.sent_at == sent_at)
+        {
+            self.outstanding.remove(key);
+        }
+    }
+
+    /// Notes a request for `key` sent now, whose answer brings its chain's
+    /// positions in `span`; one asked again before an answer times nothing.
+    fn asked(&mut self, key: RepairKey, span: (u64, u64), now: Instant) {
+        self.forget_outstanding(now);
+        if let Some(outstanding) = self.outstanding.get_mut(&key) {
+            outstanding.repeated = true;
+            outstanding.span = (
+                outstanding.span.0.min(span.0),
+                outstanding.span.1.max(span.1),
+            );
+            return;
+        }
+        self.outstanding.insert(
+            key,
+            Outstanding {
+                sent_at: now,
+                span,
+                repeated: false,
+            },
+        );
+        self.outstanding_order.push_back((now, key));
+        // The order keeps answered requests too, until they age or crowd
+        // out: its own length is the bound.
+        while self.outstanding_order.len() > REPAIR_SESSION_OUTSTANDING
+            && let Some((sent_at, oldest)) = self.outstanding_order.pop_front()
+        {
+            self.forget(sent_at, &oldest);
+        }
+    }
+
+    /// Takes its request for `key` that position `seq` of a range's chain
+    /// (`None` for an operation), just admitted, answers out of those
+    /// outstanding: `None` for no such request, else the round trip it
+    /// times, if any. A live push from the same peer lying within a range's
+    /// span counts as the range's answer too, which reads the round trip
+    /// short; the timeout's floor, [`REPAIR_TIMEOUT_MIN`], and the pulls'
+    /// [`REPAIR_PULL_PATIENCE_MAX`] bound the harm.
+    fn answer(
+        &mut self,
+        key: &RepairKey,
+        seq: Option<u64>,
+        now: Instant,
+    ) -> Option<Option<Duration>> {
+        self.forget_outstanding(now);
+        let outstanding = *self.outstanding.get(key)?;
+        if seq.is_some_and(|seq| seq <= outstanding.span.0 || seq > outstanding.span.1) {
+            return None;
+        }
+        self.outstanding.remove(key);
+        Some((!outstanding.repeated).then(|| now.saturating_duration_since(outstanding.sent_at)))
     }
 }
 
@@ -544,13 +689,16 @@ struct PullHold {
 impl PullHold {
     /// Whether it lost its claim at `now`: a window it asked for did not end
     /// within [`REPAIR_PULL_GRACE`], or [`REPAIR_PULL_ROUND_TRIPS`] of its
-    /// session's smoothed round trips when longer.
+    /// session's smoothed round trips when longer, and at most
+    /// [`REPAIR_PULL_PATIENCE_MAX`].
     fn is_stale(&self, now: Instant, sessions: &BTreeMap<SessionKey, RepairPeer>) -> bool {
         let srtt = sessions
             .get(&self.session)
             .and_then(|session| session.srtt)
             .unwrap_or(Duration::ZERO);
-        let patience = REPAIR_PULL_GRACE.max(srtt.saturating_mul(REPAIR_PULL_ROUND_TRIPS));
+        let patience = REPAIR_PULL_GRACE
+            .max(srtt.saturating_mul(REPAIR_PULL_ROUND_TRIPS))
+            .min(REPAIR_PULL_PATIENCE_MAX);
         self.asked > 0 && now.saturating_duration_since(self.last) >= patience
     }
 }
@@ -690,6 +838,14 @@ impl RepairState {
             .filter(|(_, session)| origin == Some(session.peer))
             .map(|(key, _)| *key)
             .collect()
+    }
+
+    /// The tip the open range of `chain` knows, if it knows one.
+    fn lane_tip(&self, chain: &[u8; LANE_CHAIN_KEY_BYTES]) -> Option<(u64, RoomOperationId)> {
+        match self.repairs.get(&RepairKey::Lane(*chain))?.target {
+            RepairTarget::Lane { tip, .. } => tip,
+            RepairTarget::Operation(_) => None,
+        }
     }
 
     /// Whether a repair opened by `opener` finds room: its session has not
@@ -866,24 +1022,38 @@ impl RepairState {
         }
     }
 
-    /// Samples the round trip of `key`'s flight when what it asked for came
-    /// from its own session's peer, `origin`, for the first time.
-    fn sample(&mut self, key: &RepairKey, now: Instant, origin: Option<AccountId>) {
-        let Some(flight) = self
-            .repairs
-            .get_mut(key)
-            .and_then(|repair| repair.flight.as_mut())
-        else {
-            return;
-        };
-        let Some(session) = self.sessions.get_mut(&flight.session) else {
-            return;
-        };
-        if flight.sampled || origin != Some(session.peer) {
+    /// PB-E: times the round trips `positions`, just admitted, arriving from
+    /// `origin`, answer: the first admission answering a request of a
+    /// session whose peer is `origin` samples its round trip, however late
+    /// ([`RepairPeer::answer`]), unless two such sessions wait for it.
+    fn sample_answers(
+        &mut self,
+        now: Instant,
+        positions: &[(Option<[u8; LANE_CHAIN_KEY_BYTES]>, u64, RoomOperationId)],
+        origin: Option<AccountId>,
+    ) {
+        let sessions = self.sessions_of(origin);
+        if sessions.is_empty() {
             return;
         }
-        flight.sampled = true;
-        session.sample(now.saturating_duration_since(flight.sent_at));
+        for (chain, seq, operation_id) in positions {
+            let lane = chain.map(|chain| (RepairKey::Lane(chain), Some(*seq)));
+            let keys = std::iter::once((RepairKey::Operation(*operation_id), None)).chain(lane);
+            for (key, seq) in keys {
+                let answered: Vec<(SessionKey, Option<Duration>)> = sessions
+                    .iter()
+                    .filter_map(|session| {
+                        let rtt = self.sessions.get_mut(session)?.answer(&key, seq, now)?;
+                        Some((*session, rtt))
+                    })
+                    .collect();
+                if let &[(session, Some(rtt))] = answered.as_slice()
+                    && let Some(peer) = self.sessions.get_mut(&session)
+                {
+                    peer.sample(rtt);
+                }
+            }
+        }
     }
 
     /// Wants the positions of `chain` up to `upto`: opens its range repair,
@@ -927,6 +1097,8 @@ impl RepairState {
                 failed: VecDeque::new(),
                 not_before,
                 flight: None,
+                chased: None,
+                announced: false,
             };
             for advertiser in advertisers {
                 repair.add_candidate(*advertiser, Some(upto));
@@ -995,6 +1167,7 @@ impl RepairState {
                 repair.add_candidate(*advertiser, None);
             }
             repair.not_before = repair.not_before.min(not_before);
+            repair.announced = false;
             return;
         }
         let key = RepairKey::Operation(operation_id);
@@ -1015,6 +1188,56 @@ impl RepairState {
             failed: VecDeque::new(),
             not_before,
             flight: None,
+            chased: None,
+            announced: false,
+        };
+        for advertiser in advertisers {
+            repair.add_candidate(*advertiser, None);
+        }
+        self.insert(key, repair, now);
+    }
+
+    /// PB-D: the gossip backstop's want of `operation_id`, of `topic`,
+    /// announced by the sessions `advertisers`. It only adds them as
+    /// candidates to a repair already naming it; otherwise it opens a repair
+    /// asked once ([`Repair::announced`]), unless the operation's hold stands,
+    /// or the room's repairs are full, since opening one then would give up
+    /// another. It counts against no session's openings.
+    fn want_announced(
+        &mut self,
+        now: Instant,
+        operation_id: RoomOperationId,
+        topic: RoomScopeId,
+        governance: bool,
+        advertisers: &[SessionKey],
+    ) {
+        if let Some(key) = self.named.get(&operation_id).copied()
+            && let Some(repair) = self.repairs.get_mut(&key)
+        {
+            for advertiser in advertisers {
+                repair.add_candidate(*advertiser, None);
+            }
+            return;
+        }
+        let key = RepairKey::Operation(operation_id);
+        if self.holds(&key, now, advertisers) || self.repairs.len() >= REPAIR_MAX_REPAIRS {
+            return;
+        }
+        let created = self.next_created;
+        self.next_created += 1;
+        let mut repair = Repair {
+            target: RepairTarget::Operation(operation_id),
+            topic: Some(topic),
+            governance,
+            created,
+            opener: None,
+            candidates: VecDeque::new(),
+            attempts: 0,
+            failed: VecDeque::new(),
+            not_before: now,
+            flight: None,
+            chased: None,
+            announced: true,
         };
         for advertiser in advertisers {
             repair.add_candidate(*advertiser, None);
@@ -1034,6 +1257,7 @@ impl RepairState {
         positions: &[(Option<[u8; LANE_CHAIN_KEY_BYTES]>, u64, RoomOperationId)],
         origin: Option<AccountId>,
     ) {
+        self.sample_answers(now, positions, origin);
         let mut closed = Vec::new();
         let mut moved = BTreeSet::new();
         for (chain, seq, operation_id) in positions {
@@ -1062,11 +1286,9 @@ impl RepairState {
             return;
         }
         for key in closed {
-            self.sample(&key, now, origin);
             self.remove(&key);
         }
         for key in moved {
-            self.sample(&key, now, origin);
             let Some(repair) = self.repairs.get_mut(&key) else {
                 continue;
             };
@@ -1090,7 +1312,12 @@ impl RepairState {
 
     /// `operation_ids` arrived, admitted or not: the operation repairs of
     /// them close, and a range of a chain this device stores nothing of,
-    /// whose request named one, asks for the next position down.
+    /// whose request named one, asks for the next position down. PB-A: or,
+    /// with none lower known missing, for the same position once more of the
+    /// same session, whose peer then answers from the chain's start; asked
+    /// yet again at once, it would bring the same again with no time
+    /// passing -- what it brings waits on something no position names, an
+    /// author's authority say -- so that request waits for its deadline.
     fn arrived(&mut self, now: Instant, operation_ids: &[RoomOperationId]) {
         let mut changed = false;
         for operation_id in operation_ids {
@@ -1104,17 +1331,25 @@ impl RepairState {
                 }
                 RepairKey::Operation(_) => {}
                 RepairKey::Lane(_) => {
-                    let landed = self.repairs.get(&key).is_some_and(|repair| {
-                        matches!(repair.target, RepairTarget::Lane { tip: None, .. })
-                            && repair
-                                .flight
-                                .as_ref()
-                                .is_some_and(|flight| flight.named.contains(operation_id))
-                    });
-                    if landed {
-                        self.land(key);
-                        changed = true;
+                    let Some(repair) = self.repairs.get_mut(&key) else {
+                        continue;
+                    };
+                    let Some(flight) = repair.flight.as_ref() else {
+                        continue;
+                    };
+                    if !matches!(repair.target, RepairTarget::Lane { tip: None, .. })
+                        || !flight.named.contains(operation_id)
+                    {
+                        continue;
                     }
+                    let session = flight.session;
+                    let again = repair.target.named(None) == flight.named;
+                    if again && repair.chased == Some(session) {
+                        continue;
+                    }
+                    repair.chased = again.then_some(session);
+                    self.land(key);
+                    changed = true;
                 }
             }
         }
@@ -1125,8 +1360,10 @@ impl RepairState {
 
     /// Ends every flight whose deadline passed: one that made progress
     /// leaves its session first for the next request, one that made none
-    /// counts an attempt against its session, and a repair past
-    /// [`REPAIR_MAX_ATTEMPTS`] is given up. Then asks for what waits.
+    /// counts an attempt against its session and doubles the session's
+    /// timeout (PB-E), once however many of its flights ended so, and a
+    /// repair past [`REPAIR_MAX_ATTEMPTS`] is given up. Then asks for what
+    /// waits.
     fn expire(&mut self, now: Instant) {
         let expired: Vec<RepairKey> = self
             .repairs
@@ -1139,6 +1376,7 @@ impl RepairState {
             })
             .map(|(key, _)| *key)
             .collect();
+        let mut backed_off = BTreeSet::new();
         for key in expired {
             let Some(flight) = self.ground(key) else {
                 continue;
@@ -1150,7 +1388,14 @@ impl RepairState {
                 repair.prefer(flight.session);
                 continue;
             }
+            if repair.announced {
+                // PB-D: the backstop's one request made no progress; it is
+                // dropped without a trace (see `Repair::announced`).
+                self.remove(&key);
+                continue;
+            }
             repair.fail(flight.session);
+            backed_off.insert(flight.session);
             let give_up = repair.attempts > REPAIR_MAX_ATTEMPTS;
             #[cfg(test)]
             {
@@ -1158,6 +1403,11 @@ impl RepairState {
             }
             if give_up {
                 self.abandon(key, now);
+            }
+        }
+        for session in backed_off {
+            if let Some(session) = self.sessions.get_mut(&session) {
+                session.backoff = (session.backoff + 1).min(REPAIR_BACKOFF_DOUBLINGS);
             }
         }
         self.dispatch(now);
@@ -1296,15 +1546,14 @@ impl RepairState {
             let head = repair.head_of(session_key);
             let named = repair.target.named(head);
             let (page_end, operations) = repair.target.page(head);
-            let backoff = 1_u32 << repair.attempts.min(REPAIR_BACKOFF_DOUBLINGS);
+            let span = match repair.target {
+                RepairTarget::Lane { tip: Some(tip), .. } => (tip.0, page_end),
+                _ => (0, u64::MAX),
+            };
             let Some(session) = self.sessions.get_mut(&session_key) else {
                 continue;
             };
-            let deadline = now
-                + session
-                    .timeout()
-                    .saturating_mul(backoff)
-                    .min(REPAIR_TIMEOUT_MAX);
+            let deadline = now + session.timeout();
             if lane {
                 session.operations = session.operations.saturating_add(operations);
                 self.operations = self.operations.saturating_add(operations);
@@ -1332,19 +1581,17 @@ impl RepairState {
             };
             frame.ids.extend(named.iter().copied());
             frame.operations += operations;
-            frame.keys.push(key);
+            frame.keys.push((key, span));
             self.waiting.remove(&place);
             if let Some(repair) = self.repairs.get_mut(&key) {
                 repair.flight = Some(Flight {
                     session: session_key,
-                    sent_at: now,
                     deadline,
                     named,
                     page_end,
                     operations: if lane { operations } else { 0 },
                     by_id: !lane,
                     progressed: false,
-                    sampled: false,
                 });
             }
             self.arm(deadline);
@@ -1358,6 +1605,11 @@ impl RepairState {
                 .and_then(|session| session.queue.upgrade())
                 .is_some_and(|queue| matches!(sync::send_want_ops(&queue, &frame.ids), Ok(true)));
             if sent {
+                if let Some(session) = self.sessions.get_mut(&frame.session) {
+                    for (key, span) in frame.keys {
+                        session.asked(key, span, now);
+                    }
+                }
                 #[cfg(test)]
                 {
                     self.stats.requests += 1;
@@ -1365,7 +1617,7 @@ impl RepairState {
                 continue;
             }
             let retry = now + REPAIR_RETRY_DELAY;
-            for key in frame.keys {
+            for (key, _) in frame.keys {
                 self.ground(key);
                 if let Some(repair) = self.repairs.get_mut(&key) {
                     repair.not_before = retry;
@@ -1428,7 +1680,8 @@ struct WantFrame {
     lane: bool,
     ids: Vec<RoomOperationId>,
     operations: u64,
-    keys: Vec<RepairKey>,
+    /// Its repairs, each with the span of its chain an answer brings.
+    keys: Vec<(RepairKey, (u64, u64))>,
 }
 
 /// One room's [`RepairState`], and the notification its driver waits on.
@@ -1537,6 +1790,9 @@ impl Repairs {
                     opened: 0,
                     srtt: None,
                     rttvar: Duration::ZERO,
+                    backoff: 0,
+                    outstanding: BTreeMap::new(),
+                    outstanding_order: VecDeque::new(),
                 },
             );
             let start = !state.driver;
@@ -1725,6 +1981,83 @@ impl Repairs {
         Ok(())
     }
 
+    /// PB-A (review m3): wants what an admission of `room_id` no session
+    /// consumed left missing -- a sweep of its pending buffer the room ran on
+    /// its own (`super::admission`'s trailing sweep) -- asking no session
+    /// first: each of `gaps`, the previous position of a pending operation's
+    /// chain, as a range of its chain from this device's stored tip, and each
+    /// of `references` by id, a governance scope's before content.
+    pub(super) fn want_unclaimed(
+        &self,
+        store: &Store,
+        room_id: RoomId,
+        gaps: &[ScopedLaneGap],
+        references: &[(RoomScopeIdBody, RoomOperationId)],
+    ) -> Result<(), ScopedRoomError> {
+        if gaps.is_empty() && references.is_empty() {
+            return Ok(());
+        }
+        let mut lanes = Vec::with_capacity(gaps.len());
+        for gap in gaps {
+            let chain = LaneChain {
+                lane_scope: derive_room_scope_id(&gap.scope)?,
+                device_id: gap.device_id,
+                device_generation: gap.device_generation,
+            };
+            let topic = derive_room_scoped_gossip_topic(&gap.scope)?;
+            let tip = chain.stored_tip(store)?;
+            lanes.push((chain, topic, tip, (gap.seq, gap.operation_id)));
+        }
+        let mut operations = Vec::with_capacity(references.len());
+        for (scope, operation_id) in references {
+            let topic = derive_room_scoped_gossip_topic(scope)?;
+            let governance = scope.kind != RoomScopeKind::WRITER_LANE;
+            operations.push((topic, governance, *operation_id));
+        }
+        let room = self.room(room_id);
+        room.change(|state, now| {
+            for (chain, topic, tip, position) in lanes {
+                state.want_lane(now, chain, topic, tip, position, position, &[], now);
+            }
+            for (topic, governance, operation_id) in operations {
+                state.want_operation(now, operation_id, topic, governance, &[], now);
+            }
+            state.dispatch(now);
+        });
+        Ok(())
+    }
+
+    /// PB-D: wants `announced`, operations of `room_id` a neighbour
+    /// announced to this device on a topic and that are still missing past
+    /// the pull path's grace -- each with its topic, whether that is the
+    /// Space's governance topic, and its announcer -- by id, asking the
+    /// announcer's sessions first. The backstop for what live gossip
+    /// announced and never delivered, whose chain may show no gap: the tail
+    /// of a burst toward a congested device. It never makes delivery worse
+    /// than without it ([`RepairState::want_announced`]).
+    pub(super) fn want_announced(
+        &self,
+        room_id: RoomId,
+        announced: &[(RoomOperationId, RoomScopeId, bool, AccountId)],
+    ) {
+        if announced.is_empty() {
+            return;
+        }
+        let room = self.room(room_id);
+        room.change(|state, now| {
+            for (operation_id, topic, governance, announcer) in announced {
+                let advertisers: Vec<SessionKey> = state
+                    .sessions
+                    .iter()
+                    .filter(|(_, session)| session.peer == *announcer)
+                    .map(|(key, _)| *key)
+                    .collect();
+                state.want_announced(now, *operation_id, *topic, *governance, &advertisers);
+            }
+            state.dispatch(now);
+        });
+    }
+
     /// Test-only: what `room_id`'s repairs did so far.
     #[cfg(test)]
     pub(super) fn stats(&self, room_id: RoomId) -> RepairStats {
@@ -1754,8 +2087,11 @@ impl RepairSession {
     /// chains from this device's stored tips: this session's peer is asked
     /// first for those it `advertised`, and one whose missing operation
     /// gossip is bringing (`arriving`) waits [`REPAIR_ARRIVING_GRACE`] first.
-    /// The peer's push showed each gap, so it lifts the hold of a range given
-    /// up that the peer did not fail ([`RepairState::held_back`]).
+    /// PB-E: a gap of at most [`REPAIR_REORDER_POSITIONS`] positions past its
+    /// chain's tip waits for the live path's reordering first, by this
+    /// session's round trip ([`reorder_grace`]). The peer's push showed each
+    /// gap, so it lifts the hold of a range given up that the peer did not
+    /// fail ([`RepairState::held_back`]).
     pub(super) fn want_lanes(
         &self,
         store: &Store,
@@ -1819,14 +2155,22 @@ impl RepairSession {
             }
         }
         self.room.change(|state, now| {
+            let srtt = state.sessions.get(&session[0]).and_then(|peer| peer.srtt);
             for (chain, topic, position, advertised, arriving) in wants {
                 let tip = tips.get(&chain.key()).copied().flatten();
                 let advertisers: &[SessionKey] = if advertised { &session } else { &[] };
-                let not_before = if arriving {
-                    now + REPAIR_ARRIVING_GRACE
+                let known = tip.or_else(|| state.lane_tip(&chain.key()));
+                let reordering = position.0.saturating_sub(known.map_or(0, |tip| tip.0))
+                    <= REPAIR_REORDER_POSITIONS;
+                let mut grace = if reordering {
+                    reorder_grace(srtt)
                 } else {
-                    now
+                    Duration::ZERO
                 };
+                if arriving {
+                    grace = grace.max(REPAIR_ARRIVING_GRACE);
+                }
+                let not_before = now + grace;
                 state.want_lane(
                     now,
                     chain,
@@ -1841,6 +2185,31 @@ impl RepairSession {
             state.dispatch(now);
         });
         Ok(())
+    }
+
+    /// PB-E: the round trip from this session's heads digest to its peer's
+    /// heads answering it, which times the session's requests until an
+    /// answer to one of them does ([`REPAIR_TIMEOUT_INITIAL`] before either).
+    pub(super) fn seed_round_trip(&self, rtt: Duration) {
+        let session = self.key;
+        self.room.change(|state, _| {
+            if let Some(peer) = state.sessions.get_mut(&session)
+                && peer.srtt.is_none()
+            {
+                peer.sample(rtt);
+            }
+        });
+    }
+
+    /// Test-only: how long a request of this session may make no progress
+    /// now.
+    #[cfg(test)]
+    pub(super) fn timeout(&self) -> Duration {
+        self.room
+            .lock()
+            .sessions
+            .get(&self.key)
+            .map_or(Duration::ZERO, RepairPeer::timeout)
     }
 
     /// Wants `operations`, each with its scope when known, asking this
