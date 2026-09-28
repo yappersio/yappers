@@ -3,7 +3,7 @@ use std::collections::HashSet;
 use hub_core::{
     audio_media::{MediaFrameAad, MediaKeyGrantAad},
     ids::{AccountId, AudioSessionId, RoomChannelId, RoomId},
-    limits::MEDIA_KEY_GRANT_LIFETIME_MS,
+    limits::{ALLOWED_CLOCK_SKEW_MS, MEDIA_KEY_GRANT_LIFETIME_MS},
     wire::{AudioCodecProfile, Ed25519Signature, WireVersion},
 };
 use hub_crypto::{
@@ -43,8 +43,10 @@ fn grant_aad(sender: &DeviceKeyBundle, receiver: &DeviceKeyBundle) -> MediaKeyGr
         receiver_encryption_key_id: receiver.encryption_key().key_id(),
         key_epoch: 1,
         grant_sequence: 1,
-        issued_at_ms: 1_000,
-        expires_at_ms: 1_000 + MEDIA_KEY_GRANT_LIFETIME_MS,
+        // Far enough from zero that a receiver clock more than
+        // `ALLOWED_CLOCK_SKEW_MS` behind the issue time is representable.
+        issued_at_ms: 1_000_000,
+        expires_at_ms: 1_000_000 + MEDIA_KEY_GRANT_LIFETIME_MS,
     }
 }
 
@@ -320,7 +322,7 @@ fn media_key_grant_rejects_expired_and_tampered() {
             &receiver,
             sender.signing_key().public_key(),
             &grant,
-            aad.issued_at_ms - 1
+            aad.issued_at_ms - ALLOWED_CLOCK_SKEW_MS - 1
         ),
         Err(CryptoError::MediaKeyGrantExpired)
     );
@@ -329,7 +331,7 @@ fn media_key_grant_rejects_expired_and_tampered() {
             &receiver,
             sender.signing_key().public_key(),
             &grant,
-            aad.expires_at_ms
+            aad.expires_at_ms + ALLOWED_CLOCK_SKEW_MS
         ),
         Err(CryptoError::MediaKeyGrantExpired)
     );
@@ -357,4 +359,36 @@ fn media_key_grant_rejects_expired_and_tampered() {
         ),
         Err(CryptoError::InvalidSignature)
     );
+}
+
+/// Two devices' clocks differ. A receiver seconds behind the sender (the
+/// owner's Windows ran two seconds behind its Mac on 2026-09-28) or ahead of
+/// it still opens a current grant, up to `ALLOWED_CLOCK_SKEW_MS` either way.
+#[test]
+fn media_key_grant_tolerates_clock_skew_between_devices() {
+    let sender = device(1, 1);
+    let receiver = device(2, 1);
+    let aad = grant_aad(&sender, &receiver);
+    let media_key = key(33);
+    let grant = seal_media_key_grant(
+        &sender,
+        receiver.encryption_key().public_key(),
+        aad,
+        &media_key,
+        &mut Entropy(54),
+    )
+    .unwrap();
+
+    for now_ms in [
+        aad.issued_at_ms - 2_000,
+        aad.issued_at_ms - ALLOWED_CLOCK_SKEW_MS,
+        aad.expires_at_ms,
+        aad.expires_at_ms + ALLOWED_CLOCK_SKEW_MS - 1,
+    ] {
+        assert!(
+            open_media_key_grant(&receiver, sender.signing_key().public_key(), &grant, now_ms)
+                .is_ok(),
+            "a grant must open at {now_ms}"
+        );
+    }
 }

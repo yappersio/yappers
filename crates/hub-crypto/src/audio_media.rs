@@ -17,7 +17,7 @@ use hub_core::{
     },
     codec::encode_canonical_body,
     domains::{AadDomain, aad_transcript},
-    limits::MEDIA_FRAME_REPLAY_WINDOW_FRAMES,
+    limits::{ALLOWED_CLOCK_SKEW_MS, MEDIA_FRAME_REPLAY_WINDOW_FRAMES},
     wire::{
         ContentKeyCiphertext, Ed25519PublicKey, HpkeEncapsulation, WireVersion, X25519PublicKey,
         derive_encryption_key_id,
@@ -106,8 +106,13 @@ pub fn seal_media_key_grant(
 
 /// Verifies a grant and opens it for the exact receiver device.
 ///
-/// Checks signature authenticity, exact-device receiver binding and lease expiry
-/// against `now_ms`. Current room/channel/session authority and any known revoke
+/// Checks signature authenticity, exact-device receiver binding and the lease
+/// against the receiver's `now_ms`, within [`ALLOWED_CLOCK_SKEW_MS`] either
+/// way, like a voice link's hello (`VoiceLinkHello::is_current_at`). The
+/// sender stamps the grant with its own clock, and two devices' clocks differ:
+/// with no allowance, a grant from a sender only seconds ahead looked expired
+/// on arrival and every link closed and redialed (the owner's Windows and Mac,
+/// 2026-09-28). Current room/channel/session authority and any known revoke
 /// or block must be checked separately before the returned key is used.
 pub fn open_media_key_grant(
     receiver: &DeviceKeyBundle,
@@ -126,7 +131,9 @@ pub fn open_media_key_grant(
         return Err(CryptoError::SelectorMismatch);
     }
     verify_media_key_grant_signature(sender_signing_public_key, grant)?;
-    if now_ms < aad.issued_at_ms || now_ms >= aad.expires_at_ms {
+    if aad.issued_at_ms > now_ms.saturating_add(ALLOWED_CLOCK_SKEW_MS)
+        || now_ms >= aad.expires_at_ms.saturating_add(ALLOWED_CLOCK_SKEW_MS)
+    {
         return Err(CryptoError::MediaKeyGrantExpired);
     }
 
