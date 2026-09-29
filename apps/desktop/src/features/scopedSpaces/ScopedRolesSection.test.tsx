@@ -5,7 +5,7 @@ import { SCOPED_PERMISSIONS } from "../../bridge/scopedValidation";
 import { I18nProvider } from "../../i18n/I18nProvider";
 
 import { ScopedRolesSection } from "./ScopedRolesSection";
-import { spaceSettingsSections } from "./ScopedSpaceSettingsSections";
+import { canOpenSpaceSettings, spaceSettingsSections } from "./ScopedSpaceSettingsSections";
 import type { ScopedQueryEntry, ScopedSpaceRolesEntry } from "./scopedSpaceQueryStore";
 
 const SPACE_ID = "a".repeat(64);
@@ -100,5 +100,30 @@ describe("spaceSettingsSections", () => {
       "members",
     ]);
     expect(spaceSettingsSections(false, ["send_message", "view_channel"])).toEqual(["space", "members"]);
+  });
+
+  it("gives an invite holder the join requests, and not Categories or Joining", () => {
+    expect(spaceSettingsSections(false, ["invite"])).toEqual(["space", "requests", "members"]);
+    expect(spaceSettingsSections(false, ["invite", "manage_roles", "manage_space"])).toEqual([
+      "space",
+      "requests",
+      "history",
+      "roles",
+      "members",
+    ]);
+  });
+});
+
+describe("canOpenSpaceSettings", () => {
+  it("opens for the owner and for a holder of invite, manage_space or manage_roles", () => {
+    expect(canOpenSpaceSettings(true, SCOPED_PERMISSIONS)).toBe(true);
+    for (const permission of ["invite", "manage_space", "manage_roles"] as const) {
+      expect(canOpenSpaceSettings(false, [permission, "send_message"])).toBe(true);
+    }
+  });
+
+  it("stays shut for a member holding none of them", () => {
+    expect(canOpenSpaceSettings(false, [])).toBe(false);
+    expect(canOpenSpaceSettings(false, ["send_message", "view_channel", "kick"])).toBe(false);
   });
 });

@@ -33,19 +33,35 @@ export type SpaceSettingsSectionId =
 /**
  * The Space settings sections an account may open, in order (pure,
  * design-system 10.5; the gating of ADR 0055 plan slices S7b2c, S35d and
- * S36b): the owner's Space (avatar, backdrop), Categories, Joining and Join
- * requests; History for the owner or a `manage_space` holder; Roles for a
- * `manage_roles` holder; Members (who owns the Space, and the owner's
- * transfer, S38) for everyone. Anyone else sees Space's device-local
- * backdrop and Members.
+ * S36b): the owner's Space (avatar, backdrop), Categories and Joining; Join
+ * requests for the owner or an `invite` holder (the backend asks for
+ * `invite` to list, approve or deny them); History for the owner or a
+ * `manage_space` holder; Roles for a `manage_roles` holder; Members (who owns
+ * the Space, and the owner's transfer, S38) for everyone. Anyone else sees
+ * Space's device-local backdrop and Members.
  */
 export function spaceSettingsSections(isOwner: boolean, permissions: readonly ScopedPermission[]): SpaceSettingsSectionId[] {
   const sections: SpaceSettingsSectionId[] = ["space"];
-  if (isOwner) sections.push("categories", "joining", "requests");
+  if (isOwner) sections.push("categories", "joining");
+  if (isOwner || permissions.includes("invite")) sections.push("requests");
   if (isOwner || permissions.includes("manage_space")) sections.push("history");
   if (permissions.includes("manage_roles")) sections.push("roles");
   sections.push("members");
   return sections;
+}
+
+/**
+ * Whether Space settings has anything for the account beyond the backdrop and
+ * Members everyone sees (pure): the owner, or a holder of `invite`,
+ * `manage_space` or `manage_roles`. Derived from the sections themselves, so
+ * the Space menu never offers less than the sections allow.
+ */
+export function canOpenSpaceSettings(
+  isOwner: boolean,
+  permissions: readonly ScopedPermission[],
+): boolean {
+  const beyondEveryone = (id: SpaceSettingsSectionId) => id !== "space" && id !== "members";
+  return spaceSettingsSections(isOwner, permissions).some(beyondEveryone);
 }
 
 const SECTION_ICONS: Record<SpaceSettingsSectionId, ReactNode> = {

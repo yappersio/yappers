@@ -1,12 +1,14 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useReducer, useRef, type RefObject } from "react";
 import { useNavigate } from "react-router";
 
 import { buildSpaceRoute, productLocationState } from "../../app/router/routeDescriptors";
 import { useI18n } from "../../i18n/I18nProvider";
-import { HubFormDialog } from "../../shared/ui/overlay/HubFormDialog";
+import type { MessageCatalog } from "../../i18n/types";
+import { HubFormDialog, type FormSubmitResult } from "../../shared/ui/overlay/HubFormDialog";
 import { HubField } from "../../shared/ui/primitive/HubField";
 import { HubTextArea } from "../../shared/ui/primitive/HubTextArea";
 import { HubTextField } from "../../shared/ui/primitive/HubTextField";
+import { announceMessage } from "../../shared/ui/primitive/liveAnnouncer";
 import { formatShortCodeInput, isInlineCodeError } from "../shortCodes/shortCode";
 
 import { redeemScopedLinkAction } from "./scopedMemberActions";
@@ -14,17 +16,120 @@ import { scopedSpaceQueryStore } from "./scopedSpaceQueryStore";
 
 const DISPLAY_NAME_MAX = 200;
 
+/** What the join dialog holds while it is open. */
+export interface JoinDialogState {
+  /** The code or link as the field shows it; it stays while a request waits, for every check. */
+  link: string;
+  displayName: string;
+  /** The code field's own error line. */
+  linkError: string | null;
+  /** The request went out and waits for approval: the dialog offers Check approval. */
+  pending: boolean;
+  /** A check found the request still waiting. */
+  stillWaiting: boolean;
+}
+
+export const JOIN_DIALOG_START: JoinDialogState = {
+  link: "",
+  displayName: "",
+  linkError: null,
+  pending: false,
+  stillWaiting: false,
+};
+
+export type JoinDialogAction =
+  | { kind: "open"; prefill: string }
+  | { kind: "link"; value: string }
+  | { kind: "name"; value: string }
+  | { kind: "linkError"; message: string }
+  | { kind: "requested" };
+
+/**
+ * The dialog's steps (pure): each opening starts from the prefill; typing
+ * shows a code grouped and clears its error; a request that went out turns
+ * the dialog pending with its link and name kept, so Check approval redeems
+ * the same link again, and one that is still waiting when it asks again says
+ * so.
+ */
+export function joinDialogReducer(
+  state: JoinDialogState,
+  action: JoinDialogAction,
+): JoinDialogState {
+  switch (action.kind) {
+    case "open":
+      return { ...JOIN_DIALOG_START, link: formatShortCodeInput(action.prefill, "space") };
+    case "link":
+      // The fields are not on screen while a request waits.
+      return state.pending
+        ? state
+        : { ...state, link: formatShortCodeInput(action.value, "space"), linkError: null };
+    case "name":
+      return state.pending ? state : { ...state, displayName: action.value };
+    case "linkError":
+      return { ...state, linkError: action.message };
+    case "requested":
+      return { ...state, linkError: null, pending: true, stillWaiting: state.pending };
+  }
+}
+
+/** What one press of Join, or of Check approval, came to. */
+export type JoinAttempt =
+  | { kind: "joined"; spaceId: string }
+  | { kind: "pending" }
+  /** A failure for the code field's own line. */
+  | { kind: "fieldError"; message: string }
+  /** Any other failure, for the dialog's feedback line. */
+  | { kind: "failed"; message: string };
+
+/**
+ * Redeems what the dialog holds (Join, and every Check approval after a
+ * request went out, with the same link and name). An empty field and a
+ * code's own failures (malformed, not found, expired, the registry
+ * unreachable, a friend code) belong to the code field while it is on screen;
+ * with a request pending there is no field, so every failure goes to the
+ * dialog.
+ */
+export async function attemptScopedJoin(
+  state: JoinDialogState,
+  messages: MessageCatalog,
+): Promise<JoinAttempt> {
+  const text = messages.scopedSpaces;
+  const link = state.link.trim();
+  if (link.length === 0) return { kind: "fieldError", message: text.joinLinkRequired };
+  const name = state.displayName.trim();
+  const displayName = name.length > 0 ? name : null;
+  const result = await redeemScopedLinkAction(scopedSpaceQueryStore, link, displayName);
+  switch (result.outcome) {
+    case "joined":
+      return { kind: "joined", spaceId: result.spaceId };
+    case "requestPending":
+      return { kind: "pending" };
+    case "error": {
+      const message =
+        result.errorCode === "code_wrong_kind"
+          ? messages.shortCodes.wrongKindInSpaceField
+          : text.errorMessage(result.errorCode);
+      return !state.pending && isInlineCodeError(result.errorCode)
+        ? { kind: "fieldError", message }
+        : { kind: "failed", message };
+    }
+  }
+}
+
 /**
  * "Join a Space" (design-system 10.7, md; plan slice FF1): a Space code or
  * an invite or join link (prefilled from deep links and direct-message
  * cards, never redeemed without the user's own Join) and an optional
  * display name for a code or link that needs approval. A code shows
  * uppercased and grouped as it is typed (`formatShortCodeInput`). A joined
- * Space opens with its portal's route; a request that waits for approval
- * turns the dialog into its pending state ("Request sent...") with Close.
- * An empty field and a code's own failures (malformed, not found, expired,
- * the registry unreachable, a friend code) sit in the field's own line,
- * every other error in the feedback slot.
+ * Space opens with its portal's route. A request that waits for approval
+ * turns the dialog into its pending state ("Your request was sent...") with
+ * the link kept: its primary button becomes Check approval, which redeems
+ * the same link again (the request is approved on the owner's side, and the
+ * next redemption joins), and opens the Space once it joins; while the
+ * request still waits, the dialog says so, and Close leaves it. An empty
+ * field and a code's own failures sit in the field's own line, every other
+ * error in the feedback slot.
  */
 export function ScopedJoinWithLinkDialog({
   accountId,
@@ -41,87 +146,120 @@ export function ScopedJoinWithLinkDialog({
   const { messages } = useI18n();
   const text = messages.scopedSpaces;
   const navigate = useNavigate();
-  const [link, setLink] = useState("");
-  const [displayName, setDisplayName] = useState("");
-  const [linkError, setLinkError] = useState<string | null>(null);
-  const [pending, setPending] = useState(false);
+  const [state, dispatch] = useReducer(joinDialogReducer, JOIN_DIALOG_START);
   const linkRef = useRef<HTMLTextAreaElement>(null);
   const start = formatShortCodeInput(prefill, "space");
 
   // Each opening starts from the prefill.
   useEffect(() => {
-    if (!open) return;
-    setLink(start);
-    setDisplayName("");
-    setLinkError(null);
-    setPending(false);
-  }, [open, start]);
+    if (open) dispatch({ kind: "open", prefill });
+  }, [open, prefill]);
 
+  return (
+    <ScopedJoinDialogView
+      open={open}
+      state={state}
+      dirty={!state.pending && (state.link !== start || state.displayName.length > 0)}
+      linkRef={linkRef}
+      onLinkChange={(value) => dispatch({ kind: "link", value })}
+      onNameChange={(value) => dispatch({ kind: "name", value })}
+      onClose={onClose}
+      onSubmit={async () => {
+        const attempt = await attemptScopedJoin(state, messages);
+        switch (attempt.kind) {
+          case "fieldError":
+            dispatch({ kind: "linkError", message: attempt.message });
+            return undefined;
+          case "failed":
+            return { ok: false, message: attempt.message };
+          case "pending":
+            dispatch({ kind: "requested" });
+            announceMessage(state.pending ? text.joinStillWaiting : text.joinRequestPending);
+            return { ok: true };
+          case "joined":
+            onClose();
+            void navigate(buildSpaceRoute(attempt.spaceId), {
+              state: productLocationState(accountId),
+            });
+            return { ok: true };
+        }
+      }}
+    />
+  );
+}
+
+/**
+ * The join dialog as `state` shows it, presentational (the dialog holds the
+ * state): the code or link field and the optional display name, or, with a
+ * request pending, its note (and the still-waiting line after a check that
+ * found it so) under Check approval and Close.
+ */
+export function ScopedJoinDialogView({
+  open,
+  state,
+  dirty,
+  linkRef,
+  onLinkChange,
+  onNameChange,
+  onSubmit,
+  onClose,
+  portal,
+}: {
+  open: boolean;
+  state: JoinDialogState;
+  dirty: boolean;
+  linkRef?: RefObject<HTMLTextAreaElement | null>;
+  onLinkChange(value: string): void;
+  onNameChange(value: string): void;
+  onSubmit(): Promise<FormSubmitResult>;
+  onClose(): void;
+  /** `false`: a static specimen (markup tests), rendered in place, not modal. */
+  portal?: boolean;
+}) {
+  const { messages } = useI18n();
+  const text = messages.scopedSpaces;
   return (
     <HubFormDialog
       open={open}
       onClose={onClose}
       title={text.joinWithLinkTitle}
       size="md"
-      initialFocus={pending ? "close" : linkRef}
-      dirty={!pending && (link !== start || displayName.length > 0)}
-      submitLabel={text.join}
-      submitDisabled={pending}
-      cancelLabel={pending ? text.close : undefined}
+      initialFocus={state.pending ? "close" : linkRef}
+      dirty={dirty}
+      submitLabel={state.pending ? text.joinCheckApproval : text.join}
+      cancelLabel={state.pending ? text.close : undefined}
       feedback={null}
-      onSubmit={async () => {
-        const trimmed = link.trim();
-        if (trimmed.length === 0) {
-          setLinkError(text.joinLinkRequired);
-          return;
-        }
-        setLinkError(null);
-        const name = displayName.trim();
-        const result = await redeemScopedLinkAction(scopedSpaceQueryStore, trimmed, name.length > 0 ? name : null);
-        if (result.outcome === "error") {
-          if (!isInlineCodeError(result.errorCode)) {
-            return { ok: false, message: text.errorMessage(result.errorCode) };
-          }
-          setLinkError(
-            result.errorCode === "code_wrong_kind"
-              ? messages.shortCodes.wrongKindInSpaceField
-              : text.errorMessage(result.errorCode),
-          );
-          return;
-        }
-        if (result.outcome === "requestPending") {
-          setPending(true);
-          return { ok: true };
-        }
-        onClose();
-        void navigate(buildSpaceRoute(result.spaceId), { state: productLocationState(accountId) });
-        return { ok: true };
-      }}
+      onSubmit={onSubmit}
+      portal={portal}
     >
-      {pending ? (
-        <p data-scope="space-join" data-part="pending" data-type="body" role="status">
-          {text.joinRequestPending}
-        </p>
+      {state.pending ? (
+        <div data-scope="space-join" data-part="fields">
+          <p data-scope="space-join" data-part="pending" data-type="body">
+            {text.joinRequestPending}
+          </p>
+          {state.stillWaiting && (
+            <p data-scope="space-join" data-part="waiting" data-type="caption">
+              {text.joinStillWaiting}
+            </p>
+          )}
+        </div>
       ) : (
         <div data-scope="space-join" data-part="fields">
           <HubField
             label={messages.shortCodes.spaceFieldLabel}
             description={messages.shortCodes.spaceFieldHint}
-            error={linkError}
+            error={state.linkError}
             messageLines={2}
             required
           >
             <HubTextArea
               ref={linkRef}
-              value={link}
+              value={state.link}
               rowsMin={3}
               rowsMax={6}
               spellCheck={false}
               autoCapitalize="characters"
-              onChange={(event) => {
-                setLink(formatShortCodeInput(event.target.value, "space"));
-                if (linkError !== null) setLinkError(null);
-              }}
+              onChange={(event) => onLinkChange(event.target.value)}
             />
           </HubField>
           <HubField
@@ -130,9 +268,9 @@ export function ScopedJoinWithLinkDialog({
             optionalLabel={text.optional}
           >
             <HubTextField
-              value={displayName}
+              value={state.displayName}
               maxLength={DISPLAY_NAME_MAX}
-              onChange={(event) => setDisplayName(event.target.value)}
+              onChange={(event) => onNameChange(event.target.value)}
             />
           </HubField>
         </div>

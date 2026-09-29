@@ -5,21 +5,33 @@
 // 1, O as 0); these helpers do the same for what the field shows while the
 // person types, and tell a code from a long invite (`hubfriend2:`,
 // `hubinvite1:`, `hubjoin1:`), which always carries a colon and is left
-// exactly as pasted.
+// exactly as pasted. Besides the plain dash and space they take the ones a
+// paste brings (en and em dashes, the non-breaking hyphen, the no-break
+// space), which the backend itself would refuse: a code always goes out in
+// its displayed form.
 
 /** Which code a field expects: its grouping while typing (5 + 5, or 4 + 4). */
 export type ShortCodeKind = "friend" | "space";
 
 export const SHORT_CODE_LENGTH: Record<ShortCodeKind, number> = { friend: 10, space: 8 };
 
+/**
+ * What may stand between a code's groups, as the inside of a character
+ * class: any space, the dash (hyphen-minus), the Unicode hyphens and dashes
+ * (U+2010 to U+2015) and the minus sign (U+2212).
+ */
+const SEPARATOR_CLASS = "\\s\\-\\u2010-\\u2015\\u2212";
+
 /** Text that can only be a code: letters, digits, dashes and spaces. */
-const CODE_TEXT = /^[0-9A-Za-z\s-]*$/u;
+const CODE_TEXT = new RegExp(`^[0-9A-Za-z${SEPARATOR_CLASS}]*$`, "u");
+const SEPARATORS = new RegExp(`[${SEPARATOR_CLASS}]`, "gu");
+const ENDS_IN_SEPARATOR = new RegExp(`[${SEPARATOR_CLASS}]$`, "u");
 
 /** The code's characters as the backend reads them. */
 function codeCharacters(text: string): string {
   return text
     .toUpperCase()
-    .replace(/[\s-]/gu, "")
+    .replace(SEPARATORS, "")
     .replace(/[IL]/gu, "1")
     .replace(/O/gu, "0");
 }
@@ -27,7 +39,10 @@ function codeCharacters(text: string): string {
 /**
  * What a code field shows for `text` (pure): a code is uppercased, read the
  * backend's way and grouped with one dash (after 5 for a friend code, after
- * 4 for a Space code) once it runs past the first group; anything longer
+ * 4 for a Space code) once it runs past the first group; a dash or space
+ * typed right after a full first group stays, shown as that dash, so typing
+ * the dash works (backspace takes it off again, one key at a time); anywhere
+ * else a dash or space is only a separator and never shows. Anything longer
  * than the longest code shows without a dash; a long invite, or anything
  * else that cannot be a code, stays as typed.
  */
@@ -36,7 +51,10 @@ export function formatShortCodeInput(text: string, kind: ShortCodeKind): string 
   const characters = codeCharacters(text);
   if (characters.length > SHORT_CODE_LENGTH.friend) return characters;
   const group = SHORT_CODE_LENGTH[kind] / 2;
-  if (characters.length <= group) return characters;
+  if (characters.length < group) return characters;
+  if (characters.length === group) {
+    return ENDS_IN_SEPARATOR.test(text) ? `${characters}-` : characters;
+  }
   return `${characters.slice(0, group)}-${characters.slice(group)}`;
 }
 

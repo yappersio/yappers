@@ -20,13 +20,57 @@ describe("formatShortCodeInput: a code as it is typed", () => {
     expect(formatShortCodeInput("4xh2k9", "friend")).toBe("4XH2K-9");
   });
 
-  it("drops a typed dash at the group's end, so deleting past it never sticks", () => {
-    expect(formatShortCodeInput("7K2P-", "space")).toBe("7K2P");
+  it("keeps a dash or space typed right after the first group, so typing the dash works", () => {
+    expect(formatShortCodeInput("7K2P-", "space")).toBe("7K2P-");
+    expect(formatShortCodeInput("7k2p ", "space")).toBe("7K2P-");
+    expect(formatShortCodeInput("4xh2k-", "friend")).toBe("4XH2K-");
+    expect(formatShortCodeInput("4xh2k ", "friend")).toBe("4XH2K-");
+    // One dash, however many separators were typed.
+    expect(formatShortCodeInput("7K2P- -", "space")).toBe("7K2P-");
+  });
+
+  it("shows a dash typed anywhere else as nothing, for it is only a separator there", () => {
+    expect(formatShortCodeInput("-", "space")).toBe("");
+    expect(formatShortCodeInput("7K-", "space")).toBe("7K");
+    expect(formatShortCodeInput("7K-2P", "space")).toBe("7K2P");
+    expect(formatShortCodeInput("4XH2-", "friend")).toBe("4XH2");
+  });
+
+  it("takes a code typed key by key, the dash included, as the field would show it", () => {
+    // Each key lands after what the field shows, which is what the change event carries.
+    const typeInto = (kind: "friend" | "space", keys: string) =>
+      [...keys].reduce((shown, key) => formatShortCodeInput(shown + key, kind), "");
+    expect(typeInto("space", "7k2p-9qxm")).toBe("7K2P-9QXM");
+    expect(typeInto("space", "7k2p 9qxm")).toBe("7K2P-9QXM");
+    expect(typeInto("friend", "4xh2k-9mq7r")).toBe("4XH2K-9MQ7R");
+    // The dash is on screen the moment it is typed, and the next key follows it.
+    expect(typeInto("space", "7k2p-")).toBe("7K2P-");
+    expect(typeInto("space", "7k2p-9")).toBe("7K2P-9");
+    expect(typeInto("friend", "4xh2k-")).toBe("4XH2K-");
+    // Uppercase, I and L as 1 and O as 0 apply as each key lands.
+    expect(typeInto("space", "oil9-qxm")).toBe("0119-QXM");
+  });
+
+  it("takes a code off key by key too, the dash going with its own backspace", () => {
+    // A backspace leaves the shown text without its last character.
+    const shown = formatShortCodeInput("7k2p-9", "space");
+    expect(shown).toBe("7K2P-9");
+    const withDash = formatShortCodeInput(shown.slice(0, -1), "space");
+    expect(withDash).toBe("7K2P-");
+    expect(formatShortCodeInput(withDash.slice(0, -1), "space")).toBe("7K2P");
   });
 
   it("reads I and L as 1 and O as 0, and ignores spaces and stray dashes", () => {
     expect(formatShortCodeInput("7k2p 9qxm", "space")).toBe("7K2P-9QXM");
     expect(formatShortCodeInput("ol-il 9-q", "space")).toBe("0111-9Q");
+  });
+
+  it("takes the dashes and spaces a paste brings, and shows the plain dash", () => {
+    expect(formatShortCodeInput("7K2P–9QXM", "space")).toBe("7K2P-9QXM"); // en dash
+    expect(formatShortCodeInput("7K2P—9QXM", "space")).toBe("7K2P-9QXM"); // em dash
+    expect(formatShortCodeInput("7K2P‑9QXM", "space")).toBe("7K2P-9QXM"); // non-breaking hyphen
+    expect(formatShortCodeInput("4XH2K 9MQ7R", "friend")).toBe("4XH2K-9MQ7R"); // no-break space
+    expect(formatShortCodeInput("7K2P–", "space")).toBe("7K2P-");
   });
 
   it("leaves a long invite exactly as pasted", () => {
@@ -50,7 +94,14 @@ describe("parseInviteInput: what a submitted field holds", () => {
   it("refuses code-like text of another length as malformed, and knows an empty field", () => {
     expect(parseInviteInput("7K2P-9Q")).toEqual({ kind: "malformed" });
     expect(parseInviteInput("4XH2K-9MQ7R-1")).toEqual({ kind: "malformed" });
+    expect(parseInviteInput("7K2P-")).toEqual({ kind: "malformed" });
     expect(parseInviteInput("   ")).toEqual({ kind: "empty" });
+  });
+
+  it("hands on a code typed with any dash or space in its displayed form", () => {
+    expect(parseInviteInput("7k2p–9qxm")).toEqual({ kind: "code", code: "7K2P-9QXM" });
+    expect(parseInviteInput("4xh2k 9mq7r")).toEqual({ kind: "code", code: "4XH2K-9MQ7R" });
+    expect(parseInviteInput("oil9-qxm1")).toEqual({ kind: "code", code: "0119-QXM1" });
   });
 });
 

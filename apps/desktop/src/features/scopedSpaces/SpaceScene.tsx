@@ -68,6 +68,7 @@ import { ScopedInviteDialog } from "./ScopedInviteDialog";
 import { ScopedMemberPanel } from "./ScopedMemberPanel";
 import { ScopedPinnedPanel } from "./ScopedPinnedPanel";
 import { ScopedSpaceSettingsPanel } from "./ScopedSpaceSettingsPanel";
+import { canOpenSpaceSettings } from "./ScopedSpaceSettingsSections";
 import { ScopedSceneEmpty } from "./ScopedSpacesEmpty";
 import { ScopedVoiceSession, useVoiceContextMode } from "./ScopedVoiceSession";
 import { ScopedVoiceStage } from "./ScopedVoiceStage";
@@ -310,9 +311,8 @@ export const SpaceScene = memo(function SpaceScene({
   const name = space?.name ?? "";
   const isOwner = space?.isOwner ?? false;
   const permissions = space?.permissions ?? NO_PERMISSIONS;
-  const canManageRoles = permissions.includes("manage_roles");
   const canManageChannels = canManageScopedChannels(permissions);
-  const canOpenSettings = isOwner || canManageRoles || permissions.includes("manage_space");
+  const canOpenSettings = canOpenSpaceSettings(isOwner, permissions);
   const canInvite = isOwner || permissions.includes("invite");
   const canManageSpace = isOwner || permissions.includes("manage_space");
   const canDeleteOthers = permissions.includes("delete_others_messages");
@@ -422,8 +422,9 @@ export const SpaceScene = memo(function SpaceScene({
   }, [spaceId]);
   useEffect(() => {
     if (resolved === "members") void fetchScopedSpaceModeration(scopedSpaceQueryStore, spaceId);
-    if (resolved === "settings" && isOwner) void fetchScopedJoinRequests(scopedSpaceQueryStore, spaceId);
-  }, [isOwner, resolved, spaceId]);
+    // The requests belong to whoever may invite (the backend lists them for `invite`).
+    if (resolved === "settings" && canInvite) void fetchScopedJoinRequests(scopedSpaceQueryStore, spaceId);
+  }, [canInvite, resolved, spaceId]);
   const settingsChannelId = panel.kind === "channel" && canManageChannels ? panel.channelId : null;
   const accessEntry = useScopedSpaceQuery(accountId, scopedChannelAccessKey(spaceId, settingsChannelId ?? ""));
   useEffect(() => {

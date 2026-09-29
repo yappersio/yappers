@@ -1009,6 +1009,11 @@
   color: var(--hub-text-body);
 }
 
+[data-scope="space-join"][data-part="waiting"] {
+  margin: 0;
+  color: var(--hub-text-secondary);
+}
+
 [data-scope="channel-access"][data-part="grantee"] {
   display: inline-flex;
   align-items: center;

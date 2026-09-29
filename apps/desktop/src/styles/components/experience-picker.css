@@ -16,19 +16,18 @@
 }
 
 /*
- * Settings grid (design-system 10.12.3): 240 x 150 previews in fixed tracks,
- * three columns when the stage is 1024 px or wider, two below. The stage is
- * the container P2A names hub-stage; without one the grid shows two columns.
+ * Settings grid (design-system 10.12.3): the 8:5 previews in fluid tracks (THEME2 follow-up). The
+ * settings page is 720 px at most, less its panel inset, so the fixed 3 x 240 px tracks of a
+ * 1024 px stage were 744 px wide and cut the third column off at 1920, and two of them left a gap
+ * at 1060. The picker's own row now decides: as many columns as fit 200 px, each taking its share.
  */
 [data-scope="experience-picker"] [data-scope="choice-cards"][data-part="items"] {
   grid-template-columns: repeat(2, 240px);
   gap: var(--hub-space-3);
 }
 
-@container hub-stage (min-width: 1024px) {
-  [data-scope="experience-picker"][data-variant="settings"] [data-scope="choice-cards"][data-part="items"] {
-    grid-template-columns: repeat(3, 240px);
-  }
+[data-scope="experience-picker"][data-variant="settings"] [data-scope="choice-cards"][data-part="items"] {
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 200px), 1fr));
 }
 
 /*

@@ -368,7 +368,9 @@ export const scopedSpacesMessages = {
   joinDisplayNameHint: "Shown to the owner if this link needs approval. Optional.",
   join: "Join",
   joining: "Joining…",
-  joinRequestPending: "Request sent. You'll join once someone who can invite approves it.",
+  joinRequestPending: "Your request was sent. When it is approved, press Check approval to join.",
+  joinCheckApproval: "Check approval",
+  joinStillWaiting: "Still waiting for approval.",
   close: "Close",
 
   // Join policy, join link and requests (S7b2c, brief item 3, owner decision 23).
