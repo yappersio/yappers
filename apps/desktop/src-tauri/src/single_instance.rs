@@ -8,7 +8,7 @@ use hub_store::{DataDir, StoreError};
 use tauri::{Context, Runtime};
 
 const DATA_DIR_SCOPE_HEX_LEN: usize = 24;
-const STARTUP_LOCK_FILE: &str = ".hub.startup.lock";
+pub(crate) const STARTUP_LOCK_FILE: &str = ".hub.startup.lock";
 
 pub(crate) struct StartupGuard {
     file: Mutex<Option<File>>,

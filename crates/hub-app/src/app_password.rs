@@ -27,6 +27,12 @@
 //! unlock throttle, which lives in the vault file and so survives a restart.
 //! Vaults are per device: two devices of one account keep their own
 //! passwords, or none.
+//!
+//! Every password entry derives the deadhand's duress verifier too, when one
+//! is set (test round 1, T44; see `deadhand.rs`), in the same blocking task
+//! and under the same backoff: an unlock that meets the duress password
+//! answers [`AppPasswordEntry::Duress`] and opens nothing, and the caller
+//! wipes. A change or removal of the password treats it as a wrong one.
 
 use std::sync::{Arc, Mutex, PoisonError};
 
@@ -37,7 +43,7 @@ use hub_crypto::{
 };
 use hub_store::{LocalIdentity, Store, StoreError, VaultAccessError, VaultKey};
 
-use crate::{HubApp, LocalDeviceUnlockError, UnlockedLocalDevice, local_device};
+use crate::{HubApp, LocalDeviceUnlockError, UnlockedLocalDevice, deadhand, local_device};
 
 /// Whether this device has an app password, and what it allows now.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -69,12 +75,31 @@ impl AppPasswordStatus {
     }
 }
 
+/// What a correct password entry at an unlock was.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AppPasswordEntry {
+    /// The app password: the device vault is open.
+    Unlocked,
+    /// The deadhand's duress password: nothing was opened, and the caller
+    /// wipes this device (see `deadhand.rs`).
+    Duress,
+}
+
 /// The device vault the app password opened, and the one-at-a-time gate of
-/// every password operation.
+/// every password and deadhand operation.
 #[derive(Default)]
 pub(crate) struct AppPasswordState {
     open: Mutex<Option<UnlockedLocalDevice>>,
-    operations: tokio::sync::Mutex<()>,
+    pub(crate) operations: tokio::sync::Mutex<()>,
+    /// Serializes the rewrites of the deadhand settings file: a presence
+    /// record can race a settings change, which holds `operations`.
+    pub(crate) deadhand_file: Mutex<()>,
+}
+
+/// A correct entry: the app password's open vault, or the duress password.
+pub(crate) enum PasswordCheck {
+    App(UnlockedLocalDevice),
+    Duress { retry_at_ms: u64 },
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -95,6 +120,10 @@ pub enum AppPasswordError {
     KeystoreFailed,
     #[error("the device vault changed while it was being re-sealed")]
     Conflict,
+    #[error("the app password must differ from the duress password")]
+    SameAsDuress,
+    #[error("the deadhand triggers could not be turned off")]
+    TriggersOff(#[source] std::io::Error),
     #[error("the app password worker stopped")]
     WorkerStopped,
     #[error(transparent)]
@@ -136,19 +165,23 @@ impl HubApp {
 
     /// Checks `password` against the sealed device vault and opens the vault
     /// for the rest of the process (it stays open when it was). Nothing is
-    /// re-sealed. A wrong entry backs the next one off.
+    /// re-sealed. A wrong entry backs the next one off. The duress password
+    /// opens nothing and answers [`AppPasswordEntry::Duress`].
     pub async fn unlock_app_password(
         &self,
         password: VaultPassword,
         now_ms: u64,
-    ) -> Result<(), AppPasswordError> {
+    ) -> Result<AppPasswordEntry, AppPasswordError> {
         let _operation = self.app_password.operations.lock().await;
         let identity = self.app_password_identity()?;
-        let unlocked = self
-            .unlock_with_app_password(identity, password, now_ms)
-            .await?;
-        self.replace_app_password_open(Some(unlocked));
-        Ok(())
+        match self.check_app_password(identity, password, now_ms).await? {
+            PasswordCheck::App(unlocked) => {
+                self.replace_app_password_open(Some(unlocked));
+                self.record_deadhand_unlock(now_ms);
+                Ok(AppPasswordEntry::Unlocked)
+            }
+            PasswordCheck::Duress { .. } => Ok(AppPasswordEntry::Duress),
+        }
     }
 
     /// Seals the device vault with `new`: from the OS keystore when no
@@ -184,7 +217,13 @@ impl HubApp {
             }
         };
         let account_id = identity.account_id();
+        let data_dir = self.store().data_dir().to_path_buf();
         let (unlocked, record) = blocking(move || {
+            // The duress password would otherwise open the vault instead of
+            // wiping it.
+            if deadhand::duress_matches(&data_dir, &new) {
+                return (unlocked, Err(AppPasswordError::SameAsDuress));
+            }
             let vault = unlocked.vault();
             let record = VaultRecord::seal_device_password(
                 account_id,
@@ -192,11 +231,12 @@ impl HubApp {
                 vault.iroh_endpoint_secret(),
                 &new,
                 &mut OsEntropy,
-            );
+            )
+            .map_err(AppPasswordError::Vault);
             (unlocked, record)
         })
         .await?;
-        let record = record.map_err(AppPasswordError::Vault)?;
+        let record = record?;
         reseal_fault(account_id, ResealStage::Sealed)?;
         // The open vault goes in before the swap: a device unlock racing it
         // gets the open copy rather than a refusal from the new sealing.
@@ -226,11 +266,13 @@ impl HubApp {
                 )
                 .await;
         }
+        self.record_deadhand_unlock(now_ms);
         Ok(())
     }
 
     /// Seals the device vault back to the OS keystore once `current` is
-    /// checked. The app then works as it does without a password.
+    /// checked. The app then works as it does without a password, so every
+    /// deadhand trigger is turned off first.
     pub async fn remove_app_password(
         &self,
         current: VaultPassword,
@@ -248,6 +290,8 @@ impl HubApp {
         let unlocked = self
             .unlock_with_app_password(identity, current, now_ms)
             .await?;
+        self.remove_deadhand_settings()
+            .map_err(AppPasswordError::TriggersOff)?;
         let account_id = identity.account_id();
         let prepared = VaultRecord::prepare_device_platform_user(
             account_id,
@@ -322,7 +366,7 @@ impl HubApp {
         Ok(())
     }
 
-    fn app_password_identity(&self) -> Result<LocalIdentity, AppPasswordError> {
+    pub(crate) fn app_password_identity(&self) -> Result<LocalIdentity, AppPasswordError> {
         self.store()
             .local_identity()
             .map_err(AppPasswordError::Store)?
@@ -337,7 +381,7 @@ impl HubApp {
             .is_some()
     }
 
-    fn replace_app_password_open(
+    pub(crate) fn replace_app_password_open(
         &self,
         next: Option<UnlockedLocalDevice>,
     ) -> Option<UnlockedLocalDevice> {
@@ -349,32 +393,67 @@ impl HubApp {
         std::mem::replace(&mut *open, next)
     }
 
-    /// Unlocks the password-sealed device vault off the async runtime (the
-    /// key derivation takes a noticeable fraction of a second), recording the
-    /// attempt in the vault's durable throttle.
-    async fn unlock_with_app_password(
+    /// Checks `password` where only the app password counts: the duress
+    /// password is a wrong one here.
+    pub(crate) async fn unlock_with_app_password(
         &self,
         identity: LocalIdentity,
         password: VaultPassword,
         now_ms: u64,
     ) -> Result<UnlockedLocalDevice, AppPasswordError> {
+        match self.check_app_password(identity, password, now_ms).await? {
+            PasswordCheck::App(unlocked) => Ok(unlocked),
+            PasswordCheck::Duress { retry_at_ms } => Err(AppPasswordError::Wrong { retry_at_ms }),
+        }
+    }
+
+    /// Unlocks the password-sealed device vault off the async runtime (the
+    /// key derivation takes a noticeable fraction of a second), recording the
+    /// attempt in the vault's durable throttle. The same blocking task then
+    /// derives the duress verifier, when one is set, whatever the vault
+    /// answered (unless the entry was backed off), so an entry of either
+    /// password, or of a wrong one, costs the same.
+    pub(crate) async fn check_app_password(
+        &self,
+        identity: LocalIdentity,
+        password: VaultPassword,
+        now_ms: u64,
+    ) -> Result<PasswordCheck, AppPasswordError> {
         let key = device_key(identity);
         let store = Arc::clone(&self.store);
-        let unlock = move || unlock_sealed_device(&store, key, &password, now_ms);
-        let vault = blocking(unlock)
-            .await?
-            .map_err(|error| self.password_unlock_error(key, error))?;
-        local_device::validate_unlocked(identity, vault).map_err(Into::into)
+        let check = move || {
+            let vault = unlock_sealed_device(&store, key, &password, now_ms);
+            let throttled = matches!(
+                vault,
+                Err(VaultAccessError::Vault(VaultError::UnlockThrottled { .. }))
+            );
+            let duress = !throttled && deadhand::duress_matches(store.data_dir(), &password);
+            (vault, duress)
+        };
+        match blocking(check).await? {
+            (Ok(vault), _) => local_device::validate_unlocked(identity, vault)
+                .map(PasswordCheck::App)
+                .map_err(Into::into),
+            (Err(VaultAccessError::Vault(VaultError::UnlockFailed)), true) => {
+                Ok(PasswordCheck::Duress {
+                    retry_at_ms: self.password_retry_at_ms(key),
+                })
+            }
+            (Err(error), _) => Err(self.password_unlock_error(key, error)),
+        }
+    }
+
+    fn password_retry_at_ms(&self, key: VaultKey) -> u64 {
+        self.store()
+            .vault()
+            .load(key)
+            .map_or(0, |sealed| sealed.throttle().retry_not_before_ms())
     }
 
     fn password_unlock_error(&self, key: VaultKey, error: VaultAccessError) -> AppPasswordError {
         match error {
             VaultAccessError::Vault(VaultError::UnlockFailed) => AppPasswordError::Wrong {
-                retry_at_ms: self
-                    .store()
-                    .vault()
-                    .load(key)
-                    .map_or(0, |sealed| sealed.throttle().retry_not_before_ms()),
+                retry_at_ms: self.password_retry_at_ms(key),
             },
             VaultAccessError::Vault(VaultError::UnlockThrottled { retry_at_ms }) => {
                 AppPasswordError::Throttled { retry_at_ms }
@@ -399,7 +478,7 @@ fn unlock_sealed_device(
     store.vault().unlock_device_password(key, password, now_ms)
 }
 
-async fn blocking<T: Send + 'static>(
+pub(crate) async fn blocking<T: Send + 'static>(
     work: impl FnOnce() -> T + Send + 'static,
 ) -> Result<T, AppPasswordError> {
     tokio::task::spawn_blocking(work)

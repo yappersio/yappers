@@ -316,6 +316,13 @@ impl VaultRecord {
         Err(VaultError::ProtectorUnavailable)
     }
 
+    /// Deletes the OS keystore credential this record names, whichever
+    /// secret it seals (test round 1, T44: the deadhand wipe destroys the keys
+    /// before the files). A record no keystore protects names none.
+    pub async fn discard_platform_credential(&self) -> Result<(), VaultError> {
+        self.discard_external_credential().await
+    }
+
     async fn discard_external_credential(&self) -> Result<(), VaultError> {
         self.validate()?;
         #[cfg(target_os = "linux")]

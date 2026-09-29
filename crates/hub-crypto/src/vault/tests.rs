@@ -1109,3 +1109,17 @@ fn legacy_root_record(password: &VaultPassword, entropy: &mut impl EntropySource
     )
     .unwrap()
 }
+
+#[tokio::test]
+async fn a_record_no_keystore_protects_has_no_credential_to_discard() {
+    let mnemonic = AccountMnemonic::import(MNEMONIC).unwrap();
+    let password = VaultPassword::new("no keystore");
+    let record =
+        VaultRecord::seal_root_password(&mnemonic, &password, &mut PatternEntropy(1)).unwrap();
+    record.discard_platform_credential().await.unwrap();
+    // Nothing the record holds was touched: it still opens.
+    record
+        .unlock_root_password(&password, &mut UnlockThrottle::default(), 0)
+        .unwrap()
+        .lock();
+}

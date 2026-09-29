@@ -1,0 +1,499 @@
+use std::fmt::Debug;
+
+use hub_mailbox::{MailboxService, MailboxServiceConfig};
+use hub_net::EndpointMode;
+
+use super::*;
+use crate::commands::CommandError;
+use crate::network::DesktopNetworkConfig;
+use crate::state::{AppUnlock, StartupAccount};
+
+const PASSWORD: &str = "app password";
+const DAY_MS: u64 = 24 * 60 * 60 * 1_000;
+
+fn assert_refused<T: Debug>(result: Result<T, DesktopStateError>, kind: DeadhandErrorKind) {
+    match result {
+        Err(DesktopStateError::AppLock(AppLockErrorKind::Deadhand(actual))) if actual == kind => {}
+        other => panic!("expected {kind:?}, got {other:?}"),
+    }
+}
+
+fn code(error: DesktopStateError) -> serde_json::Value {
+    serde_json::to_value(CommandError::from(error)).unwrap()["code"].clone()
+}
+
+async fn password_state(directory: &Path) -> DesktopState {
+    let state = DesktopState::open(Some(directory)).unwrap();
+    state
+        .create_account_with_password(Some(PASSWORD.to_owned()))
+        .await
+        .unwrap();
+    state
+}
+
+/// Three words of the account's recovery phrase, from this device's root
+/// vault, as the settings screen would ask for them.
+async fn words_proof(state: &DesktopState) -> DeadhandProofInput {
+    let root = state.app.unlock_local_root_platform_user().await.unwrap();
+    let phrase = root.backup_words();
+    root.lock();
+    let words = phrase.split_whitespace().collect::<Vec<_>>();
+    DeadhandProofInput::Words {
+        positions: [0, 5, 11],
+        words: [
+            words[0].to_owned(),
+            words[5].to_owned(),
+            words[11].to_owned(),
+        ],
+    }
+}
+
+/// Reopens `directory` as a new process start does, with the network off.
+async fn restart(directory: &Path) -> DesktopState {
+    DesktopState::open_embedded_with_options(Some(directory), true, EndpointMode::LocalOnly, None)
+        .await
+        .unwrap()
+}
+
+fn assert_fresh_install(state: &DesktopState) {
+    assert!(state.deadhand_wiped_at_start());
+    assert!(matches!(
+        *state.account.lock().unwrap(),
+        StartupAccount::Uninitialized
+    ));
+    let lock = serde_json::to_value(state.app_lock_status().unwrap()).unwrap();
+    assert_eq!(lock["passwordSet"], false);
+    assert_eq!(lock["locked"], false);
+    let deadhand = state.deadhand_status().unwrap();
+    assert!(!deadhand.available && deadhand.panic_shortcut.is_none() && !deadhand.duress_set);
+}
+
+#[tokio::test]
+async fn the_status_follows_the_app_password_and_every_change_moves_it_on() {
+    let directory = tempfile::tempdir().unwrap();
+    let state = DesktopState::open(Some(directory.path())).unwrap();
+    let before = state.deadhand_status().unwrap();
+    assert!(!before.available && !before.recovery_words_available);
+
+    state
+        .create_account_with_password(Some(PASSWORD.to_owned()))
+        .await
+        .unwrap();
+    let ready = state.deadhand_status().unwrap();
+    assert!(ready.available && ready.recovery_words_available);
+    assert_eq!(
+        serde_json::to_value(&ready).unwrap(),
+        serde_json::json!({
+            "available": true,
+            "panicShortcut": null,
+            "duressSet": false,
+            "inactivityDays": null,
+            "lastUnlockedAtMs": null,
+            "wipeDueAtMs": null,
+            "recoveryWordsAvailable": true,
+            "seq": ready.seq,
+        })
+    );
+
+    let proof = words_proof(&state).await;
+    let timer = state
+        .deadhand_set_inactivity(PASSWORD.to_owned(), Some(7), Some(proof))
+        .await
+        .unwrap();
+    assert!(timer.seq > ready.seq);
+    assert_eq!(timer.inactivity_days, Some(7));
+    let last = timer.last_unlocked_at_ms.unwrap();
+    assert_eq!(timer.wipe_due_at_ms, Some(last + 7 * DAY_MS));
+}
+
+#[tokio::test]
+async fn turning_a_trigger_on_needs_the_app_unlocked_the_password_and_a_proof() {
+    let directory = tempfile::tempdir().unwrap();
+    let state = password_state(directory.path()).await;
+    let shortcut = Some("Control+Alt+KeyP".to_owned());
+
+    assert_refused(
+        state
+            .deadhand_set_panic(PASSWORD.to_owned(), Some("KeyP".to_owned()), None)
+            .await,
+        DeadhandErrorKind::ShortcutInvalid,
+    );
+    assert_refused(
+        state
+            .deadhand_set_inactivity(PASSWORD.to_owned(), Some(10), None)
+            .await,
+        DeadhandErrorKind::PeriodInvalid,
+    );
+    assert_refused(
+        state
+            .deadhand_set_panic(PASSWORD.to_owned(), shortcut.clone(), None)
+            .await,
+        DeadhandErrorKind::RecoveryProofRequired,
+    );
+    assert_refused(
+        state
+            .deadhand_set_panic(
+                PASSWORD.to_owned(),
+                shortcut.clone(),
+                Some(DeadhandProofInput::OtherDevice),
+            )
+            .await,
+        DeadhandErrorKind::NoOtherDevice,
+    );
+    let out_of_phrase = DeadhandProofInput::Words {
+        positions: [0, 5, 30],
+        words: ["a".to_owned(), "b".to_owned(), "c".to_owned()],
+    };
+    assert_refused(
+        state
+            .deadhand_set_panic(PASSWORD.to_owned(), shortcut.clone(), Some(out_of_phrase))
+            .await,
+        DeadhandErrorKind::RecoveryWordsWrong,
+    );
+
+    state.app_lock().unwrap();
+    let proof = words_proof(&state).await;
+    let locked = state
+        .deadhand_set_panic(PASSWORD.to_owned(), shortcut.clone(), Some(proof))
+        .await;
+    assert!(matches!(
+        locked,
+        Err(DesktopStateError::AppLock(AppLockErrorKind::Locked))
+    ));
+    let AppUnlock::Unlocked { .. } = state.app_unlock(PASSWORD.to_owned()).await.unwrap() else {
+        panic!("the app password must unlock");
+    };
+    let wrong = state
+        .deadhand_set_panic("not it".to_owned(), shortcut.clone(), None)
+        .await;
+    assert!(matches!(
+        wrong,
+        Err(DesktopStateError::AppLock(AppLockErrorKind::Wrong { .. }))
+    ));
+
+    let proof = words_proof(&state).await;
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    let panic = state
+        .deadhand_set_panic(PASSWORD.to_owned(), shortcut, Some(proof))
+        .await
+        .unwrap();
+    assert_eq!(panic.panic_shortcut.as_deref(), Some("Control+Alt+KeyP"));
+    // Changing an armed trigger, or turning it off, needs no proof.
+    let changed = state
+        .deadhand_set_panic(PASSWORD.to_owned(), Some("Super+F9".to_owned()), None)
+        .await
+        .unwrap();
+    assert_eq!(changed.panic_shortcut.as_deref(), Some("Super+F9"));
+    let off = state
+        .deadhand_set_panic(PASSWORD.to_owned(), None, None)
+        .await
+        .unwrap();
+    assert!(off.panic_shortcut.is_none() && off.seq > changed.seq);
+}
+
+#[tokio::test]
+async fn the_duress_password_cannot_be_the_app_password_either_way() {
+    let directory = tempfile::tempdir().unwrap();
+    let state = password_state(directory.path()).await;
+    let proof = words_proof(&state).await;
+    let same = state
+        .deadhand_set_duress(PASSWORD.to_owned(), Some(PASSWORD.to_owned()), Some(proof))
+        .await
+        .unwrap_err();
+    assert_eq!(code(same), "deadhand_duress_same_as_password");
+
+    let proof = words_proof(&state).await;
+    state
+        .deadhand_set_duress(PASSWORD.to_owned(), Some("duress".to_owned()), Some(proof))
+        .await
+        .unwrap();
+    let changed = state
+        .app_password_set(Some(PASSWORD.to_owned()), "duress".to_owned())
+        .await
+        .unwrap_err();
+    assert_eq!(code(changed), "app_password_same_as_duress");
+}
+
+#[tokio::test]
+async fn the_duress_password_at_the_lock_screen_wipes_and_the_app_starts_fresh() {
+    let directory = tempfile::tempdir().unwrap();
+    let state = password_state(directory.path()).await;
+    let proof = words_proof(&state).await;
+    state
+        .deadhand_set_duress(PASSWORD.to_owned(), Some("duress".to_owned()), Some(proof))
+        .await
+        .unwrap();
+    state.app_lock().unwrap();
+
+    let AppUnlock::Duress = state.app_unlock("duress".to_owned()).await.unwrap() else {
+        panic!("the duress password must answer duress");
+    };
+    state.deadhand_wipe().await.unwrap();
+    // The keys are gone at once, and the UI stays locked meanwhile.
+    assert!(!directory.path().join("vault").exists());
+    assert!(state.app.unlock_local_device_platform_user().await.is_err());
+    // A second trigger meanwhile (a double press, the timer) is refused.
+    assert_refused(state.deadhand_wipe().await, DeadhandErrorKind::Wiping);
+    assert_refused(
+        state.deadhand_confirm_panic(PASSWORD.to_owned()).await,
+        DeadhandErrorKind::Wiping,
+    );
+    drop(state);
+
+    let state = restart(directory.path()).await;
+    assert_fresh_install(&state);
+}
+
+#[tokio::test]
+async fn the_panic_prompt_wipes_only_with_a_right_password() {
+    let directory = tempfile::tempdir().unwrap();
+    let state = password_state(directory.path()).await;
+    assert_refused(
+        state.deadhand_confirm_panic(PASSWORD.to_owned()).await,
+        DeadhandErrorKind::PanicOff,
+    );
+    let proof = words_proof(&state).await;
+    state
+        .deadhand_set_panic(
+            PASSWORD.to_owned(),
+            Some("Control+Shift+KeyL".to_owned()),
+            Some(proof),
+        )
+        .await
+        .unwrap();
+    state.app_lock().unwrap();
+
+    let wrong = state
+        .deadhand_confirm_panic("not it".to_owned())
+        .await
+        .unwrap_err();
+    let wrong = serde_json::to_value(CommandError::from(wrong)).unwrap();
+    assert_eq!(wrong["code"], "app_password_wrong");
+    assert!(wrong["retryAtMs"].is_u64());
+    // A wrong entry closes the prompt and wipes nothing.
+    assert!(directory.path().join("vault").exists());
+
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    state
+        .deadhand_confirm_panic(PASSWORD.to_owned())
+        .await
+        .unwrap();
+    state.deadhand_wipe().await.unwrap();
+    drop(state);
+    let state = restart(directory.path()).await;
+    assert_fresh_install(&state);
+}
+
+#[tokio::test]
+async fn the_inactivity_timer_wipes_at_a_start_before_the_store_opens() {
+    let directory = tempfile::tempdir().unwrap();
+    let state = password_state(directory.path()).await;
+    let proof = words_proof(&state).await;
+    let timer = state
+        .deadhand_set_inactivity(PASSWORD.to_owned(), Some(3), Some(proof))
+        .await
+        .unwrap();
+    let due = timer.wipe_due_at_ms.unwrap();
+    drop(state);
+
+    assert!(
+        !prepare_deadhand_start(Some(directory.path()), due - 1)
+            .await
+            .unwrap()
+    );
+    assert!(directory.path().join("vault").exists());
+    assert!(
+        prepare_deadhand_start(Some(directory.path()), due)
+            .await
+            .unwrap()
+    );
+    let state = DesktopState::open(Some(directory.path())).unwrap();
+    assert!(matches!(
+        *state.account.lock().unwrap(),
+        StartupAccount::Uninitialized
+    ));
+}
+
+#[tokio::test]
+async fn the_running_timer_wipes_only_while_locked_and_counts_from_the_presence() {
+    let directory = tempfile::tempdir().unwrap();
+    let state = password_state(directory.path()).await;
+    let proof = words_proof(&state).await;
+    let timer = state
+        .deadhand_set_inactivity(PASSWORD.to_owned(), Some(3), Some(proof))
+        .await
+        .unwrap();
+    let start = timer.last_unlocked_at_ms.unwrap();
+
+    // Unlocked, a tick past the period wipes nothing: it records presence,
+    // at most hourly.
+    assert_eq!(state.deadhand_tick(start + 4 * DAY_MS), DeadhandTick::Idle);
+    let present = state.deadhand_status().unwrap();
+    assert_eq!(present.last_unlocked_at_ms, Some(start + 4 * DAY_MS));
+    assert_eq!(
+        state.deadhand_tick(start + 4 * DAY_MS + 60_000),
+        DeadhandTick::Idle
+    );
+    assert_eq!(
+        state.deadhand_status().unwrap().last_unlocked_at_ms,
+        Some(start + 4 * DAY_MS)
+    );
+
+    // Locked, it wipes once the period since the last presence passed.
+    state.app_lock().unwrap();
+    let locked_at = state
+        .deadhand_status()
+        .unwrap()
+        .last_unlocked_at_ms
+        .unwrap();
+    assert_eq!(
+        state.deadhand_tick(locked_at + 3 * DAY_MS - 1),
+        DeadhandTick::Idle
+    );
+    assert_eq!(
+        state.deadhand_tick(locked_at + 3 * DAY_MS),
+        DeadhandTick::Wipe
+    );
+    state.deadhand_wipe().await.unwrap();
+    assert_eq!(
+        state.deadhand_tick(locked_at + 4 * DAY_MS),
+        DeadhandTick::Idle
+    );
+}
+
+#[tokio::test]
+async fn removing_the_app_password_turns_every_trigger_off() {
+    let directory = tempfile::tempdir().unwrap();
+    let state = password_state(directory.path()).await;
+    let proof = words_proof(&state).await;
+    let armed = state
+        .deadhand_set_duress(PASSWORD.to_owned(), Some("duress".to_owned()), Some(proof))
+        .await
+        .unwrap();
+    assert!(armed.duress_set);
+    state
+        .app_password_remove(PASSWORD.to_owned())
+        .await
+        .unwrap();
+    let off = state.deadhand_status().unwrap();
+    assert!(!off.available && !off.duress_set && off.seq > armed.seq);
+    // Without a password there is no duress entry either.
+    assert!(matches!(
+        state.app_unlock("duress".to_owned()).await,
+        Err(DesktopStateError::AppLock(AppLockErrorKind::NotSet))
+    ));
+}
+
+#[tokio::test]
+async fn a_wipe_ends_the_running_network() {
+    let mailbox_directory = tempfile::tempdir().unwrap();
+    let mailbox = MailboxService::start(
+        MailboxServiceConfig::load_or_create(
+            Some(mailbox_directory.path()),
+            EndpointMode::LocalOnly,
+        )
+        .unwrap(),
+    )
+    .await
+    .unwrap();
+    let directory = tempfile::tempdir().unwrap();
+    let config = DesktopNetworkConfig::local(
+        hub_app::DefaultMailboxRoute::from_endpoint_addr(mailbox.endpoint_addr()).unwrap(),
+    );
+    let state = DesktopState::open_with_network(Some(directory.path()), Some(config)).unwrap();
+    state
+        .create_account_with_password(Some(PASSWORD.to_owned()))
+        .await
+        .unwrap();
+    state.start_network().await;
+    assert!(state.network.lock().await.is_running());
+
+    state.deadhand_wipe().await.unwrap();
+    assert!(!state.network.lock().await.is_running());
+    assert!(!directory.path().join("vault").exists());
+    mailbox.shutdown().await.unwrap();
+}
+
+#[test]
+fn a_panic_shortcut_needs_modifiers_and_one_key() {
+    for valid in [
+        "Control+Alt+KeyP",
+        "Super+F12",
+        "Control+Shift+Digit0",
+        "Alt+Space",
+    ] {
+        assert!(validate_panic_shortcut(valid).is_ok(), "{valid}");
+    }
+    for invalid in [
+        "",
+        "KeyP",
+        "Control+",
+        "+KeyP",
+        "Control+Control+KeyP",
+        "Control+Alt",
+        "Hyper+KeyP",
+        "Control+Key P",
+        "Control+Alt+Shift+Super+KeyPKeyPKeyPKeyPKeyPKeyPKeyPKeyPKeyP",
+    ] {
+        assert_refused(
+            validate_panic_shortcut(invalid),
+            DeadhandErrorKind::ShortcutInvalid,
+        );
+    }
+}
+
+#[test]
+fn a_recovery_proof_reads_as_the_bridge_sends_it() {
+    let other: DeadhandProofInput =
+        serde_json::from_value(serde_json::json!({ "kind": "otherDevice" })).unwrap();
+    assert!(matches!(other, DeadhandProofInput::OtherDevice));
+    let words: DeadhandProofInput = serde_json::from_value(serde_json::json!({
+        "kind": "words",
+        "positions": [2, 6, 11],
+        "words": ["one", "two", "three"],
+    }))
+    .unwrap();
+    assert!(matches!(
+        &words,
+        DeadhandProofInput::Words { positions, .. } if *positions == [2, 6, 11]
+    ));
+    assert!(words.validate().is_ok());
+    for refused in [
+        serde_json::json!({ "kind": "words", "positions": [2, 6], "words": ["a", "b"] }),
+        serde_json::json!({ "kind": "device" }),
+    ] {
+        assert!(serde_json::from_value::<DeadhandProofInput>(refused).is_err());
+    }
+    let empty_word = DeadhandProofInput::Words {
+        positions: [0, 1, 2],
+        words: ["a".to_owned(), " ".to_owned(), "c".to_owned()],
+    };
+    assert_refused(empty_word.validate(), DeadhandErrorKind::RecoveryWordsWrong);
+}
+
+#[test]
+fn every_deadhand_refusal_has_its_own_code() {
+    let kinds = [
+        DeadhandErrorKind::RecoveryProofRequired,
+        DeadhandErrorKind::RecoveryWordsWrong,
+        DeadhandErrorKind::RecoveryWordsUnavailable,
+        DeadhandErrorKind::NoOtherDevice,
+        DeadhandErrorKind::DuressSameAsPassword,
+        DeadhandErrorKind::ShortcutInvalid,
+        DeadhandErrorKind::PeriodInvalid,
+        DeadhandErrorKind::PanicOff,
+        DeadhandErrorKind::Wiping,
+        DeadhandErrorKind::Failed,
+    ];
+    let codes = kinds
+        .iter()
+        .map(|kind| code(deadhand_refusal(*kind)))
+        .collect::<Vec<_>>();
+    for (index, code) in codes.iter().enumerate() {
+        assert!(
+            code.as_str()
+                .is_some_and(|code| code.starts_with("deadhand_"))
+        );
+        assert!(!codes[..index].contains(code), "{code} twice");
+    }
+}

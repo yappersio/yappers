@@ -1,0 +1,798 @@
+//! The deadhand pack (test round 1, T44): three ways to wipe everything this
+//! app keeps on this device, as Briar's panic button, GrapheneOS's duress PIN
+//! and Telegram's "delete my account if away for" do. Each needs an app
+//! password (`app_password.rs`): without one, none can be turned on, and
+//! removing the password turns every one off first.
+//!
+//! - The panic shortcut: the desktop registers it system-wide and asks for
+//!   the app password; the right one wipes ([`HubApp::confirm_deadhand_wipe`]).
+//!   A wrong one counts toward the password's backoff.
+//! - The duress password: a second password. Entered where the app password
+//!   unlocks the app, it wipes instead ([`crate::AppPasswordEntry::Duress`]).
+//!   Every entry derives both (the vault's Argon2id and this verifier's, at
+//!   the same parameters) in one blocking task under the vault's backoff, so
+//!   neither the time taken nor a refusal tells them apart.
+//! - The inactivity timer: 3, 7, 14, 30 or 90 days without the app unlocked
+//!   wipes at the next start, before the store opens ([`deadhand_start`]),
+//!   or while the app runs locked ([`HubApp::deadhand_inactivity_due`]). It
+//!   counts from the last time the app was known unlocked: a password entry,
+//!   a password set or changed, a trigger changed, or a presence the desktop
+//!   records while unlocked and when it locks. The settings file is plain so
+//!   the check needs no key: moving the clock back, or deleting the file,
+//!   defeats it. A file that does not read counts as no trigger.
+//!
+//! Turning a trigger on needs proof that the account outlives the wipe:
+//! three recovery words from this device's root vault, or another active
+//! device of the account. Settings are per device: another device of the
+//! account keeps its own, and a wipe here touches only this data directory.
+//!
+//! ## The wipe
+//!
+//! A marker file makes the wipe durable: once it is written, the next start
+//! finishes the wipe whatever happened in between ([`deadhand_start`]). The
+//! keys go first: every OS keystore credential a vault record names, then the
+//! vault files, so a crash from there on leaves nothing this device can open.
+//! The rest of the data directory goes at the next start, before the store
+//! opens (the running process holds it open): the desktop restarts itself
+//! right after [`HubApp::begin_deadhand_wipe`], and the app then starts at
+//! onboarding as if newly installed.
+//!
+//! The store is not encrypted at rest. DM history is sealed to the device
+//! key, which goes first; Space histories, attachments, the profile cache and
+//! the settings are plain files, and deleting a file on an SSD can leave its
+//! blocks readable to forensic tools until the drive reuses them. Other
+//! people keep their copies: DMs on the friend's devices, Space histories on
+//! the members'. No device revocation goes out: governance has no
+//! self-revocation a device key can sign (only a root key revokes).
+
+use std::{
+    fs::{self, File},
+    io::{ErrorKind, Write},
+    path::{Path, PathBuf},
+    sync::PoisonError,
+    time::Duration,
+};
+
+use hub_crypto::{
+    MAX_PASSWORD_VERIFIER_BYTES, OsEntropy, PasswordVerifier, UnlockThrottle, VaultError,
+    VaultPassword, VaultRecordKind,
+};
+use hub_store::{LocalIdentity, StoreError, VaultKey, read_vault_records, remove_vault_directory};
+
+use crate::{
+    AccountDeviceList, AppPasswordError, BACKUP_VERIFICATION_WORDS, DeviceAuthorityStatus, HubApp,
+    app_password::{PasswordCheck, blocking},
+};
+
+/// The periods the inactivity timer offers, in days.
+pub const DEADHAND_INACTIVITY_DAYS: [u16; 5] = [3, 7, 14, 30, 90];
+/// The longest panic shortcut, in bytes.
+pub const MAX_PANIC_SHORTCUT_BYTES: usize = 64;
+
+const SETTINGS_FILE: &str = "deadhand.bin";
+const STAGED_SETTINGS_FILE: &str = "deadhand.bin.tmp";
+const WIPE_MARKER_FILE: &str = "deadhand.wipe";
+const SETTINGS_MAGIC: &[u8; 8] = b"HUBDHD1\0";
+const WIPE_MARKER: &[u8; 8] = b"HUBWIPE1";
+const MAX_SETTINGS_BYTES: usize = 512;
+const FLAG_PANIC: u8 = 1;
+const FLAG_DURESS: u8 = 2;
+const FLAG_INACTIVITY: u8 = 4;
+const DAY_MS: u64 = 24 * 60 * 60 * 1_000;
+/// How long the wipe waits for the OS keystore to delete one credential. A
+/// keystore that does not answer in time leaves its credential orphaned: the
+/// vault file it opened is deleted right after.
+const KEYSTORE_DISCARD_TIMEOUT: Duration = Duration::from_secs(3);
+/// The process that began a wipe can hold its files for a moment after it
+/// restarted the app: deleting them is retried this often, this far apart.
+const DELETE_ATTEMPTS: u32 = 50;
+const DELETE_RETRY_DELAY: Duration = Duration::from_millis(100);
+
+/// The deadhand settings as the settings screen shows them.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct DeadhandSettings {
+    panic_shortcut: Option<String>,
+    duress_set: bool,
+    inactivity_days: Option<u16>,
+    last_unlocked_ms: Option<u64>,
+}
+
+impl DeadhandSettings {
+    /// The system-wide shortcut that asks for the password and wipes; `None`
+    /// while the panic trigger is off.
+    #[must_use]
+    pub fn panic_shortcut(&self) -> Option<&str> {
+        self.panic_shortcut.as_deref()
+    }
+
+    #[must_use]
+    pub const fn duress_set(&self) -> bool {
+        self.duress_set
+    }
+
+    #[must_use]
+    pub const fn inactivity_days(&self) -> Option<u16> {
+        self.inactivity_days
+    }
+
+    /// While the inactivity timer is on: the last time the app was known
+    /// unlocked, which the timer counts from.
+    #[must_use]
+    pub const fn last_unlocked_ms(&self) -> Option<u64> {
+        self.last_unlocked_ms
+    }
+
+    /// While the inactivity timer is on: when it wipes, unless the app is
+    /// unlocked before.
+    #[must_use]
+    pub fn wipe_due_at_ms(&self) -> Option<u64> {
+        let days = self.inactivity_days?;
+        Some(due_at_ms(self.last_unlocked_ms?, days))
+    }
+}
+
+/// What the start of a process found ([`deadhand_start`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DeadhandStart {
+    /// Nothing to wipe: the store may open.
+    Continue,
+    /// A wipe begun earlier (or cut short by a crash) was finished.
+    FinishedWipe,
+    /// The inactivity timer's period had passed: everything was wiped.
+    InactivityWipe,
+}
+
+/// What proves that the account outlives a wipe, for turning a trigger on.
+#[derive(Clone, Copy)]
+pub enum DeadhandRecoveryProof<'a> {
+    /// Another active device of the account.
+    OtherDevice,
+    /// Three recovery words and their zero-based positions in the phrase,
+    /// checked against this device's root vault.
+    Words([(usize, &'a str); BACKUP_VERIFICATION_WORDS]),
+}
+
+#[derive(Debug, thiserror::Error)]
+pub enum DeadhandError {
+    #[error(transparent)]
+    Password(#[from] AppPasswordError),
+    #[error("turning a trigger on needs proof that the account outlives the wipe")]
+    RecoveryProofRequired,
+    #[error("the recovery words do not match")]
+    RecoveryWordsWrong,
+    #[error("this device holds no recovery words to check")]
+    RecoveryWordsUnavailable,
+    #[error("the account has no other active device")]
+    NoOtherDevice,
+    #[error("the account's devices could not be read")]
+    DevicesUnavailable,
+    #[error("the duress password must differ from the app password")]
+    DuressSameAsPassword,
+    #[error("the panic shortcut is invalid")]
+    ShortcutInvalid,
+    #[error("the inactivity period is not one of the offered ones")]
+    PeriodInvalid,
+    #[error("the panic trigger is off")]
+    PanicOff,
+    #[error("the deadhand settings file is corrupt")]
+    Corrupt,
+    #[error("deadhand {operation} failed for {path}: {source}")]
+    Io {
+        operation: &'static str,
+        path: PathBuf,
+        #[source]
+        source: std::io::Error,
+    },
+    #[error(transparent)]
+    Store(StoreError),
+    #[error(transparent)]
+    Vault(VaultError),
+}
+
+impl HubApp {
+    pub fn deadhand_settings(&self) -> Result<DeadhandSettings, DeadhandError> {
+        load_settings(self.store().data_dir()).map(|stored| stored.view())
+    }
+
+    /// Whether the inactivity timer's period has passed since the app was
+    /// last known unlocked. The caller wipes ([`HubApp::begin_deadhand_wipe`]).
+    #[must_use]
+    pub fn deadhand_inactivity_due(&self, now_ms: u64) -> bool {
+        load_settings(self.store().data_dir()).is_ok_and(|stored| stored.inactivity_due(now_ms))
+    }
+
+    /// Records that the app is unlocked at `now_ms`, which the inactivity
+    /// timer counts from: the desktop records it while the app is unlocked
+    /// and when an unlocked app locks. Nothing is written while the timer is
+    /// off.
+    pub fn record_deadhand_presence(&self, now_ms: u64) -> Result<(), DeadhandError> {
+        let _file = self
+            .app_password
+            .deadhand_file
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        let data_dir = self.store().data_dir();
+        let mut stored = load_settings(data_dir)?;
+        if stored.inactivity_days.is_none() {
+            return Ok(());
+        }
+        stored.last_unlocked_ms = now_ms;
+        store_settings(data_dir, &stored)
+    }
+
+    /// Turns the panic trigger on with `shortcut`, changes its shortcut, or
+    /// turns it off (`None`), once `password` is checked. Turning it on needs
+    /// `proof`.
+    pub async fn set_deadhand_panic(
+        &self,
+        password: VaultPassword,
+        shortcut: Option<String>,
+        proof: Option<DeadhandRecoveryProof<'_>>,
+        now_ms: u64,
+    ) -> Result<DeadhandSettings, DeadhandError> {
+        if let Some(shortcut) = &shortcut {
+            validate_panic_shortcut(shortcut)?;
+        }
+        let _operation = self.app_password.operations.lock().await;
+        self.check_deadhand_password(password, now_ms).await?;
+        let mut next = load_settings(self.store().data_dir())?;
+        let enabling = next.panic_shortcut.is_none() && shortcut.is_some();
+        next.panic_shortcut = shortcut;
+        self.store_deadhand_change(next, enabling, proof, now_ms)
+            .await
+    }
+
+    /// Sets the duress password, changes it, or turns it off (`None`), once
+    /// `password` is checked. The app password itself is refused as a duress
+    /// password. Turning it on needs `proof`.
+    pub async fn set_deadhand_duress(
+        &self,
+        password: VaultPassword,
+        duress: Option<VaultPassword>,
+        proof: Option<DeadhandRecoveryProof<'_>>,
+        now_ms: u64,
+    ) -> Result<DeadhandSettings, DeadhandError> {
+        let _operation = self.app_password.operations.lock().await;
+        let identity = self.check_deadhand_password(password, now_ms).await?;
+        let verifier = match duress {
+            Some(duress) => Some(self.duress_verifier(identity, duress).await?),
+            None => None,
+        };
+        let mut next = load_settings(self.store().data_dir())?;
+        let enabling = next.duress.is_none() && verifier.is_some();
+        next.duress = verifier;
+        self.store_deadhand_change(next, enabling, proof, now_ms)
+            .await
+    }
+
+    /// Turns the inactivity timer on for `days` (one of
+    /// [`DEADHAND_INACTIVITY_DAYS`]), changes its period, or turns it off
+    /// (`None`), once `password` is checked. Turning it on needs `proof`. It
+    /// counts from this change.
+    pub async fn set_deadhand_inactivity(
+        &self,
+        password: VaultPassword,
+        days: Option<u16>,
+        proof: Option<DeadhandRecoveryProof<'_>>,
+        now_ms: u64,
+    ) -> Result<DeadhandSettings, DeadhandError> {
+        if days.is_some_and(|days| !DEADHAND_INACTIVITY_DAYS.contains(&days)) {
+            return Err(DeadhandError::PeriodInvalid);
+        }
+        let _operation = self.app_password.operations.lock().await;
+        self.check_deadhand_password(password, now_ms).await?;
+        let mut next = load_settings(self.store().data_dir())?;
+        let enabling = next.inactivity_days.is_none() && days.is_some();
+        next.inactivity_days = days;
+        self.store_deadhand_change(next, enabling, proof, now_ms)
+            .await
+    }
+
+    /// The panic prompt's check: the app password, or the duress password,
+    /// confirms the wipe; a wrong one counts toward the password's backoff.
+    /// Refused while the panic trigger is off.
+    pub async fn confirm_deadhand_wipe(
+        &self,
+        password: VaultPassword,
+        now_ms: u64,
+    ) -> Result<(), DeadhandError> {
+        let _operation = self.app_password.operations.lock().await;
+        let settings = load_settings(self.store().data_dir())?;
+        if settings.panic_shortcut.is_none() {
+            return Err(DeadhandError::PanicOff);
+        }
+        let identity = self.app_password_identity()?;
+        match self.check_app_password(identity, password, now_ms).await? {
+            PasswordCheck::App(unlocked) => unlocked.lock(),
+            PasswordCheck::Duress { .. } => {}
+        }
+        Ok(())
+    }
+
+    /// Begins the wipe: writes its marker, closes the vault the app password
+    /// opened, then destroys every keystore credential and vault file. The
+    /// caller restarts the process, whose start deletes the rest before the
+    /// store opens ([`deadhand_start`]). Only a marker that could not be
+    /// written fails it: whatever fails after it is finished at that start.
+    pub async fn begin_deadhand_wipe(&self) -> Result<(), DeadhandError> {
+        let _operation = self.app_password.operations.lock().await;
+        let data_dir = self.store().data_dir();
+        write_wipe_marker(data_dir)?;
+        if let Some(open) = self.replace_app_password_open(None) {
+            open.lock();
+        }
+        if let Err(error) = destroy_keys(data_dir).await {
+            tracing::warn!(%error, "the deadhand wipe destroys the keys at the next start");
+        }
+        Ok(())
+    }
+
+    /// Records an unlock for the inactivity timer; a failure only leaves the
+    /// timer counting from an earlier one.
+    pub(crate) fn record_deadhand_unlock(&self, now_ms: u64) {
+        if let Err(error) = self.record_deadhand_presence(now_ms) {
+            tracing::warn!(%error, "the deadhand's last unlock could not be recorded");
+        }
+    }
+
+    /// Turns every trigger off, for the removal of the app password.
+    pub(crate) fn remove_deadhand_settings(&self) -> std::io::Result<()> {
+        let _file = self
+            .app_password
+            .deadhand_file
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        remove_settings_file(self.store().data_dir())
+    }
+
+    async fn check_deadhand_password(
+        &self,
+        password: VaultPassword,
+        now_ms: u64,
+    ) -> Result<LocalIdentity, DeadhandError> {
+        let identity = self.app_password_identity()?;
+        self.unlock_with_app_password(identity, password, now_ms)
+            .await?
+            .lock();
+        Ok(identity)
+    }
+
+    /// A verifier of `duress`, refused when `duress` opens the device vault:
+    /// it is the app password then. That check is no unlock attempt, so it
+    /// leaves the vault's backoff alone.
+    async fn duress_verifier(
+        &self,
+        identity: LocalIdentity,
+        duress: VaultPassword,
+    ) -> Result<PasswordVerifier, DeadhandError> {
+        let sealed = self
+            .store()
+            .vault()
+            .load(VaultKey::new(
+                identity.account_id(),
+                VaultRecordKind::Device,
+            ))
+            .map_err(DeadhandError::Store)?;
+        let derived = blocking(move || {
+            let opened =
+                sealed
+                    .record()
+                    .unlock_device_password(&duress, &mut UnlockThrottle::default(), 0);
+            match opened {
+                Ok(vault) => {
+                    vault.lock();
+                    None
+                }
+                Err(_) => Some(PasswordVerifier::derive(&duress, &mut OsEntropy)),
+            }
+        })
+        .await?;
+        derived
+            .ok_or(DeadhandError::DuressSameAsPassword)?
+            .map_err(DeadhandError::Vault)
+    }
+
+    async fn store_deadhand_change(
+        &self,
+        mut next: StoredDeadhand,
+        enabling: bool,
+        proof: Option<DeadhandRecoveryProof<'_>>,
+        now_ms: u64,
+    ) -> Result<DeadhandSettings, DeadhandError> {
+        if enabling {
+            let proof = proof.ok_or(DeadhandError::RecoveryProofRequired)?;
+            self.verify_recovery_proof(proof).await?;
+        }
+        // The password entry that allowed the change is an unlock too.
+        next.last_unlocked_ms = now_ms;
+        let _file = self
+            .app_password
+            .deadhand_file
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        store_settings(self.store().data_dir(), &next)?;
+        Ok(next.view())
+    }
+
+    async fn verify_recovery_proof(
+        &self,
+        proof: DeadhandRecoveryProof<'_>,
+    ) -> Result<(), DeadhandError> {
+        let words = match proof {
+            DeadhandRecoveryProof::OtherDevice => {
+                let devices = self
+                    .devices()
+                    .list()
+                    .map_err(|_| DeadhandError::DevicesUnavailable)?;
+                return if has_other_active_device(&devices) {
+                    Ok(())
+                } else {
+                    Err(DeadhandError::NoOtherDevice)
+                };
+            }
+            DeadhandRecoveryProof::Words(words) => words,
+        };
+        let mut positions = words.map(|(position, _)| position);
+        positions.sort_unstable();
+        if positions.windows(2).any(|pair| pair[0] == pair[1]) {
+            return Err(DeadhandError::RecoveryWordsWrong);
+        }
+        let root = self
+            .unlock_local_root_platform_user()
+            .await
+            .map_err(|_| DeadhandError::RecoveryWordsUnavailable)?;
+        let phrase = root.backup_words();
+        root.lock();
+        let matches = words.iter().all(|(position, word)| {
+            phrase
+                .split_whitespace()
+                .nth(*position)
+                .is_some_and(|expected| expected.eq_ignore_ascii_case(word.trim()))
+        });
+        if matches {
+            Ok(())
+        } else {
+            Err(DeadhandError::RecoveryWordsWrong)
+        }
+    }
+}
+
+/// Runs at the start of a process, before the store in `data_dir` opens: it
+/// finishes a wipe that was begun (by any trigger, or cut short by a crash),
+/// or wipes when the inactivity timer's period has passed. Everything in
+/// `data_dir` is deleted except the entries named in `keep` (files the
+/// calling process holds, such as its startup lock).
+pub async fn deadhand_start(
+    data_dir: &Path,
+    now_ms: u64,
+    keep: &[&str],
+) -> Result<DeadhandStart, DeadhandError> {
+    if wipe_marker_present(data_dir)? {
+        finish_wipe(data_dir, keep).await?;
+        return Ok(DeadhandStart::FinishedWipe);
+    }
+    if !load_settings(data_dir).is_ok_and(|stored| stored.inactivity_due(now_ms)) {
+        return Ok(DeadhandStart::Continue);
+    }
+    write_wipe_marker(data_dir)?;
+    finish_wipe(data_dir, keep).await?;
+    Ok(DeadhandStart::InactivityWipe)
+}
+
+/// Whether `password` is the duress password set in `data_dir`: derives the
+/// verifier when one is set, and nothing without one.
+pub(crate) fn duress_matches(data_dir: &Path, password: &VaultPassword) -> bool {
+    load_settings(data_dir)
+        .ok()
+        .and_then(|stored| stored.duress)
+        .is_some_and(|verifier| verifier.matches(password).unwrap_or(false))
+}
+
+/// The settings as the file holds them.
+#[derive(Clone, Default)]
+struct StoredDeadhand {
+    panic_shortcut: Option<String>,
+    duress: Option<PasswordVerifier>,
+    inactivity_days: Option<u16>,
+    last_unlocked_ms: u64,
+}
+
+impl StoredDeadhand {
+    fn is_off(&self) -> bool {
+        self.panic_shortcut.is_none() && self.duress.is_none() && self.inactivity_days.is_none()
+    }
+
+    fn view(&self) -> DeadhandSettings {
+        DeadhandSettings {
+            panic_shortcut: self.panic_shortcut.clone(),
+            duress_set: self.duress.is_some(),
+            inactivity_days: self.inactivity_days,
+            last_unlocked_ms: self.inactivity_days.map(|_| self.last_unlocked_ms),
+        }
+    }
+
+    fn inactivity_due(&self, now_ms: u64) -> bool {
+        self.inactivity_days
+            .is_some_and(|days| now_ms >= due_at_ms(self.last_unlocked_ms, days))
+    }
+
+    /// The magic, the trigger flags, the period in days, the last unlock,
+    /// then the shortcut and the duress verifier, each after its length; all
+    /// big-endian.
+    fn encode(&self) -> Result<Vec<u8>, DeadhandError> {
+        let shortcut = self
+            .panic_shortcut
+            .as_deref()
+            .unwrap_or_default()
+            .as_bytes();
+        let shortcut_len =
+            u8::try_from(shortcut.len()).map_err(|_| DeadhandError::ShortcutInvalid)?;
+        let duress = match &self.duress {
+            Some(verifier) => verifier.encode().map_err(DeadhandError::Vault)?,
+            None => Vec::new(),
+        };
+        let duress_len = u16::try_from(duress.len()).map_err(|_| DeadhandError::Corrupt)?;
+        let mut flags = 0;
+        if self.panic_shortcut.is_some() {
+            flags |= FLAG_PANIC;
+        }
+        if self.duress.is_some() {
+            flags |= FLAG_DURESS;
+        }
+        if self.inactivity_days.is_some() {
+            flags |= FLAG_INACTIVITY;
+        }
+        let mut encoded = Vec::with_capacity(MAX_SETTINGS_BYTES);
+        encoded.extend_from_slice(SETTINGS_MAGIC);
+        encoded.push(flags);
+        encoded.extend_from_slice(&self.inactivity_days.unwrap_or(0).to_be_bytes());
+        encoded.extend_from_slice(&self.last_unlocked_ms.to_be_bytes());
+        encoded.push(shortcut_len);
+        encoded.extend_from_slice(shortcut);
+        encoded.extend_from_slice(&duress_len.to_be_bytes());
+        encoded.extend_from_slice(&duress);
+        Ok(encoded)
+    }
+
+    fn decode(encoded: &[u8]) -> Result<Self, DeadhandError> {
+        if encoded.len() > MAX_SETTINGS_BYTES {
+            return Err(DeadhandError::Corrupt);
+        }
+        let mut cursor = Cursor(encoded);
+        if cursor.take(SETTINGS_MAGIC.len())? != SETTINGS_MAGIC {
+            return Err(DeadhandError::Corrupt);
+        }
+        let flags = cursor.byte()?;
+        let days = u16::from_be_bytes(cursor.array()?);
+        let last_unlocked_ms = u64::from_be_bytes(cursor.array()?);
+        let shortcut_len = usize::from(cursor.byte()?);
+        let shortcut = cursor.take(shortcut_len)?;
+        let duress_len = usize::from(u16::from_be_bytes(cursor.array()?));
+        if duress_len > MAX_PASSWORD_VERIFIER_BYTES {
+            return Err(DeadhandError::Corrupt);
+        }
+        let duress = cursor.take(duress_len)?;
+        if !cursor.0.is_empty() || flags & !(FLAG_PANIC | FLAG_DURESS | FLAG_INACTIVITY) != 0 {
+            return Err(DeadhandError::Corrupt);
+        }
+        let panic_shortcut = match flags & FLAG_PANIC {
+            0 if shortcut.is_empty() => None,
+            0 => return Err(DeadhandError::Corrupt),
+            _ => {
+                let shortcut = std::str::from_utf8(shortcut).map_err(|_| DeadhandError::Corrupt)?;
+                validate_panic_shortcut(shortcut).map_err(|_| DeadhandError::Corrupt)?;
+                Some(shortcut.to_owned())
+            }
+        };
+        let duress = match flags & FLAG_DURESS {
+            0 if duress.is_empty() => None,
+            0 => return Err(DeadhandError::Corrupt),
+            _ => Some(PasswordVerifier::decode(duress).map_err(|_| DeadhandError::Corrupt)?),
+        };
+        let inactivity_days = match flags & FLAG_INACTIVITY {
+            0 if days == 0 => None,
+            0 => return Err(DeadhandError::Corrupt),
+            _ if DEADHAND_INACTIVITY_DAYS.contains(&days) => Some(days),
+            _ => return Err(DeadhandError::Corrupt),
+        };
+        Ok(Self {
+            panic_shortcut,
+            duress,
+            inactivity_days,
+            last_unlocked_ms,
+        })
+    }
+}
+
+/// Reads a settings file front to back; running out is corruption.
+struct Cursor<'a>(&'a [u8]);
+
+impl<'a> Cursor<'a> {
+    fn take(&mut self, count: usize) -> Result<&'a [u8], DeadhandError> {
+        if self.0.len() < count {
+            return Err(DeadhandError::Corrupt);
+        }
+        let (head, rest) = self.0.split_at(count);
+        self.0 = rest;
+        Ok(head)
+    }
+
+    fn byte(&mut self) -> Result<u8, DeadhandError> {
+        Ok(self.take(1)?[0])
+    }
+
+    fn array<const N: usize>(&mut self) -> Result<[u8; N], DeadhandError> {
+        self.take(N)?.try_into().map_err(|_| DeadhandError::Corrupt)
+    }
+}
+
+const fn due_at_ms(last_unlocked_ms: u64, days: u16) -> u64 {
+    last_unlocked_ms.saturating_add(days as u64 * DAY_MS)
+}
+
+/// A shortcut the settings file can hold: 1 to [`MAX_PANIC_SHORTCUT_BYTES`]
+/// printable ASCII bytes. Its shape is the desktop's to check.
+fn validate_panic_shortcut(shortcut: &str) -> Result<(), DeadhandError> {
+    if shortcut.is_empty()
+        || shortcut.len() > MAX_PANIC_SHORTCUT_BYTES
+        || !shortcut.bytes().all(|byte| byte.is_ascii_graphic())
+    {
+        return Err(DeadhandError::ShortcutInvalid);
+    }
+    Ok(())
+}
+
+fn has_other_active_device(devices: &AccountDeviceList) -> bool {
+    devices
+        .devices
+        .iter()
+        .any(|device| !device.is_local && device.status == DeviceAuthorityStatus::Active)
+}
+
+fn load_settings(data_dir: &Path) -> Result<StoredDeadhand, DeadhandError> {
+    let path = data_dir.join(SETTINGS_FILE);
+    match fs::read(&path) {
+        Ok(encoded) => StoredDeadhand::decode(&encoded),
+        Err(source) if source.kind() == ErrorKind::NotFound => Ok(StoredDeadhand::default()),
+        Err(source) => Err(io_error("read settings", &path, source)),
+    }
+}
+
+/// Replaces the settings file whole: a staged copy is on the disk before it
+/// is renamed over the old one. Settings with every trigger off leave no
+/// file.
+fn store_settings(data_dir: &Path, stored: &StoredDeadhand) -> Result<(), DeadhandError> {
+    if stored.is_off() {
+        return remove_settings_file(data_dir)
+            .map_err(|source| io_error("remove settings", data_dir, source));
+    }
+    let encoded = stored.encode()?;
+    let staged = data_dir.join(STAGED_SETTINGS_FILE);
+    let path = data_dir.join(SETTINGS_FILE);
+    write_synced(&staged, &encoded)
+        .map_err(|source| io_error("stage settings", &staged, source))?;
+    fs::rename(&staged, &path).map_err(|source| io_error("replace settings", &path, source))?;
+    sync_directory(data_dir).map_err(|source| io_error("sync directory", data_dir, source))
+}
+
+fn remove_settings_file(data_dir: &Path) -> std::io::Result<()> {
+    match fs::remove_file(data_dir.join(SETTINGS_FILE)) {
+        Ok(()) => sync_directory(data_dir),
+        Err(error) if error.kind() == ErrorKind::NotFound => Ok(()),
+        Err(error) => Err(error),
+    }
+}
+
+fn write_wipe_marker(data_dir: &Path) -> Result<(), DeadhandError> {
+    let path = data_dir.join(WIPE_MARKER_FILE);
+    write_synced(&path, WIPE_MARKER)
+        .map_err(|source| io_error("write wipe marker", &path, source))?;
+    sync_directory(data_dir).map_err(|source| io_error("sync directory", data_dir, source))
+}
+
+fn wipe_marker_present(data_dir: &Path) -> Result<bool, DeadhandError> {
+    let path = data_dir.join(WIPE_MARKER_FILE);
+    match fs::symlink_metadata(&path) {
+        Ok(_) => Ok(true),
+        Err(source) if source.kind() == ErrorKind::NotFound => Ok(false),
+        Err(source) => Err(io_error("read wipe marker", &path, source)),
+    }
+}
+
+/// Destroys the keys (again, for a wipe cut short), deletes everything else,
+/// and last the marker.
+async fn finish_wipe(data_dir: &Path, keep: &[&str]) -> Result<(), DeadhandError> {
+    destroy_keys(data_dir).await?;
+    let mut attempt = 1;
+    while let Err(error) = delete_data(data_dir, keep) {
+        if attempt == DELETE_ATTEMPTS {
+            return Err(error);
+        }
+        attempt += 1;
+        tokio::time::sleep(DELETE_RETRY_DELAY).await;
+    }
+    let marker = data_dir.join(WIPE_MARKER_FILE);
+    match fs::remove_file(&marker) {
+        Ok(()) => {}
+        Err(source) if source.kind() == ErrorKind::NotFound => {}
+        Err(source) => return Err(io_error("remove wipe marker", &marker, source)),
+    }
+    sync_directory(data_dir).map_err(|source| io_error("sync directory", data_dir, source))
+}
+
+/// Deletes every OS keystore credential a vault record in `data_dir` names,
+/// then every vault file.
+async fn destroy_keys(data_dir: &Path) -> Result<(), DeadhandError> {
+    let records = read_vault_records(data_dir).map_err(DeadhandError::Store)?;
+    for record in &records {
+        let discarded = tokio::time::timeout(
+            KEYSTORE_DISCARD_TIMEOUT,
+            record.discard_platform_credential(),
+        )
+        .await;
+        if !matches!(discarded, Ok(Ok(()))) {
+            tracing::warn!("the deadhand wipe left an OS keystore credential behind");
+        }
+    }
+    remove_vault_directory(data_dir).map_err(DeadhandError::Store)
+}
+
+/// One pass over `data_dir`: deletes every entry but the wipe marker and
+/// `keep`, going on past a failure, and reports the first one.
+fn delete_data(data_dir: &Path, keep: &[&str]) -> Result<(), DeadhandError> {
+    let entries =
+        fs::read_dir(data_dir).map_err(|source| io_error("read directory", data_dir, source))?;
+    let mut failure = None;
+    for entry in entries {
+        let entry = entry.map_err(|source| io_error("read directory", data_dir, source))?;
+        let name = entry.file_name();
+        let name = name.as_os_str();
+        if name == WIPE_MARKER_FILE || keep.iter().any(|kept| name == *kept) {
+            continue;
+        }
+        let path = entry.path();
+        let removed = match entry.file_type() {
+            Ok(file_type) if file_type.is_dir() => fs::remove_dir_all(&path),
+            Ok(_) => fs::remove_file(&path),
+            Err(error) => Err(error),
+        };
+        match removed {
+            Ok(()) => {}
+            Err(source) if source.kind() == ErrorKind::NotFound => {}
+            Err(source) => {
+                failure.get_or_insert_with(|| io_error("delete", &path, source));
+            }
+        }
+    }
+    failure.map_or(Ok(()), Err)
+}
+
+fn write_synced(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    let mut file = File::create(path)?;
+    file.write_all(bytes)?;
+    file.sync_all()
+}
+
+/// Has the disk hold a rename or deletion in `directory` too.
+#[cfg(unix)]
+fn sync_directory(directory: &Path) -> std::io::Result<()> {
+    File::open(directory)?.sync_all()
+}
+
+/// Windows offers no directory sync through `std`; NTFS journals the rename
+/// or deletion itself.
+#[cfg(not(unix))]
+fn sync_directory(_directory: &Path) -> std::io::Result<()> {
+    Ok(())
+}
+
+fn io_error(operation: &'static str, path: &Path, source: std::io::Error) -> DeadhandError {
+    DeadhandError::Io {
+        operation,
+        path: path.to_path_buf(),
+        source,
+    }
+}
+
+#[cfg(test)]
+mod tests;

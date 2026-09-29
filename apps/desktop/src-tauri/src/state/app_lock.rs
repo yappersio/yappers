@@ -30,15 +30,24 @@
 //! Every change goes out as the `app-lock-changed` event
 //! (`app_lock_commands.rs`) with the whole [`AppLockStatusResponse`]; its
 //! `seq` orders the statuses the UI hears.
+//!
+//! ## The deadhand (test round 1, T44)
+//!
+//! The deadhand's triggers need the password (see `state/deadhand.rs`). At
+//! an unlock the duress password answers [`AppUnlock::Duress`] and opens
+//! nothing: the command wipes and restarts. Removing the password turns
+//! every trigger off first, and the password cannot become the duress one.
+//! A lock records the moment the app stopped being unlocked, which the
+//! inactivity timer counts from.
 
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
-use hub_app::{AppPasswordError, HubApp};
+use hub_app::{AppPasswordEntry, AppPasswordError, HubApp};
 use hub_crypto::VaultPassword;
 use serde::Serialize;
 use zeroize::Zeroizing;
 
-use super::{DesktopState, DesktopStateError, now_ms};
+use super::{DesktopState, DesktopStateError, deadhand::DeadhandErrorKind, now_ms};
 
 /// The longest app password, in UTF-8 bytes.
 pub(crate) const MAX_APP_PASSWORD_BYTES: usize = 1024;
@@ -86,6 +95,21 @@ pub struct AppLockStatusResponse {
     seq: u64,
 }
 
+/// What a password entry at an unlock did.
+#[derive(Debug)]
+pub(crate) enum AppUnlock {
+    /// The app password: the UI is unlocked. `keys_opened` when this entry
+    /// opened the sealed keys of a fresh start: the caller then starts the
+    /// network, which waited for them.
+    Unlocked {
+        status: AppLockStatusResponse,
+        keys_opened: bool,
+    },
+    /// The deadhand's duress password: nothing was opened, and the caller
+    /// wipes this device ([`DesktopState::deadhand_wipe`]) and restarts.
+    Duress,
+}
+
 /// Why an app password or lock command was refused, beside the shared errors.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum AppLockErrorKind {
@@ -116,6 +140,10 @@ pub(crate) enum AppLockErrorKind {
     KeystoreFailed,
     /// The device vault changed meanwhile; read the status again.
     Conflict,
+    /// The new app password is the duress password.
+    SameAsDuress,
+    /// A deadhand command's own refusal (`state/deadhand.rs`).
+    Deadhand(DeadhandErrorKind),
     Failed,
 }
 
@@ -133,6 +161,8 @@ impl AppLockErrorKind {
             Self::KeystoreUnavailable => "app_password_keystore_unavailable",
             Self::KeystoreFailed => "app_password_keystore_failed",
             Self::Conflict => "app_password_conflict",
+            Self::SameAsDuress => "app_password_same_as_duress",
+            Self::Deadhand(kind) => kind.code(),
             Self::Failed => "app_password_failed",
         }
     }
@@ -169,33 +199,47 @@ impl DesktopState {
         })
     }
 
-    /// Locks the UI. The keys stay open and everything keeps running.
+    /// Locks the UI. The keys stay open and everything keeps running. An
+    /// unlocked app's lock is the last presence the inactivity timer counts
+    /// from.
     pub fn app_lock(&self) -> Result<AppLockStatusResponse, DesktopStateError> {
-        self.require_app_password()?;
+        let status = self.require_app_password()?;
+        if !status.keys_sealed()
+            && !self.app_lock.locked.load(Ordering::Acquire)
+            && let Ok(now) = now_ms()
+        {
+            self.record_deadhand_presence(now);
+        }
         self.app_lock.set_locked(true);
         self.app_lock_status()
     }
 
-    /// Checks `password` and unlocks the UI. The second value is `true` when
-    /// this entry opened the sealed keys of a fresh start: the caller then
-    /// starts the network, which waited for them.
-    pub async fn app_unlock(
+    /// Checks `password` and unlocks the UI; the duress password unlocks
+    /// nothing (see [`AppUnlock`]).
+    pub(crate) async fn app_unlock(
         &self,
         password: String,
-    ) -> Result<(AppLockStatusResponse, bool), DesktopStateError> {
+    ) -> Result<AppUnlock, DesktopStateError> {
         let password = app_password_input(password)?;
         let keys_sealed = self.require_app_password()?.keys_sealed();
-        self.app
+        let entry = self
+            .app
             .unlock_app_password(password, now_ms()?)
             .await
             .map_err(map_app_password_error)?;
+        if entry == AppPasswordEntry::Duress {
+            return Ok(AppUnlock::Duress);
+        }
         self.app_lock.set_locked(false);
         if keys_sealed {
             // The embedded mailbox waited for the keys with the network,
             // which it configures (see `ensure_embedded_mailbox_for_generation`).
             let _ = self.ensure_embedded_mailbox().await;
         }
-        Ok((self.app_lock_status()?, keys_sealed))
+        Ok(AppUnlock::Unlocked {
+            status: self.app_lock_status()?,
+            keys_opened: keys_sealed,
+        })
     }
 
     /// Seals the device keys with `new_password`, or changes the password
@@ -213,11 +257,13 @@ impl DesktopState {
             .await
             .map_err(map_app_password_error)?;
         self.app_lock.set_locked(false);
+        self.deadhand_moved();
         self.app_lock_status()
     }
 
     /// Seals the device keys back to the OS keystore once `current_password`
-    /// is checked: the app then works as it does without a password.
+    /// is checked: the app then works as it does without a password, and
+    /// every deadhand trigger is off.
     pub async fn app_password_remove(
         &self,
         current_password: String,
@@ -229,6 +275,7 @@ impl DesktopState {
             .await
             .map_err(map_app_password_error)?;
         self.app_lock.set_locked(false);
+        self.deadhand_moved();
         self.app_lock_status()
     }
 
@@ -246,6 +293,20 @@ impl DesktopState {
         self.app_lock.set_locked(false);
     }
 
+    /// Whether the app is locked now: the startup prompt or the lock screen;
+    /// `None` without an app password.
+    pub(super) fn app_locked(&self) -> Option<bool> {
+        let status = self.app.app_password_status().ok()?;
+        status
+            .password_set()
+            .then(|| status.keys_sealed() || self.app_lock.locked.load(Ordering::Acquire))
+    }
+
+    /// Locks the UI for a wipe: nothing stays on screen behind it.
+    pub(super) fn lock_for_wipe(&self) {
+        self.app_lock.set_locked(true);
+    }
+
     fn require_app_password(&self) -> Result<hub_app::AppPasswordStatus, DesktopStateError> {
         let status = self
             .app
@@ -258,7 +319,7 @@ impl DesktopState {
         }
     }
 
-    fn require_app_unlocked(&self) -> Result<(), DesktopStateError> {
+    pub(super) fn require_app_unlocked(&self) -> Result<(), DesktopStateError> {
         if self.app_lock_status()?.locked {
             Err(DesktopStateError::AppLock(AppLockErrorKind::Locked))
         } else {
@@ -292,7 +353,9 @@ pub(super) fn map_app_password_error(error: AppPasswordError) -> DesktopStateErr
         AppPasswordError::KeystoreUnavailable => AppLockErrorKind::KeystoreUnavailable,
         AppPasswordError::KeystoreFailed => AppLockErrorKind::KeystoreFailed,
         AppPasswordError::Conflict => AppLockErrorKind::Conflict,
+        AppPasswordError::SameAsDuress => AppLockErrorKind::SameAsDuress,
         AppPasswordError::WorkerStopped
+        | AppPasswordError::TriggersOff(_)
         | AppPasswordError::Unlock(_)
         | AppPasswordError::Vault(_)
         | AppPasswordError::Store(_) => AppLockErrorKind::Failed,

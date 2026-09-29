@@ -1,0 +1,158 @@
+//! Deadhand Tauri commands, their event, the wipe's restart and the running
+//! inactivity timer (test round 1, T44). Each command forwards to its
+//! `DesktopState` method; see `state/deadhand.rs` for the rules, the status
+//! and the error codes (a wrong or backed-off password answers the app lock's
+//! `app_password_wrong` or `app_password_throttled`, with `retryAtMs`).
+//!
+//! A wipe never answers: the window hides at once, the keys go, the network
+//! winds down, the webview's own storage is cleared and the app restarts at
+//! onboarding. The command's promise stays pending until the process ends,
+//! as an unlock's would while it runs.
+//!
+//! ## Event
+//!
+//! `deadhand-changed` with the whole [`DeadhandStatusResponse`] after every
+//! change: a trigger turned on, changed or off, and the app password set,
+//! changed or removed (which makes the triggers available, or turns them
+//! off).
+
+use std::time::Duration;
+
+use tauri::{AppHandle, Emitter, Manager, State};
+
+use crate::commands::CommandError;
+use crate::state::{DeadhandProofInput, DeadhandStatusResponse, DeadhandTick, DesktopState};
+
+pub(crate) const DEADHAND_CHANGED_EVENT: &str = "deadhand-changed";
+const MAIN_WINDOW_LABEL: &str = "main";
+/// How often the running inactivity timer looks.
+const TIMER_INTERVAL: Duration = Duration::from_secs(60);
+
+#[tauri::command]
+pub fn deadhand_status(
+    state: State<'_, DesktopState>,
+) -> Result<DeadhandStatusResponse, CommandError> {
+    state.deadhand_status().map_err(Into::into)
+}
+
+#[tauri::command]
+pub async fn deadhand_set_panic(
+    password: String,
+    shortcut: Option<String>,
+    proof: Option<DeadhandProofInput>,
+    app: AppHandle,
+    state: State<'_, DesktopState>,
+) -> Result<DeadhandStatusResponse, CommandError> {
+    let status = state.deadhand_set_panic(password, shortcut, proof).await?;
+    emit(&app, &status);
+    Ok(status)
+}
+
+#[tauri::command]
+pub async fn deadhand_set_duress(
+    password: String,
+    duress_password: Option<String>,
+    proof: Option<DeadhandProofInput>,
+    app: AppHandle,
+    state: State<'_, DesktopState>,
+) -> Result<DeadhandStatusResponse, CommandError> {
+    let status = state
+        .deadhand_set_duress(password, duress_password, proof)
+        .await?;
+    emit(&app, &status);
+    Ok(status)
+}
+
+#[tauri::command]
+pub async fn deadhand_set_inactivity(
+    password: String,
+    days: Option<u16>,
+    proof: Option<DeadhandProofInput>,
+    app: AppHandle,
+    state: State<'_, DesktopState>,
+) -> Result<DeadhandStatusResponse, CommandError> {
+    let status = state.deadhand_set_inactivity(password, days, proof).await?;
+    emit(&app, &status);
+    Ok(status)
+}
+
+/// The panic prompt: the right password wipes and restarts the app, and the
+/// call never answers; a wrong one is refused as the app lock refuses it.
+#[tauri::command]
+pub async fn deadhand_panic(
+    password: String,
+    app: AppHandle,
+    state: State<'_, DesktopState>,
+) -> Result<(), CommandError> {
+    state.deadhand_confirm_panic(password).await?;
+    wipe_and_restart(&app, &state).await
+}
+
+/// Wipes this device and restarts the app (see the module doc): it answers
+/// only a refusal, when nothing was destroyed (the wipe's marker could not
+/// be written) or another wipe runs already. The window hides before anything
+/// else.
+pub(crate) async fn wipe_and_restart<T>(
+    app: &AppHandle,
+    state: &DesktopState,
+) -> Result<T, CommandError> {
+    let window = app.get_webview_window(MAIN_WINDOW_LABEL);
+    if let Some(window) = &window {
+        let _ = window.hide();
+    }
+    if let Err(error) = state.deadhand_wipe().await {
+        // A wipe that could not begin shows the window again; another wipe
+        // under way keeps it hidden.
+        if !state.deadhand_wiping()
+            && let Some(window) = &window
+        {
+            let _ = window.show();
+        }
+        return Err(error.into());
+    }
+    if let Some(window) = &window {
+        let _ = window.clear_all_browsing_data();
+    }
+    app.request_restart();
+    std::future::pending().await
+}
+
+/// Sends the current status as `deadhand-changed`, for a change made outside
+/// these commands (the app password set, changed or removed).
+pub(crate) fn emit_deadhand_status(app: &AppHandle) {
+    if let Some(state) = app.try_state::<DesktopState>()
+        && let Ok(status) = state.deadhand_status()
+    {
+        emit(app, &status);
+    }
+}
+
+/// After the desktop state is managed: clears the webview's own storage once
+/// more when this start finished a wipe (a clear the wiped process asked for
+/// may not have landed), and starts the running inactivity timer.
+pub(crate) fn install(app: &AppHandle) {
+    let state = app.state::<DesktopState>();
+    if state.deadhand_wiped_at_start()
+        && let Some(window) = app.get_webview_window(MAIN_WINDOW_LABEL)
+    {
+        let _ = window.clear_all_browsing_data();
+    }
+    let app = app.clone();
+    tauri::async_runtime::spawn(async move {
+        let mut interval = tokio::time::interval(TIMER_INTERVAL);
+        interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+        loop {
+            interval.tick().await;
+            let state = app.state::<DesktopState>();
+            if state.deadhand_tick_now() == DeadhandTick::Wipe {
+                // A refusal means another wipe runs, which restarts the app.
+                let _ = wipe_and_restart::<()>(&app, &state).await;
+                return;
+            }
+        }
+    });
+}
+
+fn emit(app: &AppHandle, status: &DeadhandStatusResponse) {
+    let _ = app.emit(DEADHAND_CHANGED_EVENT, status);
+}

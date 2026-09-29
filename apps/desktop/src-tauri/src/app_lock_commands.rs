@@ -8,12 +8,17 @@
 //!
 //! `app-lock-changed` with the whole [`AppLockStatusResponse`] after every
 //! change: a lock, an unlock, a password set, changed or removed, and an
-//! account created or imported.
+//! account created or imported. A password set, changed or removed sends
+//! `deadhand-changed` too (`deadhand_commands.rs`).
+//!
+//! The duress password at `app_unlock` never answers: it wipes this device
+//! and restarts the app at onboarding (test round 1, T44).
 
 use tauri::{AppHandle, Emitter, Manager, State};
 
 use crate::commands::CommandError;
-use crate::state::{AppLockStatusResponse, DesktopState};
+use crate::deadhand_commands::{emit_deadhand_status, wipe_and_restart};
+use crate::state::{AppLockStatusResponse, AppUnlock, DesktopState};
 
 pub(crate) const APP_LOCK_CHANGED_EVENT: &str = "app-lock-changed";
 
@@ -35,6 +40,7 @@ pub async fn app_password_set(
         .app_password_set(current_password, new_password)
         .await?;
     emit(&app, status);
+    emit_deadhand_status(&app);
     Ok(status)
 }
 
@@ -46,23 +52,31 @@ pub async fn app_password_remove(
 ) -> Result<AppLockStatusResponse, CommandError> {
     let status = state.app_password_remove(current_password).await?;
     emit(&app, status);
+    emit_deadhand_status(&app);
     Ok(status)
 }
 
 /// Unlocks the app; the first unlock after a start also starts the network,
-/// which waited for the keys.
+/// which waited for the keys. The duress password wipes instead.
 #[tauri::command]
 pub async fn app_unlock(
     password: String,
     app: AppHandle,
     state: State<'_, DesktopState>,
 ) -> Result<AppLockStatusResponse, CommandError> {
-    let (status, keys_opened) = state.app_unlock(password).await?;
-    emit(&app, status);
-    if keys_opened {
-        crate::spawn_network_start(app);
+    match state.app_unlock(password).await? {
+        AppUnlock::Unlocked {
+            status,
+            keys_opened,
+        } => {
+            emit(&app, status);
+            if keys_opened {
+                crate::spawn_network_start(app);
+            }
+            Ok(status)
+        }
+        AppUnlock::Duress => wipe_and_restart(&app, &state).await,
     }
-    Ok(status)
 }
 
 #[tauri::command]

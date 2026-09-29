@@ -566,7 +566,55 @@ fn encode_bundle(key: VaultKey, snapshot: &VaultSnapshot) -> StoreResult<Vec<u8>
     Ok(encoded)
 }
 
+/// Every vault record in `data_dir`, read without opening its store (test
+/// round 1, T44: the deadhand wipe destroys the keys before any other file,
+/// and a wipe cut short resumes at the next start, before the store opens).
+/// A file that does not decode is skipped: it opens nothing. Without the
+/// store's vault lock, the caller keeps other vault writers out itself.
+pub fn read_vault_records(data_dir: &Path) -> StoreResult<Vec<VaultRecord>> {
+    let directory = data_dir.join(VAULT_DIR);
+    let entries = match fs::read_dir(&directory) {
+        Ok(entries) => entries,
+        Err(source) if source.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(source) => return Err(vault_io("read directory", &directory, source)),
+    };
+    let mut records = Vec::new();
+    for entry in entries {
+        let entry = entry.map_err(|source| vault_io("read directory", &directory, source))?;
+        let is_vault = entry
+            .file_name()
+            .to_str()
+            .is_some_and(|name| name.ends_with(".vault") || name.ends_with(".vault.tmp"));
+        if !is_vault {
+            continue;
+        }
+        let decoded = read_bundle(&entry.path()).and_then(|encoded| decode_bundle_body(&encoded));
+        if let Ok(snapshot) = decoded {
+            records.push(snapshot.record);
+        }
+    }
+    Ok(records)
+}
+
+/// Deletes `data_dir`'s vault files, whatever they hold (test round 1, T44:
+/// the deadhand wipe). Nothing there is read first; see
+/// [`read_vault_records`].
+pub fn remove_vault_directory(data_dir: &Path) -> StoreResult<()> {
+    let directory = data_dir.join(VAULT_DIR);
+    match fs::remove_dir_all(&directory) {
+        Ok(()) => {
+            sync_parent(data_dir).map_err(|source| vault_io("sync directory", data_dir, source))
+        }
+        Err(source) if source.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(source) => Err(vault_io("remove directory", &directory, source)),
+    }
+}
+
 fn load_bundle(path: &Path, key: VaultKey) -> StoreResult<VaultSnapshot> {
+    decode_bundle(key, &read_bundle(path)?)
+}
+
+fn read_bundle(path: &Path) -> StoreResult<Vec<u8>> {
     let mut file = File::open(path).map_err(|source| {
         if source.kind() == std::io::ErrorKind::NotFound {
             StoreError::VaultNotFound
@@ -586,10 +634,16 @@ fn load_bundle(path: &Path, key: VaultKey) -> StoreResult<VaultSnapshot> {
     let mut encoded = Vec::with_capacity(length as usize);
     file.read_to_end(&mut encoded)
         .map_err(|source| vault_io("read", path, source))?;
-    decode_bundle(key, &encoded)
+    Ok(encoded)
 }
 
 fn decode_bundle(key: VaultKey, encoded: &[u8]) -> StoreResult<VaultSnapshot> {
+    let snapshot = decode_bundle_body(encoded)?;
+    validate_identity(key, &snapshot.record)?;
+    Ok(snapshot)
+}
+
+fn decode_bundle_body(encoded: &[u8]) -> StoreResult<VaultSnapshot> {
     if encoded.len() < HEADER_BYTES || encoded.len() > MAX_BUNDLE_BYTES || &encoded[..8] != MAGIC {
         return Err(StoreError::VaultCorrupt {
             reason: "invalid vault bundle header",
@@ -632,7 +686,6 @@ fn decode_bundle(key: VaultKey, encoded: &[u8]) -> StoreResult<VaultSnapshot> {
     }
     let record =
         VaultRecord::decode(&encoded[HEADER_BYTES..record_end]).map_err(StoreError::VaultCodec)?;
-    validate_identity(key, &record)?;
     let throttle =
         UnlockThrottle::decode(&encoded[record_end..]).map_err(StoreError::VaultCodec)?;
     Ok(VaultSnapshot {
@@ -799,6 +852,36 @@ mod tests {
             Err(StoreError::VaultConflict { .. })
         ));
         assert!(vault.contains_exact(&new).expect("new kept"));
+    }
+
+    #[test]
+    fn vault_records_are_read_and_removed_without_opening_the_store() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let mnemonic = AccountMnemonic::import(PHRASE).expect("mnemonic");
+        let password = VaultPassword::new("wipe password");
+        let record =
+            VaultRecord::seal_root_password(&mnemonic, &password, &mut OsEntropy).expect("record");
+        {
+            let store = Store::open(Some(temp.path())).expect("store");
+            store
+                .vault()
+                .create(&record, UnlockThrottle::default())
+                .expect("create");
+        }
+        let torn = temp.path().join(VAULT_DIR).join("torn.vault");
+        fs::write(torn, b"not a vault").expect("torn file");
+
+        let records = read_vault_records(temp.path()).expect("read");
+        assert_eq!(records.len(), 1);
+        assert_eq!(records[0].encode().unwrap(), record.encode().unwrap());
+        remove_vault_directory(temp.path()).expect("remove");
+        assert!(!temp.path().join(VAULT_DIR).exists());
+        assert!(
+            read_vault_records(temp.path())
+                .expect("read none")
+                .is_empty()
+        );
+        remove_vault_directory(temp.path()).expect("remove again");
     }
 
     fn fault_error(path: &Path) -> StoreError {

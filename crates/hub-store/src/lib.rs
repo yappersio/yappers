@@ -357,7 +357,10 @@ pub use stream_session::{
     StreamSessionState, StreamSessionStop, StreamSessionStoreError, StreamStartAttemptLease,
     StreamStartLeaseId, StreamStartLeaseToken,
 };
-pub use vault::{VaultAccessError, VaultKey, VaultRepository, VaultSnapshot};
+pub use vault::{
+    VaultAccessError, VaultKey, VaultRepository, VaultSnapshot, read_vault_records,
+    remove_vault_directory,
+};
 
 pub const CRATE_ROLE: &str = "durable logs, documents, inbox, and outbox boundary";
 pub use account_view::{

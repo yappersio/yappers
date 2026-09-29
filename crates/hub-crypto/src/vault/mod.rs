@@ -10,6 +10,7 @@ mod password;
 mod payload;
 mod record;
 mod types;
+mod verifier;
 
 #[cfg(target_os = "linux")]
 mod linux_secret_service;
@@ -44,3 +45,4 @@ pub use types::{
     DeviceVaultSession, PasswordKdfParams, RootVaultSession, UnlockThrottle, VaultCapabilities,
     VaultError, VaultPassword, vault_capabilities,
 };
+pub use verifier::{MAX_PASSWORD_VERIFIER_BYTES, PasswordVerifier};

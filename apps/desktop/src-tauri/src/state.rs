@@ -73,9 +73,13 @@ pub use packet::{
 mod content;
 pub use content::{ContentResourcePolicyInput, ContentResourceSettingsResponse};
 mod app_lock;
-pub(crate) use app_lock::AppLockErrorKind;
 pub use app_lock::AppLockStatusResponse;
 use app_lock::DesktopAppLock;
+pub(crate) use app_lock::{AppLockErrorKind, AppUnlock};
+mod deadhand;
+pub(crate) use deadhand::DeadhandTick;
+use deadhand::DesktopDeadhand;
+pub use deadhand::{DeadhandProofInput, DeadhandStatusResponse};
 mod attachment_selections;
 use attachment_selections::AttachmentSelectionRegistry;
 pub use attachment_selections::{
@@ -230,6 +234,9 @@ pub struct DesktopState {
     presence_settings: DesktopPresenceSettings,
     /// The app password's lock (test round 1, T30; see `state/app_lock.rs`).
     app_lock: DesktopAppLock,
+    /// The deadhand's wipe and timer (test round 1, T44; see
+    /// `state/deadhand.rs`).
+    deadhand: DesktopDeadhand,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -761,12 +768,17 @@ pub enum DesktopOpenError {
     PairingRecovery(#[from] hub_app::PairingRecoveryError),
     #[error(transparent)]
     ContentStorage(#[from] DesktopContentInitializationError),
+    #[error(transparent)]
+    Deadhand(#[from] hub_app::DeadhandError),
 }
 
 /// Startup can show a schema error without constructing a replacement account.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum DesktopStartupFailure {
     SchemaResetRequired,
+    /// A deadhand wipe could not finish before the store opens (test round 1,
+    /// T44): nothing opens, and the next start tries again.
+    WipeUnfinished,
 }
 
 impl DesktopStartupFailure {
@@ -777,6 +789,7 @@ impl DesktopStartupFailure {
                 | StoreError::MissingSchema
                 | StoreError::TableSetMismatch,
             ) => Some(Self::SchemaResetRequired),
+            DesktopOpenError::Deadhand(_) => Some(Self::WipeUnfinished),
             _ => None,
         }
     }
@@ -784,6 +797,7 @@ impl DesktopStartupFailure {
     pub(crate) const fn code(self) -> &'static str {
         match self {
             Self::SchemaResetRequired => "store_schema_reset_required",
+            Self::WipeUnfinished => "deadhand_wipe_unfinished",
         }
     }
 }
@@ -942,7 +956,11 @@ impl DesktopState {
         mode: EndpointMode,
         operator: Option<hub_app::DefaultMailboxRoute>,
     ) -> Result<Self, DesktopOpenError> {
+        // Test round 1, T44: a begun wipe, or the inactivity timer, before
+        // the store opens.
+        let wiped = deadhand::prepare_deadhand_start(data_dir, now_ms().unwrap_or(0)).await?;
         let mut state = Self::open_with_network(data_dir, None)?;
+        state.deadhand = DesktopDeadhand::new(wiped);
         state.mailbox_settings =
             DesktopMailboxSettings::open(state.app.store().data_dir(), mode, operator);
         if disabled {
@@ -1070,6 +1088,7 @@ impl DesktopState {
             relay_status: RelayStatusPublisher::default(),
             presence_settings,
             app_lock,
+            deadhand: DesktopDeadhand::new(false),
         };
         state.apply_presence_settings();
         Ok(state)

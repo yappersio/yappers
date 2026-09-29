@@ -1,0 +1,680 @@
+use std::{path::Path, time::Instant};
+
+use hub_core::ids::{AccountId, DeviceId, ManifestId};
+use hub_crypto::VaultPassword;
+
+use super::*;
+use crate::{AccountDevice, AppPasswordEntry, InitialVaultProtector};
+
+const T0: u64 = 1_800_000_000_000;
+
+fn password(value: &str) -> VaultPassword {
+    VaultPassword::new(value)
+}
+
+/// An account whose vaults the sync initializer sealed with `value`,
+/// reopened as a fresh process would see it.
+fn password_account(directory: &Path, value: &str) -> HubApp {
+    {
+        let app = HubApp::open(Some(directory)).unwrap();
+        app.create_account(InitialVaultProtector::Password(&password(value)))
+            .unwrap();
+    }
+    HubApp::open(Some(directory)).unwrap()
+}
+
+fn verifier(value: &str) -> PasswordVerifier {
+    PasswordVerifier::derive(&password(value), &mut OsEntropy).unwrap()
+}
+
+/// Writes settings as a change through the proofs would have left them.
+fn store(directory: &Path, stored: StoredDeadhand) {
+    store_settings(directory, &stored).unwrap();
+}
+
+fn entries(directory: &Path) -> Vec<String> {
+    let mut names = fs::read_dir(directory)
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+        .collect::<Vec<_>>();
+    names.sort();
+    names
+}
+
+#[test]
+fn the_settings_file_round_trips_and_refuses_torn_or_foreign_bytes() {
+    let stored = StoredDeadhand {
+        panic_shortcut: Some("Control+Alt+KeyP".to_owned()),
+        duress: Some(verifier("duress")),
+        inactivity_days: Some(14),
+        last_unlocked_ms: T0,
+    };
+    let encoded = stored.encode().unwrap();
+    assert!(encoded.len() <= MAX_SETTINGS_BYTES);
+    let decoded = StoredDeadhand::decode(&encoded).unwrap();
+    assert_eq!(decoded.view(), stored.view());
+    assert_eq!(decoded.duress, stored.duress);
+    assert_eq!(decoded.view().wipe_due_at_ms(), Some(T0 + 14 * DAY_MS));
+    let off = StoredDeadhand::default();
+    assert_eq!(
+        StoredDeadhand::decode(&off.encode().unwrap())
+            .unwrap()
+            .view(),
+        DeadhandSettings::default()
+    );
+
+    let mut foreign = encoded.clone();
+    foreign[0] ^= 1;
+    let mut trailing = encoded.clone();
+    trailing.push(0);
+    let mut unknown_flag = encoded.clone();
+    unknown_flag[SETTINGS_MAGIC.len()] |= 8;
+    let mut unoffered_period = encoded.clone();
+    unoffered_period[SETTINGS_MAGIC.len() + 2] = 5;
+    let mut flag_without_shortcut = off.encode().unwrap();
+    flag_without_shortcut[SETTINGS_MAGIC.len()] = FLAG_PANIC;
+    for torn in [
+        foreign,
+        trailing,
+        unknown_flag,
+        unoffered_period,
+        flag_without_shortcut,
+        encoded[..encoded.len() - 1].to_vec(),
+        Vec::new(),
+    ] {
+        assert!(matches!(
+            StoredDeadhand::decode(&torn),
+            Err(DeadhandError::Corrupt)
+        ));
+    }
+}
+
+#[tokio::test]
+async fn the_duress_password_answers_duress_and_opens_nothing() {
+    let directory = tempfile::tempdir().unwrap();
+    let app = password_account(directory.path(), "app password");
+    store(
+        directory.path(),
+        StoredDeadhand {
+            duress: Some(verifier("duress password")),
+            ..StoredDeadhand::default()
+        },
+    );
+
+    assert_eq!(
+        app.unlock_app_password(password("duress password"), T0)
+            .await
+            .unwrap(),
+        AppPasswordEntry::Duress
+    );
+    assert!(app.app_password_status().unwrap().keys_sealed());
+    assert!(matches!(
+        app.unlock_app_password(password("neither"), T0 + 600_000)
+            .await,
+        Err(AppPasswordError::Wrong { .. })
+    ));
+    assert_eq!(
+        app.unlock_app_password(password("app password"), T0 + 1_200_000)
+            .await
+            .unwrap(),
+        AppPasswordEntry::Unlocked
+    );
+    assert!(!app.app_password_status().unwrap().keys_sealed());
+}
+
+#[tokio::test]
+async fn a_duress_entry_takes_as_long_as_a_real_or_a_wrong_one() {
+    let directory = tempfile::tempdir().unwrap();
+    let app = password_account(directory.path(), "app password");
+    store(
+        directory.path(),
+        StoredDeadhand {
+            duress: Some(verifier("duress password")),
+            ..StoredDeadhand::default()
+        },
+    );
+
+    // Each entry lands after the previous one's backoff (at most 5 min).
+    let mut now_ms = T0;
+    let mut fastest = [f64::MAX; 3];
+    for _ in 0..3 {
+        for (slot, value) in ["app password", "duress password", "wrong password"]
+            .into_iter()
+            .enumerate()
+        {
+            now_ms += 600_000;
+            let started = Instant::now();
+            let _ = app.unlock_app_password(password(value), now_ms).await;
+            fastest[slot] = fastest[slot].min(started.elapsed().as_secs_f64());
+        }
+    }
+    // One derivation short would halve an entry: the bounds leave room for a
+    // loaded machine and none for that.
+    let [real, duress, wrong] = fastest;
+    for other in [duress, wrong] {
+        let ratio = other / real;
+        assert!(
+            (0.6..1.67).contains(&ratio),
+            "real {real:.3}s, duress {duress:.3}s, wrong {wrong:.3}s"
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_duress_entry_waits_out_the_backoff_like_any_other() {
+    let directory = tempfile::tempdir().unwrap();
+    let app = password_account(directory.path(), "app password");
+    store(
+        directory.path(),
+        StoredDeadhand {
+            duress: Some(verifier("duress password")),
+            ..StoredDeadhand::default()
+        },
+    );
+    assert!(matches!(
+        app.unlock_app_password(password("wrong"), T0).await,
+        Err(AppPasswordError::Wrong { retry_at_ms }) if retry_at_ms == T0 + 250
+    ));
+    assert!(matches!(
+        app.unlock_app_password(password("duress password"), T0 + 100)
+            .await,
+        Err(AppPasswordError::Throttled { retry_at_ms }) if retry_at_ms == T0 + 250
+    ));
+    // A duress entry counts as a failed one toward the next backoff.
+    assert_eq!(
+        app.unlock_app_password(password("duress password"), T0 + 250)
+            .await
+            .unwrap(),
+        AppPasswordEntry::Duress
+    );
+    assert_eq!(
+        app.app_password_status().unwrap().retry_not_before_ms(),
+        T0 + 750
+    );
+}
+
+#[tokio::test]
+async fn a_password_change_or_removal_takes_the_duress_password_for_a_wrong_one() {
+    let directory = tempfile::tempdir().unwrap();
+    let app = password_account(directory.path(), "app password");
+    store(
+        directory.path(),
+        StoredDeadhand {
+            duress: Some(verifier("duress password")),
+            ..StoredDeadhand::default()
+        },
+    );
+    assert!(matches!(
+        app.set_app_password(
+            Some(password("duress password")),
+            password("next password"),
+            T0,
+        )
+        .await,
+        Err(AppPasswordError::Wrong { .. })
+    ));
+    assert!(matches!(
+        app.remove_app_password(password("duress password"), T0 + 600_000)
+            .await,
+        Err(AppPasswordError::Wrong { .. })
+    ));
+    assert!(app.deadhand_settings().unwrap().duress_set());
+}
+
+#[tokio::test]
+async fn the_app_and_duress_passwords_must_differ_both_ways() {
+    let directory = tempfile::tempdir().unwrap();
+    let app = password_account(directory.path(), "app password");
+    assert!(matches!(
+        app.set_deadhand_duress(
+            password("app password"),
+            Some(password("app password")),
+            Some(DeadhandRecoveryProof::OtherDevice),
+            T0,
+        )
+        .await,
+        Err(DeadhandError::DuressSameAsPassword)
+    ));
+    assert!(!app.deadhand_settings().unwrap().duress_set());
+
+    store(
+        directory.path(),
+        StoredDeadhand {
+            duress: Some(verifier("duress password")),
+            ..StoredDeadhand::default()
+        },
+    );
+    assert!(matches!(
+        app.set_app_password(
+            Some(password("app password")),
+            password("duress password"),
+            T0 + 600_000,
+        )
+        .await,
+        Err(AppPasswordError::SameAsDuress)
+    ));
+    assert_eq!(
+        app.unlock_app_password(password("app password"), T0 + 1_200_000)
+            .await
+            .unwrap(),
+        AppPasswordEntry::Unlocked
+    );
+}
+
+#[tokio::test]
+async fn turning_a_trigger_on_needs_the_password_and_a_recovery_proof() {
+    let directory = tempfile::tempdir().unwrap();
+    let app = password_account(directory.path(), "app password");
+    assert!(matches!(
+        app.set_deadhand_inactivity(password("app password"), Some(5), None, T0)
+            .await,
+        Err(DeadhandError::PeriodInvalid)
+    ));
+    assert!(matches!(
+        app.set_deadhand_panic(password("app password"), Some(String::new()), None, T0)
+            .await,
+        Err(DeadhandError::ShortcutInvalid)
+    ));
+    assert!(matches!(
+        app.set_deadhand_inactivity(password("app password"), Some(7), None, T0)
+            .await,
+        Err(DeadhandError::RecoveryProofRequired)
+    ));
+    // A single device, whose root vault the password seals: neither proof
+    // holds.
+    assert!(matches!(
+        app.set_deadhand_inactivity(
+            password("app password"),
+            Some(7),
+            Some(DeadhandRecoveryProof::OtherDevice),
+            T0,
+        )
+        .await,
+        Err(DeadhandError::NoOtherDevice)
+    ));
+    let words = [(0, "abandon"), (1, "abandon"), (2, "abandon")];
+    assert!(matches!(
+        app.set_deadhand_inactivity(
+            password("app password"),
+            Some(7),
+            Some(DeadhandRecoveryProof::Words(words)),
+            T0,
+        )
+        .await,
+        Err(DeadhandError::RecoveryWordsUnavailable)
+    ));
+    assert!(matches!(
+        app.set_deadhand_inactivity(
+            password("wrong password"),
+            Some(7),
+            Some(DeadhandRecoveryProof::OtherDevice),
+            T0,
+        )
+        .await,
+        Err(DeadhandError::Password(AppPasswordError::Wrong { .. }))
+    ));
+    assert_eq!(
+        app.deadhand_settings().unwrap(),
+        DeadhandSettings::default()
+    );
+
+    // Changing or turning off a trigger that is on needs no proof.
+    store(
+        directory.path(),
+        StoredDeadhand {
+            inactivity_days: Some(7),
+            last_unlocked_ms: T0,
+            ..StoredDeadhand::default()
+        },
+    );
+    let changed = app
+        .set_deadhand_inactivity(password("app password"), Some(30), None, T0 + 600_000)
+        .await
+        .unwrap();
+    assert_eq!(changed.inactivity_days(), Some(30));
+    assert_eq!(changed.wipe_due_at_ms(), Some(T0 + 600_000 + 30 * DAY_MS));
+    let off = app
+        .set_deadhand_inactivity(password("app password"), None, None, T0 + 1_200_000)
+        .await
+        .unwrap();
+    assert_eq!(off, DeadhandSettings::default());
+    assert!(!directory.path().join(SETTINGS_FILE).exists());
+}
+
+#[test]
+fn another_active_device_proves_that_the_account_outlives_a_wipe() {
+    let device = |seed: u8, status, is_local| AccountDevice {
+        device_id: DeviceId::from_bytes([seed; 32]),
+        device_generation: 1,
+        status,
+        is_local,
+        iroh_endpoint_id: None,
+    };
+    let mut list = AccountDeviceList {
+        account_id: AccountId::from_bytes([1; 32]),
+        manifest_id: ManifestId::from_bytes([2; 32]),
+        devices: vec![
+            device(3, DeviceAuthorityStatus::Active, true),
+            device(4, DeviceAuthorityStatus::Revoked, false),
+            device(5, DeviceAuthorityStatus::Inactive, false),
+        ],
+    };
+    assert!(!has_other_active_device(&list));
+    list.devices
+        .push(device(6, DeviceAuthorityStatus::Active, false));
+    assert!(has_other_active_device(&list));
+}
+
+#[tokio::test]
+async fn removing_the_app_password_turns_every_trigger_off_first() {
+    let directory = tempfile::tempdir().unwrap();
+    let app = password_account(directory.path(), "app password");
+    store(
+        directory.path(),
+        StoredDeadhand {
+            panic_shortcut: Some("Control+Alt+KeyP".to_owned()),
+            duress: Some(verifier("duress password")),
+            inactivity_days: Some(3),
+            last_unlocked_ms: T0,
+        },
+    );
+    app.unlock_app_password(password("app password"), T0)
+        .await
+        .unwrap();
+    app.remove_app_password(password("app password"), T0 + 1_000)
+        .await
+        .unwrap();
+    assert_eq!(
+        app.deadhand_settings().unwrap(),
+        DeadhandSettings::default()
+    );
+    assert!(!directory.path().join(SETTINGS_FILE).exists());
+}
+
+#[tokio::test]
+async fn the_panic_prompt_needs_the_trigger_on_and_a_right_password() {
+    let directory = tempfile::tempdir().unwrap();
+    let app = password_account(directory.path(), "app password");
+    assert!(matches!(
+        app.confirm_deadhand_wipe(password("app password"), T0)
+            .await,
+        Err(DeadhandError::PanicOff)
+    ));
+    store(
+        directory.path(),
+        StoredDeadhand {
+            panic_shortcut: Some("Control+Alt+KeyP".to_owned()),
+            duress: Some(verifier("duress password")),
+            ..StoredDeadhand::default()
+        },
+    );
+    assert!(matches!(
+        app.confirm_deadhand_wipe(password("wrong password"), T0)
+            .await,
+        Err(DeadhandError::Password(AppPasswordError::Wrong { retry_at_ms }))
+            if retry_at_ms == T0 + 250
+    ));
+    app.confirm_deadhand_wipe(password("app password"), T0 + 600_000)
+        .await
+        .unwrap();
+    app.confirm_deadhand_wipe(password("duress password"), T0 + 1_200_000)
+        .await
+        .unwrap();
+    // Confirming opens nothing: the keys stay sealed until an unlock.
+    assert!(app.app_password_status().unwrap().keys_sealed());
+}
+
+#[tokio::test]
+async fn a_begun_wipe_destroys_the_keys_at_once_and_the_next_start_finishes_it() {
+    let directory = tempfile::tempdir().unwrap();
+    let app = password_account(directory.path(), "app password");
+    app.unlock_app_password(password("app password"), T0)
+        .await
+        .unwrap();
+    fs::create_dir_all(directory.path().join("content-blobs")).unwrap();
+    fs::write(
+        directory.path().join("content-blobs").join("blob"),
+        b"photo",
+    )
+    .unwrap();
+
+    app.begin_deadhand_wipe().await.unwrap();
+    assert!(!directory.path().join("vault").exists());
+    assert!(directory.path().join(WIPE_MARKER_FILE).exists());
+    // The vault the password opened is closed, and nothing opens another.
+    assert!(app.unlock_local_device_windows().is_err());
+    assert!(app.app_password_status().is_err());
+    drop(app);
+
+    assert_eq!(
+        deadhand_start(directory.path(), T0, &[]).await.unwrap(),
+        DeadhandStart::FinishedWipe
+    );
+    assert!(entries(directory.path()).is_empty());
+    // The app starts at onboarding, as if newly installed.
+    let app = HubApp::open(Some(directory.path())).unwrap();
+    assert!(app.store().local_identity().unwrap().is_none());
+    assert!(matches!(
+        app.app_password_status(),
+        Err(AppPasswordError::AccountNotInitialized)
+    ));
+    drop(app);
+    assert_eq!(
+        deadhand_start(directory.path(), T0, &[]).await.unwrap(),
+        DeadhandStart::Continue
+    );
+}
+
+#[tokio::test]
+async fn a_wipe_cut_short_right_after_its_marker_is_finished_at_the_next_start() {
+    let directory = tempfile::tempdir().unwrap();
+    let app = password_account(directory.path(), "app password");
+    // A crash right after the marker: the keys are still there.
+    write_wipe_marker(directory.path()).unwrap();
+    drop(app);
+    assert!(directory.path().join("vault").exists());
+
+    assert_eq!(
+        deadhand_start(directory.path(), T0, &[]).await.unwrap(),
+        DeadhandStart::FinishedWipe
+    );
+    assert!(entries(directory.path()).is_empty());
+}
+
+#[tokio::test]
+async fn the_inactivity_timer_wipes_at_the_start_once_its_period_passed() {
+    let directory = tempfile::tempdir().unwrap();
+    drop(password_account(directory.path(), "app password"));
+    store(
+        directory.path(),
+        StoredDeadhand {
+            inactivity_days: Some(3),
+            last_unlocked_ms: T0,
+            ..StoredDeadhand::default()
+        },
+    );
+    fs::write(directory.path().join("startup.lock"), b"").unwrap();
+
+    let due = T0 + 3 * DAY_MS;
+    assert_eq!(
+        deadhand_start(directory.path(), due - 1, &["startup.lock"])
+            .await
+            .unwrap(),
+        DeadhandStart::Continue
+    );
+    assert!(directory.path().join("vault").exists());
+    // A clock moved back before the last unlock never wipes.
+    assert_eq!(
+        deadhand_start(directory.path(), T0 - DAY_MS, &["startup.lock"])
+            .await
+            .unwrap(),
+        DeadhandStart::Continue
+    );
+    assert_eq!(
+        deadhand_start(directory.path(), due, &["startup.lock"])
+            .await
+            .unwrap(),
+        DeadhandStart::InactivityWipe
+    );
+    // What the calling process holds stays; everything else is gone.
+    assert_eq!(entries(directory.path()), ["startup.lock"]);
+}
+
+#[tokio::test]
+async fn the_inactivity_timer_counts_from_the_last_unlock_or_presence() {
+    let directory = tempfile::tempdir().unwrap();
+    let app = password_account(directory.path(), "app password");
+    // With the timer off, a presence writes nothing.
+    app.record_deadhand_presence(T0).unwrap();
+    assert!(!directory.path().join(SETTINGS_FILE).exists());
+    store(
+        directory.path(),
+        StoredDeadhand {
+            inactivity_days: Some(3),
+            last_unlocked_ms: T0,
+            ..StoredDeadhand::default()
+        },
+    );
+    assert!(app.deadhand_inactivity_due(T0 + 3 * DAY_MS));
+
+    app.unlock_app_password(password("app password"), T0 + 2 * DAY_MS)
+        .await
+        .unwrap();
+    assert!(!app.deadhand_inactivity_due(T0 + 3 * DAY_MS));
+    assert!(app.deadhand_inactivity_due(T0 + 5 * DAY_MS));
+    app.record_deadhand_presence(T0 + 4 * DAY_MS).unwrap();
+    assert!(!app.deadhand_inactivity_due(T0 + 5 * DAY_MS));
+    assert_eq!(
+        app.deadhand_settings().unwrap().wipe_due_at_ms(),
+        Some(T0 + 7 * DAY_MS)
+    );
+}
+
+#[tokio::test]
+async fn two_devices_of_one_account_keep_their_own_deadhand() {
+    const MNEMONIC: &str = "abandon abandon abandon abandon abandon abandon abandon abandon \
+                            abandon abandon abandon about";
+    let first = tempfile::tempdir().unwrap();
+    let second = tempfile::tempdir().unwrap();
+    for directory in [first.path(), second.path()] {
+        let app = HubApp::open(Some(directory)).unwrap();
+        app.import_account(
+            MNEMONIC,
+            InitialVaultProtector::Password(&password("app password")),
+        )
+        .unwrap();
+    }
+    store(
+        first.path(),
+        StoredDeadhand {
+            duress: Some(verifier("duress password")),
+            ..StoredDeadhand::default()
+        },
+    );
+    let second_app = HubApp::open(Some(second.path())).unwrap();
+    assert!(matches!(
+        second_app
+            .unlock_app_password(password("duress password"), T0)
+            .await,
+        Err(AppPasswordError::Wrong { .. })
+    ));
+
+    let first_app = HubApp::open(Some(first.path())).unwrap();
+    first_app.begin_deadhand_wipe().await.unwrap();
+    drop(first_app);
+    deadhand_start(first.path(), T0, &[]).await.unwrap();
+    assert!(entries(first.path()).is_empty());
+    second_app
+        .unlock_app_password(password("app password"), T0 + 600_000)
+        .await
+        .unwrap();
+    assert!(second_app.store().local_identity().unwrap().is_some());
+}
+
+#[cfg(windows)]
+mod windows {
+    use super::*;
+
+    #[tokio::test]
+    async fn the_recovery_words_turn_the_triggers_on_and_no_proof_turns_them_off() {
+        let directory = tempfile::tempdir().unwrap();
+        let app = HubApp::open(Some(directory.path())).unwrap();
+        app.create_account_platform_user(Some(&password("app password")))
+            .await
+            .unwrap();
+        let root = app.unlock_local_root_platform_user().await.unwrap();
+        let phrase = root.backup_words();
+        root.lock();
+        let words = phrase.split_whitespace().collect::<Vec<_>>();
+        let right = [(1, words[1]), (6, words[6]), (11, words[11])];
+
+        let wrong = [(1, "notaword"), (6, words[6]), (11, words[11])];
+        assert!(matches!(
+            app.set_deadhand_panic(
+                password("app password"),
+                Some("Control+Alt+KeyP".to_owned()),
+                Some(DeadhandRecoveryProof::Words(wrong)),
+                T0,
+            )
+            .await,
+            Err(DeadhandError::RecoveryWordsWrong)
+        ));
+        let repeated = [(1, words[1]), (1, words[1]), (11, words[11])];
+        assert!(matches!(
+            app.set_deadhand_panic(
+                password("app password"),
+                Some("Control+Alt+KeyP".to_owned()),
+                Some(DeadhandRecoveryProof::Words(repeated)),
+                T0 + 600_000,
+            )
+            .await,
+            Err(DeadhandError::RecoveryWordsWrong)
+        ));
+        let panic = app
+            .set_deadhand_panic(
+                password("app password"),
+                Some("Control+Alt+KeyP".to_owned()),
+                Some(DeadhandRecoveryProof::Words(right)),
+                T0 + 1_200_000,
+            )
+            .await
+            .unwrap();
+        assert_eq!(panic.panic_shortcut(), Some("Control+Alt+KeyP"));
+        let duress = app
+            .set_deadhand_duress(
+                password("app password"),
+                Some(password("duress password")),
+                Some(DeadhandRecoveryProof::Words(right)),
+                T0 + 1_800_000,
+            )
+            .await
+            .unwrap();
+        assert!(duress.duress_set() && duress.panic_shortcut().is_some());
+        let timer = app
+            .set_deadhand_inactivity(
+                password("app password"),
+                Some(90),
+                Some(DeadhandRecoveryProof::Words(right)),
+                T0 + 2_400_000,
+            )
+            .await
+            .unwrap();
+        assert_eq!(timer.last_unlocked_ms(), Some(T0 + 2_400_000));
+        assert_eq!(app.deadhand_settings().unwrap(), timer);
+
+        for off in [
+            app.set_deadhand_panic(password("app password"), None, None, T0 + 3_000_000)
+                .await,
+            app.set_deadhand_duress(password("app password"), None, None, T0 + 3_600_000)
+                .await,
+            app.set_deadhand_inactivity(password("app password"), None, None, T0 + 4_200_000)
+                .await,
+        ] {
+            off.unwrap();
+        }
+        assert_eq!(
+            app.deadhand_settings().unwrap(),
+            DeadhandSettings::default()
+        );
+    }
+}

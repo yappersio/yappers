@@ -34,6 +34,7 @@ mod content_reconcile;
 mod content_resource_policy;
 mod content_serve;
 mod content_transfer;
+mod deadhand;
 mod delivery;
 mod delivery_retry;
 mod delivery_retry_runtime;
@@ -167,7 +168,7 @@ pub use activity::{
     NetworkActivityUseCases, StreamActivityError, StreamActivityItem, StreamActivityObservation,
     StreamActivityState, StreamActivityTransportPath,
 };
-pub use app_password::{AppPasswordError, AppPasswordStatus};
+pub use app_password::{AppPasswordEntry, AppPasswordError, AppPasswordStatus};
 pub use audio_control_authoring::{AudioControlAuthoring, AudioControlAuthoringError};
 pub use audio_runtime::{
     AudioAuthorityError, AudioCaptureFrame, AudioCaptureFrameError, AudioMediaCipherError,
@@ -226,6 +227,10 @@ pub use content_resource_policy::{
 };
 pub use content_serve::ContentServePolicyRuntime;
 pub use content_transfer::{ContentOfferOutboundError, send_content_offer};
+pub use deadhand::{
+    DEADHAND_INACTIVITY_DAYS, DeadhandError, DeadhandRecoveryProof, DeadhandSettings,
+    DeadhandStart, MAX_PANIC_SHORTCUT_BYTES, deadhand_start,
+};
 pub use delivery::{ApplyReceiptError, DeliveryUseCases};
 pub(crate) use delivery_retry::ExactDeliveryRetryOutcome;
 pub use delivery_retry::{

@@ -2,6 +2,7 @@ mod app_lock_commands;
 #[cfg(any(target_os = "windows", target_os = "macos", target_os = "linux"))]
 pub mod audio;
 mod commands;
+mod deadhand_commands;
 mod dm_attachment_commands;
 mod dm_call_commands;
 mod invalidation;
@@ -102,6 +103,7 @@ pub fn run() {
             dm_call_commands::spawn_events(app.handle().clone());
             relay_commands::spawn_events(app.handle().clone());
             typing_events::spawn_events(app.handle().clone());
+            deadhand_commands::install(app.handle());
             spawn_network_start(app.handle().clone());
             spawn_content_storage_start(app.handle().clone());
             spawn_content_gc(app.handle().clone());
@@ -151,6 +153,11 @@ pub fn run() {
             app_lock_commands::app_password_remove,
             app_lock_commands::app_unlock,
             app_lock_commands::app_lock,
+            deadhand_commands::deadhand_status,
+            deadhand_commands::deadhand_set_panic,
+            deadhand_commands::deadhand_set_duress,
+            deadhand_commands::deadhand_set_inactivity,
+            deadhand_commands::deadhand_panic,
             #[cfg(not(any(target_os = "android", target_os = "ios")))]
             window_lifecycle::reveal_main_window,
             #[cfg(not(any(target_os = "android", target_os = "ios")))]
@@ -738,6 +745,42 @@ mod tests {
                 "missing Tauri command registration: {command}"
             );
         }
+    }
+
+    /// Test round 1, T44: the deadhand commands, registered beside the app
+    /// lock ones, and its timer installed once the desktop state is managed.
+    #[test]
+    fn run_registers_every_deadhand_command() {
+        let source = include_str!("lib.rs");
+        let handler = source
+            .split_once(".invoke_handler(tauri::generate_handler![")
+            .and_then(|(_, rest)| rest.split_once("])"))
+            .map(|(handler, _)| handler)
+            .expect("Tauri handler list is present");
+        for command in [
+            "deadhand_commands::deadhand_status",
+            "deadhand_commands::deadhand_set_panic",
+            "deadhand_commands::deadhand_set_duress",
+            "deadhand_commands::deadhand_set_inactivity",
+            "deadhand_commands::deadhand_panic",
+        ] {
+            assert!(
+                handler.contains(command),
+                "missing Tauri command registration: {command}"
+            );
+        }
+        let setup = source
+            .split_once(".setup(|app| {")
+            .and_then(|(_, rest)| rest.split_once(".invoke_handler("))
+            .map(|(setup, _)| setup)
+            .expect("Tauri setup closure is present");
+        let managed_at = setup
+            .find("app.manage(state);")
+            .expect("the desktop state is managed during setup");
+        let installed_at = setup
+            .find("deadhand_commands::install(app.handle());")
+            .expect("the deadhand timer is installed during setup");
+        assert!(managed_at < installed_at);
     }
 
     /// Plan slice M07i: the mailbox settings commands, registered beside the

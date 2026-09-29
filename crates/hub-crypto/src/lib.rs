@@ -183,9 +183,10 @@ pub use stream_session::{
     create_stream_session_proof, stream_session_exporter_context, verify_stream_session_proof,
 };
 pub use vault::{
-    DeviceVaultSession, PasswordKdfParams, PendingPlatformVaultRecord, PreparedPlatformVaultRecord,
-    RootVaultSession, UnlockThrottle, VaultCapabilities, VaultError, VaultPassword,
-    VaultProtectorKind, VaultRecord, VaultRecordKind, vault_capabilities,
+    DeviceVaultSession, MAX_PASSWORD_VERIFIER_BYTES, PasswordKdfParams, PasswordVerifier,
+    PendingPlatformVaultRecord, PreparedPlatformVaultRecord, RootVaultSession, UnlockThrottle,
+    VaultCapabilities, VaultError, VaultPassword, VaultProtectorKind, VaultRecord, VaultRecordKind,
+    vault_capabilities,
 };
 pub use voice_link::{
     VOICE_LINK_EXPORTER_LABEL, VoiceLinkExporterSecret, sign_voice_link_proof,

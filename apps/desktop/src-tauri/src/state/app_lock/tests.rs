@@ -126,7 +126,13 @@ async fn a_start_with_the_password_set_stays_offline_until_unlocked() {
 
     let wait = retry_at_ms.saturating_sub(now_ms().unwrap()) + 20;
     tokio::time::sleep(Duration::from_millis(wait)).await;
-    let (unlocked, keys_opened) = state.app_unlock("start password".to_owned()).await.unwrap();
+    let AppUnlock::Unlocked {
+        status: unlocked,
+        keys_opened,
+    } = state.app_unlock("start password".to_owned()).await.unwrap()
+    else {
+        panic!("the app password must unlock");
+    };
     assert!(keys_opened);
     assert!(unlocked.password_set && !unlocked.locked && !unlocked.keys_sealed);
     assert_eq!(unlocked.retry_at_ms, None);
@@ -165,7 +171,13 @@ async fn a_lock_keeps_the_keys_open_and_the_password_changes_wait_for_the_unlock
     // A second lock is no error: the app stays locked.
     assert!(state.app_lock().unwrap().locked);
 
-    let (unlocked, keys_opened) = state.app_unlock("lock password".to_owned()).await.unwrap();
+    let AppUnlock::Unlocked {
+        status: unlocked,
+        keys_opened,
+    } = state.app_unlock("lock password".to_owned()).await.unwrap()
+    else {
+        panic!("the app password must unlock");
+    };
     assert!(!unlocked.locked && !keys_opened);
     assert_refused(
         state
