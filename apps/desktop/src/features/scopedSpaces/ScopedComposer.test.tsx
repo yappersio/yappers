@@ -3,7 +3,7 @@ import { describe, expect, it } from "vitest";
 
 import type { ScopedMessage } from "../../bridge/scopedMessageDto";
 import { I18nProvider } from "../../i18n/I18nProvider";
-import { byRole } from "../../test/markup";
+import { byRole, hasPart } from "../../test/markup";
 
 import { ScopedComposer } from "./ScopedComposer";
 
@@ -38,6 +38,16 @@ describe("ScopedComposer", () => {
     expect(byRole(html, "button", "Attach files")).not.toBeNull();
     expect(byRole(html, "button", "Send")).not.toBeNull();
     expect(html).not.toContain("data-read-only");
+  });
+
+  it("keeps the typing line's room above the input, empty until someone types", () => {
+    const html = render();
+    expect(hasPart(html, "space-composer", "typing")).toBe(true);
+    expect(hasPart(html, "typing-line", "root")).toBe(true);
+    expect(byRole(html, "status")?.attrs["data-state"]).toBe("off");
+    expect(html.indexOf('data-scope="typing-line"')).toBeLessThan(html.indexOf("<textarea"));
+    // A read-only channel has no composer, so no line either.
+    expect(hasPart(render({ readOnly: true }), "typing-line", "root")).toBe(false);
   });
 
   it("is replaced by its strip in a read-only channel (design-system 10.2)", () => {

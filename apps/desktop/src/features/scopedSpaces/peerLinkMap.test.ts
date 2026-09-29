@@ -139,6 +139,21 @@ describe("peerLinkMap", () => {
     expect(mapOf(null).map.nodes).toEqual([{ id: PEER_MAP_SELF_NODE, kind: "self", label: "You" }]);
   });
 
+  it("draws the reader dimmed while it hides its status, and as itself while it shares", () => {
+    const shared = mapOf(MIXED).map;
+    expect(shared.nodes[0]).toEqual({ id: PEER_MAP_SELF_NODE, kind: "self", label: "You" });
+    const hidden = mapOf({ ...MIXED, sharing: false }).map;
+    expect(hidden.nodes[0]).toEqual({
+      id: PEER_MAP_SELF_NODE,
+      kind: "self",
+      label: "You",
+      state: "inactive",
+    });
+    // Only the reader's own row follows the choice: the members and their lines stay.
+    expect(hidden.nodes.slice(1)).toEqual(shared.nodes.slice(1));
+    expect(hidden.edges).toEqual(shared.edges);
+  });
+
   it("keeps every member in the member list's place whatever the state of its link", () => {
     const withLinks = mapOf(MIXED).map.nodes.map((node) => node.id);
     const noLinks = mapOf({

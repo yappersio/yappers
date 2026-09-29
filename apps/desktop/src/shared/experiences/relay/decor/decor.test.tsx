@@ -264,6 +264,14 @@ describe("Relay link map", () => {
     { from: "me", to: "b", path: "relayed", live: true },
   ];
 
+  it("carries the reader's own state to its node, so a reader hiding its status is dimmed", () => {
+    const selfOf = (html: string) =>
+      findAll(parseMarkup(html), { "data-scope": "link-map", "data-part": "node", "data-kind": "self" })[0];
+    expect(selfOf(render(<LinkMap nodes={nodes} edges={edges} />)).attrs["data-state"]).toBeUndefined();
+    const hidden = render(<LinkMap nodes={[{ ...nodes[0], state: "inactive" }, ...nodes.slice(1)]} edges={edges} />);
+    expect(selfOf(hidden).attrs["data-state"]).toBe("inactive");
+  });
+
   it("routes the relayed peer through the diamond and flows dots along every live segment", () => {
     const html = render(<LinkMap nodes={nodes} edges={edges} />);
     expect(hasPart(html, "link-map", "relay")).toBe(true);

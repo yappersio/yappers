@@ -14,12 +14,13 @@
 // most once a second per Space. Both settings apply to this device only. A
 // malformed event payload is dropped, never handed on.
 //
-// Typing: listen once, at app start. Each event replaces its channel's list,
-// kept until the channel's next event; the UI never ends a typer itself --
-// the backend ends one eight seconds after its last signal and sends that
-// change. A view shown after a channel's last event reads
-// `scopedChannelTypers`. Call `scopedSetTyping(true)` on input at most every
-// five seconds, and `false` on send or clear.
+// Typing: each event replaces its channel's list, kept until the channel's
+// next event; the UI never ends a typer itself -- the backend ends one eight
+// seconds after its last signal and sends that change. One listener serves the
+// channels on screen (`scopedTypingWatch.ts`), and a channel is read with
+// `scopedChannelTypers` once it stands, for a view shown after the channel's
+// last event. Call `scopedSetTyping(true)` on input at most every five
+// seconds, and `false` on send, blur or clear.
 
 import { invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";

@@ -272,7 +272,7 @@ export function LinkMap({ nodes, edges, focusId }: DecorSlotProps["LinkMap"]) {
           ),
         )}
         {self !== null && (
-          <g data-scope="link-map" data-part="node" data-kind="self">
+          <g data-scope="link-map" data-part="node" data-kind="self" data-state={self.state}>
             <circle data-part="self-ring" cx={SELF[0]} cy={SELF[1]} r="9" />
             <circle data-part="self-core" cx={SELF[0]} cy={SELF[1]} r="3.5" />
             <text x={SELF[0]} y={SELF[1] + 28} textAnchor="middle">

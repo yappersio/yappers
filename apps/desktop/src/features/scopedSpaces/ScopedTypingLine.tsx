@@ -1,0 +1,67 @@
+import { Fragment, useMemo, useRef } from "react";
+
+import { useI18n } from "../../i18n/I18nProvider";
+
+import {
+  rememberTyperNames,
+  shownTypers,
+  typingSegments,
+  type TypingSegment,
+} from "./scopedTyping";
+import { useScopedChannelTypers } from "./scopedTypingWatch";
+import { useScopedNaming } from "./useScopedNaming";
+
+/**
+ * Who types in a Space channel, in the line above its composer (test round 1, T29d): "Mert is
+ * typing...", "Mert and Deniz are typing..." or "Several people are typing...", drawn in each
+ * look's own way (three hopping dots; Night Transit's shuttling light). It reads the typers the
+ * backend reports (`scopedTypingWatch.ts`), leaves out this account and the accounts the reader
+ * blocks, and names the rest as the channel's messages name their authors. Nobody typing is an
+ * empty line that keeps its room (or, where the look keeps none, takes none).
+ */
+export function ScopedTypingLine({ spaceId, channelId }: { spaceId: string; channelId: string }) {
+  const { messages } = useI18n();
+  const words = messages.presence.typing;
+  const naming = useScopedNaming(spaceId);
+  const accountIds = useScopedChannelTypers(spaceId, channelId);
+  const remembered = useRef(new Map<string, string>());
+  const segments = useMemo(() => {
+    const typers = rememberTyperNames(shownTypers(accountIds, naming), remembered.current);
+    return typingSegments(typers, words);
+  }, [accountIds, naming, words]);
+  return <ScopedTypingLineView segments={segments} />;
+}
+
+/**
+ * The line for one sentence, or none (`null`). A sentence that goes fades out with its words
+ * still in place, hidden from assistive technology at once; the line is a polite live region, so
+ * a screen reader hears each new sentence once.
+ */
+export function ScopedTypingLineView({ segments }: { segments: readonly TypingSegment[] | null }) {
+  const last = useRef<readonly TypingSegment[] | null>(null);
+  if (segments !== null) last.current = segments;
+  const shown = segments ?? last.current;
+  const on = segments !== null;
+  return (
+    <div data-scope="typing-line" data-part="root" data-state={on ? "on" : "off"} role="status">
+      {shown !== null && (
+        <span data-scope="typing-line" data-part="who" aria-hidden={on ? undefined : true}>
+          <span data-scope="typing-line" data-part="indicator" aria-hidden="true">
+            <span data-part="dot" />
+            <span data-part="dot" />
+            <span data-part="dot" />
+          </span>
+          <span data-scope="typing-line" data-part="text">
+            {shown.map((segment, index) =>
+              segment.name ? (
+                <b key={index}>{segment.text}</b>
+              ) : (
+                <Fragment key={index}>{segment.text}</Fragment>
+              ),
+            )}
+          </span>
+        </span>
+      )}
+    </div>
+  );
+}

@@ -184,6 +184,14 @@ describe("Night's link map", () => {
     expect(facts.children.map(textContent)).toEqual(["You", "Here, online, no live link"]);
   });
 
+  it("carries the reader's own state to its node, so a reader hiding its status is dimmed", () => {
+    const selfOf = (html: string) =>
+      findAll(parseMarkup(html), { "data-scope": "link-map", "data-part": "node", "data-kind": "self" })[0];
+    expect(selfOf(render(<LinkMap nodes={[me, peer("Mert")]} edges={[]} />)).attrs["data-state"]).toBeUndefined();
+    const hidden = render(<LinkMap nodes={[{ ...me, state: "inactive" }, peer("Mert")]} edges={[]} />);
+    expect(selfOf(hidden).attrs["data-state"]).toBe("inactive");
+  });
+
   it("draws a station for a person who is here, on a line of its own path", () => {
     const html = render(<LinkMap nodes={[me, peer("Mert")]} edges={[]} />);
     const root = parseMarkup(html);

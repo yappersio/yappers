@@ -1,7 +1,8 @@
 // The online presence of the Spaces on screen (plan slice S44f), and the
 // facts a Space header draws from it. A Space's presence is fetched when the
 // first view watches it and again on each of its `spacePresence`
-// invalidations (at most once a second per Space); every view of the same
+// invalidations (at most once a second per Space) and when this device's
+// sharing choice changed (`refreshWatchedSpacePresence`); every view of the same
 // Space shares one copy, and the last view to stop watching drops it. One
 // `app-state-changed` listener serves every watched Space, and goes when none
 // is watched. A failed fetch keeps the last known presence (`null` before the
@@ -62,6 +63,15 @@ function onInvalidated(event: AppInvalidatedEvent): void {
       event.scopes.some((scope) => scope.kind === "spacePresence" && scope.spaceId === watch.spaceId);
     if (touched) refresh(watch);
   }
+}
+
+/**
+ * Fetches every watched Space's presence again. This device's own row follows its sharing
+ * choice, and turning sharing off (or on) with no network running publishes no `spacePresence`
+ * change for a watch to hear.
+ */
+export function refreshWatchedSpacePresence(): void {
+  for (const watch of watches.values()) refresh(watch);
 }
 
 /** Starts watching one Space's presence; the returned function stops it. */

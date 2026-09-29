@@ -2,7 +2,12 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import type { ScopedMemberPresence, ScopedSpacePresence } from "../../bridge/scopedPresenceBridge";
 import type { AppInvalidatedEvent } from "../../bridge/stateEvents";
-import { spaceHeaderFacts, watchSpacePresence, withLocalPresence } from "./spacePresence";
+import {
+  refreshWatchedSpacePresence,
+  spaceHeaderFacts,
+  watchSpacePresence,
+  withLocalPresence,
+} from "./spacePresence";
 
 const bridge = vi.hoisted(() => ({
   presence: vi.fn<(spaceId: string) => Promise<ScopedSpacePresence>>(),
@@ -137,5 +142,26 @@ describe("Space presence watches", () => {
     await Promise.resolve();
     await Promise.resolve();
     expect(bridge.stop).toHaveBeenCalledTimes(1);
+  });
+
+  it("fetches every watched Space again on request, with no invalidation to hear", async () => {
+    // This device's sharing choice changed with no network running: nothing was published.
+    const tokyo = watchSpacePresence("account-a", "tokyo");
+    const istanbul = watchSpacePresence("account-a", "istanbul");
+    expect(bridge.presence).toHaveBeenCalledTimes(2);
+    refreshWatchedSpacePresence();
+    expect(bridge.presence).toHaveBeenCalledTimes(4);
+    expect(bridge.presence.mock.calls.slice(2).map(([spaceId]) => spaceId)).toEqual([
+      "tokyo",
+      "istanbul",
+    ]);
+    tokyo();
+    refreshWatchedSpacePresence();
+    expect(bridge.presence).toHaveBeenCalledTimes(5);
+    istanbul();
+    // Nothing on screen, nothing to fetch.
+    refreshWatchedSpacePresence();
+    expect(bridge.presence).toHaveBeenCalledTimes(5);
+    await Promise.resolve();
   });
 });

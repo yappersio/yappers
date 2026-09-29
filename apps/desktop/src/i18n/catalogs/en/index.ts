@@ -22,6 +22,7 @@ import { networkMessages } from "./network";
 import { notificationsMessages } from "./notifications";
 import { onboardingMessages } from "./onboarding";
 import { peopleMessages } from "./people";
+import { presenceMessages } from "./presence";
 import { profileMessages } from "./profile";
 import { recoveryMessages } from "./recovery";
 import { scopedSpacesMessages } from "./scopedSpaces";
@@ -54,6 +55,7 @@ export const enCatalog = {
   activity: activityMessages,
   settings: settingsMessages,
   notifications: notificationsMessages,
+  presence: presenceMessages,
   profile: profileMessages,
   recovery: recoveryMessages,
   appearance: appearanceMessages,

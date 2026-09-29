@@ -293,7 +293,13 @@ export function LinkMap({ nodes, edges, focusId, layout = "centre" }: DecorSlotP
               {text.more(node.count)}
             </text>
           ) : node.node.kind === "self" ? (
-            <g key={node.id} data-scope="link-map" data-part="node" data-kind="self">
+            <g
+              key={node.id}
+              data-scope="link-map"
+              data-part="node"
+              data-kind="self"
+              data-state={node.node.state}
+            >
               <path d={`M${node.x - 7} ${node.y - 7}h14v14h-14Z`} data-part="self" />
               <path d={`M${node.x - 2.5} ${node.y - 2.5}h5v5h-5Z`} data-part="core" />
               <text x={node.x} y={node.y + 21} textAnchor="middle" data-part="label" data-kind="self">

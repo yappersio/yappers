@@ -1,0 +1,219 @@
+/*
+ * The typing line in each concept (test round 1, T29d), one block per experience nested under
+ * .hub-exp-<id> (design-system 2.5), imported into hub.skins by styles/imports/typing.css. The
+ * values are the mockups' (docs/design/mockups/<exp>/index.html, `.typing`), copied literally;
+ * colours read the look tokens where they carry the mockup's value. The line's parts and their
+ * base are in features/typing-line.css. Night Transit, Pixel City and Relay reserve a row for the
+ * line above the composer (the row's height is in skins/spaces.css); Open Sky, Aperture and
+ * Horizon lay it over the messages, so the room the composer reserves takes none. The animations
+ * are set with longhands so the base's stagger and its pause while the line is off stay.
+ */
+
+/* ------------------------------------------------------------------------------------------ */
+/* PACK TOKENS (plan 6.6): the mockup values no look token carries.                             */
+
+.hub-look-sky-light {
+  /* .typing__dots i (--sky-500) */
+  --sky-typing-dot: #4a8ad6;
+}
+
+.hub-look-night-dark {
+  /* .typing__track */
+  --night-typing-track: rgba(150, 180, 255, 0.2);
+}
+
+/* ------------------------------------------------------------------------------------------ */
+/* Open Sky: .typing at left 26, 3 above the bottom of the footer's gutter, 17 px, gap 7        */
+
+.hub-exp-sky {
+  [data-scope="space-composer"][data-part="typing"] {
+    position: absolute;
+    inset-inline-start: 26px;
+    inset-block-end: 3px;
+    display: flex;
+    block-size: 17px;
+    pointer-events: none;
+  }
+
+  [data-scope="typing-line"][data-part="who"] {
+    gap: 7px;
+  }
+
+  /* .typing__dots i: 5 px in the mid sky, bouncing 3 px in 1.2 s */
+  [data-scope="typing-line"] [data-part="dot"] {
+    inline-size: 5px;
+    block-size: 5px;
+    background: var(--sky-typing-dot, var(--hub-accent));
+    animation-name: hub-typing-bounce;
+    animation-duration: 1.2s;
+  }
+}
+
+/* ------------------------------------------------------------------------------------------ */
+/* Night Transit: .typing 26 px (the row is in skins/spaces.css), 12.5 px; the shuttle          */
+
+.hub-exp-night {
+  [data-scope="typing-line"][data-part="root"] {
+    color: var(--hub-text-secondary);
+    font: 400 12.5px/1 var(--hub-font-ui);
+  }
+
+  [data-scope="typing-line"][data-part="text"] b {
+    color: var(--hub-text-body);
+  }
+
+  /* The statement at the row's end keeps its whole sentence: the names give way first. */
+  [data-scope="chat-security"][data-part="root"][data-placement="band"] {
+    flex: none;
+  }
+
+  /* .typing__track: 30 x 2, the light on it 8 x 4 in neon with a 6 px glow, 22 px in a second */
+  [data-scope="typing-line"][data-part="indicator"] {
+    position: relative;
+    inline-size: 30px;
+    block-size: 2px;
+    border-radius: 1px;
+    background: var(--night-typing-track);
+  }
+
+  [data-scope="typing-line"] [data-part="dot"] {
+    display: none;
+  }
+
+  [data-scope="typing-line"][data-part="indicator"]::after {
+    content: "";
+    position: absolute;
+    inset-block-start: -1px;
+    inset-inline-start: 0;
+    inline-size: 8px;
+    block-size: 4px;
+    border-radius: 2px;
+    background: var(--hub-accent);
+    box-shadow: 0 0 6px var(--hub-accent);
+    animation-name: hub-typing-shuttle;
+    animation-duration: 1s;
+    animation-timing-function: var(--hub-ease-in-out);
+    animation-iteration-count: infinite;
+    animation-direction: alternate;
+  }
+}
+
+/* ------------------------------------------------------------------------------------------ */
+/* Aperture: .typing at left 34 (14 in from the composer), 8 above the bar, 12 / 16 px          */
+
+.hub-exp-lens {
+  [data-scope="space-composer"][data-part="typing"] {
+    position: absolute;
+    inset-inline-start: 14px;
+    inset-block-end: calc(100% + 8px);
+    display: flex;
+    block-size: 16px;
+    pointer-events: none;
+  }
+
+  [data-scope="typing-line"][data-part="root"] {
+    font: 400 12px/16px var(--hub-font-ui);
+  }
+}
+
+/* ------------------------------------------------------------------------------------------ */
+/* Horizon: .typing at left 30 (14 in from the composer), 10 above the bar, 18 px; springs in   */
+
+.hub-exp-horizon {
+  [data-scope="space-composer"][data-part="typing"] {
+    position: absolute;
+    inset-inline-start: 14px;
+    inset-block-end: calc(100% + 10px);
+    display: flex;
+    block-size: 18px;
+    pointer-events: none;
+  }
+
+  [data-scope="typing-line"][data-part="root"] {
+    color: var(--hub-text-secondary);
+  }
+
+  [data-scope="typing-line"][data-part="text"] b {
+    color: var(--hub-text-primary);
+  }
+
+  [data-scope="typing-line"][data-part="who"] {
+    transition:
+      opacity var(--hub-motion-utility) var(--hub-ease-standard),
+      transform var(--hub-motion-enter) var(--hub-ease-spring);
+  }
+
+  [data-scope="typing-line"][data-state="off"] > [data-part="who"] {
+    transform: translateY(6px);
+  }
+
+  /* .dots i: 5 px in the words' colour, bouncing 3 px in 1.2 s */
+  [data-scope="typing-line"] [data-part="dot"] {
+    inline-size: 5px;
+    block-size: 5px;
+    animation-name: hub-typing-bounce;
+    animation-duration: 1.2s;
+  }
+}
+
+/* ------------------------------------------------------------------------------------------ */
+/* Pixel City: .typing 22 px (the row is in skins/spaces.css), 2 px in; it shows and hides      */
+/* outright, and its square dots hop in steps                                                   */
+
+.hub-exp-pixel {
+  [data-scope="typing-line"][data-part="root"] {
+    padding-inline-start: 2px;
+  }
+
+  [data-scope="typing-line"][data-part="who"] {
+    opacity: 1;
+    transform: none;
+    transition: none;
+    visibility: hidden;
+  }
+
+  [data-scope="typing-line"][data-state="on"] > [data-part="who"] {
+    visibility: visible;
+  }
+
+  /* .tdots i: 4 px squares, 3 px hops in 900 ms, stepped */
+  [data-scope="typing-line"] [data-part="dot"] {
+    border-radius: 0;
+    animation-name: hub-typing-hop;
+    animation-duration: 900ms;
+    animation-timing-function: steps(1, jump-end);
+  }
+}
+
+/* ------------------------------------------------------------------------------------------ */
+/* Relay: .typing 24 px (the row is in skins/spaces.css), 2 px in, 12.5 px; lime square dots    */
+
+.hub-exp-relay {
+  [data-scope="typing-line"][data-part="root"] {
+    padding-inline-start: 2px;
+    font: 400 12.5px/1 var(--hub-font-ui);
+  }
+
+  [data-scope="typing-line"][data-part="who"] {
+    transition:
+      opacity var(--hub-motion-micro) var(--hub-ease-standard),
+      transform var(--hub-motion-micro) var(--hub-ease-standard);
+  }
+
+  /* .dots i: 4 px squares in lime, 3 px hops in a second */
+  [data-scope="typing-line"] [data-part="dot"] {
+    border-radius: 0;
+    background: var(--hub-accent);
+    animation-name: hub-typing-pulse;
+    animation-duration: 1s;
+  }
+}
+
+/* ------------------------------------------------------------------------------------------ */
+/* Reduced motion: the dots and the light rest where they are; the line still fades.            */
+
+:root[data-hub-motion="reduced"] [data-scope="typing-line"] [data-part="dot"],
+:root[data-hub-motion="reduced"] [data-scope="typing-line"] [data-part="indicator"]::after {
+  animation-name: none;
+  opacity: 0.7;
+}

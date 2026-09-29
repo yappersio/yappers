@@ -27,6 +27,8 @@ import {
 import { scopedSendQueue } from "./scopedSendQueue";
 import { editScopedMessageAction } from "./scopedSpaceActions";
 import { scopedSpaceQueryStore } from "./scopedSpaceQueryStore";
+import { ScopedTypingLine } from "./ScopedTypingLine";
+import { useScopedTypingSender } from "./useScopedTypingSender";
 
 /** The channel message limit in characters (design-system 10.2); the counter shows from 3,600. */
 export const SCOPED_MESSAGE_MAX_LENGTH = 4_000;
@@ -130,6 +132,8 @@ export function ScopedComposer({
   const stash = useRef("");
   const editingId = editing?.messageId ?? null;
   const busy = sendState === "sending" || picking || removingIndex !== null || discarding;
+  // The typing signals of a new message: not in a read-only channel, not while editing.
+  const typing = useScopedTypingSender(spaceId, channelId, !readOnly && editing === null);
 
   // The draft outlives the composer (a channel switch, a Space round trip);
   // during an edit the draft is the stashed text.
@@ -238,9 +242,11 @@ export function ScopedComposer({
       // Queued and cleared at once: the next message can follow while this one sends.
       scopedSendQueue.enqueue({ spaceId, channelId }, trimmed);
       setValue("");
+      typing.stop();
       if (TRACE_LATENCY) traceLatency("composer.submit", { length: trimmed.length, outcome: "queued" });
       return;
     }
+    typing.stop();
     setSendState("sending");
     const result = await sendScopedAttachmentsAction(
       scopedSpaceQueryStore,
@@ -294,15 +300,18 @@ export function ScopedComposer({
   }
 
   return (
-    <div data-scope="space-composer" data-part="root">
-      {/* The typing line's room, where the concept keeps one; its end holds Night's statement. */}
+    // Leaving the text box (or the window) ends the typing signal.
+    <div data-scope="space-composer" data-part="root" onBlur={() => typing.stop()}>
+      {/* The typing line, in the room the concept keeps for it; its end holds Night's statement. */}
       <div data-scope="space-composer" data-part="typing">
+        <ScopedTypingLine spaceId={spaceId} channelId={channelId} />
         {securityNote !== null && <ChatSecurityNote wording={securityNote} placement="band" />}
       </div>
       <HubComposer
         value={value}
         onValueChange={(next) => {
           setValue(next);
+          typing.input(next);
           if (sendState === "failed" || sendState === "confirmed") setSendState("idle");
         }}
         onSubmit={() => void submit()}

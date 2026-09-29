@@ -1615,6 +1615,11 @@
   fill: var(--hub-accent);
 }
 
+/* A reader that hides its status from the Space: dimmed, as the members see it. */
+.hub-exp-relay [data-scope="link-map"][data-part="node"][data-kind="self"][data-state="inactive"] {
+  opacity: 0.45;
+}
+
 .hub-exp-relay [data-scope="link-map"][data-part="relay"] text {
   fill: var(--hub-warning);
 }

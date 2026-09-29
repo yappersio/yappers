@@ -1,0 +1,6 @@
+/*
+ * Typing import manifest (design-system 2.5): the typing line above a Space channel's composer
+ * (test round 1, T29d). The package has no pre-existing stylesheets.
+ */
+@import url("../features/typing-line.css") layer(hub.features);
+@import url("../skins/typing-line.css") layer(hub.skins);

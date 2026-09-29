@@ -37,13 +37,16 @@ function livePath(view: MemberView): LinkPath | null {
 /**
  * The reader and each other member online, in the member list's order (so a
  * member's place never depends on the state of its link), with an edge to
- * each that has a live session.
+ * each that has a live session. A reader that hides its status (its own row
+ * reads offline, `memberViews`) is drawn dimmed, as the members see it.
  */
 export function peerLinkMap(
   views: readonly MemberView[],
   labels: PeerLinkMapLabels,
 ): { nodes: LinkNode[]; edges: LinkEdge[] } {
-  const nodes: LinkNode[] = [{ id: PEER_MAP_SELF_NODE, kind: "self", label: labels.you }];
+  const self: LinkNode = { id: PEER_MAP_SELF_NODE, kind: "self", label: labels.you };
+  if (views.some((view) => view.isLocal && view.presence === "offline")) self.state = "inactive";
+  const nodes: LinkNode[] = [self];
   const edges: LinkEdge[] = [];
   for (const view of views) {
     if (view.isLocal || view.presence !== "online") continue;
