@@ -14,6 +14,8 @@ use cpal::{
 };
 
 const NO_FAULT: u8 = 0;
+/// How much each callback queue holds at most: 200 ms at the stream's rate.
+const CALLBACK_RING_MILLIS: u32 = 200;
 
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub struct AudioDeviceSelection {
@@ -48,7 +50,6 @@ pub struct AudioCallbackReport {
     pub capture_samples_dropped: u64,
     pub playback_samples_dropped: u64,
     pub playback_samples_missing: u64,
-    pub callback_contention_drops: u64,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -84,8 +85,12 @@ impl DesktopAudioStreams {
         let (output_config, output_format) = select_stream_config(&output_device, false)?;
         let input_stream_config = input_config.config();
         let output_stream_config = output_config.config();
-        let capture = Arc::new(CallbackRing::new());
-        let playback = Arc::new(CallbackRing::new());
+        let capture = Arc::new(CallbackRing::new(ring_samples(
+            input_stream_config.sample_rate,
+        )));
+        let playback = Arc::new(CallbackRing::new(ring_samples(
+            output_stream_config.sample_rate,
+        )));
         let fault = Arc::new(AtomicU8::new(NO_FAULT));
 
         let input = build_input_stream(
@@ -158,6 +163,12 @@ impl DesktopAudioStreams {
         self.playback.push(samples)
     }
 
+    /// Samples queued for the output callback that it has not played yet.
+    #[must_use]
+    pub fn playback_queued(&self) -> usize {
+        self.playback.len()
+    }
+
     #[must_use]
     pub fn fault(&self) -> Option<AudioStreamFault> {
         decode_fault(self.fault.load(Ordering::Acquire))
@@ -171,9 +182,13 @@ impl DesktopAudioStreams {
             capture_samples_dropped: capture.dropped,
             playback_samples_dropped: playback.dropped,
             playback_samples_missing: playback.missing,
-            callback_contention_drops: capture.contention.saturating_add(playback.contention),
         }
     }
+}
+
+fn ring_samples(sample_rate_hz: u32) -> usize {
+    usize::try_from(sample_rate_hz / 1_000 * CALLBACK_RING_MILLIS)
+        .expect("a u32 fits a usize on every desktop target")
 }
 
 fn resolve_device(
@@ -264,7 +279,7 @@ const fn audio_sample_format(format: SampleFormat) -> Option<AudioSampleFormat> 
 
 /// Builds the input stream in whichever of the two formats `format` names,
 /// downmixing every captured frame to mono `f32` in the capture ring (see
-/// `callback_ring::CallbackRing::try_push_interleaved_mono`).
+/// `callback_ring::CallbackRing::push_interleaved_mono`).
 fn build_input_stream(
     device: &Device,
     format: AudioSampleFormat,
@@ -279,7 +294,7 @@ fn build_input_stream(
             stream_config,
             move |samples: &[f32], _| {
                 if fault.load(Ordering::Acquire) == NO_FAULT {
-                    capture.try_push_interleaved_mono(samples, channels);
+                    capture.push_interleaved_mono(samples, channels);
                 }
             },
             move |error| set_fault(&error_fault, error.kind()),
@@ -289,7 +304,7 @@ fn build_input_stream(
             stream_config,
             move |samples: &[i16], _| {
                 if fault.load(Ordering::Acquire) == NO_FAULT {
-                    capture.try_push_interleaved_mono(samples, channels);
+                    capture.push_interleaved_mono(samples, channels);
                 }
             },
             move |error| set_fault(&error_fault, error.kind()),
@@ -301,7 +316,7 @@ fn build_input_stream(
 
 /// Builds the output stream in whichever of the two formats `format` names,
 /// filling every played-out frame from the mono `f32` playback ring (see
-/// `callback_ring::CallbackRing::try_fill_interleaved`).
+/// `callback_ring::CallbackRing::fill_interleaved`).
 fn build_output_stream(
     device: &Device,
     format: AudioSampleFormat,
@@ -316,7 +331,7 @@ fn build_output_stream(
             stream_config,
             move |samples: &mut [f32], _| {
                 if fault.load(Ordering::Acquire) == NO_FAULT {
-                    playback.try_fill_interleaved(samples, channels);
+                    playback.fill_interleaved(samples, channels);
                 } else {
                     samples.fill(0.0_f32);
                 }
@@ -328,7 +343,7 @@ fn build_output_stream(
             stream_config,
             move |samples: &mut [i16], _| {
                 if fault.load(Ordering::Acquire) == NO_FAULT {
-                    playback.try_fill_interleaved(samples, channels);
+                    playback.fill_interleaved(samples, channels);
                 } else {
                     samples.fill(0_i16);
                 }

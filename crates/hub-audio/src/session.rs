@@ -379,8 +379,9 @@ impl VoiceSender {
 
 /// The receiving half of a voice session for one remote sender: its own
 /// jitter buffer and decoder with forward error correction and loss
-/// concealment. A pause in the sender's transmission plays as silence and
-/// is neither counted as loss nor reported.
+/// concealment. A pause in the sender's transmission fades out through a
+/// concealed underrun, then plays as silence; neither is counted as loss nor
+/// reported.
 pub struct VoiceReceiver {
     binding: MediaBinding,
     playout: LivePlayoutEngine,
@@ -421,17 +422,26 @@ impl VoiceReceiver {
             sequence, source, ..
         } = &playout
         {
-            self.report_highest_sequence = self.report_highest_sequence.max(*sequence);
-            let observed = self.report_received.saturating_add(self.report_lost);
-            if observed < crate::RECEIVER_REPORT_MAX_FRAMES {
-                if *source == PlayoutSource::Packet {
-                    self.report_received += 1;
-                } else {
-                    self.report_lost += 1;
-                }
-            }
+            self.count_playout(*sequence, *source);
         }
         Ok(playout)
+    }
+
+    /// Counts one tick into the next report: a merged tick played two
+    /// received frames, and a concealed underrun none of the sender's.
+    fn count_playout(&mut self, sequence: u64, source: PlayoutSource) {
+        let (received, lost) = match source {
+            PlayoutSource::Packet => (1, 0),
+            PlayoutSource::Merged => (2, 0),
+            PlayoutSource::ForwardErrorCorrection | PlayoutSource::PacketLossConcealment => (0, 1),
+            PlayoutSource::UnderrunConcealment => return,
+        };
+        self.report_highest_sequence = self.report_highest_sequence.max(sequence);
+        let observed = self.report_received.saturating_add(self.report_lost);
+        let room = crate::RECEIVER_REPORT_MAX_FRAMES.saturating_sub(observed);
+        let received = received.min(room);
+        self.report_received += received;
+        self.report_lost += lost.min(room - received);
     }
 
     /// The report of the frames played since the last one, or `None` when

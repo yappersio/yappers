@@ -11,17 +11,27 @@ fn capture(sequence: u64) -> AudioCaptureFrame {
 }
 
 #[tokio::test]
-async fn capture_keeps_latest_and_marks_discontinuity_need() {
+async fn capture_backlog_is_encoded_in_order_and_bounded_to_eight_frames() {
     let (handle, io) = live_audio_media_channel();
-    for sequence in 1..=10 {
-        let _ = handle.submit_capture(capture(sequence));
-    }
+    let pushes = (1..=10)
+        .map(|sequence| handle.submit_capture(capture(sequence)))
+        .collect::<Vec<_>>();
+    assert!(
+        pushes[..8]
+            .iter()
+            .all(|push| *push == MediaQueuePush::Queued)
+    );
+    assert!(
+        pushes[8..]
+            .iter()
+            .all(|push| *push == MediaQueuePush::DroppedStale)
+    );
 
-    let (latest, dropped_stale) = io.next_capture().await;
-    let (pcm, timestamp, _) = latest.into_parts();
-    assert!(dropped_stale);
-    assert_eq!(timestamp, 200_000);
-    assert_eq!(pcm[0], 10);
+    for sequence in 3..=10 {
+        let (pcm, timestamp, _) = io.next_capture().await.into_parts();
+        assert_eq!(timestamp, sequence * 20_000);
+        assert_eq!(pcm[0], sequence as i16);
+    }
 }
 
 #[tokio::test]
@@ -35,8 +45,7 @@ async fn mute_clears_capture_before_resume() {
 
     handle.set_muted(false);
     let _ = handle.submit_capture(capture(3));
-    let (frame, dropped_stale) = io.next_capture().await;
-    assert!(!dropped_stale);
+    let frame = io.next_capture().await;
     assert_eq!(frame.into_parts().1, 60_000);
 }
 

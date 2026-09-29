@@ -366,12 +366,11 @@ impl VoiceSession {
             AUTHORITY_RECHECK_INTERVAL,
         );
         let mut rotation_tick = interval_at(started + KEY_ROTATION_INTERVAL, KEY_ROTATION_INTERVAL);
-        for tick in [
-            &mut playout_tick,
-            &mut report_tick,
-            &mut recheck_tick,
-            &mut rotation_tick,
-        ] {
+        // Playout catches up on ticks a busy runtime delayed, so the device
+        // still gets one frame per 20 ms and every receiver's delay stays
+        // where its jitter buffer put it.
+        playout_tick.set_missed_tick_behavior(MissedTickBehavior::Burst);
+        for tick in [&mut report_tick, &mut recheck_tick, &mut rotation_tick] {
             tick.set_missed_tick_behavior(MissedTickBehavior::Skip);
         }
         let mut commands = self.commands.take();
@@ -399,7 +398,7 @@ impl VoiceSession {
                         break Err(error);
                     }
                 }
-                (capture, dropped_stale) = self.media.next_capture() => {
+                capture = self.media.next_capture() => {
                     if self.media.stop_token().is_cancelled() {
                         break Ok(());
                     }
@@ -421,7 +420,7 @@ impl VoiceSession {
                     let outgoing = match self.core.engine.encode_capture(
                         &pcm,
                         capture_timestamp_us,
-                        discontinuous || dropped_stale,
+                        discontinuous,
                     ) {
                         Ok(outgoing) => outgoing,
                         Err(error) => break Err(error.into()),

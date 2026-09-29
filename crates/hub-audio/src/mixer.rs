@@ -10,9 +10,10 @@ pub const MAX_MIX_SAMPLE: i16 = 29_491;
 /// its deepest cut back to unity in about 400 ms.
 const GAIN_RELEASE_PER_FRAME: f32 = 0.05;
 
-/// Mixes the receivers' frames with a peak limiter. The gain drops at once
-/// when a frame would exceed [`MAX_MIX_SAMPLE`] and recovers gradually, so
-/// the mix never clips and does not pump from frame to frame.
+/// Mixes the receivers' frames with a peak limiter. The gain drops within
+/// the frame, before the first sample that would exceed [`MAX_MIX_SAMPLE`],
+/// and recovers gradually, so the mix never clips and does not pump from
+/// frame to frame.
 pub struct VoiceMixer {
     gain: f32,
     sum: Vec<i32>,
@@ -66,18 +67,28 @@ impl VoiceMixer {
         } else {
             (start + GAIN_RELEASE_PER_FRAME).min(target)
         };
-        let step = (end - start) / FRAME_SAMPLES_PER_CHANNEL as f32;
+        // A falling gain ramps down before the first sample that needs it,
+        // so the frame starts where the last one ended and every sample stays
+        // within the limit; a rising one ramps across the frame and never
+        // passes this frame's target.
+        let ramp_samples = if end < start {
+            self.sum
+                .iter()
+                .position(|total| total.unsigned_abs() as f32 * start > limit)
+                .unwrap_or(FRAME_SAMPLES_PER_CHANNEL)
+        } else {
+            FRAME_SAMPLES_PER_CHANNEL
+        };
+        let step = (end - start) / ramp_samples.max(1) as f32;
         let pcm = self
             .sum
             .iter()
             .enumerate()
             .map(|(index, total)| {
-                // A falling gain applies to the whole frame at once; a rising
-                // one ramps across it and never passes this frame's target.
-                let gain = if end <= start {
-                    end
-                } else {
+                let gain = if index < ramp_samples {
                     start + step * (index + 1) as f32
+                } else {
+                    end
                 };
                 (*total as f32 * gain).round().clamp(-limit, limit) as i16
             })

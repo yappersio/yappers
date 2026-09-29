@@ -25,7 +25,7 @@ pub use adaptation::{
 pub use capture::{CaptureQueue, CaptureQueuePush, MAX_CAPTURE_QUEUE_FRAMES};
 pub use jitter::{
     INITIAL_PLAYOUT_TARGET_MS, JitterBuffer, JitterError, JitterPush, MAX_JITTER_BUFFER_FRAMES,
-    MAX_PLAYOUT_TARGET_MS, MIN_PLAYOUT_TARGET_MS, Playout,
+    MAX_PLAYOUT_TARGET_MS, MIN_PLAYOUT_TARGET_MS, Playout, UNDERRUN_CONCEALMENT_FRAMES,
 };
 pub use lifecycle::{
     AudioLifecycleEnd, AudioLifecycleError, AudioLifecycleState, CaptureLifecycle, CaptureSubmit,

@@ -128,8 +128,6 @@ fn run_worker(
     let mut pipeline = DesktopAudioPipeline::new(input_rate_hz, output_rate_hz)?;
     let max_capture_drain = usize::try_from(input_rate_hz / 1_000 * CAPTURE_DRAIN_MILLIS)
         .map_err(|_| DesktopAudioWorkerError::SampleRate)?;
-    let max_playback_queue =
-        usize::try_from(output_rate_hz / 50).map_err(|_| DesktopAudioWorkerError::SampleRate)?;
     let started = Instant::now();
     let mut next_timestamp_us = None;
     // A worker opened mid-call (a device switch) restarts the capture clock while the voice
@@ -143,9 +141,7 @@ fn run_worker(
             return Err(DesktopAudioWorkerError::StreamFault(fault));
         }
         let callback = streams.callback_report();
-        if callback.capture_samples_dropped > previous_callback.capture_samples_dropped
-            || callback.callback_contention_drops > previous_callback.callback_contention_drops
-        {
+        if callback.capture_samples_dropped > previous_callback.capture_samples_dropped {
             discontinuous = true;
         }
         previous_callback = callback;
@@ -178,7 +174,7 @@ fn run_worker(
             };
             pipeline.queue_playout(frame.pcm())?;
         }
-        let playback = pipeline.drain_playback(max_playback_queue);
+        let playback = pipeline.drain_playback_for_device(streams.playback_queued())?;
         let _ = streams.queue_playback(&playback);
         thread::sleep(WORKER_TICK);
     }

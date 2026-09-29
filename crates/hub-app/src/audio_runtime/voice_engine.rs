@@ -42,14 +42,18 @@ pub(super) struct LinkReceiveMetrics {
 }
 
 impl LinkReceiveMetrics {
+    /// Counts the remote sender's frames one tick played: two for a merged
+    /// tick, none for a concealed underrun, which only stretched time.
     fn observe_playout(&mut self, source: PlayoutSource) {
-        self.playout_frames = self.playout_frames.saturating_add(1);
-        let source_frames = match source {
-            PlayoutSource::Packet => &mut self.packet_frames,
-            PlayoutSource::ForwardErrorCorrection => &mut self.fec_frames,
-            PlayoutSource::PacketLossConcealment => &mut self.plc_frames,
+        let (frames, source_frames) = match source {
+            PlayoutSource::Packet => (1, &mut self.packet_frames),
+            PlayoutSource::Merged => (2, &mut self.packet_frames),
+            PlayoutSource::ForwardErrorCorrection => (1, &mut self.fec_frames),
+            PlayoutSource::PacketLossConcealment => (1, &mut self.plc_frames),
+            PlayoutSource::UnderrunConcealment => return,
         };
-        *source_frames = source_frames.saturating_add(1);
+        *source_frames = source_frames.saturating_add(frames);
+        self.playout_frames = self.playout_frames.saturating_add(frames);
     }
 
     fn observe_report(&mut self, report: ReceiverReport) {

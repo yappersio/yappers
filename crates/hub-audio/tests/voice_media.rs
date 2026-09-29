@@ -1,9 +1,9 @@
 use hub_audio::{
     DROPPED_LINK_RETRY_FRAMES, DecodedPlayout, FLAG_DISCONTINUOUS, FRAME_SAMPLES_PER_CHANNEL,
     INITIAL_BITRATE_BPS, JitterBuffer, MAX_MIX_SAMPLE, MIN_BITRATE_BPS, MediaBinding,
-    MediaDatagram, Playout, PlayoutSource, ReceiverReport, VoiceBitrate, VoiceLinkId,
-    VoiceMediaError, VoiceMixer, VoiceProcessingConfig, VoiceProcessingError, VoiceReceiver,
-    VoiceSender,
+    MediaDatagram, Playout, PlayoutSource, ReceiverReport, UNDERRUN_CONCEALMENT_FRAMES,
+    VoiceBitrate, VoiceLinkId, VoiceMediaError, VoiceMixer, VoiceProcessingConfig,
+    VoiceProcessingError, VoiceReceiver, VoiceSender,
 };
 
 const EPOCH: u32 = 7;
@@ -90,7 +90,7 @@ fn pop_sequence(jitter: &mut JitterBuffer) -> Option<u64> {
     match jitter.pop() {
         Playout::Frame(frame) => Some(frame.sequence),
         Playout::Waiting => None,
-        Playout::Missing { sequence } => panic!("frame {sequence} counted as lost"),
+        other => panic!("expected a frame or silence, got {other:?}"),
     }
 }
 
@@ -193,6 +193,7 @@ fn dtx_silence_is_not_sent_and_is_neither_loss_nor_a_bitrate_drop() {
     let mut receiver = VoiceReceiver::new(binding(1)).unwrap();
     let mut pending = sent.into_iter().peekable();
     let mut played = 0_usize;
+    let mut underruns = 0_usize;
     let mut report_sequence = 0;
     for tick in 0..130_u64 {
         while let Some(frame) = pending.next_if(|frame| frame.sequence <= tick + 1) {
@@ -200,12 +201,12 @@ fn dtx_silence_is_not_sent_and_is_neither_loss_nor_a_bitrate_drop() {
             receiver.ingest(frame, arrival).unwrap();
         }
         if let DecodedPlayout::Frame { source, .. } = receiver.playout().unwrap() {
-            assert_eq!(
-                source,
-                PlayoutSource::Packet,
-                "tick {tick} concealed a DTX gap"
-            );
-            played += 1;
+            match source {
+                PlayoutSource::Packet => played += 1,
+                // A pause fades out through a few concealed ticks.
+                PlayoutSource::UnderrunConcealment => underruns += 1,
+                other => panic!("tick {tick} played a DTX gap as {other:?}"),
+            }
         }
         if tick % 25 == 24
             && let Some(report) = receiver.take_receiver_report()
@@ -217,6 +218,7 @@ fn dtx_silence_is_not_sent_and_is_neither_loss_nor_a_bitrate_drop() {
         }
     }
     assert_eq!(played + suppressed, 120);
+    assert!(underruns > 0, "no pause faded out through concealment");
     let settings = sender.encoder_settings();
     assert!(settings.bitrate_bps >= INITIAL_BITRATE_BPS);
     assert!(!settings.fec);
@@ -230,6 +232,11 @@ fn pause_rebuffers_and_skips_gaps_the_sender_left_silent() {
     }
     for expected in 1..=3 {
         assert_eq!(pop_sequence(&mut jitter), Some(expected));
+    }
+    // The stream stops: a few concealed ticks, as for a late network, then
+    // silence.
+    for _ in 0..UNDERRUN_CONCEALMENT_FRAMES {
+        assert_eq!(jitter.pop(), Playout::Underrun { sequence: 4 });
     }
     for _ in 0..10 {
         assert_eq!(pop_sequence(&mut jitter), None);

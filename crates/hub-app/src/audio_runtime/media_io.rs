@@ -312,8 +312,12 @@ impl Drop for LiveAudioMediaHandle {
 }
 
 impl LiveAudioMediaIo {
-    pub(crate) async fn next_capture(&self) -> (AudioCaptureFrame, bool) {
-        self.capture.pop_latest_wait().await
+    /// The oldest capture frame queued. Every frame is encoded in order, so
+    /// a session that falls behind for a moment catches up instead of
+    /// dropping speech; only a backlog beyond the queue's eight frames loses
+    /// its oldest, and the sender marks the gap as a discontinuity.
+    pub(crate) async fn next_capture(&self) -> AudioCaptureFrame {
+        self.capture.pop_oldest_wait().await
     }
 
     pub(crate) fn push_playout(&self, frame: AudioPlayoutFrame) -> MediaQueuePush {
@@ -481,24 +485,6 @@ impl<T> BoundedQueue<T> {
             .lock()
             .expect("media queue lock poisoned")
             .pop_front()
-    }
-
-    async fn pop_latest_wait(&self) -> (T, bool) {
-        loop {
-            let notified = self.notify.notified();
-            let latest = {
-                let mut entries = self.entries.lock().expect("media queue lock poisoned");
-                entries.pop_back().map(|value| {
-                    let dropped_stale = !entries.is_empty();
-                    entries.clear();
-                    (value, dropped_stale)
-                })
-            };
-            if let Some((value, dropped_stale)) = latest {
-                return (value, dropped_stale);
-            }
-            notified.await;
-        }
     }
 }
 
