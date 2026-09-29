@@ -47,8 +47,8 @@
 //! signed by an active device of the author's current manifest; and its
 //! author may write in the text channel
 //! (`hub_room::GovernanceState::typing_standing`). A valid typing signal is
-//! held and forwarded to the newest session of every other peer that reads
-//! the channel, on the writer queue's droppable live class; a `STOPPED` one
+//! held and forwarded to every session of every other peer that reads the
+//! channel, on the writer queue's droppable live class; a `STOPPED` one
 //! is forwarded only when it ended a typer here. A dropped signal is never
 //! forwarded, so the rate limit caps flooding across the whole Space, and a
 //! device's `STOPPED` signals never outnumber its typing ones.

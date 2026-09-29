@@ -79,8 +79,10 @@
 //! - A session whose handle reports finished (checked once per reconcile
 //!   pass -- cheap, and bounds "notice a dead session" to one
 //!   [`RECONCILE_TICK`], never tighter than the poll cadence this whole
-//!   loop already runs at) is removed, how it ended is logged at debug
-//!   level, and its pair's retry clock starts.
+//!   loop already runs at) is removed, how it ended is logged at info
+//!   level, and its pair's retry clock starts. Every session this runtime
+//!   ends or refuses itself is logged at info level too, naming its reason,
+//!   so a device's log tells why its sessions came and went.
 //! - A session whose peer this device's own state says a kick, ban or leave
 //!   removed from the Space is stopped on the same pass, with no retry
 //!   (ADR 0055 plan slice S31b; see [`stop_removed_member_sessions`]), so a
@@ -2377,6 +2379,14 @@ async fn run(
                                     space_hidden_here(&app, local_account_id, room_id, directory)
                                 });
                                 if hidden {
+                                    tracing::info!(
+                                        account = ?local_account_id,
+                                        room = ?room_id,
+                                        peer = ?key.1,
+                                        reason = "space_hidden",
+                                        "scoped session runtime: ending a session a dial just \
+                                         established; the account's directory hides the Space"
+                                    );
                                     let _ = handle.stop().await;
                                 } else {
                                     install_session(
@@ -2589,6 +2599,12 @@ async fn run(
     }
 
     introductions.close(local_account_id);
+    tracing::info!(
+        account = ?local_account_id,
+        sessions = sessions.len(),
+        reason = "runtime_stopped",
+        "scoped session runtime: ending every session; the runtime stops"
+    );
     let mut shutdowns: JoinSet<()> = JoinSet::new();
     for (_, entry) in sessions {
         shutdowns.spawn(async move {
@@ -2719,10 +2735,11 @@ async fn stop_hidden_space_sessions(
         .collect();
     for key in ended {
         if let Some(entry) = sessions.remove(&key) {
-            tracing::debug!(
+            tracing::info!(
                 account = ?local_account_id,
                 room = ?key.0,
                 peer = ?key.1,
+                reason = "space_hidden",
                 "scoped session runtime: the account's directory hides the Space; ending its \
                  session"
             );
@@ -2789,10 +2806,11 @@ async fn stop_inactive_device_sessions(
     }
     for key in inactive {
         if let Some(entry) = sessions.remove(&key) {
-            tracing::debug!(
+            tracing::info!(
                 account = ?local_account_id,
                 room = ?key.0,
                 peer = ?key.1,
+                reason = "device_inactive",
                 "scoped session runtime: the peer's device is no longer active; ending its session"
             );
             #[cfg(test)]
@@ -2834,10 +2852,11 @@ async fn stop_unproductive_sibling_sessions(
     }
     for key in unproductive {
         if let Some(entry) = sessions.remove(&key) {
-            tracing::debug!(
+            tracing::info!(
                 account = ?local_account_id,
                 room = ?key.0,
                 peer = ?key.1,
+                reason = "sibling_unproductive",
                 "scoped session runtime: a session with a sibling brought nothing the Space \
                  needs; ending it"
             );
@@ -2938,14 +2957,15 @@ async fn install_session(
         && existing.outbound != outbound
     {
         let keep_new = outbound == dials_first(local_account_id, local_device_id, key.1);
-        tracing::debug!(
+        tracing::info!(
             account = ?local_account_id,
             room = ?key.0,
             peer = ?key.1,
             existing_outbound = existing.outbound,
             new_outbound = outbound,
             keep_new,
-            "scoped session runtime: resolving a same-pair double dial"
+            reason = "double_dial",
+            "scoped session runtime: resolving a same-pair double dial; ending the other link"
         );
         #[cfg(test)]
         super::metrics::record_session_event(super::metrics::SessionEvent::StoppedDoubleDial);
@@ -2960,6 +2980,16 @@ async fn install_session(
         established: Instant::now(),
     };
     if let Some(previous) = sessions.insert(slot, entry) {
+        if !previous.handle.is_finished() {
+            tracing::info!(
+                account = ?local_account_id,
+                room = ?key.0,
+                peer = ?key.1,
+                outbound,
+                reason = "superseded",
+                "scoped session runtime: a new session with the same device replaces a live one"
+            );
+        }
         let _ = previous.handle.stop().await;
     }
     // ADR 0055 plan slice S27: record this pair as the most recently
@@ -3017,7 +3047,7 @@ fn refresh_session_slots(
 }
 
 /// Removes every tracked session whose handle already reports finished,
-/// logging how it ended at debug level and scheduling a retry for each.
+/// logging how it ended at info level and scheduling a retry for each.
 /// Awaiting `stop()` here never actually waits on live work: the handle
 /// already finished on its own, so this only drains its already-computed
 /// result (see [`super::ScopedSyncHandle::stop`]'s own doc for why
@@ -3052,13 +3082,14 @@ async fn reap_finished_sessions(
             if !dials_first(local_account_id, local_device_id, key.1) {
                 floor = Some(floor.map_or(REDIAL_YIELD, |floor| floor.max(REDIAL_YIELD)));
             }
-            tracing::debug!(
+            tracing::info!(
                 account = ?local_account_id,
                 room = ?key.0,
                 peer = ?key.1,
                 outbound = entry.outbound,
+                lasted = ?entry.established.elapsed(),
+                reason = ?end,
                 ?result,
-                ?end,
                 ?floor,
                 "scoped session runtime: session ended; scheduling a retry"
             );
@@ -3109,10 +3140,11 @@ async fn stop_removed_member_sessions(
     }
     for key in removed {
         if let Some(entry) = sessions.remove(&key) {
-            tracing::debug!(
+            tracing::info!(
                 account = ?local_account_id,
                 room = ?key.0,
                 peer = ?key.1,
+                reason = "peer_removed",
                 "scoped session runtime: the peer is no longer a member; ending its session"
             );
             #[cfg(test)]
@@ -3142,10 +3174,11 @@ async fn stop_blocked_member_sessions(
         .collect();
     for slot in ended {
         if let Some(entry) = sessions.remove(&slot) {
-            tracing::debug!(
+            tracing::info!(
                 account = ?local_account_id,
                 room = ?slot.0,
                 peer = ?slot.1,
+                reason = "peer_blocked",
                 "scoped session runtime: the local account blocked the peer; ending its session"
             );
             #[cfg(test)]
@@ -3684,11 +3717,12 @@ async fn rotate_sessions(
             .collect();
         for slot in closed {
             if let Some(entry) = sessions.remove(&slot) {
-                tracing::debug!(
+                tracing::info!(
                     account = ?local_account_id,
                     room = ?room_id,
                     peer = ?victim,
                     ?newcomer,
+                    reason = "rotation",
                     "scoped session runtime: rotating the oldest outbound session to a random \
                      member"
                 );
@@ -4259,10 +4293,11 @@ async fn run_inbound_accept(
         .as_deref()
         .is_some_and(|directory| space_hidden_here(&app, local_account_id, room_id, directory));
     if hidden {
-        tracing::debug!(
+        tracing::info!(
             account = ?local_account_id,
             room = ?room_id,
             peer = ?peer_account_id,
+            reason = "space_hidden",
             "scoped session runtime: the account's directory hides the Space; refusing an \
              inbound session"
         );
@@ -4285,6 +4320,14 @@ async fn run_inbound_accept(
         match InboundSlot::admit(&session_slots, (room_id, peer), inbound_limit_per_room) {
             Some(slot) => Some(slot),
             None => {
+                tracing::info!(
+                    account = ?local_account_id,
+                    room = ?room_id,
+                    peer = ?peer_account_id,
+                    reason = "busy",
+                    "scoped session runtime: the room holds as many sessions as it may; \
+                     refusing an inbound member"
+                );
                 if let Err(error) = sync::refuse_inbound_member_busy(&link).await {
                     tracing::debug!(
                         account = ?local_account_id,

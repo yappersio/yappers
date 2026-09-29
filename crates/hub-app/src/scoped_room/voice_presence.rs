@@ -57,9 +57,9 @@
 //! supersession is checked first, so a copy already held is never verified
 //! again. A valid new state replaces its account's -- ending this device's
 //! own participation when it is another device of the same account -- and is
-//! forwarded to the newest session of every other peer that may read the
-//! channel (its topic's neighbours, [`gossip::GossipReaders`]), never back
-//! to the peer it came from. Every presence frame travels on the writer
+//! forwarded to every session of every other peer that may read the channel
+//! (its topic's neighbours, [`gossip::GossipReaders`]), never back to the
+//! peer it came from. Every presence frame travels on the writer
 //! queue's control class and is dropped past its budget like any control
 //! frame; the next heartbeat repeats what it carried.
 //!
@@ -410,8 +410,8 @@ impl RoomPresence {
         self.held.insert(unsigned.account_id, held);
     }
 
-    /// The writer queue of the newest live session of every peer but
-    /// `except` that may read `topic`.
+    /// The writer queue of every live session of every peer but `except`
+    /// that may read `topic`.
     fn readers_of(&self, topic: &RoomScopeId, except: Option<AccountId>) -> Vec<WriterQueue> {
         self.session_queues(topic, except)
             .into_iter()
@@ -419,27 +419,24 @@ impl RoomPresence {
             .collect()
     }
 
-    /// [`Self::readers_of`] with each queue's peer.
+    /// [`Self::readers_of`] with each queue's peer, newest session first.
+    /// Every session of a peer, not only its newest: each device of a peer
+    /// account holds a session of its own (ADR 0055 plan slice S37d) and a
+    /// book of its own, so each online device of the account hears what the
+    /// account is sent (test round 1, T1).
     fn session_queues(
         &self,
         topic: &RoomScopeId,
         except: Option<AccountId>,
     ) -> Vec<(AccountId, WriterQueue)> {
-        let mut peers = BTreeSet::new();
-        let mut queues = Vec::new();
-        for session in self.sessions.iter().rev() {
-            if Some(session.peer) == except
-                || peers.contains(&session.peer)
-                || !session.readers.reads(session.peer, topic)
-            {
-                continue;
-            }
-            if let Some(queue) = session.queue.upgrade() {
-                peers.insert(session.peer);
-                queues.push((session.peer, queue));
-            }
-        }
-        queues
+        self.sessions
+            .iter()
+            .rev()
+            .filter(|session| {
+                Some(session.peer) != except && session.readers.reads(session.peer, topic)
+            })
+            .filter_map(|session| Some((session.peer, session.queue.upgrade()?)))
+            .collect()
     }
 
     /// Has the Space's task, if it runs, read its next due time again.
@@ -461,9 +458,9 @@ impl ScopedVoicePresence {
         self.changes.subscribe()
     }
 
-    /// Plan slices S44e and S45b: the writer queue of the newest live
-    /// session in `room_id` of every peer but `except` that may read
-    /// `topic`, with its peer (see the module doc's "Sessions").
+    /// Plan slices S44e and S45b: the writer queue of every live session in
+    /// `room_id` of every peer but `except` that may read `topic`, with its
+    /// peer (see the module doc's "Sessions").
     pub(super) fn session_queues(
         &self,
         room_id: RoomId,

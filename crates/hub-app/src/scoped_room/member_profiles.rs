@@ -36,7 +36,7 @@
 //! profile revision than the stored one, or the same revision with another
 //! friend code, issued later
 //! (`hub_store::Store::put_room_scoped_member_profile`). A card taken goes
-//! at once to the newest session of every other peer that reads the Space
+//! at once to every session of every other peer that reads the Space
 //! topic, so a rename crosses the Space session by session; the Space's
 //! member list is invalidated.
 //!
@@ -393,7 +393,7 @@ impl ScopedRoomUseCases {
     }
 
     /// Plan slice S47b: sends this device's current card, signed by
-    /// `device`, to the newest session of every peer that reads the Space
+    /// `device`, to every session of every peer that reads the Space
     /// topic of every Space this device holds a session in -- what a new
     /// profile of the local account asks (see `member_profiles`'s module
     /// doc). Best effort: a Space whose card does not sign is skipped.

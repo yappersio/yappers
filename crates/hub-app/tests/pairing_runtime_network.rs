@@ -6,16 +6,18 @@ use std::{
 };
 
 use hub_app::{
-    AccountNetworkRefresh, AccountNetworkSupervisor, AccountProtocolServer, DefaultMailboxRoute,
-    DevicePairingError, DevicePairingProgress, HubApp, InitialVaultProtector,
-    PairingApproverServer, PendingDevicePairing, PendingPairingRecovery, ProfileTextUpdate,
+    AccountNetworkRefresh, AccountNetworkRuntimeConfig, AccountNetworkSupervisor,
+    AccountProtocolServer, DefaultMailboxRoute, DevicePairingError, DevicePairingProgress, HubApp,
+    InitialVaultProtector, ManifestRefreshRetryRuntimeConfig, PairingApproverServer,
+    PendingDevicePairing, PendingPairingRecovery, ProfileTextUpdate, StateInvalidation,
+    StateInvalidationScope,
 };
 use hub_core::pairing_code::decode_pairing_qr;
 use hub_core::{
     codec::encode_canonical_body,
     domain::ProfileDisplayName,
     governance::GovernanceRefs,
-    ids::{DeviceId, IrohEndpointId, MailboxInboxId},
+    ids::{AccountId, DeviceId, IrohEndpointId, MailboxInboxId},
     manifest::{GovernanceProofOperations, ManifestGovernanceProof},
     wire::WireVersion,
 };
@@ -26,6 +28,7 @@ use hub_crypto::{
 use hub_net::{EndpointConfig, EndpointMode, PairingClient, endpoint_addr_from_device_route};
 use hub_store::{DeviceRouteSelector, LocalIdentityKind, PairingBootstrapStage, VaultKey};
 use iroh::SecretKey;
+use tokio::sync::broadcast::{Receiver, error::RecvError};
 
 const MNEMONIC: &str =
     "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about";
@@ -812,6 +815,158 @@ async fn paired_joiner_pulls_later_account_change_without_manual_route_exchange(
     })
     .await
     .expect("paired joiner account pull must not hang");
+}
+
+/// Whether `event`, from a `HubApp::subscribe_state_invalidations`
+/// receiver, has the desktop refresh `account_id`'s network, as its
+/// `invalidation.rs` does: it names the account's network routes, or
+/// invalidations were lost.
+fn asks_network_refresh(
+    event: &Result<StateInvalidation, RecvError>,
+    account_id: AccountId,
+) -> bool {
+    match event {
+        Ok(event) => {
+            event.account_id == account_id
+                && event
+                    .scopes
+                    .as_slice()
+                    .iter()
+                    .any(|scope| matches!(scope, StateInvalidationScope::NetworkRoutes))
+        }
+        Err(RecvError::Lagged(_)) => true,
+        Err(RecvError::Closed) => false,
+    }
+}
+
+/// Refreshes each device's network whenever its own invalidations ask for
+/// it ([`asks_network_refresh`]), as the desktop does, until `until`, and
+/// returns how many refreshes the approver's and the joiner's ran.
+async fn refresh_like_the_desktop(
+    approver: &mut AccountNetworkSupervisor,
+    approver_events: &mut Receiver<StateInvalidation>,
+    joiner: &mut AccountNetworkSupervisor,
+    joiner_events: &mut Receiver<StateInvalidation>,
+    account_id: AccountId,
+    until: tokio::time::Instant,
+) -> (usize, usize) {
+    let (mut approver_refreshes, mut joiner_refreshes) = (0, 0);
+    let (mut approver_closed, mut joiner_closed) = (false, false);
+    loop {
+        tokio::select! {
+            () = tokio::time::sleep_until(until) => return (approver_refreshes, joiner_refreshes),
+            event = approver_events.recv(), if !approver_closed => {
+                approver_closed = matches!(event, Err(RecvError::Closed));
+                if asks_network_refresh(&event, account_id) {
+                    approver.refresh_after_mutation().await.expect("refresh the approver");
+                    approver_refreshes += 1;
+                }
+            }
+            event = joiner_events.recv(), if !joiner_closed => {
+                joiner_closed = matches!(event, Err(RecvError::Closed));
+                if asks_network_refresh(&event, account_id) {
+                    joiner.refresh_after_mutation().await.expect("refresh the joiner");
+                    joiner_refreshes += 1;
+                }
+            }
+        }
+    }
+}
+
+/// Test round 1, T1 (two devices of one account knocked each other off from
+/// the moment the second one paired): pairing restarts the approver's
+/// network once and the joiner's never, and once the first seconds settle
+/// neither device's network is refreshed again. Each device used to refresh
+/// its manifest from the other on every refresh interval, adopt the other's
+/// HubCard, replace it with its own at once and tell the network its routes
+/// changed -- which the desktop answers with a refresh, showing the network
+/// as starting -- without end. A short manifest refresh interval shows such
+/// a loop within seconds.
+#[tokio::test]
+async fn paired_devices_settle_without_network_refresh_loops_or_restarts() {
+    tokio::time::timeout(Duration::from_secs(90), async {
+        let approver_directory = tempfile::tempdir().unwrap();
+        let joiner_directory = tempfile::tempdir().unwrap();
+        let approver = Arc::new(HubApp::open(Some(approver_directory.path())).unwrap());
+        approver
+            .import_account(MNEMONIC, InitialVaultProtector::WindowsUser)
+            .unwrap();
+        let mailbox =
+            EndpointConfig::new(SecretKey::from_bytes(&[95; 32]), EndpointMode::LocalOnly)
+                .bind()
+                .await
+                .unwrap();
+        let mailbox_route = DefaultMailboxRoute::from_endpoint_addr(mailbox.addr()).unwrap();
+        let config = AccountNetworkRuntimeConfig {
+            manifest_refresh: ManifestRefreshRetryRuntimeConfig::new(Duration::from_millis(100))
+                .unwrap(),
+            ..AccountNetworkRuntimeConfig::default()
+        };
+        let mut approver_network = AccountNetworkSupervisor::start_with_config(
+            Arc::clone(&approver),
+            EndpointMode::LocalOnly,
+            mailbox_route.clone(),
+            config.clone(),
+        )
+        .await
+        .unwrap();
+
+        let joiner = Arc::new(HubApp::open(Some(joiner_directory.path())).unwrap());
+        let pending = PendingDevicePairing::start(Arc::clone(&joiner), EndpointMode::LocalOnly)
+            .await
+            .unwrap();
+        let qr = decode_pairing_qr(pending.pairing_code()).unwrap();
+        let joiner_task = tokio::spawn(pending.complete());
+        approver_network.approve_pairing(&qr).await.unwrap();
+        let joined = joiner_task.await.unwrap().unwrap();
+        assert_eq!(approver_network.restart_count(), 1);
+
+        let account_id = joined.identity.account_id();
+        let mut approver_events = approver.subscribe_state_invalidations();
+        let mut joiner_events = joiner.subscribe_state_invalidations();
+        let mut joiner_network = AccountNetworkSupervisor::start_with_config(
+            Arc::clone(&joiner),
+            EndpointMode::LocalOnly,
+            mailbox_route,
+            config,
+        )
+        .await
+        .unwrap();
+
+        let settling = tokio::time::Instant::now() + Duration::from_secs(5);
+        refresh_like_the_desktop(
+            &mut approver_network,
+            &mut approver_events,
+            &mut joiner_network,
+            &mut joiner_events,
+            account_id,
+            settling,
+        )
+        .await;
+        let settled = tokio::time::Instant::now() + Duration::from_secs(5);
+        let (approver_refreshes, joiner_refreshes) = refresh_like_the_desktop(
+            &mut approver_network,
+            &mut approver_events,
+            &mut joiner_network,
+            &mut joiner_events,
+            account_id,
+            settled,
+        )
+        .await;
+        assert!(
+            approver_refreshes <= 1 && joiner_refreshes <= 1,
+            "the settled devices' networks kept being refreshed: {approver_refreshes} on the \
+             approver, {joiner_refreshes} on the joiner in five seconds"
+        );
+        assert_eq!(approver_network.restart_count(), 1);
+        assert_eq!(joiner_network.restart_count(), 0);
+
+        joiner_network.shutdown().await.unwrap();
+        approver_network.shutdown().await.unwrap();
+        mailbox.close().await;
+    })
+    .await
+    .expect("paired devices' networks must settle without hanging");
 }
 
 fn grow_governance_to_operation_count(app: &HubApp, root: &RootSigningKey, target: usize) {

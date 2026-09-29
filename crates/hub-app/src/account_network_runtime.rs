@@ -1,4 +1,8 @@
-use std::{collections::BTreeSet, sync::Arc, time::SystemTime};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    sync::Arc,
+    time::SystemTime,
+};
 
 #[cfg(test)]
 use std::sync::{Mutex as TestMutex, MutexGuard as TestMutexGuard};
@@ -171,7 +175,9 @@ pub struct AccountNetworkRuntime {
     app: Arc<HubApp>,
     authority_manifest_id: ManifestId,
     delivery_peers: BTreeSet<AccountId>,
-    manifest_devices: BTreeSet<(DeviceId, u32)>,
+    /// The manifest refresh route of each other active device of the
+    /// account, as this runtime last armed it ([`manifest_refresh_routes_to_arm`]).
+    manifest_routes: BTreeMap<(DeviceId, u32), ManifestRefreshRetryRoute>,
     route_report: AccountNetworkRouteReport,
     delivery_retry: DeliveryRetryRuntime,
     mailbox_poll: MailboxPollRuntime,
@@ -406,7 +412,7 @@ impl AccountNetworkRuntime {
                     app,
                     authority_manifest_id: backgrounds.authority_manifest_id,
                     delivery_peers: backgrounds.delivery_peers,
-                    manifest_devices: backgrounds.manifest_devices,
+                    manifest_routes: backgrounds.manifest_routes,
                     route_report: backgrounds.route_report,
                     delivery_retry: backgrounds.delivery_retry,
                     mailbox_poll: backgrounds.mailbox_poll,
@@ -561,7 +567,7 @@ impl AccountNetworkRuntime {
             });
         }
         let delivery_peers = routes.delivery_peers.clone();
-        let manifest_devices = routes.manifest_devices.clone();
+        let manifest_routes = routes.manifest_refresh.clone();
         let route_publication_startup_targets = routes.route_publication_startup_targets.clone();
         let endpoint = server.endpoint().clone();
         let delivery_retry = DeliveryRetryRuntime::spawn(
@@ -575,7 +581,7 @@ impl AccountNetworkRuntime {
             Arc::clone(&app),
             endpoint.clone(),
             Arc::clone(&device),
-            routes.manifest_refresh,
+            routes.manifest_refresh.into_values().collect(),
             config.manifest_refresh,
         ) {
             Ok(runtime) => runtime,
@@ -714,7 +720,7 @@ impl AccountNetworkRuntime {
         Ok(backgrounds.into_backgrounds(
             authority_manifest_id,
             delivery_peers,
-            manifest_devices,
+            manifest_routes,
             routes.report,
         ))
     }
@@ -1017,12 +1023,22 @@ impl AccountNetworkRuntime {
             .copied()
             .collect::<Vec<_>>();
         let stale_manifest = self
-            .manifest_devices
-            .difference(&routes.manifest_devices)
+            .manifest_routes
+            .keys()
+            .filter(|device| !routes.manifest_refresh.contains_key(*device))
             .copied()
             .collect::<Vec<_>>();
+        let armed_manifest =
+            manifest_refresh_routes_to_arm(&self.manifest_routes, &routes.manifest_refresh);
+        if !armed_manifest.is_empty() {
+            tracing::info!(
+                account = ?identity.account_id(),
+                devices = armed_manifest.len(),
+                "account network: refreshing the manifest from a new or moved sibling device"
+            );
+        }
         let delivery_routes_applied = routes.delivery.len() as u16;
-        let manifest_routes_applied = routes.manifest_refresh.len() as u16;
+        let manifest_routes_applied = armed_manifest.len() as u16;
         let account_sync_routes_applied = routes.account_sync.len() as u16;
         let mailbox_destinations_changed = self
             .mailbox_poll
@@ -1035,7 +1051,7 @@ impl AccountNetworkRuntime {
                     .signal_delivery_retry(identity.account_id(), peer_account);
             }
         }
-        for route in routes.manifest_refresh {
+        for route in armed_manifest {
             self.manifest_refresh.upsert_route(route).await?;
         }
         for route in routes.account_sync {
@@ -1056,7 +1072,7 @@ impl AccountNetworkRuntime {
         }
         self.route_report = routes.report;
         self.delivery_peers = routes.delivery_peers;
-        self.manifest_devices = routes.manifest_devices;
+        self.manifest_routes = routes.manifest_refresh;
         let _ = self.route_publication.wake()?;
         Ok(AccountNetworkReconcileReport {
             routes: self.route_report,
@@ -1415,7 +1431,7 @@ impl AccountContentRuntimes {
 struct AccountNetworkBackgrounds {
     authority_manifest_id: ManifestId,
     delivery_peers: BTreeSet<AccountId>,
-    manifest_devices: BTreeSet<(DeviceId, u32)>,
+    manifest_routes: BTreeMap<(DeviceId, u32), ManifestRefreshRetryRoute>,
     route_report: AccountNetworkRouteReport,
     delivery_retry: DeliveryRetryRuntime,
     mailbox_poll: MailboxPollRuntime,
@@ -1470,13 +1486,13 @@ impl StartingBackgrounds {
         self,
         authority_manifest_id: ManifestId,
         delivery_peers: BTreeSet<AccountId>,
-        manifest_devices: BTreeSet<(DeviceId, u32)>,
+        manifest_routes: BTreeMap<(DeviceId, u32), ManifestRefreshRetryRoute>,
         route_report: AccountNetworkRouteReport,
     ) -> AccountNetworkBackgrounds {
         AccountNetworkBackgrounds {
             authority_manifest_id,
             delivery_peers,
-            manifest_devices,
+            manifest_routes,
             route_report,
             delivery_retry: self
                 .delivery_retry
@@ -1669,12 +1685,33 @@ impl ScopedListener for ChannelScopedListener {
 struct AccountNetworkRoutes {
     authority_manifest_id: ManifestId,
     delivery_peers: BTreeSet<AccountId>,
-    manifest_devices: BTreeSet<(DeviceId, u32)>,
     route_publication_startup_targets: RoutePublicationStartupTargets,
     report: AccountNetworkRouteReport,
     delivery: Vec<DeliveryRetryRoute>,
-    manifest_refresh: Vec<ManifestRefreshRetryRoute>,
+    /// One route per other active device of the account, by the device.
+    manifest_refresh: BTreeMap<(DeviceId, u32), ManifestRefreshRetryRoute>,
     account_sync: Vec<AccountSyncRoute>,
+}
+
+/// Test round 1, T1: the manifest refresh routes a reconcile arms of
+/// `current`, the account's other active devices' routes as just built:
+/// only one for a device `armed` holds no route of, or another one -- a
+/// device new to this runtime, or one whose destination moved. Every
+/// same-account refresh adopts the sibling's HubCard as the account's card
+/// here, which this device's route publication then replaces with its own
+/// card at once, and a refresh that changed anything asks for a reconcile.
+/// Arming every route on every reconcile therefore had each device of a
+/// paired account refresh from the other on every refresh interval, without
+/// end, each refresh telling the network its routes changed.
+fn manifest_refresh_routes_to_arm(
+    armed: &BTreeMap<(DeviceId, u32), ManifestRefreshRetryRoute>,
+    current: &BTreeMap<(DeviceId, u32), ManifestRefreshRetryRoute>,
+) -> Vec<ManifestRefreshRetryRoute> {
+    current
+        .iter()
+        .filter(|(device, route)| armed.get(*device) != Some(*route))
+        .map(|(_, route)| route.clone())
+        .collect()
 }
 
 fn build_routes(
@@ -1752,9 +1789,8 @@ fn build_routes(
         delivery_peers.insert(contact.peer_account);
     }
 
-    let mut manifest_refresh = Vec::new();
+    let mut manifest_refresh = BTreeMap::new();
     let mut account_sync = Vec::new();
-    let mut manifest_devices = BTreeSet::new();
     let unresolved_manifest_devices = 0_u16;
     let route_authority = authority
         .governance()
@@ -1792,13 +1828,15 @@ fn build_routes(
             entry.device_generation,
             destination.clone(),
         ));
-        manifest_refresh.push(ManifestRefreshRetryRoute::new(
-            identity.account_id(),
-            entry.device_id,
-            entry.device_generation,
-            destination,
-        ));
-        manifest_devices.insert((entry.device_id, entry.device_generation));
+        manifest_refresh.insert(
+            (entry.device_id, entry.device_generation),
+            ManifestRefreshRetryRoute::new(
+                identity.account_id(),
+                entry.device_id,
+                entry.device_generation,
+                destination,
+            ),
+        );
     }
 
     let report = AccountNetworkRouteReport {
@@ -1813,7 +1851,6 @@ fn build_routes(
     Ok(AccountNetworkRoutes {
         authority_manifest_id: manifest.manifest_id,
         delivery_peers,
-        manifest_devices,
         route_publication_startup_targets,
         report,
         delivery,
@@ -2013,6 +2050,45 @@ mod tests {
             assert!(consume_forced_candidate_changed(account_id));
         }
         assert!(!consume_forced_candidate_changed(account_id));
+    }
+
+    /// A sibling device's manifest refresh route at loopback `port`.
+    fn sibling_route(
+        account_id: AccountId,
+        marker: u8,
+        port: u16,
+    ) -> ((DeviceId, u32), ManifestRefreshRetryRoute) {
+        let device = (DeviceId::from_bytes([marker; 32]), 1);
+        let endpoint = iroh::SecretKey::from_bytes(&[marker; 32]).public();
+        let address = std::net::SocketAddr::from((std::net::Ipv4Addr::LOCALHOST, port));
+        let destination = IrohEndpointAddr::new(endpoint).with_ip_addr(address);
+        let route = ManifestRefreshRetryRoute::new(account_id, device.0, device.1, destination);
+        (device, route)
+    }
+
+    /// Test round 1, T1: a reconcile arms a sibling's manifest refresh only
+    /// when the sibling is new to the runtime or moved, never again for one
+    /// already armed, so a finished same-account refresh stays finished.
+    #[test]
+    fn reconcile_arms_manifest_refresh_only_for_new_or_moved_siblings() {
+        let account_id = AccountId::from_bytes([0xd1; 32]);
+        let (first, first_route) = sibling_route(account_id, 0xd2, 4_001);
+        let (second, second_route) = sibling_route(account_id, 0xd3, 4_002);
+        let armed = BTreeMap::from([(first, first_route.clone())]);
+
+        assert!(manifest_refresh_routes_to_arm(&armed, &armed).is_empty());
+        let grown = BTreeMap::from([(first, first_route), (second, second_route.clone())]);
+        assert_eq!(
+            manifest_refresh_routes_to_arm(&armed, &grown),
+            vec![second_route]
+        );
+        let (_, moved_route) = sibling_route(account_id, 0xd2, 4_003);
+        let moved = BTreeMap::from([(first, moved_route.clone())]);
+        assert_eq!(
+            manifest_refresh_routes_to_arm(&armed, &moved),
+            vec![moved_route]
+        );
+        assert!(manifest_refresh_routes_to_arm(&armed, &BTreeMap::new()).is_empty());
     }
 
     #[tokio::test]

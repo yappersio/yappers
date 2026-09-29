@@ -543,7 +543,13 @@ impl AccountNetworkSupervisor {
                 Ok(AccountNetworkRefresh::Deferred { failure })
             }
             Err(error) => {
-                self.last_refresh_failure = Some(classify_runtime_failure(&error).as_code());
+                let failure = classify_runtime_failure(&error);
+                self.last_refresh_failure = Some(failure.as_code());
+                tracing::info!(
+                    reason = failure.as_code(),
+                    ?error,
+                    "account network: stopping the runtime; refreshing its routes failed"
+                );
                 let runtime = self
                     .runtime
                     .take()
@@ -570,6 +576,10 @@ impl AccountNetworkSupervisor {
                 .map_err(|error| AccountNetworkSupervisorError::Unhealthy(Box::new(error)))?;
             return Ok(runtime.route_report());
         }
+        tracing::info!(
+            reason = self.last_refresh_failure.unwrap_or("stopped"),
+            "account network: starting the stopped runtime again"
+        );
         let runtime = self.start_stable_runtime().await?;
         let routes = runtime.route_report();
         self.runtime = Some(runtime);
@@ -580,8 +590,15 @@ impl AccountNetworkSupervisor {
     async fn restart_for_authority_change(
         &mut self,
         previous_manifest_id: ManifestId,
-        _detected_manifest_id: ManifestId,
+        detected_manifest_id: ManifestId,
     ) -> Result<AccountNetworkRefresh, AccountNetworkSupervisorError> {
+        tracing::info!(
+            reason = AccountNetworkFailureClass::AuthorityRestartRequired.as_code(),
+            ?previous_manifest_id,
+            ?detected_manifest_id,
+            restart_count = self.restart_count,
+            "account network: restarting the runtime; the account's manifest changed"
+        );
         let next_restart_count = self
             .restart_count
             .checked_add(1)
@@ -638,7 +655,14 @@ impl AccountNetworkSupervisor {
             };
             let runtime = match started {
                 Ok(runtime) => runtime,
-                Err(AccountNetworkRuntimeError::AuthorityRestartRequired { .. }) => continue,
+                Err(AccountNetworkRuntimeError::AuthorityRestartRequired { .. }) => {
+                    tracing::info!(
+                        reason = AccountNetworkFailureClass::AuthorityRestartRequired.as_code(),
+                        "account network: starting the runtime again; the manifest changed as \
+                         it started"
+                    );
+                    continue;
+                }
                 Err(error) => {
                     return Err(AccountNetworkSupervisorError::Restart(Box::new(error)));
                 }
@@ -664,6 +688,12 @@ impl AccountNetworkSupervisor {
                 self.mailbox_adoption = adoption;
                 return Ok(runtime);
             }
+            tracing::info!(
+                reason = AccountNetworkFailureClass::AuthorityRestartRequired.as_code(),
+                ?captured,
+                ?durable,
+                "account network: starting the runtime again; it started with a stale manifest"
+            );
             runtime
                 .shutdown()
                 .await

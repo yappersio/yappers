@@ -841,6 +841,7 @@ impl ScopedGossipRoom {
         let driver = GossipDriver {
             app: Arc::downgrade(app),
             room_id,
+            me,
             core: RoomGossipCore::new(me, gossip_seed(me, room_id)),
             shared: Arc::clone(&shared),
             peers: BTreeMap::new(),
@@ -1577,6 +1578,9 @@ struct DeferredGraft {
 struct GossipDriver {
     app: Weak<HubApp>,
     room_id: RoomId,
+    /// The local account, which the local account's other devices'
+    /// sessions register as ([`Self::tell_siblings`]).
+    me: AccountId,
     core: RoomGossipCore,
     shared: Arc<GossipShared>,
     peers: BTreeMap<AccountId, GossipPeer>,
@@ -1800,6 +1804,7 @@ impl GossipDriver {
         };
         let app = self.app.upgrade();
         let mut in_hand = InHand::new();
+        let mut authored: BTreeMap<RoomScopeId, RoomScopeIdBody> = BTreeMap::new();
         // SYNC-ROBUST: a lagging device announces what it forwards.
         let leaf = self.shared.is_leaf();
         self.expire_awaiting();
@@ -1816,7 +1821,12 @@ impl GossipDriver {
                 continue;
             }
             let fed = match live.path {
-                ScopedAdmissionPath::Broadcast => self.core.broadcast(topic, id, now),
+                ScopedAdmissionPath::Broadcast => {
+                    if let Ok(scope_id) = derive_room_scope_id(&scope) {
+                        authored.insert(scope_id, scope);
+                    }
+                    self.core.broadcast(topic, id, now)
+                }
                 ScopedAdmissionPath::Pushed { from, round } => {
                     let forwards = self.forward_push(topic, from, id, round, now);
                     announced_only(forwards, leaf)
@@ -1854,6 +1864,45 @@ impl GossipDriver {
             in_hand.insert(id, live.operation);
         }
         self.perform(actions, &in_hand, false);
+        self.tell_siblings(authored);
+    }
+
+    /// Test round 1, T1: sends every session with another device of the
+    /// local account the Heads of `scopes`, which operations this device
+    /// authored just grew, on the control class, so the sibling asks for
+    /// what it lacks at once, as on a nudge. The core never takes a sibling
+    /// for a neighbour -- it shares this device's account -- and a member
+    /// that took such an operation from this device forwards it to no device
+    /// of the account it came from, so the sibling used to hear of it only at
+    /// its next anti-entropy round.
+    fn tell_siblings(&mut self, scopes: BTreeMap<RoomScopeId, RoomScopeIdBody>) {
+        if scopes.is_empty() || !self.peers.contains_key(&self.me) {
+            return;
+        }
+        let Some(app) = self.app.upgrade() else {
+            return;
+        };
+        let mut ended = BTreeSet::new();
+        for scope in scopes.into_values() {
+            match sync::heads_frames(app.store(), scope) {
+                Ok(frames) => {
+                    for frame in frames {
+                        self.send_control_frame(self.me, frame, &mut ended);
+                    }
+                }
+                Err(error) => tracing::debug!(
+                    room = ?self.room_id,
+                    ?error,
+                    "scoped gossip: reading an authored scope's heads failed"
+                ),
+            }
+        }
+        let now = gossip_now();
+        let actions = ended
+            .into_iter()
+            .flat_map(|peer| self.drop_peer(peer, now))
+            .collect();
+        self.perform(actions, &InHand::new(), false);
     }
 
     /// Lets go of the second copies that waited [`GOSSIP_VERDICT_WAIT`] in
@@ -2128,21 +2177,20 @@ impl GossipDriver {
         }
     }
 
-    /// Sends `peer`'s newest session a heads round for `visible`.
+    /// Sends every session of `peer` a heads round for `visible`.
     async fn send_heads(&mut self, peer: AccountId, visible: &[RoomScopeIdBody]) {
         let Some(app) = self.app.upgrade() else {
             return;
         };
-        let Some(queue) = self.writer(peer) else {
-            return;
-        };
-        if let Err(error) = sync::send_heads_for_scopes(app.store(), visible, &queue).await {
-            tracing::debug!(
-                room = ?self.room_id,
-                ?peer,
-                ?error,
-                "scoped gossip: a heads round for grown visibility failed"
-            );
+        for queue in self.writers(peer) {
+            if let Err(error) = sync::send_heads_for_scopes(app.store(), visible, &queue).await {
+                tracing::debug!(
+                    room = ?self.room_id,
+                    ?peer,
+                    ?error,
+                    "scoped gossip: a heads round for grown visibility failed"
+                );
+            }
         }
     }
 
@@ -2331,9 +2379,9 @@ impl GossipDriver {
     }
 
     /// Performs the core's `actions`, the pushes grouped per peer and topic,
-    /// on the newest session of each peer that still has a writer. A peer
-    /// none of whose sessions does leaves every topic, and what that asks
-    /// for is performed too. `requested` marks the pushes as a graft's
+    /// on every session of each peer that still has a writer ([`Self::writers`]).
+    /// A peer none of whose sessions does leaves every topic, and what that
+    /// asks for is performed too. `requested` marks the pushes as a graft's
     /// answer. SYNC-ROBUST: a leaf defers a graft naming an operation (see
     /// the module doc's "Congested peers and lagging devices").
     fn perform(&mut self, actions: Vec<RoomGossipAction>, in_hand: &InHand, requested: bool) {
@@ -2463,26 +2511,34 @@ impl GossipDriver {
             frames.push(frame);
         }
         for frame in frames {
-            let Some(queue) = self.writer(peer) else {
+            let queues = self.writers(peer);
+            if queues.is_empty() {
                 ended.insert(peer);
                 return;
-            };
+            }
             let announcements = frame.announcements();
             let Some(frame) = frame.into_frame(topic) else {
                 continue;
             };
-            match queue.enqueue_push(frame, requested) {
-                Ok(true) => {}
-                // The peer is behind: it hears of them instead, and grafts.
-                Ok(false) => self.announce(peer, topic, &announcements, ended),
-                Err(error) => {
-                    tracing::debug!(
-                        room = ?self.room_id,
-                        ?peer,
-                        ?error,
-                        "scoped gossip: a push did not encode"
-                    );
+            let mut refused = false;
+            for queue in queues {
+                match queue.enqueue_push(frame.clone(), requested) {
+                    Ok(true) => {}
+                    Ok(false) => refused = true,
+                    Err(error) => {
+                        tracing::debug!(
+                            room = ?self.room_id,
+                            ?peer,
+                            ?error,
+                            "scoped gossip: a push did not encode"
+                        );
+                    }
                 }
+            }
+            // A device of the peer is behind: it hears of them instead, and
+            // grafts.
+            if refused {
+                self.announce(peer, topic, &announcements, ended);
             }
         }
     }
@@ -2529,48 +2585,61 @@ impl GossipDriver {
         self.send_control_frame(peer, gossip_frame(kind), ended);
     }
 
-    /// Sends `frame` to `peer` on the control class, which coalesces it with
-    /// the frame of its kind and topic waiting there. One the class drops
-    /// past its cap is lost; grafts and anti-entropy recover what it carried.
+    /// Sends `frame` to every session of `peer` on the control class, which
+    /// coalesces it with the frame of its kind and topic waiting there. One
+    /// the class drops past its cap is lost; grafts and anti-entropy recover
+    /// what it carried.
     fn send_control_frame(
         &mut self,
         peer: AccountId,
         frame: RoomScopedFrame,
         ended: &mut BTreeSet<AccountId>,
     ) {
-        let Some(queue) = self.writer(peer) else {
+        let queues = self.writers(peer);
+        if queues.is_empty() {
             ended.insert(peer);
             return;
-        };
-        match queue.enqueue_control(frame) {
-            Ok(true) => {}
-            Ok(false) => tracing::debug!(
-                room = ?self.room_id,
-                ?peer,
-                "scoped gossip: a peer's control frames passed their cap; one was dropped"
-            ),
-            Err(error) => {
-                tracing::debug!(
+        }
+        for queue in queues {
+            match queue.enqueue_control(frame.clone()) {
+                Ok(true) => {}
+                Ok(false) => tracing::debug!(
                     room = ?self.room_id,
                     ?peer,
-                    ?error,
-                    "scoped gossip: a control frame did not encode"
-                );
+                    "scoped gossip: a peer's control frames passed their cap; one was dropped"
+                ),
+                Err(error) => {
+                    tracing::debug!(
+                        room = ?self.room_id,
+                        ?peer,
+                        ?error,
+                        "scoped gossip: a control frame did not encode"
+                    );
+                }
             }
         }
     }
 
-    /// The writer queue of `peer`'s newest session that still has one,
-    /// forgetting the sessions that ended; `None` once none has.
-    fn writer(&mut self, peer: AccountId) -> Option<WriterQueue> {
-        let sessions = &mut self.peers.get_mut(&peer)?.sessions;
-        while let Some((_, queue)) = sessions.last() {
-            if let Some(queue) = queue.upgrade() {
-                return Some(queue);
+    /// The writer queue of every session of `peer` that still has one,
+    /// forgetting the sessions that ended; none once none has. Every device
+    /// of a peer account holds a session of its own (ADR 0055 plan slice
+    /// S37d) and a store of its own, so each gets what the peer is sent:
+    /// sending only the newest session left the account's other online
+    /// devices to learn of the room's operations at their next anti-entropy
+    /// round (test round 1, T1).
+    fn writers(&mut self, peer: AccountId) -> Vec<WriterQueue> {
+        let Some(state) = self.peers.get_mut(&peer) else {
+            return Vec::new();
+        };
+        let mut queues = Vec::with_capacity(state.sessions.len());
+        state.sessions.retain(|(_, queue)| match queue.upgrade() {
+            Some(queue) => {
+                queues.push(queue);
+                true
             }
-            sessions.pop();
-        }
-        None
+            None => false,
+        });
+        queues
     }
 
     /// `peer` has no session with a writer left: it leaves every topic.

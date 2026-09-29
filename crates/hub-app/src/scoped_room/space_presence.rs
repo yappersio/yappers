@@ -89,7 +89,7 @@
 //! session in the Space and no request sent for [`PRESENCE_EXPIRY_MS`] -- a
 //! `PresenceRequest` (frame 28), asking for last-seen evidence on the
 //! Space's first request since its book started (owner decision 78). A
-//! new state this device authors as a session starts goes to the newest
+//! new state this device authors as a session starts goes to every
 //! session of every other peer that reads the Space topic at once. A
 //! request is answered at most once per
 //! [`PRESENCE_REQUEST_MIN_INTERVAL_MS`] per peer with at most
@@ -106,7 +106,7 @@
 //! device and its account's tombstone, signed by an active device of the
 //! author's current manifest, and of a current member. A valid new state is
 //! held and queued for forwarding: every [`PRESENCE_FORWARD_BATCH_MS`] (1 s)
-//! the queue goes to the newest session of every peer that reads the Space
+//! the queue goes to every session of every peer that reads the Space
 //! topic, less the states that peer itself sent here (holder suppression).
 //! States a peer sends within [`ANSWER_WINDOW_MS`] of this device's request
 //! are its answer: held, not forwarded unless they go offline, and -- when
@@ -1673,7 +1673,7 @@ impl SessionPresence {
 
     /// Starts the session's part (see the module doc's "Sessions"): counts
     /// it in the Space's book, sends a new state of this device the book
-    /// authors to every other peer's newest session, and greets the peer
+    /// authors to every session of every other peer, and greets the peer
     /// when it reads the Space topic.
     pub(super) fn start(&self, queue: &WriterQueue) {
         let Some(now_ms) = presence_now_ms() else {
@@ -2078,8 +2078,8 @@ fn tick(app: &Arc<HubApp>, room_id: RoomId, now_ms: u64) {
     typing::tick(app, room_id, now_ms);
 }
 
-/// The writer queue of the newest live session in `room_id` of every peer
-/// that may read `topic`, with its peer, held weakly: the strong queues
+/// The writer queue of every live session in `room_id` of every peer that
+/// may read `topic`, with its peer, held weakly: the strong queues
 /// `session_queues` lends are dropped here, so nothing the book sends later
 /// keeps a session's writer task alive.
 fn weak_session_queues(

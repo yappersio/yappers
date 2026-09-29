@@ -1079,6 +1079,151 @@ async fn two_online_devices_of_a_member_account_keep_their_sessions() {
     let _ = owner_runtime.shutdown().await;
 }
 
+/// How soon a message must reach every other online device of the Space in
+/// [`two_online_devices_of_an_account_stay_connected_and_hear_every_message_at_once`]:
+/// well within one anti-entropy round (30 s, `super::sync`'s
+/// `SCOPED_SYNC_ANTI_ENTROPY_INTERVAL`), so only live traffic can make it.
+const LIVE_DELIVERY_BOUND: Duration = Duration::from_secs(3);
+
+/// Whether `device` shows `account_id` online in `room_id`. Never panics.
+fn online_in(device: &Device, room_id: RoomId, account_id: AccountId) -> bool {
+    device
+        .app
+        .scoped_rooms()
+        .space_presence(room_id)
+        .is_ok_and(|members| {
+            members
+                .iter()
+                .any(|member| member.account_id == account_id && member.online)
+        })
+}
+
+/// Polls `condition` every 100 virtual milliseconds for up to `bound`, and
+/// tells whether it held by then.
+async fn holds_within(bound: Duration, mut condition: impl FnMut() -> bool) -> bool {
+    let deadline = tokio::time::Instant::now() + bound;
+    loop {
+        if condition() {
+            return true;
+        }
+        if tokio::time::Instant::now() >= deadline {
+            return false;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+}
+
+/// Test round 1, T1 (two devices of one account knocked each other off): an
+/// account's two online devices and another member's device share a Space.
+/// Once the first sessions settle, ten virtual minutes bring no dial after
+/// dial, every device shows both accounts online all along, every message
+/// the member sends reaches both of the account's devices, and every one
+/// the first device sends reaches its sibling and the member, within
+/// [`LIVE_DELIVERY_BOUND`]. The member's device used to send its live
+/// traffic to the account's newest session alone, and nothing but
+/// anti-entropy carried a device's own messages to its sibling, so the other
+/// device heard of a message only at its next anti-entropy round.
+#[tokio::test(start_paused = true)]
+async fn two_online_devices_of_an_account_stay_connected_and_hear_every_message_at_once() {
+    let seed = fresh_seed();
+    let member = Device::create("t1-two-devices-member").await;
+    let first = Device::import("t1-two-devices-first", &seed).await;
+    let second = Device::import("t1-two-devices-second", &seed).await;
+    pair(&first, &second);
+    let base = test_now_ms() - 60_000;
+    let (room_id, channel_id, _) = room_with_members(&member, &[&first], base);
+    register(&second, &member, room_id);
+    register(&member, &first, room_id);
+    import_room(&first, &second, room_id, channel_id);
+    first
+        .app
+        .scoped_rooms()
+        .sweep_channels(
+            &first.device,
+            room_id,
+            &own_devices(first.account_id()),
+            base + 1_000,
+        )
+        .expect("seal the channel's keys to the sibling");
+    import_room(&first, &second, room_id, channel_id);
+
+    let (network, links) = counted_network();
+    let member_runtime = spawn_runtime(&member, &network);
+    let first_runtime = spawn_runtime(&first, &network);
+    let second_runtime = spawn_runtime(&second, &network);
+    let mut sent_at = test_now_ms();
+    send(&member, room_id, channel_id, "warming up", sent_at);
+    wait_for(|| {
+        shows_text(&first, room_id, channel_id, "warming up")
+            && shows_text(&second, room_id, channel_id, "warming up")
+    })
+    .await;
+    wait_for_sibling(&first_runtime, room_id, second.device_id(), true).await;
+    tokio::time::sleep(Duration::from_secs(120)).await;
+    let settled = link_count(&links);
+
+    let accounts = [member.account_id(), first.account_id()];
+    for step in 0..60 {
+        tokio::time::sleep(Duration::from_secs(10)).await;
+        for (name, device) in [("member", &member), ("first", &first), ("second", &second)] {
+            for account_id in accounts {
+                assert!(
+                    online_in(device, room_id, account_id),
+                    "{name} showed {account_id:?} offline after {} virtual seconds",
+                    10 * (step + 1)
+                );
+            }
+        }
+    }
+    let later = link_count(&links);
+    assert!(
+        later - settled <= 1,
+        "{} handshakes in ten virtual minutes: sessions ended and were dialed again",
+        later - settled
+    );
+
+    for round in 0..3 {
+        tokio::time::sleep(Duration::from_secs(11)).await;
+        sent_at = test_now_ms().max(sent_at + 10);
+        let text = format!("from the member, round {round}");
+        send(&member, room_id, channel_id, &text, sent_at);
+        let reached = holds_within(LIVE_DELIVERY_BOUND, || {
+            shows_text(&first, room_id, channel_id, &text)
+                && shows_text(&second, room_id, channel_id, &text)
+        })
+        .await;
+        assert!(
+            reached,
+            "round {round}: the member's message did not reach both of the account's devices \
+             within {LIVE_DELIVERY_BOUND:?} (first: {}, second: {})",
+            shows_text(&first, room_id, channel_id, &text),
+            shows_text(&second, room_id, channel_id, &text)
+        );
+    }
+    for round in 0..3 {
+        tokio::time::sleep(Duration::from_secs(11)).await;
+        sent_at = test_now_ms().max(sent_at + 10);
+        let text = format!("from the first device, round {round}");
+        send(&first, room_id, channel_id, &text, sent_at);
+        let reached = holds_within(LIVE_DELIVERY_BOUND, || {
+            shows_text(&second, room_id, channel_id, &text)
+                && shows_text(&member, room_id, channel_id, &text)
+        })
+        .await;
+        assert!(
+            reached,
+            "round {round}: the first device's message did not reach its sibling and the \
+             member within {LIVE_DELIVERY_BOUND:?} (second: {}, member: {})",
+            shows_text(&second, room_id, channel_id, &text),
+            shows_text(&member, room_id, channel_id, &text)
+        );
+    }
+
+    let _ = second_runtime.shutdown().await;
+    let _ = first_runtime.shutdown().await;
+    let _ = member_runtime.shutdown().await;
+}
+
 /// Design test 3 (owner decisions 65, 66 and 68): a device recovered from the
 /// seed, whose account revoked its old device, holds no directory and no
 /// sibling; it redeems a link to a member's device, which holds its account
