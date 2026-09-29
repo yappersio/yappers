@@ -6,23 +6,35 @@ use std::{
 };
 
 use hub_app::{
-    AccountContactState, AccountNetworkRuntimeConfig, AccountNetworkSupervisor,
-    DeliveryRetryRuntimeConfig, FriendDeliveryPath, HubApp, InitialVaultProtector,
-    MailboxPollRuntimeConfig, NetworkActivityState, RetryPolicy,
+    AccountContact, AccountContactState, AccountNetworkRuntimeConfig, AccountNetworkSupervisor,
+    DefaultMailboxRoute, DeliveryRetryRuntimeConfig, FriendDeliveryPath, HubApp,
+    InitialVaultProtector, MailboxPollRuntimeConfig, NetworkActivityState, ProfileAvatarUpdate,
+    ProfileUpdate, ResolvedShortCode, RetryPolicy, ScopedInviteTicket,
 };
 use hub_core::{
+    codec::encode_canonical_body,
+    domain::ProfileDisplayName,
     friend::FriendDisplayName,
+    ids::{AccountId, DeliveryId},
+    limits::QR_HUB_CARD_PAYLOAD_BYTES,
     wire::{ActivityDirection, ContentType, ReceiptStatus},
 };
-use hub_crypto::{OsEntropy, VaultRecordKind, verify_receipt_for_manifest};
+use hub_crypto::{DeviceKeyBundle, OsEntropy, VaultRecordKind, verify_receipt_for_manifest};
 use hub_mailbox::{MailboxService, MailboxServiceConfig};
-use hub_net::EndpointMode;
+use hub_net::{
+    EndpointMode,
+    short_code_registry::{MemoryShortCodeRegistry, ShortCodeRegistry},
+};
 use hub_store::{OutboxState, VaultKey};
 
 const ACCOUNT_A_MNEMONIC: &str =
     "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about";
 const ACCOUNT_B_MNEMONIC: &str =
     "legal winner thank year wave sausage worth useful legal winner thank yellow";
+const ACCOUNT_C_MNEMONIC: &str = "zoo zoo zoo zoo zoo zoo zoo zoo zoo zoo zoo wrong";
+/// How long a test waits for a contact to reach a state: a retry of a peer
+/// that just came back, or a mailbox poll, lands well within it.
+const CONTACT_WAIT: Duration = Duration::from_secs(90);
 
 #[tokio::test]
 async fn account_supervisors_publish_request_accept_and_packet_over_existing_endpoints() {
@@ -473,6 +485,739 @@ async fn account_network_runtime_retries_pending_packet_after_restart_and_reconn
     })
     .await
     .expect("production runtime restart and retry flow must not hang");
+}
+
+/// Test round 1, T33: without an always-on mailbox a device's mailbox goes
+/// down with it, so a request to an offline recipient waits in the sender's
+/// outbox, `Deferred`, and survives the sender's restart; the sender's retry
+/// delivers it once the recipient is back. The acceptance goes the same way
+/// to a requester that went offline in turn.
+#[tokio::test]
+async fn friend_request_and_accept_reach_a_peer_that_was_offline() {
+    tokio::time::timeout(Duration::from_secs(360), async {
+        let mailbox_directory = tempfile::tempdir().unwrap();
+        let mailbox = start_mailbox(mailbox_directory.path()).await;
+        let route = DefaultMailboxRoute::from_endpoint_addr(mailbox.endpoint_addr()).unwrap();
+        let directory_a = tempfile::tempdir().unwrap();
+        let directory_b = tempfile::tempdir().unwrap();
+        let (app_a, account_a) = import_account(directory_a.path(), ACCOUNT_A_MNEMONIC);
+        let (app_b, account_b) = import_account(directory_b.path(), ACCOUNT_B_MNEMONIC);
+        let mut network_a = start_network(&app_a, &route, prompt_config()).await;
+        let mut network_b = start_network(&app_b, &route, prompt_config()).await;
+        let invite_b = network_b
+            .prepare_friend_invite(current_time_ms())
+            .await
+            .unwrap()
+            .friend_invite;
+        network_b.shutdown().await.unwrap();
+        mailbox.shutdown().await.unwrap();
+
+        let requested = network_a
+            .request_friend_invite(invite_b, display_name("Account A"), current_time_ms())
+            .await
+            .unwrap();
+        assert_eq!(requested.delivery.path, FriendDeliveryPath::Deferred);
+        assert!(!requested.local_friend_code_published);
+        let request_delivery = requested.delivery.delivery_id;
+
+        // The sender restarts with the request still queued, then the
+        // recipient comes back.
+        network_a.shutdown().await.unwrap();
+        drop(app_a);
+        let app_a = reopen(directory_a.path(), account_a);
+        assert_eq!(
+            app_a
+                .store()
+                .outbox()
+                .status(request_delivery)
+                .unwrap()
+                .unwrap()
+                .state,
+            OutboxState::Pending
+        );
+        let network_a = start_network(&app_a, &route, prompt_config()).await;
+        let mut network_b = start_network(&app_b, &route, prompt_config()).await;
+        let pending =
+            wait_for_contact(&app_b, account_b, account_a, AccountContactState::Pending).await;
+        assert_eq!(pending.request_id, Some(requested.delivery.request_id));
+        assert!(pending.can_accept);
+        wait_for_delivered(&app_a, request_delivery).await;
+
+        // The mirror: the requester is offline as the recipient accepts.
+        network_a.shutdown().await.unwrap();
+        let accepted = network_b
+            .accept_friend(requested.delivery.request_id, current_time_ms())
+            .await
+            .unwrap();
+        assert_eq!(accepted.delivery.path, FriendDeliveryPath::Deferred);
+        let accept_delivery = accepted.delivery.delivery_id;
+        network_b.shutdown().await.unwrap();
+        drop(app_b);
+        let app_b = reopen(directory_b.path(), account_b);
+        let network_b = start_network(&app_b, &route, prompt_config()).await;
+        let network_a = start_network(&app_a, &route, prompt_config()).await;
+        wait_for_contact(&app_a, account_a, account_b, AccountContactState::Accepted).await;
+        wait_for_delivered(&app_b, accept_delivery).await;
+        wait_for_contact(&app_b, account_b, account_a, AccountContactState::Accepted).await;
+
+        network_a.shutdown().await.unwrap();
+        network_b.shutdown().await.unwrap();
+    })
+    .await
+    .expect("the offline friendship flow must not hang");
+}
+
+/// Test round 1, T33: with an always-on mailbox neither side needs the other
+/// online. Requests from two accounts to an offline recipient are
+/// `MailboxSubmitted` and both reach it, as it comes back, while their
+/// senders are offline too; the acceptance returns the same way.
+#[tokio::test]
+async fn friend_request_and_accept_reach_offline_peers_through_the_always_on_mailbox() {
+    tokio::time::timeout(Duration::from_secs(240), async {
+        let mailbox_directory = tempfile::tempdir().unwrap();
+        let mailbox = start_mailbox(mailbox_directory.path()).await;
+        let route = DefaultMailboxRoute::from_endpoint_addr(mailbox.endpoint_addr()).unwrap();
+        let directory_a = tempfile::tempdir().unwrap();
+        let directory_b = tempfile::tempdir().unwrap();
+        let directory_c = tempfile::tempdir().unwrap();
+        let (app_a, account_a) = import_account(directory_a.path(), ACCOUNT_A_MNEMONIC);
+        let (app_b, account_b) = import_account(directory_b.path(), ACCOUNT_B_MNEMONIC);
+        let (app_c, account_c) = import_account(directory_c.path(), ACCOUNT_C_MNEMONIC);
+        let mut network_a = start_network(&app_a, &route, prompt_config()).await;
+        let mut network_b = start_network(&app_b, &route, prompt_config()).await;
+        let mut network_c = start_network(&app_c, &route, prompt_config()).await;
+        let invite_b = network_b
+            .prepare_friend_invite(current_time_ms())
+            .await
+            .unwrap()
+            .friend_invite;
+        network_b.shutdown().await.unwrap();
+
+        let requested = network_a
+            .request_friend_invite(
+                invite_b.clone(),
+                display_name("Account A"),
+                current_time_ms(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            requested.delivery.path,
+            FriendDeliveryPath::MailboxSubmitted
+        );
+        network_a.shutdown().await.unwrap();
+        let requested_c = network_c
+            .request_friend_invite(invite_b, display_name("Account C"), current_time_ms())
+            .await
+            .unwrap();
+        assert_eq!(
+            requested_c.delivery.path,
+            FriendDeliveryPath::MailboxSubmitted
+        );
+        network_c.shutdown().await.unwrap();
+
+        let mut network_b = start_network(&app_b, &route, prompt_config()).await;
+        let pending =
+            wait_for_contact(&app_b, account_b, account_a, AccountContactState::Pending).await;
+        assert_eq!(pending.request_id, Some(requested.delivery.request_id));
+        let pending_c =
+            wait_for_contact(&app_b, account_b, account_c, AccountContactState::Pending).await;
+        assert_eq!(pending_c.request_id, Some(requested_c.delivery.request_id));
+        let accepted = network_b
+            .accept_friend(requested.delivery.request_id, current_time_ms())
+            .await
+            .unwrap();
+        assert_eq!(accepted.delivery.path, FriendDeliveryPath::MailboxSubmitted);
+        network_b.shutdown().await.unwrap();
+
+        let network_a = start_network(&app_a, &route, prompt_config()).await;
+        wait_for_contact(&app_a, account_a, account_b, AccountContactState::Accepted).await;
+
+        network_a.shutdown().await.unwrap();
+        mailbox.shutdown().await.unwrap();
+    })
+    .await
+    .expect("the always-on mailbox friendship flow must not hang");
+}
+
+/// Test round 1, T33: a request by a personal short code reaches a
+/// recipient that went offline after sharing the code: the code resolves
+/// from the registry alone, the always-on mailbox takes the request, and
+/// the recipient finds it there when it comes back.
+#[tokio::test]
+async fn a_short_code_request_reaches_an_offline_recipient() {
+    tokio::time::timeout(Duration::from_secs(180), async {
+        let mailbox_directory = tempfile::tempdir().unwrap();
+        let mailbox = start_mailbox(mailbox_directory.path()).await;
+        let route = DefaultMailboxRoute::from_endpoint_addr(mailbox.endpoint_addr()).unwrap();
+        let directory_a = tempfile::tempdir().unwrap();
+        let directory_b = tempfile::tempdir().unwrap();
+        let (app_a, account_a) = import_account(directory_a.path(), ACCOUNT_A_MNEMONIC);
+        let (app_b, account_b) = import_account(directory_b.path(), ACCOUNT_B_MNEMONIC);
+        let registry: Arc<dyn ShortCodeRegistry> = Arc::new(MemoryShortCodeRegistry::default());
+        app_a.short_codes().use_registry(Arc::clone(&registry));
+        app_b.short_codes().use_registry(registry);
+        let mut network_a = start_network(&app_a, &route, prompt_config()).await;
+        let mut network_b = start_network(&app_b, &route, prompt_config()).await;
+        let code = network_b
+            .friend_short_code(current_time_ms())
+            .await
+            .unwrap();
+        network_b.shutdown().await.unwrap();
+
+        let resolved = network_a
+            .resolve_short_code(&code.display(), current_time_ms())
+            .await
+            .unwrap();
+        let ResolvedShortCode::FriendInvite(invite) = resolved else {
+            panic!("a friend code stands for a friend invite");
+        };
+        assert_eq!(invite.card().unsigned.account_id, account_b);
+        let requested = network_a
+            .request_friend_invite(invite, display_name("Account A"), current_time_ms())
+            .await
+            .unwrap();
+        assert_eq!(
+            requested.delivery.path,
+            FriendDeliveryPath::MailboxSubmitted
+        );
+        network_a.shutdown().await.unwrap();
+
+        let network_b = start_network(&app_b, &route, prompt_config()).await;
+        let pending =
+            wait_for_contact(&app_b, account_b, account_a, AccountContactState::Pending).await;
+        assert_eq!(pending.request_id, Some(requested.delivery.request_id));
+
+        network_b.shutdown().await.unwrap();
+        mailbox.shutdown().await.unwrap();
+    })
+    .await
+    .expect("the short-code friendship flow must not hang");
+}
+
+/// Test round 1, T33: a request to a Space member by the friend code its
+/// member card carries -- what the desktop's `request_friend_from_space`
+/// sends -- reaches the member that went offline with no always-on
+/// mailbox. The request waits in the sender's outbox under a backoff of two
+/// minutes and more; the Space session the member opens as it comes back
+/// shows the sender that it is reachable, and the request goes at once.
+#[tokio::test]
+async fn a_space_member_request_reaches_a_member_that_was_offline() {
+    tokio::time::timeout(Duration::from_secs(300), async {
+        let mailbox_directory = tempfile::tempdir().unwrap();
+        let mailbox = start_mailbox(mailbox_directory.path()).await;
+        let route = DefaultMailboxRoute::from_endpoint_addr(mailbox.endpoint_addr()).unwrap();
+        let directory_a = tempfile::tempdir().unwrap();
+        let directory_b = tempfile::tempdir().unwrap();
+        let (app_a, account_a) = import_account(directory_a.path(), ACCOUNT_A_MNEMONIC);
+        let (app_b, account_b) = import_account(directory_b.path(), ACCOUNT_B_MNEMONIC);
+        let registry: Arc<dyn ShortCodeRegistry> = Arc::new(MemoryShortCodeRegistry::default());
+        app_a.short_codes().use_registry(Arc::clone(&registry));
+        app_b.short_codes().use_registry(registry);
+        let mut network_a = start_network(&app_a, &route, patient_config()).await;
+        let mut network_b = start_network(&app_b, &route, patient_config()).await;
+        let device_a = unlock_device(&app_a, account_a).await;
+        let device_b = unlock_device(&app_b, account_b).await;
+        app_b
+            .profile_authoring()
+            .set(
+                &device_b,
+                ProfileUpdate {
+                    display_name: ProfileDisplayName::new("Account B".to_owned()).unwrap(),
+                    about: None,
+                    status: None,
+                    avatar: ProfileAvatarUpdate::Keep,
+                },
+                current_time_ms(),
+            )
+            .unwrap();
+        let room_id = app_a
+            .scoped_rooms()
+            .create_space(&device_a, "Space", current_time_ms())
+            .unwrap()
+            .room_id;
+        let ticket = app_a
+            .scoped_rooms()
+            .invite(&device_a, room_id, account_b, current_time_ms())
+            .unwrap();
+        let hint = network_a.scoped_endpoint_hint().unwrap().unwrap();
+        let joined = network_b
+            .redeem_scoped_invite(ScopedInviteTicket {
+                issuer_endpoint_hint: Some(hint),
+                ..ticket
+            })
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(joined, room_id);
+        let code = network_b
+            .friend_short_code(current_time_ms())
+            .await
+            .unwrap();
+        tokio::time::timeout(CONTACT_WAIT, async {
+            loop {
+                let shared = app_a
+                    .scoped_rooms()
+                    .member_friend_code(room_id, account_b)
+                    .unwrap();
+                if shared == Some(code) {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
+        })
+        .await
+        .expect("the member's card must bring its friend code");
+        network_b.shutdown().await.unwrap();
+        mailbox.shutdown().await.unwrap();
+
+        let invite = network_a
+            .member_friend_invite(room_id, account_b, current_time_ms())
+            .await
+            .unwrap();
+        let requested = network_a
+            .request_friend_invite(invite, display_name("Account A"), current_time_ms())
+            .await
+            .unwrap();
+        assert_eq!(requested.delivery.path, FriendDeliveryPath::Deferred);
+        let backoff_until = wait_for_backoff(&app_a, requested.delivery.delivery_id).await;
+
+        let network_b = start_network(&app_b, &route, patient_config()).await;
+        let pending =
+            wait_for_contact(&app_b, account_b, account_a, AccountContactState::Pending).await;
+        assert_eq!(pending.request_id, Some(requested.delivery.request_id));
+        assert!(
+            current_time_ms() < backoff_until,
+            "the request must go when the member comes back, not after its backoff"
+        );
+
+        network_a.shutdown().await.unwrap();
+        network_b.shutdown().await.unwrap();
+    })
+    .await
+    .expect("the Space member friendship flow must not hang");
+}
+
+/// Test round 1, T33 part 1: friend requests by short code reach an account
+/// whose card is past the 2 KB a friend invite holds -- one with several
+/// devices, a photo or long relay URLs -- while it is online, and while it
+/// is offline behind an always-on mailbox. Its code stands for an invite
+/// without the card's inline proof, and a sender takes the full card from
+/// the mailbox the invite names, so the request is authored and goes, or
+/// waits at the mailbox. Before, the missing proof sent a sender to the
+/// device for the account's governance, which fails while it is offline,
+/// and the request itself then insisted on the proof: it always failed.
+#[tokio::test]
+async fn friend_requests_by_code_reach_an_account_whose_card_is_past_two_kilobytes() {
+    tokio::time::timeout(Duration::from_secs(240), async {
+        let mailbox_directory = tempfile::tempdir().unwrap();
+        let mailbox = start_mailbox(mailbox_directory.path()).await;
+        let route = DefaultMailboxRoute::from_endpoint_addr(mailbox.endpoint_addr()).unwrap();
+        let padded = padded_route(&mailbox);
+        let directory_a = tempfile::tempdir().unwrap();
+        let directory_b = tempfile::tempdir().unwrap();
+        let directory_c = tempfile::tempdir().unwrap();
+        let (app_a, account_a) = import_account(directory_a.path(), ACCOUNT_A_MNEMONIC);
+        let (app_b, account_b) = import_account(directory_b.path(), ACCOUNT_B_MNEMONIC);
+        let (app_c, account_c) = import_account(directory_c.path(), ACCOUNT_C_MNEMONIC);
+        let registry: Arc<dyn ShortCodeRegistry> = Arc::new(MemoryShortCodeRegistry::default());
+        app_a.short_codes().use_registry(Arc::clone(&registry));
+        app_b.short_codes().use_registry(Arc::clone(&registry));
+        app_c.short_codes().use_registry(registry);
+        let mut network_a = start_network(&app_a, &route, prompt_config()).await;
+        let mut network_b = start_network(&app_b, &padded, prompt_config()).await;
+        let mut network_c = start_network(&app_c, &route, prompt_config()).await;
+        let code = network_b
+            .friend_short_code(current_time_ms())
+            .await
+            .unwrap();
+        let card_b = app_b
+            .prepared_local_hub_card(current_time_ms())
+            .unwrap()
+            .unwrap();
+        let card_bytes = encode_canonical_body(card_b.card()).unwrap().len();
+        assert!(
+            card_bytes > QR_HUB_CARD_PAYLOAD_BYTES,
+            "B's card must be past the invite limit, not {card_bytes} bytes"
+        );
+        assert!(card_b.card().unsigned.inline_manifest_proof.is_some());
+
+        // The recipient is online.
+        let resolved = network_c
+            .resolve_short_code(&code.display(), current_time_ms())
+            .await
+            .unwrap();
+        let ResolvedShortCode::FriendInvite(invite) = resolved else {
+            panic!("a friend code stands for a friend invite");
+        };
+        assert!(invite.card().unsigned.inline_manifest_proof.is_none());
+        let requested_c = network_c
+            .request_friend_invite(invite, display_name("Account C"), current_time_ms())
+            .await
+            .unwrap();
+        assert_eq!(requested_c.delivery.path, FriendDeliveryPath::DirectReceipt);
+        let pending_c =
+            wait_for_contact(&app_b, account_b, account_c, AccountContactState::Pending).await;
+        assert_eq!(pending_c.request_id, Some(requested_c.delivery.request_id));
+
+        // The recipient is offline behind the always-on mailbox.
+        network_b.shutdown().await.unwrap();
+        let resolved = network_a
+            .resolve_short_code(&code.display(), current_time_ms())
+            .await
+            .unwrap();
+        let ResolvedShortCode::FriendInvite(invite) = resolved else {
+            panic!("a friend code stands for a friend invite");
+        };
+        let requested = network_a
+            .request_friend_invite(invite, display_name("Account A"), current_time_ms())
+            .await
+            .unwrap();
+        assert_eq!(
+            requested.delivery.path,
+            FriendDeliveryPath::MailboxSubmitted
+        );
+        assert!(
+            app_a
+                .store()
+                .peer_governance()
+                .snapshot(account_a, account_b)
+                .unwrap()
+                .is_some(),
+            "the sender holds B's governance from the card the mailbox kept"
+        );
+
+        let network_b = start_network(&app_b, &padded, prompt_config()).await;
+        let pending =
+            wait_for_contact(&app_b, account_b, account_a, AccountContactState::Pending).await;
+        assert_eq!(pending.request_id, Some(requested.delivery.request_id));
+
+        network_a.shutdown().await.unwrap();
+        network_b.shutdown().await.unwrap();
+        network_c.shutdown().await.unwrap();
+        mailbox.shutdown().await.unwrap();
+    })
+    .await
+    .expect("the large-card friendship flow must not hang");
+}
+
+/// Test round 1, T33 part 3: a returning recipient is retried at once. A
+/// queues a request to B while B is offline and no mailbox answers, and its
+/// backoff then holds the next try two minutes and more away. B comes back
+/// and sends A its own request directly, crossing A's; that shows A that B
+/// is reachable, so A's request goes at once instead of after the backoff.
+/// Both then show the one pending request the crossing leaves, and the side
+/// that received it accepts.
+#[tokio::test]
+async fn a_crossing_request_wakes_the_pending_one_at_once() {
+    tokio::time::timeout(Duration::from_secs(300), async {
+        let mailbox_directory = tempfile::tempdir().unwrap();
+        let mailbox = start_mailbox(mailbox_directory.path()).await;
+        let route = DefaultMailboxRoute::from_endpoint_addr(mailbox.endpoint_addr()).unwrap();
+        let directory_a = tempfile::tempdir().unwrap();
+        let directory_b = tempfile::tempdir().unwrap();
+        let (app_a, account_a) = import_account(directory_a.path(), ACCOUNT_A_MNEMONIC);
+        let (app_b, account_b) = import_account(directory_b.path(), ACCOUNT_B_MNEMONIC);
+        let mut network_a = start_network(&app_a, &route, patient_config()).await;
+        let mut network_b = start_network(&app_b, &route, patient_config()).await;
+        let invite_a = network_a
+            .prepare_friend_invite(current_time_ms())
+            .await
+            .unwrap()
+            .friend_invite;
+        let invite_b = network_b
+            .prepare_friend_invite(current_time_ms())
+            .await
+            .unwrap()
+            .friend_invite;
+        network_b.shutdown().await.unwrap();
+        mailbox.shutdown().await.unwrap();
+
+        let requested_a = network_a
+            .request_friend_invite(invite_b, display_name("Account A"), current_time_ms())
+            .await
+            .unwrap();
+        assert_eq!(requested_a.delivery.path, FriendDeliveryPath::Deferred);
+        let delivery_a = requested_a.delivery.delivery_id;
+        let backoff_until = wait_for_backoff(&app_a, delivery_a).await;
+
+        let mut network_b = start_network(&app_b, &route, patient_config()).await;
+        let requested_b = network_b
+            .request_friend_invite(invite_a, display_name("Account B"), current_time_ms())
+            .await
+            .unwrap();
+        assert_eq!(requested_b.delivery.path, FriendDeliveryPath::DirectReceipt);
+        wait_for_delivered(&app_a, delivery_a).await;
+        assert!(
+            current_time_ms() < backoff_until,
+            "the request must go when its recipient shows up, not after its backoff"
+        );
+
+        let contact_a =
+            wait_for_contact(&app_a, account_a, account_b, AccountContactState::Pending).await;
+        let contact_b =
+            wait_for_contact(&app_b, account_b, account_a, AccountContactState::Pending).await;
+        assert_eq!(contact_a.request_id, contact_b.request_id);
+        let request_id = contact_a.request_id.unwrap();
+        assert!(
+            contact_a.can_accept != contact_b.can_accept,
+            "exactly one side receives the request the crossing leaves"
+        );
+        if contact_a.can_accept {
+            network_a
+                .accept_friend(request_id, current_time_ms())
+                .await
+                .unwrap();
+        } else {
+            network_b
+                .accept_friend(request_id, current_time_ms())
+                .await
+                .unwrap();
+        }
+        wait_for_contact(&app_a, account_a, account_b, AccountContactState::Accepted).await;
+        wait_for_contact(&app_b, account_b, account_a, AccountContactState::Accepted).await;
+
+        network_a.shutdown().await.unwrap();
+        network_b.shutdown().await.unwrap();
+    })
+    .await
+    .expect("the crossing friendship flow must not hang");
+}
+
+/// Test round 1, T33: a request to an account that blocked the sender goes
+/// out as any other -- the sender learns of no block -- and reaches it
+/// through the always-on mailbox while it is offline, but the block stands:
+/// the recipient shows the sender blocked, never pending.
+#[tokio::test]
+async fn a_request_to_an_account_that_blocked_the_sender_stays_blocked() {
+    tokio::time::timeout(Duration::from_secs(180), async {
+        let mailbox_directory = tempfile::tempdir().unwrap();
+        let mailbox = start_mailbox(mailbox_directory.path()).await;
+        let route = DefaultMailboxRoute::from_endpoint_addr(mailbox.endpoint_addr()).unwrap();
+        let directory_a = tempfile::tempdir().unwrap();
+        let directory_b = tempfile::tempdir().unwrap();
+        let (app_a, account_a) = import_account(directory_a.path(), ACCOUNT_A_MNEMONIC);
+        let (app_b, account_b) = import_account(directory_b.path(), ACCOUNT_B_MNEMONIC);
+        let mut network_a = start_network(&app_a, &route, prompt_config()).await;
+        let mut network_b = start_network(&app_b, &route, prompt_config()).await;
+        let device_b = unlock_device(&app_b, account_b).await;
+        app_b
+            .friend_private_decisions()
+            .block(&device_b, account_a, current_time_ms())
+            .unwrap();
+        wait_for_contact(&app_b, account_b, account_a, AccountContactState::Blocked).await;
+        let invite_b = network_b
+            .prepare_friend_invite(current_time_ms())
+            .await
+            .unwrap()
+            .friend_invite;
+        network_b.shutdown().await.unwrap();
+
+        let requested = network_a
+            .request_friend_invite(invite_b, display_name("Account A"), current_time_ms())
+            .await
+            .unwrap();
+        assert_eq!(
+            requested.delivery.path,
+            FriendDeliveryPath::MailboxSubmitted
+        );
+        let network_b = start_network(&app_b, &route, prompt_config()).await;
+        tokio::time::timeout(CONTACT_WAIT, async {
+            loop {
+                let receipt = app_b
+                    .store()
+                    .inbox()
+                    .lookup_receipt(requested.delivery.packet_id)
+                    .unwrap();
+                if receipt.is_some() {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
+        })
+        .await
+        .expect("the blocked sender's request must still reach the recipient");
+        let contacts = app_b
+            .project_account(account_b, current_time_ms())
+            .unwrap()
+            .contacts;
+        let shown = contacts
+            .iter()
+            .find(|contact| contact.account_id == account_a)
+            .unwrap();
+        assert_eq!(shown.state, AccountContactState::Blocked);
+        assert!(!shown.can_accept);
+        let sender_side =
+            wait_for_contact(&app_a, account_a, account_b, AccountContactState::Pending).await;
+        assert!(!sender_side.can_accept);
+
+        network_a.shutdown().await.unwrap();
+        network_b.shutdown().await.unwrap();
+        mailbox.shutdown().await.unwrap();
+    })
+    .await
+    .expect("the blocked friendship flow must not hang");
+}
+
+/// An always-on mailbox, as the operator runs one, keeping its state in
+/// `directory`.
+async fn start_mailbox(directory: &std::path::Path) -> MailboxService {
+    MailboxService::start(
+        MailboxServiceConfig::load_or_create(Some(directory), EndpointMode::LocalOnly).unwrap(),
+    )
+    .await
+    .unwrap()
+}
+
+/// The mailbox's route with three long relay URLs no relay answers -- local
+/// endpoints dial the mailbox's own address alone -- which take a HubCard
+/// naming it past the 2 KB a friend invite holds with the card's inline
+/// proof, but leave it within them without the proof and the route.
+fn padded_route(mailbox: &MailboxService) -> DefaultMailboxRoute {
+    let mut address = mailbox.endpoint_addr();
+    for index in 0..3 {
+        let url = format!("https://relay{index}.example.invalid/{}", "a".repeat(370));
+        address = address.with_relay_url(url.parse().unwrap());
+    }
+    DefaultMailboxRoute::from_endpoint_addr(address).unwrap()
+}
+
+/// A new app in `directory` holding the account `mnemonic` restores.
+fn import_account(directory: &std::path::Path, mnemonic: &str) -> (Arc<HubApp>, AccountId) {
+    let app = Arc::new(HubApp::open(Some(directory)).unwrap());
+    let account_id = app
+        .import_account(mnemonic, InitialVaultProtector::WindowsUser)
+        .unwrap()
+        .account()
+        .identity()
+        .account_id();
+    (app, account_id)
+}
+
+/// The app in `directory` opened again, as after a restart.
+fn reopen(directory: &std::path::Path, account_id: AccountId) -> Arc<HubApp> {
+    let app = Arc::new(HubApp::open(Some(directory)).unwrap());
+    assert_eq!(
+        app.activate_local_account().unwrap().unwrap().account_id(),
+        account_id
+    );
+    app
+}
+
+async fn start_network(
+    app: &Arc<HubApp>,
+    route: &DefaultMailboxRoute,
+    config: AccountNetworkRuntimeConfig,
+) -> AccountNetworkSupervisor {
+    AccountNetworkSupervisor::start_with_config(
+        Arc::clone(app),
+        EndpointMode::LocalOnly,
+        route.clone(),
+        config,
+    )
+    .await
+    .unwrap()
+}
+
+/// Retries a failed delivery within 25 ms and polls the mailbox as often.
+fn prompt_config() -> AccountNetworkRuntimeConfig {
+    AccountNetworkRuntimeConfig {
+        delivery_retry: DeliveryRetryRuntimeConfig::new(
+            Duration::from_millis(25),
+            10,
+            RetryPolicy::new(1, 25).unwrap(),
+        )
+        .unwrap(),
+        mailbox_poll: MailboxPollRuntimeConfig::new(Duration::from_millis(25), 8).unwrap(),
+        ..AccountNetworkRuntimeConfig::default()
+    }
+}
+
+/// Retries a failed delivery no sooner than 96 seconds on, sweeping hourly:
+/// a delivery that goes sooner went because something woke it.
+fn patient_config() -> AccountNetworkRuntimeConfig {
+    AccountNetworkRuntimeConfig {
+        delivery_retry: DeliveryRetryRuntimeConfig::new(
+            Duration::from_secs(3_600),
+            10,
+            RetryPolicy::new(120_000, 300_000).unwrap(),
+        )
+        .unwrap(),
+        ..AccountNetworkRuntimeConfig::default()
+    }
+}
+
+fn display_name(name: &str) -> FriendDisplayName {
+    FriendDisplayName::new(name.to_owned()).unwrap()
+}
+
+async fn unlock_device(app: &HubApp, account_id: AccountId) -> DeviceKeyBundle {
+    let (device, endpoint_secret) = app
+        .store()
+        .vault()
+        .unlock_device_platform_user(VaultKey::new(account_id, VaultRecordKind::Device))
+        .await
+        .unwrap()
+        .into_parts();
+    drop(endpoint_secret);
+    device
+}
+
+/// `account_id`'s contact with `peer` in `app`, once it is in `state`.
+async fn wait_for_contact(
+    app: &HubApp,
+    account_id: AccountId,
+    peer: AccountId,
+    state: AccountContactState,
+) -> AccountContact {
+    tokio::time::timeout(CONTACT_WAIT, async {
+        loop {
+            let contact = app
+                .project_account(account_id, current_time_ms())
+                .unwrap()
+                .contacts
+                .into_iter()
+                .find(|contact| contact.account_id == peer && contact.state == state);
+            if let Some(contact) = contact {
+                return contact;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    })
+    .await
+    .unwrap_or_else(|_| panic!("the contact never became {state:?}"))
+}
+
+/// Waits until `delivery_id` in `app`'s outbox is delivered.
+async fn wait_for_delivered(app: &HubApp, delivery_id: DeliveryId) {
+    tokio::time::timeout(CONTACT_WAIT, async {
+        loop {
+            let status = app.store().outbox().status(delivery_id).unwrap().unwrap();
+            if status.state == OutboxState::Delivered {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    })
+    .await
+    .expect("the delivery must be delivered");
+}
+
+/// Waits until a failed retry of `delivery_id` put its next try a minute and
+/// more away, as [`patient_config`] does; returns when that try is due.
+async fn wait_for_backoff(app: &HubApp, delivery_id: DeliveryId) -> u64 {
+    tokio::time::timeout(CONTACT_WAIT, async {
+        loop {
+            let status = app.store().outbox().status(delivery_id).unwrap().unwrap();
+            assert_eq!(status.state, OutboxState::Pending);
+            if status.next_retry_at_ms > current_time_ms() + 60_000 {
+                return status.next_retry_at_ms;
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+    })
+    .await
+    .expect("a failed retry must back off")
 }
 
 fn current_time_ms() -> u64 {

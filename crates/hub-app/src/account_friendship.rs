@@ -4,9 +4,10 @@ use hub_core::{
     friend::FriendDisplayName,
     friend_code::FriendCode,
     friend_invite::{FriendInvite, FriendInviteError},
+    hub_card::{HubCard, HubCardUnsigned},
     ids::FriendRequestId,
 };
-use hub_crypto::OsEntropy;
+use hub_crypto::{DeviceKeyBundle, OsEntropy};
 
 use crate::{
     AccountNetworkFailureClass, AccountNetworkRefresh, AccountNetworkSupervisor,
@@ -91,17 +92,7 @@ impl AccountNetworkSupervisor {
                 identity, &endpoint, &device, &mailbox, &prepared, now_ms,
             )
             .await?;
-            let card = match FriendInvite::new(prepared.card().clone()) {
-                Ok(invite) => return Ok::<_, AccountFriendControlError>(invite),
-                Err(FriendInviteError::CardTooLarge) => {
-                    device.sign_hub_card(hub_core::hub_card::HubCardUnsigned {
-                        inline_manifest_proof: None,
-                        ..prepared.card().unsigned.clone()
-                    })?
-                }
-                Err(error) => return Err(error.into()),
-            };
-            Ok::<_, AccountFriendControlError>(FriendInvite::new(card)?)
+            friend_invite_of_card(prepared.card(), &device)
         }
         .await;
         let (friend_invite, network_refresh) = self.finish_friend_operation(operation).await?;
@@ -347,6 +338,35 @@ impl AccountNetworkSupervisor {
                 })
             }
         }
+    }
+}
+
+/// The friend invite `card`, the account's current HubCard, makes: the card
+/// itself when it fits one, else the same card without its inline manifest
+/// proof and its device route, signed again by `device`, its signer (test
+/// round 1, T33). A sender of such an invite fetches the full card from the
+/// mailbox the card names, which answers while the owner is offline, else
+/// the governance from the device (`crate::friend_code_resolution`). The
+/// device answers that only for the very card it signs for its bootstrap,
+/// which names no route (`crate::manifest_refresh`'s public bootstrap), so
+/// the invite names none either; the device is then dialed by its endpoint
+/// id. Signing is deterministic, so the same card always makes the same
+/// invite.
+pub(crate) fn friend_invite_of_card(
+    card: &HubCard,
+    device: &DeviceKeyBundle,
+) -> Result<FriendInvite, AccountFriendControlError> {
+    match FriendInvite::new(card.clone()) {
+        Ok(invite) => Ok(invite),
+        Err(FriendInviteError::CardTooLarge) => {
+            let proofless = device.sign_hub_card(HubCardUnsigned {
+                route: None,
+                inline_manifest_proof: None,
+                ..card.unsigned.clone()
+            })?;
+            Ok(FriendInvite::new(proofless)?)
+        }
+        Err(error) => Err(error.into()),
     }
 }
 

@@ -8,19 +8,21 @@
 use std::sync::Arc;
 
 use hub_core::{
+    bounded::BoundedString,
     codec::encode_canonical_body,
     friend::FriendDisplayName,
     friend_invite::FriendInvite,
     governance::GovernanceRefs,
-    hub_card::HubCardUnsigned,
+    hub_card::{HubCard, HubCardUnsigned},
     ids::{AccountId, IrohEndpointId, MailboxInboxId, RoomId},
+    limits::QR_HUB_CARD_PAYLOAD_BYTES,
     manifest::{DirectAddresses, ManifestProofBytes, RelayUrls},
     wire::{FriendSubmissionSecret, WireVersion},
 };
 use hub_crypto::{
     AccountMnemonic, DeviceKeyBundle, EntropyError, EntropySource, IrohEndpointSecret,
     RootSigningKey, SHORT_CODE_CHUNK_BYTES, SHORT_CODE_MAX_CHUNKS, ShortCode, ShortCodeKind,
-    ShortTicketKind, VaultPassword, VaultRecord, seal_short_ticket,
+    ShortTicketKind, VaultPassword, VaultRecord, seal_short_ticket, verify_hub_card,
 };
 use hub_net::{
     FriendControlBody, IrohEndpointAddr,
@@ -132,32 +134,7 @@ async fn a_friend_code_stands_for_the_invite_and_a_request_goes_out() {
     };
     assert_eq!(resolved, invite);
 
-    let requested = bob
-        .app
-        .friend_authoring()
-        .request(
-            &*bob.device,
-            bob.authority.clone(),
-            &bob.card,
-            resolved.card(),
-            FriendDisplayName::new("Bob".to_owned()).unwrap(),
-            None,
-            NOW_MS,
-            &mut PatternEntropy(90),
-        )
-        .unwrap();
-    let authority = finalized_authority(&requested.request.authority, &requested.authority_plan);
-    FriendRequestIngress::new_with_authority(
-        Arc::clone(&alice.app),
-        Arc::clone(&alice.device),
-        alice.authority.clone(),
-    )
-    .unwrap()
-    .receive_from_mailbox_with_finalized_authority(
-        FriendControlBody::Request(requested.request),
-        &authority,
-    )
-    .unwrap();
+    request_through_mailbox(&bob, &alice, resolved.card(), 90);
     assert_eq!(
         contact_state(&alice, bob.account_id),
         Some(AccountContactState::Pending)
@@ -323,6 +300,160 @@ async fn a_rotated_friend_code_replaces_the_old_one() {
     );
 }
 
+/// Test round 1, T33: an invite resolved before its owner rotated the code
+/// still names the owner's card, which a rotation leaves as it was, so the
+/// request sent with it arrives; only the old code itself stops resolving
+/// once its records lapse.
+#[tokio::test]
+async fn a_request_by_an_invite_resolved_before_a_rotation_still_arrives() {
+    let alice = local_account(ALICE_WORDS, "t33-rotate-alice", 37).await;
+    let bob = local_account(BOB_WORDS, "t33-rotate-bob", 67).await;
+    let registry = MemoryShortCodeRegistry::default();
+    let codes = alice.app.short_codes();
+    let old = codes.friend_code(&registry, &alice.invite()).await.unwrap();
+    let ResolvedShortCode::FriendInvite(resolved) = bob
+        .app
+        .short_codes()
+        .resolve(&registry, &old.display(), NOW_MS)
+        .await
+        .unwrap()
+    else {
+        panic!("a friend code stands for a friend invite");
+    };
+
+    codes
+        .rotate_friend_code(&registry, &alice.invite())
+        .await
+        .unwrap();
+    registry.clear();
+    codes.republish(&registry, NOW_MS).await.unwrap();
+    assert_eq!(
+        bob.app
+            .short_codes()
+            .resolve(&registry, &old.display(), NOW_MS)
+            .await,
+        Err(ShortCodeUseError::NotFound)
+    );
+
+    request_through_mailbox(&bob, &alice, resolved.card(), 91);
+    assert_eq!(
+        contact_state(&alice, bob.account_id),
+        Some(AccountContactState::Pending)
+    );
+}
+
+/// Test round 1, T33: the friend code follows the account's HubCard. Once
+/// the card moves to another mailbox, a republishing pass has the kept code
+/// stand for the new card's invite, so a sender resolving the code reaches
+/// the new mailbox without the owner opening the code again. A pass over an
+/// unchanged card, or with a device that signed no card, changes nothing.
+#[tokio::test]
+async fn the_friend_code_follows_the_card_to_a_new_mailbox() {
+    let alice = local_account(ALICE_WORDS, "t33-follow-alice", 29).await;
+    let bob = local_account(BOB_WORDS, "t33-follow-bob", 59).await;
+    let registry = MemoryShortCodeRegistry::default();
+    let codes = alice.app.short_codes();
+    let code = codes.friend_code(&registry, &alice.invite()).await.unwrap();
+    assert!(
+        !codes.follow_current_card(&alice.device, NOW_MS).unwrap(),
+        "the kept code already stands for the current card"
+    );
+
+    let moved = rotated_card(&alice, 2, 0x5c, Vec::new());
+    alice.app.install_local_hub_card(&moved, 2_000).unwrap();
+    let stranger = DeviceKeyBundle::generate(1, &mut PatternEntropy(0x71)).unwrap();
+    assert!(
+        !codes.follow_current_card(&stranger, NOW_MS).unwrap(),
+        "only the card's signer makes its invite"
+    );
+    assert!(codes.follow_current_card(&alice.device, NOW_MS).unwrap());
+    assert!(
+        !codes.follow_current_card(&alice.device, NOW_MS).unwrap(),
+        "an unchanged card changes nothing"
+    );
+    codes.republish(&registry, NOW_MS).await.unwrap();
+
+    let resolved = bob
+        .app
+        .short_codes()
+        .resolve(&registry, &code.display(), NOW_MS)
+        .await
+        .unwrap();
+    let ResolvedShortCode::FriendInvite(resolved) = resolved else {
+        panic!("a friend code stands for a friend invite");
+    };
+    assert_eq!(resolved.card(), &moved);
+    assert_ne!(
+        resolved.card().unsigned.mailbox_service_endpoint_id,
+        alice.card.unsigned.mailbox_service_endpoint_id
+    );
+}
+
+/// Test round 1, T33: a card past the 2 KB an invite holds is shared without
+/// its inline proof and its route -- the very card its device answers a
+/// governance bootstrap for -- and a sender holding the governance such a
+/// bootstrap fetched sends its request to that card. Before, the request
+/// insisted on the proof the invite had dropped and always failed
+/// `ManifestResolutionRequired`, whether the owner was online or not.
+#[tokio::test]
+async fn a_card_past_two_kilobytes_is_shared_without_its_proof_and_still_befriended() {
+    let alice = local_account(ALICE_WORDS, "t33-large-alice", 31).await;
+    let bob = local_account(BOB_WORDS, "t33-large-bob", 61).await;
+    let registry = MemoryShortCodeRegistry::default();
+    let codes = alice.app.short_codes();
+    let code = codes.friend_code(&registry, &alice.invite()).await.unwrap();
+
+    let large = rotated_card(&alice, 2, 0x5d, padding_relay_urls(&alice));
+    assert!(encode_canonical_body(&large).unwrap().len() > QR_HUB_CARD_PAYLOAD_BYTES);
+    alice.app.install_local_hub_card(&large, 2_000).unwrap();
+    assert!(codes.follow_current_card(&alice.device, NOW_MS).unwrap());
+    codes.republish(&registry, NOW_MS).await.unwrap();
+
+    let resolved = bob
+        .app
+        .short_codes()
+        .resolve(&registry, &code.display(), NOW_MS)
+        .await
+        .unwrap();
+    let ResolvedShortCode::FriendInvite(resolved) = resolved else {
+        panic!("a friend code stands for a friend invite");
+    };
+    let shared = resolved.card();
+    assert!(shared.unsigned.inline_manifest_proof.is_none());
+    assert!(shared.unsigned.route.is_none());
+    assert_eq!(
+        shared.unsigned.mailbox_service_relay_urls,
+        large.unsigned.mailbox_service_relay_urls
+    );
+    assert_eq!(shared.unsigned.rotation_epoch, 2);
+
+    // What `HubApp::import_hub_card_via_bootstrap` stores once alice's
+    // device answered with her governance.
+    let manifest = alice.authority.manifest();
+    let mut catalog = hub_viewbase::ManifestCatalog::new();
+    catalog
+        .validate_and_insert(manifest, alice.authority.operations())
+        .unwrap();
+    let validated = catalog.validated_manifest(manifest.manifest_id).unwrap();
+    let verified = verify_hub_card(shared, manifest).unwrap();
+    bob.app
+        .store()
+        .hub_cards()
+        .put_bootstrap_contact(
+            bob.account_id,
+            &validated,
+            &verified,
+            alice.authority.operations(),
+        )
+        .unwrap();
+
+    request_through_mailbox(&bob, &alice, shared, 92);
+    assert_eq!(
+        contact_state(&alice, bob.account_id),
+        Some(AccountContactState::Pending)
+    );
+}
+
 /// Plan slice FF1: a code that is no code, one nobody published, a relay
 /// that is down, and records that do not open with the code are told apart.
 #[tokio::test]
@@ -391,6 +522,87 @@ async fn codes_fail_as_they_should() {
             .await,
         Err(ShortCodeUseError::Expired)
     );
+}
+
+/// `from` sends `to` a friend request by `card`, `to`'s card as `from` holds
+/// it, and `to` takes it in from its mailbox.
+fn request_through_mailbox(from: &LocalAccount, to: &LocalAccount, card: &HubCard, marker: u8) {
+    let requested = from
+        .app
+        .friend_authoring()
+        .request(
+            &*from.device,
+            from.authority.clone(),
+            &from.card,
+            card,
+            FriendDisplayName::new("Bob".to_owned()).unwrap(),
+            None,
+            NOW_MS,
+            &mut PatternEntropy(marker),
+        )
+        .unwrap();
+    let authority = finalized_authority(&requested.request.authority, &requested.authority_plan);
+    FriendRequestIngress::new_with_authority(
+        Arc::clone(&to.app),
+        Arc::clone(&to.device),
+        to.authority.clone(),
+    )
+    .unwrap()
+    .receive_from_mailbox_with_finalized_authority(
+        FriendControlBody::Request(requested.request),
+        &authority,
+    )
+    .unwrap();
+}
+
+/// `local`'s card at `rotation_epoch`, naming the mailbox the key
+/// `[mailbox; 32]` stands for, reached through `relay_urls`.
+fn rotated_card(
+    local: &LocalAccount,
+    rotation_epoch: u32,
+    mailbox: u8,
+    relay_urls: Vec<String>,
+) -> HubCard {
+    let mailbox_service_endpoint_id = IrohEndpointId::from_bytes(
+        *hub_net::IrohSecretKey::from_bytes(&[mailbox; 32])
+            .public()
+            .as_bytes(),
+    );
+    let relay_urls = relay_urls
+        .into_iter()
+        .map(|url| BoundedString::new(url).unwrap())
+        .collect();
+    local
+        .device
+        .sign_hub_card(HubCardUnsigned {
+            rotation_epoch,
+            mailbox_service_endpoint_id,
+            mailbox_service_relay_urls: RelayUrls::new(relay_urls).unwrap(),
+            ..local.card.unsigned.clone()
+        })
+        .unwrap()
+}
+
+/// Four relay URLs that take `local`'s card past the 2 KB an invite holds
+/// while its inline proof rides along, and leave it well within them without
+/// the proof and the route.
+fn padding_relay_urls(local: &LocalAccount) -> Vec<String> {
+    let bare = local
+        .device
+        .sign_hub_card(HubCardUnsigned {
+            route: None,
+            inline_manifest_proof: None,
+            ..local.card.unsigned.clone()
+        })
+        .unwrap();
+    let room = QR_HUB_CARD_PAYLOAD_BYTES - encode_canonical_body(&bare).unwrap().len() - 128;
+    (0..4)
+        .map(|index| {
+            let url = format!("https://relay{index}.example.invalid/");
+            let padding = "a".repeat(room / 4 - url.len());
+            format!("{url}{padding}")
+        })
+        .collect()
 }
 
 fn contact_state(local: &LocalAccount, peer: AccountId) -> Option<AccountContactState> {

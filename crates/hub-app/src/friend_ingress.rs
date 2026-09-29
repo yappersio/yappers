@@ -325,6 +325,13 @@ impl FriendRequestIngress {
             envelope,
             &outcome.receipt,
         );
+        if authenticated_sender.is_some() {
+            // Test round 1, T33: the peer's device just reached this one, so
+            // whatever this account still owes the peer -- a crossing
+            // request, an acceptance -- goes now, its backoff reset.
+            self.app
+                .signal_delivery_retry(envelope.to_account, envelope.from_account);
+        }
         self.prepare_durable_receipt(outcome.receipt)
     }
 

@@ -448,6 +448,8 @@ struct RoomChange {
     erase: Vec<AccountId>,
     /// Whether what the book shows changed.
     changed: bool,
+    /// Accounts the book shows online and did not before.
+    came_online: Vec<AccountId>,
 }
 
 /// What one change to the book sends, stores and publishes, acted on once
@@ -471,6 +473,9 @@ struct Effects {
     /// this time.
     prune_at_ms: Option<u64>,
     publish: BTreeSet<RoomId>,
+    /// Accounts that came online (test round 1, T33): whatever the local
+    /// account still owes each goes now, its backoff reset.
+    came_online: BTreeSet<AccountId>,
 }
 
 impl Effects {
@@ -538,12 +543,15 @@ impl Effects {
         {
             tracing::debug!(?error, "scoped space presence: pruning last seen failed");
         }
-        if self.publish.is_empty() {
+        if self.publish.is_empty() && self.came_online.is_empty() {
             return;
         }
         let Ok(account_id) = app.scoped_room_runtime.local_account_id(app.store()) else {
             return;
         };
+        for peer in self.came_online.iter().filter(|peer| **peer != account_id) {
+            app.signal_delivery_retry(account_id, *peer);
+        }
         let scopes: Vec<StateInvalidationScope> = self
             .publish
             .iter()
@@ -560,6 +568,7 @@ impl Effects {
         for account_id in change.erase {
             self.erase.push((room_id, account_id));
         }
+        self.came_online.extend(change.came_online);
         if publish {
             self.publish.insert(room_id);
         }
@@ -596,7 +605,8 @@ impl RoomBook {
     /// Records what the book shows of `account_id` at `now_ms`, when
     /// `seen_changed` its evidence having just changed: the evidence goes to
     /// the store once the account is offline -- a tombstone went there as it
-    /// came -- and `change` notes whether what it shows changed.
+    /// came -- and `change` notes whether what it shows changed, and whether
+    /// the account came online.
     fn refresh(
         &mut self,
         account_id: AccountId,
@@ -606,6 +616,9 @@ impl RoomBook {
     ) {
         let shown = self.shown_of(account_id, now_ms);
         let before = self.shown.get(&account_id).copied().unwrap_or_default();
+        if shown.online && !before.online {
+            change.came_online.push(account_id);
+        }
         if !shown.online && (before.online || seen_changed) {
             let evidence = self
                 .last_seen
@@ -2386,6 +2399,39 @@ mod tests {
             effects.publish.contains(&room()),
             "the account turned offline"
         );
+    }
+
+    /// Test round 1, T33: an account turning online is named, so what the
+    /// local account still owes it goes at once; another device of an
+    /// account already online, or a device going offline, names nobody.
+    #[test]
+    fn an_account_turning_online_is_named_for_a_prompt_retry() {
+        let presence = ScopedSpacePresence::default();
+        let first = state(1, 1, 1, 1, PresenceFlags::NONE, NOW);
+        let effects = presence.admit(room(), account(7), vec![first], Vec::new(), NOW, true);
+        assert_eq!(effects.came_online, BTreeSet::from([account(1)]));
+
+        let second = state(1, 2, 2, 1, PresenceFlags::NONE, NOW + 1_000);
+        let effects = presence.admit(
+            room(),
+            account(7),
+            vec![second],
+            Vec::new(),
+            NOW + 1_000,
+            true,
+        );
+        assert!(effects.came_online.is_empty(), "already online");
+
+        let offline = state(1, 1, 1, 2, PresenceFlags::OFFLINE, NOW + 2_000);
+        let effects = presence.admit(
+            room(),
+            account(7),
+            vec![offline],
+            Vec::new(),
+            NOW + 2_000,
+            true,
+        );
+        assert!(effects.came_online.is_empty(), "going offline");
     }
 
     /// Plan slice S44e: a state from the future counts from its receipt, so

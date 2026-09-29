@@ -1449,6 +1449,12 @@ async fn run_scoped_sync_loop(
 ) -> Result<(), ScopedSyncError> {
     let (failure_tx, failure_rx) = mpsc::unbounded_channel();
     let (queue, writer_task) = WriterQueue::spawn(send, failure_tx);
+    // Test round 1, T33: a session shows the peer reachable, so whatever this
+    // account still owes it -- a friend request, an acceptance -- goes now,
+    // its backoff reset.
+    if let Ok(local_account) = app.scoped_room_runtime.local_account_id(app.store()) {
+        app.signal_delivery_retry(local_account, peer_account_id);
+    }
 
     let joined =
         gossip::SessionGossip::join(app, room_id, peer_account_id, &queue).and_then(|gossip| {

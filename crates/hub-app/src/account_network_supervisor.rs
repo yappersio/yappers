@@ -4,12 +4,13 @@ use std::{
 };
 
 use hub_core::ids::{IrohEndpointId, ManifestId};
+use hub_crypto::DeviceKeyBundle;
 use hub_net::{
     EndpointMode, IrohEndpointAddr,
     short_code_registry::{PkarrShortCodeRegistry, ShortCodeRegistry},
 };
 use hub_store::{HubCardStoreError, LocalIdentity};
-use tokio::task::JoinHandle;
+use tokio::{sync::watch, task::JoinHandle};
 use tokio_util::sync::{CancellationToken, DropGuard};
 
 use crate::{
@@ -192,6 +193,9 @@ pub struct AccountNetworkSupervisor {
 /// (`crate::short_codes`), until the supervisor shuts down or is dropped.
 struct ShortCodeRuntime {
     registry: Arc<dyn ShortCodeRegistry>,
+    /// The running runtime's signing device, which the republisher makes the
+    /// friend invite with; a new one wakes it (test round 1, T33).
+    device: watch::Sender<Arc<DeviceKeyBundle>>,
     /// Stops the republisher when dropped.
     stop: DropGuard,
     republisher: JoinHandle<()>,
@@ -283,27 +287,35 @@ impl AccountNetworkSupervisor {
         Ok(supervisor)
     }
 
-    /// Plan slice FF1: the registry short codes go through -- the operator's
-    /// pkarr relay and n0's, reached with the running endpoint's TLS and DNS
-    /// -- starting its republisher the first time.
+    /// Plan slice FF1: the registry short codes go through -- the one the app
+    /// chose ([`crate::ShortCodes::use_registry`]), else the operator's pkarr
+    /// relay and n0's, reached with the running endpoint's TLS and DNS --
+    /// starting its republisher the first time.
     pub(crate) fn short_code_registry(
         &mut self,
     ) -> Result<Arc<dyn ShortCodeRegistry>, AccountShortCodeError> {
         if let Some(short_codes) = &self.short_codes {
             return Ok(Arc::clone(&short_codes.registry));
         }
-        let registry: Arc<dyn ShortCodeRegistry> = Arc::new(
-            PkarrShortCodeRegistry::new(self.active_runtime()?.endpoint())
-                .map_err(|_| AccountShortCodeError::Code(ShortCodeUseError::Unreachable))?,
-        );
+        let runtime = self.active_runtime()?;
+        let registry: Arc<dyn ShortCodeRegistry> = match self.app.short_codes().chosen_registry() {
+            Some(registry) => registry,
+            None => Arc::new(
+                PkarrShortCodeRegistry::new(runtime.endpoint())
+                    .map_err(|_| AccountShortCodeError::Code(ShortCodeUseError::Unreachable))?,
+            ),
+        };
+        let (device, device_rx) = watch::channel(runtime.signing_device());
         let cancel = CancellationToken::new();
         let republisher = spawn_short_code_republisher(
             Arc::clone(&self.app),
             Arc::clone(&registry),
+            device_rx,
             cancel.clone(),
         );
         self.short_codes = Some(ShortCodeRuntime {
             registry: Arc::clone(&registry),
+            device,
             stop: cancel.drop_guard(),
             republisher,
         });
@@ -686,6 +698,11 @@ impl AccountNetworkSupervisor {
             };
             if captured == durable {
                 self.mailbox_adoption = adoption;
+                // Test round 1, T33: the friend code follows the card this
+                // runtime prepared.
+                if let Some(short_codes) = &self.short_codes {
+                    short_codes.device.send_replace(runtime.signing_device());
+                }
                 return Ok(runtime);
             }
             tracing::info!(

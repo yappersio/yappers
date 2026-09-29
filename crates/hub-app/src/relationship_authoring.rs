@@ -73,7 +73,7 @@ impl<'app> FriendRequestAuthoring<'app> {
         }
         let peer = self
             .app
-            .import_inline_contact_hub_card(local_account, peer_hub_card)?;
+            .import_contact_hub_card(local_account, peer_hub_card)?;
         let peer_account = peer.account_id();
         if peer_account == local_account {
             return Err(AcceptFriendRequestError::SelfRequest);

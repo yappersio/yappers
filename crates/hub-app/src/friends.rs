@@ -86,6 +86,40 @@ impl HubApp {
         Ok(ImportedHubCard::new(verified, put_outcome))
     }
 
+    /// Test round 1, T33: the peer HubCard a friend request goes to. A card
+    /// with an inline proof imports as [`Self::import_inline_contact_hub_card`]
+    /// does. A proofless one -- a friend invite that dropped its proof to fit
+    /// in 2 KB, or a card past the inline limits -- carries no authority of
+    /// its own: it must be one of the cards stored for its account, and it
+    /// verifies against the manifest stored with them, which the import that
+    /// fetched the account's governance first
+    /// ([`Self::import_hub_card_via_bootstrap`]) verified. Without such a
+    /// card it is refused [`ImportHubCardError::ManifestResolutionRequired`].
+    pub(crate) fn import_contact_hub_card(
+        &self,
+        local_account: AccountId,
+        card: &HubCard,
+    ) -> Result<ImportedHubCard, ImportHubCardError> {
+        if card.unsigned.inline_manifest_proof.is_some() {
+            return self.import_inline_contact_hub_card(local_account, card);
+        }
+        let peer_account = card.unsigned.account_id;
+        if !self.store.governance().frontier(peer_account)?.is_empty() {
+            return Err(ImportHubCardError::LocalRouteRequiresExplicitInstall);
+        }
+        let stored = self
+            .store
+            .hub_cards()
+            .current(peer_account)?
+            .filter(|stored| stored.cards().contains(card))
+            .ok_or(ImportHubCardError::ManifestResolutionRequired)?;
+        let verified = verify_hub_card(card, stored.manifest())?;
+        Ok(ImportedHubCard::new(
+            verified,
+            HubCardPutOutcome::AlreadyPresent,
+        ))
+    }
+
     pub(crate) fn prepare_inline_contact_hub_card(
         &self,
         local_account: AccountId,

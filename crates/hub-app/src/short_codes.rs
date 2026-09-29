@@ -27,6 +27,13 @@
 //! friend code keeps only the new one, and revoking a Space code, or
 //! cancelling the invite it stands for, stops its republishing.
 //!
+//! The friend code follows the account's HubCard (test round 1, T33): before
+//! each pass, and whenever the network starts again, the republisher makes
+//! the invite of the current card and keeps the code standing for it,
+//! publishing it at once when it changed. A new mailbox, device or manifest
+//! reaches senders without the owner opening their code again, and an old
+//! mailbox is not left to its grace.
+//!
 //! ## Threat model
 //!
 //! See `hub_crypto::short_code`: a Space code holds 40 bits and a friend
@@ -46,15 +53,16 @@ use hub_core::{
     ids::{RoomId, RoomOperationId},
 };
 use hub_crypto::{
-    OsEntropy, SHORT_CODE_MAX_TICKET_BYTES, ShortCode, ShortCodeError, ShortCodeKind,
-    ShortTicketKind, open_short_ticket, seal_short_ticket, short_ticket_chunk_count,
+    DeviceKeyBundle, OsEntropy, SHORT_CODE_MAX_TICKET_BYTES, ShortCode, ShortCodeError,
+    ShortCodeKind, ShortTicketKind, open_short_ticket, seal_short_ticket, short_ticket_chunk_count,
 };
 use hub_net::short_code_registry::{ShortCodeRegistry, ShortCodeRegistryError};
-use tokio::task::JoinHandle;
+use tokio::{sync::watch, task::JoinHandle};
 use tokio_util::sync::CancellationToken;
 
 use crate::{
-    HubApp,
+    AccountFriendControlError, AccountShortCodeError, HubApp,
+    account_friendship::friend_invite_of_card,
     scoped_invite_link::{SCOPED_INVITE_LINK_PREFIX, ScopedInviteLink},
     scoped_join_link::{SCOPED_JOIN_LINK_PREFIX, ScopedJoinLink},
 };
@@ -91,10 +99,12 @@ struct ShortCodeBook {
     space: Vec<KeptCode>,
 }
 
-/// This app's kept codes, read from disk once (see the module doc).
+/// This app's kept codes, read from disk once (see the module doc), and the
+/// registry chosen in place of the pkarr relays, if any.
 #[derive(Default)]
 pub(crate) struct ShortCodeState {
     book: Mutex<Option<ShortCodeBook>>,
+    registry: Mutex<Option<Arc<dyn ShortCodeRegistry>>>,
 }
 
 /// What a code stands for, as [`ShortCodes::resolve`] opens it.
@@ -315,6 +325,92 @@ impl<'app> ShortCodes<'app> {
             .book()?
             .as_ref()
             .is_some_and(|book| book.friend.is_some() || !book.space.is_empty()))
+    }
+
+    /// Has the account network take `registry` for short codes in place of
+    /// the pkarr relays: a host's own registry, or a test's in-memory one,
+    /// so that no network start of this app publishes to the public relays.
+    /// A running account network keeps the registry it already took; the
+    /// next one started takes this one.
+    pub fn use_registry(&self, registry: Arc<dyn ShortCodeRegistry>) {
+        *self.chosen() = Some(registry);
+    }
+
+    /// The registry [`Self::use_registry`] chose, if any.
+    pub(crate) fn chosen_registry(&self) -> Option<Arc<dyn ShortCodeRegistry>> {
+        self.chosen().clone()
+    }
+
+    fn chosen(&self) -> MutexGuard<'_, Option<Arc<dyn ShortCodeRegistry>>> {
+        self.app
+            .short_code_state()
+            .registry
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Test round 1, T33: keeps the personal friend code standing for the
+    /// invite of the account's current HubCard as of `now_ms`, made with
+    /// `device`, the card's signer (see the module doc); returns whether the
+    /// invite it stands for changed, which is then to be published. Nothing
+    /// changes without a kept code or a current card, when `device` did not
+    /// sign the card, or when the code stands for another account's invite.
+    pub(crate) fn follow_current_card(
+        &self,
+        device: &DeviceKeyBundle,
+        now_ms: u64,
+    ) -> Result<bool, AccountShortCodeError> {
+        let Some(kept) = self.book()?.as_ref().and_then(|book| book.friend.clone()) else {
+            return Ok(false);
+        };
+        let Some(prepared) = self
+            .app
+            .prepared_local_hub_card(now_ms)
+            .map_err(AccountFriendControlError::from)?
+        else {
+            return Ok(false);
+        };
+        let card = prepared.card();
+        let kept_account = FriendInvite::parse(&ticket_text(kept.kind, &kept.ticket))
+            .ok()
+            .map(|invite| invite.card().unsigned.account_id);
+        if kept_account != Some(card.unsigned.account_id)
+            || card.unsigned.signer_device_id != device.device_id()
+            || card.unsigned.signer_device_generation != device.generation()
+            || card.unsigned.signer_public_key != device.signing_key().public_key()
+        {
+            return Ok(false);
+        }
+        let text = friend_invite_of_card(card, device)?
+            .encode()
+            .map_err(|_| ShortCodeUseError::TicketMalformed)?;
+        let ticket = ticket_binary(ShortTicketKind::FriendInvite, &text)?;
+        if kept.ticket == ticket {
+            return Ok(false);
+        }
+        let mut changed = false;
+        self.update(|book| {
+            if let Some(friend) = book.friend.as_mut()
+                && friend.code == kept.code
+                && friend.ticket != ticket
+            {
+                friend.ticket = ticket;
+                changed = true;
+            }
+        })?;
+        Ok(changed)
+    }
+
+    /// Publishes the kept personal friend code again, if any.
+    async fn republish_friend_code(
+        &self,
+        registry: &dyn ShortCodeRegistry,
+    ) -> Result<(), ShortCodeUseError> {
+        let kept = self.book()?.as_ref().and_then(|book| book.friend.clone());
+        match kept {
+            Some(kept) => publish(registry, &kept).await,
+            None => Ok(()),
+        }
     }
 
     /// Resolves the code `input` names into what it stands for, as of
@@ -616,26 +712,69 @@ impl<'a> Reader<'a> {
 }
 
 /// Republishes every kept code of `app` through `registry` every
-/// [`SHORT_CODE_REPUBLISH_EVERY`], at once first, until `cancel` fires.
+/// [`SHORT_CODE_REPUBLISH_EVERY`], at once first, until `cancel` fires, the
+/// friend code following the account's HubCard (see the module doc): each
+/// pass makes the current card's invite with the signing device `device`
+/// holds, and a device sent there -- the network started again -- runs a
+/// pass for the friend code alone at once, which publishes it only when its
+/// invite changed.
 pub fn spawn_short_code_republisher(
     app: Arc<HubApp>,
     registry: Arc<dyn ShortCodeRegistry>,
+    mut device: watch::Receiver<Arc<DeviceKeyBundle>>,
     cancel: CancellationToken,
 ) -> JoinHandle<()> {
     tokio::spawn(async move {
+        let mut every_code = true;
+        let mut device_open = true;
         loop {
             if let Some(now_ms) = republish_now_ms() {
-                let republished = app.short_codes().republish(registry.as_ref(), now_ms).await;
-                if let Err(error) = republished {
-                    tracing::debug!(?error, "short codes: republishing failed");
-                }
+                let signer = Arc::clone(&device.borrow_and_update());
+                republish_pass(&app, registry.as_ref(), &signer, every_code, now_ms).await;
             }
             tokio::select! {
                 () = cancel.cancelled() => return,
-                () = tokio::time::sleep(SHORT_CODE_REPUBLISH_EVERY) => {}
+                () = tokio::time::sleep(SHORT_CODE_REPUBLISH_EVERY) => every_code = true,
+                changed = device.changed(), if device_open => {
+                    device_open = changed.is_ok();
+                    every_code = false;
+                }
             }
         }
     })
+}
+
+/// One pass of [`spawn_short_code_republisher`]: the friend code follows the
+/// current card, made with `device`; then every kept code is published again
+/// when `every_code`, else the friend code alone when its invite changed.
+async fn republish_pass(
+    app: &HubApp,
+    registry: &dyn ShortCodeRegistry,
+    device: &DeviceKeyBundle,
+    every_code: bool,
+    now_ms: u64,
+) {
+    let codes = app.short_codes();
+    let followed = match codes.follow_current_card(device, now_ms) {
+        Ok(changed) => changed,
+        Err(error) => {
+            tracing::debug!(
+                ?error,
+                "short codes: the friend code did not follow the card"
+            );
+            false
+        }
+    };
+    let republished = if every_code {
+        codes.republish(registry, now_ms).await.map(|_| ())
+    } else if followed {
+        codes.republish_friend_code(registry).await
+    } else {
+        Ok(())
+    };
+    if let Err(error) = republished {
+        tracing::debug!(?error, "short codes: republishing failed");
+    }
 }
 
 fn republish_now_ms() -> Option<u64> {

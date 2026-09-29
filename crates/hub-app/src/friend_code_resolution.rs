@@ -1,12 +1,15 @@
 use hub_core::{
     friend_code::FriendCode,
     friend_invite::FriendInvite,
+    hub_card::HubCard,
     ids::{AccountId, DeviceId, IrohEndpointId, MailboxRequestId},
     mailbox::MailboxResolveRequest,
     wire::{FriendSubmissionSecret, MailboxOutcome},
 };
 use hub_crypto::{EntropyError, EntropySource, OsEntropy};
-use hub_net::{IrohEndpoint, IrohEndpointAddr, MailboxClient, MailboxClientError};
+use hub_net::{
+    IrohEndpoint, IrohEndpointAddr, MailboxClient, MailboxClientError, endpoint_addr_from_hints,
+};
 
 use crate::{DefaultMailboxRoute, HubApp, ImportHubCardError, ImportedHubCard, LocalDeviceNode};
 
@@ -168,12 +171,59 @@ pub(crate) async fn import_friend_invite_on_endpoint(
     }
     let imported = if card.unsigned.inline_manifest_proof.is_some() {
         app.import_inline_contact_hub_card(local_account, card)?
+    } else if let Some(published) = published_card_with_proof(endpoint, card).await {
+        app.import_inline_contact_hub_card(local_account, &published)?
     } else {
         app.import_hub_card_via_bootstrap(endpoint, card)
             .await
             .map_err(FriendCodeResolutionError::bootstrap_import)?
     };
     Ok(ResolvedFriendCode { imported })
+}
+
+/// Test round 1, T33: the card, with its inline proof, that the owner of
+/// `card` -- a proofless invite card, cut down to fit in 2 KB -- published at
+/// the mailbox `card` names (`HubApp::publish_local_hub_card_for_active_device`).
+/// That mailbox answers while the owner is offline, so a request to an
+/// account whose card outgrew an invite is still authored and queued
+/// instead of needing the owner's device online for its governance. `None`
+/// when the mailbox does not answer, holds no card under the invite's
+/// submission secret, or holds one of another account, of an older manifest
+/// or without a proof; the caller then fetches the governance from the
+/// owner's device.
+async fn published_card_with_proof(endpoint: &IrohEndpoint, card: &HubCard) -> Option<HubCard> {
+    let destination = endpoint_addr_from_hints(
+        card.unsigned.mailbox_service_endpoint_id,
+        &card.unsigned.mailbox_service_direct_addresses,
+        &card.unsigned.mailbox_service_relay_urls,
+    )
+    .ok()?;
+    let mut request_id = [0_u8; 16];
+    OsEntropy.fill(&mut request_id).ok()?;
+    let result = match MailboxClient::new()
+        .resolve(
+            endpoint,
+            destination,
+            MailboxRequestId::from_bytes(request_id),
+            &MailboxResolveRequest::any_current(card.unsigned.friend_submission_secret),
+        )
+        .await
+    {
+        Ok(result) => result,
+        Err(error) => {
+            tracing::debug!(?error, "friend invite: the card's mailbox did not answer");
+            return None;
+        }
+    };
+    let published = result.card.as_deref()?;
+    let matches = result.response.outcome == MailboxOutcome::FOUND
+        && published.unsigned.account_id == card.unsigned.account_id
+        && published.unsigned.friend_submission_secret == card.unsigned.friend_submission_secret
+        && published.unsigned.manifest_generation >= card.unsigned.manifest_generation
+        && published.unsigned.inline_manifest_proof.is_some()
+        && result.response.manifest_proof.as_ref()
+            == published.unsigned.inline_manifest_proof.as_ref();
+    matches.then(|| published.clone())
 }
 
 #[derive(Debug, thiserror::Error)]

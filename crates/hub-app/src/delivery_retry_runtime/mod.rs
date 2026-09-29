@@ -50,6 +50,13 @@ impl DeliveryRetryWakeRegistry {
 }
 
 impl HubApp {
+    /// Retries at once, its backoff reset, whatever `local_account` still
+    /// owes `peer_account`, when the running retry runtime holds a route to
+    /// it: new work for the peer, or the peer seen reachable (test round 1,
+    /// T33: a friend control it sent this device directly, a Space session
+    /// with one of its devices, or one of them coming online in a Space's
+    /// presence), so a returning recipient does not wait out a backoff of up
+    /// to 5 minutes. A peer without a route costs a lookup; nothing polls.
     pub(crate) fn signal_delivery_retry(&self, local_account: AccountId, peer_account: AccountId) {
         self.delivery_retry_wakes
             .signal(local_account, peer_account);
