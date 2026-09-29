@@ -9,6 +9,9 @@
 //   - A friend request and its acceptance are always news.
 //   - Voice join and leave cues are sounds only, for the voice channel the reader is in; they play
 //     in a focused window too, since the call is what they belong to.
+//   - While the app is locked (test round 1, T30) the reader sees the lock screen, not a
+//     conversation, so every news is news; and a notification tells of news, never what it is:
+//     `shownNotice` swaps its words for the locked notice.
 // The user's own messages and those of another device of the same account never get here: the
 // watchers leave them out before asking.
 
@@ -19,6 +22,7 @@ import {
   soundsAudible,
   type NotificationPreferences,
 } from "./notificationPreferences";
+import { lockedNotice, type Notice, type NotificationCopy } from "./notificationText";
 import type { SoundKind } from "./soundPalettes";
 
 /** What the window shows and whether the reader can see it. */
@@ -26,6 +30,18 @@ export interface Attention {
   /** The window is focused and visible: not in the background, not hidden to the tray. */
   windowFocused: boolean;
   open: OpenConversation | null;
+  /** The app is locked behind its password: the window shows the lock screen and no content. */
+  locked: boolean;
+}
+
+/** Whether the reader sees this conversation arrive: a focused, unlocked window showing it. */
+function watching(attention: Attention, open: (conversation: OpenConversation | null) => boolean) {
+  return attention.windowFocused && !attention.locked && open(attention.open);
+}
+
+/** What a notification may say: its own words, or while the app is locked the locked notice. */
+export function shownNotice(attention: Attention, notice: Notice, copy: NotificationCopy): Notice {
+  return attention.locked ? lockedNotice(copy) : notice;
 }
 
 /** What to do about one piece of news. */
@@ -82,8 +98,7 @@ export function decideChannelMessage(
 ): Delivery | null {
   if (silenced(preferences, channel.spaceId, channel.channelId)) return null;
   const { spaceId, channelId } = channel;
-  const seen = attention.windowFocused && isChannelOpen(attention.open, spaceId, channelId);
-  if (seen) return null;
+  if (watching(attention, (open) => isChannelOpen(open, spaceId, channelId))) return null;
   return delivery(preferences, true, mention ? "mention" : "message");
 }
 
@@ -94,7 +109,7 @@ export function decideDirectMessage(
   peerAccountId: string,
 ): Delivery | null {
   if (silenced(preferences)) return null;
-  if (attention.windowFocused && isDirectOpen(attention.open, peerAccountId)) return null;
+  if (watching(attention, (open) => isDirectOpen(open, peerAccountId))) return null;
   return delivery(preferences, true, "direct");
 }
 

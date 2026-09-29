@@ -40,5 +40,7 @@ export const notificationsMessages: MessageCatalog["notifications"] = {
     friendRequestBody: (name: string): string => `${name} seninle arkadaş olmak istiyor.`,
     friendAcceptedTitle: "Arkadaşlık isteği kabul edildi",
     friendAcceptedBody: (name: string): string => `${name} arkadaşlık isteğini kabul etti.`,
+    lockedTitle: "Hub",
+    lockedBody: "Yeni etkinliğin var. Görmek için Hub'ın kilidini aç.",
   },
 };

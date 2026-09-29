@@ -5,6 +5,8 @@
 //     turned "show message content" off.
 //   - A direct message: the title is the sender; the body is the text, or "New message".
 //   - A friend request and its acceptance: their own title and a line naming the person.
+//   - Anything while the app is locked (test round 1, T30): one fixed notice that tells of news
+//     and nothing of it -- no person, Space, channel or text.
 // Text is folded to one line and cut, so a long message or an attachment list stays a notification.
 
 /** The wording the notifications use, from the catalog (`notifications.toast`). */
@@ -20,6 +22,9 @@ export interface NotificationCopy {
   friendRequestBody(name: string): string;
   friendAcceptedTitle: string;
   friendAcceptedBody(name: string): string;
+  /** The notice while the app is locked. */
+  lockedTitle: string;
+  lockedBody: string;
 }
 
 export interface Notice {
@@ -81,4 +86,9 @@ export function friendRequestNotice(copy: NotificationCopy, name: string): Notic
 
 export function friendAcceptedNotice(copy: NotificationCopy, name: string): Notice {
   return { title: copy.friendAcceptedTitle, body: copy.friendAcceptedBody(name) };
+}
+
+/** The one notice a locked app shows, whatever the news. */
+export function lockedNotice(copy: NotificationCopy): Notice {
+  return { title: copy.lockedTitle, body: copy.lockedBody };
 }

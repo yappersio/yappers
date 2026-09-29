@@ -376,8 +376,11 @@ export function getAppSnapshot(): Promise<AppSnapshot> {
   return invoke<AppSnapshot>("get_app_snapshot");
 }
 
-export function createAccount(): Promise<AccountBackupResponse> {
-  return invoke<AccountBackupResponse>("create_account");
+/** With `password`, the new device's keys are sealed with that app password (`appLockBridge.ts`). */
+export function createAccount(password?: string): Promise<AccountBackupResponse> {
+  return password === undefined
+    ? invoke<AccountBackupResponse>("create_account")
+    : invoke<AccountBackupResponse>("create_account", { password });
 }
 
 export function resumeAccountBackup(): Promise<AccountBackupResponse> {
@@ -390,8 +393,12 @@ export function confirmAccountBackup(
   return invoke<AppSnapshot>("confirm_account_backup", { verificationWords });
 }
 
-export function importAccount(words: string): Promise<AppSnapshot> {
-  return invoke<AppSnapshot>("import_account", { words });
+/** With `password`, the new device's keys are sealed with that app password (`appLockBridge.ts`). */
+export function importAccount(words: string, password?: string): Promise<AppSnapshot> {
+  return invoke<AppSnapshot>(
+    "import_account",
+    password === undefined ? { words } : { words, password },
+  );
 }
 
 export function startDevicePairing(): Promise<AppSnapshot> {

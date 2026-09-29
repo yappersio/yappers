@@ -568,3 +568,34 @@ describe("a run", () => {
     expect(harness.notifier.show).toHaveBeenCalledTimes(TOAST_LIMIT + 1);
   });
 });
+
+describe("a locked app (test round 1, T30)", () => {
+  it("notifies of news with no content: no Space, channel, sender or text", async () => {
+    const harness = createHarness();
+    await harness.start();
+    harness.world.locked = true;
+    // The lock screen hides the open channel of a focused window.
+    harness.world.open = { kind: "channel", spaceId: SPACE, channelId: GENERAL };
+    await arrive(harness, [fresh({ text: "the launch code is 4471" })]);
+    expect(harness.notifier.show).toHaveBeenCalledExactlyOnceWith({
+      title: "Hub",
+      body: "You have new activity. Unlock Hub to see it.",
+    });
+    expect(harness.sounds.play).toHaveBeenCalledExactlyOnceWith("message");
+  });
+
+  it("follows the lock at delivery, and tells the content again once unlocked", async () => {
+    const harness = createHarness();
+    await harness.start();
+    unfocused(harness);
+    harness.world.locked = true;
+    const first = fresh({ text: "first" });
+    await arrive(harness, [first]);
+    harness.world.locked = false;
+    await arrive(harness, [fresh({ text: "second" }), first]);
+    expect(harness.notifier.show.mock.calls).toEqual([
+      [{ title: "Hub", body: "You have new activity. Unlock Hub to see it." }],
+      [{ title: "Atlas \u{203a} #general", body: "Alice: second" }],
+    ]);
+  });
+});

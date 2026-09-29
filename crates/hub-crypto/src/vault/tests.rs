@@ -149,6 +149,42 @@ fn password_root_and_device_records_round_trip_with_explicit_lock_sessions() {
 }
 
 #[test]
+fn duplicated_device_session_holds_the_same_secrets_independently() {
+    let mnemonic = AccountMnemonic::import(MNEMONIC).unwrap();
+    let account_id = mnemonic.derive_root_signing_key().unwrap().account_id();
+    let password = VaultPassword::new("duplicate password");
+    let mut entropy = PatternEntropy(7);
+    let device = DeviceKeyBundle::generate(3, &mut entropy).unwrap();
+    let endpoint_secret = crate::IrohEndpointSecret::from_bytes([9; 32]);
+    let record = VaultRecord::seal_device_password(
+        account_id,
+        &device,
+        &endpoint_secret,
+        &password,
+        &mut entropy,
+    )
+    .unwrap();
+    let session = record
+        .unlock_device_password(&password, &mut UnlockThrottle::default(), 1_000)
+        .unwrap();
+
+    let copy = session.duplicate().unwrap();
+    session.lock();
+    assert_eq!(copy.device().device_id(), device.device_id());
+    assert_eq!(copy.device().generation(), 3);
+    assert_eq!(
+        copy.device().signing_key().public_key(),
+        device.signing_key().public_key()
+    );
+    assert_eq!(
+        copy.device().encryption_key().public_key(),
+        device.encryption_key().public_key()
+    );
+    assert_eq!(&*copy.iroh_endpoint_secret().to_bytes(), &[9; 32]);
+    copy.lock();
+}
+
+#[test]
 fn wrong_password_tamper_and_record_substitution_fail_closed_with_throttle() {
     let password = VaultPassword::new("right password");
     let wrong = VaultPassword::new("wrong password");

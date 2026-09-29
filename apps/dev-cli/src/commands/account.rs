@@ -35,14 +35,14 @@ async fn create(output: OutputMode) -> Result<(), AccountCommandError> {
         return Err(AccountCommandError::JsonCreateUnsupported);
     }
     let app = HubApp::open(None)?;
-    let outcome = app.create_account_platform_user().await?;
+    let outcome = app.create_account_platform_user(None).await?;
     emit_initialization(&app, outcome, output, true)
 }
 
 async fn import(output: OutputMode) -> Result<(), AccountCommandError> {
     let words = read_mnemonic()?;
     let app = HubApp::open(None)?;
-    let outcome = app.import_account_platform_user(words.trim()).await?;
+    let outcome = app.import_account_platform_user(words.trim(), None).await?;
     emit_initialization(&app, outcome, output, false)
 }
 

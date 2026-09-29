@@ -1,11 +1,13 @@
 import { describe, expect, it } from "vitest";
 
+import { enCatalog } from "../../i18n/catalogs/en";
 import {
   channelIsSilent,
   decideChannelMessage,
   decideDirectMessage,
   decideFriend,
   decideVoice,
+  shownNotice,
   type Attention,
 } from "./notificationDecision";
 import { ALICE, GENERAL, OTHER_SPACE, RANDOM, SPACE, VOICE } from "./notificationFixtures";
@@ -22,7 +24,7 @@ function preferences(overrides: Partial<NotificationPreferences> = {}): Notifica
 }
 
 function attention(overrides: Partial<Attention> = {}): Attention {
-  return { windowFocused: true, open: null, ...overrides };
+  return { windowFocused: true, open: null, locked: false, ...overrides };
 }
 
 const openChannel: Attention["open"] = { kind: "channel", spaceId: SPACE, channelId: GENERAL };
@@ -208,5 +210,38 @@ describe("a voice cue", () => {
       toast: false,
       sound: "voiceJoin",
     });
+  });
+});
+
+describe("a locked app (test round 1, T30)", () => {
+  const locked = attention({ locked: true });
+  const lockedOnChannel = attention({ locked: true, open: openChannel });
+  const lockedOnDirect = attention({ locked: true, open: openDirect });
+
+  it("notifies of news in the conversation the window showed: the reader sees the lock screen", () => {
+    expect(decideChannelMessage(preferences(), lockedOnChannel, channel, false)).toEqual({
+      toast: true,
+      sound: "message",
+    });
+    expect(decideDirectMessage(preferences(), lockedOnDirect, ALICE)).toEqual({
+      toast: true,
+      sound: "direct",
+    });
+  });
+
+  it("keeps Do Not Disturb and the mutes", () => {
+    expect(decideChannelMessage(preferences({ doNotDisturb: true }), locked, channel, true)).toBeNull();
+    expect(decideChannelMessage(preferences({ mutedSpaces: [SPACE] }), locked, channel, false)).toBeNull();
+    expect(decideDirectMessage(preferences({ doNotDisturb: true }), locked, ALICE)).toBeNull();
+  });
+
+  it("shows the locked notice in place of any notice's words, and the words when unlocked", () => {
+    const copy = enCatalog.notifications.toast;
+    const notice = { title: "Atlas #general", body: "Alice: the launch code is 4471" };
+    expect(shownNotice(locked, notice, copy)).toEqual({
+      title: copy.lockedTitle,
+      body: copy.lockedBody,
+    });
+    expect(shownNotice(attention(), notice, copy)).toBe(notice);
   });
 });

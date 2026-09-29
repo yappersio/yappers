@@ -324,6 +324,26 @@ impl DeviceVaultSession {
         (self.device, self.iroh_endpoint_secret)
     }
 
+    /// An independent copy of these secrets, for a process that keeps a
+    /// password-sealed device vault open in memory after one unlock (test
+    /// round 1, T30: the app password).
+    pub fn duplicate(&self) -> Result<Self, VaultError> {
+        let (signing_seed, encryption_secret) = self.device.secret_parts();
+        let device = DeviceKeyBundle::from_secret_parts(
+            self.device.device_id(),
+            self.device.generation(),
+            signing_seed,
+            encryption_secret,
+        )
+        .map_err(|_| VaultError::InvalidPayload)?;
+        Ok(Self {
+            device,
+            iroh_endpoint_secret: IrohEndpointSecret::from_bytes(
+                *self.iroh_endpoint_secret.to_bytes(),
+            ),
+        })
+    }
+
     pub fn lock(self) {}
 }
 

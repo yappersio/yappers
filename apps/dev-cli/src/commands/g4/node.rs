@@ -58,7 +58,7 @@ impl G4Node {
             None => None,
         };
         let app = Arc::new(HubApp::open(Some(data_dir))?);
-        match app.create_account_platform_user().await? {
+        match app.create_account_platform_user(None).await? {
             AccountInitializationOutcome::Ready(_) => {}
             AccountInitializationOutcome::RecoveryRequired { error, .. } => {
                 return Err(error.into());

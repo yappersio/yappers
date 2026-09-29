@@ -17,7 +17,7 @@ use hub_core::{
 };
 use hub_crypto::{
     AccountMnemonic, DeviceVaultSession, EntropyError, OsEntropy, RootVaultSession, UnlockThrottle,
-    VaultError, VaultPassword, VaultRecord, VaultRecordKind,
+    VaultError, VaultPassword, VaultProtectorKind, VaultRecord, VaultRecordKind,
 };
 use hub_net::{EndpointConfig, EndpointMode, IrohEndpoint, IrohSecretKey, RelayChoice};
 use hub_store::{DeviceRouteSelector, LocalIdentity, StoreError, VaultAccessError, VaultKey};
@@ -59,6 +59,19 @@ impl UnlockedLocalDevice {
 
     pub fn lock(self) {
         self.vault.lock();
+    }
+
+    /// An independent copy, for the app password's open vault (test round 1,
+    /// T30), which hands one out per unlock.
+    pub(crate) fn duplicate(&self) -> Result<Self, VaultError> {
+        Ok(Self {
+            identity: self.identity,
+            vault: self.vault.duplicate()?,
+        })
+    }
+
+    pub(crate) const fn vault(&self) -> &DeviceVaultSession {
+        &self.vault
     }
 
     /// The device key bundle alone, shared, for work that signs for as long
@@ -528,30 +541,62 @@ impl HubApp {
         Ok(root)
     }
 
+    /// With an app password set (test round 1, T30), hands out the vault the
+    /// password opened, or `AppPasswordLocked` before it is entered.
     pub fn unlock_local_device_windows(
         &self,
     ) -> Result<UnlockedLocalDevice, LocalDeviceUnlockError> {
         let identity = self.local_identity()?;
-        let vault = self.store().vault().unlock_device_windows(VaultKey::new(
-            identity.account_id(),
-            VaultRecordKind::Device,
-        ))?;
+        if let Some(open) = self.app_password_open_device(identity)? {
+            return Ok(open);
+        }
+        let key = VaultKey::new(identity.account_id(), VaultRecordKind::Device);
+        let vault = self
+            .store()
+            .vault()
+            .unlock_device_windows(key)
+            .map_err(|error| self.device_unlock_error(key, error))?;
         validate_unlocked(identity, vault)
     }
 
+    /// With an app password set (test round 1, T30), hands out the vault the
+    /// password opened, or `AppPasswordLocked` before it is entered.
     pub async fn unlock_local_device_platform_user(
         &self,
     ) -> Result<UnlockedLocalDevice, LocalDeviceUnlockError> {
         let identity = self.local_identity()?;
+        if let Some(open) = self.app_password_open_device(identity)? {
+            return Ok(open);
+        }
+        let key = VaultKey::new(identity.account_id(), VaultRecordKind::Device);
         let vault = self
             .store()
             .vault()
-            .unlock_device_platform_user(VaultKey::new(
-                identity.account_id(),
-                VaultRecordKind::Device,
-            ))
-            .await?;
+            .unlock_device_platform_user(key)
+            .await
+            .map_err(|error| self.device_unlock_error(key, error))?;
         validate_unlocked(identity, vault)
+    }
+
+    /// A platform unlock refused as `ProtectorMismatch` because the vault is
+    /// sealed with the app password is `AppPasswordLocked`.
+    fn device_unlock_error(
+        &self,
+        key: VaultKey,
+        error: VaultAccessError,
+    ) -> LocalDeviceUnlockError {
+        if !matches!(
+            error,
+            VaultAccessError::Vault(VaultError::ProtectorMismatch)
+        ) {
+            return error.into();
+        }
+        match self.store().vault().load(key) {
+            Ok(snapshot) if snapshot.protector_kind() == VaultProtectorKind::PasswordArgon2id => {
+                LocalDeviceUnlockError::AppPasswordLocked
+            }
+            _ => error.into(),
+        }
     }
 
     pub fn unlock_local_device_password(
@@ -575,7 +620,7 @@ impl HubApp {
     }
 }
 
-fn validate_unlocked(
+pub(crate) fn validate_unlocked(
     identity: LocalIdentity,
     vault: DeviceVaultSession,
 ) -> Result<UnlockedLocalDevice, LocalDeviceUnlockError> {
@@ -688,6 +733,10 @@ pub enum LocalDeviceUnlockError {
     DeviceIdentityMismatch,
     #[error("unlocked Iroh endpoint key does not match the durable local identity")]
     EndpointIdentityMismatch,
+    /// Test round 1, T30: the device vault is sealed with the app password,
+    /// which was not entered yet.
+    #[error("the device vault waits for the app password")]
+    AppPasswordLocked,
     #[error(transparent)]
     Store(#[from] StoreError),
     #[error(transparent)]

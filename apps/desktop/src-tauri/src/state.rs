@@ -72,6 +72,10 @@ pub use packet::{
 };
 mod content;
 pub use content::{ContentResourcePolicyInput, ContentResourceSettingsResponse};
+mod app_lock;
+pub(crate) use app_lock::AppLockErrorKind;
+pub use app_lock::AppLockStatusResponse;
+use app_lock::DesktopAppLock;
 mod attachment_selections;
 use attachment_selections::AttachmentSelectionRegistry;
 pub use attachment_selections::{
@@ -215,6 +219,8 @@ pub struct DesktopState {
     /// Status sharing and typing indicators (plan slices S44f and S45c; see
     /// `state/presence_settings.rs`).
     presence_settings: DesktopPresenceSettings,
+    /// The app password's lock (test round 1, T30; see `state/app_lock.rs`).
+    app_lock: DesktopAppLock,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -633,6 +639,10 @@ pub enum DesktopStateError {
     Scoped(ScopedErrorKind),
     /// A DM call command was refused (see `state/dm_calls.rs`).
     DmCall(dm_calls::DmCallErrorKind),
+    /// An app password or lock command was refused, or a device command
+    /// while the app password keeps the keys sealed (test round 1, T30; see
+    /// `state/app_lock.rs`).
+    AppLock(AppLockErrorKind),
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -982,6 +992,7 @@ impl DesktopState {
         );
         let relay_settings = DesktopRelaySettings::open(app.store().data_dir());
         let presence_settings = DesktopPresenceSettings::open(app.store().data_dir());
+        let app_lock = DesktopAppLock::open(&app);
         let state = Self {
             app,
             session_id,
@@ -1045,6 +1056,7 @@ impl DesktopState {
             relay_settings,
             relay_status: RelayStatusPublisher::default(),
             presence_settings,
+            app_lock,
         };
         state.apply_presence_settings();
         Ok(state)
@@ -1141,6 +1153,11 @@ impl DesktopState {
         };
         if self.shutting_down.load(Ordering::Acquire) {
             return Err(DesktopStateError::FriendNetworkUnavailable);
+        }
+        // Test round 1, T30: the embedded mailbox waits for the app password
+        // with the network it configures (`app_unlock` starts it).
+        if self.app_password_keys_sealed() {
+            return Err(DesktopStateError::AppLock(AppLockErrorKind::Locked));
         }
         let mut owner = self.embedded_mailbox.lock().await;
         if owner.is_some() {
@@ -1413,7 +1430,19 @@ impl DesktopState {
         }
     }
 
+    /// Creates an account without an app password.
+    #[cfg(test)]
     pub async fn create_account(&self) -> Result<AccountBackupResponse, DesktopStateError> {
+        self.create_account_with_password(None).await
+    }
+
+    /// Creates the account; with `password` its device keys are sealed with
+    /// that app password (test round 1, T30; see `state/app_lock.rs`).
+    pub async fn create_account_with_password(
+        &self,
+        password: Option<String>,
+    ) -> Result<AccountBackupResponse, DesktopStateError> {
+        let password = password.map(app_lock::app_password_input).transpose()?;
         let _reservation = self
             .reserve_account_lifecycle(AccountLifecycleKind::Create)
             .await?;
@@ -1424,7 +1453,7 @@ impl DesktopState {
         .await;
         let outcome = self
             .app
-            .create_account_platform_user()
+            .create_account_platform_user(password.as_ref())
             .await
             .map_err(map_initialization_error)?;
         let backup_words = outcome
@@ -1453,6 +1482,9 @@ impl DesktopState {
             *account = account_from_outcome(&outcome);
             *account
         };
+        if password.is_some() {
+            self.app_password_created();
+        }
         let revision = self.revision.fetch_add(1, Ordering::AcqRel) + 1;
         Ok(AccountBackupResponse {
             snapshot: self.build_snapshot(account, revision)?,
@@ -1538,11 +1570,24 @@ impl DesktopState {
         self.build_snapshot(account, revision)
     }
 
+    /// Imports an account without an app password.
+    #[cfg(test)]
     pub async fn import_account(&self, words: String) -> Result<AppSnapshot, DesktopStateError> {
+        self.import_account_with_password(words, None).await
+    }
+
+    /// Imports the account; with `password` its device keys are sealed with
+    /// that app password (test round 1, T30; see `state/app_lock.rs`).
+    pub async fn import_account_with_password(
+        &self,
+        words: String,
+        password: Option<String>,
+    ) -> Result<AppSnapshot, DesktopStateError> {
         if words.len() > MAX_SEED_INPUT_BYTES {
             return Err(DesktopStateError::SeedInputTooLong);
         }
         let words = Zeroizing::new(words);
+        let password = password.map(app_lock::app_password_input).transpose()?;
         let _reservation = self
             .reserve_account_lifecycle(AccountLifecycleKind::Import)
             .await?;
@@ -1553,12 +1598,12 @@ impl DesktopState {
         .await;
         let outcome = self
             .app
-            .import_account_platform_user(words.as_str())
+            .import_account_platform_user(words.as_str(), password.as_ref())
             .await
             .map_err(map_initialization_error)?;
         // Durable once `import_account_platform_user` returns `Ok`; see the
-        // comment in `create_account` above - the same reasoning applies
-        // unchanged.
+        // comment in `create_account_with_password` above - the same
+        // reasoning applies unchanged.
         let _operation = self.operations.lock().await;
         let account = {
             let mut account = self
@@ -1569,6 +1614,9 @@ impl DesktopState {
             *account = account_from_outcome(&outcome);
             *account
         };
+        if password.is_some() {
+            self.app_password_created();
+        }
         let revision = self.revision.fetch_add(1, Ordering::AcqRel) + 1;
         self.build_snapshot(account, revision)
     }
@@ -1584,6 +1632,14 @@ impl DesktopState {
             }
             self.begin_network_generation()
         };
+        // Test round 1, T30: nothing connects before the app password is
+        // entered; `app_unlock` starts the network again.
+        if self.app_password_keys_sealed() {
+            return self.set_network_condition_for_generation(
+                generation,
+                NetworkCondition::healthy(NetworkStatus::WaitingForAccount),
+            );
+        }
         {
             let network = self.network.lock().await;
             if !network.is_configured() {
@@ -3068,6 +3124,9 @@ pub(super) const fn map_platform_vault_error(error: VaultError) -> Option<Deskto
 
 pub(super) fn map_device_unlock_error(error: LocalDeviceUnlockError) -> DesktopStateError {
     match error {
+        LocalDeviceUnlockError::AppPasswordLocked => {
+            DesktopStateError::AppLock(AppLockErrorKind::Locked)
+        }
         LocalDeviceUnlockError::Vault(VaultAccessError::Vault(error)) => {
             map_platform_vault_error(error).unwrap_or(DesktopStateError::DeviceUnlock)
         }

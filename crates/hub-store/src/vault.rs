@@ -335,6 +335,49 @@ impl<'store> VaultRepository<'store> {
             .map_err(VaultAccessError::Vault)
     }
 
+    /// Re-seals a vault under another protector (test round 1, T30: the app
+    /// password): replaces `expected`'s record with `replacement`, which holds
+    /// the same secrets, in one atomic file swap. The old record stays whole
+    /// on disk until the new one is durable. Refused when the stored record is
+    /// no longer `expected`'s, whatever happened to its unlock throttle
+    /// meanwhile; the new protector starts with a fresh throttle.
+    pub fn replace_exact(
+        &self,
+        expected: &VaultSnapshot,
+        replacement: &VaultRecord,
+    ) -> StoreResult<VaultSnapshot> {
+        let key = VaultKey::new(expected.account_id(), expected.kind());
+        validate_identity(key, replacement)?;
+        let _guard = self
+            .store
+            .vault_guard
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let path = self.path(key);
+        let current = load_bundle(&path, key)?;
+        if current.record.encode().map_err(StoreError::VaultCodec)?
+            != expected.record.encode().map_err(StoreError::VaultCodec)?
+        {
+            return Err(StoreError::VaultConflict {
+                expected: expected.revision,
+                actual: current.revision,
+            });
+        }
+        let revision = current
+            .revision
+            .checked_add(1)
+            .ok_or(StoreError::VaultCorrupt {
+                reason: "vault revision overflow",
+            })?;
+        let next = VaultSnapshot {
+            revision,
+            record: replacement.clone(),
+            throttle: UnlockThrottle::default(),
+        };
+        persist_bundle(&path, &encode_bundle(key, &next)?)?;
+        Ok(next)
+    }
+
     pub(crate) fn check_exact_pairing_device(&self, expected: &VaultRecord) -> StoreResult<()> {
         let _guard = self
             .store
@@ -716,6 +759,46 @@ mod tests {
         let visible = store.vault().load(key).expect("new visible");
         assert_eq!(visible.revision, 2);
         assert_eq!(visible.record.encode().unwrap(), new.encode().unwrap());
+    }
+
+    #[test]
+    fn replace_exact_swaps_the_record_and_refuses_a_stale_expectation() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let mnemonic = AccountMnemonic::import(PHRASE).expect("mnemonic");
+        let old_password = VaultPassword::new("old password");
+        let new_password = VaultPassword::new("new password");
+        let old = VaultRecord::seal_root_password(&mnemonic, &old_password, &mut OsEntropy)
+            .expect("old record");
+        let new = VaultRecord::seal_root_password(&mnemonic, &new_password, &mut OsEntropy)
+            .expect("new record");
+        let key = VaultKey::new(old.account_id(), old.kind());
+        let store = Store::open(Some(temp.path())).expect("store");
+        let vault = store.vault();
+        let created = vault
+            .create(&old, UnlockThrottle::default())
+            .expect("create");
+        assert!(matches!(
+            vault.unlock_root_password(key, &new_password, 1_000),
+            Err(VaultAccessError::Vault(VaultError::UnlockFailed))
+        ));
+        let throttled = vault.load(key).expect("throttled");
+        assert_eq!(throttled.throttle().consecutive_failures(), 1);
+
+        // A throttle change since `created` was read does not make it stale.
+        let replaced = vault.replace_exact(&created, &new).expect("replace");
+        assert_eq!(replaced.revision(), throttled.revision() + 1);
+        assert_eq!(replaced.throttle(), UnlockThrottle::default());
+        assert!(vault.contains_exact(&new).expect("contains new"));
+        vault
+            .unlock_root_password(key, &new_password, 1_000)
+            .expect("new password unlocks")
+            .lock();
+
+        assert!(matches!(
+            vault.replace_exact(&created, &old),
+            Err(StoreError::VaultConflict { .. })
+        ));
+        assert!(vault.contains_exact(&new).expect("new kept"));
     }
 
     fn fault_error(path: &Path) -> StoreError {

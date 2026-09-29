@@ -90,6 +90,8 @@ export function createHarness(options: HarnessOptions = {}) {
     now: NOW,
     focused: true,
     open: null as OpenConversation | null,
+    /** The app is locked behind its password. */
+    locked: false,
     listener: null as ((event: AppInvalidatedEvent) => void) | null,
     revision: 1,
     /** The newest page of each channel, newest first, by `space/channel`. */
@@ -145,6 +147,7 @@ export function createHarness(options: HarnessOptions = {}) {
       now: () => world.now,
       windowFocused: () => world.focused,
       openConversation: () => world.open,
+      appLocked: () => world.locked,
       onWindowShown: (handler) => {
         world.shown.add(handler);
         return () => void world.shown.delete(handler);

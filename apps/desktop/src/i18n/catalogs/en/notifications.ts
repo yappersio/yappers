@@ -42,5 +42,7 @@ export const notificationsMessages = {
     friendRequestBody: (name: string): string => `${name} wants to be your friend.`,
     friendAcceptedTitle: "Friend request accepted",
     friendAcceptedBody: (name: string): string => `${name} accepted your friend request.`,
+    lockedTitle: "Hub",
+    lockedBody: "You have new activity. Unlock Hub to see it.",
   },
 };

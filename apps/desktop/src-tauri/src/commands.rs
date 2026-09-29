@@ -19,6 +19,10 @@ pub struct CommandError {
     /// relay URL's position (plan slice N1).
     #[serde(skip_serializing_if = "Option::is_none")]
     entry: Option<usize>,
+    /// When the next app password entry is allowed, for the codes that name
+    /// it (test round 1, T30).
+    #[serde(rename = "retryAtMs", skip_serializing_if = "Option::is_none")]
+    retry_at_ms: Option<u64>,
 }
 
 type BoxedCommandFuture<'a, T> = Pin<Box<dyn Future<Output = Result<T, CommandError>> + Send + 'a>>;
@@ -39,6 +43,10 @@ impl From<DesktopStateError> for CommandError {
         }
         let entry = match &error {
             DesktopStateError::RelayUrlsInvalid(error) => error.index(),
+            _ => None,
+        };
+        let retry_at_ms = match &error {
+            DesktopStateError::AppLock(kind) => kind.retry_at_ms(),
             _ => None,
         };
         let code = match error {
@@ -155,8 +163,13 @@ impl From<DesktopStateError> for CommandError {
             DesktopStateError::PresenceSettingsUnavailable => "presence_settings_unavailable",
             DesktopStateError::Scoped(kind) => kind.code(),
             DesktopStateError::DmCall(kind) => kind.code(),
+            DesktopStateError::AppLock(kind) => kind.code(),
         };
-        Self { code, entry }
+        Self {
+            code,
+            entry,
+            retry_at_ms,
+        }
     }
 }
 
@@ -194,6 +207,7 @@ pub fn get_app_snapshot(app: AppHandle) -> Result<AppSnapshot, CommandError> {
                 .try_state::<crate::state::DesktopStartupFailure>()
                 .map_or("store_unavailable", |failure| failure.code()),
             entry: None,
+            retry_at_ms: None,
         }),
     }
 }
@@ -652,14 +666,21 @@ fn sync_diagnostic(record: hub_app::LocalDiagnosticRecord) -> DeviceSyncDiagnost
     }
 }
 
+/// `password`, when given, seals the new device's keys with that app password
+/// (test round 1, T30).
 #[tauri::command(async)]
 pub fn create_account(
+    password: Option<String>,
     app: AppHandle,
     state: State<'_, DesktopState>,
 ) -> BoxedCommandFuture<'_, AccountBackupResponse> {
     Box::pin(async move {
-        let response = state.create_account().await.map_err(CommandError::from)?;
+        let response = state
+            .create_account_with_password(password)
+            .await
+            .map_err(CommandError::from)?;
         emit_revision(&app, response.revision());
+        crate::app_lock_commands::emit_app_lock_status(&app);
         crate::spawn_network_start(app);
         Ok(response)
     })
@@ -689,18 +710,22 @@ pub async fn confirm_account_backup(
     Ok(snapshot)
 }
 
+/// `password`, when given, seals the new device's keys with that app password
+/// (test round 1, T30).
 #[tauri::command(async)]
 pub fn import_account(
     words: String,
+    password: Option<String>,
     app: AppHandle,
     state: State<'_, DesktopState>,
 ) -> BoxedCommandFuture<'_, AppSnapshot> {
     Box::pin(async move {
         let snapshot = state
-            .import_account(words)
+            .import_account_with_password(words, password)
             .await
             .map_err(CommandError::from)?;
         emit_revision(&app, snapshot.revision());
+        crate::app_lock_commands::emit_app_lock_status(&app);
         crate::spawn_network_start(app);
         Ok(snapshot)
     })

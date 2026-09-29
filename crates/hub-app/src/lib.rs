@@ -18,6 +18,7 @@ mod account_sync;
 mod account_sync_runtime;
 mod account_view_publication;
 mod activity;
+mod app_password;
 mod audio_control_authoring;
 mod audio_runtime;
 mod content_cancel;
@@ -164,6 +165,7 @@ pub use activity::{
     NetworkActivityUseCases, StreamActivityError, StreamActivityItem, StreamActivityObservation,
     StreamActivityState, StreamActivityTransportPath,
 };
+pub use app_password::{AppPasswordError, AppPasswordStatus};
 pub use audio_control_authoring::{AudioControlAuthoring, AudioControlAuthoringError};
 pub use audio_runtime::{
     AudioAuthorityError, AudioCaptureFrame, AudioCaptureFrameError, AudioMediaCipherError,
@@ -552,6 +554,8 @@ pub struct HubApp {
     /// Plan slice FF1: the short codes this device shares, read from disk
     /// once.
     short_codes: short_codes::ShortCodeState,
+    /// Test round 1, T30: the device vault the app password opened.
+    app_password: app_password::AppPasswordState,
     /// Test-only: how many rebuilds [`Self::current_account_view`] ran.
     #[cfg(test)]
     account_view_refresh_count: AtomicU64,
@@ -684,6 +688,7 @@ impl HubApp {
             space_mailbox_fanout_wake: tokio::sync::Notify::new(),
             account_view_refreshes: Mutex::new(BTreeMap::new()),
             short_codes: short_codes::ShortCodeState::default(),
+            app_password: app_password::AppPasswordState::default(),
             #[cfg(test)]
             account_view_refresh_count: AtomicU64::new(0),
         }

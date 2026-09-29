@@ -26,6 +26,8 @@ export interface NotificationEnvironment {
   windowFocused(): boolean;
   /** The conversation the window shows, if it shows one. */
   openConversation(): OpenConversation | null;
+  /** The app is locked behind its password (test round 1, T30). */
+  appLocked(): boolean;
   /** Calls `handler` each time the window is shown again (from the tray); returns the removal. */
   onWindowShown(handler: () => void): () => void;
   /** The wording of the current language. */

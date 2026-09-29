@@ -104,8 +104,12 @@ impl AccountInitializationOutcome {
 }
 
 impl HubApp {
+    /// Creates the account with its root vault sealed by the OS keystore,
+    /// and its device vault too, or (test round 1, T30) with the app
+    /// password `device_password` (see `app_password.rs`).
     pub async fn create_account_platform_user(
         &self,
+        device_password: Option<&VaultPassword>,
     ) -> Result<AccountInitializationOutcome, AccountInitializationError> {
         let mut entropy = OsEntropy;
         if self.store().local_identity()?.is_some() {
@@ -120,17 +124,19 @@ impl HubApp {
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             self.store().account_backup().begin(account_id)?;
         }
-        self.initialize_account_platform_user(mnemonic, true, true, &mut entropy)
+        self.initialize_account_platform_user(mnemonic, device_password, true, true, &mut entropy)
             .await
     }
 
+    /// Imports the account as `create_account_platform_user` creates one.
     pub async fn import_account_platform_user(
         &self,
         words: &str,
+        device_password: Option<&VaultPassword>,
     ) -> Result<AccountInitializationOutcome, AccountInitializationError> {
         let mnemonic = AccountMnemonic::import(words)?;
         let mut entropy = OsEntropy;
-        self.initialize_account_platform_user(mnemonic, false, false, &mut entropy)
+        self.initialize_account_platform_user(mnemonic, device_password, false, false, &mut entropy)
             .await
     }
 
@@ -226,6 +232,7 @@ impl HubApp {
     async fn initialize_account_platform_user(
         &self,
         mnemonic: AccountMnemonic,
+        device_password: Option<&VaultPassword>,
         reveal_backup: bool,
         backup_pending: bool,
         entropy: &mut impl EntropySource,
@@ -235,15 +242,26 @@ impl HubApp {
         }
         let material = prepare_account_material(&mnemonic, entropy)?;
         let root_vault = VaultRecord::seal_root_platform_user(&mnemonic, entropy).await?;
-        let device_vault = match VaultRecord::seal_device_platform_user(
-            material.account_id,
-            &material.device,
-            &material.endpoint_secret,
-            entropy,
-        )
-        .await
-        {
-            Ok(record) => record,
+        let sealed_device = match device_password {
+            Some(password) => VaultRecord::seal_device_password(
+                material.account_id,
+                &material.device,
+                &material.endpoint_secret,
+                password,
+                entropy,
+            )
+            .map(InitialDeviceVault::Password),
+            None => VaultRecord::seal_device_platform_user(
+                material.account_id,
+                &material.device,
+                &material.endpoint_secret,
+                entropy,
+            )
+            .await
+            .map(InitialDeviceVault::Platform),
+        };
+        let device_vault = match sealed_device {
+            Ok(vault) => vault,
             Err(error) => {
                 let _ = root_vault.discard().await;
                 return Err(error.into());
@@ -293,15 +311,27 @@ impl HubApp {
                 .unwrap_or(true)
             {
                 let _committed_root = root_vault.commit();
-                let _committed_device = device_vault.commit();
+                device_vault.commit();
             } else {
                 discard_pending_vaults(root_vault, device_vault).await;
             }
             return Err(error);
         }
         let _committed_root = root_vault.commit();
-        let _committed_device = device_vault.commit();
-        self.finish_account_activation(&material, backup_words)
+        let device_record = device_vault.record().clone();
+        device_vault.commit();
+        let outcome = self.finish_account_activation(&material, backup_words)?;
+        if let Some(password) = device_password {
+            // The new account starts unlocked, as after a password entry.
+            // Should this fail, the account is whole all the same: its device
+            // waits for the password as after a restart.
+            let _ = self.open_initial_app_password_vault(
+                outcome.account().identity(),
+                &device_record,
+                password,
+            );
+        }
+        Ok(outcome)
     }
 
     fn install_and_activate_account(
@@ -513,12 +543,37 @@ fn prepare_account_material(
     })
 }
 
-async fn discard_pending_vaults(
-    root: PendingPlatformVaultRecord,
-    device: PendingPlatformVaultRecord,
-) {
+/// The device vault of an account created or imported for the platform user:
+/// sealed by the OS keystore, or (test round 1, T30) by the app password.
+enum InitialDeviceVault {
+    Platform(PendingPlatformVaultRecord),
+    Password(VaultRecord),
+}
+
+impl InitialDeviceVault {
+    fn record(&self) -> &VaultRecord {
+        match self {
+            Self::Platform(pending) => pending.record(),
+            Self::Password(record) => record,
+        }
+    }
+
+    fn commit(self) {
+        if let Self::Platform(pending) = self {
+            let _record = pending.commit();
+        }
+    }
+
+    async fn discard(self) {
+        if let Self::Platform(pending) = self {
+            let _ = pending.discard().await;
+        }
+    }
+}
+
+async fn discard_pending_vaults(root: PendingPlatformVaultRecord, device: InitialDeviceVault) {
     let _ = root.discard().await;
-    let _ = device.discard().await;
+    device.discard().await;
 }
 
 #[cfg(test)]

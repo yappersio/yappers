@@ -1,3 +1,4 @@
+mod app_lock_commands;
 #[cfg(any(target_os = "windows", target_os = "macos", target_os = "linux"))]
 pub mod audio;
 mod commands;
@@ -144,6 +145,11 @@ pub fn run() {
             commands::remove_friend,
             commands::update_profile,
             commands::profile_avatar,
+            app_lock_commands::app_password_status,
+            app_lock_commands::app_password_set,
+            app_lock_commands::app_password_remove,
+            app_lock_commands::app_unlock,
+            app_lock_commands::app_lock,
             #[cfg(not(any(target_os = "android", target_os = "ios")))]
             window_lifecycle::reveal_main_window,
             #[cfg(not(any(target_os = "android", target_os = "ios")))]
@@ -670,6 +676,30 @@ mod tests {
             invalidations < dm_call_events,
             "the DM call events task starts beside the state invalidations'"
         );
+    }
+
+    /// Test round 1, T30: the app password and lock commands, registered
+    /// beside the account ones.
+    #[test]
+    fn run_registers_every_app_lock_command() {
+        let source = include_str!("lib.rs");
+        let handler = source
+            .split_once(".invoke_handler(tauri::generate_handler![")
+            .and_then(|(_, rest)| rest.split_once("])"))
+            .map(|(handler, _)| handler)
+            .expect("Tauri handler list is present");
+        for command in [
+            "app_lock_commands::app_password_status",
+            "app_lock_commands::app_password_set",
+            "app_lock_commands::app_password_remove",
+            "app_lock_commands::app_unlock",
+            "app_lock_commands::app_lock",
+        ] {
+            assert!(
+                handler.contains(command),
+                "missing Tauri command registration: {command}"
+            );
+        }
     }
 
     /// Plan slice M07i: the mailbox settings commands, registered beside the

@@ -15,7 +15,7 @@ import { createBadgeWatcher } from "./badgeWatcher";
 import { createChannelWatcher } from "./channelWatcher";
 import { createDirectWatcher } from "./directWatcher";
 import { createFriendWatcher } from "./friendWatcher";
-import type { Delivery } from "./notificationDecision";
+import { shownNotice, type Attention, type Delivery } from "./notificationDecision";
 import type { Notice } from "./notificationText";
 import { createVoiceWatcher } from "./voiceWatcher";
 import type { NotificationEngineDeps, Watcher, WatcherContext } from "./watcherContext";
@@ -46,6 +46,11 @@ export function createNotificationEngine(deps: NotificationEngineDeps): Notifica
     const run = generation;
     const active = () => generation === run;
     const toasts: number[] = [];
+    const attention = (): Attention => ({
+      windowFocused: deps.environment.windowFocused(),
+      open: deps.environment.openConversation(),
+      locked: deps.environment.appLocked(),
+    });
 
     const context: WatcherContext = {
       accountId,
@@ -53,10 +58,7 @@ export function createNotificationEngine(deps: NotificationEngineDeps): Notifica
       deps,
       active,
       preferences: () => deps.preferences.getState().preferences,
-      attention: () => ({
-        windowFocused: deps.environment.windowFocused(),
-        open: deps.environment.openConversation(),
-      }),
+      attention,
       deliver(delivery: Delivery | null, notice: Notice | null) {
         if (delivery === null || !active()) return;
         if (delivery.sound !== null) deps.sounds.play(delivery.sound);
@@ -65,7 +67,8 @@ export function createNotificationEngine(deps: NotificationEngineDeps): Notifica
         while (toasts.length > 0 && now - toasts[0] >= TOAST_WINDOW_MS) toasts.shift();
         if (toasts.length >= TOAST_LIMIT) return;
         toasts.push(now);
-        deps.notifier.show(notice);
+        // Read again at delivery: the app may have locked while the news was being read.
+        deps.notifier.show(shownNotice(attention(), notice, deps.environment.copy()));
       },
       coalesce: (key, load) => coalesceLoad(deps.queryStore, `notification:${key}`, load),
     };

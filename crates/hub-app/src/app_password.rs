@@ -1,0 +1,466 @@
+//! The app password (test round 1, T30), as Telegram Desktop's local
+//! passcode works. It is optional: without one this device's key vault stays
+//! sealed by the OS keystore and nothing here runs. With one:
+//!
+//! - the device vault is re-sealed with it (Argon2id at hub-crypto's current
+//!   parameters) instead of the OS keystore;
+//! - a new process starts with the device keys sealed: every device unlock
+//!   (`unlock_local_device_platform_user` and the others) is refused as
+//!   `AppPasswordLocked`, so nothing can sign or connect;
+//! - one correct entry opens the vault in memory for the rest of the
+//!   process: every device unlock then hands out a copy of the open vault. A
+//!   lock of the app is the UI's and never closes it, so the network, sync,
+//!   calls and transfers keep running behind a lock screen.
+//!
+//! Only the device vault is re-sealed. The root vault (the recovery words a
+//! founding or device-admin device holds) stays with the OS keystore: the
+//! account runtime reads its recovery material at every start, and pairing
+//! approval and the backup flows unlock it on their own.
+//!
+//! Every re-seal is one atomic swap of the vault file
+//! (`VaultRepository::replace_exact`): the old sealing stays whole until the
+//! new one is durable, so a crash at any point leaves a vault that the old or
+//! the new protector opens. A keystore credential the new sealing needs is
+//! written before the swap; one the old sealing held is deleted after it (a
+//! crash in between leaves an orphaned credential that opens nothing on
+//! disk). Wrong passwords back off exponentially through the vault's own
+//! unlock throttle, which lives in the vault file and so survives a restart.
+//! Vaults are per device: two devices of one account keep their own
+//! passwords, or none.
+
+use std::sync::{Arc, Mutex, PoisonError};
+
+use hub_core::ids::AccountId;
+use hub_crypto::{
+    DeviceVaultSession, OsEntropy, UnlockThrottle, VaultError, VaultPassword, VaultProtectorKind,
+    VaultRecord, VaultRecordKind,
+};
+use hub_store::{LocalIdentity, Store, StoreError, VaultAccessError, VaultKey};
+
+use crate::{HubApp, LocalDeviceUnlockError, UnlockedLocalDevice, local_device};
+
+/// Whether this device has an app password, and what it allows now.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct AppPasswordStatus {
+    password_set: bool,
+    keys_sealed: bool,
+    retry_not_before_ms: u64,
+}
+
+impl AppPasswordStatus {
+    /// The device vault is sealed with an app password.
+    #[must_use]
+    pub const fn password_set(self) -> bool {
+        self.password_set
+    }
+
+    /// The password is set and was not entered in this process yet: the
+    /// device can neither sign nor connect.
+    #[must_use]
+    pub const fn keys_sealed(self) -> bool {
+        self.keys_sealed
+    }
+
+    /// Before this Unix millisecond a password entry is refused as backed
+    /// off; `0` when there is no backoff.
+    #[must_use]
+    pub const fn retry_not_before_ms(self) -> u64 {
+        self.retry_not_before_ms
+    }
+}
+
+/// The device vault the app password opened, and the one-at-a-time gate of
+/// every password operation.
+#[derive(Default)]
+pub(crate) struct AppPasswordState {
+    open: Mutex<Option<UnlockedLocalDevice>>,
+    operations: tokio::sync::Mutex<()>,
+}
+
+#[derive(Debug, thiserror::Error)]
+pub enum AppPasswordError {
+    #[error("local account is not initialized")]
+    AccountNotInitialized,
+    #[error("no app password is set")]
+    NotSet,
+    #[error("the current app password is required")]
+    CurrentRequired,
+    #[error("the app password is wrong; the next entry waits until {retry_at_ms}")]
+    Wrong { retry_at_ms: u64 },
+    #[error("app password entries are backed off until {retry_at_ms}")]
+    Throttled { retry_at_ms: u64 },
+    #[error("the operating-system keystore is unavailable")]
+    KeystoreUnavailable,
+    #[error("the operating-system keystore refused the device vault")]
+    KeystoreFailed,
+    #[error("the device vault changed while it was being re-sealed")]
+    Conflict,
+    #[error("the app password worker stopped")]
+    WorkerStopped,
+    #[error(transparent)]
+    Unlock(#[from] LocalDeviceUnlockError),
+    #[error(transparent)]
+    Vault(VaultError),
+    #[error(transparent)]
+    Store(StoreError),
+}
+
+/// Where a re-seal can be cut short: after the new sealing exists (and any
+/// keystore credential it needs is written) but before the swap, and after
+/// the swap but before the old sealing's cleanup.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ResealStage {
+    Sealed,
+    Replaced,
+}
+
+impl HubApp {
+    pub fn app_password_status(&self) -> Result<AppPasswordStatus, AppPasswordError> {
+        let identity = self.app_password_identity()?;
+        let sealed = self
+            .store()
+            .vault()
+            .load(device_key(identity))
+            .map_err(AppPasswordError::Store)?;
+        let password_set = sealed.protector_kind() == VaultProtectorKind::PasswordArgon2id;
+        Ok(AppPasswordStatus {
+            password_set,
+            keys_sealed: password_set && !self.app_password_is_open(),
+            retry_not_before_ms: if password_set {
+                sealed.throttle().retry_not_before_ms()
+            } else {
+                0
+            },
+        })
+    }
+
+    /// Checks `password` against the sealed device vault and opens the vault
+    /// for the rest of the process (it stays open when it was). Nothing is
+    /// re-sealed. A wrong entry backs the next one off.
+    pub async fn unlock_app_password(
+        &self,
+        password: VaultPassword,
+        now_ms: u64,
+    ) -> Result<(), AppPasswordError> {
+        let _operation = self.app_password.operations.lock().await;
+        let identity = self.app_password_identity()?;
+        let unlocked = self
+            .unlock_with_app_password(identity, password, now_ms)
+            .await?;
+        self.replace_app_password_open(Some(unlocked));
+        Ok(())
+    }
+
+    /// Seals the device vault with `new`: from the OS keystore when no
+    /// password is set (`current` must then be `None`), or from the current
+    /// password, which `current` must name. The vault stays open.
+    pub async fn set_app_password(
+        &self,
+        current: Option<VaultPassword>,
+        new: VaultPassword,
+        now_ms: u64,
+    ) -> Result<(), AppPasswordError> {
+        let _operation = self.app_password.operations.lock().await;
+        let identity = self.app_password_identity()?;
+        let key = device_key(identity);
+        let vault_store = self.store().vault();
+        let sealed = vault_store.load(key).map_err(AppPasswordError::Store)?;
+        let unlocked = match (sealed.protector_kind(), current) {
+            (VaultProtectorKind::PasswordArgon2id, Some(current)) => {
+                self.unlock_with_app_password(identity, current, now_ms)
+                    .await?
+            }
+            (VaultProtectorKind::PasswordArgon2id, None) => {
+                return Err(AppPasswordError::CurrentRequired);
+            }
+            (_, Some(_)) => return Err(AppPasswordError::NotSet),
+            (_, None) => {
+                let vault = vault_store
+                    .unlock_exact_device_platform_user(key, sealed.record())
+                    .await
+                    .map_err(keystore_access_error)?
+                    .ok_or(AppPasswordError::Conflict)?;
+                local_device::validate_unlocked(identity, vault)?
+            }
+        };
+        let account_id = identity.account_id();
+        let (unlocked, record) = blocking(move || {
+            let vault = unlocked.vault();
+            let record = VaultRecord::seal_device_password(
+                account_id,
+                vault.device(),
+                vault.iroh_endpoint_secret(),
+                &new,
+                &mut OsEntropy,
+            );
+            (unlocked, record)
+        })
+        .await?;
+        let record = record.map_err(AppPasswordError::Vault)?;
+        reseal_fault(account_id, ResealStage::Sealed)?;
+        // The open vault goes in before the swap: a device unlock racing it
+        // gets the open copy rather than a refusal from the new sealing.
+        let previous = self.replace_app_password_open(Some(unlocked));
+        if let Err(error) = vault_store.replace_exact(&sealed, &record) {
+            // A swap that failed after its rename left the new sealing in
+            // place, which the open vault then belongs to. The old sealing's
+            // cleanup waits for a swap known to be durable.
+            if !vault_store.contains_exact(&record).unwrap_or(true) {
+                self.replace_app_password_open(previous);
+            }
+            return Err(swap_error(error));
+        }
+        reseal_fault(account_id, ResealStage::Replaced)?;
+        if matches!(
+            sealed.protector_kind(),
+            VaultProtectorKind::LinuxSecretService | VaultProtectorKind::MacOsUserKeychain
+        ) {
+            // The old keystore credential opens nothing on disk any more; a
+            // failed deletion only leaves it orphaned.
+            let _ = sealed
+                .record()
+                .discard_device_platform_user_credential(
+                    account_id,
+                    identity.device_id(),
+                    identity.device_generation(),
+                )
+                .await;
+        }
+        Ok(())
+    }
+
+    /// Seals the device vault back to the OS keystore once `current` is
+    /// checked. The app then works as it does without a password.
+    pub async fn remove_app_password(
+        &self,
+        current: VaultPassword,
+        now_ms: u64,
+    ) -> Result<(), AppPasswordError> {
+        let _operation = self.app_password.operations.lock().await;
+        let identity = self.app_password_identity()?;
+        let vault_store = self.store().vault();
+        let sealed = vault_store
+            .load(device_key(identity))
+            .map_err(AppPasswordError::Store)?;
+        if sealed.protector_kind() != VaultProtectorKind::PasswordArgon2id {
+            return Err(AppPasswordError::NotSet);
+        }
+        let unlocked = self
+            .unlock_with_app_password(identity, current, now_ms)
+            .await?;
+        let account_id = identity.account_id();
+        let prepared = VaultRecord::prepare_device_platform_user(
+            account_id,
+            unlocked.vault().device(),
+            unlocked.vault().iroh_endpoint_secret(),
+            &mut OsEntropy,
+        )
+        .map_err(keystore_error)?;
+        // The new sealing's keystore credential is written before the swap:
+        // until the swap is durable the password sealing stays in place.
+        let pending = prepared.publish().await.map_err(keystore_error)?;
+        if let Err(error) = reseal_fault(account_id, ResealStage::Sealed) {
+            let _ = pending.discard().await;
+            return Err(error);
+        }
+        match vault_store.replace_exact(&sealed, pending.record()) {
+            Ok(_) => {
+                let _record = pending.commit();
+            }
+            Err(error) => {
+                let retained = vault_store.contains_exact(pending.record()).unwrap_or(true);
+                if retained {
+                    let _record = pending.commit();
+                } else {
+                    let _ = pending.discard().await;
+                }
+                return Err(swap_error(error));
+            }
+        }
+        reseal_fault(account_id, ResealStage::Replaced)?;
+        self.replace_app_password_open(None);
+        unlocked.lock();
+        Ok(())
+    }
+
+    /// A copy of the vault the app password opened, for a device unlock;
+    /// `None` when none is open (no password, or not entered yet).
+    pub(crate) fn app_password_open_device(
+        &self,
+        identity: LocalIdentity,
+    ) -> Result<Option<UnlockedLocalDevice>, LocalDeviceUnlockError> {
+        let open = self
+            .app_password
+            .open
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        let Some(open) = open.as_ref() else {
+            return Ok(None);
+        };
+        if open.identity() != identity {
+            return Err(LocalDeviceUnlockError::DeviceIdentityMismatch);
+        }
+        open.duplicate()
+            .map(Some)
+            .map_err(|error| LocalDeviceUnlockError::Vault(VaultAccessError::Vault(error)))
+    }
+
+    /// Opens the device vault an account was just created or imported with
+    /// under `password` (see `account_initialization.rs`), as a password
+    /// entry would: the new account starts unlocked.
+    pub(crate) fn open_initial_app_password_vault(
+        &self,
+        identity: LocalIdentity,
+        record: &VaultRecord,
+        password: &VaultPassword,
+    ) -> Result<(), AppPasswordError> {
+        let vault = record
+            .unlock_device_password(password, &mut UnlockThrottle::default(), 0)
+            .map_err(AppPasswordError::Vault)?;
+        let unlocked = local_device::validate_unlocked(identity, vault)?;
+        self.replace_app_password_open(Some(unlocked));
+        Ok(())
+    }
+
+    fn app_password_identity(&self) -> Result<LocalIdentity, AppPasswordError> {
+        self.store()
+            .local_identity()
+            .map_err(AppPasswordError::Store)?
+            .ok_or(AppPasswordError::AccountNotInitialized)
+    }
+
+    fn app_password_is_open(&self) -> bool {
+        self.app_password
+            .open
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .is_some()
+    }
+
+    fn replace_app_password_open(
+        &self,
+        next: Option<UnlockedLocalDevice>,
+    ) -> Option<UnlockedLocalDevice> {
+        let mut open = self
+            .app_password
+            .open
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        std::mem::replace(&mut *open, next)
+    }
+
+    /// Unlocks the password-sealed device vault off the async runtime (the
+    /// key derivation takes a noticeable fraction of a second), recording the
+    /// attempt in the vault's durable throttle.
+    async fn unlock_with_app_password(
+        &self,
+        identity: LocalIdentity,
+        password: VaultPassword,
+        now_ms: u64,
+    ) -> Result<UnlockedLocalDevice, AppPasswordError> {
+        let key = device_key(identity);
+        let store = Arc::clone(&self.store);
+        let unlock = move || unlock_sealed_device(&store, key, &password, now_ms);
+        let vault = blocking(unlock)
+            .await?
+            .map_err(|error| self.password_unlock_error(key, error))?;
+        local_device::validate_unlocked(identity, vault).map_err(Into::into)
+    }
+
+    fn password_unlock_error(&self, key: VaultKey, error: VaultAccessError) -> AppPasswordError {
+        match error {
+            VaultAccessError::Vault(VaultError::UnlockFailed) => AppPasswordError::Wrong {
+                retry_at_ms: self
+                    .store()
+                    .vault()
+                    .load(key)
+                    .map_or(0, |sealed| sealed.throttle().retry_not_before_ms()),
+            },
+            VaultAccessError::Vault(VaultError::UnlockThrottled { retry_at_ms }) => {
+                AppPasswordError::Throttled { retry_at_ms }
+            }
+            VaultAccessError::Vault(VaultError::ProtectorMismatch) => AppPasswordError::NotSet,
+            VaultAccessError::Vault(error) => AppPasswordError::Vault(error),
+            VaultAccessError::Store(error) => AppPasswordError::Store(error),
+        }
+    }
+}
+
+fn device_key(identity: LocalIdentity) -> VaultKey {
+    VaultKey::new(identity.account_id(), VaultRecordKind::Device)
+}
+
+fn unlock_sealed_device(
+    store: &Store,
+    key: VaultKey,
+    password: &VaultPassword,
+    now_ms: u64,
+) -> Result<DeviceVaultSession, VaultAccessError> {
+    store.vault().unlock_device_password(key, password, now_ms)
+}
+
+async fn blocking<T: Send + 'static>(
+    work: impl FnOnce() -> T + Send + 'static,
+) -> Result<T, AppPasswordError> {
+    tokio::task::spawn_blocking(work)
+        .await
+        .map_err(|_| AppPasswordError::WorkerStopped)
+}
+
+fn keystore_error(error: VaultError) -> AppPasswordError {
+    match error {
+        VaultError::ProtectorUnavailable => AppPasswordError::KeystoreUnavailable,
+        VaultError::ProtectionFailed | VaultError::UnlockFailed => AppPasswordError::KeystoreFailed,
+        error => AppPasswordError::Vault(error),
+    }
+}
+
+fn keystore_access_error(error: VaultAccessError) -> AppPasswordError {
+    match error {
+        VaultAccessError::Vault(error) => keystore_error(error),
+        VaultAccessError::Store(error) => AppPasswordError::Store(error),
+    }
+}
+
+fn swap_error(error: StoreError) -> AppPasswordError {
+    match error {
+        StoreError::VaultConflict { .. } => AppPasswordError::Conflict,
+        error => AppPasswordError::Store(error),
+    }
+}
+
+#[cfg(test)]
+static RESEAL_FAULTS: Mutex<std::collections::BTreeMap<AccountId, ResealStage>> =
+    Mutex::new(std::collections::BTreeMap::new());
+
+/// Cuts the next re-seal of `account_id`'s vault short at `stage`, as a crash
+/// there would (the test then reopens the store).
+#[cfg(test)]
+pub(crate) fn interrupt_app_password_reseal_at(account_id: AccountId, stage: ResealStage) {
+    RESEAL_FAULTS
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .insert(account_id, stage);
+}
+
+#[cfg(test)]
+fn reseal_fault(account_id: AccountId, stage: ResealStage) -> Result<(), AppPasswordError> {
+    let mut faults = RESEAL_FAULTS.lock().unwrap_or_else(PoisonError::into_inner);
+    if faults.get(&account_id) != Some(&stage) {
+        return Ok(());
+    }
+    faults.remove(&account_id);
+    Err(AppPasswordError::Store(StoreError::VaultIo {
+        operation: "injected re-seal interruption",
+        path: std::path::PathBuf::new(),
+        source: std::io::Error::other("injected re-seal interruption"),
+    }))
+}
+
+#[cfg(not(test))]
+fn reseal_fault(_account_id: AccountId, _stage: ResealStage) -> Result<(), AppPasswordError> {
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests;

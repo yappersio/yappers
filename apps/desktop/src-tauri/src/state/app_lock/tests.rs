@@ -1,0 +1,213 @@
+use std::{fmt::Debug, time::Duration};
+
+use hub_mailbox::{MailboxService, MailboxServiceConfig};
+use hub_net::EndpointMode;
+
+use super::*;
+use crate::commands::CommandError;
+use crate::network::DesktopNetworkConfig;
+use crate::state::{NetworkStatus, StartupAccount, map_device_unlock_error};
+
+fn assert_refused<T: Debug>(result: Result<T, DesktopStateError>, kind: AppLockErrorKind) {
+    match result {
+        Err(DesktopStateError::AppLock(actual)) if actual == kind => {}
+        other => panic!("expected {kind:?}, got {other:?}"),
+    }
+}
+
+fn local_config(mailbox: &MailboxService) -> DesktopNetworkConfig {
+    DesktopNetworkConfig::local(
+        hub_app::DefaultMailboxRoute::from_endpoint_addr(mailbox.endpoint_addr()).unwrap(),
+    )
+}
+
+async fn assert_device_opens(state: &DesktopState) {
+    let device = state.app.unlock_local_device_platform_user().await.unwrap();
+    device.lock();
+}
+
+#[tokio::test]
+async fn without_a_password_the_app_has_no_lock() {
+    let directory = tempfile::tempdir().unwrap();
+    let state = DesktopState::open(Some(directory.path())).unwrap();
+    let before = state.app_lock_status().unwrap();
+    assert!(!before.password_set && !before.locked && !before.keys_sealed);
+
+    state.create_account().await.unwrap();
+    let status = state.app_lock_status().unwrap();
+    assert!(!status.password_set && !status.locked && !status.keys_sealed);
+    assert_eq!(status.retry_at_ms, None);
+    assert!(!state.app_password_keys_sealed());
+    assert_refused(state.app_lock(), AppLockErrorKind::NotSet);
+    assert_refused(
+        state.app_unlock("no password".to_owned()).await,
+        AppLockErrorKind::NotSet,
+    );
+    assert_refused(
+        state.app_password_remove("no password".to_owned()).await,
+        AppLockErrorKind::NotSet,
+    );
+    // The OS keystore opens the device keys as it always did.
+    assert_device_opens(&state).await;
+    assert_eq!(
+        serde_json::to_value(status).unwrap(),
+        serde_json::json!({
+            "passwordSet": false,
+            "locked": false,
+            "keysSealed": false,
+            "retryAtMs": null,
+            "seq": status.seq,
+        })
+    );
+}
+
+#[tokio::test]
+async fn a_start_with_the_password_set_stays_offline_until_unlocked() {
+    let mailbox_directory = tempfile::tempdir().unwrap();
+    let mailbox = MailboxService::start(
+        MailboxServiceConfig::load_or_create(
+            Some(mailbox_directory.path()),
+            EndpointMode::LocalOnly,
+        )
+        .unwrap(),
+    )
+    .await
+    .unwrap();
+    let directory = tempfile::tempdir().unwrap();
+    {
+        let config = Some(local_config(&mailbox));
+        let state = DesktopState::open_with_network(Some(directory.path()), config).unwrap();
+        state
+            .create_account_with_password(Some("start password".to_owned()))
+            .await
+            .unwrap();
+        let created = state.app_lock_status().unwrap();
+        // The new account starts unlocked, with its keys open.
+        assert!(created.password_set && !created.locked && !created.keys_sealed);
+        assert_device_opens(&state).await;
+    }
+
+    let config = Some(local_config(&mailbox));
+    let state = DesktopState::open_with_network(Some(directory.path()), config).unwrap();
+    assert!(matches!(
+        *state.account.lock().unwrap(),
+        StartupAccount::Ready(_)
+    ));
+    let sealed = state.app_lock_status().unwrap();
+    assert!(sealed.password_set && sealed.locked && sealed.keys_sealed);
+    state.start_network().await;
+    assert_eq!(
+        state.network_condition().status,
+        NetworkStatus::WaitingForAccount
+    );
+    assert!(!state.network.lock().await.is_running());
+    let refused = state.app.unlock_local_device_platform_user().await;
+    assert_refused(
+        refused.map_err(map_device_unlock_error),
+        AppLockErrorKind::Locked,
+    );
+
+    let wrong = state.app_unlock("not the password".to_owned()).await;
+    let Err(DesktopStateError::AppLock(AppLockErrorKind::Wrong { retry_at_ms })) = wrong else {
+        panic!("a wrong password must be refused as wrong: {wrong:?}");
+    };
+    let status = state.app_lock_status().unwrap();
+    assert_eq!(status.retry_at_ms, Some(retry_at_ms));
+    // The backoff counts from the entry's start, and one Argon2id derivation
+    // in a debug build can outlast its first step, so an entry right after
+    // is not reliably inside it here; hub-app's backoff test drives the
+    // clock. What reaches the UI is the refusal's shape.
+    let throttled = DesktopStateError::AppLock(AppLockErrorKind::Throttled { retry_at_ms });
+    assert_eq!(
+        serde_json::to_value(CommandError::from(throttled)).unwrap(),
+        serde_json::json!({ "code": "app_password_throttled", "retryAtMs": retry_at_ms })
+    );
+    assert!(!state.network.lock().await.is_running());
+
+    let wait = retry_at_ms.saturating_sub(now_ms().unwrap()) + 20;
+    tokio::time::sleep(Duration::from_millis(wait)).await;
+    let (unlocked, keys_opened) = state.app_unlock("start password".to_owned()).await.unwrap();
+    assert!(keys_opened);
+    assert!(unlocked.password_set && !unlocked.locked && !unlocked.keys_sealed);
+    assert_eq!(unlocked.retry_at_ms, None);
+    assert!(unlocked.seq > sealed.seq);
+    state.start_network().await;
+    assert_eq!(state.network_condition().status, NetworkStatus::Ready);
+    assert!(state.network.lock().await.is_running());
+    state.shutdown_network().await;
+    mailbox.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn a_lock_keeps_the_keys_open_and_the_password_changes_wait_for_the_unlock() {
+    let directory = tempfile::tempdir().unwrap();
+    let state = DesktopState::open(Some(directory.path())).unwrap();
+    state
+        .create_account_with_password(Some("lock password".to_owned()))
+        .await
+        .unwrap();
+
+    let locked = state.app_lock().unwrap();
+    assert!(locked.locked && !locked.keys_sealed);
+    // A call, a transfer or sync running behind the lock keeps signing.
+    assert_device_opens(&state).await;
+    let current = Some("lock password".to_owned());
+    assert_refused(
+        state
+            .app_password_set(current.clone(), "next password".to_owned())
+            .await,
+        AppLockErrorKind::Locked,
+    );
+    assert_refused(
+        state.app_password_remove("lock password".to_owned()).await,
+        AppLockErrorKind::Locked,
+    );
+    // A second lock is no error: the app stays locked.
+    assert!(state.app_lock().unwrap().locked);
+
+    let (unlocked, keys_opened) = state.app_unlock("lock password".to_owned()).await.unwrap();
+    assert!(!unlocked.locked && !keys_opened);
+    assert_refused(
+        state
+            .app_password_set(None, "next password".to_owned())
+            .await,
+        AppLockErrorKind::CurrentRequired,
+    );
+    let changed = state
+        .app_password_set(current, "next password".to_owned())
+        .await
+        .unwrap();
+    assert!(changed.password_set && !changed.locked);
+    let removed = state
+        .app_password_remove("next password".to_owned())
+        .await
+        .unwrap();
+    assert!(!removed.password_set && !removed.locked);
+    assert_refused(state.app_lock(), AppLockErrorKind::NotSet);
+    assert_device_opens(&state).await;
+}
+
+#[tokio::test]
+async fn a_refused_password_input_creates_no_account() {
+    let directory = tempfile::tempdir().unwrap();
+    let state = DesktopState::open(Some(directory.path())).unwrap();
+    assert_refused(
+        state
+            .create_account_with_password(Some(String::new()))
+            .await,
+        AppLockErrorKind::PasswordEmpty,
+    );
+    let too_long = "x".repeat(MAX_APP_PASSWORD_BYTES + 1);
+    assert_refused(
+        state.create_account_with_password(Some(too_long)).await,
+        AppLockErrorKind::PasswordTooLong,
+    );
+    assert!(matches!(
+        *state.account.lock().unwrap(),
+        StartupAccount::Uninitialized
+    ));
+    assert_refused(
+        state.app_unlock("any".to_owned()).await,
+        AppLockErrorKind::NoAccount,
+    );
+}
