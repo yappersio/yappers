@@ -33,6 +33,7 @@ function message(byte: string, createdAtMs: number) {
     reactions: [],
     pinned: false,
     blockedAuthor: false,
+    replyTo: null,
   };
 }
 
@@ -277,6 +278,7 @@ describe("markScopedChannelRead", () => {
     unreadCount: 3,
     categoryId: null,
     topic: null,
+    icon: null,
     pinnedCount: 0,
   };
 

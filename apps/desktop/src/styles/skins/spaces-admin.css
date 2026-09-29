@@ -768,6 +768,12 @@
     background: var(--hub-surface-hover);
   }
 
+  /* The row runs edge to edge here, so its hover tools end at the row's own inset, not 4 px from
+     the panel's edge. */
+  [data-scope="space-members"][data-part="tools"] {
+    inset-inline-end: var(--hub-inset-panel);
+  }
+
   [data-scope="space-members"][data-part="avatar"][data-size="32"] > [data-scope="avatar"] {
     inline-size: 28px;
     block-size: 28px;

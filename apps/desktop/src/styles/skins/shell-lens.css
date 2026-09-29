@@ -1136,6 +1136,20 @@
     fill: var(--lens-index);
   }
 
+  /* One of your own devices: a lens ringed in the accent, the colour of you. */
+  [data-scope="link-map"][data-part="node"][data-kind="device"] [data-part="ring"] {
+    fill: var(--hub-accent);
+  }
+
+  /* A device that is not active, or a peer that just left: dimmed; a conflict wears the danger colour. */
+  [data-scope="link-map"][data-part="node"]:is([data-state="revoked"], [data-state="inactive"]) {
+    opacity: 0.45;
+  }
+
+  [data-scope="link-map"][data-part="node"][data-state="conflict"] [data-part="ring"] {
+    fill: var(--hub-danger);
+  }
+
   [data-scope="link-map"][data-part="node"] text {
     fill: var(--hub-text-secondary);
     font: 400 9px/1 var(--hub-font-ui);

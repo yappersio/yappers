@@ -1482,6 +1482,15 @@
   box-shadow: inset 0 0 0 1px var(--hub-line-subtle);
 }
 
+/* Home's "Your devices" gives a map 180 to 220 px beside the rows; Relay's is 272 wide with its margins, so it stands above them. */
+.hub-exp-relay [data-scope="home-devices"][data-part="root"]:not([data-alone]) {
+  grid-template-columns: minmax(0, 1fr);
+}
+
+.hub-exp-relay [data-scope="home-devices"][data-part="map"] {
+  max-inline-size: none;
+}
+
 .hub-exp-relay [data-scope="link-map"]:is([data-part="drawing"], [data-part="packets"]) {
   position: absolute;
   inset-block-start: 1px;
@@ -1567,6 +1576,18 @@
 
 .hub-exp-relay [data-scope="link-map"][data-part="node"]:is([data-state="revoked"], [data-state="inactive"]) [data-part="square"] {
   opacity: 0.45;
+}
+
+/* One of your own devices: a hollow square in the lime of you, not a person's colour. */
+.hub-exp-relay [data-scope="link-map"][data-part="node"][data-kind="device"] [data-part="square"] {
+  fill: none;
+  stroke: var(--hub-accent);
+  stroke-width: 1.5;
+}
+
+.hub-exp-relay [data-scope="link-map"][data-part="node"][data-state="conflict"] [data-part="square"] {
+  stroke: var(--hub-danger);
+  stroke-width: 1.5;
 }
 
 .hub-exp-relay [data-scope="link-map"] [data-part="self"] {

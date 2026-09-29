@@ -111,11 +111,6 @@ const legacyModalDescriptors = [
     origin: "device-admin-trigger",
   },
   {
-    kind: "revoke-device",
-    target: { deviceId: "device-a", deviceGeneration: 1 },
-    origin: "device-revoke-trigger",
-  },
-  {
     kind: "clear-conversation",
     target: { accountId: "account-a", peerAccountId: "account-b" },
     origin: "conversation-clear-trigger",
@@ -141,7 +136,6 @@ describe("utility slot ownership", () => {
       "friend-request",
       "pair-device",
       "profile-edit",
-      "revoke-device",
     ]);
   });
 

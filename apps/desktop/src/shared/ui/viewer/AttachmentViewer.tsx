@@ -1,0 +1,285 @@
+// The attachment viewer (owner, 2026-09-29: "a downloaded file must open a
+// preview"): a draggable modal window over `HubDialog` that shows one
+// downloaded attachment by its kind -- text, code, an image, audio, video --
+// or, for anything else, a card with its type, size and Save. The header
+// holds the file name (shortened in the middle), Save and Close; Escape
+// closes, Tab stays inside and focus returns to the opener (the dialog's
+// layer does all three). The window has one size per kind, so loading,
+// failing and showing never resize it. The bytes come from the owner
+// (`ViewerSource.load`) and are wrapped as `previewContent.ts` says.
+
+import { Download } from "lucide-react";
+import { useMemo, useRef, useState, type ReactElement } from "react";
+
+import { formatBytes } from "../../../i18n/format";
+import { useI18n } from "../../../i18n/I18nProvider";
+import type { MessageCatalog } from "../../../i18n/types";
+import { detectFileKind, displayFileName, type FileKindInfo } from "../../files/fileKind";
+import { HubDialog } from "../overlay/HubDialog";
+import { HubButton } from "../primitive/HubButton";
+import { HubSpinner } from "../primitive/HubSpinner";
+import { CodeView, canColour } from "./CodeView";
+import { FileNameText } from "./FileNameText";
+import { ImageView } from "./ImageView";
+import { MediaPlayer } from "./MediaPlayer";
+import { OtherView } from "./OtherView";
+import { TextView } from "./TextView";
+import { TEXT_PREVIEW_MAX_BYTES, type PreviewContent, type ViewerSource } from "./previewContent";
+import { useAttachmentPreview, type PreviewState } from "./useAttachmentPreview";
+
+/** How a Save went: where it landed (null when the user cancelled the picker), or why not. */
+export type ViewerSaveResult =
+  | { ok: true; destination: string | null }
+  | { ok: false; message: string };
+
+export interface AttachmentViewerProps {
+  open: boolean;
+  onClose(): void;
+  source: ViewerSource;
+  /** Saves the file outside the app (the owner's export); the window shows how it went. */
+  onSave(): Promise<ViewerSaveResult>;
+  /** Where focus goes when the opener is gone. */
+  focusFallback?(): HTMLElement | null;
+}
+
+export interface ViewerBodyProps {
+  source: ViewerSource;
+  info: FileKindInfo;
+  state: PreviewState;
+  /** The picture or media could not be decoded here. */
+  undecodable: boolean;
+  /** The window fills the screen (a video's full-screen fallback). */
+  filled: boolean;
+  saving: boolean;
+  onUndecodable(): void;
+  onFill(filled: boolean): void;
+  onSave(): void;
+  onRetry(): void;
+}
+
+/** The window's content for the state of the preview. */
+export function ViewerBody({
+  source,
+  info,
+  state,
+  undecodable,
+  filled,
+  saving,
+  onUndecodable,
+  onFill,
+  onSave,
+  onRetry,
+}: ViewerBodyProps): ReactElement {
+  const { localeTag, messages } = useI18n();
+  const text = messages.viewer;
+  const size = formatBytes(source.sizeBytes, localeTag, messages.common.units);
+  const fileName = displayFileName(source.fileName);
+  const card = (message: string, tone: "neutral" | "danger", canSave = true, retry = false) => (
+    <OtherView
+      fileName={fileName}
+      icon={info.icon}
+      size={size}
+      message={message}
+      tone={tone}
+      canSave={canSave}
+      saving={saving}
+      onSave={onSave}
+      onRetry={retry ? onRetry : undefined}
+    />
+  );
+
+  if (state.status === "loading") {
+    return (
+      <div data-scope="viewer" data-part="loading">
+        <HubSpinner size={32} label={text.opening} />
+      </div>
+    );
+  }
+  if (state.status === "failed") {
+    switch (state.failure) {
+      case "not_downloaded":
+        return card(text.failures.notDownloaded, "danger", false);
+      case "too_large":
+        return card(text.failures.tooLarge, "danger");
+      default:
+        return card(text.failures.failed, "danger", true, true);
+    }
+  }
+  const { content } = state;
+  switch (content.kind) {
+    case "text":
+      return <TextView text={content.text} label={text.text.label(fileName)} />;
+    case "code":
+      return (
+        <CodeView
+          text={content.text}
+          language={content.language}
+          label={text.code.label(fileName)}
+        />
+      );
+    case "image":
+      return undecodable ? (
+        card(text.other.unplayable, "neutral")
+      ) : (
+        <ImageView
+          key={content.url}
+          url={content.url}
+          fileName={fileName}
+          onFailed={onUndecodable}
+        />
+      );
+    case "audio":
+    case "video":
+      return undecodable ? (
+        card(text.other.unplayable, "neutral")
+      ) : (
+        <MediaPlayer
+          key={content.url}
+          kind={content.kind}
+          url={content.url}
+          fileName={fileName}
+          onFailed={onUndecodable}
+          filled={filled}
+          onFill={onFill}
+        />
+      );
+    case "other":
+      return card(
+        content.reason === "too_large" ? text.other.tooLarge : text.other.unsupported,
+        "neutral",
+      );
+  }
+}
+
+/** The line under the content: what was cut or left uncoloured, or how to use the picture. */
+export function viewerNote(
+  content: PreviewContent,
+  copy: MessageCatalog["viewer"],
+  units: MessageCatalog["common"]["units"],
+  localeTag: string,
+): string | null {
+  switch (content.kind) {
+    case "text":
+    case "code":
+      if (content.truncated) {
+        return copy.text.truncated(formatBytes(TEXT_PREVIEW_MAX_BYTES, localeTag, units));
+      }
+      return content.kind === "code" &&
+        content.language !== null &&
+        !canColour(content.text, content.language)
+        ? copy.code.plainLarge
+        : null;
+    case "image":
+      return copy.image.hint;
+    default:
+      return null;
+  }
+}
+
+export function AttachmentViewer({
+  open,
+  onClose,
+  source,
+  onSave,
+  focusFallback,
+}: AttachmentViewerProps) {
+  const { localeTag, messages } = useI18n();
+  const text = messages.viewer;
+  const info = useMemo(
+    () => detectFileKind(source.fileName, source.mediaType),
+    [source.fileName, source.mediaType],
+  );
+  const [attempt, setAttempt] = useState(0);
+  const state = useAttachmentPreview(source, open, attempt);
+  const [undecodable, setUndecodable] = useState(false);
+  const [filled, setFilled] = useState(false);
+  const [saving, setSaving] = useState(false);
+  const [note, setNote] = useState<{ tone: "positive" | "danger"; text: string } | null>(null);
+  const generation = useRef(0);
+
+  // Every opening starts from a clean window (in the same render, so a stale frame is never
+  // painted); closing leaves it as it is until the exit has played.
+  const [wasOpen, setWasOpen] = useState(open);
+  if (wasOpen !== open) {
+    setWasOpen(open);
+    if (open) {
+      setUndecodable(false);
+      setFilled(false);
+      setNote(null);
+    }
+  }
+
+  async function save() {
+    if (saving) return;
+    generation.current += 1;
+    const mine = generation.current;
+    setSaving(true);
+    setNote(null);
+    const result = await onSave();
+    if (mine !== generation.current) return;
+    setSaving(false);
+    if (!result.ok) setNote({ tone: "danger", text: result.message });
+    else if (result.destination !== null) {
+      setNote({ tone: "positive", text: text.saved(result.destination) });
+    }
+  }
+
+  const size = formatBytes(source.sizeBytes, localeTag, messages.common.units);
+  const saveable = !(state.status === "failed" && state.failure === "not_downloaded");
+  const line =
+    note !== null
+      ? note.text
+      : state.status === "ready"
+        ? viewerNote(state.content, text, messages.common.units, localeTag)
+        : null;
+
+  return (
+    <HubDialog
+      open={open}
+      onClose={onClose}
+      title={<FileNameText name={source.fileName} />}
+      description={text.meta(text.kinds[info.icon], size)}
+      size="xl"
+      closeLabel={messages.common.close}
+      draggable
+      headerActions={
+        <HubButton
+          variant="secondary"
+          size="sm"
+          icon={<Download aria-hidden="true" />}
+          state={saving ? "busy" : "idle"}
+          busyLabel={text.saving}
+          disabled={!saveable}
+          onClick={() => void save()}
+        >
+          {text.save}
+        </HubButton>
+      }
+      feedback={
+        line === null ? null : (
+          <p data-scope="dialog" data-part="feedback-notice" data-tone={note?.tone}>
+            {line}
+          </p>
+        )
+      }
+      focusFallback={focusFallback}
+      contentProps={{ "data-viewer": info.kind, "data-filled": filled ? "" : undefined }}
+    >
+      <ViewerBody
+        source={source}
+        info={info}
+        state={state}
+        undecodable={undecodable}
+        filled={filled}
+        saving={saving}
+        onUndecodable={() => setUndecodable(true)}
+        onFill={setFilled}
+        onSave={() => void save()}
+        onRetry={() => {
+          setUndecodable(false);
+          setAttempt((count) => count + 1);
+        }}
+      />
+    </HubDialog>
+  );
+}

@@ -13,7 +13,7 @@ export const settingsMessages = {
   sectionPrivacy: "Privacy",
   sectionContribution: "Content contribution",
   sectionNetwork: "Relays",
-  sectionDevices: "Devices & authority",
+  sectionDevices: "Devices",
   sectionAbout: "About & diagnostics",
   sectionVoice: "Voice & audio",
   scopeAccount: "Account",
@@ -112,9 +112,9 @@ export const settingsMessages = {
   contributionSaved: "Contribution policy saved.",
   contributionRefreshPending:
     "Policy may have committed. Current policy was fetched again before editing continues.",
-  devicesTitle: "Devices & authority",
+  devicesTitle: "Devices",
   devicesDescription:
-    "Device generations and root-admin availability come from the current account projection.",
+    "The devices signed in to your account, and whether this one can manage them.",
   manageDevices: "Manage devices",
   voiceTitle: "Voice & audio",
   voiceDescription:
@@ -122,7 +122,7 @@ export const settingsMessages = {
   voiceKeyboardTitle: "Keyboard",
   aboutTitle: "About & diagnostics",
   aboutDescription:
-    "Local projection facts only. These values are not a release or health claim.",
+    "Facts about this device's copy of Hub. They are not a release or health claim.",
   schemaVersion: "Schema version",
   supportedSchemaVersion: "Supported schema version",
   storeOpen: "Store open",

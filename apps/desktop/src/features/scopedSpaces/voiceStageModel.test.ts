@@ -201,6 +201,7 @@ describe("the stage's crowd and counts", () => {
       unreadCount: 0,
       categoryId: null,
       topic: null,
+      icon: null,
       pinnedCount: 0,
     });
     const channels = [channel("t1", "text"), channel("v1", "voice"), channel("v2", "voice")];
@@ -253,6 +254,9 @@ describe("naming", () => {
 });
 
 describe("voiceLinkMap", () => {
+  const rtt = (ms: number) => `${ms} ms`;
+  const MAC = "9f00-mac-device";
+
   it("draws this device as You and the others by first name, with edges only for real links", () => {
     const tiles = voiceTiles(
       [
@@ -266,7 +270,7 @@ describe("voiceLinkMap", () => {
       () => "Mira Lindqvist",
       NO_LINKS,
     );
-    const map = voiceLinkMap(tiles, "You");
+    const map = voiceLinkMap(tiles, "You", rtt);
     expect(map.nodes[0]).toEqual({ id: VOICE_SELF_NODE, kind: "self", label: "You" });
     expect(map.nodes.slice(1).every((node) => node.label === "Mira")).toBe(true);
     expect(map.nodes).toHaveLength(5);
@@ -275,6 +279,115 @@ describe("voiceLinkMap", () => {
       ["relayed", true],
       ["connecting", false],
     ]);
+  });
+
+  it("draws a person in the call from several devices as one node, direct if any of its links is", () => {
+    const tiles = voiceTiles(
+      [
+        participant(LOCAL, 1, { isLocal: true, link: null }),
+        participant(MERT, 2, { deviceId: "mert-phone", link: relayedLink }),
+        participant(MERT, 3, { deviceId: "mert-laptop" }),
+        participant(LENA, 4, { deviceId: "lena-phone", link: { state: "dialing" } }),
+        participant(LENA, 5, { deviceId: "lena-laptop", link: relayedLink }),
+        participant(AIKO, 6, { deviceId: "aiko-phone", link: { state: "dialing" } }),
+        participant(AIKO, 7, { deviceId: "aiko-laptop", link: { state: "retrying", reason: "failed" } }),
+      ],
+      true,
+      (item) => (item.accountId === MERT ? "Mert Kaya" : item.accountId === LENA ? "Lena Voss" : "Aiko Tanaka"),
+      NO_LINKS,
+    );
+    const map = voiceLinkMap(tiles, "You", rtt);
+    expect(map.nodes.map((node) => [node.id, node.label, node.path])).toEqual([
+      [VOICE_SELF_NODE, "You", undefined],
+      [MERT, "Mert", "direct"],
+      [LENA, "Lena", "relayed"],
+      [AIKO, "Aiko", "connecting"],
+    ]);
+    expect(map.edges.map((edge) => [edge.to, edge.path, edge.live])).toEqual([
+      [MERT, "direct", true],
+      [LENA, "relayed", true],
+      [AIKO, "connecting", false],
+    ]);
+  });
+
+  it("draws the reader's other device as one of its own devices, by its code, not as a stranger", () => {
+    const tiles = voiceTiles(
+      [
+        participant(LOCAL, 1, { isLocal: true, link: null }),
+        participant(LOCAL, 2, { deviceId: MAC, link: relayedLink }),
+        participant(MERT, 3),
+      ],
+      true,
+      (item) => (item.accountId === LOCAL ? "Deniz Aydin" : "Mert Kaya"),
+      NO_LINKS,
+    );
+    const map = voiceLinkMap(tiles, "You", rtt);
+    expect(map.nodes).toEqual([
+      { id: VOICE_SELF_NODE, kind: "self", label: "You" },
+      { id: tiles[1].key, kind: "device", label: voiceDeviceCode(MAC), path: "relayed" },
+      { id: MERT, kind: "peer", label: "Mert", path: "direct" },
+    ]);
+    expect(map.edges.map((edge) => [edge.to, edge.path])).toEqual([
+      [tiles[1].key, "relayed"],
+      [MERT, "direct"],
+    ]);
+  });
+
+  it("gives each of the reader's other devices a node of its own", () => {
+    const tiles = voiceTiles(
+      [
+        participant(LOCAL, 1, { isLocal: true, link: null }),
+        participant(LOCAL, 2, { deviceId: MAC }),
+        participant(LOCAL, 3, { deviceId: "1c2d-phone-device" }),
+      ],
+      true,
+      () => "Deniz",
+      NO_LINKS,
+    );
+    const nodes = voiceLinkMap(tiles, "You", rtt).nodes.slice(1);
+    expect(nodes.map((node) => node.kind)).toEqual(["device", "device"]);
+    expect(new Set(nodes.map((node) => node.id)).size).toBe(2);
+    expect(new Set(nodes.map((node) => node.label)).size).toBe(2);
+  });
+
+  it("states the round trip in the peer list's words, and none where two devices share one figure", () => {
+    const links = new Map<string, VoicePeerLink>([
+      [MERT, { path: "direct", rttMs: 24 }],
+      [LENA, { path: "direct", rttMs: 31 }],
+    ]);
+    const tiles = voiceTiles(
+      [
+        participant(LOCAL, 1, { isLocal: true, link: null }),
+        participant(MERT, 2),
+        participant(LENA, 3, { deviceId: "lena-phone" }),
+        participant(LENA, 4, { deviceId: "lena-laptop" }),
+      ],
+      true,
+      nameOf,
+      links,
+    );
+    const map = voiceLinkMap(tiles, "You", rtt);
+    expect(map.nodes.find((node) => node.id === MERT)?.detail).toBe("24 ms");
+    expect(map.nodes.find((node) => node.id === LENA)?.detail).toBeUndefined();
+    expect(tiles.find((tile) => tile.accountId === MERT)?.rttMs).toBe(24);
+  });
+
+  it("counts the people it draws once each, as the stage's counts count their links", () => {
+    const tiles = voiceTiles(
+      [
+        participant(LOCAL, 1, { isLocal: true, link: null }),
+        participant(MERT, 2, { deviceId: "mert-phone" }),
+        participant(MERT, 3, { deviceId: "mert-laptop", link: relayedLink }),
+      ],
+      true,
+      () => "Mert",
+      NO_LINKS,
+    );
+    const map = voiceLinkMap(tiles, "You", rtt);
+    expect(map.nodes.filter((node) => node.kind === "peer")).toHaveLength(1);
+    expect(map.edges).toHaveLength(1);
+    // The stage counts one direct and one relayed link; the map draws the person once, by the better path.
+    expect(voiceStageCounts(tiles)).toMatchObject({ direct: 1, relayed: 1 });
   });
 });
 

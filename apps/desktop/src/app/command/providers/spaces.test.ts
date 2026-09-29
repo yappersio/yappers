@@ -14,6 +14,7 @@ function channel(channelId: string, name: string, channelType: "text" | "voice" 
     unreadCount: 0,
     categoryId: null,
     topic: null,
+    icon: null,
     pinnedCount: 0,
   };
 }

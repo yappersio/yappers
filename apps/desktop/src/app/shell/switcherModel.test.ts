@@ -38,6 +38,7 @@ function channel(channelId: string, unreadCount: number, channelType: "text" | "
     unreadCount,
     categoryId: null,
     topic: null,
+    icon: null,
     pinnedCount: 0,
   };
 }

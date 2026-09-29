@@ -158,5 +158,6 @@ function message(
     admittedAtMs: 101,
     archiveSeq,
     text: deliveryId,
+    replyTo: null,
   };
 }

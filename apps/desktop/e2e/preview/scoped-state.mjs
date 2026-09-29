@@ -82,6 +82,7 @@ function messageRecord(spaceKey, channelKey, localKey, index, entry) {
     reactions: reactionRecords(extra.reactions ?? []),
     pinned: extra.pinned === true,
     blockedAuthor: extra.blockedAuthor === true,
+    replyTo: null,
   };
 }
 
@@ -140,7 +141,8 @@ function fixtureAccess(spaceKey, access) {
 export function participantRecord(personKey, sinceMs, flags) {
   return {
     accountId: accountId(personKey),
-    deviceId: deviceId(personKey),
+    // `deviceKey`: another device of the same account (the local account's laptop in a call).
+    deviceId: deviceId(flags.deviceKey ?? personKey),
     muted: flags.muted === true,
     deafened: flags.deafened === true,
     sinceMs,
@@ -221,6 +223,16 @@ export function buildSpaceState(spec, localKey) {
       accountId: accountId(person),
       banOperationIds: [hexId(`ban:${key}:${person}`)],
     })),
+    // A scripted presence (fixtures/link-maps.mjs), by account id; `null`: derived (`spacePresenceMember`).
+    presence:
+      spec.presence === undefined
+        ? null
+        : {
+            rest: spec.presence.rest,
+            people: Object.fromEntries(
+              Object.entries(spec.presence.people).map(([person, entry]) => [accountId(person), entry]),
+            ),
+          },
     joinRequests: spec.joinRequests.map(([person, displayName, minutes]) => ({
       requesterAccountId: accountId(person),
       displayName,
@@ -317,6 +329,8 @@ export function channelSummary(space, channel, account) {
     unreadCount: channel.unreadCount,
     categoryId: channel.categoryId,
     topic: channel.topic,
+    // Test round 1, T10: a fixture channel names no icon.
+    icon: channel.icon ?? null,
     pinnedCount: pinnedCountOf(channel),
   };
 }
@@ -366,10 +380,23 @@ function liveSessionLink(space, account, voice) {
   return { path: "direct", rttMs };
 }
 
-/** One member's `scoped_space_presence` row: derived from membership and the current voice session, never stored. */
+/**
+ * One member's `scoped_space_presence` row: derived from membership and the current voice session,
+ * never stored -- unless the Space scripts its presence (fixtures/link-maps.mjs), which then answers
+ * for every member but the local account.
+ */
 export function spacePresenceMember(space, member, account, voice) {
   if (member.accountId === account) {
     return { accountId: account, online: true, lastSeenMs: null, link: null };
+  }
+  if (space.presence !== null) {
+    const scripted = space.presence.people[member.accountId] ?? space.presence.rest;
+    return {
+      accountId: member.accountId,
+      online: scripted.online,
+      lastSeenMs: scripted.online ? null : minutesAgo(scripted.seenMinutes ?? 45),
+      link: scripted.online && scripted.link ? { ...scripted.link } : null,
+    };
   }
   const link = liveSessionLink(space, member.accountId, voice);
   const online =

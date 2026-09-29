@@ -715,51 +715,6 @@
   display: none;
 }
 
-/* Picked files, in the composer's attachments slot. */
-[data-scope="space-picked-files"][data-part="root"] {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: var(--hub-space-1-5);
-}
-
-[data-scope="space-picked-files"][data-part="list"] {
-  display: contents;
-  margin: 0;
-  padding: 0;
-  list-style: none;
-}
-
-[data-scope="space-picked-files"][data-part="chip"] {
-  display: inline-flex;
-  align-items: center;
-  gap: var(--hub-space-1-5);
-  max-inline-size: 280px;
-  block-size: var(--hub-control-sm);
-  padding: 0 var(--hub-space-0-5) 0 var(--hub-space-2);
-  border-radius: var(--hub-radius-pill);
-  background: var(--hub-surface-sunken);
-  color: var(--hub-text-secondary);
-}
-
-[data-scope="space-picked-files"][data-part="icon"] {
-  flex: none;
-  color: var(--hub-text-tertiary);
-}
-
-[data-scope="space-picked-files"][data-part="name"] {
-  min-width: 0;
-  overflow: hidden;
-  white-space: nowrap;
-  text-overflow: ellipsis;
-  unicode-bidi: isolate;
-}
-
-[data-scope="space-picked-files"][data-part="size"] {
-  flex: none;
-  color: var(--hub-text-tertiary);
-}
-
 [data-scope="space-attachment"][data-part="root"] {
   display: block;
   margin-block: var(--hub-space-1-5) var(--hub-space-0-5);
@@ -998,7 +953,7 @@
 /* ------------------------------------------------------------------ */
 /* Dialogs' fields.                                                       */
 
-:is([data-scope="space-join"], [data-scope="space-create-channel"])[data-part="fields"],
+[data-scope="space-join"][data-part="fields"],
 [data-scope="channel-access"][data-part="root"] {
   display: grid;
   gap: var(--hub-space-4);

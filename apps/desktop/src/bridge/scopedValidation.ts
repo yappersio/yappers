@@ -284,6 +284,34 @@ export function assertOptionalString(
   }
 }
 
+/** `ROOM_ICON_ID_BYTES` (`crates/hub-core/src/limits.rs`): the bound on an icon id, a role's badge or a channel's icon (test round 1, T10). */
+export const SCOPED_ICON_ID_MAX_BYTES = 48;
+
+const ICON_ID_PATTERN = /^[a-z0-9]+(?:-[a-z0-9]+)*$/u;
+
+/**
+ * Whether `value` is an icon id the protocol admits (`RoomIconId` in
+ * `crates/hub-core/src/room_scoped_control.rs`): kebab-case ASCII -- words of
+ * lowercase letters and digits joined by single hyphens -- of 1 to
+ * `SCOPED_ICON_ID_MAX_BYTES` bytes. It names an icon of the app's built-in set.
+ */
+export function isScopedIconId(value: unknown): value is string {
+  return (
+    typeof value === "string" &&
+    value.length <= SCOPED_ICON_ID_MAX_BYTES &&
+    ICON_ID_PATTERN.test(value)
+  );
+}
+
+export function assertOptionalScopedIconId(
+  value: unknown,
+  field: string,
+): asserts value is string | null {
+  if (value !== null && !isScopedIconId(value)) {
+    throw new Error(`${field} is invalid`);
+  }
+}
+
 const LINK_TEXT_BODY_PATTERN = /^[A-Za-z0-9_-]+$/u;
 
 /**

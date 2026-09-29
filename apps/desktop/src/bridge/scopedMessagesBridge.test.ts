@@ -3,6 +3,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import {
   scopedChannelMessages,
+  scopedChannelMessagesAround,
   scopedDeleteMessage,
   scopedEditMessage,
   scopedMarkChannelRead,
@@ -31,6 +32,7 @@ const message = {
   reactions: [],
   pinned: false,
   blockedAuthor: false,
+  replyTo: null,
 };
 
 beforeEach(() => {
@@ -93,8 +95,25 @@ describe("scopedSendMessage/scopedEditMessage/scopedDeleteMessage", () => {
       spaceId: SPACE_ID,
       channelId: CHANNEL_ID,
       text: "hello",
+      replyTo: null,
     });
     expect(response).toEqual({ messageId: MESSAGE_ID, operationId: OPERATION_ID });
+  });
+
+  it("scopedSendMessage passes a reply target through and pre-validates it", async () => {
+    await expect(scopedSendMessage(SPACE_ID, CHANNEL_ID, "hi", "bad")).rejects.toThrow(
+      "replyTo is invalid",
+    );
+    expect(invoke).not.toHaveBeenCalled();
+
+    vi.mocked(invoke).mockResolvedValue({ messageId: MESSAGE_ID, operationId: OPERATION_ID });
+    await scopedSendMessage(SPACE_ID, CHANNEL_ID, "coming", OPERATION_ID);
+    expect(invoke).toHaveBeenLastCalledWith("scoped_send_message", {
+      spaceId: SPACE_ID,
+      channelId: CHANNEL_ID,
+      text: "coming",
+      replyTo: OPERATION_ID,
+    });
   });
 
   it("scopedEditMessage pre-validates createOperationId and passes text through", async () => {
@@ -147,5 +166,62 @@ describe("scopedMarkChannelRead", () => {
       "operationId is invalid",
     );
     expect(invoke).not.toHaveBeenCalled();
+  });
+});
+
+describe("scopedChannelMessagesAround", () => {
+  const reply = {
+    ...message,
+    messageId: "8".repeat(64),
+    createOperationId: "9".repeat(64),
+    content: { kind: "available" as const, text: "coming", attachments: [] },
+    replyTo: {
+      targetOperationId: OPERATION_ID,
+      state: "available" as const,
+      authorAccountId: "5".repeat(64),
+      authorDisplayName: "Ada",
+      excerpt: "lunch?",
+      hasAttachments: false,
+      mentionsReader: true,
+    },
+  };
+
+  it("pre-validates the target and passes the page request through", async () => {
+    await expect(scopedChannelMessagesAround(SPACE_ID, CHANNEL_ID, "bad", 50)).rejects.toThrow(
+      "createOperationId is invalid",
+    );
+    expect(invoke).not.toHaveBeenCalled();
+
+    vi.mocked(invoke).mockResolvedValue({
+      messages: [reply, message],
+      nextCursor: CURSOR,
+      hasNewer: true,
+    });
+    const response = await scopedChannelMessagesAround(SPACE_ID, CHANNEL_ID, OPERATION_ID, 50);
+    expect(invoke).toHaveBeenCalledWith("scoped_channel_messages_around", {
+      spaceId: SPACE_ID,
+      channelId: CHANNEL_ID,
+      createOperationId: OPERATION_ID,
+      limit: 50,
+    });
+    expect(response).toEqual({ messages: [reply, message], nextCursor: CURSOR, hasNewer: true });
+  });
+
+  it.each([
+    ["a missing hasNewer", { messages: [], nextCursor: null }],
+    ["a non-boolean hasNewer", { messages: [], nextCursor: null, hasNewer: "yes" }],
+    [
+      "a malformed reply",
+      {
+        messages: [{ ...reply, replyTo: { ...reply.replyTo, state: "gone" } }],
+        nextCursor: null,
+        hasNewer: false,
+      },
+    ],
+  ])("rejects %s", async (_label, response) => {
+    vi.mocked(invoke).mockResolvedValue(response);
+    await expect(
+      scopedChannelMessagesAround(SPACE_ID, CHANNEL_ID, OPERATION_ID, 50),
+    ).rejects.toThrow();
   });
 });

@@ -21,9 +21,20 @@ const ROLES: ScopedSpaceRolesEntry = {
       roleId: "1".repeat(64),
       name: "Moderators",
       permissions: ["ban", "kick", "unban"],
+      color: null,
+      badge: null,
+      hoist: false,
       memberCount: 2,
     },
-    { roleId: "2".repeat(64), name: "Greeters", permissions: [], memberCount: 1 },
+    {
+      roleId: "2".repeat(64),
+      name: "Greeters",
+      permissions: [],
+      color: null,
+      badge: null,
+      hoist: false,
+      memberCount: 1,
+    },
   ],
 };
 

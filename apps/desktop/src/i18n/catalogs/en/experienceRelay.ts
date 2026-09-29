@@ -41,8 +41,18 @@ export const experienceRelayMessages = {
   },
   linkMap: {
     title: "Link map",
-    live: "Live",
-    idle: "Idle",
+    /**
+     * The word beside the title: what this device holds with the people on the map. Live: a
+     * link is up to `links` of them; Idle: people are here but no link is; Waiting: nobody
+     * but you; a map of your own devices counts them.
+     */
+    status: {
+      live: (links: number) => `Live ${links}`,
+      connecting: "Connecting",
+      idle: "Idle",
+      waiting: "Waiting",
+      devices: (count: number) => `${count} device${count === 1 ? "" : "s"}`,
+    },
     you: "You",
     relay: "Relay",
     direct: (count: number) => `Direct ${count}`,
@@ -53,6 +63,8 @@ export const experienceRelayMessages = {
     pathDirect: "direct",
     pathRelayed: "through a relay",
     pathConnecting: "connecting",
+    pathOnline: "online, no live link",
+    yourDevice: "your device",
   },
   portal: {
     /** "RELAY JUMP // HOP 01 // PEER TO PEER". */

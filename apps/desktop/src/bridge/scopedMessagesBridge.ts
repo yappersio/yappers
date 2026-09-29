@@ -7,9 +7,11 @@
 // `scoped_set_reaction`, `scoped_message_reactors`, `scoped_pin_message`,
 // `scoped_unpin_message` and `scoped_pinned_messages`. A reaction needs
 // `add_reactions`; a pin or an unpin needs `delete_others_messages` (the
-// backend decides both). Spaces/channels/members and invites are their
-// own sibling bridge modules (`scopedSpacesBridge.ts`/
-// `scopedInvitesBridge.ts`).
+// backend decides both). Test round 1, T20: `scoped_send_message` takes the
+// message a reply answers, and `scoped_channel_messages_around` loads the
+// page holding a replied-to message that is not loaded yet.
+// Spaces/channels/members and invites are their own sibling bridge modules
+// (`scopedSpacesBridge.ts`/`scopedInvitesBridge.ts`).
 //
 // Every response is flat and carries no room revision -- the scoped
 // protocol has none, see `state/scoped_spaces.rs`'s own doc.
@@ -19,8 +21,10 @@ import { invoke } from "@tauri-apps/api/core";
 import { parseScopedMessageArray, type ScopedMessage } from "./scopedMessageDto";
 import {
   array,
+  assertBoolean,
   assertNonEmptyString,
   assertOptionalScopedCursor,
+  assertOptionalScopedId,
   assertScopedCursor,
   assertScopedId,
   exactKeys,
@@ -39,6 +43,18 @@ export const SCOPED_MESSAGE_REACTORS_MAX = 100;
 export interface ScopedMessagePageResponse {
   messages: ScopedMessage[];
   nextCursor: string | null;
+}
+
+/**
+ * The page of a channel that holds one message (test round 1, T20), newest
+ * first: `nextCursor` pages older messages as a page's does, and `hasNewer`
+ * says whether messages newer than the page remain -- the newest page is then
+ * one plain `scopedChannelMessages(spaceId, channelId, null, limit)` away.
+ */
+export interface ScopedMessagesAroundResponse {
+  messages: ScopedMessage[];
+  nextCursor: string | null;
+  hasNewer: boolean;
 }
 
 export interface ScopedMessageSentResponse {
@@ -73,6 +89,21 @@ function parseScopedMessagePageResponse(value: unknown): ScopedMessagePageRespon
     assertScopedCursor(response.nextCursor, "nextCursor");
   }
   return { messages, nextCursor: response.nextCursor as string | null };
+}
+
+function parseScopedMessagesAroundResponse(value: unknown): ScopedMessagesAroundResponse {
+  const response = record(value, "Scoped messages around response");
+  exactKeys(response, ["messages", "nextCursor", "hasNewer"], "Scoped messages around response");
+  const messages = parseScopedMessageArray(response.messages, "Scoped messages around messages");
+  if (response.nextCursor !== null) {
+    assertScopedCursor(response.nextCursor, "nextCursor");
+  }
+  assertBoolean(response.hasNewer, "hasNewer");
+  return {
+    messages,
+    nextCursor: response.nextCursor as string | null,
+    hasNewer: response.hasNewer,
+  };
 }
 
 function parseScopedMessageSentResponse(value: unknown): ScopedMessageSentResponse {
@@ -128,14 +159,45 @@ export async function scopedChannelMessages(
   );
 }
 
+/**
+ * The page of a channel that holds the message `createOperationId` creates
+ * (test round 1, T20), for jumping to a replied-to message: at most half of
+ * `limit` newer messages, then it and older ones. `scoped_not_found` when
+ * the reader's history of the channel shows no such message.
+ */
+export async function scopedChannelMessagesAround(
+  spaceId: string,
+  channelId: string,
+  createOperationId: string,
+  limit: number,
+): Promise<ScopedMessagesAroundResponse> {
+  assertScopedId(spaceId, "spaceId");
+  assertScopedId(channelId, "channelId");
+  assertScopedId(createOperationId, "createOperationId");
+  return invoke<unknown>("scoped_channel_messages_around", {
+    spaceId,
+    channelId,
+    createOperationId,
+    limit,
+  }).then(parseScopedMessagesAroundResponse);
+}
+
+/**
+ * Sends `text`; `replyTo`, a message's `createOperationId` in the same
+ * channel, makes it a reply (test round 1, T20). A target the backend holds in
+ * another channel is `scoped_reply_target_outside_channel`; one it does not
+ * hold at all is sent, and reads as missing until it arrives.
+ */
 export async function scopedSendMessage(
   spaceId: string,
   channelId: string,
   text: string,
+  replyTo: string | null = null,
 ): Promise<ScopedMessageSentResponse> {
   assertScopedId(spaceId, "spaceId");
   assertScopedId(channelId, "channelId");
-  return invoke<unknown>("scoped_send_message", { spaceId, channelId, text }).then(
+  assertOptionalScopedId(replyTo, "replyTo");
+  return invoke<unknown>("scoped_send_message", { spaceId, channelId, text, replyTo }).then(
     parseScopedMessageSentResponse,
   );
 }

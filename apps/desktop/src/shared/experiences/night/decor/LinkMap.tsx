@@ -3,14 +3,16 @@
 // the people are stations on up to three lines branching from you, two to a
 // line: direct paths in the Space's line colour, a relayed path dashed in
 // the caution colour through a diamond relay node, a connecting path dotted
-// grey, a link with no known path (a device) a plain neutral line. When
-// more people ride than the lines hold, the last station is a "+N" station
-// for the rest; nobody is dropped. Station signs are first names; no
-// latency figure exists, so none is drawn. Pulses (small lights
-// running out along a line to its live station) ride only on lines whose
-// voice link is connected, as transform keyframes sampled along the line,
-// under the ambient policy; on Home and Devices nothing moves. The picture
-// is `aria-hidden`; everyone and their path are a list for assistive
+// grey, a link with no known path (a device) a plain neutral line, and a
+// person who is here without a link to this device on a faint dashed line of
+// their own. When more people ride than the lines hold, the last station is
+// a "+N" station for the rest; nobody is dropped. Station signs are first
+// names, cut with an ellipsis (the full names are in the list); no latency
+// figure is drawn (the list says it). Pulses (small lights running out along
+// a line to its live station) ride only on lines whose voice link is
+// connected, as transform keyframes sampled along the line, under the
+// ambient policy; on Home and Devices nothing moves. The picture is
+// `aria-hidden`; everyone and how they are reached are a list for assistive
 // technology.
 
 import { useLayoutEffect, useRef, type RefObject } from "react";
@@ -19,6 +21,12 @@ import { useStore } from "zustand";
 import { useI18n } from "../../../../i18n/I18nProvider";
 import { appliedAppearanceStore } from "../../../theme/applyAppearance";
 import type { DecorSlotProps, LinkNode, LinkPath } from "../../../theme/decorSlots";
+import {
+  linkLabel,
+  linkMapFacts,
+  nodePath,
+  truncateLinkLabel,
+} from "../../../theme/linkMapModel";
 import { userTextLang } from "../../../theme/userTextLang";
 import { ambientMode, registerAmbientLoop } from "../../../ui/motion/ambientPolicy";
 import { HubVisuallyHidden } from "../../../ui/primitive/HubVisuallyHidden";
@@ -48,11 +56,18 @@ const LANES: readonly (readonly Point[])[] = [
 const LANE_Y = [36, 84, 132] as const;
 const SELF: Point = [22, 84];
 const RELAY_X = 128;
+/** A station sign takes at most this many columns (the stations stand 68 apart). */
+const SIGN_CHARS = 9;
 
-export type Station = { kind: "person"; node: LinkNode; x: number } | { kind: "more"; count: number; x: number };
+export type Station =
+  | { kind: "person"; node: LinkNode; x: number }
+  | { kind: "more"; count: number; x: number };
 
-/** A line's path; "unknown" for links that report none (devices). */
-export type LanePath = LinkPath | "unknown";
+/**
+ * A line's path: the link it draws, "unknown" for links that report none (devices) and
+ * "none" for people who are here without a link to this device.
+ */
+export type LanePath = LinkPath | "unknown" | "none";
 
 export interface Lane {
   index: number;
@@ -62,9 +77,11 @@ export interface Lane {
   stations: Station[];
 }
 
-/** A station sign carries the first name (the full name is in the list for assistive technology). */
-function stationName(label: string): string {
-  return label.trim().split(/\s+/)[0] ?? label;
+/** A station sign: a person's first name, a device from the middle (its tail tells it apart). */
+export function stationSign(node: LinkNode): string {
+  if (node.kind === "device") return linkLabel(node, SIGN_CHARS);
+  const first = node.label.trim().split(/\s+/)[0] ?? node.label;
+  return truncateLinkLabel(first, SIGN_CHARS);
 }
 
 function pathOf(points: readonly Point[]): string {
@@ -86,9 +103,11 @@ function pointsTo(points: readonly Point[], x: number): Point[] {
 
 /**
  * People onto lines (pure): direct first, then connecting, then those with
- * no known path, relayed last; two stations to a line (a relayed one alone,
- * past its relay). When people are left over, the last station becomes "+N"
- * for it and the rest.
+ * no known path, relayed next, and last those who are here without a link;
+ * two stations to a line (a relayed one alone, past its relay). A relayed
+ * person keeps a line while any exists, however many are direct. When people
+ * are left over, "+N" stands for them: on the free place of a line with one
+ * station, else in place of the last station of the last unrelayed line.
  */
 export function planLanes(
   nodes: readonly LinkNode[],
@@ -97,15 +116,15 @@ export function planLanes(
 ): Lane[] {
   const edgeOf = (id: string) =>
     edges.find((edge) => (edge.from === selfId && edge.to === id) || (edge.to === selfId && edge.from === id));
-  const pathFor = (node: LinkNode): LanePath => edgeOf(node.id)?.path ?? node.path ?? "unknown";
+  const pathFor = (node: LinkNode): LanePath =>
+    nodePath(node, edges) ?? (node.kind === "peer" ? "none" : "unknown");
   const people = nodes.filter((node) => node.id !== selfId);
-  const order: LanePath[] = ["direct", "connecting", "unknown", "relayed"];
   const lanes: Omit<Lane, "liveX">[] = [];
   let placed = 0;
-  for (const path of order) {
+  const fill = (path: LanePath, limit: number) => {
     const group = people.filter((node) => pathFor(node) === path);
     const perLane = path === "relayed" ? 1 : 2;
-    for (let start = 0; start < group.length && lanes.length < LANES.length; start += perLane) {
+    for (let start = 0; start < group.length && lanes.length < limit; start += perLane) {
       const members = group.slice(start, start + perLane);
       const xs = path === "relayed" ? [196] : members.length === 1 ? [160] : [128, 196];
       lanes.push({
@@ -115,12 +134,22 @@ export function planLanes(
       });
       placed += members.length;
     }
-  }
+  };
+  const open = LANES.length - (people.some((node) => pathFor(node) === "relayed") ? 1 : 0);
+  for (const path of ["direct", "connecting", "unknown"] as const) fill(path, open);
+  fill("relayed", LANES.length);
+  fill("none", LANES.length);
   const left = people.length - placed;
   if (left > 0 && lanes.length > 0) {
-    const last = lanes[lanes.length - 1];
-    const end = last.stations[last.stations.length - 1];
-    last.stations[last.stations.length - 1] = { kind: "more", count: left + 1, x: end.x };
+    const room = lanes.find((lane) => lane.path !== "relayed" && lane.stations.length === 1);
+    if (room !== undefined) {
+      room.stations = [{ ...room.stations[0], x: 128 }, { kind: "more", count: left, x: 196 }];
+    } else {
+      const unrelayed = [...lanes].reverse().find((lane) => lane.path !== "relayed");
+      const last = unrelayed ?? lanes[lanes.length - 1];
+      const end = last.stations[last.stations.length - 1];
+      last.stations[last.stations.length - 1] = { kind: "more", count: left + 1, x: end.x };
+    }
   }
   // The relayed lines take the bottom slot; one line alone runs straight.
   const slots = [...lanes.filter((lane) => lane.path !== "relayed"), ...lanes.filter((lane) => lane.path === "relayed")];
@@ -169,16 +198,20 @@ function usePulses(container: RefObject<HTMLDivElement | null>, lanes: readonly 
 export function LinkMap({ nodes, edges, focusId }: DecorSlotProps["LinkMap"]) {
   const { messages } = useI18n();
   const text = messages.experienceNight.linkMap;
+  const words = {
+    direct: text.pathDirect,
+    relayed: text.pathRelayed,
+    connecting: text.pathConnecting,
+    online: text.pathOnline,
+    device: text.yourDevice,
+    state: messages.dock.deviceState,
+  };
   const self = nodes.find((node) => node.kind === "self") ?? null;
   const lanes = planLanes(nodes, edges, self?.id ?? null);
   const pulses = useRef<HTMLDivElement>(null);
   const reduced = useStore(appliedAppearanceStore, (state) => state.effective.motion === "reduced");
   const live = lanes.filter((lane) => lane.liveX !== null && !reduced);
   usePulses(pulses, lanes, live.map((lane) => `${lane.index}:${lane.liveX}`).join(","));
-  const personLine = (label: string, path: LinkPath | null) =>
-    path === null ? label : text.person(label, text.path[path]);
-  const pathOfNode = (node: LinkNode): LinkPath | null =>
-    edges.find((edge) => edge.to === node.id || edge.from === node.id)?.path ?? node.path ?? null;
 
   return (
     <figure data-scope="link-map" data-part="root" data-map="night">
@@ -232,7 +265,7 @@ export function LinkMap({ nodes, edges, focusId }: DecorSlotProps["LinkMap"]) {
                   textAnchor="middle"
                   lang={userTextLang(station.node.label)}
                 >
-                  {stationName(station.node.label)}
+                  {stationSign(station.node)}
                 </text>
               </g>
             ),
@@ -260,9 +293,10 @@ export function LinkMap({ nodes, edges, focusId }: DecorSlotProps["LinkMap"]) {
         ))}
       </div>
       <HubVisuallyHidden as="ul">
-        {nodes.map((node) => (
-          <li key={node.id} lang={userTextLang(node.label)}>
-            {node.kind === "self" ? node.label : personLine(node.label, pathOfNode(node))}
+        {linkMapFacts(nodes, edges, words).map((fact) => (
+          <li key={fact.id}>
+            <span lang={userTextLang(fact.label)}>{fact.label}</span>
+            {fact.note !== "" && `, ${fact.note}`}
           </li>
         ))}
       </HubVisuallyHidden>

@@ -19,6 +19,7 @@ import {
   previewProfile,
 } from "./fixtures/people.mjs";
 import { CROWD_PEOPLE, CROWD_SPACES } from "./fixtures/crowd.mjs";
+import { FIFTY_CONTACTS, linkMapSpaces } from "./fixtures/link-maps.mjs";
 import { MOCKUP_EXPERIENCES } from "./fixtures/mockups.mjs";
 import { BOOK_CLUB, DEFAULT_SPACES, SUNDAY_HIKES } from "./fixtures/spaces.mjs";
 import { accountId, channelId, minutesAgo, spaceId } from "./ids.mjs";
@@ -51,6 +52,10 @@ export const PREVIEW_SCENARIOS = {
   offline: "Like default, with the network down and the mailbox degraded",
   startup: "The app snapshot never answers: the startup screen",
   "syncing-space": "Like default, with two placeholder Spaces still syncing from another device",
+  "link-map-mixed": "Like default, with Tokyo Crew's presence scripted: three direct sessions, one relayed, one member online without one",
+  "link-map-alone": "Like default, with nobody but this device reachable in Tokyo Crew",
+  "link-map-crowd": "Like default, plus Fifty Friends: 50 members, 16 with a live session, 18 more online, long and international names",
+  "link-map-voice": "Like voice-connected, with this account's laptop in the Lounge too, through a relay",
 };
 
 export const PREVIEW_SCENARIO_NAMES = Object.keys(PREVIEW_SCENARIOS);
@@ -226,8 +231,9 @@ export function buildPreviewWorld(scenario, options = {}) {
   const offline = scenario === "offline";
   const onboarding = scenario === "onboarding";
   const mockup = mockupExperienceFor(scenario);
-  const spaceSpecs =
+  const baseSpecs =
     mockup !== null ? mockup.spaces : empty ? [] : scenario === "new-space" ? [SUNDAY_HIKES] : DEFAULT_SPACES;
+  const spaceSpecs = linkMapSpaces(scenario, baseSpecs) ?? baseSpecs;
   const crowdSpecs = options.crowd === true ? CROWD_SPACES : [];
   const spaces = [...spaceSpecs, ...crowdSpecs].map((spec) => buildSpaceState(spec, LOCAL_KEY));
   const voice = {
@@ -241,7 +247,8 @@ export function buildPreviewWorld(scenario, options = {}) {
     scenario === "voice-connected" ||
     scenario === "voice-reconnecting" ||
     scenario === "voice-ptt-transmitting" ||
-    scenario === "voice-storm"
+    scenario === "voice-storm" ||
+    scenario === "link-map-voice"
   ) {
     const tokyo = spaces.find((space) => space.spaceId === spaceId("tokyo"));
     const loungeId = channelId("tokyo", "lounge");
@@ -262,6 +269,12 @@ export function buildPreviewWorld(scenario, options = {}) {
       );
     }
     lounge.participants.push(participantRecord(LOCAL_KEY, minutesAgo(6), {}));
+    if (scenario === "link-map-voice") {
+      // This account's laptop is in the call too, through a relay: the map draws it as the reader's own device.
+      lounge.participants.push(
+        participantRecord(LOCAL_KEY, minutesAgo(30), { via: "relayed", deviceKey: "deniz-laptop" }),
+      );
+    }
     voice.channel = {
       spaceId: tokyo.spaceId,
       channelId: lounge.channelId,
@@ -339,6 +352,10 @@ export function buildPreviewWorld(scenario, options = {}) {
     "voice-reconnecting": spacesRoute("tokyo", "general"),
     "voice-ptt-transmitting": spacesRoute("tokyo", "general"),
     "voice-storm": spacesRoute("tokyo", "general"),
+    "link-map-mixed": spacesRoute("tokyo", "general"),
+    "link-map-alone": spacesRoute("tokyo", "general"),
+    "link-map-voice": spacesRoute("tokyo", "general"),
+    "link-map-crowd": spacesRoute("link-map-fifty", "general"),
     "new-space": spacesRoute("sunday-hikes", "general"),
     loading: spacesRoute("tokyo", "general"),
     error: spacesRoute("tokyo", "general"),
@@ -359,7 +376,8 @@ export function buildPreviewWorld(scenario, options = {}) {
       : readySnapshot({
           empty,
           offline,
-          contactsOverride: mockup?.contacts ?? null,
+          contactsOverride:
+            mockup?.contacts ?? (scenario === "link-map-crowd" ? [...previewContacts(), ...FIFTY_CONTACTS] : null),
           devicesOverride: mockup !== null ? [] : null,
           displayNameOverride: mockup?.localDisplayName ?? null,
         }),

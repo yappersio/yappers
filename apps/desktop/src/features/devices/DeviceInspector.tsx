@@ -1,25 +1,37 @@
-import { Laptop, ShieldAlert } from "lucide-react";
+import { Laptop, ShieldAlert, ShieldOff } from "lucide-react";
 import { useState } from "react";
 
 import { useI18n } from "../../i18n/I18nProvider";
+import type { MessageCatalog } from "../../i18n/types";
+import { CloseIcon } from "../../shared/ui/icons/HubIcons";
+import { SheetPanel } from "../../shared/ui/overlay/HubSheet";
+import { toast } from "../../shared/ui/overlay/toast";
+import { useConfirm } from "../../shared/ui/overlay/useConfirm";
 import { HubButton, HubIconButton } from "../../shared/ui/primitive/HubButton";
 import { HubCopyField } from "../../shared/ui/primitive/HubCopyField";
 import { HubDisclosure } from "../../shared/ui/primitive/HubDisclosure";
-import { CloseIcon } from "../../shared/ui/icons/HubIcons";
-import { useUtilityStore } from "../../state/utility/utilityStore";
+import { canonicalStore } from "../../state/canonical/canonicalStore";
 import { DeviceStateCue } from "./DeviceStateCue";
-import { deviceTargetKey, findProjectedDevice, type DevicesProjection, type DeviceTarget } from "./deviceModel";
-import { canRevokeDevice } from "./governanceModel";
+import { deviceRevokeRequest } from "./deviceRevoke";
+import {
+  deviceLabel,
+  deviceTargetKey,
+  findProjectedDevice,
+  type DevicesProjection,
+  type DeviceTarget,
+} from "./deviceModel";
+import { revokeNote, type RevokeNote } from "./governanceModel";
 
 /**
- * The device inspector (design-system 10.15, C): identity, device id,
- * generation and endpoint as copy fields, a technical-details disclosure and
- * the governance note with Revoke. Content for `ContextSlot`. The prop shape
- * (`projection`, `target`, `sessionId`) matches `shared/utility/InspectorHost.tsx`
- * (shared, unedited): a device selected from Home or the command palette
- * still opens this same component as its Utility Layer overlay; `device` is
- * `null` once the target drops out of the account snapshot -- the stale,
- * "removed" state.
+ * The device inspector (design-system 10.15, C), in plain words: who the device is (named by its
+ * id's start, marked "This device" for the one in use), its status, the ids and the key version
+ * folded into "Technical details", and one sentence on revoking with the Revoke button, which
+ * asks through the confirmation service. Content for `ContextSlot`, on the sheet's panel inset.
+ * The snapshot carries no device name, platform or times, so those rows wait for the data.
+ * The prop shape (`projection`, `target`, `sessionId`) matches `shared/utility/InspectorHost.tsx`
+ * (shared, unedited): a device selected from Home or the command palette still opens this same
+ * component as its Utility Layer overlay; `device` is `null` once the target drops out of the
+ * account snapshot -- the stale, "not found" state.
  */
 export function DeviceInspector({
   projection,
@@ -33,19 +45,45 @@ export function DeviceInspector({
   onClose(): void;
 }) {
   const { messages } = useI18n();
-  const openModal = useUtilityStore((state) => state.openModal);
+  const text = messages.devices;
+  const confirm = useConfirm();
   const [detailsOpen, setDetailsOpen] = useState(false);
   const device = findProjectedDevice(projection, target);
-  const manifestId = projection.manifestId;
-  const isAdmin = projection.isAdmin;
+  const name = device === null ? text.inspectorTitle : text.deviceName(deviceLabel(device.deviceId));
+
+  async function revoke() {
+    const answer = await confirm(
+      deviceRevokeRequest({
+        accountId: projection.accountId,
+        target,
+        name,
+        text,
+        onSnapshot: (snapshot) => canonicalStore.getState().acceptSnapshot(snapshot),
+      }),
+    );
+    if (answer.status === "confirmed") toast.show({ tone: "positive", title: text.revoked });
+  }
 
   return (
-    <div className="device-inspector" data-device-target={deviceTargetKey(target)} data-request-generation={sessionId}>
+    <SheetPanel data-device-target={deviceTargetKey(target)} data-request-generation={sessionId}>
       <header className="device-inspector-header">
-        <span>{messages.devices.inspectorEyebrow}</span>
+        <span className="device-inspector-icon" aria-hidden="true">
+          {device === null ? <ShieldAlert size={20} /> : <Laptop size={20} />}
+        </span>
+        <div className="device-inspector-heading">
+          <h2 id="device-inspector-title" className="device-inspector-title" data-type="panel-title">
+            {name}
+          </h2>
+          {device?.isLocal === true && (
+            <span className="device-inspector-marker" data-type="caption">
+              {text.localDevice}
+            </span>
+          )}
+        </div>
         <HubIconButton
-          size="compact"
-          label={messages.devices.closeDetails}
+          className="device-inspector-close"
+          size="sm"
+          label={text.closeDetails}
           onClick={onClose}
           icon={<CloseIcon aria-hidden="true" size={18} />}
         />
@@ -53,55 +91,16 @@ export function DeviceInspector({
 
       {device === null ? (
         <div className="device-inspector-stale" role="status">
-          <ShieldAlert aria-hidden="true" size={21} />
-          <strong>{messages.devices.removedTitle}</strong>
-          <p>{messages.devices.removedDescription}</p>
+          <strong>{text.removedTitle}</strong>
+          <p>{text.removedDescription}</p>
         </div>
       ) : (
-        <div className="device-inspector-body">
-          <div className="device-inspector-identity" data-device-state={device.status}>
-            <Laptop aria-hidden="true" size={25} />
+        <>
+          <dl className="device-facts">
             <div>
-              <strong>
-                {device.isLocal ? messages.devices.localMarker : messages.devices.remoteMarker}
-              </strong>
-              <DeviceStateCue status={device.status} />
-            </div>
-          </div>
-
-          <dl className="device-detail-list">
-            <div>
-              <dt>{messages.devices.deviceId}</dt>
+              <dt data-type="section-label">{text.statusLabel}</dt>
               <dd>
-                <HubCopyField
-                  value={device.deviceId}
-                  label={messages.devices.deviceId}
-                  copyLabel={messages.devices.copyDeviceId}
-                  copiedLabel={messages.devices.deviceIdCopied}
-                  failedLabel={messages.devices.deviceIdCopyFailed}
-                  format="middle"
-                />
-              </dd>
-            </div>
-            <div>
-              <dt>{messages.devices.generationLabel}</dt>
-              <dd>{device.deviceGeneration}</dd>
-            </div>
-            <div>
-              <dt>{messages.devices.endpoint}</dt>
-              <dd>
-                {device.irohEndpointId === null ? (
-                  messages.devices.endpointNotProjected
-                ) : (
-                  <HubCopyField
-                    value={device.irohEndpointId}
-                    label={messages.devices.endpoint}
-                    copyLabel={messages.devices.copyEndpointId}
-                    copiedLabel={messages.devices.endpointIdCopied}
-                    failedLabel={messages.devices.endpointIdCopyFailed}
-                    format="middle"
-                  />
-                )}
+                <DeviceStateCue status={device.status} />
               </dd>
             </div>
           </dl>
@@ -109,18 +108,52 @@ export function DeviceInspector({
           <HubDisclosure
             open={detailsOpen}
             onOpenChange={setDetailsOpen}
-            trigger={messages.devices.technicalDetails}
+            trigger={text.technicalDetails}
           >
-            <dl className="device-detail-list">
+            <dl className="device-facts">
               <div>
-                <dt>{messages.devices.manifestId}</dt>
+                <dt data-type="section-label">{text.deviceId}</dt>
                 <dd>
                   <HubCopyField
-                    value={manifestId}
-                    label={messages.devices.manifestId}
-                    copyLabel={messages.devices.copyManifestId}
-                    copiedLabel={messages.devices.manifestCopied}
-                    failedLabel={messages.devices.manifestCopyFailed}
+                    value={device.deviceId}
+                    label={text.deviceId}
+                    copyLabel={text.copyDeviceId}
+                    copiedLabel={text.deviceIdCopied}
+                    failedLabel={text.deviceIdCopyFailed}
+                    format="middle"
+                  />
+                </dd>
+              </div>
+              <div>
+                <dt data-type="section-label">{text.endpoint}</dt>
+                <dd>
+                  {device.irohEndpointId === null ? (
+                    text.endpointNotProjected
+                  ) : (
+                    <HubCopyField
+                      value={device.irohEndpointId}
+                      label={text.endpoint}
+                      copyLabel={text.copyEndpointId}
+                      copiedLabel={text.endpointIdCopied}
+                      failedLabel={text.endpointIdCopyFailed}
+                      format="middle"
+                    />
+                  )}
+                </dd>
+              </div>
+              <div>
+                <dt data-type="section-label">{text.keyVersion}</dt>
+                <dd data-numeric="">{device.deviceGeneration}</dd>
+              </div>
+              <div>
+                <dt data-type="section-label">{text.manifestId}</dt>
+                <dd>
+                  <HubCopyField
+                    value={projection.manifestId}
+                    label={text.manifestId}
+                    copyLabel={text.copyManifestId}
+                    copiedLabel={text.manifestCopied}
+                    failedLabel={text.manifestCopyFailed}
                     format="middle"
                   />
                 </dd>
@@ -128,35 +161,55 @@ export function DeviceInspector({
             </dl>
           </HubDisclosure>
 
-          <section className="device-governance-note">
-            <h3>{messages.devices.governanceTitle}</h3>
-            <p>
-              {device.isLocal
-                ? messages.devices.localRevokeUnavailable
-                : messages.devices.remoteGovernanceDescription}
-            </p>
-            {canRevokeDevice(device, isAdmin) && (
-              <HubButton
-                type="button"
-                variant="danger"
-                data-focus-origin="device-revoke-trigger"
-                onClick={() =>
-                  void openModal({
-                    kind: "revoke-device",
-                    target: {
-                      deviceId: device.deviceId,
-                      deviceGeneration: device.deviceGeneration,
-                    },
-                    origin: "device-revoke-trigger",
-                  })
-                }
-              >
-                {messages.devices.revokeAccess}
-              </HubButton>
-            )}
-          </section>
-        </div>
+          <RevokeSection
+            note={revokeNote(device, projection.isAdmin)}
+            text={text}
+            onRevoke={() => void revoke()}
+          />
+        </>
       )}
-    </div>
+    </SheetPanel>
   );
+}
+
+/** One sentence on revoking, and the button only where the device can be revoked. */
+function RevokeSection({
+  note,
+  text,
+  onRevoke,
+}: {
+  note: RevokeNote;
+  text: MessageCatalog["devices"];
+  onRevoke(): void;
+}) {
+  return (
+    <section className="device-inspector-revoke">
+      <p data-type="body">{revokeSentence(note, text)}</p>
+      {note === "revoke" && (
+        <HubButton
+          type="button"
+          variant="danger"
+          icon={<ShieldOff aria-hidden="true" size={16} />}
+          onClick={onRevoke}
+        >
+          {text.revokeDevice}
+        </HubButton>
+      )}
+    </section>
+  );
+}
+
+function revokeSentence(note: RevokeNote, text: MessageCatalog["devices"]): string {
+  switch (note) {
+    case "revoke":
+      return text.revokeExplanation;
+    case "local":
+      return text.revokeLocalNote;
+    case "revoked":
+      return text.revokedNote;
+    case "needs-admin":
+      return text.revokeNeedsAdminNote;
+    case "unavailable":
+      return text.revokeUnavailableNote;
+  }
 }

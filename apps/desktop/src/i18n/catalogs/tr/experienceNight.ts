@@ -31,12 +31,11 @@ export const experienceNightMessages: MessageCatalog["experienceNight"] = {
   },
   linkMap: {
     you: "Sen",
-    path: {
-      direct: "doğrudan",
-      relayed: "aktarmalı",
-      connecting: "bağlanıyor",
-    },
-    person: (name: string, path: string) => `${name}, ${path}`,
+    pathDirect: "doğrudan",
+    pathRelayed: "aktarmalı",
+    pathConnecting: "bağlanıyor",
+    pathOnline: "çevrimiçi, canlı bağlantı yok",
+    yourDevice: "senin cihazın",
   },
   portal: {
     kicker: "Varış",

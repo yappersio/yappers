@@ -24,16 +24,27 @@
 //
 // Every response is flat and carries no room revision -- the scoped
 // protocol has none, see `state/scoped_spaces.rs`'s own doc.
+//
+// Test round 1, T10: a role has a look -- a colour (`0xRRGGBB`), a badge (an
+// icon id of the app's built-in set) and `hoist`, whether the member list
+// shows its holders as a group of their own. A definition and an update each
+// state all three in full, so an update's `null` clears. The role list comes
+// in the Space's role order, the first defined highest, and a member row
+// (`scopedSpacesBridge.ts`) lists its roles in the same order;
+// `scopedMemberRoleLook` resolves what a member's name shows from them.
 
 import { invoke } from "@tauri-apps/api/core";
 
 import {
   array,
+  assertBoolean,
   assertClosedValue,
   assertNonEmptyString,
+  assertOptionalScopedIconId,
   assertSafeCount,
   assertScopedId,
   exactKeys,
+  isScopedIconId,
   parseScopedOperationResponse,
   parseScopedOperationsResponse,
   parseScopedPermissionList,
@@ -55,7 +66,20 @@ export {
 /** `ROOM_CHANNEL_NAME_BYTES` (`crates/hub-core/src/room_channel.rs`): a role name is bounded like a channel name (ADR 0055 owner decision 30). */
 export const SCOPED_ROLE_NAME_MAX_BYTES = 100;
 
-export interface ScopedRoleSummary {
+/** `RoomRoleColor::MAX_RGB` (`crates/hub-core/src/room_scoped_control.rs`): white. */
+export const SCOPED_ROLE_COLOR_MAX = 0xffffff;
+
+/** A role's look: each of `color` and `badge` is `null` for the default. */
+export interface ScopedRoleLook {
+  /** `0xRRGGBB`, at most `SCOPED_ROLE_COLOR_MAX`. */
+  color: number | null;
+  /** An icon id of the app's built-in set (`isScopedIconId`). */
+  badge: string | null;
+  /** Whether the member list shows the role's holders as a group of their own. */
+  hoist: boolean;
+}
+
+export interface ScopedRoleSummary extends ScopedRoleLook {
   /** The role's definition's own operation id, which every assignment names. */
   roleId: string;
   name: string;
@@ -66,7 +90,7 @@ export interface ScopedRoleSummary {
 }
 
 export interface ScopedSpaceRolesResponse {
-  /** Every role standing in the Space, in the order the roles were defined. */
+  /** Every role standing in the Space, in the Space's role order: the order the roles were defined in, the first highest. */
   roles: ScopedRoleSummary[];
 }
 
@@ -94,6 +118,64 @@ function assertScopedRoleName(value: unknown, field: string): asserts value is s
   if (!isScopedRoleName(value)) throw new Error(`${field} is invalid`);
 }
 
+/** Whether `value` is a role colour the protocol admits: an integer `0xRRGGBB`. */
+export function isScopedRoleColor(value: unknown): value is number {
+  return (
+    typeof value === "number" &&
+    Number.isInteger(value) &&
+    value >= 0 &&
+    value <= SCOPED_ROLE_COLOR_MAX
+  );
+}
+
+function assertOptionalScopedRoleColor(
+  value: unknown,
+  field: string,
+): asserts value is number | null {
+  if (value !== null && !isScopedRoleColor(value)) throw new Error(`${field} is invalid`);
+}
+
+/** `look` as the backend takes it, checked the way the protocol checks it. */
+function scopedRoleLookArguments(look: ScopedRoleLook): ScopedRoleLook {
+  assertOptionalScopedRoleColor(look.color, "color");
+  if (look.badge !== null && !isScopedIconId(look.badge)) throw new Error("badge is invalid");
+  assertBoolean(look.hoist, "hoist");
+  return { color: look.color, badge: look.badge, hoist: look.hoist };
+}
+
+/** What a member's name shows and where the member list groups it. */
+export interface ScopedMemberRoleLook {
+  /** The colour of the first of its roles with one; `null` for the default. */
+  color: number | null;
+  /** The badge of the first of its roles with one; `null` for none. */
+  badge: string | null;
+  /** The first of its roles that is hoisted, the group it is shown in; `null` for the ungrouped members. */
+  hoistRoleId: string | null;
+}
+
+/**
+ * Resolves a member's look from `roleIds`, its roles in the Space's role
+ * order (a member row's own order, top role first), against `roles`, the
+ * Space's role list (Discord's rule, test round 1, T10): the colour of the
+ * first role with a colour, the badge of the first with a badge, and the
+ * first hoisted role as its group. A role id `roles` does not list is passed
+ * over.
+ */
+export function scopedMemberRoleLook(
+  roleIds: readonly string[],
+  roles: readonly ScopedRoleSummary[],
+): ScopedMemberRoleLook {
+  const look: ScopedMemberRoleLook = { color: null, badge: null, hoistRoleId: null };
+  for (const roleId of roleIds) {
+    const role = roles.find((candidate) => candidate.roleId === roleId);
+    if (role === undefined) continue;
+    if (look.color === null) look.color = role.color;
+    if (look.badge === null) look.badge = role.badge;
+    if (look.hoistRoleId === null && role.hoist) look.hoistRoleId = role.roleId;
+  }
+  return look;
+}
+
 /** `permissions` as the backend takes a list: every name from the closed union, none twice, sent in ascending order whatever order the caller chose them in. */
 function canonicalScopedPermissions(
   permissions: readonly ScopedPermission[],
@@ -110,15 +192,30 @@ function canonicalScopedPermissions(
 
 function parseScopedRoleSummary(value: unknown): ScopedRoleSummary {
   const role = record(value, "Scoped role summary");
-  exactKeys(role, ["roleId", "name", "permissions", "memberCount"], "Scoped role summary");
+  exactKeys(
+    role,
+    ["roleId", "name", "permissions", "color", "badge", "hoist", "memberCount"],
+    "Scoped role summary",
+  );
   assertScopedId(role.roleId, "roleId");
   assertNonEmptyString(role.name, "Scoped role summary name");
   const permissions = parseScopedPermissionList(
     role.permissions,
     "Scoped role summary permissions",
   );
+  assertOptionalScopedRoleColor(role.color, "Scoped role summary color");
+  assertOptionalScopedIconId(role.badge, "Scoped role summary badge");
+  assertBoolean(role.hoist, "Scoped role summary hoist");
   assertSafeCount(role.memberCount, "Scoped role summary memberCount", U32_MAX);
-  return { roleId: role.roleId, name: role.name, permissions, memberCount: role.memberCount };
+  return {
+    roleId: role.roleId,
+    name: role.name,
+    permissions,
+    color: role.color,
+    badge: role.badge,
+    hoist: role.hoist,
+    memberCount: role.memberCount,
+  };
 }
 
 function parseScopedSpaceRolesResponse(value: unknown): ScopedSpaceRolesResponse {
@@ -145,31 +242,43 @@ export async function scopedDefineRole(
   spaceId: string,
   name: string,
   permissions: readonly ScopedPermission[],
+  look: ScopedRoleLook,
 ): Promise<ScopedDefineRoleResponse> {
   assertScopedId(spaceId, "spaceId");
   assertScopedRoleName(name, "name");
   const canonical = canonicalScopedPermissions(permissions, "permissions");
-  return invoke<unknown>("scoped_define_role", { spaceId, name, permissions: canonical }).then(
-    parseScopedDefineRoleResponse,
-  );
+  const { color, badge, hoist } = scopedRoleLookArguments(look);
+  return invoke<unknown>("scoped_define_role", {
+    spaceId,
+    name,
+    permissions: canonical,
+    color,
+    badge,
+    hoist,
+  }).then(parseScopedDefineRoleResponse);
 }
 
-/** Replaces the role's name and permissions in full. */
+/** Replaces the role's name, permissions and look in full: a `null` colour or badge clears it. */
 export async function scopedUpdateRole(
   spaceId: string,
   roleId: string,
   name: string,
   permissions: readonly ScopedPermission[],
+  look: ScopedRoleLook,
 ): Promise<ScopedOperationResponse> {
   assertScopedId(spaceId, "spaceId");
   assertScopedId(roleId, "roleId");
   assertScopedRoleName(name, "name");
   const canonical = canonicalScopedPermissions(permissions, "permissions");
+  const { color, badge, hoist } = scopedRoleLookArguments(look);
   return invoke<unknown>("scoped_update_role", {
     spaceId,
     roleId,
     name,
     permissions: canonical,
+    color,
+    badge,
+    hoist,
   }).then(parseScopedOperationResponse);
 }
 

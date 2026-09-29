@@ -1212,6 +1212,11 @@
   --_line: var(--hub-line-strong);
 }
 
+/* People who are here without a link to this device: a faint dashed line, no glow. */
+.hub-exp-night [data-map="night"] [data-part="line"][data-path="none"] {
+  --_line: var(--hub-line-strong);
+}
+
 .hub-exp-night [data-map="night"] [data-part="line-rail"] {
   fill: none;
   stroke: var(--_line);
@@ -1239,6 +1244,16 @@
   stroke-width: 3;
 }
 
+.hub-exp-night [data-map="night"] [data-part="line"][data-path="none"] [data-part="line-rail"] {
+  stroke-dasharray: 1 6;
+  stroke-width: 2;
+  opacity: 0.6;
+}
+
+.hub-exp-night [data-map="night"] [data-part="line"][data-path="none"] [data-part="line-glow"] {
+  display: none;
+}
+
 .hub-exp-night [data-map="night"] [data-part="relay"] rect {
   fill: var(--hub-surface-reading-solid);
   stroke: var(--hub-link-relay);
@@ -1259,8 +1274,22 @@
   stroke: var(--hub-link-unknown);
 }
 
-.hub-exp-night [data-map="night"] [data-part="node"][data-path="unknown"] circle {
+.hub-exp-night [data-map="night"] [data-part="node"]:is([data-path="unknown"], [data-path="none"]) circle {
   stroke: var(--hub-line-strong);
+}
+
+/* "+N" stands for people of any path: it takes none of the line's colours. */
+.hub-exp-night [data-map="night"] [data-part="node"][data-kind="more"] circle {
+  stroke: var(--hub-line-strong);
+}
+
+/* A device that is not active, or a peer that just left: dimmed; a conflict wears the danger colour. */
+.hub-exp-night [data-map="night"] [data-part="node"]:is([data-state="revoked"], [data-state="inactive"]) {
+  opacity: 0.45;
+}
+
+.hub-exp-night [data-map="night"] [data-part="node"][data-state="conflict"] circle {
+  stroke: var(--hub-danger);
 }
 
 .hub-exp-night [data-map="night"] [data-part="node"][data-kind="self"] [data-part="self-ring"] {

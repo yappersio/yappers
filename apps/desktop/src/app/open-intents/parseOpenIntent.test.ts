@@ -15,10 +15,11 @@ const joinLink = `hubjoin1:${"B".repeat(50)}`;
 // syntactically well-formed and well under the URL's own raised cap, so
 // this exercises the link's own per-kind bound, not the URL length guard.
 const oversizedInviteLink = `hubinvite1:${"A".repeat(8_182)}`;
-// The longest join link (`SCOPED_JOIN_LINK_MAX_CHARS`, 5,597 chars, prefix
-// included -- it carries its device's addresses) and one char past it.
-const longestJoinLink = `hubjoin1:${"B".repeat(5_588)}`;
-const oversizedJoinLink = `hubjoin1:${"B".repeat(5_589)}`;
+// The longest join link (`SCOPED_JOIN_LINK_MAX_CHARS`, 5,856 chars, prefix
+// included -- it carries its device's addresses and a signed Space name) and
+// one char past it.
+const longestJoinLink = `hubjoin1:${"B".repeat(5_847)}`;
+const oversizedJoinLink = `hubjoin1:${"B".repeat(5_848)}`;
 
 describe("validated app-open intents", () => {
   it.each([

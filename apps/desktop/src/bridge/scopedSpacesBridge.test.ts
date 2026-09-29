@@ -7,6 +7,7 @@ import {
   scopedListSpaces,
   scopedSpaceChannels,
   scopedSpaceMembers,
+  scopedUpdateChannel,
   type ScopedChannelAccessChoice,
 } from "./scopedSpacesBridge";
 
@@ -129,18 +130,42 @@ describe("scopedListSpaces", () => {
 });
 
 describe("scopedCreateSpace", () => {
+  const created = {
+    spaceId: SPACE_ID,
+    genesisOperationId: GENESIS_OPERATION_ID,
+    defaultChannelsError: null,
+  };
+
   it("passes the name and returns the parsed ids", async () => {
-    vi.mocked(invoke).mockResolvedValue({
-      spaceId: SPACE_ID,
-      genesisOperationId: GENESIS_OPERATION_ID,
-    });
+    vi.mocked(invoke).mockResolvedValue(created);
     const response = await scopedCreateSpace("Design");
     expect(invoke).toHaveBeenCalledWith("scoped_create_space", { name: "Design" });
-    expect(response).toEqual({ spaceId: SPACE_ID, genesisOperationId: GENESIS_OPERATION_ID });
+    expect(response).toEqual({
+      spaceId: SPACE_ID,
+      genesisOperationId: GENESIS_OPERATION_ID,
+      defaultChannelsErrorCode: null,
+    });
   });
 
-  it("rejects a response with a malformed genesisOperationId", async () => {
-    vi.mocked(invoke).mockResolvedValue({ spaceId: SPACE_ID, genesisOperationId: "short" });
+  it("returns the code of the failure that left the Space without its first channels", async () => {
+    vi.mocked(invoke).mockResolvedValue({
+      ...created,
+      defaultChannelsError: { code: "scoped_internal" },
+    });
+    const response = await scopedCreateSpace("Design");
+    expect(response.spaceId).toBe(SPACE_ID);
+    expect(response.defaultChannelsErrorCode).toBe("scoped_internal");
+  });
+
+  it.each([
+    ["a malformed genesisOperationId", { ...created, genesisOperationId: "short" }],
+    ["a missing defaultChannelsError", { spaceId: SPACE_ID, genesisOperationId: GENESIS_OPERATION_ID }],
+    ["an error given as a bare string", { ...created, defaultChannelsError: "scoped_internal" }],
+    ["an error with no code", { ...created, defaultChannelsError: {} }],
+    ["an error with an empty code", { ...created, defaultChannelsError: { code: "" } }],
+    ["an error with an extra key", { ...created, defaultChannelsError: { code: "x", entry: 1 } }],
+  ])("rejects a response with %s", async (_label, response) => {
+    vi.mocked(invoke).mockResolvedValue(response);
     await expect(scopedCreateSpace("Design")).rejects.toThrow();
   });
 });
@@ -155,6 +180,7 @@ describe("scopedSpaceChannels", () => {
     unreadCount: 2,
     categoryId: CATEGORY_ID,
     topic: "Plans\nand dates",
+    icon: "crossed-swords",
     pinnedCount: 3,
   };
   const category = { categoryId: CATEGORY_ID, name: "Topics" };
@@ -188,6 +214,12 @@ describe("scopedSpaceChannels", () => {
     expect(response.channels[0]).toMatchObject({ topic: null, pinnedCount: 0 });
   });
 
+  it("accepts a channel with no icon", async () => {
+    vi.mocked(invoke).mockResolvedValue({ channels: [{ ...channel, icon: null }], categories: [] });
+    const response = await scopedSpaceChannels(SPACE_ID);
+    expect(response.channels[0]?.icon).toBeNull();
+  });
+
   it.each([
     ["extra channel key", { channels: [{ ...channel, extra: true }], categories: [] }],
     ["unknown mode", { channels: [{ ...channel, mode: "write_only" }], categories: [] }],
@@ -198,6 +230,10 @@ describe("scopedSpaceChannels", () => {
     ["non-string topic", { channels: [{ ...channel, topic: 7 }], categories: [] }],
     ["negative pinned count", { channels: [{ ...channel, pinnedCount: -1 }], categories: [] }],
     ["missing pinned count", { channels: [{ ...channel, pinnedCount: undefined }], categories: [] }],
+    ["missing icon", { channels: [{ ...channel, icon: undefined }], categories: [] }],
+    ["icon not kebab-case", { channels: [{ ...channel, icon: "Crossed_Swords" }], categories: [] }],
+    ["empty icon", { channels: [{ ...channel, icon: "" }], categories: [] }],
+    ["icon over its bound", { channels: [{ ...channel, icon: "i".repeat(49) }], categories: [] }],
     ["extra category key", { channels: [], categories: [{ ...category, extra: true }] }],
     ["missing top-level key", { channels: [] }],
   ])("rejects: %s", async (_label, response) => {
@@ -227,8 +263,28 @@ describe("scopedCreateChannel", () => {
       name: "general",
       access: { kind: "open" },
       channelType: "text",
+      icon: null,
     });
     expect(response).toEqual({ channelId: CHANNEL_ID });
+  });
+
+  it("sends a chosen icon and refuses a malformed one before invoking", async () => {
+    vi.mocked(invoke).mockResolvedValue({ channelId: CHANNEL_ID });
+    await scopedCreateChannel(SPACE_ID, "general", { kind: "open" }, "text", "crossed-swords");
+    expect(invoke).toHaveBeenLastCalledWith("scoped_create_channel", {
+      spaceId: SPACE_ID,
+      name: "general",
+      access: { kind: "open" },
+      channelType: "text",
+      icon: "crossed-swords",
+    });
+    vi.mocked(invoke).mockClear();
+    for (const icon of ["Crown", "-crown", "crown-", "cr--own", "", "i".repeat(49)]) {
+      await expect(
+        scopedCreateChannel(SPACE_ID, "general", { kind: "open" }, "voice", icon),
+      ).rejects.toThrow("icon is invalid");
+    }
+    expect(invoke).not.toHaveBeenCalled();
   });
 
   it("sends a private channel's grantees and an announcement channel's writers", async () => {
@@ -244,6 +300,7 @@ describe("scopedCreateChannel", () => {
       name: "staff",
       access: { kind: "private", grantees: [member, role] },
       channelType: "text",
+      icon: null,
     });
     await scopedCreateChannel(SPACE_ID, "news", { kind: "announcement", writers: [role] }, "text");
     expect(invoke).toHaveBeenLastCalledWith("scoped_create_channel", {
@@ -251,6 +308,7 @@ describe("scopedCreateChannel", () => {
       name: "news",
       access: { kind: "announcement", writers: [role] },
       channelType: "text",
+      icon: null,
     });
   });
 
@@ -262,6 +320,7 @@ describe("scopedCreateChannel", () => {
       name: "lounge",
       access: { kind: "open" },
       channelType: "voice",
+      icon: null,
     });
     vi.mocked(invoke).mockClear();
     await expect(
@@ -280,6 +339,51 @@ describe("scopedCreateChannel", () => {
     await expect(
       scopedCreateChannel(SPACE_ID, "bad", access as unknown as ScopedChannelAccessChoice, "text"),
     ).rejects.toThrow();
+    expect(invoke).not.toHaveBeenCalled();
+  });
+});
+
+describe("scopedUpdateChannel", () => {
+  const OPERATION_ID = "9".repeat(64);
+
+  it("sends only the fields to change, an empty icon clearing it", async () => {
+    vi.mocked(invoke).mockResolvedValue({ operationId: OPERATION_ID });
+    await scopedUpdateChannel(SPACE_ID, CHANNEL_ID, { icon: "crown" });
+    expect(invoke).toHaveBeenLastCalledWith("scoped_update_channel", {
+      spaceId: SPACE_ID,
+      channelId: CHANNEL_ID,
+      name: undefined,
+      topic: undefined,
+      icon: "crown",
+    });
+    await scopedUpdateChannel(SPACE_ID, CHANNEL_ID, { icon: null });
+    expect(invoke).toHaveBeenLastCalledWith("scoped_update_channel", {
+      spaceId: SPACE_ID,
+      channelId: CHANNEL_ID,
+      name: undefined,
+      topic: undefined,
+      icon: "",
+    });
+    const response = await scopedUpdateChannel(SPACE_ID, CHANNEL_ID, { name: "plans", topic: "" });
+    expect(invoke).toHaveBeenLastCalledWith("scoped_update_channel", {
+      spaceId: SPACE_ID,
+      channelId: CHANNEL_ID,
+      name: "plans",
+      topic: "",
+      icon: undefined,
+    });
+    expect(response).toEqual({ operationId: OPERATION_ID });
+  });
+
+  it.each([
+    ["a bad space id", "short", CHANNEL_ID, { icon: "crown" }, "spaceId is invalid"],
+    ["a bad channel id", SPACE_ID, "short", { icon: "crown" }, "channelId is invalid"],
+    ["nothing to change", SPACE_ID, CHANNEL_ID, {}, "update is invalid"],
+    ["an empty name", SPACE_ID, CHANNEL_ID, { name: "" }, "name is invalid"],
+    ["an icon not kebab-case", SPACE_ID, CHANNEL_ID, { icon: "Crown" }, "icon is invalid"],
+    ["an empty icon id", SPACE_ID, CHANNEL_ID, { icon: "" }, "icon is invalid"],
+  ])("refuses %s before invoking", async (_label, spaceId, channelId, update, message) => {
+    await expect(scopedUpdateChannel(spaceId, channelId, update)).rejects.toThrow(message);
     expect(invoke).not.toHaveBeenCalled();
   });
 });

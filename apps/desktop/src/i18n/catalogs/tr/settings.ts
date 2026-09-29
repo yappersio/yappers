@@ -14,7 +14,7 @@ export const settingsMessages: MessageCatalog["settings"] = {
   sectionPrivacy: "Gizlilik",
   sectionContribution: "İçerik katkısı",
   sectionNetwork: "Aktarma sunucuları",
-  sectionDevices: "Cihazlar ve yetki",
+  sectionDevices: "Cihazlar",
   sectionAbout: "Hakkında",
   sectionVoice: "Ses",
   scopeAccount: "Hesap",
@@ -111,9 +111,9 @@ export const settingsMessages: MessageCatalog["settings"] = {
   contributionSaved: "Katkı ilkesi kaydedildi.",
   contributionRefreshPending:
     "İlke uygulanmış olabilir. Düzenlemeye devam etmeden önce geçerli ilke tekrar alındı.",
-  devicesTitle: "Cihazlar ve yetki",
+  devicesTitle: "Cihazlar",
   devicesDescription:
-    "Cihaz nesilleri ve kök yönetici kullanılabilirliği geçerli hesap projeksiyonundan gelir.",
+    "Hesabında oturum açık olan cihazlar ve bu cihazın onları yönetip yönetemediği.",
   manageDevices: "Cihazları yönet",
   voiceTitle: "Ses",
   voiceDescription:
@@ -121,7 +121,7 @@ export const settingsMessages: MessageCatalog["settings"] = {
   voiceKeyboardTitle: "Klavye",
   aboutTitle: "Hakkında",
   aboutDescription:
-    "Yalnızca yerel projeksiyon bilgileri. Bu değerler bir sürüm veya sağlık iddiası değildir.",
+    "Bu cihazdaki Hub kopyasına dair bilgiler. Bir sürüm veya sağlık iddiası değildir.",
   schemaVersion: "Şema sürümü",
   supportedSchemaVersion: "Desteklenen şema sürümü",
   storeOpen: "Depo açık",

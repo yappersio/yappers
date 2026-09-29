@@ -1,0 +1,5 @@
+/*
+ * Create-forms import manifest (design-system 2.5): the Create Space and Create channel forms
+ * (test round 1, plan slices T15 and F). The package has no pre-existing stylesheets.
+ */
+@import url("../features/create-forms.css") layer(hub.features);

@@ -135,6 +135,7 @@ describe("ScopedChannelSidebar (rendering a mocked store's channels entry)", () 
         unreadCount: 5,
         categoryId: null,
         topic: null,
+        icon: null,
         pinnedCount: 0,
       },
       {
@@ -146,6 +147,7 @@ describe("ScopedChannelSidebar (rendering a mocked store's channels entry)", () 
         unreadCount: 150,
         categoryId: "cat-1",
         topic: null,
+        icon: null,
         pinnedCount: 0,
       },
       {
@@ -157,6 +159,7 @@ describe("ScopedChannelSidebar (rendering a mocked store's channels entry)", () 
         unreadCount: 0,
         categoryId: null,
         topic: null,
+        icon: null,
         pinnedCount: 0,
       },
     ],

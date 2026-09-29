@@ -1800,6 +1800,12 @@
     stroke: none;
   }
 
+  /* One of your own devices: ringed in the accent, the colour of you, until its path colours it. */
+  [data-scope="link-map"][data-part="node"][data-kind="device"] [data-part="disc"] {
+    stroke: var(--hub-accent);
+    stroke-width: 2;
+  }
+
   [data-scope="link-map"][data-part="node"][data-path="relayed"] [data-part="disc"] {
     fill: var(--horizon-mesh-node-relay);
     stroke: var(--hub-link-relay);
@@ -1816,6 +1822,15 @@
 
   [data-scope="link-map"][data-part="node"][data-focused] text {
     fill: var(--hub-text-primary);
+  }
+
+  /* A device that is not active, or a peer that just left: dimmed; a conflict wears the danger colour. */
+  [data-scope="link-map"][data-part="node"]:is([data-state="revoked"], [data-state="inactive"]) {
+    opacity: 0.45;
+  }
+
+  [data-scope="link-map"][data-part="node"][data-state="conflict"] [data-part="disc"] {
+    stroke: var(--hub-danger);
   }
 
   [data-scope="link-map"][data-part="lights"] {

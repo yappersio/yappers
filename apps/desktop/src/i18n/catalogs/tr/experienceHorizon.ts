@@ -41,6 +41,8 @@ export const experienceHorizonMessages: MessageCatalog["experienceHorizon"] = {
     pathDirect: "doğrudan",
     pathRelayed: "aktarıcı üzerinden",
     pathConnecting: "bağlanıyor",
+    pathOnline: "çevrimiçi, canlı bağlantı yok",
+    yourDevice: "senin cihazın",
   },
   portal: {
     members: (count: number) => `${count} üye`,

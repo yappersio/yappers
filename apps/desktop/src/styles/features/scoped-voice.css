@@ -478,12 +478,22 @@
   margin-block-start: 8px;
 }
 
+/* Each control is one glyph centred in its cell: no padding and no gap, so nothing but the glyph
+   shares the box. The primitive's icon slot is 16 px and an 18 px glyph overflowed it (squeezed
+   and pushed down and to the right), so here the slot takes the glyph's own size. */
 [data-scope="voice-panel"] [data-voice-part^="panel-"] {
   inline-size: 100%;
   block-size: 34px;
+  gap: 0;
+  padding-inline: 0;
   border-radius: var(--hub-radius-md);
   background: var(--hub-voice-button-bg);
   color: var(--hub-voice-button-fg);
+}
+
+[data-scope="voice-panel"] [data-voice-part^="panel-"] > [data-scope="button"][data-part="icon"] {
+  inline-size: auto;
+  block-size: auto;
 }
 
 /* The voice controls draw their own fills; the primitives' hover layer stays off. */
@@ -511,8 +521,10 @@
   color: var(--hub-danger-fill-hover-fg);
 }
 
-/* Leave's word: read always, printed only by the dialects that print it (Relay). */
-[data-scope="voice-panel"][data-part="leave-label"] {
+/* Leave's word: read always, printed only by the dialects that print it (Relay). The whole label
+   stack leaves the flow: an empty label still took its share of the gap and held the glyph off
+   the centre. */
+[data-scope="voice-panel"] [data-voice-part="panel-leave"] > [data-scope="button"][data-part="label-stack"] {
   position: absolute;
   inline-size: 1px;
   block-size: 1px;
@@ -1217,6 +1229,13 @@
   padding: 0 18px;
   background: var(--hub-danger-fill);
   color: var(--hub-danger-fill-fg);
+}
+
+/* The 20 px glyph gets a slot of its own size (the primitive's 16 px slot squeezed it and pushed it
+   down), so the glyph and the word centre as one group. */
+[data-scope="voice-stage-bar"] [data-voice-part="bar-leave"] > [data-scope="button"][data-part="icon"] {
+  inline-size: auto;
+  block-size: auto;
 }
 
 [data-scope="voice-stage-bar"][data-part="ptt"] {

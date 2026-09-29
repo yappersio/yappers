@@ -285,6 +285,24 @@ export interface DeliveryActionResponse {
   mailboxDelete: "not_queued" | "deleted" | "failed" | null;
 }
 
+/**
+ * `ConversationReplySnapshot` (test round 1, T20): the DM a reply answers,
+ * resolved from this device's archive on every read. `deliveryId` is that
+ * DM's own `deliveryId`, what `getConversationPageAround` jumps to. `missing`
+ * is "Original message unavailable": never received here, or removed by
+ * retention or clearing. `authorAccountId` (the local account for an outgoing
+ * DM, the peer for an incoming one) and `excerpt` (the first line of its text,
+ * at most 120 characters) are set only while it is `available`.
+ * `mentionsReader`: the peer answered one of the local account's own DMs.
+ */
+export interface ConversationReplySnapshot {
+  deliveryId: string;
+  state: "available" | "missing";
+  authorAccountId: string | null;
+  excerpt: string | null;
+  mentionsReader: boolean;
+}
+
 export interface ConversationMessageSnapshot {
   direction: "incoming" | "outgoing";
   peerAccountId: string;
@@ -294,6 +312,8 @@ export interface ConversationMessageSnapshot {
   admittedAtMs: number;
   archiveSeq: string;
   text: string;
+  /** The DM this one answers, `null` for one that answers nothing. */
+  replyTo: ConversationReplySnapshot | null;
 }
 
 export interface ConversationPageResponse {
@@ -301,6 +321,15 @@ export interface ConversationPageResponse {
   messages: ConversationMessageSnapshot[];
   nextBeforeSeq: string | null;
   readThroughSeq: string | null;
+}
+
+/**
+ * The page of a conversation that holds one DM (test round 1, T20), newest
+ * first: `nextBeforeSeq` pages older messages as a page's does, and
+ * `hasNewer` says whether messages newer than the page remain.
+ */
+export interface ConversationAroundResponse extends ConversationPageResponse {
+  hasNewer: boolean;
 }
 
 export interface MarkConversationReadResponse {
@@ -401,12 +430,115 @@ export function prepareFriendInvite(): Promise<AppSnapshot> {
   return invoke<AppSnapshot>("prepare_friend_invite");
 }
 
+/** Test round 1, T9: the most bytes a profile photo may have (`PROFILE_SMALL_AVATAR_BYTES`). */
+export const PROFILE_AVATAR_MAX_BYTES = 55_138;
+/** Test round 1, T9: the most pixels a profile photo may have a side. */
+export const PROFILE_AVATAR_MAX_DIMENSION = 512;
+
+export type ProfileAvatarMediaType = "image/png" | "image/webp" | "image/jpeg";
+
+/**
+ * What `updateProfile` does with the profile photo (test round 1, T9): `keep` it, `remove` it, or
+ * `set` a still PNG, WebP or JPEG the caller already cropped and compressed to at most
+ * `PROFILE_AVATAR_MAX_BYTES` bytes and `PROFILE_AVATAR_MAX_DIMENSION` pixels a side. The backend
+ * checks the photo again and refuses one that is no small avatar with `profile_avatar_empty`,
+ * `profile_avatar_too_large`, `profile_avatar_unsupported_type`, `profile_avatar_animated`,
+ * `profile_avatar_dimensions` or `profile_avatar_malformed`.
+ */
+export type ProfileAvatarChange =
+  | { kind: "keep" }
+  | { kind: "remove" }
+  | { kind: "set"; bytes: Uint8Array };
+
+/** A profile photo as `readProfileAvatar` returns it: its bytes, ready for a `Blob`, and its type. */
+export interface ProfileAvatarImage {
+  bytes: ArrayBuffer;
+  mediaType: ProfileAvatarMediaType;
+}
+
+/**
+ * Sets the local account's profile. Friends receive the new profile card and, test round 1, T9,
+ * Space members the new member card, the photo in both; the snapshot's `profile.hasAvatar` and
+ * `profile.revision` show the result.
+ */
 export function updateProfile(
   displayName: string,
   about: string,
   status: string,
+  avatar: ProfileAvatarChange = { kind: "keep" },
 ): Promise<AppSnapshot> {
-  return invoke<AppSnapshot>("update_profile", { displayName, about, status });
+  return invoke<AppSnapshot>("update_profile", {
+    displayName,
+    about,
+    status,
+    avatar: profileAvatarInput(avatar),
+  });
+}
+
+/** The `update_profile` command's `avatar` argument: `null` keeps the photo. */
+function profileAvatarInput(
+  avatar: ProfileAvatarChange,
+): null | { kind: "remove" } | { kind: "set"; avatarBase64: string } {
+  switch (avatar.kind) {
+    case "keep":
+      return null;
+    case "remove":
+      return { kind: "remove" };
+    case "set":
+      return { kind: "set", avatarBase64: encodeBase64(avatar.bytes) };
+  }
+}
+
+function encodeBase64(bytes: Uint8Array): string {
+  let binary = "";
+  for (let offset = 0; offset < bytes.byteLength; offset += 0x8000) {
+    binary += String.fromCharCode(...bytes.subarray(offset, offset + 0x8000));
+  }
+  return btoa(binary);
+}
+
+const PNG_SIGNATURE = [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a] as const;
+const RIFF = [0x52, 0x49, 0x46, 0x46] as const;
+const WEBP = [0x57, 0x45, 0x42, 0x50] as const;
+const JPEG_START = [0xff, 0xd8, 0xff] as const;
+
+function startsWith(bytes: Uint8Array, prefix: readonly number[]): boolean {
+  return prefix.every((byte, index) => bytes[index] === byte);
+}
+
+/** A profile photo's type from its signature; `null` when it is none of the three. */
+export function profileAvatarMediaType(bytes: Uint8Array): ProfileAvatarMediaType | null {
+  if (startsWith(bytes, PNG_SIGNATURE)) return "image/png";
+  if (bytes.length >= 12 && startsWith(bytes, RIFF) && startsWith(bytes.subarray(8), WEBP)) {
+    return "image/webp";
+  }
+  if (startsWith(bytes, JPEG_START)) return "image/jpeg";
+  return null;
+}
+
+/**
+ * Test round 1, T9: the profile photo this device holds of `accountId` -- the local account's, an
+ * accepted friend's or a fellow Space member's -- or `null` when it holds none. Nothing is fetched:
+ * a photo arrives with the friend's profile card or the member's card. The bytes come raw
+ * (`profile_avatar` answers with a `tauri::ipc::Response`); make a `blob:` URL of them, as the CSP
+ * allows no `data:`, and read again when the account's profile revision changes (the snapshot's
+ * `profile.revision`, a contact's `profile.revision`) or a Space's state invalidates. Rejects with
+ * the backend's `{ code }`: `invalid_account_id` or `profile_avatar_unavailable`.
+ */
+export async function readProfileAvatar(accountId: string): Promise<ProfileAvatarImage | null> {
+  if (!/^[0-9a-f]{64}$/u.test(accountId)) {
+    throw new Error("accountId is invalid");
+  }
+  const value = await invoke<unknown>("profile_avatar", { accountId });
+  if (!(value instanceof ArrayBuffer)) {
+    throw new Error("Profile avatar response is invalid");
+  }
+  if (value.byteLength === 0) return null;
+  const mediaType = profileAvatarMediaType(new Uint8Array(value));
+  if (mediaType === null) {
+    throw new Error("Profile avatar response is invalid");
+  }
+  return { bytes: value, mediaType };
 }
 
 export function requestFriend(
@@ -486,6 +618,40 @@ export function getConversationPage(
   return invoke<ConversationPageResponse>("get_conversation_page", {
     peerAccountId,
     beforeSeq,
+  });
+}
+
+/**
+ * The page of the conversation with `peerAccountId` that holds the DM
+ * `deliveryId` (test round 1, T20), for jumping to a replied-to DM that is
+ * not loaded yet. `message_history_failed` when this device archives no DM
+ * of the conversation under it.
+ */
+export function getConversationPageAround(
+  peerAccountId: string,
+  deliveryId: string,
+): Promise<ConversationAroundResponse> {
+  return invoke<ConversationAroundResponse>("get_conversation_page_around", {
+    peerAccountId,
+    deliveryId,
+  });
+}
+
+/**
+ * Sends a DM saying `text` (test round 1, T20); `replyTo`, a DM's
+ * `deliveryId` in this conversation, makes it a reply. A DM that answers
+ * nothing goes out exactly as a `text/plain` `sendPacket` would. A reply to a
+ * DM of another conversation is `direct_message_reply_outside_conversation`.
+ */
+export function sendDirectMessage(
+  peerAccountId: string,
+  text: string,
+  replyTo: string | null = null,
+): Promise<PacketDeliveryResponse> {
+  return invoke<PacketDeliveryResponse>("send_direct_message", {
+    peerAccountId,
+    text,
+    replyTo,
   });
 }
 

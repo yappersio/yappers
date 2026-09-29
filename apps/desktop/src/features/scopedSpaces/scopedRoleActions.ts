@@ -15,6 +15,10 @@
 // transfer (S38) changes the member rows (the Owner and Admin standings), the
 // Space list (who owns it, and the local account's own standing) and the
 // moderation standing that rides on it.
+//
+// A role's look (test round 1, T10) rides on its definition and update: a
+// definition without one is plain, and an update without one keeps the look
+// the cached role list shows, so a rename never clears a colour or badge.
 
 import {
   scopedAppointAdmin,
@@ -26,6 +30,7 @@ import {
   scopedUnassignRole,
   scopedUpdateRole,
   type ScopedPermission,
+  type ScopedRoleLook,
 } from "../../bridge/scopedRolesBridge";
 import { commandErrorCode } from "../../bridge/scopedValidation";
 
@@ -36,16 +41,33 @@ import {
   fetchScopedSpaceModeration,
   fetchScopedSpaceRoles,
 } from "./scopedSpaceQueries";
+import { scopedRolesKey } from "./scopedSpaceQueryRuntime";
 import type { ScopedSpaceQueryStore } from "./scopedSpaceQueryStore";
+
+/** No colour, no badge, not hoisted. */
+const PLAIN_ROLE_LOOK: ScopedRoleLook = { color: null, badge: null, hoist: false };
+
+/** Role `roleId`'s look as `store`'s cached role list of `spaceId` shows it; plain if unlisted. */
+function cachedRoleLook(
+  store: ScopedSpaceQueryStore,
+  spaceId: string,
+  roleId: string,
+): ScopedRoleLook {
+  const entry = store.getState().entries[scopedRolesKey(spaceId)];
+  const role =
+    entry?.kind === "roles" ? entry.roles.find((candidate) => candidate.roleId === roleId) : null;
+  return role ? { color: role.color, badge: role.badge, hoist: role.hoist } : PLAIN_ROLE_LOOK;
+}
 
 export async function defineScopedRoleAction(
   store: ScopedSpaceQueryStore,
   spaceId: string,
   name: string,
   permissions: readonly ScopedPermission[],
+  look: ScopedRoleLook = PLAIN_ROLE_LOOK,
 ): Promise<ScopedActionResult> {
   try {
-    await scopedDefineRole(spaceId, name, permissions);
+    await scopedDefineRole(spaceId, name, permissions, look);
     await fetchScopedSpaceRoles(store, spaceId);
     return { ok: true };
   } catch (error) {
@@ -59,9 +81,10 @@ export async function updateScopedRoleAction(
   roleId: string,
   name: string,
   permissions: readonly ScopedPermission[],
+  look: ScopedRoleLook = cachedRoleLook(store, spaceId, roleId),
 ): Promise<ScopedActionResult> {
   try {
-    await scopedUpdateRole(spaceId, roleId, name, permissions);
+    await scopedUpdateRole(spaceId, roleId, name, permissions, look);
     await Promise.all([fetchScopedSpaceRoles(store, spaceId), fetchScopedSpaceList(store)]);
     return { ok: true };
   } catch (error) {

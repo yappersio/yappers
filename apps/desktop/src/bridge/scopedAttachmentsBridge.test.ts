@@ -63,9 +63,24 @@ describe("scopedSendAttachments", () => {
       spaceId: SPACE_ID,
       channelId: CHANNEL_ID,
       text: "caption",
+      replyTo: null,
       attachmentSelection: validSelection,
     });
     expect(response).toEqual({ messageId: MESSAGE_ID, operationId: CREATE_OPERATION_ID });
+  });
+
+  it("passes a reply target through and pre-validates it (test round 1, T20)", async () => {
+    await expect(
+      scopedSendAttachments(SPACE_ID, CHANNEL_ID, "caption", validSelection, "bad"),
+    ).rejects.toThrow("replyTo is invalid");
+    expect(invoke).not.toHaveBeenCalled();
+
+    vi.mocked(invoke).mockResolvedValue({ messageId: MESSAGE_ID, operationId: CREATE_OPERATION_ID });
+    await scopedSendAttachments(SPACE_ID, CHANNEL_ID, null, validSelection, CREATE_OPERATION_ID);
+    expect(invoke).toHaveBeenCalledWith(
+      "scoped_send_attachments",
+      expect.objectContaining({ replyTo: CREATE_OPERATION_ID }),
+    );
   });
 
   it("allows a null caption (attachments with no text)", async () => {

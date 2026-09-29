@@ -191,7 +191,7 @@ export function DevicesRoute({
       </main>
 
       {selected !== null && (
-        <ContextSlot title={messages.devices.inspectorEyebrow}>
+        <ContextSlot title={messages.devices.inspectorTitle}>
           <DeviceInspector
             key={deviceTargetKey(selected.target)}
             projection={projection}

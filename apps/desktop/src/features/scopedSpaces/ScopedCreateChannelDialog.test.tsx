@@ -1,18 +1,25 @@
+import type { ReactNode } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { MemoryRouter } from "react-router";
 import { describe, expect, it } from "vitest";
 
 import type { ScopedChannelGrantee } from "../../bridge/scopedChannelAccessBridge";
 import type { ScopedRoleSummary } from "../../bridge/scopedRolesBridge";
-import type { ScopedSpaceMember } from "../../bridge/scopedSpacesBridge";
+import type { ScopedCategorySummary, ScopedSpaceMember } from "../../bridge/scopedSpacesBridge";
 import { I18nProvider } from "../../i18n/I18nProvider";
-import { byRole, countRole, describedBy, isChecked } from "../../test/markup";
+import { byRole, countRole, describedBy, isChecked, textContent } from "../../test/markup";
 
 import { ScopedChannelAccessFields } from "./ScopedChannelAccessFields";
-import { ScopedCreateChannelDialog, ScopedCreateChannelFields } from "./ScopedCreateChannelDialog";
-import type { ScopedChannelAccessKind } from "./scopedChannelAccessModel";
+import {
+  ScopedCreateChannelDialog,
+  ScopedCreateChannelDialogView,
+  ScopedCreateChannelFields,
+} from "./ScopedCreateChannelDialog";
+import { CREATE_CHANNEL_START, type CreateChannelState } from "./scopedCreateChannelFlow";
 
 const SPACE_ID = "a".repeat(64);
+const TRIPS = "c".repeat(64);
+const FOOD = "d".repeat(64);
 
 function member(byte: string, overrides: Partial<ScopedSpaceMember> = {}): ScopedSpaceMember {
   return {
@@ -34,55 +41,63 @@ const MEMBERS: ScopedSpaceMember[] = [
   member("4"),
 ];
 
-const ROLES: ScopedRoleSummary[] = [{ roleId: "5".repeat(64), name: "Writers", permissions: [], memberCount: 1 }];
+const ROLES: ScopedRoleSummary[] = [{ roleId: "5".repeat(64), name: "Writers", permissions: [], color: null, badge: null, hoist: false, memberCount: 1 }];
 
-function renderFields({
-  kind,
+const CATEGORIES: ScopedCategorySummary[] = [
+  { categoryId: TRIPS, name: "Trips" },
+  { categoryId: FOOD, name: "Food" },
+];
+
+function inLocale(locale: "en" | "tr", node: ReactNode): string {
+  return renderToStaticMarkup(
+    <I18nProvider initialPreference={locale} systemLanguages={[locale]}>
+      {node}
+    </I18nProvider>,
+  );
+}
+
+function renderAccess({
+  isPrivate,
   chosen = [],
   members = MEMBERS,
   roles = ROLES,
   loading = false,
 }: {
-  kind: ScopedChannelAccessKind;
+  isPrivate: boolean;
   chosen?: readonly ScopedChannelGrantee[];
   members?: readonly ScopedSpaceMember[];
   roles?: readonly ScopedRoleSummary[];
   loading?: boolean;
 }) {
-  return renderToStaticMarkup(
-    <I18nProvider initialPreference="en" systemLanguages={["en"]}>
-      <ScopedChannelAccessFields
-        kind={kind}
-        chosen={chosen}
-        members={members}
-        roles={roles}
-        loading={loading}
-        disabled={false}
-        onKindChange={() => {}}
-        onToggle={() => {}}
-      />
-    </I18nProvider>,
+  return inLocale(
+    "en",
+    <ScopedChannelAccessFields
+      isPrivate={isPrivate}
+      chosen={chosen}
+      members={members}
+      roles={roles}
+      loading={loading}
+      disabled={false}
+      onPrivateChange={() => {}}
+      onToggle={() => {}}
+    />,
   );
 }
 
 describe("ScopedChannelAccessFields", () => {
-  it("offers open, private and announcement channels as choice cards, each described", () => {
-    const html = renderFields({ kind: "open" });
-    expect(html).toContain("Who can use this channel");
-    expect(countRole(html, "radio")).toBe(3);
-    expect(isChecked(html, "Open channel")).toBe(true);
+  it("offers a private switch, off by default, and picks nobody for an open channel", () => {
+    const html = renderAccess({ isPrivate: false });
+    expect(byRole(html, "switch", "Private channel")).not.toBeNull();
     expect(isChecked(html, "Private channel")).toBe(false);
-    expect(describedBy(html, "radio", "Open channel")).toBe("Every member reads and writes.");
-    expect(html).toContain("The owner and Admins always can.");
-    expect(describedBy(html, "radio", "Announcement channel")).toBe(
-      "Every member reads. Only the members and roles you pick write.",
+    expect(describedBy(html, "switch", "Private channel")).toBe(
+      "Only the members and roles you pick read and write it. The owner and Admins always can.",
     );
-    // An open channel picks nobody.
     expect(countRole(html, "checkbox")).toBe(0);
+    expect(html).not.toContain("Who can read and write");
   });
 
   it("picks who reads and writes a private channel among the roles and the other plain members", () => {
-    const html = renderFields({ kind: "private", chosen: [{ kind: "role", roleId: "5".repeat(64) }] });
+    const html = renderAccess({ isPrivate: true, chosen: [{ kind: "role", roleId: "5".repeat(64) }] });
     expect(isChecked(html, "Private channel")).toBe(true);
     expect(html).toContain("Who can read and write");
     // One role and the two plain members: never the local account (the
@@ -95,65 +110,154 @@ describe("ScopedChannelAccessFields", () => {
     expect(html).not.toContain(`>${"2".repeat(12)}<`);
   });
 
-  it("picks who writes an announcement channel", () => {
-    const html = renderFields({ kind: "announcement" });
-    expect(isChecked(html, "Announcement channel")).toBe(true);
-    expect(html).toContain("Who can write");
-    expect(countRole(html, "checkbox")).toBe(3);
-  });
-
   it("says so while the members and roles load, and when there is nobody to pick", () => {
-    expect(renderFields({ kind: "private", members: [], roles: [], loading: true })).toContain(
+    expect(renderAccess({ isPrivate: true, members: [], roles: [], loading: true })).toContain(
       "Loading members and roles",
     );
-    expect(renderFields({ kind: "private", members: [MEMBERS[0]], roles: [] })).toContain(
+    expect(renderAccess({ isPrivate: true, members: [MEMBERS[0]], roles: [] })).toContain(
       "There are no roles or other members to pick yet.",
     );
   });
 });
 
-describe("ScopedCreateChannelFields", () => {
-  function render(locale: "en" | "tr" = "en") {
-    return renderToStaticMarkup(
-      <I18nProvider initialPreference={locale} systemLanguages={[locale]}>
-        <ScopedCreateChannelFields
-          name=""
-          onNameChange={() => {}}
-          nameError={null}
-          channelType="text"
-          onChannelTypeChange={() => {}}
-          kind="open"
-          onKindChange={() => {}}
-          chosen={[]}
-          onToggle={() => {}}
-          members={MEMBERS}
-          roles={ROLES}
-          loading={false}
-        />
-      </I18nProvider>,
-    );
-  }
+function renderFields({
+  state = CREATE_CHANNEL_START,
+  categories = [],
+  locale = "en",
+}: {
+  state?: CreateChannelState;
+  categories?: readonly ScopedCategorySummary[];
+  locale?: "en" | "tr";
+} = {}) {
+  return inLocale(
+    locale,
+    <ScopedCreateChannelFields
+      state={state}
+      categories={categories}
+      members={MEMBERS}
+      roles={ROLES}
+      loading={false}
+      onNameChange={() => {}}
+      onChannelTypeChange={() => {}}
+      onCategoryChange={() => {}}
+      onPrivateChange={() => {}}
+      onToggle={() => {}}
+    />,
+  );
+}
 
-  it("asks for a name, the channel type and the access, text and open by default", () => {
-    const html = render();
-    expect(html).toContain("Channel name");
-    expect(html).toMatch(/maxlength="200"/i);
+describe("ScopedCreateChannelFields", () => {
+  it("asks for the type, the name and the private switch, text and public by default", () => {
+    const html = renderFields();
     expect(html).toContain("Channel type");
     expect(isChecked(html, "Text channel")).toBe(true);
     expect(isChecked(html, "Voice channel")).toBe(false);
     expect(describedBy(html, "radio", "Text channel")).toBe("Messages and files");
     expect(describedBy(html, "radio", "Voice channel")).toBe("Talk live");
-    expect(isChecked(html, "Open channel")).toBe(true);
+    expect(html).toContain("Channel name");
+    expect(html).toMatch(/maxlength="100"/i);
+    expect(byRole(html, "switch", "Private channel")).not.toBeNull();
+    expect(isChecked(html, "Private channel")).toBe(false);
     // Nothing is created, so no refusal shows.
     expect(html).not.toContain('role="alert"');
   });
 
+  it("shows the type, name and private choices made", () => {
+    const html = renderFields({
+      state: { ...CREATE_CHANNEL_START, name: "lounge", channelType: "voice", isPrivate: true },
+    });
+    expect(isChecked(html, "Voice channel")).toBe(true);
+    expect(isChecked(html, "Text channel")).toBe(false);
+    expect(html).toContain('value="lounge"');
+    expect(isChecked(html, "Private channel")).toBe(true);
+    expect(html).toContain("Who can read and write");
+  });
+
+  it("shows the name's error at the name field", () => {
+    const html = renderFields({ state: { ...CREATE_CHANNEL_START, nameError: "Enter a channel name." } });
+    expect(html).toContain("Enter a channel name.");
+    expect(byRole(html, "textbox", "Channel name")?.attrs["aria-invalid"]).toBe("true");
+  });
+
+  it("offers a category select only while the Space has categories, with No category chosen by default", () => {
+    expect(byRole(renderFields(), "combobox", "Category")).toBeNull();
+
+    const html = renderFields({ categories: CATEGORIES });
+    const select = byRole(html, "combobox", "Category");
+    expect(select).not.toBeNull();
+    expect(textContent(select!)).toContain("No category");
+  });
+
+  it("shows the category chosen", () => {
+    const html = renderFields({
+      state: { ...CREATE_CHANNEL_START, categoryId: FOOD },
+      categories: CATEGORIES,
+    });
+    const select = byRole(html, "combobox", "Category");
+    expect(textContent(select!)).toContain("Food");
+    expect(textContent(select!)).not.toContain("No category");
+  });
+
+  it("locks the fields but the category once the channel exists", () => {
+    const html = renderFields({
+      state: { ...CREATE_CHANNEL_START, name: "news", createdChannelId: "b".repeat(64), categoryId: TRIPS },
+      categories: CATEGORIES,
+    });
+    expect(byRole(html, "textbox", "Channel name")?.attrs.disabled).toBeDefined();
+    expect(byRole(html, "radio", "Voice channel")?.attrs.disabled).toBeDefined();
+    expect(byRole(html, "switch", "Private channel")?.attrs.disabled).toBeDefined();
+    expect(byRole(html, "combobox", "Category")?.attrs.disabled).toBeUndefined();
+  });
+
   it("speaks Turkish", () => {
-    const html = render("tr");
-    expect(html).toContain("Kanal ad\u0131");
-    expect(isChecked(html, "Metin kanal\u0131")).toBe(true);
+    const html = renderFields({ locale: "tr", categories: CATEGORIES });
+    expect(html).toContain("Kanal adı");
+    expect(isChecked(html, "Metin kanalı")).toBe(true);
     expect(html).not.toContain("Channel name");
-    expect(countRole(html, "radio")).toBe(5);
+    expect(byRole(html, "switch", "Özel kanal")).not.toBeNull();
+    expect(textContent(byRole(html, "combobox", "Kategori")!)).toContain("Kategorisiz");
+    expect(countRole(html, "radio")).toBe(2);
+  });
+});
+
+function renderDialog(state: CreateChannelState) {
+  return inLocale(
+    "en",
+    <ScopedCreateChannelDialogView
+      open
+      portal={false}
+      state={state}
+      categories={CATEGORIES}
+      members={MEMBERS}
+      roles={ROLES}
+      loading={false}
+      dirty={false}
+      onNameChange={() => {}}
+      onChannelTypeChange={() => {}}
+      onCategoryChange={() => {}}
+      onPrivateChange={() => {}}
+      onToggle={() => {}}
+      onSubmit={async () => undefined}
+      onClose={() => {}}
+    />,
+  );
+}
+
+describe("ScopedCreateChannelDialogView", () => {
+  it("is titled and offers Create and Cancel", () => {
+    const html = renderDialog(CREATE_CHANNEL_START);
+    expect(byRole(html, "heading", "Create a channel")).not.toBeNull();
+    expect(byRole(html, "button", "Create")).not.toBeNull();
+    expect(byRole(html, "button", "Cancel")).not.toBeNull();
+    expect(byRole(html, "button", "Try again")).toBeNull();
+  });
+
+  it("turns into Try again and Skip once the channel exists, for the category move that is owed", () => {
+    const html = renderDialog({ ...CREATE_CHANNEL_START, createdChannelId: "b".repeat(64), categoryId: TRIPS });
+    expect(byRole(html, "button", "Try again")).not.toBeNull();
+    expect(byRole(html, "button", "Skip")).not.toBeNull();
+    expect(byRole(html, "button", "Create")).toBeNull();
+    expect(byRole(html, "button", "Cancel")).toBeNull();
   });
 });
 

@@ -88,9 +88,6 @@ export const scopedSpacesMessages: MessageCatalog["scopedSpaces"] = {
 
   // Composer attachments (S7b2d, brief item 2).
   attachFiles: "Dosya ekle",
-  selectedFiles: "Seçilen dosyalar",
-  removeFile: (fileName: string) => `${fileName} dosyasını kaldır`,
-  clearSelectedFiles: "Dosyaları kaldır",
 
   unreadCount: (display: string) => `${display} okunmadı`,
 
@@ -257,29 +254,7 @@ export const scopedSpacesMessages: MessageCatalog["scopedSpaces"] = {
 
   // Private, read-only and announcement channels (S36c, owner decisions 32 and 34).
   privateChannel: "Özel kanal",
-  channelAccessLegend: "Bu kanalı kimler kullanabilir",
-  channelAccessLabel: (kind: "open" | "private" | "announcement"): string => {
-    switch (kind) {
-      case "open":
-        return "Açık kanal";
-      case "private":
-        return "Özel kanal";
-      case "announcement":
-        return "Duyuru kanalı";
-    }
-  },
-  channelAccessDescription: (kind: "open" | "private" | "announcement"): string => {
-    switch (kind) {
-      case "open":
-        return "Her üye okur ve yazar.";
-      case "private":
-        return "Yalnızca seçtiğin üyeler ve roller okur ve yazar. Sahip ve yöneticiler her zaman erişebilir.";
-      case "announcement":
-        return "Her üye okur. Yalnızca seçtiğin üyeler ve roller yazar.";
-    }
-  },
-  channelGranteesLegend: (kind: "private" | "announcement"): string =>
-    kind === "private" ? "Kimler okuyup yazabilir" : "Kimler yazabilir",
+  channelGranteesLegend: "Kimler okuyup yazabilir",
   channelGranteesLoading: "Üyeler ve roller yükleniyor…",
   channelGranteesEmpty: "Henüz seçilebilecek bir rol ya da başka bir üye yok.",
   granteeEveryone: "Herkes",
@@ -483,8 +458,6 @@ export const scopedSpacesMessages: MessageCatalog["scopedSpaces"] = {
   pinnedEmpty: "Bu kanalda henüz sabitlenmiş mesaj yok.",
   messageSentDescription: "Bu cihazda; henüz başka bir kişinin cihazında yok",
   messageDeliveredDescription: "Başka bir kişinin cihazına teslim edildi",
-  removingFile: "Kaldırılıyor…",
-  clearingSelectedFiles: "Temizleniyor…",
   counter: (value: string, max: string) => `${value} / ${max}`,
   sendFailed: (reason: string) => `Gönderilemedi. ${reason}`,
   sent: "Gönderildi",

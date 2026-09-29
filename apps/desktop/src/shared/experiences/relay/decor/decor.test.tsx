@@ -14,7 +14,7 @@ import { defaultSpacePlace } from "../../../../state/appearance/spaceArtStore";
 import { byRole, countRole, hasPart, parseMarkup, textContent, type MarkupNode } from "../../../../test/markup";
 import type { LinkEdge, LinkNode } from "../../../theme/decorSlots";
 import { ChannelStart } from "./ChannelStart";
-import { LinkMap, relayPoint } from "./LinkMap";
+import { LinkMap, relaySpots } from "./LinkMap";
 import { SpaceHeader } from "./SpaceHeader";
 import { SpacePeek } from "./SpacePeek";
 import { SpaceSwitcher } from "./SpaceSwitcher";
@@ -281,10 +281,107 @@ describe("Relay link map", () => {
   it("puts the relay diamond on the relayed peers' side of you", () => {
     const self = { x: 119, y: 78 };
     for (const peer of [{ x: 200, y: 120 }, { x: 30, y: 30 }, { x: 119, y: 10 }]) {
-      const relay = relayPoint(self, [peer]);
+      const relay = relaySpots(self, [peer])[0];
       const towards = (relay.x - self.x) * (peer.x - self.x) + (relay.y - self.y) * (peer.y - self.y);
       expect(towards).toBeGreaterThan(0);
     }
+  });
+
+  // What the state row says is what this device holds with the people on the map.
+  describe("state word and legend", () => {
+    const me: LinkNode = { id: "me", kind: "self", label: "You" };
+    const peer = (id: string, extra: Partial<LinkNode> = {}): LinkNode => ({ id, kind: "peer", label: id, ...extra });
+    const link = (to: string, path: LinkEdge["path"], live = false): LinkEdge => ({ from: "me", to, path, live });
+    const top = (html: string) => textContent(findAll(parseMarkup(html), { "data-scope": "link-map", "data-part": "top" })[0]);
+    const legend = (html: string) => findAll(parseMarkup(html), { "data-scope": "link-map", "data-part": "legend" });
+
+    it("is Live, with the number of links, beside a live direct link -- never Idle", () => {
+      const html = render(<LinkMap nodes={[me, peer("sam", { path: "direct" })]} edges={[link("sam", "direct")]} />);
+      expect(top(html)).toBe("Link mapLive 1");
+      expect(textContent(legend(html)[0])).toBe("Direct 1Relay 0");
+    });
+
+    it("counts every link, however the edges are marked live", () => {
+      const edges = [link("a", "direct", true), link("b", "relayed"), link("c", "direct")];
+      const html = render(<LinkMap nodes={[me, peer("a"), peer("b"), peer("c"), peer("d")]} edges={edges} />);
+      expect(top(html)).toBe("Link mapLive 3");
+      expect(textContent(legend(html)[0])).toBe("Direct 2Relay 1");
+    });
+
+    it("is Idle while people are here and this device holds no link to any, and Connecting while links open", () => {
+      const idle = render(<LinkMap nodes={[me, peer("a"), peer("b")]} edges={[]} />);
+      expect(top(idle)).toBe("Link mapIdle");
+      expect(textContent(legend(idle)[0])).toBe("Direct 0Relay 0");
+      const opening = render(<LinkMap nodes={[me, peer("a")]} edges={[link("a", "connecting")]} />);
+      expect(top(opening)).toBe("Link mapConnecting");
+    });
+
+    it("is Waiting, with the waiting ring and no legend, while nobody but you is here", () => {
+      const html = render(<LinkMap nodes={[me]} edges={[]} />);
+      expect(top(html)).toBe("Link mapWaiting");
+      expect(html).toContain("Waiting for peers");
+      expect(legend(html)).toHaveLength(0);
+    });
+
+    it("counts the devices on a map of your own, and claims no link", () => {
+      const devices: LinkNode[] = [
+        me,
+        { id: "d1", kind: "device", label: "Laptop", state: "active" },
+        { id: "d2", kind: "device", label: "Phone", state: "inactive" },
+      ];
+      const html = render(<LinkMap nodes={devices} edges={[link("d1", null), link("d2", null)]} />);
+      expect(top(html)).toBe("Link map3 devices");
+      expect(legend(html)).toHaveLength(0);
+      expect(html).not.toContain("Waiting for peers");
+    });
+
+    it("says it in Turkish too", () => {
+      const live = render(<LinkMap nodes={[me, peer("a")]} edges={[link("a", "direct")]} />, "tr");
+      expect(top(live)).toBe("Ba\u011flant\u0131 haritas\u0131Canl\u0131 1");
+      expect(top(render(<LinkMap nodes={[me, peer("a")]} edges={[]} />, "tr"))).toBe("Ba\u011flant\u0131 haritas\u0131Bo\u015fta");
+      expect(top(render(<LinkMap nodes={[me]} edges={[]} />, "tr"))).toBe("Ba\u011flant\u0131 haritas\u0131Bekleniyor");
+    });
+
+    it("reads a person who is here without a link as online, and one of your devices as yours", () => {
+      const html = render(
+        <LinkMap
+          nodes={[me, peer("Mert"), { id: "d1", kind: "device", label: "Laptop" }]}
+          edges={[link("d1", null)]}
+        />,
+      );
+      const facts = findAll(parseMarkup(html), { "data-scope": "visually-hidden", "data-part": "root" })[0];
+      expect(facts.children.map(textContent)).toEqual(["You", "Mert, online, no live link", "Laptop, your device"]);
+    });
+  });
+
+  describe("in a crowd", () => {
+    const me: LinkNode = { id: "me", kind: "self", label: "You" };
+    const crowd = Array.from({ length: 20 }, (_unused, index): LinkNode => ({
+      id: `p${index}`,
+      kind: "peer",
+      label: index === 3 ? "Maximilian-Alexander" : `Person ${index}`,
+      ...(index < 12 ? { path: "direct" as const } : {}),
+    }));
+    const edges = crowd.filter((node) => node.path !== undefined).map((node): LinkEdge => ({ from: "me", to: node.id, path: "direct", live: false }));
+
+    it("draws seven people, says +N MORE in the corner, and still counts every link", () => {
+      const html = render(<LinkMap nodes={[me, ...crowd]} edges={edges} />);
+      const root = parseMarkup(html);
+      const drawn = findAll(root, { "data-scope": "link-map", "data-part": "node" }).filter((node) => node.attrs["data-kind"] === "peer");
+      expect(drawn).toHaveLength(7);
+      expect(html).toContain("+13 more");
+      expect(html).toContain('text-anchor="end"');
+      expect(textContent(findAll(root, { "data-scope": "link-map", "data-part": "top" })[0])).toBe("Link mapLive 12");
+      expect(textContent(findAll(root, { "data-scope": "link-map", "data-part": "legend" })[0])).toBe("Direct 12Relay 0");
+    });
+
+    it("cuts a long name with an ellipsis and reads it whole", () => {
+      const html = render(<LinkMap nodes={[me, ...crowd]} edges={edges} />);
+      expect(html).toContain("Maxim\u2026");
+      const facts = findAll(parseMarkup(html), { "data-scope": "visually-hidden", "data-part": "root" })[0];
+      expect(facts.children.map(textContent)).toContain("Maximilian-Alexander, direct");
+      expect(facts.children).toHaveLength(21);
+    });
   });
 });
 

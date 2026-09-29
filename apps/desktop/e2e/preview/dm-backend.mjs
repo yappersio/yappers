@@ -76,6 +76,7 @@ export function createDirectMessageBackend(world, host, mock) {
       admittedAtMs: message.createdAtMs + 400,
       archiveSeq: String(message.seq),
       text: message.text,
+      replyTo: null,
     };
   }
 

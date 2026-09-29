@@ -113,5 +113,6 @@ export function pendingDirectMessage(row: DirectPendingSend): ConversationMessag
     admittedAtMs: row.createdAtMs,
     archiveSeq: "",
     text: row.text,
+    replyTo: null,
   };
 }

@@ -3,6 +3,7 @@ import { appMessages } from "./app";
 import { appearanceMessages } from "./appearance";
 import { commandMessages } from "./command";
 import { commonMessages } from "./common";
+import { createFormsMessages } from "./createForms";
 import { deviceMessages } from "./devices";
 import { diagnosticsMessages } from "./diagnostics";
 import { dockMessages } from "./dock";
@@ -29,6 +30,7 @@ import { shellMessages } from "./shell";
 import { shortCodesMessages } from "./shortCodes";
 import { spaceAdminMessages } from "./spaceAdmin";
 import { uiMessages } from "./ui";
+import { viewerMessages } from "./viewer";
 import { voiceMessages } from "./voice";
 import type { MessageCatalog } from "../../types";
 
@@ -46,6 +48,7 @@ export const trCatalog: MessageCatalog = {
   home: homeMessages,
   messages: messagesMessages,
   scopedSpaces: scopedSpacesMessages,
+  createForms: createFormsMessages,
   voice: voiceMessages,
   mailbox: mailboxMessages,
   network: networkMessages,
@@ -57,6 +60,7 @@ export const trCatalog: MessageCatalog = {
   appearance: appearanceMessages,
   ui: uiMessages,
   iconPicker: iconPickerMessages,
+  viewer: viewerMessages,
   shell: shellMessages,
   spaceAdmin: spaceAdminMessages,
   experienceSky: experienceSkyMessages,

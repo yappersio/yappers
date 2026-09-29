@@ -63,6 +63,7 @@ function message(id: string, author: string, atMs: number, blockedAuthor = false
     reactions: [],
     pinned: false,
     blockedAuthor,
+    replyTo: null,
   };
 }
 

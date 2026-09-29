@@ -23,6 +23,7 @@ function channel(
     unreadCount: overrides.unreadCount ?? 0,
     categoryId,
     topic: null,
+    icon: null,
     pinnedCount: 0,
   };
 }
@@ -56,6 +57,7 @@ function minimalMessage(id: string) {
     reactions: [],
     pinned: false,
     blockedAuthor: false,
+    replyTo: null,
   };
 }
 

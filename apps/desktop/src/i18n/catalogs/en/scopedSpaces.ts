@@ -110,9 +110,6 @@ export const scopedSpacesMessages = {
 
   // Composer attachments (S7b2d, brief item 2).
   attachFiles: "Attach files",
-  selectedFiles: "Selected files",
-  removeFile: (fileName: string) => `Remove ${fileName}`,
-  clearSelectedFiles: "Remove files",
 
   unreadCount: (display: string) => `${display} unread`,
 
@@ -279,29 +276,7 @@ export const scopedSpacesMessages = {
 
   // Private, read-only and announcement channels (S36c, owner decisions 32 and 34).
   privateChannel: "Private channel",
-  channelAccessLegend: "Who can use this channel",
-  channelAccessLabel: (kind: "open" | "private" | "announcement"): string => {
-    switch (kind) {
-      case "open":
-        return "Open channel";
-      case "private":
-        return "Private channel";
-      case "announcement":
-        return "Announcement channel";
-    }
-  },
-  channelAccessDescription: (kind: "open" | "private" | "announcement"): string => {
-    switch (kind) {
-      case "open":
-        return "Every member reads and writes.";
-      case "private":
-        return "Only the members and roles you pick read and write. The owner and Admins always can.";
-      case "announcement":
-        return "Every member reads. Only the members and roles you pick write.";
-    }
-  },
-  channelGranteesLegend: (kind: "private" | "announcement"): string =>
-    kind === "private" ? "Who can read and write" : "Who can write",
+  channelGranteesLegend: "Who can read and write",
   channelGranteesLoading: "Loading members and roles…",
   channelGranteesEmpty: "There are no roles or other members to pick yet.",
   granteeEveryone: "Everyone",
@@ -503,8 +478,6 @@ export const scopedSpacesMessages = {
   pinnedEmpty: "No pinned messages in this channel yet.",
   messageSentDescription: "On this device; no device of another person holds it yet",
   messageDeliveredDescription: "Delivered to a device of another person",
-  removingFile: "Removing…",
-  clearingSelectedFiles: "Clearing…",
   counter: (value: string, max: string) => `${value} / ${max}`,
   sendFailed: (reason: string) => `Couldn't send. ${reason}`,
   sent: "Sent",

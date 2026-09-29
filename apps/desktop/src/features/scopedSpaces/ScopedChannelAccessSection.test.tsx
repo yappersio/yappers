@@ -42,6 +42,9 @@ const WRITERS: ScopedRoleSummary = {
   roleId: "5".repeat(64),
   name: "Writers",
   permissions: [],
+  color: null,
+  badge: null,
+  hoist: false,
   memberCount: 1,
 };
 const READERS: ScopedRoleSummary = { ...WRITERS, roleId: "6".repeat(64), name: "Readers" };

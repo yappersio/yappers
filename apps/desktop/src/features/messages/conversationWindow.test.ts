@@ -203,5 +203,6 @@ function message(sequence: number): ConversationMessageSnapshot {
     admittedAtMs: sequence,
     archiveSeq: String(sequence),
     text: `message-${sequence}`,
+    replyTo: null,
   };
 }

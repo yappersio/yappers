@@ -54,11 +54,18 @@ describe("DevicesRoute", () => {
 
   it("renders the ledger and the device map once the projection is ready", () => {
     const html = render(<DevicesRoute projection={projection()} />);
-    expect(html).toContain("Device ledger");
+    expect(html).toContain("Your devices");
     expect(html).toContain("This device");
     expect(byRole(html, "button", "Pair device")).not.toBeNull();
     // Devices with a real backend state never fabricate a spatial position beyond this static box.
     expect(html).toContain("device-map-canvas");
+  });
+
+  it("lists a device by its name and state, with no generation or endpoint words", () => {
+    const html = render(<DevicesRoute projection={projection()} />);
+    const row = byRole(html, "button", "Open details for Device b");
+    expect(row).not.toBeNull();
+    expect(html).not.toMatch(/generation|endpoint|projected/i);
   });
 
   it("offers Enable administration instead of Pair when this account holds no admin device", () => {
@@ -79,7 +86,7 @@ describe("DevicesRoute", () => {
     const html = render(
       <DevicesRoute projection={projection({ devices: [device("b", 1, "active", false)] })} />,
     );
-    expect(html).toContain("Device projection unavailable");
+    expect(html).toContain("This device isn&#x27;t listed");
   });
 
   it("shows a revoked device as Removed, not as a cutoff explanation", () => {
@@ -100,6 +107,12 @@ describe("DevicesRoute", () => {
   it("speaks Turkish", () => {
     const html = render(<DevicesRoute projection={null} />, "tr");
     expect(html).toContain("Cihazlar hen\u00fcz kullan\u0131lam\u0131yor");
+  });
+
+  it("speaks Turkish in the ready ledger, without the old developer words", () => {
+    const html = render(<DevicesRoute projection={projection()} />, "tr");
+    expect(html).toContain("Cihazlar\u0131n");
+    expect(html).not.toMatch(/nesil|projeksiyon/i);
   });
 });
 

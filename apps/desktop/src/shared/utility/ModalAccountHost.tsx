@@ -14,7 +14,6 @@ import { BlockContactModal } from "../../features/people/BlockContactModal";
 import { ProfileDialog } from "../../features/profile/ProfileDialog";
 import { AdminEnableModal } from "../../features/devices/AdminEnableModal";
 import { PairDeviceModal } from "../../features/devices/PairingFlow";
-import { RevokeDeviceModal } from "../../features/devices/RevokeModal";
 import { ClearConversationModal } from "../../features/messages/ClearConversationModal";
 import { CanvasModalHost } from "../../features/messages/CanvasModalHost";
 import { DockFolderModalHost } from "../../features/dock/DockFolderModalHost";
@@ -114,33 +113,6 @@ export function ModalAccountHost({
         key={modal.sessionId}
         sessionId={modal.sessionId}
         accountId={account.accountId}
-        onSnapshot={onSnapshot}
-        onClose={() => void closeModal(modal.sessionId, "user")}
-      />
-    );
-  }
-
-  if (modal.descriptor.kind === "revoke-device") {
-    const target = modal.descriptor.target;
-    const device = account.devices.items.find(
-      (candidate) =>
-        candidate.deviceId === target.deviceId &&
-        candidate.deviceGeneration === target.deviceGeneration,
-    );
-    if (
-      device === undefined ||
-      device.isLocal ||
-      (device.status !== "active" && device.status !== "revoked") ||
-      !account.isAdmin
-    ) {
-      return <CloseInvalidModal sessionId={modal.sessionId} />;
-    }
-    return (
-      <RevokeDeviceModal
-        key={modal.sessionId}
-        sessionId={modal.sessionId}
-        accountId={account.accountId}
-        target={target}
         onSnapshot={onSnapshot}
         onClose={() => void closeModal(modal.sessionId, "user")}
       />

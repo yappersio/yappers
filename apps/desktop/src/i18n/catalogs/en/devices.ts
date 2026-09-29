@@ -4,50 +4,40 @@ import { platformVaultErrorMessage } from "./feedback";
 
 export const deviceMessages = {
   title: "Devices",
-  adminState: "Admin controls",
+  adminState: "Admin access",
   fieldTitle: "Device map",
-  fieldDescription: "A spatial view of the same canonical device ledger.",
-  // `showAllDevices` and `hideAllDevices` are kept only for
-  // `features/home/IdentityConstellation.tsx` (P7, deleted when unused);
-  // this device (P8's own map) has no expandable overflow any more.
-  showAllDevices: (count: number) => `Show all ${count} devices`,
-  hideAllDevices: "Show fewer",
-  archiveTitle: "Revoked generations",
-  ledgerTitle: "Device ledger",
-  ledgerDescription:
-    "Device generations ordered by local identity and exact backend state.",
-  securityNotesTitle: "Authority notes",
+  fieldDescription: "A map of your devices.",
+  archiveTitle: "Removed devices",
+  ledgerTitle: "Your devices",
+  ledgerDescription: "This device first, then your other devices.",
+  securityNotesTitle: "Security notes",
   rootSeedNote:
-    "Root seed controls account authority and is never transferred during pairing.",
+    "Your recovery words control your account. They are never sent to a device you pair.",
   pairingNote:
-    "Pairing authorizes one exact device generation; readiness still requires backend catch-up.",
+    "Pairing adds one device to your account. It may need a moment to catch up before it is ready.",
   revocationNote:
-    "Revocation freezes the accepted generation head. It cannot erase information already held by that device.",
-  emptyTitle: "Device projection unavailable",
+    "Revoking a device signs it out of your account. It can't erase what that device already has.",
+  emptyTitle: "This device isn't listed",
   emptyDescription:
-    "Hub did not project the local device in the current account snapshot.",
+    "Your account's device list doesn't include this device. Try again in a moment.",
   unavailableTitle: "Devices aren't available yet",
   unavailableDescription:
-    "The account snapshot has not projected the device set yet. Refresh to try again.",
+    "Your account hasn't loaded its device list yet. Try again.",
   onlyThisDeviceTitle: "Just this device so far",
   onlyThisDeviceDescription:
     "Pair another device to sync Hub across more of your computers.",
   activeCount: (count: number) => `${count} active`,
   inactiveCount: (count: number) => `${count} inactive`,
   conflictCount: (count: number) => `${count} need attention`,
-  revokedCount: (count: number) => `${count} revoked`,
-  openDetails: (name: string, generation: number) =>
-    `Open ${name}, generation ${generation} details`,
-  endpointAvailable: "Endpoint id available",
-  endpointUnavailable: "No endpoint id projected",
-  inspectorEyebrow: "Device detail",
+  revokedCount: (count: number) => `${count} removed`,
+  openDetails: (name: string) => `Open details for ${name}`,
+  inspectorTitle: "Device details",
   closeDetails: "Close device details",
-  localMarker: "Local device generation",
-  remoteMarker: "Account device generation",
+  statusLabel: "Status",
   deviceId: "Device id",
-  generationLabel: "Generation",
-  endpoint: "Iroh endpoint id",
-  endpointNotProjected: "Not projected",
+  keyVersion: "Key version",
+  endpoint: "Endpoint id",
+  endpointNotProjected: "Not available",
   copyDeviceId: "Copy device id",
   copyEndpointId: "Copy endpoint id",
   copyManifestId: "Copy manifest id",
@@ -59,51 +49,39 @@ export const deviceMessages = {
   manifestCopyFailed: "Manifest id could not be copied.",
   technicalDetails: "Technical details",
   manifestId: "Current manifest id",
-  governanceTitle: "Governance",
-  localRevokeUnavailable:
-    "This local device cannot revoke itself through the device action.",
-  remoteGovernanceDescription:
-    "Authority changes target this exact device id and generation.",
-  removedTitle: "Device no longer projected",
+  revokeExplanation:
+    "Revoking signs this device out of your account. It can no longer read new messages or act for you.",
+  revokeLocalNote:
+    "You are using this device, so it can't be revoked from here.",
+  revokedNote: "This device was signed out of your account.",
+  revokeNeedsAdminNote:
+    "To revoke devices, first enable administration on this device.",
+  revokeUnavailableNote: "This device can't be revoked right now.",
+  removedTitle: "Device not found",
   removedDescription:
-    "The selected device generation is absent from the latest canonical snapshot.",
+    "This device is no longer in your account's device list.",
   detailHelp:
-    "Device details come from the latest account snapshot and identify one exact device generation.",
+    "Shows one of your devices. Revoking it signs it out of your account.",
   pairingAuthorityExplanation:
-    "Approving this payload authorizes a new device generation. The root seed is not transferred, and the new device must finish catch-up before it becomes ready.",
-  pairingApproved: "Device authorization started",
-  pairingApprovedDetail: (shortDeviceId: string, generation: number) =>
-    `Device ${shortDeviceId}, generation ${generation}, was authorized. Readiness still depends on backend catch-up and installation.`,
+    "Approving adds the new device to your account. Your recovery words are not sent to it, and it may need a moment to catch up before it is ready.",
+  pairingApproved: "Device approved",
+  pairingApprovedDetail: (shortDeviceId: string) =>
+    `Device ${shortDeviceId} was added to your account. It may need a moment to catch up before it is ready.`,
   adminSeedExplanation:
-    "The seed unlocks root-admin capability on this device. It remains only in this mounted form and is cleared before submission.",
-  revokeTitle: "Revoke device generation",
-  exactDeviceGeneration: (shortDeviceId: string, generation: number) =>
-    `Device ${shortDeviceId}, generation ${generation}`,
-  strictFreezeExplanation:
-    "Strict-freeze revocation freezes the exact last accepted chain head for this device generation.",
-  strictFreezeFutureOperations:
-    "Future operations from this generation will no longer be accepted.",
-  strictFreezeRecipientSlots:
-    "Future packet recipient slots will exclude this generation.",
-  strictFreezeKnownPlaintext:
-    "Information already possessed by this device cannot be made unknown.",
-  strictFreezeUnseenOperations:
-    "Unseen offline operations from this generation may be rejected.",
-  confirmRevoke: "Revoke this generation",
-  revokeTypeToConfirm: (name: string) => `Type ${name} to revoke it.`,
-  revokeCommittedTitle: "Device authority revoked",
-  revokeCommitted: "The root-signed governance change committed.",
-  revokeCommittedDegradedTitle: "Authority revoked; refresh needs attention",
+    "Your recovery words let this device manage your account's devices. They stay in this form only and are cleared as soon as you submit.",
+  revokeDevice: "Revoke device",
+  revokeConfirmTitle: (name: string) => `Revoke ${name}?`,
+  revokeConfirmDescription:
+    "It will be signed out of your account and can no longer read new messages or act for you. It keeps anything it already has.",
+  revoked: "Device revoked",
   revokeCommittedDegraded:
-    "The governance change committed, but some local view or network refresh work did not complete.",
-  frozenSequence: "Frozen sequence",
+    "The device was revoked, but some views may take a moment to update.",
   pairDevice: "Pair device",
   localDevice: "This device",
   deviceName: (shortDeviceId: string) => `Device ${shortDeviceId}`,
-  revokeAccess: "Revoke access",
   enableAdmin: "Enable administration",
-  enableAdminSubtitle: "Enter this account's seed words",
-  seedWords: "Seed words",
+  enableAdminSubtitle: "Enter your account's recovery words",
+  seedWords: "Recovery words",
   seedWordN: (index: number) => `Recovery word ${index}`,
   showSeedWords: "Show words",
   pairNewDevice: "Pair new device",
@@ -135,23 +113,23 @@ export const deviceMessages = {
       case "pairing_approval_failed":
         return "Device could not be authorized.";
       case "device_admin_required":
-        return "A device holding the seed is required.";
+        return "This needs a device with admin access. Enable administration first.";
       case "device_admin_unavailable":
-        return "The local seed vault could not be opened. Check the data directory and operating-system session.";
+        return "This device's secure storage could not be opened. Check that you are signed in to your computer, then try again.";
       case "root_seed_mismatch":
-        return "This seed belongs to another account.";
+        return "These recovery words belong to another account.";
       case "invalid_seed_phrase":
-        return "Seed words are invalid.";
+        return "Those recovery words aren't valid.";
       case "seed_input_too_long":
-        return "Seed input is too long.";
+        return "That is too long to be recovery words.";
       case "device_generation_not_active":
-        return "This device generation is no longer active.";
+        return "This device is no longer active.";
       case "cannot_revoke_local_device":
-        return "You cannot revoke the device you are currently using here.";
+        return "You can't revoke the device you are using.";
       case "pairing_response_target_mismatch":
       case "device_admin_response_target_mismatch":
       case "device_response_target_mismatch":
-        return "The action completed for a different target and was not applied to this view.";
+        return "That finished for a different device, so it wasn't applied here.";
       default:
         return "Device action could not be completed.";
     }

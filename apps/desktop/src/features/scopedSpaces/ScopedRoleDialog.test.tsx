@@ -13,6 +13,9 @@ const MODERATORS: ScopedRoleSummary = {
   roleId: "b".repeat(64),
   name: "Moderators",
   permissions: ["ban", "kick"],
+  color: null,
+  badge: null,
+  hoist: false,
   memberCount: 2,
 };
 

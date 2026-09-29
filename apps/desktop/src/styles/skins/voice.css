@@ -2843,6 +2843,7 @@
 
 .hub-exp-relay [data-scope="voice-panel"] [data-voice-part="panel-leave"] {
   gap: 7px;
+  padding-inline: var(--hub-space-4);
   background: var(--hub-voice-button-bg);
   /* Its orange edge is the danger button's notched ring (styles/skins/relay-notch.css). */
   box-shadow: none;
@@ -2858,7 +2859,8 @@
   color: var(--hub-text-on-accent);
 }
 
-.hub-exp-relay [data-scope="voice-panel"][data-part="leave-label"] {
+/* Relay prints Leave's word beside the glyph: the label stack is back in the flow. */
+.hub-exp-relay [data-scope="voice-panel"] [data-voice-part="panel-leave"] > [data-scope="button"][data-part="label-stack"] {
   position: static;
   inline-size: auto;
   block-size: auto;

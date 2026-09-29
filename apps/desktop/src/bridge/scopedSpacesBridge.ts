@@ -33,6 +33,17 @@
 // ADR 0055 plan slice S37f: the Space list also names every Space the
 // account's directory lists that this device is still fetching from the
 // account's other devices or a member, with no name, since none is known yet.
+//
+// Plan slice T15: a new Space also gets a `general-chat` text channel and a
+// `general-voice` voice channel, made by the same command; when one of them
+// could not be made the Space stays and the response says why.
+//
+// Test round 1, T10: a channel may carry an icon, an icon id of the app's
+// built-in set shown before its name, chosen at its creation and set or
+// cleared by `scopedUpdateChannel` (`scoped_update_channel`, whose state
+// method lives in `src-tauri/src/state/scoped_space_settings.rs`). A member
+// row lists its roles in the Space's role order, its top role first (see
+// `scopedRolesBridge.ts`'s `scopedMemberRoleLook`).
 
 import { invoke } from "@tauri-apps/api/core";
 
@@ -40,12 +51,15 @@ import {
   array,
   assertBoolean,
   assertNonEmptyString,
+  assertOptionalScopedIconId,
   assertOptionalScopedId,
   assertOptionalString,
   assertClosedValue,
   assertSafeCount,
   assertScopedId,
   exactKeys,
+  isScopedIconId,
+  parseScopedOperationResponse,
   parseScopedPermissionList,
   record,
   SCOPED_CHANNEL_MODES,
@@ -54,6 +68,7 @@ import {
   U32_MAX,
   type ScopedChannelGrantee,
   type ScopedChannelMode,
+  type ScopedOperationResponse,
   type ScopedPermission,
 } from "./scopedValidation";
 
@@ -104,6 +119,8 @@ export interface ScopedSpaceListResponse {
 export interface ScopedCreateSpaceResponse {
   spaceId: string;
   genesisOperationId: string;
+  /** The stable code of the failure that left the Space without its first channels; `null` when both were made. The Space exists either way. */
+  defaultChannelsErrorCode: string | null;
 }
 
 export interface ScopedChannelSummary {
@@ -118,6 +135,8 @@ export interface ScopedChannelSummary {
   categoryId: string | null;
   /** The channel's topic, `null` while none is set; a line feed is its only line break. */
   topic: string | null;
+  /** The icon id shown before the channel's name (`isScopedIconId`); `null` for none. */
+  icon: string | null;
   /** How many of the channel's messages show as pinned on this device. */
   pinnedCount: number;
 }
@@ -163,7 +182,7 @@ export interface ScopedSpaceMember {
   membershipOperationId: string;
   /** Whether the member is a system Admin: every assignable permission. Never the owner. */
   isAdmin: boolean;
-  /** Every role the member holds, by role id (see `scopedRolesBridge.ts`). */
+  /** Every role the member holds, by role id, in the Space's role order: its top role first (see `scopedRolesBridge.ts`). */
   roleIds: string[];
 }
 
@@ -256,12 +275,29 @@ function parseScopedSpaceListResponse(value: unknown): ScopedSpaceListResponse {
   return { spaces, syncing };
 }
 
+/** The `{code}` a failed channel command would have answered with, or `null` while none failed. */
+function parseDefaultChannelsErrorCode(value: unknown): string | null {
+  if (value === null) return null;
+  const error = record(value, "Scoped create space defaultChannelsError");
+  exactKeys(error, ["code"], "Scoped create space defaultChannelsError");
+  assertNonEmptyString(error.code, "defaultChannelsError code");
+  return error.code;
+}
+
 function parseScopedCreateSpaceResponse(value: unknown): ScopedCreateSpaceResponse {
   const response = record(value, "Scoped create space response");
-  exactKeys(response, ["spaceId", "genesisOperationId"], "Scoped create space response");
+  exactKeys(
+    response,
+    ["spaceId", "genesisOperationId", "defaultChannelsError"],
+    "Scoped create space response",
+  );
   assertScopedId(response.spaceId, "spaceId");
   assertScopedId(response.genesisOperationId, "genesisOperationId");
-  return { spaceId: response.spaceId, genesisOperationId: response.genesisOperationId };
+  return {
+    spaceId: response.spaceId,
+    genesisOperationId: response.genesisOperationId,
+    defaultChannelsErrorCode: parseDefaultChannelsErrorCode(response.defaultChannelsError),
+  };
 }
 
 function parseScopedChannelSummary(value: unknown): ScopedChannelSummary {
@@ -277,6 +313,7 @@ function parseScopedChannelSummary(value: unknown): ScopedChannelSummary {
       "unreadCount",
       "categoryId",
       "topic",
+      "icon",
       "pinnedCount",
     ],
     "Scoped channel summary",
@@ -296,6 +333,7 @@ function parseScopedChannelSummary(value: unknown): ScopedChannelSummary {
   if (channel.topic !== null) {
     assertNonEmptyString(channel.topic, "Scoped channel summary topic");
   }
+  assertOptionalScopedIconId(channel.icon, "Scoped channel summary icon");
   assertSafeCount(channel.pinnedCount, "Scoped channel summary pinnedCount", U32_MAX);
   return {
     channelId: channel.channelId,
@@ -306,6 +344,7 @@ function parseScopedChannelSummary(value: unknown): ScopedChannelSummary {
     unreadCount: channel.unreadCount,
     categoryId: channel.categoryId,
     topic: channel.topic as string | null,
+    icon: channel.icon,
     pinnedCount: channel.pinnedCount,
   };
 }
@@ -416,21 +455,62 @@ function scopedChannelAccessArgument(
   }
 }
 
+/** `icon`, an icon id of the app's built-in set shown before the channel's name, is optional. */
 export async function scopedCreateChannel(
   spaceId: string,
   name: string,
   access: ScopedChannelAccessChoice,
   channelType: ScopedChannelType,
+  icon: string | null = null,
 ): Promise<ScopedCreateChannelResponse> {
   assertScopedId(spaceId, "spaceId");
   assertClosedValue(channelType, SCOPED_CHANNEL_TYPES, "channelType");
+  assertOptionalScopedIconId(icon, "icon");
   const accessArgument = scopedChannelAccessArgument(access);
   return invoke<unknown>("scoped_create_channel", {
     spaceId,
     name,
     access: accessArgument,
     channelType,
+    icon,
   }).then(parseScopedCreateChannelResponse);
+}
+
+/**
+ * A channel's settings to change: each left as it is when absent. An empty
+ * `topic` clears the topic; `icon` is a new icon id, or `null` to clear it.
+ */
+export interface ScopedChannelUpdate {
+  name?: string;
+  topic?: string;
+  icon?: string | null;
+}
+
+/** Renames the channel and/or sets its topic and/or its icon; needs `manage_channels`. At least one must be given. */
+export async function scopedUpdateChannel(
+  spaceId: string,
+  channelId: string,
+  update: ScopedChannelUpdate,
+): Promise<ScopedOperationResponse> {
+  assertScopedId(spaceId, "spaceId");
+  assertScopedId(channelId, "channelId");
+  const { name, topic, icon } = update;
+  if (name === undefined && topic === undefined && icon === undefined) {
+    throw new Error("update is invalid");
+  }
+  if (name !== undefined) assertNonEmptyString(name, "name");
+  if (topic !== undefined && typeof topic !== "string") throw new Error("topic is invalid");
+  if (icon !== undefined && icon !== null && !isScopedIconId(icon)) {
+    throw new Error("icon is invalid");
+  }
+  // The backend reads an empty icon as "clear", as it reads an empty topic.
+  return invoke<unknown>("scoped_update_channel", {
+    spaceId,
+    channelId,
+    name,
+    topic,
+    icon: icon === null ? "" : icon,
+  }).then(parseScopedOperationResponse);
 }
 
 export async function scopedSpaceMembers(spaceId: string): Promise<ScopedSpaceMembersResponse> {

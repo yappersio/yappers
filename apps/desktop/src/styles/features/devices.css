@@ -1,7 +1,7 @@
 /*
  * Devices (plan 7.14, design-system 10.15): the ledger (N), the device map
- * and security notes (S), the device inspector (C), and the pairing,
- * enable-admin and revoke dialogs. No mockup exists for this screen, so it
+ * and security notes (S), the device inspector (C), and the pairing and
+ * enable-admin dialogs. No mockup exists for this screen, so it
  * follows each experience's tokens and its "Pre-product, Home and small
  * motifs" subsection (4.x.1) rather than a pixel target; only the pairing
  * motif's per-look art lives in styles/skins/devices-activity.css. Imported
@@ -85,10 +85,9 @@
   text-align: start;
 }
 
-/* A two-line row: the shared list-row anatomy is one line tall and its
-   label part is single-line ellipsis, so both are overridden here -- the
-   name and the state cue share the first line, the generation and the
-   endpoint's own line ellipsis independently below it. */
+/* A two-line row: the shared list-row anatomy is one line tall and its label part is single-line
+   ellipsis, so both are overridden here -- the name takes the first line whole, the state cue the
+   second. */
 .device-ledger-row {
   min-block-size: auto;
   align-items: center;
@@ -98,6 +97,7 @@
 .device-ledger-identity {
   display: flex;
   flex-direction: column;
+  align-items: flex-start;
   gap: 2px;
   min-width: 0;
   overflow: visible;
@@ -105,31 +105,12 @@
   text-overflow: clip;
 }
 
-.device-ledger-name-line {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: var(--hub-space-2);
-  min-width: 0;
-}
-
-.device-ledger-name-line strong {
-  min-width: 0;
+.device-ledger-identity strong {
+  max-inline-size: 100%;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
   color: var(--hub-text-primary);
-}
-
-.device-ledger-name-line .device-state-cue {
-  flex: 0 0 auto;
-}
-
-.device-ledger-meta-line {
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  color: var(--hub-text-tertiary);
 }
 
 /* ------------------------------------------------------------------ */
@@ -195,10 +176,6 @@
   color: var(--hub-text-primary);
 }
 
-.device-map-archive-item small {
-  color: var(--hub-text-tertiary);
-}
-
 .devices-security-notes ul {
   display: flex;
   flex-direction: column;
@@ -227,118 +204,117 @@
 .device-state-cue[data-device-state="revoked"] { color: var(--hub-text-muted); }
 
 /* ------------------------------------------------------------------ */
-/* Device inspector (C). */
-
-.device-inspector {
-  display: flex;
-  flex-direction: column;
-  gap: var(--hub-space-4);
-}
+/* Device inspector (C): a SheetPanel, so its text starts on the panel inset of the sheet in every
+   look. Facts are stacked, the label over its value, so a long id never pushes a value past the
+   edge; the copy buttons of the ids meet on the inset's right edge. */
 
 .device-inspector-header {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: var(--hub-space-2);
-}
-
-.device-inspector-header > span {
-  color: var(--hub-text-tertiary);
-}
-
-.device-inspector-stale {
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  gap: var(--hub-space-2);
-  padding: var(--hub-space-6) var(--hub-space-4);
-  text-align: center;
-  color: var(--hub-text-tertiary);
-}
-
-.device-inspector-body {
-  display: flex;
-  flex-direction: column;
-  gap: var(--hub-space-4);
-}
-
-.device-inspector-identity {
   display: flex;
   align-items: center;
   gap: var(--hub-space-3);
 }
 
-.device-inspector-identity strong {
-  display: block;
-}
-
-.device-detail-list {
-  display: flex;
-  flex-direction: column;
-  gap: var(--hub-space-2);
-}
-
-.device-detail-list > div {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: var(--hub-space-2);
-}
-
-.device-detail-list dt {
-  color: var(--hub-text-tertiary);
-}
-
-.device-detail-list dd {
-  min-width: 0;
+.device-inspector-icon {
+  display: grid;
+  place-items: center;
+  flex: none;
+  inline-size: 36px;
+  block-size: 36px;
+  border-radius: var(--hub-radius-md);
+  background: var(--hub-surface-sunken);
   color: var(--hub-text-secondary);
 }
 
-.device-governance-note {
-  display: flex;
-  flex-direction: column;
-  gap: var(--hub-space-2);
-  padding-block-start: var(--hub-space-2);
-  border-block-start: var(--hub-line-width) solid var(--hub-line-subtle);
+.device-inspector-heading {
+  display: grid;
+  flex: 1 1 auto;
+  min-width: 0;
+  gap: 2px;
 }
 
-.device-governance-note h3 {
+.device-inspector-title {
+  margin: 0;
+  color: var(--hub-text-primary);
+  overflow-wrap: anywhere;
+}
+
+.device-inspector-marker {
+  color: var(--hub-text-secondary);
+}
+
+/* Below the docking width the context column is the shell's overlay sheet, which shows the
+   column's title and its own close: the inspector's close would repeat it. */
+#hub-shell-context-overlay .device-inspector-close {
+  display: none;
+}
+
+.device-inspector-stale {
+  display: grid;
+  gap: var(--hub-space-1);
+  color: var(--hub-text-secondary);
+}
+
+.device-inspector-stale strong {
+  color: var(--hub-text-primary);
+}
+
+.device-inspector-stale p {
+  margin: 0;
+}
+
+.device-facts {
+  display: flex;
+  flex-direction: column;
+  gap: var(--hub-gap-group);
+  margin: 0;
+}
+
+.device-facts > div {
+  display: grid;
+  gap: var(--hub-space-1);
+  min-width: 0;
+}
+
+.device-facts dt {
   color: var(--hub-text-tertiary);
 }
 
-/* ------------------------------------------------------------------ */
-/* Governance dialogs: shared result and form blocks. */
+.device-facts dd {
+  min-width: 0;
+  margin: 0;
+  color: var(--hub-text-body);
+  overflow-wrap: anywhere;
+}
 
-.device-governance-result,
-.device-revoke-result {
+.device-facts .hub-copy-field {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  inline-size: 100%;
+}
+
+.device-inspector-revoke {
+  display: grid;
+  justify-items: start;
+  gap: var(--hub-space-3);
+  padding-block-start: var(--hub-space-4);
+  border-block-start: var(--hub-line-width) solid var(--hub-line-subtle);
+}
+
+.device-inspector-revoke p {
+  margin: 0;
+  color: var(--hub-text-secondary);
+}
+
+/* ------------------------------------------------------------------ */
+/* Pairing dialog: the result block. */
+
+.device-governance-result {
   display: flex;
   flex-direction: column;
   align-items: center;
   gap: var(--hub-space-3);
   padding-block: var(--hub-space-2);
   text-align: center;
-}
-
-.device-revoke-result[data-degraded] {
-  color: var(--hub-text-accent);
-}
-
-.device-revoke-result dl {
-  display: flex;
-  flex-direction: column;
-  gap: var(--hub-space-2);
-  inline-size: 100%;
-}
-
-.device-revoke-result dl > div {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: var(--hub-space-2);
-}
-
-.device-revoke-result dt {
-  color: var(--hub-text-tertiary);
 }
 
 .pairing-motif {

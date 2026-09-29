@@ -31,14 +31,21 @@ import type { ScopedSpaceQueryStore } from "./scopedSpaceQueryStore";
 
 export type ScopedActionResult = { ok: true } | { ok: false; errorCode: string };
 
+/** `defaultChannelsErrorCode` is why the new Space lacks its first channels, else `null` (plan slice T15). */
 export async function createScopedSpaceAction(
   store: ScopedSpaceQueryStore,
   name: string,
-): Promise<{ ok: true; spaceId: string } | { ok: false; errorCode: string }> {
+): Promise<
+  { ok: true; spaceId: string; defaultChannelsErrorCode: string | null } | { ok: false; errorCode: string }
+> {
   try {
     const response = await scopedCreateSpace(name);
     await fetchScopedSpaceList(store);
-    return { ok: true, spaceId: response.spaceId };
+    return {
+      ok: true,
+      spaceId: response.spaceId,
+      defaultChannelsErrorCode: response.defaultChannelsErrorCode,
+    };
   } catch (error) {
     return { ok: false, errorCode: commandErrorCode(error) };
   }

@@ -25,12 +25,18 @@ const MODERATORS: ScopedRoleSummary = {
   roleId: "1".repeat(64),
   name: "Moderators",
   permissions: ["ban", "kick", "unban"],
+  color: null,
+  badge: null,
+  hoist: false,
   memberCount: 1,
 };
 const KEEPERS: ScopedRoleSummary = {
   roleId: "2".repeat(64),
   name: "Keepers",
   permissions: ["manage_channels"],
+  color: null,
+  badge: null,
+  hoist: false,
   memberCount: 0,
 };
 

@@ -84,7 +84,17 @@ describe("createScopedSpaceQueryStore", () => {
       kind: "roles",
       spaceId: "space",
       status: "ready",
-      roles: [{ roleId: "role", name: "Moderators", permissions: ["kick"], memberCount: 1 }],
+      roles: [
+        {
+          roleId: "role",
+          name: "Moderators",
+          permissions: ["kick"],
+          color: null,
+          badge: null,
+          hoist: false,
+          memberCount: 1,
+        },
+      ],
       requestGeneration: 1,
       errorCode: null,
     };

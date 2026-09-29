@@ -42,6 +42,8 @@ export const experiencePixelMessages = {
     pathDirect: "direct",
     pathRelayed: "through a relay",
     pathConnecting: "connecting",
+    pathOnline: "online, no live link",
+    yourDevice: "your device",
   },
   portal: {
     /** The travel card's kicker after the departing name: "TOKYO CREW -> ENTERING". */

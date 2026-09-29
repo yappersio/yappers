@@ -99,6 +99,13 @@ export const shellMessages: MessageCatalog["shell"] = {
     syncing: { connecting: "Eşitleniyor", noPeerReachable: "Ulaşılabilir cihaz yok" },
     retry: "Yeniden dene",
   },
+  linkMap: {
+    pathDirect: "doğrudan",
+    pathRelayed: "aktarıcı üzerinden",
+    pathConnecting: "bağlanıyor",
+    pathOnline: "çevrimiçi, canlı bağlantı yok",
+    yourDevice: "senin cihazın",
+  },
   identity: {
     label: "Hesabın",
     thisDevice: "Bu cihaz",

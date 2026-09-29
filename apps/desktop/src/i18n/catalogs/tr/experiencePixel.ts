@@ -34,6 +34,8 @@ export const experiencePixelMessages: MessageCatalog["experiencePixel"] = {
     pathDirect: "do\u011frudan",
     pathRelayed: "bir r\u00f6le \u00fczerinden",
     pathConnecting: "ba\u011flan\u0131yor",
+    pathOnline: "\u00e7evrimi\u00e7i, canl\u0131 ba\u011flant\u0131 yok",
+    yourDevice: "senin cihaz\u0131n",
   },
   portal: {
     entering: "Giri\u015f",

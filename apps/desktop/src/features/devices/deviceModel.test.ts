@@ -7,6 +7,7 @@ import type {
 import { createUtilityStore } from "../../state/utility/utilityStore";
 import { createTargetRequestCoordinator } from "../feedback/targetRequestCoordinator";
 import {
+  deviceLabel,
   deviceStateCounts,
   deviceOrbitProjection,
   findProjectedDevice,
@@ -106,6 +107,13 @@ describe("Devices projection", () => {
         deviceGeneration: 1,
       })?.isLocal,
     ).toBe(true);
+  });
+});
+
+describe("Device names", () => {
+  it("names a device by the start of its id, and leaves a short id whole", () => {
+    expect(deviceLabel("ed5c016a3f8b9c2d4e5f60718293a4b5c6d7e8f90a1b2c3d4e5f60718293a4b5")).toBe("ed5c016");
+    expect(deviceLabel("local")).toBe("local");
   });
 });
 

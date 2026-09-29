@@ -30,6 +30,7 @@ import { ModalLayerScope } from "./LayerProvider";
 import { layerStack, useLayer } from "./layerStack";
 import { adoptToast, registerModalFeedback, type ToastId } from "./toast";
 import type { ToastOptions } from "./toastQueue";
+import { useDialogDrag } from "./useDialogDrag";
 import { playMorph, useOverlayPresence } from "./useHubFloating";
 import { resolveLayerRoot, useModalDepth } from "./useLayerRoot";
 
@@ -67,6 +68,10 @@ export interface HubDialogProps {
   titleId?: string;
   /** Marks the content busy (`aria-busy`). */
   busy?: boolean;
+  /** Controls in the header, between the title and the close button (the viewer's Save). */
+  headerActions?: ReactNode;
+  /** The header is a grip that carries the window (`useDialogDrag`); a double click resets it. */
+  draggable?: boolean;
   /** Extra hooks on the content element (`data-utility-*`, `data-*`). */
   contentProps?: Record<`data-${string}`, string | undefined>;
   children?: ReactNode;
@@ -204,6 +209,8 @@ function DialogSurface({
   role = "dialog",
   titleId,
   busy = false,
+  headerActions,
+  draggable = false,
   contentProps,
   children,
   contentRef,
@@ -216,6 +223,7 @@ function DialogSurface({
   status: "initial" | "open" | "close";
 }) {
   const generatedId = useId();
+  const drag = useDialogDrag(draggable && portal, contentRef);
   const headingId = titleId ?? `${generatedId}-title`;
   const descriptionId = `${generatedId}-description`;
   const pressStartedOnBackdrop = useRef(false);
@@ -289,9 +297,15 @@ function DialogSurface({
         data-state="open"
         data-status={status}
         data-busy={busy ? "" : undefined}
+        data-draggable={draggable ? "" : undefined}
         {...contentProps}
       >
-        <header data-scope="dialog" data-part="header">
+        <header
+          data-scope="dialog"
+          data-part="header"
+          data-draggable={draggable ? "" : undefined}
+          {...(draggable && portal ? drag : undefined)}
+        >
           <div data-scope="dialog" data-part="heading">
             <h2 id={headingId} data-scope="dialog" data-part="title">
               {title}
@@ -302,6 +316,11 @@ function DialogSurface({
               </div>
             )}
           </div>
+          {headerActions !== undefined && (
+            <div data-scope="dialog" data-part="header-actions">
+              {headerActions}
+            </div>
+          )}
           <button
             type="button"
             aria-label={closeLabel}

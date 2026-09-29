@@ -2,18 +2,33 @@
 // (`layoutLinkMap`) drawn as a plain static diagram -- straight edges, dots
 // coloured by link path or device state, labels under the dots. Nothing
 // moves: only a pack's style may pulse, and only along live voice edges.
-// The picture is `aria-hidden`; the same facts are a list for assistive
-// technology, each node's full name in it.
+// The picture is `aria-hidden`; the same facts, each node's full name and
+// how it is reached, are a list for assistive technology.
 
+import { useI18n } from "../../../i18n/I18nProvider";
 import type { DecorSlotProps } from "../../../shared/theme/decorSlots";
-import { layoutLinkMap, type PlacedLinkNode } from "../../../shared/theme/linkMapLayout";
+import {
+  layoutLinkMap,
+  type LinkMapFrame,
+  type PlacedLinkNode,
+} from "../../../shared/theme/linkMapLayout";
+import { linkLabel, linkMapFacts } from "../../../shared/theme/linkMapModel";
 import { userTextLang } from "../../../shared/theme/userTextLang";
 import { HubVisuallyHidden } from "../../../shared/ui/primitive/HubVisuallyHidden";
 
-/** The drawing's coordinate box; the SVG scales to its column. */
-const BOX = { w: 264, h: 220 } as const;
-const NODE_R = 7;
-const SELF_R = 10;
+/** The drawing's coordinate box (the SVG scales to its column) and how its labels use it. */
+export const LINK_MAP_FRAME: LinkMapFrame = {
+  box: { w: 264, h: 220 },
+  nodeR: 7,
+  selfR: 10,
+  labelGap: 5,
+  labelH: 11,
+  labelChars: 8,
+  selfChars: 12,
+  charW: 6,
+};
+const { box: BOX, nodeR: NODE_R, selfR: SELF_R } = LINK_MAP_FRAME;
+const { labelChars: LABEL_CHARS, selfChars: SELF_CHARS } = LINK_MAP_FRAME;
 
 function point(placed: readonly PlacedLinkNode[], id: string): { x: number; y: number } | null {
   const found = placed.find((node) => node.id === id);
@@ -21,7 +36,17 @@ function point(placed: readonly PlacedLinkNode[], id: string): { x: number; y: n
 }
 
 export function LinkMap({ nodes, edges, focusId, layout = "centre" }: DecorSlotProps["LinkMap"]) {
-  const placed = layoutLinkMap(nodes, BOX, layout).nodes;
+  const { messages } = useI18n();
+  const text = messages.shell.linkMap;
+  const words = {
+    direct: text.pathDirect,
+    relayed: text.pathRelayed,
+    connecting: text.pathConnecting,
+    online: text.pathOnline,
+    device: text.yourDevice,
+    state: messages.dock.deviceState,
+  };
+  const placed = layoutLinkMap(nodes, LINK_MAP_FRAME, layout).nodes;
   return (
     <figure data-scope="link-map" data-part="root">
       <svg
@@ -74,16 +99,17 @@ export function LinkMap({ nodes, edges, focusId, layout = "centre" }: DecorSlotP
                 data-type="micro"
                 lang={userTextLang(node.node.label)}
               >
-                {node.node.label}
+                {linkLabel(node.node, node.node.kind === "self" ? SELF_CHARS : LABEL_CHARS)}
               </text>
             </g>
           ),
         )}
       </svg>
       <HubVisuallyHidden as="ul">
-        {nodes.map((node) => (
-          <li key={node.id} lang={userTextLang(node.label)}>
-            {node.label}
+        {linkMapFacts(nodes, edges, words).map((fact) => (
+          <li key={fact.id}>
+            <span lang={userTextLang(fact.label)}>{fact.label}</span>
+            {fact.note !== "" && `, ${fact.note}`}
           </li>
         ))}
       </HubVisuallyHidden>

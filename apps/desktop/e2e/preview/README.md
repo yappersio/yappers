@@ -39,7 +39,9 @@ Routes: `/home`, `/people`, `/messages`, `/messages/classic/<accountId>`,
 print a ready URL for every case capture.mjs would shoot.
 
 A scenario id starting with `gallery-` mounts a gallery page instead of the
-app: `gallery-tokens` and `gallery-picker` mount
+app: `gallery-link-maps` mounts `test/gallery/LinkMapsSection.tsx` (the applied look's link
+maps in every state: a Space mixed, alone, with 20 and with 34 people online, a call with the
+reader's laptop, the device maps); `gallery-tokens` and `gallery-picker` mount
 `shared/theme/TokenGallery.tsx`; `gallery-primitives`, `gallery-overlays`,
 `gallery-art` and `gallery-composites` mount today's
 `test/PrimitiveFixture.tsx` until their owner builds a gallery of its own.
@@ -68,6 +70,10 @@ either locale).
 | `offline` | Network down, mailbox degraded: sends stay "sent", voice and fetches fail. |
 | `startup` | The app snapshot never answers: the startup screen. |
 | `syncing-space` | As `default`, plus two placeholder Spaces still syncing from another device (`ScopedSpaceListResponse.syncing`): one still connecting, one that has waited long enough to say so. |
+| `link-map-mixed` | As `default`, with Tokyo Crew's presence scripted (`fixtures/link-maps.mjs`): three direct sessions (37, 15 and 78 ms), one relayed (140 ms), one member online without a session, one offline. Opens `#general`. |
+| `link-map-alone` | As `default`, with nobody but this device reachable in Tokyo Crew. Opens `#general`. |
+| `link-map-crowd` | As `default`, plus "Fifty Friends": 50 members with international, long and hex-id names, 12 direct, 4 relayed, 18 online without a session, 15 offline. Opens its `#general`. |
+| `link-map-voice` | As `voice-connected`, with this account's laptop in the Lounge too (a second device of the reader, through a relay). Opens `#general`. |
 
 ## Fixtures
 
@@ -110,7 +116,8 @@ readable label, so the same screen renders the same way on every run.
 activity and settings commands as it does for the other harnesses, and hands
 every command it does not know to `scoped-backend.mjs`: every scoped, voice,
 presence and typing, channel access, roles, moderation, join and invite,
-category, search, attachment (metadata only, no real files) and mailbox
+category, search, attachment (no real files: `preview-files.mjs` generates the bytes
+`scoped_preview_attachment` answers, a picture, a tone or a canned source by file name) and mailbox
 command, over state that mutations really change, emitting `app-state-changed`
 invalidations, `scoped-voice-changed`, a `scoped-voice-speaking` set that moves
 every 650 ms while this device is in a voice channel, and

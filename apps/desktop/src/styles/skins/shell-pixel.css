@@ -1532,6 +1532,15 @@
   transform: translate(-50%, -12px);
 }
 
+/* A device that is not active, or a peer that just left: dimmed; a conflict wears the danger colour. */
+.hub-exp-pixel [data-scope="link-map"][data-part="node"]:is([data-state="revoked"], [data-state="inactive"]) {
+  opacity: 0.45;
+}
+
+.hub-exp-pixel [data-scope="link-map"][data-part="node"][data-state="conflict"] [data-part="label"] {
+  color: var(--hub-danger);
+}
+
 .hub-exp-pixel [data-scope="link-map"][data-part="node"][data-kind="self"] > [data-scope="pixel-sprite"] {
   box-shadow:
     0 calc(-1 * var(--hub-px)) 0 var(--hub-text-primary),

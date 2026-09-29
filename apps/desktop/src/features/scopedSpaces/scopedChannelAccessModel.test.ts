@@ -40,12 +40,18 @@ const WRITERS: ScopedRoleSummary = {
   roleId: "6".repeat(64),
   name: "Writers",
   permissions: [],
+  color: null,
+  badge: null,
+  hoist: false,
   memberCount: 1,
 };
 const READERS: ScopedRoleSummary = {
   roleId: "7".repeat(64),
   name: "Readers",
   permissions: [],
+  color: null,
+  badge: null,
+  hoist: false,
   memberCount: 0,
 };
 const ROLES = [WRITERS, READERS];
@@ -97,16 +103,16 @@ describe("scopedCreationGranteeOptions", () => {
 describe("scopedChannelAccessChoice", () => {
   const chosen = [memberGrantee(ALICE), { kind: "role" as const, roleId: WRITERS.roleId }];
 
-  it("states each access choice with the members and roles picked", () => {
-    expect(scopedChannelAccessChoice("open", [])).toEqual({ kind: "open" });
-    expect(scopedChannelAccessChoice("private", chosen)).toEqual({
+  it("states an open channel, or a private one with the members and roles picked", () => {
+    expect(scopedChannelAccessChoice(false, [])).toEqual({ kind: "open" });
+    expect(scopedChannelAccessChoice(true, chosen)).toEqual({
       kind: "private",
       grantees: chosen,
     });
-    expect(scopedChannelAccessChoice("announcement", chosen)).toEqual({
-      kind: "announcement",
-      writers: chosen,
-    });
+  });
+
+  it("names nobody for an open channel, whatever was picked before it turned open", () => {
+    expect(scopedChannelAccessChoice(false, chosen)).toEqual({ kind: "open" });
   });
 });
 

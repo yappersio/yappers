@@ -1,0 +1,138 @@
+// The composer's attachment tray: one card per picked file in a row that
+// scrolls sideways, in the composer's attachments slot above the input (the
+// composer grows upward; a card is a fixed box, so removing a file, its
+// spinner or an error note never moves its neighbours). Each card shows the
+// file's type glyph (from its name: the picker hands the UI only names and
+// sizes), the name shortened in the middle, the size, a remove button and,
+// for a file that cannot be sent, the reason in place of the size. Image
+// thumbnails come later.
+
+import { X } from "lucide-react";
+import { useEffect, useRef, type RefObject } from "react";
+
+import { formatBytes } from "../../../i18n/format";
+import { useI18n } from "../../../i18n/I18nProvider";
+import { detectFileKind, displayFileName, fileExtension } from "../../files/fileKind";
+import { HubButton, HubIconButton } from "../primitive/HubButton";
+import { HubSpinner } from "../primitive/HubSpinner";
+import { FileNameText } from "./FileNameText";
+import { FileTypeIcon } from "./FileTypeIcon";
+import { ATTACHMENT_MAX_FILE_BYTES, trayProblem } from "./trayModel";
+
+export interface TrayFile {
+  fileName: string;
+  sizeBytes: number;
+}
+
+export interface AttachmentTrayProps {
+  files: readonly TrayFile[];
+  /** Work is running (a send, a pick or another removal): removing waits. */
+  disabled: boolean;
+  /** The card whose removal is running, or null. */
+  removingIndex: number | null;
+  /** Clearing every file is running. */
+  clearing: boolean;
+  onRemove(index: number): void;
+  onClear(): void;
+}
+
+/** A vertical wheel over an overflowing row scrolls it sideways. */
+function useSidewaysWheel(list: RefObject<HTMLUListElement | null>): void {
+  useEffect(() => {
+    const element = list.current;
+    if (element === null) return undefined;
+    const onWheel = (event: WheelEvent) => {
+      if (event.deltaX !== 0 || event.deltaY === 0) return;
+      if (element.scrollWidth <= element.clientWidth) return;
+      const atEnd = element.scrollLeft + element.clientWidth >= element.scrollWidth - 1;
+      if (event.deltaY < 0 ? element.scrollLeft <= 0 : atEnd) return;
+      event.preventDefault();
+      element.scrollLeft += event.deltaY;
+    };
+    element.addEventListener("wheel", onWheel, { passive: false });
+    return () => element.removeEventListener("wheel", onWheel);
+  }, [list]);
+}
+
+export function AttachmentTray({
+  files,
+  disabled,
+  removingIndex,
+  clearing,
+  onRemove,
+  onClear,
+}: AttachmentTrayProps) {
+  const { localeTag, messages } = useI18n();
+  const text = messages.viewer;
+  const list = useRef<HTMLUListElement | null>(null);
+  useSidewaysWheel(list);
+
+  const size = (bytes: number) => formatBytes(bytes, localeTag, messages.common.units);
+
+  return (
+    <div data-scope="attachment-tray" data-part="root">
+      <ul ref={list} data-scope="attachment-tray" data-part="list" aria-label={text.tray.label}>
+        {files.map((file, index) => {
+          const problem = trayProblem(file.sizeBytes);
+          const info = detectFileKind(file.fileName, "");
+          const extension = fileExtension(file.fileName).toUpperCase();
+          const removing = removingIndex === index;
+          const note =
+            problem === "empty"
+              ? text.tray.empty
+              : problem === "too_large"
+                ? text.tray.tooLarge(size(ATTACHMENT_MAX_FILE_BYTES))
+                : [extension, size(file.sizeBytes)].filter((part) => part.length > 0).join(" \u{b7} ");
+          return (
+            <li
+              key={`${file.fileName}\u0000${file.sizeBytes}\u0000${index}`}
+              data-scope="attachment-tray"
+              data-part="card"
+              data-kind={info.kind}
+              data-icon={info.icon}
+              data-state={problem === null ? "ok" : problem === "empty" ? "error" : "too-large"}
+              data-removing={removing ? "" : undefined}
+            >
+              <span data-scope="attachment-tray" data-part="icon" aria-hidden="true">
+                <FileTypeIcon icon={info.icon} />
+              </span>
+              <span data-scope="attachment-tray" data-part="text">
+                <span data-scope="attachment-tray" data-part="name" data-type="body">
+                  <FileNameText name={file.fileName} />
+                </span>
+                <span data-scope="attachment-tray" data-part="note" data-type="meta" data-numeric="">
+                  {note}
+                </span>
+              </span>
+              <span data-scope="attachment-tray" data-part="remove">
+                <HubIconButton
+                  label={text.tray.remove(displayFileName(file.fileName))}
+                  size="xs"
+                  disabled={disabled}
+                  icon={
+                    removing ? <HubSpinner size={12} label={text.tray.removing} /> : <X aria-hidden="true" />
+                  }
+                  onClick={() => onRemove(index)}
+                />
+              </span>
+            </li>
+          );
+        })}
+      </ul>
+      {files.length > 1 && (
+        <span data-scope="attachment-tray" data-part="clear">
+          <HubButton
+            variant="quiet"
+            size="xs"
+            state={clearing ? "busy" : "idle"}
+            busyLabel={text.tray.clearing}
+            disabled={disabled && !clearing}
+            onClick={onClear}
+          >
+            {text.tray.clearAll}
+          </HubButton>
+        </span>
+      )}
+    </div>
+  );
+}

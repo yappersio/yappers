@@ -39,6 +39,18 @@ export function projectReadyDevices(
   };
 }
 
+/** How many leading characters of its id name a device. */
+const DEVICE_LABEL_LENGTH = 7;
+
+/**
+ * A device's name in the interface: the first characters of its id. The account snapshot carries
+ * no device name or platform yet, and a hex id's start tells devices apart at a glance where the
+ * middle-cut id (`shortId`) would not fit a narrow panel's title.
+ */
+export function deviceLabel(deviceId: string): string {
+  return deviceId.slice(0, DEVICE_LABEL_LENGTH);
+}
+
 export function deviceTargetKey(target: DeviceTarget): string {
   return `${target.deviceId}:${target.deviceGeneration}`;
 }

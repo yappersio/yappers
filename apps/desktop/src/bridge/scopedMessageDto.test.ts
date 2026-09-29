@@ -21,6 +21,7 @@ function baseMessage(content: unknown, delivery: unknown = null) {
     reactions: [],
     pinned: false,
     blockedAuthor: false,
+    replyTo: null,
   };
 }
 
@@ -41,6 +42,7 @@ describe("parseScopedMessage: available content", () => {
       reactions: [],
       pinned: false,
       blockedAuthor: false,
+      replyTo: null,
     });
   });
 
@@ -231,6 +233,72 @@ describe("parseScopedMessage: blockedAuthor (plan slice S40)", () => {
     expect(() =>
       parseScopedMessage({ ...baseMessage({ kind: "deleted" }), blockedAuthor: "yes" }),
     ).toThrow();
+  });
+});
+
+describe("parseScopedMessage: replyTo (test round 1, T20)", () => {
+  const TARGET_ID = "6".repeat(64);
+  const available = {
+    targetOperationId: TARGET_ID,
+    state: "available",
+    authorAccountId: AUTHOR_ACCOUNT_ID,
+    authorDisplayName: "Ada",
+    excerpt: "lunch?",
+    hasAttachments: false,
+    mentionsReader: true,
+  };
+  const deleted = {
+    ...available,
+    state: "deleted",
+    authorDisplayName: null,
+    excerpt: null,
+    mentionsReader: false,
+  };
+  const missing = {
+    targetOperationId: TARGET_ID,
+    state: "missing",
+    authorAccountId: null,
+    authorDisplayName: null,
+    excerpt: null,
+    hasAttachments: false,
+    mentionsReader: false,
+  };
+  const withReply = (replyTo: unknown) => ({
+    ...baseMessage({ kind: "available", text: "coming", attachments: [] }),
+    replyTo,
+  });
+
+  it.each([
+    ["available", available],
+    ["deleted", deleted],
+    ["missing", missing],
+  ])("accepts a %s target", (_label, replyTo) => {
+    expect(parseScopedMessage(withReply(replyTo)).replyTo).toEqual(replyTo);
+  });
+
+  it("accepts an attachment-only target's empty excerpt", () => {
+    const attachmentOnly = { ...available, excerpt: "", hasAttachments: true };
+    expect(parseScopedMessage(withReply(attachmentOnly)).replyTo).toEqual(attachmentOnly);
+  });
+
+  it.each([
+    ["an unknown state", { ...available, state: "gone" }],
+    ["a malformed target", { ...available, targetOperationId: "short" }],
+    ["an available target without its author", { ...available, authorAccountId: null }],
+    ["an available target without its excerpt", { ...available, excerpt: null }],
+    ["an excerpt over 120 characters", { ...available, excerpt: "x".repeat(121) }],
+    ["a deleted target with an excerpt", { ...deleted, excerpt: "lunch?" }],
+    ["a missing target with an author", { ...missing, authorAccountId: AUTHOR_ACCOUNT_ID }],
+    ["a missing target that mentions", { ...missing, mentionsReader: true }],
+    ["a missing target with attachments", { ...missing, hasAttachments: true }],
+    ["an extra key", { ...missing, extra: true }],
+  ])("rejects %s", (_label, replyTo) => {
+    expect(() => parseScopedMessage(withReply(replyTo))).toThrow();
+  });
+
+  it("rejects a message without the replyTo key", () => {
+    const { replyTo: _replyTo, ...withoutReply } = baseMessage({ kind: "deleted" });
+    expect(() => parseScopedMessage(withoutReply)).toThrow();
   });
 });
 

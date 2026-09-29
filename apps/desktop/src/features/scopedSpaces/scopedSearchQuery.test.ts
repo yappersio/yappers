@@ -37,6 +37,7 @@ function result(byte: string) {
     reactions: [],
     pinned: false,
     blockedAuthor: false,
+    replyTo: null,
   };
 }
 

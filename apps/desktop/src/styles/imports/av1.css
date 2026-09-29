@@ -1,0 +1,6 @@
+/*
+ * AV1 import manifest (design-system 2.5): the attachment viewer and the composer's attachment
+ * tray (test round 1, wave 1, T4). The package has no pre-existing stylesheets.
+ */
+@import url("../features/attachment-viewer.css") layer(hub.features);
+@import url("../skins/attachment-viewer.css") layer(hub.skins);

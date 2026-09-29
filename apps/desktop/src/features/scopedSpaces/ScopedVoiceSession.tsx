@@ -65,7 +65,10 @@ export const ScopedVoiceSession = memo(function ScopedVoiceSession({
       : null,
   );
   const devices = useScopedVoiceStore((state) => state.devices);
-  const map = useMemo(() => voiceLinkMap(view.tiles, text.you), [view.tiles, text.you]);
+  const map = useMemo(
+    () => voiceLinkMap(view.tiles, text.you, text.rttShort),
+    [view.tiles, text.you, text.rttShort],
+  );
   const peers = useMemo(() => view.tiles.filter((tile) => !tile.isLocal), [view.tiles]);
   const relayed = peers.filter((tile) => tile.path === "relayed");
   const linked = view.tiles.filter(

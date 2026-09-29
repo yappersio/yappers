@@ -43,9 +43,10 @@ const SCOPED_JOIN_LINK_PREFIX = "hubjoin1:";
 /**
  * `hub_app::scoped_join_link::SCOPED_JOIN_LINK_VISIBLE_CHARS`: a join link
  * carries its device's direct addresses and relay URLs (ADR 0055 plan slice
- * S17b), so its longest possible text is 5,597 chars, prefix included.
+ * S17b) and the Space name that device signed (test round 1, T8), so its
+ * longest possible text is 5,856 chars, prefix included.
  */
-const SCOPED_JOIN_LINK_MAX_CHARS = 5_597;
+const SCOPED_JOIN_LINK_MAX_CHARS = 5_856;
 
 export function classifyScopedSpaceLink(value: string): ScopedSpaceLinkKind | null {
   if (value.startsWith(SCOPED_INVITE_LINK_PREFIX)) {

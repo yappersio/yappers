@@ -46,6 +46,7 @@ function message(id: string, author: string, atMs: number, overrides: Partial<Sc
     reactions: [],
     pinned: false,
     blockedAuthor: false,
+    replyTo: null,
     ...overrides,
   };
 }
@@ -287,8 +288,24 @@ describe("scopedRoleLabel", () => {
   const OWNER = "f".repeat(64);
   const labels = { owner: "Owner", admin: "Admin" };
   const roles: ScopedRoleSummary[] = [
-    { roleId: "r1", name: "Mods", permissions: [], memberCount: 1 },
-    { roleId: "r2", name: "Crew", permissions: [], memberCount: 1 },
+    {
+      roleId: "r1",
+      name: "Mods",
+      permissions: [],
+      color: null,
+      badge: null,
+      hoist: false,
+      memberCount: 1,
+    },
+    {
+      roleId: "r2",
+      name: "Crew",
+      permissions: [],
+      color: null,
+      badge: null,
+      hoist: false,
+      memberCount: 1,
+    },
   ];
   function member(accountId: string, overrides: Partial<ScopedSpaceMember> = {}): ScopedSpaceMember {
     return {

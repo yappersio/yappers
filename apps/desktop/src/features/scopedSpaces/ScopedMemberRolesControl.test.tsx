@@ -40,9 +40,33 @@ const ROLES: ScopedSpaceRolesEntry = {
   requestGeneration: 1,
   errorCode: null,
   roles: [
-    { roleId: MODERATORS_ROLE_ID, name: "Moderators", permissions: ["ban", "kick"], memberCount: 1 },
-    { roleId: HELPERS_ROLE_ID, name: "Helpers", permissions: ["delete_others_messages"], memberCount: 0 },
-    { roleId: KEEPERS_ROLE_ID, name: "Keepers", permissions: ["manage_channels"], memberCount: 0 },
+    {
+      roleId: MODERATORS_ROLE_ID,
+      name: "Moderators",
+      permissions: ["ban", "kick"],
+      color: null,
+      badge: null,
+      hoist: false,
+      memberCount: 1,
+    },
+    {
+      roleId: HELPERS_ROLE_ID,
+      name: "Helpers",
+      permissions: ["delete_others_messages"],
+      color: null,
+      badge: null,
+      hoist: false,
+      memberCount: 0,
+    },
+    {
+      roleId: KEEPERS_ROLE_ID,
+      name: "Keepers",
+      permissions: ["manage_channels"],
+      color: null,
+      badge: null,
+      hoist: false,
+      memberCount: 0,
+    },
   ],
 };
 

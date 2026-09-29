@@ -27,11 +27,19 @@ import type { LinkMapSelf } from "./linkMapLayout";
 import { packKitsStore, previewArtFor } from "./packRegistry";
 
 // ---------------------------------------------------------------------------
-// Link maps (Voice context, Home, Devices).
+// Link maps (Voice context, a Space's Peers panel, Home, Devices).
 
 export type LinkPath = "direct" | "relayed" | "connecting";
 export type DeviceState = DeviceSnapshot["status"];
 
+/**
+ * `path`: how this device reaches the node; none for a peer that is here
+ * without a link to this device, and for a device on a map that knows no path
+ * (Home, Devices). `state`: a device's state; a peer that just left the Space
+ * is held in place as `inactive` (`usePeerLinkMap`). `detail`: the member
+ * panel's own words for the link's round trip ("37 ms"), which a style says to
+ * assistive technology.
+ */
 export interface LinkNode {
   id: string;
   kind: "self" | "peer" | "device";
@@ -39,6 +47,7 @@ export interface LinkNode {
   path?: LinkPath;
   state?: DeviceState;
   speaking?: boolean;
+  detail?: string;
 }
 
 /**

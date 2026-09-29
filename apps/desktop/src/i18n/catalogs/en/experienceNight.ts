@@ -33,15 +33,14 @@ export const experienceNightMessages = {
       error: "The network reported an error on this device.",
     },
   },
-  /** The link map (`LinkMap`): your terminus's sign and each person's path, for the list read aloud. */
+  /** The link map (`LinkMap`): your terminus's sign and how each person is reached, for the list read aloud. */
   linkMap: {
     you: "You",
-    path: {
-      direct: "direct",
-      relayed: "relayed",
-      connecting: "connecting",
-    },
-    person: (name: string, path: string) => `${name}, ${path}`,
+    pathDirect: "direct",
+    pathRelayed: "relayed",
+    pathConnecting: "connecting",
+    pathOnline: "online, no live link",
+    yourDevice: "your device",
   },
   /** The ring flight's caption. */
   portal: {

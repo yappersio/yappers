@@ -101,6 +101,14 @@ export const shellMessages = {
     syncing: { connecting: "Syncing", noPeerReachable: "No device reachable" },
     retry: "Retry",
   },
+  /** The link maps of Open Sky, Aperture and the default: how each node is reached, for the list read aloud. */
+  linkMap: {
+    pathDirect: "direct",
+    pathRelayed: "through a relay",
+    pathConnecting: "connecting",
+    pathOnline: "online, no live link",
+    yourDevice: "your device",
+  },
   identity: {
     label: "Your account",
     thisDevice: "This device",

@@ -95,8 +95,11 @@ export function createChannelWatcher(context: WatcherContext): Watcher {
     if (result.fresh.length === 0) return;
 
     const names = ownNames(spaceId, account.displayName);
+    // A reply to one of the reader's own messages mentions it too (test round 1, T20), as a
+    // Discord reply pings the author it answers.
     const mentions = (message: ScopedMessage) =>
-      message.content.kind === "available" && mentionsAny(message.content.text ?? "", names);
+      message.replyTo?.mentionsReader === true ||
+      (message.content.kind === "available" && mentionsAny(message.content.text ?? "", names));
     // The notice tells of the message that mentions the reader, else of the newest one.
     const subject = result.fresh.find(mentions) ?? result.fresh[0];
     const mention = mentions(subject);

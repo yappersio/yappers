@@ -670,6 +670,7 @@ function message(archiveSeq: string): ConversationMessageSnapshot {
     admittedAtMs: 101,
     archiveSeq,
     text: `message-${archiveSeq}`,
+    replyTo: null,
   };
 }
 

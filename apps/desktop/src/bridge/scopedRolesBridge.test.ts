@@ -2,12 +2,15 @@ import { invoke } from "@tauri-apps/api/core";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import {
+  isScopedRoleColor,
   isScopedRoleName,
+  SCOPED_ROLE_COLOR_MAX,
   SCOPED_ROLE_NAME_MAX_BYTES,
   scopedAppointAdmin,
   scopedAssignRole,
   scopedDefineRole,
   scopedDeleteRole,
+  scopedMemberRoleLook,
   scopedRemoveAdmin,
   scopedSpaceRoles,
   scopedTransferOwnership,
@@ -16,7 +19,10 @@ import {
   type ScopedOperationResponse,
   type ScopedOperationsResponse,
   type ScopedPermission,
+  type ScopedRoleLook,
+  type ScopedRoleSummary,
 } from "./scopedRolesBridge";
+import { isScopedIconId, SCOPED_ICON_ID_MAX_BYTES } from "./scopedValidation";
 
 vi.mock("@tauri-apps/api/core", () => ({
   invoke: vi.fn(),
@@ -32,8 +38,12 @@ const MODERATORS = {
   roleId: ROLE_ID,
   name: "Moderators",
   permissions: ["ban", "kick", "unban"],
+  color: 0x3498db,
+  badge: "crossed-swords",
+  hoist: true,
   memberCount: 2,
 };
+const PLAIN: ScopedRoleLook = { color: null, badge: null, hoist: false };
 
 beforeEach(() => {
   vi.mocked(invoke).mockReset();
@@ -58,6 +68,76 @@ describe("isScopedRoleName", () => {
   });
 });
 
+describe("isScopedRoleColor/isScopedIconId", () => {
+  it("admits an RGB value and a kebab-case ASCII icon id within its bound", () => {
+    for (const color of [0, 0x3498db, SCOPED_ROLE_COLOR_MAX]) {
+      expect(isScopedRoleColor(color)).toBe(true);
+    }
+    const widest = "b".repeat(SCOPED_ICON_ID_MAX_BYTES);
+    for (const id of ["crown", "crossed-swords", "3d-hammer", widest]) {
+      expect(isScopedIconId(id)).toBe(true);
+    }
+  });
+
+  it.each([-1, SCOPED_ROLE_COLOR_MAX + 1, 1.5, Number.NaN, "0x3498db", null])(
+    "refuses the colour %s",
+    (color) => {
+      expect(isScopedRoleColor(color)).toBe(false);
+    },
+  );
+
+  it.each([
+    "",
+    "-",
+    "Crown",
+    "crossed_swords",
+    "crossed swords",
+    "-crown",
+    "crown-",
+    "crossed--swords",
+    String.fromCharCode(0x6b, 0x131, 0x6c, 0x131, 0xe7),
+    "b".repeat(SCOPED_ICON_ID_MAX_BYTES + 1),
+  ])("refuses the icon id %j", (id) => {
+    expect(isScopedIconId(id)).toBe(false);
+  });
+});
+
+describe("scopedMemberRoleLook", () => {
+  const role = (roleId: string, look: Partial<ScopedRoleLook>): ScopedRoleSummary => ({
+    roleId,
+    name: roleId,
+    permissions: [],
+    memberCount: 1,
+    ...PLAIN,
+    ...look,
+  });
+  const ROLES = [
+    role("top", {}),
+    role("red", { color: 0xff0000 }),
+    role("crowned", { badge: "crown", hoist: true }),
+    role("blue", { color: 0x0000ff, badge: "wave", hoist: true }),
+  ];
+
+  it("takes the colour, badge and group each from the first role with one", () => {
+    expect(scopedMemberRoleLook(["top", "red", "crowned", "blue"], ROLES)).toEqual({
+      color: 0xff0000,
+      badge: "crown",
+      hoistRoleId: "crowned",
+    });
+    expect(scopedMemberRoleLook(["blue", "red"], ROLES)).toEqual({
+      color: 0x0000ff,
+      badge: "wave",
+      hoistRoleId: "blue",
+    });
+  });
+
+  it("is plain and ungrouped for a member with no styled role, and skips an unknown role", () => {
+    const plain = { color: null, badge: null, hoistRoleId: null };
+    expect(scopedMemberRoleLook([], ROLES)).toEqual(plain);
+    expect(scopedMemberRoleLook(["gone", "top"], ROLES)).toEqual(plain);
+  });
+});
+
 describe("scopedSpaceRoles", () => {
   it("pre-validates spaceId before invoking", async () => {
     await expect(scopedSpaceRoles("short")).rejects.toThrow("spaceId is invalid");
@@ -65,7 +145,13 @@ describe("scopedSpaceRoles", () => {
   });
 
   it("returns the parsed roles in the backend's order", async () => {
-    const helpers = { roleId: "6".repeat(64), name: "Helpers", permissions: [], memberCount: 0 };
+    const helpers = {
+      roleId: "6".repeat(64),
+      name: "Helpers",
+      permissions: [],
+      ...PLAIN,
+      memberCount: 0,
+    };
     vi.mocked(invoke).mockResolvedValue({ roles: [MODERATORS, helpers] });
     const response = await scopedSpaceRoles(SPACE_ID);
     expect(invoke).toHaveBeenCalledWith("scoped_space_roles", { spaceId: SPACE_ID });
@@ -74,7 +160,16 @@ describe("scopedSpaceRoles", () => {
 
   it.each([
     ["extra top-level key", { roles: [], extra: true }],
-    ["extra role key", { roles: [{ ...MODERATORS, color: "red" }] }],
+    ["extra role key", { roles: [{ ...MODERATORS, position: 1 }] }],
+    [
+      "missing look key",
+      { roles: [{ roleId: ROLE_ID, name: "M", permissions: [], memberCount: 0 }] },
+    ],
+    ["colour as a name", { roles: [{ ...MODERATORS, color: "red" }] }],
+    ["colour past white", { roles: [{ ...MODERATORS, color: SCOPED_ROLE_COLOR_MAX + 1 }] }],
+    ["badge not kebab-case", { roles: [{ ...MODERATORS, badge: "Crossed_Swords" }] }],
+    ["badge over its bound", { roles: [{ ...MODERATORS, badge: "b".repeat(49) }] }],
+    ["hoist not a boolean", { roles: [{ ...MODERATORS, hoist: 1 }] }],
     ["bad roleId", { roles: [{ ...MODERATORS, roleId: "short" }] }],
     ["empty name", { roles: [{ ...MODERATORS, name: "" }] }],
     ["permissions as a raw mask", { roles: [{ ...MODERATORS, permissions: 448 }] }],
@@ -90,58 +185,101 @@ describe("scopedSpaceRoles", () => {
 
 describe("scopedDefineRole/scopedUpdateRole", () => {
   it("pre-validates ids, the name and the permission names before invoking", async () => {
-    await expect(scopedDefineRole("bad", "Mods", [])).rejects.toThrow("spaceId is invalid");
-    await expect(scopedDefineRole(SPACE_ID, "", [])).rejects.toThrow("name is invalid");
-    await expect(scopedDefineRole(SPACE_ID, " Mods", [])).rejects.toThrow("name is invalid");
-    await expect(scopedDefineRole(SPACE_ID, "r".repeat(101), [])).rejects.toThrow(
+    await expect(scopedDefineRole("bad", "Mods", [], PLAIN)).rejects.toThrow(
+      "spaceId is invalid",
+    );
+    await expect(scopedDefineRole(SPACE_ID, "", [], PLAIN)).rejects.toThrow("name is invalid");
+    await expect(scopedDefineRole(SPACE_ID, " Mods", [], PLAIN)).rejects.toThrow(
+      "name is invalid",
+    );
+    await expect(scopedDefineRole(SPACE_ID, "r".repeat(101), [], PLAIN)).rejects.toThrow(
       "name is invalid",
     );
     await expect(
-      scopedDefineRole(SPACE_ID, "Mods", ["kick", "kick"]),
+      scopedDefineRole(SPACE_ID, "Mods", ["kick", "kick"], PLAIN),
     ).rejects.toThrow("permissions is invalid");
     await expect(
-      scopedDefineRole(SPACE_ID, "Mods", ["administrator" as unknown as ScopedPermission]),
+      scopedDefineRole(
+        SPACE_ID,
+        "Mods",
+        ["administrator" as unknown as ScopedPermission],
+        PLAIN,
+      ),
     ).rejects.toThrow("permissions is invalid");
-    await expect(scopedUpdateRole(SPACE_ID, "A".repeat(64), "Mods", [])).rejects.toThrow(
-      "roleId is invalid",
-    );
-    await expect(scopedUpdateRole(SPACE_ID, ROLE_ID, "Mods\n", [])).rejects.toThrow(
+    await expect(
+      scopedUpdateRole(SPACE_ID, "A".repeat(64), "Mods", [], PLAIN),
+    ).rejects.toThrow("roleId is invalid");
+    await expect(scopedUpdateRole(SPACE_ID, ROLE_ID, "Mods\n", [], PLAIN)).rejects.toThrow(
       "name is invalid",
     );
     expect(invoke).not.toHaveBeenCalled();
   });
 
+  it("pre-validates the look before invoking", async () => {
+    const looks: ScopedRoleLook[] = [
+      { ...PLAIN, color: SCOPED_ROLE_COLOR_MAX + 1 },
+      { ...PLAIN, color: -1 },
+      { ...PLAIN, color: 1.5 },
+      { ...PLAIN, badge: "Crown" },
+      { ...PLAIN, badge: "" },
+      { ...PLAIN, badge: "b".repeat(SCOPED_ICON_ID_MAX_BYTES + 1) },
+      { ...PLAIN, hoist: "yes" as unknown as boolean },
+    ];
+    for (const look of looks) {
+      await expect(scopedDefineRole(SPACE_ID, "Mods", [], look)).rejects.toThrow(/is invalid/);
+      await expect(scopedUpdateRole(SPACE_ID, ROLE_ID, "Mods", [], look)).rejects.toThrow(
+        /is invalid/,
+      );
+    }
+    expect(invoke).not.toHaveBeenCalled();
+  });
+
   it("defines a role with its permissions in ascending order and returns its id", async () => {
     vi.mocked(invoke).mockResolvedValue({ roleId: ROLE_ID });
-    const response = await scopedDefineRole(SPACE_ID, "Moderators", ["unban", "kick", "ban"]);
+    const look = { color: 0x3498db, badge: "crossed-swords", hoist: true };
+    const response = await scopedDefineRole(
+      SPACE_ID,
+      "Moderators",
+      ["unban", "kick", "ban"],
+      look,
+    );
     expect(invoke).toHaveBeenCalledWith("scoped_define_role", {
       spaceId: SPACE_ID,
       name: "Moderators",
       permissions: ["ban", "kick", "unban"],
+      color: 0x3498db,
+      badge: "crossed-swords",
+      hoist: true,
     });
     expect(response).toEqual({ roleId: ROLE_ID });
   });
 
-  it("updates a role's name and permissions in full", async () => {
+  it("updates a role's name, permissions and look in full, a null clearing", async () => {
     vi.mocked(invoke).mockResolvedValue({ operationId: OPERATION_ID });
-    const response = await scopedUpdateRole(SPACE_ID, ROLE_ID, "Helpers", [
-      "view_channel",
-      "delete_others_messages",
-    ]);
+    const response = await scopedUpdateRole(
+      SPACE_ID,
+      ROLE_ID,
+      "Helpers",
+      ["view_channel", "delete_others_messages"],
+      PLAIN,
+    );
     expect(invoke).toHaveBeenCalledWith("scoped_update_role", {
       spaceId: SPACE_ID,
       roleId: ROLE_ID,
       name: "Helpers",
       permissions: ["delete_others_messages", "view_channel"],
+      color: null,
+      badge: null,
+      hoist: false,
     });
     expect(response).toEqual({ operationId: OPERATION_ID });
   });
 
   it("rejects a define response with an extra key or a malformed role id", async () => {
     vi.mocked(invoke).mockResolvedValueOnce({ roleId: ROLE_ID, operationId: OPERATION_ID });
-    await expect(scopedDefineRole(SPACE_ID, "Mods", [])).rejects.toThrow();
+    await expect(scopedDefineRole(SPACE_ID, "Mods", [], PLAIN)).rejects.toThrow();
     vi.mocked(invoke).mockResolvedValueOnce({ roleId: "short" });
-    await expect(scopedDefineRole(SPACE_ID, "Mods", [])).rejects.toThrow();
+    await expect(scopedDefineRole(SPACE_ID, "Mods", [], PLAIN)).rejects.toThrow();
   });
 });
 

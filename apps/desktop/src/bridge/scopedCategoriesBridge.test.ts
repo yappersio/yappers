@@ -32,6 +32,7 @@ const message = {
   reactions: [],
   pinned: false,
   blockedAuthor: false,
+  replyTo: null,
 };
 
 beforeEach(() => {

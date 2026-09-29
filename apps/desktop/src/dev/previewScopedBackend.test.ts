@@ -37,6 +37,7 @@ import {
   testRelay,
 } from "../bridge/relaySettingsBridge";
 import {
+  previewScopedAttachment,
   scopedExportAttachment,
   scopedFetchAttachment,
   scopedSendAttachments,
@@ -388,6 +389,33 @@ describe("preview scoped backend messages", () => {
     );
     expect(exported?.fileBytes).toBe(attachment.plaintextBytes);
   });
+
+  it("previews a downloaded attachment as raw bytes and refuses one that is not downloaded", async () => {
+    installScenario("default");
+    const attachments = (await allMessages(TOKYO, TOKYO_GENERAL)).flatMap((message) =>
+      message.content.kind === "available"
+        ? message.content.attachments.map((attachment) => ({ message, attachment }))
+        : [],
+    );
+    const downloaded = attachments.find(({ attachment }) => attachment.state === "available");
+    const missing = attachments.find(({ attachment }) => attachment.state === "not_downloaded");
+    if (downloaded === undefined || missing === undefined) throw new Error("no attachments to preview");
+    const bytes = await previewScopedAttachment(
+      TOKYO,
+      TOKYO_GENERAL,
+      downloaded.message.createOperationId,
+      downloaded.attachment.originOperationId,
+    );
+    expect([...new Uint8Array(bytes).subarray(1, 4)]).toEqual([0x50, 0x4e, 0x47]);
+    await expect(
+      previewScopedAttachment(
+        TOKYO,
+        TOKYO_GENERAL,
+        missing.message.createOperationId,
+        missing.attachment.originOperationId,
+      ),
+    ).rejects.toEqual({ code: "scoped_attachment_not_downloaded" });
+  });
 });
 
 describe("preview scoped backend writes", () => {
@@ -397,6 +425,13 @@ describe("preview scoped backend writes", () => {
     expect((await scopedListSpaces()).spaces.map((space) => space.spaceId)).toContain(
       created.spaceId,
     );
+    // Plan slice T15: a new Space starts with the backend's two channels, and reports no failure.
+    expect(created.defaultChannelsErrorCode).toBeNull();
+    expect(
+      (await scopedSpaceChannels(created.spaceId)).channels.map(
+        (channel) => `${channel.name}:${channel.channelType}`,
+      ),
+    ).toEqual(["general-chat:text", "general-voice:voice"]);
     const roleId = previewIds.role("tokyo", "organizer");
     const members = (await scopedSpaceMembers(TOKYO)).members;
     const kenji = members.find((member) => member.accountId === previewIds.account("kenji"));
@@ -444,13 +479,23 @@ describe("preview scoped backend writes", () => {
   it("defines, assigns and deletes roles and appoints Admins only as the owner", async () => {
     installScenario("default");
     const noah = previewIds.account("noah");
-    const { roleId } = await scopedDefineRole(TOKYO, "Moderator", ["view_channel", "kick"]);
-    await scopedUpdateRole(TOKYO, roleId, "Mods", ["kick", "view_channel", "ban"]);
-    await scopedAssignRole(TOKYO, roleId, noah);
+    const styled = { color: 0x3498db, badge: "crossed-swords", hoist: true };
+    const { roleId } = await scopedDefineRole(
+      TOKYO,
+      "Moderator",
+      ["view_channel", "kick"],
+      styled,
+    );
     let roles = (await scopedSpaceRoles(TOKYO)).roles;
+    expect(roles.find((role) => role.roleId === roleId)).toMatchObject(styled);
+    const plain = { color: null, badge: null, hoist: false };
+    await scopedUpdateRole(TOKYO, roleId, "Mods", ["kick", "view_channel", "ban"], plain);
+    await scopedAssignRole(TOKYO, roleId, noah);
+    roles = (await scopedSpaceRoles(TOKYO)).roles;
     expect(roles.find((role) => role.roleId === roleId)).toMatchObject({
       name: "Mods",
       permissions: ["ban", "kick", "view_channel"],
+      ...plain,
       memberCount: 1,
     });
     await scopedUnassignRole(TOKYO, roleId, noah);

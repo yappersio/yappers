@@ -26,6 +26,7 @@ function fixture(
     peerAccountId: PEER_ACCOUNT_ID,
     direction: "incoming",
     text: "hello",
+    replyTo: null,
     createdAtMs: BASE_MS,
     admittedAtMs: BASE_MS,
     ...overrides,

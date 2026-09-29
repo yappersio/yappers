@@ -37,6 +37,7 @@ function message(
     admittedAtMs: BASE + minutes * MINUTE,
     archiveSeq: String(seq),
     text: `message ${seq}`,
+    replyTo: null,
   };
 }
 

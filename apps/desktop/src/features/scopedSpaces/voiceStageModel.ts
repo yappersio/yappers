@@ -321,29 +321,51 @@ function linkPathOf(path: VoiceTilePath): LinkPath | null {
   }
 }
 
+/** A direct link beats a relayed one, and any connected link beats one still opening. */
+const LINK_PATH_ORDER: readonly LinkPath[] = ["direct", "relayed", "connecting"];
+
 /**
  * The voice session's link map (the pack's `LinkMap` slot): this device
- * (`selfLabel`, "You") and one node per other participant device, labelled
- * by first name as the concepts label them; an edge only where this device
- * has a voice link to it, live (it may pulse) only once that link connected.
+ * (`selfLabel`, "You"), one node per other person in the call, labelled by
+ * first name as the concepts label them, and one device node per other
+ * device of this account in the call, labelled by its device code (it is the
+ * reader's own, not a stranger). A person in the call from several devices is
+ * one node, direct if any of its links is. An edge only where this device has
+ * a voice link, live (it may pulse) only once that link connected. `rtt`
+ * words a round trip as the session's peer list does.
  */
 export function voiceLinkMap(
   tiles: readonly VoiceTileModel[],
   selfLabel: string,
+  rtt: (ms: number) => string,
 ): { nodes: LinkNode[]; edges: LinkEdge[] } {
   const nodes: LinkNode[] = [{ id: VOICE_SELF_NODE, kind: "self", label: selfLabel }];
   const edges: LinkEdge[] = [];
+  const own = tiles.find((tile) => tile.isLocal)?.accountId ?? null;
+  const groups = new Map<string, { device: boolean; tiles: VoiceTileModel[] }>();
   for (const tile of tiles) {
     if (tile.isLocal) continue;
-    const path = linkPathOf(tile.path);
-    nodes.push({
-      id: tile.key,
-      kind: "peer",
-      label: tile.firstName,
-      ...(path === null ? {} : { path }),
-    });
+    const device = tile.accountId === own;
+    const id = device ? tile.key : tile.accountId;
+    const group = groups.get(id) ?? { device, tiles: [] };
+    group.tiles.push(tile);
+    groups.set(id, group);
+  }
+  for (const [id, group] of groups) {
+    const paths = group.tiles.flatMap((tile) => linkPathOf(tile.path) ?? []);
+    const path = LINK_PATH_ORDER.find((candidate) => paths.includes(candidate)) ?? null;
+    const first = group.tiles[0];
+    const node: LinkNode = {
+      id,
+      kind: group.device ? "device" : "peer",
+      label: group.device ? voiceDeviceCode(first.deviceId) : first.firstName,
+    };
+    if (path !== null) node.path = path;
+    // `rttMs` is already null for a person in the call from several devices (`voiceTiles`).
+    if (first.rttMs !== null) node.detail = rtt(first.rttMs);
+    nodes.push(node);
     if (path !== null) {
-      edges.push({ from: VOICE_SELF_NODE, to: tile.key, path, live: path !== "connecting" });
+      edges.push({ from: VOICE_SELF_NODE, to: id, path, live: path !== "connecting" });
     }
   }
   return { nodes, edges };

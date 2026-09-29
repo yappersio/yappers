@@ -8,7 +8,7 @@ import type { ScopedPermission } from "../../bridge/scopedRolesBridge";
 import type { ScopedSpaceMember, ScopedSpaceSummary } from "../../bridge/scopedSpacesBridge";
 import { useI18n } from "../../i18n/I18nProvider";
 import { appliedAppearanceStore } from "../../shared/theme/applyAppearance";
-import { useDecor, type LinkEdge, type LinkNode } from "../../shared/theme/decorSlots";
+import { useDecor } from "../../shared/theme/decorSlots";
 import type { ExperienceId } from "../../shared/theme/experiences";
 import { userTextLang } from "../../shared/theme/userTextLang";
 import { spaceCodes } from "../../shared/ui/art/spaceCode";
@@ -41,12 +41,14 @@ import {
   type MemberTally,
   type MemberView,
 } from "./memberSections";
+import { PEER_MAP_SELF_NODE } from "./peerLinkMap";
 import type { ScopedLocalStanding } from "./scopedRoleModel";
 import { fetchScopedSpaceMembers } from "./scopedSpaceQueries";
 import { SCOPED_SPACE_LIST_KEY } from "./scopedSpaceQueryRuntime";
 import { scopedSpaceQueryStore, useScopedSpaceQuery, type ScopedQueryEntry } from "./scopedSpaceQueryStore";
 import { scopedListPhase } from "./scopedSpaceViewModel";
 import { scopedMemberNames, type ScopedAuthorNaming } from "./scopedTimelineAdapter";
+import { usePeerLinkMap } from "./usePeerLinkMap";
 import { usePeersPending } from "./usePeersPending";
 import { voiceDeviceCode } from "./voiceStageModel";
 
@@ -75,8 +77,9 @@ function pad2(count: number): string {
  * `useSpacePresence`, and a path or a round trip shows only for a member
  * this device holds a live session with; the reader's own row is online
  * while this device runs and shares its status (`memberViews`). Night Transit
- * and Relay show a Peers panel: the pack's `LinkMap` of those sessions, and
- * Night Transit's service card (`ContextCard`) at the foot. Relay's "Waiting
+ * and Relay show a Peers panel: the pack's `LinkMap` of the members online
+ * (`peerLinkMap`, over the same views as the rows), and Night Transit's
+ * service card (`ContextCard`) at the foot. Relay's "Waiting
  * for peers" note reads the same views as the rows (no member but the reader
  * is online) and shows only after that has held for
  * `PEERS_PENDING_DELAY_MS` (`usePeersPending`).
@@ -496,22 +499,15 @@ function SectionHead({
   );
 }
 
-/** The reader's live sessions as the pack's link map: you, and each member reached directly or through a relay. */
+/**
+ * The pack's link map of the members the rows show online (`peerLinkMap`): you, and each
+ * member online, by the path of the live session this device holds with it, else without a line.
+ */
 function PeersMap({ views, tally }: { views: readonly MemberView[]; tally: MemberTally }) {
   const { messages } = useI18n();
   const LinkMap = useDecor("LinkMap");
-  const you = messages.spaceAdmin.you;
-  const map = useMemo(() => {
-    const nodes: LinkNode[] = [{ id: "self", kind: "self", label: you }];
-    const edges: LinkEdge[] = [];
-    for (const view of views) {
-      if (view.path !== "direct" && view.path !== "relayed") continue;
-      const first = view.name.trim().split(/\s+/)[0] ?? view.name;
-      nodes.push({ id: view.accountId, kind: "peer", label: first, path: view.path });
-      edges.push({ from: "self", to: view.accountId, path: view.path, live: false });
-    }
-    return { nodes, edges };
-  }, [views, you]);
+  const { you, rtt } = messages.spaceAdmin;
+  const map = usePeerLinkMap(views, { you, rtt });
   return (
     <div
       data-scope="space-members"
@@ -519,7 +515,7 @@ function PeersMap({ views, tally }: { views: readonly MemberView[]; tally: Membe
       data-direct={tally.direct}
       data-relayed={tally.relayed}
     >
-      <LinkMap nodes={map.nodes} edges={map.edges} focusId="self" />
+      <LinkMap nodes={map.nodes} edges={map.edges} focusId={PEER_MAP_SELF_NODE} />
     </div>
   );
 }
@@ -714,19 +710,25 @@ function NodeFoot({ spaceId, spaces }: { spaceId: string; spaces: readonly Scope
   );
 }
 
+/** The most sessions Horizon's mesh draws; a "+N" says how many more the card counts. */
+const MESH_MAX_NODES = 12;
+
 /**
  * Horizon's sync mesh (the mockup's `meshSVG`, still): you at the centre and
- * one node per live session around you, a relayed one dashed in the relay
- * colour. Decorative; the card's text says the same.
+ * one node per live session around you (at most `MESH_MAX_NODES`, the relayed
+ * ones in their share, a relayed one dashed in the relay colour). Decorative;
+ * the card's text says the same, with every session counted.
  */
 function MeshArt({ direct, relayed }: { direct: number; relayed: number }) {
-  const count = Math.min(direct + relayed, 12);
+  const linked = direct + relayed;
+  const count = Math.min(linked, MESH_MAX_NODES);
+  const relayCount = relayed === 0 ? 0 : Math.max(1, Math.round((count * relayed) / linked));
   const nodes = Array.from({ length: count }, (_unused, index) => {
     const angle = -Math.PI / 2 + (index / count) * Math.PI * 2 + 0.35;
     return {
       x: Math.round((50 + 38 * Math.cos(angle)) * 10) / 10,
       y: Math.round((52 + 38 * Math.sin(angle) * 0.86) * 10) / 10,
-      relay: index >= count - Math.min(relayed, count),
+      relay: index >= count - relayCount,
     };
   });
   return (
@@ -752,6 +754,11 @@ function MeshArt({ direct, relayed }: { direct: number; relayed: number }) {
       <circle cx={50} cy={52} r={11} data-part="mesh-halo" />
       <circle cx={50} cy={52} r={6.5} data-part="mesh-you" />
       <circle cx={50} cy={52} r={2.6} data-part="mesh-core" />
+      {linked > count && (
+        <text x={98} y={102} textAnchor="end" data-part="mesh-more">
+          {`+${linked - count}`}
+        </text>
+      )}
     </svg>
   );
 }

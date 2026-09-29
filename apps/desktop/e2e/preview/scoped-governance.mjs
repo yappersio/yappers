@@ -86,6 +86,10 @@ export function governanceHandlers(context) {
           permissions: ALL_PERMISSIONS.filter((permission) =>
             candidate.permissions.includes(permission),
           ),
+          // Test round 1, T10: a fixture role names no look.
+          color: candidate.color ?? null,
+          badge: candidate.badge ?? null,
+          hoist: candidate.hoist === true,
           memberCount: space.members.filter((member) =>
             member.roleIds.includes(candidate.roleId),
           ).length,
@@ -101,6 +105,9 @@ export function governanceHandlers(context) {
         roleId: context.nextId("role"),
         name: args.name,
         permissions: [...args.permissions],
+        color: args.color ?? null,
+        badge: args.badge ?? null,
+        hoist: args.hoist === true,
       };
       space.roles.push(defined);
       context.invalidate(scope.space(space.spaceId));
@@ -114,6 +121,9 @@ export function governanceHandlers(context) {
       assertGrantablePermissions(space, args.permissions);
       updated.name = args.name;
       updated.permissions = [...args.permissions];
+      updated.color = args.color ?? null;
+      updated.badge = args.badge ?? null;
+      updated.hoist = args.hoist === true;
       return spaceOperation(space, "role");
     },
     scoped_delete_role(args) {

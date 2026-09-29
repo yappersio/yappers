@@ -1,0 +1,140 @@
+import {
+  commandErrorCode,
+  getAppSnapshot,
+  revokeDevice,
+  type AppSnapshot,
+  type DeviceRevokeResponse,
+  type DeviceSnapshot,
+} from "../../bridge/backend";
+import type { MessageCatalog } from "../../i18n/types";
+import type { ConfirmActionResult, ConfirmRequest } from "../../shared/ui/overlay/confirmQueue";
+import { canonicalStore } from "../../state/canonical/canonicalStore";
+import { feedbackStore } from "../../state/utility/feedbackStore";
+import {
+  deviceTargetKey,
+  findProjectedDevice,
+  projectReadyDevices,
+  type DeviceTarget,
+} from "./deviceModel";
+import { revokeProjectionDegraded, revokeResponseMatchesTarget } from "./governanceModel";
+
+/** What one revocation needs from the app around it. */
+export interface DeviceRevokeContext {
+  accountId: string;
+  target: DeviceTarget;
+  /** The device as the person reads it ("Device 3fa9c2"). */
+  name: string;
+  text: MessageCatalog["devices"];
+  /** Hands a newer snapshot to the canonical store. */
+  onSnapshot(snapshot: AppSnapshot): void;
+}
+
+/**
+ * The confirmation a device's revocation needs (design-system 7.5, 10.15), as a request for the
+ * confirmation service: it names the device and says what the device loses. `revokeDeviceAction`
+ * runs while the dialog stays open and busy, and a refusal shows in its feedback line; the dialog
+ * closes on its own if the device stops being an active one meanwhile.
+ */
+export function deviceRevokeRequest(
+  context: DeviceRevokeContext,
+): ConfirmRequest<DeviceRevokeResponse> {
+  const { accountId, target, name, text } = context;
+  return {
+    title: text.revokeConfirmTitle(name),
+    description: text.revokeConfirmDescription,
+    confirmLabel: text.revokeDevice,
+    tone: "danger",
+    target: {
+      key: `revoke:${deviceTargetKey(target)}`,
+      isCurrent: () => liveDevice(accountId, target)?.status === "active",
+    },
+    action: () => revokeDeviceAction(context),
+  };
+}
+
+/**
+ * Revokes the device, then brings the app's view up to date: the answer's snapshot, else a fresh
+ * one. A committed revocation whose refresh fell short still succeeds, and says so in a
+ * persistent notice (the entity's, and the account's when the network refresh failed).
+ */
+export async function revokeDeviceAction({
+  accountId,
+  target,
+  text,
+  onSnapshot,
+}: DeviceRevokeContext): Promise<ConfirmActionResult<DeviceRevokeResponse>> {
+  try {
+    const response = await revokeDevice(target.deviceId, target.deviceGeneration);
+    if (!revokeResponseMatchesTarget(response, target)) {
+      return { ok: false, message: text.error("device_response_target_mismatch") };
+    }
+    let freshSnapshotFailed = false;
+    if (response.snapshot !== null) {
+      onSnapshot(response.snapshot);
+    } else {
+      try {
+        const snapshot = await getAppSnapshot();
+        if (snapshot.account.state !== "ready" || snapshot.account.accountId !== accountId) {
+          freshSnapshotFailed = true;
+        } else {
+          onSnapshot(snapshot);
+        }
+      } catch {
+        freshSnapshotFailed = true;
+      }
+    }
+    if (revokeProjectionDegraded(response, freshSnapshotFailed)) {
+      feedbackStore.getState().publish(
+        {
+          owner: {
+            accountId,
+            surface: "device",
+            targetId: response.deviceId,
+            generation: response.deviceGeneration,
+          },
+          placement: "entity",
+          tone: "degraded",
+          message: "device-revoke-committed-degraded",
+          code: "device_revoke_refresh_degraded",
+          retry: {
+            kind: "refresh-snapshot",
+            target: { accountId, generation: response.revision },
+          },
+          policy: { durability: "persistent", dismissal: "explicit-or-canonical-resolution" },
+        },
+        text.revokeCommittedDegraded,
+      );
+    }
+    if (response.networkRefreshFailed) {
+      feedbackStore.getState().publish(
+        {
+          owner: {
+            accountId,
+            surface: "account",
+            targetId: "device-network-refresh",
+            generation: response.revision,
+          },
+          placement: "account",
+          tone: "degraded",
+          message: "device-network-refresh-degraded",
+          code: "device_network_refresh_degraded",
+          retry: null,
+          policy: { durability: "persistent", dismissal: "explicit-only" },
+        },
+        text.revokeCommittedDegraded,
+      );
+    }
+    return { ok: true, value: response };
+  } catch (error) {
+    return { ok: false, message: text.error(commandErrorCode(error)) };
+  }
+}
+
+/** The device as the latest canonical snapshot has it (a confirmation's stale guard). */
+function liveDevice(accountId: string, target: DeviceTarget): DeviceSnapshot | null {
+  const load = canonicalStore.getState().loadState;
+  if (load.kind !== "ready" || load.snapshot.account.state !== "ready") return null;
+  if (load.snapshot.account.accountId !== accountId) return null;
+  const projection = projectReadyDevices(load.snapshot.account);
+  return projection === null ? null : findProjectedDevice(projection, target);
+}

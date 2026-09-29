@@ -1,0 +1,81 @@
+import { Download } from "lucide-react";
+
+import { useI18n } from "../../../i18n/I18nProvider";
+import type { FileIcon } from "../../files/fileKind";
+import { HubButton } from "../primitive/HubButton";
+import { FileTypeIcon } from "./FileTypeIcon";
+
+export interface OtherViewProps {
+  fileName: string;
+  icon: FileIcon;
+  /** The formatted size ("184.2 KB"). */
+  size: string;
+  /** Why there is no preview, or what went wrong. */
+  message: string;
+  tone: "neutral" | "danger";
+  /** Save is offered (it is not while the file is not on this device). */
+  canSave: boolean;
+  saving: boolean;
+  onSave(): void;
+  /** Reading the preview failed in a way another try may fix. */
+  onRetry?(): void;
+}
+
+/**
+ * What the viewer shows for a file it cannot preview, or could not read: the
+ * type glyph, the name, the kind and size, the reason, and Save (with Try
+ * again after a failed read).
+ */
+export function OtherView({
+  fileName,
+  icon,
+  size,
+  message,
+  tone,
+  canSave,
+  saving,
+  onSave,
+  onRetry,
+}: OtherViewProps) {
+  const { messages } = useI18n();
+  const text = messages.viewer;
+  return (
+    <div data-scope="viewer-other" data-part="root" data-tone={tone}>
+      <span data-scope="viewer-other" data-part="icon" aria-hidden="true">
+        <FileTypeIcon icon={icon} />
+      </span>
+      <span data-scope="viewer-other" data-part="name" data-type="body" dir="auto" data-selectable="">
+        {fileName}
+      </span>
+      <span data-scope="viewer-other" data-part="meta" data-type="meta" data-numeric="">
+        {text.meta(text.kinds[icon], size)}
+      </span>
+      <p
+        data-scope="viewer-other"
+        data-part="message"
+        data-type="caption"
+        role={tone === "danger" ? "alert" : undefined}
+      >
+        {message}
+      </p>
+      <span data-scope="viewer-other" data-part="actions">
+        {canSave && (
+          <HubButton
+            variant="primary"
+            icon={<Download aria-hidden="true" />}
+            state={saving ? "busy" : "idle"}
+            busyLabel={text.saving}
+            onClick={onSave}
+          >
+            {text.save}
+          </HubButton>
+        )}
+        {onRetry !== undefined && (
+          <HubButton variant="secondary" onClick={onRetry}>
+            {text.retry}
+          </HubButton>
+        )}
+      </span>
+    </div>
+  );
+}

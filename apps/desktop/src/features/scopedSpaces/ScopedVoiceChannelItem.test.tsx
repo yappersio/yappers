@@ -25,6 +25,7 @@ const lounge: ScopedChannelSummary = {
   unreadCount: 0,
   categoryId: null,
   topic: null,
+  icon: null,
   pinnedCount: 0,
 };
 

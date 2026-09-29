@@ -58,6 +58,8 @@ async function galleryPage(scenario: string): Promise<ComponentType> {
       return (await import("../test/gallery/ArtSection")).ArtSection;
     case "gallery-composites":
       return (await import("../test/gallery/CompositesSection")).CompositesSection;
+    case "gallery-link-maps":
+      return (await import("../test/gallery/LinkMapsSection")).LinkMapsSection;
     default:
       return (await import("../test/PrimitiveFixture")).PrimitiveFixture;
   }
@@ -67,7 +69,8 @@ async function galleryPage(scenario: string): Promise<ComponentType> {
  * Mounts a gallery page instead of the app, for every `gallery-*` scenario:
  * `gallery-tokens` and `gallery-picker` mount P1A's `TokenGallery`,
  * `gallery-primitives` P1B's `PrimitiveFixture`, and `gallery-overlays`,
- * `gallery-art` and `gallery-composites` the sections P1C, P1D and P1E own.
+ * `gallery-art` and `gallery-composites` the sections P1C, P1D and P1E own, and
+ * `gallery-link-maps` the applied look's link maps in every state.
  * Each sits inside the i18n and appearance providers the app itself mounts,
  * in the same order.
  */

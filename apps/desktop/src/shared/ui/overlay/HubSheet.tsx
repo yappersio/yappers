@@ -25,6 +25,7 @@ import {
   useRef,
   useState,
   type CSSProperties,
+  type HTMLAttributes,
   type KeyboardEvent,
   type PointerEvent,
   type ReactNode,
@@ -49,6 +50,16 @@ export const SheetHostContext = createContext<SheetHost | null>(null);
 
 export function useSheetHost(): SheetHost | null {
   return useContext(SheetHostContext);
+}
+
+/**
+ * The padded content of a sheet (the spacing standard's panel inset on every side, the group gap
+ * between its children), so the text of every inspector starts on the same line in every look.
+ * An inspector that draws no inset of its own roots its content here (the device inspector, a
+ * packet's details); a list that runs edge to edge (the members panel) does not.
+ */
+export function SheetPanel(props: HTMLAttributes<HTMLDivElement>) {
+  return <div {...props} data-scope="sheet" data-part="panel" />;
 }
 
 /**

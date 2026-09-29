@@ -1,14 +1,18 @@
 import { Download } from "lucide-react";
-import { useRef, useState, type ReactNode } from "react";
+import { useMemo, useRef, useState, type ReactNode } from "react";
 
+import { previewScopedAttachment } from "../../bridge/scopedAttachmentsBridge";
 import type { ScopedMessageAttachment } from "../../bridge/scopedMessageDto";
 import { formatBytes } from "../../i18n/format";
 import { useI18n } from "../../i18n/I18nProvider";
+import { displayFileName } from "../../shared/files/fileKind";
 import { useDecor } from "../../shared/theme/decorSlots";
 import { useAppearance } from "../../shared/theme/useAppearance";
 import { HubAttachmentCard } from "../../shared/ui/composite/HubAttachmentCard";
 import { HubIconButton } from "../../shared/ui/primitive/HubButton";
 import { HubSpinner } from "../../shared/ui/primitive/HubSpinner";
+import { AttachmentViewer, type ViewerSaveResult } from "../../shared/ui/viewer/AttachmentViewer";
+import type { ViewerSource } from "../../shared/ui/viewer/previewContent";
 
 import { downloadScopedAttachment, saveScopedAttachment } from "./scopedAttachmentReceiveActions";
 import { scopedAttachmentCardState } from "./scopedTimelineAdapter";
@@ -24,16 +28,36 @@ export function scopedFileKind(fileName: string, mediaType: string): string {
   return /^[a-z0-9]{1,8}$/i.test(subtype) ? subtype.toUpperCase() : "";
 }
 
+/** What the viewer reads of a downloaded attachment: its facts, and its bytes by the preview command. */
+export function scopedAttachmentViewerSource(
+  spaceId: string,
+  channelId: string,
+  createOperationId: string,
+  attachment: ScopedMessageAttachment,
+): ViewerSource {
+  return {
+    fileName: attachment.fileName,
+    mediaType: attachment.mediaType,
+    sizeBytes: attachment.plaintextBytes,
+    load: () =>
+      previewScopedAttachment(spaceId, channelId, createOperationId, attachment.originOperationId),
+  };
+}
+
 /**
  * One received attachment as P1E's fixed-size card (design-system 6.49,
- * Appendix B: no inline previews, the DTO carries no dimensions or bytes):
- * the meta line gives the file's type, its size and, for a file already on
- * this device, "Saved offline"; the action is an icon button -- `available`
- * saves to a folder the user picks, `not_downloaded` fetches its ciphertext
- * (the channel's invalidation then refetches the page and flips the state;
- * the card never marks it available itself) -- and `pending` and `invalid`
- * show a label in the same fixed action box. Saved and error notes open the
- * card's message line.
+ * Appendix B: the DTO carries no dimensions or bytes, so the card itself
+ * never previews): the meta line gives the file's type, its size and, for a
+ * file already on this device, "Saved offline"; the action is an icon button
+ * -- `available` saves to a folder the user picks, `not_downloaded` fetches
+ * its ciphertext (the channel's invalidation then refetches the page and
+ * flips the state; the card never marks it available itself) -- and
+ * `pending` and `invalid` show a label in the same fixed action box. Saved
+ * and error notes open the card's message line. A file that is on this
+ * device also opens the attachment viewer when the card is pressed (a layer
+ * over the card, under its Save button and before it in the tab order); the
+ * viewer mounts on the first opening and stays, so its window can play its
+ * exit.
  *
  * The file name is another member's claimed data: the card renders it as
  * plain text, drops bidi controls and keeps the extension visible. Only a
@@ -63,7 +87,13 @@ export function ScopedMessageAttachmentView({
   const Texture = useDecor("Texture");
   const [busy, setBusy] = useState<Busy>("idle");
   const [note, setNote] = useState<{ tone: "positive" | "danger"; text: string } | null>(null);
+  const [viewer, setViewer] = useState<"never" | "open" | "closed">("never");
+  const openRef = useRef<HTMLButtonElement | null>(null);
   const generation = useRef(0);
+  const viewerSource = useMemo(
+    () => scopedAttachmentViewerSource(spaceId, channelId, createOperationId, attachment),
+    [spaceId, channelId, createOperationId, attachment],
+  );
 
   async function run(kind: Exclude<Busy, "idle">) {
     if (busy !== "idle") return;
@@ -88,6 +118,13 @@ export function ScopedMessageAttachmentView({
     setBusy("idle");
     if (!result.ok) setNote({ tone: "danger", text: text.errorMessage(result.errorCode) });
     else if (result.destination !== null) setNote({ tone: "positive", text: text.attachmentSaved(result.destination) });
+  }
+
+  async function saveFromViewer(): Promise<ViewerSaveResult> {
+    const result = await saveScopedAttachment(spaceId, channelId, createOperationId, attachment.originOperationId);
+    return result.ok
+      ? { ok: true, destination: result.destination }
+      : { ok: false, message: text.errorMessage(result.errorCode) };
   }
 
   let action: ReactNode;
@@ -142,6 +179,16 @@ export function ScopedMessageAttachmentView({
       data-attachment-state={attachment.state}
       data-kind={kind.toLowerCase()}
     >
+      {attachment.state === "available" && (
+        <button
+          ref={openRef}
+          type="button"
+          data-scope="space-attachment"
+          data-part="open"
+          aria-label={messages.viewer.open(displayFileName(attachment.fileName))}
+          onClick={() => setViewer("open")}
+        />
+      )}
       <HubAttachmentCard
         name={attachment.fileName}
         mediaType={attachment.mediaType}
@@ -158,6 +205,15 @@ export function ScopedMessageAttachmentView({
       )}
       {effective.experience === "relay" && (
         <Texture kind="barcode" seed={attachment.originOperationId} width={44} height={24} />
+      )}
+      {viewer !== "never" && (
+        <AttachmentViewer
+          open={viewer === "open"}
+          onClose={() => setViewer("closed")}
+          source={viewerSource}
+          onSave={saveFromViewer}
+          focusFallback={() => openRef.current}
+        />
       )}
     </div>
   );

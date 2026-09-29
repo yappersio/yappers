@@ -13,10 +13,11 @@ import {
   type ComposerSendState,
 } from "../../shared/ui/composite/HubComposer";
 import { HubKbd } from "../../shared/ui/primitive/HubKbd";
+import { AttachmentTray } from "../../shared/ui/viewer/AttachmentTray";
+import { trayProblem } from "../../shared/ui/viewer/trayModel";
 import { installDroppedInputTrace, TRACE_LATENCY, traceLatency } from "../../shared/trace/latencyTrace";
 
 import { ChatSecurityNote, type ChatSecurityWording } from "./ChatSecurityNote";
-import { ScopedAttachmentSelectionChips } from "./ScopedAttachmentSelectionChips";
 import {
   discardScopedAttachmentSelection,
   pickScopedAttachments,
@@ -84,11 +85,12 @@ export interface ScopedComposerProps {
  * The channel composer over P1E's `HubComposer` (design-system 6.50, 8.2 B
  * and C, 10.2): a multi-line input (Enter sends, Shift+Enter breaks the
  * line), the attach button over the existing Rust picker with the picked
- * files as chips, the send morph, the 4,000-character limit with its
- * counter from 3,600 and the edit strip (Up in an empty composer edits the
- * last own message; Escape cancels; the draft comes back afterwards). In a
- * read-only channel the composer is replaced by its strip ("You can read
- * this channel but not post in it").
+ * files as the attachment tray (a row of cards; one the send would refuse is
+ * marked, and the send waits until it is removed), the send morph, the
+ * 4,000-character limit with its counter from 3,600 and the edit strip (Up in
+ * an empty composer edits the last own message; Escape cancels; the draft
+ * comes back afterwards). In a read-only channel the composer is replaced by
+ * its strip ("You can read this channel but not post in it").
  *
  * Nothing the reader types is ever lost (MC3 finding F2): a text message
  * goes to the channel's send queue (`scopedSendQueue.ts`) and the composer
@@ -226,6 +228,12 @@ export function ScopedComposer({
       return;
     }
     setFeedback(null);
+    const unsendable = selection?.files.some((file) => trayProblem(Number(file.sizeBytes)) !== null);
+    if (unsendable === true) {
+      // The tray marks the files that cannot be sent; the send would refuse the whole message.
+      setFeedback({ tone: "danger", text: messages.viewer.tray.fixBeforeSending });
+      return;
+    }
     if (selection === null) {
       // Queued and cleared at once: the next message can follow while this one sends.
       scopedSendQueue.enqueue({ spaceId, channelId }, trimmed);
@@ -304,13 +312,16 @@ export function ScopedComposer({
         context={context}
         attachments={
           selection === null ? null : (
-            <ScopedAttachmentSelectionChips
-              selection={selection}
+            <AttachmentTray
+              files={selection.files.map((file) => ({
+                fileName: file.fileName,
+                sizeBytes: Number(file.sizeBytes),
+              }))}
               disabled={busy}
               removingIndex={removingIndex}
-              discarding={discarding}
+              clearing={discarding}
               onRemove={(index) => void removeFile(index)}
-              onDiscard={() => void discardSelection()}
+              onClear={() => void discardSelection()}
             />
           )
         }

@@ -77,6 +77,7 @@ export function pendingScopedMessage(row: ScopedPendingSend, localAccountId: str
     reactions: [],
     pinned: false,
     blockedAuthor: false,
+    replyTo: null,
   };
 }
 

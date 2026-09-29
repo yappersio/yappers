@@ -3,7 +3,6 @@ import { useId, useRef, useState, type FormEvent } from "react";
 
 import { approvePairing, commandErrorCode, type AppSnapshot } from "../../bridge/backend";
 import { useI18n } from "../../i18n/I18nProvider";
-import { shortId } from "../../shared/format/shortId";
 import { useAppearance } from "../../shared/theme/useAppearance";
 import type { ExperienceId } from "../../shared/theme/experiences";
 import { beginModalAsyncOperation } from "../../shared/utility/modalAsyncOperation";
@@ -11,6 +10,7 @@ import { HubButton } from "../../shared/ui/primitive/HubButton";
 import { HubField } from "../../shared/ui/primitive/HubField";
 import { HubTextArea } from "../../shared/ui/primitive/HubTextArea";
 import { HubDialog } from "../../shared/ui/overlay/HubDialog";
+import { deviceLabel } from "./deviceModel";
 
 export function PairDeviceModal({
   sessionId,
@@ -31,9 +31,7 @@ export function PairDeviceModal({
   const [payload, setPayload] = useState("");
   const [busy, setBusy] = useState(false);
   const [errorCode, setErrorCode] = useState<string | null>(null);
-  const [approved, setApproved] = useState<{ deviceId: string; deviceGeneration: number } | null>(
-    null,
-  );
+  const [approved, setApproved] = useState<{ deviceId: string } | null>(null);
   const fieldRef = useRef<HTMLTextAreaElement>(null);
   const formId = useId();
 
@@ -63,10 +61,7 @@ export function PairDeviceModal({
         return;
       }
       onSnapshot(response.snapshot);
-      setApproved({
-        deviceId: response.pairedDeviceId,
-        deviceGeneration: response.pairedDeviceGeneration,
-      });
+      setApproved({ deviceId: response.pairedDeviceId });
     } catch (error) {
       setErrorCode(commandErrorCode(error));
     } finally {
@@ -137,12 +132,7 @@ export function PairDeviceModal({
       ) : (
         <div className="device-governance-result" role="status">
           <PairingMotif look={effective.experience} />
-          <p>
-            {messages.devices.pairingApprovedDetail(
-              shortId(approved.deviceId),
-              approved.deviceGeneration,
-            )}
-          </p>
+          <p>{messages.devices.pairingApprovedDetail(deviceLabel(approved.deviceId))}</p>
         </div>
       )}
     </HubDialog>

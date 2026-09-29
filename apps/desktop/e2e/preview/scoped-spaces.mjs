@@ -63,6 +63,21 @@ export function spaceHandlers(context) {
     return { operationId: context.nextId(kind) };
   }
 
+  function newChannel(name, channelType, access) {
+    return {
+      channelId: context.nextId("channel"),
+      name,
+      channelType,
+      categoryId: null,
+      topic: null,
+      icon: null,
+      grants: grantsForAccess(access, () => context.nextId("grant")),
+      unreadCount: 0,
+      messages: [],
+      participants: [],
+    };
+  }
+
   return {
     scoped_list_spaces() {
       const local = context.localAccountId();
@@ -105,14 +120,23 @@ export function spaceHandlers(context) {
           },
         ],
         categories: [],
-        channels: [],
+        // Plan slice T15: the two channels the backend makes right after a
+        // new Space, in that order, whatever the language.
+        channels: [
+          newChannel("general-chat", "text", { kind: "open" }),
+          newChannel("general-voice", "voice", { kind: "open" }),
+        ],
         bans: [],
         joinRequests: [],
         invites: [],
       };
       state.spaces.push(space);
       context.invalidate(scope.spaceList());
-      return { spaceId: space.spaceId, genesisOperationId: context.nextId("genesis") };
+      return {
+        spaceId: space.spaceId,
+        genesisOperationId: context.nextId("genesis"),
+        defaultChannelsError: null,
+      };
     },
     scoped_space_channels(args) {
       return channelsView(context.memberSpace(args.spaceId));
@@ -124,17 +148,8 @@ export function spaceHandlers(context) {
       if (args.channelType !== "text" && args.channelType !== "voice") {
         refuse("scoped_invalid_input");
       }
-      const channel = {
-        channelId: context.nextId("channel"),
-        name: args.name,
-        channelType: args.channelType,
-        categoryId: null,
-        topic: null,
-        grants: grantsForAccess(args.access ?? { kind: "open" }, () => context.nextId("grant")),
-        unreadCount: 0,
-        messages: [],
-        participants: [],
-      };
+      const channel = newChannel(args.name, args.channelType, args.access ?? { kind: "open" });
+      channel.icon = args.icon ?? null;
       space.channels.push(channel);
       context.invalidate(scope.space(space.spaceId), scope.spaceList());
       return { channelId: channel.channelId };
@@ -149,6 +164,10 @@ export function spaceHandlers(context) {
       }
       if (args.topic !== undefined) {
         channel.topic = args.topic === "" ? null : assertTopic(args.topic);
+      }
+      // Test round 1, T10: an empty icon clears it, as an empty topic does.
+      if (args.icon !== undefined) {
+        channel.icon = args.icon === "" ? null : args.icon;
       }
       return operation(
         "channel-update",

@@ -5,51 +5,41 @@ import { platformVaultErrorMessage } from "./feedback";
 
 export const deviceMessages: MessageCatalog["devices"] = {
   title: "Cihazlar",
-  adminState: "Yönetici kontrolleri",
+  adminState: "Yönetici erişimi",
   fieldTitle: "Cihaz haritası",
-  fieldDescription: "Aynı asıl cihaz kayıt defterinin uzamsal bir görünümü.",
-  // `showAllDevices` ve `hideAllDevices` yalnızca
-  // `features/home/IdentityConstellation.tsx` (P7, kullanılmayınca silinecek)
-  // için tutuluyor; bu cihaz haritasında (P8) artık taşan bir liste yok.
-  showAllDevices: (count: number) => `${count} cihazın tümünü göster`,
-  hideAllDevices: "Daha az göster",
-  archiveTitle: "İptal edilmiş nesiller",
-  ledgerTitle: "Cihaz listesi",
-  ledgerDescription:
-    "Cihaz nesilleri, yerel kimliğe ve tam arka uç durumuna göre sıralanır.",
-  securityNotesTitle: "Yetki notları",
+  fieldDescription: "Cihazlarının haritası.",
+  archiveTitle: "Kaldırılan cihazlar",
+  ledgerTitle: "Cihazların",
+  ledgerDescription: "Önce bu cihaz, sonra diğer cihazların.",
+  securityNotesTitle: "Güvenlik notları",
   rootSeedNote:
-    "Kök tohum hesap yetkisini denetler ve eşleştirme sırasında asla aktarılmaz.",
+    "Kurtarma kelimelerin hesabını denetler. Eşleştirdiğin hiçbir cihaza gönderilmez.",
   pairingNote:
-    "Eşleştirme tam olarak bir cihaz neslini yetkilendirir; hazır olma durumu yine de arka ucun yetişmesini gerektirir.",
+    "Eşleştirme hesabına bir cihaz ekler. Hazır olmadan önce biraz yetişmesi gerekebilir.",
   revocationNote:
-    "İptal işlemi, kabul edilen nesil ucunu dondurur. O cihazda zaten bulunan bilgiyi silemez.",
-  emptyTitle: "Cihaz projeksiyonu kullanılamıyor",
+    "Bir cihazı kaldırmak, onun hesabındaki oturumunu kapatır. Cihazda zaten bulunan bilgileri silemez.",
+  emptyTitle: "Bu cihaz listede yok",
   emptyDescription:
-    "Hub, geçerli hesap anlık görüntüsünde yerel cihazı yansıtmadı.",
+    "Hesabının cihaz listesinde bu cihaz görünmüyor. Biraz sonra tekrar dene.",
   unavailableTitle: "Cihazlar henüz kullanılamıyor",
   unavailableDescription:
-    "Hesap anlık görüntüsü cihaz kümesini henüz yansıtmadı. Yeniden denemek için yenile.",
+    "Hesabın cihaz listesini henüz yüklemedi. Tekrar dene.",
   onlyThisDeviceTitle: "Şimdilik sadece bu cihaz",
   onlyThisDeviceDescription:
     "Hub'ı bilgisayarların arasında senkronize etmek için başka bir cihaz eşleştir.",
   activeCount: (count: number) => `${count} etkin`,
   inactiveCount: (count: number) => `${count} pasif`,
   conflictCount: (count: number) => `${count} ilgi bekliyor`,
-  revokedCount: (count: number) => `${count} iptal edildi`,
-  openDetails: (name: string, generation: number) =>
-    `${name}, ${generation}. nesil ayrıntılarını aç`,
-  endpointAvailable: "Uç nokta kimliği mevcut",
-  endpointUnavailable: "Yansıtılan uç nokta kimliği yok",
-  inspectorEyebrow: "Cihaz ayrıntısı",
+  revokedCount: (count: number) => `${count} kaldırıldı`,
+  openDetails: (name: string) => `${name} ayrıntılarını aç`,
+  inspectorTitle: "Cihaz ayrıntıları",
   closeDetails: "Cihaz ayrıntılarını kapat",
-  localMarker: "Yerel cihaz nesli",
-  remoteMarker: "Hesap cihazı nesli",
+  statusLabel: "Durum",
   deviceId: "Cihaz kimliği",
-  generationLabel: "Nesil",
-  endpoint: "Iroh uç nokta kimliği",
-  endpointNotProjected: "Yansıtılmadı",
-  copyDeviceId: "Kimliği kopyala",
+  keyVersion: "Anahtar sürümü",
+  endpoint: "Uç nokta kimliği",
+  endpointNotProjected: "Mevcut değil",
+  copyDeviceId: "Cihaz kimliğini kopyala",
   copyEndpointId: "Uç nokta kimliğini kopyala",
   copyManifestId: "Manifest kimliğini kopyala",
   deviceIdCopied: "Cihaz kimliği kopyalandı.",
@@ -60,48 +50,34 @@ export const deviceMessages: MessageCatalog["devices"] = {
   manifestCopyFailed: "Manifest kimliği kopyalanamadı.",
   technicalDetails: "Teknik ayrıntılar",
   manifestId: "Geçerli manifest kimliği",
-  governanceTitle: "Yönetişim",
-  localRevokeUnavailable:
-    "Bu yerel cihaz, cihaz işlemi üzerinden kendini iptal edemez.",
-  remoteGovernanceDescription:
-    "Yetki değişiklikleri tam olarak bu cihaz kimliğini ve neslini hedefler.",
-  removedTitle: "Cihaz artık yansıtılmıyor",
-  removedDescription:
-    "Seçilen cihaz nesli, en güncel asıl anlık görüntüde bulunmuyor.",
+  revokeExplanation:
+    "Cihazı kaldırmak, bu cihazın hesabındaki oturumunu kapatır. Yeni mesajları okuyamaz ve senin adına işlem yapamaz.",
+  revokeLocalNote: "Bu cihazı kullandığın için buradan kaldırılamaz.",
+  revokedNote: "Bu cihazın hesabındaki oturumu kapatıldı.",
+  revokeNeedsAdminNote:
+    "Cihaz kaldırmak için önce bu cihazda yöneticiliği etkinleştir.",
+  revokeUnavailableNote: "Bu cihaz şu an kaldırılamaz.",
+  removedTitle: "Cihaz bulunamadı",
+  removedDescription: "Bu cihaz artık hesabının cihaz listesinde yok.",
   detailHelp:
-    "Cihaz ayrıntıları en güncel hesap anlık görüntüsünden gelir ve tam olarak bir cihaz neslini tanımlar.",
+    "Cihazlarından birini gösterir. Kaldırmak, onun hesabındaki oturumunu kapatır.",
   pairingAuthorityExplanation:
-    "Bu yükü onaylamak yeni bir cihaz neslini yetkilendirir. Kök tohum aktarılmaz ve yeni cihazın hazır olabilmesi için önce yetişmeyi tamamlaması gerekir.",
-  pairingApproved: "Cihaz yetkilendirmesi başlatıldı",
-  pairingApprovedDetail: (shortDeviceId: string, generation: number) =>
-    `${shortDeviceId} cihazı, ${generation}. nesil, yetkilendirildi. Hazır olma durumu yine de arka uç yetişmesine ve kuruluma bağlıdır.`,
+    "Onaylamak, yeni cihazı hesabına ekler. Kurtarma kelimelerin ona gönderilmez ve hazır olmadan önce biraz yetişmesi gerekebilir.",
+  pairingApproved: "Cihaz onaylandı",
+  pairingApprovedDetail: (shortDeviceId: string) =>
+    `${shortDeviceId} cihazı hesabına eklendi. Hazır olmadan önce biraz yetişmesi gerekebilir.`,
   adminSeedExplanation:
-    "Bu tohum, bu cihazda kök yönetici yetkisinin kilidini açar. Yalnızca bu formda girildiği haliyle tutulur ve gönderilmeden önce temizlenir.",
-  revokeTitle: "Cihaz neslini iptal et",
-  exactDeviceGeneration: (shortDeviceId: string, generation: number) =>
-    `${shortDeviceId} cihazı, ${generation}. nesil`,
-  strictFreezeExplanation:
-    "Sıkı dondurma iptali, bu cihaz nesli için kabul edilen son zincir ucunu tam olarak dondurur.",
-  strictFreezeFutureOperations:
-    "Bu nesilden gelecek işlemler artık kabul edilmeyecek.",
-  strictFreezeRecipientSlots:
-    "Gelecekteki paket alıcı yuvaları bu nesli dışlayacak.",
-  strictFreezeKnownPlaintext:
-    "Bu cihazın zaten sahip olduğu bilgi tekrar bilinmez hale getirilemez.",
-  strictFreezeUnseenOperations:
-    "Bu nesilden gelen görülmemiş çevrimdışı işlemler reddedilebilir.",
-  confirmRevoke: "Bu nesli iptal et",
-  revokeTypeToConfirm: (name: string) => `İptal etmek için ${name} yaz.`,
-  revokeCommittedTitle: "Cihaz yetkisi iptal edildi",
-  revokeCommitted: "Kökle imzalanan yönetişim değişikliği uygulandı.",
-  revokeCommittedDegradedTitle: "Yetki iptal edildi; yenileme ilgi bekliyor",
+    "Kurtarma kelimelerin, bu cihazın hesabındaki cihazları yönetmesini sağlar. Yalnızca bu formda durur ve gönderdiğin anda temizlenir.",
+  revokeDevice: "Cihazı kaldır",
+  revokeConfirmTitle: (name: string) => `${name} kaldırılsın mı?`,
+  revokeConfirmDescription:
+    "Hesabındaki oturumu kapatılır; yeni mesajları okuyamaz ve senin adına işlem yapamaz. Zaten sahip olduğu her şey onda kalır.",
+  revoked: "Cihaz kaldırıldı",
   revokeCommittedDegraded:
-    "Yönetişim değişikliği uygulandı, ancak bazı yerel görünüm veya ağ yenileme işlemleri tamamlanmadı.",
-  frozenSequence: "Dondurulmuş sıra",
+    "Cihaz kaldırıldı, ancak bazı görünümlerin güncellenmesi biraz sürebilir.",
   pairDevice: "Cihaz eşleştir",
   localDevice: "Bu cihaz",
   deviceName: (shortDeviceId: string) => `${shortDeviceId} cihazı`,
-  revokeAccess: "Erişimi iptal et",
   enableAdmin: "Yöneticiliği etkinleştir",
   enableAdminSubtitle: "Bu hesabın kurtarma kelimelerini gir",
   seedWords: "Kurtarma kelimeleri",
@@ -136,23 +112,23 @@ export const deviceMessages: MessageCatalog["devices"] = {
       case "pairing_approval_failed":
         return "Cihaz yetkilendirilemedi.";
       case "device_admin_required":
-        return "Tohumu tutan bir cihaz gerekiyor.";
+        return "Bunun için yönetici erişimi olan bir cihaz gerekiyor. Önce yöneticiliği etkinleştir.";
       case "device_admin_unavailable":
-        return "Yerel tohum kasası açılamadı. Veri dizinini ve işletim sistemi oturumunu kontrol et.";
+        return "Bu cihazın güvenli depolaması açılamadı. Bilgisayarında oturum açık olduğundan emin ol, sonra tekrar dene.";
       case "root_seed_mismatch":
-        return "Bu tohum başka bir hesaba ait.";
+        return "Bu kurtarma kelimeleri başka bir hesaba ait.";
       case "invalid_seed_phrase":
         return "Kurtarma kelimeleri geçersiz.";
       case "seed_input_too_long":
-        return "Tohum girişi çok uzun.";
+        return "Bu, kurtarma kelimeleri için fazla uzun.";
       case "device_generation_not_active":
-        return "Bu cihaz nesli artık etkin değil.";
+        return "Bu cihaz artık etkin değil.";
       case "cannot_revoke_local_device":
-        return "Şu anda burada kullandığın cihazı iptal edemezsin.";
+        return "Kullandığın cihazı kaldıramazsın.";
       case "pairing_response_target_mismatch":
       case "device_admin_response_target_mismatch":
       case "device_response_target_mismatch":
-        return "İşlem farklı bir hedef için tamamlandı ve bu görünüme uygulanmadı.";
+        return "İşlem farklı bir cihaz için tamamlandı, bu yüzden buraya uygulanmadı.";
       default:
         return "Cihaz işlemi tamamlanamadı.";
     }

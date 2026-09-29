@@ -10,13 +10,6 @@
 /* ------------------------------------------------------------------ */
 /* Selected item's details (C). */
 
-.activity-details {
-  display: flex;
-  flex-direction: column;
-  gap: var(--hub-gap-group);
-  padding: var(--hub-inset-panel-top) var(--hub-inset-panel) var(--hub-inset-panel);
-}
-
 /* Who and what, in words, before the technical record (THEME2). */
 .activity-details-summary {
   display: grid;

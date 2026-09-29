@@ -61,7 +61,6 @@
     grid-template-columns: 1fr;
   }
 
-  .device-inspector,
   .messages-appearance-inspector {
     top: 2vh;
     right: 2vh;

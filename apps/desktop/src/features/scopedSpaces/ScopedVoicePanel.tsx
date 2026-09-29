@@ -473,9 +473,7 @@ export function ScopedVoicePanel({
           disabled={busy}
           onClick={(event) => onLeave(event.currentTarget === document.activeElement)}
         >
-          <span data-scope="voice-panel" data-part="leave-label">
-            {text.leaveShort}
-          </span>
+          {text.leaveShort}
         </HubButton>
       </div>
     </section>

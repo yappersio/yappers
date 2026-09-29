@@ -1,0 +1,50 @@
+/*
+ * The Create Space and Create channel forms (test round 1, plan slices T15 and F): one compact
+ * column of fields. Colours, radii and type come from the look's tokens, so every look draws them
+ * (the Pixel and Relay looks square the icon tile through their radius token).
+ */
+
+[data-scope="create-form"][data-part="fields"] {
+  display: grid;
+  gap: var(--hub-space-3);
+}
+
+/* Who can join: one card to a row, so each description reads on one line. */
+[data-scope="create-form"][data-part="admission"] [data-scope="choice-cards"][data-part="items"] {
+  grid-template-columns: minmax(0, 1fr);
+}
+
+/* The Space icon field: a preview tile, the file button, then Remove once an image is chosen. */
+[data-scope="create-form"][data-part="icon"] {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--hub-space-2);
+}
+
+[data-scope="create-form"][data-part="icon-preview"] {
+  display: grid;
+  flex: none;
+  place-items: center;
+  inline-size: var(--hub-space-10);
+  block-size: var(--hub-space-10);
+  overflow: hidden;
+  border-radius: var(--hub-radius-avatar);
+  border: 1px solid var(--hub-line-subtle);
+  background: var(--hub-surface-sunken);
+  color: var(--hub-text-tertiary);
+}
+
+[data-scope="create-form"][data-part="icon-preview"] > img {
+  display: block;
+  inline-size: 100%;
+  block-size: 100%;
+  object-fit: cover;
+}
+
+/* The private switch's label: the lock beside the words. */
+[data-scope="channel-access"][data-part="private-label"] {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--hub-space-1-5);
+}

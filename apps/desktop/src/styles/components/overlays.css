@@ -692,6 +692,31 @@
   padding: var(--hub-space-5) var(--hub-space-4) var(--hub-space-3) var(--hub-space-6);
 }
 
+/* Controls between the title and the close button (the attachment viewer's Save). */
+[data-scope="dialog"][data-part="header-actions"] {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: var(--hub-space-2);
+  margin-inline-start: auto;
+}
+
+/* A draggable dialog (useDialogDrag): the header is the grip; the offset is `translate`, which
+   composes with the enter transform, so the pointer moves only a compositor layer. */
+[data-scope="dialog"][data-part="content"][data-draggable] {
+  translate: var(--hub-dialog-x, 0px) var(--hub-dialog-y, 0px);
+}
+
+[data-scope="dialog"][data-part="header"][data-draggable] {
+  cursor: grab;
+  touch-action: none;
+  user-select: none;
+}
+
+[data-scope="dialog"][data-part="header"][data-draggable][data-dragging] {
+  cursor: grabbing;
+}
+
 [data-scope="dialog"][data-part="heading"] {
   display: grid;
   min-width: 0;
@@ -893,6 +918,16 @@ header[data-scope="sheet"][data-part="header"] {
   min-height: 0;
   overflow-y: auto;
   overscroll-behavior: contain;
+}
+
+/* The padded content of a sheet (SheetPanel): the spacing standard's panel inset and group gap.
+   The body itself draws none, because a list inside it (members) runs edge to edge. */
+[data-scope="sheet"][data-part="panel"] {
+  display: flex;
+  flex-direction: column;
+  gap: var(--hub-gap-group);
+  min-width: 0;
+  padding: var(--hub-inset-panel-top) var(--hub-inset-panel) var(--hub-inset-panel);
 }
 
 /* The inspectors' own scroll owner, inside a sheet's body. */

@@ -9,7 +9,6 @@ export const focusOrigins = [
   "device-trigger",
   "device-pair-trigger",
   "device-admin-trigger",
-  "device-revoke-trigger",
   "conversation-profile-trigger",
   "conversation-clear-trigger",
   "canvas-create-trigger",
@@ -104,11 +103,6 @@ export type ModalDescriptor =
       origin: FocusOrigin;
     }
   | {
-      kind: "revoke-device";
-      target: { deviceId: string; deviceGeneration: number };
-      origin: FocusOrigin;
-    }
-  | {
       kind: "clear-conversation";
       target: { accountId: string; peerAccountId: string };
       origin: FocusOrigin;
@@ -180,12 +174,6 @@ export const modalDescriptorRegistry: ModalDescriptorRegistry = {
     origins: ["device-admin-trigger"],
     targetIsValid: isAccountTarget,
     focusTarget: () => null,
-  },
-  "revoke-device": {
-    origins: ["device-revoke-trigger"],
-    targetIsValid: isDeviceTarget,
-    focusTarget: (target) =>
-      `device:${target.deviceId}:${target.deviceGeneration}`,
   },
   "clear-conversation": {
     origins: ["conversation-clear-trigger"],
@@ -797,10 +785,6 @@ function modalFocusTarget(descriptor: ModalDescriptor): string | null {
         descriptor.target,
       );
     case "enable-device-admin":
-      return modalDescriptorRegistry[descriptor.kind].focusTarget(
-        descriptor.target,
-      );
-    case "revoke-device":
       return modalDescriptorRegistry[descriptor.kind].focusTarget(
         descriptor.target,
       );

@@ -324,12 +324,18 @@ describe("ScopedMemberPanel roles and Admins", () => {
         roleId: MODERATORS_ROLE_ID,
         name: "Moderators",
         permissions: ["ban", "kick", "manage_roles"],
+        color: null,
+        badge: null,
+        hoist: false,
         memberCount: 1,
       },
       {
         roleId: HELPERS_ROLE_ID,
         name: "Helpers",
         permissions: ["delete_others_messages"],
+        color: null,
+        badge: null,
+        hoist: false,
         memberCount: 0,
       },
     ],
@@ -512,6 +518,39 @@ describe("ScopedMemberPanel in each concept", () => {
     expect(html).toContain('data-section="online"');
     expect(html).toContain('data-foot="mesh"');
     expect(html).toContain("Linked with 2 peers");
+  });
+
+  it("draws at most twelve sessions on Horizon's mesh and counts the rest as +N, the card saying them all", () => {
+    stub.experience = "horizon";
+    const others = Array.from({ length: 15 }, (_unused, index) => (index + 1).toString(16).padStart(64, "5"));
+    const entry: ScopedSpaceMembersEntry = {
+      ...readyEntry,
+      members: [
+        readyEntry.members[1],
+        ...others.map((accountId) => ({ ...readyEntry.members[2], accountId, membershipOperationId: accountId })),
+      ],
+    };
+    stub.presence = {
+      sharing: true,
+      members: [
+        { accountId: LOCAL_ACCOUNT_ID, online: true, lastSeenMs: null, link: null },
+        ...others.map((accountId, index) => ({
+          accountId,
+          online: true,
+          lastSeenMs: null,
+          link: { path: index < 12 ? ("direct" as const) : ("relayed" as const), rttMs: 20 + index },
+        })),
+      ],
+    };
+    const html = render(false, entry);
+    expect(html).toContain("Linked with 15 peers");
+    expect(html.split('data-part="mesh-node"').length - 1).toBe(12);
+    expect(html).toMatch(/data-part="mesh-more"[^>]*>\+3</);
+    // A few sessions draw them all and no +N.
+    stub.presence = presence;
+    const few = render(false);
+    expect(few.split('data-part="mesh-node"').length - 1).toBe(2);
+    expect(few).not.toContain('data-part="mesh-more"');
   });
 
   it("collapses Open Sky's card to who is here once presence answers, with Show all", () => {

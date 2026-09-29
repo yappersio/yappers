@@ -5,22 +5,35 @@
 // connecting ones faint and dotted. A live link (a voice link in the
 // connected state) carries a light toward you on the compositor, under the
 // ambient policy (`decor`); a speaking node wears the voice green. The
-// picture is `aria-hidden`; the same facts are a list for assistive
-// technology.
+// picture is `aria-hidden`; the same facts, with how each node is reached,
+// are a list for assistive technology.
 
 import { useRef } from "react";
 
 import { useI18n } from "../../../../i18n/I18nProvider";
-import type { DecorSlotProps, LinkNode } from "../../../theme/decorSlots";
-import { layoutLinkMap, type PlacedLinkNode } from "../../../theme/linkMapLayout";
+import type { DecorSlotProps } from "../../../theme/decorSlots";
+import {
+  layoutLinkMap,
+  type LinkMapFrame,
+  type PlacedLinkNode,
+} from "../../../theme/linkMapLayout";
+import { linkLabel, linkMapFacts } from "../../../theme/linkMapModel";
 import { userTextLang } from "../../../theme/userTextLang";
 import { useAmbientLoop } from "../../../ui/motion/ambientPolicy";
 import { HubVisuallyHidden } from "../../../ui/primitive/HubVisuallyHidden";
 
-/** The drawing's box in CSS px; the SVG keeps it (the column is wider). */
-const BOX = { w: 264, h: 220 } as const;
-const NODE_R = 7;
-const SELF_R = 10;
+/** The drawing's box in CSS px (the SVG keeps it, the column is wider), and its labels' room. */
+export const LINK_MAP_FRAME: LinkMapFrame = {
+  box: { w: 264, h: 220 },
+  nodeR: 7,
+  selfR: 10,
+  labelGap: 5,
+  labelH: 11,
+  labelChars: 8,
+  selfChars: 4,
+  charW: 6.3,
+};
+const { box: BOX, nodeR: NODE_R, selfR: SELF_R, labelChars: LABEL_CHARS } = LINK_MAP_FRAME;
 
 const f1 = (value: number) => Math.round(value * 10) / 10;
 
@@ -68,20 +81,18 @@ function Lights({ lights }: { lights: readonly Light[] }) {
   );
 }
 
-function pathWord(
-  node: LinkNode,
-  text: { pathDirect: string; pathRelayed: string; pathConnecting: string },
-): string | null {
-  if (node.path === "direct") return text.pathDirect;
-  if (node.path === "relayed") return text.pathRelayed;
-  if (node.path === "connecting") return text.pathConnecting;
-  return null;
-}
-
 export function LinkMap({ nodes, edges, focusId, layout = "centre" }: DecorSlotProps["LinkMap"]) {
   const { messages } = useI18n();
   const text = messages.experienceHorizon.linkMap;
-  const placed = layoutLinkMap(nodes, BOX, layout).nodes;
+  const words = {
+    direct: text.pathDirect,
+    relayed: text.pathRelayed,
+    connecting: text.pathConnecting,
+    online: text.pathOnline,
+    device: text.yourDevice,
+    state: messages.dock.deviceState,
+  };
+  const placed = layoutLinkMap(nodes, LINK_MAP_FRAME, layout).nodes;
   const self = nodes.find((node) => node.kind === "self") ?? null;
   const lights: Light[] = [];
   for (const edge of edges) {
@@ -131,7 +142,11 @@ export function LinkMap({ nodes, edges, focusId, layout = "centre" }: DecorSlotP
                   textAnchor="middle"
                   lang={node.kind === "more" ? undefined : userTextLang(node.node.label)}
                 >
-                  {node.kind === "more" ? text.more(node.count) : isSelf ? text.you : node.node.label}
+                  {node.kind === "more"
+                    ? text.more(node.count)
+                    : isSelf
+                      ? text.you
+                      : linkLabel(node.node, LABEL_CHARS)}
                 </text>
               </g>
             );
@@ -140,14 +155,12 @@ export function LinkMap({ nodes, edges, focusId, layout = "centre" }: DecorSlotP
         {lights.length > 0 && <Lights key={lights.map((light) => light.key).join("|")} lights={lights} />}
       </span>
       <HubVisuallyHidden as="ul">
-        {nodes.map((node) => {
-          const word = pathWord(node, text);
-          return (
-            <li key={node.id} lang={userTextLang(node.label)}>
-              {word === null ? node.label : `${node.label}, ${word}`}
-            </li>
-          );
-        })}
+        {linkMapFacts(nodes, edges, words).map((fact) => (
+          <li key={fact.id}>
+            <span lang={userTextLang(fact.label)}>{fact.label}</span>
+            {fact.note !== "" && `, ${fact.note}`}
+          </li>
+        ))}
       </HubVisuallyHidden>
     </figure>
   );

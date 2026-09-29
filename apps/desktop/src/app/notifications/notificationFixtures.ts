@@ -64,6 +64,7 @@ export function scopedMessage(
     reactions: [],
     pinned: false,
     blockedAuthor: false,
+    replyTo: null,
     ...rest,
   };
 }
@@ -81,6 +82,7 @@ export function directMessage(
     admittedAtMs: 1_000_000,
     archiveSeq: String(counter),
     text: "hello",
+    replyTo: null,
     ...overrides,
   };
 }
@@ -108,6 +110,7 @@ export function channelSummary(overrides: Partial<ScopedChannelSummary> = {}): S
     unreadCount: 0,
     categoryId: null,
     topic: null,
+    icon: null,
     pinnedCount: 0,
     ...overrides,
   };

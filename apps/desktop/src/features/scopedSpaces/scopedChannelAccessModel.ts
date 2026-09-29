@@ -1,8 +1,8 @@
 // Pure view-model helpers for a channel's access list (ADR 0055 plan slice
-// S36c, owner decisions 32 and 34): the three access choices a new channel
-// takes, which members and roles a picker offers, the order the access list
-// shows its grants in, and a grantee's display name. No React, no store or
-// bridge calls -- plain functions over already-fetched data, like
+// S36c, owner decisions 32 and 34): the access choice a new channel takes,
+// which members and roles a picker offers, the order the access list shows
+// its grants in, and a grantee's display name. No React, no store or bridge
+// calls -- plain functions over already-fetched data, like
 // `scopedRoleModel.ts`.
 
 import type {
@@ -18,11 +18,6 @@ import type { ScopedPermission } from "../../bridge/scopedValidation";
 
 import { scopedAccountIdPrefix } from "./scopedSpaceViewModel";
 import { scopedAuthor, type ScopedAuthorNaming } from "./scopedTimelineAdapter";
-
-/** A new channel's access choice, in the order the create dialog offers it. */
-export const SCOPED_CHANNEL_ACCESS_KINDS = ["open", "private", "announcement"] as const;
-
-export type ScopedChannelAccessKind = (typeof SCOPED_CHANNEL_ACCESS_KINDS)[number];
 
 /** Whether the local account may change channels' access lists: `manage_channels`, which the owner and every Admin hold. */
 export function canManageScopedChannels(permissions: readonly ScopedPermission[]): boolean {
@@ -59,9 +54,9 @@ function grantableMember(member: ScopedSpaceMember): boolean {
 }
 
 /**
- * The members and roles a new private or announcement channel's picker
- * offers: every role, then every member but the local account -- whose own
- * read-write grant the creation always authors -- the owner and the Admins.
+ * The members and roles a new private channel's picker offers: every role,
+ * then every member but the local account -- whose own read-write grant the
+ * creation always authors -- the owner and the Admins.
  */
 export function scopedCreationGranteeOptions(
   members: readonly ScopedSpaceMember[],
@@ -73,19 +68,12 @@ export function scopedCreationGranteeOptions(
   ];
 }
 
-/** The access choice `kind` states with the members and roles `chosen` names. */
+/** The access choice of a new channel: open to every member, or private to the members and roles `chosen` names. */
 export function scopedChannelAccessChoice(
-  kind: ScopedChannelAccessKind,
+  isPrivate: boolean,
   chosen: readonly ScopedChannelGrantee[],
 ): ScopedChannelAccessChoice {
-  switch (kind) {
-    case "open":
-      return { kind: "open" };
-    case "private":
-      return { kind: "private", grantees: chosen };
-    case "announcement":
-      return { kind: "announcement", writers: chosen };
-  }
+  return isPrivate ? { kind: "private", grantees: chosen } : { kind: "open" };
 }
 
 /** Whether a live grant names `grantee` as it stands now: a member grant only while it names the member's current membership incarnation. */

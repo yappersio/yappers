@@ -1,21 +1,40 @@
 // Relay's link map (design-system 4.6 "Link map"; the mockup's `.linkmap`):
-// a poster schematic on the reading ink with a 1 px edge -- "LINK MAP" and
-// "LIVE" (or "IDLE") along the top, peers as 10 px squares in their colours,
-// you as the lime square with an ink core, lime lines to direct peers, a
-// dashed amber path through a diamond "RELAY" node to relayed ones, Fira 8 px
+// a poster schematic on the reading ink with a 1 px edge -- "LINK MAP" and a
+// state word along the top (`summariseLinkMap`: "LIVE 4" while this device
+// holds four links, "IDLE" while people are here and none is up, "WAITING"
+// while nobody is, the count of devices on a map of your own), peers as 10 px
+// squares in their colours, you as the lime square with an ink core, lime
+// lines to direct peers, a dashed amber path through a diamond "RELAY" node
+// to relayed ones, none to a person who is here without a link, Fira 8 px
 // labels, and a legend with the real counts. Nodes stand where the shared
-// layout puts them (`layoutLinkMap`); only the edges take Relay's shape, and
-// the relay diamond sits on the relayed peers' side of you. Along live edges
+// layout puts them (`layoutLinkMap`, in the field between the state row and
+// the legend, at most as many as fit without their labels touching, then
+// "+N MORE" in the corner); only the edges take Relay's shape. The relay
+// diamond sits on the relayed peers' side of you, on the spot along the way
+// that hides least (its label goes when none hides nothing). Along live edges
 // (voice links in the connected state) dots flow outward like the concept's
 // dashed packets: a strip of dots per segment, translated two periods per
 // loop (lime on direct, amber on relayed). The picture is `aria-hidden`; the
-// same facts, with each peer's path, are a list for assistive technology.
+// same facts, with how each node is reached, are a list for assistive
+// technology.
 
 import { useRef, type CSSProperties } from "react";
 
 import { useI18n } from "../../../../i18n/I18nProvider";
+import type { MessageCatalog } from "../../../../i18n/types";
 import type { DecorSlotProps, LinkEdge } from "../../../theme/decorSlots";
-import { layoutLinkMap, type PlacedLinkNode } from "../../../theme/linkMapLayout";
+import {
+  blockOf,
+  layoutLinkMap,
+  type LinkMapFrame,
+  type PlacedLinkNode,
+} from "../../../theme/linkMapLayout";
+import {
+  linkLabel,
+  linkMapFacts,
+  summariseLinkMap,
+  type LinkMapStatus,
+} from "../../../theme/linkMapModel";
 import { userTextLang } from "../../../theme/userTextLang";
 import { fnv1a32 } from "../../../ui/art/seed";
 import { useAmbientLoop } from "../../../ui/motion/ambientPolicy";
@@ -23,8 +42,24 @@ import { HubVisuallyHidden } from "../../../ui/primitive/HubVisuallyHidden";
 import { RELAY_DARK_PALETTE } from "../palettes";
 import { PACKET_MS, RELAY_PACKET_MS } from "../portal/curves";
 
-/** The drawing's box (the mockup's 238 x 156 inside its 1 px edge). */
-const BOX = { w: 238, h: 156 } as const;
+/**
+ * The drawing's box (the mockup's 238 x 156 inside its 1 px edge), the field between the
+ * state row (to y 19) and the legend (from y 139) that nodes stand in, Fira 8 px labels, and
+ * the mockup's "+N MORE" in the lower right corner (its right edge at 12 px from the box's).
+ */
+export const LINK_MAP_FRAME: LinkMapFrame = {
+  box: { w: 238, h: 156 },
+  field: { x: 0, y: 11, w: 238, h: 124 },
+  more: { x: 226, y: 126 },
+  nodeR: 5,
+  selfR: 7,
+  labelGap: 6,
+  labelH: 8,
+  labelChars: 6,
+  selfChars: 4,
+  charW: 5.5,
+};
+const { box: BOX, labelChars: LABEL_CHARS } = LINK_MAP_FRAME;
 /** How far from you towards the relayed peers the diamond sits, and how far it steps off that line. */
 const RELAY_ALONG = 0.55;
 const RELAY_ASIDE = 12;
@@ -45,11 +80,16 @@ function personColour(id: string): string {
   return people[fnv1a32(id) % people.length].ink;
 }
 
+/** Where the diamond may sit: how far along the way and how far aside, in order of preference. */
+const RELAY_ALONG_STEPS = [RELAY_ALONG, 0.45, 0.65, 0.35, 0.75, 0.25] as const;
+const RELAY_ASIDE_STEPS = [RELAY_ASIDE, -RELAY_ASIDE, 0, 20, -20] as const;
+
 /**
- * The relay diamond: past the middle of the way from you to the relayed
- * peers (their centroid), stepped aside so the path visibly bends through it.
+ * Where the relay diamond may sit, best first: past the middle of the way
+ * from you to the relayed peers (their centroid), stepped aside so the path
+ * visibly bends through it; then the other spots along the way.
  */
-export function relayPoint(self: Point, relayedPeers: readonly Point[]): Point {
+export function relaySpots(self: Point, relayedPeers: readonly Point[]): Point[] {
   const target = {
     x: relayedPeers.reduce((sum, peer) => sum + peer.x, 0) / relayedPeers.length,
     y: relayedPeers.reduce((sum, peer) => sum + peer.y, 0) / relayedPeers.length,
@@ -57,10 +97,70 @@ export function relayPoint(self: Point, relayedPeers: readonly Point[]): Point {
   const dx = target.x - self.x;
   const dy = target.y - self.y;
   const length = Math.hypot(dx, dy) || 1;
-  return {
-    x: Math.round(self.x + dx * RELAY_ALONG - (dy / length) * RELAY_ASIDE),
-    y: Math.round(self.y + dy * RELAY_ALONG + (dx / length) * RELAY_ASIDE),
-  };
+  return RELAY_ALONG_STEPS.flatMap((along) =>
+    RELAY_ASIDE_STEPS.map((aside) => ({
+      x: Math.round(self.x + dx * along - (dy / length) * aside),
+      y: Math.round(self.y + dy * along + (dx / length) * aside),
+    })),
+  );
+}
+
+/** The diamond, bare (14 px) or with its label above it (28 px wide, from 19 above its centre). */
+const RELAY_DIAMOND = { w: 14, up: 7, down: 7 } as const;
+const RELAY_LABELLED = { w: 28, up: 19, down: 7 } as const;
+
+/** How near a diamond may sit to a direct line: it would read as being on it. */
+const RELAY_LINE_GAP = 9;
+
+function distanceToSegment(spot: Point, a: Point, b: Point): number {
+  const dx = b.x - a.x;
+  const dy = b.y - a.y;
+  const length = dx * dx + dy * dy;
+  const along = length === 0 ? 0 : ((spot.x - a.x) * dx + (spot.y - a.y) * dy) / length;
+  const t = Math.max(0, Math.min(1, along));
+  return Math.hypot(spot.x - (a.x + t * dx), spot.y - (a.y + t * dy));
+}
+
+/**
+ * What a diamond of `size` at `spot` would cover: the area it shares with every node's block
+ * (its label with it), a direct line it sits on, and the state row and legend beyond the field.
+ * Zero is a spot that hides nothing.
+ */
+function relayCost(
+  spot: Point,
+  placed: readonly PlacedLinkNode[],
+  lines: readonly (readonly [Point, Point])[],
+  size: typeof RELAY_LABELLED | typeof RELAY_DIAMOND,
+): number {
+  let cost = 0;
+  const field = LINK_MAP_FRAME.field;
+  const top = spot.y - size.up;
+  const bottom = spot.y + size.down;
+  if (field !== undefined && (top < field.y || bottom > field.y + field.h)) cost += 10_000;
+  cost += lines.filter(([a, b]) => distanceToSegment(spot, a, b) < RELAY_LINE_GAP).length * 200;
+  for (const node of placed) {
+    const block = blockOf(LINK_MAP_FRAME, node.kind === "node" && node.node.kind === "self");
+    const across =
+      Math.min(node.x + block.w / 2, spot.x + size.w / 2) -
+      Math.max(node.x - block.w / 2, spot.x - size.w / 2);
+    const down = Math.min(node.y + block.down, bottom) - Math.max(node.y - block.up, top);
+    if (across > 0 && down > 0) cost += across * down;
+  }
+  return cost;
+}
+
+/** The first of `spots` that costs least (`relayCost`). */
+function cheapest(
+  spots: readonly Point[],
+  cost: (spot: Point) => number,
+): { spot: Point; cost: number } | null {
+  let best: { spot: Point; cost: number } | null = null;
+  for (const spot of spots) {
+    const spent = cost(spot);
+    if (best === null || spent < best.cost) best = { spot, cost: spent };
+    if (spent === 0) break;
+  }
+  return best;
 }
 
 /** The path an edge takes: straight, or through the relay diamond. */
@@ -88,17 +188,39 @@ function Flow({ from, to, relayed }: { from: Point; to: Point; relayed: boolean 
   );
 }
 
+/** The state row's word. */
+export function statusWord(
+  status: LinkMapStatus,
+  text: MessageCatalog["experienceRelay"]["linkMap"]["status"],
+): string {
+  switch (status.kind) {
+    case "live":
+      return text.live(status.links);
+    case "connecting":
+      return text.connecting;
+    case "idle":
+      return text.idle;
+    case "waiting":
+      return text.waiting;
+    case "devices":
+      return text.devices(status.count);
+  }
+}
+
 export function LinkMap({ nodes, edges, focusId, layout = "centre" }: DecorSlotProps["LinkMap"]) {
   const { messages } = useI18n();
   const text = messages.experienceRelay.linkMap;
-  const pathText = { direct: text.pathDirect, relayed: text.pathRelayed, connecting: text.pathConnecting } as const;
-  const placed = layoutLinkMap(nodes, BOX, layout).nodes;
-  const direct = edges.filter((edge) => edge.path === "direct").length;
-  const relayed = edges.filter((edge) => edge.path === "relayed").length;
-  const live = edges.some((edge) => edge.live);
-  // Device links report no path: their map shows no path counts at all.
-  const pathsKnown = edges.some((edge) => edge.path !== null);
-  const peers = nodes.filter((node) => node.kind !== "self").length;
+  const words = {
+    direct: text.pathDirect,
+    relayed: text.pathRelayed,
+    connecting: text.pathConnecting,
+    online: text.pathOnline,
+    device: text.yourDevice,
+    state: messages.dock.deviceState,
+  };
+  const placed = layoutLinkMap(nodes, LINK_MAP_FRAME, layout).nodes;
+  const summary = summariseLinkMap(nodes, edges);
+  const others = summary.peers + summary.devices;
   const selfId = nodes.find((node) => node.kind === "self")?.id ?? null;
   const self = selfId === null ? null : point(placed, selfId);
   const relayedPeers = edges
@@ -107,20 +229,30 @@ export function LinkMap({ nodes, edges, focusId, layout = "centre" }: DecorSlotP
       const peer = point(placed, edge.from === selfId ? edge.to : edge.from);
       return peer === null ? [] : [peer];
     });
-  const relay = self === null || relayedPeers.length === 0 ? null : relayPoint(self, relayedPeers);
+  // The diamond takes the spot that hides least; with its label if a spot hides nothing, else bare.
+  const spots = self === null || relayedPeers.length === 0 ? [] : relaySpots(self, relayedPeers);
+  const lines = edges.flatMap((edge) => {
+    const from = point(placed, edge.from);
+    const to = point(placed, edge.to);
+    return edge.path === "relayed" || from === null || to === null ? [] : [[from, to] as const];
+  });
+  const labelled = cheapest(spots, (spot) => relayCost(spot, placed, lines, RELAY_LABELLED));
+  const bare = cheapest(spots, (spot) => relayCost(spot, placed, lines, RELAY_DIAMOND));
+  const showLabel = labelled !== null && labelled.cost === 0;
+  const relay = (showLabel ? labelled : bare)?.spot ?? null;
   const drawn = edges.flatMap((edge) => {
     const from = point(placed, edge.from);
     const to = point(placed, edge.to);
     return from === null || to === null ? [] : [{ edge, points: edgePoints(edge, from, to, relay) }];
   });
   return (
-    <figure data-scope="link-map" data-part="root" data-live={live ? "" : undefined}>
+    <figure data-scope="link-map" data-part="root" data-status={summary.status.kind}>
       <div data-scope="link-map" data-part="top" aria-hidden="true">
         <span>{text.title}</span>
-        <b>{live ? text.live : text.idle}</b>
+        <b>{statusWord(summary.status, text.status)}</b>
       </div>
       <svg data-scope="link-map" data-part="drawing" viewBox={`0 0 ${BOX.w} ${BOX.h}`} aria-hidden="true" focusable="false">
-        {peers === 0 && (
+        {others === 0 && (
           <g data-scope="link-map" data-part="waiting">
             <circle cx={BOX.w / 2} cy={78} r={26} data-ring="inner" />
             <circle cx={BOX.w / 2} cy={78} r={48} data-ring="outer" />
@@ -138,17 +270,26 @@ export function LinkMap({ nodes, edges, focusId, layout = "centre" }: DecorSlotP
             points={points.map((spot) => `${spot.x},${spot.y}`).join(" ")}
           />
         ))}
-        {relay !== null && relayed > 0 && (
+        {relay !== null && summary.relayed > 0 && (
           <g data-scope="link-map" data-part="relay">
             <path d={`M${relay.x} ${relay.y - 7}l7 7l-7 7l-7 -7Z`} />
-            <text x={relay.x} y={relay.y - 12} textAnchor="middle" data-part="label">
-              {text.relay}
-            </text>
+            {showLabel && (
+              <text x={relay.x} y={relay.y - 12} textAnchor="middle" data-part="label">
+                {text.relay}
+              </text>
+            )}
           </g>
         )}
         {placed.map((node) =>
           node.kind === "more" ? (
-            <text key={node.id} x={node.x} y={node.y + 3} textAnchor="middle" data-scope="link-map" data-part="label">
+            <text
+              key={node.id}
+              x={node.x}
+              y={node.y}
+              textAnchor="end"
+              data-scope="link-map"
+              data-part="label"
+            >
               {text.more(node.count)}
             </text>
           ) : node.node.kind === "self" ? (
@@ -172,7 +313,7 @@ export function LinkMap({ nodes, edges, focusId, layout = "centre" }: DecorSlotP
             >
               <path d={`M${node.x - 5} ${node.y - 5}h10v10h-10Z`} data-part="square" />
               <text x={node.x} y={node.y + 17} textAnchor="middle" data-part="label" lang={userTextLang(node.node.label)}>
-                {node.node.label}
+                {linkLabel(node.node, LABEL_CHARS)}
               </text>
             </g>
           ),
@@ -190,23 +331,23 @@ export function LinkMap({ nodes, edges, focusId, layout = "centre" }: DecorSlotP
             }),
           )}
       </div>
-      {pathsKnown && (
+      {others > 0 && summary.status.kind !== "devices" && (
         <div data-scope="link-map" data-part="legend" aria-hidden="true">
           <span>
             <i data-path="direct" />
-            {text.direct(direct)}
+            {text.direct(summary.direct)}
           </span>
           <span>
             <i data-path="relayed" />
-            {text.relayed(relayed)}
+            {text.relayed(summary.relayed)}
           </span>
         </div>
       )}
       <HubVisuallyHidden as="ul">
-        {nodes.map((node) => (
-          <li key={node.id}>
-            <span lang={userTextLang(node.label)}>{node.label}</span>
-            {node.kind !== "self" && node.path !== undefined && `, ${pathText[node.path]}`}
+        {linkMapFacts(nodes, edges, words).map((fact) => (
+          <li key={fact.id}>
+            <span lang={userTextLang(fact.label)}>{fact.label}</span>
+            {fact.note !== "" && `, ${fact.note}`}
           </li>
         ))}
       </HubVisuallyHidden>

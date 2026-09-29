@@ -1,0 +1,183 @@
+// Link previews (test round 1): the Space join preview (T8) and the safe
+// link image fetch (T16). Mirrors the Tauri commands in
+// `src-tauri/src/link_preview_commands.rs`: `scoped_preview_join`, whose DTO
+// lives in `state/join_preview.rs`, and `fetch_link_image`, whose bytes and
+// refusals live in `link_image.rs`.
+//
+// A preview never rejects for what the link is. Every verdict is a status:
+// `open` with its details; `alreadyMember`, with them when this device holds
+// the Space; `expired`, `revoked`, `notForYou` (an invite for another
+// account), `invalid` (no link, no code standing for one, or a Space or
+// invite its device does not know) and `unreachable` (nobody answered, or the
+// network is down). `hintedName` is the Space name the link's device signed
+// into the link, there to show while the details are not known. It rejects
+// only with the codes any command can (no ready account, no clock).
+// Repeated previews are cheap: the backend keeps an answer for 30 s (5 s for
+// `unreachable`) and reads joined and expired from local state every time,
+// so a card can call it again to refresh its state.
+//
+// `fetchLinkImage` resolves with the image bytes and the type they show,
+// always a PNG, JPEG, GIF or WebP. It rejects with `{ code }`:
+// `link_image_invalid_url`, `link_image_private_address`,
+// `link_image_too_many_redirects`, `link_image_too_large` (over 8 MiB),
+// `link_image_not_an_image`, `link_image_http_status` or
+// `link_image_unavailable` (DNS, connection, TLS or the 10 s timeout).
+
+import { invoke } from "@tauri-apps/api/core";
+
+import {
+  assertClosedValue,
+  assertNonEmptyString,
+  assertOptionalScopedId,
+  assertOptionalString,
+  assertSafeCount,
+  exactKeys,
+  record,
+  U32_MAX,
+} from "./scopedValidation";
+
+export const SCOPED_JOIN_PREVIEW_STATUSES = [
+  "open",
+  "alreadyMember",
+  "expired",
+  "revoked",
+  "notForYou",
+  "invalid",
+  "unreachable",
+] as const;
+
+export type ScopedJoinPreviewStatus = (typeof SCOPED_JOIN_PREVIEW_STATUSES)[number];
+
+const SCOPED_JOIN_LINK_KINDS = ["invite", "join"] as const;
+
+/** `invite` for an invite link, which joins at once; else a join link's Space policy. */
+export type ScopedJoinLinkKind = (typeof SCOPED_JOIN_LINK_KINDS)[number];
+
+const SCOPED_JOIN_ADMISSIONS = ["invite", "approval", "open", "invite_only"] as const;
+
+export type ScopedJoinAdmission = (typeof SCOPED_JOIN_ADMISSIONS)[number];
+
+/** What a link joins, as the device it names (or this device, for a member) sees it. */
+export interface ScopedJoinPreviewDetails {
+  spaceName: string;
+  memberCount: number;
+  /** Null when the answering device does not read presence. */
+  onlineCount: number | null;
+  /** The invite's issuer, or for a join link the answering device's account, when named. */
+  inviterName: string | null;
+  admission: ScopedJoinAdmission;
+  /** When the invite expires; null for a join link. */
+  expiresAtMs: number | null;
+}
+
+/**
+ * One preview (see the top of this file). The link fields are all null exactly when the input
+ * stands for no link.
+ */
+export interface ScopedJoinPreview {
+  status: ScopedJoinPreviewStatus;
+  spaceId: string | null;
+  linkKind: ScopedJoinLinkKind | null;
+  /** The link's text: the input itself, or what the Space code stands for. */
+  linkText: string | null;
+  hintedName: string | null;
+  details: ScopedJoinPreviewDetails | null;
+}
+
+export const LINK_IMAGE_TYPES = ["image/png", "image/jpeg", "image/gif", "image/webp"] as const;
+
+export type LinkImageType = (typeof LINK_IMAGE_TYPES)[number];
+
+export interface LinkImage {
+  contentType: LinkImageType;
+  bytes: ArrayBuffer;
+}
+
+/** `LINK_IMAGE_MAX_URL_BYTES` in `link_image.rs`: a longer URL is refused before any call. */
+const LINK_IMAGE_URL_MAX_CHARS = 4_096;
+
+function parseDetails(value: unknown): ScopedJoinPreviewDetails {
+  const details = record(value, "Scoped join preview details");
+  exactKeys(
+    details,
+    ["spaceName", "memberCount", "onlineCount", "inviterName", "admission", "expiresAtMs"],
+    "Scoped join preview details",
+  );
+  const { spaceName, memberCount, onlineCount, inviterName, admission, expiresAtMs } = details;
+  assertNonEmptyString(spaceName, "Scoped join preview spaceName");
+  assertSafeCount(memberCount, "Scoped join preview memberCount", U32_MAX);
+  if (onlineCount !== null) {
+    assertSafeCount(onlineCount, "Scoped join preview onlineCount", memberCount);
+  }
+  assertOptionalString(inviterName, "Scoped join preview inviterName");
+  assertClosedValue(admission, SCOPED_JOIN_ADMISSIONS, "Scoped join preview admission");
+  if (expiresAtMs !== null) assertSafeCount(expiresAtMs, "Scoped join preview expiresAtMs");
+  return { spaceName, memberCount, onlineCount, inviterName, admission, expiresAtMs };
+}
+
+function parseScopedJoinPreview(value: unknown): ScopedJoinPreview {
+  const preview = record(value, "Scoped join preview");
+  exactKeys(
+    preview,
+    ["status", "spaceId", "linkKind", "linkText", "hintedName", "details"],
+    "Scoped join preview",
+  );
+  const { status, spaceId, linkKind, linkText, hintedName } = preview;
+  assertClosedValue(status, SCOPED_JOIN_PREVIEW_STATUSES, "Scoped join preview status");
+  assertOptionalScopedId(spaceId, "Scoped join preview spaceId");
+  if (linkKind !== null) {
+    assertClosedValue(linkKind, SCOPED_JOIN_LINK_KINDS, "Scoped join preview linkKind");
+  }
+  assertOptionalString(linkText, "Scoped join preview linkText");
+  assertOptionalString(hintedName, "Scoped join preview hintedName");
+  const linked = spaceId !== null;
+  if ((linkKind !== null) !== linked || (linkText !== null) !== linked) {
+    throw new Error("Scoped join preview link is invalid");
+  }
+  if (!linked && hintedName !== null) {
+    throw new Error("Scoped join preview hintedName is invalid");
+  }
+  const details = preview.details === null ? null : parseDetails(preview.details);
+  const withDetails = status === "open" || status === "alreadyMember";
+  if ((status === "open" && details === null) || (!withDetails && details !== null)) {
+    throw new Error("Scoped join preview details are invalid");
+  }
+  return { status, spaceId, linkKind, linkText, hintedName, details };
+}
+
+/**
+ * The raw bytes `fetch_link_image` answers with: one byte of the content
+ * type's length, the content type in ASCII, then the image. A JSON value, a
+ * typed-array view or a string means the command did not answer with bytes.
+ */
+function parseLinkImage(value: unknown): LinkImage {
+  if (!(value instanceof ArrayBuffer) || value.byteLength < 1) {
+    throw new Error("Link image response is invalid");
+  }
+  const typeLength = new Uint8Array(value, 0, 1)[0] ?? 0;
+  if (value.byteLength < 1 + typeLength) {
+    throw new Error("Link image response is invalid");
+  }
+  const contentType = String.fromCharCode(...new Uint8Array(value, 1, typeLength));
+  assertClosedValue(contentType, LINK_IMAGE_TYPES, "Link image content type");
+  return { contentType, bytes: value.slice(1 + typeLength) };
+}
+
+/** Previews an invite link, a join link or a Space code, as typed (see the top of this file). */
+export async function scopedPreviewJoin(linkOrCode: string): Promise<ScopedJoinPreview> {
+  if (typeof linkOrCode !== "string") throw new Error("linkOrCode is invalid");
+  return invoke<unknown>("scoped_preview_join", { linkOrCode }).then(parseScopedJoinPreview);
+}
+
+/**
+ * The image an http or https link points at, fetched by the backend under its
+ * rules (see the top of this file), for an embed or a video's thumbnail: the
+ * webview never loads the remote URL itself. Show it through a blob URL made
+ * from `bytes` with `contentType`.
+ */
+export async function fetchLinkImage(url: string): Promise<LinkImage> {
+  if (typeof url !== "string" || url.length === 0 || url.length > LINK_IMAGE_URL_MAX_CHARS) {
+    throw new Error("url is invalid");
+  }
+  return invoke<unknown>("fetch_link_image", { url }).then(parseLinkImage);
+}

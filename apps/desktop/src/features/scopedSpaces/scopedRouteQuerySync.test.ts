@@ -40,6 +40,7 @@ function message(byte: string) {
     reactions: [],
     pinned: false,
     blockedAuthor: false,
+    replyTo: null,
   };
 }
 

@@ -24,6 +24,7 @@ function channel(
     unreadCount,
     categoryId: null,
     topic: null,
+    icon: null,
     pinnedCount: 0,
   };
 }

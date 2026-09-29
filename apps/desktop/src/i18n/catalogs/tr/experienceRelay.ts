@@ -31,8 +31,13 @@ export const experienceRelayMessages: MessageCatalog["experienceRelay"] = {
   },
   linkMap: {
     title: "Bağlantı haritası",
-    live: "Canlı",
-    idle: "Boşta",
+    status: {
+      live: (links: number) => `Canlı ${links}`,
+      connecting: "Bağlanıyor",
+      idle: "Boşta",
+      waiting: "Bekleniyor",
+      devices: (count: number) => `${count} cihaz`,
+    },
     you: "Sen",
     relay: "Aktarıcı",
     direct: (count: number) => `Doğrudan ${count}`,
@@ -42,6 +47,8 @@ export const experienceRelayMessages: MessageCatalog["experienceRelay"] = {
     pathDirect: "doğrudan",
     pathRelayed: "aktarıcı üzerinden",
     pathConnecting: "bağlanıyor",
+    pathOnline: "çevrimiçi, canlı bağlantı yok",
+    yourDevice: "senin cihazın",
   },
   portal: {
     kicker: ["Aktarıcı sıçraması", "Atlama 01", "Eşten eşe"],

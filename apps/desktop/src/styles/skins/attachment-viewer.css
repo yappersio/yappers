@@ -1,0 +1,250 @@
+/*
+ * The attachment viewer and the composer's attachment tray in each concept's own language (test
+ * round 1, wave 1, T4), one block per experience nested under .hub-exp-<id> (design-system 2.5),
+ * imported into hub.skins by styles/imports/av1.css. The structure is styles/features/
+ * attachment-viewer.css; a look sets the component tokens it reads (wells, floating panels, the
+ * tray card and its tile) and adds part rules only where a token cannot say it. The tray's cards
+ * follow the same look's attachment card in the message rows (styles/skins/spaces.css, .att-file),
+ * and the window's chrome is the same look's dialog (styles/skins/overlays.css).
+ */
+
+/* Open Sky: cream paper and round shapes; a pill of controls, a soft tile. */
+.hub-exp-sky {
+  --hub-viewer-panel-radius: var(--hub-radius-pill);
+  --hub-viewer-tile-radius: var(--hub-radius-panel);
+  --hub-tray-radius: var(--hub-radius-lg);
+  --hub-tray-tile-radius: var(--hub-radius-md);
+}
+
+/* Night Transit: ink panels with hairlines and no drop shadows; a neon glow on what plays. */
+.hub-exp-night {
+  --hub-viewer-well-radius: var(--hub-radius-md);
+  --hub-viewer-well-edge: inset 0 0 0 var(--hub-line-width) var(--hub-line-default);
+  --hub-viewer-panel-radius: var(--hub-radius-lg);
+  --hub-viewer-panel-edge: inset 0 0 0 var(--hub-line-width) var(--hub-line-default);
+  --hub-viewer-tile-radius: var(--hub-radius-lg);
+  --hub-tray-radius: var(--hub-radius-md);
+  --hub-tray-edge: inset 0 0 0 var(--hub-line-width) var(--hub-line-default);
+  --hub-tray-shadow: none;
+  --hub-tray-tile-radius: var(--hub-radius-xs);
+
+  [data-scope="viewer-player"][data-part="cover"][data-playing] [data-part="disc"] {
+    box-shadow: var(--hub-glow-accent);
+  }
+
+  /* The dialog's neon title rule, with room on both sides in the compact header. */
+  [data-scope="dialog"][data-part="content"][data-viewer] > [data-part="header"] [data-part="title"]::after {
+    margin-block: var(--hub-space-1-5);
+  }
+}
+
+/* Aperture: white sheets and precise radii; the tile is the file tile of the message card. */
+.hub-exp-lens {
+  --hub-open-radius: var(--hub-radius-lg);
+  --hub-viewer-panel-radius: var(--hub-radius-xl);
+  --hub-viewer-tile-radius: var(--hub-radius-xl);
+  --hub-tray-radius: var(--hub-radius-lg);
+  --hub-tray-tile-radius: var(--hub-radius-control);
+
+  [data-scope="attachment-tray"][data-part="icon"] {
+    inline-size: 38px;
+    block-size: 42px;
+  }
+}
+
+/* Horizon: glass with a specular rim; a pill of controls, the ember file tile. */
+.hub-exp-horizon {
+  --hub-open-radius: var(--hub-radius-xl);
+  --hub-viewer-well-edge: inset 0 0 0 var(--hub-line-width) var(--hub-line-default);
+  --hub-viewer-panel-radius: var(--hub-radius-pill);
+  --hub-viewer-panel-edge: inset 0 0 0 var(--hub-line-width) var(--hub-line-default);
+  --hub-viewer-tile-radius: var(--hub-radius-xl);
+  --hub-tray-radius: var(--hub-radius-xl);
+  --hub-tray-card-height: 64px;
+  --hub-tray-edge: inset 0 0 0 var(--hub-line-width) var(--hub-line-default);
+  --hub-tray-tile: 40px;
+  --hub-tray-tile-radius: var(--hub-radius-lg);
+  --hub-tray-tile-bg: var(--horizon-file-tile, var(--hub-accent-soft));
+  --hub-tray-tile-ink: var(--horizon-file-ink, var(--hub-accent-ink));
+
+  [data-scope="attachment-tray"][data-part="card"] {
+    padding-inline-start: var(--hub-space-3);
+  }
+}
+
+/*
+ * Pixel City: a frame is four hard shadows of one pixel unit (--hub-px) in --_fc, so the corners
+ * stay notched; controls sit on a shelf; motion moves in steps. The card and the tile draw their
+ * own frames, where their colour (--_fc, --_tc) is known.
+ */
+.hub-exp-pixel {
+  --_fc: var(--hub-line-strong);
+  --hub-viewer-well-radius: 0;
+  --hub-viewer-well-edge: none;
+  --hub-viewer-panel-radius: 0;
+  --hub-viewer-panel-edge: none;
+  --hub-viewer-panel-shadow:
+    0 0 0 var(--hub-px) var(--hub-text-primary),
+    0 calc(var(--hub-px) * 2) 0 var(--hub-px) var(--hub-line-strong);
+  --hub-viewer-tile-radius: 0;
+  --hub-tray-radius: 0;
+  --hub-tray-edge: none;
+  --hub-tray-card-height: 56px;
+  --hub-tray-tile: 36px;
+  --hub-tray-tile-radius: 0;
+  --hub-tray-tile-bg: var(--hub-attention-soft);
+  --hub-tray-tile-ink: var(--hub-attention-ink);
+
+  [data-scope="viewer-text"][data-part="root"],
+  [data-scope="viewer-code"][data-part="root"],
+  [data-scope="viewer-other"][data-part="root"],
+  [data-scope="viewer-player"][data-part="stage"],
+  [data-scope="viewer-image"][data-part="root"] {
+    box-shadow:
+      0 calc(-1 * var(--hub-px)) 0 var(--_fc),
+      0 var(--hub-px) 0 var(--_fc),
+      calc(-1 * var(--hub-px)) 0 0 var(--_fc),
+      var(--hub-px) 0 0 var(--_fc);
+  }
+
+  [data-scope="viewer-image"][data-part="root"],
+  [data-scope="viewer-player"][data-part="stage"] {
+    margin: var(--hub-px);
+  }
+
+  [data-scope="attachment-tray"][data-part="card"] {
+    padding-inline: var(--hub-space-2-5) var(--hub-space-1);
+    animation-timing-function: var(--hub-motion-quantize-enter);
+    box-shadow:
+      0 calc(-1 * var(--hub-px)) 0 var(--_fc),
+      0 var(--hub-px) 0 var(--_fc),
+      calc(-1 * var(--hub-px)) 0 0 var(--_fc),
+      var(--hub-px) 0 0 var(--_fc);
+  }
+
+  [data-scope="attachment-tray"][data-part="card"][data-state="error"],
+  [data-scope="attachment-tray"][data-part="card"][data-state="too-large"] {
+    --_fc: var(--hub-danger);
+  }
+
+  /* The tile's frame is its own colour, so it grows the tile by one unit as .att-file's does. */
+  [data-scope="attachment-tray"][data-part="icon"] {
+    --_tc: var(--hub-attention-soft);
+    box-shadow:
+      0 calc(-1 * var(--hub-px)) 0 var(--_tc),
+      0 var(--hub-px) 0 var(--_tc),
+      calc(-1 * var(--hub-px)) 0 0 var(--_tc),
+      var(--hub-px) 0 0 var(--_tc);
+  }
+
+  [data-scope="attachment-tray"][data-part="card"]:is([data-state="error"], [data-state="too-large"])
+    > [data-scope="attachment-tray"][data-part="icon"] {
+    --_tc: var(--hub-danger-soft);
+  }
+
+  [data-scope="viewer-image"][data-part="image"],
+  [data-scope="viewer-player"][data-kind="video"] [data-part="controls"] {
+    transition-timing-function: var(--hub-motion-quantize);
+  }
+
+  [data-scope="viewer-player"][data-part="cover"][data-playing] [data-part="disc"] {
+    animation-timing-function: steps(2, jump-end);
+  }
+}
+
+/*
+ * Relay: black panels with chamfered corners. A chamfered part draws its line as one ring
+ * (styles/skins/relay-notch.css): a layer in the line's colour clipped to the notch minus the
+ * same notch inset by the line's width. The wells that scroll stay square with a hairline: a ring
+ * inside a scroller would scroll with its content.
+ */
+.hub-exp-relay {
+  --hub-viewer-well-radius: 0;
+  --hub-viewer-well-edge: inset 0 0 0 var(--hub-line-width) var(--hub-line-default);
+  --hub-viewer-tile-radius: 0;
+  --hub-tray-card-height: 62px;
+  --hub-tray-tile: 36px;
+  --hub-tray-tile-radius: 0;
+
+  [data-scope="viewer-image"][data-part="toolbar"],
+  [data-scope="viewer-player"][data-part="controls"],
+  [data-scope="attachment-tray"][data-part="card"] {
+    --_cut: var(--hub-cut-m);
+    --_line: var(--hub-line-default);
+    --_line-w: var(--hub-line-width);
+    border-radius: 0;
+    box-shadow: none;
+    clip-path: polygon(0 0, calc(100% - var(--_cut)) 0, 100% var(--_cut), 100% 100%, 0 100%);
+  }
+
+  [data-scope="attachment-tray"][data-part="card"] {
+    --_cut: var(--hub-cut-s);
+  }
+
+  [data-scope="attachment-tray"][data-part="card"][data-state="error"],
+  [data-scope="attachment-tray"][data-part="card"][data-state="too-large"] {
+    --_line: var(--hub-danger);
+  }
+
+  [data-scope="viewer-image"][data-part="toolbar"]::before,
+  [data-scope="viewer-player"][data-part="controls"]::before,
+  [data-scope="attachment-tray"][data-part="card"]::before {
+    z-index: var(--hub-layer-local-raised);
+    border-radius: 0;
+    background: var(--_line);
+    box-shadow: none;
+    clip-path: polygon(
+      evenodd,
+      0 0,
+      calc(100% - var(--_cut)) 0,
+      100% var(--_cut),
+      100% 100%,
+      0 100%,
+      0 0,
+      var(--_line-w) var(--_line-w),
+      var(--_line-w) calc(100% - var(--_line-w)),
+      calc(100% - var(--_line-w)) calc(100% - var(--_line-w)),
+      calc(100% - var(--_line-w)) calc(var(--_cut) + var(--_line-w) * 0.4142),
+      calc(100% - var(--_cut) - var(--_line-w) * 0.4142) var(--_line-w),
+      var(--_line-w) var(--_line-w)
+    );
+    forced-color-adjust: none;
+  }
+
+  /* The file tile: a square ringed in lime, as the message card's (.att-file). */
+  [data-scope="attachment-tray"][data-part="icon"] {
+    background: none;
+    box-shadow: inset 0 0 0 var(--hub-line-width) var(--relay-line-lime, var(--hub-line-accent));
+    color: var(--hub-accent);
+  }
+
+  [data-scope="attachment-tray"][data-part="card"]:is([data-state="error"], [data-state="too-large"])
+    > [data-scope="attachment-tray"][data-part="icon"] {
+    box-shadow: inset 0 0 0 var(--hub-line-width) var(--hub-danger);
+    color: var(--hub-danger);
+  }
+
+  /* The size and type in Relay's micro mono caps, the mockup's .att-file meta. */
+  [data-scope="attachment-tray"][data-part="note"] {
+    font: 500 9.5px/1 var(--hub-font-mono);
+    letter-spacing: 0.12em;
+    text-transform: uppercase;
+  }
+
+  /* A file name is not shouted in the window's title. */
+  [data-scope="dialog"][data-part="content"][data-viewer] > [data-part="header"] [data-part="title"] {
+    text-transform: none;
+  }
+
+  [data-scope="viewer-player"][data-part="disc"],
+  [data-scope="viewer-other"][data-part="icon"] {
+    background: none;
+    box-shadow: inset 0 0 0 var(--hub-line-width) var(--relay-line-lime, var(--hub-line-accent));
+    color: var(--hub-accent);
+  }
+
+  [data-scope="viewer-other"][data-tone="danger"] > [data-scope="viewer-other"][data-part="icon"] {
+    box-shadow: inset 0 0 0 var(--hub-line-width) var(--hub-danger);
+    color: var(--hub-danger);
+  }
+}

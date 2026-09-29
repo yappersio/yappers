@@ -9,15 +9,20 @@ import {
   createAccount,
   discardSpaceAttachmentSelection,
   getConversationPage,
+  getConversationPageAround,
   ignoreContact,
   markConversationRead,
   pickSpaceAttachments,
+  profileAvatarMediaType,
+  readProfileAvatar,
   removeFriend,
   removeSpaceAttachmentSelectionFile,
   resumeAccountBackup,
   resumeDevicePairing,
   cancelDevicePairing,
+  sendDirectMessage,
   unblockContact,
+  updateProfile,
   type AccountBackupResponse,
   type ContactSnapshot,
   type ConversationPageResponse,
@@ -145,6 +150,13 @@ describe("conversation history bridge contract", () => {
         admittedAtMs: 101,
         archiveSeq: "18446744073709551614",
         text: "hello",
+        replyTo: {
+          deliveryId: "delivery-before",
+          state: "available",
+          authorAccountId: "local-id",
+          excerpt: "lunch?",
+          mentionsReader: true,
+        },
       },
     ],
     nextBeforeSeq: "9007199254740993",
@@ -170,6 +182,35 @@ describe("conversation history bridge contract", () => {
     expect(invoke).toHaveBeenLastCalledWith("get_conversation_page", {
       peerAccountId: "peer-id",
       beforeSeq: "9007199254740993",
+    });
+    expect(newest.messages[0]?.replyTo?.deliveryId).toBe("delivery-before");
+  });
+
+  it("jumps to the page around a delivery (test round 1, T20)", async () => {
+    vi.mocked(invoke).mockResolvedValue({ ...conversationPage, hasNewer: true });
+
+    const around = await getConversationPageAround("peer-id", "delivery-before");
+    expect(invoke).toHaveBeenLastCalledWith("get_conversation_page_around", {
+      peerAccountId: "peer-id",
+      deliveryId: "delivery-before",
+    });
+    expect(around.hasNewer).toBe(true);
+  });
+
+  it("sends a direct message with or without a reply target (test round 1, T20)", async () => {
+    vi.mocked(invoke).mockResolvedValue({});
+
+    await sendDirectMessage("peer-id", "plain");
+    expect(invoke).toHaveBeenLastCalledWith("send_direct_message", {
+      peerAccountId: "peer-id",
+      text: "plain",
+      replyTo: null,
+    });
+    await sendDirectMessage("peer-id", "coming", "delivery-before");
+    expect(invoke).toHaveBeenLastCalledWith("send_direct_message", {
+      peerAccountId: "peer-id",
+      text: "coming",
+      replyTo: "delivery-before",
     });
   });
 
@@ -473,5 +514,73 @@ describe("Space attachment selection bridge contract", () => {
         generation: 1,
       },
     });
+  });
+});
+
+describe("profile photo bridge contract", () => {
+  const ACCOUNT_ID = "a".repeat(64);
+  const png = [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00];
+  const webp = [0x52, 0x49, 0x46, 0x46, 0x04, 0x00, 0x00, 0x00, 0x57, 0x45, 0x42, 0x50];
+  const jpeg = [0xff, 0xd8, 0xff, 0xe0];
+
+  beforeEach(() => {
+    vi.mocked(invoke).mockReset();
+  });
+
+  it("keeps, removes or sets the photo with a profile update", async () => {
+    vi.mocked(invoke).mockResolvedValue(response.snapshot);
+    const text = { displayName: "Ada", about: "notes", status: "" };
+
+    await updateProfile("Ada", "notes", "");
+    expect(invoke).toHaveBeenLastCalledWith("update_profile", { ...text, avatar: null });
+    await updateProfile("Ada", "notes", "", { kind: "keep" });
+    expect(invoke).toHaveBeenLastCalledWith("update_profile", { ...text, avatar: null });
+    await updateProfile("Ada", "notes", "", { kind: "remove" });
+    expect(invoke).toHaveBeenLastCalledWith("update_profile", {
+      ...text,
+      avatar: { kind: "remove" },
+    });
+    await updateProfile("Ada", "notes", "", { kind: "set", bytes: new Uint8Array(png) });
+    expect(invoke).toHaveBeenLastCalledWith("update_profile", {
+      ...text,
+      avatar: { kind: "set", avatarBase64: "iVBORw0KGgoA" },
+    });
+  });
+
+  it("names a photo's type from its signature", () => {
+    expect(profileAvatarMediaType(new Uint8Array(png))).toBe("image/png");
+    expect(profileAvatarMediaType(new Uint8Array(webp))).toBe("image/webp");
+    expect(profileAvatarMediaType(new Uint8Array(jpeg))).toBe("image/jpeg");
+    expect(profileAvatarMediaType(new Uint8Array([0x47, 0x49, 0x46]))).toBeNull();
+    expect(profileAvatarMediaType(new Uint8Array(webp.slice(0, 11)))).toBeNull();
+  });
+
+  it("reads a photo as raw bytes with its type, and none as null", async () => {
+    for (const [bytes, mediaType] of [
+      [png, "image/png"],
+      [webp, "image/webp"],
+      [jpeg, "image/jpeg"],
+    ] as const) {
+      const buffer = new Uint8Array(bytes).buffer;
+      vi.mocked(invoke).mockResolvedValue(buffer);
+      await expect(readProfileAvatar(ACCOUNT_ID)).resolves.toEqual({ bytes: buffer, mediaType });
+      expect(invoke).toHaveBeenLastCalledWith("profile_avatar", { accountId: ACCOUNT_ID });
+    }
+    vi.mocked(invoke).mockResolvedValue(new ArrayBuffer(0));
+    await expect(readProfileAvatar(ACCOUNT_ID)).resolves.toBeNull();
+  });
+
+  it.each([
+    ["a JSON array", png],
+    ["a typed-array view", new Uint8Array(png)],
+    ["bytes of no photo type", new Uint8Array([1, 2, 3]).buffer],
+  ])("rejects %s", async (_label, value) => {
+    vi.mocked(invoke).mockResolvedValue(value);
+    await expect(readProfileAvatar(ACCOUNT_ID)).rejects.toThrow("Profile avatar response");
+  });
+
+  it("refuses an account id that is none before invoking", async () => {
+    await expect(readProfileAvatar("A".repeat(64))).rejects.toThrow("accountId is invalid");
+    expect(invoke).not.toHaveBeenCalled();
   });
 });

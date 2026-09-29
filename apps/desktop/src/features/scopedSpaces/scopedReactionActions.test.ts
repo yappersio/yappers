@@ -42,6 +42,7 @@ function message(overrides: Partial<ScopedMessage> = {}): ScopedMessage {
     reactions: [],
     pinned: false,
     blockedAuthor: false,
+    replyTo: null,
     ...overrides,
   };
 }

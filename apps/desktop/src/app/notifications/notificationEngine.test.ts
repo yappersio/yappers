@@ -155,6 +155,32 @@ describe("a message in a Space channel", () => {
     });
   });
 
+  it("counts a reply to the reader's own message as a mention (test round 1, T20)", async () => {
+    const harness = createHarness();
+    await harness.start();
+    unfocused(harness);
+    const first = fresh({ text: "warm up" });
+    await arrive(harness, [first]);
+    const reply = fresh({
+      text: "agreed",
+      replyTo: {
+        targetOperationId: "7".repeat(64),
+        state: "available",
+        authorAccountId: ME,
+        authorDisplayName: LOCAL_NAME,
+        excerpt: "my plan",
+        hasAttachments: false,
+        mentionsReader: true,
+      },
+    });
+    await arrive(harness, [reply, first]);
+    expect(harness.sounds.play).toHaveBeenLastCalledWith("mention");
+    expect(harness.notifier.show).toHaveBeenLastCalledWith({
+      title: "Atlas \u{203a} #general",
+      body: "Alice mentioned you: agreed",
+    });
+  });
+
   it("notifies of a mention in the open channel while the window is unfocused, and only then", async () => {
     const harness = createHarness();
     await harness.start();

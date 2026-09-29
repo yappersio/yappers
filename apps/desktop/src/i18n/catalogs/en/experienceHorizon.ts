@@ -46,6 +46,8 @@ export const experienceHorizonMessages = {
     pathDirect: "direct",
     pathRelayed: "through a relay",
     pathConnecting: "connecting",
+    pathOnline: "online, no live link",
+    yourDevice: "your device",
   },
   portal: {
     members: (count: number) => `${count} member${count === 1 ? "" : "s"}`,

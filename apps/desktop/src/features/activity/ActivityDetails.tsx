@@ -11,15 +11,17 @@ import {
 import { useI18n } from "../../i18n/I18nProvider";
 import { formatBytes, formatDateTime } from "../../i18n/format";
 import { userTextLang } from "../../shared/theme/userTextLang";
-import { HubButton } from "../../shared/ui/primitive/HubButton";
+import { SheetPanel } from "../../shared/ui/overlay/HubSheet";
 import { useConfirm } from "../../shared/ui/overlay/useConfirm";
+import { HubButton } from "../../shared/ui/primitive/HubButton";
 
 type ActionTone = "pending" | "success" | "warning" | "error";
 
 /**
  * The selected stream item's details (design-system 10.16, C): the metadata
  * list, the action result line, Retry delivery and Cancel delivery (through
- * the confirmation service, neutral tone). Content for `ContextSlot`.
+ * the confirmation service, neutral tone). Content for `ContextSlot`, on the
+ * sheet's panel inset.
  */
 export function ActivityDetails({
   item,
@@ -92,7 +94,7 @@ export function ActivityDetails({
   }
 
   return (
-    <div className="activity-details">
+    <SheetPanel>
       {/* Who and what first, in words; the technical record under it (THEME2). */}
       <header className="activity-details-summary">
         <span className="activity-details-direction" aria-hidden="true">
@@ -175,7 +177,7 @@ export function ActivityDetails({
           </HubButton>
         </div>
       )}
-    </div>
+    </SheetPanel>
   );
 }
 

@@ -521,6 +521,12 @@
   fill: var(--hub-surface-reading-solid, var(--hub-surface-sunken));
 }
 
+/* The sessions past the drawing's cap: "+N". */
+[data-scope="space-members"][data-part="mesh"] [data-part="mesh-more"] {
+  fill: var(--hub-text-tertiary);
+  font: var(--hub-type-micro);
+}
+
 [data-scope="space-members"][data-part="foot-node"] {
   display: block;
   flex: 1 1 auto;

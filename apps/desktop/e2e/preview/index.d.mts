@@ -23,6 +23,10 @@ export type PreviewScenarioName =
   | "offline"
   | "startup"
   | "syncing-space"
+  | "link-map-mixed"
+  | "link-map-alone"
+  | "link-map-crowd"
+  | "link-map-voice"
   // The six concept-mockup worlds (docs/design/mockups, fixtures/mockups.mjs):
   // never a bare `?scenario=`, only ever reached through a mockup-<exp>-chat
   // or mockup-<exp>-voice catalogue entry's own `world` field.

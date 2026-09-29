@@ -1,0 +1,69 @@
+import { useEffect, useRef, useState } from "react";
+
+import {
+  loadPreview,
+  revokePreview,
+  type PreviewContent,
+  type PreviewFailure,
+  type ViewerSource,
+} from "./previewContent";
+
+export type PreviewState =
+  | { status: "loading" }
+  | { status: "failed"; failure: PreviewFailure }
+  | { status: "ready"; content: PreviewContent };
+
+/**
+ * A media view's object URL is freed this long after the viewer closes, so
+ * the picture does not blank while the window plays its exit.
+ */
+const REVOKE_DELAY_MS = 400;
+
+/**
+ * Loads the preview while the viewer is open (and again after `attempt`
+ * changes: Retry). The result of a load the viewer has since closed or
+ * retried is dropped, and its object URL freed; the open view's URL is freed
+ * when the viewer closes.
+ */
+export function useAttachmentPreview(
+  source: ViewerSource,
+  open: boolean,
+  attempt: number,
+): PreviewState {
+  const [state, setState] = useState<PreviewState>({ status: "loading" });
+  const sourceRef = useRef(source);
+  sourceRef.current = source;
+
+  // A new opening or a retry starts from "loading" in the same render, so the
+  // previous result (whose object URL may be freed by now) is never painted.
+  const [seen, setSeen] = useState({ open, attempt });
+  if (seen.open !== open || seen.attempt !== attempt) {
+    setSeen({ open, attempt });
+    if (open) setState({ status: "loading" });
+  }
+
+  useEffect(() => {
+    if (!open) return undefined;
+    let current = true;
+    let held: PreviewContent | null = null;
+    void loadPreview(sourceRef.current).then((result) => {
+      if (!result.ok) {
+        if (current) setState({ status: "failed", failure: result.failure });
+        return;
+      }
+      if (!current) {
+        revokePreview(result.content);
+        return;
+      }
+      held = result.content;
+      setState({ status: "ready", content: result.content });
+    });
+    return () => {
+      current = false;
+      const content = held;
+      if (content !== null) window.setTimeout(() => revokePreview(content), REVOKE_DELAY_MS);
+    };
+  }, [open, attempt]);
+
+  return state;
+}

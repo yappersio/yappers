@@ -1,0 +1,120 @@
+import { invoke } from "@tauri-apps/api/core";
+import { beforeEach, describe, expect, it, vi } from "vitest";
+
+import { fetchLinkImage, scopedPreviewJoin } from "./linkPreviewBridge";
+
+vi.mock("@tauri-apps/api/core", () => ({
+  invoke: vi.fn(),
+}));
+
+const SPACE_ID = "ab".repeat(32);
+const DETAILS = {
+  spaceName: "Book club",
+  memberCount: 12,
+  onlineCount: 3,
+  inviterName: "Ada",
+  admission: "invite",
+  expiresAtMs: 1_800_000_000_000,
+};
+const OPEN = {
+  status: "open",
+  spaceId: SPACE_ID,
+  linkKind: "invite",
+  linkText: "hubinvite1:AAAA",
+  hintedName: "Book club",
+  details: DETAILS,
+};
+const NO_LINK = {
+  status: "invalid",
+  spaceId: null,
+  linkKind: null,
+  linkText: null,
+  hintedName: null,
+  details: null,
+};
+
+beforeEach(() => {
+  vi.mocked(invoke).mockReset();
+});
+
+describe("the Space join preview", () => {
+  it("passes the input as typed and reads an open preview", async () => {
+    vi.mocked(invoke).mockResolvedValue(OPEN);
+    await expect(scopedPreviewJoin("7k2p 9qxm")).resolves.toEqual(OPEN);
+    expect(invoke).toHaveBeenCalledWith("scoped_preview_join", { linkOrCode: "7k2p 9qxm" });
+  });
+
+  it("reads every verdict, with details only where they belong", async () => {
+    const member = { ...OPEN, status: "alreadyMember" };
+    const memberOffline = { ...OPEN, status: "alreadyMember", details: null };
+    const closed = ["expired", "revoked", "notForYou", "unreachable"].map((status) => ({
+      ...OPEN,
+      status,
+      details: null,
+    }));
+    for (const preview of [member, memberOffline, ...closed, NO_LINK]) {
+      vi.mocked(invoke).mockResolvedValue(preview);
+      await expect(scopedPreviewJoin("hubinvite1:AAAA")).resolves.toEqual(preview);
+    }
+    const unreachableCode = { ...NO_LINK, status: "unreachable" };
+    vi.mocked(invoke).mockResolvedValue(unreachableCode);
+    await expect(scopedPreviewJoin("7K2P-9QXM")).resolves.toEqual(unreachableCode);
+  });
+
+  it("rejects a preview whose parts disagree", async () => {
+    for (const preview of [
+      { ...OPEN, details: null },
+      { ...OPEN, status: "revoked" },
+      { ...OPEN, linkKind: null },
+      { ...NO_LINK, hintedName: "Book club" },
+      { ...OPEN, status: "joined" },
+      { ...OPEN, spaceId: "not an id" },
+      { ...OPEN, details: { ...DETAILS, onlineCount: 13 } },
+      { ...OPEN, details: { ...DETAILS, admission: "maybe" } },
+      { ...OPEN, details: { ...DETAILS, spaceName: "" } },
+      { ...OPEN, extra: 1 },
+    ]) {
+      vi.mocked(invoke).mockResolvedValue(preview);
+      await expect(scopedPreviewJoin("hubinvite1:AAAA")).rejects.toThrow("invalid");
+    }
+  });
+});
+
+function imageResponse(contentType: string, image: number[]): ArrayBuffer {
+  const bytes = [contentType.length, ...Array.from(contentType, (char) => char.charCodeAt(0))];
+  return new Uint8Array([...bytes, ...image]).buffer;
+}
+
+describe("the link image fetch", () => {
+  it("splits the content type from the image bytes", async () => {
+    const png = [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a];
+    vi.mocked(invoke).mockResolvedValue(imageResponse("image/png", png));
+    const image = await fetchLinkImage("https://example.com/cat.png");
+    expect(invoke).toHaveBeenCalledWith("fetch_link_image", {
+      url: "https://example.com/cat.png",
+    });
+    expect(image.contentType).toBe("image/png");
+    expect(Array.from(new Uint8Array(image.bytes))).toEqual(png);
+  });
+
+  it("rejects an answer that is not an image of the four types", async () => {
+    for (const response of [
+      imageResponse("image/svg+xml", [1, 2, 3]),
+      new Uint8Array([20, 0x69]).buffer,
+      new ArrayBuffer(0),
+      [1, 2, 3],
+      "image/png",
+    ]) {
+      vi.mocked(invoke).mockResolvedValue(response);
+      await expect(fetchLinkImage("https://example.com/cat.png")).rejects.toThrow("invalid");
+    }
+  });
+
+  it("refuses a URL it cannot send before any call", async () => {
+    await expect(fetchLinkImage("")).rejects.toThrow("url is invalid");
+    await expect(fetchLinkImage(`https://example.com/${"a".repeat(4_096)}`)).rejects.toThrow(
+      "url is invalid",
+    );
+    expect(invoke).not.toHaveBeenCalled();
+  });
+});

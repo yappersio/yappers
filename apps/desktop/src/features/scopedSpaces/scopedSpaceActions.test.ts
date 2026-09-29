@@ -56,6 +56,7 @@ function message(byte: string) {
     reactions: [],
     pinned: false,
     blockedAuthor: false,
+    replyTo: null,
   };
 }
 
@@ -162,6 +163,7 @@ describe("createScopedSpaceAction", () => {
     vi.mocked(scopedCreateSpace).mockResolvedValue({
       spaceId: SPACE_ID,
       genesisOperationId: "g".repeat(64),
+      defaultChannelsErrorCode: null,
     });
     vi.mocked(scopedListSpaces).mockResolvedValue({
       spaces: [
@@ -184,11 +186,29 @@ describe("createScopedSpaceAction", () => {
 
     const result = await createScopedSpaceAction(store, "New Space");
 
-    expect(result).toEqual({ ok: true, spaceId: SPACE_ID });
+    expect(result).toEqual({ ok: true, spaceId: SPACE_ID, defaultChannelsErrorCode: null });
     expect(scopedCreateSpace).toHaveBeenCalledWith("New Space");
     expect(scopedListSpaces).toHaveBeenCalledTimes(1);
     const entry = store.getState().entries[SCOPED_SPACE_LIST_KEY];
     expect(entry?.kind === "spaceList" ? entry.spaces[0]?.spaceId : null).toBe(SPACE_ID);
+  });
+
+  it("hands on why the new Space lacks its first channels, and still refreshes the list", async () => {
+    vi.mocked(scopedCreateSpace).mockResolvedValue({
+      spaceId: SPACE_ID,
+      genesisOperationId: "g".repeat(64),
+      defaultChannelsErrorCode: "scoped_internal",
+    });
+    vi.mocked(scopedListSpaces).mockResolvedValue({ spaces: [], syncing: [] });
+
+    const result = await createScopedSpaceAction(createScopedSpaceQueryStore(), "New Space");
+
+    expect(result).toEqual({
+      ok: true,
+      spaceId: SPACE_ID,
+      defaultChannelsErrorCode: "scoped_internal",
+    });
+    expect(scopedListSpaces).toHaveBeenCalledTimes(1);
   });
 });
 
@@ -206,6 +226,7 @@ describe("createScopedChannelAction", () => {
           unreadCount: 0,
           categoryId: null,
           topic: null,
+          icon: null,
           pinnedCount: 0,
         },
       ],

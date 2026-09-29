@@ -164,6 +164,7 @@ describe("fetchScopedSpaceChannels", () => {
       unreadCount: 0,
       categoryId: null,
       topic: null,
+      icon: null,
       pinnedCount: 0,
     };
     const category = { categoryId: "c".repeat(64), name: "Topics" };
@@ -277,6 +278,9 @@ describe("fetchScopedSpaceRoles", () => {
     roleId: "b".repeat(64),
     name: "Moderators",
     permissions: ["ban", "kick"],
+    color: null,
+    badge: null,
+    hoist: false,
     memberCount: 1,
   };
 

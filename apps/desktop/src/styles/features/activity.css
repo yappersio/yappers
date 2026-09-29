@@ -270,6 +270,42 @@
   grid-column: -2;
 }
 
+/* The status pill's sidebar is one narrow column: four columns crushed the name to nothing and
+   pushed the time past the edge. Here the name and its kind take the row, and the state and the
+   time share the line under them. */
+.activity-sidebar .activity-list [data-scope="activity-row"][data-part="root"] {
+  grid-template-columns: 32px max-content minmax(0, 1fr);
+  column-gap: var(--hub-space-2-5);
+  row-gap: var(--hub-space-0-5);
+  padding-inline: var(--hub-space-1);
+}
+
+.activity-sidebar [data-scope="activity-row"][data-part="direction"] {
+  grid-area: 1 / 1 / span 2;
+}
+
+.activity-sidebar [data-scope="activity-row"][data-part="summary"] {
+  grid-area: 1 / 2 / auto / -1;
+}
+
+.activity-sidebar [data-scope="activity-row"][data-part="state"] {
+  grid-area: 2 / 2;
+}
+
+.activity-sidebar [data-scope="activity-row"][data-part="time"] {
+  grid-area: 2 / 3;
+}
+
+/* Everything under the name is a caption here, so the state and the time fit whole. */
+.activity-sidebar [data-scope="activity-row"]:is([data-part="state"], [data-part="time"]),
+.activity-sidebar [data-scope="activity-row"][data-part="summary"] span {
+  font: var(--hub-type-caption);
+}
+
+.activity-sidebar [data-scope="activity-row"][data-part="root"][data-kind="provider"] > [data-part="time"] {
+  grid-column: 2 / -1;
+}
+
 [data-scope="activity-row"][data-part="time"] {
   min-width: 0;
   overflow: hidden;

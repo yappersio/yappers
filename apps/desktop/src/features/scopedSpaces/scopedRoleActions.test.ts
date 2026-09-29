@@ -62,8 +62,12 @@ const MODERATORS = {
   roleId: ROLE_ID,
   name: "Moderators",
   permissions: ["kick" as const],
+  color: 0x3498db,
+  badge: "crossed-swords",
+  hoist: true,
   memberCount: 1,
 };
+const PLAIN = { color: null, badge: null, hoist: false };
 const MEMBER = {
   accountId: ACCOUNT_ID,
   isOwner: false,
@@ -100,7 +104,7 @@ describe("defineScopedRoleAction", () => {
     const result = await defineScopedRoleAction(store, SPACE_ID, "Moderators", ["kick"]);
 
     expect(result).toEqual({ ok: true });
-    expect(scopedDefineRole).toHaveBeenCalledWith(SPACE_ID, "Moderators", ["kick"]);
+    expect(scopedDefineRole).toHaveBeenCalledWith(SPACE_ID, "Moderators", ["kick"], PLAIN);
     expect(store.getState().entries[scopedRolesKey(SPACE_ID)]).toMatchObject({
       kind: "roles",
       status: "ready",
@@ -120,6 +124,15 @@ describe("defineScopedRoleAction", () => {
     expect(scopedSpaceRoles).not.toHaveBeenCalled();
     expect(store.getState().entries).toEqual({});
   });
+
+  it("passes the look it is given", async () => {
+    vi.mocked(scopedDefineRole).mockResolvedValue({ roleId: ROLE_ID });
+    const look = { color: 0xe74c3c, badge: "crown", hoist: true };
+
+    await defineScopedRoleAction(createScopedSpaceQueryStore(), SPACE_ID, "Mods", [], look);
+
+    expect(scopedDefineRole).toHaveBeenCalledWith(SPACE_ID, "Mods", [], look);
+  });
 });
 
 describe("updateScopedRoleAction/deleteScopedRoleAction", () => {
@@ -130,10 +143,39 @@ describe("updateScopedRoleAction/deleteScopedRoleAction", () => {
     const result = await updateScopedRoleAction(store, SPACE_ID, ROLE_ID, "Mods", ["ban", "kick"]);
 
     expect(result).toEqual({ ok: true });
-    expect(scopedUpdateRole).toHaveBeenCalledWith(SPACE_ID, ROLE_ID, "Mods", ["ban", "kick"]);
+    expect(scopedUpdateRole).toHaveBeenCalledWith(
+      SPACE_ID,
+      ROLE_ID,
+      "Mods",
+      ["ban", "kick"],
+      PLAIN,
+    );
     expect(scopedSpaceRoles).toHaveBeenCalledWith(SPACE_ID);
     expect(scopedListSpaces).toHaveBeenCalledTimes(1);
     expect(scopedSpaceMembers).not.toHaveBeenCalled();
+  });
+
+  it("keeps the cached role's look when given none, and passes the one it is given", async () => {
+    vi.mocked(scopedUpdateRole).mockResolvedValue({ operationId: OPERATION_ID });
+    const store = createScopedSpaceQueryStore();
+    store.getState().replace(scopedRolesKey(SPACE_ID), {
+      kind: "roles",
+      spaceId: SPACE_ID,
+      status: "ready",
+      roles: [MODERATORS],
+      requestGeneration: 1,
+      errorCode: null,
+    });
+
+    await updateScopedRoleAction(store, SPACE_ID, ROLE_ID, "Mods", ["kick"]);
+    expect(scopedUpdateRole).toHaveBeenLastCalledWith(SPACE_ID, ROLE_ID, "Mods", ["kick"], {
+      color: 0x3498db,
+      badge: "crossed-swords",
+      hoist: true,
+    });
+
+    await updateScopedRoleAction(store, SPACE_ID, ROLE_ID, "Mods", ["kick"], PLAIN);
+    expect(scopedUpdateRole).toHaveBeenLastCalledWith(SPACE_ID, ROLE_ID, "Mods", ["kick"], PLAIN);
   });
 
   it("deletes the role, then refetches the roles, the member rows and the Space list", async () => {

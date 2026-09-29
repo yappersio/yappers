@@ -1,0 +1,715 @@
+/*
+ * The attachment viewer and the composer's attachment tray (test round 1, wave 1, T4). Imported
+ * into hub.features by styles/imports/av1.css; the per-experience dialects are in
+ * styles/skins/attachment-viewer.css. Every rule reads look tokens only: the component tokens
+ * below (`--hub-viewer-*`, `--hub-tray-*`, `--hub-code-*`) carry a semantic fallback and are what
+ * the skins override. Only transform and opacity move.
+ */
+
+/* ------------------------------------------------------------------------------------------ */
+/* A file name shortened in the middle: the start gives way, the extension never does.         */
+
+[data-scope="file-name"][data-part="root"] {
+  display: flex;
+  min-inline-size: 0;
+  white-space: nowrap;
+  unicode-bidi: isolate;
+}
+
+[data-scope="file-name"][data-part="start"] {
+  min-inline-size: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  unicode-bidi: isolate;
+}
+
+[data-scope="file-name"][data-part="end"] {
+  flex: none;
+  unicode-bidi: isolate;
+}
+
+/* ------------------------------------------------------------------------------------------ */
+/* The message card's open layer: a downloaded file's card opens the viewer when pressed. The   */
+/* layer comes first in the tab order and the card's own Save button stays above it.            */
+
+[data-scope="space-attachment"][data-part="root"] {
+  position: relative;
+}
+
+[data-scope="space-attachment"][data-part="open"] {
+  position: absolute;
+  inset: 0;
+  z-index: var(--hub-layer-local-raised);
+  border-radius: var(--hub-open-radius, var(--hub-radius-md));
+  cursor: pointer;
+}
+
+[data-scope="space-attachment"][data-part="open"]:hover {
+  box-shadow: inset 0 0 0 var(--hub-line-width) var(--hub-line-accent);
+}
+
+[data-scope="space-attachment"][data-part="root"] [data-scope="attachment-card"][data-part="action"] {
+  position: relative;
+  z-index: var(--hub-layer-local-overlay);
+}
+
+/* ------------------------------------------------------------------------------------------ */
+/* The window: a dialog with one fixed size per kind, so loading, failing and showing never    */
+/* resize it. Text, code, images and video are wide; audio and the Save card are compact.      */
+
+[data-scope="dialog"][data-part="content"][data-viewer] {
+  --_width: min(1120px, calc(100vw - var(--hub-space-12)));
+  block-size: min(780px, calc(100dvh - var(--hub-space-12)));
+}
+
+[data-scope="dialog"][data-part="content"]:is([data-viewer="audio"], [data-viewer="other"]) {
+  --_width: 560px;
+  block-size: auto;
+}
+
+[data-scope="dialog"][data-part="content"][data-viewer="other"] {
+  --_width: 480px;
+}
+
+/* A video that could not enter full screen fills the window instead. */
+[data-scope="dialog"][data-part="positioner"]:has(> [data-part="content"][data-filled]) {
+  padding: 0;
+}
+
+[data-scope="dialog"][data-part="content"][data-viewer][data-filled] {
+  inline-size: 100vw;
+  block-size: 100dvh;
+  max-block-size: 100dvh;
+  border-radius: 0;
+  translate: none;
+}
+
+[data-scope="dialog"][data-part="content"][data-viewer] > [data-part="header"] {
+  align-items: center;
+  padding: var(--hub-space-3) var(--hub-space-3) var(--hub-space-3) var(--hub-space-5);
+}
+
+[data-scope="dialog"][data-part="content"][data-viewer] > [data-part="header"] > [data-part="heading"] {
+  gap: 0;
+  padding-top: 0;
+}
+
+[data-scope="dialog"][data-part="content"][data-viewer] > [data-part="header"] [data-part="title"] {
+  font: var(--hub-type-author);
+  font-stretch: var(--hub-type-author-stretch);
+  letter-spacing: var(--hub-type-author-tracking);
+  text-transform: none;
+}
+
+[data-scope="dialog"][data-part="content"][data-viewer] > [data-part="header"] [data-part="description"] {
+  color: var(--hub-text-tertiary);
+  font: var(--hub-type-meta);
+  font-variant-numeric: tabular-nums;
+}
+
+[data-scope="dialog"][data-part="content"][data-viewer] > [data-part="body"] {
+  display: grid;
+  grid-template-rows: minmax(0, 1fr);
+  min-block-size: 0;
+  padding: 0 var(--hub-space-5);
+  overflow: hidden;
+}
+
+/* The compact windows size to their content and scroll only in a window too short for it. */
+[data-scope="dialog"][data-part="content"]:is([data-viewer="audio"], [data-viewer="other"]) > [data-part="body"] {
+  grid-template-rows: auto;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+
+[data-scope="dialog"][data-part="content"][data-viewer] > [data-part="feedback"] {
+  min-block-size: var(--hub-space-8);
+  padding: var(--hub-space-2) var(--hub-space-5) var(--hub-space-3);
+}
+
+/* Full screen (the stage in the browser's top layer) draws no rounded well. */
+[data-scope="viewer-player"][data-part="stage"]:fullscreen {
+  border-radius: 0;
+}
+
+/* The wells: the surface a file's content sits on, with the ink tokens' guaranteed contrast. */
+[data-scope="viewer-text"][data-part="root"],
+[data-scope="viewer-code"][data-part="root"],
+[data-scope="viewer-other"][data-part="root"] {
+  border-radius: var(--hub-viewer-well-radius, var(--hub-radius-lg));
+  background: var(--hub-viewer-well-bg, var(--hub-surface-reading-solid));
+  box-shadow: var(--hub-viewer-well-edge, inset 0 0 0 var(--hub-line-width) var(--hub-line-subtle));
+}
+
+/* The scrolling wells take the keyboard's focus: the ring sits inside them. */
+[data-scope="viewer-text"][data-part="root"],
+[data-scope="viewer-code"][data-part="root"] {
+  outline-offset: calc(-1 * var(--hub-focus-width));
+}
+
+[data-scope="viewer"][data-part="loading"] {
+  display: grid;
+  min-block-size: 240px;
+  place-items: center;
+  color: var(--hub-text-tertiary);
+}
+
+/* ------------------------------------------------------------------------------------------ */
+/* Text                                                                                        */
+
+[data-scope="viewer-text"][data-part="root"] {
+  min-block-size: 0;
+  padding: var(--hub-space-4) var(--hub-space-5);
+  overflow: auto;
+  overscroll-behavior: contain;
+  color: var(--hub-text-body);
+}
+
+[data-scope="viewer-text"][data-part="text"] {
+  margin: 0;
+  font: 400 13px/1.65 var(--hub-font-mono);
+  font-variant-ligatures: none;
+  overflow-wrap: anywhere;
+  tab-size: 4;
+  white-space: pre-wrap;
+}
+
+/* ------------------------------------------------------------------------------------------ */
+/* Code: chunks of whole lines, each one `pre` of text beside its gutter of numbers. The        */
+/* palette is the look's ink tokens, so every look colours code in its own hues.                */
+
+[data-scope="viewer-code"][data-part="root"] {
+  --_line: 20px;
+  --hub-code-keyword: var(--hub-accent-ink);
+  --hub-code-tag: var(--hub-accent-ink);
+  --hub-code-string: var(--hub-positive-ink);
+  --hub-code-number: var(--hub-warning-ink);
+  --hub-code-escape: var(--hub-warning-ink);
+  --hub-code-changed: var(--hub-warning-ink);
+  --hub-code-function: var(--hub-info-ink);
+  --hub-code-attribute: var(--hub-info-ink);
+  --hub-code-type: var(--hub-attention-ink);
+  --hub-code-property: var(--hub-text-primary);
+  --hub-code-punctuation: var(--hub-text-secondary);
+  --hub-code-comment: var(--hub-text-tertiary);
+  --hub-code-meta: var(--hub-text-tertiary);
+  --hub-code-deleted: var(--hub-danger-ink);
+  --hub-code-inserted: var(--hub-positive-ink);
+  --hub-code-link: var(--hub-text-link);
+  min-block-size: 0;
+  overflow: auto;
+  overscroll-behavior: contain;
+  color: var(--hub-text-body);
+  font: 400 13px/var(--_line) var(--hub-font-mono);
+  font-variant-ligatures: none;
+  tab-size: 4;
+}
+
+/* The widest line sets the scrolling width, so scrolling never depends on which chunks laid out. */
+[data-scope="viewer-code"][data-part="lines"] {
+  min-inline-size: calc(var(--viewer-code-digits) * 1ch + var(--hub-space-8) + var(--viewer-code-columns) * 1ch);
+  padding-block: var(--hub-space-3);
+}
+
+[data-scope="viewer-code"][data-part="chunk"] {
+  display: grid;
+  grid-template-columns: calc(var(--viewer-code-digits) * 1ch + var(--hub-space-8)) minmax(0, 1fr);
+  content-visibility: auto;
+  contain-intrinsic-block-size: auto calc(var(--viewer-chunk-lines) * var(--_line));
+}
+
+[data-scope="viewer-code"][data-part="gutter"] {
+  position: sticky;
+  inset-inline-start: 0;
+  z-index: var(--hub-layer-local-raised);
+  margin: 0;
+  padding-inline: var(--hub-space-3);
+  background: var(--hub-viewer-well-bg, var(--hub-surface-reading-solid));
+  color: var(--hub-text-tertiary);
+  font: inherit;
+  font-variant-numeric: tabular-nums;
+  text-align: end;
+  user-select: none;
+}
+
+[data-scope="viewer-code"][data-part="code"] {
+  margin: 0;
+  padding-inline-end: var(--hub-space-5);
+  font: inherit;
+  white-space: pre;
+}
+
+[data-scope="viewer-code"] [data-role="keyword"] { color: var(--hub-code-keyword); }
+[data-scope="viewer-code"] [data-role="tag"] { color: var(--hub-code-tag); }
+[data-scope="viewer-code"] [data-role="string"] { color: var(--hub-code-string); }
+[data-scope="viewer-code"] [data-role="number"] { color: var(--hub-code-number); }
+[data-scope="viewer-code"] [data-role="escape"] { color: var(--hub-code-escape); }
+[data-scope="viewer-code"] [data-role="function"] { color: var(--hub-code-function); }
+[data-scope="viewer-code"] [data-role="attribute"] { color: var(--hub-code-attribute); }
+[data-scope="viewer-code"] [data-role="type"] { color: var(--hub-code-type); }
+[data-scope="viewer-code"] [data-role="property"] { color: var(--hub-code-property); }
+[data-scope="viewer-code"] [data-role="punctuation"] { color: var(--hub-code-punctuation); }
+[data-scope="viewer-code"] [data-role="comment"] { color: var(--hub-code-comment); font-style: italic; }
+[data-scope="viewer-code"] [data-role="meta"] { color: var(--hub-code-meta); }
+[data-scope="viewer-code"] [data-role="heading"] { color: var(--hub-text-primary); font-weight: 700; }
+[data-scope="viewer-code"] [data-role="strong"] { color: var(--hub-text-primary); font-weight: 700; }
+[data-scope="viewer-code"] [data-role="emphasis"] { color: var(--hub-text-primary); font-style: italic; }
+[data-scope="viewer-code"] [data-role="link"] { color: var(--hub-code-link); text-decoration: underline; }
+[data-scope="viewer-code"] [data-role="deleted"] { background: var(--hub-danger-soft); color: var(--hub-code-deleted); }
+[data-scope="viewer-code"] [data-role="inserted"] { background: var(--hub-positive-soft); color: var(--hub-code-inserted); }
+[data-scope="viewer-code"] [data-role="changed"] { background: var(--hub-warning-soft); color: var(--hub-code-changed); }
+
+/* ------------------------------------------------------------------------------------------ */
+/* The floating panels over a stage: the image toolbar and the player's controls.               */
+
+[data-scope="viewer-image"][data-part="toolbar"],
+[data-scope="viewer-player"][data-part="controls"] {
+  position: absolute;
+  inset-inline: 0;
+  inset-block-end: var(--hub-space-4);
+  z-index: var(--hub-layer-local-raised);
+  display: flex;
+  align-items: center;
+  gap: var(--hub-space-1);
+  margin-inline: auto;
+  padding: var(--hub-space-1) var(--hub-space-2);
+  border-radius: var(--hub-viewer-panel-radius, var(--hub-radius-xl));
+  background: var(--hub-viewer-panel-bg, var(--hub-surface-overlay-solid));
+  box-shadow: var(--hub-viewer-panel-shadow, var(--hub-shadow-float));
+  color: var(--hub-text-secondary);
+}
+
+[data-scope="viewer-image"][data-part="toolbar"]::before,
+[data-scope="viewer-player"][data-part="controls"]::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  box-shadow: var(--hub-viewer-panel-edge, var(--hub-rim));
+  pointer-events: none;
+}
+
+/* ------------------------------------------------------------------------------------------ */
+/* Image                                                                                       */
+
+[data-scope="viewer-image"][data-part="root"] {
+  position: relative;
+  display: grid;
+  min-block-size: 0;
+  border-radius: var(--hub-viewer-well-radius, var(--hub-radius-lg));
+  overflow: hidden;
+}
+
+/* The stage is dark in every look (the tooltip surface), with a quiet checkerboard behind
+   transparent pictures. */
+[data-scope="viewer-image"][data-part="stage"] {
+  position: relative;
+  min-block-size: 0;
+  overflow: hidden;
+  background: var(--hub-viewer-stage-bg, var(--hub-tooltip-bg));
+  cursor: grab;
+  outline-offset: calc(-1 * var(--hub-focus-width));
+  touch-action: none;
+}
+
+[data-scope="viewer-image"][data-part="stage"]::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background: conic-gradient(
+      var(--hub-viewer-check, color-mix(in srgb, var(--hub-tooltip-fg) 7%, transparent)) 25%,
+      transparent 0 50%,
+      var(--hub-viewer-check, color-mix(in srgb, var(--hub-tooltip-fg) 7%, transparent)) 0 75%,
+      transparent 0
+    )
+    0 0 / 20px 20px;
+  pointer-events: none;
+}
+
+[data-scope="viewer-image"][data-part="stage"][data-dragging] {
+  cursor: grabbing;
+}
+
+[data-scope="viewer-image"][data-part="image"] {
+  position: absolute;
+  inset-block-start: 0;
+  inset-inline-start: 0;
+  max-inline-size: none;
+  max-block-size: none;
+  opacity: 0;
+  transform-origin: 0 0;
+  transition: opacity var(--hub-motion-control) var(--hub-ease-standard);
+  user-select: none;
+}
+
+[data-scope="viewer-image"][data-part="root"][data-state="ready"] [data-part="image"] {
+  opacity: 1;
+}
+
+[data-scope="viewer-image"][data-part="spinner"] {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  place-items: center;
+  color: var(--hub-tooltip-fg);
+}
+
+[data-scope="viewer-image"][data-part="toolbar"] {
+  inline-size: max-content;
+}
+
+[data-scope="viewer-image"][data-part="level"] {
+  min-inline-size: 5ch;
+  color: var(--hub-text-secondary);
+  text-align: center;
+}
+
+/* ------------------------------------------------------------------------------------------ */
+/* Audio and video                                                                             */
+
+[data-scope="viewer-player"][data-part="root"] {
+  display: grid;
+  min-block-size: 0;
+}
+
+[data-scope="viewer-player"][data-part="stage"] {
+  position: relative;
+  display: grid;
+  min-block-size: 0;
+  border-radius: var(--hub-viewer-well-radius, var(--hub-radius-lg));
+  background: var(--hub-viewer-stage-bg, var(--hub-tooltip-bg));
+  outline-offset: calc(-1 * var(--hub-focus-width));
+  overflow: hidden;
+}
+
+[data-scope="viewer-player"][data-part="video"] {
+  inline-size: 100%;
+  block-size: 100%;
+  min-block-size: 0;
+  object-fit: contain;
+  cursor: pointer;
+}
+
+/* Video controls fade while it plays and the pointer rests; focus inside keeps them. */
+[data-scope="viewer-player"][data-kind="video"] [data-part="controls"] {
+  inline-size: min(720px, calc(100% - var(--hub-space-8)));
+  transition: opacity var(--hub-motion-control) var(--hub-ease-standard);
+}
+
+[data-scope="viewer-player"][data-kind="video"] [data-part="stage"][data-idle] {
+  cursor: none;
+}
+
+[data-scope="viewer-player"][data-part="stage"][data-idle] [data-part="controls"]:not(:focus-within) {
+  opacity: 0;
+  pointer-events: none;
+}
+
+/* Audio: a cover card above the controls, in the window's compact size. */
+[data-scope="viewer-player"][data-kind="audio"] [data-part="stage"] {
+  grid-template-rows: minmax(0, 1fr) auto;
+  gap: var(--hub-space-5);
+  padding: var(--hub-space-8) var(--hub-space-5) var(--hub-space-5);
+  background: var(--hub-viewer-well-bg, var(--hub-surface-reading-solid));
+  box-shadow: var(--hub-viewer-well-edge, inset 0 0 0 var(--hub-line-width) var(--hub-line-subtle));
+}
+
+[data-scope="viewer-player"][data-kind="audio"] [data-part="controls"] {
+  position: relative;
+  inset: auto;
+  inline-size: 100%;
+  margin: 0;
+}
+
+[data-scope="viewer-player"][data-part="cover"] {
+  display: grid;
+  justify-items: center;
+  gap: var(--hub-space-3);
+  min-inline-size: 0;
+}
+
+[data-scope="viewer-player"][data-part="disc"] {
+  display: grid;
+  inline-size: 96px;
+  block-size: 96px;
+  place-items: center;
+  border-radius: var(--hub-viewer-tile-radius, var(--hub-radius-xl));
+  background: var(--hub-accent-soft);
+  color: var(--hub-accent-ink);
+}
+
+[data-scope="viewer-player"][data-part="disc"] svg {
+  inline-size: 44px;
+  block-size: 44px;
+  stroke-width: var(--hub-icon-stroke);
+}
+
+/* A playing disc breathes: opacity only. */
+[data-scope="viewer-player"][data-part="cover"][data-playing] [data-part="disc"] {
+  animation: hub-viewer-breathe var(--hub-motion-breathe, 1600ms) ease-in-out infinite alternate;
+}
+
+@keyframes hub-viewer-breathe {
+  from {
+    opacity: 1;
+  }
+  to {
+    opacity: 0.72;
+  }
+}
+
+:root[data-hub-motion="reduced"] [data-scope="viewer-player"][data-part="cover"][data-playing] [data-part="disc"] {
+  animation: none;
+}
+
+[data-scope="viewer-player"][data-part="title"] {
+  display: flex;
+  max-inline-size: 100%;
+  color: var(--hub-text-primary);
+}
+
+[data-scope="viewer-player"][data-part="time"] {
+  flex: none;
+  min-inline-size: 4.5ch;
+  color: var(--hub-text-secondary);
+  text-align: center;
+}
+
+/* A slider's thumb overhangs its track by half its width; the padding keeps it off its neighbours. */
+[data-scope="viewer-player"][data-part="seek"] {
+  flex: 1 1 auto;
+  min-inline-size: 0;
+  padding-inline: var(--hub-space-2);
+}
+
+[data-scope="viewer-player"][data-part="volume"] {
+  flex: 0 0 96px;
+  padding-inline: var(--hub-space-2);
+}
+
+/* The sliders' labels and values are their accessible names, not part of the bar. */
+[data-scope="viewer-player"] [data-scope="slider"] :is([data-part="label"], [data-part="value"]) {
+  position: absolute;
+  inline-size: 1px;
+  block-size: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+
+/* ------------------------------------------------------------------------------------------ */
+/* The Save card: a type glyph, the name, the kind and size, the reason and the actions.        */
+
+[data-scope="viewer-other"][data-part="root"] {
+  display: grid;
+  justify-items: center;
+  align-content: center;
+  gap: var(--hub-space-2);
+  min-block-size: 260px;
+  padding: var(--hub-space-8) var(--hub-space-6);
+  text-align: center;
+}
+
+[data-scope="viewer-other"][data-part="icon"] {
+  display: grid;
+  inline-size: 72px;
+  block-size: 72px;
+  margin-block-end: var(--hub-space-2);
+  place-items: center;
+  border-radius: var(--hub-viewer-tile-radius, var(--hub-radius-xl));
+  background: var(--hub-accent-soft);
+  color: var(--hub-accent-ink);
+}
+
+[data-scope="viewer-other"][data-tone="danger"] > [data-scope="viewer-other"][data-part="icon"] {
+  background: var(--hub-danger-soft);
+  color: var(--hub-danger-ink);
+}
+
+[data-scope="viewer-other"][data-part="icon"] svg {
+  inline-size: 34px;
+  block-size: 34px;
+  stroke-width: var(--hub-icon-stroke);
+}
+
+[data-scope="viewer-other"][data-part="name"] {
+  max-inline-size: 100%;
+  color: var(--hub-text-primary);
+  font: var(--hub-type-author);
+  overflow-wrap: anywhere;
+}
+
+[data-scope="viewer-other"][data-part="meta"] {
+  color: var(--hub-text-tertiary);
+}
+
+[data-scope="viewer-other"][data-part="message"] {
+  max-inline-size: 38ch;
+  margin: var(--hub-space-1) 0 0;
+  color: var(--hub-text-secondary);
+}
+
+[data-scope="viewer-other"][data-tone="danger"] > [data-scope="viewer-other"][data-part="message"] {
+  color: var(--hub-danger-ink);
+}
+
+[data-scope="viewer-other"][data-part="actions"] {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: var(--hub-space-2);
+  margin-block-start: var(--hub-space-3);
+}
+
+/* ------------------------------------------------------------------------------------------ */
+/* The composer's tray: a row of fixed-size cards that scrolls sideways. It grows the composer  */
+/* upward (the slot sits above the input); the cards arrive with opacity and a short rise.      */
+
+[data-scope="attachment-tray"][data-part="root"] {
+  display: flex;
+  align-items: center;
+  gap: var(--hub-space-2);
+  min-inline-size: 0;
+}
+
+[data-scope="attachment-tray"][data-part="list"] {
+  display: flex;
+  flex: 1 1 auto;
+  gap: var(--hub-space-2);
+  min-inline-size: 0;
+  margin: 0;
+  padding: var(--hub-space-1) var(--hub-space-1) var(--hub-space-2);
+  list-style: none;
+  overflow: auto hidden;
+  overscroll-behavior-x: contain;
+  scroll-snap-type: x proximity;
+}
+
+[data-scope="attachment-tray"][data-part="card"] {
+  --hub-tray-edge-line: var(--hub-line-subtle);
+  position: relative;
+  display: grid;
+  flex: none;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  align-items: center;
+  column-gap: var(--hub-space-2-5);
+  inline-size: var(--hub-tray-card-width, 232px);
+  block-size: var(--hub-tray-card-height, 60px);
+  padding: 0 var(--hub-space-1-5) 0 var(--hub-space-2-5);
+  border-radius: var(--hub-tray-radius, var(--hub-radius-md));
+  background: var(--hub-tray-bg, var(--hub-surface-raised));
+  box-shadow: var(--hub-tray-shadow, var(--hub-shadow-raised));
+  animation: hub-tray-in var(--hub-motion-utility) var(--hub-ease-settle) both;
+  scroll-snap-align: start;
+}
+
+/* The edge is its own layer: a look's "none" in a shadow list would make the list invalid. */
+[data-scope="attachment-tray"][data-part="card"]::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  box-shadow: var(--hub-tray-edge, inset 0 0 0 var(--hub-line-width) var(--hub-tray-edge-line));
+  pointer-events: none;
+}
+
+[data-scope="attachment-tray"][data-part="card"][data-state="error"],
+[data-scope="attachment-tray"][data-part="card"][data-state="too-large"] {
+  --hub-tray-edge-line: var(--hub-danger);
+}
+
+[data-scope="attachment-tray"][data-part="card"][data-removing] {
+  opacity: 0.6;
+}
+
+[data-scope="attachment-tray"][data-part="icon"] {
+  display: grid;
+  inline-size: var(--hub-tray-tile, 38px);
+  block-size: var(--hub-tray-tile, 38px);
+  place-items: center;
+  border-radius: var(--hub-tray-tile-radius, var(--hub-radius-sm));
+  background: var(--hub-tray-tile-bg, var(--hub-accent-soft));
+  color: var(--hub-tray-tile-ink, var(--hub-accent-ink));
+}
+
+[data-scope="attachment-tray"][data-part="icon"] svg {
+  inline-size: var(--hub-icon-xl);
+  block-size: var(--hub-icon-xl);
+  stroke-width: var(--hub-icon-stroke);
+}
+
+[data-scope="attachment-tray"][data-part="card"]:is([data-state="error"], [data-state="too-large"])
+  > [data-scope="attachment-tray"][data-part="icon"] {
+  background: var(--hub-danger-soft);
+  color: var(--hub-danger-ink);
+}
+
+[data-scope="attachment-tray"][data-part="text"] {
+  display: grid;
+  gap: 1px;
+  min-inline-size: 0;
+}
+
+[data-scope="attachment-tray"][data-part="name"] {
+  display: flex;
+  min-inline-size: 0;
+  color: var(--hub-text-primary);
+  font-weight: 600;
+}
+
+[data-scope="attachment-tray"][data-part="note"] {
+  overflow: hidden;
+  color: var(--hub-text-tertiary);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+[data-scope="attachment-tray"][data-part="card"]:is([data-state="error"], [data-state="too-large"])
+  > [data-scope="attachment-tray"][data-part="text"]
+  > [data-scope="attachment-tray"][data-part="note"] {
+  color: var(--hub-danger-ink);
+}
+
+[data-scope="attachment-tray"][data-part="remove"] {
+  display: grid;
+  place-items: center;
+}
+
+[data-scope="attachment-tray"][data-part="clear"] {
+  flex: none;
+}
+
+@keyframes hub-tray-in {
+  from {
+    opacity: 0;
+    transform: translateY(6px);
+  }
+}
+
+:root[data-hub-motion="reduced"] [data-scope="attachment-tray"][data-part="card"] {
+  animation-name: hub-tray-fade;
+}
+
+@keyframes hub-tray-fade {
+  from {
+    opacity: 0;
+  }
+}
+
+/* ------------------------------------------------------------------------------------------ */
+/* Forced colours: the wells, panels and cards keep an outline where their shadows are removed. */
+
+@media (forced-colors: active) {
+  :is(
+      [data-scope="viewer-text"],
+      [data-scope="viewer-code"],
+      [data-scope="viewer-other"]
+    )[data-part="root"],
+  [data-scope="viewer-image"][data-part="root"],
+  [data-scope="viewer-player"][data-part="stage"],
+  [data-scope="viewer-image"][data-part="toolbar"],
+  [data-scope="viewer-player"][data-part="controls"],
+  [data-scope="attachment-tray"][data-part="card"] {
+    border: 1px solid CanvasText;
+  }
+}

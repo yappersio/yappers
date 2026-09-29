@@ -172,19 +172,27 @@ function parseScopedPreviewAttachmentResponse(value: unknown): ArrayBuffer {
   return value;
 }
 
+/**
+ * Sends the selected files with `text`; `replyTo`, a message's
+ * `createOperationId` in the same channel, makes the message a reply (test
+ * round 1, T20), refused as `scopedSendMessage` refuses one.
+ */
 export async function scopedSendAttachments(
   spaceId: string,
   channelId: string,
   text: string | null,
   attachmentSelection: ScopedAttachmentSelectionRef,
+  replyTo: string | null = null,
 ): Promise<ScopedSendAttachmentsResponse> {
   assertScopedId(spaceId, "spaceId");
   assertScopedId(channelId, "channelId");
   assertScopedAttachmentSelectionRef(attachmentSelection);
+  assertOptionalScopedId(replyTo, "replyTo");
   return invoke<unknown>("scoped_send_attachments", {
     spaceId,
     channelId,
     text,
+    replyTo,
     attachmentSelection,
   }).then(parseScopedSendAttachmentsResponse);
 }

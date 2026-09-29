@@ -4,9 +4,9 @@
 // ones dotted amber, connecting ones dotted grey. Along a live wire (a voice
 // link in the connected state) a 2 x 2 packet steps from you to the peer in
 // 8 steps (640 ms, ambient); Home's and Devices' maps are static. Nodes
-// stand where the shared layout puts them (`layoutLinkMap`). The picture is
-// `aria-hidden`; the same facts, with each peer's path, are a list for
-// assistive technology.
+// stand where the shared layout puts them (`layoutLinkMap`); a person who is
+// here without a link has no wire. The picture is `aria-hidden`; the same
+// facts, with how each node is reached, are a list for assistive technology.
 
 import { useRef, type CSSProperties } from "react";
 import { useStore } from "zustand";
@@ -14,7 +14,8 @@ import { useStore } from "zustand";
 import { useI18n } from "../../../../i18n/I18nProvider";
 import { appliedAppearanceStore } from "../../../theme/applyAppearance";
 import type { DecorSlotProps } from "../../../theme/decorSlots";
-import { layoutLinkMap } from "../../../theme/linkMapLayout";
+import { layoutLinkMap, type LinkMapFrame } from "../../../theme/linkMapLayout";
+import { linkLabel, linkMapFacts } from "../../../theme/linkMapModel";
 import { userTextLang } from "../../../theme/userTextLang";
 import { useAmbientLoop } from "../../../ui/motion/ambientPolicy";
 import { HubVisuallyHidden } from "../../../ui/primitive/HubVisuallyHidden";
@@ -22,8 +23,23 @@ import { avatarSprite } from "../art/renderAvatar";
 import { isPixelLook } from "../palettes";
 import { PixelSprite } from "./PixelSprite";
 
-/** The drawing's box. */
-const BOX = { w: 238, h: 156 } as const;
+/**
+ * The drawing's box, the field in it (its top row of blocks and its bottom row, with their labels,
+ * stay inside the box), and its blocks: a 24 px sprite (12 cells of `--hub-px`) with a 14 px
+ * label under it, at most 6 columns of it.
+ */
+export const LINK_MAP_FRAME: LinkMapFrame = {
+  box: { w: 238, h: 156 },
+  field: { x: 0, y: 0, w: 238, h: 148 },
+  nodeR: 12,
+  selfR: 12,
+  labelGap: 2,
+  labelH: 14,
+  labelChars: 6,
+  selfChars: 4,
+  charW: 6.6,
+};
+const { box: BOX, labelChars: LABEL_CHARS } = LINK_MAP_FRAME;
 /** A packet's trip along a wire (the traffic motif's 8 steps, 640 ms). */
 const PACKET_MS = 640;
 const PACKET_STEPS = 8;
@@ -51,8 +67,15 @@ export function LinkMap({ nodes, edges, focusId, layout = "centre" }: DecorSlotP
   const text = messages.experiencePixel.linkMap;
   const look = useStore(appliedAppearanceStore, (state) => state.effective.look);
   const pixelLook = isPixelLook(look) ? look : "pixel-light";
-  const pathText = { direct: text.pathDirect, relayed: text.pathRelayed, connecting: text.pathConnecting } as const;
-  const placed = layoutLinkMap(nodes, BOX, layout).nodes;
+  const words = {
+    direct: text.pathDirect,
+    relayed: text.pathRelayed,
+    connecting: text.pathConnecting,
+    online: text.pathOnline,
+    device: text.yourDevice,
+    state: messages.dock.deviceState,
+  };
+  const placed = layoutLinkMap(nodes, LINK_MAP_FRAME, layout).nodes;
   const at = (id: string): Point | null => {
     const found = placed.find((node) => node.id === id);
     return found === undefined ? null : { x: Math.round(found.x), y: Math.round(found.y) };
@@ -109,7 +132,7 @@ export function LinkMap({ nodes, edges, focusId, layout = "centre" }: DecorSlotP
             >
               <PixelSprite sprite={sprite} />
               <span data-scope="link-map" data-part="label" lang={userTextLang(node.node.label)}>
-                {node.node.kind === "self" ? text.you : node.node.label}
+                {node.node.kind === "self" ? text.you : linkLabel(node.node, LABEL_CHARS)}
               </span>
             </span>
           );
@@ -123,10 +146,10 @@ export function LinkMap({ nodes, edges, focusId, layout = "centre" }: DecorSlotP
           ))}
       </div>
       <HubVisuallyHidden as="ul">
-        {nodes.map((node) => (
-          <li key={node.id}>
-            <span lang={userTextLang(node.label)}>{node.label}</span>
-            {node.kind !== "self" && node.path !== undefined && `, ${pathText[node.path]}`}
+        {linkMapFacts(nodes, edges, words).map((fact) => (
+          <li key={fact.id}>
+            <span lang={userTextLang(fact.label)}>{fact.label}</span>
+            {fact.note !== "" && `, ${fact.note}`}
           </li>
         ))}
       </HubVisuallyHidden>

@@ -1143,6 +1143,11 @@
   stroke: var(--hub-accent-pressed);
 }
 
+/* One of your own devices: ringed in the accent, the colour of you. */
+[data-scope="link-map"][data-part="node"][data-kind="device"] circle {
+  stroke: var(--hub-accent);
+}
+
 [data-scope="link-map"][data-part="node"][data-state="revoked"] circle,
 [data-scope="link-map"][data-part="node"][data-state="inactive"] circle {
   fill: var(--hub-surface-sunken);

@@ -12,7 +12,7 @@
 // per-member fixture data and stay deterministic across runs.
 
 import { accountId, channelId, spaceId } from "./ids.mjs";
-import { refuse } from "./scoped-context.mjs";
+import { refuse, scope } from "./scoped-context.mjs";
 import { channelModeFor, spacePresenceMember } from "./scoped-state.mjs";
 
 export const TYPING_CHANGED_EVENT = "scoped-typing-changed";
@@ -67,6 +67,19 @@ export function presenceHandlers(context) {
         ),
         sharing: state.presence.shareStatus,
       };
+    },
+    // Preview only (a scenario's steps, the console): one member of a Space whose presence is
+    // scripted (fixtures/link-maps.mjs) comes, goes or changes its link, and the app is told with
+    // the `spacePresence` invalidation, as a peer doing the same would.
+    preview_set_member_presence(args) {
+      const space = context.memberSpace(args.spaceId);
+      if (space.presence === null) refuse("scoped_rejected");
+      space.presence.people[args.accountId] = {
+        online: args.online === true,
+        link: args.online === true && args.link ? { ...args.link } : null,
+      };
+      context.invalidate(scope.spacePresence(space.spaceId));
+      return null;
     },
     get_presence_settings() {
       return { ...state.presence };

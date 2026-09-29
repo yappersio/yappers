@@ -229,17 +229,42 @@
   gap: var(--hub-space-3);
 }
 
+/* Read-only facts (Devices, About, the relay and mailbox status): a label and its value on one
+   line, the value on the right. In a card the facts are its rows, divided like the others. */
 [data-scope="settings-page"][data-part="diagnostics"] {
   margin: 0;
 }
 
+[data-scope="settings-page"][data-part="diagnostics"] > div {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: var(--hub-space-4);
+  min-width: 0;
+  padding-block: var(--hub-space-3);
+  border-bottom: 1px solid var(--hub-border-quiet);
+}
+
+[data-scope="settings-page"][data-part="diagnostics"] > div:first-child {
+  padding-block-start: 0;
+}
+
+[data-scope="settings-page"][data-part="diagnostics"] > div:last-child {
+  padding-block-end: 0;
+  border-bottom: none;
+}
+
 [data-scope="settings-page"][data-part="diagnostics"] dt {
+  flex: none;
   color: var(--hub-text-muted);
 }
 
 [data-scope="settings-page"][data-part="diagnostics"] dd {
+  min-width: 0;
   margin: 0;
   overflow-wrap: anywhere;
+  color: var(--hub-text-primary);
+  text-align: end;
 }
 
 [data-scope="settings-page"][data-part="note"] {

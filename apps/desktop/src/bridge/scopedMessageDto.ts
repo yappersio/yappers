@@ -5,14 +5,17 @@
 // `ScopedAttachmentStateDto` in `src-tauri/src/state/scoped_spaces.rs`
 // exactly (ADR 0055 plan slice S7b2a), plus that same file's
 // `ScopedMessageDeliveryDto` (ADR 0055 plan slice M07e2, owner decision 57),
-// `ScopedReactionDto` with the pinned flag (ADR 0055 plan slice S42d) and the
-// blocked-author flag (plan slice S40).
+// `ScopedReactionDto` with the pinned flag (ADR 0055 plan slice S42d), the
+// blocked-author flag (plan slice S40) and the reply reference,
+// `ScopedMessageReplyDto` (test round 1, T20).
 
 import {
   array,
   assertBoolean,
   assertClosedValue,
   assertNonEmptyString,
+  assertOptionalScopedId,
+  assertOptionalString,
   assertSafeCount,
   assertScopedId,
   exactKeys,
@@ -80,6 +83,41 @@ export interface ScopedReaction {
 /** The most chips one message carries (`MAX_SCOPED_REACTION_CHIPS`). */
 const SCOPED_MESSAGE_REACTION_CHIPS = 20;
 
+/**
+ * `ScopedReplyStateDto` (`#[serde(rename_all = "snake_case")]`, test round 1,
+ * T20): how the message a reply answers stands on this device. `missing` is
+ * "Original message unavailable": not held here, in another channel, hidden
+ * by the reader's history, or not decryptable yet.
+ */
+export const SCOPED_REPLY_STATES = ["available", "deleted", "missing"] as const;
+
+export type ScopedReplyState = (typeof SCOPED_REPLY_STATES)[number];
+
+/** `REPLY_EXCERPT_CHARS` (`crates/hub-app/src/message_history.rs`): an excerpt's length bound. */
+export const SCOPED_REPLY_EXCERPT_CHARS = 120;
+
+/**
+ * `ScopedMessageReplyDto` (test round 1, T20): the message a reply answers,
+ * resolved afresh on every read, so an edit or delete of it shows on the
+ * reply's next read. `targetOperationId` is the target's
+ * `createOperationId`, what `scopedChannelMessagesAround` jumps to.
+ * `authorAccountId`/`authorDisplayName` (the member list's name, `null`
+ * until one is held) are set unless the target is `missing`; `excerpt` --
+ * the first line of its current text, at most 120 characters, empty for an
+ * attachment-only message -- and `hasAttachments` only while `available`.
+ * `mentionsReader`: the local account wrote the target and someone else the
+ * reply, so the reply mentions it (a notification pings it, as on Discord).
+ */
+export interface ScopedMessageReply {
+  targetOperationId: string;
+  state: ScopedReplyState;
+  authorAccountId: string | null;
+  authorDisplayName: string | null;
+  excerpt: string | null;
+  hasAttachments: boolean;
+  mentionsReader: boolean;
+}
+
 export interface ScopedMessage {
   messageId: string;
   createOperationId: string;
@@ -95,6 +133,8 @@ export interface ScopedMessage {
   pinned: boolean;
   /** Whether the local account blocked the author; the content is still there, to collapse. */
   blockedAuthor: boolean;
+  /** The message this one answers, `null` for one that answers nothing. */
+  replyTo: ScopedMessageReply | null;
 }
 
 function parseScopedMessageAttachment(value: unknown): ScopedMessageAttachment {
@@ -196,6 +236,50 @@ function parseScopedReactions(value: unknown): ScopedReaction[] {
   return reactions;
 }
 
+function parseScopedMessageReply(value: unknown): ScopedMessageReply {
+  const reply = record(value, "Scoped message reply");
+  exactKeys(
+    reply,
+    [
+      "targetOperationId",
+      "state",
+      "authorAccountId",
+      "authorDisplayName",
+      "excerpt",
+      "hasAttachments",
+      "mentionsReader",
+    ],
+    "Scoped message reply",
+  );
+  assertScopedId(reply.targetOperationId, "replyTo targetOperationId");
+  assertClosedValue(reply.state, SCOPED_REPLY_STATES, "replyTo state");
+  assertOptionalScopedId(reply.authorAccountId, "replyTo authorAccountId");
+  assertOptionalString(reply.authorDisplayName, "replyTo authorDisplayName");
+  assertOptionalString(reply.excerpt, "replyTo excerpt");
+  assertBoolean(reply.hasAttachments, "replyTo hasAttachments");
+  assertBoolean(reply.mentionsReader, "replyTo mentionsReader");
+  const known = reply.state !== "missing";
+  const available = reply.state === "available";
+  if (
+    (reply.authorAccountId !== null) !== known ||
+    (!known && (reply.authorDisplayName !== null || reply.mentionsReader)) ||
+    (reply.excerpt !== null) !== available ||
+    (reply.excerpt !== null && [...reply.excerpt].length > SCOPED_REPLY_EXCERPT_CHARS) ||
+    (!available && reply.hasAttachments)
+  ) {
+    throw new Error("Scoped message reply is invalid");
+  }
+  return {
+    targetOperationId: reply.targetOperationId,
+    state: reply.state,
+    authorAccountId: reply.authorAccountId,
+    authorDisplayName: reply.authorDisplayName,
+    excerpt: reply.excerpt,
+    hasAttachments: reply.hasAttachments,
+    mentionsReader: reply.mentionsReader,
+  };
+}
+
 export function parseScopedMessage(value: unknown): ScopedMessage {
   const message = record(value, "Scoped message");
   exactKeys(
@@ -212,6 +296,7 @@ export function parseScopedMessage(value: unknown): ScopedMessage {
       "reactions",
       "pinned",
       "blockedAuthor",
+      "replyTo",
     ],
     "Scoped message",
   );
@@ -226,6 +311,7 @@ export function parseScopedMessage(value: unknown): ScopedMessage {
   const reactions = parseScopedReactions(message.reactions);
   assertBoolean(message.pinned, "pinned");
   assertBoolean(message.blockedAuthor, "blockedAuthor");
+  const replyTo = message.replyTo === null ? null : parseScopedMessageReply(message.replyTo);
   return {
     messageId: message.messageId,
     createOperationId: message.createOperationId,
@@ -238,6 +324,7 @@ export function parseScopedMessage(value: unknown): ScopedMessage {
     reactions,
     pinned: message.pinned,
     blockedAuthor: message.blockedAuthor,
+    replyTo,
   };
 }
 

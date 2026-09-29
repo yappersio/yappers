@@ -1366,6 +1366,11 @@
     fill: var(--hub-accent);
   }
 
+  /* One of your own devices: a window with the accent ring, the colour of you. */
+  [data-scope="link-map"][data-part="node"][data-kind="device"] [data-part="window"] {
+    stroke: var(--hub-accent);
+  }
+
   [data-scope="link-map"][data-part="node"]:is([data-state="revoked"], [data-state="inactive"]) [data-part="window"] {
     fill: var(--hub-surface-sunken);
   }
