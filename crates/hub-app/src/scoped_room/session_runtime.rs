@@ -158,7 +158,10 @@
 //! Each attempt's dial and S11a handshake -- and, for an invite or join-link
 //! redemption, the join exchange that follows -- is bounded by its own
 //! [`SCOPED_SESSION_ESTABLISH_DEADLINE`], so one slow or unreachable peer
-//! never holds up a room's other dials.
+//! never holds up a room's other dials. Within it, each endpoint of a peer
+//! with several devices but the last is bounded by [`ENDPOINT_DIAL_CAP`], so
+//! one device that never answers cannot use up the deadline its peer's others
+//! need.
 //!
 //! ## Invite redemption
 //!
@@ -299,6 +302,7 @@ use hub_core::{
     ALPN_ROOM_SCOPED_SESSION,
     ids::{AccountId, DeviceId, IrohEndpointId, RoomId, RoomOperationId},
     room_scoped_session::RoomScopedCloseCode,
+    space_blob_get::SpaceBlobChunkRanges,
 };
 use hub_crypto::{DeviceKeyBundle, EntropySource, OsEntropy};
 use hub_net::{
@@ -395,6 +399,13 @@ const MAX_CONCURRENT_DIALS: usize = 3;
 /// from then on only the token bucket bounds it: three unreachable peers
 /// never stall every room's dials.
 const DIAL_HOLD: Duration = Duration::from_secs(5);
+/// How long one endpoint of a peer with several devices may hold up an
+/// outbound attempt's dial and S11a handshake before the attempt tries the
+/// peer's next: [`DIAL_HOLD`], which a live peer answers well within. One
+/// device that never answers thus cannot use up the
+/// [`SCOPED_SESSION_ESTABLISH_DEADLINE`] the others need -- about four fit in
+/// it -- while the last endpoint keeps whatever the deadline leaves.
+const ENDPOINT_DIAL_CAP: Duration = DIAL_HOLD;
 /// SYNC-ROBUST: the dial budget's refill, one dial token per this long.
 const DIAL_TOKEN_INTERVAL: Duration = Duration::from_secs(1);
 /// SYNC-ROBUST: the full-jitter ceiling of a pair's first retry; each
@@ -933,6 +944,7 @@ enum RuntimeCommand {
         room_id: RoomId,
         peer_account_id: AccountId,
         origin_operation_id: RoomOperationId,
+        chunk_ranges: SpaceBlobChunkRanges,
         reply: oneshot::Sender<
             Result<ScopedAttachmentPermitGrant, ScopedAttachmentPermitRequestError>,
         >,
@@ -1176,12 +1188,15 @@ impl ScopedRoomSessionRuntime {
     /// dial/handshake/join already uses for the identical reason. See
     /// [`super::sync::ScopedSyncHandle::request_attachment_permit`]'s own
     /// doc for the correlation, timeout and outstanding-request bound this
-    /// enforces once it reaches the session.
+    /// enforces once it reaches the session. `chunk_ranges` are exactly those
+    /// of the Blob GET the caller is about to send: the provider reserves the
+    /// permit for that one intent.
     pub(crate) async fn request_attachment_permit(
         &self,
         room_id: RoomId,
         peer_account_id: AccountId,
         origin_operation_id: RoomOperationId,
+        chunk_ranges: SpaceBlobChunkRanges,
     ) -> Result<ScopedAttachmentPermitGrant, ScopedAttachmentPermitRequestError> {
         let (reply, reply_rx) = oneshot::channel();
         self.commands
@@ -1189,6 +1204,7 @@ impl ScopedRoomSessionRuntime {
                 room_id,
                 peer_account_id,
                 origin_operation_id,
+                chunk_ranges,
                 reply,
             })
             .await
@@ -2132,6 +2148,7 @@ async fn run(
                         room_id,
                         peer_account_id,
                         origin_operation_id,
+                        chunk_ranges,
                         reply,
                     }) => {
                         let key = (room_id, SessionPeer::Member(peer_account_id));
@@ -2139,7 +2156,9 @@ async fn run(
                             Some(entry) => {
                                 let requester = entry.handle.attachment_permit_requester();
                                 permit_request_tasks.spawn(async move {
-                                    let result = requester.request(origin_operation_id).await;
+                                    let result = requester
+                                        .request(origin_operation_id, chunk_ranges)
+                                        .await;
                                     let _ = reply.send(result);
                                 });
                             }
@@ -3825,7 +3844,9 @@ fn full_jitter(ceiling: Duration) -> Duration {
 ///
 /// ADR 0055 plan slice S37d: a member's active devices are tried in a fresh
 /// random order, each until one answers, so every device of the account is
-/// reached in time, not only its first; a sibling is dialed at its own
+/// reached in time, not only its first -- each but the last within
+/// [`ENDPOINT_DIAL_CAP`], so one that never answers leaves the deadline to the
+/// rest; a sibling is dialed at its own
 /// device's endpoint; `hint` is the endpoint a directory record names for a
 /// Space being fetched, dialed as it is -- the handshake still has to
 /// authenticate the peer the attempt names.
@@ -3881,7 +3902,8 @@ async fn run_outbound_attempt(
     }
 
     let dial_each = async {
-        for endpoint_id in endpoint_ids {
+        let last = endpoint_ids.len().saturating_sub(1);
+        for (index, endpoint_id) in endpoint_ids.into_iter().enumerate() {
             let remote = match endpoint_addr_from_device_route(endpoint_id, None) {
                 Ok(remote) => remote,
                 Err(error) => {
@@ -3895,8 +3917,18 @@ async fn run_outbound_attempt(
                     continue;
                 }
             };
-            let established =
-                dial_and_handshake(&app, &dialer, &device, local_account_id, key, remote).await;
+            let dial = dial_and_handshake(&app, &dialer, &device, local_account_id, key, remote);
+            // An endpoint that never answers must not use up the deadline the
+            // peer's other devices need: each but the last gets
+            // `ENDPOINT_DIAL_CAP`, the last whatever the deadline leaves.
+            let established = if index < last {
+                tokio::time::timeout(ENDPOINT_DIAL_CAP, dial)
+                    .await
+                    .ok()
+                    .flatten()
+            } else {
+                dial.await
+            };
             if established.is_some() {
                 return established;
             }

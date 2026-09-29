@@ -866,16 +866,18 @@ impl AccountNetworkRuntime {
     /// scoped attachment permit from a connected peer's own live session --
     /// see [`crate::scoped_room::ScopedRoomSessionRuntime::request_attachment_permit`]'s
     /// own doc for the correlation, timeout and outstanding-request bound
-    /// this enforces. Forwarded the same way [`Self::redeem_scoped_invite`]
-    /// is.
+    /// this enforces. `chunk_ranges` are exactly those of the Blob GET the
+    /// caller is about to send. Forwarded the same way
+    /// [`Self::redeem_scoped_invite`] is.
     pub async fn request_scoped_attachment_permit(
         &self,
         room_id: hub_core::ids::RoomId,
         peer_account_id: AccountId,
         origin_operation_id: hub_core::ids::RoomOperationId,
+        chunk_ranges: hub_core::space_blob_get::SpaceBlobChunkRanges,
     ) -> Result<crate::ScopedAttachmentPermitGrant, crate::ScopedAttachmentPermitRequestError> {
         self.scoped_room_sessions
-            .request_attachment_permit(room_id, peer_account_id, origin_operation_id)
+            .request_attachment_permit(room_id, peer_account_id, origin_operation_id, chunk_ranges)
             .await
     }
 

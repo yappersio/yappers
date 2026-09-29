@@ -139,24 +139,7 @@ impl SpaceBlobGetIntentV1 {
         if self.ciphertext_blob_hash.as_bytes() == &[0; 32] {
             return Err(SpaceBlobGetIntentShapeError::ZeroHash);
         }
-        let ranges = self.chunk_ranges.as_slice();
-        if ranges.is_empty() {
-            return Err(SpaceBlobGetIntentShapeError::EmptyRanges);
-        }
-        let mut previous_end = None;
-        for (index, range) in ranges.iter().copied().enumerate() {
-            range.validate_shape()?;
-            if index + 1 != ranges.len() && range.end_chunk_exclusive.is_none() {
-                return Err(SpaceBlobGetIntentShapeError::UnboundedIntervalNotFinal);
-            }
-            if let Some(end) = previous_end
-                && range.start_chunk <= end
-            {
-                return Err(SpaceBlobGetIntentShapeError::NonCanonicalIntervals);
-            }
-            previous_end = range.end_chunk_exclusive;
-        }
-        Ok(())
+        validate_chunk_ranges(&self.chunk_ranges)
     }
 
     pub fn digest(&self) -> Result<SpaceBlobGetIntentDigest, CanonicalWireError> {
@@ -166,6 +149,34 @@ impl SpaceBlobGetIntentV1 {
             &canonical,
         )))
     }
+}
+
+/// The shape rules of one GET's chunk ranges: at least one, each non-empty,
+/// only the last unbounded, ascending and never overlapping or adjacent.
+/// [`SpaceBlobGetIntentV1`] applies them to its own ranges; a scoped
+/// attachment permit request names its ranges without a hash and applies the
+/// same rules to them.
+pub(crate) fn validate_chunk_ranges(
+    ranges: &SpaceBlobChunkRanges,
+) -> Result<(), SpaceBlobGetIntentShapeError> {
+    let ranges = ranges.as_slice();
+    if ranges.is_empty() {
+        return Err(SpaceBlobGetIntentShapeError::EmptyRanges);
+    }
+    let mut previous_end = None;
+    for (index, range) in ranges.iter().copied().enumerate() {
+        range.validate_shape()?;
+        if index + 1 != ranges.len() && range.end_chunk_exclusive.is_none() {
+            return Err(SpaceBlobGetIntentShapeError::UnboundedIntervalNotFinal);
+        }
+        if let Some(end) = previous_end
+            && range.start_chunk <= end
+        {
+            return Err(SpaceBlobGetIntentShapeError::NonCanonicalIntervals);
+        }
+        previous_end = range.end_chunk_exclusive;
+    }
+    Ok(())
 }
 
 impl private::Sealed for SpaceBlobGetIntentV1 {}

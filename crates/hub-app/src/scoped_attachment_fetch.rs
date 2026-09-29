@@ -46,11 +46,17 @@
 //! asks each in turn
 //! ([`crate::scoped_room::ScopedRoomSessionRuntime::request_attachment_permit`])
 //! until one grants a permit whose own claims agree with the local
-//! reference and then actually delivers a verified transfer. A peer that
-//! refuses, cannot be reached, or grants a permit this device cannot
-//! redeem is simply the next peer to try; only once every connected peer is
-//! exhausted does this return a typed [`ScopedAttachmentFetchError`] saying
-//! which of three things happened: no peer was connected at all
+//! reference and then actually delivers a verified transfer. Each peer's
+//! GET is planned afresh *before* its permit is requested, and the request
+//! names exactly that GET's chunk ranges: the provider reserves a permit
+//! for one exact intent, so a download resumed after a partial one -- whose
+//! GET asks for the missing remainder alone, and whose remainder shrinks
+//! again when an earlier peer delivered part of it -- redeems only a permit
+//! reserved for those very ranges. A peer that refuses, cannot be reached,
+//! or grants a permit this device cannot redeem is simply the next peer to
+//! try; only once every connected peer is exhausted does this return a
+//! typed [`ScopedAttachmentFetchError`] saying which of three things
+//! happened: no peer was connected at all
 //! ([`ScopedAttachmentFetchError::NoConnectedPeer`]), every peer's own
 //! permit request failed or was refused and no transfer was ever attempted
 //! ([`ScopedAttachmentFetchError::EveryPeerRefused`], carrying the *last*
@@ -66,7 +72,9 @@
 //! [`hub_net::FilesystemBlobStore::execute_space_blob_fetch`] pair, which
 //! already verify the downloaded bytes' BLAKE3 stream and exact size
 //! against whatever hash/size this call passes in -- always the local
-//! reference's own, never a peer's claim (see above). If the blob is
+//! reference's own, never a peer's claim (see above). The prepared GET runs
+//! unchanged once its permit is granted, so the intent the permit was
+//! reserved for and the GET that redeems it are the same one. If the blob is
 //! already locally complete (a rare edge -- this device once held it but
 //! lost only its durable custody row, or an unrelated path already pulled
 //! the identical ciphertext), `prepare_space_blob_fetch` reports that
@@ -156,9 +164,9 @@ use hub_core::ids::{
 };
 use hub_crypto::DeviceKeyBundle;
 use hub_net::{
-    BlobStoreError, EndpointHintError, FilesystemBlobStore, IrohEndpoint, ScopedAttachmentPin,
-    SpaceAttachmentPinInstall, SpaceBlobFetchPreparation, VerifiedSpaceBlobDownload,
-    endpoint_addr_from_device_route,
+    BlobStoreError, EndpointHintError, FilesystemBlobStore, IrohEndpoint, PreparedSpaceBlobFetch,
+    ScopedAttachmentPin, SpaceAttachmentPinInstall, SpaceBlobFetchPreparation,
+    VerifiedSpaceBlobDownload, endpoint_addr_from_device_route,
 };
 use hub_store::{
     PhysicalBlobKey, PhysicalBlobOwner, PhysicalBlobOwnerKind, PhysicalBlobStoreError,
@@ -859,8 +867,24 @@ async fn fetch_from_a_connected_peer(
     let mut last_permit_error = None;
     let mut last_transfer_error = None;
     for peer_account_id in peers {
+        // Plan the GET first, afresh for every peer: an earlier peer's attempt
+        // may have left part of the blob behind (or, rarely, all of it), and
+        // the permit must name exactly the ranges the GET below asks for,
+        // because the provider redeems a permit only for that exact intent.
+        let prepared = match blobs
+            .prepare_space_blob_fetch(expected.ciphertext_blob_hash, expected.ciphertext_bytes)
+            .await?
+        {
+            SpaceBlobFetchPreparation::Local(verified) => return Ok((verified, None)),
+            SpaceBlobFetchPreparation::Remote(prepared) => prepared,
+        };
         let grant = match scoped_room_sessions
-            .request_attachment_permit(room_id, peer_account_id, origin_operation_id)
+            .request_attachment_permit(
+                room_id,
+                peer_account_id,
+                origin_operation_id,
+                prepared.intent().chunk_ranges.clone(),
+            )
             .await
         {
             Ok(grant) => grant,
@@ -878,7 +902,7 @@ async fn fetch_from_a_connected_peer(
             endpoint,
             blobs,
             grant.provider_endpoint_id,
-            expected,
+            prepared,
         )
         .await
         {
@@ -914,27 +938,18 @@ fn grant_matches_expected(
         && grant.grant.ciphertext_bytes == expected.ciphertext_bytes
 }
 
-/// One provider's own transfer attempt: plan the fetch (a fresh
-/// completeness check, in case a previous peer's own attempt -- or
-/// something entirely unrelated -- already completed it), and only if
-/// still missing, dial `provider_endpoint_id` on [`iroh_blobs::ALPN`] and
-/// run exactly the GET [`hub_net::FilesystemBlobStore::prepare_space_blob_fetch`]
-/// prepared. See this module's own "The GET itself" doc for why a bare-id
+/// One provider's own transfer attempt: dial `provider_endpoint_id` on
+/// [`iroh_blobs::ALPN`] and run exactly the GET `prepared` -- the one whose
+/// ranges its permit was requested for, so this GET is what redeems that
+/// permit. See this module's own "The GET itself" doc for why a bare-id
 /// dial resolves here, and "Trying every connected peer" for how a caller
 /// loops this across peers.
 async fn attempt_scoped_attachment_transfer(
     endpoint: &IrohEndpoint,
     blobs: &FilesystemBlobStore,
     provider_endpoint_id: IrohEndpointId,
-    expected: &ExpectedScopedCiphertext,
+    prepared: PreparedSpaceBlobFetch,
 ) -> Result<VerifiedSpaceBlobDownload, ScopedAttachmentTransferError> {
-    let prepared = blobs
-        .prepare_space_blob_fetch(expected.ciphertext_blob_hash, expected.ciphertext_bytes)
-        .await?;
-    let prepared = match prepared {
-        SpaceBlobFetchPreparation::Local(verified) => return Ok(verified),
-        SpaceBlobFetchPreparation::Remote(prepared) => prepared,
-    };
     let remote = endpoint_addr_from_device_route(provider_endpoint_id, None)?;
     let connection = endpoint
         .connect(remote, iroh_blobs::ALPN)

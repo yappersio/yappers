@@ -384,7 +384,9 @@
 //! own provider duty (S23c1): [`ScopedSyncHandle::request_attachment_permit`]
 //! (or, for `session_runtime.rs`'s own runtime-forwarded callers,
 //! [`AttachmentPermitRequester::request`]) sends a fresh
-//! `AttachmentPermitRequest` on this exact live session and awaits the
+//! `AttachmentPermitRequest` -- naming the chunk ranges of the Blob GET the
+//! requester is about to send, so the provider reserves the permit for
+//! exactly that GET -- on this exact live session and awaits the
 //! matching `AttachmentPermitResponse`, correlated by a nonce the requester
 //! itself generates (several requests for the same origin can be
 //! outstanding on one session at once -- see
@@ -554,6 +556,7 @@ use hub_core::{
         RoomScopedTopicPullTip, RoomScopedTopicPullTips, RoomScopedWantOpsList,
         derive_room_scoped_gossip_topic, derive_room_scoped_heads_digest,
     },
+    space_blob_get::SpaceBlobChunkRanges,
     wire::{RoomScopedAttachmentPermitNonce, WireVersion},
 };
 use hub_crypto::{DeviceKeyBundle, EntropySource, OsEntropy};
@@ -912,12 +915,14 @@ type AttachmentPermitReply =
 /// channel only through the cloneable [`AttachmentPermitRequester`], never
 /// by naming this type.
 enum AttachmentPermitCommand {
-    /// Send a fresh `AttachmentPermitRequest` for `origin_operation_id`,
+    /// Send a fresh `AttachmentPermitRequest` for `origin_operation_id` and
+    /// the `chunk_ranges` of the Blob GET the caller is about to send,
     /// correlated by `nonce` (requester-generated, per
     /// [`RoomScopedAttachmentPermitNonce`]'s own doc), and register `reply`
     /// to receive the matching `AttachmentPermitResponse`.
     Request {
         origin_operation_id: RoomOperationId,
+        chunk_ranges: SpaceBlobChunkRanges,
         nonce: RoomScopedAttachmentPermitNonce,
         reply: AttachmentPermitReply,
     },
@@ -956,19 +961,22 @@ impl AttachmentPermitRequester {
     pub(super) async fn request(
         &self,
         origin_operation_id: RoomOperationId,
+        chunk_ranges: SpaceBlobChunkRanges,
     ) -> Result<ScopedAttachmentPermitGrant, ScopedAttachmentPermitRequestError> {
         send_attachment_permit_request(
             &self.commands,
             self.provider_endpoint_id,
             origin_operation_id,
+            chunk_ranges,
         )
         .await
     }
 }
 
-/// Sends one `AttachmentPermitRequest` on the session `commands` belongs to
-/// and awaits its matching `AttachmentPermitResponse`, bounded by
-/// [`SCOPED_SYNC_ATTACHMENT_PERMIT_REQUEST_TIMEOUT`] -- the shared
+/// Sends one `AttachmentPermitRequest` for `origin_operation_id` and the
+/// `chunk_ranges` of the Blob GET the caller is about to send on the session
+/// `commands` belongs to, and awaits its matching `AttachmentPermitResponse`,
+/// bounded by [`SCOPED_SYNC_ATTACHMENT_PERMIT_REQUEST_TIMEOUT`] -- the shared
 /// implementation behind [`ScopedSyncHandle::request_attachment_permit`]
 /// and [`AttachmentPermitRequester::request`]. Generates this request's own
 /// nonce itself: the requester is exactly who owner decision 21 makes
@@ -984,6 +992,7 @@ async fn send_attachment_permit_request(
     commands: &mpsc::Sender<AttachmentPermitCommand>,
     provider_endpoint_id: IrohEndpointId,
     origin_operation_id: RoomOperationId,
+    chunk_ranges: SpaceBlobChunkRanges,
 ) -> Result<ScopedAttachmentPermitGrant, ScopedAttachmentPermitRequestError> {
     // `OsEntropy` failing at all is exceedingly rare (an unavailable OS RNG
     // source) and, like every other nonce/key generation call site in this
@@ -1001,6 +1010,7 @@ async fn send_attachment_permit_request(
     commands
         .send(AttachmentPermitCommand::Request {
             origin_operation_id,
+            chunk_ranges,
             nonce,
             reply,
         })
@@ -1074,8 +1084,9 @@ impl ScopedSyncHandle {
     }
 
     /// ADR 0055 plan slice S23c2a, owner decision 21: sends an
-    /// `AttachmentPermitRequest` for `origin_operation_id` on this live
-    /// session and awaits the matching grant or refusal -- see
+    /// `AttachmentPermitRequest` for `origin_operation_id` and the
+    /// `chunk_ranges` of the Blob GET the caller is about to send on this
+    /// live session and awaits the matching grant or refusal -- see
     /// [`send_attachment_permit_request`] for the correlation, timeout and
     /// cleanup this performs. The direct entry point this module's own
     /// tests drive a session with; `session_runtime.rs`'s own
@@ -1088,11 +1099,13 @@ impl ScopedSyncHandle {
     pub(super) async fn request_attachment_permit(
         &self,
         origin_operation_id: RoomOperationId,
+        chunk_ranges: SpaceBlobChunkRanges,
     ) -> Result<ScopedAttachmentPermitGrant, ScopedAttachmentPermitRequestError> {
         send_attachment_permit_request(
             &self.permit_requests,
             self.peer_endpoint_id,
             origin_operation_id,
+            chunk_ranges,
         )
         .await
     }
@@ -1732,6 +1745,7 @@ async fn run_scoped_sync_loop_body(
             LoopStep::PermitCommand(command) => match command {
                 Some(AttachmentPermitCommand::Request {
                     origin_operation_id,
+                    chunk_ranges,
                     nonce,
                     reply,
                 }) => {
@@ -1746,6 +1760,7 @@ async fn run_scoped_sync_loop_body(
                             kind: RoomScopedFrameKind::AttachmentPermitRequest {
                                 origin_operation_id,
                                 nonce,
+                                chunk_ranges,
                             },
                         };
                         // ADR 0055 plan slice S23c2a: a permit request is
@@ -1876,6 +1891,7 @@ async fn handle_inbound_frame(
         RoomScopedFrameKind::AttachmentPermitRequest {
             origin_operation_id,
             nonce,
+            chunk_ranges,
         } => {
             serve_attachment_permit_request(
                 app,
@@ -1884,6 +1900,7 @@ async fn handle_inbound_frame(
                 peer_endpoint_id,
                 queue,
                 origin_operation_id,
+                chunk_ranges,
                 nonce,
                 device,
             )
@@ -2188,15 +2205,17 @@ async fn answer_join_from_member(
 /// [`super::ScopedRoomUseCases::grant_scoped_attachment_permit`] -- this
 /// function only resolves the session's own real wall-clock time, calls it
 /// with this session's own `device` (ADR 0055 plan slice S23c2a: see that
-/// method's own doc for what threading the device through this call closes),
-/// and answers with the exact `origin_operation_id`/`nonce` the request
-/// carried, so the peer can correlate the response.
+/// method's own doc for what threading the device through this call closes)
+/// and the request's own `chunk_ranges` (the permit is reserved for exactly
+/// those), and answers with the exact `origin_operation_id`/`nonce` the
+/// request carried, so the peer can correlate the response.
 ///
 /// [`WriterQueue::enqueue_required`], never [`WriterQueue::enqueue_live`]:
 /// a permit response is direct evidence this session is making progress on
 /// the peer's own request, the same must-deliver treatment a `WantOps`
 /// response already gets (module doc "Writer task") -- silently dropping
 /// one would strand the peer waiting for a response that already happened.
+#[allow(clippy::too_many_arguments)]
 async fn serve_attachment_permit_request(
     app: &Arc<HubApp>,
     room_id: RoomId,
@@ -2204,6 +2223,7 @@ async fn serve_attachment_permit_request(
     peer_endpoint_id: IrohEndpointId,
     queue: &WriterQueue,
     origin_operation_id: RoomOperationId,
+    chunk_ranges: SpaceBlobChunkRanges,
     nonce: RoomScopedAttachmentPermitNonce,
     device: &Arc<DeviceKeyBundle>,
 ) -> Result<(), ScopedSyncError> {
@@ -2213,6 +2233,7 @@ async fn serve_attachment_permit_request(
         peer_account_id,
         peer_endpoint_id,
         origin_operation_id,
+        chunk_ranges,
         device,
         now_ms,
     )?;

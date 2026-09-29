@@ -23,7 +23,7 @@ use hub_crypto::{DeviceKeyBundle, VaultPassword};
 use hub_room::ScopedRejectReason;
 use hub_store::LocalIdentity;
 
-use crate::{HubApp, InitialVaultProtector, UnlockedLocalDevice};
+use crate::{HubApp, InitialVaultProtector, StateInvalidationScope, UnlockedLocalDevice};
 
 use super::{ScopedJoinRequestError, ScopedJoinRequestRecorded, ScopedRoomError, authoring};
 
@@ -267,6 +267,49 @@ fn record_join_request_stores_under_approval_and_a_repeat_refreshes_one_row() {
     assert_eq!(pending[0].requester_account_id, requester_account_id);
     assert_eq!(pending[0].display_name.as_deref(), Some("Ada Lovelace"));
     assert_eq!(pending[0].requested_at_ms, 4_030);
+}
+
+/// A stored request, new or refreshed, wakes the Space scope of the device
+/// that stored it, so an approval list already open there reads the book
+/// again instead of staying empty.
+#[test]
+fn record_join_request_publishes_a_space_invalidation_on_store_and_refresh() {
+    let owner = TestAccount::create("s25b1-owner-11");
+    let space = owner
+        .app
+        .scoped_rooms()
+        .create_space(owner.device(), "Space", 11_000)
+        .unwrap();
+    let room_id = space.room_id;
+    owner
+        .app
+        .scoped_rooms()
+        .set_join_policy(
+            owner.device(),
+            room_id,
+            RoomScopedJoinPolicy::APPROVAL,
+            11_010,
+        )
+        .unwrap();
+    let requester_account_id = AccountId::from_bytes([0xB0; 32]);
+    let mut invalidations = owner.app.subscribe_state_invalidations();
+
+    for (display_name, now_ms) in [("Ada", 11_020), ("Ada Lovelace", 11_030)] {
+        let recorded = owner
+            .app
+            .scoped_rooms()
+            .record_join_request(room_id, requester_account_id, Some(display_name), now_ms)
+            .unwrap();
+        assert_eq!(recorded, ScopedJoinRequestRecorded::Stored);
+        let published = invalidations
+            .try_recv()
+            .expect("the stored request's invalidation");
+        assert_eq!(published.account_id, owner.account_id());
+        assert_eq!(
+            published.scopes.as_ref(),
+            &[StateInvalidationScope::Space { room_id }]
+        );
+    }
 }
 
 #[test]

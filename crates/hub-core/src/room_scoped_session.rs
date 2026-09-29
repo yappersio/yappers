@@ -96,6 +96,7 @@ use crate::{
         RoomScopedSupportFetchError, RoomScopedSupportFetchRequest, RoomScopedSupportFetchResponse,
     },
     room_target_join::SignedRoomTargetJoinRequest,
+    space_blob_get::{SpaceBlobChunkRanges, validate_chunk_ranges},
     typing_signal::SignedTypingSignal,
     voice_state::SignedVoiceState,
     wire::{
@@ -1288,10 +1289,15 @@ pub enum RoomScopedFrameKind {
     /// correlates this request with its `AttachmentPermitResponse`: the
     /// origin id alone cannot, since several requests for the same origin
     /// can be outstanding on one session at once (see
-    /// `RoomScopedAttachmentPermitNonce`'s own doc).
+    /// `RoomScopedAttachmentPermitNonce`'s own doc). `chunk_ranges` are
+    /// exactly the ranges of the Blob GET the requester is about to send:
+    /// the permit is reserved for that one intent and redeemed only by a GET
+    /// naming the same ranges, so a download resumed after a partial one asks
+    /// for the missing remainder alone.
     AttachmentPermitRequest {
         origin_operation_id: RoomOperationId,
         nonce: RoomScopedAttachmentPermitNonce,
+        chunk_ranges: SpaceBlobChunkRanges,
     },
     /// The answer to one `AttachmentPermitRequest`, echoing back its own
     /// `origin_operation_id`/`nonce` alongside the grant or refusal. A
@@ -1604,8 +1610,12 @@ impl RoomScopedFrameKind {
             Self::AttachmentPermitRequest {
                 origin_operation_id,
                 nonce,
+                chunk_ranges,
             } => {
-                if all_zero(origin_operation_id.as_bytes()) || all_zero(nonce.as_bytes()) {
+                if all_zero(origin_operation_id.as_bytes())
+                    || all_zero(nonce.as_bytes())
+                    || validate_chunk_ranges(chunk_ranges).is_err()
+                {
                     return Err(RoomScopedSessionShapeError::InvalidAttachmentPermitRequest);
                 }
                 Ok(())
@@ -1863,11 +1873,12 @@ impl Serialize for RoomScopedFrameKind {
             Self::AttachmentPermitRequest {
                 origin_operation_id,
                 nonce,
+                chunk_ranges,
             } => {
                 tuple.serialize_element(&12_u16)?;
                 tuple.serialize_element(origin_operation_id)?;
                 tuple.serialize_element(nonce)?;
-                tuple.serialize_element(&())?;
+                tuple.serialize_element(chunk_ranges)?;
                 tuple.serialize_element(&())?;
             }
             Self::AttachmentPermitResponse {
@@ -2265,8 +2276,8 @@ impl<'de> Deserialize<'de> for RoomScopedFrameKind {
                         let nonce = sequence
                             .next_element()?
                             .ok_or_else(|| de::Error::invalid_length(2, &self))?;
-                        sequence
-                            .next_element::<()>()?
+                        let chunk_ranges = sequence
+                            .next_element()?
                             .ok_or_else(|| de::Error::invalid_length(3, &self))?;
                         sequence
                             .next_element::<()>()?
@@ -2274,6 +2285,7 @@ impl<'de> Deserialize<'de> for RoomScopedFrameKind {
                         RoomScopedFrameKind::AttachmentPermitRequest {
                             origin_operation_id,
                             nonce,
+                            chunk_ranges,
                         }
                     }
                     13 => {
@@ -2796,7 +2808,10 @@ pub enum RoomScopedSessionShapeError {
     UnknownAttachmentPermitRefusal,
     #[error("room scoped attachment permit grant content id, hash or byte count is invalid")]
     InvalidAttachmentPermitGrant,
-    #[error("room scoped attachment permit request origin id or nonce must not be zero")]
+    #[error(
+        "room scoped attachment permit request origin id or nonce must not be zero and its chunk \
+         ranges must be canonical"
+    )]
     InvalidAttachmentPermitRequest,
     #[error("room scoped attachment permit response is invalid or does not match its request")]
     InvalidAttachmentPermitResponse,

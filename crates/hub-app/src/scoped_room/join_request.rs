@@ -215,7 +215,9 @@ impl ScopedRoomUseCases {
     /// [`ScopedJoinRequestError::PolicyDoesNotAcceptRequests`];
     /// [`RoomScopedJoinPolicy::APPROVAL`] stores the request durably
     /// (inserting, or refreshing an existing row for the same requester --
-    /// see [`hub_store::Store::put_room_scoped_join_request`]) and returns
+    /// see [`hub_store::Store::put_room_scoped_join_request`]), publishes the
+    /// Space's state invalidation so an approval list open on this device
+    /// reads the book again, and returns
     /// [`ScopedJoinRequestRecorded::Stored`]; [`RoomScopedJoinPolicy::OPEN`]
     /// stores nothing and returns [`ScopedJoinRequestRecorded::ApproveNow`],
     /// so the caller immediately calls [`Self::approve_join_request`]
@@ -258,6 +260,15 @@ impl ScopedRoomUseCases {
                     display_name,
                     now_ms,
                 )?;
+                // A stored request, new or refreshed, is what an approval list
+                // already open on this device shows: the Space scope asks it to
+                // read the book again. Best-effort, like every other publish:
+                // the request is stored whether or not anyone listens.
+                let local_account_id = self.local_account_id()?;
+                let _ = self.app.publish_state_invalidation(
+                    local_account_id,
+                    [StateInvalidationScope::Space { room_id }],
+                );
                 Ok(ScopedJoinRequestRecorded::Stored)
             }
             RoomScopedJoinPolicy::OPEN => Ok(ScopedJoinRequestRecorded::ApproveNow),

@@ -64,10 +64,12 @@
 //!
 //! ## Lifecycle
 //!
-//! A peer that leaves, expires, changes its join or loses its standing has
+//! A peer that leaves, expires, changes its join, loses its standing or has
+//! its device revoked by its account (a manifest that no longer lists it) has
 //! its link closed `DONE` and removed from the session at once: the book's
-//! change notifications and the Space's admissions of standing changes drive
-//! it, with a 5-second recheck as a backstop only.
+//! change notifications, the Space's admissions of standing changes and the
+//! accounts' authority changes drive it, with a 5-second recheck as a
+//! backstop only.
 //!
 //! ## Speaking
 //!
@@ -638,10 +640,44 @@ fn voice_standing(
         .voice_standing(account_id, channel_id)
 }
 
+/// Whether `participation`'s device was revoked: its account's current
+/// manifest, as this device holds it, no longer lists it -- the rule the
+/// session runtime ends a revoked device's session by
+/// (`ScopedRoomUseCases::device_active`). A device whose account's authority
+/// is not held, or cannot be read now, is not taken for revoked: the
+/// handshake refuses it unless it stands, and the next check reads it again.
+fn device_revoked(
+    rooms: &ScopedRoomUseCases,
+    room_id: RoomId,
+    participation: &VoiceParticipation,
+) -> bool {
+    match rooms.device_active(
+        room_id,
+        participation.account_id,
+        participation.device_id,
+        participation.device_generation,
+    ) {
+        Ok(active) => active == Some(false),
+        Err(error) => {
+            tracing::debug!(
+                room = ?room_id,
+                ?error,
+                "scoped voice links: reading a participant's devices failed; its link stays \
+                 until the next check"
+            );
+            false
+        }
+    }
+}
+
 /// Whether `local`'s account speaks in its channel, and the channel's other
-/// live participants with voice standing, each with whether this device
-/// plays it; `None` when the Space state could not be read.
-fn channel_peers(app: &HubApp, local: &LocalVoiceParticipation) -> Option<(bool, ChannelPeers)> {
+/// live participants with voice standing whose device their account still
+/// lists, each with whether this device plays it; `None` when the Space state
+/// could not be read.
+fn channel_peers(
+    app: &Arc<HubApp>,
+    local: &LocalVoiceParticipation,
+) -> Option<(bool, ChannelPeers)> {
     let (room_id, channel_id) = (local.room_id, local.channel_id);
     let state = match governance::state(app, room_id) {
         Ok(state) => state,
@@ -658,12 +694,14 @@ fn channel_peers(app: &HubApp, local: &LocalVoiceParticipation) -> Option<(bool,
     let local_speaks =
         state.voice_standing(local.account_id, channel_id) == Some(ScopedVoiceStanding::Speak);
     let blocked = blocks::blocked_accounts(app);
+    let rooms = app.scoped_rooms();
     let peers: ChannelPeers = app
         .scoped_room_runtime
         .voice_presence()
         .live_participations(room_id, channel_id)
         .into_iter()
         .filter(|participation| participation.account_id != local.account_id)
+        .filter(|participation| !device_revoked(&rooms, room_id, participation))
         .filter_map(|participation| {
             let standing = state.voice_standing(participation.account_id, channel_id)?;
             let key = (participation.account_id, participation.device_id);
@@ -813,6 +851,9 @@ enum Step {
     Admission(Result<ScopedLiveAdmission, broadcast::error::RecvError>),
     /// The local account's blocks may have changed (plan slice S40).
     Blocks(Result<(), broadcast::error::RecvError>),
+    /// An account's authority changed, a device of a participant's perhaps
+    /// revoked.
+    Authority(Result<AccountId, broadcast::error::RecvError>),
     Recheck,
     DialDue,
     /// A sender started speaking, this device muted, or a speaker stops
@@ -854,6 +895,7 @@ impl LinkManager {
         let mut live_room = self.local.room_id;
         let mut live = Some(app.scoped_room_runtime.subscribe_live(live_room));
         let mut invalidations = Some(app.subscribe_state_invalidations());
+        let mut authority_changes = Some(app.scoped_room_runtime.authority_changes().subscribe());
         drop(app);
         let mut recheck = interval_at(Instant::now() + RECHECK_INTERVAL, RECHECK_INTERVAL);
         recheck.set_missed_tick_behavior(MissedTickBehavior::Skip);
@@ -890,6 +932,9 @@ impl LinkManager {
                 admission = next_admission(&mut live) => Step::Admission(admission),
                 change = next_blocks_change(&mut invalidations, local_account_id) => {
                     Step::Blocks(change)
+                }
+                change = next_authority_change(&mut authority_changes) => {
+                    Step::Authority(change)
                 }
                 _ = recheck.tick() => Step::Recheck,
                 () = until(next_dial) => Step::DialDue,
@@ -930,6 +975,14 @@ impl LinkManager {
                 }
                 Step::Blocks(Err(broadcast::error::RecvError::Closed)) => {
                     invalidations = None;
+                    Flow::Continue
+                }
+                // A lagging receiver may have missed a revoke.
+                Step::Authority(Ok(_) | Err(broadcast::error::RecvError::Lagged(_))) => {
+                    self.refresh().await
+                }
+                Step::Authority(Err(broadcast::error::RecvError::Closed)) => {
+                    authority_changes = None;
                     Flow::Continue
                 }
                 Step::DialDue => {
@@ -1380,6 +1433,17 @@ async fn next_blocks_change(
         if blocks::changes_blocks(&invalidation, local_account_id) {
             return Ok(());
         }
+    }
+}
+
+/// The next account whose authority changed
+/// ([`super::registry::ScopedAuthorityChanges`]), or never without a receiver.
+async fn next_authority_change(
+    changes: &mut Option<broadcast::Receiver<AccountId>>,
+) -> Result<AccountId, broadcast::error::RecvError> {
+    match changes {
+        Some(changes) => changes.recv().await,
+        None => std::future::pending().await,
     }
 }
 

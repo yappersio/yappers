@@ -51,6 +51,7 @@ use hub_core::{
         RoomScopedSupportFetchResponseKind,
     },
     room_target_join::{RoomTargetJoinRequestUnsigned, SignedRoomTargetJoinRequest},
+    space_blob_get::{SpaceBlobChunkRange, SpaceBlobChunkRanges},
     typing_signal::{SignedTypingSignal, TypingFlags, TypingSignalUnsigned},
     voice_state::{SignedVoiceState, VoiceJoinId, VoiceStateFlags, VoiceStateUnsigned},
     wire::{
@@ -457,10 +458,21 @@ fn authority_unavailable_kind() -> RoomScopedFrameKind {
 
 // ---- ADR 0055 plan slice S23c1 attachment permit fixtures. ----
 
+fn chunk_ranges(ranges: &[(u64, Option<u64>)]) -> SpaceBlobChunkRanges {
+    SpaceBlobChunkRanges::new(
+        ranges
+            .iter()
+            .map(|(start, end)| SpaceBlobChunkRange::new(*start, *end).unwrap())
+            .collect(),
+    )
+    .unwrap()
+}
+
 fn attachment_permit_request_kind() -> RoomScopedFrameKind {
     RoomScopedFrameKind::AttachmentPermitRequest {
         origin_operation_id: RoomOperationId::from_bytes([40; 32]),
         nonce: RoomScopedAttachmentPermitNonce::from_bytes([41; 32]),
+        chunk_ranges: chunk_ranges(&[(3, Some(5)), (9, None)]),
     }
 }
 
@@ -1348,6 +1360,7 @@ fn attachment_permit_request_rejects_zero_origin_or_nonce() {
     let zero_origin = RoomScopedFrameKind::AttachmentPermitRequest {
         origin_operation_id: RoomOperationId::from_bytes([0; 32]),
         nonce: RoomScopedAttachmentPermitNonce::from_bytes([41; 32]),
+        chunk_ranges: chunk_ranges(&[(0, None)]),
     };
     assert!(matches!(
         zero_origin.validate_shape(),
@@ -1357,11 +1370,39 @@ fn attachment_permit_request_rejects_zero_origin_or_nonce() {
     let zero_nonce = RoomScopedFrameKind::AttachmentPermitRequest {
         origin_operation_id: RoomOperationId::from_bytes([40; 32]),
         nonce: RoomScopedAttachmentPermitNonce::from_bytes([0; 32]),
+        chunk_ranges: chunk_ranges(&[(0, None)]),
     };
     assert!(matches!(
         zero_nonce.validate_shape(),
         Err(RoomScopedSessionShapeError::InvalidAttachmentPermitRequest)
     ));
+}
+
+#[test]
+fn attachment_permit_request_rejects_empty_or_noncanonical_chunk_ranges() {
+    let request = |ranges| RoomScopedFrameKind::AttachmentPermitRequest {
+        origin_operation_id: RoomOperationId::from_bytes([40; 32]),
+        nonce: RoomScopedAttachmentPermitNonce::from_bytes([41; 32]),
+        chunk_ranges: ranges,
+    };
+    request(chunk_ranges(&[(0, None)]))
+        .validate_shape()
+        .unwrap();
+
+    // Each list below is buildable (`BoundedVec` bounds only the count) yet
+    // is not the canonical shape a Blob GET intent can ever take, so no
+    // permit could be reserved for it.
+    for malformed in [
+        chunk_ranges(&[]),
+        chunk_ranges(&[(2, Some(4)), (4, Some(6))]),
+        chunk_ranges(&[(6, Some(8)), (2, Some(4))]),
+        chunk_ranges(&[(0, None), (5, Some(6))]),
+    ] {
+        assert!(matches!(
+            request(malformed).validate_shape(),
+            Err(RoomScopedSessionShapeError::InvalidAttachmentPermitRequest)
+        ));
+    }
 }
 
 #[test]

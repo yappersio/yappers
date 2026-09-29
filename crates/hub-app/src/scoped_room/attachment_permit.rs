@@ -65,10 +65,12 @@ use hub_core::{
         RoomScopedAttachmentPermitGrant, RoomScopedAttachmentPermitRefusal,
         RoomScopedAttachmentPermitResult,
     },
-    space_blob_get::{SpaceBlobChunkRange, SpaceBlobGetIntentV1},
+    space_blob_get::{SpaceBlobChunkRanges, SpaceBlobGetIntentV1},
 };
 use hub_crypto::{DeviceKeyBundle, derive_space_avatar_content_id};
-use hub_net::{SCOPED_ATTACHMENT_PERMIT_TTL_MS, ScopedAttachmentPermitAuthority};
+use hub_net::{
+    SCOPED_ATTACHMENT_PERMIT_TTL_MS, ScopedAttachmentPermitAuthority, ScopedAttachmentPermitError,
+};
 use hub_store::{MAX_PHYSICAL_BLOB_OWNERS, PhysicalBlobKey, PhysicalBlobOwnerKind};
 
 use super::{ScopedRoomError, ScopedRoomUseCases, authoring, governance, index, sync};
@@ -314,11 +316,13 @@ impl ScopedRoomUseCases {
     /// `pub(super)`: [`super::sync`]'s inbound `AttachmentPermitRequest`
     /// handler is this method's only caller.
     ///
-    /// The reserved intent always names the *whole* blob (one chunk range
-    /// covering byte 0 through the end): this slice never negotiates a
-    /// partial range, so there is nothing for a requester to choose and
-    /// nothing this device needs the request itself to carry beyond the
-    /// origin id.
+    /// The reserved intent names exactly the `chunk_ranges` the request
+    /// carries: the requester plans its Blob GET before asking, and a download
+    /// resumed after a partial one asks for the missing remainder alone, so a
+    /// whole-blob intent would never match the GET
+    /// ([`hub_net::ScopedAttachmentPermitBook::consume`] compares intents
+    /// exactly, and stays that strict). The hash is always the origin's own,
+    /// never one the request names.
     ///
     /// A permit-book failure (a duplicate reservation, an exhausted quota)
     /// propagates as a hard [`ScopedRoomError`] rather than a typed wire
@@ -331,12 +335,14 @@ impl ScopedRoomUseCases {
     /// this method's only caller is the live session itself, which now
     /// holds a shared `Arc<DeviceKeyBundle>` for its whole lifetime -- see
     /// `super::sync::spawn_scoped_sync`'s own doc.
+    #[allow(clippy::too_many_arguments)]
     pub(super) fn grant_scoped_attachment_permit(
         &self,
         room_id: RoomId,
         peer_account_id: AccountId,
         peer_endpoint_id: IrohEndpointId,
         origin_operation_id: RoomOperationId,
+        chunk_ranges: SpaceBlobChunkRanges,
         local_device: &DeviceKeyBundle,
         now_ms: u64,
     ) -> Result<RoomScopedAttachmentPermitResult, ScopedRoomError> {
@@ -363,21 +369,16 @@ impl ScopedRoomUseCases {
             ),
         };
 
-        // The whole-blob range `SpaceBlobChunkRange::new(0, None)` never
-        // fails its own shape check (an unbounded final interval is always
-        // valid), and `ciphertext_blob_hash` is nonzero by construction
+        // `ciphertext_blob_hash` is nonzero by construction
         // (`resolve_scoped_attachment_permit` only ever returns a `Granted`
         // whose binding came from an admitted, successfully decoded
-        // publication) -- both `.expect` calls below document a provable
-        // invariant, not a real error path.
-        let intent = SpaceBlobGetIntentV1::new(
-            ciphertext_blob_hash,
-            vec![
-                SpaceBlobChunkRange::new(0, None)
-                    .expect("an unbounded final chunk range is always well-shaped"),
-            ],
-        )
-        .expect("a granted origin's own ciphertext hash is always nonzero");
+        // publication), and the wire frame this session decoded only ever
+        // carries canonical ranges
+        // (`RoomScopedFrameKind::validate_shape`), so the shape check inside
+        // `new` cannot fail here; it still maps to the permit book's own
+        // invalid-intent error rather than panicking on a peer's input.
+        let intent = SpaceBlobGetIntentV1::new(ciphertext_blob_hash, chunk_ranges.into_inner())
+            .map_err(|_| ScopedAttachmentPermitError::InvalidIntent)?;
 
         let authority = ScopedAttachmentPermitAuthority {
             requester_account_id: peer_account_id,

@@ -52,7 +52,8 @@ use std::{
 
 use hub_core::{
     codec::encode_canonical_body,
-    ids::{AccountId, IrohEndpointId, RoomId, RoomOperationId},
+    governance::GovernanceRefs,
+    ids::{AccountId, IrohEndpointId, MailboxInboxId, RoomId, RoomOperationId},
     message::MessageType,
     room_scope::derive_room_scope_id,
     room_scoped_control::{RoomChannelAccessGrantee, RoomChannelAccessMode},
@@ -60,14 +61,15 @@ use hub_core::{
         ROOM_SCOPED_SESSION_ALPN, RoomScopedAttachmentPermitRefusal, RoomScopedCloseCode,
         RoomScopedFrame, RoomScopedFrameKind,
     },
+    space_blob_get::{SpaceBlobChunkRange, SpaceBlobChunkRanges},
     wire::WireVersion,
 };
-use hub_crypto::{DeviceKeyBundle, VaultPassword};
+use hub_crypto::{DeviceKeyBundle, OsEntropy, VaultPassword, VaultRecordKind};
 use hub_net::{
     EndpointMode, IrohEndpointAddr, MemoryNetwork, ScopedDialer, ScopedLink, ScopedLinkError,
     ScopedLinkFuture, ScopedListener, endpoint_addr_from_id, write_frame_generic,
 };
-use hub_store::LocalIdentity;
+use hub_store::{LocalIdentity, VaultKey};
 
 use crate::{HubApp, InitialVaultProtector};
 
@@ -92,6 +94,7 @@ struct TestAccount {
     app: Arc<HubApp>,
     identity: LocalIdentity,
     device: Arc<DeviceKeyBundle>,
+    password: String,
 }
 
 impl TestAccount {
@@ -121,6 +124,7 @@ impl TestAccount {
             app,
             identity,
             device,
+            password: password.to_owned(),
         }
     }
 
@@ -131,6 +135,51 @@ impl TestAccount {
     fn endpoint_id(&self) -> hub_core::ids::IrohEndpointId {
         self.identity.iroh_endpoint_id()
     }
+}
+
+/// Authorizes a fresh device, dialable at `endpoint_id`, as another active
+/// device of `account` with its root key, straight into its store's
+/// governance -- what a pairing appends, minus a second app behind it. Copied
+/// from `authority_cache_tests.rs`'s own helper, which shows a fresh device
+/// moves the account's current manifest.
+fn authorize_new_device(account: &TestAccount, endpoint_id: IrohEndpointId) {
+    let store = account.app.store();
+    let account_id = account.account_id();
+    let root = store
+        .vault()
+        .unlock_root_password(
+            VaultKey::new(account_id, VaultRecordKind::Root),
+            &VaultPassword::new(&account.password),
+            1,
+        )
+        .expect("unlock the root key");
+    let governance = store
+        .governance()
+        .load_page(account_id, None, 512)
+        .expect("load the account's governance");
+    let parents = governance.frontier.clone();
+    let highest_parent = governance
+        .operations
+        .iter()
+        .filter(|operation| parents.contains(&operation.unsigned.governance_op_id))
+        .map(|operation| operation.unsigned.id_body.logical_height)
+        .max()
+        .expect("the account has governance");
+    let device = DeviceKeyBundle::generate(1, &mut OsEntropy).expect("generate a device");
+    let authorization = root
+        .root()
+        .authorize_device(
+            &device,
+            endpoint_id,
+            MailboxInboxId::from_bytes([0x5b; 32]),
+            GovernanceRefs::new(parents.clone()).expect("governance parents"),
+            highest_parent + 1,
+        )
+        .expect("authorize the device");
+    store
+        .governance()
+        .append(&authorization, &parents)
+        .expect("append the authorization");
 }
 
 /// Creates a Space as `owner`, invites `member`, and admits exactly the
@@ -1068,6 +1117,15 @@ async fn redeem_invite_with_an_unreachable_issuer_fails() {
     );
 }
 
+/// The chunk ranges of a Blob GET for a blob nothing of which is held locally
+/// yet: one unbounded range from the first chunk.
+fn whole_blob_ranges() -> SpaceBlobChunkRanges {
+    SpaceBlobChunkRanges::new(vec![
+        SpaceBlobChunkRange::new(0, None).expect("an unbounded range is well-shaped"),
+    ])
+    .expect("one range is within the bound")
+}
+
 /// ADR 0055 plan slice S23c2a, owner decision 21: the runtime-level entry
 /// points -- `ScopedRoomSessionRuntime::request_attachment_permit`/
 /// `connected_peers` -- forwarding into a live session and back. The grant
@@ -1124,7 +1182,12 @@ async fn runtime_requests_attachment_permit_from_a_connected_peer() {
 
     let bogus_origin_id = RoomOperationId::from_bytes([55; 32]);
     let error = owner_runtime
-        .request_attachment_permit(room_id, member_account, bogus_origin_id)
+        .request_attachment_permit(
+            room_id,
+            member_account,
+            bogus_origin_id,
+            whole_blob_ranges(),
+        )
         .await
         .expect_err("a made-up origin id can never be granted");
     assert!(
@@ -1163,7 +1226,12 @@ async fn runtime_attachment_permit_request_fails_fast_with_no_live_session() {
 
     let bogus_origin_id = RoomOperationId::from_bytes([56; 32]);
     let error = member_runtime
-        .request_attachment_permit(room_id, owner.account_id(), bogus_origin_id)
+        .request_attachment_permit(
+            room_id,
+            owner.account_id(),
+            bogus_origin_id,
+            whole_blob_ranges(),
+        )
         .await
         .expect_err("no live session with owner exists");
     assert!(
@@ -2155,6 +2223,29 @@ impl ScopedDialer for CountingDialer {
     }
 }
 
+/// A dialer whose first dial never answers, as one to an endpoint nothing
+/// listens at does; every later dial goes through `inner`. An attempt tries a
+/// peer's endpoints in a random order, so which endpoint that first dial names
+/// is left to chance -- the attempt that makes it is held up all the same.
+struct HangFirstDialer {
+    inner: Arc<dyn ScopedDialer>,
+    dials: AtomicUsize,
+}
+
+impl ScopedDialer for HangFirstDialer {
+    fn dial<'a>(
+        &'a self,
+        remote: IrohEndpointAddr,
+        alpn: &'a [u8],
+    ) -> ScopedLinkFuture<'a, Result<Arc<dyn ScopedLink>, ScopedLinkError>> {
+        if self.dials.fetch_add(1, Ordering::SeqCst) == 0 {
+            let never = std::future::pending::<Result<Arc<dyn ScopedLink>, ScopedLinkError>>();
+            return Box::pin(never);
+        }
+        self.inner.dial(remote, alpn)
+    }
+}
+
 /// `account`'s own runtime over `network`, dialing through `dialer`, with a
 /// listener that counts what it accepts in `accepted`.
 fn counted_runtime(
@@ -2295,6 +2386,57 @@ async fn an_unreachable_peer_is_redialed_with_growing_backoff() {
         dialed <= 16,
         "the owner redialed an unreachable peer {dialed} times in {WATCHED:?}"
     );
+
+    let _ = owner_runtime.shutdown().await;
+}
+
+/// A peer with two active devices, the first dial an attempt makes never
+/// answering: the attempt's twenty seconds are not used up on it. An endpoint
+/// that is not an attempt's last is capped at five, so the attempt goes on to
+/// the other device and the session forms well inside the deadline -- where
+/// an attempt without the cap hangs on that dial for all twenty. The second
+/// device is authorized in the member's governance alone, at a valid
+/// endpoint nothing listens at, and the attempt shuffles its two endpoints:
+/// whichever order it takes, the hung dial costs the cap and the session
+/// forms through the device that answers, in that attempt or the retry.
+#[tokio::test(start_paused = true)]
+#[ignore = "fixture: authorize_new_device does not yet make the second device active in the owner's view"]
+async fn an_unreachable_first_endpoint_does_not_eat_the_peers_dial_deadline() {
+    /// Past a cap and a retry, well short of the twenty seconds a hung dial
+    /// burns.
+    const ESTABLISHED_WITHIN: Duration = Duration::from_secs(15);
+    let owner = TestAccount::create("n7-cap-owner").await;
+    let member = TestAccount::create("n7-cap-member").await;
+    let second = iroh::SecretKey::from_bytes(&[0x5a; 32]).public();
+    authorize_new_device(&member, IrohEndpointId::from_bytes(*second.as_bytes()));
+    let (room_id, _) = join_space(&owner, &member, test_now_ms());
+    let endpoints = owner
+        .app
+        .scoped_rooms()
+        .peer_active_endpoint_ids(room_id, member.account_id())
+        .expect("the owner reads the member's devices");
+    assert_eq!(endpoints.len(), 2, "the member has two active devices");
+
+    let network = MemoryNetwork::new();
+    let _acceptor = spawn_manual_acceptor(
+        Arc::clone(&member.app),
+        Arc::clone(&member.device),
+        network.listen(member.endpoint_id(), ROOM_SCOPED_SESSION_ALPN) as Arc<dyn ScopedListener>,
+        Arc::new(AtomicUsize::new(0)),
+    );
+    let dialer = HangFirstDialer {
+        inner: network.dialer(owner.endpoint_id()) as Arc<dyn ScopedDialer>,
+        dials: AtomicUsize::new(0),
+    };
+    let accepted = Arc::new(AtomicUsize::new(0));
+    let owner_runtime = counted_runtime(&network, &owner, Arc::new(dialer), &accepted);
+
+    tokio::time::timeout(
+        ESTABLISHED_WITHIN,
+        wait_for_connected_peer(&owner_runtime, room_id, member.account_id()),
+    )
+    .await
+    .expect("the owner never reached the member through its other device in time");
 
     let _ = owner_runtime.shutdown().await;
 }

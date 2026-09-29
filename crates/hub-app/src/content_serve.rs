@@ -1,7 +1,7 @@
 use std::{
     collections::BTreeMap,
     sync::{
-        Arc,
+        Arc, PoisonError,
         atomic::{AtomicU16, Ordering},
     },
     time::{Duration, SystemTime},
@@ -10,7 +10,8 @@ use std::{
 use hub_core::ids::{AccountId, CiphertextBlobHash, ContentId, IrohEndpointId};
 use hub_crypto::{EntropySource, OsEntropy};
 use hub_net::{
-    CiphertextBlobLease, FilesystemBlobStore, ScopedAttachmentPin, translate_space_blob_get,
+    CiphertextBlobLease, FilesystemBlobStore, ScopedAttachmentPermitAuthority, ScopedAttachmentPin,
+    translate_space_blob_get,
 };
 use hub_store::{
     ContentLeaseKind, ContentLeaseToken, ContentPinReason, ContentPinRecord,
@@ -38,6 +39,11 @@ use crate::{
 
 const EVENT_CAPACITY: usize = 64;
 const LEASE_HEARTBEAT_MS: u64 = 60_000;
+/// How long a scoped attachment transfer may keep sending between two checks
+/// that the authority it was admitted under still stands. The throttle hook
+/// fires once per chunk group, far too often for a check that reads the
+/// store, so it re-decides the permit at most this often per transfer.
+const SCOPED_REVALIDATE_INTERVAL: Duration = Duration::from_secs(5);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum ServeClass {
@@ -45,8 +51,65 @@ enum ServeClass {
     Policy,
 }
 
+/// One admitted request as the provider loop tracks it until it ends: what
+/// the throttle hook needs to know to keep or abort its send.
+#[derive(Clone)]
+struct ActiveRequest {
+    class: ServeClass,
+    scoped: Option<Arc<ScopedTransferAuthority>>,
+}
+
 type RequestKey = (u64, u64);
-type ActiveRequests = Arc<Mutex<BTreeMap<RequestKey, ServeClass>>>;
+type ActiveRequests = Arc<Mutex<BTreeMap<RequestKey, ActiveRequest>>>;
+
+/// The authority one admitted scoped attachment transfer runs under: the
+/// permit its GET consumed, kept for as long as the transfer lasts (ADR 0055
+/// owner decision 21). A permit is judged at admission alone, but a transfer
+/// can outlive a ban or a channel-access revoke, so the grant conditions are
+/// re-decided
+/// ([`crate::scoped_room::ScopedRoomUseCases::revalidate_scoped_attachment_permit`])
+/// while it sends: on every lease heartbeat, and from the throttle hook, whose
+/// error is what aborts an iroh-blobs send.
+struct ScopedTransferAuthority {
+    permit: ScopedAttachmentPermitAuthority,
+    /// When the permit was last found still valid; admission counts.
+    confirmed_at: std::sync::Mutex<Instant>,
+}
+
+impl ScopedTransferAuthority {
+    fn new(permit: ScopedAttachmentPermitAuthority) -> Self {
+        Self {
+            permit,
+            confirmed_at: std::sync::Mutex::new(Instant::now()),
+        }
+    }
+
+    /// Whether the permit's grant conditions still hold, decided afresh. Fails
+    /// closed: a store fault reads as lost authority.
+    fn revalidate(&self, app: &Arc<HubApp>) -> bool {
+        let valid = app
+            .scoped_rooms()
+            .revalidate_scoped_attachment_permit(&self.permit)
+            .unwrap_or(false);
+        if valid {
+            *self
+                .confirmed_at
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner) = Instant::now();
+        }
+        valid
+    }
+
+    /// [`Self::revalidate`], unless the permit was confirmed less than
+    /// [`SCOPED_REVALIDATE_INTERVAL`] ago.
+    fn revalidate_if_due(&self, app: &Arc<HubApp>) -> bool {
+        let confirmed_at = *self
+            .confirmed_at
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        confirmed_at.elapsed() < SCOPED_REVALIDATE_INTERVAL || self.revalidate(app)
+    }
+}
 
 pub struct ContentServePolicyRuntime {
     events: EventSender,
@@ -146,7 +209,10 @@ async fn run(
                         .await;
                         match admission {
                             Ok(admission) => {
-                                active_requests.lock().await.insert(request_key, admission.class);
+                                active_requests
+                                    .lock()
+                                    .await
+                                    .insert(request_key, admission.active_request());
                                 if message.tx.send(Ok(())).await.is_err() {
                                     active_requests.lock().await.remove(&request_key);
                                     record_provider_activity(
@@ -212,6 +278,11 @@ async fn run(
                                                         break (LocalDiagnosticOutcome::Rejected, 0);
                                                     }
                                                 }
+                                                if let Some(scoped) = &admission.scoped
+                                                    && !scoped.revalidate(&holder_app)
+                                                {
+                                                    break (LocalDiagnosticOutcome::Rejected, 0);
+                                                }
                                                 if admission.renew(
                                                     &holder_app,
                                                     system_now_ms().unwrap_or(1),
@@ -255,13 +326,13 @@ async fn run(
                     }
                     ProviderMessage::Throttle(message) => {
                         let request_key = (message.inner.connection_id, message.inner.request_id);
-                        let class = active_requests.lock().await.get(&request_key).copied();
+                        let request = active_requests.lock().await.get(&request_key).cloned();
                         let current_signals = *signals.borrow();
                         let allowed = throttle(
                             &app,
                             current_signals,
                             active_policy_serves.load(Ordering::Acquire),
-                            class,
+                            request,
                             message.inner.size,
                             Arc::clone(&bandwidth_cursor),
                         )
@@ -284,6 +355,9 @@ struct ServeAdmission {
     hash: CiphertextBlobHash,
     class: ServeClass,
     authorized_peer_account_id: Option<AccountId>,
+    /// The consumed permit of a scoped attachment GET, re-decided while it
+    /// transfers; `None` for every other admission.
+    scoped: Option<Arc<ScopedTransferAuthority>>,
     durable: DurableServeLease,
     _blob: CiphertextBlobLease,
     active_policy_serves: Arc<AtomicU16>,
@@ -316,6 +390,13 @@ impl ServeAdmission {
     #[must_use]
     const fn authorized_peer_account_id(&self) -> Option<AccountId> {
         self.authorized_peer_account_id
+    }
+
+    fn active_request(&self) -> ActiveRequest {
+        ActiveRequest {
+            class: self.class,
+            scoped: self.scoped.clone(),
+        }
     }
 
     fn renew(&self, app: &HubApp, now_ms: u64) -> Result<(), ()> {
@@ -567,6 +648,7 @@ async fn admit_content_get(
         hash: record.hash,
         class,
         authorized_peer_account_id: None,
+        scoped: None,
         durable: DurableServeLease::Content {
             content_id: record.content_id,
             token,
@@ -596,6 +678,11 @@ async fn admit_content_get(
 /// (via `HubApp::scoped_rooms`) -- re-running the exact same four grant
 /// conditions fresh (see that method's own doc), so a delete or a lost
 /// channel access grant inside the permit's 15s window is caught here.
+///
+/// The consumed permit then stays on the returned [`ServeAdmission`] as its
+/// [`ScopedTransferAuthority`]: the lease heartbeat and the throttle hook
+/// re-decide it while the transfer runs, so a ban or a channel-access revoke
+/// after admission ends the send instead of only refusing the next GET.
 async fn admit_scoped_attachment_get(
     app: &Arc<HubApp>,
     blobs: &FilesystemBlobStore,
@@ -679,6 +766,7 @@ async fn admit_scoped_attachment_get(
         hash: permit.ciphertext_blob_hash,
         class: ServeClass::Direct,
         authorized_peer_account_id: Some(permit.requester_account_id),
+        scoped: Some(Arc::new(ScopedTransferAuthority::new(permit))),
         durable: DurableServeLease::ScopedAttachment(token),
         _blob: blob,
         active_policy_serves,
@@ -700,17 +788,29 @@ fn require_policy_admission(
 }
 
 async fn throttle(
-    app: &HubApp,
+    app: &Arc<HubApp>,
     signals: ContentResourceSignals,
     active_policy_serves: u16,
-    class: Option<ServeClass>,
+    request: Option<ActiveRequest>,
     bytes: u64,
     bandwidth_cursor: Arc<Mutex<Instant>>,
 ) -> Result<(), AbortReason> {
-    match class {
-        Some(ServeClass::Direct) => return Ok(()),
-        Some(ServeClass::Policy) => {}
-        None => return Err(AbortReason::Permission),
+    let Some(request) = request else {
+        return Err(AbortReason::Permission);
+    };
+    // A scoped attachment transfer is admitted once, but the authority it was
+    // admitted under can end while it sends: an error from this hook is what
+    // aborts the send.
+    if request
+        .scoped
+        .as_ref()
+        .is_some_and(|scoped| !scoped.revalidate_if_due(app))
+    {
+        return Err(AbortReason::Permission);
+    }
+    match request.class {
+        ServeClass::Direct => return Ok(()),
+        ServeClass::Policy => {}
     }
     let (policy, decision) =
         evaluate_content_resource_runtime(app, signals, active_policy_serves.saturating_sub(1))
@@ -834,8 +934,13 @@ fn system_now_ms() -> Result<u64, ()> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use hub_core::ids::{CiphertextBlobHash, ContentId};
+    use hub_core::{
+        ids::{CiphertextBlobHash, ContentId},
+        room_scoped_control::RoomChannelAccessGrantee,
+    };
     use hub_store::{ContentPinOwnerId, ContentPinReason, ContentPinReference};
+
+    use crate::scoped_room::test_support::space_scope_operations_for_tests;
 
     #[test]
     fn content_direct_and_policy_classification_remain_distinct() {
@@ -1026,14 +1131,18 @@ mod tests {
     /// `system_now_ms`, never a caller-supplied clock, so a permit reserved
     /// against any other time base (for example a small fixed test
     /// constant) would already read as expired the moment `consume` runs.
-    fn reserve_fixture_permit(fixture: &ScopedAttachmentFixture, endpoint_id: IrohEndpointId) {
+    fn reserve_fixture_permit(
+        fixture: &ScopedAttachmentFixture,
+        requester_account_id: AccountId,
+        endpoint_id: IrohEndpointId,
+    ) {
         let intent = hub_core::space_blob_get::SpaceBlobGetIntentV1::new(
             fixture.reference.ciphertext_blob_hash,
             vec![hub_core::space_blob_get::SpaceBlobChunkRange::new(0, None).unwrap()],
         )
         .unwrap();
         let authority = hub_net::ScopedAttachmentPermitAuthority {
-            requester_account_id: fixture.account_id,
+            requester_account_id,
             requester_endpoint_id: endpoint_id,
             room_id: fixture.room_id,
             channel_id: Some(fixture.channel_id),
@@ -1051,11 +1160,54 @@ mod tests {
             .expect("reserve scoped attachment permit");
     }
 
+    /// A second account admitted to the fixture's Space, entirely locally
+    /// (`scoped_attachment_fetch_tests::bootstrap_mutual_membership`'s own
+    /// steps). The fixture's channel is open -- a grant to everyone -- so the
+    /// new member reads it with no grant of its own. The fixture's Space needs
+    /// nothing of the account afterwards but its signed acceptance, so its
+    /// `HubApp` is dropped on return; only its account id is handed back.
+    fn admit_member(fixture: &ScopedAttachmentFixture) -> AccountId {
+        let member_dir = tempfile::tempdir().unwrap();
+        let member_app = Arc::new(HubApp::open(Some(member_dir.path())).unwrap());
+        let member_password = hub_crypto::VaultPassword::new("s23c1-content-serve-member");
+        let outcome = member_app
+            .create_account(crate::InitialVaultProtector::Password(&member_password))
+            .unwrap();
+        let member_account_id = outcome.account().identity().account_id();
+        let member_unlocked = member_app
+            .unlock_local_device_password(&member_password, 1)
+            .unwrap();
+        let member_device = member_unlocked.signing_device();
+
+        let room_id = fixture.room_id;
+        let owner = fixture.app.scoped_rooms();
+        let member = member_app.scoped_rooms();
+        owner.register_account_authority(member.local_account_authority(room_id).unwrap());
+        member.register_account_authority(owner.local_account_authority(room_id).unwrap());
+        let ticket = owner
+            .invite(fixture.device(), room_id, member_account_id, 1_140)
+            .unwrap();
+        let space_operations =
+            space_scope_operations_for_tests(fixture.app.store(), room_id).unwrap();
+        member
+            .import_operations(room_id, space_operations, Vec::new())
+            .unwrap();
+        let request = member.request_join(member_device, &ticket, 1_150).unwrap();
+        let acceptance = member
+            .accept_join(member_device, &ticket, request, 1_150)
+            .unwrap();
+        let report = owner
+            .import_operations(room_id, vec![acceptance.clone()], Vec::new())
+            .unwrap();
+        assert!(report.admitted.contains(&acceptance.unsigned.operation_id));
+        member_account_id
+    }
+
     #[tokio::test]
     async fn scoped_attachment_permit_is_spent_exactly_once() {
         let fixture = setup_scoped_attachment_fixture().await;
         let endpoint_id = IrohEndpointId::from_bytes([0xa1; 32]);
-        reserve_fixture_permit(&fixture, endpoint_id);
+        reserve_fixture_permit(&fixture, fixture.account_id, endpoint_id);
 
         let signals = allowed_signals();
         let request = whole_blob_get_request(fixture.reference.ciphertext_blob_hash);
@@ -1117,7 +1269,7 @@ mod tests {
         let fixture = setup_scoped_attachment_fixture().await;
         let granted_endpoint_id = IrohEndpointId::from_bytes([0xa4; 32]);
         let other_endpoint_id = IrohEndpointId::from_bytes([0xa5; 32]);
-        reserve_fixture_permit(&fixture, granted_endpoint_id);
+        reserve_fixture_permit(&fixture, fixture.account_id, granted_endpoint_id);
 
         let signals = allowed_signals();
         let request = whole_blob_get_request(fixture.reference.ciphertext_blob_hash);
@@ -1155,7 +1307,7 @@ mod tests {
     async fn scoped_attachment_permit_for_a_deleted_attachment_is_refused_at_serve_time() {
         let fixture = setup_scoped_attachment_fixture().await;
         let endpoint_id = IrohEndpointId::from_bytes([0xa6; 32]);
-        reserve_fixture_permit(&fixture, endpoint_id);
+        reserve_fixture_permit(&fixture, fixture.account_id, endpoint_id);
 
         // The message the permit's own origin depends on is deleted *after*
         // the permit was reserved, inside its 15s TTL window -- exactly the
@@ -1189,5 +1341,96 @@ mod tests {
             admission.is_err(),
             "a permit whose attachment was deleted inside its own TTL must be refused at serve time"
         );
+    }
+
+    /// A transfer admitted under a permit does not outlive the authority the
+    /// permit stood for: once its member's channel access is revoked (here the
+    /// open channel's grant to everyone, the only grant that reaches the
+    /// member), the throttle hook (the error that aborts an iroh-blobs send)
+    /// and the lease heartbeat's own check both reject it.
+    #[tokio::test(start_paused = true)]
+    async fn scoped_attachment_transfer_is_rejected_when_channel_access_is_revoked_after_admission()
+    {
+        let fixture = setup_scoped_attachment_fixture().await;
+        let member_account_id = admit_member(&fixture);
+        let endpoint_id = IrohEndpointId::from_bytes([0xa7; 32]);
+        reserve_fixture_permit(&fixture, member_account_id, endpoint_id);
+
+        let signals = allowed_signals();
+        let request = whole_blob_get_request(fixture.reference.ciphertext_blob_hash);
+        let admission = admit_get(
+            &fixture.app,
+            &fixture.blobs,
+            &signals,
+            Arc::new(AtomicU16::new(0)),
+            Some(endpoint_id),
+            &request,
+        )
+        .await
+        .expect("a member with channel access is admitted");
+        assert_eq!(
+            admission.authorized_peer_account_id(),
+            Some(member_account_id)
+        );
+
+        // One chunk group goes out; `Direct` transfers are otherwise never
+        // throttled.
+        let bandwidth_cursor = Arc::new(Mutex::new(Instant::now()));
+        let throttle_once = || {
+            throttle(
+                &fixture.app,
+                *signals.borrow(),
+                0,
+                Some(admission.active_request()),
+                16 * 1_024,
+                Arc::clone(&bandwidth_cursor),
+            )
+        };
+
+        // While the member keeps its access the transfer goes on, checked
+        // afresh once an interval has passed.
+        tokio::time::advance(SCOPED_REVALIDATE_INTERVAL).await;
+        assert_eq!(throttle_once().await, Ok(()));
+
+        let grant_to_everyone = fixture
+            .app
+            .scoped_rooms()
+            .channel_access_grants(fixture.room_id, fixture.channel_id)
+            .expect("the owner reads its channel's access list")
+            .into_iter()
+            .find(|(_, (grantee, _))| *grantee == RoomChannelAccessGrantee::Everyone)
+            .map(|(grant_operation_id, _)| grant_operation_id)
+            .expect("an open channel carries a grant to everyone");
+        fixture
+            .app
+            .scoped_rooms()
+            .revoke_channel_access(
+                fixture.device(),
+                fixture.room_id,
+                fixture.channel_id,
+                grant_to_everyone,
+                1_300,
+            )
+            .expect("the owner revokes the member's channel access");
+
+        // Within an interval of the last check the hook does not read the
+        // store again, however many chunk groups follow.
+        assert_eq!(throttle_once().await, Ok(()));
+        tokio::time::advance(SCOPED_REVALIDATE_INTERVAL).await;
+        assert_eq!(
+            throttle_once().await,
+            Err(AbortReason::Permission),
+            "a revoked member's send must be aborted through the throttle hook"
+        );
+        assert!(
+            !admission
+                .scoped
+                .as_ref()
+                .expect("a scoped attachment admission keeps its permit")
+                .revalidate(&fixture.app),
+            "the lease heartbeat must find the permit no longer holds"
+        );
+
+        admission.release(&fixture.app).await;
     }
 }

@@ -43,14 +43,16 @@ use hub_core::{
         RoomScopedAuthorityResponsePage, RoomScopedFrame, RoomScopedFrameKind,
         RoomScopedObjectPush,
     },
+    space_blob_get::{SpaceBlobChunkRange, SpaceBlobChunkRanges},
     wire::{ContentType, RoomScopedAttachmentPermitNonce, WireVersion},
 };
 use hub_crypto::{DeviceKeyBundle, VaultPassword};
 use hub_net::{
     EndpointMode, FilesystemBlobStore, MemoryNetwork, ScopedDialer, ScopedLink, ScopedListener,
-    read_frame_generic, write_frame_generic,
+    read_frame_generic, translate_space_blob_get, write_frame_generic,
 };
 use hub_store::{LocalIdentity, RoomScopedAdmissionObject};
+use iroh_blobs::protocol::{ChunkRanges, ChunkRangesExt, GetRequest};
 
 use crate::{HubApp, InitialVaultProtector};
 
@@ -2182,9 +2184,18 @@ fn attachment_reference(
         .clone()
 }
 
-/// Writes one `AttachmentPermitRequest` on `send`, then reads frames off
-/// `recv` -- skipping this session's own ordinary `Heads`/`OpsPush` traffic,
-/// which interleaves on the same stream -- until the matching
+/// The chunk ranges of a Blob GET for a blob nothing of which is held locally
+/// yet: one unbounded range from the first chunk.
+fn whole_blob_ranges() -> SpaceBlobChunkRanges {
+    SpaceBlobChunkRanges::new(vec![
+        SpaceBlobChunkRange::new(0, None).expect("an unbounded range is well-shaped"),
+    ])
+    .expect("one range is within the bound")
+}
+
+/// Writes one whole-blob `AttachmentPermitRequest` on `send`, then reads
+/// frames off `recv` -- skipping this session's own ordinary `Heads`/`OpsPush`
+/// traffic, which interleaves on the same stream -- until the matching
 /// `AttachmentPermitResponse` arrives. Bounded to a generous but finite
 /// number of frames so a genuinely stuck exchange fails fast rather than
 /// hanging forever; every scenario below settles in one or two frames.
@@ -2199,6 +2210,7 @@ async fn request_attachment_permit(
         kind: RoomScopedFrameKind::AttachmentPermitRequest {
             origin_operation_id,
             nonce,
+            chunk_ranges: whole_blob_ranges(),
         },
     };
     write_frame_generic(
@@ -2607,6 +2619,7 @@ async fn read_attachment_permit_request(
         if let RoomScopedFrameKind::AttachmentPermitRequest {
             origin_operation_id,
             nonce,
+            ..
         } = decoded.kind
         {
             return (origin_operation_id, nonce);
@@ -2697,7 +2710,7 @@ async fn attachment_permit_request_grants_with_provider_endpoint() {
     );
 
     let grant = member_handle
-        .request_attachment_permit(reference.origin_operation_id)
+        .request_attachment_permit(reference.origin_operation_id, whole_blob_ranges())
         .await
         .expect("member's request for the owner's live attachment is granted");
     assert_eq!(grant.grant.content_id, reference.content_id);
@@ -2773,7 +2786,7 @@ async fn attachment_permit_request_returns_typed_refusal() {
     );
 
     let error = member_handle
-        .request_attachment_permit(reference.origin_operation_id)
+        .request_attachment_permit(reference.origin_operation_id, whole_blob_ranges())
         .await
         .expect_err("member has no access to owner's channel, so this must be refused");
     assert_eq!(
@@ -2828,7 +2841,9 @@ async fn attachment_permit_request_fails_promptly_when_session_ends() {
 
     let requester = member_handle.attachment_permit_requester();
     let bogus_origin_id = RoomOperationId::from_bytes([77; 32]);
-    let request_task = tokio::spawn(async move { requester.request(bogus_origin_id).await });
+    let ranges = whole_blob_ranges();
+    let request_task =
+        tokio::spawn(async move { requester.request(bogus_origin_id, ranges).await });
     // Lets the loop actually receive and process the `Request` command
     // (encode and enqueue the wire frame, record the pending waiter) before
     // this session ends -- see this test's own name: the case under test is
@@ -2914,7 +2929,9 @@ async fn unsolicited_and_duplicate_attachment_permit_responses_are_ignored() {
     // A genuine request, answered once...
     let requester = owner_handle.attachment_permit_requester();
     let origin_operation_id = reference.origin_operation_id;
-    let request_task = tokio::spawn(async move { requester.request(origin_operation_id).await });
+    let ranges = whole_blob_ranges();
+    let request_task =
+        tokio::spawn(async move { requester.request(origin_operation_id, ranges).await });
     let (request_origin, request_nonce) = read_attachment_permit_request(&mut member_recv).await;
     assert_eq!(
         request_origin, reference.origin_operation_id,
@@ -3022,7 +3039,7 @@ async fn attachment_permit_grant_survives_a_cold_epoch_key_cache() {
     );
 
     let grant = member_handle
-        .request_attachment_permit(reference.origin_operation_id)
+        .request_attachment_permit(reference.origin_operation_id, whole_blob_ranges())
         .await
         .expect(
             "owner's freshly restarted process must still grant a live attachment: its \
@@ -3035,6 +3052,129 @@ async fn attachment_permit_grant_survives_a_cold_epoch_key_cache() {
         reference.ciphertext_blob_hash
     );
     assert_eq!(grant.grant.ciphertext_bytes, reference.ciphertext_bytes);
+
+    let _ = member_handle.stop().await;
+    let _ = owner_handle.stop().await;
+}
+
+/// A permit is reserved for exactly the chunk ranges its request names (ADR
+/// 0055 owner decision 21), so a retry after a partial download -- whose Blob
+/// GET asks for the missing remainder alone -- redeems the fresh permit it
+/// requested for those ranges, while the first attempt's whole-blob permit
+/// (spent by its own GET) is of no use to it, and the new permit is of none
+/// to a whole-blob GET.
+#[tokio::test(start_paused = true)]
+async fn retry_after_partial_download_still_redeems_a_fresh_permit() {
+    let owner = TestAccount::create("av1-owner-1").await;
+    let member = TestAccount::create("av1-member-1").await;
+    let (room_id, channel_id) = setup_pending_channel(&owner, &member, 1_000);
+
+    let blobs_dir = tempfile::tempdir().unwrap();
+    let blobs = FilesystemBlobStore::load(blobs_dir.path()).await.unwrap();
+    let staging_dir = tempfile::tempdir().unwrap();
+    let sent = send_attachment_message(
+        &owner,
+        &blobs,
+        staging_dir.path(),
+        room_id,
+        channel_id,
+        "a file",
+        b"delivered in two attempts",
+        1_100,
+    )
+    .await;
+    let reference = attachment_reference(&owner, room_id, channel_id, sent.operation_id);
+    let hash = iroh_blobs::Hash::from_bytes(reference.ciphertext_blob_hash.into_bytes());
+
+    let network = MemoryNetwork::new();
+    let dialer_seed = 162;
+    let (dialer_link, acceptor_link) = dial_pair(&network, dialer_seed, 163).await;
+    // The endpoint owner's own session authenticates member as -- see
+    // `dial_pair`'s own doc -- and so the one owner binds every permit to.
+    let (_, member_endpoint_id) = endpoint_id_from_seed(dialer_seed);
+    let (init, acc) = tokio::join!(
+        scoped_session_initiate(
+            &member.app,
+            dialer_link.clone(),
+            room_id,
+            member.device(),
+            2_000
+        ),
+        scoped_session_accept(&owner.app, acceptor_link.clone(), owner.device(), 2_000),
+    );
+    let owner_handle = sync::spawn_scoped_sync(
+        Arc::clone(&owner.app),
+        acceptor_link,
+        acc.expect("owner accepts"),
+        owner.device_arc(),
+    );
+    let member_handle = sync::spawn_scoped_sync(
+        Arc::clone(&member.app),
+        dialer_link,
+        init.expect("member initiates"),
+        member.device_arc(),
+    );
+
+    // What owner's serve path does with a Blob GET that arrives: translates it
+    // to its intent and consumes the permit reserved under that exact intent,
+    // at the real wall-clock time the permit's own window is judged by.
+    let redeem = |get: &GetRequest| {
+        let intent = translate_space_blob_get(get).expect("a raw single-blob GET translates");
+        let digest = intent.digest().expect("an intent has a digest");
+        let now_ms = u64::try_from(
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .expect("the wall clock is after the epoch")
+                .as_millis(),
+        )
+        .expect("the wall clock fits in u64 milliseconds");
+        owner.app.scoped_room_runtime.attachment_permits().consume(
+            member_endpoint_id,
+            digest,
+            &intent,
+            now_ms,
+        )
+    };
+
+    // First attempt: nothing is held locally, so the GET asks for the whole
+    // blob. Its permit is spent when that GET arrives; the transfer then dies
+    // part way through.
+    let first_get = GetRequest::blob(hash);
+    let first_ranges = translate_space_blob_get(&first_get)
+        .expect("a whole-blob GET translates")
+        .chunk_ranges;
+    member_handle
+        .request_attachment_permit(reference.origin_operation_id, first_ranges)
+        .await
+        .expect("the whole-blob permit is granted");
+    redeem(&first_get).expect("the whole-blob GET redeems its permit");
+
+    // Retry: the store now holds a prefix, so its GET asks for the missing
+    // remainder alone. Nothing entitles that GET yet.
+    let retry_get = GetRequest::blob_ranges(hash, ChunkRanges::chunks(32..));
+    let retry_ranges = translate_space_blob_get(&retry_get)
+        .expect("a narrowed GET translates")
+        .chunk_ranges;
+    assert!(
+        redeem(&retry_get).is_err(),
+        "the spent whole-blob permit must not entitle the narrowed GET"
+    );
+    member_handle
+        .request_attachment_permit(reference.origin_operation_id, retry_ranges)
+        .await
+        .expect("a fresh permit for the missing remainder is granted");
+    assert!(
+        redeem(&first_get).is_err(),
+        "a permit is redeemed only by the GET it was reserved for"
+    );
+    let authority = redeem(&retry_get).expect("the narrowed GET redeems the fresh permit");
+    assert_eq!(authority.requester_account_id, member.account_id());
+    assert_eq!(authority.requester_endpoint_id, member_endpoint_id);
+    assert_eq!(authority.origin_operation_id, reference.origin_operation_id);
+    assert_eq!(
+        authority.ciphertext_blob_hash,
+        reference.ciphertext_blob_hash
+    );
 
     let _ = member_handle.stop().await;
     let _ = owner_handle.stop().await;
