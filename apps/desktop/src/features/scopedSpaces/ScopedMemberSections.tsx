@@ -19,6 +19,7 @@ import { ScopedMemberRow, type MemberRowContext } from "./ScopedMemberRow";
 import {
   memberItemOffsets,
   memberItemSize,
+  memberNewKeys,
   memberRowShifts,
   memberStickyHead,
   type MemberListItem,
@@ -38,9 +39,14 @@ const FIRST_WINDOW = { width: 0, height: 800 };
  * banned list). Up to `LIST_ANIMATE_MAX` items render in flow, and a row
  * that moves (someone comes online, a role changes their place) glides to
  * its new place on the experience's spring: the offsets come from the
- * items' indices, never from a layout read. Above that the list windows
- * through `@tanstack/react-virtual` with the current group's heading pinned
- * at the top (the 500-member mandate); nothing animates there.
+ * items' indices, never from a layout read. The groups' headings glide with
+ * their rows (and a new heading fades in), so a heading never jumps to its
+ * place while its rows are still on their way over it. Above that the list
+ * windows through `@tanstack/react-virtual` with the current group's heading
+ * pinned at the top (the 500-member mandate); nothing animates there. Every
+ * size comes from the items and `metrics`, and the virtualizer observes the
+ * scrolling area itself, so a note that appears above the list, or a group
+ * that grows or vanishes, re-lays the rows without a measurement of ours.
  *
  * Keyboard: the list is one tab stop with roving focus over the rows
  * (Up, Down, Home, End); Tab from a row reaches that row's tools, then
@@ -133,10 +139,9 @@ export function ScopedMemberSections({
           easing: spring.linear,
         });
     }
-    for (const item of items) {
-      if (item.kind !== "row" || before.has(item.key)) continue;
+    for (const key of memberNewKeys(before, items)) {
       elements.current
-        .get(item.key)
+        .get(key)
         ?.animate([{ opacity: 0 }, { opacity: 1 }], { duration: spring.durationMs, easing: spring.linear });
     }
   }, [experience, items, offsets, reducedMotion, windowed]);
@@ -190,20 +195,9 @@ export function ScopedMemberSections({
             ? { position: "sticky", top: 0, height }
             : { position: "absolute", top: 0, insetInline: 0, height, transform: `translateY(${offset}px)` };
       return (
-        <div
-          key={item.key}
-          role="listitem"
-          data-scope="space-members"
-          data-part="head"
-          data-section={item.section}
-          data-first={item.first ? "" : undefined}
-          data-sticky={sticky ? "" : undefined}
-          style={style}
-        >
-          <h3 data-scope="space-members" data-part="head-label">
-            {headLabel(item.section, item.count)}
-          </h3>
-        </div>
+        <MemberHead key={item.key} item={item} style={style} sticky={sticky} register={register}>
+          {headLabel(item.section, item.count)}
+        </MemberHead>
       );
     }
     return (
@@ -241,6 +235,40 @@ export function ScopedMemberSections({
           : items.map((item, index) => renderItem(item, index))}
       </div>
       {after}
+    </div>
+  );
+}
+
+/** One group heading, registered like a row so the list's FLIP moves it with its rows. */
+function MemberHead({
+  item,
+  style,
+  sticky,
+  register,
+  children,
+}: {
+  item: Extract<MemberListItem, { kind: "head" }>;
+  style: CSSProperties;
+  sticky: boolean;
+  register(key: string, element: HTMLElement | null): void;
+  children: ReactNode;
+}) {
+  const key = item.key;
+  const ref = useCallback((element: HTMLElement | null) => register(key, element), [key, register]);
+  return (
+    <div
+      ref={ref}
+      role="listitem"
+      data-scope="space-members"
+      data-part="head"
+      data-section={item.section}
+      data-first={item.first ? "" : undefined}
+      data-sticky={sticky ? "" : undefined}
+      style={style}
+    >
+      <h3 data-scope="space-members" data-part="head-label">
+        {children}
+      </h3>
     </div>
   );
 }

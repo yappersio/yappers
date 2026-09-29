@@ -4,6 +4,7 @@ import { appearanceMessages } from "./appearance";
 import { commandMessages } from "./command";
 import { commonMessages } from "./common";
 import { deviceMessages } from "./devices";
+import { diagnosticsMessages } from "./diagnostics";
 import { dockMessages } from "./dock";
 import { experienceHorizonMessages } from "./experienceHorizon";
 import { experienceLensMessages } from "./experienceLens";
@@ -36,6 +37,7 @@ export const enCatalog = {
   people: peopleMessages,
   shortCodes: shortCodesMessages,
   devices: deviceMessages,
+  diagnostics: diagnosticsMessages,
   dock: dockMessages,
   feedback: feedbackMessages,
   home: homeMessages,

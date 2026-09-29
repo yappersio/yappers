@@ -1,0 +1,81 @@
+// Turkish catalog mirror of ../en/diagnostics.ts (see that file's own doc).
+
+import type { RelayConnection } from "../../../features/settings/diagnosticsModel";
+import type { MessageCatalog } from "../../types";
+
+export const diagnosticsMessages: MessageCatalog["diagnostics"] = {
+  title: "Tanılama",
+  description:
+    "Bir hata bildirimi için gerekenler: bu sürüm, aktarma sunucuların ve bağlantı yolların, eşitlemenin durumu. Kimlikler sekiz karaktere kısaltılır; anahtar ya da mesaj metni eklenmez.",
+  loading: "Tanılama okunuyor...",
+  refresh: "Tanılamayı yenile",
+  reportLabel: "Rapor",
+  reportHint: "Aşağıdakilerin hepsi düz metin olarak, hata bildirimine yapıştırmak için.",
+  copy: "Tanılamayı kopyala",
+  copied: "Tanılama kopyalandı",
+  copyFailed: "Tanılama kopyalanamadı.",
+  unavailableLabel: "Okunamadı",
+  buildTitle: "Bu derleme",
+  version: "Sürüm",
+  build: "Derleme",
+  buildValue: (commit: string, profile: string, dirty: boolean) =>
+    `${commit} · ${profile}${dirty ? " · yerel değişiklikler" : ""}`,
+  frontend: "Arayüz",
+  networkTitle: "Ağ",
+  relays: "Aktarma sunucuları",
+  relaysDefault: "Varsayılan sunucular",
+  relaysCustom: "Kendi sunucuların",
+  homeRelay: "Ana sunucu",
+  homeRelayNone: "Bildirilmedi",
+  relayConnection: "Sunucu bağlantısı",
+  connection: (state: RelayConnection): string => {
+    switch (state) {
+      case "connected":
+        return "Bağlı";
+      case "connecting":
+        return "Bağlanıyor";
+      case "fell_back":
+        return "Sunucun yanıt vermiyor, bu yüzden varsayılan sunucular kullanılıyor";
+      case "off":
+        return "Ağ çalışmadığı için kapalı";
+      case "not_reported":
+        return "Bildirilmedi";
+    }
+  },
+  livePaths: "Canlı yollar",
+  paths: (direct: number, relayed: number, unknown: number) =>
+    `${direct} doğrudan, ${relayed} aktarma üzerinden` +
+    `${unknown > 0 ? `, ${unknown} bilinmeyen` : ""}`,
+  pathsNote: (spaces: number, unread: number) =>
+    `Space ve kişi başına sayılır, ${spaces} Space üzerinden` +
+    `${unread > 0 ? `; ${unread} tanesi okunamadı` : ""}.`,
+  unresolvedRoutes: "Adresi olmayan yollar",
+  networkProblem: "Ağ sorunu",
+  syncTitle: "Eşitleme",
+  syncNever: "Henüz çalışmadı",
+  syncLast: "Son hesap eşitlemesi",
+  syncTrigger: (trigger: string): string => {
+    switch (trigger) {
+      case "startup":
+        return "Açılışta";
+      case "account_mutation":
+        return "Hesap değişince";
+      case "interval":
+        return "Zamanlanmış";
+      case "route_upsert":
+        return "Yol değişince";
+      case "recovery_coalesced":
+        return "Toparlanınca";
+      default:
+        return trigger;
+    }
+  },
+  syncRoutes: "Ulaşılan cihazlar",
+  syncRoutesValue: (considered: number, succeeded: number, deferred: number, failed: number) =>
+    `${considered} cihazdan ${succeeded} tanesi başarılı, ${deferred} ertelendi,` +
+    ` ${failed} başarısız`,
+  syncDocuments: "İşlenen belgeler",
+  syncFailures: "Hatalar",
+  syncFailuresNone: "Yok",
+  syncLastFailure: "Son cihaz eşitleme hatası",
+};

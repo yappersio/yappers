@@ -1,0 +1,270 @@
+import { Copy, RefreshCw } from "lucide-react";
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+
+import { useI18n } from "../../i18n/I18nProvider";
+import { HubButton, HubIconButton, type HubButtonState } from "../../shared/ui/primitive/HubButton";
+import { HubSpinner } from "../../shared/ui/primitive/HubSpinner";
+import { useCanonicalStore } from "../../state/canonical/canonicalStore";
+import { SCOPED_SPACE_LIST_KEY } from "../scopedSpaces/scopedSpaceQueryRuntime";
+import { useScopedSpaceQuery } from "../scopedSpaces/scopedSpaceQueryStore";
+import { useCopyAction } from "../shortCodes/ShortCodeCard";
+import {
+  diagnosticsReport,
+  readDiagnostics,
+  relayFacts,
+  shortId,
+  syncFailureTotal,
+  unresolvedRoutes,
+  type DiagnosticsSnapshot,
+} from "./diagnosticsModel";
+import { SettingsGroup, SettingsResult, SettingsRow } from "./SettingsPage";
+
+const NO_SPACES: readonly string[] = [];
+
+/**
+ * Settings > About's diagnostics (X1): reads the build, the relays, the live
+ * paths and the network and sync diagnostics when the page opens, shows the
+ * facts a bug report needs, and copies them as a plain-text report
+ * (`diagnosticsReport`). Refresh reads again, and so does Copy diagnostics, so
+ * the report is never older than the click. A part that cannot be read says so
+ * and leaves the others alone.
+ */
+export function SettingsDiagnostics() {
+  const { messages } = useI18n();
+  const accountId = useCanonicalStore((state) =>
+    state.loadState.kind === "ready" && state.loadState.snapshot.account.state === "ready"
+      ? state.loadState.snapshot.account.accountId
+      : "",
+  );
+  const list = useScopedSpaceQuery(accountId, SCOPED_SPACE_LIST_KEY);
+  const spaceKey =
+    list?.kind === "spaceList" ? list.spaces.map((space) => space.spaceId).join(",") : "";
+  const spaceIds = useMemo(() => (spaceKey === "" ? NO_SPACES : spaceKey.split(",")), [spaceKey]);
+  const [snapshot, setSnapshot] = useState<DiagnosticsSnapshot | null>(null);
+  const [reading, setReading] = useState(false);
+  const generation = useRef(0);
+  const copyAction = useCopyAction(messages.diagnostics.copied);
+
+  const read = useCallback(async (): Promise<DiagnosticsSnapshot> => {
+    const mine = ++generation.current;
+    setReading(true);
+    const next = await readDiagnostics(spaceIds);
+    if (generation.current === mine) {
+      setSnapshot(next);
+      setReading(false);
+    }
+    return next;
+  }, [spaceIds]);
+
+  useEffect(() => {
+    void read();
+    return () => {
+      generation.current += 1;
+    };
+  }, [read]);
+
+  return (
+    <DiagnosticsView
+      snapshot={snapshot}
+      reading={reading}
+      copyState={copyAction.state}
+      onRefresh={() => void read()}
+      onCopy={() => copyAction.copy(async () => diagnosticsReport(await read()))}
+    />
+  );
+}
+
+/** The value cell of a diagnostics row. */
+function Value({ children }: { children: ReactNode }) {
+  return (
+    <span data-type="body" data-numeric="">
+      {children}
+    </span>
+  );
+}
+
+/** A part that could not be read: its error code where its rows would be. */
+function Unreadable({ errorCode }: { errorCode: string }) {
+  const text = useI18n().messages.diagnostics;
+  return (
+    <SettingsRow label={text.unavailableLabel}>
+      <Value>{errorCode}</Value>
+    </SettingsRow>
+  );
+}
+
+/** The diagnostics as one reading gave them; see {@link SettingsDiagnostics}. */
+export function DiagnosticsView({
+  snapshot,
+  reading,
+  copyState,
+  onRefresh,
+  onCopy,
+}: {
+  /** `null` until the first reading arrives. */
+  snapshot: DiagnosticsSnapshot | null;
+  reading: boolean;
+  copyState: HubButtonState;
+  onRefresh(): void;
+  onCopy(): void;
+}) {
+  const { messages } = useI18n();
+  const text = messages.diagnostics;
+  return (
+    <>
+      <SettingsGroup title={text.title} description={text.description}>
+        <SettingsRow label={text.reportLabel} description={text.reportHint}>
+          <div data-scope="settings-page" data-part="actions">
+            <HubButton
+              type="button"
+              variant="primary"
+              size="sm"
+              icon={<Copy aria-hidden="true" size={14} />}
+              state={copyState}
+              doneLabel={text.copied}
+              onClick={onCopy}
+            >
+              {text.copy}
+            </HubButton>
+            <HubIconButton
+              type="button"
+              size="sm"
+              label={text.refresh}
+              icon={<RefreshCw aria-hidden="true" size={14} />}
+              disabled={reading}
+              onClick={onRefresh}
+            />
+          </div>
+        </SettingsRow>
+      </SettingsGroup>
+      {copyState === "failed" && <SettingsResult tone="error">{text.copyFailed}</SettingsResult>}
+      {snapshot === null ? (
+        <p role="status" data-scope="settings-page" data-part="loading">
+          <HubSpinner size={16} />
+          {text.loading}
+        </p>
+      ) : (
+        <>
+          <BuildGroup snapshot={snapshot} />
+          <NetworkGroup snapshot={snapshot} />
+          <SyncGroup snapshot={snapshot} />
+        </>
+      )}
+    </>
+  );
+}
+
+function BuildGroup({ snapshot }: { snapshot: DiagnosticsSnapshot }) {
+  const text = useI18n().messages.diagnostics;
+  const build = snapshot.build;
+  return (
+    <SettingsGroup title={text.buildTitle}>
+      <SettingsRow label={text.version}>
+        <Value>{snapshot.appVersion}</Value>
+      </SettingsRow>
+      {build.kind === "ready" ? (
+        <>
+          <SettingsRow label={text.build}>
+            <Value>
+              {text.buildValue(
+                shortId(build.value.sourceSha),
+                build.value.profile,
+                build.value.worktreeState === "dirty",
+              )}
+            </Value>
+          </SettingsRow>
+          <SettingsRow label={text.frontend}>
+            <Value>{shortId(build.value.frontendDistSha256)}</Value>
+          </SettingsRow>
+        </>
+      ) : (
+        <Unreadable errorCode={build.errorCode} />
+      )}
+    </SettingsGroup>
+  );
+}
+
+function NetworkGroup({ snapshot }: { snapshot: DiagnosticsSnapshot }) {
+  const text = useI18n().messages.diagnostics;
+  const { relay, network, paths } = snapshot;
+  const facts = relay.kind === "ready" ? relayFacts(relay.value) : null;
+  return (
+    <SettingsGroup title={text.networkTitle}>
+      {relay.kind === "unavailable" && <Unreadable errorCode={relay.errorCode} />}
+      {facts !== null && (
+        <>
+          <SettingsRow label={text.relays}>
+            <Value>{facts.choice === "custom" ? text.relaysCustom : text.relaysDefault}</Value>
+          </SettingsRow>
+          <SettingsRow label={text.homeRelay}>
+            <Value>{facts.home ?? text.homeRelayNone}</Value>
+          </SettingsRow>
+          <SettingsRow label={text.relayConnection}>
+            <Value>{text.connection(facts.connection)}</Value>
+          </SettingsRow>
+        </>
+      )}
+      <SettingsRow label={text.livePaths} description={text.pathsNote(paths.spaces, paths.unread)}>
+        <Value>{text.paths(paths.direct, paths.relayed, paths.unknown)}</Value>
+      </SettingsRow>
+      {network.kind === "unavailable" && <Unreadable errorCode={network.errorCode} />}
+      {network.kind === "ready" && network.value.routes !== null && (
+        <SettingsRow label={text.unresolvedRoutes}>
+          <Value>{unresolvedRoutes(network.value.routes)}</Value>
+        </SettingsRow>
+      )}
+      {network.kind === "ready" && network.value.networkFailure !== null && (
+        <SettingsRow label={text.networkProblem}>
+          <Value>{network.value.networkFailure}</Value>
+        </SettingsRow>
+      )}
+    </SettingsGroup>
+  );
+}
+
+function SyncGroup({ snapshot }: { snapshot: DiagnosticsSnapshot }) {
+  const text = useI18n().messages.diagnostics;
+  const sync = snapshot.sync;
+  let rows: ReactNode;
+  if (sync.kind === "unavailable") {
+    rows = <Unreadable errorCode={sync.errorCode} />;
+  } else if (sync.value === null) {
+    rows = (
+      <SettingsRow label={text.syncLast}>
+        <Value>{text.syncNever}</Value>
+      </SettingsRow>
+    );
+  } else {
+    const { report, trigger } = sync.value;
+    const failures = syncFailureTotal(report);
+    rows = (
+      <>
+        <SettingsRow label={text.syncLast}>
+          <Value>{text.syncTrigger(trigger)}</Value>
+        </SettingsRow>
+        <SettingsRow label={text.syncRoutes}>
+          <Value>
+            {text.syncRoutesValue(
+              report.routesConsidered,
+              report.succeeded,
+              report.deferred,
+              report.failed,
+            )}
+          </Value>
+        </SettingsRow>
+        <SettingsRow label={text.syncDocuments}>
+          <Value>{report.documentsProcessed}</Value>
+        </SettingsRow>
+        <SettingsRow label={text.syncFailures}>
+          <Value>{failures === 0 ? text.syncFailuresNone : failures}</Value>
+        </SettingsRow>
+        {report.lastDeviceSyncFailure !== null && (
+          <SettingsRow label={text.syncLastFailure}>
+            <Value>{report.lastDeviceSyncFailure}</Value>
+          </SettingsRow>
+        )}
+      </>
+    );
+  }
+  return <SettingsGroup title={text.syncTitle}>{rows}</SettingsGroup>;
+}

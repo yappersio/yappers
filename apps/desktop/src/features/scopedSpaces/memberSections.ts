@@ -51,8 +51,10 @@ export interface MemberView {
 
 /**
  * Each member of the Space as the panel names and places it (pure). The
- * local account's row is this device's own (`withLocalPresence`): online
- * while its network runs and it shares its status.
+ * local account's row is this device's own, never a peer's word: online
+ * while this device runs and shares its status (`presence.sharing`),
+ * whatever its network row says, so a network that restarts never moves the
+ * reader between the groups. Every other row is that member's announcement.
  */
 export function memberViews(
   members: readonly ScopedSpaceMember[],
@@ -69,7 +71,10 @@ export function memberViews(
       : scopedAuthor(member.accountId, naming);
     const row = byAccount.get(member.accountId);
     let state: MemberPresence = "unknown";
-    if (presence !== null) state = row?.online === true ? "online" : "offline";
+    if (presence !== null) {
+      const online = member.isLocal ? presence.sharing : row?.online === true;
+      state = online ? "online" : "offline";
+    }
     const link = state === "online" && !member.isLocal ? (row?.link ?? null) : null;
     return {
       accountId: member.accountId,
@@ -257,6 +262,19 @@ export function memberTally(views: readonly MemberView[]): MemberTally {
   return { total: views.length, online: known ? online : null, direct, relayed };
 }
 
+/**
+ * Whether the Space has no company right now (pure): presence answered and no
+ * member other than the reader is online. It reads the views the list shows,
+ * so it can never contradict a row; the reader's own row never counts (the
+ * reader's other devices are that same account, one row here), and a member
+ * counts as reachable whatever its path. `false` before presence answers:
+ * nothing is claimed then.
+ */
+export function peersPending(views: readonly MemberView[]): boolean {
+  if (views.every((view) => view.presence === "unknown")) return false;
+  return !views.some((view) => !view.isLocal && view.presence === "online");
+}
+
 // ---------------------------------------------------------------------------
 // Geometry. Every row and group heading has a fixed height per experience
 // (the mockups' own), so the windowed list places items and computes its
@@ -346,6 +364,18 @@ export function memberRowShifts(
     shifts.set(item.key, previous - now);
   });
   return shifts;
+}
+
+/**
+ * The keys of the items that were not in the list before (pure): the rows
+ * that joined and the headings that appeared, which fade in where they are
+ * instead of gliding from a place they never had.
+ */
+export function memberNewKeys(
+  before: ReadonlyMap<string, number>,
+  items: readonly MemberListItem[],
+): string[] {
+  return items.filter((item) => !before.has(item.key)).map((item) => item.key);
 }
 
 /** The heading an index sits under: the index of the last heading at or before it, or -1. */

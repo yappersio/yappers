@@ -11,12 +11,15 @@ import {
   lastSeenAgo,
   MEMBER_METRICS,
   memberItemOffsets,
+  memberItemSize,
   memberListItems,
+  memberNewKeys,
   memberRowShifts,
   memberSections,
   memberStickyHead,
   memberTally,
   memberViews,
+  peersPending,
 } from "./memberSections";
 import type { ScopedAuthorNaming } from "./scopedTimelineAdapter";
 
@@ -118,7 +121,7 @@ describe("memberViews", () => {
     expect(views.get(FRIEND)?.roles.map((role) => role.name)).toEqual(["Helpers"]);
   });
 
-  it("reads the reader from its own row, and a member presence leaves out as offline", () => {
+  it("reads the reader from this device's sharing, and a member presence leaves out as offline", () => {
     const presence: ScopedSpacePresence = {
       sharing: true,
       members: [row(OWNER, { online: true }), row(LOCAL, { online: true })],
@@ -127,8 +130,33 @@ describe("memberViews", () => {
     expect(views.get(LOCAL)?.presence).toBe("online");
     expect(views.get(FRIEND)?.presence).toBe("offline");
     expect(views.get(FRIEND)?.lastSeenMs).toBeNull();
-    const hidden: ScopedSpacePresence = { sharing: false, members: [row(LOCAL)] };
+    const hidden: ScopedSpacePresence = { sharing: false, members: [row(LOCAL, { online: true })] };
     expect(memberViews(MEMBERS, hidden, NAMING, ROLES).find((view) => view.isLocal)?.presence).toBe("offline");
+  });
+
+  it("keeps the reader's own row in Online while this device runs, whatever its network row says", () => {
+    // The network restarting: the reader's row says offline, a peer is online over a direct path.
+    const restarting: ScopedSpacePresence = {
+      sharing: true,
+      members: [row(LOCAL), row(OWNER, { online: true, link: { path: "direct", rttMs: 289 } })],
+    };
+    const views = memberViews(MEMBERS, restarting, NAMING, ROLES);
+    expect(views.find((view) => view.isLocal)).toMatchObject({
+      presence: "online",
+      path: null,
+      rttMs: null,
+      lastSeenMs: null,
+    });
+    const idsIn = (grouping: "presence" | "path", section: string) =>
+      memberSections(views, grouping, "en")
+        .find((entry) => entry.id === section)
+        ?.rows.map((view) => view.accountId);
+    expect(idsIn("presence", "online")).toEqual([OWNER, LOCAL]);
+    expect(idsIn("presence", "offline")).not.toContain(LOCAL);
+    // Night Transit's path groups: online without a live session, never Offline.
+    expect(idsIn("path", "reachable")).toEqual([LOCAL]);
+    expect(idsIn("path", "offline")).not.toContain(LOCAL);
+    expect(memberTally(views).online).toBe(2);
   });
 });
 
@@ -210,6 +238,54 @@ describe("filterMemberViews and memberTally", () => {
   });
 });
 
+describe("peersPending", () => {
+  const viewsOf = (presence: ScopedSpacePresence | null) => memberViews(MEMBERS, presence, NAMING, ROLES);
+
+  it("claims nothing before presence answers, or for no members", () => {
+    expect(peersPending(viewsOf(null))).toBe(false);
+    expect(peersPending([])).toBe(false);
+  });
+
+  it("holds while no member but the reader is online, the reader's own row never counting", () => {
+    const alone: ScopedSpacePresence = {
+      sharing: true,
+      members: [row(LOCAL, { online: true }), row(OWNER, { lastSeenMs: 5 })],
+    };
+    expect(peersPending(viewsOf(alone))).toBe(true);
+    // A reader who hides its status is no company either.
+    expect(peersPending(viewsOf({ ...alone, sharing: false }))).toBe(true);
+    // Nor is a Space of one member.
+    const lone = memberViews([member(LOCAL, { isLocal: true })], alone, NAMING, ROLES);
+    expect(peersPending(lone)).toBe(true);
+  });
+
+  it("does not hold while another member is online, over any path, and whatever the reader's row says", () => {
+    const links = [
+      { path: "direct" as const, rttMs: 289 },
+      { path: "relayed" as const, rttMs: 148 },
+      { path: "unknown" as const, rttMs: null },
+      null,
+    ];
+    for (const link of links) {
+      // The reader's own row reads offline, as while its network restarts.
+      const presence: ScopedSpacePresence = {
+        sharing: true,
+        members: [row(LOCAL), row(FRIEND, { online: true, link })],
+      };
+      expect(peersPending(viewsOf(presence))).toBe(false);
+    }
+  });
+
+  it("follows the rows: it never holds while the list has an online row other than the reader's", () => {
+    for (const presence of [PRESENCE, { ...PRESENCE, sharing: false }]) {
+      const views = viewsOf(presence);
+      const others = views.filter((view) => !view.isLocal && view.presence === "online");
+      expect(others.length).toBeGreaterThan(0);
+      expect(peersPending(views)).toBe(false);
+    }
+  });
+});
+
 describe("the list geometry", () => {
   const sky = MEMBER_METRICS.sky;
   const sections = memberSections(memberViews(MEMBERS, PRESENCE, NAMING, ROLES), "presence", "en");
@@ -242,6 +318,89 @@ describe("the list geometry", () => {
     expect(memberStickyHead(items, 3)).toBe(0);
     expect(memberStickyHead(items, 6)).toBe(5);
     expect(memberStickyHead(memberListItems(sections, false), 2)).toBe(-1);
+  });
+
+  /** The list a presence answer draws in `grouping`, with its offsets. */
+  function listOf(presence: ScopedSpacePresence | null, grouping: "presence" | "path", look = sky) {
+    const items = memberListItems(memberSections(memberViews(MEMBERS, presence, NAMING, ROLES), grouping, "en"));
+    return { items, offsets: memberItemOffsets(items, look) };
+  }
+
+  it("keeps the offsets strictly increasing, each item clear of the last, as the groups change", () => {
+    const everyone = PRESENCE.members.map((entry) => ({ ...entry, online: true }));
+    const answers: Array<ScopedSpacePresence | null> = [
+      null,
+      { sharing: true, members: [row(LOCAL)] },
+      { sharing: true, members: [row(LOCAL), row(OWNER, { online: true, link: { path: "direct", rttMs: 289 } })] },
+      PRESENCE,
+      { ...PRESENCE, sharing: false },
+      { sharing: true, members: everyone },
+    ];
+    for (const look of Object.values(MEMBER_METRICS)) {
+      for (const grouping of ["presence", "path"] as const) {
+        for (const answer of answers) {
+          const { items, offsets } = listOf(answer, grouping, look);
+          expect(offsets).toHaveLength(items.length);
+          let clear = 0;
+          items.forEach((item, index) => {
+            expect(offsets[index]).toBe(clear);
+            if (index > 0) expect(offsets[index]).toBeGreaterThan(offsets[index - 1] ?? Infinity);
+            clear += memberItemSize(item, look);
+          });
+        }
+      }
+    }
+  });
+
+  it("fades in what is new, a heading that appears with the rows that join, and nothing that stays", () => {
+    // Everyone online: one group. The reader hides its status: an Offline group appears under it.
+    const everyone: ScopedSpacePresence = {
+      sharing: true,
+      members: PRESENCE.members.map((entry) => ({ ...entry, online: true })),
+    };
+    const before = listOf(everyone, "presence");
+    const places = new Map(before.items.map((item, index) => [item.key, before.offsets[index] ?? 0]));
+    const hidden = listOf({ ...everyone, sharing: false }, "presence");
+    expect(memberNewKeys(places, hidden.items)).toEqual(["head:offline"]);
+    expect(memberNewKeys(places, before.items)).toEqual([]);
+    // The first list has nothing before it: everything is new.
+    expect(memberNewKeys(new Map(), before.items)).toEqual(before.items.map((item) => item.key));
+    // A new heading has no place to glide from, and the group above it stays put.
+    const shifts = memberRowShifts(places, hidden.items, hidden.offsets);
+    expect(shifts.has("head:online")).toBe(false);
+    expect(shifts.has("head:offline")).toBe(false);
+  });
+
+  it("moves a group's heading with its rows when the group above grows", () => {
+    const offlineFriend: ScopedSpacePresence = {
+      sharing: true,
+      members: [
+        row(LOCAL, { online: true }),
+        row(OWNER, { online: true }),
+        row(ADMIN, { online: true }),
+        row(FRIEND, { lastSeenMs: 9 }),
+        row(STRANGER, { lastSeenMs: 1_000 }),
+      ],
+    };
+    const friendOnline: ScopedSpacePresence = {
+      ...offlineFriend,
+      members: offlineFriend.members.map((entry) =>
+        entry.accountId === FRIEND ? { ...entry, online: true } : entry,
+      ),
+    };
+    const before = listOf(offlineFriend, "presence");
+    const after = listOf(friendOnline, "presence");
+    const places = new Map(before.items.map((item, index) => [item.key, before.offsets[index] ?? 0]));
+    const shifts = memberRowShifts(places, after.items, after.offsets);
+    // One row more above: the Offline heading and the row under it both glide down that row's height.
+    expect(shifts.get("head:offline")).toBe(-sky.row);
+    expect(shifts.get(`row:${STRANGER}`)).toBe(-sky.row);
+    expect(shifts.has("head:online")).toBe(false);
+    expect(shifts.has(`row:${OWNER}`)).toBe(false);
+    // Strictly increasing after the change, so nothing the glide starts from overlaps.
+    after.offsets.forEach((offset, index) => {
+      if (index > 0) expect(offset).toBeGreaterThan(after.offsets[index - 1] ?? Infinity);
+    });
   });
 });
 

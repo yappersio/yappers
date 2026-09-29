@@ -66,10 +66,10 @@ describe("Space header facts", () => {
 });
 
 describe("the local account's own presence", () => {
-  it("counts a lone member online once this device's network runs, with no peer session", () => {
+  it("counts a lone member online while this device runs and shares, with no peer session", () => {
+    // The backend's own row for the reader reads offline: only this device's knowledge counts.
     const alone: ScopedSpacePresence = { members: [member("me", false, null)], sharing: true };
-    expect(spaceHeaderFacts(null, 1, withLocalPresence(alone, "me", false)).online).toBe(0);
-    expect(spaceHeaderFacts(null, 1, withLocalPresence(alone, "me", true))).toEqual({
+    expect(spaceHeaderFacts(null, 1, withLocalPresence(alone, "me"))).toEqual({
       syncing: null,
       members: 1,
       online: 1,
@@ -77,16 +77,29 @@ describe("the local account's own presence", () => {
     });
   });
 
+  it("keeps the header's count steady while the reader's network row flips, never 1 here then 2 here", () => {
+    for (const own of [false, true, false, true]) {
+      const answer: ScopedSpacePresence = {
+        members: [member("b", true, "direct"), member("me", own, null)],
+        sharing: true,
+      };
+      expect(spaceHeaderFacts(null, 2, withLocalPresence(answer, "me"))).toMatchObject({
+        online: 2,
+        peers: { direct: 1, relayed: 0, unknown: 0 },
+      });
+    }
+  });
+
   it("never counts the reader who hides its status, and never twice", () => {
     const hidden: ScopedSpacePresence = { members: [member("me", true, null)], sharing: false };
-    expect(withLocalPresence(hidden, "me", true)?.members).toEqual([
+    expect(withLocalPresence(hidden, "me")?.members).toEqual([
       { accountId: "me", online: false, lastSeenMs: null, link: null },
     ]);
     const shared: ScopedSpacePresence = {
       members: [member("me", true, "direct"), member("b", true, null)],
       sharing: true,
     };
-    expect(spaceHeaderFacts(null, 2, withLocalPresence(shared, "me", true))).toMatchObject({
+    expect(spaceHeaderFacts(null, 2, withLocalPresence(shared, "me"))).toMatchObject({
       online: 2,
       peers: { direct: 0, relayed: 0, unknown: 0 },
     });
@@ -94,11 +107,11 @@ describe("the local account's own presence", () => {
 
   it("adds the reader's row when presence left it out, and keeps nothing before the first answer", () => {
     const others: ScopedSpacePresence = { members: [member("b", true, null)], sharing: true };
-    expect(withLocalPresence(others, "me", true)?.members.map((row) => [row.accountId, row.online])).toEqual([
+    expect(withLocalPresence(others, "me")?.members.map((row) => [row.accountId, row.online])).toEqual([
       ["b", true],
       ["me", true],
     ]);
-    expect(withLocalPresence(null, "me", true)).toBeNull();
+    expect(withLocalPresence(null, "me")).toBeNull();
   });
 });
 

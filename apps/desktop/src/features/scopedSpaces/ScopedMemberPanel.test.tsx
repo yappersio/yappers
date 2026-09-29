@@ -15,9 +15,11 @@ import { ScopedMemberSections } from "./ScopedMemberSections";
 import {
   MEMBER_DIALECTS,
   MEMBER_METRICS,
+  memberItemOffsets,
   memberListItems,
   memberSections,
   memberViews,
+  type MemberView,
 } from "./memberSections";
 import type {
   ScopedSpaceMembersEntry,
@@ -27,10 +29,13 @@ import type {
 
 // A static render reads a store's initial state, so the applied experience
 // and the Space's presence are stubbed: each test picks the look and the
-// presence answer it renders with (Open Sky and no answer by default).
+// presence answer it renders with (Open Sky and no answer by default), and
+// whether the Waiting for peers note's five seconds have gone by (a static
+// render runs no timer; the delay itself is tested in usePeersPending.test.ts).
 const stub = vi.hoisted(() => ({
   experience: "sky" as ExperienceId,
   presence: null as ScopedSpacePresence | null,
+  delayElapsed: false,
 }));
 
 vi.mock("../../shared/theme/applyAppearance", async (importOriginal) => {
@@ -54,9 +59,19 @@ vi.mock("../../app/shell/spacePresence", async (importOriginal) => {
   return { ...actual, useSpacePresence: () => stub.presence };
 });
 
+vi.mock("./usePeersPending", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("./usePeersPending")>();
+  const { peersPending } = await import("./memberSections");
+  return {
+    ...actual,
+    usePeersPending: (views: readonly MemberView[]) => stub.delayElapsed && peersPending(views),
+  };
+});
+
 afterEach(() => {
   stub.experience = "sky";
   stub.presence = null;
+  stub.delayElapsed = false;
 });
 
 const SPACE_ID = "a".repeat(64);
@@ -509,26 +524,102 @@ describe("ScopedMemberPanel in each concept", () => {
   });
 });
 
-describe("ScopedMemberSections windowing", () => {
-  it("windows 200 members: a first window of rows in a list as tall as all of them", () => {
-    const members: ScopedSpaceMember[] = Array.from({ length: 200 }, (_unused, index) => ({
-      accountId: index.toString(16).padStart(64, "0"),
-      displayName: null,
-      isOwner: index === 0,
-      isLocal: false,
-      membershipOperationId: index.toString(16).padStart(64, "1"),
-      isAdmin: false,
-      roleIds: [],
-    }));
-    const naming = {
-      localAccountId: LOCAL_ACCOUNT_ID,
-      localName: null,
-      youLabel: "You",
-      contacts: [],
-      memberNames: new Map(),
+// Relay's "Waiting for peers" note, and the reader's own row while its network row reads offline
+// (as while a network restarts) beside a peer that is online over a direct path.
+describe("ScopedMemberPanel's Waiting for peers note", () => {
+  const NOTE = "Waiting for peers.";
+
+  /** The reader's own network row reads `own`; the owner is online over a direct path when `peer`. */
+  function answer(own: boolean, peer: boolean): ScopedSpacePresence {
+    return {
+      sharing: true,
+      members: [
+        { accountId: LOCAL_ACCOUNT_ID, online: own, lastSeenMs: null, link: null },
+        {
+          accountId: OWNER_ACCOUNT_ID,
+          online: peer,
+          lastSeenMs: peer ? null : 5,
+          link: peer ? { path: "direct", rttMs: 289 } : null,
+        },
+        { accountId: OTHER_ACCOUNT_ID, online: false, lastSeenMs: null, link: null },
+      ],
     };
-    const items = memberListItems(memberSections(memberViews(members, null, naming, []), "presence", "en"));
-    const metrics = MEMBER_METRICS.lens;
+  }
+
+  it("shows in Relay once nobody but the reader has been online for the whole delay", () => {
+    stub.experience = "relay";
+    stub.presence = answer(true, false);
+    stub.delayElapsed = true;
+    const html = render(false);
+    expect(html).toContain(NOTE);
+    expect(html).toContain("is reachable right now.");
+    expect(html).toContain('data-part="note"');
+  });
+
+  it("stays away before the delay has gone by, and before presence answers", () => {
+    stub.experience = "relay";
+    stub.presence = answer(true, false);
+    expect(render(false)).not.toContain(NOTE);
+    stub.presence = null;
+    stub.delayElapsed = true;
+    expect(render(false)).not.toContain(NOTE);
+  });
+
+  it("stays away while a peer is online, whatever the reader's own network row reads", () => {
+    stub.experience = "relay";
+    stub.delayElapsed = true;
+    for (const own of [true, false]) {
+      stub.presence = answer(own, true);
+      const html = render(false);
+      expect(html).not.toContain(NOTE);
+      expect(html).toContain("289 ms");
+    }
+  });
+
+  it("is Relay's alone", () => {
+    stub.presence = answer(true, false);
+    stub.delayElapsed = true;
+    for (const experience of ["sky", "lens", "horizon", "pixel", "night"] as const) {
+      stub.experience = experience;
+      expect(render(false)).not.toContain(NOTE);
+    }
+  });
+
+  it("keeps the reader's own row in Online, above the Offline heading, while its network row reads offline", () => {
+    stub.experience = "relay";
+    stub.presence = answer(false, true);
+    const html = render(false);
+    const own = html.indexOf(`data-account-id="${LOCAL_ACCOUNT_ID}"`);
+    expect(html).toContain(`data-account-id="${LOCAL_ACCOUNT_ID}" data-presence="online"`);
+    expect(html.indexOf('data-section="online"')).toBeLessThan(own);
+    expect(own).toBeLessThan(html.indexOf('data-section="offline"'));
+    // The owner and the reader are online; the third member is not.
+    expect(html).toMatch(/data-part="count"[^>]*>.*02.*\/3/);
+  });
+});
+
+describe("ScopedMemberSections windowing", () => {
+  const members: ScopedSpaceMember[] = Array.from({ length: 200 }, (_unused, index) => ({
+    accountId: index.toString(16).padStart(64, "0"),
+    displayName: null,
+    isOwner: index === 0,
+    isLocal: false,
+    membershipOperationId: index.toString(16).padStart(64, "1"),
+    isAdmin: false,
+    roleIds: [],
+  }));
+  const naming = {
+    localAccountId: LOCAL_ACCOUNT_ID,
+    localName: null,
+    youLabel: "You",
+    contacts: [],
+    memberNames: new Map(),
+  };
+  const metrics = MEMBER_METRICS.lens;
+
+  /** The 200 members' list under `presence`, and its markup as the windowed list renders it. */
+  function renderWindowed(presence: ScopedSpacePresence | null) {
+    const items = memberListItems(memberSections(memberViews(members, presence, naming, []), "presence", "en"));
     const html = renderToStaticMarkup(
       <I18nProvider initialPreference="en" systemLanguages={["en"]}>
         <ScopedMemberSections
@@ -555,6 +646,11 @@ describe("ScopedMemberSections windowing", () => {
         />
       </I18nProvider>,
     );
+    return { items, html };
+  }
+
+  it("windows 200 members: a first window of rows in a list as tall as all of them", () => {
+    const { items, html } = renderWindowed(null);
     expect(items).toHaveLength(201);
     expect(html).toContain("data-windowed");
     expect(html).toContain(`height:${metrics.head + 200 * metrics.row}px`);
@@ -563,5 +659,32 @@ describe("ScopedMemberSections windowing", () => {
     expect(rows).toBeLessThan(40);
     // Placed by transform from the model's offsets, not in flow.
     expect(html).toContain(`transform:translateY(${metrics.head}px)`);
+  });
+
+  it("places every rendered item at the model's offset, none over another, once a group changes", () => {
+    // Five members online, the other 195 Offline: a second heading inside the first window.
+    const answer = (online: number): ScopedSpacePresence => ({
+      sharing: true,
+      members: members.slice(0, online).map((member) => ({
+        accountId: member.accountId,
+        online: true,
+        lastSeenMs: null,
+        link: null,
+      })),
+    });
+    for (const online of [5, 12, 30]) {
+      const { items, html } = renderWindowed(answer(online));
+      const offsets = memberItemOffsets(items, metrics);
+      expect(items.map((item) => item.kind === "head" && item.section)).toContain("offline");
+      // The first heading is the pinned one and sits in flow; every other item carries its offset.
+      const placed = [
+        ...html.matchAll(/data-part="(?:row|head)"[^>]*style="[^"]*transform:translateY\((\d+(?:\.\d+)?)px\)/g),
+      ].map((match) => Number(match[1]));
+      expect(placed.length).toBeGreaterThan(10);
+      expect(placed).toEqual(offsets.slice(1, 1 + placed.length));
+      placed.forEach((offset, index) => {
+        if (index > 0) expect(offset).toBeGreaterThan(placed[index - 1] ?? Infinity);
+      });
+    }
   });
 });

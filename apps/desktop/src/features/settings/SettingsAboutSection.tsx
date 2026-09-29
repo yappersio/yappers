@@ -5,9 +5,14 @@ import mondaLicense from "../../shared/fonts/MONDA-OFL.txt?raw";
 import type { AppSnapshot } from "../../bridge/backend";
 import { useI18n } from "../../i18n/I18nProvider";
 import { HubDisclosure } from "../../shared/ui/primitive/HubDisclosure";
+import { SettingsDiagnostics } from "./SettingsDiagnostics";
 import { SettingsGroup, SettingsPage } from "./SettingsPage";
 
-/** Design-system 10.12.10: local projection facts, plus the bundled fonts' licences. */
+/**
+ * Design-system 10.12.10: local projection facts, then the diagnostics a bug
+ * report needs (the build, the relays and paths, the sync state, with Copy
+ * diagnostics; `SettingsDiagnostics`), plus the bundled fonts' licences.
+ */
 export function SettingsAboutSection({ backend }: { backend: AppSnapshot["backend"] }) {
   const { messages } = useI18n();
   const text = messages.settings;
@@ -32,6 +37,7 @@ export function SettingsAboutSection({ backend }: { backend: AppSnapshot["backen
           />
         </dl>
       </SettingsGroup>
+      <SettingsDiagnostics />
       <SettingsGroup title={text.fontsTitle}>
         <HubDisclosure
           open={licensesOpen}

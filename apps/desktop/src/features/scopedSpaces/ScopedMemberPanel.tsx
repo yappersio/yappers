@@ -47,6 +47,7 @@ import { SCOPED_SPACE_LIST_KEY } from "./scopedSpaceQueryRuntime";
 import { scopedSpaceQueryStore, useScopedSpaceQuery, type ScopedQueryEntry } from "./scopedSpaceQueryStore";
 import { scopedListPhase } from "./scopedSpaceViewModel";
 import { scopedMemberNames, type ScopedAuthorNaming } from "./scopedTimelineAdapter";
+import { usePeersPending } from "./usePeersPending";
 import { voiceDeviceCode } from "./voiceStageModel";
 
 const NO_CONTACTS: readonly ContactSnapshot[] = [];
@@ -72,9 +73,13 @@ function pad2(count: number): string {
  * (or the reader's own name) and otherwise the account id's 12-character
  * prefix; presence (online, last seen, the reader's own opt-out) comes from
  * `useSpacePresence`, and a path or a round trip shows only for a member
- * this device holds a live session with. Night Transit and Relay show a
- * Peers panel: the pack's `LinkMap` of those sessions, and Night Transit's
- * service card (`ContextCard`) at the foot.
+ * this device holds a live session with; the reader's own row is online
+ * while this device runs and shares its status (`memberViews`). Night Transit
+ * and Relay show a Peers panel: the pack's `LinkMap` of those sessions, and
+ * Night Transit's service card (`ContextCard`) at the foot. Relay's "Waiting
+ * for peers" note reads the same views as the rows (no member but the reader
+ * is online) and shows only after that has held for
+ * `PEERS_PENDING_DELAY_MS` (`usePeersPending`).
  *
  * The rows (`ScopedMemberSections`) window above `LIST_ANIMATE_MAX`. A row's
  * tools follow ADR 0055 plan slices S36a and S36b: Manage roles, and More
@@ -163,6 +168,7 @@ export function ScopedMemberPanel({
     [members, naming, presence, roles, viewsOf],
   );
   const tally = useMemo(() => memberTally(views), [views]);
+  const showPeersNote = usePeersPending(views);
   const collapsed = dialect.collapsible && !expanded && tally.online !== null;
   const items = useMemo(() => {
     const sections = memberSections(filterMemberViews(views, finding ? query : ""), dialect.grouping, localeTag);
@@ -276,7 +282,7 @@ export function ScopedMemberPanel({
         <PeersMap views={views} tally={tally} />
       )}
 
-      {experience === "relay" && phase === "ready" && tally.online === 1 && (
+      {experience === "relay" && phase === "ready" && showPeersNote && (
         <p data-scope="space-members" data-part="note">
           <b>{admin.waitingForPeers}</b> {admin.waitingForPeersDetail(spaceName)}
         </p>
