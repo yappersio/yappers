@@ -4,6 +4,7 @@ mod account_backup;
 mod account_core_recovery;
 mod account_friendship;
 mod account_initialization;
+mod account_join_preview;
 mod account_network_runtime;
 mod account_network_supervisor;
 mod account_packet;
@@ -37,6 +38,7 @@ mod delivery_retry;
 mod delivery_retry_runtime;
 mod device_catalog;
 mod device_management;
+mod dm_call;
 mod friend_code_resolution;
 mod friend_ingress;
 mod friend_packet_authoring;
@@ -70,6 +72,7 @@ mod pairing_service;
 mod pairing_session;
 mod peer_governance;
 mod profile_authoring;
+mod profile_avatar;
 mod profile_publication;
 mod rebuild;
 mod relationship_authoring;
@@ -84,6 +87,7 @@ mod scoped_attachment_fetch;
 mod scoped_attachment_fetch_tests;
 mod scoped_invite_link;
 mod scoped_join_link;
+mod scoped_link_display_hint;
 mod scoped_room;
 mod search;
 mod short_codes;
@@ -239,6 +243,10 @@ pub use device_management::{
     AccountDevice, AccountDeviceList, DeviceAuthorityStatus, DeviceManagementError,
     DeviceManagementUseCases, DeviceRevokeReport, PreparedDeviceRevoke,
 };
+pub use dm_call::{
+    DM_CALL_RING_TIMEOUT, DmCallAddresses, DmCallDirection, DmCallError, DmCallId, DmCallNetwork,
+    DmCallOutcome, DmCallPhase, DmCallRecord, DmCallUseCases, DmCallView,
+};
 pub use friend_code_resolution::{
     FriendCodeResolutionError, ResolvedFriendCode, resolve_friend_code,
 };
@@ -302,7 +310,8 @@ pub use manifest_refresh_runtime::{
     ManifestRefreshRetryRuntimeError, ManifestRefreshRetrySnapshot, ManifestRefreshRetryTrigger,
 };
 pub use message_history::{
-    ConversationHistoryPage, ConversationMessage, MessageHistoryError, MessageHistoryUseCases,
+    ConversationAroundPage, ConversationHistoryPage, ConversationMessage, ConversationReply,
+    ConversationReplyState, DirectMessageDraft, MessageHistoryError, MessageHistoryUseCases,
 };
 pub use pairing_admission::{
     PairingApproverAdmissionError, VerifiedPairingApproverProof, validate_pairing_approver,
@@ -340,8 +349,10 @@ pub use peer_governance::{
     PeerGovernanceError, PeerGovernanceIngress, PeerGovernanceRefreshResult, PeerGovernanceUseCases,
 };
 pub use profile_authoring::{
-    ProfileAuthoring, ProfileAuthoringError, ProfileTextUpdate, ProfileWrite, ProfileWriteOutcome,
+    ProfileAuthoring, ProfileAuthoringError, ProfileAvatarUpdate, ProfileUpdate, ProfileWrite,
+    ProfileWriteOutcome,
 };
+pub use profile_avatar::ProfileAvatarError;
 pub use profile_publication::{
     ProfilePublication, ProfilePublicationError, ProfilePublicationReport,
 };
@@ -383,6 +394,7 @@ pub use scoped_attachment_fetch::{
 };
 pub use scoped_invite_link::{SCOPED_INVITE_LINK_PREFIX, ScopedInviteLink, ScopedInviteLinkError};
 pub use scoped_join_link::{SCOPED_JOIN_LINK_PREFIX, ScopedJoinLink, ScopedJoinLinkError};
+pub use scoped_link_display_hint::ScopedLinkDisplayHint;
 pub use scoped_room::{
     EstablishedScopedSession, MAX_SCOPED_CHANNEL_UNREAD_COUNT, MAX_SCOPED_MESSAGE_PAGE_MESSAGES,
     MAX_SCOPED_MESSAGE_REACTORS, MAX_SCOPED_MESSAGE_SEARCH_PAGE_RESULTS,
@@ -397,11 +409,12 @@ pub use scoped_room::{
     ScopedInviteRedemptionError, ScopedInviteTicket, ScopedJoinError, ScopedJoinLinkCreateError,
     ScopedJoinLinkRedemption, ScopedJoinLinkRedemptionError, ScopedJoinRequestError,
     ScopedJoinRequestRecorded, ScopedJoinRequestSummary, ScopedMemberPresence,
-    ScopedMessageAttachmentReference, ScopedMessageContent, ScopedMessageCursor,
-    ScopedMessageDelivery, ScopedMessagePage, ScopedMessagePageRequest, ScopedMessageSearchCursor,
-    ScopedMessageSearchError, ScopedMessageSearchPage, ScopedMessageSent, ScopedMessageView,
-    ScopedOutgoingAttachment, ScopedPeerLink, ScopedProjectionError, ScopedReactionSummary,
-    ScopedReadMarkerError, ScopedRoleSummary, ScopedRoomError, ScopedRoomUseCases,
+    ScopedMessageAroundPage, ScopedMessageAttachmentReference, ScopedMessageContent,
+    ScopedMessageCursor, ScopedMessageDelivery, ScopedMessagePage, ScopedMessagePageRequest,
+    ScopedMessageReply, ScopedMessageSearchCursor, ScopedMessageSearchError,
+    ScopedMessageSearchPage, ScopedMessageSent, ScopedMessageView, ScopedOutgoingAttachment,
+    ScopedPeerLink, ScopedProjectionError, ScopedReactionSummary, ScopedReadMarkerError,
+    ScopedReplyState, ScopedRoleLook, ScopedRoleSummary, ScopedRoomError, ScopedRoomUseCases,
     ScopedSessionError, ScopedSessionVisibility, ScopedSpaceAvatarImage, ScopedSpaceAvatarSummary,
     ScopedSpaceBan, ScopedSpaceCreated, ScopedSpaceMember, ScopedSpaceModeration,
     ScopedSpaceSummary, ScopedStagedAttachments, ScopedSyncError, ScopedSyncHandle,
@@ -409,6 +422,10 @@ pub use scoped_room::{
     ScopedVoiceLinkState, ScopedVoiceLinkStatus, ScopedVoiceMediaError, ScopedVoiceParticipant,
     establish_and_join_scoped_session, scoped_session_accept, scoped_session_initiate,
     spawn_scoped_sync,
+};
+pub use scoped_room::{
+    ScopedJoinLinkKind, ScopedJoinPreview, ScopedJoinPreviewDetails, ScopedJoinPreviewLink,
+    ScopedJoinPreviewStatus, ScopedJoinPreviewer,
 };
 pub use search::{AuthoredProfileCard, KnownProfile, ProfileSearchError, ProfileSearchUseCases};
 pub use short_codes::{
@@ -523,6 +540,8 @@ pub struct HubApp {
     /// Plan slice V5b: this device's voice links and the media attached to
     /// its voice channel.
     scoped_voice_links: scoped_room::ScopedVoiceLinks,
+    /// DM voice calls and the one-call slot (`docs/design/dm-calls.md`).
+    dm_calls: dm_call::DmCallRuntime,
     /// Plan slice M07g2: notified whenever an authored operation is queued
     /// for Space mailbox upload, waking the account's fan-out runtime.
     space_mailbox_fanout_wake: tokio::sync::Notify,
@@ -661,6 +680,7 @@ impl HubApp {
             scoped_room_runtime: scoped_room::registry::ScopedRoomRuntime::default(),
             voice_devices: audio_runtime::VoiceDeviceClaims::default(),
             scoped_voice_links: scoped_room::ScopedVoiceLinks::default(),
+            dm_calls: dm_call::DmCallRuntime::default(),
             space_mailbox_fanout_wake: tokio::sync::Notify::new(),
             account_view_refreshes: Mutex::new(BTreeMap::new()),
             short_codes: short_codes::ShortCodeState::default(),
@@ -822,6 +842,13 @@ impl HubApp {
     #[must_use]
     pub fn scoped_rooms(self: &Arc<Self>) -> scoped_room::ScopedRoomUseCases {
         scoped_room::ScopedRoomUseCases::new(Arc::clone(self))
+    }
+
+    /// DM voice calls and this device's one-call slot, shared with Space
+    /// voice (`docs/design/dm-calls.md`).
+    #[must_use]
+    pub fn dm_calls(self: &Arc<Self>) -> DmCallUseCases {
+        DmCallUseCases::new(Arc::clone(self))
     }
 
     pub fn open_document_sync_session(

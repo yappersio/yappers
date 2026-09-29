@@ -27,11 +27,17 @@ hub-crypto.workspace = true
 hub-mailbox = { path = "../../hub-mailbox" }
 hub-net.workspace = true
 hub-store.workspace = true
+# Test round 1, T16: the link image fetch (`link_image.rs`), at the version
+# and with the one feature iroh already locks, so nothing new is fetched.
+# TLS comes preconfigured from hub-net: no process-wide rustls provider is
+# installed.
+reqwest = { version = "=0.13.4", default-features = false, features = ["rustls-no-provider"] }
 serde.workspace = true
 serde_json.workspace = true
 tauri = { version = "=2.11.5", features = ["tray-icon"] }
 thiserror.workspace = true
-tokio.workspace = true
+# `net` resolves a link image's host itself; `io-util` serves its tests.
+tokio = { workspace = true, features = ["net", "io-util"] }
 # MC3 latency trace: both already pinned in the workspace and locked for
 # hub-app; the subscriber is installed only when `HUB_TRACE_LATENCY` is set.
 tracing.workspace = true

@@ -1,99 +1,21 @@
 use std::sync::Arc;
 
-use hub_app::{
-    AudioCaptureFrame, HubAudioAuthority, LiveAudioMediaHandle, LiveAudioSessionReport,
-    LiveAudioTransportError, MediaQueuePush, live_audio_media_channel, run_live_audio_session,
-};
+use hub_app::{AudioCaptureFrame, LiveAudioMediaHandle, MediaQueuePush};
 use hub_audio_platform::{
     AudioDeviceCatalog, AudioDeviceCatalogError, AudioDeviceInfo, AudioDeviceSelection,
     AudioPlatformError, AudioStreamFault, DesktopAudioBridge, DesktopAudioCaptureFrame,
     DesktopAudioPlayoutFrame, DesktopAudioStreams, DesktopAudioWorker, DesktopAudioWorkerError,
-    SelectedAudioDevices,
 };
-use hub_net::live_audio::LiveAudioSession;
-use tokio::task::{JoinError, JoinHandle};
 
 use crate::voice_audio::{
     VoiceAudioBackend, VoiceAudioDevice, VoiceAudioDevices, VoiceAudioError, VoiceAudioStreams,
     VoiceDeviceSelection, VoiceTransmitGate,
 };
 
-pub struct DesktopLiveAudioSession {
-    media: Arc<LiveAudioMediaHandle>,
-    selected: SelectedAudioDevices,
-    worker: Option<DesktopAudioWorker>,
-    transport: Option<JoinHandle<Result<LiveAudioSessionReport, LiveAudioTransportError>>>,
-}
-
-impl DesktopLiveAudioSession {
-    pub fn start(
-        session: LiveAudioSession<HubAudioAuthority>,
-        selection: &AudioDeviceSelection,
-    ) -> Result<Self, DesktopLiveAudioError> {
-        let streams = DesktopAudioStreams::open(selection)?;
-        let selected = streams.selected_devices().clone();
-        let (media, io) = live_audio_media_channel();
-        let media = Arc::new(media);
-        let worker = DesktopAudioWorker::spawn(
-            streams,
-            HubDesktopAudioBridge {
-                media: Arc::clone(&media),
-                gate: Arc::default(),
-            },
-        )?;
-        let transport = tokio::spawn(run_live_audio_session(session, io));
-        Ok(Self {
-            media,
-            selected,
-            worker: Some(worker),
-            transport: Some(transport),
-        })
-    }
-
-    #[must_use]
-    pub const fn selected_devices(&self) -> &SelectedAudioDevices {
-        &self.selected
-    }
-
-    pub fn set_muted(&self, muted: bool) {
-        self.media.set_muted(muted);
-    }
-
-    #[must_use]
-    pub fn is_muted(&self) -> bool {
-        self.media.is_muted()
-    }
-
-    pub fn stop(&self) {
-        self.media.stop();
-    }
-
-    pub async fn shutdown(mut self) -> Result<LiveAudioSessionReport, DesktopLiveAudioError> {
-        self.media.stop();
-        if let Some(worker) = self.worker.take() {
-            worker.shutdown()?;
-        }
-        let transport = self
-            .transport
-            .take()
-            .ok_or(DesktopLiveAudioError::Stopped)?;
-        transport.await?.map_err(Into::into)
-    }
-}
-
-impl Drop for DesktopLiveAudioSession {
-    fn drop(&mut self) {
-        self.media.stop();
-        if let Some(transport) = self.transport.take() {
-            transport.abort();
-        }
-    }
-}
-
-/// Moves audio between the worker and a media handle. Capture counts as muted
-/// while the handle is muted or `gate` holds it back (push-to-talk, plan
-/// slice V8), so the worker drains it unsent either way; a DIRECT call's gate
-/// never holds anything back.
+/// Moves audio between the worker and a media handle, a voice channel's or a
+/// DM call's. Capture counts as muted while the handle is muted or `gate`
+/// holds it back (push-to-talk, plan slice V8), so the worker drains it
+/// unsent either way.
 struct HubDesktopAudioBridge {
     media: Arc<LiveAudioMediaHandle>,
     gate: Arc<VoiceTransmitGate>,
@@ -131,23 +53,10 @@ impl DesktopAudioBridge for HubDesktopAudioBridge {
     }
 }
 
-#[derive(Debug, thiserror::Error)]
-pub enum DesktopLiveAudioError {
-    #[error("desktop live-audio session is already stopped")]
-    Stopped,
-    #[error(transparent)]
-    Platform(#[from] AudioPlatformError),
-    #[error(transparent)]
-    Worker(#[from] DesktopAudioWorkerError),
-    #[error("desktop live-audio transport task failed: {0}")]
-    Join(#[from] JoinError),
-    #[error(transparent)]
-    Transport(#[from] LiveAudioTransportError),
-}
-
-/// A voice channel's audio on Windows, macOS and Linux (plan slice V8): the
-/// devices `hub-audio-platform` lists, opened as streams one audio worker
-/// moves between the devices and the voice media.
+/// Voice audio on Windows, macOS and Linux (plan slice V8), for voice
+/// channels and DM calls alike: the devices `hub-audio-platform` lists,
+/// opened as streams one audio worker moves between the devices and the
+/// voice media.
 pub(crate) struct PlatformVoiceAudio;
 
 impl VoiceAudioBackend for PlatformVoiceAudio {

@@ -7,11 +7,12 @@ mod large_governance;
 mod support;
 
 use hub_app::{
-    FriendPacketAuthoringError, FriendPacketIngress, HubApp, MessageHistoryError,
-    PacketRetryAuthorityError,
+    ConversationMessage, ConversationReply, ConversationReplyState, FriendPacketAuthoringError,
+    FriendPacketIngress, HubApp, MessageHistoryError, PacketRetryAuthorityError,
 };
 use hub_core::{
     codec::encode_canonical_body,
+    direct_message::{DIRECT_MESSAGE_REPLY_CONTENT_TYPE, DirectMessageReply, DirectMessageText},
     friend::FriendPacketBody,
     governance::GovernanceRefs,
     ids::{AccountId, DeliveryId, IrohEndpointId, MailboxInboxId},
@@ -36,6 +37,8 @@ const MNEMONIC: &str =
     "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about";
 const SECOND_MNEMONIC: &str =
     "legal winner thank year wave sausage worth useful legal winner thank yellow";
+const THIRD_MNEMONIC: &str =
+    "letter advice cage absurd amount doctor acoustic avoid letter advice cage above";
 
 struct PatternEntropy(u8);
 
@@ -155,14 +158,18 @@ impl Fixture {
     }
 
     fn send_outgoing(&self, text: &[u8], now_ms: u64, entropy: u8) {
+        self.send_outgoing_as(MESSAGE_ARCHIVE_CONTENT_TYPE, text, now_ms, entropy);
+    }
+
+    fn send_outgoing_as(&self, content_type: &str, payload: &[u8], now_ms: u64, entropy: u8) {
         self.app
             .friend_packet_authoring()
             .enqueue(
                 Arc::clone(&self.local.device),
                 proof_bytes(&self.local),
                 self.peer_account_id(),
-                ContentType::new(MESSAGE_ARCHIVE_CONTENT_TYPE.to_owned()).unwrap(),
-                text,
+                ContentType::new(content_type.to_owned()).unwrap(),
+                payload,
                 now_ms,
                 &mut PatternEntropy(entropy),
             )
@@ -170,9 +177,27 @@ impl Fixture {
     }
 
     async fn receive_incoming(&self, text: &[u8], marker: u8, now_ms: u64) {
+        self.receive_from(
+            &self.peer,
+            MESSAGE_ARCHIVE_CONTENT_TYPE,
+            text,
+            marker,
+            now_ms,
+        )
+        .await;
+    }
+
+    async fn receive_from(
+        &self,
+        sender: &LocalAccount,
+        content_type: &str,
+        payload: &[u8],
+        marker: u8,
+        now_ms: u64,
+    ) {
         let packet = encrypt_packet(
-            &self.peer.device,
-            &self.peer.manifest,
+            &sender.device,
+            &sender.manifest,
             &self.local.manifest,
             PacketMetadata {
                 delivery_id: DeliveryId::from_bytes([marker; 16]),
@@ -181,22 +206,22 @@ impl Fixture {
                 created_at_ms: now_ms,
                 expires_at_ms: None,
                 kind: PacketKind::GENERIC,
-                content_type: ContentType::new(MESSAGE_ARCHIVE_CONTENT_TYPE.to_owned()).unwrap(),
+                content_type: ContentType::new(content_type.to_owned()).unwrap(),
                 schema_version: 1,
                 payload_class: PayloadClass::INLINE,
             },
-            text,
+            payload,
             &mut PatternEntropy(marker.wrapping_add(40)),
         )
         .unwrap();
-        let (authority, authority_plan) = content_friend::packet_authority(&self.peer, &packet);
+        let (authority, authority_plan) = content_friend::packet_authority(sender, &packet);
         let body = FriendPacketBody {
             version: WireVersion::new(),
             authority,
             packet,
         };
         let evidence = content_friend::finalize_authority(&body.authority, &authority_plan);
-        let live = support::live_authenticated_peer(self.peer.endpoint_secret.clone()).await;
+        let live = support::live_authenticated_peer(sender.endpoint_secret.clone()).await;
         FriendPacketIngress::with_clock(
             Arc::clone(&self.app),
             Arc::clone(&self.local.device),
@@ -259,6 +284,217 @@ async fn page_decrypts_outgoing_and_incoming_in_newest_first_pages() {
         LocalMessageDirection::Outgoing
     );
     assert_eq!(second.next_before_seq, None);
+}
+
+/// Test round 1, T20: every DM of the conversation, newest first.
+fn conversation(fixture: &Fixture) -> Vec<ConversationMessage> {
+    fixture
+        .app
+        .message_history()
+        .page(
+            &fixture.local.device,
+            fixture.local_account_id(),
+            fixture.peer_account_id(),
+            None,
+            50,
+        )
+        .unwrap()
+        .messages
+}
+
+fn reply_body(reply_to: DeliveryId, text: &str) -> Vec<u8> {
+    encode_canonical_body(&DirectMessageReply {
+        version: WireVersion::new(),
+        reply_to,
+        text: DirectMessageText::new(text.to_owned()).unwrap(),
+    })
+    .unwrap()
+}
+
+#[tokio::test]
+async fn replies_resolve_their_target_and_mention_only_the_answered_author() {
+    let fixture = Fixture::new().await;
+    let lunch = DeliveryId::from_bytes([61; 16]);
+    fixture
+        .receive_incoming(b"lunch?\nat noon", 61, 2_800)
+        .await;
+    let draft = fixture
+        .app
+        .message_history()
+        .direct_message(
+            fixture.local_account_id(),
+            fixture.peer_account_id(),
+            "on my way",
+            Some(lunch),
+        )
+        .unwrap();
+    assert_eq!(
+        draft.content_type.as_str(),
+        DIRECT_MESSAGE_REPLY_CONTENT_TYPE
+    );
+    fixture.send_outgoing_as(draft.content_type.as_str(), &draft.payload, 2_900, 140);
+
+    let messages = conversation(&fixture);
+    assert_eq!(messages[0].text, "on my way");
+    assert_eq!(
+        messages[0].reply_to,
+        Some(ConversationReply {
+            delivery_id: lunch,
+            state: ConversationReplyState::Available {
+                author_account_id: fixture.peer_account_id(),
+                excerpt: "lunch?".to_owned(),
+                mentions_reader: false,
+            },
+        })
+    );
+    assert_eq!(messages[1].reply_to, None);
+    let on_my_way = messages[0].delivery_id;
+
+    fixture
+        .receive_from(
+            &fixture.peer,
+            DIRECT_MESSAGE_REPLY_CONTENT_TYPE,
+            &reply_body(on_my_way, "see you"),
+            62,
+            3_000,
+        )
+        .await;
+    fixture
+        .receive_from(
+            &fixture.peer,
+            DIRECT_MESSAGE_REPLY_CONTENT_TYPE,
+            &reply_body(DeliveryId::from_bytes([0x77; 16]), "about that"),
+            63,
+            3_100,
+        )
+        .await;
+
+    let messages = conversation(&fixture);
+    assert_eq!(
+        messages[0].reply_to,
+        Some(ConversationReply {
+            delivery_id: DeliveryId::from_bytes([0x77; 16]),
+            state: ConversationReplyState::Missing,
+        })
+    );
+    assert_eq!(messages[1].text, "see you");
+    assert_eq!(
+        messages[1].reply_to,
+        Some(ConversationReply {
+            delivery_id: on_my_way,
+            state: ConversationReplyState::Available {
+                author_account_id: fixture.local_account_id(),
+                excerpt: "on my way".to_owned(),
+                mentions_reader: true,
+            },
+        })
+    );
+}
+
+#[tokio::test]
+async fn direct_message_frames_plain_text_unchanged_and_refuses_another_conversation() {
+    let fixture = Fixture::new().await;
+    let history = fixture.app.message_history();
+    let plain = history
+        .direct_message(
+            fixture.local_account_id(),
+            fixture.peer_account_id(),
+            "plain",
+            None,
+        )
+        .unwrap();
+    assert_eq!(plain.content_type.as_str(), MESSAGE_ARCHIVE_CONTENT_TYPE);
+    assert_eq!(plain.payload, b"plain");
+
+    let other = content_friend::establish_accepted_peer_account_with(
+        &fixture.app,
+        &fixture.local,
+        THIRD_MNEMONIC,
+        120,
+        51,
+    )
+    .await;
+    fixture
+        .receive_from(&other, MESSAGE_ARCHIVE_CONTENT_TYPE, b"away", 71, 2_800)
+        .await;
+    assert!(matches!(
+        history.direct_message(
+            fixture.local_account_id(),
+            fixture.peer_account_id(),
+            "wrong place",
+            Some(DeliveryId::from_bytes([71; 16])),
+        ),
+        Err(MessageHistoryError::ReplyTargetOutsideConversation)
+    ));
+    let unheld = history
+        .direct_message(
+            fixture.local_account_id(),
+            fixture.peer_account_id(),
+            "kept",
+            Some(DeliveryId::from_bytes([0x44; 16])),
+        )
+        .unwrap();
+    assert_eq!(
+        unheld.payload,
+        reply_body(DeliveryId::from_bytes([0x44; 16]), "kept")
+    );
+}
+
+#[tokio::test]
+async fn page_around_holds_the_named_message_with_newer_ones_above_it() {
+    let fixture = Fixture::new().await;
+    for marker in 81..=85_u8 {
+        let text = format!("m{marker}");
+        fixture
+            .receive_incoming(text.as_bytes(), marker, 2_000 + u64::from(marker))
+            .await;
+    }
+    let history = fixture.app.message_history();
+    let texts = |messages: &[ConversationMessage]| {
+        messages
+            .iter()
+            .map(|message| message.text.clone())
+            .collect::<Vec<_>>()
+    };
+
+    let around = history
+        .page_around(
+            &fixture.local.device,
+            fixture.local_account_id(),
+            fixture.peer_account_id(),
+            DeliveryId::from_bytes([82; 16]),
+            2,
+        )
+        .unwrap()
+        .unwrap();
+    assert_eq!(texts(&around.page.messages), ["m83", "m82"]);
+    assert!(around.has_newer);
+
+    let newest = history
+        .page_around(
+            &fixture.local.device,
+            fixture.local_account_id(),
+            fixture.peer_account_id(),
+            DeliveryId::from_bytes([85; 16]),
+            4,
+        )
+        .unwrap()
+        .unwrap();
+    assert_eq!(texts(&newest.page.messages), ["m85", "m84", "m83", "m82"]);
+    assert!(!newest.has_newer);
+
+    assert!(
+        history
+            .page_around(
+                &fixture.local.device,
+                fixture.local_account_id(),
+                fixture.peer_account_id(),
+                DeliveryId::from_bytes([0x66; 16]),
+                4,
+            )
+            .unwrap()
+            .is_none()
+    );
 }
 
 #[tokio::test]

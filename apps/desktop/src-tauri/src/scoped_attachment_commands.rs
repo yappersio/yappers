@@ -22,11 +22,12 @@ pub async fn scoped_send_attachments(
     space_id: String,
     channel_id: String,
     text: Option<String>,
+    reply_to: Option<String>,
     attachment_selection: ScopedAttachmentSelectionRef,
     state: State<'_, DesktopState>,
 ) -> Result<ScopedSendAttachmentsResponse, CommandError> {
     state
-        .scoped_send_attachments(space_id, channel_id, text, attachment_selection)
+        .scoped_send_attachments(space_id, channel_id, text, reply_to, attachment_selection)
         .await
         .map_err(Into::into)
 }

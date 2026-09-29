@@ -74,18 +74,19 @@ pub async fn scoped_move_channel(
         .map_err(Into::into)
 }
 
-/// ADR 0055 plan slice S41d: renames the channel and/or sets its topic; an
-/// empty `topic` clears it.
+/// ADR 0055 plan slice S41d: renames the channel and/or sets its topic and/or
+/// its icon (test round 1, T10); an empty `topic` or `icon` clears it.
 #[tauri::command]
 pub async fn scoped_update_channel(
     space_id: String,
     channel_id: String,
     name: Option<String>,
     topic: Option<String>,
+    icon: Option<String>,
     state: State<'_, DesktopState>,
 ) -> Result<ScopedOperationResponse, CommandError> {
     state
-        .scoped_update_channel(space_id, channel_id, name, topic)
+        .scoped_update_channel(space_id, channel_id, name, topic, icon)
         .await
         .map_err(Into::into)
 }

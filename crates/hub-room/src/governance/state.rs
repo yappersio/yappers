@@ -529,21 +529,36 @@ impl GovernanceState {
                 if deleted {
                     return;
                 }
+                // The write that names the role also sets its look: the two
+                // travel together, so one never mixes with another's.
                 let namer = current(ctx, subject, |action| {
                     matches!(action, Action::RoleDefined(_) | Action::RoleUpdated(_))
                 });
-                let name = namer.and_then(|namer| match &graph.nodes[namer].action {
-                    Action::RoleDefined(definition) => Some(definition.name.clone()),
-                    Action::RoleUpdated(update) => Some(update.name.clone()),
+                let named = namer.and_then(|namer| match &graph.nodes[namer].action {
+                    Action::RoleDefined(definition) => Some((
+                        definition.name.clone(),
+                        definition.color,
+                        definition.badge.clone(),
+                        definition.hoist,
+                    )),
+                    Action::RoleUpdated(update) => Some((
+                        update.name.clone(),
+                        update.color,
+                        update.badge.clone(),
+                        update.hoist,
+                    )),
                     _ => None,
                 });
-                if let Some(name) = name {
+                if let Some((name, color, badge, hoist)) = named {
                     self.roles.insert(
                         operation_id,
                         ScopedSpaceRole {
                             role_id: operation_id,
                             name,
                             permissions: ctx.role_mask(operation_id),
+                            color,
+                            badge,
+                            hoist,
                         },
                     );
                 }
@@ -845,6 +860,17 @@ impl GovernanceState {
                 _ => None,
             })
             .filter(|topic| !topic.as_str().is_empty());
+            // Test round 1, T10: the creation's icon until an update sets or
+            // clears it.
+            let icon_update = current(
+                ctx,
+                field(ChannelField::Icon),
+                |action| matches!(action, Action::ChannelUpdated(update) if update.icon.is_some()),
+            );
+            let icon = match icon_update.map(|node| &graph.nodes[node].action) {
+                Some(Action::ChannelUpdated(update)) => update.icon.clone().flatten(),
+                _ => creation.icon.clone(),
+            };
             if let Some(placement) = current(ctx, field(ChannelField::Placement), |_| true)
                 && let Action::ChannelPlacementSet(set) = &graph.nodes[placement].action
             {
@@ -866,6 +892,7 @@ impl GovernanceState {
                     operation_id: graph.nodes[node].id(),
                     name,
                     topic,
+                    icon,
                     channel_type: creation.channel_type,
                     archived,
                 },

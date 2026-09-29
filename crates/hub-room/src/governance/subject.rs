@@ -118,6 +118,7 @@ const fn channel_field(field: ChannelField) -> u8 {
         ChannelField::Name => 0,
         ChannelField::Topic => 1,
         ChannelField::Placement => 2,
+        ChannelField::Icon => 3,
     }
 }
 
@@ -336,6 +337,9 @@ pub(crate) fn implied_subject_keys<'a>(
             }
             if update.topic.is_some() {
                 writes.push(field_of(ChannelField::Topic)?);
+            }
+            if update.icon.is_some() {
+                writes.push(field_of(ChannelField::Icon)?);
             }
             writes
         }

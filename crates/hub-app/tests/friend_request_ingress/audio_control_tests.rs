@@ -1,8 +1,9 @@
 use super::*;
 use hub_app::{
-    AudioAuthorityError, AudioCaptureFrame, AudioSessionResponderAuthService, LiveAudioSessionEnd,
-    incoming_audio_responder, live_audio_media_channel, prepare_audio_session,
-    run_live_audio_session,
+    AudioAuthorityError, AudioCaptureFrame, AudioSessionResponderAuthService, DmCallDirection,
+    DmCallError, DmCallNetwork, DmCallOutcome, DmCallPhase, DmCallRecord, DmCallView,
+    IncomingAudioSessions, LiveAudioSessionEnd, incoming_audio_responder, live_audio_media_channel,
+    prepare_audio_session, run_live_audio_session,
 };
 use hub_core::{
     audio::{
@@ -855,4 +856,324 @@ fn establish_audio_controls(pair: &AcceptedPair, context: AudioSessionContext, n
     .unwrap()
     .receive_test(pair.receiver_live.peer(), authored_accept.packet)
     .unwrap();
+}
+
+/// One side of a DM call over real endpoints: its account endpoint with the
+/// live-audio responder, and every record its calls left.
+struct DmCallSide {
+    app: Arc<HubApp>,
+    router: hub_net::HubRouter,
+    records: tokio::sync::watch::Receiver<Vec<DmCallRecord>>,
+    _incoming: IncomingAudioSessions,
+}
+
+/// Two accepted friends, each with a DM call side dialing the other's.
+struct DmCallPair {
+    _caller_dir: tempfile::TempDir,
+    _callee_dir: tempfile::TempDir,
+    caller: DmCallSide,
+    callee: DmCallSide,
+    caller_account: AccountId,
+    callee_account: AccountId,
+    caller_device: Arc<DeviceKeyBundle>,
+    /// Each side's DM call network, attached while these live.
+    _networks: [DmCallNetwork; 2],
+}
+
+async fn dm_call_side(
+    app: &Arc<HubApp>,
+    account: AccountId,
+    device: &Arc<DeviceKeyBundle>,
+    manifest: &hub_core::manifest::DeviceManifest,
+    endpoint_secret: iroh::SecretKey,
+) -> DmCallSide {
+    let endpoint = hub_net::EndpointConfig::new(endpoint_secret, EndpointMode::LocalOnly)
+        .bind()
+        .await
+        .unwrap();
+    let (responder, incoming) = incoming_audio_responder(AudioSessionResponderAuthService::new(
+        Arc::clone(app),
+        account,
+        Arc::clone(device),
+    ));
+    let router = HubRouterBuilder::new(endpoint)
+        .accept_handler(
+            HubProtocol::LiveAudio,
+            LiveAudioProtocolHandler::new(
+                manifest.id_body.active_devices.as_slice()[0].iroh_endpoint_id,
+                responder,
+            ),
+        )
+        .unwrap()
+        .spawn()
+        .unwrap();
+    let (records, receiver) = tokio::sync::watch::channel(Vec::new());
+    app.dm_calls()
+        .set_record_sink(move |record| records.send_modify(|all| all.push(record)));
+    DmCallSide {
+        app: Arc::clone(app),
+        router,
+        records: receiver,
+        _incoming: incoming,
+    }
+}
+
+/// `side`'s DM calls ring out from its endpoint as `device` of `account`,
+/// finding `peer`'s device at its router's address, and nothing else.
+fn dm_call_dials(
+    side: &DmCallSide,
+    account: AccountId,
+    device: &Arc<DeviceKeyBundle>,
+    peer: &DmCallSide,
+    peer_manifest: &hub_core::manifest::DeviceManifest,
+) -> DmCallNetwork {
+    let peer_endpoint_id = peer_manifest.id_body.active_devices.as_slice()[0].iroh_endpoint_id;
+    let peer_address = peer.router.endpoint().addr();
+    side.app.dm_calls().attach_network(
+        side.router.endpoint().clone(),
+        account,
+        Arc::clone(device),
+        Arc::new(move |endpoint_id: IrohEndpointId| {
+            (endpoint_id == peer_endpoint_id).then(|| peer_address.clone())
+        }),
+    )
+}
+
+async fn dm_call_pair() -> DmCallPair {
+    let AcceptedPair {
+        _sender_dir,
+        _receiver_dir,
+        sender_app,
+        receiver_app,
+        sender_device,
+        receiver_device,
+        sender_manifest,
+        receiver_manifest,
+        sender_endpoint_secret,
+        receiver_endpoint_secret,
+        sender_account,
+        receiver_account,
+        sender_live,
+        receiver_live,
+        ..
+    } = accepted_pair().await;
+    drop(sender_live);
+    drop(receiver_live);
+    tokio::task::yield_now().await;
+    let caller = dm_call_side(
+        &sender_app,
+        sender_account,
+        &sender_device,
+        &sender_manifest,
+        sender_endpoint_secret,
+    )
+    .await;
+    let callee = dm_call_side(
+        &receiver_app,
+        receiver_account,
+        &receiver_device,
+        &receiver_manifest,
+        receiver_endpoint_secret,
+    )
+    .await;
+    let networks = [
+        dm_call_dials(
+            &caller,
+            sender_account,
+            &sender_device,
+            &callee,
+            &receiver_manifest,
+        ),
+        dm_call_dials(
+            &callee,
+            receiver_account,
+            &receiver_device,
+            &caller,
+            &sender_manifest,
+        ),
+    ];
+    DmCallPair {
+        _caller_dir: _sender_dir,
+        _callee_dir: _receiver_dir,
+        caller,
+        callee,
+        caller_account: sender_account,
+        callee_account: receiver_account,
+        caller_device: sender_device,
+        _networks: networks,
+    }
+}
+
+async fn dm_call_until(
+    side: &DmCallSide,
+    done: impl Fn(Option<DmCallView>) -> bool,
+) -> Option<DmCallView> {
+    let mut views = side.app.dm_calls().subscribe();
+    timeout(Duration::from_secs(10), async {
+        loop {
+            let view = *views.borrow_and_update();
+            if done(view) {
+                return view;
+            }
+            views.changed().await.unwrap();
+        }
+    })
+    .await
+    .expect("the DM call never got there")
+}
+
+async fn dm_call_records(side: &DmCallSide, count: usize) -> Vec<DmCallRecord> {
+    let mut records = side.records.clone();
+    timeout(Duration::from_secs(10), async {
+        loop {
+            if records.borrow_and_update().len() >= count {
+                return records.borrow().clone();
+            }
+            records.changed().await.unwrap();
+        }
+    })
+    .await
+    .expect("the DM call never ended")
+}
+
+fn dm_call_in_progress(view: Option<DmCallView>) -> bool {
+    view.is_some_and(|view| view.phase == DmCallPhase::InCall)
+}
+
+#[tokio::test]
+async fn dm_call_rings_over_live_audio_carries_audio_both_ways_and_hangs_up_on_both_sides() {
+    let pair = dm_call_pair().await;
+    let (caller, callee) = (&pair.caller, &pair.callee);
+
+    let (caller_media, caller_io) = live_audio_media_channel();
+    let started = caller
+        .app
+        .dm_calls()
+        .start(pair.callee_account, caller_io)
+        .unwrap();
+    let ring = dm_call_until(callee, |view| view.is_some()).await.unwrap();
+    assert_eq!(ring.call_id, started.call_id);
+    assert_eq!(ring.direction, DmCallDirection::Incoming);
+    assert_eq!(ring.phase, DmCallPhase::Ringing);
+    assert_eq!(ring.peer_account_id, pair.caller_account);
+    dm_call_until(caller, |view| view.is_some_and(|view| view.peer_ringing)).await;
+
+    let (callee_media, callee_io) = live_audio_media_channel();
+    callee
+        .app
+        .dm_calls()
+        .accept(started.call_id, callee_io)
+        .unwrap();
+    dm_call_until(caller, dm_call_in_progress).await;
+    dm_call_until(callee, dm_call_in_progress).await;
+
+    for index in 0..25_u64 {
+        let caller_pcm = vec![1_000 + index as i16; hub_audio::FRAME_SAMPLES_PER_CHANNEL];
+        let callee_pcm = vec![-1_000 - index as i16; hub_audio::FRAME_SAMPLES_PER_CHANNEL];
+        let caller_frame = AudioCaptureFrame::new(caller_pcm, 1_000_000 + index * 20_000);
+        let callee_frame = AudioCaptureFrame::new(callee_pcm, 2_000_000 + index * 20_000);
+        let _ = caller_media.submit_capture(caller_frame.unwrap());
+        let _ = callee_media.submit_capture(callee_frame.unwrap());
+        sleep(Duration::from_millis(20)).await;
+    }
+    let caller_hears = timeout(Duration::from_secs(3), caller_media.next_playout())
+        .await
+        .expect("the caller hears the callee")
+        .unwrap();
+    let callee_hears = timeout(Duration::from_secs(3), callee_media.next_playout())
+        .await
+        .expect("the callee hears the caller")
+        .unwrap();
+    assert_eq!(
+        caller_hears.pcm().len(),
+        hub_audio::FRAME_SAMPLES_PER_CHANNEL
+    );
+    assert_eq!(
+        callee_hears.pcm().len(),
+        hub_audio::FRAME_SAMPLES_PER_CHANNEL
+    );
+
+    caller.app.dm_calls().hang_up();
+    let caller_record = dm_call_records(caller, 1).await[0];
+    let callee_record = dm_call_records(callee, 1).await[0];
+    for (record, direction) in [
+        (caller_record, DmCallDirection::Outgoing),
+        (callee_record, DmCallDirection::Incoming),
+    ] {
+        assert_eq!(record.call_id, started.call_id);
+        assert_eq!(record.outcome, DmCallOutcome::Completed);
+        assert_eq!(record.direction, direction);
+        assert!(record.connected_at_ms.is_some());
+        assert!(
+            record.duration_ms >= 300,
+            "{direction:?} lasted {} ms",
+            record.duration_ms
+        );
+    }
+    dm_call_until(caller, |view| view.is_none()).await;
+    dm_call_until(callee, |view| view.is_none()).await;
+    assert!(caller_media.is_stopped());
+    assert!(callee_media.is_stopped());
+
+    caller.router.shutdown().await.unwrap();
+    callee.router.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn dm_call_declined_over_live_audio_ends_both_sides_and_strangers_and_offline_peers_fail() {
+    let pair = dm_call_pair().await;
+    let (caller, callee) = (&pair.caller, &pair.callee);
+
+    let (caller_media, caller_io) = live_audio_media_channel();
+    let started = caller
+        .app
+        .dm_calls()
+        .start(pair.callee_account, caller_io)
+        .unwrap();
+    dm_call_until(callee, |view| view.is_some()).await;
+    callee.app.dm_calls().decline(started.call_id).unwrap();
+    assert_eq!(
+        dm_call_records(caller, 1).await[0].outcome,
+        DmCallOutcome::Declined
+    );
+    assert_eq!(
+        dm_call_records(callee, 1).await[0].outcome,
+        DmCallOutcome::Declined
+    );
+    dm_call_until(caller, |view| view.is_none()).await;
+    dm_call_until(callee, |view| view.is_none()).await;
+    assert!(caller_media.is_stopped());
+
+    assert_eq!(
+        caller
+            .app
+            .dm_calls()
+            .start(AccountId::from_bytes([9; 32]), live_audio_media_channel().1),
+        Err(DmCallError::NotAContact),
+        "only an accepted contact can be called"
+    );
+
+    // Where the callee's only device cannot be found, the call is
+    // unavailable at once and nothing rings later.
+    let _offline = caller.app.dm_calls().attach_network(
+        caller.router.endpoint().clone(),
+        pair.caller_account,
+        Arc::clone(&pair.caller_device),
+        Arc::new(|_: IrohEndpointId| -> Option<hub_net::IrohEndpointAddr> { None }),
+    );
+    let (_media, io) = live_audio_media_channel();
+    caller
+        .app
+        .dm_calls()
+        .start(pair.callee_account, io)
+        .unwrap();
+    assert_eq!(
+        dm_call_records(caller, 2).await[1].outcome,
+        DmCallOutcome::Unavailable
+    );
+    assert!(callee.app.dm_calls().current().is_none());
+    assert_eq!(callee.records.borrow().len(), 1);
+
+    caller.router.shutdown().await.unwrap();
+    callee.router.shutdown().await.unwrap();
 }

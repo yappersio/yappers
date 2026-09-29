@@ -814,7 +814,7 @@ async fn staged_attachments_commit_into_a_message_that_opens() {
         .await
         .unwrap();
     let sent = scoped
-        .commit_staged_attachments(owner.device(), staged, "staged, then sent", 1_200)
+        .commit_staged_attachments(owner.device(), staged, "staged, then sent", None, 1_200)
         .unwrap();
 
     let page = scoped
@@ -892,7 +892,7 @@ async fn commit_after_another_message_in_the_same_lane_chains_after_it() {
         .send_text(owner.device(), room_id, channel_id, "sent between", 1_200)
         .unwrap();
     let sent = scoped
-        .commit_staged_attachments(owner.device(), staged, "", 1_300)
+        .commit_staged_attachments(owner.device(), staged, "", None, 1_300)
         .unwrap();
 
     let page = scoped
@@ -973,7 +973,7 @@ async fn commit_after_the_channel_epoch_rotated_is_refused() {
     let lane_before = authoring::fetch_scope_operations(owner.app.store(), writer)
         .unwrap()
         .len();
-    let result = scoped.commit_staged_attachments(owner.device(), staged, "too late", 1_300);
+    let result = scoped.commit_staged_attachments(owner.device(), staged, "too late", None, 1_300);
     assert!(
         matches!(
             result,

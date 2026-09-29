@@ -486,16 +486,23 @@ impl DesktopState {
     /// `attachment_selection` retains on any failure below (via
     /// [`super::attachment_selections::AttachmentSelectionRegistry::finish`]),
     /// so a failed send can be retried; it is only ever consumed on a
-    /// genuine send.
+    /// genuine send. `reply_to`, a create operation id, makes the message a
+    /// reply (test round 1, T20), refused as `scoped_send_message` refuses
+    /// one.
     pub async fn scoped_send_attachments(
         &self,
         space_id: String,
         channel_id: String,
         text: Option<String>,
+        reply_to: Option<String>,
         attachment_selection: ScopedAttachmentSelectionRef,
     ) -> Result<ScopedSendAttachmentsResponse, DesktopStateError> {
         let room_id = parse_scoped_room_id(&space_id)?;
         let channel_id = parse_scoped_channel_id(&channel_id)?;
+        let reply_to = reply_to
+            .as_deref()
+            .map(parse_scoped_operation_id)
+            .transpose()?;
         let text = text.unwrap_or_default();
         let now = now_ms()?;
 
@@ -516,7 +523,7 @@ impl DesktopState {
             .map_err(map_scoped_attachment_selection_error)?;
 
         let result = self
-            .author_scoped_attachment_message(room_id, channel_id, &text, &lease, now)
+            .author_scoped_attachment_message(room_id, channel_id, &text, reply_to, &lease, now)
             .await;
         let retain = result.is_err();
         self.attachment_selections
@@ -555,6 +562,7 @@ impl DesktopState {
         room_id: RoomId,
         channel_id: RoomChannelId,
         text: &str,
+        reply_to: Option<RoomOperationId>,
         lease: &AttachmentSelectionLease,
         now: u64,
     ) -> Result<ScopedMessageSent, DesktopStateError> {
@@ -629,7 +637,13 @@ impl DesktopState {
                 .ensure_writer_lane(device.signing_device(), room_id, channel_id, commit_now)
                 .map_err(map_scoped_room_error)?;
             scoped
-                .commit_staged_attachments(device.signing_device(), staged, text, commit_now)
+                .commit_staged_attachments(
+                    device.signing_device(),
+                    staged,
+                    text,
+                    reply_to,
+                    commit_now,
+                )
                 .map_err(map_scoped_room_error)
         })();
         device.lock();
@@ -1024,6 +1038,7 @@ mod tests {
                 space_id.clone(),
                 "general".to_owned(),
                 crate::state::ScopedChannelAccessChoice::Open,
+                None,
             )
             .await
             .unwrap();
@@ -1041,6 +1056,7 @@ mod tests {
                 space_id.clone(),
                 channel_id.clone(),
                 Some("a caption".to_owned()),
+                None,
                 attachment_selection,
             )
             .await
@@ -1136,6 +1152,7 @@ mod tests {
                 space_id.clone(),
                 "general".to_owned(),
                 crate::state::ScopedChannelAccessChoice::Open,
+                None,
             )
             .await
             .unwrap();
@@ -1151,6 +1168,7 @@ mod tests {
                 space_id.clone(),
                 channel_id.clone(),
                 Some("a caption".to_owned()),
+                None,
                 attachment_selection,
             )
             .await
@@ -1380,6 +1398,7 @@ mod tests {
                 space_id.clone(),
                 "general".to_owned(),
                 crate::state::ScopedChannelAccessChoice::Open,
+                None,
             )
             .await
             .unwrap();
@@ -1392,7 +1411,7 @@ mod tests {
         };
         assert!(matches!(
             state
-                .scoped_send_attachments(space_id, channel_id, None, bogus)
+                .scoped_send_attachments(space_id, channel_id, None, None, bogus)
                 .await,
             Err(DesktopStateError::SpaceAttachmentSelectionInvalid)
         ));
@@ -1420,6 +1439,7 @@ mod tests {
                     space_id.clone(),
                     "general".to_owned(),
                     crate::state::ScopedChannelAccessChoice::Open,
+                    None,
                 )
                 .await
                 .unwrap();
@@ -1447,6 +1467,7 @@ mod tests {
                         send_space_id,
                         send_channel_id,
                         Some("staged caption".to_owned()),
+                        None,
                         attachment_selection,
                     )
                     .await

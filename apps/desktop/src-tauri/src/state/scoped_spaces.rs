@@ -10,14 +10,18 @@ use hub_app::{
     ScopedAttachmentState, ScopedCategorySummary, ScopedChannelSummary, ScopedEndpointHintError,
     ScopedInviteLink, ScopedInviteLinkError, ScopedInviteRedemptionError, ScopedInviteTicket,
     ScopedMessageAttachmentReference, ScopedMessageContent, ScopedMessageCursor,
-    ScopedMessageDelivery, ScopedMessagePageRequest, ScopedMessageView, ScopedProjectionError,
-    ScopedReactionSummary, ScopedReadMarkerError, ScopedRoomError, ScopedSpaceMember,
-    ScopedSpaceSummary, ScopedSyncingSpace, ScopedSyncingState,
+    ScopedMessageDelivery, ScopedMessagePageRequest, ScopedMessageReply, ScopedMessageView,
+    ScopedProjectionError, ScopedReactionSummary, ScopedReadMarkerError, ScopedReplyState,
+    ScopedRoomError, ScopedSpaceMember, ScopedSpaceSummary, ScopedSyncingSpace, ScopedSyncingState,
+    UnlockedLocalDevice,
 };
 use hub_core::ids::{AccountId, RoomChannelId, RoomId, RoomMessageId, RoomOperationId};
-use hub_core::room_scoped_control::RoomChannelType;
+use hub_core::room_scoped_control::{
+    RoomChannelAccessGrantee, RoomChannelAccessMode, RoomChannelType, RoomIconId,
+};
 use serde::{Deserialize, Serialize};
 
+use crate::commands::CommandError;
 use crate::latency_trace::CommandTrace;
 use crate::network::{
     DesktopScopedEndpointHintNetworkError, DesktopScopedInviteRedemptionNetworkError,
@@ -55,6 +59,9 @@ pub(crate) enum ScopedErrorKind {
     /// A preview was asked of an attachment longer than the preview cap (plan
     /// slice T4): the viewer offers a save instead.
     AttachmentPreviewTooLarge,
+    /// A reply named a message this device holds in another channel, or
+    /// holds as no message at all (test round 1, T20).
+    ReplyTargetOutsideChannel,
     Internal,
 }
 
@@ -71,6 +78,7 @@ impl ScopedErrorKind {
             Self::AudioUnavailable => "scoped_audio_unavailable",
             Self::AttachmentNotDownloaded => "scoped_attachment_not_downloaded",
             Self::AttachmentPreviewTooLarge => "scoped_attachment_preview_too_large",
+            Self::ReplyTargetOutsideChannel => "scoped_reply_target_outside_channel",
             Self::Internal => "scoped_internal",
         }
     }
@@ -117,6 +125,12 @@ enum ScopedSyncingStateDto {
 pub struct ScopedCreateSpaceResponse {
     space_id: String,
     genesis_operation_id: String,
+    /// Plan slice T15: why the Space's first channels are not all there, as
+    /// the command that failed would have answered it; the Space stays, and
+    /// the user adds the missing channels by hand. `None` when both were
+    /// made, and for a Space made through [`DesktopState::scoped_create_space`],
+    /// which makes no channel.
+    default_channels_error: Option<CommandError>,
 }
 
 #[derive(Debug, Serialize)]
@@ -137,6 +151,18 @@ pub struct ScopedCreateChannelResponse {
 pub struct ScopedMessagePageResponse {
     messages: Vec<ScopedMessageDto>,
     next_cursor: Option<String>,
+}
+
+/// The page of a channel that holds one message (test round 1, T20): newest
+/// first, `next_cursor` resuming older messages as a page's does, and
+/// `has_newer` whether messages newer than the page remain -- the newest
+/// page is then one plain `scoped_channel_messages` call away.
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ScopedMessagesAroundResponse {
+    messages: Vec<ScopedMessageDto>,
+    next_cursor: Option<String>,
+    has_newer: bool,
 }
 
 #[derive(Debug, Serialize)]
@@ -262,6 +288,9 @@ struct ScopedChannelSummaryDto {
     unread_count: u32,
     category_id: Option<String>,
     topic: Option<String>,
+    /// The icon id shown before the channel's name (test round 1, T10);
+    /// `None` for none.
+    icon: Option<String>,
     pinned_count: u32,
 }
 
@@ -272,8 +301,11 @@ struct ScopedCategorySummaryDto {
     name: String,
 }
 
-/// `role_ids` lists every role the member holds, in ascending role id order
-/// (ADR 0055 plan slice S36b). `display_name` is the name the member signed
+/// `role_ids` lists every role the member holds (ADR 0055 plan slice S36b)
+/// in the role list's order, the first defined highest (test round 1, T10):
+/// its first is the member's top role, its name shows the colour and badge
+/// of the first of them with one, and the member list groups it under the
+/// first hoisted one (`scoped_roles.rs`). `display_name` is the name the member signed
 /// for this Space, or the local account's own profile name; `null` until
 /// this device holds one (plan slice S47b). A friend's contact name takes
 /// precedence where the UI has both.
@@ -298,7 +330,9 @@ struct ScopedSpaceMemberDto {
 /// counting only what this device decrypts, and `pinned` whether a live pin
 /// names it; a deleted message has neither (ADR 0055 plan slice S42d).
 /// `blocked_author` is whether the local account blocked the author (plan
-/// slice S40): the content is still there, for a UI to collapse.
+/// slice S40): the content is still there, for a UI to collapse. `reply_to`
+/// is the message it answers (test round 1, T20), `null` for one that
+/// answers nothing.
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(super) struct ScopedMessageDto {
@@ -313,6 +347,39 @@ pub(super) struct ScopedMessageDto {
     reactions: Vec<ScopedReactionDto>,
     pinned: bool,
     blocked_author: bool,
+    reply_to: Option<ScopedMessageReplyDto>,
+}
+
+/// The message a reply answers (test round 1, T20), as this device resolves
+/// it on every read: `target_operation_id` is its create operation id, the
+/// id `messages_around` and a message DTO's `createOperationId` use, and
+/// `state` is `available`, `deleted` or `missing` ("Original message
+/// unavailable": not held here, in another channel, hidden by the reader's
+/// history, or not decryptable yet). `author_account_id` and
+/// `author_display_name` -- the name the member list shows, `null` until
+/// this device holds one -- are set unless it is missing; `excerpt`, the
+/// first line of its current text cut to 120 characters (empty for an
+/// attachment-only message), and `has_attachments` only while it is
+/// available. `mentions_reader` is whether the reply mentions the local
+/// account: it wrote the target, someone else the reply.
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ScopedMessageReplyDto {
+    target_operation_id: String,
+    state: ScopedReplyStateDto,
+    author_account_id: Option<String>,
+    author_display_name: Option<String>,
+    excerpt: Option<String>,
+    has_attachments: bool,
+    mentions_reader: bool,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "snake_case")]
+enum ScopedReplyStateDto {
+    Available,
+    Deleted,
+    Missing,
 }
 
 /// One emoji's reaction chip on a message (ADR 0055 plan slice S42d).
@@ -426,6 +493,7 @@ fn scoped_channel_summary_dto(summary: ScopedChannelSummary) -> ScopedChannelSum
         unread_count: summary.unread_count,
         category_id: summary.category_id.map(|id| encode_id(id.as_bytes())),
         topic: summary.topic.map(|topic| topic.into_inner()),
+        icon: summary.icon.map(|icon| icon.as_str().to_owned()),
         pinned_count: summary.pinned_count,
     }
 }
@@ -470,6 +538,50 @@ pub(super) fn scoped_message_dto(view: ScopedMessageView) -> ScopedMessageDto {
             .collect(),
         pinned: view.pinned,
         blocked_author: view.blocked_author,
+        reply_to: view.reply_to.map(scoped_message_reply_dto),
+    }
+}
+
+fn scoped_message_reply_dto(reply: ScopedMessageReply) -> ScopedMessageReplyDto {
+    let target_operation_id = encode_id(reply.target_operation_id.as_bytes());
+    match reply.state {
+        ScopedReplyState::Available {
+            author_account_id,
+            author_display_name,
+            excerpt,
+            has_attachments,
+            mentions_reader,
+        } => ScopedMessageReplyDto {
+            target_operation_id,
+            state: ScopedReplyStateDto::Available,
+            author_account_id: Some(encode_id(author_account_id.as_bytes())),
+            author_display_name,
+            excerpt: Some(excerpt),
+            has_attachments,
+            mentions_reader,
+        },
+        ScopedReplyState::Deleted {
+            author_account_id,
+            author_display_name,
+            mentions_reader,
+        } => ScopedMessageReplyDto {
+            target_operation_id,
+            state: ScopedReplyStateDto::Deleted,
+            author_account_id: Some(encode_id(author_account_id.as_bytes())),
+            author_display_name,
+            excerpt: None,
+            has_attachments: false,
+            mentions_reader,
+        },
+        ScopedReplyState::Missing => ScopedMessageReplyDto {
+            target_operation_id,
+            state: ScopedReplyStateDto::Missing,
+            author_account_id: None,
+            author_display_name: None,
+            excerpt: None,
+            has_attachments: false,
+            mentions_reader: false,
+        },
     }
 }
 
@@ -567,6 +679,13 @@ fn parse_scoped_message_cursor(value: &str) -> Result<ScopedMessageCursor, Deskt
 
 pub(super) fn scoped_invalid_input() -> DesktopStateError {
     DesktopStateError::Scoped(ScopedErrorKind::InvalidInput)
+}
+
+/// An icon id of the app's built-in set, validated the way the wire
+/// validates it (test round 1, T10): `scoped_invalid_input` unless it is
+/// kebab-case ASCII within its bound.
+pub(super) fn parse_scoped_icon_id(icon: String) -> Result<RoomIconId, DesktopStateError> {
+    RoomIconId::new(icon).map_err(|_| scoped_invalid_input())
 }
 
 /// A device-unlock binding stopped being current between capture and use
@@ -683,6 +802,7 @@ pub(super) fn scoped_room_error_kind(error: &ScopedRoomError) -> ScopedErrorKind
         | E::SpaceDirectoryUnavailable
         | E::RoomOrigin(_) => ScopedErrorKind::StorageUnavailable,
         E::AttachmentPreviewTooLarge { .. } => ScopedErrorKind::AttachmentPreviewTooLarge,
+        E::ReplyTargetOutsideChannel { .. } => ScopedErrorKind::ReplyTargetOutsideChannel,
         E::Limit(_)
         | E::ControlShape(_)
         | E::Reaction(_)
@@ -731,6 +851,7 @@ fn map_scoped_invite_link_error(error: ScopedInviteLinkError) -> DesktopStateErr
         | E::UnsupportedVersion
         | E::ChecksumMismatch
         | E::InvalidEndpointHint
+        | E::InvalidDisplayHint
         | E::InvalidDescriptor
         | E::RoomIdMismatch => ScopedErrorKind::InvalidInput,
         E::MissingEndpointHint | E::OutputTooLong => ScopedErrorKind::Internal,
@@ -787,6 +908,14 @@ fn scoped_invite_redemption_error_kind(error: &ScopedInviteRedemptionError) -> S
     }
 }
 
+/// The channels a new Space starts with, in creation order (plan slice T15,
+/// owner 2026-09-29): a text channel and a voice channel, open to every
+/// member. The names are the same in every language.
+const DEFAULT_CHANNELS: [(&str, ScopedChannelType); 2] = [
+    ("general-chat", ScopedChannelType::Text),
+    ("general-voice", ScopedChannelType::Voice),
+];
+
 impl DesktopState {
     /// ADR 0055 plan slice S7b1a.
     pub async fn scoped_list_spaces(&self) -> Result<ScopedSpaceListResponse, DesktopStateError> {
@@ -805,7 +934,9 @@ impl DesktopState {
         })
     }
 
-    /// ADR 0055 plan slice S7b1a.
+    /// ADR 0055 plan slice S7b1a: the Space alone, with no channel in it. The
+    /// create-Space command makes its Space through
+    /// [`Self::scoped_create_space_with_default_channels`].
     pub async fn scoped_create_space(
         &self,
         name: String,
@@ -828,7 +959,36 @@ impl DesktopState {
         Ok(ScopedCreateSpaceResponse {
             space_id: encode_id(created.room_id.as_bytes()),
             genesis_operation_id: encode_id(created.genesis_operation_id.as_bytes()),
+            default_channels_error: None,
         })
+    }
+
+    /// Plan slice T15: the Space, then the channels every new Space starts
+    /// with ([`DEFAULT_CHANNELS`]) right after it, so every client gets the
+    /// same result. A channel that cannot be made never fails the command:
+    /// the Space stays, so do the channels made before it, and the response
+    /// names the failure, for the user to add the rest by hand.
+    pub async fn scoped_create_space_with_default_channels(
+        &self,
+        name: String,
+    ) -> Result<ScopedCreateSpaceResponse, DesktopStateError> {
+        self.create_space_with_channels(name, &DEFAULT_CHANNELS)
+            .await
+    }
+
+    /// The Space, then `channels` in order ([`Self::create_channels_in_order`]).
+    async fn create_space_with_channels(
+        &self,
+        name: String,
+        channels: &[(&str, ScopedChannelType)],
+    ) -> Result<ScopedCreateSpaceResponse, DesktopStateError> {
+        let mut created = self.scoped_create_space(name).await?;
+        created.default_channels_error = self
+            .create_channels_in_order(&created.space_id, channels)
+            .await
+            .err()
+            .map(CommandError::from);
+        Ok(created)
     }
 
     /// ADR 0055 plan slice S7b1a.
@@ -864,27 +1024,32 @@ impl DesktopState {
     /// open, private or announcement, beside the creator's own read-write
     /// grant -- and opens this device's writer lane so it can post at once
     /// (ADR 0055 plan slices S7b1a and S36c; see `scoped_channel_access.rs`'s
-    /// own doc).
+    /// own doc). `icon`, an icon id of the app's built-in set shown before
+    /// its name (test round 1, T10), is optional; one that is no kebab-case
+    /// ASCII id within its bound is `scoped_invalid_input`.
     pub async fn scoped_create_channel(
         &self,
         space_id: String,
         name: String,
         access: ScopedChannelAccessChoice,
+        icon: Option<String>,
     ) -> Result<ScopedCreateChannelResponse, DesktopStateError> {
-        self.create_scoped_channel(space_id, name, access, ScopedChannelType::Text)
+        self.create_scoped_channel(space_id, name, access, icon, ScopedChannelType::Text)
             .await
     }
 
-    /// Creates the voice channel with the access list `access` states, by
-    /// the same rule as [`Self::scoped_create_channel`] (plan slice V9). A
-    /// voice channel carries no messages, so no writer lane is opened.
+    /// Creates the voice channel with the access list `access` states and
+    /// `icon`, by the same rules as [`Self::scoped_create_channel`] (plan
+    /// slice V9). A voice channel carries no messages, so no writer lane is
+    /// opened.
     pub async fn scoped_create_voice_channel(
         &self,
         space_id: String,
         name: String,
         access: ScopedChannelAccessChoice,
+        icon: Option<String>,
     ) -> Result<ScopedCreateChannelResponse, DesktopStateError> {
-        self.create_scoped_channel(space_id, name, access, ScopedChannelType::Voice)
+        self.create_scoped_channel(space_id, name, access, icon, ScopedChannelType::Voice)
             .await
     }
 
@@ -895,10 +1060,12 @@ impl DesktopState {
         space_id: String,
         name: String,
         access: ScopedChannelAccessChoice,
+        icon: Option<String>,
         channel_type: ScopedChannelType,
     ) -> Result<ScopedCreateChannelResponse, DesktopStateError> {
         let room_id = parse_scoped_room_id(&space_id)?;
         let access = parse_scoped_channel_access_choice(&access)?;
+        let icon = icon.map(parse_scoped_icon_id).transpose()?;
         let (device, binding) = self
             .unlock_device_outside_operations(DesktopStateError::DeviceUnlock)
             .await?;
@@ -908,26 +1075,92 @@ impl DesktopState {
             return Err(scoped_stale_binding());
         }
         let clock = now_ms();
-        let result = clock.map(|now| -> Result<RoomChannelId, ScopedRoomError> {
-            let scoped = self.app.scoped_rooms();
-            let signing = device.signing_device();
-            match channel_type {
-                ScopedChannelType::Text => {
-                    let channel_id =
-                        scoped.create_channel_with_access(signing, room_id, &name, &access, now)?;
-                    scoped.ensure_writer_lane(signing, room_id, channel_id, now)?;
-                    Ok(channel_id)
-                }
-                ScopedChannelType::Voice => {
-                    scoped.create_voice_channel(signing, room_id, &name, &access, now)
-                }
-            }
+        let result = clock.map(|now| {
+            let icon = icon.as_ref().map(RoomIconId::as_str);
+            self.author_scoped_channel(&device, room_id, &name, icon, &access, channel_type, now)
         });
         device.lock();
         let channel_id = result?.map_err(map_scoped_room_error)?;
         Ok(ScopedCreateChannelResponse {
             channel_id: encode_id(channel_id.as_bytes()),
         })
+    }
+
+    /// Creates `channels` in order, each open to every member (plan slice
+    /// T15), under one unlock and one hold of `self.operations`.
+    async fn create_channels_in_order(
+        &self,
+        space_id: &str,
+        channels: &[(&str, ScopedChannelType)],
+    ) -> Result<(), DesktopStateError> {
+        let room_id = parse_scoped_room_id(space_id)?;
+        let access = parse_scoped_channel_access_choice(&ScopedChannelAccessChoice::Open)?;
+        let (device, binding) = self
+            .unlock_device_outside_operations(DesktopStateError::DeviceUnlock)
+            .await?;
+        let _operation = self.operations.lock().await;
+        if !self.device_binding_is_current(&binding, &device) {
+            device.lock();
+            return Err(scoped_stale_binding());
+        }
+        let result = self.author_channels_in_order(&device, room_id, &access, channels);
+        device.lock();
+        result
+    }
+
+    /// Authors `channels`, stopping at the first that fails. Every new
+    /// channel lands at the end of the uncategorised channels (hub-app's
+    /// `create_channel_of_type`), so the Space lists them in the order they
+    /// were made.
+    fn author_channels_in_order(
+        &self,
+        device: &UnlockedLocalDevice,
+        room_id: RoomId,
+        access: &[(RoomChannelAccessGrantee, RoomChannelAccessMode)],
+        channels: &[(&str, ScopedChannelType)],
+    ) -> Result<(), DesktopStateError> {
+        for &(name, channel_type) in channels {
+            self.author_scoped_channel(
+                device,
+                room_id,
+                name,
+                None,
+                access,
+                channel_type,
+                now_ms()?,
+            )
+            .map_err(map_scoped_room_error)?;
+        }
+        Ok(())
+    }
+
+    /// One channel of `channel_type`, shown with `icon`, with the access list
+    /// `access` states beside the creator's own grant; for a text channel,
+    /// also this device's writer lane, so it can post at once. The device is
+    /// unlocked and `self.operations` is held.
+    #[allow(clippy::too_many_arguments)]
+    fn author_scoped_channel(
+        &self,
+        device: &UnlockedLocalDevice,
+        room_id: RoomId,
+        name: &str,
+        icon: Option<&str>,
+        access: &[(RoomChannelAccessGrantee, RoomChannelAccessMode)],
+        channel_type: ScopedChannelType,
+        now: u64,
+    ) -> Result<RoomChannelId, ScopedRoomError> {
+        let scoped = self.app.scoped_rooms();
+        let signing = device.signing_device();
+        let (kind, writes) = match channel_type {
+            ScopedChannelType::Text => (RoomChannelType::TEXT, true),
+            ScopedChannelType::Voice => (RoomChannelType::VOICE, false),
+        };
+        let channel_id =
+            scoped.create_channel_of_type(signing, room_id, name, kind, icon, access, now)?;
+        if writes {
+            scoped.ensure_writer_lane(signing, room_id, channel_id, now)?;
+        }
+        Ok(channel_id)
     }
 
     /// Reads decrypt with this device's key material, so this also unlocks
@@ -973,6 +1206,52 @@ impl DesktopState {
         })
     }
 
+    /// The page of `channel_id` that holds the message `create_operation_id`
+    /// creates (test round 1, T20), for jumping to a replied-to message that
+    /// is not loaded yet (`hub_app::ScopedRoomUseCases::messages_around`).
+    /// `scoped_not_found` when the local account's history of the channel
+    /// shows no such message here. Unlocks the device, as a page read does.
+    pub async fn scoped_channel_messages_around(
+        &self,
+        space_id: String,
+        channel_id: String,
+        create_operation_id: String,
+        limit: usize,
+    ) -> Result<ScopedMessagesAroundResponse, DesktopStateError> {
+        let room_id = parse_scoped_room_id(&space_id)?;
+        let channel_id = parse_scoped_channel_id(&channel_id)?;
+        let create_operation_id = parse_scoped_operation_id(&create_operation_id)?;
+        let (device, binding) = self
+            .unlock_device_outside_operations(DesktopStateError::DeviceUnlock)
+            .await?;
+        let _operation = self.operations.lock().await;
+        if !self.device_binding_is_current(&binding, &device) {
+            device.lock();
+            return Err(scoped_stale_binding());
+        }
+        let result = self.app.scoped_rooms().messages_around(
+            device.signing_device(),
+            room_id,
+            channel_id,
+            create_operation_id,
+            limit,
+        );
+        device.lock();
+        let around = result
+            .map_err(map_scoped_projection_error)?
+            .ok_or(DesktopStateError::Scoped(ScopedErrorKind::NotFound))?;
+        Ok(ScopedMessagesAroundResponse {
+            messages: around
+                .page
+                .messages
+                .into_iter()
+                .map(scoped_message_dto)
+                .collect(),
+            next_cursor: around.page.next_cursor.map(encode_scoped_message_cursor),
+            has_newer: around.has_newer,
+        })
+    }
+
     /// Ensures the writer lane first (ADR 0055 plan slice S7b1a), and ends
     /// this device's typing in the channel once sent (plan slice S45c).
     pub async fn scoped_send_message(
@@ -981,9 +1260,39 @@ impl DesktopState {
         channel_id: String,
         text: String,
     ) -> Result<ScopedMessageSentResponse, DesktopStateError> {
+        self.scoped_send_text(space_id, channel_id, text, None)
+            .await
+    }
+
+    /// [`Self::scoped_send_message`] for a reply to the message the create
+    /// operation `reply_to` creates in the same channel (test round 1, T20):
+    /// `scoped_reply_target_outside_channel` for a target this device holds
+    /// in another channel.
+    pub async fn scoped_send_reply(
+        &self,
+        space_id: String,
+        channel_id: String,
+        text: String,
+        reply_to: String,
+    ) -> Result<ScopedMessageSentResponse, DesktopStateError> {
+        self.scoped_send_text(space_id, channel_id, text, Some(reply_to))
+            .await
+    }
+
+    async fn scoped_send_text(
+        &self,
+        space_id: String,
+        channel_id: String,
+        text: String,
+        reply_to: Option<String>,
+    ) -> Result<ScopedMessageSentResponse, DesktopStateError> {
         let mut trace = CommandTrace::start("send_message");
         let room_id = parse_scoped_room_id(&space_id)?;
         let channel_id = parse_scoped_channel_id(&channel_id)?;
+        let reply_to = reply_to
+            .as_deref()
+            .map(parse_scoped_operation_id)
+            .transpose()?;
         let now = now_ms()?;
         let (device, binding) = self
             .unlock_device_outside_operations(DesktopStateError::DeviceUnlock)
@@ -997,8 +1306,12 @@ impl DesktopState {
         }
         let result = (|| {
             let scoped = self.app.scoped_rooms();
-            scoped.ensure_writer_lane(device.signing_device(), room_id, channel_id, now)?;
-            scoped.send_text(device.signing_device(), room_id, channel_id, &text, now)
+            let signing = device.signing_device();
+            scoped.ensure_writer_lane(signing, room_id, channel_id, now)?;
+            match reply_to {
+                Some(target) => scoped.send_reply(signing, room_id, channel_id, &text, target, now),
+                None => scoped.send_text(signing, room_id, channel_id, &text, now),
+            }
         })();
         device.lock();
         let sent = result.map_err(map_scoped_room_error)?;
@@ -1152,8 +1465,8 @@ impl DesktopState {
             self.ready_account()?;
         }
         let mut network = self.network.lock().await;
-        let issuer_endpoint_hint = network
-            .scoped_endpoint_hint(Arc::clone(&self.app))
+        let (issuer_endpoint_hint, display_hint) = network
+            .scoped_invite_link_hints(Arc::clone(&self.app), room_id)
             .await
             .map_err(map_scoped_endpoint_hint_network_error)?;
         drop(network);
@@ -1179,6 +1492,7 @@ impl DesktopState {
             issuer_endpoint_hint: Some(issuer_endpoint_hint),
             ..ticket
         })
+        .and_then(|link| link.with_display_hint(display_hint))
         .and_then(ScopedInviteLink::into_text)
         .map_err(map_scoped_invite_link_error)?;
         Ok(ScopedInviteLinkResponse {
@@ -1470,6 +1784,7 @@ mod tests {
                 space_id.clone(),
                 "general".to_owned(),
                 ScopedChannelAccessChoice::Open,
+                None,
             )
             .await
             .unwrap();
@@ -1615,6 +1930,7 @@ mod tests {
                 space_id.clone(),
                 "lounge".to_owned(),
                 ScopedChannelAccessChoice::Open,
+                None,
             )
             .await
             .unwrap();
@@ -1631,6 +1947,133 @@ mod tests {
         assert_eq!(channel_list[0]["name"], "lounge");
         assert_eq!(channel_list[0]["channelType"], "voice");
         assert_eq!(channel_list[0]["isPrivate"], false);
+    }
+
+    /// Each channel of a Space as `name:type`, in the order the Space lists
+    /// them.
+    async fn listed_channels(state: &DesktopState, space_id: &str) -> Vec<String> {
+        let channels = state
+            .scoped_space_channels(space_id.to_owned())
+            .await
+            .unwrap();
+        let channels = serde_json::to_value(channels).unwrap();
+        channels["channels"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|channel| {
+                format!(
+                    "{}:{}",
+                    channel["name"].as_str().unwrap(),
+                    channel["channelType"].as_str().unwrap()
+                )
+            })
+            .collect()
+    }
+
+    /// Plan slice T15: a new Space lists `general-chat` (text), then
+    /// `general-voice` (voice), both open to every member; the text channel
+    /// takes a message at once, and the response reports no failure.
+    #[tokio::test]
+    async fn a_new_space_starts_with_a_text_and_a_voice_channel() {
+        let (_directory, state) = ready_state().await;
+
+        let created = state
+            .scoped_create_space_with_default_channels("Fresh Space".to_owned())
+            .await
+            .unwrap();
+        let created = serde_json::to_value(created).unwrap();
+        let mut keys: Vec<&String> = created.as_object().unwrap().keys().collect();
+        keys.sort_unstable();
+        assert_eq!(
+            keys,
+            ["defaultChannelsError", "genesisOperationId", "spaceId"]
+        );
+        assert!(created["defaultChannelsError"].is_null());
+        let space_id = created["spaceId"].as_str().unwrap().to_owned();
+
+        assert_eq!(
+            listed_channels(&state, &space_id).await,
+            ["general-chat:text", "general-voice:voice"]
+        );
+        let channels = state.scoped_space_channels(space_id.clone()).await.unwrap();
+        let channels = serde_json::to_value(channels).unwrap();
+        for channel in channels["channels"].as_array().unwrap() {
+            assert_eq!(channel["mode"], "read_write");
+            assert_eq!(channel["isPrivate"], false);
+            assert!(channel["categoryId"].is_null());
+        }
+        let chat_id = channels["channels"][0]["channelId"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        state
+            .scoped_send_message(space_id, chat_id, "welcome".to_owned())
+            .await
+            .unwrap();
+
+        let listed = state.scoped_list_spaces().await.unwrap();
+        let listed = serde_json::to_value(listed).unwrap();
+        assert_eq!(listed["spaces"][0]["channelCount"], 2);
+    }
+
+    /// Plan slice T15 and test round 1 backlog item D: every new channel
+    /// lands after the ones made before it, so every Space lists the default
+    /// channels in the order they were made, however their random ids fall.
+    /// Several Spaces make a wrong order near certain to show.
+    #[tokio::test]
+    async fn the_default_channels_list_in_creation_order_in_every_space() {
+        let (_directory, state) = ready_state().await;
+        for round in 0..8 {
+            let created = state
+                .scoped_create_space_with_default_channels(format!("Space {round}"))
+                .await
+                .unwrap();
+            let space_id = serde_json::to_value(created).unwrap()["spaceId"]
+                .as_str()
+                .unwrap()
+                .to_owned();
+            assert_eq!(
+                listed_channels(&state, &space_id).await,
+                ["general-chat:text", "general-voice:voice"],
+                "Space {round}"
+            );
+        }
+    }
+
+    /// Plan slice T15: a channel that cannot be made never undoes the Space.
+    /// The response names the failure as the channel command would have, and
+    /// the channels made before it stay.
+    #[tokio::test]
+    async fn a_channel_that_fails_leaves_the_space_and_names_the_failure() {
+        let (_directory, state) = ready_state().await;
+        let too_long = "x".repeat(101);
+
+        let created = state
+            .create_space_with_channels(
+                "Half a start".to_owned(),
+                &[
+                    ("general-chat", ScopedChannelType::Text),
+                    (too_long.as_str(), ScopedChannelType::Voice),
+                    ("never-made", ScopedChannelType::Text),
+                ],
+            )
+            .await
+            .unwrap();
+        let created = serde_json::to_value(created).unwrap();
+        assert_eq!(
+            created["defaultChannelsError"],
+            serde_json::json!({ "code": "scoped_invalid_input" })
+        );
+        let space_id = created["spaceId"].as_str().unwrap().to_owned();
+
+        let listed = state.scoped_list_spaces().await.unwrap();
+        let listed = serde_json::to_value(listed).unwrap();
+        assert_eq!(listed["spaces"][0]["spaceId"], created["spaceId"]);
+        assert_eq!(
+            listed_channels(&state, &space_id).await,
+            ["general-chat:text"]
+        );
     }
 
     /// ADR 0055 plan slices S41d and S42d: the new fields cross with exactly
@@ -1675,6 +2118,7 @@ mod tests {
                 space_id.clone(),
                 "general".to_owned(),
                 ScopedChannelAccessChoice::Open,
+                None,
             )
             .await
             .unwrap();
@@ -1734,6 +2178,7 @@ mod tests {
                 "messageId",
                 "pinned",
                 "reactions",
+                "replyTo",
             ]
         );
         assert_eq!(message["reactions"], serde_json::json!([]));
@@ -1747,6 +2192,7 @@ mod tests {
                 "categoryId",
                 "channelId",
                 "channelType",
+                "icon",
                 "isPrivate",
                 "mode",
                 "name",
@@ -2023,6 +2469,7 @@ mod tests {
                 reactions: Vec::new(),
                 pinned: false,
                 blocked_author: false,
+                reply_to: None,
             }
         }
 
@@ -2060,6 +2507,7 @@ mod tests {
             reactions: Vec::new(),
             pinned: false,
             blocked_author,
+            reply_to: None,
         };
 
         let blocked = serde_json::to_value(scoped_message_dto(view(true))).unwrap();
@@ -2082,8 +2530,194 @@ mod tests {
                 "messageId",
                 "pinned",
                 "reactions",
+                "replyTo",
             ]
         );
+    }
+
+    /// Test round 1, T20: a reply's target crosses the DTO in each of its
+    /// three states, flat, with `null` for what a state does not carry.
+    #[test]
+    fn scoped_message_dto_carries_the_reply_in_each_state() {
+        use hub_core::ids::{DeviceId, RoomMessageId};
+
+        let view = |state| ScopedMessageView {
+            message_id: RoomMessageId::from_bytes([1; 32]),
+            create_operation_id: RoomOperationId::from_bytes([2; 32]),
+            author_account_id: AccountId::from_bytes([3; 32]),
+            author_device_id: DeviceId::from_bytes([4; 32]),
+            created_at_ms: 0,
+            content: ScopedMessageContent::Available {
+                text: Some("coming".to_owned()),
+                attachments: Vec::new(),
+            },
+            edited: false,
+            delivery: None,
+            reactions: Vec::new(),
+            pinned: false,
+            blocked_author: false,
+            reply_to: Some(ScopedMessageReply {
+                target_operation_id: RoomOperationId::from_bytes([5; 32]),
+                state,
+            }),
+        };
+        let reply_of = |state| {
+            serde_json::to_value(scoped_message_dto(view(state))).unwrap()["replyTo"].clone()
+        };
+
+        let available = reply_of(ScopedReplyState::Available {
+            author_account_id: AccountId::from_bytes([6; 32]),
+            author_display_name: Some("Ada".to_owned()),
+            excerpt: "lunch?".to_owned(),
+            has_attachments: true,
+            mentions_reader: true,
+        });
+        assert_eq!(
+            available,
+            serde_json::json!({
+                "targetOperationId": encode_id(&[5; 32]),
+                "state": "available",
+                "authorAccountId": encode_id(&[6; 32]),
+                "authorDisplayName": "Ada",
+                "excerpt": "lunch?",
+                "hasAttachments": true,
+                "mentionsReader": true,
+            })
+        );
+
+        let deleted = reply_of(ScopedReplyState::Deleted {
+            author_account_id: AccountId::from_bytes([6; 32]),
+            author_display_name: None,
+            mentions_reader: false,
+        });
+        assert_eq!(deleted["state"], "deleted");
+        assert_eq!(deleted["authorAccountId"], encode_id(&[6; 32]));
+        assert!(deleted["authorDisplayName"].is_null());
+        assert!(deleted["excerpt"].is_null());
+        assert_eq!(deleted["hasAttachments"], false);
+
+        let missing = reply_of(ScopedReplyState::Missing);
+        assert_eq!(missing["state"], "missing");
+        assert_eq!(missing["targetOperationId"], encode_id(&[5; 32]));
+        assert!(missing["authorAccountId"].is_null());
+        assert_eq!(missing["mentionsReader"], false);
+    }
+
+    /// Test round 1, T20: a reply sent through the desktop reads back with
+    /// its target, one naming a message of another channel is refused with
+    /// its own code, and the page around a message holds it.
+    #[tokio::test]
+    async fn a_reply_round_trips_and_a_page_around_holds_its_target() {
+        let (_directory, state) = ready_state().await;
+        let created = state
+            .scoped_create_space("Reply Space".to_owned())
+            .await
+            .unwrap();
+        let created = serde_json::to_value(created).unwrap();
+        let space_id = created["spaceId"].as_str().unwrap().to_owned();
+        let mut channel_ids = Vec::new();
+        for name in ["general", "news"] {
+            let channel = state
+                .scoped_create_channel(
+                    space_id.clone(),
+                    name.to_owned(),
+                    ScopedChannelAccessChoice::Open,
+                    None,
+                )
+                .await
+                .unwrap();
+            let channel = serde_json::to_value(channel).unwrap();
+            channel_ids.push(channel["channelId"].as_str().unwrap().to_owned());
+        }
+        let (general, news) = (channel_ids[0].clone(), channel_ids[1].clone());
+
+        let target = state
+            .scoped_send_message(space_id.clone(), general.clone(), "lunch?".to_owned())
+            .await
+            .unwrap();
+        let target = serde_json::to_value(target).unwrap()["operationId"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        let reply = state
+            .scoped_send_reply(
+                space_id.clone(),
+                general.clone(),
+                "coming".to_owned(),
+                target.clone(),
+            )
+            .await
+            .unwrap();
+        let reply = serde_json::to_value(reply).unwrap()["operationId"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+
+        let page = state
+            .scoped_channel_messages(space_id.clone(), general.clone(), None, 16)
+            .await
+            .unwrap();
+        let page = serde_json::to_value(page).unwrap();
+        let messages = page["messages"].as_array().unwrap();
+        let replied = messages
+            .iter()
+            .find(|message| message["createOperationId"] == reply.as_str())
+            .unwrap();
+        assert_eq!(replied["replyTo"]["targetOperationId"], target.as_str());
+        assert_eq!(replied["replyTo"]["state"], "available");
+        assert_eq!(replied["replyTo"]["excerpt"], "lunch?");
+        assert_eq!(replied["replyTo"]["mentionsReader"], false);
+        let original = messages
+            .iter()
+            .find(|message| message["createOperationId"] == target.as_str())
+            .unwrap();
+        assert!(original["replyTo"].is_null());
+
+        assert!(matches!(
+            state
+                .scoped_send_reply(
+                    space_id.clone(),
+                    news.clone(),
+                    "wrong channel".to_owned(),
+                    target.clone(),
+                )
+                .await,
+            Err(DesktopStateError::Scoped(
+                ScopedErrorKind::ReplyTargetOutsideChannel
+            ))
+        ));
+        assert!(matches!(
+            state
+                .scoped_send_reply(
+                    space_id.clone(),
+                    general.clone(),
+                    "bad id".to_owned(),
+                    "zz".to_owned(),
+                )
+                .await,
+            Err(DesktopStateError::Scoped(ScopedErrorKind::InvalidInput))
+        ));
+
+        let around = state
+            .scoped_channel_messages_around(space_id.clone(), general.clone(), target.clone(), 10)
+            .await
+            .unwrap();
+        let around = serde_json::to_value(around).unwrap();
+        let around_ids: Vec<&str> = around["messages"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|message| message["createOperationId"].as_str().unwrap())
+            .collect();
+        assert!(around_ids.contains(&target.as_str()));
+        assert_eq!(around["hasNewer"], false);
+        assert!(around["nextCursor"].is_null());
+        assert!(matches!(
+            state
+                .scoped_channel_messages_around(space_id, general, "ab".repeat(32), 10)
+                .await,
+            Err(DesktopStateError::Scoped(ScopedErrorKind::NotFound))
+        ));
     }
 
     /// Plan slice S47b: a member row carries the member's display name, and
@@ -2135,6 +2769,7 @@ mod tests {
                 space_id.clone(),
                 "general".to_owned(),
                 ScopedChannelAccessChoice::Open,
+                None,
             )
             .await
             .unwrap();
@@ -2197,6 +2832,7 @@ mod tests {
                 space_id.clone(),
                 "general".to_owned(),
                 ScopedChannelAccessChoice::Open,
+                None,
             )
             .await
             .unwrap();

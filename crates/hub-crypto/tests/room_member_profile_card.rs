@@ -65,7 +65,7 @@ fn room_member_profile_card_matches_independent_vectors() {
     assert_eq!(author.signing_key().public_key(), public_key);
     let manifest = named_manifest(&author);
 
-    for name in ["card", "renamed"] {
+    for name in ["card", "renamed", "avatar"] {
         let signed_bytes = vector(&format!("{name}.signed"));
         let card: RoomMemberProfileCard = decode_canonical_body(&signed_bytes).unwrap();
         verify_room_member_profile_card(&card, &manifest).unwrap();

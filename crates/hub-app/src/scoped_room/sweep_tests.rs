@@ -524,6 +524,7 @@ fn a_role_assignment_seals_the_subject_the_channels_key_in_its_batch() {
             room_id,
             "Staff",
             RoomPermissions::VIEW_CHANNEL,
+            Default::default(),
             1_500,
         )
         .expect("define the staff role");
@@ -591,6 +592,7 @@ fn another_members_sweep_completes_a_role_assignment_by_a_member_outside_the_cha
             room_id,
             "Managers",
             RoomPermissions::MANAGE_ROLES.union(RoomPermissions::VIEW_CHANNEL),
+            Default::default(),
             1_500,
         )
         .expect("define the managers' role");
@@ -609,6 +611,7 @@ fn another_members_sweep_completes_a_role_assignment_by_a_member_outside_the_cha
             room_id,
             "Staff",
             RoomPermissions::VIEW_CHANNEL,
+            Default::default(),
             1_520,
         )
         .expect("define the staff role");
@@ -793,6 +796,7 @@ fn an_unassigned_role_holders_messages_stay_readable_after_its_record() {
             room_id,
             "Staff",
             RoomPermissions::VIEW_CHANNEL,
+            Default::default(),
             1_500,
         )
         .expect("define the staff role");
@@ -875,6 +879,7 @@ fn revoking_a_role_grant_records_its_holders_lane() {
             room_id,
             "Staff",
             RoomPermissions::VIEW_CHANNEL,
+            Default::default(),
             1_500,
         )
         .expect("define the staff role");

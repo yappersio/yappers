@@ -9,7 +9,7 @@ use std::sync::Arc;
 
 use hub_core::{
     codec::encode_canonical_body,
-    domain::ProfileDisplayName,
+    domain::{ProfileDisplayName, ProfileSmallAvatar},
     friend::{FriendDisplayName, FriendPacketBody},
     governance::GovernanceRefs,
     hub_card::HubCardUnsigned,
@@ -28,7 +28,7 @@ use tempfile::TempDir;
 
 use crate::{
     AccountContactState, CurrentManifestAuthority, FriendPacketIngress, FriendRequestIngress,
-    HubApp, ProfileTextUpdate,
+    HubApp, ProfileAvatarUpdate, ProfileUpdate,
 };
 
 const ALICE_WORDS: &str =
@@ -138,19 +138,50 @@ async fn friends() -> Friends {
 }
 
 fn set_name(account: &LocalAccount, name: &str, at_ms: u64) {
+    set_profile(account, name, ProfileAvatarUpdate::Keep, at_ms);
+}
+
+/// Sets `account`'s profile name and does `avatar` to its photo.
+fn set_profile(account: &LocalAccount, name: &str, avatar: ProfileAvatarUpdate, at_ms: u64) {
     account
         .app
         .profile_authoring()
-        .set_text(
+        .set(
             &account.device,
-            ProfileTextUpdate {
+            ProfileUpdate {
                 display_name: ProfileDisplayName::new(name.to_owned()).unwrap(),
                 about: None,
                 status: None,
+                avatar,
             },
             at_ms,
         )
         .unwrap();
+}
+
+/// A 2x2 RGBA8 PNG photo, distinct per `marker`.
+fn photo(marker: u8) -> ProfileSmallAvatar {
+    use image::ImageEncoder;
+
+    let mut encoded = Vec::new();
+    image::codecs::png::PngEncoder::new(&mut encoded)
+        .write_image(&[marker; 16], 2, 2, image::ExtendedColorType::Rgba8)
+        .unwrap();
+    ProfileSmallAvatar::new(encoded).unwrap()
+}
+
+/// Whether `local`'s account projection says its contact `peer` has a
+/// photo.
+fn contact_has_avatar(local: &LocalAccount, peer: AccountId) -> bool {
+    local
+        .app
+        .project_account(local.account_id, 9_000)
+        .unwrap()
+        .contacts
+        .into_iter()
+        .find(|contact| contact.account_id == peer)
+        .and_then(|contact| contact.profile)
+        .is_some_and(|profile| profile.has_avatar)
 }
 
 /// Runs `from`'s publication pass at `now_ms`, and the deliveries it queued.
@@ -265,6 +296,50 @@ async fn a_profile_change_reaches_the_friend() {
     assert_eq!(
         contact_name(&bob, alice.account_id).as_deref(),
         Some("Alice Liddell")
+    );
+}
+
+/// Test round 1, T9: a profile photo rides the profile card to the friend,
+/// who reads it (`HubApp::profile_avatar`) as the owner does its own; a new
+/// photo replaces it, and a removal leaves the friend none.
+#[tokio::test]
+async fn a_profile_photo_reaches_the_friend_and_so_do_its_changes() {
+    let Friends { alice, bob } = friends().await;
+    let first = publish(&alice, 2_000);
+    deliver(&alice, &bob, &first[0]);
+    assert_eq!(bob.app.profile_avatar(alice.account_id).unwrap(), None);
+    assert!(!contact_has_avatar(&bob, alice.account_id));
+
+    for (at_ms, marker) in [(3_000, 3), (4_000, 4)] {
+        set_profile(
+            &alice,
+            "Alice",
+            ProfileAvatarUpdate::Set(photo(marker)),
+            at_ms,
+        );
+        assert_eq!(
+            alice.app.profile_avatar(alice.account_id).unwrap(),
+            Some(photo(marker))
+        );
+        let pictured = publish(&alice, at_ms + 100);
+        assert_eq!(pictured.len(), 1);
+        deliver(&alice, &bob, &pictured[0]);
+        assert_eq!(
+            bob.app.profile_avatar(alice.account_id).unwrap(),
+            Some(photo(marker))
+        );
+        assert!(contact_has_avatar(&bob, alice.account_id));
+    }
+
+    set_profile(&alice, "Alice", ProfileAvatarUpdate::Remove, 5_000);
+    assert_eq!(alice.app.profile_avatar(alice.account_id).unwrap(), None);
+    let removed = publish(&alice, 5_100);
+    deliver(&alice, &bob, &removed[0]);
+    assert_eq!(bob.app.profile_avatar(alice.account_id).unwrap(), None);
+    assert!(!contact_has_avatar(&bob, alice.account_id));
+    assert_eq!(
+        contact_name(&bob, alice.account_id).as_deref(),
+        Some("Alice")
     );
 }
 

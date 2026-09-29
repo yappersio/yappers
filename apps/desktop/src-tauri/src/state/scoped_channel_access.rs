@@ -531,7 +531,7 @@ mod tests {
         access: ScopedChannelAccessChoice,
     ) -> String {
         let created = state
-            .scoped_create_channel(space_id.to_owned(), name.to_owned(), access)
+            .scoped_create_channel(space_id.to_owned(), name.to_owned(), access, None)
             .await
             .unwrap();
         serde_json::to_value(created).unwrap()["channelId"]
@@ -548,7 +548,14 @@ mod tests {
     ) -> String {
         let permissions = bits.iter().map(|bit| (*bit).to_owned()).collect();
         let defined = state
-            .scoped_define_role(space_id.to_owned(), name.to_owned(), permissions)
+            .scoped_define_role(
+                space_id.to_owned(),
+                name.to_owned(),
+                permissions,
+                None,
+                None,
+                false,
+            )
             .await
             .unwrap();
         serde_json::to_value(defined).unwrap()["roleId"]
@@ -810,6 +817,7 @@ mod tests {
                     space_id.clone(),
                     "mine".to_owned(),
                     ScopedChannelAccessChoice::Open,
+                    None,
                 )
                 .await,
             ScopedErrorKind::Rejected,
@@ -906,6 +914,7 @@ mod tests {
                     space_id.clone(),
                     "unknown role".to_owned(),
                     private_to(vec![unknown_role()]),
+                    None,
                 )
                 .await,
             ScopedErrorKind::NotFound,
@@ -918,6 +927,7 @@ mod tests {
                     space_id.clone(),
                     "twice".to_owned(),
                     private_to(vec![grantee, grantee_again]),
+                    None,
                 )
                 .await,
             ScopedErrorKind::Rejected,
@@ -930,6 +940,7 @@ mod tests {
                     space_id.clone(),
                     "mine".to_owned(),
                     announcement_by(vec![creator]),
+                    None,
                 )
                 .await,
             ScopedErrorKind::Rejected,
@@ -1053,7 +1064,7 @@ mod tests {
         ] {
             assert_refused(
                 state
-                    .scoped_create_channel(space_id.clone(), "bad".to_owned(), access)
+                    .scoped_create_channel(space_id.clone(), "bad".to_owned(), access, None)
                     .await,
                 ScopedErrorKind::InvalidInput,
             );
@@ -1064,6 +1075,7 @@ mod tests {
                     "short".to_owned(),
                     "bad".to_owned(),
                     ScopedChannelAccessChoice::Open,
+                    None,
                 )
                 .await,
             ScopedErrorKind::InvalidInput,

@@ -86,7 +86,7 @@ use std::{
 
 use hub_core::{
     channel_epoch_key_grant::ChannelEpochKeyGrant,
-    channel_message_payload::ChannelMessagePayload,
+    channel_message_payload::ChannelMessageBody,
     channel_object::derive_channel_object_commitment_digest,
     channel_publication::{ChannelObjectPublication, decode_scoped_channel_publication},
     channel_reaction::{ChannelReactionPayload, validate_reaction_emoji},
@@ -971,17 +971,16 @@ impl Worker<'_> {
             }
             DerivedKind::Revision => {
                 // A revision that does not decode references nothing.
-                let origins: BTreeSet<RoomOperationId> =
-                    decode_canonical_body::<ChannelMessagePayload>(&plaintext)
-                        .map(|payload| {
-                            payload
-                                .attachments
-                                .as_slice()
-                                .iter()
-                                .map(|reference| reference.origin_operation_id)
-                                .collect()
-                        })
-                        .unwrap_or_default();
+                let origins: BTreeSet<RoomOperationId> = ChannelMessageBody::decode(&plaintext)
+                    .map(|body| {
+                        body.payload
+                            .attachments
+                            .as_slice()
+                            .iter()
+                            .map(|reference| reference.origin_operation_id)
+                            .collect()
+                    })
+                    .unwrap_or_default();
                 set_references(rows, item.topic, item.target, &origins)?;
                 self.channels.insert(item.channel_id);
             }

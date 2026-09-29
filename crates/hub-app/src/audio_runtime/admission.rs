@@ -19,7 +19,7 @@ use hub_crypto::{DeviceKeyBundle, decrypt_verified_packet};
 use hub_net::live_audio::AudioHandshakeError;
 use hub_store::{AudioSessionRecord, AudioSessionRole, AudioSessionState};
 
-use super::{AudioRuntimeError, HubAudioAuthority};
+use super::{AudioRuntimeError, AuthorityBasis, HubAudioAuthority};
 use crate::HubApp;
 
 pub(super) struct AdmissionSnapshot {
@@ -41,11 +41,13 @@ impl AdmissionSnapshot {
         HubAudioAuthority {
             app,
             local_account_id: self.local_account_id,
-            local_role: self.local_role,
-            accepted_record: self.record,
             local_device,
             peer_account_id: self.peer_account_id(),
             peer_device: self.peer_entry().clone(),
+            basis: AuthorityBasis::Accepted {
+                local_role: self.local_role,
+                record: self.record,
+            },
         }
     }
 
@@ -107,29 +109,7 @@ pub(super) fn load_snapshot(
         return Err(AdmissionError::Changed);
     }
 
-    let local_checkpoint = app
-        .store()
-        .account_views()
-        .load_current_checkpoint(local_account_id)
-        .map_err(|_| AdmissionError::Unavailable)?
-        .ok_or(AdmissionError::Changed)?;
-    let local_manifest = local_checkpoint.snapshot.id_body.manifest.clone();
-    let trusted_local = app
-        .store()
-        .manifests()
-        .get_trusted(local_account_id, local_manifest.manifest_id)
-        .map_err(|_| AdmissionError::Unavailable)?
-        .ok_or(AdmissionError::Changed)?;
-    let local_frontier = app
-        .store()
-        .governance()
-        .frontier(local_account_id)
-        .map_err(|_| AdmissionError::Unavailable)?;
-    if trusted_local != local_manifest
-        || local_frontier.as_slice() != local_manifest.id_body.governance_heads.as_slice()
-    {
-        return Err(AdmissionError::Changed);
-    }
+    let (local_checkpoint, local_manifest) = current_local_authority(app, local_account_id)?;
 
     let peer_account_id = peer_account(record.context, local_role);
     require_scope_authority(&local_checkpoint, &record, peer_account_id)?;
@@ -166,32 +146,64 @@ pub(super) fn load_snapshot(
     })
 }
 
+/// The local account's current account view and the manifest it names,
+/// which must be the trusted manifest at the account's governance frontier.
+pub(super) fn current_local_authority(
+    app: &HubApp,
+    local_account_id: AccountId,
+) -> Result<(AccountViewCheckpoint, DeviceManifest), AdmissionError> {
+    let local_checkpoint = app
+        .store()
+        .account_views()
+        .load_current_checkpoint(local_account_id)
+        .map_err(|_| AdmissionError::Unavailable)?
+        .ok_or(AdmissionError::Changed)?;
+    let local_manifest = local_checkpoint.snapshot.id_body.manifest.clone();
+    let trusted_local = app
+        .store()
+        .manifests()
+        .get_trusted(local_account_id, local_manifest.manifest_id)
+        .map_err(|_| AdmissionError::Unavailable)?
+        .ok_or(AdmissionError::Changed)?;
+    let local_frontier = app
+        .store()
+        .governance()
+        .frontier(local_account_id)
+        .map_err(|_| AdmissionError::Unavailable)?;
+    if trusted_local != local_manifest
+        || local_frontier.as_slice() != local_manifest.id_body.governance_heads.as_slice()
+    {
+        return Err(AdmissionError::Changed);
+    }
+    Ok((local_checkpoint, local_manifest))
+}
+
 fn require_scope_authority(
     local_checkpoint: &AccountViewCheckpoint,
     record: &AudioSessionRecord,
     peer_account_id: AccountId,
 ) -> Result<(), AdmissionError> {
     match record.context.scope.kind {
-        AudioScopeKind::DIRECT => {
-            let accepted = local_checkpoint
-                .snapshot
-                .id_body
-                .contacts
-                .as_slice()
-                .binary_search_by_key(&peer_account_id, |contact| contact.peer_account)
-                .ok()
-                .is_some_and(|index| {
-                    local_checkpoint.snapshot.id_body.contacts.as_slice()[index].state
-                        == ContactState::ACCEPTED
-                });
-            if accepted {
-                Ok(())
-            } else {
-                Err(AdmissionError::Changed)
-            }
-        }
+        AudioScopeKind::DIRECT => require_accepted_contact(local_checkpoint, peer_account_id),
         AudioScopeKind::ROOM => Err(AdmissionError::RoomScopeUnsupported),
         _ => Err(AdmissionError::Changed),
+    }
+}
+
+/// `peer_account_id` is an accepted contact in the local account view.
+pub(super) fn require_accepted_contact(
+    local_checkpoint: &AccountViewCheckpoint,
+    peer_account_id: AccountId,
+) -> Result<(), AdmissionError> {
+    let contacts = local_checkpoint.snapshot.id_body.contacts.as_slice();
+    let accepted = contacts
+        .binary_search_by_key(&peer_account_id, |contact| contact.peer_account)
+        .ok()
+        .is_some_and(|index| contacts[index].state == ContactState::ACCEPTED);
+    if accepted {
+        Ok(())
+    } else {
+        Err(AdmissionError::Changed)
     }
 }
 
@@ -205,7 +217,7 @@ fn peer_account(
     }
 }
 
-fn exact_active_device(
+pub(super) fn exact_active_device(
     manifest: &DeviceManifest,
     participant: hub_core::audio::AudioParticipant,
 ) -> Result<ActiveDeviceEntry, AdmissionError> {

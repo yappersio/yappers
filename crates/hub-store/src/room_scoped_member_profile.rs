@@ -119,6 +119,26 @@ impl Store {
         Ok(cards)
     }
 
+    /// `account_id`'s card in `room_id`, if one is stored: one point read
+    /// (test round 1, T9), for a reader that wants one card with its photo
+    /// without decoding every card of the Space.
+    pub fn room_scoped_member_profile(
+        &self,
+        room_id: RoomId,
+        account_id: AccountId,
+    ) -> Result<Option<RoomMemberProfileCard>, RoomScopedMemberProfileError> {
+        let read = self.database().begin_read().map_err(StoreError::from)?;
+        let table = read
+            .open_table(schema::ROOM_SCOPED_MEMBER_PROFILES)
+            .map_err(StoreError::from)?;
+        let key = encode_key(room_id, account_id);
+        table
+            .get(key.as_slice())
+            .map_err(StoreError::from)?
+            .map(|row| decode_row(key.as_slice(), row.value()))
+            .transpose()
+    }
+
     /// Deletes the cards of `accounts` in `room_id`, waiting for the disk, as
     /// their removal asks; returns how many rows went.
     pub fn delete_room_scoped_member_profiles(
@@ -287,6 +307,7 @@ mod tests {
                 display_name: ProfileDisplayName::new(name.to_owned()).unwrap(),
                 issued_at_ms: 1_790_000_000_000,
                 friend_code: None,
+                small_avatar: None,
             },
             device_signature: Ed25519Signature::from_bytes([9; 64]),
         }
@@ -332,6 +353,18 @@ mod tests {
             RoomScopedMemberProfilePut::Stored
         );
         assert_eq!(names(&store, 1), vec![(account, "Ada Lovelace".to_owned())]);
+        // Test round 1, T9: one card reads by its Space and account.
+        let room = RoomId::from_bytes([1; 32]);
+        assert_eq!(
+            store.room_scoped_member_profile(room, account).unwrap(),
+            Some(card(1, 3, 3, "Ada Lovelace"))
+        );
+        assert_eq!(
+            store
+                .room_scoped_member_profile(room, AccountId::from_bytes([4; 32]))
+                .unwrap(),
+            None
+        );
 
         // Rows are per Space, and survive a reopen through the audit.
         store

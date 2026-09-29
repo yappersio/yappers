@@ -1131,7 +1131,7 @@ impl From<AccountViewPublicationError> for RebuildAccountViewError {
 #[cfg(test)]
 mod activity_admission_tests {
     use super::*;
-    use crate::{InitialVaultProtector, ProfileTextUpdate};
+    use crate::{InitialVaultProtector, ProfileAvatarUpdate, ProfileUpdate};
     use hub_core::domain::ProfileDisplayName;
     use hub_core::wire::DocumentKind;
 
@@ -1144,12 +1144,13 @@ mod activity_admission_tests {
         let account = app.store().local_identity().unwrap().unwrap().account_id();
         let device = app.unlock_local_device_windows().unwrap();
         app.profile_authoring()
-            .set_text(
+            .set(
                 device.signing_device(),
-                ProfileTextUpdate {
+                ProfileUpdate {
                     display_name: ProfileDisplayName::new("activity admission".to_owned()).unwrap(),
                     about: None,
                     status: None,
+                    avatar: ProfileAvatarUpdate::Keep,
                 },
                 1,
             )

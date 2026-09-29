@@ -9,8 +9,8 @@ use hub_app::{
     AccountNetworkRefresh, AccountNetworkRuntimeConfig, AccountNetworkSupervisor,
     AccountProtocolServer, DefaultMailboxRoute, DevicePairingError, DevicePairingProgress, HubApp,
     InitialVaultProtector, ManifestRefreshRetryRuntimeConfig, PairingApproverServer,
-    PendingDevicePairing, PendingPairingRecovery, ProfileTextUpdate, StateInvalidation,
-    StateInvalidationScope,
+    PendingDevicePairing, PendingPairingRecovery, ProfileAvatarUpdate, ProfileUpdate,
+    StateInvalidation, StateInvalidationScope,
 };
 use hub_core::pairing_code::decode_pairing_qr;
 use hub_core::{
@@ -766,12 +766,13 @@ async fn paired_joiner_pulls_later_account_change_without_manual_route_exchange(
         let device = approver.unlock_local_device_windows().unwrap();
         approver
             .profile_authoring()
-            .set_text(
+            .set(
                 device.signing_device(),
-                ProfileTextUpdate {
+                ProfileUpdate {
                     display_name: ProfileDisplayName::new("After Pairing".to_owned()).unwrap(),
                     about: None,
                     status: None,
+                    avatar: ProfileAvatarUpdate::Keep,
                 },
                 1,
             )

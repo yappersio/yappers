@@ -8,7 +8,7 @@ use std::{
 use std::collections::BTreeMap;
 
 use hub_core::{
-    ALPN_ROOM_SCOPED_SESSION,
+    ALPN_ROOM_SCOPED_PREVIEW, ALPN_ROOM_SCOPED_SESSION,
     ids::{AccountId, IrohEndpointId, ManifestId},
 };
 use hub_crypto::VaultRecordKind;
@@ -24,9 +24,9 @@ use tokio::sync::mpsc;
 
 use crate::{
     AccountContentRuntimeConfig, AudioSessionResponderAuthService, ContentServePolicyRuntime,
-    DefaultMailboxRoute, DeviceCatalogError, DeviceCatalogIngress, FriendIngressError,
-    FriendPacketIngress, FriendPacketIngressError, FriendRequestIngress, HubApp,
-    IncomingAudioSessions, LocalDeviceBindError, LocalDeviceRouteEnvelopeError,
+    DefaultMailboxRoute, DeviceCatalogError, DeviceCatalogIngress, DmCallNetwork,
+    FriendIngressError, FriendPacketIngress, FriendPacketIngressError, FriendRequestIngress,
+    HubApp, IncomingAudioSessions, LocalDeviceBindError, LocalDeviceRouteEnvelopeError,
     LocalDeviceUnlockError, LocalHubCardError, ManifestRefreshIngress, ManifestRefreshRoute,
     PairingRecoveryIngress, PairingRuntimeError, PeerGovernanceError, PeerGovernanceIngress,
     account_recovery::{AccountRecoveryContext, AccountRecoveryHandler},
@@ -55,6 +55,10 @@ pub struct AccountProtocolServer {
     scoped_room_inbound: Mutex<Option<mpsc::UnboundedReceiver<Arc<dyn ScopedLink>>>>,
     router: HubRouter,
     recovery: Option<AccountRecoveryContext>,
+    /// DM calls ring out from the router's endpoint until this is dropped
+    /// (`crate::dm_call`): first thing at shutdown, so no clone of the
+    /// endpoint outlives it and the next start binds the same port.
+    dm_call_network: DmCallNetwork,
 }
 
 impl AccountProtocolServer {
@@ -192,6 +196,9 @@ impl AccountProtocolServer {
         // stored on `Self`, exactly why `incoming_audio` above is also
         // split from its own handler at this same point.
         let (scoped_room_handler, scoped_room_receiver) = IrohScopedAcceptHandler::channel();
+        // Test round 1, T8: Space join previews get their own ALPN beside
+        // the session; the app answers them once the router runs.
+        let (join_preview_handler, join_preview_receiver) = IrohScopedAcceptHandler::channel();
         // Plan slice V5b: voice links get their own ALPN on the same router;
         // the app's voice links drain the receiver once the router runs.
         let (voice_link_handler, voice_link_receiver) = IrohVoiceLinkAcceptHandler::channel();
@@ -250,6 +257,7 @@ impl AccountProtocolServer {
                 // bare Iroh connection `accept_raw` hands its handler,
                 // never a resource-bounded `HubConnection`.
                 .accept_raw(ALPN_ROOM_SCOPED_SESSION, scoped_room_handler)?
+                .accept_raw(ALPN_ROOM_SCOPED_PREVIEW, join_preview_handler)?
                 .accept_voice_link(voice_link_handler)
         })();
         let mut builder = match builder {
@@ -328,6 +336,18 @@ impl AccountProtocolServer {
             Arc::new(voice_link_dialer),
             voice_link_receiver,
         );
+        crate::scoped_room::attach_join_preview_server(&app, join_preview_receiver);
+        // DM calls (`docs/design/dm-calls.md`) ring out from this endpoint
+        // and find a callee device by its endpoint id, as voice links do;
+        // their rings arrive through the live-audio responder above.
+        let dm_call_network = app.dm_calls().attach_network(
+            router.endpoint().clone(),
+            identity.account_id(),
+            Arc::clone(&device),
+            Arc::new(|endpoint_id: IrohEndpointId| {
+                hub_net::endpoint_addr_from_id(endpoint_id).ok()
+            }),
+        );
         Ok((
             Self {
                 identity,
@@ -337,6 +357,7 @@ impl AccountProtocolServer {
                 scoped_room_inbound: Mutex::new(Some(scoped_room_receiver)),
                 router,
                 recovery,
+                dm_call_network,
             },
             content_runtime,
         ))
@@ -407,6 +428,9 @@ impl AccountProtocolServer {
     }
 
     pub async fn shutdown(self) -> Result<(), AccountProtocolServerError> {
+        // The call in progress ends while the network still carries it, and
+        // DM calls let go of the endpoint before it closes.
+        drop(self.dm_call_network);
         self.router
             .shutdown()
             .await

@@ -30,7 +30,7 @@ use crate::scoped_attachment_fetch::{
     fetch_scoped_space_avatar_ciphertext,
 };
 use crate::scoped_room::{
-    ScopedRoomSessionRuntime, SpaceMailboxRouteKeeper,
+    ScopedJoinPreviewCache, ScopedRoomSessionRuntime, SpaceMailboxRouteKeeper,
     mailbox_fanout_runtime::SpaceMailboxFanoutRuntime,
 };
 use crate::{
@@ -204,6 +204,10 @@ pub struct AccountNetworkRuntime {
     /// account's whole runtime lifetime, exactly like every other
     /// per-account registry this struct owns.
     scoped_attachment_fetch_guards: ScopedAttachmentFetchGuards,
+    /// Test round 1, T8: the Space join previews and Space codes this
+    /// runtime asked about lately (`crate::account_join_preview`), shared
+    /// with the previewers it hands out.
+    scoped_join_previews: Arc<ScopedJoinPreviewCache>,
 }
 
 impl AccountNetworkRuntime {
@@ -431,6 +435,7 @@ impl AccountNetworkRuntime {
                     relay_status: config.relay_status,
                     relays: config.relays,
                     scoped_attachment_fetch_guards: ScopedAttachmentFetchGuards::default(),
+                    scoped_join_previews: Arc::default(),
                 })
             }
             Err(error) => {
@@ -844,15 +849,39 @@ impl AccountNetworkRuntime {
     /// own doc for exactly which local standing this refuses without. Not
     /// forwarded through `scoped_room_sessions`: unlike redeeming a link,
     /// building one touches no session state, only this account's own
-    /// already-admitted local Space state and its own endpoint.
+    /// already-admitted local Space state and its own endpoint. Test round
+    /// 1, T8: the link carries the Space's name, signed by this runtime's
+    /// endpoint key ([`Self::scoped_link_display_hint`]).
     pub fn create_scoped_join_link(
         &self,
         room_id: hub_core::ids::RoomId,
     ) -> Result<crate::ScopedJoinLink, crate::ScopedJoinLinkCreateError> {
         let issuer_endpoint_hint = self.scoped_endpoint_hint()?;
-        self.app
+        let link = self
+            .app
             .scoped_rooms()
-            .create_join_link(room_id, issuer_endpoint_hint)
+            .create_join_link(room_id, issuer_endpoint_hint)?;
+        // The hint is signed by the key of the endpoint the link names, so
+        // it always verifies; a link without it still joins.
+        let display_hint = self.scoped_link_display_hint(room_id);
+        Ok(link.clone().with_display_hint(display_hint).unwrap_or(link))
+    }
+
+    /// Test round 1, T8: the Space-name display hint a link to `room_id`
+    /// this runtime's endpoint names carries, signed by that endpoint's key;
+    /// `None` when this device holds no name for the Space.
+    #[must_use]
+    pub fn scoped_link_display_hint(
+        &self,
+        room_id: hub_core::ids::RoomId,
+    ) -> Option<crate::ScopedLinkDisplayHint> {
+        let secret = self.endpoint().secret_key();
+        self.app.scoped_rooms().link_display_hint(room_id, secret)
+    }
+
+    /// Test round 1, T8: the join previews this runtime keeps.
+    pub(crate) fn join_preview_cache(&self) -> Arc<ScopedJoinPreviewCache> {
+        Arc::clone(&self.scoped_join_previews)
     }
 
     /// ADR 0055 plan slice S17b: this runtime's own dialable address as a

@@ -19,6 +19,12 @@
 //! down and presence is left as it is; a device fault or a session that
 //! ended while the device stayed in its channel is reported as `mediaError`.
 //!
+//! ## DM calls
+//!
+//! A DM call (`dm_calls.rs`) holds this device's one call slot, so joining a
+//! channel while in one is refused `already_in_call`. The call's media opens
+//! the devices selected here, and selecting others reopens them on it too.
+//!
 //! ## Flags and push-to-talk
 //!
 //! Mute and deafen go through the participation's presence flags, which
@@ -60,6 +66,7 @@ use crate::voice_audio::{
     VoiceTransmitGate, platform_voice_audio,
 };
 
+use super::dm_calls::map_dm_call_error;
 use super::scoped_spaces::{
     ScopedErrorKind, map_scoped_projection_error, map_scoped_room_error, parse_scoped_channel_id,
     parse_scoped_room_id, scoped_invalid_input, scoped_stale_binding,
@@ -185,7 +192,7 @@ impl DesktopVoice {
     }
 
     /// Opens `devices` on `handle`, on a blocking thread.
-    async fn open_streams(
+    pub(super) async fn open_streams(
         &self,
         devices: &VoiceDeviceSelection,
         handle: &Arc<LiveAudioMediaHandle>,
@@ -197,6 +204,11 @@ impl DesktopVoice {
         tokio::task::spawn_blocking(move || backend.open(&devices, media, gate))
             .await
             .unwrap_or(Err(VoiceAudioError::Failed))
+    }
+
+    /// The devices the voice settings select, for a DM call's media.
+    pub(super) async fn selected_devices(&self) -> VoiceDeviceSelection {
+        self.media.lock().await.devices.clone()
     }
 
     /// Attaches media and opens the devices on it, when the device takes
@@ -325,7 +337,9 @@ impl DesktopVoice {
 }
 
 /// Shuts `streams` down on a blocking thread.
-async fn shutdown_streams(streams: Box<dyn VoiceAudioStreams>) -> Result<(), VoiceAudioError> {
+pub(super) async fn shutdown_streams(
+    streams: Box<dyn VoiceAudioStreams>,
+) -> Result<(), VoiceAudioError> {
     tokio::task::spawn_blocking(move || streams.shutdown())
         .await
         .unwrap_or(Err(VoiceAudioError::Failed))
@@ -608,18 +622,24 @@ impl DesktopState {
         let mut media = self.voice.media.lock().await;
         self.voice.save(&devices, self.voice.gate.push_to_talk())?;
         let changed = media.devices != devices;
-        media.devices = devices;
+        media.devices = devices.clone();
         if changed || media.attached.is_none() {
             self.voice.reopen(&mut media).await;
         }
         self.voice.changed();
-        Ok(self.voice_state_response(identity, &media))
+        let response = self.voice_state_response(identity, &media);
+        drop(media);
+        if changed {
+            self.dm_call_reopen_devices(&devices).await;
+        }
+        Ok(response)
     }
 
     /// Joins `channel_id`, a voice channel of `space_id`, and attaches media
     /// to the participation (plan slice V8): moves there from the channel
     /// the device is in, keeping its media running. Devices that do not
     /// open leave it joined without media, with the reason in the state.
+    /// Refused `already_in_call` while a DM call holds the one call slot.
     pub async fn scoped_voice_join(
         &self,
         space_id: String,
@@ -641,8 +661,13 @@ impl DesktopState {
             // The participation signs its heartbeats with it until it ends.
             let device = device.into_shared_signing_device();
             self.app
-                .scoped_rooms()
-                .join_voice(&device, room_id, channel_id)
+                .dm_calls()
+                .join_space_voice(|| {
+                    self.app
+                        .scoped_rooms()
+                        .join_voice(&device, room_id, channel_id)
+                })
+                .map_err(map_dm_call_error)?
                 .map_err(map_scoped_room_error)?;
             identity
         };
@@ -1063,6 +1088,7 @@ mod tests {
                 space_id.clone(),
                 "general".to_owned(),
                 ScopedChannelAccessChoice::Open,
+                None,
             )
             .await
             .unwrap();
@@ -1299,6 +1325,32 @@ mod tests {
             json(state.scoped_voice_speakers())["spaceId"],
             serde_json::Value::Null
         );
+    }
+
+    /// DM calls (`docs/design/dm-calls.md`): the one call slot holds this
+    /// device's voice channel, so a DM call cannot start while it is in one.
+    #[tokio::test]
+    async fn a_dm_call_cannot_start_while_the_device_is_in_a_voice_channel() {
+        let (_directory, state, _audio) = voice_state().await;
+        let (space_id, lounge, _, _) = voice_space(&state).await;
+        state.scoped_voice_join(space_id, lounge).await.unwrap();
+
+        assert!(matches!(
+            state.dm_call_start("0b".repeat(32)).await,
+            Err(DesktopStateError::DmCall(
+                super::super::dm_calls::DmCallErrorKind::AlreadyInCall
+            ))
+        ));
+        let idle = json(state.dm_call_state().await.unwrap());
+        assert!(idle["call"].is_null(), "no call started");
+
+        state.scoped_voice_leave().await.unwrap();
+        assert!(matches!(
+            state.dm_call_start("0b".repeat(32)).await,
+            Err(DesktopStateError::DmCall(
+                super::super::dm_calls::DmCallErrorKind::NetworkUnavailable
+            ))
+        ));
     }
 
     #[test]

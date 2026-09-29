@@ -41,14 +41,15 @@ use hub_core::{
         DecodedRoomScopedControlAction as Action, RoomAdminAppointedAction,
         RoomChannelAccessGrantedAction, RoomChannelAccessGrantee, RoomChannelAccessMode,
         RoomChannelCreatedAction, RoomChannelCreatedKind, RoomChannelType,
-        RoomChannelUpdatedAction, RoomDeviceRevokedAction, RoomOwnershipTransferredAction,
-        RoomRevocationCutoffAction, RoomRoleAssignedAction, RoomRoleDefinedAction,
-        RoomRoleDeletedAction, RoomRoleUnassignedAction, RoomRoleUpdatedAction,
-        RoomScopedChainCutoff, RoomScopedControlAction, RoomScopedDenialAction,
-        RoomScopedDenialKind, RoomScopedGenesisIdBody, RoomSpaceCreatedAction,
-        RoomSpaceCreatedKind, RoomTargetInviteAcceptanceAction, RoomTargetInviteAction,
-        RoomTargetInviteCancellationAction, decode_room_scoped_control_action,
-        default_room_target_invite_expiry, derive_room_scoped_room_id,
+        RoomChannelUpdatedAction, RoomDeviceRevokedAction, RoomIconId,
+        RoomOwnershipTransferredAction, RoomRevocationCutoffAction, RoomRoleAssignedAction,
+        RoomRoleColor, RoomRoleDefinedAction, RoomRoleDeletedAction, RoomRoleUnassignedAction,
+        RoomRoleUpdatedAction, RoomScopedChainCutoff, RoomScopedControlAction,
+        RoomScopedDenialAction, RoomScopedDenialKind, RoomScopedGenesisIdBody,
+        RoomSpaceCreatedAction, RoomSpaceCreatedKind, RoomTargetInviteAcceptanceAction,
+        RoomTargetInviteAction, RoomTargetInviteCancellationAction,
+        decode_room_scoped_control_action, default_room_target_invite_expiry,
+        derive_room_scoped_room_id,
     },
     room_scoped_governance::{
         GovernanceHeader, RoomScopedChainRefIdBody, SpaceField, SubjectClock, SubjectKey,
@@ -1864,6 +1865,27 @@ fn derived_frontier_is_deterministic() {
     assert!(frontiers > 0, "no loss had a frontier");
 }
 
+/// A role's look as a story's definition or update states it (test round 1,
+/// T10); the default is none of it.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+struct Look {
+    color: Option<RoomRoleColor>,
+    badge: Option<RoomIconId>,
+    hoist: bool,
+}
+
+impl Look {
+    /// The look role `role_id` stands with in `evaluator`'s governance.
+    fn of(evaluator: &GovernanceEvaluator, role_id: RoomOperationId) -> Self {
+        let role = evaluator.state().role(role_id).expect("the role stands");
+        Self {
+            color: role.color,
+            badge: role.badge,
+            hoist: role.hoist,
+        }
+    }
+}
+
 /// A hand-built history (see the scenario tests below): each step signs one
 /// governance record on its author's own chain, one time unit after the
 /// last, naming exactly the parents the step names.
@@ -2130,6 +2152,15 @@ impl<'a> Story<'a> {
 
     /// A text channel `author` creates, and the creation's id.
     fn create_channel(&mut self, author: usize) -> (RoomChannelId, RoomOperationId) {
+        self.create_channel_with_icon(author, None)
+    }
+
+    /// [`Self::create_channel`] shown with `icon` (test round 1, T10).
+    fn create_channel_with_icon(
+        &mut self,
+        author: usize,
+        icon: Option<RoomIconId>,
+    ) -> (RoomChannelId, RoomOperationId) {
         self.tick();
         let channel = RoomChannelIdBody {
             version: WireVersion::new(),
@@ -2143,6 +2174,7 @@ impl<'a> Story<'a> {
             channel_type: RoomChannelType::TEXT,
             channel,
             name: RoomChannelName::new("general".to_string()).unwrap(),
+            icon,
         };
         let control = RoomScopedControlAction::channel_created(&action).unwrap();
         let draft = Draft {
@@ -2197,6 +2229,27 @@ impl<'a> Story<'a> {
             version: WireVersion::new(),
             name: Some(RoomChannelName::new(format!("renamed {}", self.builder.step)).unwrap()),
             topic: None,
+            icon: None,
+        };
+        let control = RoomScopedControlAction::channel_updated(&action).unwrap();
+        self.channel_record(author, channel, &control, parents)
+    }
+
+    /// `author`'s update of `channel` setting its icon to `icon`, or
+    /// clearing it with `None` (test round 1, T10).
+    fn set_channel_icon(
+        &mut self,
+        author: usize,
+        channel: RoomChannelId,
+        icon: Option<RoomIconId>,
+        parents: Vec<RoomOperationId>,
+    ) -> RoomOperationId {
+        self.tick();
+        let action = RoomChannelUpdatedAction {
+            version: WireVersion::new(),
+            name: None,
+            topic: None,
+            icon: Some(icon),
         };
         let control = RoomScopedControlAction::channel_updated(&action).unwrap();
         self.channel_record(author, channel, &control, parents)
@@ -2235,11 +2288,25 @@ impl<'a> Story<'a> {
         permissions: RoomPermissions,
         parents: Vec<RoomOperationId>,
     ) -> RoomOperationId {
+        self.define_role_with(author, permissions, Look::default(), parents)
+    }
+
+    /// [`Self::define_role`] with the role's `look` (test round 1, T10).
+    fn define_role_with(
+        &mut self,
+        author: usize,
+        permissions: RoomPermissions,
+        look: Look,
+        parents: Vec<RoomOperationId>,
+    ) -> RoomOperationId {
         self.tick();
         let action = RoomRoleDefinedAction {
             version: WireVersion::new(),
             name: RoomChannelName::new(format!("Role {}", self.builder.step)).unwrap(),
             permissions,
+            color: look.color,
+            badge: look.badge,
+            hoist: look.hoist,
         };
         let control = RoomScopedControlAction::role_defined(&action).unwrap();
         self.space_record(author, &control, parents)
@@ -2301,12 +2368,27 @@ impl<'a> Story<'a> {
         permissions: RoomPermissions,
         parents: Vec<RoomOperationId>,
     ) -> RoomOperationId {
+        self.update_role_with(author, role, permissions, Look::default(), parents)
+    }
+
+    /// [`Self::update_role`] with the role's new `look` (test round 1, T10).
+    fn update_role_with(
+        &mut self,
+        author: usize,
+        role: RoomOperationId,
+        permissions: RoomPermissions,
+        look: Look,
+        parents: Vec<RoomOperationId>,
+    ) -> RoomOperationId {
         self.tick();
         let action = RoomRoleUpdatedAction {
             version: WireVersion::new(),
             role_id: role,
             name: RoomChannelName::new(format!("Role {}", self.builder.step)).unwrap(),
             permissions,
+            color: look.color,
+            badge: look.badge,
+            hoist: look.hoist,
         };
         let control = RoomScopedControlAction::role_updated(&action).unwrap();
         self.space_record(author, &control, parents)
@@ -2855,6 +2937,105 @@ fn role_deletion_frontier_ignores_admission_order() {
         let shuffled = evaluate_shuffled(&inputs, &mut rng);
         assert_eq!(shuffled.frontier(deletion), Some(&frontier));
     }
+}
+
+/// Test round 1, T10: a channel shows the icon its creation names until an
+/// update sets or clears it; a rename, which names no icon, keeps it, as the
+/// icon is a field of its own. The fold resolves the same icon.
+#[test]
+fn a_channel_keeps_its_icon_until_an_update_sets_or_clears_it() {
+    let cast = cast();
+    let mut story = Story::new(&cast, 32, member_bits());
+    let icon = |id: &str| Some(RoomIconId::new(id.to_string()).unwrap());
+    let (channel, creation) = story.create_channel_with_icon(0, icon("crossed-swords"));
+    let icon_of = |story: &Story<'_>| {
+        let evaluator = evaluate(&story.inputs());
+        let governed = evaluator.state().channel(channel).unwrap().icon.clone();
+        let folded = reduce_scoped_space(story.room(), story.history())
+            .unwrap()
+            .channel(channel)
+            .unwrap()
+            .icon
+            .clone();
+        assert_eq!(governed, folded);
+        governed
+    };
+    assert_eq!(icon_of(&story), icon("crossed-swords"));
+
+    let renamed = story.rename_channel(0, channel, vec![creation]);
+    assert_eq!(icon_of(&story), icon("crossed-swords"));
+    let crowned = story.set_channel_icon(0, channel, icon("crown"), vec![renamed]);
+    assert_eq!(icon_of(&story), icon("crown"));
+    let cleared = story.set_channel_icon(0, channel, None, vec![crowned]);
+    assert_eq!(icon_of(&story), None);
+    let evaluator = evaluate(&story.inputs());
+    for record in [renamed, crowned, cleared] {
+        assert_eq!(verdict(&evaluator, record), GovernanceVerdict::Effective);
+    }
+    assert!(
+        evaluator
+            .state()
+            .channel(channel)
+            .unwrap()
+            .name
+            .as_str()
+            .starts_with("renamed ")
+    );
+}
+
+/// Test round 1, T10: a role's colour, badge and hoist are what the write
+/// naming it states -- of its definition and the updates no other one
+/// follows, the one with the greatest `(created_at_ms, operation_id)` --
+/// all three together: a definition and an update each set them, and an
+/// update leaving one out clears it rather than keeping the one before. The
+/// fold resolves the same look.
+#[test]
+fn a_role_takes_its_look_from_the_write_that_names_it() {
+    let cast = cast();
+    let mut story = Story::new(&cast, 31, member_bits());
+    let genesis = story.genesis;
+    let kick = RoomPermissions::KICK;
+    let styled = Look {
+        color: Some(RoomRoleColor::new(0x3498DB).unwrap()),
+        badge: Some(RoomIconId::new("crossed-swords".to_string()).unwrap()),
+        hoist: true,
+    };
+    let role = story.define_role_with(0, kick, styled.clone(), vec![genesis]);
+    let evaluator = evaluate(&story.inputs());
+    assert_eq!(verdict(&evaluator, role), GovernanceVerdict::Effective);
+    assert_eq!(Look::of(&evaluator, role), styled);
+
+    let recoloured = Look {
+        color: Some(RoomRoleColor::new(0xE74C3C).unwrap()),
+        ..styled.clone()
+    };
+    let update = story.update_role_with(0, role, kick, recoloured.clone(), vec![role]);
+    let evaluator = evaluate(&story.inputs());
+    assert_eq!(verdict(&evaluator, update), GovernanceVerdict::Effective);
+    assert_eq!(Look::of(&evaluator, role), recoloured);
+
+    // A badge alone clears the colour and the hoist the update before set.
+    let badge_only = Look {
+        badge: Some(RoomIconId::new("crown".to_string()).unwrap()),
+        ..Look::default()
+    };
+    let rebadged = story.update_role_with(0, role, kick, badge_only.clone(), vec![update]);
+    let evaluator = evaluate(&story.inputs());
+    assert_eq!(verdict(&evaluator, rebadged), GovernanceVerdict::Effective);
+    assert_eq!(Look::of(&evaluator, role), badge_only);
+
+    let cleared = story.update_role(0, role, kick, vec![rebadged]);
+    let evaluator = evaluate(&story.inputs());
+    assert_eq!(verdict(&evaluator, cleared), GovernanceVerdict::Effective);
+    assert_eq!(Look::of(&evaluator, role), Look::default());
+    let named = evaluator.state().role(role).unwrap();
+    assert_eq!(named.permissions, kick);
+
+    let folded = reduce_scoped_space(story.room(), story.history())
+        .unwrap()
+        .role(role)
+        .unwrap();
+    assert_eq!(folded, named);
 }
 
 /// Regression M1 of the r4 check (erratum E4): the kicked member's other

@@ -5,11 +5,11 @@ use tauri::{AppHandle, Manager, State};
 use crate::state::{
     AccountBackupResponse, ActivityCursorSnapshot, ActivityPageResponse, AppSnapshot,
     ApprovedPairingResponse, ClearConversationHistoryResponse, ContentResourcePolicyInput,
-    ContentResourceSettingsResponse, ConversationPageResponse, DeliveryActionResponse,
-    DesktopState, DesktopStateError, DeviceRevokeResponse, DiscardSpaceAttachmentSelectionResponse,
-    FriendControlResponse, JoinerPairingAction, JoinerPairingAttemptError,
-    MarkConversationReadResponse, PacketDeliveryResponse, PickSpaceAttachmentsResponse,
-    RecentActivityResponse, StartedJoinerPairing,
+    ContentResourceSettingsResponse, ConversationAroundResponse, ConversationPageResponse,
+    DeliveryActionResponse, DesktopState, DesktopStateError, DeviceRevokeResponse,
+    DiscardSpaceAttachmentSelectionResponse, FriendControlResponse, JoinerPairingAction,
+    JoinerPairingAttemptError, MarkConversationReadResponse, PacketDeliveryResponse,
+    PickSpaceAttachmentsResponse, RecentActivityResponse, StartedJoinerPairing,
 };
 
 #[derive(Debug, Serialize)]
@@ -91,6 +91,9 @@ impl From<DesktopStateError> for CommandError {
             DesktopStateError::PacketDelivery => "packet_delivery_failed",
             DesktopStateError::ActivityProjection => "activity_projection_failed",
             DesktopStateError::MessageHistory => "message_history_failed",
+            DesktopStateError::DirectMessageReplyOutsideConversation => {
+                "direct_message_reply_outside_conversation"
+            }
             DesktopStateError::ContentResourcePolicy => "content_resource_policy_failed",
             DesktopStateError::ContentResourcePolicyRefreshPending => {
                 "content_resource_policy_refresh_pending"
@@ -122,6 +125,8 @@ impl From<DesktopStateError> for CommandError {
             DesktopStateError::ProfileTextTooLong => "profile_text_too_long",
             DesktopStateError::ProfileUpdate => "profile_update_failed",
             DesktopStateError::ProfileRefreshPending => "profile_refresh_pending",
+            DesktopStateError::ProfileAvatarInvalid(error) => profile_avatar_code(error),
+            DesktopStateError::ProfileAvatarUnavailable => "profile_avatar_unavailable",
             DesktopStateError::InvalidSpaceId => "invalid_space_id",
             DesktopStateError::InvalidSpaceChannelId => "invalid_space_channel_id",
             DesktopStateError::SpaceAuthorityUnavailable => "space_authority_unavailable",
@@ -149,6 +154,7 @@ impl From<DesktopStateError> for CommandError {
             DesktopStateError::RelaySettingsUnavailable => "relay_settings_unavailable",
             DesktopStateError::PresenceSettingsUnavailable => "presence_settings_unavailable",
             DesktopStateError::Scoped(kind) => kind.code(),
+            DesktopStateError::DmCall(kind) => kind.code(),
         };
         Self { code, entry }
     }
@@ -163,6 +169,19 @@ const fn relay_urls_code(error: hub_net::CustomRelaysError) -> &'static str {
         hub_net::CustomRelaysError::Scheme { .. } => "relay_url_scheme",
         hub_net::CustomRelaysError::TooLong { .. } => "relay_url_too_long",
         hub_net::CustomRelaysError::Duplicate { .. } => "relay_url_duplicate",
+    }
+}
+
+/// The stable code of a refused profile photo (test round 1, T9).
+const fn profile_avatar_code(error: hub_core::profile_avatar::SmallAvatarError) -> &'static str {
+    use hub_core::profile_avatar::SmallAvatarError;
+    match error {
+        SmallAvatarError::Empty => "profile_avatar_empty",
+        SmallAvatarError::TooLarge => "profile_avatar_too_large",
+        SmallAvatarError::UnsupportedType => "profile_avatar_unsupported_type",
+        SmallAvatarError::Animated => "profile_avatar_animated",
+        SmallAvatarError::Dimensions => "profile_avatar_dimensions",
+        SmallAvatarError::Malformed => "profile_avatar_malformed",
     }
 }
 
@@ -885,16 +904,39 @@ pub async fn remove_friend(
     }
 }
 
+/// Sets the profile's text and, test round 1, T9, does `avatar` to its
+/// photo: absent keeps it, `{ kind: "remove" }` removes it and
+/// `{ kind: "set", avatarBase64 }` sets a cropped, compressed PNG, WebP or
+/// JPEG. A photo that is no small avatar is refused with a
+/// `profile_avatar_*` code (`profile_avatar_code`).
 #[tauri::command]
 pub async fn update_profile(
     display_name: String,
     about: String,
     status: String,
+    avatar: Option<crate::state::ProfileAvatarInput>,
     app: AppHandle,
     state: State<'_, DesktopState>,
 ) -> Result<AppSnapshot, CommandError> {
-    let result = state.update_profile(display_name, about, status).await;
+    let result = state
+        .update_profile(display_name, about, status, avatar)
+        .await;
     emit_snapshot_result(&app, &state, result)
+}
+
+/// Test round 1, T9: the small profile photo this device holds of
+/// `account_id` -- the local account's, a friend's or a Space member's -- as
+/// raw bytes: a [`tauri::ipc::Response`], which the webview receives as an
+/// `ArrayBuffer`, no JSON and no base64. An empty one means this device
+/// holds no photo of the account; `invalid_account_id` refuses an id that
+/// is no account id.
+#[tauri::command]
+pub async fn profile_avatar(
+    account_id: String,
+    state: State<'_, DesktopState>,
+) -> Result<tauri::ipc::Response, CommandError> {
+    let bytes = state.profile_avatar(account_id)?;
+    Ok(tauri::ipc::Response::new(bytes))
 }
 
 #[tauri::command]
@@ -1061,6 +1103,45 @@ pub async fn get_conversation_page(
         .conversation_page(peer_account_id, before_seq)
         .await
         .map_err(Into::into)
+}
+
+/// Test round 1, T20: the page of a conversation that holds one DM, for
+/// jumping to a replied-to DM that is not loaded yet.
+#[tauri::command]
+pub async fn get_conversation_page_around(
+    peer_account_id: String,
+    delivery_id: String,
+    state: State<'_, DesktopState>,
+) -> Result<ConversationAroundResponse, CommandError> {
+    state
+        .conversation_page_around(peer_account_id, delivery_id)
+        .await
+        .map_err(Into::into)
+}
+
+/// Test round 1, T20: a DM saying `text`, answering the DM delivered as
+/// `reply_to` when given; emits the new revision as `send_packet` does.
+#[tauri::command]
+pub async fn send_direct_message(
+    peer_account_id: String,
+    text: String,
+    reply_to: Option<String>,
+    app: AppHandle,
+    state: State<'_, DesktopState>,
+) -> Result<PacketDeliveryResponse, CommandError> {
+    let result = state
+        .send_direct_message(peer_account_id, text, reply_to)
+        .await;
+    match result {
+        Ok(response) => {
+            emit_revision(&app, response.revision());
+            Ok(response)
+        }
+        Err(error) => {
+            emit_revision(&app, state.revision());
+            Err(error.into())
+        }
+    }
 }
 
 #[tauri::command]
@@ -1516,6 +1597,10 @@ mod tests {
                 DesktopStateError::PlatformVaultAccessFailed,
                 "platform_vault_access_failed",
             ),
+            (
+                DesktopStateError::DirectMessageReplyOutsideConversation,
+                "direct_message_reply_outside_conversation",
+            ),
         ];
         for (error, code) in cases {
             assert_eq!(
@@ -1542,6 +1627,7 @@ mod tests {
             ScopedErrorKind::AudioUnavailable.code(),
             ScopedErrorKind::AttachmentNotDownloaded.code(),
             ScopedErrorKind::AttachmentPreviewTooLarge.code(),
+            ScopedErrorKind::ReplyTargetOutsideChannel.code(),
             ScopedErrorKind::Internal.code(),
         ];
         for code in codes {

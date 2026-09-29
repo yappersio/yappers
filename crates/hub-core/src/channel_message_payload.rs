@@ -21,12 +21,28 @@
 //! `ScopedSpaceState::attachment_origin` for the admission half of this
 //! slice, and that function's doc comment for exactly which questions about
 //! a reference stay unanswered on purpose until decryption.
+//!
+//! # Replies (test round 1, T20)
+//!
+//! A message may answer an earlier one: [`ChannelMessageBody`] is the
+//! payload followed, only when the message is a reply, by one
+//! [`ChannelMessageReplyReference`] naming the replied-to message's create
+//! operation in the same channel. The reference is a trailing extension, not
+//! a payload field, so a message without one encodes to exactly the bytes a
+//! bare [`ChannelMessagePayload`] always has: every message written before
+//! replies existed decodes unchanged, with no reply. Like the attachment
+//! references, the reference stays inside the encrypted body; which channel
+//! its target lies in is checked where it can be, by the author before it
+//! signs and by each reader against what it holds, never by admission.
 
 use serde::{Deserialize, Serialize};
 
 use crate::{
     bounded::{BoundedString, BoundedVec},
-    codec::{CanonicalBody, CanonicalShapeError, private},
+    codec::{
+        CanonicalBody, CanonicalShapeError, CanonicalWireError, decode_canonical_body,
+        encode_canonical_body, private,
+    },
     content::{
         CONTENT_AEAD_TAG_BYTES, CONTENT_CONTAINER_PREFIX_BYTES, ContentFileName,
         content_chunk_count,
@@ -91,6 +107,13 @@ pub const CHANNEL_MESSAGE_PAYLOAD_BYTES: usize = CHANNEL_OBJECT_PLAINTEXT_BYTES;
 /// 16384 - 1 - 1 - 2 - 1 - 3952 = 12427.
 pub const CHANNEL_MESSAGE_TEXT_BYTES: usize = 12_427;
 
+/// One encoded [`ChannelMessageReplyReference`]'s exact size: `version` (1,
+/// a fixed `WireVersion`) + `target_operation_id` (32, fixed array) = 33.
+pub const CHANNEL_MESSAGE_REPLY_REFERENCE_BYTES: usize = 33;
+
+/// [`ChannelMessageBody`]'s own name in a [`CanonicalWireError`].
+const CHANNEL_MESSAGE_BODY_NAME: &str = "channel-message-body-v1";
+
 /// A message's own text, framed instead of bare UTF-8 (owner decision 21).
 pub type ChannelMessageText = BoundedString<CHANNEL_MESSAGE_TEXT_BYTES>;
 
@@ -147,6 +170,86 @@ pub struct ChannelMessageAttachmentReference {
     pub plaintext_bytes: u64,
     pub file_name: ContentFileName,
     pub media_type: ContentType,
+}
+
+/// The message a reply answers (test round 1, T20): its `MESSAGE_CREATED`
+/// operation id, in the reply's own channel. Only the create names a
+/// message for good -- an edit's operation id changes with every edit -- so
+/// a reply always points at the create, and a reader shows whatever that
+/// message's current revision is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ChannelMessageReplyReference {
+    pub version: WireVersion,
+    pub target_operation_id: RoomOperationId,
+}
+
+/// A message's whole framed plaintext after the identity prefix (test round
+/// 1, T20): its [`ChannelMessagePayload`], then its reply reference when it
+/// is a reply. Not itself a [`CanonicalBody`]: its encoding is the two
+/// canonical bodies back to back, the second left out entirely for a
+/// message that answers nothing (see the module doc's "Replies"), which a
+/// single Postcard struct could not express without an `Option` tag byte
+/// every reply-less message would then carry.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ChannelMessageBody {
+    pub payload: ChannelMessagePayload,
+    pub reply_to: Option<ChannelMessageReplyReference>,
+}
+
+impl ChannelMessageBody {
+    /// The payload's canonical bytes, followed by the reply reference's when
+    /// there is one. Refused when the two together exceed
+    /// [`CHANNEL_MESSAGE_PAYLOAD_BYTES`], the channel object's plaintext
+    /// ceiling: only a reply whose payload is within 33 bytes of that
+    /// ceiling -- maximum text and eight maximum attachment references --
+    /// has no room left for its reference.
+    pub fn encode(&self) -> Result<Vec<u8>, CanonicalWireError> {
+        let mut encoded = encode_canonical_body(&self.payload)?;
+        if let Some(reply_to) = &self.reply_to {
+            encoded.extend_from_slice(&encode_canonical_body(reply_to)?);
+        }
+        if encoded.len() > CHANNEL_MESSAGE_PAYLOAD_BYTES {
+            return Err(CanonicalWireError::BodyTooLarge {
+                body_name: CHANNEL_MESSAGE_BODY_NAME,
+                actual: encoded.len(),
+                max: CHANNEL_MESSAGE_PAYLOAD_BYTES,
+            });
+        }
+        Ok(encoded)
+    }
+
+    /// Reads [`Self::encode`]'s output back: a canonical payload, then
+    /// nothing or exactly one canonical reply reference. Every failure of
+    /// either part -- framing, shape, a non-canonical encoding, bytes after
+    /// the reference -- refuses the whole body, as it would a bare payload.
+    pub fn decode(bytes: &[u8]) -> Result<Self, CanonicalWireError> {
+        if bytes.len() > CHANNEL_MESSAGE_PAYLOAD_BYTES {
+            return Err(CanonicalWireError::BodyTooLarge {
+                body_name: CHANNEL_MESSAGE_BODY_NAME,
+                actual: bytes.len(),
+                max: CHANNEL_MESSAGE_PAYLOAD_BYTES,
+            });
+        }
+        let (_, rest) = postcard::take_from_bytes::<ChannelMessagePayload>(bytes)
+            .map_err(CanonicalWireError::Decode)?;
+        let (payload_bytes, reply_bytes) = bytes.split_at(bytes.len() - rest.len());
+        let payload = decode_canonical_body::<ChannelMessagePayload>(payload_bytes)?;
+        let reply_to = match reply_bytes {
+            [] => None,
+            reply_bytes => Some(decode_canonical_body(reply_bytes)?),
+        };
+        Ok(Self { payload, reply_to })
+    }
+}
+
+impl ChannelMessageReplyReference {
+    /// A zero target names no operation.
+    pub fn validate_shape(&self) -> Result<(), ChannelMessagePayloadError> {
+        if self.target_operation_id.as_bytes() == &[0; 32] {
+            return Err(ChannelMessagePayloadError::InvalidReplyReference);
+        }
+        Ok(())
+    }
 }
 
 impl ChannelMessagePayload {
@@ -227,6 +330,16 @@ impl CanonicalBody for ChannelMessageAttachmentReference {
     }
 }
 
+impl private::Sealed for ChannelMessageReplyReference {}
+impl CanonicalBody for ChannelMessageReplyReference {
+    const BODY_NAME: &'static str = "channel-message-reply-reference-v1";
+    const MAX_BODY_BYTES: usize = CHANNEL_MESSAGE_REPLY_REFERENCE_BYTES;
+    fn validate_shape(&self) -> Result<(), CanonicalShapeError> {
+        self.validate_shape()
+            .map_err(|_| CanonicalShapeError::new("invalid channel message reply reference"))
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
 pub enum ChannelMessagePayloadError {
     #[error("channel message payload carries neither text nor any attachment reference")]
@@ -239,4 +352,6 @@ pub enum ChannelMessagePayloadError {
     InvalidAttachmentFileName,
     #[error("channel message attachment ciphertext/plaintext sizes are inconsistent")]
     InvalidAttachmentSize,
+    #[error("channel message reply reference names no operation")]
+    InvalidReplyReference,
 }

@@ -1,0 +1,45 @@
+//! Link previews as Tauri commands (test round 1): a Space join preview for
+//! an invite link, a join link or a Space code (T8, `state/join_preview.rs`),
+//! and a safe fetch of the image a link in a message points at (T16,
+//! `link_image.rs`).
+
+use serde::Serialize;
+use tauri::State;
+
+use crate::commands::CommandError;
+use crate::link_image::{LinkImageError, link_image_fetcher};
+use crate::state::{DesktopState, ScopedJoinPreviewResponse};
+
+#[tauri::command]
+pub async fn scoped_preview_join(
+    link_or_code: String,
+    state: State<'_, DesktopState>,
+) -> Result<ScopedJoinPreviewResponse, CommandError> {
+    state
+        .scoped_preview_join(link_or_code)
+        .await
+        .map_err(Into::into)
+}
+
+/// A `fetch_link_image` refusal, in the `{ code }` shape every command's
+/// error takes.
+#[derive(Debug, Serialize)]
+pub struct LinkImageCommandError {
+    code: &'static str,
+}
+
+impl From<LinkImageError> for LinkImageCommandError {
+    fn from(error: LinkImageError) -> Self {
+        Self { code: error.code() }
+    }
+}
+
+/// The image `url` points at, as raw bytes: a [`tauri::ipc::Response`],
+/// which the webview receives as an `ArrayBuffer` -- one byte of the content
+/// type's length, the content type, then the image (see
+/// `link_image::LinkImage::into_response_bytes`).
+#[tauri::command]
+pub async fn fetch_link_image(url: String) -> Result<tauri::ipc::Response, LinkImageCommandError> {
+    let image = link_image_fetcher()?.fetch(&url).await?;
+    Ok(tauri::ipc::Response::new(image.into_response_bytes()))
+}

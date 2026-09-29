@@ -87,8 +87,8 @@ use std::{
 use hub_core::{
     bounded::{BoundedBytes, BoundedVec},
     channel_message_payload::{
-        CHANNEL_MESSAGE_ATTACHMENT_REFS, ChannelMessageAttachmentReference, ChannelMessagePayload,
-        ChannelMessageText,
+        CHANNEL_MESSAGE_ATTACHMENT_REFS, ChannelMessageAttachmentReference, ChannelMessageBody,
+        ChannelMessagePayload, ChannelMessageText,
     },
     channel_object::{
         ChannelObjectCommitment, ChannelObjectIdentity, ChannelObjectKind, RoomScopedMessageIdBody,
@@ -228,7 +228,7 @@ impl ScopedRoomUseCases {
                 now_ms,
             )
             .await?;
-        self.commit_staged_attachments(device, staged, text, now_ms)
+        self.commit_staged_attachments(device, staged, text, None, now_ms)
     }
 
     /// Stages `attachments` for [`Self::commit_staged_attachments`] (ADR
@@ -437,11 +437,18 @@ impl ScopedRoomUseCases {
     /// `now_ms` stamps every operation this authors: a caller that staged a
     /// while ago reads its clock again, so that none of them predates an
     /// operation authored in the meantime.
+    ///
+    /// Test round 1, T20: `reply_to` makes the message a reply to the
+    /// message that create operation creates in the same channel, refused
+    /// before anything is signed with
+    /// [`ScopedRoomError::ReplyTargetOutsideChannel`] as
+    /// [`Self::send_reply`] refuses it.
     pub fn commit_staged_attachments(
         &self,
         device: &DeviceKeyBundle,
         staged: ScopedStagedAttachments,
         text: &str,
+        reply_to: Option<RoomOperationId>,
         now_ms: u64,
     ) -> Result<ScopedMessageSent, ScopedRoomError> {
         let ScopedStagedAttachments {
@@ -468,6 +475,9 @@ impl ScopedRoomUseCases {
         let store = self.app.store();
         let context_state = governance::state(&self.app, room_id)?;
         authoring::require_space_member(&context_state, room_id, account_id)?;
+        let reply_to = reply_to
+            .map(|target| self.require_reply_target(room_id, channel_id, target))
+            .transpose()?;
         require_text_channel(&context_state, channel_id)?;
         let current_membership =
             authoring::writing_membership(&context_state, room_id, channel_id, account_id)?;
@@ -597,7 +607,7 @@ impl ScopedRoomUseCases {
             },
             attachments: BoundedVec::new(attachment_refs)?,
         };
-        let payload_bytes = encode_canonical_body(&payload)?;
+        let payload_bytes = ChannelMessageBody { payload, reply_to }.encode()?;
         let encrypted = hub_crypto::encrypt_channel_object_with_epoch(
             &epoch_key,
             &object_identity,

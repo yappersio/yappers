@@ -14,8 +14,10 @@ use hub_core::{
     channel_object::{ChannelObjectIdentity, ChannelObjectKind, RoomScopedMessageIdBody},
     channel_publication::{ChannelObjectPublication, ChannelPublicationKind},
     codec::{decode_canonical_body, encode_canonical_body},
+    fractional_index::OrderKey,
     ids::{
-        AccountId, ChannelKeyEpochId, DeviceId, ManifestId, RoomChannelId, RoomId, RoomOperationId,
+        AccountId, ChannelKeyEpochId, DeviceId, ManifestId, RoomCategoryId, RoomChannelId, RoomId,
+        RoomOperationId,
     },
     room_document::{RoomChannelIdBody, derive_room_channel_id},
     room_operation::RoomOperationKind,
@@ -2266,15 +2268,16 @@ fn duplicate_batch_is_idempotent() {
 /// affected room/channel, de-duplicated -- never once per operation. Owner
 /// authors a Space with two channels and sends messages into both (each
 /// channel accumulates `CHANNEL_CREATED`, the owner's own and everyone's
-/// `CHANNEL_ACCESS_GRANTED` and `CHANNEL_KEY_EPOCH`, and in the owner's lane
+/// `CHANNEL_ACCESS_GRANTED`, its creation's `CHANNEL_PLACEMENT_SET` (test
+/// round 1, backlog item D) and `CHANNEL_KEY_EPOCH`, and in the owner's lane
 /// its `WRITER_LANE_CONTROL` OPENED and `KEYS_SEALED` and one or two
-/// `MESSAGE` operations -- fifteen operations touching a channel, plus
-/// one `SPACE_CREATED` that touches none, sixteen in total), all admitted by
-/// a fresh `importer` account in exactly one `admit_batch` call. If this
-/// published once per operation, this receiver would see sixteen events; it
+/// `MESSAGE` operations -- seventeen operations touching a channel, plus
+/// one `SPACE_CREATED` that touches none, eighteen in total), all admitted
+/// by a fresh `importer` account in exactly one `admit_batch` call. If this
+/// published once per operation, this receiver would see eighteen events; it
 /// sees exactly two: one for the Space list, whose channel count the two
 /// channels' creation changes (ADR 0055 plan slice S41c), and one naming
-/// exactly the two channels those fifteen operations actually touched.
+/// exactly the two channels those seventeen operations actually touched.
 #[test]
 fn admission_batch_publishes_once_per_affected_channel_deduplicated() {
     let owner = TestAccount::create("s18-owner-3");
@@ -2348,8 +2351,11 @@ fn admission_batch_publishes_once_per_affected_channel_deduplicated() {
             .expect("read channel b writer lane operations"),
     );
     // Two channels each gained the owner's sealed epoch keys in its lane (ADR
-    // 0055 plan slice S46a) and a grant to everyone (plan slice S34d).
-    assert_eq!(ops.len(), 16);
+    // 0055 plan slice S46a), a grant to everyone (plan slice S34d) and its
+    // creation's placement (test round 1, backlog item D): 1 + 2 * 5 in the
+    // Space and channel scopes, 4 + 3 in the two lanes (OPENED, KEYS_SEALED
+    // and two or one messages) = 18.
+    assert_eq!(ops.len(), 18);
 
     let mut invalidations = importer.app.subscribe_state_invalidations();
     let report = importer
@@ -2359,7 +2365,7 @@ fn admission_batch_publishes_once_per_affected_channel_deduplicated() {
         .unwrap();
     assert!(report.rejected.is_empty(), "{report:?}");
     assert!(report.pending.is_empty(), "{report:?}");
-    assert_eq!(report.admitted.len(), 16);
+    assert_eq!(report.admitted.len(), 18);
 
     let listed = invalidations.try_recv().expect("space list invalidation");
     assert_eq!(listed.scopes.as_ref(), &[StateInvalidationScope::SpaceList]);
@@ -2556,6 +2562,7 @@ fn channel_record_admission_still_names_the_space() {
             room_id,
             channel_id,
             Some("renamed"),
+            None,
             None,
             1_020,
         )
@@ -4025,6 +4032,89 @@ fn move_channel_rejects_neighbors_that_are_no_longer_ordered() {
         }
         other => panic!("expected OrderKeyBoundReached, got {other:?}"),
     }
+}
+
+/// Test round 1, backlog item D: every new channel lands at the end of the
+/// uncategorised channels, so the Space lists them in the order they were
+/// made, text and voice alike, each on an order key of its own; so a new
+/// channel moves above a voice channel made before it, which failed while
+/// every new channel shared the seed key.
+#[test]
+fn new_channels_list_in_creation_order_and_move_past_a_voice_channel() {
+    let owner = TestAccount::create("t1d-owner");
+    let rooms = owner.app.scoped_rooms();
+    let device = owner.device();
+    let room_id = rooms.create_space(device, "Space", 1_000).unwrap().room_id;
+    let everyone = [(
+        RoomChannelAccessGrantee::Everyone,
+        RoomChannelAccessMode::READ_WRITE,
+    )];
+    let chat = rooms
+        .create_channel(device, room_id, "chat", 1_010)
+        .unwrap();
+    let voice = rooms
+        .create_voice_channel(device, room_id, "voice", &everyone, 1_020)
+        .unwrap();
+    let news = rooms
+        .create_channel(device, room_id, "news", 1_030)
+        .unwrap();
+    let listed = || {
+        rooms
+            .channels(room_id)
+            .unwrap()
+            .into_iter()
+            .map(|channel| (channel.channel_id, channel.category_id, channel.order_key))
+            .collect::<Vec<_>>()
+    };
+    let order = |listed: &[(RoomChannelId, Option<RoomCategoryId>, OrderKey)]| {
+        listed
+            .iter()
+            .map(|(channel_id, _, _)| *channel_id)
+            .collect::<Vec<_>>()
+    };
+    let created = listed();
+    assert_eq!(order(&created), vec![chat, voice, news]);
+    assert!(
+        created
+            .iter()
+            .all(|(_, category_id, _)| category_id.is_none())
+    );
+    assert!(created[0].2 < created[1].2 && created[1].2 < created[2].2);
+
+    rooms
+        .move_channel(
+            device,
+            room_id,
+            news,
+            None,
+            ScopedChannelNeighbors {
+                after: Some(chat),
+                before: Some(voice),
+            },
+            1_040,
+        )
+        .expect("move the new channel above the voice channel");
+    assert_eq!(order(&listed()), vec![chat, news, voice]);
+    rooms
+        .move_channel(
+            device,
+            room_id,
+            voice,
+            None,
+            ScopedChannelNeighbors {
+                after: None,
+                before: Some(chat),
+            },
+            1_050,
+        )
+        .expect("move the voice channel to the top");
+    assert_eq!(order(&listed()), vec![voice, chat, news]);
+
+    // A channel made after the moves still lands last.
+    let later = rooms
+        .create_channel(device, room_id, "later", 1_060)
+        .unwrap();
+    assert_eq!(order(&listed()), vec![voice, chat, news, later]);
 }
 
 /// ADR 0055 plan slice S21/S18: `edit_text` and `delete_message` each

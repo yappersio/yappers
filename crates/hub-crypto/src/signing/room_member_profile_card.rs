@@ -69,7 +69,7 @@ pub fn verify_room_member_profile_card(
 #[cfg(test)]
 mod tests {
     use hub_core::{
-        domain::ProfileDisplayName,
+        domain::{ProfileDisplayName, ProfileSmallAvatar},
         domains::SignatureDomain,
         governance::GovernanceRefs,
         ids::{AccountId, IrohEndpointId, MailboxInboxId, RoomId},
@@ -145,7 +145,25 @@ mod tests {
             display_name: ProfileDisplayName::new("Ada".to_owned()).unwrap(),
             issued_at_ms: 1_790_000_000_000,
             friend_code: None,
+            small_avatar: None,
         }
+    }
+
+    /// Test round 1, T9: a 1x1 PNG container, as a small avatar's checks
+    /// read it (no pixel and no CRC), its one `IDAT` byte `marker`.
+    fn avatar(marker: u8) -> ProfileSmallAvatar {
+        let mut encoded = b"\x89PNG\r\n\x1a\n".to_vec();
+        for (kind, data) in [
+            (b"IHDR", vec![0, 0, 0, 1, 0, 0, 0, 1, 8, 6, 0, 0, 0]),
+            (b"IDAT", vec![marker]),
+            (b"IEND", Vec::new()),
+        ] {
+            encoded.extend_from_slice(&u32::try_from(data.len()).unwrap().to_be_bytes());
+            encoded.extend_from_slice(kind);
+            encoded.extend_from_slice(&data);
+            encoded.extend_from_slice(&[0; 4]);
+        }
+        ProfileSmallAvatar::new(encoded).unwrap()
     }
 
     #[test]
@@ -157,8 +175,8 @@ mod tests {
             .unwrap();
         verify_room_member_profile_card(&signed, &manifest).unwrap();
 
-        // A card replayed into another Space, a tampered name or revision,
-        // or a later issue time no longer verifies.
+        // A card replayed into another Space, a tampered name, revision or
+        // photo, or a later issue time no longer verifies.
         let base = signed.unsigned.clone();
         for unsigned in [
             RoomMemberProfileCardUnsigned {
@@ -177,6 +195,10 @@ mod tests {
                 issued_at_ms: base.issued_at_ms + 1,
                 ..base.clone()
             },
+            RoomMemberProfileCardUnsigned {
+                small_avatar: Some(avatar(1)),
+                ..base.clone()
+            },
         ] {
             let mut changed = signed.clone();
             changed.unsigned = unsigned;
@@ -185,6 +207,21 @@ mod tests {
                 Err(CryptoError::InvalidSignature)
             ));
         }
+
+        // A card with a photo verifies, and swapping the photo breaks it.
+        let pictured = author
+            .sign_room_member_profile_card(RoomMemberProfileCardUnsigned {
+                small_avatar: Some(avatar(1)),
+                ..card(&author, &manifest)
+            })
+            .unwrap();
+        verify_room_member_profile_card(&pictured, &manifest).unwrap();
+        let mut swapped = pictured;
+        swapped.unsigned.small_avatar = Some(avatar(2));
+        assert!(matches!(
+            verify_room_member_profile_card(&swapped, &manifest),
+            Err(CryptoError::InvalidSignature)
+        ));
 
         // Another device's signature over its own card does not carry over.
         let mut forged = signed.clone();

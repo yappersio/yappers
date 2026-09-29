@@ -4,6 +4,12 @@ use hub_crypto::{LocalMessageDirection, MAX_SEALED_LOCAL_MESSAGE_BYTES, SealedLo
 use super::model::{ArchivedMessage, ConversationUsage, GlobalUsage, MessageArchiveStoreError};
 
 const VALUE_VERSION: u16 = 1;
+/// A record of a DM that answers another (test round 1, T20): a
+/// [`VALUE_VERSION`] record with the answered delivery's id after
+/// `admitted_at_ms`. A DM that answers nothing keeps writing, and every
+/// record archived before replies existed keeps reading as, the unchanged
+/// [`VALUE_VERSION`] layout.
+const REPLY_RECORD_VERSION: u16 = 2;
 const CHECKSUM_BYTES: usize = 32;
 const RECORD_HEADER_BYTES: usize = 2
     + DeviceId::BYTE_LEN
@@ -16,7 +22,7 @@ const RECORD_HEADER_BYTES: usize = 2
     + 8
     + 4;
 const MAX_RECORD_BYTES: usize =
-    RECORD_HEADER_BYTES + MAX_SEALED_LOCAL_MESSAGE_BYTES + CHECKSUM_BYTES;
+    RECORD_HEADER_BYTES + DeliveryId::BYTE_LEN + MAX_SEALED_LOCAL_MESSAGE_BYTES + CHECKSUM_BYTES;
 const RECORD_CHECKSUM_CONTEXT: &str = "hub.message-archive-record.v1";
 const GLOBAL_USAGE_CHECKSUM_CONTEXT: &str = "hub.message-archive-global-usage.v1";
 const CONVERSATION_USAGE_CHECKSUM_CONTEXT: &str = "hub.message-archive-conversation-usage.v1";
@@ -27,8 +33,14 @@ pub(super) fn encode_record(
     let sealed = message.sealed.encode()?;
     let sealed_len =
         u32::try_from(sealed.len()).map_err(|_| MessageArchiveStoreError::InvalidRecord)?;
-    let mut encoded = Vec::with_capacity(RECORD_HEADER_BYTES + sealed.len() + CHECKSUM_BYTES);
-    encoded.extend_from_slice(&VALUE_VERSION.to_be_bytes());
+    let mut encoded = Vec::with_capacity(
+        RECORD_HEADER_BYTES + DeliveryId::BYTE_LEN + sealed.len() + CHECKSUM_BYTES,
+    );
+    let version = match message.reply_to {
+        Some(_) => REPLY_RECORD_VERSION,
+        None => VALUE_VERSION,
+    };
+    encoded.extend_from_slice(&version.to_be_bytes());
     encoded.extend_from_slice(message.device_id.as_bytes());
     encoded.extend_from_slice(&message.device_generation.to_be_bytes());
     encoded.extend_from_slice(message.peer_account_id.as_bytes());
@@ -37,6 +49,9 @@ pub(super) fn encode_record(
     encoded.extend_from_slice(message.packet_id.as_bytes());
     encoded.extend_from_slice(&message.created_at_ms.to_be_bytes());
     encoded.extend_from_slice(&message.admitted_at_ms.to_be_bytes());
+    if let Some(reply_to) = message.reply_to {
+        encoded.extend_from_slice(reply_to.as_bytes());
+    }
     encoded.extend_from_slice(&sealed_len.to_be_bytes());
     encoded.extend_from_slice(&sealed);
     let checksum = checksum(RECORD_CHECKSUM_CONTEXT, &encoded);
@@ -60,7 +75,8 @@ pub(super) fn decode_record(
         return Err(MessageArchiveStoreError::InvalidRecord);
     }
     let mut reader = SliceReader::new(&encoded[..body_len]);
-    if reader.u16()? != VALUE_VERSION || archive_seq == 0 {
+    let version = reader.u16()?;
+    if !matches!(version, VALUE_VERSION | REPLY_RECORD_VERSION) || archive_seq == 0 {
         return Err(MessageArchiveStoreError::InvalidRecord);
     }
     let device_id = DeviceId::from_bytes(reader.array()?);
@@ -71,6 +87,15 @@ pub(super) fn decode_record(
     let packet_id = PacketId::from_bytes(reader.array()?);
     let created_at_ms = reader.u64()?;
     let admitted_at_ms = reader.u64()?;
+    let reply_to = if version == REPLY_RECORD_VERSION {
+        let reply_to = DeliveryId::from_bytes(reader.array()?);
+        if reply_to.as_bytes() == &[0; DeliveryId::BYTE_LEN] || reply_to == delivery_id {
+            return Err(MessageArchiveStoreError::InvalidRecord);
+        }
+        Some(reply_to)
+    } else {
+        None
+    };
     let sealed_len = reader.u32()? as usize;
     if sealed_len > MAX_SEALED_LOCAL_MESSAGE_BYTES || reader.remaining() != sealed_len {
         return Err(MessageArchiveStoreError::InvalidRecord);
@@ -95,6 +120,7 @@ pub(super) fn decode_record(
         created_at_ms,
         admitted_at_ms,
         archive_seq,
+        reply_to,
         sealed,
     })
 }

@@ -96,7 +96,7 @@ pub struct HubRouterBuilder {
     local_endpoint_id: iroh::EndpointId,
     protocols: HashSet<HubProtocol>,
     blobs_registered: bool,
-    raw_protocol_registered: bool,
+    raw_protocols: HashSet<&'static [u8]>,
     voice_link_registered: bool,
     connection_events: Option<HubConnectionEvents>,
     authority_transfer_resources: AuthorityTransferResources,
@@ -129,7 +129,7 @@ impl HubRouterBuilder {
             local_endpoint_id,
             protocols: HashSet::new(),
             blobs_registered: false,
-            raw_protocol_registered: false,
+            raw_protocols: HashSet::new(),
             voice_link_registered: false,
             connection_events: None,
             authority_transfer_resources: AuthorityTransferResources::default(),
@@ -200,23 +200,22 @@ impl HubRouterBuilder {
     /// router, bypassing the [`HubProtocol`] registry and
     /// [`BoundedProtocolHandler`]'s `HubConnection` wrapping entirely.
     /// For a protocol that already carries its own connection- and
-    /// session-level admission (today, only the scoped room session
-    /// transport, `hub-app`'s `scoped_room` module, via
+    /// session-level admission (the scoped room session transport and,
+    /// test round 1 T8, the join preview beside it, `hub-app`'s
+    /// `scoped_room` module, each via
     /// [`crate::scoped_link::IrohScopedAcceptHandler::channel`]) and needs
     /// the bare Iroh connection rather than a resource-bounded
-    /// `HubConnection`. Mirrors [`Self::accept_blob_protocol`]'s own
-    /// pattern: one registration per builder, tracked independently of the
-    /// [`HubProtocol`] set.
+    /// `HubConnection`. One registration per ALPN, tracked independently of
+    /// the [`HubProtocol`] set.
     pub fn accept_raw(
         mut self,
         alpn: &'static [u8],
         handler: impl Into<Box<dyn DynProtocolHandler>>,
     ) -> Result<Self, HubRouterBuildError> {
-        if self.raw_protocol_registered {
+        if !self.raw_protocols.insert(alpn) {
             return Err(HubRouterBuildError::DuplicateRawProtocol);
         }
         self.inner = self.inner.accept(alpn, handler);
-        self.raw_protocol_registered = true;
         Ok(self)
     }
 
@@ -241,7 +240,7 @@ impl HubRouterBuilder {
     pub fn spawn(self) -> Result<Router, HubRouterBuildError> {
         if self.protocols.is_empty()
             && !self.blobs_registered
-            && !self.raw_protocol_registered
+            && self.raw_protocols.is_empty()
             && !self.voice_link_registered
         {
             return Err(HubRouterBuildError::EmptyRegistry);

@@ -2,6 +2,7 @@
 
 mod handshake;
 mod protocol;
+mod ring;
 
 pub use handshake::{
     AudioHandshakeAttempt, AudioHandshakeError, AudioHandshakeReplayCache,
@@ -15,4 +16,7 @@ pub use hub_crypto::{AUDIO_SESSION_EXPORTER_LABEL, AudioSessionExporterSecret};
 pub use protocol::{
     LiveAudioClient, LiveAudioConnectError, LiveAudioProtocolHandler, LiveAudioResponderService,
     LiveAudioSession,
+};
+pub use ring::{
+    CALL_SIGNAL_WRITE_TIMEOUT, CallSignal, CallSignalError, read_call_signal, write_call_signal,
 };

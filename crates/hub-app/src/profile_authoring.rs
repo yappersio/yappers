@@ -3,10 +3,11 @@ use hub_core::{
     codec::{CanonicalWireError, encode_canonical_body},
     domain::{
         AccountOperationBody, AccountOperationPayload, OperationCausalParents, ProfileDisplayName,
-        ProfileSet, ProfileText,
+        ProfileSet, ProfileSmallAvatar, ProfileText,
     },
     governance::{DomainOperationPayload, OperationIdBody, SignedOpUnsigned, derive_operation_id},
     ids::OperationId,
+    profile_avatar::{SmallAvatarError, inspect_small_avatar},
     view::ProfileView,
     wire::{AccountOperationKind, DeviceOperationKind, WireVersion},
 };
@@ -26,11 +27,27 @@ pub struct ProfileAuthoring<'app> {
     app: &'app HubApp,
 }
 
+/// A new revision of the local account's profile: its text, and what
+/// becomes of its photo.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct ProfileTextUpdate {
+pub struct ProfileUpdate {
     pub display_name: ProfileDisplayName,
     pub about: Option<ProfileText>,
     pub status: Option<ProfileText>,
+    pub avatar: ProfileAvatarUpdate,
+}
+
+/// Test round 1, T9: what a profile update does with the small profile
+/// photo (`hub_core::profile_avatar`), which friends see in the profile
+/// card and Space members in the member card.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ProfileAvatarUpdate {
+    /// The current photo, or none, stays.
+    Keep,
+    /// This photo replaces the current one; it must be a small avatar.
+    Set(ProfileSmallAvatar),
+    /// The profile has no photo any more.
+    Remove,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -51,12 +68,20 @@ impl<'app> ProfileAuthoring<'app> {
         Self { app }
     }
 
-    pub fn set_text(
+    /// Writes `update` as the local account's next profile revision, signed
+    /// by `device`, the local device; nothing when the profile already reads
+    /// so. A photo that is no small avatar is refused before anything is
+    /// written.
+    pub fn set(
         &self,
         device: &DeviceKeyBundle,
-        update: ProfileTextUpdate,
+        update: ProfileUpdate,
         created_at_ms: u64,
     ) -> Result<ProfileWriteOutcome, ProfileAuthoringError> {
+        if let ProfileAvatarUpdate::Set(avatar) = &update.avatar {
+            inspect_small_avatar(avatar.as_slice())
+                .map_err(ProfileAuthoringError::InvalidAvatar)?;
+        }
         let identity = self
             .app
             .store()
@@ -86,7 +111,7 @@ impl<'app> ProfileAuthoring<'app> {
             }
             self.app.recover_local_account_core_document(identity)?;
             if let Some(profile) = reduction.profile().profile.as_ref()
-                && text_matches(profile, &update)
+                && profile_matches(profile, &update)
             {
                 return Ok(ProfileWriteOutcome {
                     operation_id: profile.operation_id,
@@ -232,10 +257,15 @@ fn rebuild_after_commit(
     Err(last_error.expect("bounded retry count is nonzero"))
 }
 
-fn text_matches(profile: &ProfileView, update: &ProfileTextUpdate) -> bool {
+fn profile_matches(profile: &ProfileView, update: &ProfileUpdate) -> bool {
     profile.display_name == update.display_name
         && profile.about == update.about
         && profile.status == update.status
+        && match &update.avatar {
+            ProfileAvatarUpdate::Keep => true,
+            ProfileAvatarUpdate::Set(avatar) => profile.small_avatar.as_ref() == Some(avatar),
+            ProfileAvatarUpdate::Remove => profile.small_avatar.is_none(),
+        }
 }
 
 fn validate_device(
@@ -265,7 +295,7 @@ fn build_operation(
     descriptor: &AccountDocumentDescriptor,
     expected_head: Option<SourceHead>,
     reduction: &hub_viewbase::ProfileReduction,
-    update: &ProfileTextUpdate,
+    update: &ProfileUpdate,
     created_at_ms: u64,
 ) -> Result<hub_core::governance::SignedOp, ProfileAuthoringError> {
     let revision = reduction
@@ -279,6 +309,14 @@ fn build_operation(
                 .ok_or(ProfileAuthoringError::RevisionExhausted)
         })?;
     let profile_parents = OperationCausalParents::new(reduction.heads.clone())?;
+    let small_avatar = match &update.avatar {
+        ProfileAvatarUpdate::Keep => reduction
+            .profile
+            .as_ref()
+            .and_then(|profile| profile.small_avatar.clone()),
+        ProfileAvatarUpdate::Set(avatar) => Some(avatar.clone()),
+        ProfileAvatarUpdate::Remove => None,
+    };
     let profile = ProfileSet {
         version: WireVersion::new(),
         revision,
@@ -286,10 +324,7 @@ fn build_operation(
         display_name: update.display_name.clone(),
         about: update.about.clone(),
         status: update.status.clone(),
-        small_avatar: reduction
-            .profile
-            .as_ref()
-            .and_then(|profile| profile.small_avatar.clone()),
+        small_avatar,
     };
     let payload = AccountOperationPayload {
         version: WireVersion::new(),
@@ -327,6 +362,9 @@ fn build_operation(
 pub enum ProfileAuthoringError {
     #[error("local account is not initialized")]
     AccountNotInitialized,
+    /// Test round 1, T9: the photo to set is no small avatar.
+    #[error("profile photo is no small avatar")]
+    InvalidAvatar(SmallAvatarError),
     #[error("unlocked local device does not match the durable identity")]
     LocalDeviceMismatch,
     #[error("local device is not active in the current manifest")]

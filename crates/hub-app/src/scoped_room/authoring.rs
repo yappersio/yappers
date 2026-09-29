@@ -300,6 +300,35 @@ pub(super) fn next_category_order_key(
     generated.map_err(|_| ScopedRoomError::OrderKeyBoundReached { room_id })
 }
 
+/// The order key a freshly created channel's own `CHANNEL_PLACEMENT_SET`
+/// carries (test round 1, backlog item D): the end of the uncategorised
+/// bucket a new channel lands in, [`next_category_order_key`]'s rule for
+/// channels -- [`OrderKey::after`] of the greatest key a live channel there
+/// resolves to ([`resolved_channel_bucket`], so one never placed counts at
+/// [`OrderKey::first`]), or [`OrderKey::first`] for an empty bucket. Without
+/// it every new channel resolved to [`OrderKey::first`]: new channels listed
+/// in the random order of their ids, and a move between two of them found
+/// no key strictly between theirs. Fails with
+/// [`ScopedRoomError::OrderKeyBoundReached`] in the vanishingly rare case
+/// where that greatest key has no room left after it.
+pub(super) fn next_channel_order_key(
+    state: &GovernanceState,
+    room_id: RoomId,
+) -> Result<OrderKey, ScopedRoomError> {
+    let max_key = state
+        .channels()
+        .filter(|(_, channel)| channel.archived.is_none())
+        .map(|(channel_id, _)| resolved_channel_bucket(state, channel_id))
+        .filter(|(category_id, _)| category_id.is_none())
+        .map(|(_, order_key)| order_key)
+        .max();
+    let generated = match max_key {
+        Some(max_key) => max_key.after(),
+        None => Ok(OrderKey::first()),
+    };
+    generated.map_err(|_| ScopedRoomError::OrderKeyBoundReached { room_id })
+}
+
 /// Resolves one [`super::ScopedChannelNeighbors`] side to the exact
 /// [`OrderKey`] [`resolve_move_order_key`] should generate against, or the
 /// typed refusal [`super::ScopedRoomUseCases::move_channel`] surfaces when

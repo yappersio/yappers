@@ -17,7 +17,7 @@ use std::{sync::Arc, time::Duration};
 
 use hub_core::{
     codec::{decode_canonical_body, encode_canonical_body},
-    domain::ProfileDisplayName,
+    domain::{ProfileDisplayName, ProfileSmallAvatar},
     friend_invite::FriendInvite,
     hub_card::{HubCard, HubCardUnsigned},
     ids::{
@@ -42,7 +42,7 @@ use hub_net::{
 use hub_store::LocalIdentity;
 use tokio::sync::mpsc;
 
-use crate::{HubApp, InitialVaultProtector, ProfileTextUpdate};
+use crate::{HubApp, InitialVaultProtector, ProfileAvatarUpdate, ProfileUpdate};
 
 use super::{
     EstablishedScopedSession, ScopedInviteTicket, authoring, gossip, join, member_profiles,
@@ -100,14 +100,20 @@ impl TestAccount {
 
     /// Sets this account's profile name.
     fn rename(&self, name: &str, at_ms: u64) {
+        self.set_profile(name, ProfileAvatarUpdate::Keep, at_ms);
+    }
+
+    /// Sets this account's profile name and does `avatar` to its photo.
+    fn set_profile(&self, name: &str, avatar: ProfileAvatarUpdate, at_ms: u64) {
         self.app
             .profile_authoring()
-            .set_text(
+            .set(
                 &self.device,
-                ProfileTextUpdate {
+                ProfileUpdate {
                     display_name: ProfileDisplayName::new(name.to_owned()).expect("a name"),
                     about: None,
                     status: None,
+                    avatar,
                 },
                 at_ms,
             )
@@ -493,6 +499,7 @@ fn signed_card(
             display_name: ProfileDisplayName::new(name.to_owned()).expect("a name"),
             issued_at_ms: voice_presence::presence_now_ms().expect("the presence clock"),
             friend_code: None,
+            small_avatar: None,
         })
         .expect("sign a card")
 }
@@ -913,6 +920,86 @@ async fn a_member_s_friend_code_reaches_its_peers_without_a_rename() {
         name_of(&owner, room_id, joiner_id).as_deref(),
         Some("Joiner")
     );
+
+    let _ = joiner_session.stop().await;
+    let _ = owner_session.stop().await;
+}
+
+/// A 2x2 RGBA8 PNG photo, distinct per `marker`.
+fn photo(marker: u8) -> ProfileSmallAvatar {
+    use image::ImageEncoder;
+
+    let mut encoded = Vec::new();
+    image::codecs::png::PngEncoder::new(&mut encoded)
+        .write_image(&[marker; 16], 2, 2, image::ExtendedColorType::Rgba8)
+        .expect("encode a photo");
+    ProfileSmallAvatar::new(encoded).expect("a small photo")
+}
+
+/// Test round 1, T9: a member that sets a profile photo announces its new
+/// card, and its peer holds the photo -- as `HubApp::profile_avatar` reads
+/// it for a Space member that is no friend -- beside its name; once the
+/// member removes the photo, the peer holds none.
+#[tokio::test(start_paused = true)]
+async fn a_member_s_photo_reaches_its_peers_and_so_does_its_removal() {
+    let owner = TestAccount::create("t9-photo-owner", "Owner").await;
+    let joiner = TestAccount::create("t9-photo-joiner", "Joiner").await;
+    let (room_id, ticket) = space_inviting(&owner, &joiner);
+    let joiner_id = joiner.account_id();
+
+    let network = MemoryNetwork::new();
+    let (owner_session, joiner_session) =
+        fresh_join(&network, &owner, &joiner, room_id, &ticket, (84, 85)).await;
+    let named = || name_of(&owner, room_id, joiner_id).as_deref() == Some("Joiner");
+    assert!(
+        eventually(LIVE_BOUND, named).await,
+        "the owner never showed the joiner's name"
+    );
+    let held_photo = || {
+        owner
+            .app
+            .scoped_rooms()
+            .member_avatar(joiner_id)
+            .and_then(|(_, avatar)| avatar)
+    };
+    assert_eq!(held_photo(), None);
+    assert_eq!(owner.app.profile_avatar(joiner_id).expect("read"), None);
+
+    joiner.set_profile("Joiner", ProfileAvatarUpdate::Set(photo(7)), 3_000);
+    joiner
+        .app
+        .scoped_rooms()
+        .announce_member_profile(&joiner.device);
+    assert!(
+        eventually(LIVE_BOUND, || held_photo() == Some(photo(7))).await,
+        "the owner never held the joiner's photo"
+    );
+    assert_eq!(
+        owner.app.profile_avatar(joiner_id).expect("read"),
+        Some(photo(7))
+    );
+    assert_eq!(
+        name_of(&owner, room_id, joiner_id).as_deref(),
+        Some("Joiner")
+    );
+
+    joiner.set_profile("Joiner", ProfileAvatarUpdate::Remove, 4_000);
+    joiner
+        .app
+        .scoped_rooms()
+        .announce_member_profile(&joiner.device);
+    let removed = || {
+        owner
+            .app
+            .scoped_rooms()
+            .member_avatar(joiner_id)
+            .is_some_and(|(_, avatar)| avatar.is_none())
+    };
+    assert!(
+        eventually(LIVE_BOUND, removed).await,
+        "the owner still held the joiner's removed photo"
+    );
+    assert_eq!(owner.app.profile_avatar(joiner_id).expect("read"), None);
 
     let _ = joiner_session.stop().await;
     let _ = owner_session.stop().await;

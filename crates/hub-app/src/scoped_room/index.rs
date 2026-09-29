@@ -3887,6 +3887,25 @@ pub(super) fn indexed_attachment(
     }))
 }
 
+/// The channel the operation `operation_id` lies in, when this device stores
+/// it as channel content -- any `MESSAGE` operation, with or without effect
+/// -- and whether it is a message's create (test round 1, T20): what a reply
+/// being authored checks its target against. One point read of its content
+/// row; `None` for any other operation and one not stored here.
+pub(super) fn indexed_content_channel(
+    store: &Store,
+    operation_id: RoomOperationId,
+) -> Result<Option<(RoomChannelId, bool)>, ScopedRoomError> {
+    let Some(raw) = store.room_scoped_index_get(Table::Content, &content_key(operation_id))? else {
+        return Ok(None);
+    };
+    let row = ContentRow::decode(&raw)?;
+    Ok(Some((
+        row.chain.lane.channel_id,
+        row.kind == ContentKind::Create,
+    )))
+}
+
 /// The chains of `subject_account_id`'s lanes in `channel_id` a statement
 /// of the loss `loss_id` states (design section 5.9, `super::denial`'s cutoffs):
 /// this device's snapshot of them, taken when it first stored the loss,
@@ -4399,6 +4418,27 @@ impl ScopedRoomUseCases {
         };
         positions.reverse();
         Ok((positions, next_before))
+    }
+
+    /// The forward counterpart of [`Self::timeline_scan`] (test round 1, T20): up to `limit` of
+    /// `channel_id`'s listed creates strictly newer than `after_position`, oldest first -- what a
+    /// page around one message needs of the messages above it. Cost: one bounded range read.
+    pub(super) fn timeline_scan_newer(
+        &self,
+        room_id: RoomId,
+        channel_id: RoomChannelId,
+        after_position: (u64, RoomOperationId),
+        limit: usize,
+    ) -> Result<Vec<(u64, RoomOperationId)>, ScopedRoomError> {
+        let topic = channel_topic(room_id, channel_id)?;
+        let (created_at_ms, operation_id) = after_position;
+        let floor = after(&timeline_key(topic, created_at_ms, operation_id));
+        let ceiling = timeline_key(topic, u64::MAX, RoomOperationId::from_bytes(MAX_ID));
+        let rows =
+            self.app
+                .store()
+                .room_scoped_index_range(Table::Timeline, &floor, &ceiling, limit)?;
+        rows.iter().map(|(key, _)| timeline_position(key)).collect()
     }
 
     /// Design section 7 ("Unread badge") and 3.7 (M8): `local_account_id`'s unread count for

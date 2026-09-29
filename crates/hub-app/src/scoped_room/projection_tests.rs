@@ -1349,13 +1349,14 @@ fn moving_a_channel_updates_the_projected_order_and_writes_one_operation() {
         .unwrap()
     };
     // Each channel: CHANNEL_CREATED, the owner's own self-grant, the grant to
-    // everyone and its initial epoch announcement (four, from
+    // everyone, the placement at the end of the uncategorised channels (test
+    // round 1, backlog item D) and its initial epoch announcement (five, from
     // `create_channel`, whose sealed key rides the owner's writer lane since
     // ADR 0055 plan slice S46a), plus exactly one CHANNEL_PLACEMENT_SET from
     // its own `move_channel` call.
-    assert_eq!(ops_for(channel_a).len(), 5);
-    assert_eq!(ops_for(channel_b).len(), 5);
-    assert_eq!(ops_for(channel_c).len(), 5);
+    assert_eq!(ops_for(channel_a).len(), 6);
+    assert_eq!(ops_for(channel_b).len(), 6);
+    assert_eq!(ops_for(channel_c).len(), 6);
 
     let channels = owner.app.scoped_rooms().channels(room_id).unwrap();
     let order: Vec<_> = channels.iter().map(|summary| summary.channel_id).collect();
@@ -1381,7 +1382,7 @@ fn moving_a_channel_updates_the_projected_order_and_writes_one_operation() {
         )
         .unwrap();
     // One more CHANNEL_PLACEMENT_SET.
-    assert_eq!(ops_for(channel_b).len(), 6);
+    assert_eq!(ops_for(channel_b).len(), 7);
     let channels = owner.app.scoped_rooms().channels(room_id).unwrap();
     let order: Vec<_> = channels.iter().map(|summary| summary.channel_id).collect();
     assert_eq!(order, vec![channel_a, channel_b, channel_c]);

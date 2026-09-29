@@ -26,24 +26,31 @@ pub async fn scoped_define_role(
     space_id: String,
     name: String,
     permissions: Vec<String>,
+    color: Option<u32>,
+    badge: Option<String>,
+    hoist: bool,
     state: State<'_, DesktopState>,
 ) -> Result<ScopedDefineRoleResponse, CommandError> {
     state
-        .scoped_define_role(space_id, name, permissions)
+        .scoped_define_role(space_id, name, permissions, color, badge, hoist)
         .await
         .map_err(Into::into)
 }
 
+#[allow(clippy::too_many_arguments)]
 #[tauri::command]
 pub async fn scoped_update_role(
     space_id: String,
     role_id: String,
     name: String,
     permissions: Vec<String>,
+    color: Option<u32>,
+    badge: Option<String>,
+    hoist: bool,
     state: State<'_, DesktopState>,
 ) -> Result<ScopedOperationResponse, CommandError> {
     state
-        .scoped_update_role(space_id, role_id, name, permissions)
+        .scoped_update_role(space_id, role_id, name, permissions, color, badge, hoist)
         .await
         .map_err(Into::into)
 }

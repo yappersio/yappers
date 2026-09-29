@@ -550,6 +550,7 @@ fn an_epoch_the_issuer_cannot_open_is_sealed_by_a_channel_managers_next_send() {
             room_id,
             "Inviters",
             RoomPermissions::INVITE,
+            Default::default(),
             2_410,
         )
         .expect("define the inviters' role");

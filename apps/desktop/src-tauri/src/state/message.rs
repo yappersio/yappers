@@ -1,10 +1,16 @@
 use std::sync::atomic::Ordering;
 
-use hub_app::{ConversationHistoryPage, ConversationMessage};
+use hub_app::{
+    ConversationAroundPage, ConversationHistoryPage, ConversationMessage, ConversationReply,
+    ConversationReplyState, MessageHistoryError,
+};
 use hub_crypto::LocalMessageDirection;
 use serde::Serialize;
 
-use super::{DesktopState, DesktopStateError, StartupAccount, encode_id, parse_account_id};
+use super::{
+    DesktopState, DesktopStateError, StartupAccount, encode_id, packet::PacketDeliveryResponse,
+    parse_account_id, parse_delivery_id,
+};
 
 const CONVERSATION_PAGE_MESSAGES: usize = 50;
 
@@ -17,6 +23,22 @@ pub struct ConversationPageResponse {
     read_through_seq: Option<String>,
 }
 
+/// The page of a conversation that holds one DM (test round 1, T20), for
+/// jumping to a replied-to DM that is not loaded yet: newest first,
+/// `next_before_seq` paging older messages as a page's does, and `has_newer`
+/// whether messages newer than the page remain.
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ConversationAroundResponse {
+    revision: u64,
+    messages: Vec<ConversationMessageSnapshot>,
+    next_before_seq: Option<String>,
+    read_through_seq: Option<String>,
+    has_newer: bool,
+}
+
+/// `reply_to` is the DM this one answers (test round 1, T20), `null` for
+/// one that answers nothing.
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 struct ConversationMessageSnapshot {
@@ -28,6 +50,33 @@ struct ConversationMessageSnapshot {
     admitted_at_ms: u64,
     archive_seq: String,
     text: String,
+    reply_to: Option<ConversationReplySnapshot>,
+}
+
+/// The DM a reply answers (test round 1, T20), resolved from this device's
+/// archive on every read: `delivery_id` is its id, the one its own message
+/// snapshot carries, and `state` is `available` or `missing` ("Original
+/// message unavailable": never received here, removed by retention or
+/// clearing). `author_account_id` -- the local account for an outgoing DM,
+/// the peer for an incoming one -- and `excerpt`, the first line of its text
+/// cut to 120 characters, are set only while it is available;
+/// `mentions_reader` is whether the reply mentions the local account: the
+/// peer answered one of the local account's own DMs.
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ConversationReplySnapshot {
+    delivery_id: String,
+    state: ConversationReplyStateSnapshot,
+    author_account_id: Option<String>,
+    excerpt: Option<String>,
+    mentions_reader: bool,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "snake_case")]
+enum ConversationReplyStateSnapshot {
+    Available,
+    Missing,
 }
 
 #[derive(Serialize)]
@@ -95,6 +144,76 @@ impl DesktopState {
         Ok(ConversationPageResponse::from((self.revision(), page)))
     }
 
+    /// The page of the conversation with `peer_account_id` that holds the
+    /// DM delivered as `delivery_id` (test round 1, T20). `message_history_failed`
+    /// when no DM of this conversation is archived under it.
+    pub async fn conversation_page_around(
+        &self,
+        peer_account_id: String,
+        delivery_id: String,
+    ) -> Result<ConversationAroundResponse, DesktopStateError> {
+        let peer_account_id = parse_account_id(&peer_account_id)?;
+        let delivery_id = parse_delivery_id(&delivery_id)?;
+        let (device, binding) = self
+            .unlock_device_outside_operations(DesktopStateError::FriendNetworkUnavailable)
+            .await?;
+        let _operation = self.operations.lock().await;
+        if !self.device_binding_is_current(&binding, &device) {
+            device.lock();
+            return Err(DesktopStateError::MessageHistory);
+        }
+        let around = self.app.message_history().page_around(
+            device.signing_device(),
+            device.identity().account_id(),
+            peer_account_id,
+            delivery_id,
+            CONVERSATION_PAGE_MESSAGES,
+        );
+        device.lock();
+        let around = around
+            .map_err(|_| DesktopStateError::MessageHistory)?
+            .ok_or(DesktopStateError::MessageHistory)?;
+        Ok(ConversationAroundResponse::from((self.revision(), around)))
+    }
+
+    /// Sends a DM saying `text` to `peer_account_id` (test round 1, T20),
+    /// answering the DM delivered as `reply_to` when given: a plain DM goes
+    /// out exactly as `send_packet` sends one under `text/plain`, a reply as
+    /// `hub_core::direct_message::DirectMessageReply`. A reply to a DM of
+    /// another conversation is `direct_message_reply_outside_conversation`;
+    /// one too long is `packet_payload_too_large`.
+    pub async fn send_direct_message(
+        &self,
+        peer_account_id: String,
+        text: String,
+        reply_to: Option<String>,
+    ) -> Result<PacketDeliveryResponse, DesktopStateError> {
+        let peer_account = parse_account_id(&peer_account_id)?;
+        let reply_to = reply_to.as_deref().map(parse_delivery_id).transpose()?;
+        let draft = {
+            let _operation = self.operations.lock().await;
+            let StartupAccount::Ready(identity) = self.ready_account()? else {
+                unreachable!("ready_account returned a non-ready account")
+            };
+            self.app
+                .message_history()
+                .direct_message(identity.account_id(), peer_account, &text, reply_to)
+                .map_err(|error| match error {
+                    MessageHistoryError::ReplyTargetOutsideConversation => {
+                        DesktopStateError::DirectMessageReplyOutsideConversation
+                    }
+                    MessageHistoryError::Limit(_) => DesktopStateError::PacketPayloadTooLarge,
+                    _ => DesktopStateError::MessageHistory,
+                })?
+        };
+        self.send_packet(
+            peer_account_id,
+            draft.content_type.as_str().to_owned(),
+            draft.payload,
+        )
+        .await
+    }
+
     pub async fn mark_conversation_read(
         &self,
         peer_account_id: String,
@@ -152,6 +271,19 @@ impl From<(u64, ConversationHistoryPage)> for ConversationPageResponse {
     }
 }
 
+impl From<(u64, ConversationAroundPage)> for ConversationAroundResponse {
+    fn from((revision, around): (u64, ConversationAroundPage)) -> Self {
+        let page = ConversationPageResponse::from((revision, around.page));
+        Self {
+            revision,
+            messages: page.messages,
+            next_before_seq: page.next_before_seq,
+            read_through_seq: page.read_through_seq,
+            has_newer: around.has_newer,
+        }
+    }
+}
+
 impl From<ConversationMessage> for ConversationMessageSnapshot {
     fn from(message: ConversationMessage) -> Self {
         Self {
@@ -163,6 +295,33 @@ impl From<ConversationMessage> for ConversationMessageSnapshot {
             admitted_at_ms: message.admitted_at_ms,
             archive_seq: message.archive_seq.to_string(),
             text: message.text,
+            reply_to: message.reply_to.map(ConversationReplySnapshot::from),
+        }
+    }
+}
+
+impl From<ConversationReply> for ConversationReplySnapshot {
+    fn from(reply: ConversationReply) -> Self {
+        let delivery_id = encode_id(reply.delivery_id.as_bytes());
+        match reply.state {
+            ConversationReplyState::Available {
+                author_account_id,
+                excerpt,
+                mentions_reader,
+            } => Self {
+                delivery_id,
+                state: ConversationReplyStateSnapshot::Available,
+                author_account_id: Some(encode_id(author_account_id.as_bytes())),
+                excerpt: Some(excerpt),
+                mentions_reader,
+            },
+            ConversationReplyState::Missing => Self {
+                delivery_id,
+                state: ConversationReplyStateSnapshot::Missing,
+                author_account_id: None,
+                excerpt: None,
+                mentions_reader: false,
+            },
         }
     }
 }
@@ -186,4 +345,64 @@ fn parse_archive_sequence(value: &str) -> Result<u64, DesktopStateError> {
     value
         .parse()
         .map_err(|_| DesktopStateError::InvalidArchiveSequence)
+}
+
+#[cfg(test)]
+mod tests {
+    use hub_core::ids::{AccountId, DeliveryId, PacketId};
+
+    use super::*;
+
+    fn message(reply_to: Option<ConversationReply>) -> ConversationMessage {
+        ConversationMessage {
+            peer_account_id: AccountId::from_bytes([1; 32]),
+            direction: LocalMessageDirection::Incoming,
+            delivery_id: DeliveryId::from_bytes([2; 16]),
+            packet_id: PacketId::from_bytes([3; 32]),
+            created_at_ms: 10,
+            admitted_at_ms: 11,
+            archive_seq: 4,
+            text: "coming".to_owned(),
+            reply_to,
+        }
+    }
+
+    /// Test round 1, T20: a DM's reply crosses the snapshot flat, in both of
+    /// its states, and a DM that answers nothing carries `null`.
+    #[test]
+    fn a_conversation_message_carries_its_reply() {
+        let snapshot = |reply_to| {
+            serde_json::to_value(ConversationMessageSnapshot::from(message(reply_to))).unwrap()
+        };
+
+        assert!(snapshot(None)["replyTo"].is_null());
+
+        let available = snapshot(Some(ConversationReply {
+            delivery_id: DeliveryId::from_bytes([5; 16]),
+            state: ConversationReplyState::Available {
+                author_account_id: AccountId::from_bytes([6; 32]),
+                excerpt: "lunch?".to_owned(),
+                mentions_reader: true,
+            },
+        }));
+        assert_eq!(
+            available["replyTo"],
+            serde_json::json!({
+                "deliveryId": encode_id(&[5; 16]),
+                "state": "available",
+                "authorAccountId": encode_id(&[6; 32]),
+                "excerpt": "lunch?",
+                "mentionsReader": true,
+            })
+        );
+
+        let missing = snapshot(Some(ConversationReply {
+            delivery_id: DeliveryId::from_bytes([5; 16]),
+            state: ConversationReplyState::Missing,
+        }));
+        assert_eq!(missing["replyTo"]["state"], "missing");
+        assert!(missing["replyTo"]["authorAccountId"].is_null());
+        assert!(missing["replyTo"]["excerpt"].is_null());
+        assert_eq!(missing["replyTo"]["mentionsReader"], false);
+    }
 }

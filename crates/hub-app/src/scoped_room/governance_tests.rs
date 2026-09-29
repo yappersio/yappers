@@ -228,6 +228,9 @@ fn role(index: usize) -> RoomScopedControlAction {
         version: WireVersion::new(),
         name: RoomChannelName::new(format!("role {index}")).expect("a role name"),
         permissions: RoomPermissions::VIEW_CHANNEL,
+        color: None,
+        badge: None,
+        hoist: false,
     };
     RoomScopedControlAction::role_defined(&action).expect("encode the role")
 }
@@ -918,6 +921,7 @@ fn a_record_omitting_a_seen_head_is_only_concurrent_with_it() {
             channel_id,
             None,
             Some("the owner's topic"),
+            None,
             1_120,
         )
         .expect("the owner sets the topic");
@@ -933,6 +937,7 @@ fn a_record_omitting_a_seen_head_is_only_concurrent_with_it() {
         version: WireVersion::new(),
         name: None,
         topic: Some(RoomChannelTopic::new("the Admin's topic".to_owned()).expect("a topic")),
+        icon: None,
     };
     let control = RoomScopedControlAction::channel_updated(&action).expect("encode the update");
     let author = member
@@ -1116,6 +1121,7 @@ fn one_history_in_any_order_gives_equal_verdicts_frontiers_and_views() {
             room_id,
             "moderators",
             RoomPermissions::MANAGE_CHANNELS,
+            Default::default(),
             1_200,
         )
         .expect("define a role");

@@ -523,11 +523,11 @@ use hub_core::{
         RoomAdminAppointedAction, RoomAdminRemovedAction, RoomCategoryArchivedAction,
         RoomCategoryCreatedAction, RoomCategoryUpdatedAction, RoomChannelAccessGrantedAction,
         RoomChannelAccessGrantee, RoomChannelAccessMode, RoomChannelAccessRevokedAction,
-        RoomChannelPlacementSetAction, RoomDeviceRevokedAction, RoomMessagePinnedAction,
-        RoomMessageUnpinnedAction, RoomObservedUnbanAction, RoomOwnershipTransferredAction,
-        RoomRevocationCutoffAction, RoomRoleAssignedAction, RoomRoleDefinedAction,
-        RoomRoleDeletedAction, RoomRoleUnassignedAction, RoomRoleUpdatedAction,
-        RoomScopedDenialAction, RoomScopedDenialKind, RoomScopedJoinPolicy,
+        RoomChannelPlacementSetAction, RoomDeviceRevokedAction, RoomIconId,
+        RoomMessagePinnedAction, RoomMessageUnpinnedAction, RoomObservedUnbanAction,
+        RoomOwnershipTransferredAction, RoomRevocationCutoffAction, RoomRoleAssignedAction,
+        RoomRoleColor, RoomRoleDefinedAction, RoomRoleDeletedAction, RoomRoleUnassignedAction,
+        RoomRoleUpdatedAction, RoomScopedDenialAction, RoomScopedDenialKind, RoomScopedJoinPolicy,
         RoomTargetInviteAcceptanceAction, RoomTargetInviteCancellationAction,
         decode_room_scoped_control_action, validate_admin_removal_context,
         validate_category_created_context, validate_channel_access_revocation_context,
@@ -846,11 +846,15 @@ impl ScopedSpacePlace {
 }
 
 /// One role write with effect, its definition or an update (ADR 0055 plan
-/// slice S33a, owner decision 30).
+/// slice S33a, owner decision 30), with the look it sets beside the name
+/// (test round 1, T10).
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct ScopedRoleWrite {
     name: RoomChannelName,
     permissions: RoomPermissions,
+    color: Option<RoomRoleColor>,
+    badge: Option<RoomIconId>,
+    hoist: bool,
     created_at_ms: u64,
     place: ScopedSpacePlace,
     /// The bits of the role's mask as this write had seen it -- its frontier
@@ -1792,6 +1796,9 @@ impl ScopedSpaceState {
             role_id,
             name: namer.name.clone(),
             permissions: frontier_mask(&writes),
+            color: namer.color,
+            badge: namer.badge.clone(),
+            hoist: namer.hoist,
         })
     }
 
@@ -7392,6 +7399,7 @@ fn apply_admitted_governance(
                         operation_id,
                         name: action.name,
                         topic: None,
+                        icon: action.icon,
                         channel_type: action.channel_type,
                         archived: None,
                     },
@@ -7685,6 +7693,9 @@ fn apply_admitted_governance(
             let write = ScopedRoleWrite {
                 name: action.name,
                 permissions: action.permissions,
+                color: action.color,
+                badge: action.badge,
+                hoist: action.hoist,
                 created_at_ms: body.created_at_ms,
                 place: ScopedSpacePlace::of(state, operation),
                 removed: RoomPermissions::NONE,
@@ -7715,6 +7726,9 @@ fn apply_admitted_governance(
                 let write = ScopedRoleWrite {
                     name: action.name,
                     permissions: action.permissions,
+                    color: action.color,
+                    badge: action.badge,
+                    hoist: action.hoist,
                     created_at_ms: body.created_at_ms,
                     place,
                     removed,
@@ -7781,7 +7795,8 @@ fn apply_admitted_governance(
             }
         }
         // Plain overwrite per field, the rule CategoryUpdated follows; an
-        // empty topic clears the topic (ADR 0055 plan slice S41b).
+        // empty topic clears the topic (ADR 0055 plan slice S41b), and a
+        // present icon without one clears the icon (test round 1, T10).
         DecodedRoomScopedControlAction::ChannelUpdated(action) => {
             let channel = body
                 .scope
@@ -7793,6 +7808,9 @@ fn apply_admitted_governance(
                 }
                 if let Some(topic) = action.topic {
                     channel.topic = (!topic.as_str().is_empty()).then_some(topic);
+                }
+                if let Some(icon) = action.icon {
+                    channel.icon = icon;
                 }
             }
         }

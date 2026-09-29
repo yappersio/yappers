@@ -1,0 +1,537 @@
+//! In-process tests for test round 1, T20: replies in Space channels -- the
+//! target a reply resolves to as it is edited, deleted or missing, the
+//! mention of its author, the refusal of a target in another channel, and
+//! the page around a message a reply jumps to. Accounts exchange operations
+//! with [`super::ScopedRoomUseCases::import_operations`], so every admission
+//! step is explicit; no session or runtime runs, so every test authors
+//! against small constants. `TestAccount` and the fixtures are trimmed copies
+//! of `reactions_tests.rs`' own, per `history_tests.rs`' doc comment about
+//! copying rather than sharing helpers across sibling test modules.
+
+use std::sync::Arc;
+
+use hub_core::{
+    channel_message_payload::{ChannelMessageBody, ChannelMessagePayload},
+    channel_object::derive_channel_object_commitment_digest,
+    channel_publication::decode_scoped_channel_publication,
+    codec::decode_canonical_body,
+    ids::{AccountId, RoomChannelId, RoomId, RoomOperationId},
+    room_operation::RoomOperationKind,
+    room_scope::RoomScopeIdBody,
+};
+use hub_crypto::{DeviceKeyBundle, VaultPassword};
+use hub_store::LocalIdentity;
+
+use crate::{HubApp, InitialVaultProtector, UnlockedLocalDevice};
+
+use super::{
+    ScopedImportReport, ScopedMessageContent, ScopedMessagePageRequest, ScopedMessageReply,
+    ScopedMessageView, ScopedReplyState, ScopedRoomError, authoring,
+};
+
+/// One locally created account plus its data directory, closed over its own
+/// `HubApp`.
+struct TestAccount {
+    _dir: tempfile::TempDir,
+    app: Arc<HubApp>,
+    identity: LocalIdentity,
+    unlocked: UnlockedLocalDevice,
+}
+
+impl TestAccount {
+    fn create(password: &str) -> Self {
+        let dir = tempfile::tempdir().expect("create test data directory");
+        let app = Arc::new(HubApp::open(Some(dir.path())).expect("open app"));
+        let vault_password = VaultPassword::new(password);
+        let outcome = app
+            .create_account(InitialVaultProtector::Password(&vault_password))
+            .expect("create account");
+        let identity = outcome.account().identity();
+        let unlocked = app
+            .unlock_local_device_password(&vault_password, 1)
+            .expect("unlock device");
+        Self {
+            _dir: dir,
+            app,
+            identity,
+            unlocked,
+        }
+    }
+
+    fn device(&self) -> &DeviceKeyBundle {
+        self.unlocked.signing_device()
+    }
+
+    fn account_id(&self) -> AccountId {
+        self.identity.account_id()
+    }
+}
+
+/// Imports `from`'s whole `scope` into `to`, with the channel object of
+/// every message in it, requires nothing to be rejected and returns the
+/// report.
+fn import_scope(
+    from: &TestAccount,
+    to: &TestAccount,
+    room_id: RoomId,
+    scope: RoomScopeIdBody,
+) -> ScopedImportReport {
+    let operations = authoring::fetch_scope_operations(from.app.store(), scope)
+        .expect("read the source scope's operations");
+    let mut objects = Vec::new();
+    for operation in &operations {
+        if operation.unsigned.id_body.operation_kind != RoomOperationKind::MESSAGE {
+            continue;
+        }
+        let publication = decode_scoped_channel_publication(operation).expect("decode publication");
+        let object_id = derive_channel_object_commitment_digest(&publication.commitment)
+            .expect("derive channel object id");
+        if let Some(object) = from
+            .app
+            .store()
+            .room_scoped_object(object_id)
+            .expect("read channel object")
+        {
+            objects.push(object);
+        }
+    }
+    let report = to
+        .app
+        .scoped_rooms()
+        .import_operations(room_id, operations, objects)
+        .expect("import the scope");
+    assert!(report.rejected.is_empty(), "import rejected: {report:?}");
+    report
+}
+
+/// Registers each of `first` and `second`'s account authority for `room_id`
+/// with the other, as a session handshake would.
+fn register_each_other(first: &TestAccount, second: &TestAccount, room_id: RoomId) {
+    for (a, b) in [(first, second), (second, first)] {
+        a.app.scoped_rooms().register_account_authority(
+            b.app
+                .scoped_rooms()
+                .local_account_authority(room_id)
+                .expect("peer local authority"),
+        );
+    }
+}
+
+/// `member` joins `room_id` through an invite by `owner`. Consumes
+/// `at_ms ..= at_ms + 20`.
+fn join(owner: &TestAccount, member: &TestAccount, room_id: RoomId, at_ms: u64) {
+    let owner_rooms = owner.app.scoped_rooms();
+    let member_rooms = member.app.scoped_rooms();
+    let ticket = owner_rooms
+        .invite(owner.device(), room_id, member.account_id(), at_ms)
+        .expect("invite the member");
+    import_scope(owner, member, room_id, authoring::space_scope(room_id));
+    let request = member_rooms
+        .request_join(member.device(), &ticket, at_ms + 10)
+        .expect("build join request");
+    let acceptance = member_rooms
+        .accept_join(member.device(), &ticket, request, at_ms + 20)
+        .expect("the member accepts the invite");
+    let acceptance_id = acceptance.unsigned.operation_id;
+    let report = owner_rooms
+        .import_operations(room_id, vec![acceptance], Vec::new())
+        .expect("the owner imports the acceptance");
+    assert!(report.admitted.contains(&acceptance_id), "{report:?}");
+    import_scope(owner, member, room_id, authoring::space_scope(room_id));
+}
+
+/// Imports into `to` everything `from` holds of `channel_id`: the Space
+/// scope, the channel's authority scope and every writer lane of it.
+fn catch_up(from: &TestAccount, to: &TestAccount, room_id: RoomId, channel_id: RoomChannelId) {
+    import_scope(from, to, room_id, authoring::space_scope(room_id));
+    import_scope(
+        from,
+        to,
+        room_id,
+        authoring::channel_scope(room_id, channel_id),
+    );
+    let lanes = authoring::channel_writer_scopes(&from.app, room_id, channel_id)
+        .expect("list the channel's writer lanes");
+    for lane in lanes {
+        import_scope(from, to, room_id, lane);
+    }
+}
+
+/// A Space `owner` created with `member` in it and then one open channel,
+/// whose key reached both, and which `member` holds. Consumes
+/// `at_ms ..= at_ms + 40`.
+fn room_with_member(
+    owner: &TestAccount,
+    member: &TestAccount,
+    at_ms: u64,
+) -> (RoomId, RoomChannelId) {
+    let room_id = owner
+        .app
+        .scoped_rooms()
+        .create_space(owner.device(), "Space", at_ms)
+        .expect("create space")
+        .room_id;
+    register_each_other(owner, member, room_id);
+    join(owner, member, room_id, at_ms + 10);
+    let channel_id = owner
+        .app
+        .scoped_rooms()
+        .create_channel(owner.device(), room_id, "general", at_ms + 40)
+        .expect("create channel");
+    catch_up(owner, member, room_id, channel_id);
+    (room_id, channel_id)
+}
+
+/// Sends `text` in `channel_id` as `author`, answering `reply_to` when
+/// given, opening its writer lane first; returns the message's create
+/// operation id.
+fn send(
+    author: &TestAccount,
+    room_id: RoomId,
+    channel_id: RoomChannelId,
+    text: &str,
+    reply_to: Option<RoomOperationId>,
+    now_ms: u64,
+) -> RoomOperationId {
+    let scoped = author.app.scoped_rooms();
+    scoped
+        .ensure_writer_lane(author.device(), room_id, channel_id, now_ms)
+        .expect("open the author's writer lane");
+    let sent = match reply_to {
+        Some(target) => {
+            scoped.send_reply(author.device(), room_id, channel_id, text, target, now_ms)
+        }
+        None => scoped.send_text(author.device(), room_id, channel_id, text, now_ms),
+    };
+    sent.expect("send a message").operation_id
+}
+
+/// `account`'s view of the message `create_operation_id` creates.
+fn view_of(
+    account: &TestAccount,
+    room_id: RoomId,
+    channel_id: RoomChannelId,
+    create_operation_id: RoomOperationId,
+) -> ScopedMessageView {
+    account
+        .app
+        .scoped_rooms()
+        .scoped_message_view(account.device(), room_id, channel_id, create_operation_id)
+        .expect("read the message")
+        .expect("the message shows")
+}
+
+/// The name `account`'s member list gives `named`.
+fn member_name(account: &TestAccount, room_id: RoomId, named: AccountId) -> Option<String> {
+    account
+        .app
+        .scoped_rooms()
+        .space_members(room_id)
+        .expect("list the members")
+        .into_iter()
+        .find(|member| member.account_id == named)
+        .expect("a member")
+        .display_name
+}
+
+fn available(
+    author_account_id: AccountId,
+    author_display_name: Option<String>,
+    excerpt: &str,
+    mentions_reader: bool,
+) -> ScopedReplyState {
+    ScopedReplyState::Available {
+        author_account_id,
+        author_display_name,
+        excerpt: excerpt.to_owned(),
+        has_attachments: false,
+        mentions_reader,
+    }
+}
+
+#[test]
+fn a_reply_resolves_its_target_once_held_and_mentions_only_the_answered_author() {
+    let owner = TestAccount::create("t20-mention-owner");
+    let member = TestAccount::create("t20-mention-member");
+    let (room_id, channel_id) = room_with_member(&owner, &member, 1_000);
+    let lunch = send(&owner, room_id, channel_id, "lunch?\nat noon", None, 1_100);
+
+    // The member names a message it does not hold yet: the reply is kept,
+    // and reads as missing until the target arrives.
+    let reply = send(&member, room_id, channel_id, "coming", Some(lunch), 1_200);
+    assert_eq!(
+        view_of(&member, room_id, channel_id, reply).reply_to,
+        Some(ScopedMessageReply {
+            target_operation_id: lunch,
+            state: ScopedReplyState::Missing,
+        })
+    );
+
+    catch_up(&owner, &member, room_id, channel_id);
+    let owner_name = member_name(&member, room_id, owner.account_id());
+    assert_eq!(
+        view_of(&member, room_id, channel_id, reply)
+            .reply_to
+            .map(|reply| reply.state),
+        Some(available(owner.account_id(), owner_name, "lunch?", false))
+    );
+
+    catch_up(&member, &owner, room_id, channel_id);
+    let owner_name = member_name(&owner, room_id, owner.account_id());
+    assert_eq!(
+        view_of(&owner, room_id, channel_id, reply)
+            .reply_to
+            .map(|reply| reply.state),
+        Some(available(owner.account_id(), owner_name, "lunch?", true))
+    );
+    // A message that answers nothing carries no reply.
+    assert_eq!(view_of(&owner, room_id, channel_id, lunch).reply_to, None);
+}
+
+#[test]
+fn a_reply_follows_its_target_through_an_edit_and_a_delete() {
+    let owner = TestAccount::create("t20-follow-owner");
+    let member = TestAccount::create("t20-follow-member");
+    let (room_id, channel_id) = room_with_member(&owner, &member, 2_000);
+    let scoped = owner.app.scoped_rooms();
+    let target = send(&owner, room_id, channel_id, "plan", None, 2_100);
+    let reply = send(&owner, room_id, channel_id, "agreed", Some(target), 2_200);
+    let owner_name = member_name(&owner, room_id, owner.account_id());
+    let state_of_reply = || {
+        view_of(&owner, room_id, channel_id, reply)
+            .reply_to
+            .map(|reply| reply.state)
+    };
+    // The owner answers itself: no mention.
+    assert_eq!(
+        state_of_reply(),
+        Some(available(
+            owner.account_id(),
+            owner_name.clone(),
+            "plan",
+            false
+        ))
+    );
+
+    scoped
+        .edit_text(
+            owner.device(),
+            room_id,
+            channel_id,
+            target,
+            "  \nplan b\nwith details",
+            2_300,
+        )
+        .expect("edit the target");
+    assert_eq!(
+        state_of_reply(),
+        Some(available(
+            owner.account_id(),
+            owner_name.clone(),
+            "plan b",
+            false
+        ))
+    );
+
+    // Editing the reply keeps what it answers.
+    scoped
+        .edit_text(owner.device(), room_id, channel_id, reply, "ok!", 2_400)
+        .expect("edit the reply");
+    let edited = view_of(&owner, room_id, channel_id, reply);
+    assert!(edited.edited);
+    assert_eq!(
+        edited.reply_to.map(|reply| reply.target_operation_id),
+        Some(target)
+    );
+
+    scoped
+        .delete_message(owner.device(), room_id, channel_id, target, 2_500)
+        .expect("delete the target");
+    assert_eq!(
+        state_of_reply(),
+        Some(ScopedReplyState::Deleted {
+            author_account_id: owner.account_id(),
+            author_display_name: owner_name,
+            mentions_reader: false,
+        })
+    );
+}
+
+#[test]
+fn a_reply_to_a_message_of_another_channel_is_refused_or_reads_missing() {
+    let owner = TestAccount::create("t20-channels-owner");
+    let member = TestAccount::create("t20-channels-member");
+    let (room_id, general) = room_with_member(&owner, &member, 3_000);
+    let news = owner
+        .app
+        .scoped_rooms()
+        .create_channel(owner.device(), room_id, "news", 3_050)
+        .expect("create a second channel");
+    catch_up(&owner, &member, room_id, news);
+    let elsewhere = send(&owner, room_id, general, "in general", None, 3_100);
+
+    let refused = owner.app.scoped_rooms().send_reply(
+        owner.device(),
+        room_id,
+        news,
+        "wrong channel",
+        elsewhere,
+        3_200,
+    );
+    assert!(matches!(
+        refused,
+        Err(ScopedRoomError::ReplyTargetOutsideChannel {
+            channel_id,
+            target_operation_id,
+            ..
+        }) if channel_id == news && target_operation_id == elsewhere
+    ));
+
+    // The member, not holding the target yet, cannot tell it lies elsewhere
+    // and sends the reply; once it holds the target, the reply reads as
+    // missing -- never as the other channel's message.
+    let reply = send(&member, room_id, news, "which?", Some(elsewhere), 3_300);
+    catch_up(&owner, &member, room_id, general);
+    assert_eq!(
+        view_of(&member, room_id, news, reply).reply_to,
+        Some(ScopedMessageReply {
+            target_operation_id: elsewhere,
+            state: ScopedReplyState::Missing,
+        })
+    );
+    assert!(matches!(
+        member.app.scoped_rooms().send_reply(
+            member.device(),
+            room_id,
+            news,
+            "again",
+            elsewhere,
+            3_400,
+        ),
+        Err(ScopedRoomError::ReplyTargetOutsideChannel { .. })
+    ));
+}
+
+#[test]
+fn messages_around_holds_the_target_with_newer_messages_above_it() {
+    let owner = TestAccount::create("t20-around-owner");
+    let member = TestAccount::create("t20-around-member");
+    let (room_id, channel_id) = room_with_member(&owner, &member, 4_000);
+    let sent: Vec<RoomOperationId> = (1..=7_u64)
+        .map(|index| {
+            let text = format!("message {index}");
+            send(&owner, room_id, channel_id, &text, None, 4_100 + index * 10)
+        })
+        .collect();
+    let scoped = owner.app.scoped_rooms();
+    let texts = |views: &[ScopedMessageView]| {
+        views
+            .iter()
+            .map(|view| match &view.content {
+                ScopedMessageContent::Available { text, .. } => text.clone().unwrap_or_default(),
+                other => panic!("unexpected content {other:?}"),
+            })
+            .collect::<Vec<_>>()
+    };
+
+    let around = scoped
+        .messages_around(owner.device(), room_id, channel_id, sent[2], 4)
+        .expect("read around the third message")
+        .expect("the third message shows");
+    assert_eq!(
+        texts(&around.page.messages),
+        ["message 5", "message 4", "message 3", "message 2"]
+    );
+    assert!(around.has_newer);
+    let older = scoped
+        .messages(
+            owner.device(),
+            room_id,
+            channel_id,
+            ScopedMessagePageRequest {
+                before: around.page.next_cursor,
+                limit: 10,
+            },
+        )
+        .expect("page on from there");
+    assert_eq!(texts(&older.messages), ["message 1"]);
+
+    let newest = scoped
+        .messages_around(owner.device(), room_id, channel_id, sent[5], 4)
+        .expect("read around the sixth message")
+        .expect("the sixth message shows");
+    assert_eq!(
+        texts(&newest.page.messages),
+        ["message 7", "message 6", "message 5", "message 4"]
+    );
+    assert!(!newest.has_newer);
+
+    let unknown = scoped
+        .messages_around(
+            owner.device(),
+            room_id,
+            channel_id,
+            RoomOperationId::from_bytes([0x5a; 32]),
+            4,
+        )
+        .expect("read around an unknown message");
+    assert!(unknown.is_none());
+}
+
+/// The owner's constraint on replies (T20): a message that answers nothing
+/// encrypts exactly the bare payload it did before replies existed, which a
+/// pre-reply decoder still reads, while a reply's body is no bare payload.
+#[test]
+fn a_message_without_a_reply_keeps_the_pre_reply_plaintext() {
+    let owner = TestAccount::create("t20-bytes-owner");
+    let member = TestAccount::create("t20-bytes-member");
+    let (room_id, channel_id) = room_with_member(&owner, &member, 5_000);
+    let plain = send(&owner, room_id, channel_id, "plain", None, 5_100);
+    let reply = send(&owner, room_id, channel_id, "reply", Some(plain), 5_200);
+    let scoped = owner.app.scoped_rooms();
+    let plaintext_of = |create_operation_id| {
+        let message = scoped
+            .resolve_message(room_id, channel_id, create_operation_id)
+            .expect("resolve the message")
+            .expect("the message is held");
+        let publication = decode_scoped_channel_publication(&message.create).expect("publication");
+        let object_id =
+            derive_channel_object_commitment_digest(&publication.commitment).expect("object id");
+        let object = owner
+            .app
+            .store()
+            .room_scoped_object(object_id)
+            .expect("read the object")
+            .expect("the object is held");
+        let epoch_key = scoped
+            .resolve_channel_epoch_key(room_id, channel_id, owner.device(), publication.epoch_id)
+            .expect("resolve the epoch key")
+            .expect("the epoch key is held");
+        hub_crypto::open_channel_object_with_epoch(
+            &epoch_key,
+            &publication.commitment,
+            &object.ciphertext,
+        )
+        .expect("open the object")
+    };
+
+    let plain_bytes = plaintext_of(plain);
+    let payload = decode_canonical_body::<ChannelMessagePayload>(&plain_bytes)
+        .expect("a pre-reply decoder reads a message that answers nothing");
+    assert_eq!(
+        payload.text.map(|text| text.into_inner()).as_deref(),
+        Some("plain")
+    );
+    assert_eq!(
+        ChannelMessageBody::decode(&plain_bytes).unwrap().reply_to,
+        None
+    );
+
+    let reply_bytes = plaintext_of(reply);
+    assert!(decode_canonical_body::<ChannelMessagePayload>(&reply_bytes).is_err());
+    let body = ChannelMessageBody::decode(&reply_bytes).expect("a reply's body decodes");
+    assert_eq!(
+        body.reply_to.map(|reply| reply.target_operation_id),
+        Some(plain)
+    );
+}

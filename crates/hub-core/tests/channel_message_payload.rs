@@ -228,3 +228,116 @@ fn payload_rejects_unknown_version_and_noncanonical_or_truncated_encodings() {
         assert!(decode_canonical_body::<ChannelMessagePayload>(&raw[..end]).is_err());
     }
 }
+
+fn reply_value() -> ChannelMessageReplyReference {
+    ChannelMessageReplyReference {
+        version: WireVersion::new(),
+        target_operation_id: RoomOperationId::from_bytes([7; 32]),
+    }
+}
+
+#[test]
+fn reply_reference_vector_round_trips_at_its_exact_size() {
+    let encoded = encode_canonical_body(&reply_value()).unwrap();
+    assert_eq!(encoded, vector("reply.value"));
+    assert_eq!(encoded.len(), CHANNEL_MESSAGE_REPLY_REFERENCE_BYTES);
+    assert_eq!(
+        decode_canonical_body::<ChannelMessageReplyReference>(&encoded).unwrap(),
+        reply_value()
+    );
+}
+
+#[test]
+fn body_with_a_reply_trails_the_reference_after_the_payload() {
+    let cases = [
+        (
+            "text_reply",
+            payload(Some("hello from ADR 0055 slice S23"), vec![]),
+        ),
+        (
+            "both_reply",
+            payload(Some("see attached"), vec![reference_value()]),
+        ),
+    ];
+    for (name, payload) in cases {
+        let body = ChannelMessageBody {
+            payload,
+            reply_to: Some(reply_value()),
+        };
+        let encoded = body.encode().unwrap();
+        assert_eq!(encoded, vector(&format!("body.{name}")));
+        assert_eq!(ChannelMessageBody::decode(&encoded).unwrap(), body);
+    }
+}
+
+/// The owner's constraint on replies (T20): a message without one keeps
+/// the exact bytes it had before replies existed, so every stored message
+/// still decodes, and re-encodes, unchanged.
+#[test]
+fn body_without_a_reply_is_the_pre_reply_payload_byte_for_byte() {
+    for name in ["text_only", "attachment_only", "both", "maximum"] {
+        let raw = vector(&format!("payload.{name}"));
+        let body = ChannelMessageBody::decode(&raw).unwrap();
+        assert_eq!(body.reply_to, None);
+        assert_eq!(
+            body.payload,
+            decode_canonical_body::<ChannelMessagePayload>(&raw).unwrap()
+        );
+        assert_eq!(body.encode().unwrap(), raw);
+    }
+}
+
+#[test]
+fn body_rejects_a_malformed_reply_reference_and_bytes_after_it() {
+    let raw = vector("body.text_reply");
+    let reference_at = raw.len() - CHANNEL_MESSAGE_REPLY_REFERENCE_BYTES;
+
+    let mut trailing = raw.clone();
+    trailing.push(0);
+    assert!(ChannelMessageBody::decode(&trailing).is_err());
+
+    for cut in 1..CHANNEL_MESSAGE_REPLY_REFERENCE_BYTES {
+        assert!(ChannelMessageBody::decode(&raw[..raw.len() - cut]).is_err());
+    }
+
+    let mut unknown_version = raw.clone();
+    unknown_version[reference_at] = 2;
+    assert!(ChannelMessageBody::decode(&unknown_version).is_err());
+
+    let mut zero_target = raw.clone();
+    zero_target[reference_at + 1..].fill(0);
+    assert!(ChannelMessageBody::decode(&zero_target).is_err());
+
+    let zero = ChannelMessageReplyReference {
+        target_operation_id: RoomOperationId::from_bytes([0; 32]),
+        ..reply_value()
+    };
+    assert!(encode_canonical_body(&zero).is_err());
+    let body = ChannelMessageBody {
+        payload: payload(Some("hello"), vec![]),
+        reply_to: Some(zero),
+    };
+    assert!(body.encode().is_err());
+
+    // A reply's bytes are no bare payload: the reference is not a payload
+    // field, so a reader that ignores replies refuses them rather than
+    // misreading them.
+    assert!(decode_canonical_body::<ChannelMessagePayload>(&raw).is_err());
+}
+
+#[test]
+fn body_with_a_reply_cannot_exceed_the_plaintext_ceiling() {
+    let maximum = payload(
+        Some(&"m".repeat(CHANNEL_MESSAGE_TEXT_BYTES)),
+        vec![reference_maximum(); CHANNEL_MESSAGE_ATTACHMENT_REFS],
+    );
+    let body = ChannelMessageBody {
+        payload: maximum,
+        reply_to: Some(reply_value()),
+    };
+    assert!(body.encode().is_err());
+
+    let mut raw = vector("payload.maximum");
+    raw.extend_from_slice(&vector("reply.value"));
+    assert!(ChannelMessageBody::decode(&raw).is_err());
+}

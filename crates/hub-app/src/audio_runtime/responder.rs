@@ -102,10 +102,16 @@ impl LiveAudioResponderService for HubLiveAudioResponder {
             .await
     }
 
+    /// A DM call ring goes to this device's DM calls, which ring or answer
+    /// busy (`crate::dm_call`); a durable DIRECT session to the queue.
     async fn run_session(
         &self,
         session: LiveAudioSession<Self::Authorization>,
     ) -> Result<(), AudioHandshakeError> {
+        if session.authorization().is_ring() {
+            crate::dm_call::ring_arrived(&self.auth.app, session);
+            return Ok(());
+        }
         self.sessions
             .try_send(IncomingAudioSession { session })
             .map_err(|error| match error {

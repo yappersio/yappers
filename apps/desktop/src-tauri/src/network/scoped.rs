@@ -18,7 +18,8 @@ use std::sync::Arc;
 use hub_app::{
     AccountNetworkSupervisorError, HubApp, ScopedEndpointHint, ScopedEndpointHintError,
     ScopedJoinLink, ScopedJoinLinkCreateError, ScopedJoinLinkRedemption,
-    ScopedJoinLinkRedemptionError, ScopedSpaceAvatarFetchError, ScopedSpaceAvatarFetchOutcome,
+    ScopedJoinLinkRedemptionError, ScopedLinkDisplayHint, ScopedSpaceAvatarFetchError,
+    ScopedSpaceAvatarFetchOutcome,
 };
 use hub_core::ids::RoomId;
 
@@ -26,24 +27,32 @@ use super::DesktopNetwork;
 
 impl DesktopNetwork {
     /// This device's own dialable address -- its running endpoint's id,
-    /// direct addresses and relay URLs -- for a scoped invite link it is
-    /// about to share (ADR 0055 plan slice S17b): the invite ticket
-    /// `ScopedRoomUseCases::invite` authors carries none, since that use
-    /// case reads no network runtime. Starts the network first if it is
-    /// not already running, like every other method here; a network that
-    /// cannot start, or an endpoint that reports no address at all, is a
-    /// typed refusal the caller maps before anything is signed.
-    pub async fn scoped_endpoint_hint(
+    /// direct addresses and relay URLs -- for a scoped invite link to
+    /// `room_id` it is about to share (ADR 0055 plan slice S17b): the invite
+    /// ticket `ScopedRoomUseCases::invite` authors carries none, since that
+    /// use case reads no network runtime. With it, the Space's name signed
+    /// by that endpoint's key (test round 1, T8), `None` when this device
+    /// holds no name. Starts the network first if it is not already
+    /// running, like every other method here; a network that cannot start,
+    /// or an endpoint that reports no address at all, is a typed refusal the
+    /// caller maps before anything is signed.
+    pub async fn scoped_invite_link_hints(
         &mut self,
         app: Arc<HubApp>,
-    ) -> Result<ScopedEndpointHint, DesktopScopedEndpointHintNetworkError> {
+        room_id: RoomId,
+    ) -> Result<
+        (ScopedEndpointHint, Option<ScopedLinkDisplayHint>),
+        DesktopScopedEndpointHintNetworkError,
+    > {
         if !self.ensure_running(app).await? {
             return Err(DesktopScopedEndpointHintNetworkError::Unconfigured);
         }
-        self.full_supervisor()
-            .ok_or(DesktopScopedEndpointHintNetworkError::Unconfigured)?
-            .scoped_endpoint_hint()?
-            .map_err(Into::into)
+        let supervisor = self
+            .full_supervisor()
+            .ok_or(DesktopScopedEndpointHintNetworkError::Unconfigured)?;
+        let endpoint_hint = supervisor.scoped_endpoint_hint()??;
+        let display_hint = supervisor.scoped_link_display_hint(room_id)?;
+        Ok((endpoint_hint, display_hint))
     }
 
     /// Creates a scoped-room approval join link naming this device's own

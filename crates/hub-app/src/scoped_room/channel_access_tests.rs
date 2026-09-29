@@ -457,6 +457,7 @@ fn a_role_holder_reads_the_channel_once_the_role_grant_seals_it_the_key() {
             room_id,
             "Staff",
             RoomPermissions::VIEW_CHANNEL,
+            Default::default(),
             1_500,
         )
         .expect("define the staff role");

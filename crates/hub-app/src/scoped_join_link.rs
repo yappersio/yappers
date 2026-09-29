@@ -19,18 +19,20 @@
 //! no defensive-zeroizing buffers: there is nothing here whose exposure
 //! would matter.
 //!
-//! Layout, before `BASE64URL_NOPAD` (version 2, ADR 0055 plan slice S17b):
-//! a version byte, `room_id` (fixed width), the link device's
-//! [`ScopedEndpointHint`] in that type's own encoding -- its endpoint id plus
-//! the direct addresses and relay URLs it can be dialed at, always present
-//! and never the bare id alone, which nothing resolves without discovery --
-//! and a trailing checksum over everything before it. A version 1 link,
-//! which named the device by its bare endpoint id only, is refused as
-//! unsupported: it could never be redeemed on a network without discovery,
-//! local-only mode included. The hint's lists make the encoded length
-//! variable, bounded by [`SCOPED_JOIN_LINK_VISIBLE_CHARS`]; `parse` still
-//! bounds its input first, the same defensive posture every other link
-//! parser in this codebase takes against attacker-supplied text.
+//! Layout, before `BASE64URL_NOPAD` (version 3, test round 1 T8): a version
+//! byte, `room_id` (fixed width), the link device's [`ScopedEndpointHint`]
+//! in that type's own encoding -- its endpoint id plus the direct addresses
+//! and relay URLs it can be dialed at, always present and never the bare id
+//! alone, which nothing resolves without discovery (ADR 0055 plan slice
+//! S17b) -- then the optional Space-name display hint that device signed
+//! ([`ScopedLinkDisplayHint`], verified against the endpoint id as the link
+//! parses), and a trailing checksum over everything before it. Version 2,
+//! which carried no display hint, and version 1, which named the device by
+//! its bare endpoint id only, are refused as unsupported. The hints' lists
+//! and name make the encoded length variable, bounded by
+//! [`SCOPED_JOIN_LINK_VISIBLE_CHARS`]; `parse` still bounds its input first,
+//! the same defensive posture every other link parser in this codebase takes
+//! against attacker-supplied text.
 //!
 //! What this module deliberately does **not** do: resolve a live address,
 //! decide whether a Space's join policy currently allows building a link,
@@ -42,43 +44,66 @@
 use data_encoding::BASE64URL_NOPAD;
 use hub_core::ids::RoomId;
 
-use crate::scoped_room::ScopedEndpointHint;
+use crate::{scoped_link_display_hint::ScopedLinkDisplayHint, scoped_room::ScopedEndpointHint};
 
 pub const SCOPED_JOIN_LINK_PREFIX: &str = "hubjoin1:";
-const SCOPED_JOIN_LINK_VERSION: u8 = 2;
+const SCOPED_JOIN_LINK_VERSION: u8 = 3;
 const CHECKSUM_BYTES: usize = 4;
 const CHECKSUM_CONTEXT: &str = "hub.scoped-join-link-checksum.v1";
-/// Every byte of the binary form but the hint: the version byte, `room_id`
-/// and the checksum.
+/// Every byte of the binary form but the two hints: the version byte,
+/// `room_id` and the checksum.
 const FIXED_BYTES: usize = 1 + RoomId::BYTE_LEN + CHECKSUM_BYTES;
-const MAX_BINARY_BYTES: usize = FIXED_BYTES + ScopedEndpointHint::MAX_ENCODED_BYTES;
+const MAX_BINARY_BYTES: usize =
+    FIXED_BYTES + ScopedEndpointHint::MAX_ENCODED_BYTES + ScopedLinkDisplayHint::MAX_ENCODED_BYTES;
 /// The longest text [`ScopedJoinLink::into_text`] can produce: the prefix
-/// plus the base64url (no pad) expansion of a hint at every bound of its
-/// encoding -- 5,597 characters, inside the desktop's 9,000-character
-/// `iroh-hub://spaces/join?link=` deep link, and mirrored as the desktop
-/// frontend's `SCOPED_JOIN_LINK_MAX_CHARS`. `parse`'s early length guard
-/// and the `OutputTooLong` preflight share this one definition. A real link
-/// -- a few addresses, at most one relay URL -- is a few hundred
-/// characters.
+/// plus the base64url (no pad) expansion of an endpoint hint at every bound
+/// of its encoding and the longest display hint -- 5,856 characters, inside
+/// the desktop's 9,000-character `iroh-hub://spaces/join?link=` deep link,
+/// and mirrored as the desktop frontend's `SCOPED_JOIN_LINK_MAX_CHARS`.
+/// `parse`'s early length guard and the `OutputTooLong` preflight share this
+/// one definition. A real link -- a few addresses, at most one relay URL, a
+/// short name -- is a few hundred characters.
 pub const SCOPED_JOIN_LINK_VISIBLE_CHARS: usize =
     SCOPED_JOIN_LINK_PREFIX.len() + (MAX_BINARY_BYTES * 4).div_ceil(3);
 
 /// Shareable scoped-join locator (ADR 0055 plan slice S25b1, owner decision
 /// 23): the room a non-member should dial into, and the device to dial --
-/// by its full address since ADR 0055 plan slice S17b.
+/// by its full address since ADR 0055 plan slice S17b -- with the name that
+/// device gave the Space, when it signed one (test round 1, T8).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ScopedJoinLink {
     room_id: RoomId,
     issuer_endpoint_hint: ScopedEndpointHint,
+    display_hint: Option<ScopedLinkDisplayHint>,
 }
 
 impl ScopedJoinLink {
+    /// A link carrying no display hint; see [`Self::with_display_hint`].
     #[must_use]
     pub fn new(room_id: RoomId, issuer_endpoint_hint: ScopedEndpointHint) -> Self {
         Self {
             room_id,
             issuer_endpoint_hint,
+            display_hint: None,
         }
+    }
+
+    /// This link carrying `display_hint` (test round 1, T8), which must be
+    /// signed for its room by the key of the endpoint it names
+    /// ([`ScopedJoinLinkError::InvalidDisplayHint`] otherwise); `None`
+    /// carries none.
+    pub fn with_display_hint(
+        mut self,
+        display_hint: Option<ScopedLinkDisplayHint>,
+    ) -> Result<Self, ScopedJoinLinkError> {
+        let endpoint_id = self.issuer_endpoint_hint.iroh_endpoint_id();
+        if let Some(hint) = &display_hint
+            && !hint.verifies(self.room_id, endpoint_id)
+        {
+            return Err(ScopedJoinLinkError::InvalidDisplayHint);
+        }
+        self.display_hint = display_hint;
+        Ok(self)
     }
 
     /// Parses a string previously produced by [`Self::into_text`].
@@ -116,14 +141,13 @@ impl ScopedJoinLink {
         let (issuer_endpoint_hint, rest) =
             ScopedEndpointHint::decode(&binary[room_id_end..checksum_start])
                 .map_err(|_| ScopedJoinLinkError::InvalidEndpointHint)?;
+        let (display_hint, rest) = ScopedLinkDisplayHint::decode_optional(rest)
+            .map_err(|()| ScopedJoinLinkError::InvalidDisplayHint)?;
         if !rest.is_empty() {
             return Err(ScopedJoinLinkError::InvalidEncoding);
         }
 
-        Ok(Self {
-            room_id,
-            issuer_endpoint_hint,
-        })
+        Self::new(room_id, issuer_endpoint_hint).with_display_hint(display_hint)
     }
 
     pub fn into_text(self) -> Result<String, ScopedJoinLinkError> {
@@ -141,6 +165,13 @@ impl ScopedJoinLink {
         &self.issuer_endpoint_hint
     }
 
+    /// The Space name the link device signed into this link, if any (test
+    /// round 1, T8).
+    #[must_use]
+    pub const fn display_hint(&self) -> Option<&ScopedLinkDisplayHint> {
+        self.display_hint.as_ref()
+    }
+
     /// `into_text` with an injectable visible-character ceiling, so the
     /// [`ScopedJoinLinkError::OutputTooLong`] path can be exercised in tests
     /// without needing a pathological input -- mirrors
@@ -154,10 +185,12 @@ impl ScopedJoinLink {
             .issuer_endpoint_hint
             .encode()
             .map_err(|_| ScopedJoinLinkError::InvalidEndpointHint)?;
-        let mut binary = Vec::with_capacity(FIXED_BYTES + hint.len());
+        let capacity = FIXED_BYTES + hint.len() + ScopedLinkDisplayHint::MAX_ENCODED_BYTES;
+        let mut binary = Vec::with_capacity(capacity);
         binary.push(SCOPED_JOIN_LINK_VERSION);
         binary.extend_from_slice(self.room_id.as_bytes());
         binary.extend_from_slice(&hint);
+        ScopedLinkDisplayHint::encode_optional(self.display_hint.as_ref(), &mut binary);
         let checksum = checksum(&binary);
         binary.extend_from_slice(&checksum);
 
@@ -209,6 +242,10 @@ pub enum ScopedJoinLinkError {
     /// malformed, over its bounds, or names no dialable address.
     #[error("Scoped join link endpoint hint is invalid")]
     InvalidEndpointHint,
+    /// Test round 1, T8: the Space-name display hint is malformed, or the
+    /// key of the link's endpoint did not sign it for this room.
+    #[error("Scoped join link display hint is invalid")]
+    InvalidDisplayHint,
     #[error("Scoped join link exceeds the visible character limit")]
     OutputTooLong,
 }
@@ -220,8 +257,17 @@ mod tests {
 
     use super::*;
 
+    fn link_endpoint_secret() -> iroh::SecretKey {
+        iroh::SecretKey::from_bytes(&[0x22; 32])
+    }
+
     fn link_endpoint_id() -> iroh::EndpointId {
-        iroh::SecretKey::from_bytes(&[0x22; 32]).public()
+        link_endpoint_secret().public()
+    }
+
+    fn signed_name(secret: &iroh::SecretKey, name: &str) -> ScopedLinkDisplayHint {
+        let name = hub_core::room::RoomName::new(name.to_owned()).expect("a Space name");
+        ScopedLinkDisplayHint::sign(secret, sample_link().room_id(), name).expect("a named hint")
     }
 
     fn sample_link() -> ScopedJoinLink {
@@ -235,9 +281,9 @@ mod tests {
     }
 
     /// `sample_link`'s room id with `hint` written in place of an encoded
-    /// [`ScopedEndpointHint`], `trailing` after it, and a checksum
-    /// recomputed over both, so a test can put bytes the encoder never
-    /// would behind a valid checksum.
+    /// [`ScopedEndpointHint`], `trailing` after it -- where the display
+    /// hint's presence byte goes -- and a checksum recomputed over both, so
+    /// a test can put bytes the encoder never would behind a valid checksum.
     fn text_with_hint_bytes(hint: &[u8], trailing: &[u8]) -> String {
         let mut binary = vec![SCOPED_JOIN_LINK_VERSION];
         binary.extend_from_slice(sample_link().room_id().as_bytes());
@@ -268,14 +314,58 @@ mod tests {
         assert_eq!(parsed, link);
         assert_eq!(parsed.room_id(), link.room_id());
         assert_eq!(parsed.issuer_endpoint_hint(), link.issuer_endpoint_hint());
+        assert_eq!(parsed.display_hint(), None);
+    }
+
+    /// Test round 1, T8: the signed Space name travels with the link and
+    /// parses back; a name the link's endpoint key did not sign is refused.
+    #[test]
+    fn display_hint_round_trips_and_must_be_signed_by_the_links_endpoint() {
+        let hint = signed_name(&link_endpoint_secret(), "Book club");
+        let link = sample_link()
+            .with_display_hint(Some(hint.clone()))
+            .expect("the link's own key signed it");
+        let encoded = link.clone().into_text().expect("encode text");
+        let parsed = ScopedJoinLink::parse(&encoded).expect("parse text");
+        assert_eq!(parsed, link);
+        assert_eq!(parsed.display_hint(), Some(&hint));
+        assert_eq!(hint.space_name(), "Book club");
+
+        let stranger = iroh::SecretKey::from_bytes(&[0x33; 32]);
+        assert_eq!(
+            sample_link().with_display_hint(Some(signed_name(&stranger, "Book club"))),
+            Err(ScopedJoinLinkError::InvalidDisplayHint)
+        );
+
+        // The name changed in transit, behind a valid checksum.
+        let valid_hint = sample_link()
+            .issuer_endpoint_hint()
+            .encode()
+            .expect("encode hint");
+        let mut display = Vec::new();
+        ScopedLinkDisplayHint::encode_optional(Some(&hint), &mut display);
+        display[2] = b'C';
+        assert_eq!(
+            ScopedJoinLink::parse(&text_with_hint_bytes(&valid_hint, &display)),
+            Err(ScopedJoinLinkError::InvalidDisplayHint)
+        );
+        assert_eq!(
+            ScopedJoinLink::parse(&text_with_hint_bytes(&valid_hint, &[2])),
+            Err(ScopedJoinLinkError::InvalidDisplayHint),
+            "an unknown presence byte"
+        );
     }
 
     #[test]
     fn visible_chars_bound_matches_its_frontend_mirror() {
         // Mirrored by hand as the desktop frontend's
         // `SCOPED_JOIN_LINK_MAX_CHARS`: a change here must change it too.
-        assert_eq!(SCOPED_JOIN_LINK_VISIBLE_CHARS, 5_597);
-        let encoded = sample_link().into_text().expect("encode text");
+        assert_eq!(SCOPED_JOIN_LINK_VISIBLE_CHARS, 5_856);
+        let longest_name = "n".repeat(hub_core::limits::ROOM_NAME_BYTES);
+        let encoded = sample_link()
+            .with_display_hint(Some(signed_name(&link_endpoint_secret(), &longest_name)))
+            .and_then(ScopedJoinLink::into_text)
+            .expect("encode text");
         assert!(encoded.len() < SCOPED_JOIN_LINK_VISIBLE_CHARS);
     }
 
@@ -334,10 +424,10 @@ mod tests {
         );
         binary[corrupt_index] ^= 1;
 
-        // An unsupported version -- the id-only version 1 layout included --
-        // is rejected before the checksum is even consulted, so it does not
-        // need recomputing here (mirrors `scoped_invite_link`'s own
-        // `bad_version` case).
+        // An unsupported version -- the hintless version 2 and id-only
+        // version 1 layouts included -- is rejected before the checksum is
+        // even consulted, so it does not need recomputing here (mirrors
+        // `scoped_invite_link`'s own `bad_version` case).
         binary[0] = SCOPED_JOIN_LINK_VERSION - 1;
         let bad_version = format!(
             "{SCOPED_JOIN_LINK_PREFIX}{}",
@@ -358,14 +448,14 @@ mod tests {
             .encode()
             .expect("encode hint");
         assert_eq!(
-            ScopedJoinLink::parse(&text_with_hint_bytes(&valid_hint, &[])),
+            ScopedJoinLink::parse(&text_with_hint_bytes(&valid_hint, &[0])),
             Ok(sample_link()),
             "the documented layout is exactly what the encoder writes"
         );
         assert_eq!(
-            ScopedJoinLink::parse(&text_with_hint_bytes(&valid_hint, &[0])),
+            ScopedJoinLink::parse(&text_with_hint_bytes(&valid_hint, &[0, 0])),
             Err(ScopedJoinLinkError::InvalidEncoding),
-            "a byte after the hint"
+            "a byte after the hints"
         );
 
         let too_many = (0..=hub_core::limits::ENDPOINT_DIRECT_ADDRESSES)

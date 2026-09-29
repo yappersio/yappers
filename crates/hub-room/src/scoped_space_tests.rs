@@ -957,6 +957,7 @@ impl HistoryBuilder<'_> {
             channel_type: RoomChannelType::TEXT,
             channel,
             name: RoomChannelName::new("general".to_string()).unwrap(),
+            icon: None,
         };
         let control = RoomScopedControlAction::channel_created(&action).unwrap();
         // A channel's founding operation names no dependency and carries no
@@ -1843,6 +1844,9 @@ impl HistoryBuilder<'_> {
             version: WireVersion::new(),
             name: RoomChannelName::new(format!("Role {}", self.step)).unwrap(),
             permissions: self.random_mask(),
+            color: None,
+            badge: None,
+            hoist: false,
         };
         let control = RoomScopedControlAction::role_defined(&action).unwrap();
         let draft = self.space_draft(&control);
@@ -1864,6 +1868,9 @@ impl HistoryBuilder<'_> {
             role_id,
             name: RoomChannelName::new(format!("Role {}", self.step)).unwrap(),
             permissions: self.random_mask(),
+            color: None,
+            badge: None,
+            hoist: false,
         };
         let control = RoomScopedControlAction::role_updated(&action).unwrap();
         let mut draft = self.space_draft(&control);
@@ -2339,6 +2346,9 @@ fn role_reader_history(cast: &[Author]) -> (RoomId, Vec<SignedRoomScopedOperatio
         version: WireVersion::new(),
         name: RoomChannelName::new("Readers".to_string()).unwrap(),
         permissions: RoomPermissions::SEND_MESSAGE,
+        color: None,
+        badge: None,
+        hoist: false,
     };
     let draft = builder.space_draft(&RoomScopedControlAction::role_defined(&action).unwrap());
     let role = sign(&mut builder, 0, draft, vec![member]);
@@ -2366,6 +2376,7 @@ fn role_reader_history(cast: &[Author]) -> (RoomId, Vec<SignedRoomScopedOperatio
         channel_type: RoomChannelType::TEXT,
         channel,
         name: RoomChannelName::new("readers".to_string()).unwrap(),
+        icon: None,
     };
     let control = RoomScopedControlAction::channel_created(&action).unwrap();
     let draft = Draft {

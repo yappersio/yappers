@@ -28,7 +28,7 @@ use crate::{
     },
 };
 use crate::{
-    InitialVaultProtector, ProfileTextUpdate, StateInvalidationScope,
+    InitialVaultProtector, ProfileAvatarUpdate, ProfileUpdate, StateInvalidationScope,
     account_protocol_server::{clear_protocol_bind_hook, set_protocol_bind_hook},
     account_view_publication::set_rebuilt_view_pre_publish_hook,
     friend_ingress::fail_next_live_publication,
@@ -1583,13 +1583,14 @@ async fn startup_retries_changed_account_view_candidate_after_profile_write() {
                 Box::new(move |app| {
                     let write = app
                         .profile_authoring()
-                        .set_text(
+                        .set(
                             device.signing_device(),
-                            ProfileTextUpdate {
+                            ProfileUpdate {
                                 display_name: ProfileDisplayName::new("Startup race".to_owned())
                                     .unwrap(),
                                 about: Some(BoundedString::new("fresh state".to_owned()).unwrap()),
                                 status: None,
+                                avatar: ProfileAvatarUpdate::Keep,
                             },
                             1,
                         )

@@ -1,11 +1,18 @@
 //! Application admission for authenticated live-audio sessions and the
 //! voice sessions that carry them, over DIRECT calls and Space voice links.
+//!
+//! A DIRECT session is admitted against its durable accepted audio controls,
+//! or -- a DM call ring (`ring_admission.rs`, `docs/design/dm-calls.md`) --
+//! against the accepted contact before anyone answers. The responder tells
+//! them apart by the store: a session id with a durable audio session record
+//! is the former, any other the latter.
 
 mod admission;
 mod media_crypto;
 pub use media_crypto::AudioMediaCipherError;
 mod media_io;
 mod responder;
+mod ring_admission;
 mod space_link;
 mod transport;
 mod voice_activity;
@@ -23,6 +30,7 @@ pub use media_io::{
 pub use responder::{
     HubLiveAudioResponder, IncomingAudioSession, IncomingAudioSessions, incoming_audio_responder,
 };
+pub(crate) use ring_admission::{RingTargetsError, dm_call_ring_targets, prepare_ring};
 pub(crate) use space_link::{SpaceLinkEnded, SpaceLinkSetup};
 pub use transport::{
     LiveAudioSessionEnd, LiveAudioSessionReport, LiveAudioTransportError, run_live_audio_session,
@@ -85,11 +93,24 @@ pub struct PreparedAudioSession {
 pub struct HubAudioAuthority {
     app: Arc<HubApp>,
     local_account_id: AccountId,
-    local_role: AudioSessionRole,
-    accepted_record: AudioSessionRecord,
     local_device: Arc<DeviceKeyBundle>,
     peer_account_id: AccountId,
     peer_device: ActiveDeviceEntry,
+    basis: AuthorityBasis,
+}
+
+/// What a DIRECT session's authority was admitted against, and is
+/// rechecked against while it runs.
+#[derive(Clone, Copy)]
+enum AuthorityBasis {
+    /// The durable accepted audio controls of this record.
+    Accepted {
+        local_role: AudioSessionRole,
+        record: AudioSessionRecord,
+    },
+    /// A DM call ring: the accepted contact and both devices' places in
+    /// their accounts' current manifests.
+    Ring,
 }
 
 pub struct HubAudioHandshakeAttempt {
@@ -108,6 +129,17 @@ impl AudioSessionResponderAuthService {
             local_account_id,
             local_device,
         }
+    }
+
+    /// Whether `session_id` is a DM call ring: no durable audio session is
+    /// recorded for it (see the module doc).
+    fn is_ring(&self, session_id: AudioSessionId) -> Result<bool, AudioHandshakeError> {
+        self.app
+            .store()
+            .audio_sessions()
+            .get(self.local_account_id, session_id)
+            .map(|record| record.is_none())
+            .map_err(|_| AudioHandshakeError::Rejected("audio authority unavailable"))
     }
 
     fn current_snapshot(
@@ -210,6 +242,16 @@ impl AudioSessionResponderAuth for AudioSessionResponderAuthService {
         peer: AuthenticatedTransportPeer,
         initiator: &AudioSessionHello,
     ) -> Result<PreparedAudioResponder<Self::Attempt>, AudioHandshakeError> {
+        if self.is_ring(initiator.parameters.context.session_id)? {
+            let (responder, attempt) = ring_admission::ring_responder(
+                Arc::clone(&self.app),
+                self.local_account_id,
+                Arc::clone(&self.local_device),
+                peer,
+                initiator,
+            )?;
+            return Ok(PreparedAudioResponder::new(responder, attempt));
+        }
         let snapshot = load_snapshot(
             &self.app,
             self.local_account_id,
@@ -250,11 +292,21 @@ impl AudioSessionResponderAuth for AudioSessionResponderAuthService {
         transcript: &AudioSessionTranscript,
         exporter: &AudioSessionExporterSecret,
     ) -> Result<AudioSessionProof, AudioHandshakeError> {
+        let parameters = transcript.hello_transcript.initiator_hello.parameters;
+        if self.is_ring(parameters.context.session_id)? {
+            return ring_admission::prove_ring_responder(
+                &self.app,
+                self.local_account_id,
+                &self.local_device,
+                transcript,
+                exporter,
+            );
+        }
         let snapshot = self.current_snapshot(transcript)?;
         create_audio_session_proof(
             &self.local_device,
             &snapshot.local_manifest,
-            transcript.hello_transcript.initiator_hello.parameters,
+            parameters,
             transcript,
             HandshakeRole::RESPONDER,
             exporter,
@@ -270,6 +322,23 @@ impl AudioSessionResponderAuth for AudioSessionResponderAuthService {
         exporter: &AudioSessionExporterSecret,
         proof: &AudioSessionProof,
     ) -> Result<Self::Authorization, AudioHandshakeError> {
+        let session_id = transcript
+            .hello_transcript
+            .initiator_hello
+            .parameters
+            .context
+            .session_id;
+        if self.is_ring(session_id)? {
+            return ring_admission::authorize_ring_initiator(
+                Arc::clone(&self.app),
+                self.local_account_id,
+                Arc::clone(&self.local_device),
+                peer,
+                transcript,
+                exporter,
+                proof,
+            );
+        }
         let snapshot = self.current_snapshot(transcript)?;
         if peer.endpoint_id() != snapshot.offerer_entry.iroh_endpoint_id {
             return Err(AudioHandshakeError::EndpointOrRoleMismatch);
@@ -384,28 +453,60 @@ impl HubAudioAuthority {
     }
 
     fn revalidate_at(&self, now_ms: u64) -> Result<(), AudioAuthorityError> {
-        let current = load_snapshot(
-            &self.app,
-            self.local_account_id,
-            self.accepted_record.session_id,
-            self.local_role,
-            now_ms,
-            AdmissionPhase::Established,
-        )
-        .map_err(|error| match error {
+        let authority_error = |error| match error {
             AdmissionError::Changed => AudioAuthorityError::Changed,
             AdmissionError::Unavailable => AudioAuthorityError::Unavailable,
             AdmissionError::RoomScopeUnsupported => AudioAuthorityError::RoomScopeUnsupported,
-        })?;
-        if current.record != self.accepted_record {
-            return Err(AudioAuthorityError::Changed);
+        };
+        match self.basis {
+            AuthorityBasis::Accepted { local_role, record } => {
+                let current = load_snapshot(
+                    &self.app,
+                    self.local_account_id,
+                    record.session_id,
+                    local_role,
+                    now_ms,
+                    AdmissionPhase::Established,
+                )
+                .map_err(authority_error)?;
+                if current.record != record {
+                    return Err(AudioAuthorityError::Changed);
+                }
+            }
+            AuthorityBasis::Ring => {
+                let current = ring_admission::load_ring_snapshot(
+                    &self.app,
+                    self.local_account_id,
+                    &self.local_device,
+                    self.peer_account_id,
+                    (
+                        self.peer_device.device_id,
+                        self.peer_device.device_generation,
+                    ),
+                )
+                .map_err(authority_error)?;
+                if !current.keeps_peer_device(&self.peer_device) {
+                    return Err(AudioAuthorityError::Changed);
+                }
+            }
         }
         Ok(())
     }
 
+    /// The durable accepted record this session was admitted against;
+    /// `None` for a DM call ring.
     #[must_use]
-    pub const fn record(&self) -> &AudioSessionRecord {
-        &self.accepted_record
+    pub const fn record(&self) -> Option<&AudioSessionRecord> {
+        match &self.basis {
+            AuthorityBasis::Accepted { record, .. } => Some(record),
+            AuthorityBasis::Ring => None,
+        }
+    }
+
+    /// Whether this session is a DM call ring (see the module doc).
+    #[must_use]
+    pub const fn is_ring(&self) -> bool {
+        matches!(self.basis, AuthorityBasis::Ring)
     }
 
     #[must_use]

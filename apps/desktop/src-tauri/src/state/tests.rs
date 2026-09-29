@@ -42,6 +42,7 @@ async fn stalled_friend_invite_publication_does_not_block_text_message_persisten
             space_id.clone(),
             "general".to_owned(),
             ScopedChannelAccessChoice::Open,
+            None,
         )
         .await
         .unwrap();

@@ -13,8 +13,18 @@
 //! Admin appointed or removed, or the Space transferred, by anyone but the
 //! owner, a transfer to the owner itself -- are `scoped_rejected`; a
 //! subject, new owner or local account that is no member is
-//! `scoped_not_member`; and a name over a channel name's bound is
-//! `scoped_invalid_input`.
+//! `scoped_not_member`; and a name over a channel name's bound, a colour past
+//! `0xFFFFFF` or a badge that is no kebab-case ASCII icon id within its bound
+//! is `scoped_invalid_input`.
+//!
+//! # A role's look
+//!
+//! A role's colour crosses the bridge as its `0xRRGGBB` number, its badge as
+//! the icon id, each `null` for the default, beside `hoist` (test round 1,
+//! T10). A definition and an update each state all three in full, so an
+//! update's `null` clears. The role list comes in the Space's role order,
+//! first defined highest, and a member row lists its roles in the same
+//! order, so its first role is its top role (`scoped_spaces.rs`).
 //!
 //! # Permissions on the bridge
 //!
@@ -31,8 +41,12 @@
 //! binding checked under `self.operations` -- and reads the clock only after
 //! that, under the lock its commit runs under.
 
-use hub_app::{ScopedRoleSummary, ScopedRoomError};
-use hub_core::{ids::RoomOperationId, room_permissions::RoomPermissions};
+use hub_app::{ScopedRoleLook, ScopedRoleSummary, ScopedRoomError};
+use hub_core::{
+    ids::RoomOperationId,
+    room_permissions::RoomPermissions,
+    room_scoped_control::{RoomIconId, RoomRoleColor},
+};
 use hub_crypto::DeviceKeyBundle;
 use serde::Serialize;
 
@@ -96,11 +110,35 @@ fn parse_scoped_permissions(names: &[String]) -> Result<RoomPermissions, Desktop
     Ok(permissions)
 }
 
+/// The look the bridge states, validated the way the wire validates it:
+/// `scoped_invalid_input` for a colour past `0xFFFFFF` or a badge that is no
+/// kebab-case ASCII icon id within its bound.
+fn parse_scoped_role_look(
+    color: Option<u32>,
+    badge: Option<String>,
+    hoist: bool,
+) -> Result<ScopedRoleLook, DesktopStateError> {
+    let color = color
+        .map(RoomRoleColor::new)
+        .transpose()
+        .map_err(|_| scoped_invalid_input())?;
+    let badge = badge
+        .map(RoomIconId::new)
+        .transpose()
+        .map_err(|_| scoped_invalid_input())?;
+    Ok(ScopedRoleLook {
+        color,
+        badge,
+        hoist,
+    })
+}
+
 // -- Response DTOs --
 
 /// Mirrors `space_roles`' [`ScopedRoleSummary`] list: every role standing
-/// here, in the order the roles were defined, each with how many current
-/// members hold it.
+/// here, in the Space's role order -- the order the roles were defined in,
+/// the first highest -- each with its look and how many current members
+/// hold it.
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ScopedSpaceRolesResponse {
@@ -131,6 +169,11 @@ struct ScopedRoleSummaryDto {
     role_id: String,
     name: String,
     permissions: Vec<&'static str>,
+    /// `0xRRGGBB`; `None` for the default colour.
+    color: Option<u32>,
+    /// An icon id of the app's built-in set; `None` for no badge.
+    badge: Option<String>,
+    hoist: bool,
     member_count: u32,
 }
 
@@ -139,6 +182,9 @@ fn scoped_role_summary_dto(summary: ScopedRoleSummary) -> ScopedRoleSummaryDto {
         role_id: encode_id(summary.role_id.as_bytes()),
         name: summary.name.as_str().to_owned(),
         permissions: scoped_permission_names(summary.permissions),
+        color: summary.color.map(RoomRoleColor::rgb),
+        badge: summary.badge.map(|badge| badge.as_str().to_owned()),
+        hoist: summary.hoist,
         member_count: u32::try_from(summary.member_count).unwrap_or(u32::MAX),
     }
 }
@@ -177,19 +223,24 @@ impl DesktopState {
     }
 
     /// Needs `manage_roles` and every bit of `permissions` (ADR 0055 plan
-    /// slice S36b).
+    /// slice S36b); `color`, `badge` and `hoist` are the role's look (see
+    /// this module's own doc).
     pub async fn scoped_define_role(
         &self,
         space_id: String,
         name: String,
         permissions: Vec<String>,
+        color: Option<u32>,
+        badge: Option<String>,
+        hoist: bool,
     ) -> Result<ScopedDefineRoleResponse, DesktopStateError> {
         let room_id = parse_scoped_room_id(&space_id)?;
         let permissions = parse_scoped_permissions(&permissions)?;
+        let look = parse_scoped_role_look(color, badge, hoist)?;
         let scoped = self.app.scoped_rooms();
         let role_id = self
             .scoped_role_write(|device, now| {
-                scoped.define_role(device, room_id, &name, permissions, now)
+                scoped.define_role(device, room_id, &name, permissions, look, now)
             })
             .await?;
         Ok(ScopedDefineRoleResponse {
@@ -197,22 +248,27 @@ impl DesktopState {
         })
     }
 
-    /// Replaces the role's name and permissions; needs `manage_roles` and
-    /// every bit of `permissions`, and adds no bit to a role the local
-    /// account holds itself (ADR 0055 plan slice S36b).
+    /// Replaces the role's name, permissions and look in full; needs
+    /// `manage_roles` and every bit of `permissions`, and adds no bit to a
+    /// role the local account holds itself (ADR 0055 plan slice S36b).
+    #[allow(clippy::too_many_arguments)]
     pub async fn scoped_update_role(
         &self,
         space_id: String,
         role_id: String,
         name: String,
         permissions: Vec<String>,
+        color: Option<u32>,
+        badge: Option<String>,
+        hoist: bool,
     ) -> Result<ScopedOperationResponse, DesktopStateError> {
         let room_id = parse_scoped_room_id(&space_id)?;
         let role_id = parse_scoped_operation_id(&role_id)?;
         let permissions = parse_scoped_permissions(&permissions)?;
+        let look = parse_scoped_role_look(color, badge, hoist)?;
         let scoped = self.app.scoped_rooms();
         self.scoped_role_write(|device, now| {
-            scoped.update_role(device, room_id, role_id, &name, permissions, now)
+            scoped.update_role(device, room_id, role_id, &name, permissions, look, now)
         })
         .await
         .map(ScopedOperationResponse::new)
@@ -548,7 +604,14 @@ mod tests {
 
     async fn define(state: &DesktopState, space_id: &str, name: &str, bits: &[&str]) -> String {
         let defined = state
-            .scoped_define_role(space_id.to_owned(), name.to_owned(), permissions(bits))
+            .scoped_define_role(
+                space_id.to_owned(),
+                name.to_owned(),
+                permissions(bits),
+                None,
+                None,
+                false,
+            )
             .await
             .unwrap();
         serde_json::to_value(defined).unwrap()["roleId"]
@@ -622,6 +685,9 @@ mod tests {
                 "roleId": role_id,
                 "name": "Moderators",
                 "permissions": ["ban", "kick"],
+                "color": null,
+                "badge": null,
+                "hoist": false,
                 "memberCount": 0,
             }])
         );
@@ -632,6 +698,9 @@ mod tests {
                 role_id.clone(),
                 "Helpers".to_owned(),
                 permissions(&["delete_others_messages", "kick"]),
+                None,
+                None,
+                false,
             )
             .await
             .unwrap();
@@ -643,6 +712,9 @@ mod tests {
                 "roleId": role_id,
                 "name": "Helpers",
                 "permissions": ["delete_others_messages", "kick"],
+                "color": null,
+                "badge": null,
+                "hoist": false,
                 "memberCount": 0,
             }])
         );
@@ -662,6 +734,9 @@ mod tests {
                     role_id.clone(),
                     "Again".to_owned(),
                     Vec::new(),
+                    None,
+                    None,
+                    false,
                 )
                 .await,
             ScopedErrorKind::NotFound,
@@ -943,7 +1018,14 @@ mod tests {
 
         assert_refused(
             member
-                .scoped_define_role(space_id.clone(), "Mine".to_owned(), permissions(&["kick"]))
+                .scoped_define_role(
+                    space_id.clone(),
+                    "Mine".to_owned(),
+                    permissions(&["kick"]),
+                    None,
+                    None,
+                    false,
+                )
                 .await,
             ScopedErrorKind::Rejected,
         );
@@ -954,6 +1036,9 @@ mod tests {
                     role_id.clone(),
                     "Renamed".to_owned(),
                     permissions(&["kick"]),
+                    None,
+                    None,
+                    false,
                 )
                 .await,
             ScopedErrorKind::Rejected,
@@ -988,6 +1073,169 @@ mod tests {
         );
     }
 
+    /// Test round 1, T10: a role's colour, badge and hoist cross the bridge
+    /// both ways; an update stating none clears them, and a colour past
+    /// `0xFFFFFF` or a badge that is no kebab-case ASCII icon id is refused
+    /// as `scoped_invalid_input` before anything is signed.
+    #[tokio::test]
+    async fn a_role_look_crosses_the_bridge_and_bad_looks_are_invalid_input() {
+        let (_directory, owner) = ready_state().await;
+        let space_id = owned_space(&owner).await;
+        let defined = owner
+            .scoped_define_role(
+                space_id.clone(),
+                "Guards".to_owned(),
+                permissions(&["kick"]),
+                Some(0x3498DB),
+                Some("crossed-swords".to_owned()),
+                true,
+            )
+            .await
+            .unwrap();
+        let role_id = serde_json::to_value(defined).unwrap()["roleId"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        let role = roles_of(&owner, &space_id).await[0].clone();
+        assert_eq!(role["roleId"], role_id.as_str());
+        assert_eq!(role["color"], 0x3498DB);
+        assert_eq!(role["badge"], "crossed-swords");
+        assert_eq!(role["hoist"], true);
+
+        owner
+            .scoped_update_role(
+                space_id.clone(),
+                role_id.clone(),
+                "Guards".to_owned(),
+                permissions(&["kick"]),
+                Some(0xFF_FFFF),
+                None,
+                false,
+            )
+            .await
+            .unwrap();
+        let role = roles_of(&owner, &space_id).await[0].clone();
+        assert_eq!(role["color"], 0xFF_FFFF);
+        assert_eq!(role["badge"], Value::Null);
+        assert_eq!(role["hoist"], false);
+
+        for (color, badge) in [
+            (Some(0x100_0000), None),
+            (Some(u32::MAX), None),
+            (None, Some("Crossed-Swords")),
+            (None, Some("crossed_swords")),
+            (None, Some("-crown")),
+            (None, Some("crown-")),
+            (None, Some("")),
+            (None, Some("kil\u{131}\u{e7}")),
+        ] {
+            let badge = badge.map(str::to_owned);
+            assert_refused(
+                owner
+                    .scoped_define_role(
+                        space_id.clone(),
+                        "Bad".to_owned(),
+                        Vec::new(),
+                        color,
+                        badge.clone(),
+                        false,
+                    )
+                    .await,
+                ScopedErrorKind::InvalidInput,
+            );
+            assert_refused(
+                owner
+                    .scoped_update_role(
+                        space_id.clone(),
+                        role_id.clone(),
+                        "Guards".to_owned(),
+                        permissions(&["kick"]),
+                        color,
+                        badge,
+                        true,
+                    )
+                    .await,
+                ScopedErrorKind::InvalidInput,
+            );
+        }
+        assert_refused(
+            owner
+                .scoped_define_role(
+                    space_id.clone(),
+                    "Bad".to_owned(),
+                    Vec::new(),
+                    None,
+                    Some("b".repeat(49)),
+                    false,
+                )
+                .await,
+            ScopedErrorKind::InvalidInput,
+        );
+        let roles = roles_of(&owner, &space_id).await;
+        assert_eq!(roles.as_array().unwrap().len(), 1);
+        assert_eq!(roles[0]["color"], 0xFF_FFFF);
+    }
+
+    /// Test round 1, T10: a member row lists its roles in the role list's
+    /// order, the first defined highest, whatever order they were assigned
+    /// in, so its first role id is its top role and the first of them the
+    /// role list marks hoisted is the group the member list shows it in.
+    #[tokio::test]
+    async fn a_member_row_lists_its_roles_in_role_order() {
+        let (_owner_directory, owner) = ready_state().await;
+        let (_member_directory, member) = ready_state().await;
+        let member_account_id = account_id_of(&member);
+        let space_id = space_with_member(&owner, &member).await;
+        let mut defined = Vec::new();
+        for (name, hoist) in [("First", false), ("Second", true), ("Third", true)] {
+            let role = owner
+                .scoped_define_role(
+                    space_id.clone(),
+                    name.to_owned(),
+                    Vec::new(),
+                    None,
+                    None,
+                    hoist,
+                )
+                .await
+                .unwrap();
+            let role_id = serde_json::to_value(role).unwrap()["roleId"]
+                .as_str()
+                .unwrap()
+                .to_owned();
+            defined.push(role_id);
+        }
+        for role_id in defined.iter().rev() {
+            owner
+                .scoped_assign_role(space_id.clone(), role_id.clone(), member_account_id.clone())
+                .await
+                .unwrap();
+        }
+        let roles = roles_of(&owner, &space_id).await;
+        let listed: Vec<&str> = roles
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|role| role["roleId"].as_str().unwrap())
+            .collect();
+        assert_eq!(listed, defined);
+        let row = member_row(&owner, &space_id, &member_account_id).await;
+        assert_eq!(row["roleIds"], json!(defined));
+        let hoisted = row["roleIds"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|role_id| {
+                roles
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .any(|role| role["roleId"] == **role_id && role["hoist"] == true)
+            })
+            .cloned();
+        assert_eq!(hoisted, Some(json!(defined[1])));
+    }
+
     #[tokio::test]
     async fn bad_role_input_is_rejected_as_invalid_input() {
         let (_directory, state) = ready_state().await;
@@ -1000,7 +1248,14 @@ mod tests {
         );
         assert_refused(
             state
-                .scoped_define_role("not-a-space".to_owned(), "Role".to_owned(), Vec::new())
+                .scoped_define_role(
+                    "not-a-space".to_owned(),
+                    "Role".to_owned(),
+                    Vec::new(),
+                    None,
+                    None,
+                    false,
+                )
                 .await,
             ScopedErrorKind::InvalidInput,
         );
@@ -1010,6 +1265,9 @@ mod tests {
                     space_id.clone(),
                     "Role".to_owned(),
                     permissions(&["kick", "ban"]),
+                    None,
+                    None,
+                    false,
                 )
                 .await,
             ScopedErrorKind::InvalidInput,
@@ -1020,6 +1278,9 @@ mod tests {
                     space_id.clone(),
                     "Role".to_owned(),
                     permissions(&["administrator"]),
+                    None,
+                    None,
+                    false,
                 )
                 .await,
             ScopedErrorKind::InvalidInput,
@@ -1027,7 +1288,14 @@ mod tests {
         // A name over a channel name's 100-byte bound.
         assert_refused(
             state
-                .scoped_define_role(space_id.clone(), "r".repeat(101), Vec::new())
+                .scoped_define_role(
+                    space_id.clone(),
+                    "r".repeat(101),
+                    Vec::new(),
+                    None,
+                    None,
+                    false,
+                )
                 .await,
             ScopedErrorKind::InvalidInput,
         );
@@ -1038,6 +1306,9 @@ mod tests {
                     "short".to_owned(),
                     "Role".to_owned(),
                     Vec::new(),
+                    None,
+                    None,
+                    false,
                 )
                 .await,
             ScopedErrorKind::InvalidInput,

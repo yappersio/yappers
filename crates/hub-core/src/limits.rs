@@ -80,6 +80,9 @@ pub const PAYLOAD_AEAD_TAG_BYTES: usize = 16;
 pub const SIGNED_OP_DOMAIN_PAYLOAD_BYTES: usize = 65_536;
 pub const ACCOUNT_OPERATION_BODY_BYTES: usize = 64_506;
 pub const PROFILE_SMALL_AVATAR_BYTES: usize = 55_138;
+/// Test round 1, T9: the most pixels a small profile photo may have a side
+/// (`crate::profile_avatar`).
+pub const PROFILE_SMALL_AVATAR_MAX_DIMENSION: u32 = 512;
 pub const PROFILE_CARD_BYTES: usize = 64 * 1024;
 pub const ACCOUNT_VIEW_SNAPSHOT_BYTES: usize = 16_777_216;
 pub const CANONICAL_DECODER_STATIC_NESTING: usize = 8;
@@ -180,9 +183,13 @@ const _: () = assert!(
 pub const ROOM_SCOPED_GENESIS_ID_BODY_BYTES: usize = 102;
 /// V1 byte + kind byte + genesis id body + bounded Space name + permission mask.
 pub const ROOM_SPACE_CREATED_ACTION_BYTES: usize = 237;
-/// V1 byte + kind byte + channel type byte + fixed channel id body + bounded
-/// channel name.
-pub const ROOM_CHANNEL_CREATED_ACTION_BYTES: usize = 169;
+/// V1 byte + kind byte + channel type byte + fixed channel id body (V1 byte,
+/// 32-byte room, 32-byte nonce) + bounded channel name (one-byte length
+/// prefix and `ROOM_CHANNEL_NAME_BYTES`) + the optional icon (Option tag,
+/// one-byte length prefix and `ROOM_ICON_ID_BYTES`, test round 1, T10) =
+/// 3 + 65 + 101 + 50 = 219.
+pub const ROOM_CHANNEL_CREATED_ACTION_BYTES: usize =
+    1 + 1 + 1 + (1 + 32 + 32) + (1 + ROOM_CHANNEL_NAME_BYTES) + (1 + 1 + ROOM_ICON_ID_BYTES);
 /// Bytewise-compared fractional-index key bound (ADR 0055 plan slice S20,
 /// `hub_core::fractional_index`): generous enough that repeated subdivision
 /// practically never reaches it (this many printable-ASCII "digit"
@@ -254,17 +261,32 @@ const _: () = assert!(
         && crate::room_permissions::RoomPermissions::ALL_ASSIGNABLE.bits() < 1 << 14,
     "a full permission mask must be exactly a two-byte Postcard varint"
 );
+/// Bound on the id of an icon of the app's built-in set, kebab-case ASCII:
+/// a role's badge or a channel's icon (test round 1, T10).
+pub const ROOM_ICON_ID_BYTES: usize = 48;
+/// Exact maximum canonical role look inside a `ROLE_DEFINED` or
+/// `ROLE_UPDATED` body: the colour's Option tag and its RGB value (at most
+/// `0xFFFFFF`, a four-byte Postcard varint) + the badge's Option tag, its
+/// one-byte length prefix (`ROOM_ICON_ID_BYTES` being under 128) and at
+/// most that many bytes + the hoist byte = (1 + 4) + (1 + 1 + 48) + 1 = 56.
+pub const ROOM_ROLE_LOOK_BYTES: usize = (1 + 4) + (1 + 1 + ROOM_ICON_ID_BYTES) + 1;
+const _: () = assert!(
+    crate::room_scoped_control::RoomRoleColor::MAX_RGB >= 1 << 21
+        && crate::room_scoped_control::RoomRoleColor::MAX_RGB < 1 << 28
+        && ROOM_ICON_ID_BYTES < 128,
+    "a role's colour must stay a four-byte Postcard varint and an icon id's length one byte"
+);
 /// Exact maximum canonical `ROLE_DEFINED` body (ADR 0055 plan slice S33a,
 /// owner decision 30): V1 byte + a role name bounded like a channel's (a
 /// one-byte Postcard varint length prefix, `ROOM_CHANNEL_NAME_BYTES` being
-/// under 128, then at most that many bytes) + the permission mask =
-/// 1 + 1 + 100 + 2 = 104.
+/// under 128, then at most that many bytes) + the permission mask + the
+/// role's look (`ROOM_ROLE_LOOK_BYTES`) = 1 + 1 + 100 + 2 + 56 = 160.
 pub const ROOM_ROLE_DEFINED_ACTION_BYTES: usize =
-    1 + 1 + ROOM_CHANNEL_NAME_BYTES + ROOM_PERMISSIONS_MASK_BYTES;
+    1 + 1 + ROOM_CHANNEL_NAME_BYTES + ROOM_PERMISSIONS_MASK_BYTES + ROOM_ROLE_LOOK_BYTES;
 /// Exact maximum canonical `ROLE_UPDATED` body: V1 byte + 32-byte role id +
-/// the same bounded name and mask = 1 + 32 + 1 + 100 + 2 = 136.
+/// the same bounded name, mask and look = 1 + 32 + 1 + 100 + 2 + 56 = 192.
 pub const ROOM_ROLE_UPDATED_ACTION_BYTES: usize =
-    1 + 32 + 1 + ROOM_CHANNEL_NAME_BYTES + ROOM_PERMISSIONS_MASK_BYTES;
+    1 + 32 + 1 + ROOM_CHANNEL_NAME_BYTES + ROOM_PERMISSIONS_MASK_BYTES + ROOM_ROLE_LOOK_BYTES;
 /// Exact canonical `ROLE_DELETED` body: V1 byte + 32-byte role id = 33.
 pub const ROOM_ROLE_DELETED_ACTION_BYTES: usize = 1 + 32;
 /// Exact canonical `ROLE_ASSIGNED` body: V1 byte + 32-byte role id +
@@ -327,9 +349,13 @@ pub const ROOM_CHANNEL_TOPIC_BYTES: usize = 1_024;
 /// S41a): V1 byte + Option tag, one-byte Postcard varint length prefix and a
 /// bounded channel name (`ROOM_CHANNEL_NAME_BYTES`, 100) + Option tag,
 /// two-byte length prefix and a bounded topic (`ROOM_CHANNEL_TOPIC_BYTES`,
-/// 1,024) = 1 + 102 + 1,027 = 1,130.
-pub const ROOM_CHANNEL_UPDATED_ACTION_BYTES: usize =
-    1 + (1 + 1 + ROOM_CHANNEL_NAME_BYTES) + (1 + 2 + ROOM_CHANNEL_TOPIC_BYTES);
+/// 1,024) + the icon change's Option tag and the new icon's Option tag,
+/// one-byte length prefix and a bounded icon id (`ROOM_ICON_ID_BYTES`, 48;
+/// test round 1, T10) = 1 + 102 + 1,027 + 51 = 1,181.
+pub const ROOM_CHANNEL_UPDATED_ACTION_BYTES: usize = 1
+    + (1 + 1 + ROOM_CHANNEL_NAME_BYTES)
+    + (1 + 2 + ROOM_CHANNEL_TOPIC_BYTES)
+    + (1 + 1 + 1 + ROOM_ICON_ID_BYTES);
 /// Exact canonical `CHANNEL_ARCHIVED` body (ADR 0055 plan slice S41a): the
 /// V1 byte alone = 1.
 pub const ROOM_CHANNEL_ARCHIVED_ACTION_BYTES: usize = 1;
@@ -787,17 +813,27 @@ const _: () = assert!(
     "every presence and typing frame must fit the scoped session frame budget"
 );
 
-/// Plan slice S47b (ADR 0039): exact maximum canonical
-/// `RoomMemberProfileCardUnsigned`: V1 byte + 32-byte room, account and
-/// manifest ids + five-byte manifest generation + 32-byte signer device id +
-/// five-byte signer generation + 32-byte signer key + ten-byte profile
-/// revision + display name (two-byte length prefix and 128 bytes) + ten-byte
-/// issue time + (plan slice FF1) an optional ten-character friend code (one
-/// tag byte and ten bytes) = 332.
-pub const ROOM_MEMBER_PROFILE_CARD_UNSIGNED_BYTES: usize =
+/// Plan slice S47b (ADR 0039): the most canonical bytes of a
+/// `RoomMemberProfileCardUnsigned` before its small avatar: V1 byte + 32-byte
+/// room, account and manifest ids + five-byte manifest generation + 32-byte
+/// signer device id + five-byte signer generation + 32-byte signer key +
+/// ten-byte profile revision + display name (two-byte length prefix and 128
+/// bytes) + ten-byte issue time + (plan slice FF1) an optional ten-character
+/// friend code (one tag byte and ten bytes) = 332.
+const ROOM_MEMBER_PROFILE_CARD_TEXT_BYTES: usize =
     1 + 3 * 32 + 5 + 32 + 5 + 32 + 10 + 2 + DISPLAY_NAME_BYTES + 10 + 1 + 10;
+/// Exact maximum canonical `RoomMemberProfileCardUnsigned`: the fields above,
+/// then (test round 1, T9) an optional small avatar (one tag byte, a
+/// three-byte Postcard varint length prefix and `PROFILE_SMALL_AVATAR_BYTES`):
+/// 332 + 1 + 3 + 55,138 = 55,474.
+pub const ROOM_MEMBER_PROFILE_CARD_UNSIGNED_BYTES: usize =
+    ROOM_MEMBER_PROFILE_CARD_TEXT_BYTES + 1 + 3 + PROFILE_SMALL_AVATAR_BYTES;
+const _: () = assert!(
+    PROFILE_SMALL_AVATAR_BYTES >= 1 << 14 && PROFILE_SMALL_AVATAR_BYTES < 1 << 21,
+    "a maximal small avatar's length prefix must be exactly a three-byte Postcard varint"
+);
 /// Exact maximum canonical `RoomMemberProfileCard`: V1 byte + unsigned +
-/// 64-byte device signature = 397.
+/// 64-byte device signature = 55,539.
 pub const ROOM_MEMBER_PROFILE_CARD_BYTES: usize = 1 + ROOM_MEMBER_PROFILE_CARD_UNSIGNED_BYTES + 64;
 /// `MemberProfiles` carries at most this many cards per frame.
 pub const ROOM_SCOPED_SESSION_MEMBER_PROFILE_CARDS: usize = 8;
@@ -810,7 +846,7 @@ const _: () = assert!(
 pub const MEMBER_PROFILES_SNAPSHOT_MAX_CARDS: usize = 1_024;
 /// Exact maximum canonical `MemberProfiles` frame: V1 byte + tag byte +
 /// 32-byte topic + one-byte length prefix + eight maximal cards =
-/// 1 + 1 + 32 + 1 + 8 * 397 = 3,211.
+/// 1 + 1 + 32 + 1 + 8 * 55,539 = 444,347.
 pub const ROOM_SCOPED_SESSION_MEMBER_PROFILES_FRAME_BYTES: usize =
     1 + 1 + 32 + 1 + ROOM_SCOPED_SESSION_MEMBER_PROFILE_CARDS * ROOM_MEMBER_PROFILE_CARD_BYTES;
 /// Exact canonical `MemberProfilesRequest` frame: V1 byte + tag byte +

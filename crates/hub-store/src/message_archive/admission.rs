@@ -1,5 +1,9 @@
+use std::borrow::Cow;
+
 use hub_core::{
-    ids::AccountId,
+    codec::decode_canonical_body,
+    direct_message::{DIRECT_MESSAGE_REPLY_CONTENT_TYPE, DirectMessageReply},
+    ids::{AccountId, DeliveryId},
     packet::PacketEnvelope,
     wire::{PacketKind, PayloadClass},
 };
@@ -39,7 +43,7 @@ pub(crate) fn prepare_insert(
     admitted_at_ms: u64,
     entropy: &mut impl EntropySource,
 ) -> Result<PreparedMessageArchiveInsert, MessageArchiveStoreError> {
-    let peer_account_id = validate_admission(
+    let (peer_account_id, body) = validate_admission(
         device,
         account_id,
         direction,
@@ -56,7 +60,7 @@ pub(crate) fn prepare_insert(
             direction,
             peer_account_id,
             envelope,
-            plaintext,
+            &body,
         )? {
             return Ok(prepared);
         }
@@ -78,7 +82,7 @@ pub(crate) fn prepare_insert(
         admitted_at_ms,
         archive_seq,
     );
-    let sealed = seal_local_message(device, &binding, plaintext, entropy)?;
+    let sealed = seal_local_message(device, &binding, &body.text, entropy)?;
     let message = ArchivedMessage {
         account_id,
         device_id: device.device_id(),
@@ -90,6 +94,7 @@ pub(crate) fn prepare_insert(
         created_at_ms: envelope.created_at_ms,
         admitted_at_ms,
         archive_seq,
+        reply_to: body.reply_to,
         sealed,
     };
     let encoded = encode_record(&message)?;
@@ -262,7 +267,7 @@ fn duplicate_prepared_in_read(
     direction: LocalMessageDirection,
     peer_account_id: AccountId,
     envelope: &PacketEnvelope,
-    plaintext: &[u8],
+    body: &ArchiveBody<'_>,
 ) -> Result<Option<PreparedMessageArchiveInsert>, MessageArchiveStoreError> {
     let delivery_key = delivery_index_key(account_id, envelope.delivery_id);
     let deliveries = read
@@ -301,7 +306,7 @@ fn duplicate_prepared_in_read(
     }
     let binding = existing.binding(device)?;
     let opened = open_local_message(device, &binding, &existing.sealed)?;
-    if opened.as_bytes() != plaintext {
+    if opened.as_bytes() != &*body.text || existing.reply_to != body.reply_to {
         return Err(MessageArchiveStoreError::DeliveryConflict);
     }
     Ok(Some(PreparedMessageArchiveInsert::existing(
@@ -347,7 +352,7 @@ pub(super) fn insert_in_write_with_limits(
     entropy: &mut impl EntropySource,
     limits: ArchiveLimits,
 ) -> Result<MessageArchiveInsertOutcome, MessageArchiveStoreError> {
-    let peer_account_id = validate_admission(
+    let (peer_account_id, body) = validate_admission(
         device,
         account_id,
         direction,
@@ -362,7 +367,7 @@ pub(super) fn insert_in_write_with_limits(
         direction,
         peer_account_id,
         envelope,
-        plaintext,
+        &body,
     )? {
         return Ok(outcome);
     }
@@ -384,7 +389,7 @@ pub(super) fn insert_in_write_with_limits(
         admitted_at_ms,
         archive_seq,
     );
-    let sealed = seal_local_message(device, &binding, plaintext, entropy)?;
+    let sealed = seal_local_message(device, &binding, &body.text, entropy)?;
     let message = ArchivedMessage {
         account_id,
         device_id: device.device_id(),
@@ -396,6 +401,7 @@ pub(super) fn insert_in_write_with_limits(
         created_at_ms: envelope.created_at_ms,
         admitted_at_ms,
         archive_seq,
+        reply_to: body.reply_to,
         sealed,
     };
     let encoded = encode_record(&message)?;
@@ -472,27 +478,53 @@ pub(super) fn insert_in_write_with_limits(
     Ok(MessageArchiveInsertOutcome::Inserted { archive_seq })
 }
 
-fn validate_admission(
+/// What one archived DM keeps of its packet's plaintext (test round 1, T20):
+/// the text it seals, and the delivery it answers. A plain DM's text is its
+/// whole plaintext; a reply's is the text inside its [`DirectMessageReply`],
+/// whose target the record keeps beside the sealed text.
+struct ArchiveBody<'plaintext> {
+    text: Cow<'plaintext, [u8]>,
+    reply_to: Option<DeliveryId>,
+}
+
+fn validate_admission<'plaintext>(
     device: &DeviceKeyBundle,
     account_id: AccountId,
     direction: LocalMessageDirection,
     envelope: &PacketEnvelope,
-    plaintext: &[u8],
+    plaintext: &'plaintext [u8],
     admitted_at_ms: u64,
-) -> Result<AccountId, MessageArchiveStoreError> {
+) -> Result<(AccountId, ArchiveBody<'plaintext>), MessageArchiveStoreError> {
     envelope
         .validate_integrity()
         .map_err(|_| MessageArchiveStoreError::InvalidEnvelope)?;
     if envelope.kind != PacketKind::GENERIC
         || envelope.payload_class != PayloadClass::INLINE
         || envelope.schema_version != 1
-        || envelope.content_type.as_str() != MESSAGE_ARCHIVE_CONTENT_TYPE
         || envelope.created_at_ms == 0
         || admitted_at_ms == 0
     {
         return Err(MessageArchiveStoreError::InvalidEnvelope);
     }
-    if plaintext.len() > MAX_LOCAL_MESSAGE_BYTES || std::str::from_utf8(plaintext).is_err() {
+    let body = match envelope.content_type.as_str() {
+        MESSAGE_ARCHIVE_CONTENT_TYPE => ArchiveBody {
+            text: Cow::Borrowed(plaintext),
+            reply_to: None,
+        },
+        DIRECT_MESSAGE_REPLY_CONTENT_TYPE => {
+            let reply = decode_canonical_body::<DirectMessageReply>(plaintext)
+                .map_err(|_| MessageArchiveStoreError::InvalidPlaintext)?;
+            if reply.reply_to == envelope.delivery_id {
+                return Err(MessageArchiveStoreError::InvalidPlaintext);
+            }
+            ArchiveBody {
+                text: Cow::Owned(reply.text.into_inner().into_bytes()),
+                reply_to: Some(reply.reply_to),
+            }
+        }
+        _ => return Err(MessageArchiveStoreError::InvalidEnvelope),
+    };
+    if body.text.len() > MAX_LOCAL_MESSAGE_BYTES || std::str::from_utf8(&body.text).is_err() {
         return Err(MessageArchiveStoreError::InvalidPlaintext);
     }
     let peer = if direction == LocalMessageDirection::Outgoing {
@@ -515,7 +547,7 @@ fn validate_admission(
         envelope.from_account
     };
     validate_conversation(account_id, peer)?;
-    Ok(peer)
+    Ok((peer, body))
 }
 
 #[cfg(test)]
@@ -527,7 +559,7 @@ fn duplicate_outcome(
     direction: LocalMessageDirection,
     peer_account_id: AccountId,
     envelope: &PacketEnvelope,
-    plaintext: &[u8],
+    body: &ArchiveBody<'_>,
 ) -> Result<Option<MessageArchiveInsertOutcome>, MessageArchiveStoreError> {
     let delivery_key = delivery_index_key(account_id, envelope.delivery_id);
     let deliveries = write
@@ -565,7 +597,7 @@ fn duplicate_outcome(
     }
     let binding = existing.binding(device)?;
     let opened = open_local_message(device, &binding, &existing.sealed)?;
-    if opened.as_bytes() != plaintext {
+    if opened.as_bytes() != &*body.text || existing.reply_to != body.reply_to {
         return Err(MessageArchiveStoreError::DeliveryConflict);
     }
     Ok(Some(MessageArchiveInsertOutcome::AlreadyPresent {

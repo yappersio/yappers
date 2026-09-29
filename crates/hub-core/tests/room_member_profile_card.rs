@@ -1,10 +1,11 @@
 use hub_core::{
     codec::{decode_canonical_body, encode_canonical_body},
-    domain::ProfileDisplayName,
+    domain::{ProfileDisplayName, ProfileSmallAvatar},
     domains::{SignatureDomain, signature_preimage},
     ids::{AccountId, DeviceId, ManifestId, RoomId},
     limits::{
-        DISPLAY_NAME_BYTES, ROOM_MEMBER_PROFILE_CARD_BYTES, ROOM_MEMBER_PROFILE_CARD_UNSIGNED_BYTES,
+        DISPLAY_NAME_BYTES, PROFILE_SMALL_AVATAR_BYTES, PROFILE_SMALL_AVATAR_MAX_DIMENSION,
+        ROOM_MEMBER_PROFILE_CARD_BYTES, ROOM_MEMBER_PROFILE_CARD_UNSIGNED_BYTES,
     },
     message::MessageType,
     room_member_profile_card::*,
@@ -54,6 +55,7 @@ fn unsigned() -> RoomMemberProfileCardUnsigned {
         display_name: name("Ada"),
         issued_at_ms: ISSUED_AT_MS,
         friend_code: None,
+        small_avatar: None,
     }
 }
 
@@ -67,6 +69,41 @@ fn renamed() -> RoomMemberProfileCardUnsigned {
     }
 }
 
+/// Test round 1, T9: the vector's card with a photo, revision 9 a minute
+/// after the first, carrying the vector's 1x1 PNG.
+fn with_avatar() -> RoomMemberProfileCardUnsigned {
+    RoomMemberProfileCardUnsigned {
+        profile_revision: 9,
+        issued_at_ms: ISSUED_AT_MS + 60_000,
+        small_avatar: Some(ProfileSmallAvatar::new(vector("avatar_png")).unwrap()),
+        ..unsigned()
+    }
+}
+
+/// A PNG container of `width` x `height` and exactly `total` bytes, its
+/// `IDAT` filler; a small avatar's checks read no pixel and no CRC.
+fn png(width: u32, height: u32, total: usize) -> Vec<u8> {
+    let mut encoded = b"\x89PNG\r\n\x1a\n".to_vec();
+    let mut chunk = |kind: &[u8; 4], data: &[u8]| {
+        encoded.extend_from_slice(&u32::try_from(data.len()).unwrap().to_be_bytes());
+        encoded.extend_from_slice(kind);
+        encoded.extend_from_slice(data);
+        encoded.extend_from_slice(&[0; 4]);
+    };
+    let mut header = width.to_be_bytes().to_vec();
+    header.extend_from_slice(&height.to_be_bytes());
+    header.extend_from_slice(&[8, 6, 0, 0, 0]);
+    chunk(b"IHDR", &header);
+    chunk(b"IDAT", &vec![0x78; total - 57]);
+    chunk(b"IEND", &[]);
+    assert_eq!(encoded.len(), total);
+    encoded
+}
+
+fn avatar(bytes: Vec<u8>) -> Option<ProfileSmallAvatar> {
+    Some(ProfileSmallAvatar::new(bytes).unwrap())
+}
+
 fn signed(unsigned: RoomMemberProfileCardUnsigned) -> RoomMemberProfileCard {
     RoomMemberProfileCard {
         version: WireVersion::new(),
@@ -77,7 +114,11 @@ fn signed(unsigned: RoomMemberProfileCardUnsigned) -> RoomMemberProfileCard {
 
 #[test]
 fn room_member_profile_card_matches_independent_vectors() {
-    for (label, expected) in [("card", unsigned()), ("renamed", renamed())] {
+    for (label, expected) in [
+        ("card", unsigned()),
+        ("renamed", renamed()),
+        ("avatar", with_avatar()),
+    ] {
         let encoded = encode_canonical_body(&expected).unwrap();
         assert_eq!(encoded, vector(&format!("{label}.unsigned")), "{label}");
         assert_eq!(
@@ -154,6 +195,7 @@ fn room_member_profile_card_meets_its_exact_bounds() {
         display_name: name(&"a".repeat(DISPLAY_NAME_BYTES)),
         issued_at_ms: u64::MAX,
         friend_code: MemberFriendCode::new(*b"7K2P9QXMAB"),
+        small_avatar: avatar(png(16, 16, PROFILE_SMALL_AVATAR_BYTES)),
         ..unsigned()
     };
     assert_eq!(
@@ -164,13 +206,15 @@ fn room_member_profile_card_meets_its_exact_bounds() {
         encode_canonical_body(&signed(maximal)).unwrap().len(),
         ROOM_MEMBER_PROFILE_CARD_BYTES
     );
-    assert_eq!(ROOM_MEMBER_PROFILE_CARD_UNSIGNED_BYTES, 332);
-    assert_eq!(ROOM_MEMBER_PROFILE_CARD_BYTES, 397);
+    assert_eq!(ROOM_MEMBER_PROFILE_CARD_UNSIGNED_BYTES, 55_474);
+    assert_eq!(ROOM_MEMBER_PROFILE_CARD_BYTES, 55_539);
 
     // A display name one byte longer does not exist, and does not decode.
     assert!(ProfileDisplayName::new("a".repeat(DISPLAY_NAME_BYTES + 1)).is_err());
     let mut longer = vector("card.unsigned");
-    let name_at = longer.len() - 1 - 6 - 3 - 1;
+    // The name comes before the issue time, the friend code's tag and the
+    // avatar's tag.
+    let name_at = longer.len() - 1 - 1 - 6 - 3 - 1;
     assert_eq!(longer[name_at], 3);
     let issued_at = longer.split_off(name_at + 4);
     longer.truncate(name_at);
@@ -307,8 +351,54 @@ fn room_member_profile_card_friend_code_is_ten_code_characters() {
         decode_canonical_body::<RoomMemberProfileCardUnsigned>(&encoded).unwrap(),
         with_code
     );
+    // The code's last character comes before the avatar's tag.
     let mut invalid = encoded;
-    let last = invalid.len() - 1;
+    let last = invalid.len() - 2;
     invalid[last] = b'U';
     assert!(decode_canonical_body::<RoomMemberProfileCardUnsigned>(&invalid).is_err());
+}
+
+/// Test round 1, T9: a card carries a small avatar or none; bytes that are
+/// no small avatar -- no image, too wide, animated -- make no card, and a
+/// card whose photo breaks does not decode.
+#[test]
+fn room_member_profile_card_avatar_is_a_small_avatar() {
+    let max = PROFILE_SMALL_AVATAR_MAX_DIMENSION;
+    let mut animated = png(16, 16, 200);
+    animated.splice(33..33, [0, 0, 0, 0, b'a', b'c', b'T', b'L', 0, 0, 0, 0]);
+    for bytes in [b"not an image".to_vec(), png(max + 1, 16, 200), animated] {
+        let invalid = RoomMemberProfileCardUnsigned {
+            small_avatar: avatar(bytes),
+            ..unsigned()
+        };
+        assert_eq!(
+            invalid.validate_shape(),
+            Err(RoomMemberProfileCardShapeError::InvalidAvatar)
+        );
+        assert_eq!(
+            signed(invalid.clone()).validate_shape(),
+            Err(RoomMemberProfileCardShapeError::InvalidAvatar)
+        );
+        assert!(encode_canonical_body(&invalid).is_err());
+    }
+    let largest = RoomMemberProfileCardUnsigned {
+        small_avatar: avatar(png(max, max, 200)),
+        ..unsigned()
+    };
+    largest.validate_shape().unwrap();
+
+    // The vector's photo with its PNG signature broken.
+    let mut broken = vector("avatar.signed");
+    let png_at = broken
+        .windows(8)
+        .position(|window| window == b"\x89PNG\r\n\x1a\n")
+        .unwrap();
+    broken[png_at + 1] = b'Q';
+    assert!(decode_canonical_body::<RoomMemberProfileCard>(&broken).is_err());
+    // Unbroken, it decodes to the vector's photo.
+    let decoded: RoomMemberProfileCard = decode_canonical_body(&vector("avatar.signed")).unwrap();
+    assert_eq!(
+        decoded.unsigned.small_avatar.unwrap().as_slice(),
+        vector("avatar_png")
+    );
 }

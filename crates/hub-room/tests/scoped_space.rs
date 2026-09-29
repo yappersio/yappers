@@ -361,6 +361,7 @@ fn typed_channel_created_operation(
         channel_type,
         channel: channel_body,
         name: RoomChannelName::new("general".to_string()).unwrap(),
+        icon: None,
     };
     let control = RoomScopedControlAction::channel_created(&action).unwrap();
     let operation = build_operation(
@@ -8068,6 +8069,9 @@ fn role_defined_control(name: &str, permissions: RoomPermissions) -> RoomScopedC
         version: WireVersion::new(),
         name: role_name(name),
         permissions,
+        color: None,
+        badge: None,
+        hoist: false,
     })
     .unwrap()
 }
@@ -8082,6 +8086,9 @@ fn role_updated_control(
         role_id,
         name: role_name(name),
         permissions,
+        color: None,
+        badge: None,
+        hoist: false,
     })
     .unwrap()
 }
@@ -8277,6 +8284,9 @@ fn roles_give_their_mask_and_admins_every_assignable_bit() {
         role_id,
         name: role_name("Stewards"),
         permissions: stewards,
+        color: None,
+        badge: None,
+        hoist: false,
     };
     assert_eq!(state.role(role_id), Some(role.clone()));
     assert_eq!(state.roles().collect::<Vec<_>>(), vec![role]);
@@ -8470,6 +8480,9 @@ fn concurrent_role_updates_intersect_their_masks_and_the_latest_names_the_role()
             role_id,
             name: role_name("Beta"),
             permissions: RoomPermissions::BAN,
+            color: None,
+            badge: None,
+            hoist: false,
         })
     );
     let mut reversed = ops;
@@ -8490,6 +8503,9 @@ fn concurrent_role_updates_intersect_their_masks_and_the_latest_names_the_role()
             role_id,
             name: role_name("Gamma"),
             permissions: RoomPermissions::KICK,
+            color: None,
+            badge: None,
+            hoist: false,
         })
     );
 
@@ -11300,6 +11316,7 @@ fn a_channels_type_is_fixed_by_its_creation() {
             nonce: [4; 32],
         },
         name: RoomChannelName::new("general".to_string()).unwrap(),
+        icon: None,
     })
     .unwrap();
     let later = build_operation(
@@ -12380,6 +12397,7 @@ fn channel_updated_control(name: Option<&str>, topic: Option<&str>) -> RoomScope
         version: WireVersion::new(),
         name: name.map(|name| RoomChannelName::new(name.to_string()).unwrap()),
         topic: topic.map(|topic| RoomChannelTopic::new(topic.to_string()).unwrap()),
+        icon: None,
     })
     .unwrap()
 }

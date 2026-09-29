@@ -11,9 +11,10 @@ use crate::state::{
     DesktopState, ScopedCancelInviteResponse, ScopedChannelAccessChoice, ScopedChannelType,
     ScopedCreateChannelResponse, ScopedCreateSpaceResponse, ScopedDeleteMessageResponse,
     ScopedInviteLinkResponse, ScopedMarkChannelReadResponse, ScopedMessagePageResponse,
-    ScopedMessageReactorsResponse, ScopedMessageSentResponse, ScopedOperationResponse,
-    ScopedOperationsResponse, ScopedPinnedMessagesResponse, ScopedRedeemInviteLinkResponse,
-    ScopedSpaceChannelsResponse, ScopedSpaceListResponse, ScopedSpaceMembersResponse,
+    ScopedMessageReactorsResponse, ScopedMessageSentResponse, ScopedMessagesAroundResponse,
+    ScopedOperationResponse, ScopedOperationsResponse, ScopedPinnedMessagesResponse,
+    ScopedRedeemInviteLinkResponse, ScopedSpaceChannelsResponse, ScopedSpaceListResponse,
+    ScopedSpaceMembersResponse,
 };
 use crate::state::{PresenceSettings, ScopedChannelTypers, ScopedSpacePresenceResponse};
 
@@ -24,12 +25,19 @@ pub async fn scoped_list_spaces(
     state.scoped_list_spaces().await.map_err(Into::into)
 }
 
+/// Plan slice T15: the Space and, right after it, its `general-chat` text
+/// channel and `general-voice` voice channel. A channel that cannot be made
+/// never fails the command: the Space stays, and the response's
+/// `defaultChannelsError` names why.
 #[tauri::command]
 pub async fn scoped_create_space(
     name: String,
     state: State<'_, DesktopState>,
 ) -> Result<ScopedCreateSpaceResponse, CommandError> {
-    state.scoped_create_space(name).await.map_err(Into::into)
+    state
+        .scoped_create_space_with_default_channels(name)
+        .await
+        .map_err(Into::into)
 }
 
 #[tauri::command]
@@ -49,13 +57,18 @@ pub async fn scoped_create_channel(
     name: String,
     access: ScopedChannelAccessChoice,
     channel_type: ScopedChannelType,
+    icon: Option<String>,
     state: State<'_, DesktopState>,
 ) -> Result<ScopedCreateChannelResponse, CommandError> {
     match channel_type {
-        ScopedChannelType::Text => state.scoped_create_channel(space_id, name, access).await,
+        ScopedChannelType::Text => {
+            state
+                .scoped_create_channel(space_id, name, access, icon)
+                .await
+        }
         ScopedChannelType::Voice => {
             state
-                .scoped_create_voice_channel(space_id, name, access)
+                .scoped_create_voice_channel(space_id, name, access, icon)
                 .await
         }
     }
@@ -76,17 +89,41 @@ pub async fn scoped_channel_messages(
         .map_err(Into::into)
 }
 
+/// Test round 1, T20: the page of a channel that holds one message, for
+/// jumping to a replied-to message that is not loaded yet.
+#[tauri::command]
+pub async fn scoped_channel_messages_around(
+    space_id: String,
+    channel_id: String,
+    create_operation_id: String,
+    limit: usize,
+    state: State<'_, DesktopState>,
+) -> Result<ScopedMessagesAroundResponse, CommandError> {
+    state
+        .scoped_channel_messages_around(space_id, channel_id, create_operation_id, limit)
+        .await
+        .map_err(Into::into)
+}
+
+/// `reply_to`, a create operation id, makes the message a reply (test round
+/// 1, T20).
 #[tauri::command]
 pub async fn scoped_send_message(
     space_id: String,
     channel_id: String,
     text: String,
+    reply_to: Option<String>,
     state: State<'_, DesktopState>,
 ) -> Result<ScopedMessageSentResponse, CommandError> {
-    state
-        .scoped_send_message(space_id, channel_id, text)
-        .await
-        .map_err(Into::into)
+    match reply_to {
+        Some(reply_to) => {
+            state
+                .scoped_send_reply(space_id, channel_id, text, reply_to)
+                .await
+        }
+        None => state.scoped_send_message(space_id, channel_id, text).await,
+    }
+    .map_err(Into::into)
 }
 
 #[tauri::command]

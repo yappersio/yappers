@@ -31,7 +31,9 @@ use hub_core::{
     room_operation::RoomOperationKind,
     room_permissions::RoomPermissions,
     room_scope::RoomScopeIdBody,
-    room_scoped_control::{RoomChannelAccessGrantee, RoomChannelAccessMode},
+    room_scoped_control::{
+        RoomChannelAccessGrantee, RoomChannelAccessMode, RoomIconId, RoomRoleColor,
+    },
 };
 use hub_crypto::{DeviceKeyBundle, VaultPassword};
 use hub_room::{GovernanceState, ScopedChainCutoffs, ScopedRejectReason};
@@ -41,8 +43,8 @@ use crate::{HubApp, InitialVaultProtector, StateInvalidationScope, UnlockedLocal
 
 use super::{
     ScopedChannelNeighbors, ScopedImportReport, ScopedMessageContent, ScopedMessagePageRequest,
-    ScopedRoleSummary, ScopedRoomError, ScopedSpaceMember, ScopedSpaceSummary, authoring,
-    governance,
+    ScopedRoleLook, ScopedRoleSummary, ScopedRoomError, ScopedSpaceMember, ScopedSpaceSummary,
+    authoring, governance,
 };
 
 /// One locally created account plus its data directory, closed over its own
@@ -435,6 +437,7 @@ fn make_manager(
             room_id,
             "Managers",
             RoomPermissions::MANAGE_ROLES.union(RoomPermissions::KICK),
+            Default::default(),
             at_ms,
         )
         .expect("define the managers' role");
@@ -464,6 +467,7 @@ fn make_moderator(owner: &TestAccount, moderator: &TestAccount, room_id: RoomId,
             room_id,
             "Moderators",
             RoomPermissions::KICK,
+            Default::default(),
             at_ms,
         )
         .expect("define the moderators' role");
@@ -496,13 +500,27 @@ fn roles_are_defined_updated_deleted_and_listed_in_definition_order() {
     assert!(roles_of(&owner, room_id).is_empty());
 
     let helpers = owner_rooms
-        .define_role(device, room_id, "Helpers", kick, 2_000)
+        .define_role(device, room_id, "Helpers", kick, Default::default(), 2_000)
         .expect("define helpers");
     let greeters = owner_rooms
-        .define_role(device, room_id, "Greeters", invite, 2_010)
+        .define_role(
+            device,
+            room_id,
+            "Greeters",
+            invite,
+            Default::default(),
+            2_010,
+        )
         .expect("define greeters");
     let scribes = owner_rooms
-        .define_role(device, room_id, "Scribes", RoomPermissions::NONE, 2_020)
+        .define_role(
+            device,
+            room_id,
+            "Scribes",
+            RoomPermissions::NONE,
+            Default::default(),
+            2_020,
+        )
         .expect("define scribes");
     owner_rooms
         .assign_role(device, room_id, greeters, bob_account, 2_030)
@@ -514,25 +532,42 @@ fn roles_are_defined_updated_deleted_and_listed_in_definition_order() {
                 role_id: helpers,
                 name: role_name("Helpers"),
                 permissions: kick,
+                color: None,
+                badge: None,
+                hoist: false,
                 member_count: 0,
             },
             ScopedRoleSummary {
                 role_id: greeters,
                 name: role_name("Greeters"),
                 permissions: invite,
+                color: None,
+                badge: None,
+                hoist: false,
                 member_count: 1,
             },
             ScopedRoleSummary {
                 role_id: scribes,
                 name: role_name("Scribes"),
                 permissions: RoomPermissions::NONE,
+                color: None,
+                badge: None,
+                hoist: false,
                 member_count: 0,
             },
         ]
     );
 
     let update = owner_rooms
-        .update_role(device, room_id, helpers, "Moderators", kick_and_ban, 2_040)
+        .update_role(
+            device,
+            room_id,
+            helpers,
+            "Moderators",
+            kick_and_ban,
+            Default::default(),
+            2_040,
+        )
         .expect("update helpers");
     assert_ne!(update, helpers, "an update is its own operation");
     owner_rooms
@@ -543,12 +578,18 @@ fn roles_are_defined_updated_deleted_and_listed_in_definition_order() {
             role_id: helpers,
             name: role_name("Moderators"),
             permissions: kick_and_ban,
+            color: None,
+            badge: None,
+            hoist: false,
             member_count: 0,
         },
         ScopedRoleSummary {
             role_id: scribes,
             name: role_name("Scribes"),
             permissions: RoomPermissions::NONE,
+            color: None,
+            badge: None,
+            hoist: false,
             member_count: 0,
         },
     ];
@@ -557,6 +598,142 @@ fn roles_are_defined_updated_deleted_and_listed_in_definition_order() {
     import_space(&owner, &bob, room_id);
     assert_eq!(roles_of(&bob, room_id), listed);
     assert!(member_of(&bob, room_id, bob_account).role_ids.is_empty());
+}
+
+/// Test round 1, T10: a role's look -- colour, badge and hoist -- is what
+/// its definition or latest update states, and an update stating none of it
+/// clears it; every member's device lists the same.
+#[test]
+fn a_role_look_is_defined_updated_and_cleared() {
+    let owner = TestAccount::create("t10-look-owner");
+    let bob = TestAccount::create("t10-look-bob");
+    let (room_id, _) = room_with_members(&owner, &[&bob], 1_000);
+    let owner_rooms = owner.app.scoped_rooms();
+    let device = owner.device();
+    let kick = RoomPermissions::KICK;
+    let styled = ScopedRoleLook {
+        color: Some(RoomRoleColor::new(0x3498DB).expect("a colour")),
+        badge: Some(RoomIconId::new("crossed-swords".to_owned()).expect("an icon id")),
+        hoist: true,
+    };
+    let look_of = |account: &TestAccount| {
+        let role = roles_of(account, room_id)
+            .pop()
+            .expect("the role is listed");
+        ScopedRoleLook {
+            color: role.color,
+            badge: role.badge,
+            hoist: role.hoist,
+        }
+    };
+
+    let role_id = owner_rooms
+        .define_role(device, room_id, "Guards", kick, styled.clone(), 2_000)
+        .expect("define a styled role");
+    assert_eq!(look_of(&owner), styled);
+    import_space(&owner, &bob, room_id);
+    assert_eq!(look_of(&bob), styled);
+
+    let recoloured = ScopedRoleLook {
+        color: Some(RoomRoleColor::new(0xE74C3C).expect("a colour")),
+        hoist: false,
+        ..styled.clone()
+    };
+    owner_rooms
+        .update_role(
+            device,
+            room_id,
+            role_id,
+            "Guards",
+            kick,
+            recoloured.clone(),
+            2_010,
+        )
+        .expect("recolour the role");
+    assert_eq!(look_of(&owner), recoloured);
+
+    owner_rooms
+        .update_role(
+            device,
+            room_id,
+            role_id,
+            "Guards",
+            kick,
+            ScopedRoleLook::default(),
+            2_020,
+        )
+        .expect("clear the look");
+    assert_eq!(look_of(&owner), ScopedRoleLook::default());
+    import_space(&owner, &bob, room_id);
+    assert_eq!(look_of(&bob), ScopedRoleLook::default());
+}
+
+/// Test round 1, T10: a member's roles are listed in the Space's role order,
+/// the order `space_roles` lists them in -- by definition, the first defined
+/// highest -- whatever their ids, so the first is its top role; the roles
+/// list carries each role's hoist, from which the member list groups a
+/// member under its first hoisted role.
+#[test]
+fn a_members_roles_are_listed_in_role_order_with_the_hoisted_one_found() {
+    let owner = TestAccount::create("t10-order-owner");
+    let bob = TestAccount::create("t10-order-bob");
+    let bob_account = bob.account_id();
+    let (room_id, _) = room_with_members(&owner, &[&bob], 1_000);
+    let owner_rooms = owner.app.scoped_rooms();
+    let device = owner.device();
+    let hoisted = ScopedRoleLook {
+        hoist: true,
+        ..ScopedRoleLook::default()
+    };
+    let mut defined = Vec::new();
+    for (index, name) in ["First", "Second", "Third", "Fourth"]
+        .into_iter()
+        .enumerate()
+    {
+        let look = if index == 2 {
+            hoisted.clone()
+        } else {
+            ScopedRoleLook::default()
+        };
+        let at_ms = 2_000 + 10 * u64::try_from(index).expect("an index");
+        let role_id = owner_rooms
+            .define_role(device, room_id, name, RoomPermissions::NONE, look, at_ms)
+            .expect("define the role");
+        defined.push(role_id);
+    }
+    // Assigned in reverse, so neither the assignment order nor the ids'
+    // order gives the listed one.
+    for (offset, role_id) in defined.iter().rev().enumerate() {
+        let at_ms = 2_100 + 10 * u64::try_from(offset).expect("an offset");
+        owner_rooms
+            .assign_role(device, room_id, *role_id, bob_account, at_ms)
+            .expect("assign the role to bob");
+    }
+
+    let roles = roles_of(&owner, room_id);
+    let listed: Vec<RoomOperationId> = roles.iter().map(|role| role.role_id).collect();
+    assert_eq!(listed, defined);
+    let member = member_of(&owner, room_id, bob_account);
+    assert_eq!(member.role_ids, defined);
+    let hoisted_role = member.role_ids.iter().find(|role_id| {
+        roles
+            .iter()
+            .any(|role| role.role_id == **role_id && role.hoist)
+    });
+    assert_eq!(hoisted_role, Some(&defined[2]));
+
+    // Another member's device lists them in the same order.
+    import_space(&owner, &bob, room_id);
+    assert_eq!(member_of(&bob, room_id, bob_account).role_ids, defined);
+
+    // A deleted role leaves the order, and the rest keep theirs.
+    owner_rooms
+        .delete_role(device, room_id, defined[0], 2_200)
+        .expect("delete the first role");
+    assert_eq!(
+        member_of(&owner, room_id, bob_account).role_ids,
+        defined[1..].to_vec()
+    );
 }
 
 /// An assignment gives its subject the role's bits beside the Space's
@@ -579,7 +756,14 @@ fn summary_permissions_follow_an_assignment_and_an_unassignment() {
     assert_eq!(summary_of(&bob, room_id).permissions, default);
 
     let kickers = owner_rooms
-        .define_role(device, room_id, "Kickers", RoomPermissions::KICK, 2_000)
+        .define_role(
+            device,
+            room_id,
+            "Kickers",
+            RoomPermissions::KICK,
+            Default::default(),
+            2_000,
+        )
         .expect("define kickers");
     let mut owner_invalidations = owner.app.subscribe_state_invalidations();
     let assignment = owner_rooms
@@ -722,10 +906,24 @@ fn role_refusals_are_typed_and_author_nothing() {
     let bob_device = bob.device();
     let kick = RoomPermissions::KICK;
     let kickers = owner_rooms
-        .define_role(owner_device, room_id, "Kickers", kick, 2_000)
+        .define_role(
+            owner_device,
+            room_id,
+            "Kickers",
+            kick,
+            Default::default(),
+            2_000,
+        )
         .expect("define kickers");
     let deleted = owner_rooms
-        .define_role(owner_device, room_id, "Gone", kick, 2_010)
+        .define_role(
+            owner_device,
+            room_id,
+            "Gone",
+            kick,
+            Default::default(),
+            2_010,
+        )
         .expect("define a role to delete");
     owner_rooms
         .delete_role(owner_device, room_id, deleted, 2_020)
@@ -736,7 +934,15 @@ fn role_refusals_are_typed_and_author_nothing() {
 
     for role_id in [unknown_role, deleted] {
         assert!(is_role_not_found(
-            owner_rooms.update_role(owner_device, room_id, role_id, "Renamed", kick, 3_000),
+            owner_rooms.update_role(
+                owner_device,
+                room_id,
+                role_id,
+                "Renamed",
+                kick,
+                Default::default(),
+                3_000,
+            ),
             role_id
         ));
         assert!(is_role_not_found(
@@ -771,11 +977,26 @@ fn role_refusals_are_typed_and_author_nothing() {
 
     let denied = ScopedRejectReason::RolePermissionDenied;
     assert!(is_rejected(
-        bob_rooms.define_role(bob_device, room_id, "Mine", RoomPermissions::NONE, 3_100),
+        bob_rooms.define_role(
+            bob_device,
+            room_id,
+            "Mine",
+            RoomPermissions::NONE,
+            Default::default(),
+            3_100,
+        ),
         denied
     ));
     assert!(is_rejected(
-        bob_rooms.update_role(bob_device, room_id, kickers, "Kickers", kick, 3_110),
+        bob_rooms.update_role(
+            bob_device,
+            room_id,
+            kickers,
+            "Kickers",
+            kick,
+            Default::default(),
+            3_110,
+        ),
         denied
     ));
     assert!(is_rejected(
@@ -806,7 +1027,14 @@ fn role_refusals_are_typed_and_author_nothing() {
         .leave_space(bob_device, room_id, 3_200)
         .expect("bob leaves");
     assert!(is_not_member(
-        bob_rooms.define_role(bob_device, room_id, "Mine", RoomPermissions::NONE, 3_210),
+        bob_rooms.define_role(
+            bob_device,
+            room_id,
+            "Mine",
+            RoomPermissions::NONE,
+            Default::default(),
+            3_210,
+        ),
         bob_account
     ));
     assert!(is_not_member(
@@ -837,16 +1065,38 @@ fn escalation_is_refused_before_signing() {
     let kick = RoomPermissions::KICK;
     let ban = RoomPermissions::BAN;
     let banners = owner_rooms
-        .define_role(owner_device, room_id, "Banners", ban, 2_000)
+        .define_role(
+            owner_device,
+            room_id,
+            "Banners",
+            ban,
+            Default::default(),
+            2_000,
+        )
         .expect("define banners");
     let managers = make_manager(&owner, &manager, &[&manager], room_id, 2_010);
     let manager_bits = RoomPermissions::MANAGE_ROLES.union(kick);
 
     let kick_crew = manager_rooms
-        .define_role(device, room_id, "Kick crew", kick, 2_100)
+        .define_role(
+            device,
+            room_id,
+            "Kick crew",
+            kick,
+            Default::default(),
+            2_100,
+        )
         .expect("the manager defines a role within its bits");
     manager_rooms
-        .update_role(device, room_id, managers, "Leads", manager_bits, 2_110)
+        .update_role(
+            device,
+            room_id,
+            managers,
+            "Leads",
+            manager_bits,
+            Default::default(),
+            2_110,
+        )
         .expect("the manager renames its own role, adding no bit");
     manager_rooms
         .assign_role(device, room_id, kick_crew, bob_account, 2_120)
@@ -856,11 +1106,26 @@ fn escalation_is_refused_before_signing() {
     let exceeds = ScopedRejectReason::RoleGrantExceedsAuthor;
     let kick_and_ban = kick.union(ban);
     assert!(is_rejected(
-        manager_rooms.define_role(device, room_id, "Bouncers", kick_and_ban, 2_200),
+        manager_rooms.define_role(
+            device,
+            room_id,
+            "Bouncers",
+            kick_and_ban,
+            Default::default(),
+            2_200,
+        ),
         exceeds
     ));
     assert!(is_rejected(
-        manager_rooms.update_role(device, room_id, kick_crew, "Crew", kick_and_ban, 2_210),
+        manager_rooms.update_role(
+            device,
+            room_id,
+            kick_crew,
+            "Crew",
+            kick_and_ban,
+            Default::default(),
+            2_210,
+        ),
         exceeds
     ));
     assert!(is_rejected(
@@ -870,7 +1135,15 @@ fn escalation_is_refused_before_signing() {
     let escalation = ScopedRejectReason::RoleSelfEscalation;
     let raised = manager_bits.union(RoomPermissions::VIEW_CHANNEL);
     assert!(is_rejected(
-        manager_rooms.update_role(device, room_id, managers, "Leads", raised, 2_230),
+        manager_rooms.update_role(
+            device,
+            room_id,
+            managers,
+            "Leads",
+            raised,
+            Default::default(),
+            2_230,
+        ),
         escalation
     ));
     assert!(is_rejected(
@@ -885,7 +1158,14 @@ fn escalation_is_refused_before_signing() {
     assert_eq!(space_operation_count(&manager, room_id), before);
 
     let kickers = owner_rooms
-        .define_role(owner_device, room_id, "Kickers", kick, 2_300)
+        .define_role(
+            owner_device,
+            room_id,
+            "Kickers",
+            kick,
+            Default::default(),
+            2_300,
+        )
         .expect("define kickers");
     import_space(&manager, &owner, room_id);
     owner_rooms
@@ -1087,7 +1367,14 @@ fn a_racing_assignment_and_unassignment_converge_without_the_assignment() {
     let owner_rooms = owner.app.scoped_rooms();
     let device = owner.device();
     let helpers = owner_rooms
-        .define_role(device, room_id, "Helpers", RoomPermissions::KICK, 1_200)
+        .define_role(
+            device,
+            room_id,
+            "Helpers",
+            RoomPermissions::KICK,
+            Default::default(),
+            1_200,
+        )
         .expect("define helpers");
     make_manager(&owner, &manager, &[&manager, &bob], room_id, 1_210);
 
@@ -1143,7 +1430,14 @@ fn unassigning_a_role_names_every_assignment_in_force_in_one_batch() {
     let owner_rooms = owner.app.scoped_rooms();
     let device = owner.device();
     let helpers = owner_rooms
-        .define_role(device, room_id, "Helpers", RoomPermissions::KICK, 1_200)
+        .define_role(
+            device,
+            room_id,
+            "Helpers",
+            RoomPermissions::KICK,
+            Default::default(),
+            1_200,
+        )
         .expect("define helpers");
     make_manager(&owner, &manager, &[&manager], room_id, 1_210);
 
@@ -1203,7 +1497,14 @@ fn make_role_holder(
 ) -> RoomOperationId {
     let owner_rooms = owner.app.scoped_rooms();
     let role_id = owner_rooms
-        .define_role(owner.device(), room_id, name, permissions, at_ms)
+        .define_role(
+            owner.device(),
+            room_id,
+            name,
+            permissions,
+            Default::default(),
+            at_ms,
+        )
         .expect("define the role");
     owner_rooms
         .assign_role(

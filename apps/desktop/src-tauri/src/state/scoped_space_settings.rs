@@ -36,7 +36,7 @@ use hub_core::{
     ids::{RoomCategoryId, RoomOperationId},
     limits::ROOM_AVATAR_ENCODED_BYTES,
     room_permissions::RoomHistoryEntitlement,
-    room_scoped_control::RoomScopedJoinPolicy,
+    room_scoped_control::{RoomIconId, RoomScopedJoinPolicy},
 };
 use serde::Serialize;
 
@@ -47,8 +47,9 @@ use crate::network::{
 
 use super::scoped_spaces::{
     ScopedErrorKind, ScopedMessageDto, decode_hex_32, map_scoped_projection_error,
-    map_scoped_room_error, parse_scoped_account_id, parse_scoped_channel_id, parse_scoped_room_id,
-    scoped_invalid_input, scoped_message_dto, scoped_room_error_kind, scoped_stale_binding,
+    map_scoped_room_error, parse_scoped_account_id, parse_scoped_channel_id, parse_scoped_icon_id,
+    parse_scoped_room_id, scoped_invalid_input, scoped_message_dto, scoped_room_error_kind,
+    scoped_stale_binding,
 };
 use super::{DesktopState, DesktopStateError, encode_id, now_ms};
 
@@ -367,7 +368,8 @@ fn map_scoped_join_link_error(error: ScopedJoinLinkError) -> DesktopStateError {
         | E::InvalidEncoding
         | E::UnsupportedVersion
         | E::ChecksumMismatch
-        | E::InvalidEndpointHint => ScopedErrorKind::InvalidInput,
+        | E::InvalidEndpointHint
+        | E::InvalidDisplayHint => ScopedErrorKind::InvalidInput,
         E::OutputTooLong => ScopedErrorKind::Internal,
     };
     DesktopStateError::Scoped(kind)
@@ -624,19 +626,28 @@ impl DesktopState {
         })
     }
 
-    /// Renames the channel and/or sets its topic (ADR 0055 plan slice
-    /// S41d): each left as it is when `None`. Both are trimmed of
-    /// surrounding whitespace first, and a `topic` empty once trimmed clears
-    /// the topic. Needs `manage_channels`.
+    /// Renames the channel and/or sets its topic and/or its icon (ADR 0055
+    /// plan slice S41d; the icon since test round 1, T10): each left as it is
+    /// when `None`. The name and topic are trimmed of surrounding whitespace
+    /// first, and a `topic` empty once trimmed clears the topic; an empty
+    /// `icon` clears the icon, and any other that is no kebab-case ASCII icon
+    /// id within its bound is `scoped_invalid_input`. Needs
+    /// `manage_channels`.
     pub async fn scoped_update_channel(
         &self,
         space_id: String,
         channel_id: String,
         name: Option<String>,
         topic: Option<String>,
+        icon: Option<String>,
     ) -> Result<ScopedOperationResponse, DesktopStateError> {
         let room_id = parse_scoped_room_id(&space_id)?;
         let channel_id = parse_scoped_channel_id(&channel_id)?;
+        let icon = match icon {
+            None => None,
+            Some(icon) if icon.is_empty() => Some(None),
+            Some(icon) => Some(Some(parse_scoped_icon_id(icon)?)),
+        };
         let now = now_ms()?;
         let (device, binding) = self
             .unlock_device_outside_operations(DesktopStateError::DeviceUnlock)
@@ -652,6 +663,8 @@ impl DesktopState {
             channel_id,
             name.as_deref().map(str::trim),
             topic.as_deref().map(str::trim),
+            icon.as_ref()
+                .map(|icon| icon.as_ref().map(RoomIconId::as_str)),
             now,
         );
         device.lock();
@@ -1239,6 +1252,7 @@ mod tests {
                 space_id.clone(),
                 "general".to_owned(),
                 crate::state::ScopedChannelAccessChoice::Open,
+                None,
             )
             .await
             .unwrap();
@@ -1258,6 +1272,7 @@ mod tests {
                 channel_id.clone(),
                 Some("plans".to_owned()),
                 Some("Where we go\nand when".to_owned()),
+                None,
             )
             .await
             .unwrap();
@@ -1274,6 +1289,7 @@ mod tests {
                 channel_id.clone(),
                 None,
                 Some(String::new()),
+                None,
             )
             .await
             .unwrap();
@@ -1284,7 +1300,7 @@ mod tests {
 
         assert!(matches!(
             state
-                .scoped_update_channel(space_id.clone(), channel_id.clone(), None, None)
+                .scoped_update_channel(space_id.clone(), channel_id.clone(), None, None, None)
                 .await,
             Err(DesktopStateError::Scoped(ScopedErrorKind::InvalidInput))
         ));
@@ -1295,6 +1311,7 @@ mod tests {
                 channel_id.clone(),
                 Some(" padded ".to_owned()),
                 Some("\n Around the edges \n".to_owned()),
+                None,
             )
             .await
             .unwrap();
@@ -1308,6 +1325,7 @@ mod tests {
                 channel_id.clone(),
                 None,
                 Some(" \n ".to_owned()),
+                None,
             )
             .await
             .unwrap();
@@ -1321,6 +1339,7 @@ mod tests {
                     space_id.clone(),
                     channel_id.clone(),
                     Some("   ".to_owned()),
+                    None,
                     None,
                 )
                 .await,
@@ -1359,6 +1378,139 @@ mod tests {
         ));
     }
 
+    /// Test round 1, T10: a channel created with an icon lists it, text or
+    /// voice alike; an update sets it or, given an empty one, clears it, and
+    /// leaves it be when given none. An icon that is no kebab-case ASCII id
+    /// is refused as `scoped_invalid_input`, on creation and on update.
+    #[tokio::test]
+    async fn a_channel_icon_is_created_set_and_cleared_through_the_bridge() {
+        let (_directory, state) = ready_state().await;
+        let created = state
+            .scoped_create_space("Icon Space".to_owned())
+            .await
+            .unwrap();
+        let space_id = serde_json::to_value(created).unwrap()["spaceId"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        let open = || crate::state::ScopedChannelAccessChoice::Open;
+        let created_channel = state
+            .scoped_create_channel(
+                space_id.clone(),
+                "general".to_owned(),
+                open(),
+                Some("crossed-swords".to_owned()),
+            )
+            .await
+            .unwrap();
+        let channel_id = serde_json::to_value(created_channel).unwrap()["channelId"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        let icon_of = |channels: &serde_json::Value, channel_id: &str| {
+            channels["channels"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|channel| channel["channelId"] == channel_id)
+                .expect("the channel is listed")["icon"]
+                .clone()
+        };
+        async fn listed(state: &DesktopState, space_id: &str) -> serde_json::Value {
+            let channels = state
+                .scoped_space_channels(space_id.to_owned())
+                .await
+                .unwrap();
+            serde_json::to_value(channels).unwrap()
+        }
+        assert_eq!(
+            icon_of(&listed(&state, &space_id).await, &channel_id),
+            "crossed-swords"
+        );
+
+        state
+            .scoped_update_channel(
+                space_id.clone(),
+                channel_id.clone(),
+                Some("plans".to_owned()),
+                None,
+                None,
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            icon_of(&listed(&state, &space_id).await, &channel_id),
+            "crossed-swords"
+        );
+        state
+            .scoped_update_channel(
+                space_id.clone(),
+                channel_id.clone(),
+                None,
+                None,
+                Some("crown".to_owned()),
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            icon_of(&listed(&state, &space_id).await, &channel_id),
+            "crown"
+        );
+        state
+            .scoped_update_channel(
+                space_id.clone(),
+                channel_id.clone(),
+                None,
+                None,
+                Some(String::new()),
+            )
+            .await
+            .unwrap();
+        assert!(icon_of(&listed(&state, &space_id).await, &channel_id).is_null());
+
+        for icon in ["Crown", "-crown", "crown-", "cr--own", "cr_own", " crown"] {
+            assert!(matches!(
+                state
+                    .scoped_update_channel(
+                        space_id.clone(),
+                        channel_id.clone(),
+                        None,
+                        None,
+                        Some(icon.to_owned()),
+                    )
+                    .await,
+                Err(DesktopStateError::Scoped(ScopedErrorKind::InvalidInput))
+            ));
+            assert!(matches!(
+                state
+                    .scoped_create_voice_channel(
+                        space_id.clone(),
+                        "lounge".to_owned(),
+                        open(),
+                        Some(icon.to_owned()),
+                    )
+                    .await,
+                Err(DesktopStateError::Scoped(ScopedErrorKind::InvalidInput))
+            ));
+        }
+        let voice = state
+            .scoped_create_voice_channel(
+                space_id.clone(),
+                "lounge".to_owned(),
+                open(),
+                Some("lute".to_owned()),
+            )
+            .await
+            .unwrap();
+        let voice_id = serde_json::to_value(voice).unwrap()["channelId"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        let channels = listed(&state, &space_id).await;
+        assert_eq!(icon_of(&channels, &voice_id), "lute");
+        assert_eq!(channels["channels"].as_array().unwrap().len(), 2);
+    }
+
     #[tokio::test]
     async fn category_lifecycle_and_channel_move_are_reflected_in_space_channels() {
         let (_directory, state) = ready_state().await;
@@ -1373,6 +1525,7 @@ mod tests {
                 space_id.clone(),
                 "general".to_owned(),
                 crate::state::ScopedChannelAccessChoice::Open,
+                None,
             )
             .await
             .unwrap();
@@ -1458,6 +1611,7 @@ mod tests {
                 space_id.clone(),
                 "general".to_owned(),
                 crate::state::ScopedChannelAccessChoice::Open,
+                None,
             )
             .await
             .unwrap();

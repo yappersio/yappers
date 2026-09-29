@@ -1,14 +1,17 @@
 //! Plan slice S47b (ADR 0039): the redacted, device-signed profile one
-//! member shows the other members of one Space -- its display name and,
-//! since plan slice FF1, its personal short friend code, so any member can
-//! send it a friend request in one click, as on Discord.
+//! member shows the other members of one Space -- its display name, since
+//! plan slice FF1 its personal short friend code, so any member can send it
+//! a friend request in one click, and since test round 1, T9 its small
+//! profile photo, as on Discord (owner decision, 2026-09-28).
 //!
 //! A [`RoomMemberProfileCard`] travels only in
 //! `RoomScopedFrameKind::MemberProfiles` frames on its Space's governance
 //! topic, to peers that read that topic. Its signed `room_id` is a privacy
 //! audience and replay boundary: a card issued for one Space is invalid in
-//! every other one. It never carries the account profile's about, status or
-//! avatar, which stay with accepted contacts (`crate::profile_card`).
+//! every other one. It never carries the account profile's about or status,
+//! which stay with accepted contacts (`crate::profile_card`). Its avatar is
+//! the account profile's own, and must be a small avatar
+//! (`crate::profile_avatar`).
 //!
 //! A receiver keeps a card only after checking its device signature against
 //! the exact accepted manifest it names
@@ -21,15 +24,16 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     codec::{CanonicalBody, CanonicalShapeError, CanonicalWireError, private},
-    domain::ProfileDisplayName,
+    domain::{ProfileDisplayName, ProfileSmallAvatar},
     ids::{AccountId, DeviceId, ManifestId, RoomId, RoomScopeId},
     limits::{ROOM_MEMBER_PROFILE_CARD_BYTES, ROOM_MEMBER_PROFILE_CARD_UNSIGNED_BYTES},
+    profile_avatar::inspect_small_avatar,
     room_scope::{RoomScopeIdBody, RoomScopeKind, derive_room_scope_id},
     wire::{Ed25519PublicKey, Ed25519Signature, WireVersion},
 };
 
 /// What a member's device signs: who it is, in which Space, under which
-/// manifest, and the display name of which profile revision.
+/// manifest, and the display name and photo of which profile revision.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RoomMemberProfileCardUnsigned {
     pub version: WireVersion,
@@ -48,6 +52,9 @@ pub struct RoomMemberProfileCardUnsigned {
     /// Plan slice FF1: the member's personal short friend code, when it has
     /// one: the code other members resolve to send it a friend request.
     pub friend_code: Option<MemberFriendCode>,
+    /// Test round 1, T9: the profile revision's small avatar, when it has
+    /// one.
+    pub small_avatar: Option<ProfileSmallAvatar>,
 }
 
 /// Plan slice FF1: a personal short friend code as a member card carries
@@ -109,6 +116,13 @@ impl RoomMemberProfileCardUnsigned {
         }
         if self.friend_code.is_some_and(|code| !code.is_valid()) {
             return Err(RoomMemberProfileCardShapeError::InvalidFriendCode);
+        }
+        if self
+            .small_avatar
+            .as_ref()
+            .is_some_and(|avatar| inspect_small_avatar(avatar.as_slice()).is_err())
+        {
+            return Err(RoomMemberProfileCardShapeError::InvalidAvatar);
         }
         Ok(())
     }
@@ -196,6 +210,9 @@ pub enum RoomMemberProfileCardShapeError {
     /// Plan slice FF1.
     #[error("room member profile card friend code must be ten code characters")]
     InvalidFriendCode,
+    /// Test round 1, T9.
+    #[error("room member profile card avatar must be a small avatar")]
+    InvalidAvatar,
     #[error("room member profile card device signature must not be zero")]
     ZeroSignature,
 }

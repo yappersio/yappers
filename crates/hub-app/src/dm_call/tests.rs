@@ -1,0 +1,467 @@
+//! DM calls over the in-memory network (`memory.rs`): who rings, who wins,
+//! how each side's call ends, the ring timeout on a paused clock, and the
+//! one-call slot, and the network going away. The live-audio admission and
+//! media of a ring are tested over real endpoints in
+//! `tests/friend_request_ingress/audio_control_tests.rs`.
+
+use std::{num::NonZeroU16, sync::Arc, time::Duration};
+
+use hub_core::ids::{AccountId, DeviceId};
+use hub_net::{EndpointConfig, EndpointMode};
+use tokio::{sync::watch, time::timeout};
+
+use super::{memory::MemoryNetwork, *};
+use crate::{HubApp, live_audio_media_channel};
+
+/// How long a test waits for a call to get somewhere.
+const WAIT: Duration = Duration::from_secs(10);
+
+/// One device of the in-memory network, with every record its calls left.
+struct Device {
+    _directory: tempfile::TempDir,
+    app: Arc<HubApp>,
+    /// The number the in-memory network is attached as.
+    attachment: u64,
+    records: watch::Receiver<Vec<DmCallRecord>>,
+}
+
+fn account(marker: u8) -> AccountId {
+    AccountId::from_bytes([marker; 32])
+}
+
+fn device_id(marker: u8) -> DeviceId {
+    DeviceId::from_bytes([marker; 32])
+}
+
+/// Device `device` of account `account`, online on `network`.
+fn device(network: &Arc<MemoryNetwork>, account_marker: u8, device_marker: u8) -> Device {
+    let directory = tempfile::tempdir().unwrap();
+    let app = Arc::new(HubApp::open(Some(directory.path())).unwrap());
+    let attachment = network.join(&app, account(account_marker), device_id(device_marker));
+    let (records, receiver) = watch::channel(Vec::new());
+    app.dm_calls()
+        .set_record_sink(move |record| records.send_modify(|all| all.push(record)));
+    Device {
+        _directory: directory,
+        app,
+        attachment,
+        records: receiver,
+    }
+}
+
+/// Waits until `device`'s current call satisfies `done`, and returns it.
+async fn view_until(
+    device: &Device,
+    done: impl Fn(Option<DmCallView>) -> bool,
+) -> Option<DmCallView> {
+    let mut views = device.app.dm_calls().subscribe();
+    timeout(WAIT, async {
+        loop {
+            let view = *views.borrow_and_update();
+            if done(view) {
+                return view;
+            }
+            views.changed().await.unwrap();
+        }
+    })
+    .await
+    .expect("the call never got there")
+}
+
+fn ringing(view: Option<DmCallView>) -> bool {
+    view.is_some_and(|view| view.phase == DmCallPhase::Ringing)
+}
+
+fn in_call(view: Option<DmCallView>) -> bool {
+    view.is_some_and(|view| view.phase == DmCallPhase::InCall)
+}
+
+fn idle(view: Option<DmCallView>) -> bool {
+    view.is_none()
+}
+
+/// Waits until `device` holds `count` records, and returns them.
+async fn records_until(device: &Device, count: usize) -> Vec<DmCallRecord> {
+    let mut records = device.records.clone();
+    timeout(WAIT, async {
+        loop {
+            if records.borrow_and_update().len() >= count {
+                return records.borrow().clone();
+            }
+            records.changed().await.unwrap();
+        }
+    })
+    .await
+    .expect("the calls never ended")
+}
+
+#[tokio::test]
+async fn every_callee_device_rings_the_first_accept_wins_and_a_hang_up_ends_both_sides() {
+    let network = Arc::new(MemoryNetwork::default());
+    let alice = device(&network, 1, 11);
+    let alice_laptop = device(&network, 1, 12);
+    let bob_desk = device(&network, 2, 21);
+    let bob_phone = device(&network, 2, 22);
+
+    let (alice_media, alice_io) = live_audio_media_channel();
+    let started = alice.app.dm_calls().start(account(2), alice_io).unwrap();
+    assert_eq!(started.direction, DmCallDirection::Outgoing);
+    assert_eq!(started.phase, DmCallPhase::Ringing);
+    assert_eq!(started.peer_account_id, account(2));
+    assert!(!started.peer_ringing);
+
+    for callee in [&bob_desk, &bob_phone] {
+        let ring = view_until(callee, ringing).await.unwrap();
+        assert_eq!(ring.call_id, started.call_id);
+        assert_eq!(ring.direction, DmCallDirection::Incoming);
+        assert_eq!(ring.peer_account_id, account(1));
+    }
+    view_until(&alice, |view| view.is_some_and(|view| view.peer_ringing)).await;
+    assert!(
+        alice_laptop.app.dm_calls().current().is_none(),
+        "the caller's own other devices never ring"
+    );
+
+    let (bob_media, bob_io) = live_audio_media_channel();
+    let accepted = bob_desk
+        .app
+        .dm_calls()
+        .accept(started.call_id, bob_io)
+        .unwrap();
+    assert_eq!(accepted.phase, DmCallPhase::Connecting);
+    view_until(&alice, in_call).await;
+    let bob_in_call = view_until(&bob_desk, in_call).await.unwrap();
+    assert!(bob_in_call.connected_at_ms.is_some());
+
+    let elsewhere = records_until(&bob_phone, 1).await;
+    assert_eq!(elsewhere[0].outcome, DmCallOutcome::AnsweredElsewhere);
+    assert_eq!(elsewhere[0].call_id, started.call_id);
+    view_until(&bob_phone, idle).await;
+    assert_eq!(
+        bob_phone
+            .app
+            .dm_calls()
+            .accept(started.call_id, live_audio_media_channel().1),
+        Err(DmCallError::UnknownCall),
+        "the other ring stopped"
+    );
+
+    alice.app.dm_calls().hang_up();
+    let caller = records_until(&alice, 1).await;
+    let callee = records_until(&bob_desk, 1).await;
+    assert_eq!(caller[0].outcome, DmCallOutcome::Completed);
+    assert_eq!(caller[0].direction, DmCallDirection::Outgoing);
+    assert!(caller[0].connected_at_ms.is_some());
+    assert_eq!(callee[0].outcome, DmCallOutcome::Completed);
+    assert_eq!(callee[0].direction, DmCallDirection::Incoming);
+    assert_eq!(callee[0].peer_account_id, account(1));
+    view_until(&alice, idle).await;
+    view_until(&bob_desk, idle).await;
+    assert!(alice_media.is_stopped(), "the caller's media stops");
+    assert!(bob_media.is_stopped(), "the callee's media stops");
+    assert!(alice_laptop.records.borrow().is_empty());
+}
+
+#[tokio::test]
+async fn a_decline_ends_the_call_for_the_caller_and_the_callees_other_devices() {
+    let network = Arc::new(MemoryNetwork::default());
+    let alice = device(&network, 1, 11);
+    let bob_desk = device(&network, 2, 21);
+    let bob_phone = device(&network, 2, 22);
+
+    let (alice_media, alice_io) = live_audio_media_channel();
+    let started = alice.app.dm_calls().start(account(2), alice_io).unwrap();
+    view_until(&bob_desk, ringing).await;
+    view_until(&bob_phone, ringing).await;
+    bob_phone.app.dm_calls().decline(started.call_id).unwrap();
+
+    assert_eq!(
+        records_until(&alice, 1).await[0].outcome,
+        DmCallOutcome::Declined
+    );
+    assert_eq!(
+        records_until(&bob_phone, 1).await[0].outcome,
+        DmCallOutcome::Declined
+    );
+    assert_eq!(
+        records_until(&bob_desk, 1).await[0].outcome,
+        DmCallOutcome::AnsweredElsewhere
+    );
+    for device in [&alice, &bob_desk, &bob_phone] {
+        view_until(device, idle).await;
+    }
+    assert!(alice_media.is_stopped());
+}
+
+#[tokio::test]
+async fn hanging_up_while_ringing_cancels_every_ring_as_a_missed_call() {
+    let network = Arc::new(MemoryNetwork::default());
+    let alice = device(&network, 1, 11);
+    let bob_desk = device(&network, 2, 21);
+    let bob_phone = device(&network, 2, 22);
+
+    let (_alice_media, alice_io) = live_audio_media_channel();
+    alice.app.dm_calls().start(account(2), alice_io).unwrap();
+    view_until(&bob_desk, ringing).await;
+    view_until(&bob_phone, ringing).await;
+    alice.app.dm_calls().hang_up();
+
+    assert_eq!(
+        records_until(&alice, 1).await[0].outcome,
+        DmCallOutcome::Cancelled
+    );
+    for callee in [&bob_desk, &bob_phone] {
+        let missed = records_until(callee, 1).await;
+        assert_eq!(missed[0].outcome, DmCallOutcome::Missed);
+        assert_eq!(missed[0].duration_ms, 0);
+        view_until(callee, idle).await;
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_unanswered_ring_times_out_after_45_seconds_as_a_missed_call() {
+    let network = Arc::new(MemoryNetwork::default());
+    let alice = device(&network, 1, 11);
+    let bob = device(&network, 2, 21);
+
+    let (_alice_media, alice_io) = live_audio_media_channel();
+    alice.app.dm_calls().start(account(2), alice_io).unwrap();
+    view_until(&bob, ringing).await;
+    view_until(&alice, |view| view.is_some_and(|view| view.peer_ringing)).await;
+
+    tokio::time::advance(DM_CALL_RING_TIMEOUT - Duration::from_secs(1)).await;
+    assert!(ringing(alice.app.dm_calls().current()), "44 s in, it rings");
+    assert!(ringing(bob.app.dm_calls().current()));
+
+    tokio::time::advance(Duration::from_secs(1)).await;
+    let caller = records_until(&alice, 1).await;
+    let callee = records_until(&bob, 1).await;
+    assert_eq!(caller[0].outcome, DmCallOutcome::NoAnswer);
+    assert_eq!(callee[0].outcome, DmCallOutcome::Missed);
+    assert_eq!(callee[0].connected_at_ms, None);
+    assert_eq!(callee[0].duration_ms, 0);
+    view_until(&alice, idle).await;
+    view_until(&bob, idle).await;
+}
+
+#[tokio::test]
+async fn an_offline_callee_is_unavailable_at_once_and_never_rings_later() {
+    let network = Arc::new(MemoryNetwork::default());
+    let alice = device(&network, 1, 11);
+    let bob = device(&network, 2, 21);
+    network.go_offline(device_id(21));
+
+    let (alice_media, alice_io) = live_audio_media_channel();
+    alice.app.dm_calls().start(account(2), alice_io).unwrap();
+    assert_eq!(
+        records_until(&alice, 1).await[0].outcome,
+        DmCallOutcome::Unavailable
+    );
+    view_until(&alice, idle).await;
+    assert!(alice_media.is_stopped());
+    assert!(bob.app.dm_calls().current().is_none());
+    assert!(bob.records.borrow().is_empty());
+
+    // An account with no device at all is unavailable the same way.
+    let (_media, io) = live_audio_media_channel();
+    alice.app.dm_calls().start(account(3), io).unwrap();
+    assert_eq!(
+        records_until(&alice, 2).await[1].outcome,
+        DmCallOutcome::Unavailable
+    );
+}
+
+#[tokio::test]
+async fn a_callee_in_a_call_answers_a_new_ring_busy_and_stays_in_its_call() {
+    let network = Arc::new(MemoryNetwork::default());
+    let alice = device(&network, 1, 11);
+    let bob = device(&network, 2, 21);
+    let carol = device(&network, 3, 31);
+
+    let (_carol_media, carol_io) = live_audio_media_channel();
+    let carols = carol.app.dm_calls().start(account(2), carol_io).unwrap();
+    view_until(&bob, ringing).await;
+    let (_bob_media, bob_io) = live_audio_media_channel();
+    bob.app.dm_calls().accept(carols.call_id, bob_io).unwrap();
+    view_until(&bob, in_call).await;
+    view_until(&carol, in_call).await;
+
+    let (_alice_media, alice_io) = live_audio_media_channel();
+    alice.app.dm_calls().start(account(2), alice_io).unwrap();
+    assert_eq!(
+        records_until(&alice, 1).await[0].outcome,
+        DmCallOutcome::Busy
+    );
+    let busy = records_until(&bob, 1).await;
+    assert_eq!(busy[0].outcome, DmCallOutcome::Busy);
+    assert_eq!(busy[0].direction, DmCallDirection::Incoming);
+    assert_eq!(busy[0].peer_account_id, account(1));
+    let still = bob.app.dm_calls().current().unwrap();
+    assert_eq!(still.call_id, carols.call_id);
+    assert_eq!(still.phase, DmCallPhase::InCall);
+
+    carol.app.dm_calls().hang_up();
+    view_until(&bob, idle).await;
+}
+
+#[tokio::test]
+async fn the_one_call_slot_holds_a_space_voice_channel_or_a_dm_call() {
+    let network = Arc::new(MemoryNetwork::default());
+    let alice = device(&network, 1, 11);
+    let bob = device(&network, 2, 21);
+    assert_eq!(alice.app.dm_calls().join_space_voice(|| 7), Ok(7));
+
+    let (_alice_media, alice_io) = live_audio_media_channel();
+    let started = alice.app.dm_calls().start(account(2), alice_io).unwrap();
+    view_until(&bob, ringing).await;
+    assert_eq!(
+        alice.app.dm_calls().join_space_voice(|| 7),
+        Err(DmCallError::AlreadyInCall),
+        "an outgoing call holds the slot from its start"
+    );
+    assert_eq!(
+        alice
+            .app
+            .dm_calls()
+            .start(account(2), live_audio_media_channel().1),
+        Err(DmCallError::AlreadyInCall)
+    );
+    assert_eq!(
+        bob.app.dm_calls().join_space_voice(|| 8),
+        Ok(8),
+        "a ring does not hold the slot"
+    );
+    assert_eq!(
+        bob.app
+            .dm_calls()
+            .start(account(1), live_audio_media_channel().1),
+        Err(DmCallError::AlreadyInCall),
+        "a device takes one DM call at a time"
+    );
+
+    let (_bob_media, bob_io) = live_audio_media_channel();
+    bob.app.dm_calls().accept(started.call_id, bob_io).unwrap();
+    assert_eq!(
+        bob.app.dm_calls().join_space_voice(|| 9),
+        Err(DmCallError::AlreadyInCall),
+        "an incoming call holds the slot from its accept"
+    );
+
+    alice.app.dm_calls().hang_up();
+    view_until(&alice, idle).await;
+    view_until(&bob, idle).await;
+    assert_eq!(alice.app.dm_calls().join_space_voice(|| 10), Ok(10));
+    assert_eq!(bob.app.dm_calls().join_space_voice(|| 11), Ok(11));
+}
+
+#[tokio::test]
+async fn detaching_the_network_ends_a_ringing_call_and_refuses_new_ones() {
+    let network = Arc::new(MemoryNetwork::default());
+    let alice = device(&network, 1, 11);
+    let bob = device(&network, 2, 21);
+
+    let (alice_media, alice_io) = live_audio_media_channel();
+    alice.app.dm_calls().start(account(2), alice_io).unwrap();
+    view_until(&bob, ringing).await;
+    alice.app.dm_calls.detach(alice.attachment);
+
+    assert_eq!(
+        records_until(&alice, 1).await[0].outcome,
+        DmCallOutcome::Cancelled
+    );
+    assert_eq!(
+        records_until(&bob, 1).await[0].outcome,
+        DmCallOutcome::Missed
+    );
+    view_until(&alice, idle).await;
+    view_until(&bob, idle).await;
+    assert!(alice_media.is_stopped());
+    assert_eq!(
+        alice
+            .app
+            .dm_calls()
+            .start(account(2), live_audio_media_channel().1),
+        Err(DmCallError::NetworkUnavailable),
+        "no network, no call"
+    );
+}
+
+#[tokio::test]
+async fn detaching_the_network_ends_a_call_in_progress_on_both_sides() {
+    let network = Arc::new(MemoryNetwork::default());
+    let alice = device(&network, 1, 11);
+    let bob = device(&network, 2, 21);
+
+    let (alice_media, alice_io) = live_audio_media_channel();
+    let started = alice.app.dm_calls().start(account(2), alice_io).unwrap();
+    view_until(&bob, ringing).await;
+    let (bob_media, bob_io) = live_audio_media_channel();
+    bob.app.dm_calls().accept(started.call_id, bob_io).unwrap();
+    view_until(&alice, in_call).await;
+    view_until(&bob, in_call).await;
+
+    bob.app.dm_calls.detach(bob.attachment);
+    assert_eq!(
+        records_until(&bob, 1).await[0].outcome,
+        DmCallOutcome::Completed
+    );
+    assert_eq!(
+        records_until(&alice, 1).await[0].outcome,
+        DmCallOutcome::Completed
+    );
+    view_until(&alice, idle).await;
+    view_until(&bob, idle).await;
+    assert!(alice_media.is_stopped());
+    assert!(bob_media.is_stopped());
+}
+
+/// The account network restarts on the loopback port it held: once its
+/// `DmCallNetwork` is dropped, this device's DM calls keep no clone of the
+/// endpoint, whose socket closes with its last clone.
+#[tokio::test]
+async fn a_detached_dm_call_network_frees_its_endpoint_port_for_the_next_bind() {
+    let directory = tempfile::tempdir().unwrap();
+    let app = Arc::new(HubApp::open(Some(directory.path())).unwrap());
+    let secret = iroh::SecretKey::from_bytes(&[91; 32]);
+    let endpoint = EndpointConfig::new(secret.clone(), EndpointMode::LocalOnly)
+        .bind()
+        .await
+        .unwrap();
+    let port = NonZeroU16::new(endpoint.bound_sockets()[0].port()).unwrap();
+    let device = Arc::new(DeviceKeyBundle::generate(1, &mut OsEntropy).unwrap());
+    let network = app.dm_calls().attach_network(
+        endpoint.clone(),
+        account(1),
+        device,
+        Arc::new(|_: IrohEndpointId| -> Option<IrohEndpointAddr> { None }),
+    );
+
+    drop(network);
+    endpoint.close().await;
+    drop(endpoint);
+    // As the account network's own rebind does, a few short tries cover the
+    // socket's release racing the close.
+    let mut rebound = None;
+    for _ in 0..5 {
+        let bind = EndpointConfig::new(secret.clone(), EndpointMode::LocalOnly)
+            .local_port(port)
+            .bind()
+            .await;
+        match bind {
+            Ok(endpoint) => {
+                rebound = Some(endpoint);
+                break;
+            }
+            Err(_) => tokio::time::sleep(Duration::from_millis(20)).await,
+        }
+    }
+    let rebound = rebound.expect("the port is free again");
+    assert_eq!(rebound.bound_sockets()[0].port(), port.get());
+    assert_eq!(
+        app.dm_calls()
+            .start(account(2), live_audio_media_channel().1),
+        Err(DmCallError::NetworkUnavailable),
+        "the detached network is gone"
+    );
+    rebound.close().await;
+}

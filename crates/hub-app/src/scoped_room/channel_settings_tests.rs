@@ -17,7 +17,8 @@ use hub_core::{
     room_operation::RoomOperationKind,
     room_scope::RoomScopeIdBody,
     room_scoped_control::{
-        RoomChannelAccessGrantee, RoomChannelAccessMode, RoomScopedControlShapeError,
+        RoomChannelAccessGrantee, RoomChannelAccessMode, RoomChannelType,
+        RoomScopedControlShapeError,
     },
 };
 use hub_crypto::{DeviceKeyBundle, VaultPassword};
@@ -210,6 +211,7 @@ fn the_owner_renames_a_channel_and_sets_and_clears_its_topic() {
             channel_id,
             Some("plans"),
             Some("Where we go\nand when"),
+            None,
             1_020,
         )
         .expect("rename the channel and set its topic");
@@ -221,26 +223,34 @@ fn the_owner_renames_a_channel_and_sets_and_clears_its_topic() {
     );
 
     rooms
-        .update_channel(device, room_id, channel_id, None, Some(""), 1_030)
+        .update_channel(device, room_id, channel_id, None, Some(""), None, 1_030)
         .expect("clear the topic");
     let channel = listed_channel(&owner, room_id, channel_id).expect("listed");
     assert_eq!(channel.name.as_str(), "plans");
     assert_eq!(channel.topic, None);
 
     assert!(matches!(
-        rooms.update_channel(device, room_id, channel_id, None, None, 1_040),
+        rooms.update_channel(device, room_id, channel_id, None, None, None, 1_040),
         Err(ScopedRoomError::ControlShape(
             RoomScopedControlShapeError::EmptyChannelUpdate
         ))
     ));
     assert!(matches!(
-        rooms.update_channel(device, room_id, channel_id, Some(" padded"), None, 1_050),
+        rooms.update_channel(
+            device,
+            room_id,
+            channel_id,
+            Some(" padded"),
+            None,
+            None,
+            1_050,
+        ),
         Err(ScopedRoomError::ControlShape(
             RoomScopedControlShapeError::InvalidDisplayName
         ))
     ));
     assert!(matches!(
-        rooms.update_channel(device, room_id, channel_id, None, Some("a\tb"), 1_060),
+        rooms.update_channel(device, room_id, channel_id, None, Some("a\tb"), None, 1_060),
         Err(ScopedRoomError::ControlShape(
             RoomScopedControlShapeError::InvalidChannelTopic
         ))
@@ -252,6 +262,124 @@ fn the_owner_renames_a_channel_and_sets_and_clears_its_topic() {
     let spaces = rooms.list_spaces().expect("list spaces");
     assert_eq!(spaces[0].name.as_str(), "Renamed");
     assert!(!spaces[0].archived);
+}
+
+/// Test round 1, T10: a channel lists the icon its creation names, a text
+/// or a voice channel alike; an update sets or clears it and leaves the name,
+/// and a rename leaves the icon. An icon that is no kebab-case ASCII id is
+/// refused before anything is signed.
+#[test]
+fn a_channel_is_created_with_an_icon_that_updates_set_and_clear() {
+    let owner = TestAccount::create("t10-icon-owner");
+    let rooms = owner.app.scoped_rooms();
+    let device = owner.device();
+    let room_id = rooms
+        .create_space(device, "Space", 1_000)
+        .expect("create space")
+        .room_id;
+    let everyone = [(
+        RoomChannelAccessGrantee::Everyone,
+        RoomChannelAccessMode::READ_WRITE,
+    )];
+    let text = RoomChannelType::TEXT;
+    let channel_id = rooms
+        .create_channel_of_type(
+            device,
+            room_id,
+            "general",
+            text,
+            Some("crossed-swords"),
+            &everyone,
+            1_010,
+        )
+        .expect("create the channel with an icon");
+    let icon_of = |channel_id| {
+        listed_channel(&owner, room_id, channel_id)
+            .expect("listed")
+            .icon
+            .map(|icon| icon.as_str().to_owned())
+    };
+    assert_eq!(icon_of(channel_id).as_deref(), Some("crossed-swords"));
+
+    rooms
+        .update_channel(
+            device,
+            room_id,
+            channel_id,
+            Some("plans"),
+            None,
+            None,
+            1_020,
+        )
+        .expect("rename the channel");
+    assert_eq!(icon_of(channel_id).as_deref(), Some("crossed-swords"));
+    rooms
+        .update_channel(
+            device,
+            room_id,
+            channel_id,
+            None,
+            None,
+            Some(Some("crown")),
+            1_030,
+        )
+        .expect("set the icon");
+    let channel = listed_channel(&owner, room_id, channel_id).expect("listed");
+    assert_eq!(channel.name.as_str(), "plans");
+    assert_eq!(icon_of(channel_id).as_deref(), Some("crown"));
+    rooms
+        .update_channel(device, room_id, channel_id, None, None, Some(None), 1_040)
+        .expect("clear the icon");
+    assert_eq!(icon_of(channel_id), None);
+
+    for icon in ["Crown", "-crown", "crown-", "cr--own", "cr_own", ""] {
+        let updated = rooms.update_channel(
+            device,
+            room_id,
+            channel_id,
+            None,
+            None,
+            Some(Some(icon)),
+            1_050,
+        );
+        assert!(
+            matches!(
+                updated,
+                Err(ScopedRoomError::ControlShape(
+                    RoomScopedControlShapeError::InvalidIconId
+                ))
+            ),
+            "{icon:?}"
+        );
+    }
+    let voice = RoomChannelType::VOICE;
+    let refused = rooms.create_channel_of_type(
+        device,
+        room_id,
+        "lounge",
+        voice,
+        Some("Lute"),
+        &everyone,
+        1_060,
+    );
+    assert!(matches!(
+        refused,
+        Err(ScopedRoomError::ControlShape(
+            RoomScopedControlShapeError::InvalidIconId
+        ))
+    ));
+    let lounge = rooms
+        .create_channel_of_type(
+            device,
+            room_id,
+            "lounge",
+            voice,
+            Some("lute"),
+            &everyone,
+            1_070,
+        )
+        .expect("create the voice channel with an icon");
+    assert_eq!(icon_of(lounge).as_deref(), Some("lute"));
 }
 
 #[test]
@@ -274,7 +402,7 @@ fn a_member_without_the_permissions_neither_changes_nor_deletes_a_channel_or_the
     let device = member.device();
 
     assert!(matches!(
-        rooms.update_channel(device, room_id, channel_id, Some("mine"), None, 1_200),
+        rooms.update_channel(device, room_id, channel_id, Some("mine"), None, None, 1_200),
         Err(ScopedRoomError::Rejected(
             ScopedRejectReason::ChannelUpdatePermissionDenied
         ))
@@ -357,7 +485,7 @@ fn a_deleted_channel_leaves_every_list_read_search_and_write() {
         Err(ScopedRoomError::ChannelArchived { .. })
     ));
     assert!(matches!(
-        rooms.update_channel(device, room_id, general, Some("back"), None, 1_070),
+        rooms.update_channel(device, room_id, general, Some("back"), None, None, 1_070),
         Err(ScopedRoomError::ChannelArchived { .. })
     ));
     assert!(matches!(

@@ -861,8 +861,30 @@ fn member_profile_unsigned(account: u8) -> RoomMemberProfileCardUnsigned {
         display_name: ProfileDisplayName::new("Ada".to_owned()).unwrap(),
         issued_at_ms: 1_790_000_000_000,
         friend_code: None,
+        small_avatar: None,
     }
 }
+
+/// Test round 1, T9: a small avatar of the most bytes one may have -- a
+/// 16x16 PNG container whose `IDAT` is filler, as a small avatar's checks
+/// read no pixel and no CRC.
+fn maximal_member_profile_avatar() -> hub_core::domain::ProfileSmallAvatar {
+    let total = hub_core::limits::PROFILE_SMALL_AVATAR_BYTES;
+    let mut encoded = PNG_SIGNATURE.to_vec();
+    for (kind, data) in [
+        (b"IHDR", [0, 0, 0, 16, 0, 0, 0, 16, 8, 6, 0, 0, 0].to_vec()),
+        (b"IDAT", vec![0x78; total - 57]),
+        (b"IEND", Vec::new()),
+    ] {
+        encoded.extend_from_slice(&u32::try_from(data.len()).unwrap().to_be_bytes());
+        encoded.extend_from_slice(kind);
+        encoded.extend_from_slice(&data);
+        encoded.extend_from_slice(&[0; 4]);
+    }
+    hub_core::domain::ProfileSmallAvatar::new(encoded).unwrap()
+}
+
+const PNG_SIGNATURE: &[u8; 8] = b"\x89PNG\r\n\x1a\n";
 
 fn member_profile_card_of(unsigned: RoomMemberProfileCardUnsigned) -> RoomMemberProfileCard {
     RoomMemberProfileCard {
@@ -2639,8 +2661,8 @@ fn member_profile_frame_tags_are_thirty_one_and_thirty_two() {
 
 #[test]
 fn member_profile_frames_meet_their_exact_bounds() {
-    // Eight cards with every varint and the name at their widest fill the
-    // frame exactly.
+    // Eight cards with every varint, the name and the avatar at their widest
+    // fill the frame exactly.
     let maximal = |account: u8| {
         member_profile_card_of(RoomMemberProfileCardUnsigned {
             manifest_generation: u32::MAX,
@@ -2649,6 +2671,7 @@ fn member_profile_frames_meet_their_exact_bounds() {
             display_name: ProfileDisplayName::new("a".repeat(128)).unwrap(),
             issued_at_ms: u64::MAX,
             friend_code: MemberFriendCode::new(*b"7K2P9QXMAB"),
+            small_avatar: Some(maximal_member_profile_avatar()),
             ..member_profile_unsigned(account)
         })
     };
@@ -2661,7 +2684,7 @@ fn member_profile_frames_meet_their_exact_bounds() {
         encoded.len(),
         ROOM_SCOPED_SESSION_MEMBER_PROFILES_FRAME_BYTES
     );
-    assert_eq!(ROOM_SCOPED_SESSION_MEMBER_PROFILES_FRAME_BYTES, 3_211);
+    assert_eq!(ROOM_SCOPED_SESSION_MEMBER_PROFILES_FRAME_BYTES, 444_347);
     assert_eq!(
         encode_canonical_body(&frame(member_profiles_request_kind()))
             .unwrap()

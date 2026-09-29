@@ -428,6 +428,7 @@ async fn outsider_reads_once_the_channel_opens(label: &str, opening: Opening) {
                     room_id,
                     "insiders",
                     RoomPermissions::VIEW_CHANNEL,
+                    Default::default(),
                     at,
                 )
                 .expect("define the role");

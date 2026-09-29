@@ -140,6 +140,18 @@ fn with_relay_mode(builder: Builder, relay_mode: Option<RelayMode>) -> Builder {
     }
 }
 
+/// Test round 1, T16: the TLS client configuration for a plain HTTPS fetch
+/// outside iroh (the desktop's link image fetch), trusting the roots an
+/// endpoint bound here trusts for its relays, under iroh's own crypto
+/// provider: nothing installs a process-wide default provider, so an HTTP
+/// client must be handed its configuration. The value is a
+/// `rustls::ClientConfig` for `reqwest::ClientBuilder::tls_backend_preconfigured`,
+/// which takes it as `impl Any`, so neither this crate nor its caller names
+/// rustls.
+pub fn web_tls_client_config() -> std::io::Result<impl std::any::Any + Send + Sync> {
+    iroh::tls::CaTlsConfig::default().client_config(iroh::tls::default_provider())
+}
+
 pub fn endpoint_addr_from_hints<const DIRECTS: usize, const RELAYS: usize>(
     endpoint_id: CoreEndpointId,
     direct_addresses: &BoundedVec<BoundedString<DIRECT_ADDRESS_STRING_BYTES>, DIRECTS>,

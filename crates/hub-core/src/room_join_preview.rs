@@ -1,0 +1,371 @@
+//! Test round 1, T8: the carriers of a Space join preview. A device holding
+//! an invite or join link asks the device the link names what it joins --
+//! the Space's name, how many members it has and how many are online, who
+//! invited, the invite's expiry and the Space's join policy -- before it
+//! sends any join request, so a wrong entry is caught.
+//!
+//! The preview has its own ALPN, `/hub/room-scoped-preview/1`, apart from the
+//! scoped room session: it runs before any handshake, since the asking device
+//! is no member and needs no account authority exchanged to read a preview.
+//! Holding the link is what authorizes it: a join link's request names the
+//! link's unguessable room id, an invite link's also names the invite the
+//! link carries. One bidirectional stream carries one
+//! [`RoomJoinPreviewRequest`] and one [`RoomJoinPreviewResponse`], both in
+//! frames of [`MessageType::RoomScoped`], and the link closes.
+//!
+//! Shape and bounds only. A decoded response proves nothing about the Space:
+//! it is what the dialed device says, for display before a join, which
+//! checks everything on its own.
+
+use serde::{Deserialize, Deserializer, Serialize, Serializer, de};
+
+use crate::{
+    codec::{CanonicalBody, CanonicalShapeError, WireBody, private},
+    domain::ProfileDisplayName,
+    ids::{RoomId, RoomOperationId},
+    message::MessageType,
+    room::RoomName,
+    room_scoped_control::RoomScopedJoinPolicy,
+    wire::WireVersion,
+};
+
+pub use crate::ALPN_ROOM_SCOPED_PREVIEW as ROOM_JOIN_PREVIEW_ALPN;
+
+/// The largest encoded [`RoomJoinPreviewRequest`]: its version, room id and
+/// optional invite id come to 68 bytes.
+pub const ROOM_JOIN_PREVIEW_REQUEST_BYTES: usize = 128;
+/// The largest encoded [`RoomJoinPreviewResponse`]: a Space name and an
+/// inviter name at their bounds, two counts, a policy and an expiry come to
+/// under 300 bytes.
+pub const ROOM_JOIN_PREVIEW_RESPONSE_BYTES: usize = 512;
+
+/// What a link holder asks the device its link names.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RoomJoinPreviewRequest {
+    pub version: WireVersion,
+    pub room_id: RoomId,
+    /// The invite an invite link carries; `None` for a join link.
+    pub invite_operation_id: Option<RoomOperationId>,
+}
+
+impl RoomJoinPreviewRequest {
+    pub fn validate_shape(&self) -> Result<(), RoomJoinPreviewShapeError> {
+        if self.room_id.as_bytes() == &[0; 32] {
+            return Err(RoomJoinPreviewShapeError::ZeroRoomId);
+        }
+        if self
+            .invite_operation_id
+            .is_some_and(|operation_id| operation_id.as_bytes() == &[0; 32])
+        {
+            return Err(RoomJoinPreviewShapeError::ZeroInviteId);
+        }
+        Ok(())
+    }
+}
+
+/// A preview's closed answer.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct RoomJoinPreviewStatus(u16);
+
+impl RoomJoinPreviewStatus {
+    /// The link can join: the response carries the preview.
+    pub const OPEN: Self = Self(1);
+    /// The invite expired.
+    pub const EXPIRED: Self = Self(2);
+    /// The invite was cancelled, or no longer lets its target join; or, for
+    /// a join link, the Space's policy accepts no requests, or the device's
+    /// account is no member any more.
+    pub const REVOKED: Self = Self(3);
+    /// The device holds no such Space, or no such invite in it.
+    pub const UNKNOWN: Self = Self(4);
+    /// The device answers no more previews to this asker for a while.
+    pub const BUSY: Self = Self(5);
+    /// The invite's target joined through it already.
+    pub const ACCEPTED: Self = Self(6);
+
+    #[must_use]
+    pub const fn code(self) -> u16 {
+        self.0
+    }
+
+    pub const fn from_code(code: u16) -> Result<Self, RoomJoinPreviewShapeError> {
+        match code {
+            1..=6 => Ok(Self(code)),
+            _ => Err(RoomJoinPreviewShapeError::UnknownStatus),
+        }
+    }
+}
+
+impl Serialize for RoomJoinPreviewStatus {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_u16(self.0)
+    }
+}
+
+impl<'de> Deserialize<'de> for RoomJoinPreviewStatus {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        Self::from_code(u16::deserialize(deserializer)?).map_err(de::Error::custom)
+    }
+}
+
+/// What an open link joins, as the answering device sees it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RoomJoinPreview {
+    pub space_name: RoomName,
+    pub member_count: u32,
+    /// Members the answering device sees online, when it reads presence.
+    pub online_count: Option<u32>,
+    /// The display name of the account that issued the invite, or, for a
+    /// join link, of the answering device's own account, when known.
+    pub inviter_name: Option<ProfileDisplayName>,
+    pub join_policy: RoomScopedJoinPolicy,
+    /// When an invite link's invite expires; `None` for a join link.
+    pub invite_expires_at_ms: Option<u64>,
+}
+
+impl RoomJoinPreview {
+    pub fn validate_shape(&self) -> Result<(), RoomJoinPreviewShapeError> {
+        if self.space_name.is_empty() {
+            return Err(RoomJoinPreviewShapeError::EmptySpaceName);
+        }
+        if self.member_count == 0 {
+            return Err(RoomJoinPreviewShapeError::NoMembers);
+        }
+        if self
+            .online_count
+            .is_some_and(|online| online > self.member_count)
+        {
+            return Err(RoomJoinPreviewShapeError::OnlineOverMembers);
+        }
+        if self
+            .inviter_name
+            .as_ref()
+            .is_some_and(ProfileDisplayName::is_empty)
+        {
+            return Err(RoomJoinPreviewShapeError::EmptyInviterName);
+        }
+        Ok(())
+    }
+}
+
+/// The answer to one [`RoomJoinPreviewRequest`]: `preview` is present
+/// exactly when `status` is [`RoomJoinPreviewStatus::OPEN`].
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RoomJoinPreviewResponse {
+    pub version: WireVersion,
+    pub status: RoomJoinPreviewStatus,
+    pub preview: Option<RoomJoinPreview>,
+}
+
+impl RoomJoinPreviewResponse {
+    /// A response carrying no preview: any status but
+    /// [`RoomJoinPreviewStatus::OPEN`].
+    #[must_use]
+    pub const fn closed(status: RoomJoinPreviewStatus) -> Self {
+        Self {
+            version: WireVersion::new(),
+            status,
+            preview: None,
+        }
+    }
+
+    /// An [`RoomJoinPreviewStatus::OPEN`] response carrying `preview`.
+    #[must_use]
+    pub const fn open(preview: RoomJoinPreview) -> Self {
+        Self {
+            version: WireVersion::new(),
+            status: RoomJoinPreviewStatus::OPEN,
+            preview: Some(preview),
+        }
+    }
+
+    pub fn validate_shape(&self) -> Result<(), RoomJoinPreviewShapeError> {
+        match (&self.preview, self.status == RoomJoinPreviewStatus::OPEN) {
+            (Some(preview), true) => preview.validate_shape(),
+            (None, false) => Ok(()),
+            _ => Err(RoomJoinPreviewShapeError::PreviewStatusMismatch),
+        }
+    }
+}
+
+impl private::Sealed for RoomJoinPreviewRequest {}
+impl CanonicalBody for RoomJoinPreviewRequest {
+    const BODY_NAME: &'static str = "room-join-preview-request-v1";
+    const MAX_BODY_BYTES: usize = ROOM_JOIN_PREVIEW_REQUEST_BYTES;
+
+    fn validate_shape(&self) -> Result<(), CanonicalShapeError> {
+        RoomJoinPreviewRequest::validate_shape(self)
+            .map_err(|_| CanonicalShapeError::new("invalid room join preview request"))
+    }
+}
+
+impl private::Sealed for RoomJoinPreviewResponse {}
+impl CanonicalBody for RoomJoinPreviewResponse {
+    const BODY_NAME: &'static str = "room-join-preview-response-v1";
+    const MAX_BODY_BYTES: usize = ROOM_JOIN_PREVIEW_RESPONSE_BYTES;
+
+    fn validate_shape(&self) -> Result<(), CanonicalShapeError> {
+        RoomJoinPreviewResponse::validate_shape(self)
+            .map_err(|_| CanonicalShapeError::new("invalid room join preview response"))
+    }
+}
+
+impl WireBody for RoomJoinPreviewRequest {
+    const MESSAGE_TYPE: MessageType = MessageType::RoomScoped;
+}
+
+impl WireBody for RoomJoinPreviewResponse {
+    const MESSAGE_TYPE: MessageType = MessageType::RoomScoped;
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
+pub enum RoomJoinPreviewShapeError {
+    #[error("room join preview room id must not be zero")]
+    ZeroRoomId,
+    #[error("room join preview invite id must not be zero")]
+    ZeroInviteId,
+    #[error("room join preview status code is unknown")]
+    UnknownStatus,
+    #[error("room join preview Space name must not be empty")]
+    EmptySpaceName,
+    #[error("room join preview must count at least one member")]
+    NoMembers,
+    #[error("room join preview counts more members online than it has")]
+    OnlineOverMembers,
+    #[error("room join preview inviter name must not be empty")]
+    EmptyInviterName,
+    #[error("room join preview carries a preview exactly when it is open")]
+    PreviewStatusMismatch,
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::codec::{decode_canonical_body, encode_canonical_body};
+
+    use super::*;
+
+    fn request(invite: Option<u8>) -> RoomJoinPreviewRequest {
+        RoomJoinPreviewRequest {
+            version: WireVersion::new(),
+            room_id: RoomId::from_bytes([0x11; 32]),
+            invite_operation_id: invite.map(|byte| RoomOperationId::from_bytes([byte; 32])),
+        }
+    }
+
+    fn preview() -> RoomJoinPreview {
+        RoomJoinPreview {
+            space_name: RoomName::new("Book club".to_owned()).unwrap(),
+            member_count: 12,
+            online_count: Some(3),
+            inviter_name: Some(ProfileDisplayName::new("Ada".to_owned()).unwrap()),
+            join_policy: RoomScopedJoinPolicy::APPROVAL,
+            invite_expires_at_ms: Some(1_800_000_000_000),
+        }
+    }
+
+    #[test]
+    fn request_and_response_round_trip_canonically() {
+        for request in [request(None), request(Some(0x22))] {
+            let encoded = encode_canonical_body(&request).expect("encode request");
+            assert!(encoded.len() <= ROOM_JOIN_PREVIEW_REQUEST_BYTES);
+            let decoded: RoomJoinPreviewRequest =
+                decode_canonical_body(&encoded).expect("decode request");
+            assert_eq!(decoded, request);
+        }
+
+        let longest = RoomJoinPreview {
+            space_name: RoomName::new("n".repeat(crate::limits::ROOM_NAME_BYTES)).unwrap(),
+            inviter_name: Some(
+                ProfileDisplayName::new("d".repeat(crate::limits::DISPLAY_NAME_BYTES)).unwrap(),
+            ),
+            online_count: Some(u32::MAX),
+            member_count: u32::MAX,
+            invite_expires_at_ms: Some(u64::MAX),
+            ..preview()
+        };
+        for response in [
+            RoomJoinPreviewResponse::open(preview()),
+            RoomJoinPreviewResponse::open(longest),
+            RoomJoinPreviewResponse::closed(RoomJoinPreviewStatus::REVOKED),
+            RoomJoinPreviewResponse::closed(RoomJoinPreviewStatus::BUSY),
+        ] {
+            let encoded = encode_canonical_body(&response).expect("encode response");
+            assert!(encoded.len() <= ROOM_JOIN_PREVIEW_RESPONSE_BYTES);
+            let decoded: RoomJoinPreviewResponse =
+                decode_canonical_body(&encoded).expect("decode response");
+            assert_eq!(decoded, response);
+        }
+    }
+
+    #[test]
+    fn shapes_outside_the_carrier_rules_are_refused() {
+        let zero_room = RoomJoinPreviewRequest {
+            room_id: RoomId::from_bytes([0; 32]),
+            ..request(None)
+        };
+        assert_eq!(
+            zero_room.validate_shape(),
+            Err(RoomJoinPreviewShapeError::ZeroRoomId)
+        );
+        assert_eq!(
+            request(Some(0)).validate_shape(),
+            Err(RoomJoinPreviewShapeError::ZeroInviteId)
+        );
+
+        let open_without_preview = RoomJoinPreviewResponse::closed(RoomJoinPreviewStatus::OPEN);
+        let revoked_with_preview = RoomJoinPreviewResponse {
+            status: RoomJoinPreviewStatus::REVOKED,
+            ..RoomJoinPreviewResponse::open(preview())
+        };
+        for response in [open_without_preview, revoked_with_preview] {
+            assert_eq!(
+                response.validate_shape(),
+                Err(RoomJoinPreviewShapeError::PreviewStatusMismatch)
+            );
+            assert!(encode_canonical_body(&response).is_err());
+        }
+
+        let crowded = RoomJoinPreview {
+            online_count: Some(13),
+            ..preview()
+        };
+        assert_eq!(
+            crowded.validate_shape(),
+            Err(RoomJoinPreviewShapeError::OnlineOverMembers)
+        );
+        let empty = RoomJoinPreview {
+            member_count: 0,
+            online_count: None,
+            ..preview()
+        };
+        assert_eq!(
+            empty.validate_shape(),
+            Err(RoomJoinPreviewShapeError::NoMembers)
+        );
+        let unnamed = RoomJoinPreview {
+            space_name: RoomName::new(String::new()).unwrap(),
+            ..preview()
+        };
+        assert_eq!(
+            unnamed.validate_shape(),
+            Err(RoomJoinPreviewShapeError::EmptySpaceName)
+        );
+    }
+
+    #[test]
+    fn unknown_status_codes_do_not_decode() {
+        assert_eq!(
+            RoomJoinPreviewStatus::from_code(0),
+            Err(RoomJoinPreviewShapeError::UnknownStatus)
+        );
+        assert_eq!(
+            RoomJoinPreviewStatus::from_code(7),
+            Err(RoomJoinPreviewShapeError::UnknownStatus)
+        );
+        let busy = RoomJoinPreviewResponse::closed(RoomJoinPreviewStatus::BUSY);
+        let mut encoded = encode_canonical_body(&busy).expect("encode response");
+        // The version is one byte and the status the next; 7 is no status.
+        encoded[1] = 7;
+        assert!(decode_canonical_body::<RoomJoinPreviewResponse>(&encoded).is_err());
+    }
+}

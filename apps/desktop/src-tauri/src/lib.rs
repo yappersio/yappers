@@ -1,8 +1,11 @@
 #[cfg(any(target_os = "windows", target_os = "macos", target_os = "linux"))]
 pub mod audio;
 mod commands;
+mod dm_call_commands;
 mod invalidation;
 mod latency_trace;
+mod link_image;
+mod link_preview_commands;
 mod mailbox_commands;
 mod network;
 mod projection;
@@ -94,6 +97,7 @@ pub fn run() {
             window_lifecycle::install(app)?;
             invalidation::spawn(app.handle().clone());
             scoped_voice_commands::spawn_events(app.handle().clone());
+            dm_call_commands::spawn_events(app.handle().clone());
             relay_commands::spawn_events(app.handle().clone());
             typing_events::spawn_events(app.handle().clone());
             spawn_network_start(app.handle().clone());
@@ -123,6 +127,8 @@ pub fn run() {
             commands::discard_space_attachment_selection,
             commands::remove_space_attachment_selection_file,
             commands::get_conversation_page,
+            commands::get_conversation_page_around,
+            commands::send_direct_message,
             commands::mark_conversation_read,
             commands::clear_conversation_history,
             commands::get_recent_activity,
@@ -137,6 +143,7 @@ pub fn run() {
             commands::unblock_contact,
             commands::remove_friend,
             commands::update_profile,
+            commands::profile_avatar,
             #[cfg(not(any(target_os = "android", target_os = "ios")))]
             window_lifecycle::reveal_main_window,
             #[cfg(not(any(target_os = "android", target_os = "ios")))]
@@ -146,6 +153,7 @@ pub fn run() {
             scoped_commands::scoped_space_channels,
             scoped_commands::scoped_create_channel,
             scoped_commands::scoped_channel_messages,
+            scoped_commands::scoped_channel_messages_around,
             scoped_commands::scoped_send_message,
             scoped_commands::scoped_edit_message,
             scoped_commands::scoped_delete_message,
@@ -217,6 +225,13 @@ pub fn run() {
             scoped_voice_commands::scoped_voice_state,
             scoped_voice_commands::scoped_voice_participants,
             scoped_voice_commands::scoped_voice_speakers,
+            dm_call_commands::dm_call_start,
+            dm_call_commands::dm_call_accept,
+            dm_call_commands::dm_call_decline,
+            dm_call_commands::dm_call_hang_up,
+            dm_call_commands::dm_call_set_flags,
+            dm_call_commands::dm_call_state,
+            dm_call_commands::dm_call_log,
             mailbox_commands::mailbox_settings,
             mailbox_commands::set_mailbox_settings,
             relay_commands::relay_settings,
@@ -230,7 +245,9 @@ pub fn run() {
             short_code_commands::resolve_short_code,
             short_code_commands::request_friend_by_code,
             short_code_commands::request_friend_from_space,
-            short_code_commands::join_space_by_code
+            short_code_commands::join_space_by_code,
+            link_preview_commands::scoped_preview_join,
+            link_preview_commands::fetch_link_image
         ])
         .build(context)
         .expect("desktop runtime build failed");
@@ -610,6 +627,48 @@ mod tests {
         assert!(
             invalidations < voice_events,
             "the voice events task starts beside the state invalidations'"
+        );
+    }
+
+    /// DM voice calls (`docs/design/dm-calls.md`): the call commands,
+    /// registered beside the voice channel ones, and the task sending their
+    /// events started with the state invalidations'.
+    #[test]
+    fn run_registers_every_dm_call_command() {
+        let source = include_str!("lib.rs");
+        let handler = source
+            .split_once(".invoke_handler(tauri::generate_handler![")
+            .and_then(|(_, rest)| rest.split_once("])"))
+            .map(|(handler, _)| handler)
+            .expect("Tauri handler list is present");
+        for command in [
+            "dm_call_commands::dm_call_start",
+            "dm_call_commands::dm_call_accept",
+            "dm_call_commands::dm_call_decline",
+            "dm_call_commands::dm_call_hang_up",
+            "dm_call_commands::dm_call_set_flags",
+            "dm_call_commands::dm_call_state",
+            "dm_call_commands::dm_call_log",
+        ] {
+            assert!(
+                handler.contains(command),
+                "missing Tauri command registration: {command}"
+            );
+        }
+        let setup = source
+            .split_once(".setup(|app| {")
+            .and_then(|(_, rest)| rest.split_once(".invoke_handler("))
+            .map(|(setup, _)| setup)
+            .expect("Tauri setup closure is present");
+        let invalidations = setup
+            .find("invalidation::spawn(app.handle().clone());")
+            .expect("the state invalidation task is spawned during setup");
+        let dm_call_events = setup
+            .find("dm_call_commands::spawn_events(app.handle().clone());")
+            .expect("the DM call events task is spawned during setup");
+        assert!(
+            invalidations < dm_call_events,
+            "the DM call events task starts beside the state invalidations'"
         );
     }
 

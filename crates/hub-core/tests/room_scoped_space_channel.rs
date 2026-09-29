@@ -262,6 +262,7 @@ fn channel_action(channel: RoomChannelIdBody) -> RoomChannelCreatedAction {
         channel_type: RoomChannelType::TEXT,
         channel,
         name: RoomChannelName::new("general".to_string()).unwrap(),
+        icon: None,
     }
 }
 

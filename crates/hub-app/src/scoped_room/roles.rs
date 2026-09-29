@@ -109,9 +109,10 @@ use hub_core::{
     room_channel::RoomChannelName,
     room_permissions::RoomPermissions,
     room_scoped_control::{
-        RoomAdminAppointedAction, RoomAdminRemovedAction, RoomOwnershipTransferredAction,
-        RoomRoleAssignedAction, RoomRoleDefinedAction, RoomRoleDeletedAction,
-        RoomRoleUnassignedAction, RoomRoleUpdatedAction, RoomScopedControlAction,
+        RoomAdminAppointedAction, RoomAdminRemovedAction, RoomIconId,
+        RoomOwnershipTransferredAction, RoomRoleAssignedAction, RoomRoleColor,
+        RoomRoleDefinedAction, RoomRoleDeletedAction, RoomRoleUnassignedAction,
+        RoomRoleUpdatedAction, RoomScopedControlAction,
     },
     room_scoped_operation::SignedRoomScopedOperation,
     wire::WireVersion,
@@ -126,9 +127,20 @@ use super::{
 };
 use crate::StateInvalidationScope;
 
+/// A role's look beside its name (test round 1, T10): the colour and the
+/// badge its holders' names show, each `None` for the default, and whether
+/// the member list shows its holders as a group of their own. A definition
+/// and an update each state it in full, so an update's `None` clears.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ScopedRoleLook {
+    pub color: Option<RoomRoleColor>,
+    pub badge: Option<RoomIconId>,
+    pub hoist: bool,
+}
+
 impl ScopedRoomUseCases {
     /// Defines a role named `name` whose holders get `permissions`
-    /// (`ROLE_DEFINED`). Needs `manage_roles` and every bit of
+    /// (`ROLE_DEFINED`), with `look`. Needs `manage_roles` and every bit of
     /// `permissions` -- see the module doc's refusals. Returns the role's
     /// id, its definition's own operation id, which every later operation on
     /// the role names.
@@ -138,6 +150,7 @@ impl ScopedRoomUseCases {
         room_id: RoomId,
         name: &str,
         permissions: RoomPermissions,
+        look: ScopedRoleLook,
         now_ms: u64,
     ) -> Result<RoomOperationId, ScopedRoomError> {
         let owner = self.room_owner(room_id)?;
@@ -149,17 +162,21 @@ impl ScopedRoomUseCases {
             version: WireVersion::new(),
             name: RoomChannelName::new(name.to_owned())?,
             permissions,
+            color: look.color,
+            badge: look.badge,
+            hoist: look.hoist,
         };
         let control = RoomScopedControlAction::role_defined(&action)?;
         self.author_role_operation(device, author, &control, now_ms)
     }
 
-    /// Replaces role `role_id`'s name and mask with `name` and `permissions`
-    /// (`ROLE_UPDATED`); one dropping a bit of the mask is committed with
-    /// its channel records (see the module doc). Needs `manage_roles` and
-    /// every bit of `permissions`, and adds no bit to a role the local
-    /// account holds itself -- see the module doc's refusals. Returns the
-    /// update's own operation id.
+    /// Replaces role `role_id`'s name, mask and look with `name`,
+    /// `permissions` and `look` (`ROLE_UPDATED`); one dropping a bit of the
+    /// mask is committed with its channel records (see the module doc).
+    /// Needs `manage_roles` and every bit of `permissions`, and adds no bit
+    /// to a role the local account holds itself -- see the module doc's
+    /// refusals. Returns the update's own operation id.
+    #[allow(clippy::too_many_arguments)]
     pub fn update_role(
         &self,
         device: &DeviceKeyBundle,
@@ -167,6 +184,7 @@ impl ScopedRoomUseCases {
         role_id: RoomOperationId,
         name: &str,
         permissions: RoomPermissions,
+        look: ScopedRoleLook,
         now_ms: u64,
     ) -> Result<RoomOperationId, ScopedRoomError> {
         let owner = self.room_owner(room_id)?;
@@ -187,6 +205,9 @@ impl ScopedRoomUseCases {
             role_id,
             name: RoomChannelName::new(name.to_owned())?,
             permissions,
+            color: look.color,
+            badge: look.badge,
+            hoist: look.hoist,
         };
         let control = RoomScopedControlAction::role_updated(&action)?;
         if permissions.contains(role.permissions) {

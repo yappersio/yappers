@@ -917,6 +917,7 @@ async fn founding_self_grant_once() {
             room_id,
             "managers",
             RoomPermissions::MANAGE_CHANNELS,
+            Default::default(),
             3_000,
         )
         .expect("define a role");
@@ -1883,6 +1884,7 @@ async fn a_revoked_founding_self_grant_and_its_seal_settle_in_one_batch() {
             room_id,
             "managers",
             RoomPermissions::MANAGE_CHANNELS,
+            Default::default(),
             3_000,
         )
         .expect("define a role");

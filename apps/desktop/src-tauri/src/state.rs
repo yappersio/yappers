@@ -48,6 +48,8 @@ mod friendship;
 pub use friendship::FriendControlResponse;
 #[cfg(test)]
 use friendship::FriendInvitePublicationTestGates;
+mod join_preview;
+pub use join_preview::ScopedJoinPreviewResponse;
 mod joiner_pairing;
 pub(crate) use joiner_pairing::{
     JoinerPairingAction, JoinerPairingAttemptError, StartedJoinerPairing,
@@ -55,7 +57,8 @@ pub(crate) use joiner_pairing::{
 use joiner_pairing::{JoinerPairingSnapshot, JoinerPairingState};
 mod message;
 pub use message::{
-    ClearConversationHistoryResponse, ConversationPageResponse, MarkConversationReadResponse,
+    ClearConversationHistoryResponse, ConversationAroundResponse, ConversationPageResponse,
+    MarkConversationReadResponse,
 };
 mod packet;
 #[cfg(test)]
@@ -76,7 +79,11 @@ pub use attachment_selections::{
 };
 mod device;
 pub use device::DeviceRevokeResponse;
+use dm_calls::DesktopDmCalls;
+pub(crate) use dm_calls::incoming_ring;
+pub use dm_calls::{DmCallLogResponse, DmCallStateResponse};
 mod device_unlock;
+mod dm_calls;
 mod mailbox_settings;
 use mailbox_settings::DesktopMailboxSettings;
 pub use mailbox_settings::{MailboxSetting, MailboxSettingsResponse};
@@ -84,6 +91,7 @@ mod presence_settings;
 use presence_settings::DesktopPresenceSettings;
 pub use presence_settings::{PresenceSettings, ScopedChannelTypers, ScopedSpacePresenceResponse};
 mod profile;
+pub use profile::ProfileAvatarInput;
 mod relay_settings;
 use relay_settings::DesktopRelaySettings;
 pub(crate) use relay_settings::RelayStatusDto;
@@ -120,8 +128,9 @@ pub use scoped_spaces::{
     ScopedCancelInviteResponse, ScopedChannelType, ScopedCreateChannelResponse,
     ScopedCreateSpaceResponse, ScopedDeleteMessageResponse, ScopedInviteLinkResponse,
     ScopedMarkChannelReadResponse, ScopedMessagePageResponse, ScopedMessageReactorsResponse,
-    ScopedMessageSentResponse, ScopedPinnedMessagesResponse, ScopedRedeemInviteLinkResponse,
-    ScopedSpaceChannelsResponse, ScopedSpaceListResponse, ScopedSpaceMembersResponse,
+    ScopedMessageSentResponse, ScopedMessagesAroundResponse, ScopedPinnedMessagesResponse,
+    ScopedRedeemInviteLinkResponse, ScopedSpaceChannelsResponse, ScopedSpaceListResponse,
+    ScopedSpaceMembersResponse,
 };
 use scoped_voice::DesktopVoice;
 pub use scoped_voice::{
@@ -194,6 +203,8 @@ pub struct DesktopState {
     shutting_down: AtomicBool,
     /// Voice channels (plan slice V8; see `state/scoped_voice.rs`).
     voice: Arc<DesktopVoice>,
+    /// DM voice calls and the call log (see `state/dm_calls.rs`).
+    dm_calls: Arc<DesktopDmCalls>,
     /// The account's mailbox choice (plan slice M07i; see
     /// `state/mailbox_settings.rs`).
     mailbox_settings: DesktopMailboxSettings,
@@ -548,6 +559,8 @@ pub enum DesktopStateError {
     PacketDelivery,
     ActivityProjection,
     MessageHistory,
+    /// Test round 1, T20: a DM reply named a DM of another conversation.
+    DirectMessageReplyOutsideConversation,
     ContentResourcePolicy,
     ContentResourcePolicyRefreshPending,
     DeliveryAction,
@@ -590,6 +603,11 @@ pub enum DesktopStateError {
     ProfileTextTooLong,
     ProfileUpdate,
     ProfileRefreshPending,
+    /// Test round 1, T9: the profile photo to set is no small avatar
+    /// (`hub_core::profile_avatar`), or no base64.
+    ProfileAvatarInvalid(hub_core::profile_avatar::SmallAvatarError),
+    /// Test round 1, T9: the profile photo read failed.
+    ProfileAvatarUnavailable,
     InvalidSpaceId,
     InvalidSpaceChannelId,
     SpaceAuthorityUnavailable,
@@ -613,6 +631,8 @@ pub enum DesktopStateError {
     /// The presence settings could not be saved (plan slice S44f).
     PresenceSettingsUnavailable,
     Scoped(ScopedErrorKind),
+    /// A DM call command was refused (see `state/dm_calls.rs`).
+    DmCall(dm_calls::DmCallErrorKind),
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -694,6 +714,9 @@ impl DesktopStateError {
 
 fn map_profile_authoring_error(error: ProfileAuthoringError) -> DesktopStateError {
     match error {
+        ProfileAuthoringError::InvalidAvatar(error) => {
+            DesktopStateError::ProfileAvatarInvalid(error)
+        }
         ProfileAuthoringError::CommittedProjectionPending { .. }
         | ProfileAuthoringError::CommittedRecoveryPending { .. } => {
             DesktopStateError::ProfileRefreshPending
@@ -949,6 +972,7 @@ impl DesktopState {
         let (network_generation, _) = tokio::sync::broadcast::channel(1);
         let session_id = NEXT_DESKTOP_SESSION_ID.fetch_add(1, Ordering::Relaxed);
         let voice = DesktopVoice::open(Arc::clone(&app));
+        let dm_calls = DesktopDmCalls::open(&app);
         let mailbox_settings = DesktopMailboxSettings::open(
             app.store().data_dir(),
             network_config
@@ -1016,6 +1040,7 @@ impl DesktopState {
             content_storage_degraded: AtomicBool::new(false),
             shutting_down: AtomicBool::new(false),
             voice,
+            dm_calls,
             mailbox_settings,
             relay_settings,
             relay_status: RelayStatusPublisher::default(),

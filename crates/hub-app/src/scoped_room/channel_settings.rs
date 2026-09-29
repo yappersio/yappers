@@ -1,8 +1,8 @@
 //! Channel and Space settings (ADR 0055 plan slice S41c, owner decisions
-//! 69 to 72): renaming a channel and setting its topic, deleting a channel,
-//! renaming the Space and deleting it.
+//! 69 to 72): renaming a channel and setting its topic and its icon (test
+//! round 1, T10), deleting a channel, renaming the Space and deleting it.
 //!
-//! A channel's name and topic are `CHANNEL_UPDATED` controls in its own
+//! A channel's name, topic and icon are `CHANNEL_UPDATED` controls in its own
 //! authority scope, so only its readers ever learn them, and its deletion is
 //! a `CHANNEL_ARCHIVED` there; the Space's name and deletion are
 //! `SPACE_UPDATED` and `SPACE_ARCHIVED` in the Space scope. Each use case
@@ -13,8 +13,8 @@
 //! a deleted Space ([`ScopedRoomError::SpaceArchived`]) or channel
 //! ([`ScopedRoomError::ChannelArchived`]), a channel the local account does
 //! not manage or read ([`ScopedRoomError::Rejected`],
-//! [`ScopedRoomError::NoChannelAccess`]), and a name or topic the carrier's
-//! own shape rules refuse ([`ScopedRoomError::ControlShape`]). The Space's
+//! [`ScopedRoomError::NoChannelAccess`]), and a name, topic or icon the
+//! carrier's own shape rules refuse ([`ScopedRoomError::ControlShape`]). The Space's
 //! rename needs `manage_space` and its deletion its owner, which the reducer
 //! decides ([`ScopedRoomError::Rejected`]).
 //!
@@ -45,7 +45,7 @@ use hub_core::{
     room::RoomName,
     room_channel::{RoomChannelName, RoomChannelTopic},
     room_scoped_control::{
-        RoomChannelArchivedAction, RoomChannelUpdatedAction, RoomScopedControlAction,
+        RoomChannelArchivedAction, RoomChannelUpdatedAction, RoomIconId, RoomScopedControlAction,
         RoomSpaceArchivedAction, RoomSpaceUpdatedAction,
     },
     wire::WireVersion,
@@ -59,12 +59,14 @@ use super::{
 use crate::StateInvalidationScope;
 
 impl ScopedRoomUseCases {
-    /// Renames `channel_id` and/or sets its topic (`CHANNEL_UPDATED`, ADR
-    /// 0055 owner decision 70): `name` and `topic` are each left as they
-    /// are when `None`, and an empty `topic` clears the topic. At least one
-    /// must be given. Needs `manage_channels` and access to the channel; see
-    /// the module doc for every refusal. Returns the update's own operation
-    /// id.
+    /// Renames `channel_id` and/or sets its topic and/or its icon
+    /// (`CHANNEL_UPDATED`, ADR 0055 owner decision 70; the icon since test
+    /// round 1, T10): `name`, `topic` and `icon` are each left as they are
+    /// when `None`, an empty `topic` clears the topic and `Some(None)` clears
+    /// the icon. At least one must be given. Needs `manage_channels` and
+    /// access to the channel; see the module doc for every refusal. Returns
+    /// the update's own operation id.
+    #[allow(clippy::too_many_arguments)]
     pub fn update_channel(
         &self,
         device: &DeviceKeyBundle,
@@ -72,8 +74,14 @@ impl ScopedRoomUseCases {
         channel_id: RoomChannelId,
         name: Option<&str>,
         topic: Option<&str>,
+        icon: Option<Option<&str>>,
         now_ms: u64,
     ) -> Result<RoomOperationId, ScopedRoomError> {
+        let icon = match icon {
+            Some(Some(icon)) => Some(Some(RoomIconId::new(icon.to_owned())?)),
+            Some(None) => Some(None),
+            None => None,
+        };
         let action = RoomChannelUpdatedAction {
             version: WireVersion::new(),
             name: name
@@ -82,6 +90,7 @@ impl ScopedRoomUseCases {
             topic: topic
                 .map(|topic| RoomChannelTopic::new(topic.to_owned()))
                 .transpose()?,
+            icon,
         };
         action.validate_shape()?;
         let control = RoomScopedControlAction::channel_updated(&action)?;

@@ -1,6 +1,8 @@
 use std::fs;
 
 use hub_core::{
+    codec::encode_canonical_body,
+    direct_message::{DIRECT_MESSAGE_REPLY_CONTENT_TYPE, DirectMessageReply, DirectMessageText},
     ids::{AccountId, DeliveryId, DeviceId, EncryptionKeyId, ManifestId, PacketId},
     packet::{
         PacketCiphertext, PacketEnvelope, RecipientKeySlot, RecipientKeySlots, derive_packet_id,
@@ -13,13 +15,14 @@ use hub_core::{
 use hub_crypto::{
     DeviceKeyBundle, EntropyError, EntropySource, LocalMessageDirection, open_local_message,
 };
-use redb::ReadableTable;
+use redb::{ReadableDatabase, ReadableTable};
 
 use crate::{Store, StoreError, schema};
 
 use super::{
     admission::insert_in_write_with_limits,
     insert_in_write,
+    keys::record_key,
     model::{
         ArchiveLimits, MAX_MESSAGE_ARCHIVE_BYTES, MAX_MESSAGE_ARCHIVE_RECORDS,
         MAX_MESSAGES_PER_CONVERSATION, MESSAGE_ARCHIVE_CONTENT_TYPE, MESSAGE_ARCHIVE_RETENTION_MS,
@@ -596,6 +599,229 @@ fn message_archive_startup_corruption_fails_closed() {
         Store::open(Some(directory.path())),
         Err(StoreError::Corrupt(_))
     ));
+}
+
+/// Test round 1, T20: a DM reply archives its text and the delivery it
+/// answers; a DM that answers nothing keeps the record layout it always had,
+/// and both survive the startup audit.
+#[test]
+fn message_archive_keeps_a_reply_target_beside_plain_records() {
+    let directory = tempfile::tempdir().unwrap();
+    let store = Store::open(Some(directory.path())).unwrap();
+    let device = test_device(21);
+    let account = test_account(21);
+    let peer = test_account(22);
+    let original = envelope(&device, account, peer, LocalMessageDirection::Incoming, 21);
+    insert(
+        &store,
+        &device,
+        account,
+        LocalMessageDirection::Incoming,
+        &original,
+        b"lunch?",
+        5_000,
+    )
+    .unwrap();
+    let reply = reply_envelope(&device, account, peer, LocalMessageDirection::Outgoing, 22);
+    let body = reply_body(original.delivery_id, "on my way");
+    assert_eq!(
+        insert(
+            &store,
+            &device,
+            account,
+            LocalMessageDirection::Outgoing,
+            &reply,
+            &body,
+            5_001
+        )
+        .unwrap(),
+        MessageArchiveInsertOutcome::Inserted { archive_seq: 2 }
+    );
+
+    let versions = {
+        let read = store.database().begin_read().unwrap();
+        let records = read.open_table(schema::MESSAGE_ARCHIVE_RECORDS).unwrap();
+        [1, 2].map(|archive_seq| {
+            let record = records
+                .get(record_key(account, archive_seq).as_slice())
+                .unwrap()
+                .unwrap();
+            [record.value()[0], record.value()[1]]
+        })
+    };
+    assert_eq!(versions, [[0, 1], [0, 2]]);
+
+    drop(store);
+    let store = Store::open(Some(directory.path())).unwrap();
+    let page = store
+        .message_archive()
+        .page(account, peer, None, 10)
+        .unwrap();
+    assert_eq!(page.messages[0].reply_to(), Some(original.delivery_id));
+    assert_eq!(open(&device, &page.messages[0]), "on my way");
+    assert_eq!(page.messages[1].reply_to(), None);
+    assert_eq!(open(&device, &page.messages[1]), "lunch?");
+
+    let found = store
+        .message_archive()
+        .message(account, original.delivery_id)
+        .unwrap()
+        .unwrap();
+    assert_eq!(found.archive_seq(), 1);
+    assert_eq!(found.peer_account_id(), peer);
+    assert!(
+        store
+            .message_archive()
+            .message(account, DeliveryId::from_bytes([0x5a; 16]))
+            .unwrap()
+            .is_none()
+    );
+}
+
+#[test]
+fn message_archive_refuses_malformed_or_conflicting_replies() {
+    let directory = tempfile::tempdir().unwrap();
+    let store = Store::open(Some(directory.path())).unwrap();
+    let device = test_device(23);
+    let account = test_account(23);
+    let peer = test_account(24);
+    let reply = reply_envelope(&device, account, peer, LocalMessageDirection::Outgoing, 23);
+    let insert_reply = |plaintext: &[u8]| {
+        insert(
+            &store,
+            &device,
+            account,
+            LocalMessageDirection::Outgoing,
+            &reply,
+            plaintext,
+            6_000,
+        )
+    };
+
+    assert!(matches!(
+        insert_reply(b"not a reply body"),
+        Err(MessageArchiveStoreError::InvalidPlaintext)
+    ));
+    assert!(matches!(
+        insert_reply(&reply_body(reply.delivery_id, "answers itself")),
+        Err(MessageArchiveStoreError::InvalidPlaintext)
+    ));
+    let target = DeliveryId::from_bytes([0x31; 16]);
+    assert!(matches!(
+        insert_reply(&reply_body(target, "first")).unwrap(),
+        MessageArchiveInsertOutcome::Inserted { archive_seq: 1 }
+    ));
+    assert!(matches!(
+        insert_reply(&reply_body(target, "first")).unwrap(),
+        MessageArchiveInsertOutcome::AlreadyPresent { archive_seq: 1 }
+    ));
+    assert!(matches!(
+        insert_reply(&reply_body(DeliveryId::from_bytes([0x32; 16]), "first")),
+        Err(MessageArchiveStoreError::DeliveryConflict)
+    ));
+}
+
+#[test]
+fn message_archive_pages_around_a_delivery() {
+    let directory = tempfile::tempdir().unwrap();
+    let store = Store::open(Some(directory.path())).unwrap();
+    let device = test_device(25);
+    let account = test_account(25);
+    let peer = test_account(26);
+    let other_peer = test_account(27);
+    let mut deliveries = Vec::new();
+    for marker in 1..=7_u8 {
+        let packet = envelope(
+            &device,
+            account,
+            peer,
+            LocalMessageDirection::Outgoing,
+            marker,
+        );
+        insert(
+            &store,
+            &device,
+            account,
+            LocalMessageDirection::Outgoing,
+            &packet,
+            b"message",
+            7_000 + u64::from(marker),
+        )
+        .unwrap();
+        deliveries.push(packet.delivery_id);
+    }
+    let elsewhere = envelope(
+        &device,
+        account,
+        other_peer,
+        LocalMessageDirection::Outgoing,
+        40,
+    );
+    insert(
+        &store,
+        &device,
+        account,
+        LocalMessageDirection::Outgoing,
+        &elsewhere,
+        b"elsewhere",
+        7_100,
+    )
+    .unwrap();
+    let archive = store.message_archive();
+    let sequences = |page: &super::MessageArchivePage| {
+        page.messages
+            .iter()
+            .map(super::ArchivedMessage::archive_seq)
+            .collect::<Vec<_>>()
+    };
+
+    let (page, has_newer) = archive
+        .page_around(account, peer, deliveries[2], 4)
+        .unwrap()
+        .unwrap();
+    assert_eq!(sequences(&page), [5, 4, 3, 2]);
+    assert_eq!(page.next_before_seq, Some(2));
+    assert!(has_newer);
+
+    let (page, has_newer) = archive
+        .page_around(account, peer, deliveries[5], 4)
+        .unwrap()
+        .unwrap();
+    assert_eq!(sequences(&page), [7, 6, 5, 4]);
+    assert!(!has_newer);
+
+    assert!(
+        archive
+            .page_around(account, peer, elsewhere.delivery_id, 4)
+            .unwrap()
+            .is_none()
+    );
+    assert!(matches!(
+        archive.page_around(account, peer, deliveries[0], 0),
+        Err(MessageArchiveStoreError::InvalidPage)
+    ));
+}
+
+fn reply_envelope(
+    device: &DeviceKeyBundle,
+    account_id: AccountId,
+    peer_account_id: AccountId,
+    direction: LocalMessageDirection,
+    marker: u8,
+) -> PacketEnvelope {
+    let mut reply = envelope(device, account_id, peer_account_id, direction, marker);
+    reply.content_type = ContentType::new(DIRECT_MESSAGE_REPLY_CONTENT_TYPE.to_owned()).unwrap();
+    refresh_packet_id(&mut reply);
+    reply
+}
+
+fn reply_body(reply_to: DeliveryId, text: &str) -> Vec<u8> {
+    encode_canonical_body(&DirectMessageReply {
+        version: WireVersion::new(),
+        reply_to,
+        text: DirectMessageText::new(text.to_owned()).unwrap(),
+    })
+    .unwrap()
 }
 
 fn insert(

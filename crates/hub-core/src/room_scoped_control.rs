@@ -10,7 +10,7 @@ use serde::{
 };
 
 use crate::{
-    bounded::{BoundedBytes, BoundedVec},
+    bounded::{BoundedBytes, BoundedString, BoundedVec},
     channel_key_epoch::{ChannelKeyEpochIdBody, derive_channel_key_epoch_id},
     codec::{
         CanonicalBody, CanonicalShapeError, CanonicalWireError, decode_canonical_body,
@@ -30,7 +30,7 @@ use crate::{
         ROOM_CHANNEL_ACCESS_GRANTED_ACTION_BYTES, ROOM_CHANNEL_ACCESS_REVOKED_ACTION_BYTES,
         ROOM_CHANNEL_ARCHIVED_ACTION_BYTES, ROOM_CHANNEL_CREATED_ACTION_BYTES,
         ROOM_CHANNEL_PLACEMENT_SET_ACTION_BYTES, ROOM_CHANNEL_UPDATED_ACTION_BYTES,
-        ROOM_DEVICE_REVOKED_ACTION_BYTES, ROOM_MESSAGE_PINNED_ACTION_BYTES,
+        ROOM_DEVICE_REVOKED_ACTION_BYTES, ROOM_ICON_ID_BYTES, ROOM_MESSAGE_PINNED_ACTION_BYTES,
         ROOM_MESSAGE_UNPINNED_ACTION_BYTES, ROOM_OBSERVED_UNBAN_ACTION_BYTES,
         ROOM_OWNERSHIP_TRANSFERRED_ACTION_BYTES, ROOM_REVOCATION_CUTOFF_ACTION_BYTES,
         ROOM_ROLE_ASSIGNED_ACTION_BYTES, ROOM_ROLE_DEFINED_ACTION_BYTES,
@@ -620,6 +620,8 @@ impl RoomSpaceCreatedAction {
 /// The channel's founding record; its context checker binds it to a fresh
 /// channel-authority scope carrying no existing channel proof. Its
 /// `channel_type` is the channel's for good: no other operation carries one.
+/// `icon`, `None` for none, is the icon shown before its name (test round 1,
+/// T10), which a [`RoomChannelUpdatedAction`] may change or clear.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RoomChannelCreatedAction {
     pub version: WireVersion,
@@ -627,6 +629,7 @@ pub struct RoomChannelCreatedAction {
     pub channel_type: RoomChannelType,
     pub channel: RoomChannelIdBody,
     pub name: RoomChannelName,
+    pub icon: Option<RoomIconId>,
 }
 
 impl RoomChannelCreatedAction {
@@ -636,6 +639,9 @@ impl RoomChannelCreatedAction {
         let name = self.name.as_str();
         if name.is_empty() || name.trim() != name || name.chars().any(char::is_control) {
             return Err(RoomScopedControlShapeError::InvalidDisplayName);
+        }
+        if let Some(icon) = &self.icon {
+            icon.validate_shape()?;
         }
         Ok(())
     }
@@ -966,25 +972,30 @@ impl RoomSpaceHistoryPolicySetAction {
     }
 }
 
-/// Renames a channel and/or sets its topic (ADR 0055 plan slice S41a), in
-/// the channel's own `CHANNEL_AUTHORITY` scope, so only its readers ever
-/// learn either. At least one field is present. A present name is a display
-/// name bounded like the channel's own; a present empty topic clears the
-/// topic, and a nonempty one is free of surrounding whitespace and of every
-/// control character but the line feed. Each field folds by plain overwrite
-/// in the reducer's canonical operation order, the rule
-/// [`RoomCategoryUpdatedAction`] already follows.
+/// Renames a channel and/or sets its topic and/or its icon (ADR 0055 plan
+/// slice S41a; the icon since test round 1, T10), in the channel's own
+/// `CHANNEL_AUTHORITY` scope, so only its readers ever learn any of them. At
+/// least one field is present. A present name is a display name bounded like
+/// the channel's own; a present empty topic clears the topic, and a nonempty
+/// one is free of surrounding whitespace and of every control character but
+/// the line feed; a present icon is the new one, `Some(None)` clearing it.
+/// Each field folds by plain overwrite in the reducer's canonical operation
+/// order, the rule [`RoomCategoryUpdatedAction`] already follows.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RoomChannelUpdatedAction {
     pub version: WireVersion,
     pub name: Option<RoomChannelName>,
     pub topic: Option<RoomChannelTopic>,
+    pub icon: Option<Option<RoomIconId>>,
 }
 
 impl RoomChannelUpdatedAction {
     pub fn validate_shape(&self) -> Result<(), RoomScopedControlShapeError> {
-        if self.name.is_none() && self.topic.is_none() {
+        if self.name.is_none() && self.topic.is_none() && self.icon.is_none() {
             return Err(RoomScopedControlShapeError::EmptyChannelUpdate);
+        }
+        if let Some(Some(icon)) = &self.icon {
+            icon.validate_shape()?;
         }
         if let Some(name) = &self.name {
             let name = name.as_str();
@@ -1101,30 +1112,126 @@ fn validate_role_name(name: &RoomChannelName) -> Result<(), RoomScopedControlSha
     Ok(())
 }
 
+/// A role's colour: an RGB value `0xRRGGBB`, so at most
+/// [`RoomRoleColor::MAX_RGB`]. A wire-decoded colour may carry any `u32`;
+/// its containing action's shape validation rejects one past the bound, as
+/// [`OrderKey::validate_shape`] is checked by its containing action.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(transparent)]
+pub struct RoomRoleColor(u32);
+
+impl RoomRoleColor {
+    /// White, the largest RGB value.
+    pub const MAX_RGB: u32 = 0x00FF_FFFF;
+
+    /// Wraps `rgb`, refused past [`Self::MAX_RGB`].
+    pub fn new(rgb: u32) -> Result<Self, RoomScopedControlShapeError> {
+        let color = Self(rgb);
+        color.validate_shape()?;
+        Ok(color)
+    }
+
+    /// The colour as `0xRRGGBB`.
+    #[must_use]
+    pub const fn rgb(self) -> u32 {
+        self.0
+    }
+
+    pub fn validate_shape(&self) -> Result<(), RoomScopedControlShapeError> {
+        if self.0 > Self::MAX_RGB {
+            return Err(RoomScopedControlShapeError::InvalidRoleColor);
+        }
+        Ok(())
+    }
+}
+
+/// The id of an icon of the app's built-in set (test round 1, T10): a
+/// role's badge or a channel's icon. Kebab-case ASCII -- words of lowercase
+/// letters and digits joined by single hyphens -- of 1 to
+/// [`ROOM_ICON_ID_BYTES`] bytes. The id names an icon and nothing else: a
+/// client that does not know it shows none. A wire-decoded id is held to the
+/// length bound by its `BoundedString`, and to the rest by its containing
+/// action's shape validation.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(transparent)]
+pub struct RoomIconId(BoundedString<ROOM_ICON_ID_BYTES>);
+
+impl RoomIconId {
+    /// Wraps `id`, refused unless it is a kebab-case ASCII id within the
+    /// bound.
+    pub fn new(id: String) -> Result<Self, RoomScopedControlShapeError> {
+        let icon =
+            Self(BoundedString::new(id).map_err(|_| RoomScopedControlShapeError::InvalidIconId)?);
+        icon.validate_shape()?;
+        Ok(icon)
+    }
+
+    #[must_use]
+    pub fn as_str(&self) -> &str {
+        self.0.as_str()
+    }
+
+    pub fn validate_shape(&self) -> Result<(), RoomScopedControlShapeError> {
+        let kebab = self.0.as_str().split('-').all(|word| {
+            !word.is_empty()
+                && word
+                    .bytes()
+                    .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit())
+        });
+        if !kebab {
+            return Err(RoomScopedControlShapeError::InvalidIconId);
+        }
+        Ok(())
+    }
+}
+
+/// A role's look beside its name (test round 1, T10): its colour and badge,
+/// each `None` for the default, both checked when present.
+fn validate_role_look(
+    color: Option<&RoomRoleColor>,
+    badge: Option<&RoomIconId>,
+) -> Result<(), RoomScopedControlShapeError> {
+    if let Some(color) = color {
+        color.validate_shape()?;
+    }
+    if let Some(badge) = badge {
+        badge.validate_shape()?;
+    }
+    Ok(())
+}
+
 /// Defines a Space role (ADR 0055 plan slice S33a, owner decision 30): its
-/// display name and the permission mask it gives every holder. The role's
-/// id is this operation's own id, so the payload carries none. The mask is a
-/// [`RoomPermissions`], which has no bit for the owner-only `appoint_admin`
-/// and `transfer_ownership`, so no role can carry them. Whether its author
-/// may put these bits into a role is the reducer's decision.
+/// display name, the permission mask it gives every holder, and its look --
+/// the colour and badge its holders' names show, each optional, and whether
+/// the member list shows its holders as a group of their own (`hoist`). The
+/// role's id is this operation's own id, so the payload carries none. The
+/// mask is a [`RoomPermissions`], which has no bit for the owner-only
+/// `appoint_admin` and `transfer_ownership`, so no role can carry them.
+/// Whether its author may put these bits into a role is the reducer's
+/// decision.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RoomRoleDefinedAction {
     pub version: WireVersion,
     pub name: RoomChannelName,
     pub permissions: RoomPermissions,
+    pub color: Option<RoomRoleColor>,
+    pub badge: Option<RoomIconId>,
+    pub hoist: bool,
 }
 
 impl RoomRoleDefinedAction {
     pub fn validate_shape(&self) -> Result<(), RoomScopedControlShapeError> {
-        validate_role_name(&self.name)
+        validate_role_name(&self.name)?;
+        validate_role_look(self.color.as_ref(), self.badge.as_ref())
     }
 }
 
-/// Replaces a role's name and mask (ADR 0055 plan slice S33a, owner
-/// decision 30). An update carries both in full: of two concurrent updates
-/// of one role, neither covering the other, the masks intersect and the name
-/// of the one with the greatest `(created_at_ms, operation_id)` wins, so a
-/// partial update would have no single meaning.
+/// Replaces a role's name, mask and look (ADR 0055 plan slice S33a, owner
+/// decision 30). An update carries all of them in full, a `None` colour or
+/// badge clearing it: of two concurrent updates of one role, neither
+/// covering the other, the masks intersect and the name and look of the one
+/// with the greatest `(created_at_ms, operation_id)` win, so a partial
+/// update would have no single meaning.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RoomRoleUpdatedAction {
     pub version: WireVersion,
@@ -1132,6 +1239,9 @@ pub struct RoomRoleUpdatedAction {
     pub role_id: RoomOperationId,
     pub name: RoomChannelName,
     pub permissions: RoomPermissions,
+    pub color: Option<RoomRoleColor>,
+    pub badge: Option<RoomIconId>,
+    pub hoist: bool,
 }
 
 impl RoomRoleUpdatedAction {
@@ -1139,7 +1249,8 @@ impl RoomRoleUpdatedAction {
         if self.role_id.as_bytes() == &[0; 32] {
             return Err(RoomScopedControlShapeError::ZeroIdentifier);
         }
-        validate_role_name(&self.name)
+        validate_role_name(&self.name)?;
+        validate_role_look(self.color.as_ref(), self.badge.as_ref())
     }
 }
 
@@ -2546,10 +2657,14 @@ pub enum RoomScopedControlShapeError {
     InvalidSpaceAvatarImage,
     #[error("space avatar ciphertext size is inconsistent with its image reference")]
     InvalidCiphertextSize,
-    #[error("channel update names neither a new name nor a new topic")]
+    #[error("channel update names no new name, topic or icon")]
     EmptyChannelUpdate,
     #[error("channel topic is padded or holds a control character other than a line feed")]
     InvalidChannelTopic,
+    #[error("role colour is past 0xFFFFFF")]
+    InvalidRoleColor,
+    #[error("icon id is not kebab-case ASCII within its bound")]
+    InvalidIconId,
 }
 
 #[derive(Debug, thiserror::Error)]

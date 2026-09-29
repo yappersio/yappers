@@ -12,7 +12,7 @@ use hub_core::{
         ROOM_CHANNEL_ACCESS_GRANTED_ACTION_BYTES, ROOM_CHANNEL_ACCESS_REVOKED_ACTION_BYTES,
         ROOM_CHANNEL_ARCHIVED_ACTION_BYTES, ROOM_CHANNEL_CREATED_ACTION_BYTES,
         ROOM_CHANNEL_NAME_BYTES, ROOM_CHANNEL_TOPIC_BYTES, ROOM_CHANNEL_UPDATED_ACTION_BYTES,
-        ROOM_DEVICE_REVOKED_ACTION_BYTES, ROOM_MESSAGE_PINNED_ACTION_BYTES,
+        ROOM_DEVICE_REVOKED_ACTION_BYTES, ROOM_ICON_ID_BYTES, ROOM_MESSAGE_PINNED_ACTION_BYTES,
         ROOM_MESSAGE_UNPINNED_ACTION_BYTES, ROOM_NAME_BYTES, ROOM_OBSERVED_UNBAN_ACTION_BYTES,
         ROOM_OWNERSHIP_TRANSFERRED_ACTION_BYTES, ROOM_REVOCATION_CUTOFF_ACTION_BYTES,
         ROOM_ROLE_ASSIGNED_ACTION_BYTES, ROOM_ROLE_DEFINED_ACTION_BYTES,
@@ -1760,21 +1760,34 @@ fn moderator_permissions() -> RoomPermissions {
     .unwrap()
 }
 
+fn role_badge(id: &str) -> RoomIconId {
+    RoomIconId::new(id.to_string()).unwrap()
+}
+
+/// A hoisted role coloured `0x3498DB` (the four-byte varint db b1 d2 01)
+/// with the `crossed-swords` badge.
 fn role_defined() -> RoomRoleDefinedAction {
     RoomRoleDefinedAction {
         version: WireVersion::new(),
         name: role_name("Moderators"),
         permissions: moderator_permissions(),
+        color: Some(RoomRoleColor::new(0x3498DB).unwrap()),
+        badge: Some(role_badge("crossed-swords")),
+        hoist: true,
     }
 }
 
-/// An update of role `[13; 32]`, renamed and cut down to `kick`.
+/// An update of role `[13; 32]`, renamed, cut down to `kick`, its colour
+/// and badge cleared and no longer hoisted.
 fn role_updated() -> RoomRoleUpdatedAction {
     RoomRoleUpdatedAction {
         version: WireVersion::new(),
         role_id: RoomOperationId::from_bytes([13; 32]),
         name: role_name("Mods"),
         permissions: RoomPermissions::KICK,
+        color: None,
+        badge: None,
+        hoist: false,
     }
 }
 
@@ -1917,14 +1930,21 @@ fn role_and_admin_controls_match_independently_assembled_canonical_vectors() {
 #[test]
 fn role_and_admin_controls_hit_their_exact_bounds() {
     let longest = role_name(&"m".repeat(ROOM_CHANNEL_NAME_BYTES));
+    let white = Some(RoomRoleColor::new(RoomRoleColor::MAX_RGB).unwrap());
+    let widest = Some(role_badge(&"b".repeat(ROOM_ICON_ID_BYTES)));
     let defined = RoomRoleDefinedAction {
         name: longest.clone(),
         permissions: RoomPermissions::ALL_ASSIGNABLE,
+        color: white,
+        badge: widest.clone(),
         ..role_defined()
     };
     let updated = RoomRoleUpdatedAction {
         name: longest,
         permissions: RoomPermissions::ALL_ASSIGNABLE,
+        color: white,
+        badge: widest,
+        hoist: true,
         ..role_updated()
     };
     for (bytes, bound) in [
@@ -2061,17 +2081,19 @@ fn role_and_admin_controls_reject_malformed_shapes() {
     }
 
     // The mask closes the permission registry: bit 13 (0x2000, the
-    // two-byte varint 80 40) is no permission.
+    // two-byte varint 80 40) is no permission. The mask follows the version
+    // and the length-prefixed name: "Moderators" in the definition, "Mods"
+    // after the role id in the update.
     let defined = vector("role_define.payload");
     let mut unknown_bit = defined.clone();
-    let mask_at = unknown_bit.len() - 2;
-    unknown_bit[mask_at..].copy_from_slice(&[0x80, 0x40]);
+    let mask_at = 1 + 1 + "Moderators".len();
+    unknown_bit[mask_at..mask_at + 2].copy_from_slice(&[0x80, 0x40]);
     assert!(decode_canonical_body::<RoomRoleDefinedAction>(&unknown_bit).is_err());
     // `kick` (0x40) spelled as an overlong two-byte varint is noncanonical.
     let mut overlong = vector("role_update.payload");
-    let mask_at = overlong.len() - 1;
+    let mask_at = 1 + 32 + 1 + "Mods".len();
     overlong[mask_at] = 0xC0;
-    overlong.push(0);
+    overlong.insert(mask_at + 1, 0);
     assert!(decode_canonical_body::<RoomRoleUpdatedAction>(&overlong).is_err());
     for version in [0, 2] {
         let mut invalid = defined.clone();
@@ -2090,6 +2112,98 @@ fn role_and_admin_controls_reject_malformed_shapes() {
     let mut zero_appointment = vector("admin_remove.payload");
     zero_appointment[1..33].fill(0);
     assert!(decode_canonical_body::<RoomAdminRemovedAction>(&zero_appointment).is_err());
+}
+
+/// Test round 1, T10: a role's colour is an RGB value and its badge a
+/// kebab-case ASCII icon id within its bound, whether built or decoded.
+#[test]
+fn role_look_rejects_an_out_of_range_colour_and_a_malformed_badge() {
+    assert_eq!(RoomRoleColor::new(0).unwrap().rgb(), 0);
+    assert_eq!(
+        RoomRoleColor::new(RoomRoleColor::MAX_RGB).unwrap().rgb(),
+        0x00FF_FFFF
+    );
+    assert_eq!(
+        RoomRoleColor::new(RoomRoleColor::MAX_RGB + 1),
+        Err(RoomScopedControlShapeError::InvalidRoleColor)
+    );
+    assert_eq!(
+        RoomRoleColor::new(u32::MAX),
+        Err(RoomScopedControlShapeError::InvalidRoleColor)
+    );
+    let widest = "b".repeat(ROOM_ICON_ID_BYTES);
+    for id in ["crown", "crossed-swords", "3d-hammer", "a", widest.as_str()] {
+        assert_eq!(role_badge(id).as_str(), id);
+    }
+    let too_long = "b".repeat(ROOM_ICON_ID_BYTES + 1);
+    for id in [
+        "",
+        "-",
+        "Crown",
+        "crossed_swords",
+        "crossed swords",
+        "-crown",
+        "crown-",
+        "crossed--swords",
+        "kil\u{131}\u{e7}",
+        "crown\n",
+        too_long.as_str(),
+    ] {
+        assert_eq!(
+            RoomIconId::new(id.to_string()),
+            Err(RoomScopedControlShapeError::InvalidIconId),
+            "{id:?}"
+        );
+    }
+
+    // On the wire the definition's look follows its mask (at 12..14): the
+    // colour's tag at 14 and its four-byte varint at 15..19, the badge's tag
+    // at 19, its length at 20 and "crossed-swords" at 21..35, then the
+    // hoist byte.
+    let defined = vector("role_define.payload");
+    decode_canonical_body::<RoomRoleDefinedAction>(&defined).unwrap();
+    assert_eq!(&defined[14..19], &[0x01, 0xDB, 0xB1, 0xD2, 0x01]);
+    assert_eq!(&defined[19..21], &[0x01, 14]);
+    assert_eq!(&defined[21..35], b"crossed-swords");
+    assert_eq!(defined.len(), 36);
+    // 0x1000000, one past white, is still a four-byte varint.
+    let mut past_white = defined.clone();
+    past_white[15..19].copy_from_slice(&[0x80, 0x80, 0x80, 0x08]);
+    assert!(decode_canonical_body::<RoomRoleDefinedAction>(&past_white).is_err());
+    for (at, byte) in [(21, b'C'), (28, b'_'), (21, b'-'), (34, b'-'), (25, 0xFF)] {
+        let mut malformed = defined.clone();
+        malformed[at] = byte;
+        assert!(
+            decode_canonical_body::<RoomRoleDefinedAction>(&malformed).is_err(),
+            "{at} {byte}"
+        );
+    }
+    let mut empty_badge = defined[..20].to_vec();
+    empty_badge.extend_from_slice(&[0, 1]);
+    assert!(decode_canonical_body::<RoomRoleDefinedAction>(&empty_badge).is_err());
+    let mut long_badge = defined[..20].to_vec();
+    long_badge.push(u8::try_from(ROOM_ICON_ID_BYTES + 1).unwrap());
+    long_badge.extend_from_slice(too_long.as_bytes());
+    long_badge.push(1);
+    assert!(decode_canonical_body::<RoomRoleDefinedAction>(&long_badge).is_err());
+    // A hoist byte is a Postcard bool: 0 or 1.
+    let mut bad_hoist = defined.clone();
+    bad_hoist[35] = 2;
+    assert!(decode_canonical_body::<RoomRoleDefinedAction>(&bad_hoist).is_err());
+
+    // The update's look follows its mask (at 38): all three cleared.
+    let updated = vector("role_update.payload");
+    assert_eq!(&updated[39..], &[0, 0, 0]);
+    let mut coloured = updated[..39].to_vec();
+    coloured.extend_from_slice(&[1, 0x80, 0x80, 0x80, 0x08, 0, 0]);
+    assert!(decode_canonical_body::<RoomRoleUpdatedAction>(&coloured).is_err());
+    coloured[40..44].copy_from_slice(&[0xFF, 0xFF, 0xFF, 0x07]);
+    assert_eq!(
+        decode_canonical_body::<RoomRoleUpdatedAction>(&coloured)
+            .unwrap()
+            .color,
+        Some(RoomRoleColor::new(RoomRoleColor::MAX_RGB).unwrap())
+    );
 }
 
 #[test]
@@ -2469,6 +2583,7 @@ fn channel_created(channel_type: RoomChannelType, name: &str) -> RoomChannelCrea
             nonce: [4; 32],
         },
         name: RoomChannelName::new(name.to_string()).unwrap(),
+        icon: None,
     }
 }
 
@@ -2503,12 +2618,55 @@ fn channel_created_matches_independently_assembled_channel_type_vectors() {
             "{name}"
         );
     }
-    // The channel type is one byte, so the longest name reaches the bound.
-    let longest = channel_created(RoomChannelType::VOICE, &"v".repeat(ROOM_CHANNEL_NAME_BYTES));
+    // The channel type is one byte, so the longest name and icon reach the
+    // bound.
+    let longest = RoomChannelCreatedAction {
+        icon: Some(RoomIconId::new("i".repeat(ROOM_ICON_ID_BYTES)).unwrap()),
+        ..channel_created(RoomChannelType::VOICE, &"v".repeat(ROOM_CHANNEL_NAME_BYTES))
+    };
+    let bytes = encode_canonical_body(&longest).unwrap();
+    assert_eq!(bytes.len(), ROOM_CHANNEL_CREATED_ACTION_BYTES);
     assert_eq!(
-        encode_canonical_body(&longest).unwrap().len(),
-        ROOM_CHANNEL_CREATED_ACTION_BYTES
+        decode_canonical_body::<RoomChannelCreatedAction>(&bytes).unwrap(),
+        longest
     );
+}
+
+/// Test round 1, T10: a channel's icon follows its name on the wire, the
+/// Option tag then the length-prefixed id, and is held to the icon id's
+/// shape however it arrives.
+#[test]
+fn channel_created_carries_an_optional_icon_of_icon_id_shape() {
+    let plain = vector("channel_text.payload");
+    assert_eq!(plain.last(), Some(&0x00));
+    let with_icon = RoomChannelCreatedAction {
+        icon: Some(RoomIconId::new("crossed-swords".to_string()).unwrap()),
+        ..channel_created(RoomChannelType::TEXT, "general")
+    };
+    let mut expected = plain[..plain.len() - 1].to_vec();
+    expected.push(0x01);
+    expected.extend(prefixed(b"crossed-swords"));
+    assert_eq!(encode_canonical_body(&with_icon).unwrap(), expected);
+    assert_eq!(
+        decode_canonical_body::<RoomChannelCreatedAction>(&expected).unwrap(),
+        with_icon
+    );
+    let icon_at = expected.len() - "crossed-swords".len();
+    for (offset, byte) in [(0, b'C'), (0, b'-'), (7, b'_'), (13, b'-'), (3, b' ')] {
+        let mut malformed = expected.clone();
+        malformed[icon_at + offset] = byte;
+        assert!(
+            decode_canonical_body::<RoomChannelCreatedAction>(&malformed).is_err(),
+            "{offset} {byte}"
+        );
+    }
+    let mut empty = plain[..plain.len() - 1].to_vec();
+    empty.extend([0x01, 0x00]);
+    assert!(decode_canonical_body::<RoomChannelCreatedAction>(&empty).is_err());
+    let mut long = plain[..plain.len() - 1].to_vec();
+    long.push(0x01);
+    long.extend(prefixed(&[b'i'; ROOM_ICON_ID_BYTES + 1]));
+    assert!(decode_canonical_body::<RoomChannelCreatedAction>(&long).is_err());
 }
 
 #[test]
@@ -2547,11 +2705,21 @@ fn channel_created_rejects_unknown_channel_type_codes() {
 // ADR 0055 plan slice S41a: channel and Space names, topics, deletion and
 // pins.
 
+/// A channel update leaving the icon as it is.
 fn channel_updated(name: Option<&str>, topic: Option<&str>) -> RoomChannelUpdatedAction {
     RoomChannelUpdatedAction {
         version: WireVersion::new(),
         name: name.map(|name| RoomChannelName::new(name.to_string()).unwrap()),
         topic: topic.map(|topic| RoomChannelTopic::new(topic.to_string()).unwrap()),
+        icon: None,
+    }
+}
+
+/// A channel update setting the icon to `icon`, or clearing it with `None`.
+fn channel_icon_updated(icon: Option<&str>) -> RoomChannelUpdatedAction {
+    RoomChannelUpdatedAction {
+        icon: Some(icon.map(|icon| RoomIconId::new(icon.to_string()).unwrap())),
+        ..channel_updated(None, None)
     }
 }
 
@@ -2605,6 +2773,9 @@ fn channel_and_space_settings_match_independently_assembled_bytes_at_their_exact
     renamed.extend(prefixed(b"lobby"));
     renamed.push(0x01);
     renamed.extend(prefixed(b"Rules:\nbe kind"));
+    renamed.push(0x00);
+    let mut iconned = vec![0x01, 0x00, 0x00, 0x01, 0x01];
+    iconned.extend(prefixed(b"crown"));
     let mut space = vec![0x01];
     space.extend(prefixed(b"Hub"));
     let mut pinned = vec![0x01];
@@ -2623,7 +2794,18 @@ fn channel_and_space_settings_match_independently_assembled_bytes_at_their_exact
         (
             RoomScopedControlAction::channel_updated(&channel_updated(None, Some(""))).unwrap(),
             28,
-            vec![0x01, 0x00, 0x01, 0x00],
+            vec![0x01, 0x00, 0x01, 0x00, 0x00],
+        ),
+        // Only a new icon, then only a cleared one (test round 1, T10).
+        (
+            RoomScopedControlAction::channel_updated(&channel_icon_updated(Some("crown"))).unwrap(),
+            28,
+            iconned,
+        ),
+        (
+            RoomScopedControlAction::channel_updated(&channel_icon_updated(None)).unwrap(),
+            28,
+            vec![0x01, 0x00, 0x00, 0x01, 0x00],
         ),
         (
             RoomScopedControlAction::channel_archived(&channel_archived()).unwrap(),
@@ -2664,10 +2846,13 @@ fn channel_and_space_settings_match_independently_assembled_bytes_at_their_exact
         action.decode().unwrap();
     }
 
-    let longest = channel_updated(
-        Some(&"n".repeat(ROOM_CHANNEL_NAME_BYTES)),
-        Some(&"t".repeat(ROOM_CHANNEL_TOPIC_BYTES)),
-    );
+    let longest = RoomChannelUpdatedAction {
+        icon: channel_icon_updated(Some(&"i".repeat(ROOM_ICON_ID_BYTES))).icon,
+        ..channel_updated(
+            Some(&"n".repeat(ROOM_CHANNEL_NAME_BYTES)),
+            Some(&"t".repeat(ROOM_CHANNEL_TOPIC_BYTES)),
+        )
+    };
     let bytes = encode_canonical_body(&longest).unwrap();
     assert_eq!(bytes.len(), ROOM_CHANNEL_UPDATED_ACTION_BYTES);
     assert_eq!(
@@ -2754,7 +2939,31 @@ fn channel_and_space_settings_reject_empty_updates_malformed_names_topics_and_ze
         Err(RoomScopedControlShapeError::EmptyChannelUpdate)
     );
     assert!(RoomScopedControlAction::channel_updated(&channel_updated(None, None)).is_err());
-    assert!(decode_canonical_body::<RoomChannelUpdatedAction>(&[0x01, 0x00, 0x00]).is_err());
+    assert!(decode_canonical_body::<RoomChannelUpdatedAction>(&[0x01, 0x00, 0x00, 0x00]).is_err());
+    // The icon change is itself an Option: a set icon of icon id shape, or
+    // none. A bad icon id, a bad inner or outer tag and a missing icon field
+    // fail to decode.
+    channel_icon_updated(Some("crown"))
+        .validate_shape()
+        .unwrap();
+    channel_icon_updated(None).validate_shape().unwrap();
+    for body in [
+        &[
+            0x01, 0x00, 0x00, 0x01, 0x01, 0x05, b'C', b'r', b'o', b'w', b'n',
+        ][..],
+        &[
+            0x01, 0x00, 0x00, 0x01, 0x01, 0x06, b'c', b'r', b'o', b'w', b'n', b'-',
+        ][..],
+        &[0x01, 0x00, 0x00, 0x01, 0x01, 0x00][..],
+        &[0x01, 0x00, 0x00, 0x01, 0x02][..],
+        &[0x01, 0x00, 0x00, 0x02][..],
+        &[0x01, 0x01, 0x01, b'a', 0x00][..],
+    ] {
+        assert!(
+            decode_canonical_body::<RoomChannelUpdatedAction>(body).is_err(),
+            "{body:?}"
+        );
+    }
     for name in ["", " lobby", "lobby ", "lob\u{7}by", "lob\nby"] {
         assert_eq!(
             channel_updated(Some(name), None).validate_shape(),

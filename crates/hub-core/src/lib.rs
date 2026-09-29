@@ -24,6 +24,7 @@ pub mod control;
 pub mod device_catalog;
 pub mod device_route_state;
 pub mod device_sync;
+pub mod direct_message;
 pub mod document;
 pub mod domain;
 pub mod domains;
@@ -55,6 +56,7 @@ pub mod pairing_recovery;
 pub mod peer_governance;
 pub mod peer_governance_exchange;
 pub mod presence_state;
+pub mod profile_avatar;
 pub mod profile_card;
 pub mod receipt;
 pub mod recovery;
@@ -69,6 +71,7 @@ pub mod room_category;
 pub mod room_channel;
 pub mod room_document;
 pub mod room_join;
+pub mod room_join_preview;
 pub mod room_member_profile_card;
 pub mod room_metadata;
 pub mod room_operation;
@@ -124,6 +127,8 @@ pub const ALPN_MANIFEST_REFRESH: &[u8] = b"/hub/manifest-refresh/1";
 pub const ALPN_BYTE_STREAM: &[u8] = b"/hub/byte-stream/1";
 pub const ALPN_LIVE_AUDIO: &[u8] = b"/hub/live-audio/1";
 pub const ALPN_ROOM_SCOPED_SESSION: &[u8] = b"/hub/room-scoped/1";
+/// Test round 1, T8: a link holder's Space join preview (`room_join_preview`).
+pub const ALPN_ROOM_SCOPED_PREVIEW: &[u8] = b"/hub/room-scoped-preview/1";
 pub const ALPN_VOICE_LINK: &[u8] = b"/hub/voice-link/1";
 
 pub const MVP_ALPNS: [&[u8]; 8] = [

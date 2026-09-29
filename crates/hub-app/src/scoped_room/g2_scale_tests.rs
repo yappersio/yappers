@@ -2829,6 +2829,7 @@ async fn run_scenario(scenario: &Scenario) -> Outcome {
             room_id,
             "g2-role",
             RoomPermissions::NONE,
+            Default::default(),
             test_now_ms(),
         )
         .expect("the owner defines a role");

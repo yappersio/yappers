@@ -1,0 +1,387 @@
+//! Test round 1, T8: the Space join preview (`super`) -- the answering
+//! device's verdicts, the asking side's local ones, a round trip over
+//! `hub_net::MemoryNetwork`, a Space code, and the bounds. The answering
+//! endpoint is a fixed key rather than an account's own: `MemoryNetwork`
+//! routes by endpoint id alone, and a link's display hint is signed by the
+//! key of the endpoint it names. `TestAccount` is a trimmed copy of
+//! `scoped_invite_link`'s own, per the convention of copying rather than
+//! sharing across sibling test modules.
+
+use hub_core::limits::ROOM_TARGET_INVITE_DEFAULT_LIFETIME_MS;
+use hub_crypto::{DeviceKeyBundle, VaultPassword};
+use hub_net::{MemoryNetwork, short_code_registry::MemoryShortCodeRegistry};
+
+use crate::{InitialVaultProtector, ScopedInviteTicket, UnlockedLocalDevice};
+
+use super::*;
+
+/// One locally created account plus its data directory.
+struct TestAccount {
+    _dir: tempfile::TempDir,
+    app: Arc<HubApp>,
+    unlocked: UnlockedLocalDevice,
+}
+
+impl TestAccount {
+    fn create(password: &str) -> Self {
+        let dir = tempfile::tempdir().expect("create test data directory");
+        let app = Arc::new(HubApp::open(Some(dir.path())).expect("open app"));
+        let vault_password = VaultPassword::new(password);
+        app.create_account(InitialVaultProtector::Password(&vault_password))
+            .expect("create account");
+        let unlocked = app
+            .unlock_local_device_password(&vault_password, 1)
+            .expect("unlock device");
+        Self {
+            _dir: dir,
+            app,
+            unlocked,
+        }
+    }
+
+    fn device(&self) -> &DeviceKeyBundle {
+        self.unlocked.signing_device()
+    }
+
+    fn account_id(&self) -> AccountId {
+        let use_cases = self.app.scoped_rooms();
+        use_cases.local_account_id().expect("the account exists")
+    }
+
+    /// Previews `input` with this account's own state alone.
+    async fn offline(&self, input: &str, now_ms: u64) -> ScopedJoinPreview {
+        let use_cases = self.app.scoped_rooms();
+        use_cases.preview_join_offline(input, now_ms).await
+    }
+}
+
+fn test_now_ms() -> u64 {
+    current_time_ms().expect("system clock is available and in range")
+}
+
+/// The key of the endpoint every link here names, and the one answering
+/// previews.
+fn answering_secret() -> iroh::SecretKey {
+    iroh::SecretKey::from_bytes(&[0x61; 32])
+}
+
+fn endpoint_id_of(byte: u8) -> IrohEndpointId {
+    let secret = iroh::SecretKey::from_bytes(&[byte; 32]);
+    IrohEndpointId::from_bytes(*secret.public().as_bytes())
+}
+
+/// A dialable hint naming the answering endpoint at one loopback address.
+fn answering_hint() -> ScopedEndpointHint {
+    let loopback = std::net::SocketAddr::from((std::net::Ipv4Addr::LOCALHOST, 4_433));
+    let address = hub_net::endpoint_addr_from_id(endpoint_id_of(0x61))
+        .expect("a valid endpoint id")
+        .with_ip_addr(loopback);
+    ScopedEndpointHint::from_endpoint_addr(&address).expect("a loopback hint")
+}
+
+/// A Space named "Book club" `owner` creates at `now_ms`.
+fn book_club(owner: &TestAccount, now_ms: u64) -> RoomId {
+    let use_cases = owner.app.scoped_rooms();
+    let space = use_cases.create_space(owner.device(), "Book club", now_ms);
+    space.expect("create space").room_id
+}
+
+/// An invite of `target` into `room_id` as its link text, named by the
+/// Space's signed display hint, and the invite's operation id.
+fn invite_link(
+    owner: &TestAccount,
+    room_id: RoomId,
+    target: AccountId,
+    now_ms: u64,
+) -> (String, RoomOperationId) {
+    let use_cases = owner.app.scoped_rooms();
+    let ticket = use_cases
+        .invite(owner.device(), room_id, target, now_ms)
+        .expect("invite target");
+    let invite_id = ticket.invite_operation.unsigned.operation_id;
+    let display_hint = use_cases.link_display_hint(room_id, &answering_secret());
+    assert!(display_hint.is_some(), "a member holds the Space's name");
+    let text = ScopedInviteLink::from_ticket(ScopedInviteTicket {
+        issuer_endpoint_hint: Some(answering_hint()),
+        ..ticket
+    })
+    .and_then(|link| link.with_display_hint(display_hint))
+    .and_then(ScopedInviteLink::into_text)
+    .expect("an invite link");
+    (text, invite_id)
+}
+
+/// A join link to `room_id`, named by the Space's signed display hint.
+fn join_link(owner: &TestAccount, room_id: RoomId) -> String {
+    let use_cases = owner.app.scoped_rooms();
+    let display_hint = use_cases.link_display_hint(room_id, &answering_secret());
+    ScopedJoinLink::new(room_id, answering_hint())
+        .with_display_hint(display_hint)
+        .and_then(ScopedJoinLink::into_text)
+        .expect("a join link")
+}
+
+/// Answers every preview the endpoint of `answering_secret` receives on
+/// `network`, from `owner`'s state.
+fn serve(owner: &TestAccount, network: &MemoryNetwork) {
+    let listener = network.listen(endpoint_id_of(0x61), ROOM_JOIN_PREVIEW_ALPN);
+    tokio::spawn(serve_join_previews(Arc::downgrade(&owner.app), listener));
+}
+
+/// Previews `input` as `account` over `dialer`, `registry` and `cache`.
+async fn preview_over(
+    account: &TestAccount,
+    dialer: &dyn ScopedDialer,
+    registry: Option<&dyn ShortCodeRegistry>,
+    cache: &ScopedJoinPreviewCache,
+    input: &str,
+) -> ScopedJoinPreview {
+    let network = PreviewNetwork {
+        dialer,
+        registry,
+        cache,
+    };
+    preview_join(&account.app, Some(network), input, test_now_ms()).await
+}
+
+/// The answering device's verdict on `invite` in `room_id` as of `now_ms`.
+fn answer(
+    owner: &TestAccount,
+    room_id: RoomId,
+    invite: Option<RoomOperationId>,
+    now_ms: u64,
+) -> RoomJoinPreviewResponse {
+    let request = RoomJoinPreviewRequest {
+        version: WireVersion::new(),
+        room_id,
+        invite_operation_id: invite,
+    };
+    answer_preview(&owner.app, &request, now_ms)
+}
+
+fn open_preview(response: RoomJoinPreviewResponse) -> RoomJoinPreview {
+    assert_eq!(response.status, RoomJoinPreviewStatus::OPEN);
+    response
+        .preview
+        .expect("an open answer carries its preview")
+}
+
+/// The answering device shows an open invite, and a join link only while
+/// the Space's policy takes requests.
+#[tokio::test]
+async fn the_answering_device_previews_an_open_invite_and_a_join_link() {
+    let now = test_now_ms();
+    let owner = TestAccount::create("t8-answer-open-owner");
+    let target = AccountId::from_bytes([0x24; 32]);
+    let room_id = book_club(&owner, now);
+    let (_, invite_id) = invite_link(&owner, room_id, target, now + 10);
+
+    let invite = open_preview(answer(&owner, room_id, Some(invite_id), now + 20));
+    assert_eq!(invite.space_name.as_str(), "Book club");
+    assert_eq!(invite.member_count, 1);
+    assert!(invite.online_count.is_none_or(|online| online <= 1));
+    assert_eq!(invite.join_policy, RoomScopedJoinPolicy::INVITE_ONLY);
+    let state = governance::state(&owner.app, room_id).expect("read the Space");
+    let issued = state.invite(invite_id).expect("the invite is admitted");
+    assert_eq!(invite.invite_expires_at_ms, Some(issued.expires_at_ms));
+
+    let join = answer(&owner, room_id, None, now + 20);
+    assert_eq!(join.status, RoomJoinPreviewStatus::REVOKED);
+    assert_eq!(join.preview, None);
+
+    let approval = RoomScopedJoinPolicy::APPROVAL;
+    let use_cases = owner.app.scoped_rooms();
+    use_cases
+        .set_join_policy(owner.device(), room_id, approval, now + 30)
+        .expect("open the Space to requests");
+    let join = open_preview(answer(&owner, room_id, None, now + 40));
+    assert_eq!(join.join_policy, RoomScopedJoinPolicy::APPROVAL);
+    assert_eq!(join.invite_expires_at_ms, None);
+}
+
+/// A cancelled, an expired and an unknown invite, and an unknown Space, are
+/// told apart.
+#[tokio::test]
+async fn the_answering_device_tells_cancelled_expired_and_unknown_invites_apart() {
+    let now = test_now_ms();
+    let owner = TestAccount::create("t8-answer-closed-owner");
+    let room_id = book_club(&owner, now);
+    let first = AccountId::from_bytes([0x24; 32]);
+    let second = AccountId::from_bytes([0x25; 32]);
+    let (_, cancelled) = invite_link(&owner, room_id, first, now + 10);
+    let (_, lapsing) = invite_link(&owner, room_id, second, now + 20);
+    let use_cases = owner.app.scoped_rooms();
+    use_cases
+        .cancel_invite(owner.device(), room_id, cancelled, now + 30)
+        .expect("cancel the first invite");
+
+    let status = |room_id, invite, now_ms| answer(&owner, room_id, invite, now_ms).status;
+    let revoked = status(room_id, Some(cancelled), now + 40);
+    assert_eq!(revoked, RoomJoinPreviewStatus::REVOKED);
+    let state = governance::state(&owner.app, room_id).expect("read the Space");
+    let past_expiry = state.invite(lapsing).expect("the invite").expires_at_ms;
+    let expired = status(room_id, Some(lapsing), past_expiry);
+    assert_eq!(expired, RoomJoinPreviewStatus::EXPIRED);
+    let unknown_invite = RoomOperationId::from_bytes([0x77; 32]);
+    let unknown = status(room_id, Some(unknown_invite), now + 40);
+    assert_eq!(unknown, RoomJoinPreviewStatus::UNKNOWN);
+    let unknown_room = status(RoomId::from_bytes([0x78; 32]), None, now + 40);
+    assert_eq!(unknown_room, RoomJoinPreviewStatus::UNKNOWN);
+}
+
+/// What the local state settles needs no network: a Space the account
+/// belongs to, an invite for another account, one that expired, and input
+/// that is no link. Anything else is unreachable offline, still named by
+/// the link's display hint.
+#[tokio::test]
+async fn the_local_state_settles_members_foreign_and_expired_links() {
+    let now = test_now_ms();
+    let owner = TestAccount::create("t8-local-owner");
+    let invitee = TestAccount::create("t8-local-invitee");
+    let stranger = TestAccount::create("t8-local-stranger");
+    let room_id = book_club(&owner, now);
+    let (link_text, _) = invite_link(&owner, room_id, invitee.account_id(), now + 10);
+
+    let own = owner.offline(&link_text, now + 20).await;
+    let ScopedJoinPreviewStatus::AlreadyMember(Some(details)) = &own.status else {
+        panic!("the owner belongs to its Space: {own:?}");
+    };
+    assert_eq!(details.space_name, "Book club");
+    assert_eq!(details.member_count, 1);
+    let link = own.link.expect("the link parsed");
+    assert_eq!(link.room_id, room_id);
+    assert_eq!(link.kind, ScopedJoinLinkKind::Invite);
+    assert_eq!(link.hinted_name.as_deref(), Some("Book club"));
+    assert_eq!(link.link_text, link_text);
+
+    let foreign = stranger.offline(&link_text, now + 20).await;
+    assert_eq!(foreign.status, ScopedJoinPreviewStatus::NotForYou);
+
+    let past = now + 11 + ROOM_TARGET_INVITE_DEFAULT_LIFETIME_MS + ALLOWED_CLOCK_SKEW_MS;
+    let expired = invitee.offline(&link_text, past).await;
+    assert_eq!(expired.status, ScopedJoinPreviewStatus::Expired);
+
+    let offline = invitee.offline(&link_text, now + 20).await;
+    assert_eq!(offline.status, ScopedJoinPreviewStatus::Unreachable);
+    let hinted = offline.link.and_then(|link| link.hinted_name);
+    assert_eq!(hinted.as_deref(), Some("Book club"));
+
+    for input in ["", "hello", "hubinvite1:AAAA", "hubjoin1:AAAA"] {
+        let preview = invitee.offline(input, now).await;
+        assert_eq!(preview.link, None, "{input:?}");
+        assert_eq!(
+            preview.status,
+            ScopedJoinPreviewStatus::Invalid,
+            "{input:?}"
+        );
+    }
+    let code = invitee.offline("ABCD-EFGH", now).await;
+    assert_eq!(code.status, ScopedJoinPreviewStatus::Unreachable);
+}
+
+/// An invite link and a join link preview over the network; the answer is
+/// kept, so a revocation shows only once it lapses; nobody listening is
+/// unreachable.
+#[tokio::test(start_paused = true)]
+async fn links_preview_over_the_network_and_answers_are_kept_a_while() {
+    let now = test_now_ms();
+    let owner = TestAccount::create("t8-network-owner");
+    let invitee = TestAccount::create("t8-network-invitee");
+    let room_id = book_club(&owner, now);
+    let (invite_text, invite_id) = invite_link(&owner, room_id, invitee.account_id(), now + 10);
+    let join_text = join_link(&owner, room_id);
+
+    let network = MemoryNetwork::new();
+    serve(&owner, &network);
+    let dialer = network.dialer(endpoint_id_of(0x62));
+    let cache = ScopedJoinPreviewCache::default();
+
+    let open = preview_over(&invitee, &*dialer, None, &cache, &invite_text).await;
+    let ScopedJoinPreviewStatus::Open(details) = &open.status else {
+        panic!("the invite is open: {open:?}");
+    };
+    assert_eq!(details.space_name, "Book club");
+    assert_eq!(details.member_count, 1);
+    assert_eq!(details.join_policy, RoomScopedJoinPolicy::INVITE_ONLY);
+    assert!(details.invite_expires_at_ms.is_some());
+    let kind = open.link.as_ref().map(|link| link.kind);
+    assert_eq!(kind, Some(ScopedJoinLinkKind::Invite));
+
+    let join = preview_over(&invitee, &*dialer, None, &cache, &join_text).await;
+    assert_eq!(join.status, ScopedJoinPreviewStatus::Revoked);
+
+    let use_cases = owner.app.scoped_rooms();
+    use_cases
+        .cancel_invite(owner.device(), room_id, invite_id, now + 20)
+        .expect("cancel the invite");
+    let kept = preview_over(&invitee, &*dialer, None, &cache, &invite_text).await;
+    assert_eq!(kept.status, open.status, "the answer is kept");
+    tokio::time::sleep(PREVIEW_ANSWER_TTL).await;
+    let lapsed = preview_over(&invitee, &*dialer, None, &cache, &invite_text).await;
+    assert_eq!(lapsed.status, ScopedJoinPreviewStatus::Revoked);
+
+    let silent = MemoryNetwork::new();
+    let nobody = silent.dialer(endpoint_id_of(0x63));
+    let fresh = ScopedJoinPreviewCache::default();
+    let unanswered = preview_over(&invitee, &*nobody, None, &fresh, &join_text).await;
+    assert_eq!(unanswered.status, ScopedJoinPreviewStatus::Unreachable);
+    let hinted = unanswered.link.and_then(|link| link.hinted_name);
+    assert_eq!(hinted.as_deref(), Some("Book club"));
+}
+
+/// A Space code previews as the link it stands for.
+#[tokio::test(start_paused = true)]
+async fn a_space_code_previews_as_its_link() {
+    let now = test_now_ms();
+    let owner = TestAccount::create("t8-code-owner");
+    let invitee = TestAccount::create("t8-code-invitee");
+    let room_id = book_club(&owner, now);
+    let (link_text, _) = invite_link(&owner, room_id, invitee.account_id(), now + 10);
+    let registry = MemoryShortCodeRegistry::default();
+    let expires_at_ms = now + ROOM_TARGET_INVITE_DEFAULT_LIFETIME_MS;
+    let short_codes = owner.app.short_codes();
+    let shared = short_codes
+        .create_space_code(&registry, &link_text, expires_at_ms, now)
+        .await
+        .expect("share a Space code");
+    let code = shared.code.display();
+
+    let network = MemoryNetwork::new();
+    serve(&owner, &network);
+    let dialer = network.dialer(endpoint_id_of(0x62));
+    let cache = ScopedJoinPreviewCache::default();
+    let preview = preview_over(&invitee, &*dialer, Some(&registry), &cache, &code).await;
+    let ScopedJoinPreviewStatus::Open(details) = &preview.status else {
+        panic!("the code's invite is open: {preview:?}");
+    };
+    assert_eq!(details.space_name, "Book club");
+    let resolved = preview.link.expect("the code stands for its link");
+    assert_eq!(resolved.link_text, link_text);
+    assert_eq!(
+        resolved.hinted_name.as_deref(),
+        Some("Book club"),
+        "the code's record keeps the link's signed name"
+    );
+
+    registry.set_unreachable(true);
+    let fresh = ScopedJoinPreviewCache::default();
+    let down = preview_over(&invitee, &*dialer, Some(&registry), &fresh, &code).await;
+    assert_eq!(down.status, ScopedJoinPreviewStatus::Unreachable);
+    assert_eq!(down.link, None);
+}
+
+/// An asking endpoint is answered at most `PREVIEWS_PER_PEER` times a
+/// window, and again once the window ends; another asker is not held back.
+#[tokio::test(start_paused = true)]
+async fn previews_are_limited_per_asking_endpoint() {
+    let mut limiter = PreviewLimiter::default();
+    let asker = endpoint_id_of(0x64);
+    let other = endpoint_id_of(0x65);
+    for _ in 0..PREVIEWS_PER_PEER {
+        assert!(limiter.allow(asker, Instant::now()));
+    }
+    assert!(!limiter.allow(asker, Instant::now()));
+    assert!(limiter.allow(other, Instant::now()));
+    tokio::time::advance(PREVIEW_PEER_WINDOW + Duration::from_millis(1)).await;
+    assert!(limiter.allow(asker, Instant::now()));
+}

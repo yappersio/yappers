@@ -770,6 +770,7 @@ async fn issuer_with_invite_but_not_manage_channels_completes_a_join() {
             room_id,
             "Greeters",
             RoomPermissions::INVITE,
+            Default::default(),
             1_100,
         )
         .expect("define the greeters' role");

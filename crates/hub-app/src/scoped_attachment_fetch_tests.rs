@@ -97,7 +97,9 @@
 //! session (Space membership alone, no channel involved), fetches its
 //! ciphertext through [`crate::scoped_attachment_fetch::fetch_scoped_space_avatar_ciphertext`]
 //! over a real Blob GET; the member's own `space_avatar_image` then
-//! decrypts and verifies the exact bytes the owner set.
+//! decrypts and verifies the exact bytes the owner set. Then (test round 1,
+//! T9) the owner clears the avatar, and the same session brings the member
+//! a Space with no avatar: no reference, no image, none in its Space list.
 //!
 //! Does not prove: `AccountNetworkRuntime::fetch_scoped_space_avatar` itself
 //! (the same kind of thin forwarder the attachment test's own "does not
@@ -876,10 +878,11 @@ async fn member_fetches_owner_attachment_over_real_iroh_then_delete_wins() {
     with_timeout(owner.mailbox_endpoint.close()).await;
 }
 
-/// ADR 0055 plan slice S24b, owner decision 22. See this module's own doc
-/// for the full shape and exactly what this does and does not cover.
+/// ADR 0055 plan slice S24b, owner decision 22, and test round 1, T9's end
+/// to end trace of the Space image. See this module's own doc for the full
+/// shape and exactly what this does and does not cover.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn member_fetches_owner_space_avatar_over_real_iroh() {
+async fn member_fetches_owner_space_avatar_over_real_iroh_then_sees_it_cleared() {
     let base_ms = test_now_ms();
 
     let owner = with_timeout(spawn_real_iroh_owner(0xC4)).await;
@@ -972,6 +975,45 @@ async fn member_fetches_owner_space_avatar_over_real_iroh() {
     assert_eq!(image.media_type, "image/png");
     assert_eq!(image.pixel_width, 2);
     assert_eq!(image.pixel_height, 3);
+    let member_summary_avatar = |app: &Arc<HubApp>| {
+        app.scoped_rooms()
+            .list_spaces()
+            .unwrap()
+            .into_iter()
+            .find(|summary| summary.room_id == room_id)
+            .expect("the member's space list shows the space")
+            .avatar
+    };
+    assert!(
+        member_summary_avatar(&member.app).is_some_and(|avatar| avatar.available),
+        "the fetched avatar shows as available"
+    );
+
+    // ---- Test round 1, T9: the owner clears the avatar; the same live
+    // session brings the member a Space with no avatar at all.
+    owner
+        .app
+        .scoped_rooms()
+        .clear_space_avatar(&owner.device, room_id, base_ms + 2_000)
+        .expect("owner clears the space avatar");
+    with_timeout(wait_for(|| {
+        member
+            .app
+            .scoped_rooms()
+            .current_space_avatar_reference(room_id)
+            .is_ok_and(|reference| reference.is_none())
+    }))
+    .await;
+    let cleared = with_timeout(
+        member
+            .app
+            .scoped_rooms()
+            .space_avatar_image(&member.blobs, room_id),
+    )
+    .await
+    .expect("member reads the cleared space avatar");
+    assert_eq!(cleared, None);
+    assert_eq!(member_summary_avatar(&member.app), None);
 
     // ---- Cleanup.
     let _ = owner_handle.stop().await;

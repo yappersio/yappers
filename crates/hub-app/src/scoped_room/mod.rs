@@ -132,6 +132,9 @@ mod join;
 mod join_link;
 #[cfg(test)]
 mod join_link_tests;
+// Test round 1, T8: a link holder's Space join preview, asked of the link's
+// device before any join and answered by it.
+mod join_preview;
 // ADR 0055 plan slice S25b1, owner decision 23: the join policy and the
 // device-local join request book's use cases.
 mod join_request;
@@ -205,6 +208,12 @@ pub(crate) mod registry;
 // SYNC-ROBUST SR-A1: single-flight range repair of what live delivery left
 // out, and one topic pull at a time across a room's sessions.
 mod repair;
+// Test round 1, T20: a message answering an earlier one of its channel --
+// the reference's authoring checks, an edit keeping it, and its target
+// resolved on every read.
+mod replies;
+#[cfg(test)]
+mod replies_tests;
 // ADR 0055 plan slice S33b, owner decision 30: defining, assigning and
 // removing roles, and appointing and removing system Admins.
 mod roles;
@@ -296,6 +305,14 @@ pub use join::{
     establish_and_join_scoped_session,
 };
 pub use join_link::ScopedJoinLinkCreateError;
+pub use join_preview::{
+    ScopedJoinLinkKind, ScopedJoinPreview, ScopedJoinPreviewDetails, ScopedJoinPreviewLink,
+    ScopedJoinPreviewStatus, ScopedJoinPreviewer,
+};
+// `pub(crate)`: `crate::account_protocol_server` answers previews on its
+// router and `crate::account_network_runtime` keeps the asking side's
+// answers (test round 1, T8).
+pub(crate) use join_preview::{ScopedJoinPreviewCache, attach_join_preview_server};
 pub use join_request::{
     ScopedJoinRequestError, ScopedJoinRequestRecorded, ScopedJoinRequestSummary,
 };
@@ -307,16 +324,17 @@ pub use moderation::{ScopedSpaceBan, ScopedSpaceModeration};
 pub use pins::MAX_SCOPED_PINNED_MESSAGES;
 pub use projection::{
     MAX_SCOPED_CHANNEL_UNREAD_COUNT, MAX_SCOPED_MESSAGE_PAGE_MESSAGES, ScopedAttachmentState,
-    ScopedCategorySummary, ScopedChannelSummary, ScopedMemberPresence,
+    ScopedCategorySummary, ScopedChannelSummary, ScopedMemberPresence, ScopedMessageAroundPage,
     ScopedMessageAttachmentReference, ScopedMessageContent, ScopedMessageCursor,
-    ScopedMessageDelivery, ScopedMessagePage, ScopedMessagePageRequest, ScopedMessageView,
-    ScopedPeerLink, ScopedProjectionError, ScopedReactionSummary, ScopedRoleSummary,
-    ScopedSpaceAvatarSummary, ScopedSpaceMember, ScopedSpaceSummary, ScopedSyncingSpace,
-    ScopedSyncingState, ScopedVoiceLinkRetry, ScopedVoiceLinkState, ScopedVoiceLinkStatus,
-    ScopedVoiceParticipant,
+    ScopedMessageDelivery, ScopedMessagePage, ScopedMessagePageRequest, ScopedMessageReply,
+    ScopedMessageView, ScopedPeerLink, ScopedProjectionError, ScopedReactionSummary,
+    ScopedReplyState, ScopedRoleSummary, ScopedSpaceAvatarSummary, ScopedSpaceMember,
+    ScopedSpaceSummary, ScopedSyncingSpace, ScopedSyncingState, ScopedVoiceLinkRetry,
+    ScopedVoiceLinkState, ScopedVoiceLinkStatus, ScopedVoiceParticipant,
 };
 pub use reactions::{MAX_SCOPED_MESSAGE_REACTORS, MAX_SCOPED_REACTION_CHIPS};
 pub use read_marker::ScopedReadMarkerError;
+pub use roles::ScopedRoleLook;
 pub use search::{
     MAX_SCOPED_MESSAGE_SEARCH_PAGE_RESULTS, ScopedMessageSearchCursor, ScopedMessageSearchError,
     ScopedMessageSearchPage,
@@ -371,7 +389,7 @@ use std::{
 
 use hub_core::{
     bounded::{BoundedBytes, BoundedVec},
-    channel_message_payload::{ChannelMessagePayload, ChannelMessageText},
+    channel_message_payload::{ChannelMessageBody, ChannelMessagePayload, ChannelMessageText},
     channel_object::{
         ChannelObjectIdentity, ChannelObjectKind, RoomScopedMessageIdBody,
         derive_room_scoped_message_id,
@@ -397,7 +415,7 @@ use hub_core::{
         RoomCategoryArchivedAction, RoomCategoryCreatedAction, RoomCategoryCreatedKind,
         RoomCategoryUpdatedAction, RoomChannelAccessGrantedAction, RoomChannelAccessGrantee,
         RoomChannelAccessMode, RoomChannelAccessRevokedAction, RoomChannelCreatedAction,
-        RoomChannelCreatedKind, RoomChannelPlacementSetAction, RoomChannelType,
+        RoomChannelCreatedKind, RoomChannelPlacementSetAction, RoomChannelType, RoomIconId,
         RoomScopedControlAction, RoomScopedGenesisIdBody, RoomSpaceCreatedAction,
         RoomSpaceCreatedKind, RoomTargetInviteAcceptanceAction, RoomTargetInviteAction,
         RoomTargetInviteCancellationAction, default_room_target_invite_expiry,
@@ -789,6 +807,19 @@ pub enum ScopedRoomError {
         room_id: RoomId,
         channel_id: RoomChannelId,
         operation_id: RoomOperationId,
+    },
+    /// Test round 1, T20: a reply's own refusal, before anything is signed,
+    /// for a target this device stores in another channel -- or room -- or
+    /// as anything but a message's create. A reply answers a message of its
+    /// own channel only; one to a target this device does not store at all
+    /// is not refused (see `replies`' module doc).
+    #[error(
+        "room {room_id:?} channel {channel_id:?} has no message {target_operation_id:?} to answer"
+    )]
+    ReplyTargetOutsideChannel {
+        room_id: RoomId,
+        channel_id: RoomChannelId,
+        target_operation_id: RoomOperationId,
     },
     /// ADR 0055 plan slice S42c: a reaction's, pin's or unpin's own refusal
     /// for a `message_id` naming no message the local account's history of
@@ -1183,7 +1214,10 @@ impl ScopedRoomUseCases {
     /// incarnation, as its next operation there, which is how a
     /// `manage_channels` holder outside the owner and Admin class founds a
     /// channel it reads; one `CHANNEL_ACCESS_GRANTED` per entry of `access`,
-    /// in order; and the channel's first key epoch (`CHANNEL_KEY_EPOCH`,
+    /// in order; its `CHANNEL_PLACEMENT_SET` at the end of the uncategorised
+    /// channels (`authoring::next_channel_order_key`), so the Space lists
+    /// channels in the order they were made; and the channel's first key
+    /// epoch (`CHANNEL_KEY_EPOCH`,
     /// reason `INITIAL`, [`Self::author_channel_epoch`]) sealed to every
     /// current member those grants, the owner and the Admin class give
     /// access, whose key this device keeps for its own next write.
@@ -1213,7 +1247,8 @@ impl ScopedRoomUseCases {
         access: &[(RoomChannelAccessGrantee, RoomChannelAccessMode)],
         now_ms: u64,
     ) -> Result<RoomChannelId, ScopedRoomError> {
-        self.create_channel_of_type(device, room_id, name, RoomChannelType::TEXT, access, now_ms)
+        let text = RoomChannelType::TEXT;
+        self.create_channel_of_type(device, room_id, name, text, None, access, now_ms)
     }
 
     /// Creates a voice channel (plan milestone M12, ADR 0055 owner decision
@@ -1232,27 +1267,30 @@ impl ScopedRoomUseCases {
         access: &[(RoomChannelAccessGrantee, RoomChannelAccessMode)],
         now_ms: u64,
     ) -> Result<RoomChannelId, ScopedRoomError> {
-        self.create_channel_of_type(
-            device,
-            room_id,
-            name,
-            RoomChannelType::VOICE,
-            access,
-            now_ms,
-        )
+        let voice = RoomChannelType::VOICE;
+        self.create_channel_of_type(device, room_id, name, voice, None, access, now_ms)
     }
 
     /// The batch behind [`Self::create_channel_with_access`] and
-    /// [`Self::create_voice_channel`], for a channel of `channel_type`.
-    fn create_channel_of_type(
+    /// [`Self::create_voice_channel`], for a channel of `channel_type` shown
+    /// with `icon`, the id of an icon of the app's built-in set (test round
+    /// 1, T10), where those two create a channel with none. An icon that is
+    /// no kebab-case ASCII id within its bound is refused before anything is
+    /// signed ([`ScopedRoomError::ControlShape`]).
+    #[allow(clippy::too_many_arguments)]
+    pub fn create_channel_of_type(
         &self,
         device: &DeviceKeyBundle,
         room_id: RoomId,
         name: &str,
         channel_type: RoomChannelType,
+        icon: Option<&str>,
         access: &[(RoomChannelAccessGrantee, RoomChannelAccessMode)],
         now_ms: u64,
     ) -> Result<RoomChannelId, ScopedRoomError> {
+        let icon = icon
+            .map(|icon| RoomIconId::new(icon.to_owned()))
+            .transpose()?;
         let owner = self.room_owner(room_id)?;
         let _guard = owner.lock().unwrap_or_else(PoisonError::into_inner);
 
@@ -1312,6 +1350,7 @@ impl ScopedRoomUseCases {
             channel_type,
             channel: channel_body,
             name: RoomChannelName::new(name.to_string())?,
+            icon,
         };
         let control = RoomScopedControlAction::channel_created(&action)?;
         // The channel's founding operation, the first record of its scope,
@@ -1343,6 +1382,25 @@ impl ScopedRoomUseCases {
             )?;
             batch.push(grant);
         }
+        // Test round 1, backlog item D: the channel lands at the end of the
+        // uncategorised bucket, so channels list in the order they were
+        // created and every move finds a key between two of them.
+        let placement = RoomChannelPlacementSetAction {
+            version: WireVersion::new(),
+            category_id: None,
+            order_key: authoring::next_channel_order_key(&space_state, room_id)?,
+        };
+        let control = RoomScopedControlAction::channel_placement_set(&placement)?;
+        let placed = governance::sign(
+            &self.app,
+            device,
+            channel,
+            &local_authority,
+            &control,
+            &batch,
+            now_ms,
+        )?;
+        batch.push(placed);
         let state = governance::state(&self.app, room_id)?;
         let epoch = self.author_channel_epoch(
             device,
@@ -2576,6 +2634,39 @@ impl ScopedRoomUseCases {
         text: &str,
         now_ms: u64,
     ) -> Result<ScopedMessageSent, ScopedRoomError> {
+        self.author_text(device, room_id, channel_id, text, None, now_ms)
+    }
+
+    /// [`Self::send_text`] for a message answering the message
+    /// `target_operation_id` creates in the same channel (test round 1,
+    /// T20): the reference rides in the encrypted body after the payload.
+    /// Refused before anything is signed with
+    /// [`ScopedRoomError::ReplyTargetOutsideChannel`] for a target this
+    /// device stores elsewhere (`replies`' module doc).
+    pub fn send_reply(
+        &self,
+        device: &DeviceKeyBundle,
+        room_id: RoomId,
+        channel_id: RoomChannelId,
+        text: &str,
+        target_operation_id: RoomOperationId,
+        now_ms: u64,
+    ) -> Result<ScopedMessageSent, ScopedRoomError> {
+        let reply_to = Some(target_operation_id);
+        self.author_text(device, room_id, channel_id, text, reply_to, now_ms)
+    }
+
+    /// The one text-message authoring behind [`Self::send_text`] and
+    /// [`Self::send_reply`].
+    fn author_text(
+        &self,
+        device: &DeviceKeyBundle,
+        room_id: RoomId,
+        channel_id: RoomChannelId,
+        text: &str,
+        reply_to: Option<RoomOperationId>,
+        now_ms: u64,
+    ) -> Result<ScopedMessageSent, ScopedRoomError> {
         let owner = self.room_owner(room_id)?;
         let _guard = owner.lock().unwrap_or_else(PoisonError::into_inner);
         self.refresh_channel_epoch(device, room_id, channel_id, now_ms)?;
@@ -2587,6 +2678,9 @@ impl ScopedRoomUseCases {
 
         let context_state = governance::state(&self.app, room_id)?;
         authoring::require_space_member(&context_state, room_id, account_id)?;
+        let reply_to = reply_to
+            .map(|target| self.require_reply_target(room_id, channel_id, target))
+            .transpose()?;
         require_text_channel(&context_state, channel_id)?;
         let membership =
             authoring::writing_membership(&context_state, room_id, channel_id, account_id)?;
@@ -2638,7 +2732,11 @@ impl ScopedRoomUseCases {
             object_nonce,
             message: Some(message_id_body),
         };
-        let payload_bytes = encode_canonical_body(&channel_message_payload(text)?)?;
+        let body = ChannelMessageBody {
+            payload: channel_message_payload(text)?,
+            reply_to,
+        };
+        let payload_bytes = body.encode()?;
         let encrypted = hub_crypto::encrypt_channel_object_with_epoch(
             &epoch_key,
             &object_identity,
@@ -2842,7 +2940,17 @@ impl ScopedRoomUseCases {
             object_nonce,
             message: Some(message_id_body),
         };
-        let payload_bytes = encode_canonical_body(&channel_message_payload(text)?)?;
+        // Test round 1, T20: an edit keeps the reply its message had.
+        let body = ChannelMessageBody {
+            payload: channel_message_payload(text)?,
+            reply_to: self.current_reply_target(
+                device,
+                room_id,
+                channel_id,
+                create_operation_id,
+            )?,
+        };
+        let payload_bytes = body.encode()?;
         let encrypted = hub_crypto::encrypt_channel_object_with_epoch(
             &epoch_key,
             &object_identity,
@@ -3829,12 +3937,11 @@ impl ScopedRoomUseCases {
 }
 
 /// Builds this slice's own [`ChannelMessagePayload`] from a caller's plain
-/// `text` (ADR 0055 plan slice S23, owner decision 21). [`ScopedRoomUseCases::send_text`]
-/// and [`ScopedRoomUseCases::edit_text`] are this function's only two
-/// callers, and neither authors attachments yet (that is S23b2), so
-/// `attachments` is always empty here -- never because a message cannot
-/// carry any, only because this slice's own authoring does not build them
-/// yet.
+/// `text` (ADR 0055 plan slice S23, owner decision 21), for the text-only
+/// authoring behind [`ScopedRoomUseCases::send_text`],
+/// [`ScopedRoomUseCases::send_reply`] and [`ScopedRoomUseCases::edit_text`],
+/// so `attachments` is always empty here: a message with attachments is
+/// authored by `attachment_authoring`.
 ///
 /// `text.is_empty()` becomes the payload's own `None`: the payload's own
 /// doc comment requires `None` as the single canonical encoding of "no

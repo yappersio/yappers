@@ -8,6 +8,10 @@ pub const MAX_MESSAGE_ARCHIVE_BYTES: u64 = 128 * 1024 * 1024;
 pub const MAX_MESSAGES_PER_CONVERSATION: u64 = 10_000;
 pub const MESSAGE_ARCHIVE_RETENTION_MS: u64 = 90 * 24 * 60 * 60 * 1_000;
 pub const MAX_MESSAGE_ARCHIVE_PAGE: usize = 100;
+/// The content type of a DM that answers nothing: its plaintext is the bare
+/// UTF-8 text. A DM that answers another is archived too, from
+/// `hub_core::direct_message::DIRECT_MESSAGE_REPLY_CONTENT_TYPE` (test round 1,
+/// T20).
 pub const MESSAGE_ARCHIVE_CONTENT_TYPE: &str = "text/plain; charset=utf-8";
 
 #[derive(Clone, Copy)]
@@ -37,6 +41,9 @@ pub struct ArchivedMessage {
     pub(super) created_at_ms: u64,
     pub(super) admitted_at_ms: u64,
     pub(super) archive_seq: u64,
+    /// The delivery this DM answers (test round 1, T20), `None` for one that
+    /// answers nothing.
+    pub(super) reply_to: Option<DeliveryId>,
     pub(super) sealed: SealedLocalMessage,
 }
 
@@ -89,6 +96,11 @@ impl ArchivedMessage {
     #[must_use]
     pub const fn archive_seq(&self) -> u64 {
         self.archive_seq
+    }
+
+    #[must_use]
+    pub const fn reply_to(&self) -> Option<DeliveryId> {
+        self.reply_to
     }
 
     #[must_use]
@@ -307,6 +319,15 @@ fn update_prepared_message_digest(
     hasher.update(&message.created_at_ms.to_be_bytes());
     hasher.update(&message.admitted_at_ms.to_be_bytes());
     hasher.update(&message.archive_seq.to_be_bytes());
+    match message.reply_to {
+        Some(reply_to) => {
+            hasher.update(&[1]);
+            hasher.update(reply_to.as_bytes());
+        }
+        None => {
+            hasher.update(&[0]);
+        }
+    }
     hasher.update(&(encoded.len() as u64).to_be_bytes());
     hasher.update(encoded);
 }
@@ -352,7 +373,7 @@ pub enum MessageArchiveStoreError {
     Store(#[from] StoreError),
     #[error(transparent)]
     LocalMessage(#[from] hub_crypto::LocalMessageError),
-    #[error("message archive accepts only validated generic inline UTF-8 text envelopes")]
+    #[error("message archive accepts only validated generic inline UTF-8 text or reply envelopes")]
     InvalidEnvelope,
     #[error("message archive plaintext is not valid bounded UTF-8")]
     InvalidPlaintext,

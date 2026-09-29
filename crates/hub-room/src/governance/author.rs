@@ -145,6 +145,12 @@ fn draft_writes(
                     field: ChannelField::Topic,
                 });
             }
+            if update.icon.is_some() {
+                writes.push(SubjectKey::ChannelField {
+                    channel_id,
+                    field: ChannelField::Icon,
+                });
+            }
             writes
         }
         Action::ChannelArchived(_) => vec![SubjectKey::ChannelArchived(in_channel()?)],

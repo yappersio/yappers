@@ -36,7 +36,8 @@ use hub_core::{
     room_permissions::RoomPermissions,
     room_scope::RoomScopeIdBody,
     room_scoped_control::{
-        RoomChannelType, RoomScopedChainCutoffs, RoomScopedSpaceAvatar, SpaceMailboxRouteAction,
+        RoomChannelType, RoomIconId, RoomRoleColor, RoomScopedChainCutoffs, RoomScopedSpaceAvatar,
+        SpaceMailboxRouteAction,
     },
 };
 use std::collections::{BTreeMap, BTreeSet};
@@ -89,16 +90,18 @@ pub struct ScopedSpaceInvite {
 }
 
 /// One created channel's authority-scope record. Its type is the one its
-/// `CHANNEL_CREATED` names, which no later operation changes; its name and
-/// topic are the ones the fold applied last, and `archived` names the first
-/// `CHANNEL_ARCHIVED` it applied, which deletes the channel for good (ADR
-/// 0055 plan slice S41b; see "Channel and Space settings" in the module
-/// documentation).
+/// `CHANNEL_CREATED` names, which no later operation changes; its name,
+/// topic and icon (test round 1, T10) are the ones the fold applied last,
+/// and `archived` names the first `CHANNEL_ARCHIVED` it applied, which
+/// deletes the channel for good (ADR 0055 plan slice S41b; see "Channel and
+/// Space settings" in the module documentation).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ScopedSpaceChannel {
     pub operation_id: RoomOperationId,
     pub name: RoomChannelName,
     pub topic: Option<RoomChannelTopic>,
+    /// The icon shown before its name; `None` for none.
+    pub icon: Option<RoomIconId>,
     pub channel_type: RoomChannelType,
     pub archived: Option<RoomOperationId>,
 }
@@ -325,15 +328,22 @@ impl ScopedChainCutoffs {
 }
 
 /// One Space role as it stands (ADR 0055 plan slice S33a, owner decision
-/// 30): its id, which is its `ROLE_DEFINED` operation's, and the name and
-/// mask its writes resolve to -- of its definition and updates, those no
+/// 30): its id, which is its `ROLE_DEFINED` operation's, and the name, mask
+/// and look its writes resolve to -- of its definition and updates, those no
 /// other one covers intersect their masks, and the one of them with the
-/// greatest `(created_at_ms, operation_id)` names it.
+/// greatest `(created_at_ms, operation_id)` names it and sets its colour,
+/// badge and hoist (test round 1, T10).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ScopedSpaceRole {
     pub role_id: RoomOperationId,
     pub name: RoomChannelName,
     pub permissions: RoomPermissions,
+    /// The colour its holders' names show; `None` for the default.
+    pub color: Option<RoomRoleColor>,
+    /// The icon its holders' names show; `None` for none.
+    pub badge: Option<RoomIconId>,
+    /// Whether the member list shows its holders as a group of their own.
+    pub hoist: bool,
 }
 
 /// The outcome of evaluating one scoped operation against admitted state.

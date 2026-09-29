@@ -1,4 +1,7 @@
-use hub_core::bounded::BoundedString;
+use hub_core::{
+    bounded::BoundedString, domain::ProfileSmallAvatar, limits::PROFILE_SMALL_AVATAR_BYTES,
+    profile_avatar::SmallAvatarError,
+};
 use hub_crypto::VaultPassword;
 use hub_store::{DocumentRecoveryCursor, SourceSelector};
 
@@ -7,14 +10,49 @@ use crate::{
     sync::{AccountDocumentDescriptor, DocumentActor, DocumentLimits, DocumentRegistry},
 };
 
-use super::{ProfileTextUpdate, ProfileWrite, build_operation};
+use super::{
+    ProfileAuthoringError, ProfileAvatarUpdate, ProfileUpdate, ProfileWrite, build_operation,
+};
 
-fn update(display_name: &str, about: Option<&str>, status: Option<&str>) -> ProfileTextUpdate {
-    ProfileTextUpdate {
+fn update(display_name: &str, about: Option<&str>, status: Option<&str>) -> ProfileUpdate {
+    ProfileUpdate {
         display_name: BoundedString::new(display_name.to_owned()).unwrap(),
         about: about.map(|value| BoundedString::new(value.to_owned()).unwrap()),
         status: status.map(|value| BoundedString::new(value.to_owned()).unwrap()),
+        avatar: ProfileAvatarUpdate::Keep,
     }
+}
+
+fn with_avatar(avatar: ProfileAvatarUpdate) -> ProfileUpdate {
+    ProfileUpdate {
+        avatar,
+        ..update("Ada", None, None)
+    }
+}
+
+/// A PNG container of `width` x `height` and exactly `total` bytes, its
+/// `IDAT` filler: a small avatar's checks read no pixel and no CRC.
+fn png(width: u32, height: u32, total: usize) -> Vec<u8> {
+    let mut header = width.to_be_bytes().to_vec();
+    header.extend_from_slice(&height.to_be_bytes());
+    header.extend_from_slice(&[8, 6, 0, 0, 0]);
+    let mut encoded = b"\x89PNG\r\n\x1a\n".to_vec();
+    for (kind, data) in [
+        (b"IHDR", header),
+        (b"IDAT", vec![0x78; total - 57]),
+        (b"IEND", Vec::new()),
+    ] {
+        encoded.extend_from_slice(&u32::try_from(data.len()).unwrap().to_be_bytes());
+        encoded.extend_from_slice(kind);
+        encoded.extend_from_slice(&data);
+        encoded.extend_from_slice(&[0; 4]);
+    }
+    assert_eq!(encoded.len(), total);
+    encoded
+}
+
+fn avatar(bytes: Vec<u8>) -> ProfileAvatarUpdate {
+    ProfileAvatarUpdate::Set(ProfileSmallAvatar::new(bytes).unwrap())
 }
 
 #[test]
@@ -33,7 +71,7 @@ fn profile_text_write_is_durable_and_idempotent() {
 
     let first = app
         .profile_authoring()
-        .set_text(unlocked.signing_device(), profile.clone(), 2)
+        .set(unlocked.signing_device(), profile.clone(), 2)
         .unwrap();
     assert_eq!(first.write, ProfileWrite::Inserted);
     let invalidation = invalidations.try_recv().unwrap();
@@ -51,7 +89,7 @@ fn profile_text_write_is_durable_and_idempotent() {
 
     let repeated = app
         .profile_authoring()
-        .set_text(unlocked.signing_device(), profile, 3)
+        .set(unlocked.signing_device(), profile, 3)
         .unwrap();
     assert_eq!(repeated.write, ProfileWrite::AlreadyApplied);
     assert_eq!(repeated.operation_id, first.operation_id);
@@ -82,11 +120,11 @@ fn profile_update_advances_revision_and_exact_head() {
 
     let first = app
         .profile_authoring()
-        .set_text(unlocked.signing_device(), update("Ada", None, None), 2)
+        .set(unlocked.signing_device(), update("Ada", None, None), 2)
         .unwrap();
     let second = app
         .profile_authoring()
-        .set_text(
+        .set(
             unlocked.signing_device(),
             update("Ada Lovelace", Some("notes"), None),
             3,
@@ -122,7 +160,7 @@ fn account_activation_repairs_missing_document_record() {
         .identity();
     let unlocked = app.unlock_local_device_password(&password, 1).unwrap();
     app.profile_authoring()
-        .set_text(unlocked.signing_device(), update("Ada", None, None), 2)
+        .set(unlocked.signing_device(), update("Ada", None, None), 2)
         .unwrap();
 
     let descriptor = AccountDocumentDescriptor::account_core(identity.account_id()).unwrap();
@@ -172,7 +210,7 @@ fn account_activation_repairs_missing_document_record() {
     let reopened_device = reopened.unlock_local_device_password(&password, 5).unwrap();
     let repaired = reopened
         .profile_authoring()
-        .set_text(reopened_device.signing_device(), update, 6)
+        .set(reopened_device.signing_device(), update, 6)
         .unwrap();
     assert_eq!(repaired.write, ProfileWrite::AlreadyApplied);
     assert_eq!(repaired.operation_id, operation.unsigned.operation_id);
@@ -189,5 +227,108 @@ fn account_activation_repairs_missing_document_record() {
             .operations
             .iter()
             .any(|stored| stored.unsigned.operation_id == operation.unsigned.operation_id)
+    );
+}
+
+/// Test round 1, T9: a photo is set, replaced and removed, each a new
+/// profile revision that keeps the text; setting the same photo again, or
+/// removing none, writes nothing.
+#[test]
+fn profile_photo_is_set_replaced_and_removed() {
+    let directory = tempfile::tempdir().unwrap();
+    let password = VaultPassword::new("profile-photo");
+    let app = HubApp::open(Some(directory.path())).unwrap();
+    app.create_account(InitialVaultProtector::Password(&password))
+        .unwrap();
+    let unlocked = app.unlock_local_device_password(&password, 1).unwrap();
+    let device = unlocked.signing_device();
+    let authoring = app.profile_authoring();
+    authoring
+        .set(device, update("Ada", Some("notes"), None), 2)
+        .unwrap();
+
+    let first = png(128, 128, 400);
+    let set = authoring
+        .set(device, with_avatar(avatar(first.clone())), 3)
+        .unwrap();
+    assert_eq!(set.write, ProfileWrite::Inserted);
+    assert_eq!(set.profile.revision, 2);
+    assert_eq!(set.profile.small_avatar.unwrap().as_slice(), first);
+    // `with_avatar` carries no about: the text is the update's, as always.
+    assert_eq!(set.profile.about, None);
+    let again = authoring
+        .set(device, with_avatar(avatar(first)), 4)
+        .unwrap();
+    assert_eq!(again.write, ProfileWrite::AlreadyApplied);
+
+    // The largest photo there may be replaces it; a rename keeps it.
+    let largest = png(512, 512, PROFILE_SMALL_AVATAR_BYTES);
+    let replaced = authoring
+        .set(device, with_avatar(avatar(largest.clone())), 5)
+        .unwrap();
+    assert_eq!(replaced.profile.revision, 3);
+    let renamed = authoring
+        .set(device, update("Ada Lovelace", None, None), 6)
+        .unwrap();
+    assert_eq!(renamed.profile.revision, 4);
+    assert_eq!(renamed.profile.small_avatar.unwrap().as_slice(), largest);
+
+    let removed = authoring
+        .set(device, with_avatar(ProfileAvatarUpdate::Remove), 7)
+        .unwrap();
+    assert_eq!(removed.write, ProfileWrite::Inserted);
+    assert_eq!(removed.profile.small_avatar, None);
+    let removed_again = authoring
+        .set(device, with_avatar(ProfileAvatarUpdate::Remove), 8)
+        .unwrap();
+    assert_eq!(removed_again.write, ProfileWrite::AlreadyApplied);
+
+    let reduction = app
+        .rebuild_account_reduction(unlocked.identity().account_id())
+        .unwrap();
+    assert_eq!(reduction.profile().accepted.len(), 5);
+}
+
+/// Test round 1, T9: bytes that are no small avatar -- another image type,
+/// no image, too many pixels a side, animated -- are refused before
+/// anything is written. (An oversized one does not even make a
+/// `ProfileSmallAvatar`; the desktop refuses it first.)
+#[test]
+fn a_photo_that_is_no_small_avatar_is_refused() {
+    let directory = tempfile::tempdir().unwrap();
+    let password = VaultPassword::new("profile-photo-refused");
+    let app = HubApp::open(Some(directory.path())).unwrap();
+    app.create_account(InitialVaultProtector::Password(&password))
+        .unwrap();
+    let unlocked = app.unlock_local_device_password(&password, 1).unwrap();
+    let device = unlocked.signing_device();
+    let authoring = app.profile_authoring();
+    authoring.set(device, update("Ada", None, None), 2).unwrap();
+
+    let mut animated = png(16, 16, 200);
+    animated.splice(33..33, [0, 0, 0, 0, b'a', b'c', b'T', b'L', 0, 0, 0, 0]);
+    for (bytes, expected) in [
+        (
+            b"GIF89a\x10\x00\x10\x00".to_vec(),
+            SmallAvatarError::UnsupportedType,
+        ),
+        (b"not an image".to_vec(), SmallAvatarError::UnsupportedType),
+        (png(513, 16, 200), SmallAvatarError::Dimensions),
+        (animated, SmallAvatarError::Animated),
+    ] {
+        match authoring.set(device, with_avatar(avatar(bytes)), 3) {
+            Err(ProfileAuthoringError::InvalidAvatar(error)) => assert_eq!(error, expected),
+            other => panic!("{other:?}"),
+        }
+    }
+    assert!(ProfileSmallAvatar::new(vec![0; PROFILE_SMALL_AVATAR_BYTES + 1]).is_err());
+
+    let reduction = app
+        .rebuild_account_reduction(unlocked.identity().account_id())
+        .unwrap();
+    assert_eq!(reduction.profile().accepted.len(), 1);
+    assert_eq!(
+        reduction.profile().profile.as_ref().unwrap().small_avatar,
+        None
     );
 }

@@ -436,7 +436,8 @@ impl ScopedRoomUseCases {
     /// governance as the views were read with, once one chunk of this
     /// device's decrypt worker has run: a message that shows no content --
     /// deleted, or held back -- keeps neither. One read of the content index
-    /// and one prefix of chips per message (see the module doc).
+    /// and one prefix of chips per message (see the module doc). Then each
+    /// reply's target is resolved (test round 1, T20, `super::replies`).
     pub(super) fn mark_message_views(
         &self,
         device: &DeviceKeyBundle,
@@ -470,7 +471,7 @@ impl ScopedRoomUseCases {
                 MAX_SCOPED_REACTION_CHIPS,
             )?;
         }
-        Ok(())
+        self.mark_replies(device, room_id, channel_id, state, views)
     }
 
     /// The message `message_id` names in `channel_id` as `account_id`'s

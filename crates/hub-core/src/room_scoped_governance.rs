@@ -63,13 +63,15 @@ pub enum SpaceField {
 }
 
 /// The channel setting a [`SubjectKey::ChannelField`] subject names (ADR
-/// 0055 plan slice S46j): `CHANNEL_UPDATED` writes `Name` and/or `Topic`,
-/// and `CHANNEL_PLACEMENT_SET` writes `Placement`.
+/// 0055 plan slice S46j): `CHANNEL_UPDATED` writes `Name`, `Topic` and/or
+/// `Icon` (test round 1, T10), and `CHANNEL_PLACEMENT_SET` writes
+/// `Placement`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum ChannelField {
     Name,
     Topic,
     Placement,
+    Icon,
 }
 
 /// Every subject kind a room-scoped governance record can name (ADR 0055
