@@ -2,6 +2,7 @@ mod app_lock_commands;
 #[cfg(any(target_os = "windows", target_os = "macos", target_os = "linux"))]
 pub mod audio;
 mod commands;
+mod dm_attachment_commands;
 mod dm_call_commands;
 mod invalidation;
 mod latency_trace;
@@ -238,6 +239,15 @@ pub fn run() {
             dm_call_commands::dm_call_set_flags,
             dm_call_commands::dm_call_state,
             dm_call_commands::dm_call_log,
+            dm_attachment_commands::pick_dm_attachments,
+            dm_attachment_commands::discard_dm_attachment_selection,
+            dm_attachment_commands::remove_dm_attachment_selection_file,
+            dm_attachment_commands::dm_send_attachments,
+            dm_attachment_commands::dm_fetch_attachment,
+            dm_attachment_commands::dm_export_attachment,
+            dm_attachment_commands::dm_preview_attachment,
+            dm_attachment_commands::dm_shared_content,
+            dm_attachment_commands::scoped_shared_content,
             mailbox_commands::mailbox_settings,
             mailbox_commands::set_mailbox_settings,
             relay_commands::relay_settings,
@@ -676,6 +686,34 @@ mod tests {
             invalidations < dm_call_events,
             "the DM call events task starts beside the state invalidations'"
         );
+    }
+
+    /// Test round 1, T29h and T23: the DM file and shared content commands,
+    /// registered beside the DM call ones.
+    #[test]
+    fn run_registers_every_dm_attachment_command() {
+        let source = include_str!("lib.rs");
+        let handler = source
+            .split_once(".invoke_handler(tauri::generate_handler![")
+            .and_then(|(_, rest)| rest.split_once("])"))
+            .map(|(handler, _)| handler)
+            .expect("Tauri handler list is present");
+        for command in [
+            "dm_attachment_commands::pick_dm_attachments",
+            "dm_attachment_commands::discard_dm_attachment_selection",
+            "dm_attachment_commands::remove_dm_attachment_selection_file",
+            "dm_attachment_commands::dm_send_attachments",
+            "dm_attachment_commands::dm_fetch_attachment",
+            "dm_attachment_commands::dm_export_attachment",
+            "dm_attachment_commands::dm_preview_attachment",
+            "dm_attachment_commands::dm_shared_content",
+            "dm_attachment_commands::scoped_shared_content",
+        ] {
+            assert!(
+                handler.contains(command),
+                "missing Tauri command registration: {command}"
+            );
+        }
     }
 
     /// Test round 1, T30: the app password and lock commands, registered

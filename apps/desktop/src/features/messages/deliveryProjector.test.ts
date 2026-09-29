@@ -22,6 +22,7 @@ const message: ConversationMessageSnapshot = {
   archiveSeq: "3",
   text: "secret body excluded from projection",
   replyTo: null,
+  attachments: [],
 };
 
 describe("message delivery projector", () => {

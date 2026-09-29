@@ -159,5 +159,6 @@ function message(
     archiveSeq,
     text: deliveryId,
     replyTo: null,
+    attachments: [],
   };
 }

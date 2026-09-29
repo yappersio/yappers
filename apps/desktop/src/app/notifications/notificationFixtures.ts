@@ -83,6 +83,7 @@ export function directMessage(
     archiveSeq: String(counter),
     text: "hello",
     replyTo: null,
+    attachments: [],
     ...overrides,
   };
 }

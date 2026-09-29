@@ -466,6 +466,68 @@ impl FilesystemBlobStore {
         Ok(SpaceAttachmentPinInstall::Inserted)
     }
 
+    /// Test round 1, T29h: installs the persistent content pin for one DM
+    /// file downloaded from its sender, keyed by `content_id` -- the
+    /// generic-content counterpart of
+    /// [`Self::install_verified_scoped_attachment_pin`], with the same shape:
+    /// re-verify the download is still complete at exactly its recorded size,
+    /// then name the pin, returning `false` rather than erroring when the
+    /// identical pin already exists. Callers hold their own app-level
+    /// physical-blob barrier until the matching durable content pin record is
+    /// committed, so reconciliation never sees the pin alone.
+    pub async fn install_verified_content_pin(
+        &self,
+        verified: &VerifiedSpaceBlobDownload,
+        content_id: ContentId,
+    ) -> Result<bool, BlobStoreError> {
+        let stored = verified.stored;
+        if content_id.as_bytes() == &[0; 32] {
+            return Err(BlobStoreError::InvalidContentPin);
+        }
+        let _operation = self.operations.write().await;
+        let hash = Hash::from_bytes(stored.hash.into_bytes());
+        match self
+            .inner
+            .blobs()
+            .status(hash)
+            .await
+            .map_err(|error| BlobStoreError::upstream("reverify downloaded content", error))?
+        {
+            BlobStatus::Complete { size } if size == stored.ciphertext_size => {}
+            BlobStatus::Complete { size } => {
+                return Err(BlobStoreError::SpaceBlobFetchSizeMismatch {
+                    expected: stored.ciphertext_size,
+                    actual: size,
+                });
+            }
+            BlobStatus::NotFound | BlobStatus::Partial { .. } => {
+                return Err(BlobStoreError::IncompleteDownload);
+            }
+        }
+        let name = content_pin_name(content_id);
+        if let Some(existing) = self
+            .inner
+            .tags()
+            .get(&name)
+            .await
+            .map_err(|error| BlobStoreError::upstream("read content pin", error))?
+        {
+            if existing.format != BlobFormat::Raw || existing.hash != hash {
+                return Err(BlobStoreError::ContentPinConflict(content_id));
+            }
+            return Ok(false);
+        }
+        if self.list_content_pins_owned().await?.len() >= MAX_CONTENT_PINS {
+            return Err(BlobStoreError::ContentPinQuotaExceeded);
+        }
+        self.inner
+            .tags()
+            .set(name, hash)
+            .await
+            .map_err(|error| BlobStoreError::upstream("write content pin", error))?;
+        Ok(true)
+    }
+
     pub async fn export_ciphertext(
         &self,
         hash: CiphertextBlobHash,

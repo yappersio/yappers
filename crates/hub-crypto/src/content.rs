@@ -49,6 +49,14 @@ impl ContentKey {
     pub(crate) fn as_bytes(&self) -> &[u8; 32] {
         &self.0
     }
+
+    /// A copy of the key's secret bytes, for a message that carries the key
+    /// to its recipients inside its own end-to-end encryption: a DM's files
+    /// (test round 1, T29h).
+    #[must_use]
+    pub fn to_secret_bytes(&self) -> Zeroizing<[u8; 32]> {
+        Zeroizing::new(*self.0)
+    }
 }
 
 impl fmt::Debug for ContentKey {

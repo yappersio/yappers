@@ -114,5 +114,6 @@ export function pendingDirectMessage(row: DirectPendingSend): ConversationMessag
     archiveSeq: "",
     text: row.text,
     replyTo: null,
+    attachments: [],
   };
 }

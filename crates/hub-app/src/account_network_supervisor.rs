@@ -865,6 +865,27 @@ impl AccountNetworkSupervisor {
             .await)
     }
 
+    /// Test round 1, T29h: fetches one file of a DM this device received
+    /// from the sender's device. See
+    /// [`AccountNetworkRuntime::fetch_direct_message_attachment`].
+    pub async fn fetch_direct_message_attachment(
+        &self,
+        peer_account_id: hub_core::ids::AccountId,
+        delivery_id: hub_core::ids::DeliveryId,
+        content_id: hub_core::ids::ContentId,
+    ) -> Result<
+        Result<
+            crate::DirectMessageAttachmentFetchOutcome,
+            crate::DirectMessageAttachmentFetchError,
+        >,
+        AccountNetworkSupervisorError,
+    > {
+        let runtime = self.active_runtime()?;
+        Ok(runtime
+            .fetch_direct_message_attachment(peer_account_id, delivery_id, content_id)
+            .await)
+    }
+
     /// Fetches a Space's avatar ciphertext from a connected peer (ADR 0055
     /// plan slice S24b). See
     /// [`AccountNetworkRuntime::fetch_scoped_space_avatar`].

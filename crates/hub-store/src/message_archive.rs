@@ -9,7 +9,7 @@ mod repository;
 mod retention;
 
 pub use model::{
-    ArchivedMessage, MAX_MESSAGE_ARCHIVE_BYTES, MAX_MESSAGE_ARCHIVE_PAGE,
+    ArchivedMessage, ArchivedMessageBody, MAX_MESSAGE_ARCHIVE_BYTES, MAX_MESSAGE_ARCHIVE_PAGE,
     MAX_MESSAGE_ARCHIVE_RECORDS, MAX_MESSAGES_PER_CONVERSATION, MESSAGE_ARCHIVE_CONTENT_TYPE,
     MESSAGE_ARCHIVE_RETENTION_MS, MessageArchiveInsertOutcome, MessageArchivePage,
     MessageArchiveRepository, MessageArchiveStoreError, MessageArchiveUsage,

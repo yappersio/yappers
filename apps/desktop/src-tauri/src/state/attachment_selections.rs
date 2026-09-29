@@ -1,10 +1,13 @@
-//! The attachment picker: the files a user picked for one Space channel,
-//! held as a selection bound to the account, session, Space and channel
-//! until a send consumes it or it expires. The `pick_space_attachments`,
-//! `remove_space_attachment_selection_file` and
-//! `discard_space_attachment_selection` commands build and edit a
-//! selection through the methods below; `scoped_attachments.rs`'s
-//! `scoped_send_attachments` consumes one.
+//! The attachment picker: the files a user picked for one Space channel or
+//! one DM conversation (test round 1, T29h), held as a selection bound to the
+//! account, session and that target until a send consumes it or it expires.
+//! The `pick_space_attachments`, `remove_space_attachment_selection_file` and
+//! `discard_space_attachment_selection` commands build and edit a Space
+//! channel's selection through the methods below, and `dm_attachments.rs`'s
+//! DM twins a conversation's; `scoped_attachments.rs`'s
+//! `scoped_send_attachments` and `dm_attachments.rs`'s `dm_send_attachments`
+//! consume one. A selection picked for one target never serves another, and
+//! both kinds answer with the same response shapes and error codes.
 
 #[cfg(test)]
 use std::sync::Arc;
@@ -102,6 +105,12 @@ pub struct DiscardSpaceAttachmentSelectionResponse {
     discarded: bool,
 }
 
+impl DiscardSpaceAttachmentSelectionResponse {
+    pub(super) const fn discarded() -> Self {
+        Self { discarded: true }
+    }
+}
+
 impl DesktopState {
     pub fn register_space_attachment_selection(
         &self,
@@ -122,8 +131,10 @@ impl DesktopState {
             .register(
                 account_id,
                 self.session_id,
-                space_id,
-                channel_id,
+                SelectionTarget::SpaceChannel {
+                    room_id: space_id,
+                    channel_id,
+                },
                 paths,
                 now_ms,
             )
@@ -152,8 +163,10 @@ impl DesktopState {
                 &selection_token,
                 account_id,
                 self.session_id,
-                space_id,
-                channel_id,
+                SelectionTarget::SpaceChannel {
+                    room_id: space_id,
+                    channel_id,
+                },
                 attachment_index,
                 expected_selection_generation,
                 now_ms()?,
@@ -181,16 +194,18 @@ impl DesktopState {
                 &selection_token,
                 account_id,
                 self.session_id,
-                space_id,
-                channel_id,
+                SelectionTarget::SpaceChannel {
+                    room_id: space_id,
+                    channel_id,
+                },
                 now_ms()?,
             )
             .map_err(map_attachment_selection_error)?;
-        Ok(DiscardSpaceAttachmentSelectionResponse { discarded: true })
+        Ok(DiscardSpaceAttachmentSelectionResponse::discarded())
     }
 }
 
-fn map_attachment_selection_error(error: AttachmentSelectionError) -> DesktopStateError {
+pub(super) fn map_attachment_selection_error(error: AttachmentSelectionError) -> DesktopStateError {
     match error {
         AttachmentSelectionError::Invalid => DesktopStateError::SpaceAttachmentSelectionInvalid,
         AttachmentSelectionError::Expired => DesktopStateError::SpaceAttachmentSelectionExpired,
@@ -248,12 +263,22 @@ pub(crate) enum AttachmentSelectionError {
     EntropyUnavailable,
 }
 
+/// What a selection is picked for.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum SelectionTarget {
+    SpaceChannel {
+        room_id: RoomId,
+        channel_id: RoomChannelId,
+    },
+    /// The conversation with one friend (test round 1, T29h).
+    DirectMessage { peer_account_id: AccountId },
+}
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 struct SelectionBinding {
     account_id: AccountId,
     session_id: u64,
-    room_id: RoomId,
-    channel_id: RoomChannelId,
+    target: SelectionTarget,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -282,8 +307,7 @@ impl AttachmentSelectionRegistry {
         &mut self,
         account_id: AccountId,
         session_id: u64,
-        room_id: RoomId,
-        channel_id: RoomChannelId,
+        target: SelectionTarget,
         paths: Vec<PathBuf>,
         now_ms: u64,
     ) -> Result<AttachmentSelectionSummary, AttachmentSelectionError> {
@@ -308,8 +332,7 @@ impl AttachmentSelectionRegistry {
                 binding: SelectionBinding {
                     account_id,
                     session_id,
-                    room_id,
-                    channel_id,
+                    target,
                 },
                 files: files.clone(),
                 expires_at_ms,
@@ -331,8 +354,7 @@ impl AttachmentSelectionRegistry {
         token: &str,
         account_id: AccountId,
         session_id: u64,
-        room_id: RoomId,
-        channel_id: RoomChannelId,
+        target: SelectionTarget,
         attachment_index: u32,
         expected_generation: u32,
         now_ms: u64,
@@ -341,8 +363,7 @@ impl AttachmentSelectionRegistry {
         let binding = SelectionBinding {
             account_id,
             session_id,
-            room_id,
-            channel_id,
+            target,
         };
         let Some(entry) = self.entries.get(token) else {
             return Err(AttachmentSelectionError::Invalid);
@@ -388,8 +409,7 @@ impl AttachmentSelectionRegistry {
         token: &str,
         account_id: AccountId,
         session_id: u64,
-        room_id: RoomId,
-        channel_id: RoomChannelId,
+        target: SelectionTarget,
         expected_generation: u32,
         now_ms: u64,
     ) -> Result<AttachmentSelectionLease, AttachmentSelectionError> {
@@ -397,8 +417,7 @@ impl AttachmentSelectionRegistry {
         let binding = SelectionBinding {
             account_id,
             session_id,
-            room_id,
-            channel_id,
+            target,
         };
         let Some(entry) = self.entries.get(token) else {
             return Err(AttachmentSelectionError::Invalid);
@@ -443,8 +462,7 @@ impl AttachmentSelectionRegistry {
         token: &str,
         account_id: AccountId,
         session_id: u64,
-        room_id: RoomId,
-        channel_id: RoomChannelId,
+        target: SelectionTarget,
         now_ms: u64,
     ) -> Result<(), AttachmentSelectionError> {
         validate_selection_token(token)?;
@@ -452,8 +470,7 @@ impl AttachmentSelectionRegistry {
         let binding = SelectionBinding {
             account_id,
             session_id,
-            room_id,
-            channel_id,
+            target,
         };
         let Some(entry) = self.entries.get(token) else {
             return Err(AttachmentSelectionError::Invalid);
@@ -552,12 +569,14 @@ fn validate_selection_token(token: &str) -> Result<[u8; 32], AttachmentSelection
 mod tests {
     use super::*;
 
-    fn binding() -> (AccountId, u64, RoomId, RoomChannelId) {
+    fn binding() -> (AccountId, u64, SelectionTarget) {
         (
             AccountId::from_bytes([1; 32]),
             7,
-            RoomId::from_bytes([2; 32]),
-            RoomChannelId::from_bytes([3; 32]),
+            SelectionTarget::SpaceChannel {
+                room_id: RoomId::from_bytes([2; 32]),
+                channel_id: RoomChannelId::from_bytes([3; 32]),
+            },
         )
     }
 
@@ -574,9 +593,9 @@ mod tests {
                 path
             })
             .collect();
-        let (account, session, room, channel) = binding();
+        let (account, session, target) = binding();
         let selection = registry
-            .register(account, session, room, channel, paths, 100)
+            .register(account, session, target, paths, 100)
             .unwrap();
         (directory, selection)
     }
@@ -603,10 +622,10 @@ mod tests {
         let directory = tempfile::tempdir().unwrap();
         let source = directory.path().join("note.txt");
         std::fs::write(&source, b"hello").unwrap();
-        let (account, session, room, channel) = binding();
+        let (account, session, target) = binding();
         let mut registry = AttachmentSelectionRegistry::default();
         let selection = registry
-            .register(account, session, room, channel, vec![source], 100)
+            .register(account, session, target, vec![source], 100)
             .unwrap();
         assert_eq!(selection.files[0].file_name.as_str(), "note.txt");
         assert_eq!(selection.files[0].size_bytes, 5);
@@ -616,27 +635,29 @@ mod tests {
                 &selection.token,
                 account,
                 session,
-                room,
-                RoomChannelId::from_bytes([4; 32]),
+                SelectionTarget::SpaceChannel {
+                    room_id: RoomId::from_bytes([2; 32]),
+                    channel_id: RoomChannelId::from_bytes([4; 32]),
+                },
                 0,
                 101
             ),
             Err(AttachmentSelectionError::Invalid)
         ));
         let lease = registry
-            .acquire(&selection.token, account, session, room, channel, 0, 101)
+            .acquire(&selection.token, account, session, target, 0, 101)
             .unwrap();
         assert_eq!(lease.token, selection.token);
         assert_eq!(lease.files[0].file_name.as_str(), "note.txt");
         assert!(
             registry
-                .acquire(&selection.token, account, session, room, channel, 0, 102)
+                .acquire(&selection.token, account, session, target, 0, 102)
                 .is_err()
         );
         registry.finish(&selection.token, false, 102);
         assert!(
             registry
-                .acquire(&selection.token, account, session, room, channel, 0, 103)
+                .acquire(&selection.token, account, session, target, 0, 103)
                 .is_err()
         );
     }
@@ -646,18 +667,18 @@ mod tests {
         let directory = tempfile::tempdir().unwrap();
         let source = directory.path().join("note.txt");
         std::fs::write(&source, b"hello").unwrap();
-        let (account, session, room, channel) = binding();
+        let (account, session, target) = binding();
         let mut registry = AttachmentSelectionRegistry::default();
         let selection = registry
-            .register(account, session, room, channel, vec![source], 100)
+            .register(account, session, target, vec![source], 100)
             .unwrap();
         registry
-            .acquire(&selection.token, account, session, room, channel, 0, 101)
+            .acquire(&selection.token, account, session, target, 0, 101)
             .unwrap();
         registry.finish(&selection.token, true, 102);
         assert!(
             registry
-                .acquire(&selection.token, account, session, room, channel, 0, 103)
+                .acquire(&selection.token, account, session, target, 0, 103)
                 .is_ok()
         );
         registry.finish(&selection.token, true, selection.expires_at_ms);
@@ -666,8 +687,7 @@ mod tests {
                 &selection.token,
                 account,
                 session,
-                room,
-                channel,
+                target,
                 0,
                 selection.expires_at_ms
             ),
@@ -680,20 +700,20 @@ mod tests {
         let directory = tempfile::tempdir().unwrap();
         let source = directory.path().join("note.txt");
         std::fs::write(&source, b"hello").unwrap();
-        let (account, session, room, channel) = binding();
+        let (account, session, target) = binding();
         let mut registry = AttachmentSelectionRegistry::default();
         let selection = registry
-            .register(account, session, room, channel, vec![source], 100)
+            .register(account, session, target, vec![source], 100)
             .unwrap();
         registry
-            .acquire(&selection.token, account, session, room, channel, 0, 101)
+            .acquire(&selection.token, account, session, target, 0, 101)
             .unwrap();
         registry
-            .discard(&selection.token, account, session, room, channel, 102)
+            .discard(&selection.token, account, session, target, 102)
             .unwrap();
         registry.finish(&selection.token, true, 103);
         assert!(matches!(
-            registry.acquire(&selection.token, account, session, room, channel, 0, 104),
+            registry.acquire(&selection.token, account, session, target, 0, 104),
             Err(AttachmentSelectionError::Invalid)
         ));
     }
@@ -702,15 +722,14 @@ mod tests {
     fn remove_file_rejects_wrong_binding_token_generation_and_index_without_mutation() {
         let mut registry = AttachmentSelectionRegistry::default();
         let (_directory, selection) = register_files(&mut registry, &["a", "b", "c"]);
-        let (account, session, room, channel) = binding();
+        let (account, session, target) = binding();
         let before = entry_snapshot(&registry, &selection.token);
         let cases = [
             registry.remove_file(
                 "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
                 account,
                 session,
-                room,
-                channel,
+                target,
                 0,
                 0,
                 101,
@@ -719,14 +738,13 @@ mod tests {
                 &selection.token,
                 AccountId::from_bytes([9; 32]),
                 session,
-                room,
-                channel,
+                target,
                 0,
                 0,
                 101,
             ),
-            registry.remove_file(&selection.token, account, session, room, channel, 0, 1, 101),
-            registry.remove_file(&selection.token, account, session, room, channel, 3, 0, 101),
+            registry.remove_file(&selection.token, account, session, target, 0, 1, 101),
+            registry.remove_file(&selection.token, account, session, target, 3, 0, 101),
         ];
         assert!(
             cases
@@ -738,11 +756,11 @@ mod tests {
 
     #[test]
     fn remove_file_preserves_order_and_deletes_final_selection() {
-        let (account, session, room, channel) = binding();
+        let (account, session, target) = binding();
         let mut registry = AttachmentSelectionRegistry::default();
         let (_directory, selection) = register_files(&mut registry, &["a", "b", "c"]);
         let summary = registry
-            .remove_file(&selection.token, account, session, room, channel, 1, 0, 101)
+            .remove_file(&selection.token, account, session, target, 1, 0, 101)
             .unwrap()
             .unwrap();
         assert_eq!(summary.generation, 1);
@@ -759,7 +777,7 @@ mod tests {
         let (_directory, selection) = register_files(&mut registry, &["only"]);
         assert!(
             registry
-                .remove_file(&selection.token, account, session, room, channel, 0, 0, 101,)
+                .remove_file(&selection.token, account, session, target, 0, 0, 101,)
                 .unwrap()
                 .is_none()
         );
@@ -768,16 +786,16 @@ mod tests {
 
     #[test]
     fn stale_generation_cannot_acquire_selection_for_send() {
-        let (account, session, room, channel) = binding();
+        let (account, session, target) = binding();
         let mut registry = AttachmentSelectionRegistry::default();
         let (_directory, selection) = register_files(&mut registry, &["a", "b"]);
         let current = registry
-            .remove_file(&selection.token, account, session, room, channel, 0, 0, 101)
+            .remove_file(&selection.token, account, session, target, 0, 0, 101)
             .unwrap()
             .unwrap();
         let before = entry_snapshot(&registry, &selection.token);
         assert!(matches!(
-            registry.acquire(&selection.token, account, session, room, channel, 0, 102),
+            registry.acquire(&selection.token, account, session, target, 0, 102),
             Err(AttachmentSelectionError::Invalid)
         ));
         assert_eq!(entry_snapshot(&registry, &selection.token), before);
@@ -787,8 +805,7 @@ mod tests {
                     &selection.token,
                     account,
                     session,
-                    room,
-                    channel,
+                    target,
                     current.generation,
                     102,
                 )
@@ -798,7 +815,7 @@ mod tests {
 
     #[test]
     fn remove_file_rejects_expired_busy_and_overflow_states() {
-        let (account, session, room, channel) = binding();
+        let (account, session, target) = binding();
         let mut registry = AttachmentSelectionRegistry::default();
         let (_directory, expired) = register_files(&mut registry, &["expired"]);
         let before = entry_snapshot(&registry, &expired.token);
@@ -807,8 +824,7 @@ mod tests {
                 &expired.token,
                 account,
                 session,
-                room,
-                channel,
+                target,
                 0,
                 0,
                 expired.expires_at_ms,
@@ -827,8 +843,7 @@ mod tests {
                     &selection.token,
                     account,
                     session,
-                    room,
-                    channel,
+                    target,
                     0,
                     0,
                     selection.expires_at_ms,
@@ -847,16 +862,7 @@ mod tests {
             .generation = u32::MAX;
         let before = entry_snapshot(&registry, &selection.token);
         assert!(matches!(
-            registry.remove_file(
-                &selection.token,
-                account,
-                session,
-                room,
-                channel,
-                0,
-                u32::MAX,
-                101,
-            ),
+            registry.remove_file(&selection.token, account, session, target, 0, u32::MAX, 101,),
             Err(AttachmentSelectionError::Invalid)
         ));
         assert_eq!(entry_snapshot(&registry, &selection.token), before);

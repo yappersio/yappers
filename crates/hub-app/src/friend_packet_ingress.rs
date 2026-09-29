@@ -321,7 +321,8 @@ impl FriendPacketIngress {
             let dispatch: Result<InboxReceiveOutcome, FriendPacketIngressError> = (|| {
                 Ok(match content {
                     SupportedFriendPacketContent::TextPlain
-                    | SupportedFriendPacketContent::DirectMessageReply => self
+                    | SupportedFriendPacketContent::DirectMessageReply
+                    | SupportedFriendPacketContent::DirectMessageAttachments => self
                         .app
                         .store()
                         .inbox()
@@ -502,6 +503,7 @@ impl FriendPacketIngress {
                 content,
                 SupportedFriendPacketContent::TextPlain
                     | SupportedFriendPacketContent::DirectMessageReply
+                    | SupportedFriendPacketContent::DirectMessageAttachments
             )
         {
             let _ = self.app.publish_state_invalidation(

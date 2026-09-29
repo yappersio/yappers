@@ -1,0 +1,219 @@
+//! DM files (test round 1, T29h) and shared content (T23) as Tauri commands.
+//! Each forwards to its `DesktopState` method in `state/dm_attachments.rs`,
+//! which holds the guards, DTOs and error codes. The picker commands open
+//! the native file picker exactly as `pick_space_attachments` does and bind
+//! the selection to one conversation; `dm_export_attachment` opens the
+//! native folder picker as `scoped_export_attachment` does; and
+//! `dm_preview_attachment` answers with raw bytes rather than JSON.
+
+use tauri::{AppHandle, State};
+
+use crate::commands::{CommandError, RemoveSpaceAttachmentSelectionFileResponse, emit_revision};
+use crate::state::{
+    DesktopState, DesktopStateError, DiscardSpaceAttachmentSelectionResponse,
+    DmAttachmentSelectionRef, DmExportAttachmentResponse, DmFetchAttachmentResponse,
+    DmSharedContentResponse, PacketDeliveryResponse, PickSpaceAttachmentsResponse,
+    ScopedSharedContentResponse,
+};
+
+/// Opens the native file picker and holds the picked files as a selection
+/// for the conversation with `peer_account_id`. `Ok(None)` means the user
+/// cancelled the picker.
+#[tauri::command]
+pub async fn pick_dm_attachments(
+    peer_account_id: String,
+    app: AppHandle,
+    state: State<'_, DesktopState>,
+) -> Result<Option<PickSpaceAttachmentsResponse>, CommandError> {
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    {
+        use tauri_plugin_dialog::DialogExt;
+
+        let selected =
+            tokio::task::spawn_blocking(move || app.dialog().file().blocking_pick_files())
+                .await
+                .map_err(|_| {
+                    CommandError::from(DesktopStateError::SpaceAttachmentPickerUnavailable)
+                })?;
+        let Some(selected) = selected else {
+            return Ok(None);
+        };
+        let paths = selected
+            .into_iter()
+            .map(|path| {
+                path.into_path().map_err(|_| {
+                    CommandError::from(DesktopStateError::SpaceAttachmentSourceUnavailable)
+                })
+            })
+            .collect::<Result<Vec<_>, _>>()?;
+        return state
+            .register_dm_attachment_selection(peer_account_id, paths)
+            .map(Some)
+            .map_err(Into::into);
+    }
+
+    #[cfg(any(target_os = "android", target_os = "ios"))]
+    {
+        let _ = (peer_account_id, app, state);
+        Err(DesktopStateError::SpaceAttachmentPickerUnavailable.into())
+    }
+}
+
+#[tauri::command]
+pub fn discard_dm_attachment_selection(
+    peer_account_id: String,
+    selection_token: String,
+    state: State<'_, DesktopState>,
+) -> Result<DiscardSpaceAttachmentSelectionResponse, CommandError> {
+    state
+        .discard_dm_attachment_selection(peer_account_id, selection_token)
+        .map_err(Into::into)
+}
+
+#[tauri::command]
+pub fn remove_dm_attachment_selection_file(
+    peer_account_id: String,
+    selection_token: String,
+    attachment_index: u32,
+    expected_selection_generation: u32,
+    state: State<'_, DesktopState>,
+) -> Result<RemoveSpaceAttachmentSelectionFileResponse, CommandError> {
+    state
+        .remove_dm_attachment_selection_file(
+            peer_account_id,
+            selection_token,
+            attachment_index,
+            expected_selection_generation,
+        )
+        .map(|selection| RemoveSpaceAttachmentSelectionFileResponse { selection })
+        .map_err(Into::into)
+}
+
+/// Sends the selected files to `peer_account_id` with `text` as their
+/// caption, answering the DM delivered as `reply_to` when given; emits the
+/// new revision as `send_direct_message` does.
+#[tauri::command]
+pub async fn dm_send_attachments(
+    peer_account_id: String,
+    text: Option<String>,
+    reply_to: Option<String>,
+    attachment_selection: DmAttachmentSelectionRef,
+    app: AppHandle,
+    state: State<'_, DesktopState>,
+) -> Result<PacketDeliveryResponse, CommandError> {
+    let result = state
+        .dm_send_attachments(peer_account_id, text, reply_to, attachment_selection)
+        .await;
+    match result {
+        Ok(response) => {
+            emit_revision(&app, response.revision());
+            Ok(response)
+        }
+        Err(error) => {
+            emit_revision(&app, state.revision());
+            Err(error.into())
+        }
+    }
+}
+
+#[tauri::command]
+pub async fn dm_fetch_attachment(
+    peer_account_id: String,
+    delivery_id: String,
+    content_id: String,
+    state: State<'_, DesktopState>,
+) -> Result<DmFetchAttachmentResponse, CommandError> {
+    state
+        .dm_fetch_attachment(peer_account_id, delivery_id, content_id)
+        .await
+        .map_err(Into::into)
+}
+
+/// Opens the native folder picker and saves the file into it. `Ok(None)`
+/// means the user cancelled the picker.
+#[tauri::command]
+pub async fn dm_export_attachment(
+    peer_account_id: String,
+    delivery_id: String,
+    content_id: String,
+    app: AppHandle,
+    state: State<'_, DesktopState>,
+) -> Result<Option<DmExportAttachmentResponse>, CommandError> {
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    {
+        use tauri_plugin_dialog::DialogExt;
+
+        let selected =
+            tokio::task::spawn_blocking(move || app.dialog().file().blocking_pick_folder())
+                .await
+                .map_err(|_| {
+                    CommandError::from(DesktopStateError::SpaceAttachmentPickerUnavailable)
+                })?;
+        let Some(selected) = selected else {
+            return Ok(None);
+        };
+        let destination_parent = selected
+            .into_path()
+            .map_err(|_| CommandError::from(DesktopStateError::SpaceAttachmentSourceUnavailable))?;
+        return state
+            .dm_export_attachment(peer_account_id, delivery_id, content_id, destination_parent)
+            .await
+            .map(Some)
+            .map_err(Into::into);
+    }
+
+    #[cfg(any(target_os = "android", target_os = "ios"))]
+    {
+        let _ = (peer_account_id, delivery_id, content_id, app, state);
+        Err(DesktopStateError::SpaceAttachmentPickerUnavailable.into())
+    }
+}
+
+/// A downloaded DM file's plaintext for the in-app viewer as raw bytes: a
+/// [`tauri::ipc::Response`], which the webview receives as an `ArrayBuffer`.
+/// `dm_attachment_not_downloaded` before it is fetched, and
+/// `dm_attachment_preview_too_large` past 100 MiB.
+#[tauri::command]
+pub async fn dm_preview_attachment(
+    peer_account_id: String,
+    delivery_id: String,
+    content_id: String,
+    state: State<'_, DesktopState>,
+) -> Result<tauri::ipc::Response, CommandError> {
+    let bytes = state
+        .dm_preview_attachment(peer_account_id, delivery_id, content_id)
+        .await?;
+    Ok(tauri::ipc::Response::new(bytes))
+}
+
+/// One page of a DM conversation's media, files or links (test round 1,
+/// T23).
+#[tauri::command]
+pub async fn dm_shared_content(
+    peer_account_id: String,
+    kind: String,
+    before_seq: Option<String>,
+    limit: u32,
+    state: State<'_, DesktopState>,
+) -> Result<DmSharedContentResponse, CommandError> {
+    state
+        .dm_shared_content(peer_account_id, kind, before_seq, limit)
+        .await
+        .map_err(Into::into)
+}
+
+/// One page of a Space channel's media, files or links (test round 1, T23).
+#[tauri::command]
+pub async fn scoped_shared_content(
+    space_id: String,
+    channel_id: String,
+    kind: String,
+    before: Option<String>,
+    limit: u32,
+    state: State<'_, DesktopState>,
+) -> Result<ScopedSharedContentResponse, CommandError> {
+    state
+        .scoped_shared_content(space_id, channel_id, kind, before, limit)
+        .await
+        .map_err(Into::into)
+}

@@ -671,6 +671,7 @@ function message(archiveSeq: string): ConversationMessageSnapshot {
     archiveSeq,
     text: `message-${archiveSeq}`,
     replyTo: null,
+    attachments: [],
   };
 }
 

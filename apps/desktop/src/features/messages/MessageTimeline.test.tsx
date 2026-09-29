@@ -27,6 +27,7 @@ function fixture(
     direction: "incoming",
     text: "hello",
     replyTo: null,
+    attachments: [],
     createdAtMs: BASE_MS,
     admittedAtMs: BASE_MS,
     ...overrides,

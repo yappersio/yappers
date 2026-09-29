@@ -204,5 +204,6 @@ function message(sequence: number): ConversationMessageSnapshot {
     archiveSeq: String(sequence),
     text: `message-${sequence}`,
     replyTo: null,
+    attachments: [],
   };
 }

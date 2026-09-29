@@ -248,6 +248,50 @@ fn local_message_domains_are_not_interchangeable() {
     );
 }
 
+/// Test round 1, T29h: a structured body -- not UTF-8 -- round-trips up to
+/// the same bound, and a body never opens as text nor text as a body.
+#[test]
+fn local_message_body_round_trips_and_never_opens_as_text() {
+    let (device, binding) = fixture(8);
+    let body = [0xff, 0x00, 0x7f, 0x80];
+    let sealed = seal_local_message_body(&device, &binding, &body, &mut FillEntropy(110)).unwrap();
+    let decoded = SealedLocalMessage::decode(&sealed.encode().unwrap()).unwrap();
+    assert_eq!(
+        open_local_message_body(&device, &binding, &decoded).unwrap(),
+        body
+    );
+    assert_eq!(
+        open_local_message(&device, &binding, &decoded).unwrap_err(),
+        LocalMessageError::OpenFailed
+    );
+
+    let text = seal_local_message(&device, &binding, b"text", &mut FillEntropy(120)).unwrap();
+    assert_eq!(
+        open_local_message_body(&device, &binding, &text).unwrap_err(),
+        LocalMessageError::OpenFailed
+    );
+
+    let maximum = vec![0xff; MAX_LOCAL_MESSAGE_BYTES];
+    let sealed =
+        seal_local_message_body(&device, &binding, &maximum, &mut FillEntropy(130)).unwrap();
+    assert_eq!(
+        open_local_message_body(&device, &binding, &sealed)
+            .unwrap()
+            .len(),
+        MAX_LOCAL_MESSAGE_BYTES
+    );
+    assert_eq!(
+        seal_local_message_body(
+            &device,
+            &binding,
+            &vec![0xff; MAX_LOCAL_MESSAGE_BYTES + 1],
+            &mut FillEntropy(140),
+        )
+        .unwrap_err(),
+        LocalMessageError::MessageTooLarge
+    );
+}
+
 fn fixture(marker: u8) -> (DeviceKeyBundle, LocalMessageBinding) {
     let device = DeviceKeyBundle::generate(1, &mut FillEntropy(marker)).unwrap();
     let binding = LocalMessageBinding::new(

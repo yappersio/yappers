@@ -1,7 +1,9 @@
 use hub_core::ids::{AccountId, DeliveryId, DeviceId, PacketId};
 use hub_crypto::{LocalMessageDirection, MAX_SEALED_LOCAL_MESSAGE_BYTES, SealedLocalMessage};
 
-use super::model::{ArchivedMessage, ConversationUsage, GlobalUsage, MessageArchiveStoreError};
+use super::model::{
+    ArchivedMessage, ArchivedMessageBody, ConversationUsage, GlobalUsage, MessageArchiveStoreError,
+};
 
 const VALUE_VERSION: u16 = 1;
 /// A record of a DM that answers another (test round 1, T20): a
@@ -10,6 +12,14 @@ const VALUE_VERSION: u16 = 1;
 /// record archived before replies existed keeps reading as, the unchanged
 /// [`VALUE_VERSION`] layout.
 const REPLY_RECORD_VERSION: u16 = 2;
+/// A record of a DM that carries files (test round 1, T29h): the
+/// [`VALUE_VERSION`] layout whose sealed body is
+/// [`ArchivedMessageBody::Attachments`].
+const ATTACHMENTS_RECORD_VERSION: u16 = 3;
+/// A record of a DM that carries files and answers another: the
+/// [`REPLY_RECORD_VERSION`] layout whose sealed body is
+/// [`ArchivedMessageBody::Attachments`].
+const ATTACHMENTS_REPLY_RECORD_VERSION: u16 = 4;
 const CHECKSUM_BYTES: usize = 32;
 const RECORD_HEADER_BYTES: usize = 2
     + DeviceId::BYTE_LEN
@@ -36,9 +46,11 @@ pub(super) fn encode_record(
     let mut encoded = Vec::with_capacity(
         RECORD_HEADER_BYTES + DeliveryId::BYTE_LEN + sealed.len() + CHECKSUM_BYTES,
     );
-    let version = match message.reply_to {
-        Some(_) => REPLY_RECORD_VERSION,
-        None => VALUE_VERSION,
+    let version = match (message.body, message.reply_to) {
+        (ArchivedMessageBody::Text, None) => VALUE_VERSION,
+        (ArchivedMessageBody::Text, Some(_)) => REPLY_RECORD_VERSION,
+        (ArchivedMessageBody::Attachments, None) => ATTACHMENTS_RECORD_VERSION,
+        (ArchivedMessageBody::Attachments, Some(_)) => ATTACHMENTS_REPLY_RECORD_VERSION,
     };
     encoded.extend_from_slice(&version.to_be_bytes());
     encoded.extend_from_slice(message.device_id.as_bytes());
@@ -75,8 +87,14 @@ pub(super) fn decode_record(
         return Err(MessageArchiveStoreError::InvalidRecord);
     }
     let mut reader = SliceReader::new(&encoded[..body_len]);
-    let version = reader.u16()?;
-    if !matches!(version, VALUE_VERSION | REPLY_RECORD_VERSION) || archive_seq == 0 {
+    let (body, has_reply) = match reader.u16()? {
+        VALUE_VERSION => (ArchivedMessageBody::Text, false),
+        REPLY_RECORD_VERSION => (ArchivedMessageBody::Text, true),
+        ATTACHMENTS_RECORD_VERSION => (ArchivedMessageBody::Attachments, false),
+        ATTACHMENTS_REPLY_RECORD_VERSION => (ArchivedMessageBody::Attachments, true),
+        _ => return Err(MessageArchiveStoreError::InvalidRecord),
+    };
+    if archive_seq == 0 {
         return Err(MessageArchiveStoreError::InvalidRecord);
     }
     let device_id = DeviceId::from_bytes(reader.array()?);
@@ -87,7 +105,7 @@ pub(super) fn decode_record(
     let packet_id = PacketId::from_bytes(reader.array()?);
     let created_at_ms = reader.u64()?;
     let admitted_at_ms = reader.u64()?;
-    let reply_to = if version == REPLY_RECORD_VERSION {
+    let reply_to = if has_reply {
         let reply_to = DeliveryId::from_bytes(reader.array()?);
         if reply_to.as_bytes() == &[0; DeliveryId::BYTE_LEN] || reply_to == delivery_id {
             return Err(MessageArchiveStoreError::InvalidRecord);
@@ -121,6 +139,7 @@ pub(super) fn decode_record(
         admitted_at_ms,
         archive_seq,
         reply_to,
+        body,
         sealed,
     })
 }

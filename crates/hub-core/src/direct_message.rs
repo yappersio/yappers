@@ -12,14 +12,28 @@
 //! and the recipient's copy of a conversation name the same message the same
 //! way. Which conversation the target lies in is checked by the author
 //! before it sends and by each reader against what it holds, never here.
+//!
+//! A DM that carries files (test round 1, T29h) travels under
+//! [`DIRECT_MESSAGE_ATTACHMENTS_CONTENT_TYPE`], whose plaintext is one
+//! canonical [`DirectMessageAttachments`]: an optional caption, the DM it
+//! answers if any, and one [`DirectMessageAttachment`] per file. Each names
+//! the file's encrypted container (content id, ciphertext hash and size), the
+//! key that opens it, the file's name, media type and size, and the sender's
+//! device that serves it. The key rides inside the DM's own end-to-end
+//! encryption, as a Signal attachment's does, so a device that can read the
+//! DM can fetch and open the file and nothing else can; the ciphertext itself
+//! never travels through the mailbox.
 
 use serde::{Deserialize, Serialize};
+use zeroize::{Zeroize, ZeroizeOnDrop};
 
 use crate::{
-    bounded::BoundedString,
+    bounded::{BoundedString, BoundedVec},
     codec::{CanonicalBody, CanonicalShapeError, private},
-    ids::DeliveryId,
-    wire::WireVersion,
+    content::{CONTENT_MAX_CIPHERTEXT_BYTES, CONTENT_MAX_PLAINTEXT_BYTES, ContentFileName},
+    ids::{CiphertextBlobHash, ContentId, DeliveryId, DeviceId},
+    limits::ROOM_ATTACHMENT_REFS,
+    wire::{ContentType, WireVersion},
 };
 
 /// The friend-packet content type of a DM that answers an earlier one.
@@ -77,4 +91,164 @@ pub enum DirectMessageReplyError {
     InvalidTarget,
     #[error("direct message reply text is empty")]
     EmptyText,
+}
+
+/// The friend-packet content type of a DM that carries files (test round 1,
+/// T29h).
+pub const DIRECT_MESSAGE_ATTACHMENTS_CONTENT_TYPE: &str =
+    "application/vnd.hub.direct-message-attachments.v1";
+
+/// How many files one DM carries: as many as a Space message
+/// ([`ROOM_ATTACHMENT_REFS`]), so one picker serves both.
+pub const DIRECT_MESSAGE_ATTACHMENTS: usize = ROOM_ATTACHMENT_REFS;
+
+/// The text bound of a DM that carries files: half a plain DM's, so the whole
+/// body -- text and every file's reference and key -- archives as one DM
+/// (`hub_crypto::MAX_LOCAL_MESSAGE_BYTES`, 16384 bytes).
+pub const DIRECT_MESSAGE_ATTACHMENTS_TEXT_BYTES: usize = 8 * 1024;
+
+/// The length of a DM file's key.
+pub const DIRECT_MESSAGE_CONTENT_KEY_BYTES: usize = 32;
+
+/// One encoded [`DirectMessageAttachment`]'s worst case: `content_id` (32) +
+/// `ciphertext_blob_hash` (32) + `ciphertext_bytes` and `plaintext_bytes`
+/// (6 each: Postcard varints of values below 2^42, and both bounds are below
+/// 2^37) + `content_key` (32) + `file_name` (2-byte varint + 255) +
+/// `media_type` (1-byte varint + 127) + `provider_device_id` (32) +
+/// `provider_device_generation` (5, a `u32` varint). 32 + 32 + 6 + 6 + 32 +
+/// 257 + 128 + 32 + 5 = 530.
+const DIRECT_MESSAGE_ATTACHMENT_BYTES: usize = 530;
+
+/// One encoded [`DirectMessageAttachments`]'s exact worst case: `version`
+/// (1), `reply_to` (1 + 16), the text (2-byte varint at 8192, and 8192) and
+/// the files (1-byte count, and 8 * 530): 1 + 17 + 8194 + 4241 = 12453.
+pub const DIRECT_MESSAGE_ATTACHMENTS_BYTES: usize = 1
+    + 1
+    + DeliveryId::BYTE_LEN
+    + 2
+    + DIRECT_MESSAGE_ATTACHMENTS_TEXT_BYTES
+    + 1
+    + DIRECT_MESSAGE_ATTACHMENTS * DIRECT_MESSAGE_ATTACHMENT_BYTES;
+
+/// The text of a DM that carries files; empty when it only carries files.
+pub type DirectMessageAttachmentsText = BoundedString<DIRECT_MESSAGE_ATTACHMENTS_TEXT_BYTES>;
+
+/// The key that opens one DM file's encrypted container, zeroed on drop and
+/// never printed.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize, Zeroize, ZeroizeOnDrop)]
+pub struct DirectMessageContentKey([u8; DIRECT_MESSAGE_CONTENT_KEY_BYTES]);
+
+impl DirectMessageContentKey {
+    #[must_use]
+    pub const fn from_bytes(bytes: [u8; DIRECT_MESSAGE_CONTENT_KEY_BYTES]) -> Self {
+        Self(bytes)
+    }
+
+    #[must_use]
+    pub const fn as_bytes(&self) -> &[u8; DIRECT_MESSAGE_CONTENT_KEY_BYTES] {
+        &self.0
+    }
+}
+
+impl std::fmt::Debug for DirectMessageContentKey {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str("DirectMessageContentKey([REDACTED])")
+    }
+}
+
+/// One file a DM carries. `content_id`, `ciphertext_blob_hash` and
+/// `ciphertext_bytes` name its encrypted container exactly, which a recipient
+/// fetches from `provider_device_id` at `provider_device_generation` -- the
+/// sender's device that imported it -- and verifies against these values
+/// alone. `content_key` opens it; `file_name`, `media_type` and
+/// `plaintext_bytes` are the sender's claims, shown but never trusted.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DirectMessageAttachment {
+    pub content_id: ContentId,
+    pub ciphertext_blob_hash: CiphertextBlobHash,
+    pub ciphertext_bytes: u64,
+    pub plaintext_bytes: u64,
+    pub content_key: DirectMessageContentKey,
+    pub file_name: ContentFileName,
+    pub media_type: ContentType,
+    pub provider_device_id: DeviceId,
+    pub provider_device_generation: u32,
+}
+
+impl DirectMessageAttachment {
+    pub fn validate_shape(&self) -> Result<(), DirectMessageAttachmentsError> {
+        if self.content_id.as_bytes() == &[0; ContentId::BYTE_LEN]
+            || self.content_key.as_bytes() == &[0; DIRECT_MESSAGE_CONTENT_KEY_BYTES]
+            || self.file_name.is_empty()
+            || self.provider_device_generation == 0
+        {
+            return Err(DirectMessageAttachmentsError::InvalidAttachment);
+        }
+        if self.plaintext_bytes > CONTENT_MAX_PLAINTEXT_BYTES
+            || self.ciphertext_bytes > CONTENT_MAX_CIPHERTEXT_BYTES
+            || self.plaintext_bytes >= self.ciphertext_bytes
+        {
+            return Err(DirectMessageAttachmentsError::InvalidSize);
+        }
+        Ok(())
+    }
+}
+
+/// A DM that carries files: `reply_to` the DM it answers, if any, `text` its
+/// caption, possibly empty, and at least one file, each at most once.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DirectMessageAttachments {
+    pub version: WireVersion,
+    pub reply_to: Option<DeliveryId>,
+    pub text: DirectMessageAttachmentsText,
+    pub attachments: BoundedVec<DirectMessageAttachment, DIRECT_MESSAGE_ATTACHMENTS>,
+}
+
+impl DirectMessageAttachments {
+    pub fn validate_shape(&self) -> Result<(), DirectMessageAttachmentsError> {
+        if self
+            .reply_to
+            .is_some_and(|reply_to| reply_to.as_bytes() == &[0; DeliveryId::BYTE_LEN])
+        {
+            return Err(DirectMessageAttachmentsError::InvalidTarget);
+        }
+        let attachments = self.attachments.as_slice();
+        if attachments.is_empty() {
+            return Err(DirectMessageAttachmentsError::NoAttachments);
+        }
+        for (index, attachment) in attachments.iter().enumerate() {
+            attachment.validate_shape()?;
+            if attachments[..index]
+                .iter()
+                .any(|earlier| earlier.content_id == attachment.content_id)
+            {
+                return Err(DirectMessageAttachmentsError::DuplicateAttachment);
+            }
+        }
+        Ok(())
+    }
+}
+
+impl private::Sealed for DirectMessageAttachments {}
+impl CanonicalBody for DirectMessageAttachments {
+    const BODY_NAME: &'static str = "direct-message-attachments-v1";
+    const MAX_BODY_BYTES: usize = DIRECT_MESSAGE_ATTACHMENTS_BYTES;
+    fn validate_shape(&self) -> Result<(), CanonicalShapeError> {
+        self.validate_shape()
+            .map_err(|_| CanonicalShapeError::new("invalid direct message attachments"))
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
+pub enum DirectMessageAttachmentsError {
+    #[error("direct message attachments answer no delivery")]
+    InvalidTarget,
+    #[error("direct message attachments carry no file")]
+    NoAttachments,
+    #[error("direct message attachments carry one file twice")]
+    DuplicateAttachment,
+    #[error("direct message attachment names no content, key, file name or device")]
+    InvalidAttachment,
+    #[error("direct message attachment sizes are out of bounds")]
+    InvalidSize,
 }

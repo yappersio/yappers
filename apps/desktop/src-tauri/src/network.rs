@@ -22,10 +22,12 @@ use hub_core::{
 use hub_net::{EndpointMode, RelayChoice, RelayStatusPublisher};
 use hub_store::LocalIdentity;
 
+mod dm_attachment;
 mod join_preview;
 mod scoped;
 mod scoped_attachment;
 mod short_codes;
+pub use dm_attachment::DesktopDmAttachmentFetchNetworkError;
 pub use scoped::{
     DesktopScopedEndpointHintNetworkError, DesktopScopedJoinLinkCreateNetworkError,
     DesktopScopedJoinLinkRedemptionNetworkError, DesktopScopedSpaceAvatarFetchNetworkError,

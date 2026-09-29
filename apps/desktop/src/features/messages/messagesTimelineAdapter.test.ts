@@ -38,6 +38,7 @@ function message(
     archiveSeq: String(seq),
     text: `message ${seq}`,
     replyTo: null,
+    attachments: [],
   };
 }
 

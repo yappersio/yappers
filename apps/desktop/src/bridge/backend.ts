@@ -314,6 +314,27 @@ export interface ConversationMessageSnapshot {
   text: string;
   /** The DM this one answers, `null` for one that answers nothing. */
   replyTo: ConversationReplySnapshot | null;
+  /** The files the DM carries (test round 1, T29h), empty for one that carries none. */
+  attachments: DmAttachmentSnapshot[];
+}
+
+/**
+ * How one DM file stands on this device (test round 1, T29h,
+ * `src-tauri/src/state/dm_attachments.rs`): `available` once held here (the
+ * sender's own copy, or a download), `downloading` while this session fetches
+ * it, `failed` when this session's last fetch failed (`failure` then holds
+ * that fetch's error code), and `not_downloaded` otherwise.
+ */
+export type DmAttachmentState = "available" | "downloading" | "not_downloaded" | "failed";
+
+/** One file a DM carries; `dmAttachmentsBridge.ts` fetches, previews and saves it. */
+export interface DmAttachmentSnapshot {
+  contentId: string;
+  fileName: string;
+  mediaType: string;
+  plaintextBytes: number;
+  state: DmAttachmentState;
+  failure: string | null;
 }
 
 export interface ConversationPageResponse {
@@ -725,7 +746,7 @@ function parseCanonicalBase64UrlBytes(
   return bytes;
 }
 
-function assertSpaceAttachmentSelectionToken(
+export function assertSpaceAttachmentSelectionToken(
   value: unknown,
 ): asserts value is string {
   parseCanonicalBase64UrlBytes(
@@ -752,7 +773,7 @@ function parseSpaceAttachmentSelectionFile(
   return { fileName: file.fileName, sizeBytes: file.sizeBytes };
 }
 
-function parseSpaceAttachmentSelection(
+export function parseSpaceAttachmentSelection(
   value: unknown,
 ): SpaceAttachmentSelection {
   const selection = record(value, "Space attachment selection");
@@ -777,13 +798,13 @@ function parseSpaceAttachmentSelection(
   };
 }
 
-function parseNullableSpaceAttachmentSelection(
+export function parseNullableSpaceAttachmentSelection(
   value: unknown,
 ): SpaceAttachmentSelection | null {
   return value === null ? null : parseSpaceAttachmentSelection(value);
 }
 
-function parseRemoveSpaceAttachmentSelectionFileResponse(
+export function parseRemoveSpaceAttachmentSelectionFileResponse(
   value: unknown,
   requestSelection: SpaceAttachmentSelection,
   attachmentIndex: number,

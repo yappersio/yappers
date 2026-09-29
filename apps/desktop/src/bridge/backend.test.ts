@@ -157,6 +157,7 @@ describe("conversation history bridge contract", () => {
           excerpt: "lunch?",
           mentionsReader: true,
         },
+        attachments: [],
       },
     ],
     nextBeforeSeq: "9007199254740993",

@@ -7,7 +7,7 @@ use hub_core::{
         ContentProviderHints, ContentVerifiedReceipt,
     },
     content_provider::{CONTENT_PROVIDER_CLAIM_CONTENT_TYPE, ContentProviderClaim},
-    direct_message::DIRECT_MESSAGE_REPLY_CONTENT_TYPE,
+    direct_message::{DIRECT_MESSAGE_ATTACHMENTS_CONTENT_TYPE, DIRECT_MESSAGE_REPLY_CONTENT_TYPE},
     ids::{AccountId, DeliveryId},
     wire::{ContactState, ContentType, PacketKind, PayloadClass, WireVersion},
 };
@@ -260,11 +260,14 @@ impl<'app> FriendPacketAuthoring<'app> {
             device_id: device.device_id(),
             device_generation: device.generation(),
         };
-        // Test round 1, T20: a DM reply is archived like a plain DM.
+        // Test round 1, T20: a DM reply is archived like a plain DM; T29h: so
+        // is a DM that carries files.
         let archive_text = payload_class == PayloadClass::INLINE
             && matches!(
                 content_type.as_str(),
-                MESSAGE_ARCHIVE_CONTENT_TYPE | DIRECT_MESSAGE_REPLY_CONTENT_TYPE
+                MESSAGE_ARCHIVE_CONTENT_TYPE
+                    | DIRECT_MESSAGE_REPLY_CONTENT_TYPE
+                    | DIRECT_MESSAGE_ATTACHMENTS_CONTENT_TYPE
             );
         let build = |allocation: hub_store::OutboxAllocation, entropy: &mut E| {
             let envelope = encrypt_packet_with_nonce(

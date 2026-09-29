@@ -39,6 +39,7 @@ mod delivery_retry;
 mod delivery_retry_runtime;
 mod device_catalog;
 mod device_management;
+mod dm_attachments;
 mod dm_call;
 mod friend_code_resolution;
 mod friend_ingress;
@@ -91,6 +92,7 @@ mod scoped_join_link;
 mod scoped_link_display_hint;
 mod scoped_room;
 mod search;
+mod shared_content;
 mod short_codes;
 mod state_invalidation;
 mod stream_control_authoring;
@@ -245,6 +247,13 @@ pub use device_management::{
     AccountDevice, AccountDeviceList, DeviceAuthorityStatus, DeviceManagementError,
     DeviceManagementUseCases, DeviceRevokeReport, PreparedDeviceRevoke,
 };
+pub use dm_attachments::{
+    DirectMessageAttachmentError, DirectMessageAttachmentExportOutcome,
+    DirectMessageAttachmentFetchError, DirectMessageAttachmentFetchOutcome,
+    DirectMessageOutgoingAttachment, direct_message_attachment, export_direct_message_attachment,
+    preview_direct_message_attachment, release_direct_message_attachments,
+    stage_direct_message_attachments,
+};
 pub use dm_call::{
     DM_CALL_RING_TIMEOUT, DmCallAddresses, DmCallDirection, DmCallError, DmCallId, DmCallNetwork,
     DmCallOutcome, DmCallPhase, DmCallRecord, DmCallUseCases, DmCallView,
@@ -312,8 +321,9 @@ pub use manifest_refresh_runtime::{
     ManifestRefreshRetryRuntimeError, ManifestRefreshRetrySnapshot, ManifestRefreshRetryTrigger,
 };
 pub use message_history::{
-    ConversationAroundPage, ConversationHistoryPage, ConversationMessage, ConversationReply,
-    ConversationReplyState, DirectMessageDraft, MessageHistoryError, MessageHistoryUseCases,
+    ConversationAroundPage, ConversationAttachment, ConversationHistoryPage, ConversationMessage,
+    ConversationReply, ConversationReplyState, DirectMessageDraft, DirectMessageSharedContentPage,
+    DirectMessageSharedEntry, DirectMessageSharedItem, MessageHistoryError, MessageHistoryUseCases,
 };
 pub use pairing_admission::{
     PairingApproverAdmissionError, VerifiedPairingApproverProof, validate_pairing_approver,
@@ -430,6 +440,10 @@ pub use scoped_room::{
     ScopedJoinPreviewStatus, ScopedJoinPreviewer,
 };
 pub use search::{AuthoredProfileCard, KnownProfile, ProfileSearchError, ProfileSearchUseCases};
+pub use shared_content::{
+    MAX_SHARED_CONTENT_PAGE, MAX_SHARED_CONTENT_SCAN, ScopedSharedContentPage, ScopedSharedEntry,
+    ScopedSharedItem, SharedContentError, SharedContentKind, scoped_channel_shared_content,
+};
 pub use short_codes::{
     MAX_SPACE_CODES, ResolvedShortCode, SHORT_CODE_REPUBLISH_EVERY, ShortCodeRepublishReport,
     ShortCodeUseError, ShortCodes, SpaceShortCode, spawn_short_code_republisher,

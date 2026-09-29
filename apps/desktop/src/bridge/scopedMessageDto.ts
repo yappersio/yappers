@@ -137,7 +137,7 @@ export interface ScopedMessage {
   replyTo: ScopedMessageReply | null;
 }
 
-function parseScopedMessageAttachment(value: unknown): ScopedMessageAttachment {
+export function parseScopedMessageAttachment(value: unknown): ScopedMessageAttachment {
   const attachment = record(value, "Scoped message attachment");
   exactKeys(
     attachment,

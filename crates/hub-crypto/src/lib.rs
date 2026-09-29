@@ -100,7 +100,8 @@ pub use hub_card_governance_bootstrap::{
 };
 pub use local_message::{
     LocalMessageBinding, LocalMessageDirection, LocalMessageError, MAX_LOCAL_MESSAGE_BYTES,
-    MAX_SEALED_LOCAL_MESSAGE_BYTES, SealedLocalMessage, open_local_message, seal_local_message,
+    MAX_SEALED_LOCAL_MESSAGE_BYTES, SealedLocalMessage, open_local_message,
+    open_local_message_body, seal_local_message, seal_local_message_body,
 };
 pub use outbox_payload::{
     MAX_SEALED_OUTBOX_PAYLOAD_BYTES, OutboxPayloadError, SealedOutboxPayload, open_outbox_payload,

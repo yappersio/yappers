@@ -21,6 +21,10 @@ use hub_store::{DeviceRouteSelector, LocalIdentity};
 use tokio::sync::mpsc;
 
 use crate::account_recovery_discovery::AccountRecoveryDiscoveryRuntime;
+use crate::dm_attachments::{
+    DirectMessageAttachmentFetchError, DirectMessageAttachmentFetchOutcome,
+    fetch_direct_message_attachment,
+};
 use crate::inbox_processing_runtime::InboxProcessingRuntime;
 use crate::profile_publication::ProfilePublicationRuntime;
 use crate::route_publication_runtime::{RoutePublicationRuntime, RoutePublicationStartupTargets};
@@ -998,6 +1002,35 @@ impl AccountNetworkRuntime {
             &self.scoped_room_sessions,
             &self.scoped_attachment_fetch_guards,
             room_id,
+        )
+        .await
+    }
+
+    /// Test round 1, T29h: downloads one file of a DM this device received
+    /// -- `content_id` of the DM archived under `delivery_id` in the
+    /// conversation with `peer_account_id` -- from the sender's device that
+    /// holds it. See [`crate::dm_attachments`]'s module doc; the fetch shares
+    /// [`Self::fetch_scoped_attachment`]'s per-content-id guard.
+    pub async fn fetch_direct_message_attachment(
+        &self,
+        peer_account_id: AccountId,
+        delivery_id: hub_core::ids::DeliveryId,
+        content_id: hub_core::ids::ContentId,
+    ) -> Result<DirectMessageAttachmentFetchOutcome, DirectMessageAttachmentFetchError> {
+        let blobs = self
+            .content_blobs()
+            .ok_or(DirectMessageAttachmentFetchError::ContentUnavailable)?;
+        let device = self.signing_device();
+        fetch_direct_message_attachment(
+            &self.app,
+            self.server.endpoint(),
+            blobs,
+            &self.scoped_attachment_fetch_guards,
+            &device,
+            self.server.identity().account_id(),
+            peer_account_id,
+            delivery_id,
+            content_id,
         )
         .await
     }

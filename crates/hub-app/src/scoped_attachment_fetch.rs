@@ -501,7 +501,10 @@ pub(crate) struct ScopedAttachmentFetchGuards {
 }
 
 impl ScopedAttachmentFetchGuards {
-    async fn acquire(&self, content_id: ContentId) -> ScopedAttachmentFetchGuard<'_> {
+    /// Also taken by a DM file fetch (test round 1, T29h,
+    /// `crate::dm_attachments`): content ids are random, so both kinds share
+    /// one registry.
+    pub(crate) async fn acquire(&self, content_id: ContentId) -> ScopedAttachmentFetchGuard<'_> {
         let entry = {
             let mut locks = self
                 .locks
@@ -540,7 +543,7 @@ impl ScopedAttachmentFetchGuards {
     }
 }
 
-struct ScopedAttachmentFetchGuard<'a> {
+pub(crate) struct ScopedAttachmentFetchGuard<'a> {
     guards: &'a ScopedAttachmentFetchGuards,
     content_id: ContentId,
     // `Option` so `Drop` can release the inner mutex permit *before* asking

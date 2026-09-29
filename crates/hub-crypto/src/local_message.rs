@@ -1,4 +1,6 @@
-//! Device-local sealing for bounded UTF-8 message history.
+//! Device-local sealing for bounded message history: a DM's UTF-8 text, or
+//! (test round 1, T29h) the canonical body of a DM that carries files, each
+//! kind under domains of its own.
 
 use std::{fmt, str};
 
@@ -20,6 +22,9 @@ const RECORD_MAGIC: &[u8; 8] = b"HUBMSG\0\0";
 const KEY_WRAP_INFO_DOMAIN: &[u8] = b"hub.local-message-key-wrap.v1";
 const KEY_AAD_DOMAIN: &[u8] = b"hub.local-message-key-aad.v1";
 const PAYLOAD_AAD_DOMAIN: &[u8] = b"hub.local-message-payload-aad.v1";
+const BODY_KEY_WRAP_INFO_DOMAIN: &[u8] = b"hub.local-message-body-key-wrap.v1";
+const BODY_KEY_AAD_DOMAIN: &[u8] = b"hub.local-message-body-key-aad.v1";
+const BODY_PAYLOAD_AAD_DOMAIN: &[u8] = b"hub.local-message-body-payload-aad.v1";
 const BINDING_BYTES: usize = AccountId::BYTE_LEN
     + DeviceId::BYTE_LEN
     + size_of::<u32>()
@@ -31,13 +36,33 @@ const BINDING_BYTES: usize = AccountId::BYTE_LEN
     + size_of::<u64>()
     + size_of::<u64>();
 
-/// Exact maximum UTF-8 byte length of one archived local message.
+/// Exact maximum byte length of one archived local message: its UTF-8 text,
+/// or its structured body.
 pub const MAX_LOCAL_MESSAGE_BYTES: usize = 16 * 1024;
 const MAX_LOCAL_MESSAGE_CIPHERTEXT_BYTES: usize = MAX_LOCAL_MESSAGE_BYTES + PAYLOAD_AEAD_TAG_BYTES;
 
 /// Maximum durable encoding accepted by [`SealedLocalMessage::decode`].
 pub const MAX_SEALED_LOCAL_MESSAGE_BYTES: usize =
     RECORD_MAGIC.len() + MAX_LOCAL_MESSAGE_CIPHERTEXT_BYTES + 128;
+
+/// The three domains one kind of sealed local message is bound under.
+struct SealDomains {
+    key_wrap_info: &'static [u8],
+    key_aad: &'static [u8],
+    payload_aad: &'static [u8],
+}
+
+const TEXT_DOMAINS: SealDomains = SealDomains {
+    key_wrap_info: KEY_WRAP_INFO_DOMAIN,
+    key_aad: KEY_AAD_DOMAIN,
+    payload_aad: PAYLOAD_AAD_DOMAIN,
+};
+
+const BODY_DOMAINS: SealDomains = SealDomains {
+    key_wrap_info: BODY_KEY_WRAP_INFO_DOMAIN,
+    key_aad: BODY_KEY_AAD_DOMAIN,
+    payload_aad: BODY_PAYLOAD_AAD_DOMAIN,
+};
 
 /// Direction of one message relative to this local account.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -294,37 +319,90 @@ pub fn open_local_message(
     binding: &LocalMessageBinding,
     message: &SealedLocalMessage,
 ) -> Result<String, LocalMessageError> {
+    let plaintext = open_with_domains(device, binding, message, &TEXT_DOMAINS)?;
+    validate_plaintext(&plaintext)?;
+    String::from_utf8(plaintext).map_err(|_| LocalMessageError::InvalidUtf8)
+}
+
+/// Seals one structured message body -- a canonical encoding rather than
+/// bare text, the body of a DM that carries files (test round 1, T29h) -- to
+/// the bound local device, under domains of its own, so a body never opens as
+/// text and text never opens as a body.
+pub fn seal_local_message_body(
+    device: &DeviceKeyBundle,
+    binding: &LocalMessageBinding,
+    body: &[u8],
+    entropy: &mut impl EntropySource,
+) -> Result<SealedLocalMessage, LocalMessageError> {
+    binding.validate()?;
+    if !binding.matches_device(device) {
+        return Err(LocalMessageError::SelectorMismatch);
+    }
+    if body.len() > MAX_LOCAL_MESSAGE_BYTES {
+        return Err(LocalMessageError::MessageTooLarge);
+    }
+    seal_with_domains(device, binding, body, &BODY_DOMAINS, entropy)
+}
+
+/// Opens one structured message body [`seal_local_message_body`] sealed, only
+/// under its exact device and metadata binding.
+pub fn open_local_message_body(
+    device: &DeviceKeyBundle,
+    binding: &LocalMessageBinding,
+    message: &SealedLocalMessage,
+) -> Result<Vec<u8>, LocalMessageError> {
+    let body = open_with_domains(device, binding, message, &BODY_DOMAINS)?;
+    if body.len() > MAX_LOCAL_MESSAGE_BYTES {
+        return Err(LocalMessageError::MessageTooLarge);
+    }
+    Ok(body)
+}
+
+fn open_with_domains(
+    device: &DeviceKeyBundle,
+    binding: &LocalMessageBinding,
+    message: &SealedLocalMessage,
+    domains: &SealDomains,
+) -> Result<Vec<u8>, LocalMessageError> {
     binding.validate()?;
     if !binding.matches_device(device) {
         return Err(LocalMessageError::SelectorMismatch);
     }
     message.validate()?;
 
-    let key_aad = binding_aad(KEY_AAD_DOMAIN, binding);
+    let key_aad = binding_aad(domains.key_aad, binding);
     let content_key = unwrap_key_with_info(
         device.encryption_key().recipient_secret(),
         message.encapsulated_key.as_bytes(),
         message.wrapped_key.as_bytes(),
-        KEY_WRAP_INFO_DOMAIN,
+        domains.key_wrap_info,
         &key_aad,
     )
     .map_err(|_| LocalMessageError::OpenFailed)?;
-    let payload_aad = binding_aad(PAYLOAD_AAD_DOMAIN, binding);
-    let plaintext = open_payload(
+    let payload_aad = binding_aad(domains.payload_aad, binding);
+    open_payload(
         &content_key,
         message.nonce.as_bytes(),
         message.ciphertext.as_slice(),
         &payload_aad,
     )
-    .map_err(|_| LocalMessageError::OpenFailed)?;
-    validate_plaintext(&plaintext)?;
-    String::from_utf8(plaintext).map_err(|_| LocalMessageError::InvalidUtf8)
+    .map_err(|_| LocalMessageError::OpenFailed)
 }
 
 fn seal_validated_bytes(
     device: &DeviceKeyBundle,
     binding: &LocalMessageBinding,
     plaintext: &[u8],
+    entropy: &mut impl EntropySource,
+) -> Result<SealedLocalMessage, LocalMessageError> {
+    seal_with_domains(device, binding, plaintext, &TEXT_DOMAINS, entropy)
+}
+
+fn seal_with_domains(
+    device: &DeviceKeyBundle,
+    binding: &LocalMessageBinding,
+    plaintext: &[u8],
+    domains: &SealDomains,
     entropy: &mut impl EntropySource,
 ) -> Result<SealedLocalMessage, LocalMessageError> {
     let mut nonce = [0_u8; 24];
@@ -336,16 +414,16 @@ fn seal_validated_bytes(
         .fill(&mut content_key[..])
         .map_err(|_| LocalMessageError::EntropyUnavailable)?;
 
-    let key_aad = binding_aad(KEY_AAD_DOMAIN, binding);
+    let key_aad = binding_aad(domains.key_aad, binding);
     let (encapsulated_key, wrapped_key) = wrap_key_with_info(
         device.encryption_key().public_key(),
         &content_key,
-        KEY_WRAP_INFO_DOMAIN,
+        domains.key_wrap_info,
         &key_aad,
         entropy,
     )
     .map_err(map_seal_error)?;
-    let payload_aad = binding_aad(PAYLOAD_AAD_DOMAIN, binding);
+    let payload_aad = binding_aad(domains.payload_aad, binding);
     let ciphertext = seal_payload(&content_key, &nonce, plaintext, &payload_aad)
         .map_err(|_| LocalMessageError::SealFailed)?;
 
@@ -394,7 +472,7 @@ fn map_seal_error(error: CryptoError) -> LocalMessageError {
 pub enum LocalMessageError {
     #[error("local message binding is invalid")]
     InvalidBinding,
-    #[error("local message exceeds the 16 KiB UTF-8 limit")]
+    #[error("local message exceeds the 16 KiB limit")]
     MessageTooLarge,
     #[error("local message is not valid UTF-8")]
     InvalidUtf8,

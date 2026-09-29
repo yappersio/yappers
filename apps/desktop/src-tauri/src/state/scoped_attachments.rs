@@ -56,7 +56,9 @@ use serde::{Deserialize, Serialize};
 
 use crate::network::DesktopScopedAttachmentFetchNetworkError;
 
-use super::attachment_selections::{AttachmentSelectionError, AttachmentSelectionLease};
+use super::attachment_selections::{
+    AttachmentSelectionError, AttachmentSelectionLease, SelectionTarget,
+};
 use super::scoped_spaces::{
     ScopedErrorKind, map_scoped_projection_error, map_scoped_room_error, parse_scoped_channel_id,
     parse_scoped_operation_id, parse_scoped_room_id, scoped_invalid_input, scoped_room_error_kind,
@@ -84,7 +86,7 @@ const SCOPED_ATTACHMENT_EXPORT_FALLBACK_NAME: &str = "attachment";
 /// The most plaintext one preview returns, in bytes: 100 MiB. The whole file
 /// is held in memory and handed to the webview as one buffer, so a larger one
 /// is refused (plan slice T4) and the viewer offers a save instead.
-const SCOPED_ATTACHMENT_PREVIEW_MAX_BYTES: u64 = 100 * 1024 * 1024;
+pub(super) const SCOPED_ATTACHMENT_PREVIEW_MAX_BYTES: u64 = 100 * 1024 * 1024;
 
 /// Windows device names, reserved with or without an extension and in any
 /// case, so a file named `con.txt` would address the console instead of a
@@ -321,7 +323,7 @@ fn truncate_stem(stem: &str, reserved: usize) -> &str {
 ///   prefix;
 /// - a name left empty becomes `attachment`, and the stem is cut to keep
 ///   the whole name within 255 bytes.
-fn sanitize_export_file_name(name: &str) -> String {
+pub(super) fn sanitize_export_file_name(name: &str) -> String {
     let replaced: String = name
         .chars()
         .filter(|character| !is_bidi_control(*character))
@@ -358,7 +360,10 @@ fn sanitize_export_file_name(name: &str) -> String {
 /// names a second download of the same file. The export itself still
 /// refuses to replace anything (it publishes with a hard link), so a file
 /// created in between fails that export rather than being overwritten.
-fn unused_export_destination(parent: &Path, file_name: &str) -> Result<PathBuf, DesktopStateError> {
+pub(super) fn unused_export_destination(
+    parent: &Path,
+    file_name: &str,
+) -> Result<PathBuf, DesktopStateError> {
     let is_free = |path: &Path| std::fs::symlink_metadata(path).is_err();
     let candidate = parent.join(file_name);
     if is_free(&candidate) {
@@ -386,7 +391,7 @@ fn unused_export_destination(parent: &Path, file_name: &str) -> Result<PathBuf, 
 /// well-known types are named, and never one a receiver might render as
 /// active content (no SVG, no HTML); a receiver still treats the claim as
 /// untrusted, since any member can author any payload.
-fn scoped_attachment_media_type(file_name: &str) -> hub_core::wire::ContentType {
+pub(super) fn scoped_attachment_media_type(file_name: &str) -> hub_core::wire::ContentType {
     let extension = split_file_name(file_name).1.map(str::to_ascii_lowercase);
     let media_type = match extension.as_deref() {
         Some("png") => "image/png",
@@ -515,8 +520,10 @@ impl DesktopState {
                 &attachment_selection.selection_token,
                 account_id,
                 self.session_id,
-                room_id,
-                channel_id,
+                SelectionTarget::SpaceChannel {
+                    room_id,
+                    channel_id,
+                },
                 attachment_selection.generation,
                 now,
             )

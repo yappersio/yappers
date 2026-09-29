@@ -662,11 +662,13 @@ pub(super) fn decode_hex_32(value: &str) -> Option<[u8; 32]> {
 /// A message page's `nextCursor` is `ScopedMessageCursor::encode`'s bytes in
 /// the same lowercase hex `encode_id` writes; the frontend hands it back
 /// unchanged as the next request's `before`.
-fn encode_scoped_message_cursor(cursor: ScopedMessageCursor) -> String {
+pub(super) fn encode_scoped_message_cursor(cursor: ScopedMessageCursor) -> String {
     encode_id(&cursor.encode())
 }
 
-fn parse_scoped_message_cursor(value: &str) -> Result<ScopedMessageCursor, DesktopStateError> {
+pub(super) fn parse_scoped_message_cursor(
+    value: &str,
+) -> Result<ScopedMessageCursor, DesktopStateError> {
     if value.len() != 2 * ScopedMessageCursor::ENCODED_BYTES {
         return Err(scoped_invalid_input());
     }

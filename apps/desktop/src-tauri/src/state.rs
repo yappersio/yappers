@@ -87,6 +87,12 @@ use dm_calls::DesktopDmCalls;
 pub(crate) use dm_calls::incoming_ring;
 pub use dm_calls::{DmCallLogResponse, DmCallStateResponse};
 mod device_unlock;
+mod dm_attachments;
+use dm_attachments::DmAttachmentTransfers;
+pub use dm_attachments::{
+    DmAttachmentSelectionRef, DmExportAttachmentResponse, DmFetchAttachmentResponse,
+    DmSharedContentResponse, ScopedSharedContentResponse,
+};
 mod dm_calls;
 mod mailbox_settings;
 use mailbox_settings::DesktopMailboxSettings;
@@ -168,6 +174,9 @@ pub struct DesktopState {
     #[cfg(test)]
     content_test_gates: AsyncMutex<attachment_selections::DesktopContentTestGates>,
     attachment_selections: Mutex<AttachmentSelectionRegistry>,
+    /// This session's running and failed DM file fetches (test round 1,
+    /// T29h; see `state/dm_attachments.rs`).
+    dm_attachment_transfers: Mutex<DmAttachmentTransfers>,
     content_resource_signals: tokio::sync::watch::Sender<ContentResourceSignals>,
     network_condition: Mutex<NetworkCondition>,
     mailbox_status: AtomicU8,
@@ -639,6 +648,9 @@ pub enum DesktopStateError {
     Scoped(ScopedErrorKind),
     /// A DM call command was refused (see `state/dm_calls.rs`).
     DmCall(dm_calls::DmCallErrorKind),
+    /// A DM file command was refused (test round 1, T29h; see
+    /// `state/dm_attachments.rs`).
+    DmAttachment(dm_attachments::DmAttachmentErrorKind),
     /// An app password or lock command was refused, or a device command
     /// while the app password keeps the keys sealed (test round 1, T30; see
     /// `state/app_lock.rs`).
@@ -1017,6 +1029,7 @@ impl DesktopState {
                 attachment_selections::DesktopContentTestGates::default(),
             ),
             attachment_selections: Mutex::new(AttachmentSelectionRegistry::default()),
+            dm_attachment_transfers: Mutex::new(DmAttachmentTransfers::default()),
             content_resource_signals,
             network_condition: Mutex::new(NetworkCondition::healthy(network_status)),
             mailbox_status: AtomicU8::new(MailboxStatus::Disabled as u8),

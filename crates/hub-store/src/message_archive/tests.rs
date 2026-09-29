@@ -1,9 +1,18 @@
 use std::fs;
 
 use hub_core::{
+    bounded::BoundedVec,
     codec::encode_canonical_body,
-    direct_message::{DIRECT_MESSAGE_REPLY_CONTENT_TYPE, DirectMessageReply, DirectMessageText},
-    ids::{AccountId, DeliveryId, DeviceId, EncryptionKeyId, ManifestId, PacketId},
+    content::ContentFileName,
+    direct_message::{
+        DIRECT_MESSAGE_ATTACHMENTS_CONTENT_TYPE, DIRECT_MESSAGE_REPLY_CONTENT_TYPE,
+        DirectMessageAttachment, DirectMessageAttachments, DirectMessageAttachmentsText,
+        DirectMessageContentKey, DirectMessageReply, DirectMessageText,
+    },
+    ids::{
+        AccountId, CiphertextBlobHash, ContentId, DeliveryId, DeviceId, EncryptionKeyId,
+        ManifestId, PacketId,
+    },
     packet::{
         PacketCiphertext, PacketEnvelope, RecipientKeySlot, RecipientKeySlots, derive_packet_id,
     },
@@ -14,6 +23,7 @@ use hub_core::{
 };
 use hub_crypto::{
     DeviceKeyBundle, EntropyError, EntropySource, LocalMessageDirection, open_local_message,
+    open_local_message_body,
 };
 use redb::{ReadableDatabase, ReadableTable};
 
@@ -24,7 +34,7 @@ use super::{
     insert_in_write,
     keys::record_key,
     model::{
-        ArchiveLimits, MAX_MESSAGE_ARCHIVE_BYTES, MAX_MESSAGE_ARCHIVE_RECORDS,
+        ArchiveLimits, ArchivedMessageBody, MAX_MESSAGE_ARCHIVE_BYTES, MAX_MESSAGE_ARCHIVE_RECORDS,
         MAX_MESSAGES_PER_CONVERSATION, MESSAGE_ARCHIVE_CONTENT_TYPE, MESSAGE_ARCHIVE_RETENTION_MS,
         MessageArchiveInsertOutcome, MessageArchiveStoreError,
     },
@@ -800,6 +810,169 @@ fn message_archive_pages_around_a_delivery() {
         archive.page_around(account, peer, deliveries[0], 0),
         Err(MessageArchiveStoreError::InvalidPage)
     ));
+}
+
+/// Test round 1, T29h: a DM that carries files archives its whole canonical
+/// body sealed as a body, beside its reply target, under record versions of
+/// its own that survive the startup audit; the same delivery again is a
+/// duplicate, and a different body under it a conflict.
+#[test]
+fn message_archive_seals_an_attachments_body_beside_its_reply_target() {
+    let directory = tempfile::tempdir().unwrap();
+    let store = Store::open(Some(directory.path())).unwrap();
+    let device = test_device(28);
+    let account = test_account(28);
+    let peer = test_account(29);
+    let files = attachments_envelope(&device, account, peer, LocalMessageDirection::Incoming, 28);
+    let body = attachments_body(None, "photos", 1);
+    assert_eq!(
+        insert(
+            &store,
+            &device,
+            account,
+            LocalMessageDirection::Incoming,
+            &files,
+            &body,
+            8_000
+        )
+        .unwrap(),
+        MessageArchiveInsertOutcome::Inserted { archive_seq: 1 }
+    );
+    let reply = attachments_envelope(&device, account, peer, LocalMessageDirection::Outgoing, 29);
+    let answer = attachments_body(Some(files.delivery_id), "", 2);
+    insert(
+        &store,
+        &device,
+        account,
+        LocalMessageDirection::Outgoing,
+        &reply,
+        &answer,
+        8_001,
+    )
+    .unwrap();
+
+    let versions = {
+        let read = store.database().begin_read().unwrap();
+        let records = read.open_table(schema::MESSAGE_ARCHIVE_RECORDS).unwrap();
+        [1, 2].map(|archive_seq| {
+            let record = records
+                .get(record_key(account, archive_seq).as_slice())
+                .unwrap()
+                .unwrap();
+            [record.value()[0], record.value()[1]]
+        })
+    };
+    assert_eq!(versions, [[0, 3], [0, 4]]);
+
+    drop(store);
+    let store = Store::open(Some(directory.path())).unwrap();
+    let page = store
+        .message_archive()
+        .page(account, peer, None, 10)
+        .unwrap();
+    for (message, expected, reply_to) in [
+        (&page.messages[0], &answer, Some(files.delivery_id)),
+        (&page.messages[1], &body, None),
+    ] {
+        assert_eq!(message.body(), ArchivedMessageBody::Attachments);
+        assert_eq!(message.reply_to(), reply_to);
+        let binding = message.binding(&device).unwrap();
+        assert_eq!(
+            &open_local_message_body(&device, &binding, message.sealed()).unwrap(),
+            expected
+        );
+        assert!(open_local_message(&device, &binding, message.sealed()).is_err());
+    }
+
+    assert_eq!(
+        insert(
+            &store,
+            &device,
+            account,
+            LocalMessageDirection::Incoming,
+            &files,
+            &body,
+            8_002
+        )
+        .unwrap(),
+        MessageArchiveInsertOutcome::AlreadyPresent { archive_seq: 1 }
+    );
+    assert!(matches!(
+        insert(
+            &store,
+            &device,
+            account,
+            LocalMessageDirection::Incoming,
+            &files,
+            &attachments_body(None, "photos", 3),
+            8_003
+        ),
+        Err(MessageArchiveStoreError::DeliveryConflict)
+    ));
+}
+
+#[test]
+fn message_archive_refuses_malformed_attachments_bodies() {
+    let directory = tempfile::tempdir().unwrap();
+    let store = Store::open(Some(directory.path())).unwrap();
+    let device = test_device(30);
+    let account = test_account(30);
+    let peer = test_account(31);
+    let files = attachments_envelope(&device, account, peer, LocalMessageDirection::Outgoing, 30);
+    let insert_files = |plaintext: &[u8]| {
+        insert(
+            &store,
+            &device,
+            account,
+            LocalMessageDirection::Outgoing,
+            &files,
+            plaintext,
+            9_000,
+        )
+    };
+    assert!(matches!(
+        insert_files(b"not an attachments body"),
+        Err(MessageArchiveStoreError::InvalidPlaintext)
+    ));
+    assert!(matches!(
+        insert_files(&attachments_body(Some(files.delivery_id), "", 1)),
+        Err(MessageArchiveStoreError::InvalidPlaintext)
+    ));
+}
+
+fn attachments_envelope(
+    device: &DeviceKeyBundle,
+    account_id: AccountId,
+    peer_account_id: AccountId,
+    direction: LocalMessageDirection,
+    marker: u8,
+) -> PacketEnvelope {
+    let mut files = envelope(device, account_id, peer_account_id, direction, marker);
+    files.content_type =
+        ContentType::new(DIRECT_MESSAGE_ATTACHMENTS_CONTENT_TYPE.to_owned()).unwrap();
+    refresh_packet_id(&mut files);
+    files
+}
+
+fn attachments_body(reply_to: Option<DeliveryId>, text: &str, marker: u8) -> Vec<u8> {
+    encode_canonical_body(&DirectMessageAttachments {
+        version: WireVersion::new(),
+        reply_to,
+        text: DirectMessageAttachmentsText::new(text.to_owned()).unwrap(),
+        attachments: BoundedVec::new(vec![DirectMessageAttachment {
+            content_id: ContentId::from_bytes([marker; 32]),
+            ciphertext_blob_hash: CiphertextBlobHash::from_bytes([marker; 32]),
+            ciphertext_bytes: 400,
+            plaintext_bytes: 100,
+            content_key: DirectMessageContentKey::from_bytes([marker; 32]),
+            file_name: ContentFileName::new("photo.png".to_owned()).unwrap(),
+            media_type: ContentType::new("image/png".to_owned()).unwrap(),
+            provider_device_id: DeviceId::from_bytes([marker; 32]),
+            provider_device_generation: 1,
+        }])
+        .unwrap(),
+    })
+    .unwrap()
 }
 
 fn reply_envelope(

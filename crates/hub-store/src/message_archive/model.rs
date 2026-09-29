@@ -11,8 +11,21 @@ pub const MAX_MESSAGE_ARCHIVE_PAGE: usize = 100;
 /// The content type of a DM that answers nothing: its plaintext is the bare
 /// UTF-8 text. A DM that answers another is archived too, from
 /// `hub_core::direct_message::DIRECT_MESSAGE_REPLY_CONTENT_TYPE` (test round 1,
-/// T20).
+/// T20), and so is one that carries files, from
+/// `hub_core::direct_message::DIRECT_MESSAGE_ATTACHMENTS_CONTENT_TYPE` (test
+/// round 1, T29h).
 pub const MESSAGE_ARCHIVE_CONTENT_TYPE: &str = "text/plain; charset=utf-8";
+
+/// What an archived DM's sealed body holds (test round 1, T29h).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ArchivedMessageBody {
+    /// The DM's UTF-8 text, opened with `hub_crypto::open_local_message`.
+    Text,
+    /// The whole canonical `hub_core::direct_message::DirectMessageAttachments`
+    /// of a DM that carries files -- its caption, its files and the keys that
+    /// open them -- opened with `hub_crypto::open_local_message_body`.
+    Attachments,
+}
 
 #[derive(Clone, Copy)]
 pub(super) struct ArchiveLimits {
@@ -44,6 +57,8 @@ pub struct ArchivedMessage {
     /// The delivery this DM answers (test round 1, T20), `None` for one that
     /// answers nothing.
     pub(super) reply_to: Option<DeliveryId>,
+    /// What `sealed` holds (test round 1, T29h).
+    pub(super) body: ArchivedMessageBody,
     pub(super) sealed: SealedLocalMessage,
 }
 
@@ -101,6 +116,11 @@ impl ArchivedMessage {
     #[must_use]
     pub const fn reply_to(&self) -> Option<DeliveryId> {
         self.reply_to
+    }
+
+    #[must_use]
+    pub const fn body(&self) -> ArchivedMessageBody {
+        self.body
     }
 
     #[must_use]
@@ -328,6 +348,10 @@ fn update_prepared_message_digest(
             hasher.update(&[0]);
         }
     }
+    hasher.update(&[match message.body {
+        ArchivedMessageBody::Text => 1,
+        ArchivedMessageBody::Attachments => 2,
+    }]);
     hasher.update(&(encoded.len() as u64).to_be_bytes());
     hasher.update(encoded);
 }
@@ -373,9 +397,9 @@ pub enum MessageArchiveStoreError {
     Store(#[from] StoreError),
     #[error(transparent)]
     LocalMessage(#[from] hub_crypto::LocalMessageError),
-    #[error("message archive accepts only validated generic inline UTF-8 text or reply envelopes")]
+    #[error("message archive accepts only validated generic inline DM envelopes")]
     InvalidEnvelope,
-    #[error("message archive plaintext is not valid bounded UTF-8")]
+    #[error("message archive plaintext is not a valid bounded DM body")]
     InvalidPlaintext,
     #[error("message archive envelope does not select the local device")]
     WrongDevice,

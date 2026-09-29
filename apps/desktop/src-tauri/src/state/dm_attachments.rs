@@ -1,0 +1,1441 @@
+//! Files in direct messages (test round 1, T29h) and a conversation's shared
+//! content (T23): picking files for a DM with the shared picker, sending
+//! them, fetching one a friend sent, reading one into memory for the viewer
+//! or saving it to a folder, and listing a DM conversation's or a Space
+//! channel's media, files and links. See `hub_app`'s `dm_attachments` and
+//! `shared_content` module docs for the protocol; this file adds the
+//! desktop's guards, DTOs and error codes, mirroring `scoped_attachments.rs`.
+//!
+//! # States
+//!
+//! A DM file is `available` once this device holds its ciphertext (the
+//! sender's own copy, or a download), `downloading` while a fetch of it runs
+//! in this session, `failed` when this session's last fetch of it failed --
+//! `failure` then carries that fetch's error code -- and `not_downloaded`
+//! otherwise. The last two are this session's memory only: after a restart a
+//! file not held reads `not_downloaded`, and a fetch resumes whatever part of
+//! it had arrived.
+//!
+//! # Error codes
+//!
+//! Every refusal particular to DM files is `dm_attachment_*`
+//! ([`DmAttachmentErrorKind`]); a preview of a file not downloaded yet is
+//! `dm_attachment_not_downloaded` and one over the 100 MiB cap
+//! `dm_attachment_preview_too_large`, the suffixes the viewer matches for the
+//! Space twins. The picker keeps its own `space_attachment_selection_*`
+//! codes, which the composer reads alike for both kinds of selection.
+
+use std::{
+    collections::BTreeMap,
+    path::PathBuf,
+    sync::{Arc, atomic::Ordering},
+};
+
+use hub_app::{
+    ConversationAttachment, DirectMessageAttachmentError, DirectMessageAttachmentFetchError,
+    DirectMessageOutgoingAttachment, DirectMessageSharedContentPage, DirectMessageSharedItem,
+    MessageHistoryError, ScopedAttachmentState, ScopedSharedContentPage, ScopedSharedItem,
+    SharedContentError, SharedContentKind, direct_message_attachment,
+    export_direct_message_attachment, preview_direct_message_attachment,
+    release_direct_message_attachments, scoped_channel_shared_content,
+    stage_direct_message_attachments,
+};
+use hub_core::{
+    direct_message::DIRECT_MESSAGE_ATTACHMENTS_TEXT_BYTES,
+    ids::{AccountId, ContentId, DeliveryId},
+};
+use hub_crypto::LocalMessageDirection;
+use serde::{Deserialize, Serialize};
+
+use crate::network::DesktopDmAttachmentFetchNetworkError;
+
+use super::attachment_selections::{
+    AttachmentSelectionError, AttachmentSelectionLease, DiscardSpaceAttachmentSelectionResponse,
+    PickSpaceAttachmentsResponse, SelectionTarget, map_attachment_selection_error,
+};
+use super::message::parse_archive_sequence;
+use super::packet::PacketDeliveryResponse;
+use super::scoped_attachments::{
+    SCOPED_ATTACHMENT_PREVIEW_MAX_BYTES, sanitize_export_file_name, scoped_attachment_media_type,
+    unused_export_destination,
+};
+use super::scoped_spaces::{
+    decode_hex_32, encode_scoped_message_cursor, map_scoped_projection_error,
+    parse_scoped_channel_id, parse_scoped_message_cursor, parse_scoped_room_id,
+    scoped_invalid_input, scoped_stale_binding,
+};
+use super::{
+    DesktopState, DesktopStateError, StartupAccount, encode_id, now_ms, parse_account_id,
+    parse_delivery_id,
+};
+
+/// How many failed fetches this session remembers; past it the failures
+/// remembered so far are forgotten and read `not_downloaded` again.
+const MAX_REMEMBERED_FAILURES: usize = 256;
+
+/// Why a DM file command was refused, beside the shared errors.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum DmAttachmentErrorKind {
+    /// A malformed id, kind or page size, an empty selection, or a caption
+    /// with no file.
+    InvalidInput,
+    /// The DM or its file is not archived here in this conversation: a stale
+    /// view, or a cleared or expired conversation.
+    NotFound,
+    /// This device holds no copy of the file yet.
+    NotDownloaded,
+    /// The file is larger than a preview reads.
+    PreviewTooLarge,
+    /// The caption is longer than a DM with files may carry.
+    TextTooLong,
+    /// The friend is no accepted contact any more: unfriended or blocked.
+    ContactUnavailable,
+    /// The sender's device holding the file is offline or unreachable.
+    SenderUnreachable,
+    /// The sender's device holding the file is no longer one of its account's
+    /// devices.
+    SenderDeviceGone,
+    /// The sender's device was reached but the transfer failed.
+    TransferFailed,
+    /// The account network is not running.
+    NetworkUnavailable,
+    /// Content storage is unavailable, full or failing.
+    StorageUnavailable,
+    /// The file does not match what its DM claims.
+    Corrupt,
+    Internal,
+}
+
+impl DmAttachmentErrorKind {
+    pub(crate) const fn code(self) -> &'static str {
+        match self {
+            Self::InvalidInput => "dm_attachment_invalid_input",
+            Self::NotFound => "dm_attachment_not_found",
+            Self::NotDownloaded => "dm_attachment_not_downloaded",
+            Self::PreviewTooLarge => "dm_attachment_preview_too_large",
+            Self::TextTooLong => "dm_attachment_text_too_long",
+            Self::ContactUnavailable => "dm_attachment_contact_unavailable",
+            Self::SenderUnreachable => "dm_attachment_sender_unreachable",
+            Self::SenderDeviceGone => "dm_attachment_sender_device_gone",
+            Self::TransferFailed => "dm_attachment_transfer_failed",
+            Self::NetworkUnavailable => "dm_attachment_network_unavailable",
+            Self::StorageUnavailable => "dm_attachment_storage_unavailable",
+            Self::Corrupt => "dm_attachment_corrupt",
+            Self::Internal => "dm_attachment_internal",
+        }
+    }
+}
+
+const fn dm_error(kind: DmAttachmentErrorKind) -> DesktopStateError {
+    DesktopStateError::DmAttachment(kind)
+}
+
+/// What this session knows of one file's fetch (see the module doc).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum DmAttachmentTransfer {
+    Downloading,
+    Failed(DmAttachmentErrorKind),
+}
+
+/// This session's running and failed DM file fetches, held by
+/// [`DesktopState`].
+#[derive(Default)]
+pub(super) struct DmAttachmentTransfers {
+    states: BTreeMap<ContentId, DmAttachmentTransfer>,
+}
+
+impl DmAttachmentTransfers {
+    fn begin(&mut self, content_id: ContentId) {
+        self.states
+            .insert(content_id, DmAttachmentTransfer::Downloading);
+    }
+
+    /// Ends a fetch: forgotten on success, remembered as failed otherwise.
+    fn finish(&mut self, content_id: ContentId, failure: Option<DmAttachmentErrorKind>) {
+        let Some(failure) = failure else {
+            self.states.remove(&content_id);
+            return;
+        };
+        self.states
+            .insert(content_id, DmAttachmentTransfer::Failed(failure));
+        let failed = self
+            .states
+            .values()
+            .filter(|state| matches!(state, DmAttachmentTransfer::Failed(_)))
+            .count();
+        if failed > MAX_REMEMBERED_FAILURES {
+            self.states
+                .retain(|_, state| *state == DmAttachmentTransfer::Downloading);
+            self.states
+                .insert(content_id, DmAttachmentTransfer::Failed(failure));
+        }
+    }
+
+    fn get(&self, content_id: ContentId) -> Option<DmAttachmentTransfer> {
+        self.states.get(&content_id).copied()
+    }
+}
+
+// -- DTOs --
+
+/// Names a selection the DM picker commands built (`selectionToken`) at the
+/// generation the frontend last saw (`generation`), as
+/// `ScopedAttachmentSelectionRef` does for a Space channel.
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct DmAttachmentSelectionRef {
+    selection_token: String,
+    generation: u32,
+}
+
+/// One file a DM carries, as its conversation message and the shared
+/// content panel show it (see the module doc for `state` and `failure`).
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(super) struct DmAttachmentSnapshot {
+    content_id: String,
+    file_name: String,
+    media_type: String,
+    plaintext_bytes: u64,
+    state: DmAttachmentStateSnapshot,
+    failure: Option<&'static str>,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "snake_case")]
+enum DmAttachmentStateSnapshot {
+    Available,
+    Downloading,
+    NotDownloaded,
+    Failed,
+}
+
+impl DmAttachmentSnapshot {
+    pub(super) fn new(
+        attachment: ConversationAttachment,
+        transfers: &DmAttachmentTransfers,
+    ) -> Self {
+        let (state, failure) = if attachment.available {
+            (DmAttachmentStateSnapshot::Available, None)
+        } else {
+            match transfers.get(attachment.content_id) {
+                Some(DmAttachmentTransfer::Downloading) => {
+                    (DmAttachmentStateSnapshot::Downloading, None)
+                }
+                Some(DmAttachmentTransfer::Failed(kind)) => {
+                    (DmAttachmentStateSnapshot::Failed, Some(kind.code()))
+                }
+                None => (DmAttachmentStateSnapshot::NotDownloaded, None),
+            }
+        };
+        Self {
+            content_id: encode_id(attachment.content_id.as_bytes()),
+            file_name: attachment.file_name,
+            media_type: attachment.media_type,
+            plaintext_bytes: attachment.plaintext_bytes,
+            state,
+            failure,
+        }
+    }
+}
+
+/// `fetched` is true both when this call downloaded the file and when this
+/// device already held it.
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DmFetchAttachmentResponse {
+    fetched: bool,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DmExportAttachmentResponse {
+    destination: String,
+    file_bytes: u64,
+}
+
+/// One page of a DM conversation's shared content, newest first;
+/// `next_before_seq` is the next request's `before_seq`, `null` once the
+/// oldest DM was read. A page may be empty while it is set.
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DmSharedContentResponse {
+    entries: Vec<DmSharedEntrySnapshot>,
+    next_before_seq: Option<String>,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct DmSharedEntrySnapshot {
+    delivery_id: String,
+    direction: SharedDirectionSnapshot,
+    created_at_ms: u64,
+    item: DmSharedItemSnapshot,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "snake_case")]
+enum SharedDirectionSnapshot {
+    Incoming,
+    Outgoing,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(tag = "kind", rename_all = "camelCase")]
+enum DmSharedItemSnapshot {
+    Attachment { attachment: DmAttachmentSnapshot },
+    Link { url: String },
+}
+
+/// One page of a Space channel's shared content, newest first;
+/// `next_cursor` is the next request's `before`, as a message page's is.
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ScopedSharedContentResponse {
+    entries: Vec<ScopedSharedEntrySnapshot>,
+    next_cursor: Option<String>,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ScopedSharedEntrySnapshot {
+    create_operation_id: String,
+    author_account_id: String,
+    created_at_ms: u64,
+    item: ScopedSharedItemSnapshot,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(tag = "kind", rename_all = "camelCase")]
+enum ScopedSharedItemSnapshot {
+    Attachment {
+        attachment: ScopedSharedAttachmentSnapshot,
+    },
+    Link {
+        url: String,
+    },
+}
+
+/// The same shape as a channel message's attachment.
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ScopedSharedAttachmentSnapshot {
+    origin_operation_id: String,
+    file_name: String,
+    media_type: String,
+    ciphertext_bytes: u64,
+    plaintext_bytes: u64,
+    state: ScopedSharedAttachmentStateSnapshot,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "snake_case")]
+enum ScopedSharedAttachmentStateSnapshot {
+    Available,
+    NotDownloaded,
+    Pending,
+    Invalid,
+}
+
+// -- Error mapping --
+
+/// A picker refusal: `Invalid` and `Expired` keep the picker's own codes,
+/// which make the composer drop the token and ask for the files again.
+fn map_dm_selection_error(error: AttachmentSelectionError) -> DesktopStateError {
+    match error {
+        AttachmentSelectionError::Invalid | AttachmentSelectionError::Expired => {
+            map_attachment_selection_error(error)
+        }
+        AttachmentSelectionError::InUse | AttachmentSelectionError::Capacity => {
+            dm_error(DmAttachmentErrorKind::InvalidInput)
+        }
+        AttachmentSelectionError::SourceUnavailable => {
+            dm_error(DmAttachmentErrorKind::StorageUnavailable)
+        }
+        AttachmentSelectionError::EntropyUnavailable => dm_error(DmAttachmentErrorKind::Internal),
+    }
+}
+
+fn dm_attachment_error_kind(error: &DirectMessageAttachmentError) -> DmAttachmentErrorKind {
+    use DirectMessageAttachmentError as E;
+    match error {
+        E::InvalidSelection => DmAttachmentErrorKind::InvalidInput,
+        E::ContactUnavailable => DmAttachmentErrorKind::ContactUnavailable,
+        E::MessageNotFound | E::AttachmentNotFound => DmAttachmentErrorKind::NotFound,
+        E::NotDownloaded => DmAttachmentErrorKind::NotDownloaded,
+        E::PreviewTooLarge { .. } => DmAttachmentErrorKind::PreviewTooLarge,
+        E::ContentMismatch | E::CiphertextSizeMismatch | E::ContentCrypto(_) => {
+            DmAttachmentErrorKind::Corrupt
+        }
+        E::ExportDestinationInvalid => DmAttachmentErrorKind::InvalidInput,
+        E::Preparation(_) | E::BlobStore(_) | E::ContentPin(_) | E::Io(_) => {
+            DmAttachmentErrorKind::StorageUnavailable
+        }
+        E::History(_) | E::LocalAuthority(_) | E::Join(_) => DmAttachmentErrorKind::Internal,
+    }
+}
+
+fn dm_fetch_error_kind(error: &DesktopDmAttachmentFetchNetworkError) -> DmAttachmentErrorKind {
+    use DirectMessageAttachmentFetchError as F;
+    match error {
+        DesktopDmAttachmentFetchNetworkError::Unconfigured
+        | DesktopDmAttachmentFetchNetworkError::Supervisor(_) => {
+            DmAttachmentErrorKind::NetworkUnavailable
+        }
+        DesktopDmAttachmentFetchNetworkError::Fetch(error) => match error {
+            F::ContentUnavailable | F::BlobStore(_) | F::ContentPin(_) => {
+                DmAttachmentErrorKind::StorageUnavailable
+            }
+            F::Attachment(inner) => dm_attachment_error_kind(inner),
+            F::AlreadyAvailable => DmAttachmentErrorKind::Internal,
+            F::OwnCopyMissing => DmAttachmentErrorKind::StorageUnavailable,
+            F::ProviderUnknown | F::ProviderUnreachable | F::Endpoint(_) => {
+                DmAttachmentErrorKind::SenderUnreachable
+            }
+            F::ProviderDeviceGone => DmAttachmentErrorKind::SenderDeviceGone,
+            F::Transfer(_) => DmAttachmentErrorKind::TransferFailed,
+            F::HubCard(_) => DmAttachmentErrorKind::Internal,
+        },
+    }
+}
+
+fn map_dm_history_error(error: MessageHistoryError) -> DesktopStateError {
+    match error {
+        MessageHistoryError::ReplyTargetOutsideConversation => {
+            DesktopStateError::DirectMessageReplyOutsideConversation
+        }
+        MessageHistoryError::Limit(_) => dm_error(DmAttachmentErrorKind::TextTooLong),
+        MessageHistoryError::InvalidPage => dm_error(DmAttachmentErrorKind::InvalidInput),
+        _ => DesktopStateError::MessageHistory,
+    }
+}
+
+fn parse_content_id(value: &str) -> Result<ContentId, DesktopStateError> {
+    decode_hex_32(value)
+        .map(ContentId::from_bytes)
+        .ok_or(dm_error(DmAttachmentErrorKind::InvalidInput))
+}
+
+fn parse_shared_content_kind(value: &str) -> Result<SharedContentKind, DesktopStateError> {
+    match value {
+        "media" => Ok(SharedContentKind::Media),
+        "files" => Ok(SharedContentKind::Files),
+        "links" => Ok(SharedContentKind::Links),
+        _ => Err(dm_error(DmAttachmentErrorKind::InvalidInput)),
+    }
+}
+
+impl DesktopState {
+    /// Registers `paths` as a selection for the conversation with
+    /// `peer_account_id` (the DM twin of `register_space_attachment_selection`).
+    pub fn register_dm_attachment_selection(
+        &self,
+        peer_account_id: String,
+        paths: Vec<PathBuf>,
+    ) -> Result<PickSpaceAttachmentsResponse, DesktopStateError> {
+        let target = SelectionTarget::DirectMessage {
+            peer_account_id: parse_account_id(&peer_account_id)?,
+        };
+        let account_id = self
+            .event_account_id()
+            .ok_or(DesktopStateError::StateUnavailable)?;
+        let selection = self
+            .attachment_selections
+            .lock()
+            .map_err(|_| DesktopStateError::StateUnavailable)?
+            .register(account_id, self.session_id, target, paths, now_ms()?)
+            .map_err(map_attachment_selection_error)?;
+        Ok(selection.into())
+    }
+
+    /// The DM twin of `remove_space_attachment_selection_file`.
+    pub fn remove_dm_attachment_selection_file(
+        &self,
+        peer_account_id: String,
+        selection_token: String,
+        attachment_index: u32,
+        expected_selection_generation: u32,
+    ) -> Result<Option<PickSpaceAttachmentsResponse>, DesktopStateError> {
+        let target = SelectionTarget::DirectMessage {
+            peer_account_id: parse_account_id(&peer_account_id)?,
+        };
+        let account_id = self
+            .event_account_id()
+            .ok_or(DesktopStateError::StateUnavailable)?;
+        let selection = self
+            .attachment_selections
+            .lock()
+            .map_err(|_| DesktopStateError::StateUnavailable)?
+            .remove_file(
+                &selection_token,
+                account_id,
+                self.session_id,
+                target,
+                attachment_index,
+                expected_selection_generation,
+                now_ms()?,
+            )
+            .map_err(map_attachment_selection_error)?
+            .map(Into::into);
+        Ok(selection)
+    }
+
+    /// The DM twin of `discard_space_attachment_selection`.
+    pub fn discard_dm_attachment_selection(
+        &self,
+        peer_account_id: String,
+        selection_token: String,
+    ) -> Result<DiscardSpaceAttachmentSelectionResponse, DesktopStateError> {
+        let target = SelectionTarget::DirectMessage {
+            peer_account_id: parse_account_id(&peer_account_id)?,
+        };
+        let account_id = self
+            .event_account_id()
+            .ok_or(DesktopStateError::StateUnavailable)?;
+        self.attachment_selections
+            .lock()
+            .map_err(|_| DesktopStateError::StateUnavailable)?
+            .discard(
+                &selection_token,
+                account_id,
+                self.session_id,
+                target,
+                now_ms()?,
+            )
+            .map_err(map_attachment_selection_error)?;
+        Ok(DiscardSpaceAttachmentSelectionResponse::discarded())
+    }
+
+    /// Sends a DM to `peer_account_id` carrying the files a DM picker
+    /// selection holds, with `text` as its caption, answering the DM
+    /// delivered as `reply_to` when given (refused as `send_direct_message`
+    /// refuses one). The files are encrypted and pinned first, then the DM
+    /// goes out as `send_packet` sends any: directly, or through the peer's
+    /// mailbox while it is offline. The selection is kept for a retry on any
+    /// failure and consumed only by a send; a staged file whose DM was never
+    /// queued is released again. A caption longer than a DM with files may
+    /// carry is `dm_attachment_text_too_long`, before any file is touched.
+    pub async fn dm_send_attachments(
+        &self,
+        peer_account_id: String,
+        text: Option<String>,
+        reply_to: Option<String>,
+        attachment_selection: DmAttachmentSelectionRef,
+    ) -> Result<PacketDeliveryResponse, DesktopStateError> {
+        let peer_account = parse_account_id(&peer_account_id)?;
+        let reply_to = reply_to.as_deref().map(parse_delivery_id).transpose()?;
+        let text = text.unwrap_or_default();
+        let now = now_ms()?;
+        let account_id = self
+            .event_account_id()
+            .ok_or(DesktopStateError::StateUnavailable)?;
+        let lease = self
+            .attachment_selections
+            .lock()
+            .map_err(|_| DesktopStateError::StateUnavailable)?
+            .acquire(
+                &attachment_selection.selection_token,
+                account_id,
+                self.session_id,
+                SelectionTarget::DirectMessage {
+                    peer_account_id: peer_account,
+                },
+                attachment_selection.generation,
+                now,
+            )
+            .map_err(map_dm_selection_error)?;
+        let result = self
+            .author_dm_attachments(peer_account_id, peer_account, &text, reply_to, &lease, now)
+            .await;
+        self.attachment_selections
+            .lock()
+            .map_err(|_| DesktopStateError::StateUnavailable)?
+            .finish(&lease.token, result.is_err(), now_ms().unwrap_or(now));
+        result
+    }
+
+    /// The staging and sending half of [`Self::dm_send_attachments`]. Stages
+    /// with no lock held -- a large file makes it slow -- and frames the DM
+    /// under `operations`, then queues it through `send_packet`, which takes
+    /// what it needs itself.
+    async fn author_dm_attachments(
+        &self,
+        peer_account_id: String,
+        peer_account: AccountId,
+        text: &str,
+        reply_to: Option<DeliveryId>,
+        lease: &AttachmentSelectionLease,
+        now: u64,
+    ) -> Result<PacketDeliveryResponse, DesktopStateError> {
+        let _content_operation = self
+            .app
+            .begin_content_operation()
+            .map_err(|_| dm_error(DmAttachmentErrorKind::StorageUnavailable))?;
+        if text.len() > DIRECT_MESSAGE_ATTACHMENTS_TEXT_BYTES {
+            return Err(dm_error(DmAttachmentErrorKind::TextTooLong));
+        }
+        let blobs = self
+            .content_blobs
+            .lock()
+            .await
+            .as_ref()
+            .cloned()
+            .ok_or(dm_error(DmAttachmentErrorKind::StorageUnavailable))?;
+        let staging_directory = self
+            .scoped_content_staging_directory()
+            .map_err(|_| dm_error(DmAttachmentErrorKind::StorageUnavailable))?;
+        let outgoing = lease
+            .files
+            .iter()
+            .map(|file| DirectMessageOutgoingAttachment {
+                source_path: file.source_path.clone(),
+                file_name: file.file_name.clone(),
+                media_type: scoped_attachment_media_type(file.file_name.as_str()),
+            })
+            .collect();
+        let (device, _binding) = self
+            .unlock_device_outside_operations(DesktopStateError::DeviceUnlock)
+            .await?;
+        let local_account = device.identity().account_id();
+        let staged = stage_direct_message_attachments(
+            &self.app,
+            &blobs,
+            device.signing_device(),
+            local_account,
+            peer_account,
+            outgoing,
+            &staging_directory,
+            now,
+        )
+        .await;
+        device.lock();
+        let staged = staged.map_err(|error| dm_error(dm_attachment_error_kind(&error)))?;
+        let draft = {
+            let _operation = self.operations.lock().await;
+            match self.ready_account() {
+                Ok(StartupAccount::Ready(identity)) if identity.account_id() == local_account => {
+                    self.app
+                        .message_history()
+                        .direct_message_with_attachments(
+                            local_account,
+                            peer_account,
+                            text,
+                            reply_to,
+                            staged.clone(),
+                        )
+                        .map_err(map_dm_history_error)
+                }
+                Ok(_) => Err(DesktopStateError::StateUnavailable),
+                Err(error) => Err(error),
+            }
+        };
+        let sent = match draft {
+            Ok(draft) => {
+                self.send_packet(
+                    peer_account_id,
+                    draft.content_type.as_str().to_owned(),
+                    draft.payload,
+                )
+                .await
+            }
+            Err(error) => Err(error),
+        };
+        if sent.is_err() {
+            release_direct_message_attachments(&self.app, &staged, now_ms().unwrap_or(now));
+        }
+        sent
+    }
+
+    /// Fetches `content_id` of the DM delivered as `delivery_id` in the
+    /// conversation with `peer_account_id` from the sender's device, the DM
+    /// twin of `scoped_fetch_attachment` and locked the same way: never
+    /// `operations` across the transfer, which runs under the `network` lock
+    /// and ends when shutdown begins (`dm_attachment_network_unavailable`).
+    /// A file this device already holds is `fetched: true` at once. While it
+    /// runs, the conversation shows the file `downloading`; a failure leaves
+    /// it `failed` with its code (see the module doc). A second fetch of the
+    /// same file waits for the first and then finds it held.
+    pub async fn dm_fetch_attachment(
+        &self,
+        peer_account_id: String,
+        delivery_id: String,
+        content_id: String,
+    ) -> Result<DmFetchAttachmentResponse, DesktopStateError> {
+        let peer_account = parse_account_id(&peer_account_id)?;
+        let delivery_id = parse_delivery_id(&delivery_id)?;
+        let content_id = parse_content_id(&content_id)?;
+        {
+            let _operation = self.operations.lock().await;
+            self.ready_account()?;
+        }
+        self.update_dm_attachment_transfers(|transfers| transfers.begin(content_id));
+        let result = self
+            .run_dm_attachment_fetch(peer_account, delivery_id, content_id)
+            .await;
+        let failure = match &result {
+            Ok(())
+            | Err(DesktopDmAttachmentFetchNetworkError::Fetch(
+                DirectMessageAttachmentFetchError::AlreadyAvailable,
+            )) => None,
+            Err(error) => Some(dm_fetch_error_kind(error)),
+        };
+        self.update_dm_attachment_transfers(|transfers| transfers.finish(content_id, failure));
+        match failure {
+            None => Ok(DmFetchAttachmentResponse { fetched: true }),
+            Some(kind) => Err(dm_error(kind)),
+        }
+    }
+
+    async fn run_dm_attachment_fetch(
+        &self,
+        peer_account: AccountId,
+        delivery_id: DeliveryId,
+        content_id: ContentId,
+    ) -> Result<(), DesktopDmAttachmentFetchNetworkError> {
+        let mut network = self.network.lock().await;
+        if self.shutting_down.load(Ordering::Acquire) {
+            return Err(DesktopDmAttachmentFetchNetworkError::Unconfigured);
+        }
+        network.ensure_running(Arc::clone(&self.app)).await?;
+        let fetched = self
+            .until_shutdown(network.fetch_dm_attachment(peer_account, delivery_id, content_id))
+            .await;
+        drop(network);
+        fetched
+            .ok_or(DesktopDmAttachmentFetchNetworkError::Unconfigured)?
+            .map(|_| ())
+    }
+
+    /// Updates this session's fetch states, which the conversation's next
+    /// read shows.
+    fn update_dm_attachment_transfers(&self, update: impl FnOnce(&mut DmAttachmentTransfers)) {
+        if let Ok(mut transfers) = self.dm_attachment_transfers.lock() {
+            update(&mut transfers);
+        }
+    }
+
+    /// Saves `content_id` of the DM delivered as `delivery_id` into
+    /// `destination_parent`, the DM twin of `scoped_export_attachment`: under
+    /// the sender's file name made safe, never replacing a file (`name (n).ext`
+    /// when the name is taken). `dm_attachment_not_downloaded` until fetched.
+    pub async fn dm_export_attachment(
+        &self,
+        peer_account_id: String,
+        delivery_id: String,
+        content_id: String,
+        destination_parent: PathBuf,
+    ) -> Result<DmExportAttachmentResponse, DesktopStateError> {
+        let _content_operation = self
+            .app
+            .begin_content_operation()
+            .map_err(|_| dm_error(DmAttachmentErrorKind::StorageUnavailable))?;
+        let peer_account = parse_account_id(&peer_account_id)?;
+        let delivery_id = parse_delivery_id(&delivery_id)?;
+        let content_id = parse_content_id(&content_id)?;
+        let blobs = self
+            .content_blobs
+            .lock()
+            .await
+            .as_ref()
+            .cloned()
+            .ok_or(dm_error(DmAttachmentErrorKind::StorageUnavailable))?;
+        let (device, binding) = self
+            .unlock_device_outside_operations(DesktopStateError::DeviceUnlock)
+            .await?;
+        let _operation = self.operations.lock().await;
+        if !self.device_binding_is_current(&binding, &device) {
+            device.lock();
+            return Err(DesktopStateError::StateUnavailable);
+        }
+        let local_account = device.identity().account_id();
+        let result = async {
+            let attachment = direct_message_attachment(
+                &self.app,
+                device.signing_device(),
+                local_account,
+                peer_account,
+                delivery_id,
+                content_id,
+            )
+            .map_err(|error| dm_error(dm_attachment_error_kind(&error)))?;
+            if !attachment.available {
+                return Err(dm_error(DmAttachmentErrorKind::NotDownloaded));
+            }
+            let file_name = sanitize_export_file_name(&attachment.file_name);
+            let destination = unused_export_destination(&destination_parent, &file_name)
+                .map_err(|_| dm_error(DmAttachmentErrorKind::InvalidInput))?;
+            export_direct_message_attachment(
+                &self.app,
+                device.signing_device(),
+                &blobs,
+                local_account,
+                peer_account,
+                delivery_id,
+                content_id,
+                &destination,
+            )
+            .await
+            .map_err(|error| dm_error(dm_attachment_error_kind(&error)))
+        }
+        .await;
+        device.lock();
+        let outcome = result?;
+        Ok(DmExportAttachmentResponse {
+            destination: outcome.destination.to_string_lossy().into_owned(),
+            file_bytes: outcome.file_bytes,
+        })
+    }
+
+    /// Reads `content_id` of the DM delivered as `delivery_id` into memory
+    /// for the in-app viewer, the DM twin of `scoped_preview_attachment`:
+    /// `dm_attachment_not_downloaded` until fetched, and
+    /// `dm_attachment_preview_too_large` past 100 MiB.
+    pub async fn dm_preview_attachment(
+        &self,
+        peer_account_id: String,
+        delivery_id: String,
+        content_id: String,
+    ) -> Result<Vec<u8>, DesktopStateError> {
+        self.dm_preview_attachment_within(
+            peer_account_id,
+            delivery_id,
+            content_id,
+            SCOPED_ATTACHMENT_PREVIEW_MAX_BYTES,
+        )
+        .await
+    }
+
+    async fn dm_preview_attachment_within(
+        &self,
+        peer_account_id: String,
+        delivery_id: String,
+        content_id: String,
+        max_bytes: u64,
+    ) -> Result<Vec<u8>, DesktopStateError> {
+        let _content_operation = self
+            .app
+            .begin_content_operation()
+            .map_err(|_| dm_error(DmAttachmentErrorKind::StorageUnavailable))?;
+        let peer_account = parse_account_id(&peer_account_id)?;
+        let delivery_id = parse_delivery_id(&delivery_id)?;
+        let content_id = parse_content_id(&content_id)?;
+        let blobs = self
+            .content_blobs
+            .lock()
+            .await
+            .as_ref()
+            .cloned()
+            .ok_or(dm_error(DmAttachmentErrorKind::StorageUnavailable))?;
+        let (device, binding) = self
+            .unlock_device_outside_operations(DesktopStateError::DeviceUnlock)
+            .await?;
+        let _operation = self.operations.lock().await;
+        if !self.device_binding_is_current(&binding, &device) {
+            device.lock();
+            return Err(DesktopStateError::StateUnavailable);
+        }
+        let result = preview_direct_message_attachment(
+            &self.app,
+            device.signing_device(),
+            &blobs,
+            device.identity().account_id(),
+            peer_account,
+            delivery_id,
+            content_id,
+            max_bytes,
+        )
+        .await;
+        device.lock();
+        result.map_err(|error| dm_error(dm_attachment_error_kind(&error)))
+    }
+
+    /// One page of the media (`kind` `media`), files (`files`) or links
+    /// (`links`) shared in the conversation with `peer_account_id` (test round
+    /// 1, T23), newest first, from `before_seq` (a previous page's
+    /// `nextBeforeSeq`) on; `limit` is 1 to 100.
+    pub async fn dm_shared_content(
+        &self,
+        peer_account_id: String,
+        kind: String,
+        before_seq: Option<String>,
+        limit: u32,
+    ) -> Result<DmSharedContentResponse, DesktopStateError> {
+        let peer_account = parse_account_id(&peer_account_id)?;
+        let kind = parse_shared_content_kind(&kind)?;
+        let before_seq = before_seq
+            .as_deref()
+            .map(parse_archive_sequence)
+            .transpose()?;
+        let limit =
+            usize::try_from(limit).map_err(|_| dm_error(DmAttachmentErrorKind::InvalidInput))?;
+        let (device, binding) = self
+            .unlock_device_outside_operations(DesktopStateError::FriendNetworkUnavailable)
+            .await?;
+        let _operation = self.operations.lock().await;
+        if !self.device_binding_is_current(&binding, &device) {
+            device.lock();
+            return Err(DesktopStateError::MessageHistory);
+        }
+        let page = self.app.message_history().shared_content(
+            device.signing_device(),
+            device.identity().account_id(),
+            peer_account,
+            kind,
+            before_seq,
+            limit,
+        );
+        device.lock();
+        let page = page.map_err(map_dm_history_error)?;
+        let transfers = self
+            .dm_attachment_transfers
+            .lock()
+            .map_err(|_| DesktopStateError::StateUnavailable)?;
+        Ok(dm_shared_content_response(page, &transfers))
+    }
+
+    /// The Space channel twin of [`Self::dm_shared_content`] (test round 1,
+    /// T23): `before` is a previous page's `nextCursor`, and each file
+    /// carries the state a channel message's attachment does.
+    pub async fn scoped_shared_content(
+        &self,
+        space_id: String,
+        channel_id: String,
+        kind: String,
+        before: Option<String>,
+        limit: u32,
+    ) -> Result<ScopedSharedContentResponse, DesktopStateError> {
+        let room_id = parse_scoped_room_id(&space_id)?;
+        let channel_id = parse_scoped_channel_id(&channel_id)?;
+        let kind = parse_shared_content_kind(&kind).map_err(|_| scoped_invalid_input())?;
+        let before = before
+            .as_deref()
+            .map(parse_scoped_message_cursor)
+            .transpose()?;
+        let limit = usize::try_from(limit).map_err(|_| scoped_invalid_input())?;
+        let (device, binding) = self
+            .unlock_device_outside_operations(DesktopStateError::DeviceUnlock)
+            .await?;
+        let _operation = self.operations.lock().await;
+        if !self.device_binding_is_current(&binding, &device) {
+            device.lock();
+            return Err(scoped_stale_binding());
+        }
+        let page = scoped_channel_shared_content(
+            &self.app,
+            device.signing_device(),
+            room_id,
+            channel_id,
+            kind,
+            before,
+            limit,
+        );
+        device.lock();
+        let page = page.map_err(|error| match error {
+            SharedContentError::InvalidPage => scoped_invalid_input(),
+            SharedContentError::Projection(error) => map_scoped_projection_error(error),
+        })?;
+        Ok(scoped_shared_content_response(page))
+    }
+}
+
+fn dm_shared_content_response(
+    page: DirectMessageSharedContentPage,
+    transfers: &DmAttachmentTransfers,
+) -> DmSharedContentResponse {
+    DmSharedContentResponse {
+        entries: page
+            .entries
+            .into_iter()
+            .map(|entry| DmSharedEntrySnapshot {
+                delivery_id: encode_id(entry.delivery_id.as_bytes()),
+                direction: match entry.direction {
+                    LocalMessageDirection::Incoming => SharedDirectionSnapshot::Incoming,
+                    LocalMessageDirection::Outgoing => SharedDirectionSnapshot::Outgoing,
+                },
+                created_at_ms: entry.created_at_ms,
+                item: match entry.item {
+                    DirectMessageSharedItem::Attachment(attachment) => {
+                        DmSharedItemSnapshot::Attachment {
+                            attachment: DmAttachmentSnapshot::new(attachment, transfers),
+                        }
+                    }
+                    DirectMessageSharedItem::Link(url) => DmSharedItemSnapshot::Link { url },
+                },
+            })
+            .collect(),
+        next_before_seq: page.next_before_seq.map(|seq| seq.to_string()),
+    }
+}
+
+fn scoped_shared_content_response(page: ScopedSharedContentPage) -> ScopedSharedContentResponse {
+    ScopedSharedContentResponse {
+        entries: page
+            .entries
+            .into_iter()
+            .map(|entry| ScopedSharedEntrySnapshot {
+                create_operation_id: encode_id(entry.create_operation_id.as_bytes()),
+                author_account_id: encode_id(entry.author_account_id.as_bytes()),
+                created_at_ms: entry.created_at_ms,
+                item: match entry.item {
+                    ScopedSharedItem::Attachment(attachment) => {
+                        ScopedSharedItemSnapshot::Attachment {
+                            attachment: ScopedSharedAttachmentSnapshot {
+                                origin_operation_id: encode_id(
+                                    attachment.origin_operation_id.as_bytes(),
+                                ),
+                                file_name: attachment.file_name,
+                                media_type: attachment.media_type,
+                                ciphertext_bytes: attachment.ciphertext_bytes,
+                                plaintext_bytes: attachment.plaintext_bytes,
+                                state: match attachment.state {
+                                    ScopedAttachmentState::Available => {
+                                        ScopedSharedAttachmentStateSnapshot::Available
+                                    }
+                                    ScopedAttachmentState::NotDownloaded => {
+                                        ScopedSharedAttachmentStateSnapshot::NotDownloaded
+                                    }
+                                    ScopedAttachmentState::Pending => {
+                                        ScopedSharedAttachmentStateSnapshot::Pending
+                                    }
+                                    ScopedAttachmentState::Invalid => {
+                                        ScopedSharedAttachmentStateSnapshot::Invalid
+                                    }
+                                },
+                            },
+                        }
+                    }
+                    ScopedSharedItem::Link(url) => ScopedSharedItemSnapshot::Link { url },
+                },
+            })
+            .collect(),
+        next_cursor: page.next_cursor.map(encode_scoped_message_cursor),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use hub_core::ids::{RoomChannelId, RoomId};
+
+    use super::super::attachment_selections::AttachmentSelectionRegistry;
+    use super::*;
+
+    const ALL_KINDS: [DmAttachmentErrorKind; 13] = [
+        DmAttachmentErrorKind::InvalidInput,
+        DmAttachmentErrorKind::NotFound,
+        DmAttachmentErrorKind::NotDownloaded,
+        DmAttachmentErrorKind::PreviewTooLarge,
+        DmAttachmentErrorKind::TextTooLong,
+        DmAttachmentErrorKind::ContactUnavailable,
+        DmAttachmentErrorKind::SenderUnreachable,
+        DmAttachmentErrorKind::SenderDeviceGone,
+        DmAttachmentErrorKind::TransferFailed,
+        DmAttachmentErrorKind::NetworkUnavailable,
+        DmAttachmentErrorKind::StorageUnavailable,
+        DmAttachmentErrorKind::Corrupt,
+        DmAttachmentErrorKind::Internal,
+    ];
+
+    /// The viewer tells "download it first" and "too large, save it instead"
+    /// apart by these two suffixes, as for the Space twins.
+    #[test]
+    fn dm_attachment_error_codes_are_distinct_and_prefixed() {
+        let codes = ALL_KINDS
+            .iter()
+            .map(|kind| kind.code())
+            .collect::<std::collections::BTreeSet<_>>();
+        assert_eq!(codes.len(), ALL_KINDS.len());
+        assert!(codes.iter().all(|code| code.starts_with("dm_attachment_")));
+        assert!(
+            DmAttachmentErrorKind::NotDownloaded
+                .code()
+                .ends_with("_attachment_not_downloaded")
+        );
+        assert!(
+            DmAttachmentErrorKind::PreviewTooLarge
+                .code()
+                .ends_with("_attachment_preview_too_large")
+        );
+    }
+
+    /// A selection picked for one conversation serves neither another one
+    /// nor a Space channel, and a discarded one -- a cancelled send -- serves
+    /// nothing.
+    #[test]
+    fn a_dm_selection_serves_only_its_conversation() {
+        let directory = tempfile::tempdir().unwrap();
+        let source = directory.path().join("photo.png");
+        std::fs::write(&source, b"photo").unwrap();
+        let account = AccountId::from_bytes([1; 32]);
+        let friend = SelectionTarget::DirectMessage {
+            peer_account_id: AccountId::from_bytes([2; 32]),
+        };
+        let mut registry = AttachmentSelectionRegistry::default();
+        let selection = registry
+            .register(account, 7, friend, vec![source], 100)
+            .unwrap();
+        for other in [
+            SelectionTarget::DirectMessage {
+                peer_account_id: AccountId::from_bytes([3; 32]),
+            },
+            SelectionTarget::SpaceChannel {
+                room_id: RoomId::from_bytes([2; 32]),
+                channel_id: RoomChannelId::from_bytes([2; 32]),
+            },
+        ] {
+            assert!(matches!(
+                registry.acquire(&selection.token, account, 7, other, 0, 101),
+                Err(AttachmentSelectionError::Invalid)
+            ));
+        }
+        assert!(
+            registry
+                .acquire(&selection.token, account, 7, friend, 0, 101)
+                .is_ok()
+        );
+        registry.finish(&selection.token, true, 102);
+
+        registry
+            .discard(&selection.token, account, 7, friend, 103)
+            .unwrap();
+        assert!(matches!(
+            registry.acquire(&selection.token, account, 7, friend, 0, 104),
+            Err(AttachmentSelectionError::Invalid)
+        ));
+        assert!(matches!(
+            map_dm_selection_error(AttachmentSelectionError::Invalid),
+            DesktopStateError::SpaceAttachmentSelectionInvalid
+        ));
+    }
+
+    /// A file held here reads `available` whatever this session tried; one
+    /// being fetched `downloading`; one whose fetch failed `failed` with the
+    /// failure's code; and past the bound old failures are forgotten.
+    #[test]
+    fn transfer_states_reach_the_snapshot() {
+        let content_id = ContentId::from_bytes([9; 32]);
+        let attachment = |available| ConversationAttachment {
+            content_id,
+            file_name: "notes.txt".to_owned(),
+            media_type: "text/plain".to_owned(),
+            plaintext_bytes: 5,
+            available,
+        };
+        let state = |available, transfers: &DmAttachmentTransfers| {
+            let snapshot =
+                serde_json::to_value(DmAttachmentSnapshot::new(attachment(available), transfers))
+                    .unwrap();
+            (snapshot["state"].clone(), snapshot["failure"].clone())
+        };
+        let mut transfers = DmAttachmentTransfers::default();
+        assert_eq!(
+            state(false, &transfers),
+            ("not_downloaded".into(), serde_json::Value::Null)
+        );
+        transfers.begin(content_id);
+        assert_eq!(state(false, &transfers).0, "downloading");
+        assert_eq!(state(true, &transfers).0, "available");
+        transfers.finish(content_id, Some(DmAttachmentErrorKind::SenderUnreachable));
+        assert_eq!(
+            state(false, &transfers),
+            ("failed".into(), "dm_attachment_sender_unreachable".into())
+        );
+        transfers.finish(content_id, None);
+        assert_eq!(state(false, &transfers).0, "not_downloaded");
+
+        for marker in 0..=MAX_REMEMBERED_FAILURES as u64 {
+            let mut bytes = [0; 32];
+            bytes[..8].copy_from_slice(&marker.to_be_bytes());
+            transfers.finish(
+                ContentId::from_bytes(bytes),
+                Some(DmAttachmentErrorKind::TransferFailed),
+            );
+        }
+        assert!(transfers.states.len() <= MAX_REMEMBERED_FAILURES);
+    }
+
+    /// The DM file flow over two real account networks.
+    #[cfg(windows)]
+    mod network {
+        use std::time::Duration;
+
+        use super::super::super::{AccountSnapshot, AppSnapshot};
+        use super::*;
+
+        const ACCOUNT_A_MNEMONIC: &str = concat!(
+            "abandon abandon abandon abandon abandon abandon ",
+            "abandon abandon abandon abandon abandon about"
+        );
+        const ACCOUNT_B_MNEMONIC: &str =
+            "legal winner thank year wave sausage worth useful legal winner thank yellow";
+
+        fn json(value: impl Serialize) -> serde_json::Value {
+            serde_json::to_value(value).unwrap()
+        }
+
+        fn account_id(snapshot: AppSnapshot) -> String {
+            let AccountSnapshot::Ready(account) = snapshot.account else {
+                panic!("the account should be ready");
+            };
+            account.account_id
+        }
+
+        fn dm_selection(
+            state: &DesktopState,
+            peer_account_id: &str,
+            paths: Vec<PathBuf>,
+        ) -> DmAttachmentSelectionRef {
+            let picked = json(
+                state
+                    .register_dm_attachment_selection(peer_account_id.to_owned(), paths)
+                    .unwrap(),
+            );
+            DmAttachmentSelectionRef {
+                selection_token: picked["selectionToken"].as_str().unwrap().to_owned(),
+                generation: u32::try_from(picked["generation"].as_u64().unwrap()).unwrap(),
+            }
+        }
+
+        /// The conversation's page once it holds `count` messages.
+        async fn conversation_with(
+            state: &DesktopState,
+            peer_account_id: &str,
+            count: usize,
+        ) -> serde_json::Value {
+            loop {
+                let page = json(
+                    state
+                        .conversation_page(peer_account_id.to_owned(), None)
+                        .await
+                        .unwrap(),
+                );
+                if page["messages"].as_array().unwrap().len() >= count {
+                    return page;
+                }
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
+        }
+
+        /// Test round 1, T29h and T23 over real account networks: A sends B two
+        /// files; A holds them at once, B sees them not downloaded and cannot
+        /// read one before fetching it; B fetches, previews (refused past its
+        /// cap) and saves the picture twice without overwriting; the same file
+        /// sent again is a second file; B lists the conversation's media, files
+        /// and links. With A offline, the fetch of the other file fails and shows
+        /// `failed`; once B blocks A it is refused before any dial.
+        #[tokio::test]
+        async fn dm_files_travel_between_two_friends() {
+            use hub_net::EndpointMode;
+
+            tokio::time::timeout(Duration::from_secs(120), async {
+                let directory_a = tempfile::tempdir().unwrap();
+                let directory_b = tempfile::tempdir().unwrap();
+                let state_a = DesktopState::open_embedded_with_options(
+                    Some(directory_a.path()),
+                    false,
+                    EndpointMode::LocalOnly,
+                    None,
+                )
+                .await
+                .unwrap();
+                let state_b = DesktopState::open_embedded_with_options(
+                    Some(directory_b.path()),
+                    false,
+                    EndpointMode::LocalOnly,
+                    None,
+                )
+                .await
+                .unwrap();
+                let account_a = account_id(
+                    state_a
+                        .import_account(ACCOUNT_A_MNEMONIC.to_owned())
+                        .await
+                        .unwrap(),
+                );
+                state_b
+                    .import_account(ACCOUNT_B_MNEMONIC.to_owned())
+                    .await
+                    .unwrap();
+                state_a.initialize_content_storage().await.unwrap();
+                state_b.initialize_content_storage().await.unwrap();
+                state_a.start_network().await.unwrap();
+                state_b.start_network().await.unwrap();
+                let published_b = state_b.prepare_friend_invite().await.unwrap();
+                let AccountSnapshot::Ready(ready_b) = published_b.account else {
+                    panic!("account B should be ready");
+                };
+                let account_b = ready_b.account_id.clone();
+                let requested = state_a
+                    .request_friend(ready_b.friend_invite.unwrap(), "Account A".to_owned())
+                    .await
+                    .unwrap();
+                state_b
+                    .accept_contact(requested.request_id.clone())
+                    .await
+                    .unwrap();
+
+                let files = tempfile::tempdir().unwrap();
+                let picture = files.path().join("photo.png");
+                let notes = files.path().join("notes.txt");
+                std::fs::write(&picture, b"not really a picture").unwrap();
+                std::fs::write(&notes, b"shared notes").unwrap();
+                let selection = dm_selection(&state_a, &account_b, vec![picture.clone(), notes]);
+                let sent = state_a
+                    .dm_send_attachments(
+                        account_b.clone(),
+                        Some("files at https://a.example/files".to_owned()),
+                        None,
+                        selection,
+                    )
+                    .await
+                    .unwrap();
+                let delivery_id = sent.delivery_id.clone();
+                let own = conversation_with(&state_a, &account_b, 1).await;
+                assert_eq!(own["messages"][0]["deliveryId"], delivery_id);
+                let own_files = own["messages"][0]["attachments"].as_array().unwrap();
+                assert_eq!(own_files.len(), 2);
+                assert!(own_files.iter().all(|file| file["state"] == "available"));
+
+                let received = conversation_with(&state_b, &account_a, 1).await;
+                let message = &received["messages"][0];
+                assert_eq!(message["text"], "files at https://a.example/files");
+                let received_files = message["attachments"].as_array().unwrap();
+                assert_eq!(received_files[0]["fileName"], "photo.png");
+                assert_eq!(received_files[0]["mediaType"], "image/png");
+                assert_eq!(received_files[1]["fileName"], "notes.txt");
+                assert!(
+                    received_files
+                        .iter()
+                        .all(|file| file["state"] == "not_downloaded")
+                );
+                let picture_id = received_files[0]["contentId"].as_str().unwrap().to_owned();
+                let notes_id = received_files[1]["contentId"].as_str().unwrap().to_owned();
+                let preview = |content_id: &str, max_bytes| {
+                    state_b.dm_preview_attachment_within(
+                        account_a.clone(),
+                        delivery_id.clone(),
+                        content_id.to_owned(),
+                        max_bytes,
+                    )
+                };
+                assert!(matches!(
+                    preview(&picture_id, 1024).await,
+                    Err(DesktopStateError::DmAttachment(
+                        DmAttachmentErrorKind::NotDownloaded
+                    ))
+                ));
+
+                for _ in 0..2 {
+                    let fetched = state_b
+                        .dm_fetch_attachment(
+                            account_a.clone(),
+                            delivery_id.clone(),
+                            picture_id.clone(),
+                        )
+                        .await
+                        .unwrap();
+                    assert!(fetched.fetched);
+                }
+                assert_eq!(
+                    preview(&picture_id, 1024).await.unwrap(),
+                    b"not really a picture"
+                );
+                assert!(matches!(
+                    preview(&picture_id, 4).await,
+                    Err(DesktopStateError::DmAttachment(
+                        DmAttachmentErrorKind::PreviewTooLarge
+                    ))
+                ));
+                let saved = tempfile::tempdir().unwrap();
+                for expected in ["photo.png", "photo (1).png"] {
+                    let exported = json(
+                        state_b
+                            .dm_export_attachment(
+                                account_a.clone(),
+                                delivery_id.clone(),
+                                picture_id.clone(),
+                                saved.path().to_path_buf(),
+                            )
+                            .await
+                            .unwrap(),
+                    );
+                    assert_eq!(exported["fileBytes"], 20);
+                    assert_eq!(
+                        std::fs::read(saved.path().join(expected)).unwrap(),
+                        b"not really a picture"
+                    );
+                }
+
+                let again = dm_selection(&state_a, &account_b, vec![picture]);
+                state_a
+                    .dm_send_attachments(account_b.clone(), None, None, again)
+                    .await
+                    .unwrap();
+                let received = conversation_with(&state_b, &account_a, 2).await;
+                let resent = received["messages"][0]["attachments"][0]["contentId"]
+                    .as_str()
+                    .unwrap()
+                    .to_owned();
+                assert_ne!(resent, picture_id);
+
+                let shared = |kind: &str| {
+                    state_b.dm_shared_content(account_a.clone(), kind.to_owned(), None, 10)
+                };
+                let media = json(shared("media").await.unwrap());
+                let media = media["entries"].as_array().unwrap();
+                assert_eq!(media.len(), 2);
+                assert_eq!(media[0]["item"]["attachment"]["contentId"], resent);
+                assert_eq!(media[1]["item"]["attachment"]["state"], "available");
+                assert_eq!(media[1]["deliveryId"], delivery_id);
+                let files = json(shared("files").await.unwrap());
+                assert_eq!(files["entries"][0]["item"]["kind"], "attachment");
+                assert_eq!(
+                    files["entries"][0]["item"]["attachment"]["contentId"],
+                    notes_id
+                );
+                let links = json(shared("links").await.unwrap());
+                assert_eq!(links["entries"][0]["item"]["kind"], "link");
+                assert_eq!(
+                    links["entries"][0]["item"]["url"],
+                    "https://a.example/files"
+                );
+                assert!(links["nextBeforeSeq"].is_null());
+                assert!(matches!(
+                    shared("pictures").await,
+                    Err(DesktopStateError::DmAttachment(
+                        DmAttachmentErrorKind::InvalidInput
+                    ))
+                ));
+
+                assert!(state_a.shutdown_network().await.is_clean());
+                assert!(matches!(
+                    state_b
+                        .dm_fetch_attachment(
+                            account_a.clone(),
+                            delivery_id.clone(),
+                            notes_id.clone(),
+                        )
+                        .await,
+                    Err(DesktopStateError::DmAttachment(
+                        DmAttachmentErrorKind::SenderUnreachable
+                            | DmAttachmentErrorKind::TransferFailed
+                    ))
+                ));
+                let page = conversation_with(&state_b, &account_a, 2).await;
+                assert_eq!(page["messages"][1]["attachments"][1]["state"], "failed");
+
+                state_b.block_contact(account_a.clone()).await.unwrap();
+                assert!(matches!(
+                    state_b
+                        .dm_fetch_attachment(account_a.clone(), delivery_id.clone(), notes_id)
+                        .await,
+                    Err(DesktopStateError::DmAttachment(
+                        DmAttachmentErrorKind::ContactUnavailable
+                    ))
+                ));
+                assert!(state_b.shutdown_network().await.is_clean());
+            })
+            .await
+            .expect("DM files between two friends must not hang");
+        }
+    }
+}

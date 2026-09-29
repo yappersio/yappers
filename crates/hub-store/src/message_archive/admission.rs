@@ -2,14 +2,18 @@ use std::borrow::Cow;
 
 use hub_core::{
     codec::decode_canonical_body,
-    direct_message::{DIRECT_MESSAGE_REPLY_CONTENT_TYPE, DirectMessageReply},
+    direct_message::{
+        DIRECT_MESSAGE_ATTACHMENTS_CONTENT_TYPE, DIRECT_MESSAGE_REPLY_CONTENT_TYPE,
+        DirectMessageAttachments, DirectMessageReply,
+    },
     ids::{AccountId, DeliveryId},
     packet::PacketEnvelope,
     wire::{PacketKind, PayloadClass},
 };
 use hub_crypto::{
     DeviceKeyBundle, EntropySource, LocalMessageBinding, LocalMessageDirection,
-    MAX_LOCAL_MESSAGE_BYTES, open_local_message, seal_local_message,
+    MAX_LOCAL_MESSAGE_BYTES, SealedLocalMessage, open_local_message, open_local_message_body,
+    seal_local_message, seal_local_message_body,
 };
 use redb::{ReadableDatabase, ReadableTable};
 
@@ -22,8 +26,9 @@ use super::{
         validate_conversation,
     },
     model::{
-        ArchiveLimits, ArchivedMessage, DEFAULT_LIMITS, MESSAGE_ARCHIVE_CONTENT_TYPE,
-        MessageArchiveInsertOutcome, MessageArchiveStoreError, PreparedMessageArchiveInsert,
+        ArchiveLimits, ArchivedMessage, ArchivedMessageBody, DEFAULT_LIMITS,
+        MESSAGE_ARCHIVE_CONTENT_TYPE, MessageArchiveInsertOutcome, MessageArchiveStoreError,
+        PreparedMessageArchiveInsert,
     },
     retention::{
         all_record_metadata_in_write, load_affected_conversation_usage, load_global_usage_in_read,
@@ -82,7 +87,7 @@ pub(crate) fn prepare_insert(
         admitted_at_ms,
         archive_seq,
     );
-    let sealed = seal_local_message(device, &binding, &body.text, entropy)?;
+    let sealed = body.seal(device, &binding, entropy)?;
     let message = ArchivedMessage {
         account_id,
         device_id: device.device_id(),
@@ -95,6 +100,7 @@ pub(crate) fn prepare_insert(
         admitted_at_ms,
         archive_seq,
         reply_to: body.reply_to,
+        body: body.kind,
         sealed,
     };
     let encoded = encode_record(&message)?;
@@ -304,9 +310,7 @@ fn duplicate_prepared_in_read(
     if !selectors_match {
         return Err(MessageArchiveStoreError::DeliveryConflict);
     }
-    let binding = existing.binding(device)?;
-    let opened = open_local_message(device, &binding, &existing.sealed)?;
-    if opened.as_bytes() != &*body.text || existing.reply_to != body.reply_to {
+    if !body.matches(device, &existing)? {
         return Err(MessageArchiveStoreError::DeliveryConflict);
     }
     Ok(Some(PreparedMessageArchiveInsert::existing(
@@ -389,7 +393,7 @@ pub(super) fn insert_in_write_with_limits(
         admitted_at_ms,
         archive_seq,
     );
-    let sealed = seal_local_message(device, &binding, &body.text, entropy)?;
+    let sealed = body.seal(device, &binding, entropy)?;
     let message = ArchivedMessage {
         account_id,
         device_id: device.device_id(),
@@ -402,6 +406,7 @@ pub(super) fn insert_in_write_with_limits(
         admitted_at_ms,
         archive_seq,
         reply_to: body.reply_to,
+        body: body.kind,
         sealed,
     };
     let encoded = encode_record(&message)?;
@@ -479,12 +484,56 @@ pub(super) fn insert_in_write_with_limits(
 }
 
 /// What one archived DM keeps of its packet's plaintext (test round 1, T20):
-/// the text it seals, and the delivery it answers. A plain DM's text is its
-/// whole plaintext; a reply's is the text inside its [`DirectMessageReply`],
-/// whose target the record keeps beside the sealed text.
+/// what it seals, and the delivery it answers. A plain DM seals its whole
+/// plaintext as text; a reply seals the text inside its
+/// [`DirectMessageReply`], whose target the record keeps beside the sealed
+/// text. A DM that carries files (test round 1, T29h) seals its whole
+/// canonical [`DirectMessageAttachments`] as a body, and the record keeps its
+/// reply target beside it too.
 struct ArchiveBody<'plaintext> {
-    text: Cow<'plaintext, [u8]>,
+    sealed: Cow<'plaintext, [u8]>,
     reply_to: Option<DeliveryId>,
+    kind: ArchivedMessageBody,
+}
+
+impl ArchiveBody<'_> {
+    fn seal(
+        &self,
+        device: &DeviceKeyBundle,
+        binding: &LocalMessageBinding,
+        entropy: &mut impl EntropySource,
+    ) -> Result<SealedLocalMessage, MessageArchiveStoreError> {
+        Ok(match self.kind {
+            ArchivedMessageBody::Text => {
+                seal_local_message(device, binding, &self.sealed, entropy)?
+            }
+            ArchivedMessageBody::Attachments => {
+                seal_local_message_body(device, binding, &self.sealed, entropy)?
+            }
+        })
+    }
+
+    /// Whether `existing`, archived under the same delivery, holds exactly
+    /// this body.
+    fn matches(
+        &self,
+        device: &DeviceKeyBundle,
+        existing: &ArchivedMessage,
+    ) -> Result<bool, MessageArchiveStoreError> {
+        if existing.body != self.kind || existing.reply_to != self.reply_to {
+            return Ok(false);
+        }
+        let binding = existing.binding(device)?;
+        let opened = match self.kind {
+            ArchivedMessageBody::Text => {
+                open_local_message(device, &binding, &existing.sealed)?.into_bytes()
+            }
+            ArchivedMessageBody::Attachments => {
+                open_local_message_body(device, &binding, &existing.sealed)?
+            }
+        };
+        Ok(opened.as_slice() == &*self.sealed)
+    }
 }
 
 fn validate_admission<'plaintext>(
@@ -508,8 +557,9 @@ fn validate_admission<'plaintext>(
     }
     let body = match envelope.content_type.as_str() {
         MESSAGE_ARCHIVE_CONTENT_TYPE => ArchiveBody {
-            text: Cow::Borrowed(plaintext),
+            sealed: Cow::Borrowed(plaintext),
             reply_to: None,
+            kind: ArchivedMessageBody::Text,
         },
         DIRECT_MESSAGE_REPLY_CONTENT_TYPE => {
             let reply = decode_canonical_body::<DirectMessageReply>(plaintext)
@@ -518,13 +568,28 @@ fn validate_admission<'plaintext>(
                 return Err(MessageArchiveStoreError::InvalidPlaintext);
             }
             ArchiveBody {
-                text: Cow::Owned(reply.text.into_inner().into_bytes()),
+                sealed: Cow::Owned(reply.text.into_inner().into_bytes()),
                 reply_to: Some(reply.reply_to),
+                kind: ArchivedMessageBody::Text,
+            }
+        }
+        DIRECT_MESSAGE_ATTACHMENTS_CONTENT_TYPE => {
+            let attachments = decode_canonical_body::<DirectMessageAttachments>(plaintext)
+                .map_err(|_| MessageArchiveStoreError::InvalidPlaintext)?;
+            if attachments.reply_to == Some(envelope.delivery_id) {
+                return Err(MessageArchiveStoreError::InvalidPlaintext);
+            }
+            ArchiveBody {
+                sealed: Cow::Borrowed(plaintext),
+                reply_to: attachments.reply_to,
+                kind: ArchivedMessageBody::Attachments,
             }
         }
         _ => return Err(MessageArchiveStoreError::InvalidEnvelope),
     };
-    if body.text.len() > MAX_LOCAL_MESSAGE_BYTES || std::str::from_utf8(&body.text).is_err() {
+    if body.sealed.len() > MAX_LOCAL_MESSAGE_BYTES
+        || (body.kind == ArchivedMessageBody::Text && std::str::from_utf8(&body.sealed).is_err())
+    {
         return Err(MessageArchiveStoreError::InvalidPlaintext);
     }
     let peer = if direction == LocalMessageDirection::Outgoing {
@@ -595,9 +660,7 @@ fn duplicate_outcome(
     if !selectors_match {
         return Err(MessageArchiveStoreError::DeliveryConflict);
     }
-    let binding = existing.binding(device)?;
-    let opened = open_local_message(device, &binding, &existing.sealed)?;
-    if opened.as_bytes() != &*body.text || existing.reply_to != body.reply_to {
+    if !body.matches(device, &existing)? {
         return Err(MessageArchiveStoreError::DeliveryConflict);
     }
     Ok(Some(MessageArchiveInsertOutcome::AlreadyPresent {

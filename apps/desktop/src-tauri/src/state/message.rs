@@ -7,6 +7,7 @@ use hub_app::{
 use hub_crypto::LocalMessageDirection;
 use serde::Serialize;
 
+use super::dm_attachments::{DmAttachmentSnapshot, DmAttachmentTransfers};
 use super::{
     DesktopState, DesktopStateError, StartupAccount, encode_id, packet::PacketDeliveryResponse,
     parse_account_id, parse_delivery_id,
@@ -38,7 +39,8 @@ pub struct ConversationAroundResponse {
 }
 
 /// `reply_to` is the DM this one answers (test round 1, T20), `null` for
-/// one that answers nothing.
+/// one that answers nothing; `attachments` the files it carries (test round
+/// 1, T29h, `state/dm_attachments.rs`), empty for one that carries none.
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 struct ConversationMessageSnapshot {
@@ -51,6 +53,7 @@ struct ConversationMessageSnapshot {
     archive_seq: String,
     text: String,
     reply_to: Option<ConversationReplySnapshot>,
+    attachments: Vec<DmAttachmentSnapshot>,
 }
 
 /// The DM a reply answers (test round 1, T20), resolved from this device's
@@ -141,7 +144,15 @@ impl DesktopState {
         );
         device.lock();
         let page = page.map_err(|_| DesktopStateError::MessageHistory)?;
-        Ok(ConversationPageResponse::from((self.revision(), page)))
+        let transfers = self
+            .dm_attachment_transfers
+            .lock()
+            .map_err(|_| DesktopStateError::StateUnavailable)?;
+        Ok(ConversationPageResponse::new(
+            self.revision(),
+            page,
+            &transfers,
+        ))
     }
 
     /// The page of the conversation with `peer_account_id` that holds the
@@ -173,7 +184,15 @@ impl DesktopState {
         let around = around
             .map_err(|_| DesktopStateError::MessageHistory)?
             .ok_or(DesktopStateError::MessageHistory)?;
-        Ok(ConversationAroundResponse::from((self.revision(), around)))
+        let transfers = self
+            .dm_attachment_transfers
+            .lock()
+            .map_err(|_| DesktopStateError::StateUnavailable)?;
+        Ok(ConversationAroundResponse::new(
+            self.revision(),
+            around,
+            &transfers,
+        ))
     }
 
     /// Sends a DM saying `text` to `peer_account_id` (test round 1, T20),
@@ -256,14 +275,18 @@ impl DesktopState {
     }
 }
 
-impl From<(u64, ConversationHistoryPage)> for ConversationPageResponse {
-    fn from((revision, page): (u64, ConversationHistoryPage)) -> Self {
+impl ConversationPageResponse {
+    fn new(
+        revision: u64,
+        page: ConversationHistoryPage,
+        transfers: &DmAttachmentTransfers,
+    ) -> Self {
         Self {
             revision,
             messages: page
                 .messages
                 .into_iter()
-                .map(ConversationMessageSnapshot::from)
+                .map(|message| ConversationMessageSnapshot::new(message, transfers))
                 .collect(),
             next_before_seq: page.next_before_seq.map(|value| value.to_string()),
             read_through_seq: page.read_through_seq.map(|value| value.to_string()),
@@ -271,9 +294,13 @@ impl From<(u64, ConversationHistoryPage)> for ConversationPageResponse {
     }
 }
 
-impl From<(u64, ConversationAroundPage)> for ConversationAroundResponse {
-    fn from((revision, around): (u64, ConversationAroundPage)) -> Self {
-        let page = ConversationPageResponse::from((revision, around.page));
+impl ConversationAroundResponse {
+    fn new(
+        revision: u64,
+        around: ConversationAroundPage,
+        transfers: &DmAttachmentTransfers,
+    ) -> Self {
+        let page = ConversationPageResponse::new(revision, around.page, transfers);
         Self {
             revision,
             messages: page.messages,
@@ -284,8 +311,10 @@ impl From<(u64, ConversationAroundPage)> for ConversationAroundResponse {
     }
 }
 
-impl From<ConversationMessage> for ConversationMessageSnapshot {
-    fn from(message: ConversationMessage) -> Self {
+impl ConversationMessageSnapshot {
+    /// `transfers` tells a file this session is fetching, or failed to, from
+    /// one it has not tried.
+    fn new(message: ConversationMessage, transfers: &DmAttachmentTransfers) -> Self {
         Self {
             direction: message.direction.into(),
             peer_account_id: encode_id(message.peer_account_id.as_bytes()),
@@ -296,6 +325,11 @@ impl From<ConversationMessage> for ConversationMessageSnapshot {
             archive_seq: message.archive_seq.to_string(),
             text: message.text,
             reply_to: message.reply_to.map(ConversationReplySnapshot::from),
+            attachments: message
+                .attachments
+                .into_iter()
+                .map(|attachment| DmAttachmentSnapshot::new(attachment, transfers))
+                .collect(),
         }
     }
 }
@@ -335,7 +369,7 @@ impl From<LocalMessageDirection> for ConversationDirectionSnapshot {
     }
 }
 
-fn parse_archive_sequence(value: &str) -> Result<u64, DesktopStateError> {
+pub(super) fn parse_archive_sequence(value: &str) -> Result<u64, DesktopStateError> {
     if value.is_empty()
         || value.starts_with('0')
         || !value.bytes().all(|byte| byte.is_ascii_digit())
@@ -349,7 +383,8 @@ fn parse_archive_sequence(value: &str) -> Result<u64, DesktopStateError> {
 
 #[cfg(test)]
 mod tests {
-    use hub_core::ids::{AccountId, DeliveryId, PacketId};
+    use hub_app::ConversationAttachment;
+    use hub_core::ids::{AccountId, ContentId, DeliveryId, PacketId};
 
     use super::*;
 
@@ -364,6 +399,7 @@ mod tests {
             archive_seq: 4,
             text: "coming".to_owned(),
             reply_to,
+            attachments: Vec::new(),
         }
     }
 
@@ -372,7 +408,11 @@ mod tests {
     #[test]
     fn a_conversation_message_carries_its_reply() {
         let snapshot = |reply_to| {
-            serde_json::to_value(ConversationMessageSnapshot::from(message(reply_to))).unwrap()
+            serde_json::to_value(ConversationMessageSnapshot::new(
+                message(reply_to),
+                &DmAttachmentTransfers::default(),
+            ))
+            .unwrap()
         };
 
         assert!(snapshot(None)["replyTo"].is_null());
@@ -404,5 +444,41 @@ mod tests {
         assert!(missing["replyTo"]["authorAccountId"].is_null());
         assert!(missing["replyTo"]["excerpt"].is_null());
         assert_eq!(missing["replyTo"]["mentionsReader"], false);
+    }
+
+    /// Test round 1, T29h: a DM's files cross the snapshot with their state,
+    /// and a DM that carries none has an empty list.
+    #[test]
+    fn a_conversation_message_carries_its_files() {
+        let mut with_files = message(None);
+        with_files.attachments = vec![ConversationAttachment {
+            content_id: ContentId::from_bytes([7; 32]),
+            file_name: "photo.png".to_owned(),
+            media_type: "image/png".to_owned(),
+            plaintext_bytes: 12,
+            available: false,
+        }];
+        let snapshot = serde_json::to_value(ConversationMessageSnapshot::new(
+            with_files,
+            &DmAttachmentTransfers::default(),
+        ))
+        .unwrap();
+        assert_eq!(
+            snapshot["attachments"],
+            serde_json::json!([{
+                "contentId": encode_id(&[7; 32]),
+                "fileName": "photo.png",
+                "mediaType": "image/png",
+                "plaintextBytes": 12,
+                "state": "not_downloaded",
+                "failure": null,
+            }])
+        );
+        let plain = serde_json::to_value(ConversationMessageSnapshot::new(
+            message(None),
+            &DmAttachmentTransfers::default(),
+        ))
+        .unwrap();
+        assert_eq!(plain["attachments"], serde_json::json!([]));
     }
 }

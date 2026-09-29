@@ -30,7 +30,7 @@ type BoxedCommandFuture<'a, T> = Pin<Box<dyn Future<Output = Result<T, CommandEr
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RemoveSpaceAttachmentSelectionFileResponse {
-    selection: Option<PickSpaceAttachmentsResponse>,
+    pub(crate) selection: Option<PickSpaceAttachmentsResponse>,
 }
 
 impl From<DesktopStateError> for CommandError {
@@ -163,6 +163,7 @@ impl From<DesktopStateError> for CommandError {
             DesktopStateError::PresenceSettingsUnavailable => "presence_settings_unavailable",
             DesktopStateError::Scoped(kind) => kind.code(),
             DesktopStateError::DmCall(kind) => kind.code(),
+            DesktopStateError::DmAttachment(kind) => kind.code(),
             DesktopStateError::AppLock(kind) => kind.code(),
         };
         Self {

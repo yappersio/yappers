@@ -1,19 +1,32 @@
 use std::collections::BTreeMap;
 
 use hub_core::{
-    bounded::LimitError,
-    codec::{CanonicalWireError, encode_canonical_body},
-    direct_message::{DIRECT_MESSAGE_REPLY_CONTENT_TYPE, DirectMessageReply, DirectMessageText},
-    ids::{AccountId, DeliveryId, PacketId},
+    bounded::{BoundedVec, LimitError},
+    codec::{CanonicalWireError, decode_canonical_body, encode_canonical_body},
+    direct_message::{
+        DIRECT_MESSAGE_ATTACHMENTS_CONTENT_TYPE, DIRECT_MESSAGE_REPLY_CONTENT_TYPE,
+        DirectMessageAttachment, DirectMessageAttachments, DirectMessageAttachmentsText,
+        DirectMessageReply, DirectMessageText,
+    },
+    ids::{AccountId, ContentId, DeliveryId, PacketId},
     wire::{ContentType, ContentTypeError, WireVersion},
 };
-use hub_crypto::{DeviceKeyBundle, LocalMessageDirection, LocalMessageError, open_local_message};
+use hub_crypto::{
+    DeviceKeyBundle, LocalMessageDirection, LocalMessageError, open_local_message,
+    open_local_message_body,
+};
 use hub_store::{
-    ArchivedMessage, MESSAGE_ARCHIVE_CONTENT_TYPE, MessageArchivePage, MessageArchiveStoreError,
-    MessageArchiveUsage,
+    ArchivedMessage, ArchivedMessageBody, MESSAGE_ARCHIVE_CONTENT_TYPE, MessageArchivePage,
+    MessageArchiveStoreError, MessageArchiveUsage,
 };
 
-use crate::HubApp;
+use crate::{
+    HubApp, SharedContentKind,
+    dm_attachments::direct_message_attachment_is_local,
+    shared_content::{
+        MAX_SHARED_CONTENT_PAGE, MAX_SHARED_CONTENT_SCAN, SHARED_CONTENT_SCAN_PAGE, message_links,
+    },
+};
 
 /// How many characters of the replied-to message's first line a reply's
 /// excerpt keeps (test round 1, T20), in Space channels and DMs alike.
@@ -47,6 +60,66 @@ pub struct ConversationMessage {
     /// The DM this one answers (test round 1, T20), `None` for one that
     /// answers nothing.
     pub reply_to: Option<ConversationReply>,
+    /// The files the DM carries (test round 1, T29h), in the order its
+    /// sender picked them; empty for a DM that carries none.
+    pub attachments: Vec<ConversationAttachment>,
+}
+
+/// One file a DM carries (test round 1, T29h): what its sender claims about
+/// it -- name, media type, size -- and whether this device holds its
+/// ciphertext, the sender's own copy or one this device downloaded. The key
+/// that opens it never leaves hub-app.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ConversationAttachment {
+    pub content_id: ContentId,
+    pub file_name: String,
+    pub media_type: String,
+    pub plaintext_bytes: u64,
+    pub available: bool,
+}
+
+/// One file or link shared in a DM conversation (test round 1, T23), with
+/// the DM that shares it: `delivery_id` is the id its conversation message
+/// carries, which [`MessageHistoryUseCases::page_around`] jumps to.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DirectMessageSharedEntry {
+    pub delivery_id: DeliveryId,
+    pub direction: LocalMessageDirection,
+    pub created_at_ms: u64,
+    pub item: DirectMessageSharedItem,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum DirectMessageSharedItem {
+    Attachment(ConversationAttachment),
+    Link(String),
+}
+
+/// One page of a DM conversation's shared content (test round 1, T23),
+/// newest first; `next_before_seq` resumes older messages as a conversation
+/// page's does, `None` once the oldest was read.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DirectMessageSharedContentPage {
+    pub entries: Vec<DirectMessageSharedEntry>,
+    pub next_before_seq: Option<u64>,
+}
+
+/// An archived DM opened (test round 1, T29h): its text, and the files it
+/// carries with the keys that open them.
+pub(crate) struct OpenedDirectMessage {
+    pub(crate) text: String,
+    pub(crate) attachments: Vec<DirectMessageAttachment>,
+}
+
+impl OpenedDirectMessage {
+    /// What a reply to this DM quotes: its text, or for a DM that carries
+    /// files and says nothing, its first file's name.
+    fn excerpt_source(&self) -> &str {
+        match self.attachments.first() {
+            Some(attachment) if self.text.trim().is_empty() => attachment.file_name.as_str(),
+            _ => &self.text,
+        }
+    }
 }
 
 /// The DM a conversation message answers (test round 1, T20), resolved from
@@ -177,14 +250,7 @@ impl<'app> MessageHistoryUseCases<'app> {
                 payload: text.as_bytes().to_vec(),
             });
         };
-        let target = self
-            .app
-            .store()
-            .message_archive()
-            .message(local_account, reply_to)?;
-        if target.is_some_and(|target| target.peer_account_id() != peer) {
-            return Err(MessageHistoryError::ReplyTargetOutsideConversation);
-        }
+        self.require_reply_target_in_conversation(local_account, peer, reply_to)?;
         let reply = DirectMessageReply {
             version: WireVersion::new(),
             reply_to,
@@ -193,6 +259,109 @@ impl<'app> MessageHistoryUseCases<'app> {
         Ok(DirectMessageDraft {
             content_type: ContentType::new(DIRECT_MESSAGE_REPLY_CONTENT_TYPE.to_owned())?,
             payload: encode_canonical_body(&reply)?,
+        })
+    }
+
+    /// Frames one outgoing DM to `peer` that carries `attachments` (test
+    /// round 1, T29h) -- files `crate::stage_direct_message_attachments`
+    /// staged -- with `text` as its caption, possibly empty, answering the DM
+    /// delivered as `reply_to` as [`Self::direct_message`] does. A caption
+    /// longer than a DM with files may carry is [`MessageHistoryError::Limit`].
+    pub fn direct_message_with_attachments(
+        &self,
+        local_account: AccountId,
+        peer: AccountId,
+        text: &str,
+        reply_to: Option<DeliveryId>,
+        attachments: Vec<DirectMessageAttachment>,
+    ) -> Result<DirectMessageDraft, MessageHistoryError> {
+        if let Some(reply_to) = reply_to {
+            self.require_reply_target_in_conversation(local_account, peer, reply_to)?;
+        }
+        let body = DirectMessageAttachments {
+            version: WireVersion::new(),
+            reply_to,
+            text: DirectMessageAttachmentsText::new(text.to_owned())?,
+            attachments: BoundedVec::new(attachments)?,
+        };
+        Ok(DirectMessageDraft {
+            content_type: ContentType::new(DIRECT_MESSAGE_ATTACHMENTS_CONTENT_TYPE.to_owned())?,
+            payload: encode_canonical_body(&body)?,
+        })
+    }
+
+    /// The media, files or links shared in the conversation with `peer` (test
+    /// round 1, T23), newest first, paged as `crate::shared_content`'s doc
+    /// says: `before_seq` resumes where a previous page's `next_before_seq`
+    /// stopped. A link counts once per DM; a file is listed with whether this
+    /// device holds it. `limit` is between 1 and
+    /// [`MAX_SHARED_CONTENT_PAGE`], else [`MessageHistoryError::InvalidPage`].
+    pub fn shared_content(
+        &self,
+        device: &DeviceKeyBundle,
+        local_account: AccountId,
+        peer: AccountId,
+        kind: SharedContentKind,
+        before_seq: Option<u64>,
+        limit: usize,
+    ) -> Result<DirectMessageSharedContentPage, MessageHistoryError> {
+        if !(1..=MAX_SHARED_CONTENT_PAGE).contains(&limit) {
+            return Err(MessageHistoryError::InvalidPage);
+        }
+        let mut entries = Vec::new();
+        let mut before = before_seq;
+        let mut scanned = 0_usize;
+        loop {
+            let page = self.app.store().message_archive().page(
+                local_account,
+                peer,
+                before,
+                limit.min(SHARED_CONTENT_SCAN_PAGE),
+            )?;
+            scanned += page.messages.len();
+            for message in &page.messages {
+                // Only a DM that carries files holds a file; skip opening the
+                // rest unless their text is wanted.
+                if kind != SharedContentKind::Links
+                    && message.body() != ArchivedMessageBody::Attachments
+                {
+                    continue;
+                }
+                let opened = open_archived(device, message)?;
+                let entry = |item| DirectMessageSharedEntry {
+                    delivery_id: message.delivery_id(),
+                    direction: message.direction(),
+                    created_at_ms: message.created_at_ms(),
+                    item,
+                };
+                if kind == SharedContentKind::Links {
+                    entries.extend(
+                        message_links(&opened.text)
+                            .into_iter()
+                            .map(|link| entry(DirectMessageSharedItem::Link(link))),
+                    );
+                } else {
+                    entries.extend(
+                        opened
+                            .attachments
+                            .iter()
+                            .filter(|attachment| kind.holds_file(attachment.media_type.as_str()))
+                            .map(|attachment| {
+                                entry(DirectMessageSharedItem::Attachment(
+                                    conversation_attachment(self.app, attachment),
+                                ))
+                            }),
+                    );
+                }
+            }
+            before = page.next_before_seq;
+            if before.is_none() || entries.len() >= limit || scanned >= MAX_SHARED_CONTENT_SCAN {
+                break;
+            }
+        }
+        Ok(DirectMessageSharedContentPage {
+            entries,
+            next_before_seq: before,
         })
     }
 
@@ -233,6 +402,25 @@ impl<'app> MessageHistoryUseCases<'app> {
             .map_err(Into::into)
     }
 
+    /// Refuses a reply to a DM this device archived in another conversation
+    /// (test round 1, T20); one it does not hold at all passes.
+    fn require_reply_target_in_conversation(
+        &self,
+        local_account: AccountId,
+        peer: AccountId,
+        reply_to: DeliveryId,
+    ) -> Result<(), MessageHistoryError> {
+        let target = self
+            .app
+            .store()
+            .message_archive()
+            .message(local_account, reply_to)?;
+        if target.is_some_and(|target| target.peer_account_id() != peer) {
+            return Err(MessageHistoryError::ReplyTargetOutsideConversation);
+        }
+        Ok(())
+    }
+
     /// Opens every message of `page`, then resolves each reply's target:
     /// from the page itself when it is there, else with one archive read
     /// and one open per target.
@@ -245,15 +433,20 @@ impl<'app> MessageHistoryUseCases<'app> {
     ) -> Result<ConversationHistoryPage, MessageHistoryError> {
         let mut opened = Vec::with_capacity(page.messages.len());
         for message in page.messages {
-            let text = open_archived(device, &message)?;
-            opened.push((message, text));
+            let body = open_archived(device, &message)?;
+            opened.push((message, body));
         }
         let mut targets: BTreeMap<DeliveryId, (LocalMessageDirection, String)> = opened
             .iter()
-            .map(|(message, text)| (message.delivery_id(), (message.direction(), text.clone())))
+            .map(|(message, body)| {
+                (
+                    message.delivery_id(),
+                    (message.direction(), body.excerpt_source().to_owned()),
+                )
+            })
             .collect();
         let mut messages = Vec::with_capacity(opened.len());
-        for (message, text) in opened {
+        for (message, body) in opened {
             let reply_to = match message.reply_to() {
                 Some(target) => Some(self.resolve_reply(
                     device,
@@ -273,7 +466,12 @@ impl<'app> MessageHistoryUseCases<'app> {
                 created_at_ms: message.created_at_ms(),
                 admitted_at_ms: message.admitted_at_ms(),
                 archive_seq: message.archive_seq(),
-                text,
+                attachments: body
+                    .attachments
+                    .iter()
+                    .map(|attachment| conversation_attachment(self.app, attachment))
+                    .collect(),
+                text: body.text,
                 reply_to,
             });
         }
@@ -308,8 +506,11 @@ impl<'app> MessageHistoryUseCases<'app> {
                     state: ConversationReplyState::Missing,
                 });
             };
-            let text = open_archived(device, &archived)?;
-            known.insert(target, (archived.direction(), text));
+            let body = open_archived(device, &archived)?;
+            known.insert(
+                target,
+                (archived.direction(), body.excerpt_source().to_owned()),
+            );
         }
         let (direction, text) = &known[&target];
         let author_account_id = match direction {
@@ -328,12 +529,40 @@ impl<'app> MessageHistoryUseCases<'app> {
     }
 }
 
-fn open_archived(
+/// Opens `message` by what its record says it seals (test round 1, T29h):
+/// a DM's text alone, or the whole body of a DM that carries files.
+pub(crate) fn open_archived(
     device: &DeviceKeyBundle,
     message: &ArchivedMessage,
-) -> Result<String, MessageHistoryError> {
+) -> Result<OpenedDirectMessage, MessageHistoryError> {
     let binding = message.binding(device)?;
-    Ok(open_local_message(device, &binding, message.sealed())?)
+    Ok(match message.body() {
+        ArchivedMessageBody::Text => OpenedDirectMessage {
+            text: open_local_message(device, &binding, message.sealed())?,
+            attachments: Vec::new(),
+        },
+        ArchivedMessageBody::Attachments => {
+            let body = open_local_message_body(device, &binding, message.sealed())?;
+            let body = decode_canonical_body::<DirectMessageAttachments>(&body)?;
+            OpenedDirectMessage {
+                text: body.text.into_inner(),
+                attachments: body.attachments.into_inner(),
+            }
+        }
+    })
+}
+
+pub(crate) fn conversation_attachment(
+    app: &HubApp,
+    attachment: &DirectMessageAttachment,
+) -> ConversationAttachment {
+    ConversationAttachment {
+        content_id: attachment.content_id,
+        file_name: attachment.file_name.as_str().to_owned(),
+        media_type: attachment.media_type.as_str().to_owned(),
+        plaintext_bytes: attachment.plaintext_bytes,
+        available: direct_message_attachment_is_local(app, attachment),
+    }
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -346,9 +575,15 @@ pub enum MessageHistoryError {
     /// another conversation.
     #[error("a reply may answer only a message of its own conversation")]
     ReplyTargetOutsideConversation,
-    /// Test round 1, T20: a reply's text is longer than a DM may be.
+    /// Test round 1, T20: a reply's text is longer than a DM may be; test
+    /// round 1, T29h: a caption longer than a DM with files may carry, or
+    /// more files than one DM carries.
     #[error(transparent)]
     Limit(#[from] LimitError),
+    /// Test round 1, T23: a shared content page asked for no entry or more
+    /// than it may hold.
+    #[error("shared content page request is invalid")]
+    InvalidPage,
     #[error(transparent)]
     Canonical(#[from] CanonicalWireError),
     #[error(transparent)]

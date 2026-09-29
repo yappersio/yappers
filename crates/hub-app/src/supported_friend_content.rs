@@ -7,7 +7,7 @@ use hub_core::{
     },
     content::{CONTENT_OFFER_CONTENT_TYPE, CONTENT_VERIFIED_RECEIPT_CONTENT_TYPE},
     content_provider::CONTENT_PROVIDER_CLAIM_CONTENT_TYPE,
-    direct_message::DIRECT_MESSAGE_REPLY_CONTENT_TYPE,
+    direct_message::{DIRECT_MESSAGE_ATTACHMENTS_CONTENT_TYPE, DIRECT_MESSAGE_REPLY_CONTENT_TYPE},
     profile_card::PROFILE_CARD_CONTENT_TYPE,
     stream::{
         STREAM_ACCEPT_CONTENT_TYPE, STREAM_OFFER_CONTENT_TYPE, STREAM_REJECT_CONTENT_TYPE,
@@ -26,6 +26,9 @@ pub(crate) enum SupportedFriendPacketContent {
     /// A DM that answers an earlier one (test round 1, T20), archived like
     /// [`Self::TextPlain`].
     DirectMessageReply,
+    /// A DM that carries files (test round 1, T29h), archived like
+    /// [`Self::TextPlain`] with its whole body.
+    DirectMessageAttachments,
     ContentOffer,
     ContentProviderClaim,
     ContentVerifiedReceipt,
@@ -61,6 +64,7 @@ impl SupportedFriendPacketContent {
         match content_type {
             MESSAGE_ARCHIVE_CONTENT_TYPE => Ok(Self::TextPlain),
             DIRECT_MESSAGE_REPLY_CONTENT_TYPE => Ok(Self::DirectMessageReply),
+            DIRECT_MESSAGE_ATTACHMENTS_CONTENT_TYPE => Ok(Self::DirectMessageAttachments),
             CONTENT_OFFER_CONTENT_TYPE => Ok(Self::ContentOffer),
             CONTENT_PROVIDER_CLAIM_CONTENT_TYPE => Ok(Self::ContentProviderClaim),
             CONTENT_VERIFIED_RECEIPT_CONTENT_TYPE => Ok(Self::ContentVerifiedReceipt),
@@ -82,6 +86,7 @@ impl SupportedFriendPacketContent {
         match self {
             Self::TextPlain
             | Self::DirectMessageReply
+            | Self::DirectMessageAttachments
             | Self::ContentProviderClaim
             | Self::ContentVerifiedReceipt
             | Self::ProfileCard
@@ -124,6 +129,11 @@ mod tests {
             (
                 SupportedFriendPacketContent::DirectMessageReply,
                 DIRECT_MESSAGE_REPLY_CONTENT_TYPE,
+                PayloadClass::INLINE,
+            ),
+            (
+                SupportedFriendPacketContent::DirectMessageAttachments,
+                DIRECT_MESSAGE_ATTACHMENTS_CONTENT_TYPE,
                 PayloadClass::INLINE,
             ),
             (
