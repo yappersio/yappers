@@ -14,6 +14,7 @@ import { experienceRelayMessages } from "./experienceRelay";
 import { experienceSkyMessages } from "./experienceSky";
 import { feedbackMessages } from "./feedback";
 import { homeMessages } from "./home";
+import { iconPickerMessages } from "./iconPicker";
 import { mailboxMessages } from "./mailbox";
 import { messagesMessages } from "./messages";
 import { networkMessages } from "./network";
@@ -55,6 +56,7 @@ export const trCatalog: MessageCatalog = {
   recovery: recoveryMessages,
   appearance: appearanceMessages,
   ui: uiMessages,
+  iconPicker: iconPickerMessages,
   shell: shellMessages,
   spaceAdmin: spaceAdminMessages,
   experienceSky: experienceSkyMessages,

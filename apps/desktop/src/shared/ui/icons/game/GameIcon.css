@@ -1,0 +1,27 @@
+/*
+ * GameIcon (T11): the fantasy icon library's inline SVG. The artwork fills with `currentColor`,
+ * so every look colours it through the text tokens of the place it sits in; nothing here names a
+ * colour. Skins add only what a look draws differently: Pixel City's hard, unsmoothed edges.
+ * GameIcon.tsx imports this file into its own layers (hub.components, hub.skins).
+ *
+ * The component imports this file, so a build can put it ahead of styles/layers.css; the
+ * statement below restates that file's layer order (the same list), so the order comes out
+ * right whichever of the two the browser reads first.
+ */
+@layer hub.legacy, hub.reset, hub.tokens, hub.base, hub.components, hub.features, hub.skins,
+  hub.a11y;
+
+@layer hub.components {
+  [data-scope="game-icon"][data-part="root"] {
+    display: inline-block;
+    flex: none;
+    vertical-align: middle;
+  }
+}
+
+@layer hub.skins {
+  /* Pixel City: the artwork sits on the pixel grid, so its edges stay crisp. */
+  .hub-exp-pixel [data-scope="game-icon"][data-part="root"] {
+    shape-rendering: crispEdges;
+  }
+}

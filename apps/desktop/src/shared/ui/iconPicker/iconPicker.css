@@ -1,0 +1,169 @@
+/*
+ * IconPicker (T11): structure and token consumption in hub.components, the few per-look touches
+ * in hub.skins, forced colours and reduced motion in hub.a11y. Colour, radius, control size and
+ * motion all come from the look and experience tokens (Pixel City and Relay have square
+ * corners, the others their own radii); nothing here names a colour. A consumer may set
+ * --hub-icon-picker-grid-max to change how tall the grid grows before it scrolls. Only
+ * transform is animated (the press); reduced motion removes it.
+ *
+ * The component imports this file, so a build can put it ahead of styles/layers.css; the
+ * statement below restates that file's layer order (the same list), so the order comes out
+ * right whichever of the two the browser reads first.
+ */
+@layer hub.legacy, hub.reset, hub.tokens, hub.base, hub.components, hub.features, hub.skins,
+  hub.a11y;
+
+@layer hub.components {
+  [data-scope="icon-picker"][data-part="root"] {
+    display: grid;
+    gap: var(--hub-space-2);
+    min-inline-size: 0;
+  }
+
+  [data-scope="icon-picker"][data-part="bar"] {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--hub-space-2);
+  }
+  [data-scope="icon-picker"][data-part="search"] {
+    flex: 1 1 10rem;
+    min-inline-size: 0;
+  }
+  /* The No icon button keeps its whole label; the search field gives way. */
+  [data-scope="icon-picker"][data-part="bar"] > [data-scope="button"][data-part="root"] {
+    flex: none;
+  }
+
+  /* Category tabs: chips that wrap, each an icon of its category (or the word All). */
+  [data-scope="icon-picker"][data-part="categories"] {
+    display: flex;
+    flex-wrap: wrap;
+    gap: var(--hub-space-1);
+  }
+  [data-scope="icon-picker"][data-part="category"] {
+    position: relative;
+    display: inline-grid;
+    place-items: center;
+    min-inline-size: var(--hub-control-md);
+    block-size: var(--hub-control-md);
+    padding: 0 var(--hub-space-2);
+    border: 0;
+    border-radius: var(--hub-radius-control);
+    background: transparent;
+    color: var(--hub-text-secondary);
+    font: var(--hub-type-button);
+    cursor: pointer;
+  }
+  [data-scope="icon-picker"][data-part="category"]:hover {
+    background: var(--hub-surface-hover);
+    color: var(--hub-text-primary);
+  }
+  [data-scope="icon-picker"][data-part="category"][data-state="open"] {
+    background: var(--hub-accent-soft);
+    color: var(--hub-accent-ink);
+  }
+  [data-scope="icon-picker"][data-part="category"][data-empty] {
+    opacity: 0.45;
+  }
+  /* The match count of a tab while a search is active. */
+  [data-scope="icon-picker"][data-part="category-count"] {
+    position: absolute;
+    inset-block-start: calc(var(--hub-space-1) * -1);
+    inset-inline-end: calc(var(--hub-space-1) * -1);
+    min-inline-size: var(--hub-space-4);
+    padding: 0 var(--hub-space-1);
+    border-radius: var(--hub-radius-pill);
+    background: var(--hub-surface-raised);
+    box-shadow: inset 0 0 0 1px var(--hub-line-default);
+    color: var(--hub-text-secondary);
+    font: var(--hub-type-micro);
+    font-variant-numeric: tabular-nums;
+    text-align: center;
+  }
+
+  /* The grid: square cells that fill the row, scrolling past --hub-icon-picker-grid-max. */
+  [data-scope="icon-picker"][data-part="grid"] {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(var(--hub-control-xl), 1fr));
+    gap: var(--hub-space-1);
+    max-block-size: var(--hub-icon-picker-grid-max, 17rem);
+    overflow-y: auto;
+    overscroll-behavior: contain;
+    /* Room for the focus ring of a cell on the grid's edge. */
+    padding: var(--hub-space-1-5);
+    border-radius: var(--hub-radius-md);
+    background: var(--hub-surface-sunken);
+    box-shadow: inset 0 0 0 1px var(--hub-line-subtle);
+  }
+  [data-scope="icon-picker"][data-part="option"] {
+    display: grid;
+    place-items: center;
+    aspect-ratio: 1;
+    padding: 0;
+    border: 0;
+    border-radius: var(--hub-radius-md);
+    background: transparent;
+    color: var(--hub-text-secondary);
+    cursor: pointer;
+    transition: transform var(--hub-motion-micro) var(--hub-ease-standard);
+  }
+  [data-scope="icon-picker"][data-part="option"]:hover {
+    background: var(--hub-surface-hover);
+    color: var(--hub-text-primary);
+  }
+  [data-scope="icon-picker"][data-part="option"]:active {
+    transform: scale(var(--hub-press-scale)) translateY(var(--hub-press-shift));
+  }
+  [data-scope="icon-picker"][data-part="option"][aria-selected="true"] {
+    background: var(--hub-accent-soft);
+    color: var(--hub-accent-ink);
+    box-shadow: inset 0 0 0 2px var(--hub-accent);
+  }
+
+  /* Loading: the spinner keeps the grid's place. */
+  [data-scope="icon-picker"][data-part="status"] {
+    display: grid;
+    place-items: center;
+    min-block-size: 8rem;
+  }
+
+  /* The name of the icon or tab under the pointer or focus, else the chosen icon, else a count. */
+  [data-scope="icon-picker"][data-part="caption"] {
+    margin: 0;
+    min-block-size: 1lh;
+    color: var(--hub-text-tertiary);
+  }
+}
+
+@layer hub.skins {
+  /* Pixel City: the chosen cell wears the look's stepped frame width. */
+  .hub-exp-pixel [data-scope="icon-picker"][data-part="option"][aria-selected="true"] {
+    box-shadow: inset 0 0 0 var(--hub-line-width, 2px) var(--hub-accent);
+  }
+}
+
+@layer hub.a11y {
+  @media (forced-colors: active) {
+    [data-scope="icon-picker"][data-part="grid"] {
+      outline: 1px solid CanvasText;
+      outline-offset: -1px;
+    }
+    [data-scope="icon-picker"][data-part="category"][data-state="open"],
+    [data-scope="icon-picker"][data-part="option"][aria-selected="true"] {
+      forced-color-adjust: none;
+      background: Highlight;
+      color: HighlightText;
+      box-shadow: none;
+    }
+    [data-scope="icon-picker"][data-part="category-count"] {
+      outline: 1px solid CanvasText;
+      outline-offset: -1px;
+    }
+  }
+
+  /* Reduced motion (design-system 8.5): no press travel or scale. */
+  :root[data-hub-motion="reduced"] [data-scope="icon-picker"][data-part="option"]:active {
+    transform: none;
+  }
+}

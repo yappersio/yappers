@@ -1,0 +1,1815 @@
+{
+  "categories": [
+    { "id": "roles", "title": "Roles and ranks" },
+    { "id": "magic", "title": "Magic" },
+    { "id": "creatures", "title": "Creatures" },
+    { "id": "nature", "title": "Nature" },
+    { "id": "objects", "title": "Objects" },
+    { "id": "play", "title": "Music and play" },
+    { "id": "craft", "title": "Craft and tech" },
+    { "id": "places", "title": "Places" },
+    { "id": "food", "title": "Food and fun" }
+  ],
+  "icons": [
+    {
+      "id": "crown",
+      "source": "lorc/crown.svg",
+      "category": "roles",
+      "name": "Crown",
+      "tags": [
+        "king", "queen", "royal", "leader", "owner", "founder", "ruler", "kral", "kralice", "tac",
+        "sahip", "lider", "admin"
+      ]
+    },
+    {
+      "id": "queen-crown",
+      "source": "lorc/queen-crown.svg",
+      "category": "roles",
+      "name": "Queen crown",
+      "tags": ["royal", "princess", "admin", "monarch", "kralice", "tac", "yonetici"]
+    },
+    {
+      "id": "laurel-crown",
+      "source": "lorc/laurel-crown.svg",
+      "category": "roles",
+      "name": "Laurel crown",
+      "tags": [
+        "laurels", "wreath", "champion", "winner", "honor", "victory", "defne", "tac", "sampiyon",
+        "zafer"
+      ]
+    },
+    {
+      "id": "heart-shield",
+      "source": "delapouite/heart-shield.svg",
+      "category": "roles",
+      "name": "Heart shield",
+      "tags": [
+        "protect", "love", "guard", "care", "healer", "friend", "kalkan", "kalp", "koruma", "sevgi",
+        "supporter", "helper"
+      ]
+    },
+    {
+      "id": "checkered-shield",
+      "source": "lorc/checked-shield.svg",
+      "category": "roles",
+      "name": "Checkered shield",
+      "tags": [
+        "heraldry", "guard", "defense", "knight", "kalkan", "damali", "koruma", "sovalye", "mod"
+      ]
+    },
+    {
+      "id": "castle-shield",
+      "source": "lorc/crenulated-shield.svg",
+      "category": "roles",
+      "name": "Castle shield",
+      "tags": [
+        "castle", "tower", "fortress", "defense", "wall", "kale", "kalkan", "savunma", "moderator"
+      ]
+    },
+    {
+      "id": "dragon-shield",
+      "source": "delapouite/dragon-shield.svg",
+      "category": "roles",
+      "name": "Dragon shield",
+      "tags": ["wyvern", "guard", "defense", "beast", "ejderha", "kalkan"]
+    },
+    {
+      "id": "lightning-shield",
+      "source": "lorc/lightning-shield.svg",
+      "category": "roles",
+      "name": "Lightning shield",
+      "tags": [
+        "thunder", "bolt", "storm", "guard", "energy", "simsek", "yildirim", "kalkan", "moderator"
+      ]
+    },
+    {
+      "id": "winged-shield",
+      "source": "lorc/winged-shield.svg",
+      "category": "roles",
+      "name": "Winged shield",
+      "tags": ["wings", "angel", "guardian", "protect", "kanat", "kalkan", "koruyucu"]
+    },
+    {
+      "id": "round-shield",
+      "source": "delapouite/viking-shield.svg",
+      "category": "roles",
+      "name": "Round shield",
+      "tags": ["viking", "norse", "buckler", "guard", "kalkan", "yuvarlak"]
+    },
+    {
+      "id": "broadsword",
+      "source": "lorc/broadsword.svg",
+      "category": "roles",
+      "name": "Broadsword",
+      "tags": [
+        "sword", "blade", "warrior", "fight", "knight", "weapon", "kilic", "savasci", "silah"
+      ]
+    },
+    {
+      "id": "crossed-swords",
+      "source": "lorc/crossed-swords.svg",
+      "category": "roles",
+      "name": "Crossed swords",
+      "tags": [
+        "duel", "battle", "fight", "war", "pvp", "arena", "capraz", "kilic", "savas", "dovus"
+      ]
+    },
+    {
+      "id": "winged-sword",
+      "source": "lorc/winged-sword.svg",
+      "category": "roles",
+      "name": "Winged sword",
+      "tags": ["sword", "flying", "legend", "blade", "kanatli", "kilic"]
+    },
+    {
+      "id": "sword-in-stone",
+      "source": "lorc/sword-in-stone.svg",
+      "category": "roles",
+      "name": "Sword in the stone",
+      "tags": ["excalibur", "legend", "chosen", "king", "kilic", "tas", "efsane"]
+    },
+    {
+      "id": "viking-helmet",
+      "source": "delapouite/viking-helmet.svg",
+      "category": "roles",
+      "name": "Viking helmet",
+      "tags": ["horned", "norse", "warrior", "helm", "viking", "kask", "savasci"]
+    },
+    {
+      "id": "dwarf-helmet",
+      "source": "kier-heyl/dwarf-helmet.svg",
+      "category": "roles",
+      "name": "Dwarf helmet",
+      "tags": ["dwarf", "miner", "warrior", "helm", "fantasy", "cuce", "kask"]
+    },
+    {
+      "id": "elf-helmet",
+      "source": "kier-heyl/elf-helmet.svg",
+      "category": "roles",
+      "name": "Elf helmet",
+      "tags": ["elven", "winged", "helm", "fantasy", "elf", "kask"]
+    },
+    {
+      "id": "knight-helmet",
+      "source": "lorc/visored-helm.svg",
+      "category": "roles",
+      "name": "Knight helmet",
+      "tags": [
+        "knight", "visor", "armor", "guard", "paladin", "sovalye", "migfer", "kask", "zirh",
+        "moderator", "mod"
+      ]
+    },
+    {
+      "id": "spartan-helmet",
+      "source": "delapouite/spartan-helmet.svg",
+      "category": "roles",
+      "name": "Spartan helmet",
+      "tags": ["greek", "warrior", "hoplite", "spartali", "kask"]
+    },
+    {
+      "id": "samurai-helmet",
+      "source": "delapouite/samurai-helmet.svg",
+      "category": "roles",
+      "name": "Samurai helmet",
+      "tags": ["kabuto", "japan", "warrior", "samuray", "kask"]
+    },
+    {
+      "id": "medal",
+      "source": "lorc/medal.svg",
+      "category": "roles",
+      "name": "Medal",
+      "tags": ["award", "prize", "honor", "winner", "madalya", "odul", "veteran"]
+    },
+    {
+      "id": "ribbon-medal",
+      "source": "delapouite/ribbon-medal.svg",
+      "category": "roles",
+      "name": "Ribbon medal",
+      "tags": ["award", "rosette", "prize", "honor", "madalya", "kurdele", "odul"]
+    },
+    {
+      "id": "star-medal",
+      "source": "delapouite/star-medal.svg",
+      "category": "roles",
+      "name": "Star medal",
+      "tags": ["award", "star", "honor", "veteran", "yildiz", "madalya", "odul"]
+    },
+    {
+      "id": "trophy",
+      "source": "lorc/trophy.svg",
+      "category": "roles",
+      "name": "Trophy",
+      "tags": ["cup", "winner", "champion", "first", "prize", "kupa", "sampiyon", "odul"]
+    },
+    {
+      "id": "diamond-trophy",
+      "source": "delapouite/diamond-trophy.svg",
+      "category": "roles",
+      "name": "Diamond trophy",
+      "tags": ["premium", "gem", "winner", "vip", "elmas", "kupa"]
+    },
+    {
+      "id": "achievement",
+      "source": "skoll/achievement.svg",
+      "category": "roles",
+      "name": "Achievement",
+      "tags": ["rosette", "badge", "award", "ribbon", "basari", "rozet"]
+    },
+    {
+      "id": "royal-seal",
+      "source": "lorc/wax-seal.svg",
+      "category": "roles",
+      "name": "Royal seal",
+      "tags": ["stamp", "official", "verified", "crown", "muhur", "onayli"]
+    },
+    {
+      "id": "rank-1",
+      "source": "skoll/rank-1.svg",
+      "category": "roles",
+      "name": "Rank 1",
+      "tags": ["chevron", "tier", "level", "bronze", "rutbe", "seviye"]
+    },
+    {
+      "id": "rank-2",
+      "source": "skoll/rank-2.svg",
+      "category": "roles",
+      "name": "Rank 2",
+      "tags": ["chevrons", "tier", "level", "silver", "rutbe", "seviye"]
+    },
+    {
+      "id": "rank-3",
+      "source": "skoll/rank-3.svg",
+      "category": "roles",
+      "name": "Rank 3",
+      "tags": ["chevrons", "star", "tier", "level", "gold", "rutbe", "seviye", "yildiz"]
+    },
+    {
+      "id": "king",
+      "source": "lorc/king.svg",
+      "category": "roles",
+      "name": "King",
+      "tags": ["ruler", "monarch", "leader", "owner", "crown", "kral", "sahip", "lider", "admin"]
+    },
+    {
+      "id": "wizard",
+      "source": "delapouite/wizard-face.svg",
+      "category": "roles",
+      "name": "Wizard",
+      "tags": ["mage", "sorcerer", "magic", "beard", "buyucu", "sihirbaz"]
+    },
+    {
+      "id": "witch",
+      "source": "cathelineau/witch-face.svg",
+      "category": "roles",
+      "name": "Witch",
+      "tags": ["sorceress", "hex", "magic", "hat", "cadi", "buyucu"]
+    },
+    {
+      "id": "archer",
+      "source": "delapouite/archer.svg",
+      "category": "roles",
+      "name": "Archer",
+      "tags": ["bow", "ranger", "hunter", "arrow", "okcu", "yay"]
+    },
+    {
+      "id": "ninja",
+      "source": "darkzaitzev/ninja-head.svg",
+      "category": "roles",
+      "name": "Ninja",
+      "tags": ["stealth", "shadow", "assassin", "mask", "ninja", "golge"]
+    },
+    {
+      "id": "mounted-knight",
+      "source": "skoll/mounted-knight.svg",
+      "category": "roles",
+      "name": "Knight on horse",
+      "tags": ["cavalry", "paladin", "lance", "rider", "sovalye", "at", "suvari"]
+    },
+    {
+      "id": "rune-stone",
+      "source": "lorc/rune-stone.svg",
+      "category": "magic",
+      "name": "Rune stone",
+      "tags": ["runes", "glyph", "spell", "magic", "tile", "run", "tas", "buyu"]
+    },
+    {
+      "id": "magic-portal",
+      "source": "lorc/magic-portal.svg",
+      "category": "magic",
+      "name": "Magic portal",
+      "tags": ["gateway", "teleport", "door", "warp", "portal", "gecit", "kapi"]
+    },
+    {
+      "id": "magic-lamp",
+      "source": "lorc/magic-lamp.svg",
+      "category": "magic",
+      "name": "Magic lamp",
+      "tags": ["genie", "wish", "aladdin", "sihirli", "lamba", "cin", "dilek"]
+    },
+    {
+      "id": "magic-hat",
+      "source": "delapouite/magic-hat.svg",
+      "category": "magic",
+      "name": "Magic hat",
+      "tags": ["rabbit", "trick", "magician", "top", "hat", "sihirbaz", "sapka", "tavsan", "numara"]
+    },
+    {
+      "id": "wizard-staff",
+      "source": "lorc/wizard-staff.svg",
+      "category": "magic",
+      "name": "Wizard staff",
+      "tags": ["mage", "cane", "magic", "spell", "asa", "sihirbaz"]
+    },
+    {
+      "id": "orb-wand",
+      "source": "willdabeast/orb-wand.svg",
+      "category": "magic",
+      "name": "Orb wand",
+      "tags": ["scepter", "staff", "magic", "degnek", "asa", "kure"]
+    },
+    {
+      "id": "crystal-wand",
+      "source": "lorc/crystal-wand.svg",
+      "category": "magic",
+      "name": "Crystal wand",
+      "tags": ["staff", "gem", "magic", "kristal", "asa"]
+    },
+    {
+      "id": "fairy-wand",
+      "source": "lorc/fairy-wand.svg",
+      "category": "magic",
+      "name": "Fairy wand",
+      "tags": ["sparkle", "star", "magic", "wish", "peri", "degnek", "yildiz"]
+    },
+    {
+      "id": "spell-book",
+      "source": "delapouite/spell-book.svg",
+      "category": "magic",
+      "name": "Spell book",
+      "tags": ["grimoire", "tome", "magic", "buyu", "kitabi"]
+    },
+    {
+      "id": "crystal-ball",
+      "source": "lorc/crystal-ball.svg",
+      "category": "magic",
+      "name": "Crystal ball",
+      "tags": ["fortune", "seer", "orb", "predict", "kristal", "kure", "falci"]
+    },
+    {
+      "id": "crystal-cluster",
+      "source": "lorc/crystal-cluster.svg",
+      "category": "magic",
+      "name": "Crystal cluster",
+      "tags": ["gems", "shards", "mineral", "kristal", "kume"]
+    },
+    {
+      "id": "crystals",
+      "source": "lorc/crystal-growth.svg",
+      "category": "magic",
+      "name": "Crystals",
+      "tags": ["gems", "quartz", "mineral", "kristaller"]
+    },
+    {
+      "id": "floating-crystal",
+      "source": "lorc/floating-crystal.svg",
+      "category": "magic",
+      "name": "Floating crystal",
+      "tags": ["gem", "mana", "shard", "kristal"]
+    },
+    {
+      "id": "magic-broom",
+      "source": "delapouite/magic-broom.svg",
+      "category": "magic",
+      "name": "Magic broom",
+      "tags": ["witch", "sweep", "flying", "sihirli", "supurge", "cadi"]
+    },
+    {
+      "id": "potion",
+      "source": "lorc/potion-ball.svg",
+      "category": "magic",
+      "name": "Potion",
+      "tags": ["flask", "brew", "elixir", "iksir"]
+    },
+    {
+      "id": "round-potion",
+      "source": "caro-asercion/round-potion.svg",
+      "category": "magic",
+      "name": "Round potion",
+      "tags": ["flask", "elixir", "brew", "iksir", "sise"]
+    },
+    {
+      "id": "health-potion",
+      "source": "delapouite/health-potion.svg",
+      "category": "magic",
+      "name": "Health potion",
+      "tags": ["heal", "heart", "elixir", "life", "can", "iksiri", "saglik"]
+    },
+    {
+      "id": "bubbling-flask",
+      "source": "lorc/bubbling-flask.svg",
+      "category": "magic",
+      "name": "Bubbling flask",
+      "tags": ["potion", "brew", "alchemy", "kabarcikli", "iksir", "simya"]
+    },
+    {
+      "id": "potion-bottle",
+      "source": "lorc/standing-potion.svg",
+      "category": "magic",
+      "name": "Potion bottle",
+      "tags": ["flask", "elixir", "iksir", "sise"]
+    },
+    {
+      "id": "love-potion",
+      "source": "lorc/heart-bottle.svg",
+      "category": "magic",
+      "name": "Love potion",
+      "tags": ["heart", "elixir", "romance", "ask", "iksiri", "kalp"]
+    },
+    {
+      "id": "dragon-orb",
+      "source": "delapouite/dragon-orb.svg",
+      "category": "magic",
+      "name": "Dragon orb",
+      "tags": ["globe", "dragon", "crystal", "ejderha", "kure"]
+    },
+    {
+      "id": "frozen-orb",
+      "source": "lorc/frozen-orb.svg",
+      "category": "magic",
+      "name": "Frozen orb",
+      "tags": ["ice", "snowflake", "globe", "cold", "buz", "kure", "kar"]
+    },
+    {
+      "id": "fire-spell",
+      "source": "delapouite/fire-spell-cast.svg",
+      "category": "magic",
+      "name": "Fire spell",
+      "tags": ["flame", "cast", "hand", "magic", "ates", "buyu"]
+    },
+    {
+      "id": "ice-spell",
+      "source": "delapouite/ice-spell-cast.svg",
+      "category": "magic",
+      "name": "Ice spell",
+      "tags": ["frost", "cast", "hand", "magic", "buz", "buyu"]
+    },
+    {
+      "id": "lightning-spell",
+      "source": "delapouite/bolt-spell-cast.svg",
+      "category": "magic",
+      "name": "Lightning spell",
+      "tags": ["bolt", "cast", "hand", "magic", "simsek", "buyu"]
+    },
+    {
+      "id": "sparkles",
+      "source": "delapouite/sparkles.svg",
+      "category": "magic",
+      "name": "Sparkles",
+      "tags": ["glitter", "stars", "shine", "magic", "new", "parilti", "yildiz"]
+    },
+    {
+      "id": "cauldron",
+      "source": "lorc/cauldron.svg",
+      "category": "magic",
+      "name": "Cauldron",
+      "tags": ["brew", "witch", "pot", "potion", "kazan", "cadi"]
+    },
+    {
+      "id": "star-swirl",
+      "source": "lorc/star-swirl.svg",
+      "category": "magic",
+      "name": "Star swirl",
+      "tags": ["galaxy", "cosmos", "spiral", "yildiz", "girdap"]
+    },
+    {
+      "id": "dragon",
+      "source": "lorc/dragon-head.svg",
+      "category": "creatures",
+      "name": "Dragon",
+      "tags": ["wyrm", "fire", "beast", "ejderha"]
+    },
+    {
+      "id": "spiked-dragon",
+      "source": "delapouite/spiked-dragon-head.svg",
+      "category": "creatures",
+      "name": "Spiked dragon",
+      "tags": ["wyrm", "fire", "beast", "horns", "ejderha", "dikenli"]
+    },
+    {
+      "id": "wyvern",
+      "source": "lorc/wyvern.svg",
+      "category": "creatures",
+      "name": "Wyvern",
+      "tags": ["dragon", "wings", "flying", "beast", "ejderha", "kanat"]
+    },
+    {
+      "id": "griffin",
+      "source": "delapouite/griffin-symbol.svg",
+      "category": "creatures",
+      "name": "Griffin",
+      "tags": ["gryphon", "eagle", "lion", "heraldry", "grifon"]
+    },
+    {
+      "id": "pegasus",
+      "source": "skoll/pegasus.svg",
+      "category": "creatures",
+      "name": "Pegasus",
+      "tags": ["winged", "horse", "kanatli", "at"]
+    },
+    {
+      "id": "unicorn",
+      "source": "delapouite/unicorn.svg",
+      "category": "creatures",
+      "name": "Unicorn",
+      "tags": ["horse", "horn", "fantasy", "tekboynuz", "at"]
+    },
+    {
+      "id": "mermaid",
+      "source": "delapouite/mermaid.svg",
+      "category": "creatures",
+      "name": "Mermaid",
+      "tags": ["sea", "siren", "tail", "denizkizi"]
+    },
+    {
+      "id": "centaur",
+      "source": "delapouite/centaur.svg",
+      "category": "creatures",
+      "name": "Centaur",
+      "tags": ["horse", "archer", "myth", "sentor", "at"]
+    },
+    {
+      "id": "wolf",
+      "source": "lorc/wolf-head.svg",
+      "category": "creatures",
+      "name": "Wolf",
+      "tags": ["howl", "pack", "fierce", "kurt"]
+    },
+    {
+      "id": "howling-wolf",
+      "source": "lorc/wolf-howl.svg",
+      "category": "creatures",
+      "name": "Howling wolf",
+      "tags": ["moon", "night", "pack", "kurt", "uluma", "ay"]
+    },
+    {
+      "id": "lion",
+      "source": "lorc/lion.svg",
+      "category": "creatures",
+      "name": "Lion",
+      "tags": ["king", "cat", "mane", "aslan"]
+    },
+    {
+      "id": "bear",
+      "source": "delapouite/bear-head.svg",
+      "category": "creatures",
+      "name": "Bear",
+      "tags": ["grizzly", "ayi"]
+    },
+    {
+      "id": "fox",
+      "source": "caro-asercion/fox.svg",
+      "category": "creatures",
+      "name": "Fox",
+      "tags": ["sly", "clever", "tilki"]
+    },
+    {
+      "id": "cat",
+      "source": "lorc/cat.svg",
+      "category": "creatures",
+      "name": "Cat",
+      "tags": ["kitty", "pet", "kedi"]
+    },
+    {
+      "id": "owl",
+      "source": "lorc/owl.svg",
+      "category": "creatures",
+      "name": "Owl",
+      "tags": ["night", "wise", "bird", "baykus"]
+    },
+    {
+      "id": "raven",
+      "source": "lorc/raven.svg",
+      "category": "creatures",
+      "name": "Raven",
+      "tags": ["crow", "bird", "dark", "kuzgun", "karga"]
+    },
+    {
+      "id": "eagle",
+      "source": "delapouite/eagle-head.svg",
+      "category": "creatures",
+      "name": "Eagle",
+      "tags": ["hawk", "bird", "kartal"]
+    },
+    {
+      "id": "swan",
+      "source": "lorc/swan.svg",
+      "category": "creatures",
+      "name": "Swan",
+      "tags": ["bird", "lake", "kugu"]
+    },
+    {
+      "id": "hummingbird",
+      "source": "delapouite/hummingbird.svg",
+      "category": "creatures",
+      "name": "Hummingbird",
+      "tags": ["bird", "nectar", "sinekkusu"]
+    },
+    {
+      "id": "penguin",
+      "source": "delapouite/penguin.svg",
+      "category": "creatures",
+      "name": "Penguin",
+      "tags": ["bird", "ice", "penguen"]
+    },
+    {
+      "id": "snake",
+      "source": "lorc/snake.svg",
+      "category": "creatures",
+      "name": "Snake",
+      "tags": ["serpent", "yilan"]
+    },
+    {
+      "id": "frog",
+      "source": "lorc/frog.svg",
+      "category": "creatures",
+      "name": "Frog",
+      "tags": ["toad", "pond", "kurbaga"]
+    },
+    {
+      "id": "turtle",
+      "source": "lorc/turtle.svg",
+      "category": "creatures",
+      "name": "Turtle",
+      "tags": ["shell", "slow", "kaplumbaga"]
+    },
+    {
+      "id": "octopus",
+      "source": "lorc/octopus.svg",
+      "category": "creatures",
+      "name": "Octopus",
+      "tags": ["tentacles", "sea", "ahtapot"]
+    },
+    {
+      "id": "dolphin",
+      "source": "delapouite/dolphin.svg",
+      "category": "creatures",
+      "name": "Dolphin",
+      "tags": ["sea", "ocean", "yunus"]
+    },
+    {
+      "id": "whale-tail",
+      "source": "delapouite/whale-tail.svg",
+      "category": "creatures",
+      "name": "Whale tail",
+      "tags": ["sea", "ocean", "balina", "kuyruk"]
+    },
+    {
+      "id": "butterfly",
+      "source": "lorc/butterfly.svg",
+      "category": "creatures",
+      "name": "Butterfly",
+      "tags": ["insect", "wings", "kelebek"]
+    },
+    {
+      "id": "bee",
+      "source": "lorc/bee.svg",
+      "category": "creatures",
+      "name": "Bee",
+      "tags": ["honey", "insect", "ari"]
+    },
+    {
+      "id": "rabbit",
+      "source": "delapouite/rabbit.svg",
+      "category": "creatures",
+      "name": "Rabbit",
+      "tags": ["bunny", "hare", "tavsan"]
+    },
+    {
+      "id": "deer",
+      "source": "caro-asercion/deer-head.svg",
+      "category": "creatures",
+      "name": "Deer",
+      "tags": ["stag", "antlers", "geyik"]
+    },
+    {
+      "id": "horse",
+      "source": "delapouite/horse-head.svg",
+      "category": "creatures",
+      "name": "Horse",
+      "tags": ["steed", "stallion", "at"]
+    },
+    {
+      "id": "t-rex",
+      "source": "lorc/dinosaur-rex.svg",
+      "category": "creatures",
+      "name": "T-rex",
+      "tags": ["dinosaur", "dino", "dinozor"]
+    },
+    {
+      "id": "flame",
+      "source": "carl-olsen/flame.svg",
+      "category": "nature",
+      "name": "Flame",
+      "tags": ["fire", "burn", "hot", "alev", "ates"]
+    },
+    {
+      "id": "campfire",
+      "source": "lorc/campfire.svg",
+      "category": "nature",
+      "name": "Campfire",
+      "tags": ["fire", "camp", "wood", "kamp", "atesi"]
+    },
+    {
+      "id": "lightning-bolt",
+      "source": "lorc/focused-lightning.svg",
+      "category": "nature",
+      "name": "Lightning bolt",
+      "tags": ["thunder", "storm", "energy", "simsek", "yildirim"]
+    },
+    {
+      "id": "sun",
+      "source": "lorc/sun.svg",
+      "category": "nature",
+      "name": "Sun",
+      "tags": ["day", "sunny", "light", "gunes"]
+    },
+    {
+      "id": "sunrise",
+      "source": "delapouite/sunrise.svg",
+      "category": "nature",
+      "name": "Sunrise",
+      "tags": ["dawn", "morning", "gun", "dogumu"]
+    },
+    {
+      "id": "moon",
+      "source": "lorc/moon.svg",
+      "category": "nature",
+      "name": "Moon",
+      "tags": ["crescent", "night", "ay", "gece"]
+    },
+    {
+      "id": "night-sky",
+      "source": "lorc/night-sky.svg",
+      "category": "nature",
+      "name": "Night sky",
+      "tags": ["moon", "mountains", "dark", "gece", "gokyuzu"]
+    },
+    {
+      "id": "star",
+      "source": "delapouite/round-star.svg",
+      "category": "nature",
+      "name": "Star",
+      "tags": ["favorite", "rating", "yildiz", "favori", "vip"]
+    },
+    {
+      "id": "shooting-star",
+      "source": "delapouite/falling-star.svg",
+      "category": "nature",
+      "name": "Shooting star",
+      "tags": ["comet", "wish", "kayan", "yildiz"]
+    },
+    {
+      "id": "sparkle-star",
+      "source": "delapouite/polar-star.svg",
+      "category": "nature",
+      "name": "Sparkle star",
+      "tags": ["north", "shine", "kutup", "yildizi"]
+    },
+    {
+      "id": "snowflake",
+      "source": "lorc/snowflake-2.svg",
+      "category": "nature",
+      "name": "Snowflake",
+      "tags": ["winter", "ice", "cold", "kar", "tanesi", "kis"]
+    },
+    {
+      "id": "tornado",
+      "source": "lorc/tornado.svg",
+      "category": "nature",
+      "name": "Tornado",
+      "tags": ["wind", "storm", "twister", "kasirga"]
+    },
+    {
+      "id": "rain",
+      "source": "lorc/raining.svg",
+      "category": "nature",
+      "name": "Rain",
+      "tags": ["cloud", "storm", "weather", "yagmur"]
+    },
+    {
+      "id": "snowfall",
+      "source": "lorc/snowing.svg",
+      "category": "nature",
+      "name": "Snowfall",
+      "tags": ["snow", "cloud", "winter", "weather", "kar", "yagisi", "kis"]
+    },
+    {
+      "id": "wave",
+      "source": "lorc/wave-crest.svg",
+      "category": "nature",
+      "name": "Wave",
+      "tags": ["sea", "ocean", "water", "surf", "dalga", "deniz"]
+    },
+    {
+      "id": "water-drop",
+      "source": "sbed/water-drop.svg",
+      "category": "nature",
+      "name": "Water drop",
+      "tags": ["rain", "liquid", "su", "damla"]
+    },
+    {
+      "id": "mountains",
+      "source": "lorc/mountains.svg",
+      "category": "nature",
+      "name": "Mountains",
+      "tags": ["peaks", "hike", "dag"]
+    },
+    {
+      "id": "pine-tree",
+      "source": "lorc/pine-tree.svg",
+      "category": "nature",
+      "name": "Pine tree",
+      "tags": ["evergreen", "forest", "cam", "agac"]
+    },
+    {
+      "id": "oak-tree",
+      "source": "lorc/oak.svg",
+      "category": "nature",
+      "name": "Oak tree",
+      "tags": ["forest", "wood", "mese", "agac"]
+    },
+    {
+      "id": "palm-tree",
+      "source": "delapouite/palm-tree.svg",
+      "category": "nature",
+      "name": "Palm tree",
+      "tags": ["tropical", "beach", "palmiye"]
+    },
+    {
+      "id": "oak-leaf",
+      "source": "delapouite/oak-leaf.svg",
+      "category": "nature",
+      "name": "Oak leaf",
+      "tags": ["leaf", "autumn", "yaprak", "mese"]
+    },
+    {
+      "id": "clover",
+      "source": "lorc/clover.svg",
+      "category": "nature",
+      "name": "Clover",
+      "tags": ["luck", "lucky", "four", "leaf", "yonca", "sans"]
+    },
+    {
+      "id": "sprout",
+      "source": "lorc/sprout.svg",
+      "category": "nature",
+      "name": "Sprout",
+      "tags": ["seedling", "grow", "plant", "filiz", "newcomer"]
+    },
+    {
+      "id": "sunflower",
+      "source": "delapouite/sunflower.svg",
+      "category": "nature",
+      "name": "Sunflower",
+      "tags": ["flower", "yellow", "aycicegi", "cicek"]
+    },
+    {
+      "id": "rose",
+      "source": "lorc/rose.svg",
+      "category": "nature",
+      "name": "Rose",
+      "tags": ["flower", "love", "gul", "cicek"]
+    },
+    {
+      "id": "mushroom",
+      "source": "lorc/mushroom.svg",
+      "category": "nature",
+      "name": "Mushroom",
+      "tags": ["fungi", "forest", "mantar"]
+    },
+    {
+      "id": "feather",
+      "source": "lorc/feather.svg",
+      "category": "nature",
+      "name": "Feather",
+      "tags": ["quill", "bird", "light", "tuy"]
+    },
+    {
+      "id": "paw-print",
+      "source": "lorc/paw-print.svg",
+      "category": "nature",
+      "name": "Paw print",
+      "tags": ["animal", "pet", "track", "pati", "izi"]
+    },
+    {
+      "id": "acorn",
+      "source": "lorc/acorn.svg",
+      "category": "nature",
+      "name": "Acorn",
+      "tags": ["oak", "nut", "mese", "palamudu"]
+    },
+    {
+      "id": "seashell",
+      "source": "lorc/spiral-shell.svg",
+      "category": "nature",
+      "name": "Seashell",
+      "tags": ["sea", "beach", "shell", "deniz", "kabuk"]
+    },
+    {
+      "id": "open-book",
+      "source": "lorc/open-book.svg",
+      "category": "objects",
+      "name": "Open book",
+      "tags": ["read", "library", "story", "kitap", "oku"]
+    },
+    {
+      "id": "old-book",
+      "source": "lorc/book-cover.svg",
+      "category": "objects",
+      "name": "Old book",
+      "tags": ["tome", "journal", "diary", "eski", "kitap"]
+    },
+    {
+      "id": "key",
+      "source": "lorc/key.svg",
+      "category": "objects",
+      "name": "Key",
+      "tags": ["unlock", "access", "anahtar", "admin"]
+    },
+    {
+      "id": "heart-key",
+      "source": "delapouite/heart-key.svg",
+      "category": "objects",
+      "name": "Heart key",
+      "tags": ["love", "unlock", "kalp", "anahtar"]
+    },
+    {
+      "id": "lantern",
+      "source": "lorc/lantern.svg",
+      "category": "objects",
+      "name": "Lantern",
+      "tags": ["light", "lamp", "fener"]
+    },
+    {
+      "id": "hourglass",
+      "source": "lorc/hourglass.svg",
+      "category": "objects",
+      "name": "Hourglass",
+      "tags": ["time", "wait", "sand", "kum", "saati", "zaman"]
+    },
+    {
+      "id": "treasure-map",
+      "source": "lorc/treasure-map.svg",
+      "category": "objects",
+      "name": "Treasure map",
+      "tags": ["pirate", "quest", "hazine", "harita"]
+    },
+    {
+      "id": "compass",
+      "source": "lorc/compass.svg",
+      "category": "objects",
+      "name": "Compass",
+      "tags": ["navigate", "direction", "pusula"]
+    },
+    {
+      "id": "anchor",
+      "source": "lorc/anchor.svg",
+      "category": "objects",
+      "name": "Anchor",
+      "tags": ["ship", "harbor", "sea", "capa", "demir"]
+    },
+    {
+      "id": "scroll",
+      "source": "lorc/scroll-unfurled.svg",
+      "category": "objects",
+      "name": "Scroll",
+      "tags": ["parchment", "paper", "letter", "parsomen"]
+    },
+    {
+      "id": "diamond",
+      "source": "lorc/cut-diamond.svg",
+      "category": "objects",
+      "name": "Diamond",
+      "tags": ["gem", "jewel", "premium", "elmas", "mucevher", "vip"]
+    },
+    {
+      "id": "ring",
+      "source": "skoll/big-diamond-ring.svg",
+      "category": "objects",
+      "name": "Ring",
+      "tags": ["engagement", "jewel", "diamond", "yuzuk"]
+    },
+    {
+      "id": "treasure-chest",
+      "source": "skoll/open-treasure-chest.svg",
+      "category": "objects",
+      "name": "Treasure chest",
+      "tags": ["loot", "gold", "hazine", "sandik"]
+    },
+    {
+      "id": "coins",
+      "source": "delapouite/coins.svg",
+      "category": "objects",
+      "name": "Coins",
+      "tags": ["gold", "money", "para", "altin", "donor"]
+    },
+    {
+      "id": "coin-pouch",
+      "source": "seregacthtuf/pouch-with-beads.svg",
+      "category": "objects",
+      "name": "Coin pouch",
+      "tags": ["money", "bag", "loot", "kese", "para"]
+    },
+    {
+      "id": "bell",
+      "source": "lorc/ringing-bell.svg",
+      "category": "objects",
+      "name": "Bell",
+      "tags": ["notification", "alert", "ring", "zil"]
+    },
+    {
+      "id": "candle",
+      "source": "lorc/candle-light.svg",
+      "category": "objects",
+      "name": "Candle",
+      "tags": ["flame", "light", "mum"]
+    },
+    {
+      "id": "telescope",
+      "source": "delapouite/telescope.svg",
+      "category": "objects",
+      "name": "Telescope",
+      "tags": ["stars", "view", "space", "teleskop"]
+    },
+    {
+      "id": "magnifying-glass",
+      "source": "lorc/magnifying-glass.svg",
+      "category": "objects",
+      "name": "Magnifying glass",
+      "tags": ["search", "find", "zoom", "buyutec", "ara"]
+    },
+    {
+      "id": "padlock",
+      "source": "lorc/padlock.svg",
+      "category": "objects",
+      "name": "Padlock",
+      "tags": ["lock", "secure", "private", "kilit"]
+    },
+    {
+      "id": "open-padlock",
+      "source": "delapouite/padlock-open.svg",
+      "category": "objects",
+      "name": "Open padlock",
+      "tags": ["unlock", "acik", "kilit"]
+    },
+    {
+      "id": "pocket-watch",
+      "source": "skoll/pocket-watch.svg",
+      "category": "objects",
+      "name": "Pocket watch",
+      "tags": ["time", "clock", "cep", "saati"]
+    },
+    {
+      "id": "torch",
+      "source": "delapouite/torch.svg",
+      "category": "objects",
+      "name": "Torch",
+      "tags": ["flame", "light", "fire", "mesale"]
+    },
+    {
+      "id": "quill-and-ink",
+      "source": "lorc/quill-ink.svg",
+      "category": "objects",
+      "name": "Quill and ink",
+      "tags": ["write", "feather", "pen", "kalem", "murekkep"]
+    },
+    {
+      "id": "palette",
+      "source": "delapouite/palette.svg",
+      "category": "objects",
+      "name": "Palette",
+      "tags": ["art", "colors", "paint", "palet", "boya"]
+    },
+    {
+      "id": "scales",
+      "source": "lorc/scales.svg",
+      "category": "objects",
+      "name": "Scales",
+      "tags": ["justice", "balance", "law", "terazi", "adalet"]
+    },
+    {
+      "id": "backpack",
+      "source": "delapouite/backpack.svg",
+      "category": "objects",
+      "name": "Backpack",
+      "tags": ["bag", "travel", "adventure", "sirt", "cantasi"]
+    },
+    {
+      "id": "world",
+      "source": "lorc/world.svg",
+      "category": "objects",
+      "name": "World",
+      "tags": ["globe", "earth", "planet", "dunya", "kure"]
+    },
+    {
+      "id": "lyre",
+      "source": "lorc/lyre.svg",
+      "category": "play",
+      "name": "Lyre",
+      "tags": ["harp", "music", "strings", "lir", "muzik"]
+    },
+    {
+      "id": "harp",
+      "source": "delapouite/harp.svg",
+      "category": "play",
+      "name": "Harp",
+      "tags": ["music", "strings", "arp", "muzik"]
+    },
+    {
+      "id": "violin",
+      "source": "zajkonur/violin.svg",
+      "category": "play",
+      "name": "Violin",
+      "tags": ["music", "strings", "fiddle", "keman", "muzik"]
+    },
+    {
+      "id": "guitar",
+      "source": "lorc/guitar.svg",
+      "category": "play",
+      "name": "Guitar",
+      "tags": ["music", "strings", "rock", "gitar", "muzik"]
+    },
+    {
+      "id": "french-horn",
+      "source": "caro-asercion/french-horn.svg",
+      "category": "play",
+      "name": "French horn",
+      "tags": ["music", "brass", "korno", "muzik"]
+    },
+    {
+      "id": "trumpet",
+      "source": "delapouite/trumpet.svg",
+      "category": "play",
+      "name": "Trumpet",
+      "tags": ["music", "brass", "fanfare", "trompet", "muzik"]
+    },
+    {
+      "id": "horn",
+      "source": "lorc/hunting-horn.svg",
+      "category": "play",
+      "name": "Horn",
+      "tags": ["call", "signal", "hunt", "boru", "boynuz"]
+    },
+    {
+      "id": "drum",
+      "source": "delapouite/drum.svg",
+      "category": "play",
+      "name": "Drum",
+      "tags": ["music", "beat", "rhythm", "davul", "muzik"]
+    },
+    {
+      "id": "maracas",
+      "source": "delapouite/maracas.svg",
+      "category": "play",
+      "name": "Maracas",
+      "tags": ["music", "party", "shake", "marakas", "muzik"]
+    },
+    {
+      "id": "music-notes",
+      "source": "delapouite/musical-notes.svg",
+      "category": "play",
+      "name": "Music notes",
+      "tags": ["song", "melody", "tune", "nota", "muzik", "sarki"]
+    },
+    {
+      "id": "treble-clef",
+      "source": "delapouite/g-clef.svg",
+      "category": "play",
+      "name": "Treble clef",
+      "tags": ["music", "score", "sol", "anahtari", "muzik"]
+    },
+    {
+      "id": "grand-piano",
+      "source": "caro-asercion/grand-piano.svg",
+      "category": "play",
+      "name": "Grand piano",
+      "tags": ["music", "keys", "piyano", "muzik"]
+    },
+    {
+      "id": "headphones",
+      "source": "delapouite/headphones.svg",
+      "category": "play",
+      "name": "Headphones",
+      "tags": ["listen", "audio", "music", "kulaklik", "muzik"]
+    },
+    {
+      "id": "microphone",
+      "source": "delapouite/microphone.svg",
+      "category": "play",
+      "name": "Microphone",
+      "tags": ["sing", "voice", "karaoke", "mikrofon", "ses"]
+    },
+    {
+      "id": "dice",
+      "source": "delapouite/rolling-dices.svg",
+      "category": "play",
+      "name": "Dice",
+      "tags": ["roll", "random", "luck", "game", "zar", "sans", "oyun"]
+    },
+    {
+      "id": "d20",
+      "source": "delapouite/dice-twenty-faces-twenty.svg",
+      "category": "play",
+      "name": "D20",
+      "tags": ["dice", "rpg", "roleplay", "critical", "zar"]
+    },
+    {
+      "id": "ace-of-spades",
+      "source": "aussiesim/card-ace-spades.svg",
+      "category": "play",
+      "name": "Ace of spades",
+      "tags": ["card", "poker", "game", "kart", "as", "iskambil"]
+    },
+    {
+      "id": "joker-card",
+      "source": "delapouite/card-joker.svg",
+      "category": "play",
+      "name": "Joker card",
+      "tags": ["card", "jester", "game", "kart", "palyaco"]
+    },
+    {
+      "id": "chess-king",
+      "source": "skoll/chess-king.svg",
+      "category": "play",
+      "name": "Chess king",
+      "tags": ["chess", "board", "strategy", "satranc", "sah"]
+    },
+    {
+      "id": "chess-queen",
+      "source": "skoll/chess-queen.svg",
+      "category": "play",
+      "name": "Chess queen",
+      "tags": ["chess", "board", "strategy", "satranc", "vezir"]
+    },
+    {
+      "id": "chess-knight",
+      "source": "skoll/chess-knight.svg",
+      "category": "play",
+      "name": "Chess knight",
+      "tags": ["chess", "board", "strategy", "satranc", "at"]
+    },
+    {
+      "id": "chess-pawn",
+      "source": "skoll/chess-pawn.svg",
+      "category": "play",
+      "name": "Chess pawn",
+      "tags": ["chess", "board", "strategy", "satranc", "piyon"]
+    },
+    {
+      "id": "meeple",
+      "source": "delapouite/meeple.svg",
+      "category": "play",
+      "name": "Meeple",
+      "tags": ["board", "game", "player", "figure", "masa", "oyunu"]
+    },
+    {
+      "id": "gamepad",
+      "source": "delapouite/gamepad.svg",
+      "category": "play",
+      "name": "Gamepad",
+      "tags": ["controller", "console", "gaming", "oyun", "kolu"]
+    },
+    {
+      "id": "retro-controller",
+      "source": "skoll/retro-controller.svg",
+      "category": "play",
+      "name": "Retro controller",
+      "tags": ["gamepad", "console", "classic", "gaming", "oyun", "kolu"]
+    },
+    {
+      "id": "joystick",
+      "source": "delapouite/joystick.svg",
+      "category": "play",
+      "name": "Joystick",
+      "tags": ["arcade", "gaming", "oyun", "kolu"]
+    },
+    {
+      "id": "puzzle-piece",
+      "source": "lorc/jigsaw-piece.svg",
+      "category": "play",
+      "name": "Puzzle piece",
+      "tags": ["jigsaw", "part", "bulmaca", "parca"]
+    },
+    {
+      "id": "tic-tac-toe",
+      "source": "delapouite/tic-tac-toe.svg",
+      "category": "play",
+      "name": "Tic-tac-toe",
+      "tags": ["noughts", "crosses", "game", "xox", "oyun"]
+    },
+    {
+      "id": "theater-masks",
+      "source": "lorc/drama-masks.svg",
+      "category": "play",
+      "name": "Theater masks",
+      "tags": ["drama", "comedy", "tragedy", "stage", "tiyatro", "maske"]
+    },
+    {
+      "id": "party-popper",
+      "source": "delapouite/party-popper.svg",
+      "category": "play",
+      "name": "Party popper",
+      "tags": ["celebrate", "confetti", "fun", "kutlama", "eglence"]
+    },
+    {
+      "id": "hammer",
+      "source": "lorc/flat-hammer.svg",
+      "category": "craft",
+      "name": "Hammer",
+      "tags": ["build", "smith", "tool", "cekic", "ban", "moderator", "mod"]
+    },
+    {
+      "id": "hammer-and-nails",
+      "source": "lorc/hammer-nails.svg",
+      "category": "craft",
+      "name": "Hammer and nails",
+      "tags": ["build", "repair", "tool", "cekic", "civi"]
+    },
+    {
+      "id": "anvil",
+      "source": "lorc/anvil.svg",
+      "category": "craft",
+      "name": "Anvil",
+      "tags": ["blacksmith", "forge", "metal", "orse", "demirci"]
+    },
+    {
+      "id": "anvil-strike",
+      "source": "lorc/anvil-impact.svg",
+      "category": "craft",
+      "name": "Anvil strike",
+      "tags": ["blacksmith", "forge", "sparks", "orse"]
+    },
+    {
+      "id": "cog",
+      "source": "lorc/cog.svg",
+      "category": "craft",
+      "name": "Cog",
+      "tags": ["gear", "settings", "mechanism", "disli", "ayarlar"]
+    },
+    {
+      "id": "gears",
+      "source": "lorc/gears.svg",
+      "category": "craft",
+      "name": "Gears",
+      "tags": ["cogs", "machine", "mechanism", "dislier", "makine"]
+    },
+    {
+      "id": "spanner",
+      "source": "lorc/spanner.svg",
+      "category": "craft",
+      "name": "Spanner",
+      "tags": ["wrench", "tool", "repair", "anahtar", "tamir"]
+    },
+    {
+      "id": "pickaxe-and-hammer",
+      "source": "lorc/stone-crafting.svg",
+      "category": "craft",
+      "name": "Pickaxe and hammer",
+      "tags": ["mine", "dig", "ore", "quarry", "stone", "kazma", "cekic", "maden"]
+    },
+    {
+      "id": "axe",
+      "source": "lorc/wood-axe.svg",
+      "category": "craft",
+      "name": "Axe",
+      "tags": ["wood", "chop", "lumber", "balta"]
+    },
+    {
+      "id": "trowel",
+      "source": "delapouite/trowel.svg",
+      "category": "craft",
+      "name": "Trowel",
+      "tags": ["build", "garden", "mason", "mala"]
+    },
+    {
+      "id": "yarn",
+      "source": "delapouite/yarn.svg",
+      "category": "craft",
+      "name": "Yarn",
+      "tags": ["knit", "wool", "craft", "sew", "thread", "ip", "yun", "orgu"]
+    },
+    {
+      "id": "pencil-and-ruler",
+      "source": "delapouite/pencil-ruler.svg",
+      "category": "craft",
+      "name": "Pencil and ruler",
+      "tags": ["draw", "design", "draft", "kalem", "cetvel"]
+    },
+    {
+      "id": "microscope",
+      "source": "lord-berandas/microscope.svg",
+      "category": "craft",
+      "name": "Microscope",
+      "tags": ["science", "lab", "research", "mikroskop", "bilim"]
+    },
+    {
+      "id": "atom",
+      "source": "skoll/atom.svg",
+      "category": "craft",
+      "name": "Atom",
+      "tags": ["science", "physics", "nucleus", "atom", "bilim"]
+    },
+    {
+      "id": "flask",
+      "source": "lorc/erlenmeyer.svg",
+      "category": "craft",
+      "name": "Flask",
+      "tags": ["chemistry", "lab", "science", "erlenmayer", "kimya"]
+    },
+    {
+      "id": "microchip",
+      "source": "lorc/microchip.svg",
+      "category": "craft",
+      "name": "Microchip",
+      "tags": ["chip", "cpu", "tech", "electronics", "islemci", "cip"]
+    },
+    {
+      "id": "circuit",
+      "source": "lorc/circuitry.svg",
+      "category": "craft",
+      "name": "Circuit",
+      "tags": ["electronics", "board", "tech", "devre"]
+    },
+    {
+      "id": "retro-robot",
+      "source": "lorc/vintage-robot.svg",
+      "category": "craft",
+      "name": "Retro robot",
+      "tags": ["bot", "machine", "android", "robot"]
+    },
+    {
+      "id": "robot",
+      "source": "delapouite/robot-antennas.svg",
+      "category": "craft",
+      "name": "Robot",
+      "tags": ["bot", "machine", "android", "robot"]
+    },
+    {
+      "id": "rocket",
+      "source": "lorc/rocket.svg",
+      "category": "craft",
+      "name": "Rocket",
+      "tags": ["launch", "space", "ship", "roket", "uzay"]
+    },
+    {
+      "id": "space-shuttle",
+      "source": "delapouite/space-shuttle.svg",
+      "category": "craft",
+      "name": "Space shuttle",
+      "tags": ["launch", "nasa", "orbit", "uzay", "mekigi"]
+    },
+    {
+      "id": "ufo",
+      "source": "delapouite/ufo.svg",
+      "category": "craft",
+      "name": "UFO",
+      "tags": ["alien", "saucer", "space", "ufo", "uzayli"]
+    },
+    {
+      "id": "astronaut-helmet",
+      "source": "delapouite/astronaut-helmet.svg",
+      "category": "craft",
+      "name": "Astronaut helmet",
+      "tags": ["space", "suit", "cosmonaut", "astronot", "kask"]
+    },
+    {
+      "id": "light-bulb",
+      "source": "lorc/light-bulb.svg",
+      "category": "craft",
+      "name": "Light bulb",
+      "tags": ["idea", "lamp", "bright", "fikir", "ampul"]
+    },
+    {
+      "id": "laptop",
+      "source": "delapouite/laptop.svg",
+      "category": "craft",
+      "name": "Laptop",
+      "tags": ["computer", "notebook", "work", "dizustu", "bilgisayar"]
+    },
+    {
+      "id": "database",
+      "source": "delapouite/database.svg",
+      "category": "craft",
+      "name": "Database",
+      "tags": ["data", "storage", "server", "veritabani"]
+    },
+    {
+      "id": "castle",
+      "source": "lorc/castle.svg",
+      "category": "places",
+      "name": "Castle",
+      "tags": ["fortress", "kingdom", "keep", "kale"]
+    },
+    {
+      "id": "stone-tower",
+      "source": "lorc/stone-tower.svg",
+      "category": "places",
+      "name": "Stone tower",
+      "tags": ["castle", "keep", "rook", "kule"]
+    },
+    {
+      "id": "watchtower",
+      "source": "delapouite/watchtower.svg",
+      "category": "places",
+      "name": "Watchtower",
+      "tags": ["lookout", "guard", "tower", "gozcu", "kulesi"]
+    },
+    {
+      "id": "clock-tower",
+      "source": "caro-asercion/clock-tower.svg",
+      "category": "places",
+      "name": "Clock tower",
+      "tags": ["bell", "time", "town", "saat", "kulesi"]
+    },
+    {
+      "id": "lighthouse",
+      "source": "delapouite/lighthouse.svg",
+      "category": "places",
+      "name": "Lighthouse",
+      "tags": ["beacon", "coast", "sea", "deniz", "feneri"]
+    },
+    {
+      "id": "tipi",
+      "source": "delapouite/tipi.svg",
+      "category": "places",
+      "name": "Tipi",
+      "tags": ["tent", "camp", "teepee", "cadir"]
+    },
+    {
+      "id": "camping-tent",
+      "source": "delapouite/camping-tent.svg",
+      "category": "places",
+      "name": "Camping tent",
+      "tags": ["camp", "outdoors", "cadir", "kamp"]
+    },
+    {
+      "id": "forest-camp",
+      "source": "delapouite/forest-camp.svg",
+      "category": "places",
+      "name": "Forest camp",
+      "tags": ["tent", "trees", "camping", "orman", "kamp"]
+    },
+    {
+      "id": "log-cabin",
+      "source": "delapouite/wood-cabin.svg",
+      "category": "places",
+      "name": "Log cabin",
+      "tags": ["house", "lodge", "cottage", "kulube"]
+    },
+    {
+      "id": "treehouse",
+      "source": "caro-asercion/treehouse.svg",
+      "category": "places",
+      "name": "Treehouse",
+      "tags": ["house", "tree", "fort", "agac", "ev"]
+    },
+    {
+      "id": "house",
+      "source": "delapouite/house.svg",
+      "category": "places",
+      "name": "House",
+      "tags": ["home", "cottage", "ev"]
+    },
+    {
+      "id": "mushroom-house",
+      "source": "delapouite/mushroom-house.svg",
+      "category": "places",
+      "name": "Mushroom house",
+      "tags": ["fairy", "home", "gnome", "mantar", "ev"]
+    },
+    {
+      "id": "round-door",
+      "source": "delapouite/hobbit-door.svg",
+      "category": "places",
+      "name": "Round door",
+      "tags": ["circle", "gate", "home", "door", "cozy", "yuvarlak", "kapi"]
+    },
+    {
+      "id": "barn",
+      "source": "delapouite/barn.svg",
+      "category": "places",
+      "name": "Barn",
+      "tags": ["farm", "stable", "ciftlik", "ambar"]
+    },
+    {
+      "id": "dungeon-gate",
+      "source": "delapouite/dungeon-gate.svg",
+      "category": "places",
+      "name": "Dungeon gate",
+      "tags": ["arch", "cave", "entrance", "zindan", "kapi"]
+    },
+    {
+      "id": "village",
+      "source": "delapouite/village.svg",
+      "category": "places",
+      "name": "Village",
+      "tags": ["town", "houses", "settlement", "koy", "kasaba"]
+    },
+    {
+      "id": "observatory",
+      "source": "delapouite/observatory.svg",
+      "category": "places",
+      "name": "Observatory",
+      "tags": ["stars", "telescope", "dome", "gozlemevi"]
+    },
+    {
+      "id": "colosseum",
+      "source": "delapouite/coliseum.svg",
+      "category": "places",
+      "name": "Colosseum",
+      "tags": ["arena", "rome", "amphitheater", "kolezyum"]
+    },
+    {
+      "id": "stone-bridge",
+      "source": "delapouite/stone-bridge.svg",
+      "category": "places",
+      "name": "Stone bridge",
+      "tags": ["arch", "river", "crossing", "kopru"]
+    },
+    {
+      "id": "windmill",
+      "source": "delapouite/windmill.svg",
+      "category": "places",
+      "name": "Windmill",
+      "tags": ["mill", "farm", "wind", "yel", "degirmeni"]
+    },
+    {
+      "id": "cake-slice",
+      "source": "lorc/cake-slice.svg",
+      "category": "food",
+      "name": "Cake slice",
+      "tags": ["dessert", "sweet", "birthday", "pasta", "dilim"]
+    },
+    {
+      "id": "cupcake",
+      "source": "delapouite/cupcake.svg",
+      "category": "food",
+      "name": "Cupcake",
+      "tags": ["dessert", "muffin", "sweet", "kek"]
+    },
+    {
+      "id": "cookie",
+      "source": "delapouite/cookie.svg",
+      "category": "food",
+      "name": "Cookie",
+      "tags": ["biscuit", "sweet", "snack", "kurabiye"]
+    },
+    {
+      "id": "donut",
+      "source": "delapouite/donut.svg",
+      "category": "food",
+      "name": "Donut",
+      "tags": ["doughnut", "sweet", "pastry", "corek"]
+    },
+    {
+      "id": "ice-cream",
+      "source": "delapouite/ice-cream-cone.svg",
+      "category": "food",
+      "name": "Ice cream",
+      "tags": ["dessert", "cone", "sweet", "dondurma"]
+    },
+    {
+      "id": "pizza",
+      "source": "delapouite/pizza-slice.svg",
+      "category": "food",
+      "name": "Pizza",
+      "tags": ["slice", "food", "italian", "pizza", "dilim"]
+    },
+    {
+      "id": "burger",
+      "source": "delapouite/hamburger.svg",
+      "category": "food",
+      "name": "Burger",
+      "tags": ["hamburger", "fast", "food", "sandwich", "yemek"]
+    },
+    {
+      "id": "fries",
+      "source": "delapouite/french-fries.svg",
+      "category": "food",
+      "name": "Fries",
+      "tags": ["potato", "fast", "food", "patates", "kizartmasi"]
+    },
+    {
+      "id": "taco",
+      "source": "delapouite/tacos.svg",
+      "category": "food",
+      "name": "Taco",
+      "tags": ["food", "mexican", "tako"]
+    },
+    {
+      "id": "croissant",
+      "source": "delapouite/croissant.svg",
+      "category": "food",
+      "name": "Croissant",
+      "tags": ["pastry", "bakery", "kruvasan"]
+    },
+    {
+      "id": "cheese",
+      "source": "lorc/cheese-wedge.svg",
+      "category": "food",
+      "name": "Cheese",
+      "tags": ["dairy", "food", "peynir"]
+    },
+    {
+      "id": "chicken-leg",
+      "source": "lorc/chicken-leg.svg",
+      "category": "food",
+      "name": "Chicken leg",
+      "tags": ["meat", "food", "drumstick", "tavuk", "but"]
+    },
+    {
+      "id": "pineapple",
+      "source": "delapouite/pineapple.svg",
+      "category": "food",
+      "name": "Pineapple",
+      "tags": ["fruit", "tropical", "food", "ananas"]
+    },
+    {
+      "id": "banana",
+      "source": "delapouite/banana.svg",
+      "category": "food",
+      "name": "Banana",
+      "tags": ["fruit", "food", "muz"]
+    },
+    {
+      "id": "cherries",
+      "source": "delapouite/cherry.svg",
+      "category": "food",
+      "name": "Cherries",
+      "tags": ["fruit", "food", "kiraz"]
+    },
+    {
+      "id": "strawberry",
+      "source": "delapouite/strawberry.svg",
+      "category": "food",
+      "name": "Strawberry",
+      "tags": ["fruit", "food", "cilek"]
+    },
+    {
+      "id": "grapes",
+      "source": "lorc/grapes.svg",
+      "category": "food",
+      "name": "Grapes",
+      "tags": ["fruit", "vine", "uzum"]
+    },
+    {
+      "id": "chili-pepper",
+      "source": "delapouite/chili-pepper.svg",
+      "category": "food",
+      "name": "Chili pepper",
+      "tags": ["spicy", "hot", "food", "aci", "biber"]
+    },
+    {
+      "id": "popcorn",
+      "source": "delapouite/popcorn.svg",
+      "category": "food",
+      "name": "Popcorn",
+      "tags": ["movie", "snack", "corn", "patlamis", "misir"]
+    },
+    {
+      "id": "coffee",
+      "source": "delapouite/coffee-cup.svg",
+      "category": "food",
+      "name": "Coffee",
+      "tags": ["cafe", "drink", "hot", "kahve", "fincan"]
+    },
+    {
+      "id": "teapot",
+      "source": "lorc/teapot.svg",
+      "category": "food",
+      "name": "Teapot",
+      "tags": ["tea", "drink", "hot", "cay", "demlik"]
+    },
+    {
+      "id": "gingerbread-man",
+      "source": "delapouite/gingerbread-man.svg",
+      "category": "food",
+      "name": "Gingerbread man",
+      "tags": ["cookie", "sweet", "christmas", "zencefilli", "kurabiye"]
+    },
+    {
+      "id": "lollipop",
+      "source": "delapouite/spiral-lollipop.svg",
+      "category": "food",
+      "name": "Lollipop",
+      "tags": ["candy", "sweet", "sugar", "lolipop", "seker"]
+    },
+    {
+      "id": "present",
+      "source": "delapouite/present.svg",
+      "category": "food",
+      "name": "Present",
+      "tags": ["gift", "surprise", "birthday", "hediye"]
+    }
+  ]
+}
