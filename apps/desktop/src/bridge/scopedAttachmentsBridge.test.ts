@@ -2,11 +2,13 @@ import { invoke } from "@tauri-apps/api/core";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import {
+  previewScopedAttachment,
   scopedExportAttachment,
   scopedFetchAttachment,
   scopedSendAttachments,
   type ScopedAttachmentSelectionRef,
 } from "./scopedAttachmentsBridge";
+import { commandErrorCode } from "./scopedValidation";
 
 vi.mock("@tauri-apps/api/core", () => ({
   invoke: vi.fn(),
@@ -176,5 +178,82 @@ describe("scopedExportAttachment", () => {
     await expect(
       scopedExportAttachment(SPACE_ID, CHANNEL_ID, CREATE_OPERATION_ID, ORIGIN_OPERATION_ID),
     ).rejects.toThrow();
+  });
+});
+
+describe("previewScopedAttachment", () => {
+  it.each([
+    ["spaceId", "bad", CHANNEL_ID, CREATE_OPERATION_ID, ORIGIN_OPERATION_ID],
+    ["channelId", SPACE_ID, "bad", CREATE_OPERATION_ID, ORIGIN_OPERATION_ID],
+    ["createOperationId", SPACE_ID, CHANNEL_ID, "bad", ORIGIN_OPERATION_ID],
+    ["originOperationId", SPACE_ID, CHANNEL_ID, CREATE_OPERATION_ID, "bad"],
+  ])(
+    "pre-validates %s before invoking",
+    async (field, spaceId, channelId, createOperationId, originOperationId) => {
+      await expect(
+        previewScopedAttachment(spaceId, channelId, createOperationId, originOperationId),
+      ).rejects.toThrow(`${field} is invalid`);
+      expect(invoke).not.toHaveBeenCalled();
+    },
+  );
+
+  it("invokes scoped_preview_attachment with the four ids and resolves the raw bytes", async () => {
+    const bytes = new Uint8Array([0, 1, 2, 250, 255]).buffer;
+    vi.mocked(invoke).mockResolvedValue(bytes);
+    const response = await previewScopedAttachment(
+      SPACE_ID,
+      CHANNEL_ID,
+      CREATE_OPERATION_ID,
+      ORIGIN_OPERATION_ID,
+    );
+    expect(invoke).toHaveBeenCalledWith("scoped_preview_attachment", {
+      spaceId: SPACE_ID,
+      channelId: CHANNEL_ID,
+      createOperationId: CREATE_OPERATION_ID,
+      originOperationId: ORIGIN_OPERATION_ID,
+    });
+    expect(response).toBe(bytes);
+    expect(Array.from(new Uint8Array(response))).toEqual([0, 1, 2, 250, 255]);
+  });
+
+  it("resolves an empty buffer as it is", async () => {
+    vi.mocked(invoke).mockResolvedValue(new ArrayBuffer(0));
+    const response = await previewScopedAttachment(
+      SPACE_ID,
+      CHANNEL_ID,
+      CREATE_OPERATION_ID,
+      ORIGIN_OPERATION_ID,
+    );
+    expect(response.byteLength).toBe(0);
+  });
+
+  it.each([
+    ["a JSON array of numbers", [1, 2, 3]],
+    ["a typed-array view", new Uint8Array([1, 2, 3])],
+    ["a base64 string", "AQID"],
+    ["null", null],
+    ["a JSON object", { bytes: "AQID" }],
+  ])("rejects a response that is not an ArrayBuffer: %s", async (_label, value) => {
+    vi.mocked(invoke).mockResolvedValue(value);
+    await expect(
+      previewScopedAttachment(SPACE_ID, CHANNEL_ID, CREATE_OPERATION_ID, ORIGIN_OPERATION_ID),
+    ).rejects.toThrow("Scoped preview attachment response is invalid");
+  });
+
+  it.each([
+    ["not downloaded yet", "scoped_attachment_not_downloaded"],
+    ["over the preview cap", "scoped_attachment_preview_too_large"],
+    ["a message that no longer shows the attachment", "scoped_rejected"],
+    ["an unknown attachment", "scoped_not_found"],
+  ])("passes the backend's refusal through untouched: %s", async (_label, code) => {
+    vi.mocked(invoke).mockRejectedValue({ code });
+    const refusal = await previewScopedAttachment(
+      SPACE_ID,
+      CHANNEL_ID,
+      CREATE_OPERATION_ID,
+      ORIGIN_OPERATION_ID,
+    ).catch((error: unknown) => error);
+    expect(refusal).toEqual({ code });
+    expect(commandErrorCode(refusal)).toBe(code);
   });
 });

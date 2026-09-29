@@ -887,6 +887,18 @@ pub enum ScopedRoomError {
     /// "Staging shape" doc).
     #[error("attachment export destination has no parent directory: {destination:?}")]
     AttachmentExportDestinationInvalid { destination: std::path::PathBuf },
+    /// Plan slice T4:
+    /// [`attachment_export::ScopedRoomUseCases::preview_scoped_attachment`]'s
+    /// own typed refusal for an attachment whose plaintext is longer than the
+    /// `max_bytes` its caller allows in memory. Nothing is returned, not even
+    /// a prefix of the file.
+    #[error(
+        "attachment origin {origin_operation_id:?} holds more than the {max_bytes} bytes a preview may return"
+    )]
+    AttachmentPreviewTooLarge {
+        origin_operation_id: RoomOperationId,
+        max_bytes: u64,
+    },
     #[error(transparent)]
     Publication(#[from] hub_core::channel_publication::ChannelPublicationError),
     #[error(transparent)]

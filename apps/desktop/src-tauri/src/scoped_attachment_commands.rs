@@ -6,6 +6,8 @@
 //! mapping. `scoped_export_attachment` is the one command here that talks
 //! to the OS directly (the native folder picker), mirroring the legacy
 //! `export_space_attachment` command's own desktop-only `cfg` shape exactly.
+//! `scoped_preview_attachment` (plan slice T4) is the one command here that
+//! answers with raw bytes rather than JSON.
 
 use tauri::{AppHandle, State};
 
@@ -111,4 +113,29 @@ pub async fn scoped_export_attachment(
         );
         Err(DesktopStateError::SpaceAttachmentPickerUnavailable.into())
     }
+}
+
+/// Returns a downloaded attachment's plaintext for the in-app viewer as raw
+/// bytes: a [`tauri::ipc::Response`], which the webview receives as an
+/// `ArrayBuffer` -- no JSON and no base64 -- and no file is written. Larger
+/// than 100 MiB is `scoped_attachment_preview_too_large`, and an attachment
+/// this device has not downloaded is `scoped_attachment_not_downloaded`; see
+/// `DesktopState::scoped_preview_attachment`.
+#[tauri::command]
+pub async fn scoped_preview_attachment(
+    space_id: String,
+    channel_id: String,
+    create_operation_id: String,
+    origin_operation_id: String,
+    state: State<'_, DesktopState>,
+) -> Result<tauri::ipc::Response, CommandError> {
+    let bytes = state
+        .scoped_preview_attachment(
+            space_id,
+            channel_id,
+            create_operation_id,
+            origin_operation_id,
+        )
+        .await?;
+    Ok(tauri::ipc::Response::new(bytes))
 }

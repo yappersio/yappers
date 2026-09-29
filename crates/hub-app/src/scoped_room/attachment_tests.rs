@@ -294,6 +294,179 @@ async fn attachment_only_message_works() {
     assert_eq!(attachments[0].state, ScopedAttachmentState::Available);
 }
 
+/// The origin operation id of the one attachment `owner` sent into
+/// `channel_id`, read back from the channel's newest message.
+fn sent_attachment_origin(
+    owner: &TestAccount,
+    room_id: RoomId,
+    channel_id: RoomChannelId,
+) -> RoomOperationId {
+    let page = owner
+        .app
+        .scoped_rooms()
+        .messages(
+            owner.device(),
+            room_id,
+            channel_id,
+            ScopedMessagePageRequest {
+                before: None,
+                limit: 10,
+            },
+        )
+        .unwrap();
+    let ScopedMessageContent::Available { attachments, .. } = &page.messages[0].content else {
+        panic!(
+            "expected available content, got {:?}",
+            page.messages[0].content
+        );
+    };
+    attachments[0].origin_operation_id
+}
+
+/// Plan slice T4: a preview returns the attachment's plaintext as bytes,
+/// exactly the file that was sent, and needs no destination to write one to.
+#[tokio::test]
+async fn preview_returns_exactly_the_attachment_plaintext() {
+    let owner = TestAccount::create("t4-preview-owner-1").await;
+    let (room_id, channel_id) = setup_owned_channel(&owner, 1_000);
+    let source_dir = tempfile::tempdir().unwrap();
+    // Several kilobytes of varied content, so a truncated or shifted read
+    // could not match by coincidence.
+    let file_bytes: Vec<u8> = (0..5_000_u32).map(|index| (index % 250) as u8).collect();
+    let attachment = outgoing_attachment(
+        source_dir.path(),
+        "preview.bin",
+        "application/octet-stream",
+        &file_bytes,
+    );
+    let scoped = owner.app.scoped_rooms();
+    scoped
+        .send_with_attachments(
+            owner.device(),
+            &owner.blobs,
+            room_id,
+            channel_id,
+            "look at this",
+            vec![attachment],
+            owner.staging_dir(),
+            1_100,
+        )
+        .await
+        .unwrap();
+    let origin_operation_id = sent_attachment_origin(&owner, room_id, channel_id);
+
+    let previewed = scoped
+        .preview_scoped_attachment(
+            owner.device(),
+            &owner.blobs,
+            room_id,
+            channel_id,
+            origin_operation_id,
+            1_048_576,
+        )
+        .await
+        .unwrap();
+    assert_eq!(previewed, file_bytes);
+}
+
+/// Plan slice T4: the cap stops the read. A file one byte over it is refused
+/// with the typed error naming the cap, and a file exactly at it previews.
+#[tokio::test]
+async fn preview_over_the_cap_is_refused_and_at_the_cap_is_returned() {
+    let owner = TestAccount::create("t4-preview-owner-2").await;
+    let (room_id, channel_id) = setup_owned_channel(&owner, 1_000);
+    let source_dir = tempfile::tempdir().unwrap();
+    let file_bytes: Vec<u8> = (0..5_000_u32).map(|index| (index % 251) as u8).collect();
+    let attachment = outgoing_attachment(
+        source_dir.path(),
+        "capped.bin",
+        "application/octet-stream",
+        &file_bytes,
+    );
+    let scoped = owner.app.scoped_rooms();
+    scoped
+        .send_with_attachments(
+            owner.device(),
+            &owner.blobs,
+            room_id,
+            channel_id,
+            "",
+            vec![attachment],
+            owner.staging_dir(),
+            1_100,
+        )
+        .await
+        .unwrap();
+    let origin_operation_id = sent_attachment_origin(&owner, room_id, channel_id);
+    let file_len = file_bytes.len() as u64;
+
+    let refused = scoped
+        .preview_scoped_attachment(
+            owner.device(),
+            &owner.blobs,
+            room_id,
+            channel_id,
+            origin_operation_id,
+            file_len - 1,
+        )
+        .await;
+    assert!(
+        matches!(
+            refused,
+            Err(ScopedRoomError::AttachmentPreviewTooLarge {
+                origin_operation_id: reported,
+                max_bytes,
+            }) if reported == origin_operation_id && max_bytes == file_len - 1
+        ),
+        "{refused:?}"
+    );
+
+    let at_the_cap = scoped
+        .preview_scoped_attachment(
+            owner.device(),
+            &owner.blobs,
+            room_id,
+            channel_id,
+            origin_operation_id,
+            file_len,
+        )
+        .await
+        .unwrap();
+    assert_eq!(at_the_cap, file_bytes);
+}
+
+/// Plan slice T4: a preview resolves its origin against local state like an
+/// export does, so an id this device never admitted is not found.
+#[tokio::test]
+async fn preview_of_an_unknown_origin_is_not_found() {
+    let owner = TestAccount::create("t4-preview-owner-3").await;
+    let (room_id, channel_id) = setup_owned_channel(&owner, 1_000);
+    let unknown = RoomOperationId::from_bytes([0x5a; 32]);
+
+    let result = owner
+        .app
+        .scoped_rooms()
+        .preview_scoped_attachment(
+            owner.device(),
+            &owner.blobs,
+            room_id,
+            channel_id,
+            unknown,
+            1_048_576,
+        )
+        .await;
+    assert!(
+        matches!(
+            result,
+            Err(ScopedRoomError::AttachmentOriginNotFound {
+                origin_operation_id: reported,
+                ..
+            }) if reported == unknown
+        ),
+        "{result:?}"
+    );
+}
+
 #[tokio::test]
 async fn more_than_max_attachments_is_refused_before_any_work() {
     let owner = TestAccount::create("s23b2-owner-3").await;

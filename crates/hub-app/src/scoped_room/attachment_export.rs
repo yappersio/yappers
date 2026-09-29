@@ -39,8 +39,25 @@
 //! this module ever links the staged file into place, so nothing here
 //! forgoes verification -- it is simply provided by a different, already
 //! textually-verified function instead of `ContentStagingFile`'s own.
+//!
+//! # Previewing reads the same plaintext into memory
+//!
+//! [`ScopedRoomUseCases::preview_scoped_attachment`] (plan slice T4) is the
+//! same read with memory in place of the staging file. It resolves the origin
+//! and opens the ciphertext through the same steps
+//! ([`ScopedRoomUseCases::open_attachment`]) and decrypts with the same
+//! [`hub_crypto::open_channel_attachment_with_epoch`], so a preview stands on
+//! exactly the authentication an export does. What it drops is the staging
+//! and the publish: no file is written, and the bytes are returned only once
+//! that call has returned `Ok`. A peer's attachment may be any size, so the
+//! caller's cap is enforced by the writer ([`CappedBuffer`]) while the file
+//! streams past, not checked on a result already held whole.
 
-use std::path::{Path, PathBuf};
+use std::{
+    io::{self, Write},
+    path::{Path, PathBuf},
+    sync::Arc,
+};
 
 use hub_core::{
     channel_object::ChannelObjectCommitment,
@@ -64,6 +81,19 @@ use crate::content_finalize::supervisor::BlockingContentTask;
 pub struct ScopedAttachmentExportOutcome {
     pub destination: PathBuf,
     pub file_bytes: u64,
+}
+
+/// One attachment origin resolved fresh from durable state and ready to
+/// decrypt, as [`ScopedRoomUseCases::open_attachment`] hands it to the export
+/// and to the preview alike.
+struct OpenedAttachment {
+    epoch_key: Arc<ChannelEpochKey>,
+    commitment: ChannelObjectCommitment,
+    /// The stored ciphertext, read through a blocking bridge for the decrypt
+    /// worker.
+    ciphertext: SyncIoBridge<CiphertextBlobReader>,
+    /// The stored blob's size in bytes, which the plaintext never exceeds.
+    ciphertext_size: u64,
 }
 
 impl ScopedRoomUseCases {
@@ -105,6 +135,98 @@ impl ScopedRoomUseCases {
                     destination: destination.to_path_buf(),
                 })?;
 
+        let OpenedAttachment {
+            epoch_key,
+            commitment,
+            ciphertext,
+            ..
+        } = self
+            .open_attachment(device, blobs, room_id, channel_id, origin_operation_id)
+            .await?;
+
+        let destination_parent = destination_parent.to_path_buf();
+        let destination = destination.to_path_buf();
+        let task_destination = destination.clone();
+        let task: BlockingContentTask<u64, ScopedRoomError> =
+            BlockingContentTask::spawn(move |_cancelled| {
+                decrypt_and_publish_attachment(
+                    &epoch_key,
+                    &commitment,
+                    ciphertext,
+                    &destination_parent,
+                    &task_destination,
+                )
+            });
+        let file_bytes = task.wait().await.map_err(ScopedRoomError::from)??;
+
+        Ok(ScopedAttachmentExportOutcome {
+            destination,
+            file_bytes,
+        })
+    }
+
+    /// Reads `origin_operation_id`'s attachment -- an admitted `ATTACHMENT`
+    /// origin in `channel_id` -- into memory for an in-app preview (plan
+    /// slice T4), without writing any file. Resolves, opens and decrypts
+    /// exactly as [`Self::export_scoped_attachment`] does (see this module's
+    /// own "Previewing" doc), so the same
+    /// [`ScopedRoomError::AttachmentOriginNotFound`] and key and blob faults
+    /// apply; it differs only in where the verified file bytes go.
+    ///
+    /// Fails with [`ScopedRoomError::AttachmentPreviewTooLarge`] as soon as
+    /// the plaintext passes `max_bytes`: it holds no more than `max_bytes`,
+    /// stops decrypting there, and returns nothing of the file. An
+    /// attachment of exactly `max_bytes` still previews.
+    pub async fn preview_scoped_attachment(
+        &self,
+        device: &DeviceKeyBundle,
+        blobs: &FilesystemBlobStore,
+        room_id: RoomId,
+        channel_id: RoomChannelId,
+        origin_operation_id: RoomOperationId,
+        max_bytes: u64,
+    ) -> Result<Vec<u8>, ScopedRoomError> {
+        let OpenedAttachment {
+            epoch_key,
+            commitment,
+            ciphertext,
+            ciphertext_size,
+        } = self
+            .open_attachment(device, blobs, room_id, channel_id, origin_operation_id)
+            .await?;
+
+        // The plaintext is never longer than the ciphertext, so this sizes the
+        // buffer for the whole file at once without ever reserving past the
+        // cap.
+        let capacity = usize::try_from(ciphertext_size.min(max_bytes)).unwrap_or_default();
+        let task: BlockingContentTask<Vec<u8>, ScopedRoomError> =
+            BlockingContentTask::spawn(move |_cancelled| {
+                decrypt_attachment_to_memory(
+                    &epoch_key,
+                    &commitment,
+                    ciphertext,
+                    capacity,
+                    max_bytes,
+                    origin_operation_id,
+                )
+            });
+        task.wait().await.map_err(ScopedRoomError::from)?
+    }
+
+    /// The resolving half of the export and the preview: `origin_operation_id`
+    /// must be an admitted `ATTACHMENT` origin with effect in `channel_id`,
+    /// else [`ScopedRoomError::AttachmentOriginNotFound`]. Its commitment
+    /// comes from the origin's own signed publication, its key from the epoch
+    /// that publication binds, and its ciphertext from `blobs` -- all fresh
+    /// from durable state, nothing supplied by the caller.
+    async fn open_attachment(
+        &self,
+        device: &DeviceKeyBundle,
+        blobs: &FilesystemBlobStore,
+        room_id: RoomId,
+        channel_id: RoomChannelId,
+        origin_operation_id: RoomOperationId,
+    ) -> Result<OpenedAttachment, ScopedRoomError> {
         // ADR 0055 plan slice S46f: one point read of the origin's content
         // row, never a fold of the channel's content.
         let store = self.app.store();
@@ -141,29 +263,15 @@ impl ScopedRoomUseCases {
                 epoch_id,
             })?;
 
-        let (_stored, reader) = blobs
+        let (stored, reader) = blobs
             .open_verified_ciphertext(commitment.binding.ciphertext_blob_hash)
             .await?;
-        let bridge = SyncIoBridge::new(reader);
 
-        let destination_parent = destination_parent.to_path_buf();
-        let destination = destination.to_path_buf();
-        let task_destination = destination.clone();
-        let task: BlockingContentTask<u64, ScopedRoomError> =
-            BlockingContentTask::spawn(move |_cancelled| {
-                decrypt_and_publish_attachment(
-                    &epoch_key,
-                    &commitment,
-                    bridge,
-                    &destination_parent,
-                    &task_destination,
-                )
-            });
-        let file_bytes = task.wait().await.map_err(ScopedRoomError::from)??;
-
-        Ok(ScopedAttachmentExportOutcome {
-            destination,
-            file_bytes,
+        Ok(OpenedAttachment {
+            epoch_key,
+            commitment,
+            ciphertext: SyncIoBridge::new(reader),
+            ciphertext_size: stored.ciphertext_size,
         })
     }
 }
@@ -203,4 +311,70 @@ fn decrypt_and_publish_attachment(
         .persist_noclobber(destination)
         .map_err(|error| error.error)?;
     Ok(verified.file_bytes())
+}
+
+/// Runs entirely on a blocking thread, like
+/// [`decrypt_and_publish_attachment`]: decrypts `bridge` into a
+/// [`CappedBuffer`] of at most `max_bytes` (allocated `capacity` bytes up
+/// front) and returns its bytes solely once
+/// [`hub_crypto::open_channel_attachment_with_epoch`] has returned `Ok`,
+/// meaning the ciphertext authenticated and its identity prefix matched. That
+/// call forwards file bytes to its writer as they stream past, before the
+/// trailing checks can finish, so on any error the buffer is dropped
+/// unread. A read the cap stopped is
+/// [`ScopedRoomError::AttachmentPreviewTooLarge`]; the buffer's own flag
+/// tells it from a genuine fault, since the crypto layer wraps both in the
+/// same I/O error.
+fn decrypt_attachment_to_memory(
+    epoch_key: &ChannelEpochKey,
+    commitment: &ChannelObjectCommitment,
+    mut bridge: SyncIoBridge<CiphertextBlobReader>,
+    capacity: usize,
+    max_bytes: u64,
+    origin_operation_id: RoomOperationId,
+) -> Result<Vec<u8>, ScopedRoomError> {
+    let mut buffer = CappedBuffer {
+        bytes: Vec::with_capacity(capacity),
+        limit: max_bytes,
+        exceeded: false,
+    };
+    let opened = hub_crypto::open_channel_attachment_with_epoch(
+        epoch_key,
+        commitment,
+        &mut bridge,
+        &mut buffer,
+    );
+    if buffer.exceeded {
+        return Err(ScopedRoomError::AttachmentPreviewTooLarge {
+            origin_operation_id,
+            max_bytes,
+        });
+    }
+    opened?;
+    Ok(buffer.bytes)
+}
+
+/// A [`Write`] into memory that takes at most `limit` bytes. The write that
+/// would pass the limit takes nothing, fails, and sets `exceeded`, so a caller
+/// can tell a full buffer from a genuine I/O fault.
+struct CappedBuffer {
+    bytes: Vec<u8>,
+    limit: u64,
+    exceeded: bool,
+}
+
+impl Write for CappedBuffer {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        let held = self.bytes.len() as u64;
+        if held.saturating_add(buf.len() as u64) > self.limit {
+            self.exceeded = true;
+            return Err(io::Error::other("attachment preview limit reached"));
+        }
+        self.bytes.extend_from_slice(buf);
+        Ok(buf.len())
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
 }

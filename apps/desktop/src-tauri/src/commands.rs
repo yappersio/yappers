@@ -1532,6 +1532,8 @@ mod tests {
             ScopedErrorKind::NetworkUnavailable.code(),
             ScopedErrorKind::StorageUnavailable.code(),
             ScopedErrorKind::AudioUnavailable.code(),
+            ScopedErrorKind::AttachmentNotDownloaded.code(),
+            ScopedErrorKind::AttachmentPreviewTooLarge.code(),
             ScopedErrorKind::Internal.code(),
         ];
         for code in codes {

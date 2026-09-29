@@ -1,10 +1,11 @@
 // Scoped-protocol bridge: message attachments (ADR 0055 plan slice S7b2a).
-// Mirrors the three `scoped_*` Tauri commands registered from
+// Mirrors the four `scoped_*` Tauri commands registered from
 // `src-tauri/src/scoped_attachment_commands.rs` whose own state methods
-// live in `src-tauri/src/state/scoped_attachments.rs` (S7b1c):
-// `scoped_send_attachments`, `scoped_fetch_attachment`,
-// `scoped_export_attachment`. Attachment *selection* itself is not part of
-// this file: it reuses the desktop's existing, protocol-agnostic
+// live in `src-tauri/src/state/scoped_attachments.rs` (S7b1c, and plan slice
+// T4 for the last): `scoped_send_attachments`, `scoped_fetch_attachment`,
+// `scoped_export_attachment`, `scoped_preview_attachment`. Attachment
+// *selection* itself is not part of this file: it reuses the desktop's
+// existing, protocol-agnostic
 // `pickSpaceAttachments`/`discardSpaceAttachmentSelection`/
 // `removeSpaceAttachmentSelectionFile` wrappers already exported from
 // `./backend` (`state/attachment_selections.rs`'s own registry binds a
@@ -15,8 +16,9 @@
 // `selectionToken`/`generation` fields) and pass it to
 // `scopedSendAttachments` below.
 //
-// Every response is flat and carries no room revision -- the scoped
-// protocol has none, see `state/scoped_spaces.rs`'s own doc.
+// Every JSON response is flat and carries no room revision -- the scoped
+// protocol has none, see `state/scoped_spaces.rs`'s own doc. The preview is
+// the exception to "JSON": its response is the attachment's raw bytes.
 
 import { invoke } from "@tauri-apps/api/core";
 
@@ -158,6 +160,18 @@ function parseScopedExportAttachmentResponse(value: unknown): ScopedExportAttach
   return { destination: response.destination, fileBytes: response.fileBytes };
 }
 
+/**
+ * The one shape a raw `tauri::ipc::Response` reaches the webview in. A JSON
+ * array of numbers, a typed-array view or a string means the command did not
+ * answer with bytes.
+ */
+function parseScopedPreviewAttachmentResponse(value: unknown): ArrayBuffer {
+  if (!(value instanceof ArrayBuffer)) {
+    throw new Error("Scoped preview attachment response is invalid");
+  }
+  return value;
+}
+
 export async function scopedSendAttachments(
   spaceId: string,
   channelId: string,
@@ -210,4 +224,35 @@ export async function scopedExportAttachment(
     createOperationId,
     originOperationId,
   }).then((value) => (value === null ? null : parseScopedExportAttachmentResponse(value)));
+}
+
+/**
+ * A downloaded attachment's plaintext for the in-app viewer (plan slice T4):
+ * the raw bytes as an `ArrayBuffer`, never JSON or base64, and no file is
+ * written (`scoped_preview_attachment` answers with a `tauri::ipc::Response`).
+ * Takes the same ids as `scopedExportAttachment`.
+ *
+ * Rejects with the backend's `{ code }` untouched, like every function here
+ * (`commandErrorCode` reads it): `scoped_attachment_not_downloaded` when this
+ * device has not fetched the attachment yet (`scopedFetchAttachment` first),
+ * `scoped_attachment_preview_too_large` when its plaintext is over the
+ * backend's 100 MiB cap (offer `scopedExportAttachment` instead), or one of
+ * the codes every scoped command can return.
+ */
+export async function previewScopedAttachment(
+  spaceId: string,
+  channelId: string,
+  createOperationId: string,
+  originOperationId: string,
+): Promise<ArrayBuffer> {
+  assertScopedId(spaceId, "spaceId");
+  assertScopedId(channelId, "channelId");
+  assertScopedId(createOperationId, "createOperationId");
+  assertScopedId(originOperationId, "originOperationId");
+  return invoke<unknown>("scoped_preview_attachment", {
+    spaceId,
+    channelId,
+    createOperationId,
+    originOperationId,
+  }).then(parseScopedPreviewAttachmentResponse);
 }

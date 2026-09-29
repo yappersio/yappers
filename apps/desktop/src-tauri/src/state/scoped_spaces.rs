@@ -49,6 +49,12 @@ pub(crate) enum ScopedErrorKind {
     StorageUnavailable,
     /// This machine's audio devices could not be listed (plan slice V8).
     AudioUnavailable,
+    /// A preview was asked of an attachment this device has not downloaded
+    /// yet (plan slice T4): the viewer offers the download.
+    AttachmentNotDownloaded,
+    /// A preview was asked of an attachment longer than the preview cap (plan
+    /// slice T4): the viewer offers a save instead.
+    AttachmentPreviewTooLarge,
     Internal,
 }
 
@@ -63,6 +69,8 @@ impl ScopedErrorKind {
             Self::NetworkUnavailable => "scoped_network_unavailable",
             Self::StorageUnavailable => "scoped_storage_unavailable",
             Self::AudioUnavailable => "scoped_audio_unavailable",
+            Self::AttachmentNotDownloaded => "scoped_attachment_not_downloaded",
+            Self::AttachmentPreviewTooLarge => "scoped_attachment_preview_too_large",
             Self::Internal => "scoped_internal",
         }
     }
@@ -674,6 +682,7 @@ pub(super) fn scoped_room_error_kind(error: &ScopedRoomError) -> ScopedErrorKind
         | E::ContentStaging(_)
         | E::SpaceDirectoryUnavailable
         | E::RoomOrigin(_) => ScopedErrorKind::StorageUnavailable,
+        E::AttachmentPreviewTooLarge { .. } => ScopedErrorKind::AttachmentPreviewTooLarge,
         E::Limit(_)
         | E::ControlShape(_)
         | E::Reaction(_)

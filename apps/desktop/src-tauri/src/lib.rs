@@ -176,6 +176,7 @@ pub fn run() {
             scoped_attachment_commands::scoped_send_attachments,
             scoped_attachment_commands::scoped_fetch_attachment,
             scoped_attachment_commands::scoped_export_attachment,
+            scoped_attachment_commands::scoped_preview_attachment,
             scoped_moderation_commands::scoped_kick_member,
             scoped_moderation_commands::scoped_ban_member,
             scoped_moderation_commands::scoped_unban_member,
@@ -455,7 +456,8 @@ mod tests {
     }
 
     /// ADR 0055 plan slice S7b1c: sending, fetching and exporting scoped
-    /// attachments, registered beside the other scoped commands.
+    /// attachments, and (plan slice T4) previewing one, registered beside the
+    /// other scoped commands.
     #[test]
     fn run_registers_every_scoped_attachment_command() {
         let source = include_str!("lib.rs");
@@ -468,6 +470,7 @@ mod tests {
             "scoped_attachment_commands::scoped_send_attachments",
             "scoped_attachment_commands::scoped_fetch_attachment",
             "scoped_attachment_commands::scoped_export_attachment",
+            "scoped_attachment_commands::scoped_preview_attachment",
         ] {
             assert!(
                 handler.contains(command),

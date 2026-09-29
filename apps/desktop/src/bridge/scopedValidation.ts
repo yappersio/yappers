@@ -38,6 +38,8 @@ export type ScopedErrorCode =
   | "scoped_network_unavailable"
   | "scoped_storage_unavailable"
   | "scoped_audio_unavailable"
+  | "scoped_attachment_not_downloaded"
+  | "scoped_attachment_preview_too_large"
   | "scoped_internal";
 
 export function record(value: unknown, context: string): Record<string, unknown> {

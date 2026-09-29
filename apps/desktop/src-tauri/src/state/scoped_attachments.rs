@@ -1,7 +1,8 @@
 //! Scoped-room desktop commands for message attachments (ADR 0055 plan
 //! slice S7b1c): sending a message with attachments, fetching a peer's
-//! attachment ciphertext over the network, and exporting an already-local
-//! attachment to a folder the user picks. Beside `scoped_spaces.rs`'s own
+//! attachment ciphertext over the network, exporting an already-local
+//! attachment to a folder the user picks, and (plan slice T4) reading one's
+//! plaintext into memory for the in-app viewer. Beside `scoped_spaces.rs`'s own
 //! S7b1a methods and `scoped_space_settings.rs`'s own S7b1b methods rather
 //! than folding into either file. Reuses `scoped_spaces.rs`'s id parsers and
 //! `ScopedRoomError`/`ScopedProjectionError` mapping
@@ -79,6 +80,11 @@ const SCOPED_ATTACHMENT_EXPORT_NAME_ATTEMPTS: u32 = 99;
 
 /// Used when a peer's file name sanitizes to nothing at all.
 const SCOPED_ATTACHMENT_EXPORT_FALLBACK_NAME: &str = "attachment";
+
+/// The most plaintext one preview returns, in bytes: 100 MiB. The whole file
+/// is held in memory and handed to the webview as one buffer, so a larger one
+/// is refused (plan slice T4) and the viewer offers a save instead.
+const SCOPED_ATTACHMENT_PREVIEW_MAX_BYTES: u64 = 100 * 1024 * 1024;
 
 /// Windows device names, reserved with or without an extension and in any
 /// case, so a file named `con.txt` would address the console instead of a
@@ -402,12 +408,12 @@ fn scoped_attachment_media_type(file_name: &str) -> hub_core::wire::ContentType 
 }
 
 /// Finds `origin_operation_id` among `content`'s own claimed attachments,
-/// requiring it to be locally [`ScopedAttachmentState::Available`] (ADR
-/// 0055 plan slice S7b1c). `content` must already be the resolved content of
-/// the exact message `create_operation_id` names -- see
-/// [`DesktopState::scoped_export_attachment`]'s own message-lookup loop, the
-/// caller this exists for.
-fn scoped_available_attachment_reference(
+/// whatever its state (ADR 0055 plan slice S7b1c). `content` must already be
+/// the resolved content of the exact message `create_operation_id` names --
+/// see [`DesktopState::scoped_export_attachment`]'s own message-lookup loop,
+/// the caller this exists for. A message that shows no content is `Rejected`
+/// and one that does not claim the attachment is `NotFound`.
+fn scoped_message_attachment_reference(
     content: ScopedMessageContent,
     origin_operation_id: RoomOperationId,
 ) -> Result<ScopedMessageAttachmentReference, DesktopStateError> {
@@ -420,15 +426,47 @@ fn scoped_available_attachment_reference(
             return Err(DesktopStateError::Scoped(ScopedErrorKind::Rejected));
         }
     };
-    let reference = attachments
+    attachments
         .into_iter()
         .find(|attachment| attachment.origin_operation_id == origin_operation_id)
-        .ok_or(DesktopStateError::Scoped(ScopedErrorKind::NotFound))?;
+        .ok_or(DesktopStateError::Scoped(ScopedErrorKind::NotFound))
+}
+
+/// [`scoped_message_attachment_reference`], requiring the attachment to be
+/// locally [`ScopedAttachmentState::Available`] (ADR 0055 plan slice S7b1c):
+/// what an export needs.
+fn scoped_available_attachment_reference(
+    content: ScopedMessageContent,
+    origin_operation_id: RoomOperationId,
+) -> Result<ScopedMessageAttachmentReference, DesktopStateError> {
+    let reference = scoped_message_attachment_reference(content, origin_operation_id)?;
     match reference.state {
         ScopedAttachmentState::Available => Ok(reference),
         ScopedAttachmentState::NotDownloaded
         | ScopedAttachmentState::Pending
         | ScopedAttachmentState::Invalid => {
+            Err(DesktopStateError::Scoped(ScopedErrorKind::Rejected))
+        }
+    }
+}
+
+/// The preview's twin of [`scoped_available_attachment_reference`] (plan
+/// slice T4): refuses the same states, except that an attachment this device
+/// has not downloaded is [`ScopedErrorKind::AttachmentNotDownloaded`] -- the
+/// one refusal the viewer answers by downloading it -- where an export only
+/// says `Rejected`. A preview reads nothing from the reference itself, so
+/// only the verdict is returned.
+fn require_scoped_previewable_attachment(
+    content: ScopedMessageContent,
+    origin_operation_id: RoomOperationId,
+) -> Result<(), DesktopStateError> {
+    let reference = scoped_message_attachment_reference(content, origin_operation_id)?;
+    match reference.state {
+        ScopedAttachmentState::Available => Ok(()),
+        ScopedAttachmentState::NotDownloaded => Err(DesktopStateError::Scoped(
+            ScopedErrorKind::AttachmentNotDownloaded,
+        )),
+        ScopedAttachmentState::Pending | ScopedAttachmentState::Invalid => {
             Err(DesktopStateError::Scoped(ScopedErrorKind::Rejected))
         }
     }
@@ -803,6 +841,99 @@ impl DesktopState {
             .await
             .map_err(map_scoped_room_error)
     }
+
+    /// Reads `create_operation_id`'s attachment into memory and returns its
+    /// plaintext for the in-app viewer (plan slice T4): no file is written and
+    /// the peer's file name is never used. Gated exactly as
+    /// [`Self::scoped_export_attachment`] is -- content-operation lease,
+    /// `blobs` cloned out of `content_blobs` before `operations` is ever
+    /// touched, the device unlock outside `operations`, and the message lookup
+    /// that refuses the attachment of a deleted or unreadable message -- so a
+    /// preview never shows what a save would refuse.
+    ///
+    /// What differs is the answer for an attachment this device has not
+    /// downloaded: `scoped_attachment_not_downloaded`
+    /// ([`require_scoped_previewable_attachment`]), which the viewer answers
+    /// with a download. A plaintext over [`SCOPED_ATTACHMENT_PREVIEW_MAX_BYTES`]
+    /// is `scoped_attachment_preview_too_large`; the read stops at the cap
+    /// rather than decrypting the rest of the file.
+    pub async fn scoped_preview_attachment(
+        &self,
+        space_id: String,
+        channel_id: String,
+        create_operation_id: String,
+        origin_operation_id: String,
+    ) -> Result<Vec<u8>, DesktopStateError> {
+        // Lease first, as `scoped_export_attachment` does -- input parsing
+        // comes after, not before.
+        let _content_operation = self
+            .app
+            .begin_content_operation()
+            .map_err(|_| DesktopStateError::Scoped(ScopedErrorKind::StorageUnavailable))?;
+        let room_id = parse_scoped_room_id(&space_id)?;
+        let channel_id = parse_scoped_channel_id(&channel_id)?;
+        let create_operation_id = parse_scoped_operation_id(&create_operation_id)?;
+        let origin_operation_id = parse_scoped_operation_id(&origin_operation_id)?;
+        let blobs = self
+            .content_blobs
+            .lock()
+            .await
+            .as_ref()
+            .cloned()
+            .ok_or_else(|| DesktopStateError::Scoped(ScopedErrorKind::StorageUnavailable))?;
+        let (device, binding) = self
+            .unlock_device_outside_operations(DesktopStateError::DeviceUnlock)
+            .await?;
+        let _operation = self.operations.lock().await;
+        if !self.device_binding_is_current(&binding, &device) {
+            device.lock();
+            return Err(scoped_stale_binding());
+        }
+        let result = self
+            .resolve_and_preview_scoped_attachment(
+                device.signing_device(),
+                &blobs,
+                room_id,
+                channel_id,
+                create_operation_id,
+                origin_operation_id,
+            )
+            .await;
+        device.lock();
+        result
+    }
+
+    /// The resolve-then-read half of [`Self::scoped_preview_attachment`],
+    /// split out for the same reason as
+    /// [`Self::resolve_and_export_scoped_attachment`]: the device-unlock and
+    /// operations-lock dance stays visible at a glance in the method above.
+    async fn resolve_and_preview_scoped_attachment(
+        &self,
+        device: &DeviceKeyBundle,
+        blobs: &FilesystemBlobStore,
+        room_id: RoomId,
+        channel_id: RoomChannelId,
+        create_operation_id: RoomOperationId,
+        origin_operation_id: RoomOperationId,
+    ) -> Result<Vec<u8>, DesktopStateError> {
+        let scoped = self.app.scoped_rooms();
+        let view = scoped
+            .scoped_message_view(device, room_id, channel_id, create_operation_id)
+            .map_err(map_scoped_projection_error)?
+            .ok_or(DesktopStateError::Scoped(ScopedErrorKind::NotFound))?;
+        require_scoped_previewable_attachment(view.content, origin_operation_id)?;
+        scoped
+            .preview_scoped_attachment(
+                device,
+                blobs,
+                room_id,
+                channel_id,
+                origin_operation_id,
+                SCOPED_ATTACHMENT_PREVIEW_MAX_BYTES,
+            )
+            .await
+            .map_err(map_scoped_room_error)
+    }
 }
 
 #[cfg(test)]
@@ -811,8 +942,11 @@ mod tests {
 
     use std::time::Duration;
 
+    use hub_app::ScopedRoomError;
+    use hub_core::ids::{CiphertextBlobHash, ContentId};
     use tokio::time::timeout;
 
+    use crate::commands::CommandError;
     use crate::state::attachment_selections::DesktopAsyncContentTestGate;
 
     const SHORT_WAIT: Duration = Duration::from_secs(5);
@@ -981,6 +1115,184 @@ mod tests {
             std::fs::read(&destination_path).unwrap(),
             original_bytes,
             "the first export's file must be untouched by the second"
+        );
+    }
+
+    /// Creates a Space and a channel, sends one attachment named `note.txt`
+    /// holding `bytes` into it, and returns the four ids a preview names: the
+    /// Space, the channel, the message and the attachment's origin.
+    async fn send_attachment_note(
+        state: &DesktopState,
+        bytes: &[u8],
+    ) -> (String, String, String, String) {
+        let created = state
+            .scoped_create_space("Preview Space".to_owned())
+            .await
+            .unwrap();
+        let created = serde_json::to_value(created).unwrap();
+        let space_id = created["spaceId"].as_str().unwrap().to_owned();
+        let created_channel = state
+            .scoped_create_channel(
+                space_id.clone(),
+                "general".to_owned(),
+                crate::state::ScopedChannelAccessChoice::Open,
+            )
+            .await
+            .unwrap();
+        let created_channel = serde_json::to_value(created_channel).unwrap();
+        let channel_id = created_channel["channelId"].as_str().unwrap().to_owned();
+
+        let source_directory = tempfile::tempdir().unwrap();
+        let source_path = source_directory.path().join("note.txt");
+        std::fs::write(&source_path, bytes).unwrap();
+        let attachment_selection = register_selection(state, &space_id, &channel_id, source_path);
+        let sent = state
+            .scoped_send_attachments(
+                space_id.clone(),
+                channel_id.clone(),
+                Some("a caption".to_owned()),
+                attachment_selection,
+            )
+            .await
+            .unwrap();
+        let sent = serde_json::to_value(sent).unwrap();
+        let create_operation_id = sent["operationId"].as_str().unwrap().to_owned();
+
+        let page = state
+            .scoped_channel_messages(space_id.clone(), channel_id.clone(), None, 16)
+            .await
+            .unwrap();
+        let page = serde_json::to_value(page).unwrap();
+        let origin_operation_id =
+            page["messages"][0]["content"]["attachments"][0]["originOperationId"]
+                .as_str()
+                .unwrap()
+                .to_owned();
+        (
+            space_id,
+            channel_id,
+            create_operation_id,
+            origin_operation_id,
+        )
+    }
+
+    /// Plan slice T4: a downloaded attachment previews to exactly its
+    /// plaintext, read into memory -- the same bytes the export test above
+    /// writes to a file -- and a second preview reads the same again.
+    #[tokio::test]
+    async fn preview_returns_exactly_the_downloaded_plaintext() {
+        let (_directory, state) = ready_state().await;
+        let original_bytes: Vec<u8> = (0..5_000_u32).map(|index| (index % 250) as u8).collect();
+        let (space_id, channel_id, create_operation_id, origin_operation_id) =
+            send_attachment_note(&state, &original_bytes).await;
+
+        let previewed = state
+            .scoped_preview_attachment(
+                space_id.clone(),
+                channel_id.clone(),
+                create_operation_id.clone(),
+                origin_operation_id.clone(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(previewed, original_bytes);
+
+        let again = state
+            .scoped_preview_attachment(
+                space_id,
+                channel_id,
+                create_operation_id,
+                origin_operation_id,
+            )
+            .await
+            .unwrap();
+        assert_eq!(again, original_bytes);
+    }
+
+    /// Plan slice T4: a preview is refused while the attachment is not
+    /// downloaded, under its own code, where an export of the same attachment
+    /// stays the generic refusal. An attachment that is merely unresolved, a
+    /// message that shows no content and an origin the message does not claim
+    /// are refused as the export refuses them.
+    #[test]
+    fn preview_is_refused_while_the_attachment_is_not_downloaded() {
+        let origin = RoomOperationId::from_bytes([7; 32]);
+        let content = |state| ScopedMessageContent::Available {
+            text: None,
+            attachments: vec![ScopedMessageAttachmentReference {
+                origin_operation_id: origin,
+                content_id: ContentId::from_bytes([1; 32]),
+                ciphertext_blob_hash: CiphertextBlobHash::from_bytes([2; 32]),
+                ciphertext_bytes: 64,
+                plaintext_bytes: 32,
+                file_name: "photo.png".to_owned(),
+                media_type: "image/png".to_owned(),
+                origin_account_id: None,
+                state,
+            }],
+        };
+
+        let preview = |state| require_scoped_previewable_attachment(content(state), origin);
+        let save = |state| scoped_available_attachment_reference(content(state), origin);
+
+        assert!(matches!(
+            preview(ScopedAttachmentState::NotDownloaded),
+            Err(DesktopStateError::Scoped(
+                ScopedErrorKind::AttachmentNotDownloaded
+            ))
+        ));
+        assert!(preview(ScopedAttachmentState::Available).is_ok());
+        assert!(matches!(
+            save(ScopedAttachmentState::NotDownloaded),
+            Err(DesktopStateError::Scoped(ScopedErrorKind::Rejected))
+        ));
+        for state in [
+            ScopedAttachmentState::Pending,
+            ScopedAttachmentState::Invalid,
+        ] {
+            assert!(matches!(
+                preview(state),
+                Err(DesktopStateError::Scoped(ScopedErrorKind::Rejected))
+            ));
+        }
+
+        let deleted = require_scoped_previewable_attachment(ScopedMessageContent::Deleted, origin);
+        assert!(matches!(
+            deleted,
+            Err(DesktopStateError::Scoped(ScopedErrorKind::Rejected))
+        ));
+        let unclaimed = require_scoped_previewable_attachment(
+            content(ScopedAttachmentState::Available),
+            RoomOperationId::from_bytes([8; 32]),
+        );
+        assert!(matches!(
+            unclaimed,
+            Err(DesktopStateError::Scoped(ScopedErrorKind::NotFound))
+        ));
+    }
+
+    /// Plan slice T4: the preview cap is 100 MiB, and each preview refusal --
+    /// an attachment over the cap, one not downloaded -- reaches the webview
+    /// under its own stable code.
+    #[test]
+    fn preview_refusals_reach_the_webview_under_their_own_codes() {
+        assert_eq!(SCOPED_ATTACHMENT_PREVIEW_MAX_BYTES, 100 * 1024 * 1024);
+
+        let wire =
+            |error: DesktopStateError| serde_json::to_value(CommandError::from(error)).unwrap();
+        let too_large = map_scoped_room_error(ScopedRoomError::AttachmentPreviewTooLarge {
+            origin_operation_id: RoomOperationId::from_bytes([7; 32]),
+            max_bytes: SCOPED_ATTACHMENT_PREVIEW_MAX_BYTES,
+        });
+        assert_eq!(
+            wire(too_large),
+            serde_json::json!({ "code": "scoped_attachment_preview_too_large" })
+        );
+        assert_eq!(
+            wire(DesktopStateError::Scoped(
+                ScopedErrorKind::AttachmentNotDownloaded
+            )),
+            serde_json::json!({ "code": "scoped_attachment_not_downloaded" })
         );
     }
 
