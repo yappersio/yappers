@@ -3,9 +3,11 @@
 // dispatcher and deliberately does not listen for events itself -- its own
 // doc says a future UI slice "calls this from its own effect, passing the
 // event's scopes and full straight through". This is that slice: one owner
-// per mounted route, activating the query store for the current account,
-// subscribing for as long as it is started, and cleaning up its unlistener
-// on stop (the frontend rule "Clean up listeners ... and Tauri unlisteners").
+// for the whole shell (`DesktopShell` mounts it, so the cached lists refetch
+// on every route -- plan slice T5), activating the query store for the
+// current account, subscribing for as long as it is started, and cleaning up
+// its unlistener on stop (the frontend rule "Clean up listeners ... and Tauri
+// unlisteners").
 //
 // `createScopedInvalidationOwner` takes its `listen` dependency the same way
 // `app/bootstrap/invalidationCoordinator.ts`'s own

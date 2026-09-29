@@ -1,0 +1,78 @@
+// What the notification engine and its watchers share (plan slice T5): the engine's dependencies
+// (every store, bridge call and output it touches, injected so the tests run it on fakes), and the
+// context each watcher gets for one account's run.
+
+import type { AppInvalidatedEvent, InvalidationScope } from "../../bridge/stateEvents";
+import type { ScopedMessage } from "../../bridge/scopedMessageDto";
+import type { ConversationStore } from "../../features/messages/conversationStore";
+import type { ScopedSpaceQueryStore } from "../../features/scopedSpaces/scopedSpaceQueryStore";
+import type { ScopedVoiceStore } from "../../features/scopedSpaces/scopedVoiceStore";
+import type { CanonicalStore } from "../../state/canonical/canonicalStore";
+import type { Attention, Delivery } from "./notificationDecision";
+import type {
+  NotificationPreferences,
+  NotificationPreferencesStore,
+} from "./notificationPreferences";
+import type { NotificationSounds } from "./notificationSounds";
+import type { Notice, NotificationCopy } from "./notificationText";
+import type { OpenConversation } from "./openConversation";
+import type { OsNotifier } from "./osNotifier";
+import type { TaskbarBadge } from "./taskbarBadge";
+
+/** What the engine reads from the window, when it needs it. */
+export interface NotificationEnvironment {
+  now(): number;
+  /** The window is focused and visible: not in the background, not hidden to the tray. */
+  windowFocused(): boolean;
+  /** The conversation the window shows, if it shows one. */
+  openConversation(): OpenConversation | null;
+  /** Calls `handler` each time the window is shown again (from the tray); returns the removal. */
+  onWindowShown(handler: () => void): () => void;
+  /** The wording of the current language. */
+  copy(): NotificationCopy;
+}
+
+export interface NotificationEngineDeps {
+  environment: NotificationEnvironment;
+  preferences: NotificationPreferencesStore;
+  queryStore: ScopedSpaceQueryStore;
+  voiceStore: ScopedVoiceStore;
+  canonical: CanonicalStore;
+  conversations: ConversationStore;
+  /** Subscribes to the backend's `app-state-changed` events; resolves with the unsubscription. */
+  listen(onInvalidated: (event: AppInvalidatedEvent) => void): Promise<() => void>;
+  /** A channel's newest messages, newest first. */
+  fetchChannelMessages(spaceId: string, channelId: string): Promise<ScopedMessage[]>;
+  /** Refetches a Space's channel list into the query store. */
+  refreshChannels(spaceId: string): Promise<void>;
+  /** Refetches a direct conversation's newest page into the conversation store. */
+  refreshConversation(accountId: string, peerAccountId: string): Promise<boolean>;
+  /** Fetches a voice channel's participants into the query store. */
+  fetchVoiceParticipants(spaceId: string, channelId: string): Promise<void>;
+  notifier: OsNotifier;
+  sounds: NotificationSounds;
+  badge: TaskbarBadge;
+}
+
+/** One kind of news, watched for one account's run. */
+export interface Watcher {
+  /** Looks at the scopes of an invalidation of the account. */
+  scopes?(scopes: readonly InvalidationScope[]): void;
+  /** Starts watching; returns the stop. */
+  start(): () => void;
+}
+
+export interface WatcherContext {
+  accountId: string;
+  /** When the run started, in this device's Unix milliseconds. */
+  startedAtMs: number;
+  deps: NotificationEngineDeps;
+  /** False once the run was stopped: work that was in flight must not deliver anything. */
+  active(): boolean;
+  preferences(): NotificationPreferences;
+  attention(): Attention;
+  /** Plays and shows what a decision calls for. */
+  deliver(delivery: Delivery | null, notice: Notice | null): void;
+  /** Runs `load` unless one for `key` is running: then it asks for one more run after it. */
+  coalesce(key: string, load: () => Promise<void>): Promise<void>;
+}

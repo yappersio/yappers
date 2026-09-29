@@ -4,11 +4,9 @@
 // (pinned/entity targets, and Dock-layout authoritative-id reconciliation)
 // regardless of which route is mounted. Activates the scoped query store's
 // account namespace and triggers its own fetch on account activation, but
-// does not take over `useScopedSpacesInvalidationOwner`: that subscription
-// stays owned by `ScopedSpacesRoute` alone (that hook's own "one owner per
-// mounted route" contract), so the list this hook exposes is current as of
-// the last fetch here or the last time the Spaces route itself was mounted
-// -- not live-subscribed to invalidation while the user is elsewhere.
+// does not take over `useScopedSpacesInvalidationOwner`: `DesktopShell`
+// mounts that beside this hook (plan slice T5), and it is what keeps the list
+// this hook exposes current on every route.
 import { useEffect, useMemo } from "react";
 
 import type { ScopedSpaceSummary } from "../../bridge/scopedSpacesBridge";

@@ -24,6 +24,7 @@ describe("settings sections", () => {
       "appearance",
       "language",
       "voice",
+      "notifications",
       "mailbox",
       "contribution",
       "network",

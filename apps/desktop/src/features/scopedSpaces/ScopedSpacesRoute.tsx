@@ -22,7 +22,6 @@ import { fetchScopedSpaceChannels, fetchScopedSpaceList } from "./scopedSpaceQue
 import { SCOPED_SPACE_LIST_KEY, scopedChannelMessagesKey, scopedChannelsKey } from "./scopedSpaceQueryRuntime";
 import { scopedSpaceQueryStore, useScopedSpaceQuery } from "./scopedSpaceQueryStore";
 import { scopedListPhase } from "./scopedSpaceViewModel";
-import { useScopedSpacesInvalidationOwner } from "./useScopedSpacesInvalidationOwner";
 
 /** At most this many scenes stay pre-rendered beside the one on screen (design-system 8.6). */
 const HIDDEN_SCENES = 2;
@@ -53,11 +52,12 @@ function useTravelTarget(): string | null {
  * portal reveals it. A hidden scene's effects pause; its region hosts wait
  * in the route's parking holder.
  *
- * It is also the one owner the feature's invalidation and route-query
- * wiring mount on (`useScopedSpacesInvalidationOwner`,
- * `useScopedRouteQuerySync`), and it returns to `/spaces` with a notice
+ * It is also the one owner the feature's route-query wiring mounts on
+ * (`useScopedRouteQuerySync`), and it returns to `/spaces` with a notice
  * once the open Space leaves the list (this account left, or its kick or
- * ban arrived; `scopedSpaceDeparture.ts`).
+ * ban arrived; `scopedSpaceDeparture.ts`). The cached lists' refetch on
+ * their invalidations is the shell's (`useScopedSpacesInvalidationOwner` in
+ * `DesktopShell`), not the route's: it runs on every route.
  */
 export function ScopedSpacesRoute({
   accountId,
@@ -80,7 +80,6 @@ export function ScopedSpacesRoute({
       : null,
   );
 
-  useScopedSpacesInvalidationOwner(accountId);
   useScopedRouteQuerySync(scopedSpaceQueryStore, selection);
 
   useEffect(() => {

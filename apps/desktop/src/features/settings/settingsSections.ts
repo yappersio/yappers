@@ -4,6 +4,7 @@
 // descriptions come from the i18n catalogs, kept by the caller.
 
 import {
+  Bell,
   CircleUserRound,
   HardDrive,
   Inbox,
@@ -26,6 +27,7 @@ export const settingsSectionIds = [
   "appearance",
   "language",
   "voice",
+  "notifications",
   "mailbox",
   "contribution",
   "network",
@@ -48,6 +50,7 @@ export const SETTINGS_SECTIONS: readonly SettingsSectionDescriptor[] = [
   { id: "appearance", group: "experience", icon: Palette },
   { id: "language", group: "experience", icon: Languages },
   { id: "voice", group: "experience", icon: Mic },
+  { id: "notifications", group: "experience", icon: Bell },
   { id: "mailbox", group: "network", icon: Inbox },
   { id: "contribution", group: "network", icon: HardDrive },
   { id: "network", group: "network", icon: Network },

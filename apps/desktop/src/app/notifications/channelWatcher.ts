@@ -1,0 +1,146 @@
+// New messages in Space channels (plan slice T5). Each `spaceChannel` invalidation names a channel
+// whose messages, reactions, pins or voice presence changed; the watcher reads the channel's newest
+// page, tells the new messages of other people from what it saw before (`channelMessages.ts`),
+// asks the rules whether the reader should hear of it (`notificationDecision.ts`) and delivers.
+// A voice channel carries no messages and is left to the voice watcher; a channel that is
+// silenced (Do Not Disturb, a mute, everything switched off) is not even read, and read afresh
+// the next time it counts.
+
+import type { ScopedMessage } from "../../bridge/scopedMessageDto";
+import type { ScopedChannelSummary, ScopedSpaceSummary } from "../../bridge/scopedSpacesBridge";
+import type { InvalidationScope } from "../../bridge/stateEvents";
+import {
+  SCOPED_SPACE_LIST_KEY,
+  scopedChannelsKey,
+  scopedMembersKey,
+} from "../../features/scopedSpaces/scopedSpaceQueryRuntime";
+import {
+  scopedAuthor,
+  scopedBlockedAuthors,
+  scopedExcerpt,
+  scopedMemberNames,
+} from "../../features/scopedSpaces/scopedTimelineAdapter";
+import { rememberBounded } from "./boundedMemory";
+import { detectNewChannelMessages, type ChannelSeen } from "./channelMessages";
+import { mentionsAny } from "./mentions";
+import { channelIsSilent, decideChannelMessage } from "./notificationDecision";
+import { channelNotice } from "./notificationText";
+import { readReadyAccount } from "./readAccount";
+import type { Watcher, WatcherContext } from "./watcherContext";
+
+/** The channels whose seen messages are remembered at once. */
+const MAX_WATCHED_CHANNELS = 512;
+
+interface ChannelFacts {
+  space: ScopedSpaceSummary | null;
+  channel: ScopedChannelSummary | null;
+}
+
+export function createChannelWatcher(context: WatcherContext): Watcher {
+  const { deps } = context;
+  const seen = new Map<string, ChannelSeen>();
+
+  function readFacts(spaceId: string, channelId: string): ChannelFacts {
+    const entries = deps.queryStore.getState().entries;
+    const list = entries[SCOPED_SPACE_LIST_KEY];
+    const channels = entries[scopedChannelsKey(spaceId)];
+    return {
+      space:
+        list?.kind === "spaceList"
+          ? (list.spaces.find((space) => space.spaceId === spaceId) ?? null)
+          : null,
+      channel:
+        channels?.kind === "channels"
+          ? (channels.channels.find((channel) => channel.channelId === channelId) ?? null)
+          : null,
+    };
+  }
+
+  /** The names the reader is mentioned by in this Space: the profile name and the Space's own. */
+  function ownNames(spaceId: string, profileName: string | null): (string | null)[] {
+    const members = deps.queryStore.getState().entries[scopedMembersKey(spaceId)];
+    const local =
+      members?.kind === "members" ? members.members.find((member) => member.isLocal) : undefined;
+    return [profileName, local?.displayName ?? null];
+  }
+
+  async function evaluate(spaceId: string, channelId: string): Promise<void> {
+    const key = `${spaceId}/${channelId}`;
+    if (channelIsSilent(context.preferences(), { spaceId, channelId })) {
+      seen.delete(key);
+      return;
+    }
+    let facts = readFacts(spaceId, channelId);
+    if (facts.channel === null) {
+      // A channel created a moment ago is not in the cached list yet.
+      await deps.refreshChannels(spaceId);
+      if (!context.active()) return;
+      facts = readFacts(spaceId, channelId);
+    }
+    const { space, channel } = facts;
+    if (channel === null || channel.channelType !== "text") return;
+    if (space !== null && (!space.isMember || space.archived)) return;
+
+    const page = await deps.fetchChannelMessages(spaceId, channelId);
+    const account = readReadyAccount(deps.canonical, context.accountId);
+    if (!context.active() || account === null) return;
+    const result = detectNewChannelMessages({
+      seen: seen.get(key),
+      page,
+      localAccountId: context.accountId,
+      blockedAuthors: scopedBlockedAuthors(account.contacts),
+      nowMs: deps.environment.now(),
+    });
+    rememberBounded(seen, key, result.seen, MAX_WATCHED_CHANNELS);
+    if (result.fresh.length === 0) return;
+
+    const names = ownNames(spaceId, account.displayName);
+    const mentions = (message: ScopedMessage) =>
+      message.content.kind === "available" && mentionsAny(message.content.text ?? "", names);
+    // The notice tells of the message that mentions the reader, else of the newest one.
+    const subject = result.fresh.find(mentions) ?? result.fresh[0];
+    const mention = mentions(subject);
+    const delivery = decideChannelMessage(
+      context.preferences(),
+      context.attention(),
+      { spaceId, channelId },
+      mention,
+    );
+    if (delivery === null) return;
+    const members = deps.queryStore.getState().entries[scopedMembersKey(spaceId)];
+    const author = scopedAuthor(subject.authorAccountId, {
+      localAccountId: context.accountId,
+      localName: account.displayName,
+      youLabel: "",
+      contacts: account.contacts,
+      memberNames: scopedMemberNames(members?.kind === "members" ? members.members : []),
+    });
+    context.deliver(
+      delivery,
+      channelNotice(deps.environment.copy(), {
+        spaceName: space?.name ?? null,
+        channelName: channel.name,
+        // Without a name the device knows, the text stands alone rather than behind an id prefix.
+        sender: author.kind === "id" ? null : author.name,
+        text: scopedExcerpt(subject),
+        mention,
+        showContent: context.preferences().showContent,
+      }),
+    );
+  }
+
+  return {
+    scopes(scopes: readonly InvalidationScope[]) {
+      for (const scope of scopes) {
+        if (scope.kind !== "spaceChannel") continue;
+        const { spaceId, channelId } = scope;
+        void context
+          .coalesce(`channel:${spaceId}/${channelId}`, () => evaluate(spaceId, channelId))
+          .catch(() => undefined);
+      }
+    },
+    start() {
+      return () => seen.clear();
+    },
+  };
+}

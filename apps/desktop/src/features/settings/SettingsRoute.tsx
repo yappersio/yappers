@@ -15,6 +15,7 @@ import { SettingsLanguageSection } from "./SettingsLanguageSection";
 import { SettingsMailboxSection } from "./SettingsMailboxSection";
 import { SettingsNavigator } from "./SettingsNavigator";
 import { SettingsNetworkSection } from "./SettingsNetworkSection";
+import { SettingsNotificationsSection } from "./SettingsNotificationsSection";
 import { SettingsPrivacySection } from "./SettingsPrivacySection";
 import { SettingsProfileSection } from "./SettingsProfileSection";
 import { isSettingsSectionId } from "./settingsSections";
@@ -75,6 +76,7 @@ export function SettingsRoute({
         {section === "privacy" && <SettingsPrivacySection />}
         {section === "contribution" && <ContentContributionSection />}
         {section === "voice" && <SettingsVoiceSection />}
+        {section === "notifications" && <SettingsNotificationsSection />}
         {section === "mailbox" && <SettingsMailboxSection />}
         {section === "network" && <SettingsNetworkSection />}
         {section === "devices" && <SettingsDevicesSection account={account} />}

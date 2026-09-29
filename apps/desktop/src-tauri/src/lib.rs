@@ -53,6 +53,19 @@ pub fn run() {
     // registers and releases the one shortcut itself.
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
     let builder = builder.plugin(tauri_plugin_global_shortcut::Builder::new().build());
+    // System notifications (plan slice T5): the frontend sends them itself, with the plugin's
+    // default permissions (`capabilities/main.json`). They carry no sound; Hub plays its own.
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    let builder = builder.plugin(tauri_plugin_notification::init());
+    // Opening a link in the default browser: the capability allows only http and https URLs. The
+    // plugin's own opening of `target="_blank"` links stays off, so a link opens only when the
+    // frontend calls for it, after the user confirmed it.
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    let builder = builder.plugin(
+        tauri_plugin_opener::Builder::new()
+            .open_js_links_on_click(false)
+            .build(),
+    );
     #[cfg(all(feature = "webdriver", target_os = "linux"))]
     let builder = builder.plugin(tauri_plugin_wdio_webdriver::init_with_port(
         std::env::var(tauri_plugin_wdio_webdriver::PORT_ENV_VAR)

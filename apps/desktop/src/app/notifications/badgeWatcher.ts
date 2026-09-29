@@ -1,0 +1,46 @@
+// Keeps the unread count on the app's icon current (plan slice T5): recounts (`unreadBadge.ts`)
+// whenever a Space list or a channel list, a direct conversation or a mute changes, and hands the
+// count to the badge, which writes only what changed. A window shown again from the tray has it
+// written anew. Stopping clears the icon.
+
+import type { ScopedChannelSummary } from "../../bridge/scopedSpacesBridge";
+import { SCOPED_SPACE_LIST_KEY } from "../../features/scopedSpaces/scopedSpaceQueryRuntime";
+import { unreadDirectMessages } from "../shell/SystemNav";
+import { unreadBadgeCount } from "./unreadBadge";
+import type { Watcher, WatcherContext } from "./watcherContext";
+
+export function createBadgeWatcher(context: WatcherContext): Watcher {
+  const { deps } = context;
+
+  function count(): number {
+    const entries = deps.queryStore.getState().entries;
+    const list = entries[SCOPED_SPACE_LIST_KEY];
+    const channelLists = new Map<string, readonly ScopedChannelSummary[]>();
+    for (const entry of Object.values(entries)) {
+      if (entry.kind === "channels") channelLists.set(entry.spaceId, entry.channels);
+    }
+    return unreadBadgeCount({
+      spaces: list?.kind === "spaceList" ? list.spaces : [],
+      channelLists,
+      directUnread: unreadDirectMessages(deps.conversations.getState().entries),
+      preferences: context.preferences(),
+    });
+  }
+
+  return {
+    start() {
+      const update = () => deps.badge.update(count());
+      update();
+      const stops = [
+        deps.queryStore.subscribe(update),
+        deps.conversations.subscribe(update),
+        deps.preferences.subscribe(update),
+        deps.environment.onWindowShown(() => deps.badge.refresh()),
+      ];
+      return () => {
+        for (const stop of stops) stop();
+        deps.badge.clear();
+      };
+    },
+  };
+}

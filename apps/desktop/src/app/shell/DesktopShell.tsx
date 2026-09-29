@@ -1,7 +1,8 @@
 // The product shell's root route (design-system 9): the account-bound
 // guard, the account's owners (conversations, the Dock document, Space voice
-// on every route, open intents, managed backgrounds), the portal engine's
-// host, the shell frame with its regions, and the Utility Layer.
+// and the Space lists' refetches on every route, notifications, open intents,
+// managed backgrounds), the portal engine's host, the shell frame with its
+// regions, and the Utility Layer.
 
 import { useEffect } from "react";
 import { Navigate, useLocation } from "react-router";
@@ -12,12 +13,14 @@ import { conversationStore } from "../../features/messages/conversationStore";
 import { SCOPED_SPACE_LIST_KEY } from "../../features/scopedSpaces/scopedSpaceQueryRuntime";
 import { useScopedSpaceQuery } from "../../features/scopedSpaces/scopedSpaceQueryStore";
 import { useScopedSpaceListOwner } from "../../features/scopedSpaces/useScopedSpaceListOwner";
+import { useScopedSpacesInvalidationOwner } from "../../features/scopedSpaces/useScopedSpacesInvalidationOwner";
 import { useScopedVoiceOwner } from "../../features/scopedSpaces/useScopedVoiceOwner";
 import type { PersistedEntityRef } from "../../shared/entities/EntityRef";
 import { PortalHost } from "../../shared/ui/portal/PortalHost";
 import { UtilityLayer } from "../../shared/utility/UtilityLayer";
 import { useCanonicalStore } from "../../state/canonical/canonicalStore";
 import { uiLayoutStore } from "../../state/layout/uiLayoutStore";
+import { NotificationOwner } from "../notifications/NotificationOwner";
 import { OpenIntentDispatcher } from "../open-intents/OpenIntentOwners";
 import {
   productLocationState,
@@ -67,6 +70,10 @@ function ReadyDesktopShell({ backend, account, revision }: ReadyDesktopShellProp
   // Space voice and its push-to-talk key outlive the Spaces route (plan
   // slice V9): a voice session keeps running on every route.
   useScopedVoiceOwner(account.accountId);
+  // So does every cached Space list's refetch on its invalidation (plan slice
+  // T5): the switcher's unread counts, the badge on the app icon and the
+  // notifications read them on every route, not only while a Space is open.
+  useScopedSpacesInvalidationOwner(account.accountId);
 
   useEffect(() => {
     conversationStore.getState().activateAccount(account.accountId);
@@ -116,6 +123,7 @@ function ReadyDesktopShell({ backend, account, revision }: ReadyDesktopShellProp
   return (
     <>
       <ManagedBackgroundLifecycleOwner />
+      <NotificationOwner accountId={account.accountId} />
       <OpenIntentDispatcher accountId={account.accountId} revision={revision} />
       <PortalHost />
       <ShellFrame

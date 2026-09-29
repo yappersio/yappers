@@ -183,6 +183,12 @@
   border-bottom: none;
 }
 
+/* A self-labeled slider (the notification volume) in the rows list: the same rhythm as a switch. */
+[data-scope="settings-page"][data-part="rows"] > [data-scope="slider"][data-part="root"] {
+  padding-block: var(--hub-space-3);
+  border-bottom: 1px solid var(--hub-border-quiet);
+}
+
 /* The card's own inset frames its rows: the first row starts and the last one ends at it, so the
    header-to-content and content-to-edge gaps are the standard's, not a row's padding on top. */
 [data-scope="settings-page"][data-part="rows"] > :first-child {

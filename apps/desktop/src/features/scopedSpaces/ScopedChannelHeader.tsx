@@ -1,6 +1,7 @@
 import { Hash, Lock, Megaphone, Pin, ShieldCheck, UsersRound } from "lucide-react";
 import type { Ref } from "react";
 
+import { ChannelMuteToggle } from "../../app/notifications/ChannelMuteToggle";
 import type { ScopedChannelSummary } from "../../bridge/scopedSpacesBridge";
 import { useI18n } from "../../i18n/I18nProvider";
 import { userTextLang } from "../../shared/theme/userTextLang";
@@ -41,9 +42,10 @@ export interface ScopedChannelHeaderProps {
  * channel name as the stage heading in the channel-title role, "Private"
  * and "Read only" labels, then the actions -- the search field (Ctrl+F)
  * and the Members toggle (no concept draws a settings gear here: channel
- * settings open from the channel's row). The Pinned toggle shows while the
- * channel has pins (or its list is open): no concept draws it, and an empty
- * list is nothing to open. The channel's encryption shows as
+ * settings open from the channel's row). The bell before them mutes the
+ * channel's notifications on this device (plan slice T5). The Pinned toggle
+ * shows while the channel has pins (or its list is open): no concept draws
+ * it, and an empty list is nothing to open. The channel's encryption shows as
  * its concept draws it, all true of a Space channel: Sky's "E2EE" chip (a
  * tooltip with the full sentence), Pixel's "Encrypted", Relay's kicker
  * ending "END-TO-END ENCRYPTED"; the abbreviations read out in full.
@@ -160,6 +162,9 @@ export function ScopedChannelHeader({
           onSubmitted={onSearchSubmitted}
           onEnterResults={onEnterResults}
         />
+        <span data-scope="channel-header" data-part="tool" data-tool="mute">
+          <ChannelMuteToggle spaceId={spaceId} channelId={channel.channelId} />
+        </span>
         {(channel.pinnedCount > 0 || pinsOpen) && (
           <span data-scope="channel-header" data-part="tool" data-tool="pins">
             <HubIconButton

@@ -54,6 +54,7 @@ function sectionLabel(
     sectionVoice: string;
   },
   mailboxSection: string,
+  notificationsSection: string,
 ): string {
   switch (id) {
     case "profile":
@@ -66,6 +67,8 @@ function sectionLabel(
       return messages.sectionLanguage;
     case "voice":
       return messages.sectionVoice;
+    case "notifications":
+      return notificationsSection;
     case "mailbox":
       return mailboxSection;
     case "contribution":
@@ -96,7 +99,8 @@ export function SettingsNavigator({
   const { messages } = useI18n();
   const { width } = useShellMetrics();
   const wide = WIDE_WIDTHS.has(width);
-  const label = (id: SettingsSectionId) => sectionLabel(id, messages.settings, messages.mailbox.section);
+  const label = (id: SettingsSectionId) =>
+    sectionLabel(id, messages.settings, messages.mailbox.section, messages.notifications.section);
 
   return wide ? (
     <NavSlot label={messages.settings.routeTitle}>

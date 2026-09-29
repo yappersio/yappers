@@ -1,0 +1,44 @@
+import type { MessageCatalog } from "../../types";
+
+export const notificationsMessages: MessageCatalog["notifications"] = {
+  section: "Bildirimler",
+  title: "Bildirimler",
+  description:
+    "Hub'ın bu cihazda seni nasıl bilgilendireceği: sistem bildirimleri, sesler ve Rahatsız Etme. Yalnızca bu cihazda saklanır.",
+  desktopGroup: "Masaüstü bildirimleri",
+  desktop: "Masaüstü bildirimlerini göster",
+  desktopDescription:
+    "Hub arka plandayken veya konuşma açık değilken yeni mesajlar, bahsetmeler ve arkadaşlık istekleri için sistem bildirimi gösterir.",
+  showContent: "Mesaj içeriğini göster",
+  showContentDescription:
+    "Kapalıyken bildirim yalnızca yeni bir mesaj olduğunu söyler, mesajın ne dediğini göstermez.",
+  soundsGroup: "Sesler",
+  sounds: "Bildirim seslerini çal",
+  soundsDescription:
+    "Mesajlar, bahsetmeler, doğrudan mesajlar, arkadaşlık istekleri ve ses kanalına girip çıkanlar için geçerli görünümünün tarzında kısa bir ses.",
+  volume: "Ses düzeyi",
+  volumePercent: (percent: number): string => `%${percent}`,
+  testSound: "Deneme sesi çal",
+  doNotDisturbGroup: "Rahatsız Etme",
+  doNotDisturb: "Rahatsız Etme",
+  doNotDisturbDescription:
+    "Bu cihazdaki tüm bildirimleri ve sesleri kapatır. Okunmamış sayıları ve uygulama simgesindeki rozet yine de güncellenir.",
+  mutesNote:
+    "Bir Space'i Space'ler listesindeki menüsünden, bir kanalı ise başlığındaki zil düğmesiyle sessize alabilirsin. Sessize alınan Space veya kanal bildirim ya da ses çıkarmaz ve rozete sayı eklemez.",
+  muteSpace: "Space'i sessize al",
+  unmuteSpace: "Space'in sesini aç",
+  muteChannel: "Kanalı sessize al",
+  toast: {
+    newMessage: "Yeni mesaj",
+    newMention: "Yeni bahsetme",
+    channelTitle: (spaceName: string, channelName: string): string =>
+      `${spaceName} \u{203a} #${channelName}`,
+    channelOnlyTitle: (channelName: string): string => `#${channelName}`,
+    channelBody: (sender: string, text: string): string => `${sender}: ${text}`,
+    mentionBody: (sender: string, text: string): string => `${sender} senden bahsetti: ${text}`,
+    friendRequestTitle: "Yeni arkadaşlık isteği",
+    friendRequestBody: (name: string): string => `${name} seninle arkadaş olmak istiyor.`,
+    friendAcceptedTitle: "Arkadaşlık isteği kabul edildi",
+    friendAcceptedBody: (name: string): string => `${name} arkadaşlık isteğini kabul etti.`,
+  },
+};

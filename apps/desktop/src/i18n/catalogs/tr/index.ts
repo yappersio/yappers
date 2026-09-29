@@ -17,6 +17,7 @@ import { homeMessages } from "./home";
 import { mailboxMessages } from "./mailbox";
 import { messagesMessages } from "./messages";
 import { networkMessages } from "./network";
+import { notificationsMessages } from "./notifications";
 import { onboardingMessages } from "./onboarding";
 import { peopleMessages } from "./people";
 import { profileMessages } from "./profile";
@@ -49,6 +50,7 @@ export const trCatalog: MessageCatalog = {
   network: networkMessages,
   activity: activityMessages,
   settings: settingsMessages,
+  notifications: notificationsMessages,
   profile: profileMessages,
   recovery: recoveryMessages,
   appearance: appearanceMessages,

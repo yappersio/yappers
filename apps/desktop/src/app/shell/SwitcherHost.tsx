@@ -5,11 +5,12 @@
 // skins only draw. It owns what the items do: Spaces travel with their
 // portal (prepared on intent), groups open their popover, and `create` and
 // `join` go to the Spaces route with an intent.
-// Its context menu (and Shift+F10) pins, moves, groups and leaves, through
-// the Dock document's existing actions and the moderation confirmation; a
-// pointer drag reorders docked items with a preview in the drag layer. A
-// skin with more Spaces than it can show scrolls them, with `create` and
-// `join` pinned after the scroll (useSwitcherScroller; owner 2026-09-29).
+// Its context menu (and Shift+F10) pins, moves, groups, mutes and leaves,
+// through the Dock document's existing actions, the device's notification
+// preferences and the moderation confirmation; a pointer drag reorders
+// docked items with a preview in the drag layer. A skin with more Spaces
+// than it can show scrolls them, with `create` and `join` pinned after the
+// scroll (useSwitcherScroller; owner 2026-09-29).
 
 import { ArrowDown, ArrowUp, FolderInput, FolderMinus, FolderPlus, LogOut, Pin, PinOff } from "lucide-react";
 import { useCallback, useMemo, useRef, useState, type KeyboardEvent, type MouseEvent, type PointerEvent } from "react";
@@ -39,6 +40,7 @@ import { spaceArtStore } from "../../state/appearance/spaceArtStore";
 import { nextDockFolderId } from "../../state/layout/dockMutations";
 import { uiLayoutStore, useUiLayoutStore, type UiLayoutCommitResult } from "../../state/layout/uiLayoutStore";
 import { useUtilityStore } from "../../state/utility/utilityStore";
+import { spaceMuteMenuItem } from "../notifications/spaceMuteMenuItem";
 import { productRoutePaths } from "../router/routeDescriptors";
 import { spaceIntentLocationState } from "./spaceIntents";
 import { placeOfSpace, spaceIdOfPath, useSpaceTravel } from "./spaceTravel";
@@ -261,6 +263,7 @@ export function SwitcherHost({ accountId, data }: { accountId: string; data: Swi
         onSelect: () => commit(store.removeFromFolder(item.ref)),
       });
     }
+    entries.push(spaceMuteMenuItem(item.spaceId, messages.notifications));
     if (!item.owner) {
       entries.push(
         { kind: "separator", id: "separator" },

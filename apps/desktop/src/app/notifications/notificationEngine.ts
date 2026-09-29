@@ -1,0 +1,103 @@
+// The notification engine (plan slice T5): one run per signed-in account, mounted by the desktop
+// shell so it works on every route and while the window is in the background. It listens to the
+// backend's `app-state-changed` events and hands their scopes to the watchers -- Space channels,
+// direct messages, friend requests, voice presence and the unread badge -- each of which reads what
+// changed, decides through `notificationDecision.ts` and delivers here: a sound through
+// `notificationSounds.ts`, a system notification through `osNotifier.ts`. A `full` event names no
+// scope (the backend lost track of what changed), so the next event of each conversation catches
+// up on what it missed.
+//
+// Everything the engine touches comes in through `NotificationEngineDeps`, so the tests run it on
+// fakes; `notificationRuntime.ts` wires the real stores and bridges.
+
+import { coalesceLoad } from "../../features/scopedSpaces/scopedSpaceQueryRuntime";
+import { createBadgeWatcher } from "./badgeWatcher";
+import { createChannelWatcher } from "./channelWatcher";
+import { createDirectWatcher } from "./directWatcher";
+import { createFriendWatcher } from "./friendWatcher";
+import type { Delivery } from "./notificationDecision";
+import type { Notice } from "./notificationText";
+import { createVoiceWatcher } from "./voiceWatcher";
+import type { NotificationEngineDeps, Watcher, WatcherContext } from "./watcherContext";
+
+export interface NotificationEngine {
+  /** Starts a run for `accountId`, ending the one before it. */
+  start(accountId: string): void;
+  /** Ends the run: nothing more is listened to, delivered or shown on the icon. */
+  stop(): void;
+}
+
+/** At most this many system notifications per `TOAST_WINDOW_MS`: a flood does not bury the desktop. */
+export const TOAST_LIMIT = 5;
+export const TOAST_WINDOW_MS = 5_000;
+
+export function createNotificationEngine(deps: NotificationEngineDeps): NotificationEngine {
+  let generation = 0;
+  let end: (() => void) | null = null;
+
+  function stop() {
+    generation += 1;
+    end?.();
+    end = null;
+  }
+
+  function start(accountId: string) {
+    stop();
+    const run = generation;
+    const active = () => generation === run;
+    const toasts: number[] = [];
+
+    const context: WatcherContext = {
+      accountId,
+      startedAtMs: deps.environment.now(),
+      deps,
+      active,
+      preferences: () => deps.preferences.getState().preferences,
+      attention: () => ({
+        windowFocused: deps.environment.windowFocused(),
+        open: deps.environment.openConversation(),
+      }),
+      deliver(delivery: Delivery | null, notice: Notice | null) {
+        if (delivery === null || !active()) return;
+        if (delivery.sound !== null) deps.sounds.play(delivery.sound);
+        if (!delivery.toast || notice === null) return;
+        const now = deps.environment.now();
+        while (toasts.length > 0 && now - toasts[0] >= TOAST_WINDOW_MS) toasts.shift();
+        if (toasts.length >= TOAST_LIMIT) return;
+        toasts.push(now);
+        deps.notifier.show(notice);
+      },
+      coalesce: (key, load) => coalesceLoad(deps.queryStore, `notification:${key}`, load),
+    };
+
+    const watchers: Watcher[] = [
+      createChannelWatcher(context),
+      createDirectWatcher(context),
+      createFriendWatcher(context),
+      createVoiceWatcher(context),
+      createBadgeWatcher(context),
+    ];
+    const stops = watchers.map((watcher) => watcher.start());
+    let unlisten: (() => void) | null = null;
+    void deps
+      .listen((event) => {
+        if (!active()) return;
+        // An event of another account is not this run's; one without an account is process-wide.
+        if (event.accountId !== null && event.accountId !== accountId) return;
+        for (const watcher of watchers) watcher.scopes?.(event.scopes);
+      })
+      .then(
+        (stopListening) => {
+          if (active()) unlisten = stopListening;
+          else stopListening();
+        },
+        () => undefined,
+      );
+    end = () => {
+      for (const stopWatcher of stops) stopWatcher();
+      unlisten?.();
+    };
+  }
+
+  return { start, stop };
+}

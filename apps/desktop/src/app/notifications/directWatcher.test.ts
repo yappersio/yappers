@@ -1,0 +1,188 @@
+import { describe, expect, it } from "vitest";
+
+import type { ConversationMessageSnapshot } from "../../bridge/backend";
+import { conversationKey } from "../../features/messages/conversationStore";
+import { NOW, conversationScope, createHarness, type Harness } from "./notificationHarness";
+import { ALICE, BOB, ME, contact, directMessage } from "./notificationFixtures";
+
+/** A message the friend sent that this device admitted after the run started. */
+function newMessage(seq: number, text = "hi", overrides: Partial<ConversationMessageSnapshot> = {}) {
+  return directMessage({ archiveSeq: String(seq), text, admittedAtMs: NOW + 5, peerAccountId: ALICE, ...overrides });
+}
+
+async function arrive(
+  harness: Harness,
+  messages: ConversationMessageSnapshot[],
+  readThroughSeq: string | null = null,
+  peer = ALICE,
+) {
+  harness.world.directPages.set(peer, messages);
+  harness.world.directRead.set(peer, readThroughSeq);
+  await harness.emit([conversationScope(peer)]);
+}
+
+describe("a direct message", () => {
+  it("notifies an unfocused window: the sender as the title, the text as the body, the direct sound", async () => {
+    const harness = createHarness();
+    await harness.start();
+    harness.world.focused = false;
+    await arrive(harness, [newMessage(5, "  are you\nthere? ")]);
+    expect(harness.notifier.show).toHaveBeenCalledExactlyOnceWith({ title: "Alice", body: "are you there?" });
+    expect(harness.sounds.play).toHaveBeenCalledExactlyOnceWith("direct");
+  });
+
+  it("notifies a focused window that shows something else", async () => {
+    const harness = createHarness();
+    await harness.start();
+    await arrive(harness, [newMessage(5)]);
+    expect(harness.notifier.show).toHaveBeenCalledTimes(1);
+    harness.world.open = { kind: "direct", peerAccountId: BOB };
+    await arrive(harness, [newMessage(6), newMessage(5)]);
+    expect(harness.notifier.show).toHaveBeenCalledTimes(2);
+  });
+
+  it("says nothing while that conversation is open in a focused window", async () => {
+    const harness = createHarness();
+    await harness.start();
+    harness.world.open = { kind: "direct", peerAccountId: ALICE };
+    await arrive(harness, [newMessage(5)]);
+    expect(harness.notifier.show).not.toHaveBeenCalled();
+    expect(harness.sounds.play).not.toHaveBeenCalled();
+  });
+
+  it("notifies an unfocused window even when that conversation is the open one", async () => {
+    const harness = createHarness();
+    await harness.start();
+    harness.world.focused = false;
+    harness.world.open = { kind: "direct", peerAccountId: ALICE };
+    await arrive(harness, [newMessage(5)]);
+    expect(harness.notifier.show).toHaveBeenCalledTimes(1);
+  });
+
+  it("tells a message once and the next one when it comes", async () => {
+    const harness = createHarness();
+    await harness.start();
+    harness.world.focused = false;
+    await arrive(harness, [newMessage(5, "one")]);
+    await arrive(harness, [newMessage(5, "one")]);
+    expect(harness.notifier.show).toHaveBeenCalledTimes(1);
+    await arrive(harness, [newMessage(6, "two"), newMessage(5, "one")]);
+    expect(harness.notifier.show).toHaveBeenCalledTimes(2);
+    expect(harness.notifier.show).toHaveBeenLastCalledWith({ title: "Alice", body: "two" });
+  });
+
+  it("never notifies of the reader's own messages, from any device", async () => {
+    const harness = createHarness();
+    await harness.start();
+    harness.world.focused = false;
+    await arrive(harness, [newMessage(5, "sent from the phone", { direction: "outgoing" })]);
+    expect(harness.notifier.show).not.toHaveBeenCalled();
+    expect(harness.sounds.play).not.toHaveBeenCalled();
+  });
+
+  it("does not notify of messages admitted before the run started, or already read", async () => {
+    const harness = createHarness();
+    await harness.start();
+    harness.world.focused = false;
+    await arrive(harness, [newMessage(4, "from the mailbox at start", { admittedAtMs: NOW - 1 })]);
+    await arrive(harness, [newMessage(9, "read on another device")], "9");
+    expect(harness.notifier.show).not.toHaveBeenCalled();
+  });
+
+  it("does not notify of someone who is not a friend", async () => {
+    const harness = createHarness({ contacts: [contact({ accountId: ALICE, state: "pending", canAccept: true })] });
+    await harness.start();
+    harness.world.focused = false;
+    await arrive(harness, [newMessage(5)]);
+    expect(harness.refreshConversation).not.toHaveBeenCalled();
+    expect(harness.notifier.show).not.toHaveBeenCalled();
+  });
+
+  it("says only that there is a new message when the content is off", async () => {
+    const harness = createHarness();
+    harness.preferences.getState().update({ showContent: false });
+    await harness.start();
+    harness.world.focused = false;
+    await arrive(harness, [newMessage(5, "a secret")]);
+    expect(harness.notifier.show).toHaveBeenCalledWith({ title: "Alice", body: "New message" });
+  });
+
+  it("keeps the sound when only the desktop notifications are off", async () => {
+    const harness = createHarness();
+    harness.preferences.getState().update({ desktop: false });
+    await harness.start();
+    harness.world.focused = false;
+    await arrive(harness, [newMessage(5)]);
+    expect(harness.notifier.show).not.toHaveBeenCalled();
+    expect(harness.sounds.play).toHaveBeenCalledExactlyOnceWith("direct");
+  });
+
+  it("is silenced by Do Not Disturb, but the conversation still loads: the unread counts stay right", async () => {
+    const harness = createHarness();
+    harness.preferences.getState().update({ doNotDisturb: true });
+    await harness.start();
+    harness.world.focused = false;
+    await arrive(harness, [newMessage(5, "quiet")]);
+    expect(harness.notifier.show).not.toHaveBeenCalled();
+    expect(harness.sounds.play).not.toHaveBeenCalled();
+    expect(harness.refreshConversation).toHaveBeenCalledWith(ME, ALICE);
+    const entry = harness.conversations.getState().entries[conversationKey(ME, ALICE)];
+    expect(entry?.messages.map((message) => message.text)).toEqual(["quiet"]);
+  });
+
+  it("is not told again after Do Not Disturb ends", async () => {
+    const harness = createHarness();
+    harness.preferences.getState().update({ doNotDisturb: true });
+    await harness.start();
+    harness.world.focused = false;
+    await arrive(harness, [newMessage(5, "quiet")]);
+    harness.preferences.getState().update({ doNotDisturb: false });
+    await arrive(harness, [newMessage(5, "quiet")]);
+    expect(harness.notifier.show).not.toHaveBeenCalled();
+  });
+
+  it("goes on when a load fails", async () => {
+    const harness = createHarness();
+    await harness.start();
+    harness.world.focused = false;
+    harness.refreshConversation.mockRejectedValueOnce(new Error("no backend"));
+    await arrive(harness, [newMessage(5)]);
+    expect(harness.notifier.show).not.toHaveBeenCalled();
+    await arrive(harness, [newMessage(5)]);
+    expect(harness.notifier.show).toHaveBeenCalledTimes(1);
+  });
+
+  it("names the friend as the contact list does", async () => {
+    const harness = createHarness({
+      contacts: [
+        contact({
+          accountId: BOB,
+          profile: { displayName: "Bobby", about: null, status: null, hasAvatar: false, revision: 1 },
+        }),
+      ],
+    });
+    await harness.start();
+    harness.world.focused = false;
+    await arrive(harness, [newMessage(5, "yo", { peerAccountId: BOB })], null, BOB);
+    expect(harness.notifier.show).toHaveBeenCalledWith({ title: "Bobby", body: "yo" });
+  });
+
+  it("delivers nothing once the run has stopped", async () => {
+    const harness = createHarness();
+    await harness.start();
+    harness.world.focused = false;
+    let release: (loaded: boolean) => void = () => undefined;
+    harness.refreshConversation.mockImplementationOnce(
+      () =>
+        new Promise<boolean>((resolve) => {
+          release = resolve;
+        }),
+    );
+    harness.world.directPages.set(ALICE, [newMessage(5)]);
+    await harness.emit([conversationScope()]);
+    harness.engine.stop();
+    release(true);
+    await harness.settle();
+    expect(harness.notifier.show).not.toHaveBeenCalled();
+  });
+});
