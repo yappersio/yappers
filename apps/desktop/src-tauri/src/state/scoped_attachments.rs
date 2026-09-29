@@ -40,7 +40,7 @@
 
 use std::{
     path::{Path, PathBuf},
-    sync::Arc,
+    sync::{Arc, atomic::Ordering},
 };
 
 use hub_app::{
@@ -616,6 +616,14 @@ impl DesktopState {
     /// now?) the two cases are identical, the same fold
     /// `scoped_fetch_space_avatar` already applies to its own identical
     /// `AlreadyAvailable` case.
+    ///
+    /// The transfer runs under the `network` lock, because hub-app hands the
+    /// desktop no fetch handle and the supervisor is reachable only through
+    /// it, but shutdown ends it (`until_shutdown`) instead of waiting for a
+    /// transfer that keeps making progress. The network start stays outside
+    /// that cut-off, since a start dropped half way skips its cleanup, and a
+    /// fetch that wins the lock only after shutdown began does not start the
+    /// network again. Ended by shutdown, this is `NetworkUnavailable`.
     pub async fn scoped_fetch_attachment(
         &self,
         space_id: String,
@@ -632,16 +640,44 @@ impl DesktopState {
             self.ready_account()?;
         }
         let mut network = self.network.lock().await;
-        let result = network
-            .fetch_scoped_attachment(
-                Arc::clone(&self.app),
-                room_id,
-                channel_id,
-                create_operation_id,
-                origin_operation_id,
-            )
+        if self.shutting_down.load(Ordering::Acquire) {
+            return Err(DesktopStateError::Scoped(
+                ScopedErrorKind::NetworkUnavailable,
+            ));
+        }
+        network
+            .ensure_running(Arc::clone(&self.app))
+            .await
+            .map_err(|error| map_scoped_attachment_fetch_network_error(error.into()))?;
+        let fetched = self
+            .until_shutdown(async {
+                #[cfg(test)]
+                let fetch_gate = self
+                    .content_test_gates
+                    .lock()
+                    .await
+                    .during_scoped_attachment_fetch
+                    .clone();
+                #[cfg(test)]
+                if let Some(gate) = fetch_gate {
+                    gate.enter().await;
+                }
+                network
+                    .fetch_scoped_attachment(
+                        room_id,
+                        channel_id,
+                        create_operation_id,
+                        origin_operation_id,
+                    )
+                    .await
+            })
             .await;
         drop(network);
+        let Some(result) = fetched else {
+            return Err(DesktopStateError::Scoped(
+                ScopedErrorKind::NetworkUnavailable,
+            ));
+        };
         match result {
             Ok(outcome) => Ok(ScopedFetchAttachmentResponse {
                 fetched: true,
@@ -1164,5 +1200,53 @@ mod tests {
         })
         .await
         .expect("attachment stage lock test must not hang");
+    }
+
+    /// A scoped attachment fetch ends when shutdown begins. Parks a fetch at
+    /// its gate, where it holds the `network` lock the way a transfer does,
+    /// and shuts down meanwhile: shutdown takes that lock, so it would wait
+    /// on the parked fetch for good if the fetch did not end with it.
+    #[tokio::test]
+    async fn scoped_attachment_fetch_ends_when_shutdown_begins() {
+        timeout(Duration::from_secs(60), async {
+            let (_directory, state) = ready_state().await;
+            let state = Arc::new(state);
+            let gate = DesktopAsyncContentTestGate::default();
+            state
+                .content_test_gates
+                .lock()
+                .await
+                .during_scoped_attachment_fetch = Some(gate.clone());
+            let fetch_state = Arc::clone(&state);
+            let fetch = tokio::spawn(async move {
+                fetch_state
+                    .scoped_fetch_attachment(
+                        "01".repeat(32),
+                        "02".repeat(32),
+                        "03".repeat(32),
+                        "04".repeat(32),
+                    )
+                    .await
+            });
+            timeout(SHORT_WAIT, gate.wait_until_entered())
+                .await
+                .expect("the attachment fetch must reach its gate");
+            assert!(!fetch.is_finished());
+
+            timeout(COMMAND_WAIT, state.shutdown_network())
+                .await
+                .expect("shutdown must not wait for a parked attachment fetch");
+            assert!(matches!(
+                timeout(SHORT_WAIT, fetch)
+                    .await
+                    .expect("the attachment fetch must end with shutdown")
+                    .unwrap(),
+                Err(DesktopStateError::Scoped(
+                    ScopedErrorKind::NetworkUnavailable
+                ))
+            ));
+        })
+        .await
+        .expect("attachment fetch shutdown test must not hang");
     }
 }

@@ -1844,6 +1844,36 @@ impl DesktopState {
             && self.network_generation_value.load(Ordering::Acquire) == generation
     }
 
+    /// Runs `call`, a long network call made under the `network` lock, until it
+    /// ends or shutdown begins, whichever comes first (`None`): the call is
+    /// dropped then, and the lock it held is free for the shutdown waiting on
+    /// it, which otherwise waits for the call to end on its own.
+    ///
+    /// Shutdown is what `shutdown_network_with_content_deadline` publishes:
+    /// `shutting_down` first, then a new generation on `network_generation`,
+    /// which is what wakes this. It is checked before `call` is polled, so a
+    /// call is never started once shutdown began. Only a call whose drop leaves
+    /// no lifecycle step half done belongs here, never a network start, a
+    /// recovery or a shutdown, whose cleanup a drop skips.
+    async fn until_shutdown<T>(&self, call: impl std::future::Future<Output = T>) -> Option<T> {
+        // Subscribed before the flag is read: a shutdown that begins after the
+        // read still sends to this receiver.
+        let mut generation_changes = self.network_generation.subscribe();
+        let shutdown = async {
+            while !self.shutting_down.load(Ordering::Acquire) {
+                match generation_changes.recv().await {
+                    Ok(_) | Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {}
+                    Err(tokio::sync::broadcast::error::RecvError::Closed) => return,
+                }
+            }
+        };
+        tokio::select! {
+            biased;
+            () = shutdown => None,
+            output = call => Some(output),
+        }
+    }
+
     /// Captures the session/generation/identity binding a transport command must stay
     /// current against while it performs network work outside `self.operations`.
     ///

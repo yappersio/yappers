@@ -24,7 +24,7 @@
 //! both `scoped_send_message` and `scoped_edit_message`, extended here to
 //! every command that shape fits rather than minted fresh per command.
 
-use std::sync::Arc;
+use std::sync::{Arc, atomic::Ordering};
 
 use hub_app::{
     ScopedChannelNeighbors, ScopedJoinLink, ScopedJoinLinkCreateError, ScopedJoinLinkError,
@@ -911,6 +911,9 @@ impl DesktopState {
     /// `fetched: true` success rather than surfaced as an error: from the
     /// caller's own point of view (can `scoped_space_avatar_image` be
     /// called now?) the two cases are identical.
+    ///
+    /// The transfer runs under the `network` lock, and shutdown ends it, as
+    /// for `scoped_fetch_attachment`, whose doc has the reasons.
     pub async fn scoped_fetch_space_avatar(
         &self,
         space_id: String,
@@ -921,10 +924,37 @@ impl DesktopState {
             self.ready_account()?;
         }
         let mut network = self.network.lock().await;
-        let result = network
-            .fetch_scoped_space_avatar(Arc::clone(&self.app), room_id)
+        if self.shutting_down.load(Ordering::Acquire) {
+            return Err(DesktopStateError::Scoped(
+                ScopedErrorKind::NetworkUnavailable,
+            ));
+        }
+        network
+            .ensure_running(Arc::clone(&self.app))
+            .await
+            .map_err(|error| map_scoped_space_avatar_fetch_network_error(error.into()))?;
+        let fetched = self
+            .until_shutdown(async {
+                #[cfg(test)]
+                let fetch_gate = self
+                    .content_test_gates
+                    .lock()
+                    .await
+                    .during_scoped_avatar_fetch
+                    .clone();
+                #[cfg(test)]
+                if let Some(gate) = fetch_gate {
+                    gate.enter().await;
+                }
+                network.fetch_scoped_space_avatar(room_id).await
+            })
             .await;
         drop(network);
+        let Some(result) = fetched else {
+            return Err(DesktopStateError::Scoped(
+                ScopedErrorKind::NetworkUnavailable,
+            ));
+        };
         match result {
             Ok(_outcome) => Ok(ScopedFetchSpaceAvatarResponse { fetched: true }),
             Err(DesktopScopedSpaceAvatarFetchNetworkError::Fetch(
@@ -1168,6 +1198,15 @@ impl DesktopState {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    use std::time::Duration;
+
+    use tokio::time::timeout;
+
+    use crate::state::attachment_selections::DesktopAsyncContentTestGate;
+
+    const SHORT_WAIT: Duration = Duration::from_secs(5);
+    const COMMAND_WAIT: Duration = Duration::from_secs(15);
 
     /// Mirrors `scoped_spaces.rs`'s own `ready_state` test-harness
     /// convention: a fresh account, no network. The returned directory owns
@@ -1647,5 +1686,46 @@ mod tests {
         let after = state.scoped_space_avatar_image(space_id).await.unwrap();
         let after = serde_json::to_value(after).unwrap();
         assert!(after["image"].is_null());
+    }
+
+    /// A Space avatar fetch ends when shutdown begins, as an attachment
+    /// fetch does (see `scoped_attachment_fetch_ends_when_shutdown_begins`
+    /// in `scoped_attachments.rs`): shutdown takes the `network` lock a
+    /// parked fetch holds, so it would wait on it for good otherwise.
+    #[tokio::test]
+    async fn scoped_avatar_fetch_ends_when_shutdown_begins() {
+        timeout(Duration::from_secs(60), async {
+            let (_directory, state) = ready_state().await;
+            let state = Arc::new(state);
+            let gate = DesktopAsyncContentTestGate::default();
+            state
+                .content_test_gates
+                .lock()
+                .await
+                .during_scoped_avatar_fetch = Some(gate.clone());
+            let fetch_state = Arc::clone(&state);
+            let space_id = "01".repeat(32);
+            let fetch =
+                tokio::spawn(async move { fetch_state.scoped_fetch_space_avatar(space_id).await });
+            timeout(SHORT_WAIT, gate.wait_until_entered())
+                .await
+                .expect("the avatar fetch must reach its gate");
+            assert!(!fetch.is_finished());
+
+            timeout(COMMAND_WAIT, state.shutdown_network())
+                .await
+                .expect("shutdown must not wait for a parked avatar fetch");
+            assert!(matches!(
+                timeout(SHORT_WAIT, fetch)
+                    .await
+                    .expect("the avatar fetch must end with shutdown")
+                    .unwrap(),
+                Err(DesktopStateError::Scoped(
+                    ScopedErrorKind::NetworkUnavailable
+                ))
+            ));
+        })
+        .await
+        .expect("avatar fetch shutdown test must not hang");
     }
 }

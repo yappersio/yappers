@@ -31,6 +31,12 @@ pub(super) struct DesktopContentTestGates {
     /// it stages its attachments, with `operations` free (ADR 0055 plan
     /// slice S23d).
     pub(super) before_scoped_attachment_stage: Option<DesktopAsyncContentTestGate>,
+    /// Parks a scoped attachment fetch (`scoped_attachments.rs`) where its
+    /// transfer would run: under the `network` lock, inside the cut-off that
+    /// shutdown ends.
+    pub(super) during_scoped_attachment_fetch: Option<DesktopAsyncContentTestGate>,
+    /// The same for a Space avatar fetch (`scoped_space_settings.rs`).
+    pub(super) during_scoped_avatar_fetch: Option<DesktopAsyncContentTestGate>,
 }
 
 #[cfg(test)]

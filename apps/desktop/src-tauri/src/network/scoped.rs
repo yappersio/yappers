@@ -7,9 +7,11 @@
 //! rather than duplicating its shape. Each method here is the same `if
 //! !self.ensure_running(app).await? { Unconfigured }` then
 //! `self.full_supervisor().ok_or(Unconfigured)?.<call>(...)` shape
-//! `redeem_scoped_invite` already uses; see that method's own doc. As this
-//! file is a child module of `network`, it can reach that private
-//! `full_supervisor` the same way `redeem_scoped_invite` itself does.
+//! `redeem_scoped_invite` already uses; see that method's own doc. Only the
+//! avatar fetch leaves the first step to its caller, so that a shutdown can
+//! drop it (see its own doc). As this file is a child module of `network`,
+//! it can reach that private `full_supervisor` the same way
+//! `redeem_scoped_invite` itself does.
 
 use std::sync::Arc;
 
@@ -89,15 +91,17 @@ impl DesktopNetwork {
     }
 
     /// Fetches a Space's avatar ciphertext from a connected peer (ADR 0055
-    /// plan slice S24b/S7b1b).
+    /// plan slice S24b/S7b1b). Needs a running network, which the caller
+    /// starts first with [`Self::ensure_running`]: without one this is
+    /// `Unconfigured`. It starts and recovers nothing itself, so a caller may
+    /// drop this future half way -- the desktop does when shutdown begins --
+    /// without cutting a lifecycle step short, the same contract as
+    /// `fetch_scoped_attachment`. Takes `&mut self` like every network call
+    /// of this type, though it changes nothing.
     pub async fn fetch_scoped_space_avatar(
         &mut self,
-        app: Arc<HubApp>,
         room_id: RoomId,
     ) -> Result<ScopedSpaceAvatarFetchOutcome, DesktopScopedSpaceAvatarFetchNetworkError> {
-        if !self.ensure_running(app).await? {
-            return Err(DesktopScopedSpaceAvatarFetchNetworkError::Unconfigured);
-        }
         self.full_supervisor()
             .ok_or(DesktopScopedSpaceAvatarFetchNetworkError::Unconfigured)?
             .fetch_scoped_space_avatar(room_id)

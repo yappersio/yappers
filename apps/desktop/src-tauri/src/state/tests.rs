@@ -399,6 +399,62 @@ async fn content_runtime_cannot_publish_after_shutdown_begins() {
     assert!(!state.network.lock().await.has_content_runtime());
 }
 
+#[tokio::test]
+async fn until_shutdown_keeps_the_output_of_a_call_that_ends_first() {
+    let directory = tempfile::tempdir().unwrap();
+    let state = DesktopState::open(Some(directory.path())).unwrap();
+
+    assert_eq!(state.until_shutdown(async { 7 }).await, Some(7));
+    // A new network generation that is no shutdown ends nothing either.
+    let call = async {
+        state.begin_network_generation();
+        tokio::task::yield_now().await;
+        8
+    };
+    assert_eq!(state.until_shutdown(call).await, Some(8));
+}
+
+/// Sets its flag when dropped, to show a future was dropped and not merely
+/// left behind.
+struct SetOnDrop<'a>(&'a AtomicBool);
+
+impl Drop for SetOnDrop<'_> {
+    fn drop(&mut self) {
+        self.0.store(true, Ordering::Release);
+    }
+}
+
+#[tokio::test]
+async fn until_shutdown_drops_a_running_call_and_starts_none_after_shutdown_began() {
+    let directory = tempfile::tempdir().unwrap();
+    let state = DesktopState::open(Some(directory.path())).unwrap();
+
+    // Shutdown publishes `shutting_down`, then a new generation, as
+    // `shutdown_network_with_content_deadline` does.
+    let dropped = AtomicBool::new(false);
+    let parked = state.until_shutdown(async {
+        let _dropped_with_the_call = SetOnDrop(&dropped);
+        std::future::pending::<()>().await;
+    });
+    let begin_shutdown = async {
+        tokio::task::yield_now().await;
+        state.shutting_down.store(true, Ordering::Release);
+        state.begin_network_generation();
+    };
+    let (outcome, ()) = tokio::join!(parked, begin_shutdown);
+    assert_eq!(outcome, None);
+    assert!(dropped.load(Ordering::Acquire));
+
+    let started = AtomicBool::new(false);
+    let late = state
+        .until_shutdown(async {
+            started.store(true, Ordering::Release);
+        })
+        .await;
+    assert_eq!(late, None);
+    assert!(!started.load(Ordering::Acquire));
+}
+
 #[test]
 fn pairing_network_failure_preserves_nested_refresh_cause() {
     let error = DesktopPairingNetworkError::Approval(
