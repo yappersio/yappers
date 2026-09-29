@@ -14,7 +14,7 @@ use hub_core::{
 use iroh::{
     Endpoint, RelayMode, SecretKey,
     address_lookup::AddrFilter,
-    endpoint::{BindError, Builder, QuicTransportConfig, VarInt, presets},
+    endpoint::{BindError, BindOpts, Builder, QuicTransportConfig, VarInt, presets},
 };
 
 use crate::relays::{RelayChoice, RelayTls};
@@ -41,6 +41,7 @@ pub struct EndpointConfig {
     secret_key: SecretKey,
     mode: EndpointMode,
     local_port: Option<NonZeroU16>,
+    bind_port: Option<NonZeroU16>,
     relays: RelayChoice,
     tls: RelayTls,
 }
@@ -52,6 +53,7 @@ impl std::fmt::Debug for EndpointConfig {
             .field("endpoint_id", &self.secret_key.public())
             .field("mode", &self.mode)
             .field("local_port", &self.local_port)
+            .field("bind_port", &self.bind_port)
             .field("relays", &self.relays)
             .finish()
     }
@@ -64,6 +66,7 @@ impl EndpointConfig {
             secret_key,
             mode,
             local_port: None,
+            bind_port: None,
             relays: RelayChoice::Default,
             tls: RelayTls::PLATFORM,
         }
@@ -73,6 +76,19 @@ impl EndpointConfig {
     #[must_use]
     pub const fn local_port(mut self, port: NonZeroU16) -> Self {
         self.local_port = Some(port);
+        self
+    }
+
+    /// Pins the UDP port a [`EndpointMode::Public`] endpoint binds its IPv4
+    /// and IPv6 sockets to, instead of a random port each bind, so a host
+    /// opens one port in its firewall and its direct addresses survive a
+    /// restart. The bind fails while the port is taken; only the IPv6
+    /// socket, as in iroh's default, may fail to bind. [`EndpointMode::LocalOnly`]
+    /// takes [`Self::local_port`] instead and [`EndpointMode::RelayOnly`]
+    /// binds no IP socket, so both ignore this.
+    #[must_use]
+    pub const fn bind_port(mut self, port: NonZeroU16) -> Self {
+        self.bind_port = Some(port);
         self
     }
 
@@ -109,9 +125,12 @@ impl EndpointConfig {
     pub async fn bind(self) -> Result<Endpoint, BindError> {
         let relay_mode = self.relay_mode();
         let builder = match self.mode {
-            EndpointMode::Public => Endpoint::builder(presets::N0)
-                .secret_key(self.secret_key)
-                .transport_config(hub_transport_config()),
+            EndpointMode::Public => pin_ip_port(
+                Endpoint::builder(presets::N0)
+                    .secret_key(self.secret_key)
+                    .transport_config(hub_transport_config()),
+                self.bind_port,
+            ),
             EndpointMode::RelayOnly => Endpoint::builder(presets::N0)
                 .secret_key(self.secret_key)
                 .transport_config(hub_transport_config())
@@ -138,6 +157,25 @@ fn with_relay_mode(builder: Builder, relay_mode: Option<RelayMode>) -> Builder {
         Some(relay_mode) => builder.relay_mode(relay_mode),
         None => builder,
     }
+}
+
+/// `builder` with its IPv4 and IPv6 sockets bound to `port` on every
+/// address, in place of the random ports it binds by default; unchanged
+/// without a port. The IPv4 socket is required, so a taken port fails the
+/// bind and never falls back to a random one; the IPv6 socket, as in iroh's
+/// default, may fail to bind on a host without IPv6.
+fn pin_ip_port(builder: Builder, port: Option<NonZeroU16>) -> Builder {
+    let Some(port) = port else {
+        return builder;
+    };
+    builder
+        .bind_addr((Ipv4Addr::UNSPECIFIED, port.get()))
+        .expect("the static IPv4 bind address is valid")
+        .bind_addr_with_opts(
+            (Ipv6Addr::UNSPECIFIED, port.get()),
+            BindOpts::default().set_is_required(false),
+        )
+        .expect("the static IPv6 bind address is valid")
 }
 
 /// Test round 1, T16: the TLS client configuration for a plain HTTPS fetch
@@ -248,6 +286,8 @@ fn hub_transport_config() -> QuicTransportConfig {
 
 #[cfg(test)]
 mod tests {
+    use std::io::ErrorKind;
+
     use iroh::Watcher;
 
     use super::*;
@@ -361,5 +401,43 @@ mod tests {
                 .bind()
                 .await;
         assert!(result.is_err());
+    }
+
+    /// A UDP port no socket holds at the moment.
+    fn free_udp_port() -> u16 {
+        let socket = std::net::UdpSocket::bind((Ipv4Addr::UNSPECIFIED, 0)).unwrap();
+        socket.local_addr().unwrap().port()
+    }
+
+    #[tokio::test]
+    async fn a_public_endpoint_binds_its_ip_sockets_to_the_requested_port() {
+        let port = free_udp_port();
+        let config = EndpointConfig::new(SecretKey::from_bytes(&[0x46; 32]), EndpointMode::Public)
+            .bind_port(NonZeroU16::new(port).unwrap());
+        let endpoint = config.bind().await.unwrap();
+        let sockets = endpoint.bound_sockets();
+        assert!(
+            sockets.contains(&SocketAddr::from((Ipv4Addr::UNSPECIFIED, port))),
+            "{sockets:?}"
+        );
+        // The IPv6 socket, where the host has IPv6, takes the same port.
+        assert!(
+            sockets.iter().all(|socket| socket.port() == port),
+            "{sockets:?}"
+        );
+        endpoint.close().await;
+    }
+
+    #[tokio::test]
+    async fn an_occupied_bind_port_fails_without_random_fallback() {
+        let occupied = std::net::UdpSocket::bind((Ipv4Addr::UNSPECIFIED, 0)).unwrap();
+        let port = occupied.local_addr().unwrap().port();
+
+        let config = EndpointConfig::new(SecretKey::from_bytes(&[0x47; 32]), EndpointMode::Public)
+            .bind_port(NonZeroU16::new(port).unwrap());
+        assert!(matches!(
+            config.bind().await,
+            Err(BindError::Sockets { source, .. }) if source.kind() == ErrorKind::AddrInUse
+        ));
     }
 }

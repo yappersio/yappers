@@ -283,9 +283,9 @@ impl AccountNetworkSupervisor {
         Ok(supervisor)
     }
 
-    /// Plan slice FF1: the registry short codes go through -- n0's pkarr
-    /// relay, reached with the running endpoint's TLS and DNS -- starting
-    /// its republisher the first time.
+    /// Plan slice FF1: the registry short codes go through -- the operator's
+    /// pkarr relay and n0's, reached with the running endpoint's TLS and DNS
+    /// -- starting its republisher the first time.
     pub(crate) fn short_code_registry(
         &mut self,
     ) -> Result<Arc<dyn ShortCodeRegistry>, AccountShortCodeError> {

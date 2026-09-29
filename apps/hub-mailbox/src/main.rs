@@ -1,8 +1,11 @@
 use std::{
+    ffi::OsStr,
     fs::File,
     io::Write,
     net::SocketAddr,
+    num::NonZeroU16,
     path::{Path, PathBuf},
+    process::ExitCode,
     time::Duration,
 };
 
@@ -14,6 +17,9 @@ use hub_mailbox::{
 use hub_net::EndpointMode;
 
 const PUBLIC_ENDPOINT_ONLINE_TIMEOUT: Duration = Duration::from_secs(30);
+/// The environment variable that gives the UDP port to bind when
+/// `--bind-port` is absent.
+const BIND_PORT_ENV: &str = "HUB_MAILBOX_BIND_PORT";
 
 #[derive(Debug, Parser)]
 #[command(name = "hub-mailbox")]
@@ -31,20 +37,40 @@ struct Cli {
     /// Loopback health and metrics bind address.
     #[arg(long, default_value = DEFAULT_MAILBOX_OBSERVABILITY_ADDR)]
     health_bind: SocketAddr,
+    /// Bind the endpoint's UDP sockets, IPv4 and IPv6 (loopback only with --local-only),
+    /// to this port, so the direct addresses in the client config survive a restart.
+    /// Open the port in the firewall. Defaults to HUB_MAILBOX_BIND_PORT, else a random port.
+    #[arg(long, value_name = "PORT", value_parser = parse_bind_port)]
+    bind_port: Option<NonZeroU16>,
     /// Write Hub client endpoint JSON after the Iroh endpoint becomes dialable.
     #[arg(long)]
     write_client_config: Option<PathBuf>,
 }
 
 #[tokio::main]
-async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+async fn main() -> ExitCode {
+    match run().await {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(error) => {
+            eprintln!("hub-mailbox: {error}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+async fn run() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     let cli = Cli::parse();
     let endpoint_mode = if cli.local_only {
         EndpointMode::LocalOnly
     } else {
         EndpointMode::Public
     };
+    let bind_port = resolve_bind_port(cli.bind_port, std::env::var_os(BIND_PORT_ENV).as_deref())?;
     let config = MailboxServiceConfig::load_or_create(cli.data_dir.as_deref(), endpoint_mode)?;
+    let config = match bind_port {
+        Some(port) => config.with_bind_port(port),
+        None => config,
+    };
     let config = if cli.drain_only {
         config.enter_drain_only()?
     } else {
@@ -79,6 +105,33 @@ async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     Ok(())
 }
 
+/// The UDP port to bind: `--bind-port`, else `HUB_MAILBOX_BIND_PORT` (given
+/// as `environment`; an empty one counts as unset), else none.
+fn resolve_bind_port(
+    flag: Option<NonZeroU16>,
+    environment: Option<&OsStr>,
+) -> Result<Option<NonZeroU16>, String> {
+    if flag.is_some() {
+        return Ok(flag);
+    }
+    let Some(value) = environment.filter(|value| !value.is_empty()) else {
+        return Ok(None);
+    };
+    let value = value
+        .to_str()
+        .ok_or_else(|| format!("{BIND_PORT_ENV} is not valid text"))?;
+    parse_bind_port(value)
+        .map(Some)
+        .map_err(|message| format!("{BIND_PORT_ENV}: {message}"))
+}
+
+/// A UDP port number from 1 to 65535.
+fn parse_bind_port(value: &str) -> Result<NonZeroU16, String> {
+    value
+        .parse::<NonZeroU16>()
+        .map_err(|_| format!("`{value}` is not a UDP port from 1 to 65535"))
+}
+
 fn write_client_config(
     path: &Path,
     address: &iroh::EndpointAddr,
@@ -107,6 +160,7 @@ mod tests {
         assert!(!defaults.local_only);
         assert!(!defaults.drain_only);
         assert!(defaults.data_dir.is_none());
+        assert!(defaults.bind_port.is_none());
         assert!(defaults.write_client_config.is_none());
         assert_eq!(
             defaults.health_bind,
@@ -123,6 +177,8 @@ mod tests {
             "test-data",
             "--health-bind",
             "127.0.0.1:0",
+            "--bind-port",
+            "4433",
             "--write-client-config",
             "mailbox-client.json",
         ])
@@ -131,10 +187,55 @@ mod tests {
         assert!(configured.drain_only);
         assert_eq!(configured.data_dir, Some(PathBuf::from("test-data")));
         assert_eq!(configured.health_bind, "127.0.0.1:0".parse().unwrap());
+        assert_eq!(configured.bind_port, NonZeroU16::new(4433));
         assert_eq!(
             configured.write_client_config,
             Some(PathBuf::from("mailbox-client.json"))
         );
+    }
+
+    #[test]
+    fn the_bind_port_flag_takes_only_udp_port_numbers() {
+        for value in ["0", "65536", "abc", "4433x", ""] {
+            let error = Cli::try_parse_from(["hub-mailbox", "--bind-port", value]).unwrap_err();
+            assert_eq!(
+                error.kind(),
+                clap::error::ErrorKind::ValueValidation,
+                "{value:?}"
+            );
+            assert!(
+                error
+                    .to_string()
+                    .contains("is not a UDP port from 1 to 65535"),
+                "{value:?}"
+            );
+        }
+        let highest = Cli::try_parse_from(["hub-mailbox", "--bind-port", "65535"]).unwrap();
+        assert_eq!(highest.bind_port, NonZeroU16::new(u16::MAX));
+    }
+
+    #[test]
+    fn the_bind_port_comes_from_the_flag_then_the_environment() {
+        let flag = NonZeroU16::new(4433);
+        let environment = OsStr::new("5544");
+        assert_eq!(resolve_bind_port(flag, Some(environment)), Ok(flag));
+        assert_eq!(
+            resolve_bind_port(flag, Some(OsStr::new("not a port"))),
+            Ok(flag)
+        );
+        assert_eq!(
+            resolve_bind_port(None, Some(environment)),
+            Ok(NonZeroU16::new(5544))
+        );
+        assert_eq!(resolve_bind_port(None, None), Ok(None));
+        // An empty variable counts as unset.
+        assert_eq!(resolve_bind_port(None, Some(OsStr::new(""))), Ok(None));
+
+        for bad in ["0", "70000", "port"] {
+            let error = resolve_bind_port(None, Some(OsStr::new(bad))).unwrap_err();
+            assert!(error.starts_with("HUB_MAILBOX_BIND_PORT: "), "{error}");
+            assert!(error.contains(bad), "{error}");
+        }
     }
 
     #[test]

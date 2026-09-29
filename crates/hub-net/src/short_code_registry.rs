@@ -2,12 +2,23 @@
 //! a sealed ticket (`hub_crypto::short_code`), each signed by an Ed25519 key
 //! derived from the code.
 //!
-//! [`PkarrShortCodeRegistry`] publishes and resolves them through the pkarr
-//! relay iroh itself uses for address lookup (n0's
-//! `N0_DNS_PKARR_RELAY_PROD`), with iroh's own `PkarrRelayClient`, over the
-//! running endpoint's TLS configuration and DNS resolver. Nothing else is
-//! needed: no server of this project stores a code. Every request is bounded
-//! by [`SHORT_CODE_REGISTRY_TIMEOUT`].
+//! [`PkarrShortCodeRegistry`] publishes and resolves them through pkarr
+//! relays with iroh's own `PkarrRelayClient`, over the running endpoint's
+//! TLS configuration and DNS resolver: the operator's own relay first
+//! ([`BUNDLED_PKARR_RELAY_URLS`]), then the one iroh itself uses for address
+//! lookup (n0's `N0_DNS_PKARR_RELAY_PROD`) as the fallback, so a code that
+//! lapsed at one relay while its owner was offline still resolves from the
+//! other.
+//!
+//! A publish goes to every relay at once and succeeds while any takes it;
+//! the [`ShortCodePublishReport`] names the relays that did not. A lookup
+//! asks every relay at once too and takes the newest signed packet by its
+//! timestamp, so a relay that missed a republish never serves a stale record
+//! over a fresh one; it finds no record only when every relay answered that
+//! it holds none. Each relay's request is bounded by
+//! [`SHORT_CODE_REGISTRY_TIMEOUT`] and the relays run side by side, so a slow
+//! or silent relay delays a call by that long at most and never stalls the
+//! other.
 //!
 //! A record is one pkarr signed packet: TXT strings under
 //! [`SHORT_CODE_RECORD_NAME`] that together carry the chunk in base64url,
@@ -18,17 +29,19 @@
 //! [`MemoryShortCodeRegistry`] keeps the same signed packets in memory, for
 //! tests and for devices on a local-only network.
 //!
-//! The relay answers a lookup of a key it holds nothing for with an HTTP
+//! A relay answers a lookup of a key it holds nothing for with an HTTP
 //! error status, which iroh's client reports only as "Error resolving http
-//! request" in its error chain; [`PkarrShortCodeRegistry`] reads that as no
-//! record, and any other failure as the relay being unreachable.
+//! request" in its error chain; [`PkarrShortCodeRegistry`] reads that as the
+//! relay holding no record, and any other failure as the relay being
+//! unreachable.
 
 use std::{
     collections::HashMap,
+    fmt,
     future::Future,
     pin::Pin,
     sync::{
-        Mutex, PoisonError,
+        Arc, Mutex, PoisonError,
         atomic::{AtomicBool, Ordering},
     },
     time::Duration,
@@ -41,15 +54,17 @@ use iroh::{
     address_lookup::{N0_DNS_PKARR_RELAY_PROD, PkarrRelayClient},
 };
 use iroh_dns::pkarr::SignedPacket;
+use n0_future::join_all;
 use url::Url;
 
-use crate::IrohEndpoint;
+use crate::{IrohEndpoint, relays::BUNDLED_PKARR_RELAY_URLS};
 
 /// The DNS name, under the record's key, whose TXT strings carry a chunk.
 pub const SHORT_CODE_RECORD_NAME: &str = "_hub";
 /// The DNS TTL a record carries: how long a resolver may cache it.
 pub const SHORT_CODE_RECORD_TTL_S: u32 = 300;
-/// How long one publish or lookup may take.
+/// How long one publish or lookup may take at one relay; the relays run side
+/// by side.
 pub const SHORT_CODE_REGISTRY_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// The longest TXT string DNS allows.
@@ -63,12 +78,13 @@ pub type ShortCodeRegistryFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send 
 /// Publishes and resolves short-code records (see the module doc).
 pub trait ShortCodeRegistry: Send + Sync {
     /// Publishes `payload` as the record `seed`'s key signs, replacing any
-    /// older one of that key.
+    /// older one of that key. Fails only when no relay took it; the report
+    /// names the relays that did not.
     fn publish<'a>(
         &'a self,
         seed: &'a [u8; 32],
         payload: &'a [u8],
-    ) -> ShortCodeRegistryFuture<'a, Result<(), ShortCodeRegistryError>>;
+    ) -> ShortCodeRegistryFuture<'a, Result<ShortCodePublishReport, ShortCodeRegistryError>>;
 
     /// The payload of the record `seed`'s key signed; `None` when the
     /// registry holds none.
@@ -76,6 +92,15 @@ pub trait ShortCodeRegistry: Send + Sync {
         &'a self,
         seed: &'a [u8; 32],
     ) -> ShortCodeRegistryFuture<'a, Result<Option<Vec<u8>>, ShortCodeRegistryError>>;
+}
+
+/// What a publish that succeeded left undone: the relays that did not take
+/// the record.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ShortCodePublishReport {
+    /// The URLs of the relays that refused the record or did not answer in
+    /// time; empty while every relay took it.
+    pub failed_relays: Vec<String>,
 }
 
 /// `payload` as the pkarr packet `seed`'s key signs.
@@ -121,32 +146,140 @@ fn record_key(seed: &[u8; 32]) -> iroh::PublicKey {
     SecretKey::from_bytes(seed).public()
 }
 
-/// Short codes on the pkarr relay iroh uses for address lookup (see the
-/// module doc).
-#[derive(Debug, Clone)]
-pub struct PkarrShortCodeRegistry {
+/// One pkarr relay's store of signed packets: all a [`PkarrShortCodeRegistry`]
+/// asks of a relay. [`HttpPkarrRelay`] is the real one; the tests keep their
+/// own.
+trait PkarrRelay: fmt::Debug + Send + Sync {
+    /// Sends `packet` to the relay.
+    fn publish<'a>(
+        &'a self,
+        packet: &'a SignedPacket,
+    ) -> ShortCodeRegistryFuture<'a, Result<(), ShortCodeRegistryError>>;
+
+    /// The packet the relay holds under `key`; `None` when it holds none.
+    fn resolve<'a>(
+        &'a self,
+        key: iroh::PublicKey,
+    ) -> ShortCodeRegistryFuture<'a, Result<Option<SignedPacket>, ShortCodeRegistryError>>;
+}
+
+/// A pkarr relay reached over HTTP with iroh's client.
+#[derive(Debug)]
+struct HttpPkarrRelay {
     client: PkarrRelayClient,
 }
 
-impl PkarrShortCodeRegistry {
-    /// The registry on n0's pkarr relay, reached with `endpoint`'s TLS
-    /// configuration and DNS resolver; refused
-    /// [`ShortCodeRegistryError::Unreachable`] once the endpoint is closed.
-    pub fn new(endpoint: &IrohEndpoint) -> Result<Self, ShortCodeRegistryError> {
-        let relay =
-            Url::parse(N0_DNS_PKARR_RELAY_PROD).map_err(|_| ShortCodeRegistryError::Unreachable)?;
-        Self::with_relay(endpoint, relay)
+impl PkarrRelay for HttpPkarrRelay {
+    fn publish<'a>(
+        &'a self,
+        packet: &'a SignedPacket,
+    ) -> ShortCodeRegistryFuture<'a, Result<(), ShortCodeRegistryError>> {
+        Box::pin(async move {
+            self.client
+                .publish(packet)
+                .await
+                .map_err(|_| ShortCodeRegistryError::Unreachable)
+        })
     }
 
-    /// The registry on the pkarr relay at `relay`.
-    pub fn with_relay(endpoint: &IrohEndpoint, relay: Url) -> Result<Self, ShortCodeRegistryError> {
+    fn resolve<'a>(
+        &'a self,
+        key: iroh::PublicKey,
+    ) -> ShortCodeRegistryFuture<'a, Result<Option<SignedPacket>, ShortCodeRegistryError>> {
+        Box::pin(async move {
+            match self.client.resolve(key).await {
+                Ok(packet) => Ok(Some(packet)),
+                Err(error) if relay_answered_without_record(&error) => Ok(None),
+                Err(_) => Err(ShortCodeRegistryError::Unreachable),
+            }
+        })
+    }
+}
+
+/// One relay of a [`PkarrShortCodeRegistry`], with the URL that names it in a
+/// [`ShortCodePublishReport`].
+#[derive(Clone, Debug)]
+struct RegistryRelay {
+    url: String,
+    relay: Arc<dyn PkarrRelay>,
+}
+
+impl RegistryRelay {
+    /// [`PkarrRelay::publish`], given up on after
+    /// [`SHORT_CODE_REGISTRY_TIMEOUT`].
+    async fn publish(&self, packet: &SignedPacket) -> Result<(), ShortCodeRegistryError> {
+        tokio::time::timeout(SHORT_CODE_REGISTRY_TIMEOUT, self.relay.publish(packet))
+            .await
+            .unwrap_or(Err(ShortCodeRegistryError::Unreachable))
+    }
+
+    /// [`PkarrRelay::resolve`], given up on after
+    /// [`SHORT_CODE_REGISTRY_TIMEOUT`].
+    async fn resolve(
+        &self,
+        key: iroh::PublicKey,
+    ) -> Result<Option<SignedPacket>, ShortCodeRegistryError> {
+        tokio::time::timeout(SHORT_CODE_REGISTRY_TIMEOUT, self.relay.resolve(key))
+            .await
+            .unwrap_or(Err(ShortCodeRegistryError::Unreachable))
+    }
+}
+
+/// The build's pkarr relays, the most preferred first: the bundled operator
+/// relays, then n0's production relay.
+fn default_pkarr_relays() -> Vec<Url> {
+    BUNDLED_PKARR_RELAY_URLS
+        .iter()
+        .copied()
+        .chain([N0_DNS_PKARR_RELAY_PROD])
+        .map(|url| Url::parse(url).expect("a pkarr relay URL is a valid URL"))
+        .collect()
+}
+
+/// Short codes on pkarr relays, the operator's first (see the module doc).
+#[derive(Clone, Debug)]
+pub struct PkarrShortCodeRegistry {
+    /// The relays, the most preferred first.
+    relays: Vec<RegistryRelay>,
+}
+
+impl PkarrShortCodeRegistry {
+    /// The registry on the build's pkarr relays -- the bundled operator
+    /// relays ([`BUNDLED_PKARR_RELAY_URLS`]), then n0's -- reached with
+    /// `endpoint`'s TLS configuration and DNS resolver; refused
+    /// [`ShortCodeRegistryError::Unreachable`] once the endpoint is closed.
+    pub fn new(endpoint: &IrohEndpoint) -> Result<Self, ShortCodeRegistryError> {
+        Self::with_relays(endpoint, &default_pkarr_relays())
+    }
+
+    /// The registry on the pkarr relays at `relays`, the most preferred
+    /// first; refused [`ShortCodeRegistryError::Unreachable`] when there are
+    /// none or the endpoint is closed.
+    pub fn with_relays(
+        endpoint: &IrohEndpoint,
+        relays: &[Url],
+    ) -> Result<Self, ShortCodeRegistryError> {
+        if relays.is_empty() {
+            return Err(ShortCodeRegistryError::Unreachable);
+        }
         let dns_resolver = endpoint
             .dns_resolver()
             .map_err(|_| ShortCodeRegistryError::Unreachable)?
             .clone();
-        Ok(Self {
-            client: PkarrRelayClient::new(relay, endpoint.tls_config().clone(), dns_resolver),
-        })
+        let relays = relays
+            .iter()
+            .map(|url| RegistryRelay {
+                url: url.to_string(),
+                relay: Arc::new(HttpPkarrRelay {
+                    client: PkarrRelayClient::new(
+                        url.clone(),
+                        endpoint.tls_config().clone(),
+                        dns_resolver.clone(),
+                    ),
+                }),
+            })
+            .collect();
+        Ok(Self { relays })
     }
 }
 
@@ -155,13 +288,21 @@ impl ShortCodeRegistry for PkarrShortCodeRegistry {
         &'a self,
         seed: &'a [u8; 32],
         payload: &'a [u8],
-    ) -> ShortCodeRegistryFuture<'a, Result<(), ShortCodeRegistryError>> {
+    ) -> ShortCodeRegistryFuture<'a, Result<ShortCodePublishReport, ShortCodeRegistryError>> {
         Box::pin(async move {
             let packet = short_code_packet(seed, payload)?;
-            tokio::time::timeout(SHORT_CODE_REGISTRY_TIMEOUT, self.client.publish(&packet))
-                .await
-                .map_err(|_| ShortCodeRegistryError::Unreachable)?
-                .map_err(|_| ShortCodeRegistryError::Unreachable)
+            let outcomes = join_all(self.relays.iter().map(|relay| relay.publish(&packet))).await;
+            let failed_relays: Vec<String> = self
+                .relays
+                .iter()
+                .zip(&outcomes)
+                .filter(|(_, outcome)| outcome.is_err())
+                .map(|(relay, _)| relay.url.clone())
+                .collect();
+            if failed_relays.len() == self.relays.len() {
+                return Err(ShortCodeRegistryError::Unreachable);
+            }
+            Ok(ShortCodePublishReport { failed_relays })
         })
     }
 
@@ -170,14 +311,31 @@ impl ShortCodeRegistry for PkarrShortCodeRegistry {
         seed: &'a [u8; 32],
     ) -> ShortCodeRegistryFuture<'a, Result<Option<Vec<u8>>, ShortCodeRegistryError>> {
         Box::pin(async move {
-            let lookup = self.client.resolve(record_key(seed));
-            let resolved = tokio::time::timeout(SHORT_CODE_REGISTRY_TIMEOUT, lookup)
-                .await
-                .map_err(|_| ShortCodeRegistryError::Unreachable)?;
-            match resolved {
-                Ok(packet) => short_code_payload(&packet).map(Some),
-                Err(error) if relay_answered_without_record(&error) => Ok(None),
-                Err(_) => Err(ShortCodeRegistryError::Unreachable),
+            let key = record_key(seed);
+            let answers = join_all(self.relays.iter().map(|relay| relay.resolve(key))).await;
+            let mut packets = Vec::new();
+            let mut unreachable = false;
+            for answer in answers {
+                match answer {
+                    Ok(Some(packet)) => packets.push(packet),
+                    Ok(None) => {}
+                    Err(_) => unreachable = true,
+                }
+            }
+            // The packets come in preference order, and a tie keeps the
+            // earlier one.
+            let newest = packets.into_iter().reduce(|held, packet| {
+                if packet.more_recent_than(&held) {
+                    packet
+                } else {
+                    held
+                }
+            });
+            match newest {
+                Some(packet) => short_code_payload(&packet).map(Some),
+                // A relay that did not answer may hold the record.
+                None if unreachable => Err(ShortCodeRegistryError::Unreachable),
+                None => Ok(None),
             }
         })
     }
@@ -239,7 +397,7 @@ impl ShortCodeRegistry for MemoryShortCodeRegistry {
         &'a self,
         seed: &'a [u8; 32],
         payload: &'a [u8],
-    ) -> ShortCodeRegistryFuture<'a, Result<(), ShortCodeRegistryError>> {
+    ) -> ShortCodeRegistryFuture<'a, Result<ShortCodePublishReport, ShortCodeRegistryError>> {
         Box::pin(async move {
             self.reachable()?;
             let packet = short_code_packet(seed, payload)?;
@@ -251,7 +409,7 @@ impl ShortCodeRegistry for MemoryShortCodeRegistry {
             if newer {
                 records.insert(packet.public_key(), packet.as_bytes().to_vec());
             }
-            Ok(())
+            Ok(ShortCodePublishReport::default())
         })
     }
 
@@ -361,5 +519,316 @@ mod tests {
         assert!(relay_answered_without_record(&missing));
         let down = std::io::Error::other("Error sending http request");
         assert!(!relay_answered_without_record(&down));
+    }
+
+    #[test]
+    fn the_default_relays_are_ours_first_and_n0s_last() {
+        let relays = default_pkarr_relays();
+        assert_eq!(relays.len(), BUNDLED_PKARR_RELAY_URLS.len() + 1);
+        for (url, bundled) in relays.iter().zip(BUNDLED_PKARR_RELAY_URLS) {
+            assert_eq!(url.as_str(), *bundled);
+        }
+        assert_eq!(
+            relays.last().map(Url::as_str),
+            Some(N0_DNS_PKARR_RELAY_PROD)
+        );
+        // iroh's client appends the record key as one more path segment, so
+        // a trailing slash would leave an empty one.
+        assert!(relays.iter().all(|url| !url.path().ends_with('/')));
+    }
+
+    /// How a fake relay answers.
+    #[derive(Clone, Copy, Debug)]
+    enum Health {
+        /// Every call is answered at once.
+        Up,
+        /// Every call fails, as a relay that is down.
+        Down,
+        /// No call is ever answered, as a relay that hangs.
+        Silent,
+    }
+
+    /// A pkarr relay in memory.
+    #[derive(Debug)]
+    struct FakeRelay {
+        packets: Mutex<HashMap<iroh::PublicKey, SignedPacket>>,
+        health: Mutex<Health>,
+    }
+
+    impl FakeRelay {
+        fn new(health: Health) -> Arc<Self> {
+            Arc::new(Self {
+                packets: Mutex::default(),
+                health: Mutex::new(health),
+            })
+        }
+
+        fn set_health(&self, health: Health) {
+            *self.health.lock().unwrap() = health;
+        }
+
+        /// Keeps `packet` unless the relay holds a newer one, as a relay does.
+        fn store(&self, packet: &SignedPacket) {
+            let mut packets = self.packets.lock().unwrap();
+            let newer = packets
+                .get(&packet.public_key())
+                .is_none_or(|held| packet.more_recent_than(held));
+            if newer {
+                packets.insert(packet.public_key(), packet.clone());
+            }
+        }
+
+        /// The packet the relay holds for `seed`'s record, if any.
+        fn holds(&self, seed: &[u8; 32]) -> Option<SignedPacket> {
+            self.packets.lock().unwrap().get(&record_key(seed)).cloned()
+        }
+
+        /// Answers as its health allows: at once, with a failure, or never.
+        async fn answer(&self) -> Result<(), ShortCodeRegistryError> {
+            let health = *self.health.lock().unwrap();
+            match health {
+                Health::Up => Ok(()),
+                Health::Down => Err(ShortCodeRegistryError::Unreachable),
+                Health::Silent => std::future::pending().await,
+            }
+        }
+    }
+
+    impl PkarrRelay for FakeRelay {
+        fn publish<'a>(
+            &'a self,
+            packet: &'a SignedPacket,
+        ) -> ShortCodeRegistryFuture<'a, Result<(), ShortCodeRegistryError>> {
+            Box::pin(async move {
+                self.answer().await?;
+                self.store(packet);
+                Ok(())
+            })
+        }
+
+        fn resolve<'a>(
+            &'a self,
+            key: iroh::PublicKey,
+        ) -> ShortCodeRegistryFuture<'a, Result<Option<SignedPacket>, ShortCodeRegistryError>>
+        {
+            Box::pin(async move {
+                self.answer().await?;
+                Ok(self.packets.lock().unwrap().get(&key).cloned())
+            })
+        }
+    }
+
+    /// A registry over `relays`, the most preferred first, named `relay 0`,
+    /// `relay 1` and so on.
+    fn registry_over(relays: &[&Arc<FakeRelay>]) -> PkarrShortCodeRegistry {
+        PkarrShortCodeRegistry {
+            relays: relays
+                .iter()
+                .copied()
+                .enumerate()
+                .map(|(index, relay)| RegistryRelay {
+                    url: format!("relay {index}"),
+                    relay: Arc::clone(relay) as Arc<dyn PkarrRelay>,
+                })
+                .collect(),
+        }
+    }
+
+    /// Whether `elapsed` is one timeout: the relays ran side by side.
+    fn is_one_timeout(elapsed: Duration) -> bool {
+        elapsed >= SHORT_CODE_REGISTRY_TIMEOUT && elapsed < 2 * SHORT_CODE_REGISTRY_TIMEOUT
+    }
+
+    #[tokio::test]
+    async fn a_publish_reaches_every_relay() {
+        let ours = FakeRelay::new(Health::Up);
+        let theirs = FakeRelay::new(Health::Up);
+        let registry = registry_over(&[&ours, &theirs]);
+
+        let report = registry.publish(&seed(4), b"both").await.unwrap();
+        assert_eq!(report, ShortCodePublishReport::default());
+        let on_ours = ours.holds(&seed(4)).expect("our relay holds the record");
+        let on_theirs = theirs.holds(&seed(4)).expect("n0's relay holds the record");
+        assert_eq!(on_ours, on_theirs);
+        assert_eq!(short_code_payload(&on_ours).unwrap(), b"both");
+
+        assert_eq!(
+            registry.publish(&seed(4), &[]).await.unwrap_err(),
+            ShortCodeRegistryError::TooLarge
+        );
+    }
+
+    #[tokio::test]
+    async fn a_publish_succeeds_while_one_relay_takes_it_and_names_the_others() {
+        let ours = FakeRelay::new(Health::Down);
+        let theirs = FakeRelay::new(Health::Up);
+        let registry = registry_over(&[&ours, &theirs]);
+
+        let report = registry.publish(&seed(5), b"one").await.unwrap();
+        assert_eq!(report.failed_relays, vec!["relay 0".to_owned()]);
+        assert!(ours.holds(&seed(5)).is_none());
+        assert!(theirs.holds(&seed(5)).is_some());
+
+        ours.set_health(Health::Up);
+        theirs.set_health(Health::Down);
+        let report = registry.publish(&seed(5), b"other").await.unwrap();
+        assert_eq!(report.failed_relays, vec!["relay 1".to_owned()]);
+
+        ours.set_health(Health::Down);
+        assert_eq!(
+            registry.publish(&seed(5), b"none").await.unwrap_err(),
+            ShortCodeRegistryError::Unreachable
+        );
+    }
+
+    #[tokio::test]
+    async fn a_lookup_falls_back_when_our_relay_has_nothing_or_is_down() {
+        let ours = FakeRelay::new(Health::Up);
+        let theirs = FakeRelay::new(Health::Up);
+        theirs.store(&short_code_packet(&seed(6), b"fallback").unwrap());
+        let registry = registry_over(&[&ours, &theirs]);
+
+        assert_eq!(
+            registry.resolve(&seed(6)).await.unwrap(),
+            Some(b"fallback".to_vec())
+        );
+        ours.set_health(Health::Down);
+        assert_eq!(
+            registry.resolve(&seed(6)).await.unwrap(),
+            Some(b"fallback".to_vec())
+        );
+    }
+
+    #[tokio::test]
+    async fn a_lookup_takes_the_newer_record_from_whichever_relay_holds_it() {
+        let older = short_code_packet(&seed(7), b"older").unwrap();
+        let newer = short_code_packet(&seed(7), b"newer").unwrap();
+        assert!(newer.more_recent_than(&older));
+
+        let ours = FakeRelay::new(Health::Up);
+        let theirs = FakeRelay::new(Health::Up);
+        let registry = registry_over(&[&ours, &theirs]);
+        ours.store(&older);
+        theirs.store(&newer);
+        assert_eq!(
+            registry.resolve(&seed(7)).await.unwrap(),
+            Some(b"newer".to_vec())
+        );
+
+        let ours = FakeRelay::new(Health::Up);
+        let theirs = FakeRelay::new(Health::Up);
+        let registry = registry_over(&[&ours, &theirs]);
+        ours.store(&newer);
+        theirs.store(&older);
+        assert_eq!(
+            registry.resolve(&seed(7)).await.unwrap(),
+            Some(b"newer".to_vec())
+        );
+    }
+
+    #[tokio::test]
+    async fn a_lookup_finds_no_record_only_when_every_relay_answered_none() {
+        let ours = FakeRelay::new(Health::Up);
+        let theirs = FakeRelay::new(Health::Up);
+        let registry = registry_over(&[&ours, &theirs]);
+        assert_eq!(registry.resolve(&seed(8)).await.unwrap(), None);
+
+        // A relay that did not answer may hold the record.
+        ours.set_health(Health::Down);
+        assert_eq!(
+            registry.resolve(&seed(8)).await.unwrap_err(),
+            ShortCodeRegistryError::Unreachable
+        );
+        ours.set_health(Health::Up);
+        theirs.set_health(Health::Down);
+        assert_eq!(
+            registry.resolve(&seed(8)).await.unwrap_err(),
+            ShortCodeRegistryError::Unreachable
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_silent_relay_is_bounded_and_never_stalls_the_other() {
+        let ours = FakeRelay::new(Health::Silent);
+        let theirs = FakeRelay::new(Health::Up);
+        theirs.store(&short_code_packet(&seed(9), b"there").unwrap());
+        let registry = registry_over(&[&ours, &theirs]);
+
+        let started = tokio::time::Instant::now();
+        assert_eq!(
+            registry.resolve(&seed(9)).await.unwrap(),
+            Some(b"there".to_vec())
+        );
+        assert!(is_one_timeout(started.elapsed()));
+
+        let started = tokio::time::Instant::now();
+        let report = registry.publish(&seed(9), b"fresh").await.unwrap();
+        assert_eq!(report.failed_relays, vec!["relay 0".to_owned()]);
+        assert!(is_one_timeout(started.elapsed()));
+        assert_eq!(
+            short_code_payload(&theirs.holds(&seed(9)).unwrap()).unwrap(),
+            b"fresh"
+        );
+
+        // Two silent relays wait together, not one after the other.
+        theirs.set_health(Health::Silent);
+        let started = tokio::time::Instant::now();
+        assert_eq!(
+            registry.publish(&seed(9), b"lost").await.unwrap_err(),
+            ShortCodeRegistryError::Unreachable
+        );
+        assert!(is_one_timeout(started.elapsed()));
+        let started = tokio::time::Instant::now();
+        assert_eq!(
+            registry.resolve(&seed(9)).await.unwrap_err(),
+            ShortCodeRegistryError::Unreachable
+        );
+        assert!(is_one_timeout(started.elapsed()));
+    }
+
+    /// The real HTTP client against local pkarr servers: iroh's test servers
+    /// take a publish and answer no lookup.
+    #[tokio::test]
+    async fn the_http_relays_tell_a_dead_relay_from_one_that_holds_no_record() {
+        let first = iroh::test_utils::DnsPkarrServer::run().await.unwrap();
+        let second = iroh::test_utils::DnsPkarrServer::run().await.unwrap();
+        // A port nothing listens on: the connection is refused.
+        let closed_port = std::net::TcpListener::bind("127.0.0.1:0")
+            .unwrap()
+            .local_addr()
+            .unwrap()
+            .port();
+        let dead: Url = format!("http://127.0.0.1:{closed_port}/pkarr")
+            .parse()
+            .unwrap();
+        let relays = [
+            first.pkarr_url().clone(),
+            dead.clone(),
+            second.pkarr_url().clone(),
+        ];
+        let endpoint = crate::EndpointConfig::new(
+            SecretKey::from_bytes(&[0xa5; 32]),
+            crate::EndpointMode::LocalOnly,
+        )
+        .bind()
+        .await
+        .unwrap();
+
+        // Both live servers take the record; the dead one is named.
+        let registry = PkarrShortCodeRegistry::with_relays(&endpoint, &relays).unwrap();
+        let report = registry.publish(&seed(10), b"over http").await.unwrap();
+        assert_eq!(report.failed_relays, vec![dead.to_string()]);
+
+        // An HTTP error status reads as no record, a refused connection as an
+        // unreachable relay.
+        let live = PkarrShortCodeRegistry::with_relays(&endpoint, &relays[..1]).unwrap();
+        assert_eq!(live.resolve(&seed(10)).await.unwrap(), None);
+        let down = PkarrShortCodeRegistry::with_relays(&endpoint, &relays[1..2]).unwrap();
+        assert_eq!(
+            down.resolve(&seed(10)).await.unwrap_err(),
+            ShortCodeRegistryError::Unreachable
+        );
+        assert!(PkarrShortCodeRegistry::with_relays(&endpoint, &[]).is_err());
+        endpoint.close().await;
     }
 }

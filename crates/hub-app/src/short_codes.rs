@@ -432,9 +432,15 @@ async fn publish(
     )?;
     for (index, chunk) in chunks.iter().enumerate() {
         let index = u8::try_from(index).map_err(|_| ShortCodeUseError::TooLarge)?;
-        registry
+        let published = registry
             .publish(&kept.code.record_seed(index), chunk)
             .await?;
+        if !published.failed_relays.is_empty() {
+            tracing::debug!(
+                relays = ?published.failed_relays,
+                "short codes: a relay did not take a record"
+            );
+        }
     }
     Ok(())
 }

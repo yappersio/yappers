@@ -186,10 +186,18 @@ impl RelayChoice {
 }
 
 /// The operator's relays the build ships with (plan milestone M15): the
-/// project's own `iroh-relay` 1.1.0 on its VPS, under a free sslip.io name
+/// project's own `iroh-relay` 1.3.0 on its VPS, under a free sslip.io name
 /// until the project picks a domain. Each serves HTTPS on 443 and QUIC
 /// address discovery on the default port.
 pub const BUNDLED_RELAY_URLS: &[&str] = &["https://relay.example.net"];
+
+/// The operator's pkarr relays the build ships with: the project's own
+/// `iroh-dns-server` 1.3.0 on the same VPS, serving pkarr over HTTPS on port
+/// 8443. It keeps a record for 30 days and rate limits writes per IP. Short
+/// codes go through it first and through n0's pkarr relay as the fallback
+/// (`crate::short_code_registry`). Each URL ends without a slash: iroh's
+/// client appends the record key as one more path segment.
+pub const BUNDLED_PKARR_RELAY_URLS: &[&str] = &["https://relay.example.net:8443/pkarr"];
 
 /// The build's default relays: the bundled operator relays
 /// ([`BUNDLED_RELAY_URLS`]), then n0's production relays as a fallback. iroh
