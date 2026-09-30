@@ -2440,6 +2440,8 @@ impl DesktopState {
         );
         let report = result.map_err(|error| {
             self.revision.fetch_add(1, Ordering::AcqRel);
+            // The code the UI gets is coarse; "Save logs" carries the cause.
+            tracing::warn!(error = ?error, "pairing approval failed");
             match error {
                 DesktopPairingNetworkError::Unconfigured => DesktopStateError::PairingUnavailable,
                 DesktopPairingNetworkError::Approval(AccountPairingApprovalError::RootUnlock(
