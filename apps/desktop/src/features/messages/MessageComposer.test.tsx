@@ -3,15 +3,22 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import type { SpaceAttachmentSelection } from "../../bridge/backend";
 import { I18nProvider } from "../../i18n/I18nProvider";
-import { byRole, countRole, hasPart } from "../../test/markup";
+import { byRole, countRole, hasPart, parseMarkup, textContent, type MarkupNode } from "../../test/markup";
+import type { ComposerReply } from "../composer/replyModel";
 
 import { MessageComposer } from "./MessageComposer";
 import { IDLE_TRAY, useDmTray, type DmTray } from "./dmTrayStore";
 
-// A static render reads a store's initial state only, so the tray of this conversation is scripted.
+// A static render reads a store's initial state only, so the tray of this conversation is scripted,
+// and so is the reply a row began.
 vi.mock("./dmTrayStore", async (importOriginal) => ({
   ...(await importOriginal<typeof import("./dmTrayStore")>()),
   useDmTray: vi.fn(),
+}));
+const waiting = vi.hoisted(() => ({ reply: null as ComposerReply | null }));
+vi.mock("../composer/replyStore", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../composer/replyStore")>()),
+  useComposerReply: () => waiting.reply,
 }));
 
 const ACCOUNT_ID = "a".repeat(64);
@@ -37,6 +44,7 @@ function render(tray: Partial<DmTray> = {}, locale: "en" | "tr" = "en") {
 
 beforeEach(() => {
   vi.mocked(useDmTray).mockReset();
+  waiting.reply = null;
 });
 
 describe("the DM composer's attachments (test round 1, T29h)", () => {
@@ -96,5 +104,77 @@ describe("the DM composer's attachments (test round 1, T29h)", () => {
     const html = render({ selection: selection([["report.pdf", "2000"]]) }, "tr");
     expect(byRole(html, "button", "Dosya ekle")).not.toBeNull();
     expect(html).toContain("0 / 8.192");
+  });
+});
+
+/** The element of the composer called `name`. */
+function part(html: string, name: string): MarkupNode {
+  const visit = (node: MarkupNode): MarkupNode | null => {
+    if (node.attrs["data-scope"] === "composer" && node.attrs["data-part"] === name) return node;
+    for (const child of node.children) {
+      const found = visit(child);
+      if (found !== null) return found;
+    }
+    return null;
+  };
+  const found = visit(parseMarkup(html));
+  expect(found, name).not.toBeNull();
+  return found as MarkupNode;
+}
+
+const ANSWERED: ComposerReply = {
+  targetId: "e".repeat(32),
+  authorAccountId: PEER_ID,
+  authorName: "Aiko",
+  own: false,
+  excerpt: "Did you see Kenji's photo?",
+  hasAttachments: false,
+};
+
+describe("the DM composer's replies, mentions and emoji (test round 1, wave 4)", () => {
+  it("shows no strip until a row's Reply begins an answer", () => {
+    expect(part(render(), "context").attrs["data-state"]).toBe("closed");
+  });
+
+  it("shows who is answered and the start of the message above the input", () => {
+    waiting.reply = ANSWERED;
+    const html = render();
+    expect(part(html, "context").attrs["data-state"]).toBe("open");
+    expect(part(html, "context").attrs["data-kind"]).toBe("reply");
+    expect(textContent(part(html, "context-title"))).toBe("Replying to Aiko");
+    expect(textContent(part(html, "context-excerpt"))).toBe("Did you see Kenji's photo?");
+    expect(byRole(html, "button", "Cancel reply")).not.toBeNull();
+  });
+
+  it("keeps the input and Send as they are while an answer waits (a reply is not an edit)", () => {
+    waiting.reply = ANSWERED;
+    const html = render();
+    expect(byRole(html, "button", "Send")?.attrs["data-mode"]).toBe("send");
+    expect(byRole(html, "button", "Attach files")).not.toBeNull();
+    expect(byRole(html, "textbox", "Message to Aiko")).not.toBeNull();
+  });
+
+  it("answers the reader's own message as a reply to yourself", () => {
+    waiting.reply = { ...ANSWERED, own: true, authorName: "" };
+    expect(textContent(part(render(), "context-title"))).toBe("Replying to yourself");
+  });
+
+  it("speaks Turkish", () => {
+    waiting.reply = ANSWERED;
+    expect(textContent(part(render({}, "tr"), "context-title"))).toBe("Aiko kişisine yanıt");
+  });
+
+  it("offers the emoji picker beside the input", () => {
+    const html = render();
+    expect(byRole(html, "button", "Emoji")).not.toBeNull();
+    expect(part(html, "bar").attrs["data-trailing"]).toBe("");
+  });
+
+  it("marks the attach button busy while pasted or dropped files are being added", () => {
+    const html = render({
+      selection: selection([["report.pdf", "2000"]]),
+      work: { kind: "adding" },
+    });
+    expect(byRole(html, "button", "Attach files")?.attrs["aria-busy"]).toBe("true");
   });
 });

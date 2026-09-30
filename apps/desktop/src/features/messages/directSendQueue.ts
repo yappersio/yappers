@@ -10,12 +10,17 @@
 // messages: its target carries the picked files (`DmSendFiles`), its text is the caption, and it
 // goes out through `dm_send_attachments`, which consumes the backend's selection. A failed one
 // keeps the selection for a retry, and its pending row lists the files meanwhile.
+//
+// A message that answers another (test round 1, T20) carries it in its target: the send passes its
+// delivery id as `replyTo` (`send_direct_message`, or `dm_send_attachments` with files), and the
+// pending row quotes it until the conversation holds the message.
 
 import { useStore } from "zustand";
 
 import { uiSound } from "../../app/sounds/uiSounds";
 import {
   commandErrorCode,
+  sendDirectMessage,
   sendPacket,
   type ConversationMessageSnapshot,
   type PacketDeliveryResponse,
@@ -31,6 +36,8 @@ import {
   type SendStatus,
 } from "../../state/sendQueue";
 
+import type { ComposerReply } from "../composer/replyModel";
+
 import { conversationQueryAdapter } from "./ConversationQueryAdapter";
 import { pendingDmAttachments, type DmSendFiles } from "./dmAttachmentModel";
 import { encodeMessageDraft, MESSAGE_TEXT_CONTENT_TYPE } from "./messagesModel";
@@ -40,6 +47,8 @@ export interface DirectSendTarget {
   peerAccountId: string;
   /** The files this message carries; its text is then their caption. */
   files?: DmSendFiles;
+  /** The message this one answers. */
+  replyTo?: ComposerReply;
 }
 
 export type DirectPendingSend = PendingSend<DirectSendTarget>;
@@ -59,14 +68,23 @@ export function onDirectSent(listener: SentListener): () => void {
 
 /**
  * Sends one queued message: a caption with its files through `dm_send_attachments` (an empty
- * caption is none), else the text as `send_packet` takes it; a draft that does not encode is refused.
+ * caption is none), else the text as `send_packet` takes it, or as `send_direct_message` when it
+ * answers another; a draft that does not encode is refused. An answer passes the delivery id of
+ * the DM it answers.
  */
 export async function sendDirect(target: DirectSendTarget, text: string): Promise<PacketDeliveryResponse> {
+  const replyTo = target.replyTo?.targetId ?? null;
   if (target.files !== undefined) {
-    return dmSendAttachments(target.peerAccountId, text.trim().length > 0 ? text : null, target.files.selection);
+    return dmSendAttachments(
+      target.peerAccountId,
+      text.trim().length > 0 ? text : null,
+      target.files.selection,
+      replyTo,
+    );
   }
   const payload = encodeMessageDraft(text);
   if (payload.kind === "invalid") throw { code: `message_${payload.reason}` };
+  if (replyTo !== null) return sendDirectMessage(target.peerAccountId, text, replyTo);
   return sendPacket(target.peerAccountId, MESSAGE_TEXT_CONTENT_TYPE, payload.payload);
 }
 
@@ -119,8 +137,12 @@ export function useDirectSendAliases(): ReadonlyMap<string, string> {
   return useStore(directSendQueue.store, (state) => state.aliases);
 }
 
-/** A pending row as the timeline draws a message (pure): outgoing, under its local id, with its files. */
+/**
+ * A pending row as the timeline draws a message (pure): outgoing, under its local id, with its
+ * files, and quoting the DM it answers as the confirmed message will.
+ */
 export function pendingDirectMessage(row: DirectPendingSend): ConversationMessageSnapshot {
+  const reply = row.target.replyTo;
   return {
     direction: "outgoing",
     peerAccountId: row.target.peerAccountId,
@@ -130,7 +152,16 @@ export function pendingDirectMessage(row: DirectPendingSend): ConversationMessag
     admittedAtMs: row.createdAtMs,
     archiveSeq: "",
     text: row.text,
-    replyTo: null,
+    replyTo:
+      reply === undefined
+        ? null
+        : {
+            deliveryId: reply.targetId,
+            state: "available",
+            authorAccountId: reply.authorAccountId,
+            excerpt: reply.excerpt,
+            mentionsReader: false,
+          },
     attachments: pendingDmAttachments(row.localId, row.target.files?.files ?? []),
   };
 }

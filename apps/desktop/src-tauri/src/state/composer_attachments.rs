@@ -1,0 +1,756 @@
+//! Files that join a composer's tray without the picker (test round 1, wave 4, the composer
+//! lane): bytes pasted from the clipboard and paths dropped from the operating system. Both end
+//! where a pick does, in a selection `attachment_selections.rs` holds for one Space channel or one
+//! DM, and the send that consumes it cannot tell them apart. The webview names the target, and the
+//! selection a paste or a drop adds to (its token and the generation the composer last saw); with
+//! none, the files start one. Every answer is the selection as it stands then, in the shape the
+//! picker answers with.
+//!
+//! - A paste arrives as base64 in the command's arguments and is copied into a file of its own,
+//!   `pasted-attachments/<random>/<name>` under the data directory: nothing else is ever written
+//!   and nothing outside it is read. The name is made safe as an exported file's is
+//!   (`sanitize_export_file_name`), so it can never leave its folder. One paste is bounded
+//!   ([`PASTED_ATTACHMENT_MAX_BYTES`]), so are the files of a selection (what a message carries)
+//!   and the copies of every selection together (`attachment_selections.rs`). The registry deletes
+//!   a copy when its selection lets go of it, a refused paste deletes its own, and the start of a
+//!   run deletes what an earlier run left ([`sweep_staged_files`]): no selection outlives a run.
+//! - A drop names files where they are, exactly as the picker's pick does, and copies nothing. The
+//!   page never names a path of its own: only the window's own drop event grants one
+//!   ([`DesktopState::grant_dropped_paths`], called from `lib.rs`), a granted path can be added
+//!   once, and a drop that names one the window did not receive is refused. Each path must also be
+//!   absolute, a regular file within the content limit, and outside the app's own data directory
+//!   (the account's database and keys live there and are never a drop's).
+
+use std::collections::VecDeque;
+use std::path::{Path, PathBuf};
+
+use data_encoding::{BASE64, HEXLOWER};
+use hub_core::{content::ContentFileName, ids::AccountId, limits::ROOM_ATTACHMENT_REFS};
+use serde::Deserialize;
+
+use super::attachment_selections::{
+    AttachmentAddError, PickSpaceAttachmentsResponse, SelectedAttachment, SelectionTarget,
+    map_attachment_selection_error, parse_channel_id, parse_room_id, random_nonzero_secret,
+    release_staged, selected_attachment,
+};
+use super::scoped_attachments::sanitize_export_file_name;
+use super::{DesktopState, DesktopStateError, now_ms, parse_account_id};
+
+/// Under the data directory: one folder per pasted file, each holding the file.
+const PASTED_ATTACHMENT_DIRECTORY: &str = "pasted-attachments";
+
+/// The most bytes one pasted file may hold. A paste travels through the webview and the IPC as
+/// text, and a larger file has better ways in: the picker, or a drop, which name it where it is.
+pub(super) const PASTED_ATTACHMENT_MAX_BYTES: usize = 32 * 1024 * 1024;
+
+/// How many dropped paths stay granted at once; the oldest is forgotten first.
+const DROPPED_PATHS_KEPT: usize = 64;
+
+/// The paths the operating system dropped on the window, which a drop may add to a selection. The
+/// page hands paths back to the commands, and a path in its hands proves nothing, so a command
+/// takes only one the window's drop event granted: the page cannot attach a file the user did
+/// not drop. Bounded, and independent of the clock: a grant lasts until it is used or forgotten.
+#[derive(Default)]
+pub(super) struct DroppedPaths {
+    kept: VecDeque<PathBuf>,
+}
+
+impl DroppedPaths {
+    /// Grants `paths`. A path dropped again is granted afresh, at the newest place.
+    fn grant(&mut self, paths: &[PathBuf]) {
+        for path in paths {
+            self.kept.retain(|kept| kept != path);
+            self.kept.push_back(path.clone());
+            if self.kept.len() > DROPPED_PATHS_KEPT {
+                self.kept.pop_front();
+            }
+        }
+    }
+
+    /// Uses up the grants of every path in `paths`, or, when any of them was not granted, none.
+    fn take(&mut self, paths: &[PathBuf]) -> bool {
+        if !paths.iter().all(|path| self.kept.contains(path)) {
+            return false;
+        }
+        self.kept.retain(|kept| !paths.contains(kept));
+        true
+    }
+}
+
+/// The selection a paste or a drop adds to: the token the composer holds and the generation it
+/// last saw.
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct AttachmentSelectionBase {
+    selection_token: String,
+    generation: u32,
+}
+
+impl AttachmentSelectionBase {
+    fn as_pair(&self) -> (&str, u32) {
+        (self.selection_token.as_str(), self.generation)
+    }
+}
+
+impl DesktopState {
+    /// Stages the bytes a user pasted (`data`, base64) as a file named `file_name` and adds it to
+    /// the selection `base` names for the channel of a Space, or starts one.
+    pub fn stage_pasted_space_attachment(
+        &self,
+        space_id: String,
+        channel_id: String,
+        base: Option<AttachmentSelectionBase>,
+        file_name: String,
+        data: String,
+    ) -> Result<PickSpaceAttachmentsResponse, DesktopStateError> {
+        let target = SelectionTarget::SpaceChannel {
+            room_id: parse_room_id(&space_id)?,
+            channel_id: parse_channel_id(&channel_id)?,
+        };
+        self.stage_pasted_attachment(target, base, &file_name, &data)
+    }
+
+    /// The DM twin of [`Self::stage_pasted_space_attachment`].
+    pub fn stage_pasted_dm_attachment(
+        &self,
+        peer_account_id: String,
+        base: Option<AttachmentSelectionBase>,
+        file_name: String,
+        data: String,
+    ) -> Result<PickSpaceAttachmentsResponse, DesktopStateError> {
+        let target = SelectionTarget::DirectMessage {
+            peer_account_id: parse_account_id(&peer_account_id)?,
+        };
+        self.stage_pasted_attachment(target, base, &file_name, &data)
+    }
+
+    /// Adds the files at `paths`, dropped on the channel of a Space, to the selection `base` names,
+    /// or starts one. Nothing is copied. Every path must be one the window's drop event granted.
+    pub fn add_dropped_space_attachments(
+        &self,
+        space_id: String,
+        channel_id: String,
+        base: Option<AttachmentSelectionBase>,
+        paths: Vec<PathBuf>,
+    ) -> Result<PickSpaceAttachmentsResponse, DesktopStateError> {
+        let target = SelectionTarget::SpaceChannel {
+            room_id: parse_room_id(&space_id)?,
+            channel_id: parse_channel_id(&channel_id)?,
+        };
+        self.add_dropped_attachments(target, base, paths)
+    }
+
+    /// Records the paths the operating system dropped on the window: the only ones a drop can add
+    /// to a selection. Called for every drop event the window receives.
+    pub fn grant_dropped_paths(&self, paths: &[PathBuf]) {
+        // A poisoned lock grants nothing, and the drop then fails cleanly.
+        if let Ok(mut granted) = self.dropped_paths.lock() {
+            granted.grant(paths);
+        }
+    }
+
+    /// The DM twin of [`Self::add_dropped_space_attachments`].
+    pub fn add_dropped_dm_attachments(
+        &self,
+        peer_account_id: String,
+        base: Option<AttachmentSelectionBase>,
+        paths: Vec<PathBuf>,
+    ) -> Result<PickSpaceAttachmentsResponse, DesktopStateError> {
+        let target = SelectionTarget::DirectMessage {
+            peer_account_id: parse_account_id(&peer_account_id)?,
+        };
+        self.add_dropped_attachments(target, base, paths)
+    }
+
+    fn stage_pasted_attachment(
+        &self,
+        target: SelectionTarget,
+        base: Option<AttachmentSelectionBase>,
+        file_name: &str,
+        data: &str,
+    ) -> Result<PickSpaceAttachmentsResponse, DesktopStateError> {
+        let account_id = self
+            .event_account_id()
+            .ok_or(DesktopStateError::SpaceAuthorityUnavailable)?;
+        let now = now_ms()?;
+        let bytes = decode_pasted(data)?;
+        let name = sanitize_export_file_name(file_name);
+        let display_name = ContentFileName::new(name.clone())
+            .map_err(|_| DesktopStateError::SpaceAttachmentPasteInvalid)?;
+        let root = self
+            .app
+            .store()
+            .data_dir()
+            .join(PASTED_ATTACHMENT_DIRECTORY);
+        let source_path = write_staged_file(&root, &name, &bytes)
+            .map_err(|_| DesktopStateError::SpaceAttachmentStagingUnavailable)?;
+        let staged = SelectedAttachment {
+            source_path,
+            file_name: display_name,
+            size_bytes: u64::try_from(bytes.len()).unwrap_or(u64::MAX),
+            staged: true,
+        };
+        self.join_selection(target, base, account_id, vec![staged], now)
+    }
+
+    fn add_dropped_attachments(
+        &self,
+        target: SelectionTarget,
+        base: Option<AttachmentSelectionBase>,
+        paths: Vec<PathBuf>,
+    ) -> Result<PickSpaceAttachmentsResponse, DesktopStateError> {
+        let account_id = self
+            .event_account_id()
+            .ok_or(DesktopStateError::SpaceAuthorityUnavailable)?;
+        if paths.is_empty() {
+            return Err(DesktopStateError::SpaceAttachmentSourceUnavailable);
+        }
+        if paths.len() > ROOM_ATTACHMENT_REFS {
+            return Err(DesktopStateError::SpaceAttachmentSelectionFull);
+        }
+        let granted = self
+            .dropped_paths
+            .lock()
+            .map_err(|_| DesktopStateError::StateUnavailable)?
+            .take(&paths);
+        if !granted {
+            return Err(DesktopStateError::SpaceAttachmentSourceUnavailable);
+        }
+        let data_dir = self.app.store().data_dir();
+        let files = paths
+            .into_iter()
+            .map(|path| dropped_attachment(path, data_dir))
+            .collect::<Result<Vec<_>, _>>()?;
+        self.join_selection(target, base, account_id, files, now_ms()?)
+    }
+
+    /// Puts `files` into the selection `base` names, or a new one. A refused addition releases the
+    /// copies staged for it, so a paste that did not land leaves nothing on disk.
+    fn join_selection(
+        &self,
+        target: SelectionTarget,
+        base: Option<AttachmentSelectionBase>,
+        account_id: AccountId,
+        files: Vec<SelectedAttachment>,
+        now: u64,
+    ) -> Result<PickSpaceAttachmentsResponse, DesktopStateError> {
+        let added = self
+            .attachment_selections
+            .lock()
+            .map_err(|_| DesktopStateError::StateUnavailable)
+            .and_then(|mut registry| {
+                registry
+                    .add_files(
+                        base.as_ref().map(AttachmentSelectionBase::as_pair),
+                        account_id,
+                        self.session_id,
+                        target,
+                        files.clone(),
+                        now,
+                    )
+                    .map_err(map_add_error)
+            });
+        match added {
+            Ok(summary) => Ok(summary.into()),
+            Err(error) => {
+                release_staged(&files);
+                Err(error)
+            }
+        }
+    }
+}
+
+/// Deletes every copy an earlier run staged for pasted files. No selection outlives a run, so none
+/// of them is wanted any more; called once as the state opens.
+pub(super) fn sweep_staged_files(data_dir: &Path) {
+    let _ = std::fs::remove_dir_all(data_dir.join(PASTED_ATTACHMENT_DIRECTORY));
+}
+
+fn map_add_error(error: AttachmentAddError) -> DesktopStateError {
+    match error {
+        AttachmentAddError::Selection(error) => map_attachment_selection_error(error),
+        AttachmentAddError::TooManyFiles => DesktopStateError::SpaceAttachmentSelectionFull,
+        AttachmentAddError::StagedTooLarge => DesktopStateError::SpaceAttachmentPasteTooLarge,
+    }
+}
+
+/// The bytes of a paste (`data` is standard base64), refused when empty, malformed or larger than
+/// a paste may be. The size is checked on the text first, so an oversized paste is never decoded.
+fn decode_pasted(data: &str) -> Result<Vec<u8>, DesktopStateError> {
+    if data.len() > BASE64.encode_len(PASTED_ATTACHMENT_MAX_BYTES) {
+        return Err(DesktopStateError::SpaceAttachmentPasteTooLarge);
+    }
+    let bytes = BASE64
+        .decode(data.as_bytes())
+        .map_err(|_| DesktopStateError::SpaceAttachmentPasteInvalid)?;
+    if bytes.is_empty() {
+        return Err(DesktopStateError::SpaceAttachmentPasteInvalid);
+    }
+    if bytes.len() > PASTED_ATTACHMENT_MAX_BYTES {
+        return Err(DesktopStateError::SpaceAttachmentPasteTooLarge);
+    }
+    Ok(bytes)
+}
+
+/// Writes `bytes` to `file_name` in a new folder under `root` (made on first use), named at
+/// random so two pastes of the same name never meet. A write that fails leaves nothing behind.
+fn write_staged_file(root: &Path, file_name: &str, bytes: &[u8]) -> std::io::Result<PathBuf> {
+    let secret = random_nonzero_secret().map_err(|_| std::io::Error::other("no entropy"))?;
+    let folder = root.join(HEXLOWER.encode(&secret[..16]));
+    std::fs::create_dir_all(&folder)?;
+    let path = folder.join(file_name);
+    if let Err(error) = std::fs::write(&path, bytes) {
+        let _ = std::fs::remove_file(&path);
+        let _ = std::fs::remove_dir(&folder);
+        return Err(error);
+    }
+    Ok(path)
+}
+
+/// A dropped path as a selection holds it: absolute, outside the data directory, and a regular
+/// file within the content limit (`selected_attachment`).
+fn dropped_attachment(
+    path: PathBuf,
+    data_dir: &Path,
+) -> Result<SelectedAttachment, DesktopStateError> {
+    if !path.is_absolute() || is_inside(&path, data_dir) {
+        return Err(DesktopStateError::SpaceAttachmentSourceUnavailable);
+    }
+    selected_attachment(path).map_err(map_attachment_selection_error)
+}
+
+/// Whether `path` lies in `folder`, once both are resolved. A path that cannot be resolved is not
+/// inside anything: `selected_attachment` refuses it for the same reason.
+fn is_inside(path: &Path, folder: &Path) -> bool {
+    match (std::fs::canonicalize(path), std::fs::canonicalize(folder)) {
+        (Ok(path), Ok(folder)) => path.starts_with(folder),
+        _ => false,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn peer() -> String {
+        "b".repeat(64)
+    }
+
+    fn space_id() -> String {
+        "a".repeat(64)
+    }
+
+    fn channel_id() -> String {
+        "c".repeat(64)
+    }
+
+    async fn ready_state() -> (tempfile::TempDir, DesktopState) {
+        let directory = tempfile::tempdir().unwrap();
+        let state = DesktopState::open(Some(directory.path())).unwrap();
+        state.create_account().await.unwrap();
+        (directory, state)
+    }
+
+    fn base64(bytes: &[u8]) -> String {
+        BASE64.encode(bytes)
+    }
+
+    /// The selection as the composer reads it, and its base for the next addition.
+    fn view(
+        response: PickSpaceAttachmentsResponse,
+    ) -> (serde_json::Value, AttachmentSelectionBase) {
+        let value = serde_json::to_value(response).unwrap();
+        let base = AttachmentSelectionBase {
+            selection_token: value["selectionToken"].as_str().unwrap().to_owned(),
+            generation: u32::try_from(value["generation"].as_u64().unwrap()).unwrap(),
+        };
+        (value, base)
+    }
+
+    fn names(view: &serde_json::Value) -> Vec<String> {
+        view["files"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|file| file["fileName"].as_str().unwrap().to_owned())
+            .collect()
+    }
+
+    /// Every file staged under the data directory, as `folder/name` paths.
+    fn staged_files(state: &DesktopState) -> Vec<PathBuf> {
+        let root = state
+            .app
+            .store()
+            .data_dir()
+            .join(PASTED_ATTACHMENT_DIRECTORY);
+        let Ok(folders) = std::fs::read_dir(&root) else {
+            return Vec::new();
+        };
+        let mut files = Vec::new();
+        for folder in folders {
+            for file in std::fs::read_dir(folder.unwrap().path()).unwrap() {
+                files.push(file.unwrap().path());
+            }
+        }
+        files.sort();
+        files
+    }
+
+    #[tokio::test]
+    async fn a_pasted_file_is_staged_in_the_data_directory_and_joins_the_selection() {
+        let (_directory, state) = ready_state().await;
+        let first = state
+            .stage_pasted_space_attachment(
+                space_id(),
+                channel_id(),
+                None,
+                "image.png".to_owned(),
+                base64(b"png bytes"),
+            )
+            .unwrap();
+        let (first, base) = view(first);
+        assert_eq!(names(&first), ["image.png"]);
+        assert_eq!(first["files"][0]["sizeBytes"], "9");
+        assert_eq!(first["generation"], 0);
+        let staged = staged_files(&state);
+        assert_eq!(staged.len(), 1);
+        assert!(staged[0].starts_with(state.app.store().data_dir()));
+        assert_eq!(std::fs::read(&staged[0]).unwrap(), b"png bytes");
+
+        // A second paste of the same name adds a file of its own, and the generation moves on.
+        let second = state
+            .stage_pasted_space_attachment(
+                space_id(),
+                channel_id(),
+                Some(base),
+                "image.png".to_owned(),
+                base64(b"more bytes"),
+            )
+            .unwrap();
+        let (second, _) = view(second);
+        assert_eq!(names(&second), ["image.png", "image.png"]);
+        assert_eq!(second["generation"], 1);
+        assert_eq!(second["selectionToken"], first["selectionToken"]);
+        assert_eq!(staged_files(&state).len(), 2);
+    }
+
+    #[tokio::test]
+    async fn a_pasted_file_reaches_a_dm_selection_and_leaves_with_its_discard() {
+        let (_directory, state) = ready_state().await;
+        let response = state
+            .stage_pasted_dm_attachment(
+                peer(),
+                None,
+                "message.txt".to_owned(),
+                base64(b"a long text"),
+            )
+            .unwrap();
+        let (response, base) = view(response);
+        assert_eq!(names(&response), ["message.txt"]);
+        assert_eq!(staged_files(&state).len(), 1);
+
+        // The DM's discard is the picker's, and it takes the copy with it.
+        state
+            .discard_dm_attachment_selection(peer(), base.selection_token)
+            .unwrap();
+        assert!(staged_files(&state).is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_selection_bound_to_one_channel_takes_no_paste_for_another() {
+        let (_directory, state) = ready_state().await;
+        let first = state
+            .stage_pasted_space_attachment(
+                space_id(),
+                channel_id(),
+                None,
+                "one.txt".to_owned(),
+                base64(b"1"),
+            )
+            .unwrap();
+        let (_, base) = view(first);
+        let error = state
+            .stage_pasted_space_attachment(
+                space_id(),
+                "d".repeat(64),
+                Some(base),
+                "two.txt".to_owned(),
+                base64(b"2"),
+            )
+            .unwrap_err();
+        assert!(matches!(
+            error,
+            DesktopStateError::SpaceAttachmentSelectionInvalid
+        ));
+        // The refused paste left no copy behind; the first one is still there.
+        assert_eq!(staged_files(&state).len(), 1);
+    }
+
+    #[tokio::test]
+    async fn a_paste_is_bounded_and_a_refused_one_leaves_nothing_on_disk() {
+        let (_directory, state) = ready_state().await;
+        let paste = |data: String| {
+            state.stage_pasted_space_attachment(
+                space_id(),
+                channel_id(),
+                None,
+                "image.png".to_owned(),
+                data,
+            )
+        };
+        assert!(matches!(
+            paste(String::new()),
+            Err(DesktopStateError::SpaceAttachmentPasteInvalid)
+        ));
+        assert!(matches!(
+            paste("not base64 !".to_owned()),
+            Err(DesktopStateError::SpaceAttachmentPasteInvalid)
+        ));
+        let largest = vec![7_u8; PASTED_ATTACHMENT_MAX_BYTES];
+        assert!(paste(base64(&largest)).is_ok());
+        let too_large = vec![7_u8; PASTED_ATTACHMENT_MAX_BYTES + 1];
+        assert!(matches!(
+            paste(base64(&too_large)),
+            Err(DesktopStateError::SpaceAttachmentPasteTooLarge)
+        ));
+        // Text longer than the largest paste's is refused without being decoded.
+        assert!(matches!(
+            paste("A".repeat(BASE64.encode_len(PASTED_ATTACHMENT_MAX_BYTES) + 4)),
+            Err(DesktopStateError::SpaceAttachmentPasteTooLarge)
+        ));
+        // Only the accepted paste is on disk.
+        assert_eq!(staged_files(&state).len(), 1);
+    }
+
+    #[tokio::test]
+    async fn a_selection_takes_no_more_pasted_files_than_a_message_carries() {
+        let (_directory, state) = ready_state().await;
+        let mut base = None;
+        for index in 0..ROOM_ATTACHMENT_REFS {
+            let response = state
+                .stage_pasted_space_attachment(
+                    space_id(),
+                    channel_id(),
+                    base.take(),
+                    format!("{index}.txt"),
+                    base64(b"x"),
+                )
+                .unwrap();
+            base = Some(view(response).1);
+        }
+        let error = state
+            .stage_pasted_space_attachment(
+                space_id(),
+                channel_id(),
+                base.take(),
+                "one-more.txt".to_owned(),
+                base64(b"x"),
+            )
+            .unwrap_err();
+        assert!(matches!(
+            error,
+            DesktopStateError::SpaceAttachmentSelectionFull
+        ));
+        assert_eq!(staged_files(&state).len(), ROOM_ATTACHMENT_REFS);
+    }
+
+    #[test]
+    fn a_pasted_name_cannot_leave_its_folder() {
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path().join(PASTED_ATTACHMENT_DIRECTORY);
+        for name in [
+            "..\\..\\evil.txt",
+            "../../evil.txt",
+            "C:\\Windows\\evil.txt",
+            "a/b/c.txt",
+            "CON",
+            "nul.txt",
+            "trailing. ",
+            "",
+        ] {
+            let safe = sanitize_export_file_name(name);
+            let path = write_staged_file(&root, &safe, b"bytes").unwrap();
+            assert!(path.starts_with(&root), "{name} -> {}", path.display());
+            // One folder below the root: a new folder per file, the sanitized name in it.
+            assert_eq!(path.parent().unwrap().parent().unwrap(), root.as_path());
+            assert_eq!(path.file_name().unwrap().to_str().unwrap(), safe);
+            assert!(!safe.contains(['/', '\\', ':']));
+        }
+    }
+
+    #[test]
+    fn two_staged_files_of_one_name_get_folders_of_their_own() {
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path().join(PASTED_ATTACHMENT_DIRECTORY);
+        let first = write_staged_file(&root, "image.png", b"1").unwrap();
+        let second = write_staged_file(&root, "image.png", b"2").unwrap();
+        assert_ne!(first.parent(), second.parent());
+        assert_eq!(std::fs::read(first).unwrap(), b"1");
+        assert_eq!(std::fs::read(second).unwrap(), b"2");
+    }
+
+    #[test]
+    fn a_new_run_deletes_what_an_earlier_run_staged() {
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path().join(PASTED_ATTACHMENT_DIRECTORY);
+        let path = write_staged_file(&root, "image.png", b"left behind").unwrap();
+        std::fs::write(directory.path().join("keep.txt"), b"not staged").unwrap();
+        sweep_staged_files(directory.path());
+        assert!(!path.exists());
+        assert!(!root.exists());
+        assert!(directory.path().join("keep.txt").exists());
+        // A data directory that never staged anything is no error.
+        sweep_staged_files(directory.path());
+    }
+
+    #[tokio::test]
+    async fn dropped_files_join_the_selection_where_they_are() {
+        let (_directory, state) = ready_state().await;
+        let outside = tempfile::tempdir().unwrap();
+        let report = outside.path().join("report.pdf");
+        let photo = outside.path().join("photo.png");
+        std::fs::write(&report, b"report").unwrap();
+        std::fs::write(&photo, b"photo!").unwrap();
+
+        state.grant_dropped_paths(&[report.clone()]);
+        let first = state
+            .add_dropped_space_attachments(space_id(), channel_id(), None, vec![report.clone()])
+            .unwrap();
+        let (first, base) = view(first);
+        assert_eq!(names(&first), ["report.pdf"]);
+        state.grant_dropped_paths(&[photo.clone()]);
+        let second = state
+            .add_dropped_space_attachments(space_id(), channel_id(), Some(base), vec![photo])
+            .unwrap();
+        let (second, _) = view(second);
+        assert_eq!(names(&second), ["report.pdf", "photo.png"]);
+        assert_eq!(second["generation"], 1);
+        // Nothing was copied, and discarding leaves the originals where they were.
+        assert!(staged_files(&state).is_empty());
+        state
+            .discard_space_attachment_selection(
+                space_id(),
+                channel_id(),
+                second["selectionToken"].as_str().unwrap().to_owned(),
+            )
+            .unwrap();
+        assert!(report.exists());
+    }
+
+    #[tokio::test]
+    async fn dropped_paths_that_are_no_usable_file_are_refused_whole() {
+        let (_directory, state) = ready_state().await;
+        let outside = tempfile::tempdir().unwrap();
+        let good = outside.path().join("good.txt");
+        std::fs::write(&good, b"good").unwrap();
+        let inside_app = state.app.store().data_dir().join("account-secret.txt");
+        std::fs::write(&inside_app, b"secret").unwrap();
+        let dropped = |paths: Vec<PathBuf>| {
+            state.grant_dropped_paths(&paths);
+            state.add_dropped_dm_attachments(peer(), None, paths)
+        };
+        let refused = |result: Result<PickSpaceAttachmentsResponse, DesktopStateError>| {
+            matches!(
+                result,
+                Err(DesktopStateError::SpaceAttachmentSourceUnavailable)
+            )
+        };
+        // A folder, a file that is not there, a relative path, and the app's own files.
+        assert!(refused(dropped(vec![outside.path().to_path_buf()])));
+        assert!(refused(dropped(vec![outside.path().join("missing.txt")])));
+        assert!(refused(dropped(vec![PathBuf::from("good.txt")])));
+        assert!(refused(dropped(vec![inside_app])));
+        // One bad path refuses the whole drop, and an empty drop adds nothing.
+        assert!(refused(dropped(vec![
+            good.clone(),
+            outside.path().join("missing.txt")
+        ])));
+        assert!(refused(dropped(Vec::new())));
+        // More paths than a message carries.
+        let many = vec![good.clone(); ROOM_ATTACHMENT_REFS + 1];
+        assert!(matches!(
+            dropped(many),
+            Err(DesktopStateError::SpaceAttachmentSelectionFull)
+        ));
+        // The good one alone is fine.
+        assert!(dropped(vec![good]).is_ok());
+    }
+
+    #[tokio::test]
+    async fn a_page_cannot_name_a_path_the_window_did_not_drop() {
+        let (_directory, state) = ready_state().await;
+        let outside = tempfile::tempdir().unwrap();
+        let secret = outside.path().join("id_rsa");
+        let dropped = outside.path().join("dropped.txt");
+        std::fs::write(&secret, b"private").unwrap();
+        std::fs::write(&dropped, b"dropped").unwrap();
+        let add = |paths: Vec<PathBuf>| state.add_dropped_dm_attachments(peer(), None, paths);
+        let refused = |result: Result<PickSpaceAttachmentsResponse, DesktopStateError>| {
+            matches!(
+                result,
+                Err(DesktopStateError::SpaceAttachmentSourceUnavailable)
+            )
+        };
+
+        // Nothing was dropped: an existing, readable file is refused all the same.
+        assert!(refused(add(vec![secret.clone()])));
+
+        // A drop grants its own paths only, and one ungranted path refuses the whole addition
+        // without using up the grants of the others.
+        state.grant_dropped_paths(&[dropped.clone()]);
+        assert!(refused(add(vec![dropped.clone(), secret.clone()])));
+        let response = add(vec![dropped.clone()]).unwrap();
+        assert_eq!(names(&view(response).0), ["dropped.txt"]);
+
+        // A grant is used once: naming the path again needs another drop.
+        assert!(refused(add(vec![dropped.clone()])));
+        state.grant_dropped_paths(&[dropped.clone()]);
+        assert!(add(vec![dropped]).is_ok());
+        assert!(refused(add(vec![secret])));
+    }
+
+    #[test]
+    fn dropped_path_grants_are_bounded_and_forget_the_oldest_first() {
+        let mut granted = DroppedPaths::default();
+        let path = |index: usize| PathBuf::from(format!("/dropped/{index}.txt"));
+        let all: Vec<PathBuf> = (0..DROPPED_PATHS_KEPT + 6).map(path).collect();
+        granted.grant(&all);
+        assert_eq!(granted.kept.len(), DROPPED_PATHS_KEPT);
+        // The six oldest are gone, the newest are all still granted.
+        for index in 0..6 {
+            assert!(!granted.take(&[path(index)]), "{index}");
+        }
+        assert!(granted.take(&[path(6), path(DROPPED_PATHS_KEPT + 5)]));
+        // Used up: they are not granted a second time.
+        assert!(!granted.take(&[path(6)]));
+    }
+
+    #[test]
+    fn using_dropped_path_grants_is_all_or_nothing() {
+        let mut granted = DroppedPaths::default();
+        let one = PathBuf::from("/dropped/one.txt");
+        let two = PathBuf::from("/dropped/two.txt");
+        let other = PathBuf::from("/dropped/other.txt");
+        granted.grant(&[one.clone(), two.clone()]);
+        assert!(!granted.take(&[one.clone(), other]));
+        // The refused use left both grants in place.
+        assert!(granted.take(&[two, one]));
+        assert!(granted.kept.is_empty());
+    }
+
+    #[test]
+    fn a_file_dropped_again_is_granted_afresh_at_the_newest_place() {
+        let mut granted = DroppedPaths::default();
+        let path = |index: usize| PathBuf::from(format!("/dropped/{index}.txt"));
+        granted.grant(&[path(0)]);
+        let others: Vec<PathBuf> = (1..DROPPED_PATHS_KEPT).map(path).collect();
+        granted.grant(&others);
+        assert_eq!(granted.kept.len(), DROPPED_PATHS_KEPT);
+        // Dropped again, the oldest moves to the newest place, so the next drop pushes out another.
+        granted.grant(&[path(0)]);
+        granted.grant(&[path(DROPPED_PATHS_KEPT)]);
+        assert_eq!(granted.kept.len(), DROPPED_PATHS_KEPT);
+        assert!(granted.take(&[path(0)]));
+        assert!(!granted.take(&[path(1)]));
+    }
+}

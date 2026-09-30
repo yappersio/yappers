@@ -5,8 +5,9 @@
 // selection (`pick_dm_attachments`); this only holds its latest confirmed snapshot, and every
 // change waits for the backend's answer: nothing is shown removed before it is.
 //
-// One piece of work at a time per tray: a pick, one file's removal, or clearing. A second call
-// while one runs is refused, so a double click never starts two pickers or removes the wrong file.
+// One piece of work at a time per tray: a pick, an addition, one file's removal, or clearing. A second
+// call while one runs is refused, so a double click never starts two pickers or removes the wrong
+// file, and a paste or a drop during a removal never runs beside it.
 
 import { useStore } from "zustand";
 import { createStore, type StoreApi } from "zustand/vanilla";
@@ -18,11 +19,17 @@ import {
   removeDmAttachmentSelectionFile,
 } from "../../bridge/dmAttachmentsBridge";
 import { trayProblem } from "../../shared/ui/viewer/trayModel";
+import type { AdoptOutcome } from "../composer/composerFiles";
 import { isScopedAttachmentSelectionAbsent } from "../scopedSpaces/scopedAttachmentActions";
 
 import type { DmSendFiles } from "./dmAttachmentModel";
 
-export type DmTrayWork = { kind: "picking" } | { kind: "removing"; index: number } | { kind: "clearing" };
+export type DmTrayWork =
+  | { kind: "picking" }
+  /** A pasted or dropped file is being added (`adopt`). */
+  | { kind: "adding" }
+  | { kind: "removing"; index: number }
+  | { kind: "clearing" };
 
 export interface DmTray {
   /** The backend's latest confirmed snapshot of the picked files, or none. */
@@ -75,6 +82,18 @@ export type DmTrayTake =
 export interface DmTrayController {
   store: StoreApi<DmTrayState>;
   pick(target: DmTrayTarget): Promise<void>;
+  /**
+   * Takes the selection a staging command answers with: a file pasted from the clipboard or dropped
+   * by the operating system (test round 1, wave 4, the composer lane). `stage` runs as the tray's
+   * one piece of work, given the selection the tray holds then and answering with the one to hold
+   * instead; the backend has already changed its own by then, so the tray holds exactly what it
+   * answered. A failure it throws shows as the tray's error, and the files held stay (unless the
+   * backend says the selection is gone). Answers `busy`, and runs nothing, while other work runs.
+   */
+  adopt(
+    target: DmTrayTarget,
+    stage: (held: SpaceAttachmentSelection | null) => Promise<SpaceAttachmentSelection>,
+  ): Promise<AdoptOutcome>;
   remove(target: DmTrayTarget, index: number): Promise<void>;
   clear(target: DmTrayTarget): Promise<void>;
   /**
@@ -139,6 +158,25 @@ export function createDmTray(dependencies: DmTrayDependencies): DmTrayController
           return result.value === null ? tray : { ...tray, selection: result.value };
         },
       );
+    },
+    async adopt(target, stage) {
+      if (trayOf(dmTrayKey(target)).work !== null) return "busy";
+      let failed = false;
+      await run(
+        target,
+        { kind: "adding" },
+        (tray) => stage(tray.selection),
+        (tray, result) => {
+          if (result.ok) return { ...tray, selection: result.value };
+          failed = true;
+          return {
+            ...tray,
+            selection: isScopedAttachmentSelectionAbsent(result.code) ? null : tray.selection,
+            errorCode: result.code,
+          };
+        },
+      );
+      return failed ? "failed" : "added";
     },
     remove(target, index) {
       const held = trayOf(dmTrayKey(target)).selection;

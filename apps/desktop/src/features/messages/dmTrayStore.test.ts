@@ -277,3 +277,82 @@ describe("taking the files for a send", () => {
     expect(controller.takeForSend(KENJI)).toEqual({ kind: "none" });
   });
 });
+
+describe("adopting the selection a staging command answers with (test round 1, wave 4)", () => {
+  it("holds what the command answers, given the selection the tray holds then", async () => {
+    const { controller, dependencies, of } = tray();
+    dependencies.pick.mockResolvedValue(selection(["a.pdf"]));
+    await controller.pick(AIKO);
+    const stage = vi.fn(async (held: SpaceAttachmentSelection | null) =>
+      selection(["a.pdf", "image.png"], { generation: (held?.generation ?? -1) + 1 }),
+    );
+    await expect(controller.adopt(AIKO, stage)).resolves.toBe("added");
+    expect(stage.mock.calls[0]?.[0]?.files.map((file) => file.fileName)).toEqual(["a.pdf"]);
+    expect(of()).toMatchObject({ work: null, errorCode: null });
+    expect(of()?.selection?.files.map((file) => file.fileName)).toEqual(["a.pdf", "image.png"]);
+    expect(of()?.selection?.generation).toBe(1);
+  });
+
+  it("starts the tray's selection when it holds none", async () => {
+    const { controller, of } = tray();
+    const stage = vi.fn(async (held: SpaceAttachmentSelection | null) => {
+      expect(held).toBeNull();
+      return selection(["message.txt"]);
+    });
+    await expect(controller.adopt(AIKO, stage)).resolves.toBe("added");
+    expect(of()?.selection?.files[0]?.fileName).toBe("message.txt");
+  });
+
+  it("shows the work while the command runs, and blocks a send, a removal and another addition", async () => {
+    const { controller, dependencies, of } = tray();
+    dependencies.pick.mockResolvedValue(selection(["a.pdf", "b.png"]));
+    await controller.pick(AIKO);
+    const answer = manual<SpaceAttachmentSelection>();
+    const adopting = controller.adopt(AIKO, () => answer.promise);
+    expect(of()?.work).toEqual({ kind: "adding" });
+    expect(controller.takeForSend(AIKO)).toEqual({ kind: "busy" });
+    // A double paste: the second is refused and its command never runs.
+    const second = vi.fn(async () => selection(["never"]));
+    await expect(controller.adopt(AIKO, second)).resolves.toBe("busy");
+    expect(second).not.toHaveBeenCalled();
+    await controller.remove(AIKO, 0);
+    expect(dependencies.remove).not.toHaveBeenCalled();
+    answer.resolve(selection(["a.pdf", "b.png", "c.png"], { generation: 1 }));
+    await expect(adopting).resolves.toBe("added");
+    expect(of()?.selection?.files).toHaveLength(3);
+  });
+
+  it("keeps the files held and shows why when the command fails", async () => {
+    const { controller, dependencies, of } = tray();
+    dependencies.pick.mockResolvedValue(selection(["a.pdf"]));
+    await controller.pick(AIKO);
+    await expect(
+      controller.adopt(AIKO, () => Promise.reject({ code: "space_attachment_paste_too_large" })),
+    ).resolves.toBe("failed");
+    expect(of()?.selection?.files.map((file) => file.fileName)).toEqual(["a.pdf"]);
+    expect(of()?.errorCode).toBe("space_attachment_paste_too_large");
+    expect(of()?.work).toBeNull();
+    // The next action clears the note.
+    await controller.adopt(AIKO, async () => selection(["a.pdf", "b.png"], { generation: 1 }));
+    expect(of()?.errorCode).toBeNull();
+  });
+
+  it("empties the tray when the backend says the selection is gone", async () => {
+    const { controller, dependencies, of } = tray();
+    dependencies.pick.mockResolvedValue(selection(["a.pdf"]));
+    await controller.pick(AIKO);
+    await expect(
+      controller.adopt(AIKO, () => Promise.reject({ code: "space_attachment_selection_expired" })),
+    ).resolves.toBe("failed");
+    expect(of()).toEqual({ selection: null, work: null, errorCode: "space_attachment_selection_expired" });
+  });
+
+  it("keeps each conversation's tray apart", async () => {
+    const { controller, of } = tray();
+    await controller.adopt(AIKO, async () => selection(["for-aiko.txt"]));
+    expect(of(KENJI)).toBeUndefined();
+    await controller.adopt(KENJI, async () => selection(["for-kenji.txt"]));
+    expect(of()?.selection?.files[0]?.fileName).toBe("for-aiko.txt");
+    expect(of(KENJI)?.selection?.files[0]?.fileName).toBe("for-kenji.txt");
+  });
+});

@@ -133,11 +133,31 @@ describe("sendScopedAttachmentsAction", () => {
       operationId: "o".repeat(64),
     });
     const result = await sendScopedAttachmentsAction(store, SPACE_ID, CHANNEL_ID, "caption", sent);
-    expect(scopedSendAttachments).toHaveBeenCalledWith(SPACE_ID, CHANNEL_ID, "caption", {
-      selectionToken: "tok-1",
-      generation: 1,
-    });
+    expect(scopedSendAttachments).toHaveBeenCalledWith(
+      SPACE_ID,
+      CHANNEL_ID,
+      "caption",
+      { selectionToken: "tok-1", generation: 1 },
+      null,
+    );
     expect(result).toEqual({ ok: true });
+  });
+
+  it("sends an answer with the create operation id of the message it answers (test round 1, T20)", async () => {
+    const store = createScopedSpaceQueryStore();
+    vi.mocked(scopedSendAttachments).mockResolvedValue({
+      messageId: "m".repeat(64),
+      operationId: "o".repeat(64),
+    });
+    const answered = "9".repeat(64);
+    await sendScopedAttachmentsAction(store, SPACE_ID, CHANNEL_ID, "look", selection("tok-1", 1, 1), answered);
+    expect(scopedSendAttachments).toHaveBeenCalledWith(
+      SPACE_ID,
+      CHANNEL_ID,
+      "look",
+      { selectionToken: "tok-1", generation: 1 },
+      answered,
+    );
   });
 
   it("allows a null caption for an attachment-only message", async () => {
@@ -152,6 +172,7 @@ describe("sendScopedAttachmentsAction", () => {
       CHANNEL_ID,
       null,
       expect.objectContaining({ selectionToken: "tok-1" }),
+      null,
     );
   });
 
@@ -207,10 +228,13 @@ describe("attach -> remove -> send (the composer's own full sequence)", () => {
       "caption",
       remainingSelection,
     );
-    expect(scopedSendAttachments).toHaveBeenCalledWith(SPACE_ID, CHANNEL_ID, "caption", {
-      selectionToken: "tok-1",
-      generation: 1,
-    });
+    expect(scopedSendAttachments).toHaveBeenCalledWith(
+      SPACE_ID,
+      CHANNEL_ID,
+      "caption",
+      { selectionToken: "tok-1", generation: 1 },
+      null,
+    );
     expect(sendOutcome).toEqual({ ok: true });
   });
 

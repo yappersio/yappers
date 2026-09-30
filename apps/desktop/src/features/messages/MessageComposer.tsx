@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 
 import { DM_ATTACHMENTS_TEXT_BYTES } from "../../bridge/dmAttachmentsBridge";
 import { useI18n } from "../../i18n/I18nProvider";
@@ -9,8 +9,25 @@ import { HubComposer, type ComposerFeedback } from "../../shared/ui/composite/Hu
 import { utf8Length } from "../../shared/ui/composite/sendMorphModel";
 import { AttachmentTray } from "../../shared/ui/viewer/AttachmentTray";
 import { TRACE_LATENCY, traceLatency } from "../../shared/trace/latencyTrace";
+import {
+  addDroppedFiles,
+  addPastedFiles,
+  type AddOutcome,
+  type FileAdder,
+  type PastedSource,
+} from "../composer/composerFiles";
+import { DropOverlay } from "../composer/DropOverlay";
+import { EmojiPicker } from "../composer/EmojiPicker";
+import type { MentionCandidate } from "../composer/mentionModel";
+import { insertText } from "../composer/pasteModel";
+import { composerReplies } from "../composer/replyStore";
+import { currentSelection, useDraftEditor } from "../composer/useDraftEditor";
+import { useComposerPaste } from "../composer/useComposerPaste";
+import { useFileDrop } from "../composer/useFileDrop";
+import { useMentionSuggest } from "../composer/useMentionSuggest";
+import { useReplyStrip } from "../composer/useReplyStrip";
 import { directSendKey, directSendQueue } from "./directSendQueue";
-import { dmTray, useDmTray } from "./dmTrayStore";
+import { dmTray, dmTrayKey, useDmTray } from "./dmTrayStore";
 import { encodeMessageDraft, MESSAGE_TEXT_MAX_BYTES } from "./messagesModel";
 
 /** Drafts per conversation for this session, oldest first (bounded). */
@@ -49,6 +66,15 @@ function keepDraft(key: string, value: string): void {
  * whose text is their caption (it may be empty) and the composer clears at
  * once; the pending row lists the files until the conversation holds the
  * message.
+ *
+ * Test round 1, wave 4 (the composer lane), as the channel's composer has
+ * it: a message's Reply action begins an answer (the strip above the input
+ * until it is sent or cancelled; the send carries it and its pending row
+ * quotes it); "@" and letters offer the friend to mention; a picture or file
+ * pasted, or files dropped on the conversation, join the tray (`dmTray.adopt`,
+ * one piece of tray work at a time); a paste that takes the draft over 2,000
+ * characters offers to send it as message.txt; the emoji button opens the
+ * picker.
  */
 export function MessageComposer({
   accountId,
@@ -62,6 +88,7 @@ export function MessageComposer({
   const { localeTag, messages } = useI18n();
   const text = messages.messages;
   const files = messages.dmFiles;
+  const composerText = messages.composer;
   const { effective } = useAppearance();
   const glyphs = COMPOSER_GLYPHS[effective.experience];
   const numbers = useMemo(() => new Intl.NumberFormat(localeTag), [localeTag]);
@@ -91,11 +118,76 @@ export function MessageComposer({
   useEffect(() => keepDraft(draftKey, draft), [draft, draftKey]);
   useEffect(() => setNotice(null), [tray.selection]);
 
+  const input = useRef<HTMLTextAreaElement | null>(null);
+  const root = useRef<HTMLDivElement | null>(null);
+  const latestDraft = useRef(draft);
+  latestDraft.current = draft;
+
+  // A reply (test round 1, T20): the rows of this conversation offer Reply while the composer takes them.
+  const strip = useReplyStrip({ conversationKey: key, takesReplies: true, showing: true, inputRef: input });
+  const { reply } = strip;
+
+  // The friend is the only person a DM can mention.
+  const candidates = useMemo<MentionCandidate[]>(
+    () => [{ accountId: peerAccountId, name: peerName, online: null }],
+    [peerAccountId, peerName],
+  );
+  const followRef = useRef<(next: string) => void>(() => undefined);
+  const edit = useDraftEditor(input, setDraft, (next) => followRef.current(next));
+  const mention = useMentionSuggest({ enabled: true, value: draft, inputRef: input, candidates, edit });
+  followRef.current = mention.follow;
+
   const withFiles = tray.selection !== null;
   const limit = withFiles ? DM_ATTACHMENTS_TEXT_BYTES : MESSAGE_TEXT_MAX_BYTES;
   const tooLarge = utf8Length(draft) > limit;
 
+  // Files that join the tray without the picker: a paste, a drop.
+  const adder = useMemo<FileAdder>(
+    () => ({
+      target: { kind: "dm", peerAccountId },
+      held: () => dmTray.store.getState().trays[dmTrayKey(target)]?.selection?.files.length ?? 0,
+      adopt: (stage) => dmTray.adopt(target, stage),
+    }),
+    [peerAccountId, target],
+  );
+
+  /** Says how adding files went, where the tray has not said it. */
+  function report(outcome: AddOutcome): AddOutcome {
+    if (outcome.kind === "refused") setNotice(files.errorMessage(outcome.code));
+    else if (outcome.kind === "busy") setNotice(composerText.filesBusy);
+    return outcome;
+  }
+
+  async function addFiles(sources: PastedSource[]): Promise<AddOutcome> {
+    return report(await addPastedFiles(sources, adder));
+  }
+
+  const onPaste = useComposerPaste({
+    value: draft,
+    setValue: setDraft,
+    edit,
+    maxLength: limit,
+    counter: { bytes: true },
+    limitLabel: composerText.limitBytes(numbers.format(limit)),
+    longText: true,
+    addFiles,
+  });
+
+  // Files dropped on the conversation, its timeline or its composer, land in the tray.
+  const drop = useFileDrop({
+    zone: () => root.current?.closest<HTMLElement>("[data-chat-surface]") ?? root.current,
+    onDrop: (paths) => void addDroppedFiles(paths, adder).then(report),
+  });
+
+  function insertEmoji(emoji: string) {
+    const { start, end } = currentSelection(input.current, latestDraft.current);
+    const inserted = insertText(latestDraft.current, emoji, start, end);
+    edit(inserted.value, inserted.caret);
+  }
+
   function submit() {
+    // The answer this message carries; the strip closes with the send.
+    const answered = reply === null ? {} : { replyTo: reply };
     if (withFiles) {
       if (tooLarge) return;
       const taken = dmTray.takeForSend(target);
@@ -103,14 +195,16 @@ export function MessageComposer({
       // "expired" shows through the tray's own error; "busy" is a removal that is still running.
       if (taken.kind !== "ready") return;
       // Queued and cleared at once, with the files: the next message can follow while this one is staged.
-      directSendQueue.enqueue({ accountId, peerAccountId, files: taken.files }, draft.trim());
+      directSendQueue.enqueue({ accountId, peerAccountId, files: taken.files, ...answered }, draft.trim());
+      if (reply !== null) composerReplies.clear(key);
       setDraft("");
       if (TRACE_LATENCY) traceLatency("composer.submit", { length: draft.length, outcome: "queued", direct: true, files: true });
       return;
     }
     if (encodeMessageDraft(draft).kind === "invalid") return;
     // Queued and cleared at once: the next message can follow while this one sends.
-    directSendQueue.enqueue({ accountId, peerAccountId }, draft);
+    directSendQueue.enqueue({ accountId, peerAccountId, ...answered }, draft);
+    if (reply !== null) composerReplies.clear(key);
     setDraft("");
     if (TRACE_LATENCY) traceLatency("composer.submit", { length: draft.length, outcome: "queued", direct: true });
   }
@@ -124,18 +218,22 @@ export function MessageComposer({
         : null;
 
   return (
-    <div data-scope="space-composer" data-part="root">
+    <div ref={root} data-scope="space-composer" data-part="root">
       {/* The typing line's room where the look keeps one: no typing is shown (no evidence); its end holds Night's statement. */}
       <div data-scope="space-composer" data-part="typing">
         <ChatSecurityNote wording={securityNote} placement="band" />
       </div>
       <HubComposer
         value={draft}
-        onValueChange={setDraft}
+        onValueChange={(next) => {
+          setDraft(next);
+          mention.follow(next);
+        }}
         onSubmit={submit}
         sendState="idle"
         readOnly={false}
         feedback={feedback}
+        context={strip.context}
         attachments={
           tray.selection === null ? null : (
             <AttachmentTray
@@ -152,13 +250,19 @@ export function MessageComposer({
           )
         }
         onAttach={() => void dmTray.pick(target)}
-        attachBusy={tray.work?.kind === "picking"}
+        attachBusy={tray.work?.kind === "picking" || tray.work?.kind === "adding"}
         maxLength={limit}
         counter={{ bytes: true }}
         attachIcon={glyphs?.attach}
         sendIcon={glyphs?.send}
         placeholder={text.composerPlaceholder(peerName)}
         label={text.composerLabel(peerName)}
+        inputRef={input}
+        trailing={<EmojiPicker onPick={insertEmoji} />}
+        onPaste={onPaste}
+        onInputKeyDown={mention.onKeyDown}
+        onInputSelect={mention.onSelect}
+        inputAria={mention.inputAria}
         hint={
           <>
             <ChatSecurityNote wording={securityNote} placement="footer" />
@@ -178,7 +282,9 @@ export function MessageComposer({
             text.byteCount(numbers.format(count), numbers.format(max)),
         }}
       />
+      {mention.list}
       <ChatSecurityNote wording={securityNote} placement="bar" />
+      {drop.over && drop.rect !== null && <DropOverlay rect={drop.rect} count={drop.count} />}
     </div>
   );
 }

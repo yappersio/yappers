@@ -1,5 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
+import { uiSound } from "../../app/sounds/uiSounds";
 import { sendPacket, type PacketDeliveryResponse } from "../../bridge/backend";
 import { dmSendAttachments } from "../../bridge/dmAttachmentsBridge";
 import { createSendQueue } from "../../state/sendQueue";
@@ -7,6 +8,7 @@ import { createSendQueue } from "../../state/sendQueue";
 import type { DmSendFiles } from "./dmAttachmentModel";
 import { directSendDependencies, directSendKey, pendingDirectMessage, sendDirect } from "./directSendQueue";
 
+vi.mock("../../app/sounds/uiSounds", () => ({ uiSound: vi.fn() }));
 vi.mock("../../bridge/backend", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../bridge/backend")>()),
   sendPacket: vi.fn(),
@@ -71,7 +73,7 @@ describe("a DM with files in the send queue (test round 1, T29h)", () => {
     const { queue } = freshQueue();
     queue.enqueue({ ...TARGET, files: FILES }, "the report and a photo");
     await settle();
-    expect(dmSendAttachments).toHaveBeenCalledWith(PEER, "the report and a photo", FILES.selection);
+    expect(dmSendAttachments).toHaveBeenCalledWith(PEER, "the report and a photo", FILES.selection, null);
     expect(sendPacket).not.toHaveBeenCalled();
   });
 
@@ -178,5 +180,32 @@ describe("pendingDirectMessage", () => {
       ["photo.png", 40_000],
     ]);
     expect(plain?.attachments).toEqual([]);
+  });
+});
+
+describe("the interface sound of a DM with files (test round 1, T47)", () => {
+  beforeEach(() => {
+    vi.mocked(uiSound).mockClear();
+  });
+
+  it("is heard once the message with its files has been sent, and a text message stays silent", async () => {
+    vi.mocked(dmSendAttachments).mockResolvedValue(delivered("d1"));
+    vi.mocked(sendPacket).mockResolvedValue(delivered("d2"));
+    const { queue } = freshQueue();
+    queue.enqueue({ ...TARGET, files: FILES }, "the report");
+    await settle();
+    expect(vi.mocked(uiSound).mock.calls).toEqual([["transferDone"]]);
+
+    queue.enqueue(TARGET, "hello");
+    await settle();
+    expect(vi.mocked(uiSound).mock.calls).toEqual([["transferDone"]]);
+  });
+
+  it("is silent while the files are still going out, and for a send that failed", async () => {
+    vi.mocked(dmSendAttachments).mockRejectedValue({ code: "dm_attachment_send_failed" });
+    const { queue } = freshQueue();
+    queue.enqueue({ ...TARGET, files: FILES }, "the report");
+    await settle();
+    expect(uiSound).not.toHaveBeenCalled();
   });
 });

@@ -1,0 +1,131 @@
+/*
+ * The composer's additions in each concept's own language (test round 1, wave 4), one block per
+ * experience nested under .hub-exp-<id> (design-system 2.5), imported into hub.skins by
+ * styles/imports/composer-extras.css. The structure is styles/features/composer-extras.css. The
+ * @mention list and the emoji picker sit on the look's own listbox and popover surfaces
+ * (styles/skins/overlays.css), and the long-text prompt in its dialog, so what a look adds here is
+ * the emoji button's box beside its attach button, the shape of the picker's cells and of the
+ * drop overlay's card, and the long-text preview's corner.
+ */
+
+/* Open Sky: cream paper and round shapes. */
+.hub-exp-sky {
+  --hub-drop-scrim: color-mix(in srgb, var(--hub-surface-scrim) 45%, transparent);
+
+  [data-scope="composer"][data-part="trailing"] [data-scope="icon-button"][data-part="root"] {
+    border-radius: var(--hub-radius-pill);
+  }
+
+  [data-scope="emoji-picker"][data-part="emoji"] {
+    border-radius: var(--hub-radius-md);
+  }
+}
+
+/* Night Transit: ink panels with hairlines; the highlighted cell takes the neon edge. */
+.hub-exp-night {
+  --hub-drop-shadow: var(--hub-glow-accent);
+
+  [data-scope="composer"][data-part="trailing"] [data-scope="icon-button"][data-part="root"] {
+    border-radius: var(--hub-radius-lg);
+  }
+
+  [data-scope="emoji-picker"][data-part="emoji"]:is(:hover, :focus-visible) {
+    box-shadow: inset 0 0 0 var(--hub-line-width) var(--hub-line-accent);
+  }
+}
+
+/* Aperture: white sheets and precise radii. */
+.hub-exp-lens {
+  --hub-drop-shadow: var(--hub-shadow-float);
+
+  [data-scope="composer"][data-part="trailing"] [data-scope="icon-button"][data-part="root"] {
+    border-radius: var(--lens-attach-radius, var(--hub-radius-lg));
+  }
+
+  [data-scope="drop-overlay"][data-part="card"] {
+    border-style: solid;
+    border-width: var(--hub-line-width);
+    border-color: var(--hub-line-default);
+  }
+}
+
+/* Horizon: glass with a specular rim and the largest radii. */
+.hub-exp-horizon {
+  [data-scope="composer"][data-part="trailing"] [data-scope="icon-button"][data-part="root"] {
+    border-radius: var(--hub-radius-pill);
+  }
+
+  [data-scope="emoji-picker"][data-part="emoji"] {
+    border-radius: var(--hub-radius-lg);
+  }
+
+  [data-scope="drop-overlay"][data-part="card"] {
+    border-color: var(--hub-line-accent);
+    box-shadow: var(--hub-rim), var(--hub-shadow-float);
+  }
+}
+
+/*
+ * Pixel City: whole --hub-px units and no radius; a frame is hard shadows, the drop card's dashes
+ * are pixel-thick, and the cells square.
+ */
+.hub-exp-pixel {
+  --hub-long-text-radius: 0;
+  --hub-drop-radius: 0;
+  --hub-drop-shadow:
+    0 0 0 var(--hub-px) var(--hub-text-primary),
+    calc(var(--hub-px) * 3) calc(var(--hub-px) * 3) 0 var(--hub-px) var(--hub-line-strong);
+
+  [data-scope="composer"][data-part="trailing"] [data-scope="icon-button"][data-part="root"] {
+    border-radius: 0;
+  }
+
+  [data-scope="emoji-picker"][data-part="emoji"] {
+    border-radius: 0;
+  }
+
+  [data-scope="emoji-picker"][data-part="emoji"]:is(:hover, :focus-visible) {
+    box-shadow: inset 0 0 0 var(--hub-px) var(--hub-text-primary);
+  }
+
+  [data-scope="composer"][data-part="long-text-preview"] > pre {
+    box-shadow: 0 0 0 var(--hub-px) var(--hub-line-strong);
+  }
+
+  [data-scope="drop-overlay"][data-part="card"] {
+    border-width: calc(var(--hub-px) * 2);
+  }
+
+  [data-scope="drop-overlay"][data-part="icon"] {
+    border-radius: 0;
+    box-shadow: 0 0 0 var(--hub-px) var(--hub-line-strong);
+  }
+}
+
+/* Relay: black panels with chamfered corners and a lime edge. */
+.hub-exp-relay {
+  --hub-long-text-radius: 0;
+  --hub-drop-radius: 0;
+
+  [data-scope="composer"][data-part="trailing"] [data-scope="icon-button"][data-part="root"] {
+    border-radius: 0;
+  }
+
+  [data-scope="emoji-picker"][data-part="emoji"] {
+    border-radius: 0;
+  }
+
+  [data-scope="emoji-picker"][data-part="emoji"]:is(:hover, :focus-visible) {
+    box-shadow: inset 0 0 0 var(--hub-line-width) var(--hub-line-accent);
+  }
+
+  [data-scope="drop-overlay"][data-part="card"] {
+    border-color: var(--hub-line-accent);
+    clip-path: polygon(0 0, calc(100% - var(--hub-cut-m)) 0, 100% var(--hub-cut-m), 100% 100%, 0 100%);
+    box-shadow: none;
+  }
+
+  [data-scope="drop-overlay"][data-part="icon"] {
+    border-radius: 0;
+  }
+}

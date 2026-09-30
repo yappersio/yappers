@@ -2,7 +2,10 @@
 // queue per channel (`${spaceId}:${channelId}`), sending each channel's
 // messages in order through `scopedSendMessage`, then refreshing that
 // channel's page (coalesced). The message's own id (`messageId`) is what the
-// page shows once it lands, and what a pending row settles on.
+// page shows once it lands, and what a pending row settles on. A message that
+// answers another (test round 1, T20) carries it in its target: the send
+// passes it as `replyTo`, and the pending row quotes it until the page holds
+// the message.
 
 import { useStore } from "zustand";
 
@@ -20,12 +23,16 @@ import {
   type SendStatus,
 } from "../../state/sendQueue";
 
+import type { ComposerReply } from "../composer/replyModel";
+
 import { loadScopedChannelMessages } from "./scopedChannelMessagesQuery";
 import { scopedSpaceQueryStore } from "./scopedSpaceQueryStore";
 
 export interface ScopedSendTarget {
   spaceId: string;
   channelId: string;
+  /** The message this one answers (test round 1, T20): its pending row quotes it until confirmed. */
+  replyTo?: ComposerReply;
 }
 
 export type ScopedPendingSend = PendingSend<ScopedSendTarget>;
@@ -51,9 +58,14 @@ export function scopedSendDependencies(
   };
 }
 
+/** Sends one queued message, as an answer when its target carries the message it answers. */
+export function sendScoped(target: ScopedSendTarget, text: string): Promise<ScopedMessageSentResponse> {
+  return scopedSendMessage(target.spaceId, target.channelId, text, target.replyTo?.targetId ?? null);
+}
+
 export const scopedSendQueue: SendQueue<ScopedSendTarget> = createSendQueue(
   scopedSendDependencies(
-    (target, text) => scopedSendMessage(target.spaceId, target.channelId, text),
+    sendScoped,
     (target) => void loadScopedChannelMessages(scopedSpaceQueryStore, target.spaceId, target.channelId),
   ),
 );
@@ -62,9 +74,11 @@ const NO_ROWS: readonly ScopedPendingSend[] = [];
 
 /**
  * A pending row as the timeline draws a message (pure): the reader's own,
- * with its text, under its local id, at the time it was written.
+ * with its text, under its local id, at the time it was written; an answer
+ * quotes the message it answers as the confirmed one will.
  */
 export function pendingScopedMessage(row: ScopedPendingSend, localAccountId: string): ScopedMessage {
+  const reply = row.target.replyTo;
   return {
     messageId: row.localId,
     createOperationId: row.localId,
@@ -77,7 +91,18 @@ export function pendingScopedMessage(row: ScopedPendingSend, localAccountId: str
     reactions: [],
     pinned: false,
     blockedAuthor: false,
-    replyTo: null,
+    replyTo:
+      reply === undefined
+        ? null
+        : {
+            targetOperationId: reply.targetId,
+            state: "available",
+            authorAccountId: reply.authorAccountId,
+            authorDisplayName: reply.own ? null : reply.authorName,
+            excerpt: reply.excerpt,
+            hasAttachments: reply.hasAttachments,
+            mentionsReader: false,
+          },
   };
 }
 

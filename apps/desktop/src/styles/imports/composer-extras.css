@@ -1,0 +1,7 @@
+/*
+ * Composer additions import manifest (design-system 2.5): the emoji button, the reply strip's kind,
+ * the @mention list, the emoji picker, the long-text prompt's preview and the drop overlay (test
+ * round 1, wave 4). The package has no pre-existing stylesheets.
+ */
+@import url("../features/composer-extras.css") layer(hub.features);
+@import url("../skins/composer-extras.css") layer(hub.skins);

@@ -4,7 +4,14 @@
 // strip for read-only notes and send errors, an attachments slot and a
 // reserved footer line for the counter and hints. Nothing inside moves the
 // caret: the strips open above the input, so the composer grows upward
-// while the pinned timeline keeps the newest message in view.
+// while the pinned timeline keeps the newest message in view. The same strip
+// says "Replying to ..." (test round 1, T20): a reply is not an edit, so the
+// input stays as it is and the send box keeps sending.
+//
+// The owner may take over the input's paste (a file or a long text goes to its
+// tray or a prompt), its keys (a suggestion list picks with Enter, Tab and the
+// arrows) and its caret (the list follows it), and adds controls after the
+// input (the emoji picker).
 //
 // While sending, the form is `aria-busy` and the input stays writable (MC3
 // finding F2: nothing typed meanwhile is lost; the owner decides what a new
@@ -13,7 +20,7 @@
 // composer edits the last own message where the owner supports it; Escape
 // cancels an edit.
 
-import { Check, CircleAlert, Paperclip, Pencil, SendHorizontal, X } from "lucide-react";
+import { Check, CircleAlert, Paperclip, Pencil, Reply, SendHorizontal, X } from "lucide-react";
 import {
   useCallback,
   useEffect,
@@ -21,10 +28,13 @@ import {
   useLayoutEffect,
   useRef,
   useState,
+  type ClipboardEvent,
   type FormEvent,
   type KeyboardEvent,
   type ReactNode,
   type Ref,
+  type SyntheticEvent,
+  type TextareaHTMLAttributes,
 } from "react";
 
 import { FEATURES } from "../../theme/featureSupport";
@@ -57,11 +67,16 @@ export interface ComposerFeedback {
   text: string;
 }
 
-/** The edit strip (design-system 8.2 C). */
+/** The edit strip (design-system 8.2 C), also the reply strip (test round 1, T20). */
 export interface ComposerContext {
-  /** "Editing message". */
+  /**
+   * What the strip is: an edit of a message (the default) or a reply to one. Only an edit changes
+   * the input and the send box.
+   */
+  kind?: "edit" | "reply";
+  /** "Editing message", "Replying to Aiko". */
   title: string;
-  /** An excerpt of the message being edited. */
+  /** An excerpt of the message being edited or answered. */
   excerpt: string;
   /** Key hints ("Esc to cancel, Enter to save"), composed by the owner from `HubKbd`s. */
   hint?: ReactNode;
@@ -120,6 +135,25 @@ export interface HubComposerProps {
   attachIcon?: ReactNode;
   /** The send glyph (default: a paper plane); an edit always saves with a check. */
   sendIcon?: ReactNode;
+  /** Controls between the input and the send box (the emoji picker). */
+  trailing?: ReactNode;
+  /**
+   * The input's paste. The owner may take it (`preventDefault`) to route a file or a long text
+   * elsewhere; a paste it leaves alone the input takes as ever.
+   */
+  onPaste?(event: ClipboardEvent<HTMLTextAreaElement>): void;
+  /**
+   * Called first for every key in the input. An owner that takes the key (a suggestion list picking
+   * with Enter, Tab or the arrows) calls `preventDefault`, and the composer leaves the key alone.
+   */
+  onInputKeyDown?(event: KeyboardEvent<HTMLTextAreaElement>): void;
+  /** The caret or the selection moved (a suggestion list follows the caret). */
+  onInputSelect?(event: SyntheticEvent<HTMLTextAreaElement>): void;
+  /** The wiring of a list the owner shows for the input (a listbox of suggestions). */
+  inputAria?: Pick<
+    TextareaHTMLAttributes<HTMLTextAreaElement>,
+    "aria-activedescendant" | "aria-autocomplete" | "aria-controls" | "aria-haspopup"
+  >;
 }
 
 export function HubComposer({
@@ -144,13 +178,19 @@ export function HubComposer({
   inputRef,
   attachIcon,
   sendIcon,
+  trailing,
+  onPaste,
+  onInputKeyDown,
+  onInputSelect,
+  inputAria,
 }: HubComposerProps) {
   const feedbackId = useId();
   const counterId = useId();
   const lastContext = useRef<ComposerContext | null>(null);
   if (context !== undefined && context !== null) lastContext.current = context;
   const shownContext = context ?? lastContext.current;
-  const editing = context !== undefined && context !== null;
+  const open = context !== undefined && context !== null;
+  const editing = open && (context.kind ?? "edit") === "edit";
   const unavailable = context?.unavailable ?? null;
 
   // The owner's reports, tracked during render (derived state), so the commit that
@@ -227,6 +267,8 @@ export function HubComposer({
   }
 
   function handleInputKeyDown(event: KeyboardEvent<HTMLTextAreaElement>) {
+    onInputKeyDown?.(event);
+    if (event.defaultPrevented) return;
     const key = composerKey(event);
     if (isSubmitKey(key)) {
       event.preventDefault();
@@ -240,9 +282,12 @@ export function HubComposer({
     }
   }
 
-  // Escape cancels an edit wherever focus is inside the composer (8.2 C).
+  // Escape cancels an edit or a reply wherever focus is inside the composer (8.2 C), unless a layer
+  // or the owner took the key first (a suggestion list closes before the reply does), and never
+  // for a key that comes from a layer portaled out of the form (the emoji picker).
   function handleFormKeyDown(event: KeyboardEvent<HTMLFormElement>) {
-    if (context === undefined || context === null || !isCancelKey(composerKey(event))) return;
+    if (context === undefined || context === null || event.defaultPrevented) return;
+    if (!event.currentTarget.contains(event.target as Node) || !isCancelKey(composerKey(event))) return;
     event.preventDefault();
     context.onCancel();
   }
@@ -261,6 +306,7 @@ export function HubComposer({
       data-phase={phase}
       data-readonly={readOnly ? "" : undefined}
       data-editing={editing ? "" : undefined}
+      data-replying={open && !editing ? "" : undefined}
       aria-busy={sending || undefined}
       onSubmit={handleSubmit}
       onKeyDown={handleFormKeyDown}
@@ -268,13 +314,18 @@ export function HubComposer({
       <div
         data-scope="composer"
         data-part="context"
-        data-state={editing ? "open" : "closed"}
+        data-state={open ? "open" : "closed"}
+        data-kind={shownContext?.kind ?? "edit"}
         data-unavailable={unavailable !== null ? "" : undefined}
-        aria-hidden={editing ? undefined : true}
+        aria-hidden={open ? undefined : true}
       >
         {shownContext !== null && (
           <div data-scope="composer" data-part="context-body">
-            <Pencil aria-hidden="true" focusable={false} data-scope="composer" data-part="context-icon" />
+            {shownContext.kind === "reply" ? (
+              <Reply aria-hidden="true" focusable={false} data-scope="composer" data-part="context-icon" />
+            ) : (
+              <Pencil aria-hidden="true" focusable={false} data-scope="composer" data-part="context-icon" />
+            )}
             <span data-scope="composer" data-part="context-title" data-type="caption">
               {shownContext.title}
             </span>
@@ -291,7 +342,7 @@ export function HubComposer({
                 label={shownContext.cancelLabel}
                 size="sm"
                 icon={<X focusable={false} />}
-                tabIndex={editing ? undefined : -1}
+                tabIndex={open ? undefined : -1}
                 onClick={() => context?.onCancel()}
               />
             </span>
@@ -317,7 +368,7 @@ export function HubComposer({
           {attachments}
         </div>
       )}
-      <div data-scope="composer" data-part="bar">
+      <div data-scope="composer" data-part="bar" data-trailing={trailing === undefined ? undefined : ""}>
         {onAttach !== undefined && (
           <span data-scope="composer" data-part="leading">
             <HubIconButton
@@ -346,10 +397,18 @@ export function HubComposer({
             maxLength={inputMaxLength(maxLength, counter)}
             autoCapitalize="off"
             dir="auto"
+            {...inputAria}
             onChange={(event) => onValueChange(event.target.value)}
             onKeyDown={handleInputKeyDown}
+            onPaste={onPaste}
+            onSelect={onInputSelect}
           />
         </div>
+        {trailing !== undefined && (
+          <span data-scope="composer" data-part="trailing">
+            {trailing}
+          </span>
+        )}
         <span data-scope="composer" data-part="send-slot">
           <button
             type="submit"

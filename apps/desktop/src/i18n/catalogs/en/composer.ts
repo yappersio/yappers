@@ -1,0 +1,62 @@
+/**
+ * Writing a message (test round 1, wave 4, the composer lane): the "Replying to" strip and the Reply
+ * actions (T20), the @mention list (T22), pasted and dropped files and a long text sent as a file
+ * (X4), and the emoji picker (B4). The Space and direct-message composers share all of it. The
+ * refusals of a paste or a drop (`space_attachment_paste_too_large` and the others) are the file
+ * errors' own, in `scopedSpaces.errorMessage`.
+ */
+export const composerMessages = {
+  // A reply (T20).
+  reply: "Reply",
+  replyingTo: (name: string) => `Replying to ${name}`,
+  replyingToSelf: "Replying to yourself",
+  replyAttachment: "Attachment",
+  cancelReply: "Cancel reply",
+  replyKeyEscape: "Esc",
+  replyHintCancel: "to cancel",
+  /** Read out when a reply begins. */
+  replyStarted: (name: string) => `Replying to ${name}. Type your answer.`,
+  replyStartedToSelf: "Replying to yourself. Type your answer.",
+  /** A reply asked for while an edit with unsaved changes is open. */
+  replyDropsEditTitle: "Discard your changes?",
+  replyDropsEditDescription:
+    "You changed a message you are editing. Replying to another message closes the edit and drops those changes.",
+  replyDropsEditConfirm: "Discard and reply",
+
+  // Mentions (T22).
+  mentionListLabel: "People you can mention",
+  mentionOnline: "Online",
+
+  // Files that are pasted or dropped (X4, B4).
+  filesBusy: "Another file action is still running. Try again in a moment.",
+  filesNotWhileEditing: "Files can't be added while you edit a message.",
+  dropTitle: (count: number) =>
+    count === 1 ? "Drop the file to add it to your message" : `Drop ${count} files to add them to your message`,
+  dropHint: (max: number) => `A message can carry up to ${max} files`,
+
+  // A long text pasted into the composer.
+  longTextTitle: "Send this as a file?",
+  longTextDescription: (characters: string) =>
+    `Pasting that makes your message ${characters} characters long. Send it as a text file, or keep it as text in the message.`,
+  longTextDescriptionOverLimit: (characters: string, limit: string) =>
+    `Pasting that makes your message ${characters} characters long, more than a message can hold (${limit}). Send it as a text file instead.`,
+  /** A message limit as a phrase, for the prompt that says a text is over it. */
+  limitCharacters: (count: string) => `${count} characters`,
+  limitBytes: (count: string) => `${count} bytes`,
+  longTextPreviewLabel: "Start of the text",
+  sendAsFile: "Send as message.txt",
+  keepAsText: "Keep as text",
+  dontPaste: "Don't paste",
+
+  // The emoji picker (B4).
+  emojiButton: "Emoji",
+  emojiPickerLabel: "Emoji picker",
+  emojiSearchLabel: "Search emoji",
+  emojiSearchPlaceholder: "Search emoji",
+  emojiClearSearch: "Clear the search",
+  emojiRecent: "Recently used",
+  emojiAll: "All emoji",
+  emojiResults: (count: number) => (count === 1 ? "1 emoji" : `${count} emoji`),
+  emojiNone: "No emoji match that.",
+  pickEmoji: (name: string) => `Add ${name}`,
+} as const;

@@ -1,0 +1,246 @@
+/*
+ * The composer's additions (test round 1, wave 4, the composer lane), imported into hub.features by
+ * styles/imports/composer-extras.css: the room after the input for the emoji button, the reply strip's
+ * kind, the @mention list's rows, the emoji picker, the long-text prompt's preview and the overlay a
+ * file dragged over the conversation lights. Structure and token use only; each look dresses them in
+ * styles/skins/composer-extras.css. Animation is opacity and transform only.
+ */
+
+/* ------------------------------------------------------------------------------------------ */
+/* After the input: the emoji button between the input and the send box                        */
+
+[data-scope="composer"][data-part="bar"][data-trailing] {
+  grid-template-columns: auto minmax(0, 1fr) auto auto;
+}
+
+[data-scope="composer"][data-part="trailing"] {
+  grid-column: 3;
+  display: grid;
+  place-items: center;
+  inline-size: var(--hub-composer-send-size);
+  block-size: var(--hub-composer-send-size);
+}
+
+[data-scope="composer"][data-part="bar"][data-trailing] > [data-part="send-slot"] {
+  grid-column: 4;
+}
+
+[data-scope="composer"][data-part="trailing"] [data-scope="icon-button"][data-part="root"] {
+  inline-size: 100%;
+  block-size: 100%;
+  color: var(--hub-text-secondary);
+}
+
+[data-scope="composer"][data-part="trailing"] [data-scope="icon-button"][data-part="root"]:is(:hover, [data-state="open"]) {
+  color: var(--hub-text-primary);
+}
+
+/* The concepts that write their encryption statement beside Send keep it clear of the emoji button. */
+[data-scope="space-composer"][data-part="root"]:has([data-scope="composer"][data-part="bar"][data-trailing])
+  [data-scope="chat-security"][data-part="root"][data-placement="bar"] {
+  inset-inline-end: calc(var(--chat-security-bar-end, 60px) + var(--hub-composer-send-size, 36px) + 4px);
+}
+
+/* ------------------------------------------------------------------------------------------ */
+/* The reply strip: the edit strip's shape, told apart by its icon and a quiet accent edge      */
+
+[data-scope="composer"][data-part="context"][data-kind="reply"] [data-part="context-title"] {
+  color: var(--hub-accent-ink);
+}
+
+/* ------------------------------------------------------------------------------------------ */
+/* The @mention list: the combobox surface, with a picture in each row                          */
+
+[data-scope="combobox"][data-part="content"][data-variant="mention"] {
+  min-width: min(var(--hub-anchor-width, 22rem), 26rem);
+  max-width: min(28rem, var(--hub-available-width, 28rem));
+}
+
+[data-scope="combobox"][data-part="item"][data-variant="mention"] {
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  column-gap: var(--hub-space-2-5);
+}
+
+[data-scope="combobox"][data-part="item-avatar"] {
+  display: grid;
+  place-items: center;
+}
+
+[data-scope="combobox"][data-variant="mention"] [data-part="item-text"] {
+  color: var(--hub-text-primary);
+}
+
+[data-scope="combobox"][data-part="item-status"] {
+  color: var(--hub-positive-ink);
+  white-space: nowrap;
+}
+
+/* ------------------------------------------------------------------------------------------ */
+/* The emoji picker: a search field over the recent emoji and the whole set, in rows of eight   */
+
+[data-scope="emoji-picker"][data-part="root"] {
+  display: grid;
+  gap: var(--hub-space-2-5);
+  min-inline-size: 0;
+}
+
+/* The count of results, for assistive technology only. */
+[data-scope="emoji-picker"][data-part="results"] {
+  position: absolute;
+  inline-size: 1px;
+  block-size: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+
+[data-scope="emoji-picker"][data-part="scroll"] {
+  display: grid;
+  align-content: start;
+  gap: var(--hub-space-2-5);
+  max-block-size: 268px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  margin-inline: calc(var(--hub-space-1) * -1);
+  padding-inline: var(--hub-space-1);
+}
+
+[data-scope="emoji-picker"][data-part="section"] {
+  display: grid;
+  gap: var(--hub-space-1);
+}
+
+[data-scope="emoji-picker"][data-part="section-label"] {
+  color: var(--hub-text-tertiary);
+  font: var(--hub-type-section-label);
+  font-stretch: var(--hub-type-section-label-stretch);
+  letter-spacing: var(--hub-type-section-label-tracking);
+  text-transform: var(--hub-type-section-label-case);
+}
+
+[data-scope="emoji-picker"][data-part="grid"] {
+  display: grid;
+  grid-template-columns: repeat(8, minmax(0, 1fr));
+  gap: 2px;
+}
+
+[data-scope="emoji-picker"][data-part="emoji"] {
+  display: grid;
+  place-items: center;
+  aspect-ratio: 1;
+  min-inline-size: 0;
+  padding: 0;
+  border: 0;
+  border-radius: var(--hub-row-radius, var(--hub-radius-sm));
+  background: transparent;
+  font: 400 20px/1 "Segoe UI Emoji", "Apple Color Emoji", "Noto Color Emoji", var(--hub-font-ui);
+  cursor: pointer;
+  transition: background-color var(--hub-motion-micro) var(--hub-ease-standard);
+}
+
+[data-scope="emoji-picker"][data-part="emoji"]:hover {
+  background: var(--hub-menu-item-hover);
+}
+
+[data-scope="emoji-picker"][data-part="emoji"]:focus-visible {
+  background: var(--hub-menu-item-hover);
+  outline: var(--hub-focus-width) solid var(--hub-focus-ring);
+  outline-offset: -2px;
+}
+
+[data-scope="emoji-picker"][data-part="empty"] {
+  margin: 0;
+  padding: var(--hub-space-6) var(--hub-space-2);
+  color: var(--hub-text-tertiary);
+  text-align: center;
+}
+
+/* ------------------------------------------------------------------------------------------ */
+/* The long-text prompt: the start of what would be sent                                        */
+
+[data-scope="composer"][data-part="long-text-preview"] {
+  display: grid;
+  gap: var(--hub-space-1);
+  margin: 0;
+  color: var(--hub-text-tertiary);
+}
+
+[data-scope="composer"][data-part="long-text-preview"] > pre {
+  margin: 0;
+  max-block-size: 8.5lh;
+  overflow: auto;
+  padding: var(--hub-space-2) var(--hub-space-3);
+  border-radius: var(--hub-long-text-radius, var(--hub-radius-md));
+  background: var(--hub-surface-sunken);
+  color: var(--hub-text-secondary);
+  font: 400 12px/1.5 var(--hub-font-mono);
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+  user-select: text;
+}
+
+/* ------------------------------------------------------------------------------------------ */
+/* The overlay a file dragged over the conversation lights                                      */
+
+[data-scope="drop-overlay"][data-part="root"] {
+  position: fixed;
+  left: var(--drop-left);
+  top: var(--drop-top);
+  inline-size: var(--drop-width);
+  block-size: var(--drop-height);
+  display: grid;
+  place-items: center;
+  padding: var(--hub-space-4);
+  background: var(--hub-drop-scrim, color-mix(in srgb, var(--hub-surface-scrim) 60%, transparent));
+  pointer-events: none;
+  animation: hub-drop-in var(--hub-motion-control) var(--hub-ease-standard) both;
+}
+
+[data-scope="drop-overlay"][data-part="card"] {
+  display: grid;
+  justify-items: center;
+  gap: var(--hub-space-2);
+  max-inline-size: min(100%, 26rem);
+  padding: var(--hub-space-6) var(--hub-space-8);
+  border: 2px dashed var(--hub-accent);
+  border-radius: var(--hub-drop-radius, var(--hub-radius-panel));
+  background: var(--hub-surface-overlay-solid);
+  box-shadow: var(--hub-drop-shadow, var(--hub-shadow-float));
+  color: var(--hub-text-primary);
+  text-align: center;
+}
+
+[data-scope="drop-overlay"][data-part="icon"] {
+  display: grid;
+  place-items: center;
+  inline-size: var(--hub-control-xl, 44px);
+  block-size: var(--hub-control-xl, 44px);
+  border-radius: var(--hub-radius-pill);
+  background: var(--hub-accent-soft);
+  color: var(--hub-accent-ink);
+}
+
+[data-scope="drop-overlay"][data-part="icon"] > svg {
+  inline-size: var(--hub-icon-xl);
+  block-size: var(--hub-icon-xl);
+  stroke-width: var(--hub-icon-stroke);
+}
+
+[data-scope="drop-overlay"][data-part="title"],
+[data-scope="drop-overlay"][data-part="hint"] {
+  margin: 0;
+}
+
+[data-scope="drop-overlay"][data-part="hint"] {
+  color: var(--hub-text-secondary);
+}
+
+@keyframes hub-drop-in {
+  from {
+    opacity: 0;
+  }
+}
+
+:root[data-hub-motion="reduced"] [data-scope="drop-overlay"][data-part="root"] {
+  animation: none;
+}

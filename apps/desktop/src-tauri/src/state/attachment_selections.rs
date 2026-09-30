@@ -8,6 +8,13 @@
 //! `scoped_send_attachments` and `dm_attachments.rs`'s `dm_send_attachments`
 //! consume one. A selection picked for one target never serves another, and
 //! both kinds answer with the same response shapes and error codes.
+//!
+//! A file can also join a selection without the picker (test round 1, wave 4,
+//! the composer lane): `add_files` takes the paths a drop names and the copies
+//! `composer_attachments.rs` staged for pasted bytes. A staged copy belongs to
+//! the app, so the registry deletes it, and the folder it was staged in, the
+//! moment its selection lets go of it: a removal, a discard, a spent send or an
+//! expiry. A failed send keeps the selection, and its copies, for a retry.
 
 #[cfg(test)]
 use std::sync::Arc;
@@ -26,6 +33,9 @@ use super::{DesktopState, DesktopStateError, now_ms};
 
 const SELECTION_TTL_MS: u64 = 10 * 60 * 1_000;
 const MAX_SELECTIONS: usize = 32;
+/// The most bytes the copies staged for pasted files may take together, over every selection at
+/// once: a paste is for small things, and each copy sits on disk beside the original it came from.
+const STAGED_TOTAL_MAX_BYTES: u64 = 128 * 1024 * 1024;
 
 #[cfg(test)]
 #[derive(Clone, Default)]
@@ -220,13 +230,13 @@ pub(super) fn map_attachment_selection_error(error: AttachmentSelectionError) ->
     }
 }
 
-fn parse_room_id(value: &str) -> Result<RoomId, DesktopStateError> {
+pub(super) fn parse_room_id(value: &str) -> Result<RoomId, DesktopStateError> {
     decode_hex_32(value)
         .map(RoomId::from_bytes)
         .ok_or(DesktopStateError::InvalidSpaceId)
 }
 
-fn parse_channel_id(value: &str) -> Result<RoomChannelId, DesktopStateError> {
+pub(super) fn parse_channel_id(value: &str) -> Result<RoomChannelId, DesktopStateError> {
     decode_hex_32(value)
         .map(RoomChannelId::from_bytes)
         .ok_or(DesktopStateError::InvalidSpaceChannelId)
@@ -237,6 +247,9 @@ pub(crate) struct SelectedAttachment {
     pub(crate) source_path: PathBuf,
     pub(crate) file_name: ContentFileName,
     pub(crate) size_bytes: u64,
+    /// The file is a copy the app staged for pasted bytes, in a folder of its own: the registry
+    /// deletes it when its selection lets go of it. A picked or dropped file is never deleted.
+    pub(crate) staged: bool,
 }
 
 #[derive(Clone)]
@@ -261,6 +274,23 @@ pub(crate) enum AttachmentSelectionError {
     Capacity,
     SourceUnavailable,
     EntropyUnavailable,
+}
+
+/// Why files could not join a selection (`AttachmentSelectionRegistry::add_files`).
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum AttachmentAddError {
+    /// The selection, or the target it is bound to, cannot take files.
+    Selection(AttachmentSelectionError),
+    /// The selection would hold more files than one message carries.
+    TooManyFiles,
+    /// The staged copies would take more room than they may.
+    StagedTooLarge,
+}
+
+impl From<AttachmentSelectionError> for AttachmentAddError {
+    fn from(error: AttachmentSelectionError) -> Self {
+        Self::Selection(error)
+    }
 }
 
 /// What a selection is picked for.
@@ -325,15 +355,102 @@ impl AttachmentSelectionRegistry {
             .into_iter()
             .map(selected_attachment)
             .collect::<Result<Vec<_>, _>>()?;
+        let binding = SelectionBinding {
+            account_id,
+            session_id,
+            target,
+        };
+        self.insert(binding, files, expires_at_ms)
+    }
+
+    /// Adds `files` to the selection `base` names -- its token and the generation the composer
+    /// last saw -- or, without a `base`, starts a selection of them (test round 1, wave 4: a
+    /// pasted or a dropped file joins the tray). The selection's generation moves on, so a
+    /// send or a removal must carry the one this answers with, and its time to live starts over.
+    /// An error changes nothing: the caller releases the staged files it handed over
+    /// (`release_staged`).
+    pub(crate) fn add_files(
+        &mut self,
+        base: Option<(&str, u32)>,
+        account_id: AccountId,
+        session_id: u64,
+        target: SelectionTarget,
+        files: Vec<SelectedAttachment>,
+        now_ms: u64,
+    ) -> Result<AttachmentSelectionSummary, AttachmentAddError> {
+        if files.is_empty() {
+            return Err(AttachmentSelectionError::Invalid.into());
+        }
+        let binding = SelectionBinding {
+            account_id,
+            session_id,
+            target,
+        };
+        let expires_at_ms = now_ms
+            .checked_add(SELECTION_TTL_MS)
+            .ok_or(AttachmentSelectionError::Invalid)?;
+        let Some((token, expected_generation)) = base else {
+            self.prune(now_ms);
+            if files.len() > ROOM_ATTACHMENT_REFS {
+                return Err(AttachmentAddError::TooManyFiles);
+            }
+            if self.entries.len() >= MAX_SELECTIONS {
+                return Err(AttachmentSelectionError::Capacity.into());
+            }
+            self.check_staged_room(&files)?;
+            return Ok(self.insert(binding, files, expires_at_ms)?);
+        };
+        validate_selection_token(token)?;
+        let Some(entry) = self.entries.get(token) else {
+            return Err(AttachmentSelectionError::Invalid.into());
+        };
+        if entry.binding != binding || entry.generation != expected_generation {
+            return Err(AttachmentSelectionError::Invalid.into());
+        }
+        if entry.state != SelectionState::Ready {
+            return Err(AttachmentSelectionError::InUse.into());
+        }
+        if entry.expires_at_ms <= now_ms {
+            self.drop_entry(token);
+            return Err(AttachmentSelectionError::Expired.into());
+        }
+        let held = entry.files.len();
+        let generation = entry
+            .generation
+            .checked_add(1)
+            .ok_or(AttachmentSelectionError::Invalid)?;
+        if held.saturating_add(files.len()) > ROOM_ATTACHMENT_REFS {
+            return Err(AttachmentAddError::TooManyFiles);
+        }
+        self.prune(now_ms);
+        self.check_staged_room(&files)?;
+        let entry = self
+            .entries
+            .get_mut(token)
+            .expect("selection remains present");
+        entry.files.extend(files);
+        entry.generation = generation;
+        entry.expires_at_ms = expires_at_ms;
+        Ok(AttachmentSelectionSummary {
+            token: token.to_owned(),
+            files: entry.files.clone(),
+            expires_at_ms,
+            generation,
+        })
+    }
+
+    /// Stores a new selection of `files`, at generation 0.
+    fn insert(
+        &mut self,
+        binding: SelectionBinding,
+        files: Vec<SelectedAttachment>,
+        expires_at_ms: u64,
+    ) -> Result<AttachmentSelectionSummary, AttachmentSelectionError> {
         let token = self.unique_secret()?;
         self.entries.insert(
             token.clone(),
             SelectionEntry {
-                binding: SelectionBinding {
-                    account_id,
-                    session_id,
-                    target,
-                },
+                binding,
                 files: files.clone(),
                 expires_at_ms,
                 generation: 0,
@@ -346,6 +463,37 @@ impl AttachmentSelectionRegistry {
             expires_at_ms,
             generation: 0,
         })
+    }
+
+    /// The bytes the staged copies of every selection take now.
+    fn staged_bytes(&self) -> u64 {
+        self.entries
+            .values()
+            .flat_map(|entry| entry.files.iter())
+            .filter(|file| file.staged)
+            .fold(0_u64, |total, file| total.saturating_add(file.size_bytes))
+    }
+
+    /// Whether the staged copies among `additions` fit beside the ones held now.
+    fn check_staged_room(
+        &self,
+        additions: &[SelectedAttachment],
+    ) -> Result<(), AttachmentAddError> {
+        let added = additions
+            .iter()
+            .filter(|file| file.staged)
+            .fold(0_u64, |total, file| total.saturating_add(file.size_bytes));
+        if self.staged_bytes().saturating_add(added) > STAGED_TOTAL_MAX_BYTES {
+            return Err(AttachmentAddError::StagedTooLarge);
+        }
+        Ok(())
+    }
+
+    /// Forgets a selection, deleting the copies staged for its pasted files.
+    fn drop_entry(&mut self, token: &str) {
+        if let Some(entry) = self.entries.remove(token) {
+            release_staged(&entry.files);
+        }
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -383,7 +531,7 @@ impl AttachmentSelectionRegistry {
             return Err(AttachmentSelectionError::Invalid);
         }
         if entry.files.len() == 1 {
-            self.entries.remove(token);
+            self.drop_entry(token);
             return Ok(None);
         }
         let generation = entry
@@ -394,8 +542,9 @@ impl AttachmentSelectionRegistry {
             .entries
             .get_mut(token)
             .expect("selection remains present");
-        entry.files.remove(index);
+        let removed = entry.files.remove(index);
         entry.generation = generation;
+        release_staged(std::slice::from_ref(&removed));
         Ok(Some(AttachmentSelectionSummary {
             token: token.to_owned(),
             files: entry.files.clone(),
@@ -429,7 +578,7 @@ impl AttachmentSelectionRegistry {
             return Err(AttachmentSelectionError::InUse);
         }
         if entry.expires_at_ms <= now_ms {
-            self.entries.remove(token);
+            self.drop_entry(token);
             return Err(AttachmentSelectionError::Expired);
         }
         let entry = self
@@ -453,7 +602,7 @@ impl AttachmentSelectionRegistry {
                 entry.state = SelectionState::Ready;
             }
         } else {
-            self.entries.remove(token);
+            self.drop_entry(token);
         }
     }
 
@@ -480,7 +629,7 @@ impl AttachmentSelectionRegistry {
         }
         match entry.state {
             SelectionState::Ready => {
-                self.entries.remove(token);
+                self.drop_entry(token);
             }
             SelectionState::InUse => {
                 self.entries
@@ -493,8 +642,20 @@ impl AttachmentSelectionRegistry {
         Ok(())
     }
 
+    /// Forgets the selections that expired, except one a send is reading: its files must stay
+    /// until the send is done, and `finish` lets go of it then.
     fn prune(&mut self, now_ms: u64) {
-        self.entries.retain(|_, entry| entry.expires_at_ms > now_ms);
+        let expired: Vec<String> = self
+            .entries
+            .iter()
+            .filter(|(_, entry)| {
+                entry.expires_at_ms <= now_ms && entry.state != SelectionState::InUse
+            })
+            .map(|(token, _)| token.clone())
+            .collect();
+        for token in expired {
+            self.drop_entry(&token);
+        }
     }
 
     fn unique_secret(&self) -> Result<String, AttachmentSelectionError> {
@@ -509,7 +670,24 @@ impl AttachmentSelectionRegistry {
     }
 }
 
-fn selected_attachment(path: PathBuf) -> Result<SelectedAttachment, AttachmentSelectionError> {
+/// Deletes the copies the app staged for pasted files (`SelectedAttachment::staged`), each with
+/// the folder it was staged in; a picked or dropped file is left alone, and one already gone is
+/// no error.
+pub(crate) fn release_staged(files: &[SelectedAttachment]) {
+    for file in files.iter().filter(|file| file.staged) {
+        let _ = std::fs::remove_file(&file.source_path);
+        if let Some(folder) = file.source_path.parent() {
+            // Only an empty folder goes: it is the file's own, made when the copy was staged.
+            let _ = std::fs::remove_dir(folder);
+        }
+    }
+}
+
+/// A file on disk as a selection holds it: a regular file within the content limit, named by its
+/// path.
+pub(super) fn selected_attachment(
+    path: PathBuf,
+) -> Result<SelectedAttachment, AttachmentSelectionError> {
     let metadata =
         std::fs::metadata(&path).map_err(|_| AttachmentSelectionError::SourceUnavailable)?;
     if !metadata.is_file() || metadata.len() > CONTENT_MAX_PLAINTEXT_BYTES {
@@ -526,10 +704,11 @@ fn selected_attachment(path: PathBuf) -> Result<SelectedAttachment, AttachmentSe
         source_path: path,
         file_name,
         size_bytes: metadata.len(),
+        staged: false,
     })
 }
 
-fn random_nonzero_secret() -> Result<[u8; 32], AttachmentSelectionError> {
+pub(super) fn random_nonzero_secret() -> Result<[u8; 32], AttachmentSelectionError> {
     random_nonzero_secret_with(&mut OsEntropy)
 }
 
@@ -884,5 +1063,352 @@ mod tests {
                 Err(AttachmentSelectionError::Invalid)
             ));
         }
+    }
+
+    /// A copy staged for pasted bytes, as `composer_attachments` lays them out: `folder/name`
+    /// under `directory`.
+    fn staged_copy(directory: &std::path::Path, folder: &str, name: &str) -> SelectedAttachment {
+        let folder = directory.join(folder);
+        std::fs::create_dir_all(&folder).unwrap();
+        let path = folder.join(name);
+        std::fs::write(&path, name.as_bytes()).unwrap();
+        SelectedAttachment {
+            source_path: path,
+            file_name: ContentFileName::new(name.to_owned()).unwrap(),
+            size_bytes: u64::try_from(name.len()).unwrap(),
+            staged: true,
+        }
+    }
+
+    fn file_names(summary: &AttachmentSelectionSummary) -> Vec<&str> {
+        summary
+            .files
+            .iter()
+            .map(|file| file.file_name.as_str())
+            .collect()
+    }
+
+    #[test]
+    fn added_files_start_a_selection_and_move_its_generation_on() {
+        let directory = tempfile::tempdir().unwrap();
+        let (account, session, target) = binding();
+        let mut registry = AttachmentSelectionRegistry::default();
+        let first = staged_copy(directory.path(), "a", "one.png");
+        let started = registry
+            .add_files(None, account, session, target, vec![first], 100)
+            .unwrap();
+        assert_eq!(started.generation, 0);
+        assert_eq!(file_names(&started), ["one.png"]);
+
+        let second = staged_copy(directory.path(), "b", "two.txt");
+        let grown = registry
+            .add_files(
+                Some((started.token.as_str(), 0)),
+                account,
+                session,
+                target,
+                vec![second],
+                200,
+            )
+            .unwrap();
+        assert_eq!(grown.token, started.token);
+        assert_eq!(grown.generation, 1);
+        assert_eq!(file_names(&grown), ["one.png", "two.txt"]);
+        // Each addition starts the time to live over.
+        assert_eq!(grown.expires_at_ms, 200 + SELECTION_TTL_MS);
+
+        // A send needs the generation the addition answered with.
+        assert!(matches!(
+            registry.acquire(&started.token, account, session, target, 0, 201),
+            Err(AttachmentSelectionError::Invalid)
+        ));
+        assert!(
+            registry
+                .acquire(&started.token, account, session, target, 1, 201)
+                .is_ok()
+        );
+    }
+
+    #[test]
+    fn added_files_are_refused_by_a_stale_view_and_change_nothing() {
+        let directory = tempfile::tempdir().unwrap();
+        let (account, session, target) = binding();
+        let mut registry = AttachmentSelectionRegistry::default();
+        let (_source, selection) = register_files(&mut registry, &["a"]);
+        let token = selection.token.as_str();
+        let elsewhere = SelectionTarget::SpaceChannel {
+            room_id: RoomId::from_bytes([2; 32]),
+            channel_id: RoomChannelId::from_bytes([4; 32]),
+        };
+        let extra = || vec![staged_copy(directory.path(), "x", "extra.txt")];
+        let before = entry_snapshot(&registry, token);
+        let cases = [
+            // A generation the composer no longer holds.
+            registry.add_files(Some((token, 1)), account, session, target, extra(), 101),
+            // A selection bound to another target, account or session.
+            registry.add_files(Some((token, 0)), account, session, elsewhere, extra(), 101),
+            registry.add_files(
+                Some((token, 0)),
+                AccountId::from_bytes([9; 32]),
+                session,
+                target,
+                extra(),
+                101,
+            ),
+            registry.add_files(Some((token, 0)), account, session + 1, target, extra(), 101),
+            // A token that names nothing.
+            registry.add_files(
+                Some(("AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA", 0)),
+                account,
+                session,
+                target,
+                extra(),
+                101,
+            ),
+            // Nothing to add.
+            registry.add_files(Some((token, 0)), account, session, target, Vec::new(), 101),
+        ];
+        assert!(cases.into_iter().all(|result| matches!(
+            result,
+            Err(AttachmentAddError::Selection(
+                AttachmentSelectionError::Invalid
+            ))
+        )));
+        assert_eq!(entry_snapshot(&registry, token), before);
+
+        // A selection a send is reading cannot grow either.
+        registry
+            .acquire(token, account, session, target, 0, 102)
+            .unwrap();
+        assert!(matches!(
+            registry.add_files(Some((token, 0)), account, session, target, extra(), 103),
+            Err(AttachmentAddError::Selection(
+                AttachmentSelectionError::InUse
+            ))
+        ));
+        assert_eq!(entry_snapshot(&registry, token).2, 0);
+    }
+
+    #[test]
+    fn added_files_may_not_outnumber_what_a_message_carries() {
+        let directory = tempfile::tempdir().unwrap();
+        let (account, session, target) = binding();
+        let mut registry = AttachmentSelectionRegistry::default();
+        let copies = |count: usize| {
+            (0..count)
+                .map(|index| {
+                    staged_copy(
+                        directory.path(),
+                        &format!("f{index}"),
+                        &format!("{index}.txt"),
+                    )
+                })
+                .collect::<Vec<_>>()
+        };
+        assert!(matches!(
+            registry.add_files(
+                None,
+                account,
+                session,
+                target,
+                copies(ROOM_ATTACHMENT_REFS + 1),
+                100
+            ),
+            Err(AttachmentAddError::TooManyFiles)
+        ));
+        let full = registry
+            .add_files(
+                None,
+                account,
+                session,
+                target,
+                copies(ROOM_ATTACHMENT_REFS),
+                100,
+            )
+            .unwrap();
+        let before = entry_snapshot(&registry, &full.token);
+        assert!(matches!(
+            registry.add_files(
+                Some((full.token.as_str(), 0)),
+                account,
+                session,
+                target,
+                vec![staged_copy(directory.path(), "one-more", "extra.txt")],
+                101
+            ),
+            Err(AttachmentAddError::TooManyFiles)
+        ));
+        assert_eq!(entry_snapshot(&registry, &full.token), before);
+    }
+
+    #[test]
+    fn the_staged_copies_of_all_selections_share_a_bound() {
+        let directory = tempfile::tempdir().unwrap();
+        let (account, session, target) = binding();
+        let mut registry = AttachmentSelectionRegistry::default();
+        let mut large = staged_copy(directory.path(), "large", "large.bin");
+        large.size_bytes = STAGED_TOTAL_MAX_BYTES;
+        registry
+            .add_files(None, account, session, target, vec![large], 100)
+            .unwrap();
+        let small = staged_copy(directory.path(), "small", "small.txt");
+        assert!(matches!(
+            registry.add_files(None, account, session, target, vec![small], 100),
+            Err(AttachmentAddError::StagedTooLarge)
+        ));
+        // A file the app did not stage takes no room from its copies.
+        let mut dropped = staged_copy(directory.path(), "dropped", "dropped.txt");
+        dropped.staged = false;
+        assert!(
+            registry
+                .add_files(None, account, session, target, vec![dropped], 100)
+                .is_ok()
+        );
+    }
+
+    #[test]
+    fn staged_copies_are_deleted_when_their_selection_lets_go_of_them() {
+        let directory = tempfile::tempdir().unwrap();
+        let (account, session, target) = binding();
+        let mut registry = AttachmentSelectionRegistry::default();
+        let exists = |folder: &str, name: &str| directory.path().join(folder).join(name).exists();
+
+        // Removing one file deletes its copy and its folder, and only that one.
+        let pair = vec![
+            staged_copy(directory.path(), "a", "one.png"),
+            staged_copy(directory.path(), "b", "two.png"),
+        ];
+        let started = registry
+            .add_files(None, account, session, target, pair, 100)
+            .unwrap();
+        registry
+            .remove_file(&started.token, account, session, target, 0, 0, 101)
+            .unwrap();
+        assert!(!exists("a", "one.png"));
+        assert!(!directory.path().join("a").exists());
+        assert!(exists("b", "two.png"));
+        // The last file goes with the selection.
+        registry
+            .remove_file(&started.token, account, session, target, 0, 1, 102)
+            .unwrap();
+        assert!(!directory.path().join("b").exists());
+
+        // A discard.
+        let copy = staged_copy(directory.path(), "c", "three.png");
+        let started = registry
+            .add_files(None, account, session, target, vec![copy], 103)
+            .unwrap();
+        registry
+            .discard(&started.token, account, session, target, 104)
+            .unwrap();
+        assert!(!directory.path().join("c").exists());
+
+        // A spent send: the copies stay while it reads them.
+        let copy = staged_copy(directory.path(), "d", "four.png");
+        let started = registry
+            .add_files(None, account, session, target, vec![copy], 105)
+            .unwrap();
+        registry
+            .acquire(&started.token, account, session, target, 0, 106)
+            .unwrap();
+        assert!(exists("d", "four.png"));
+        registry.finish(&started.token, false, 107);
+        assert!(!directory.path().join("d").exists());
+    }
+
+    #[test]
+    fn a_failed_send_keeps_the_staged_copies_for_a_retry() {
+        let directory = tempfile::tempdir().unwrap();
+        let (account, session, target) = binding();
+        let mut registry = AttachmentSelectionRegistry::default();
+        let copy = staged_copy(directory.path(), "a", "one.png");
+        let started = registry
+            .add_files(None, account, session, target, vec![copy], 100)
+            .unwrap();
+        registry
+            .acquire(&started.token, account, session, target, 0, 101)
+            .unwrap();
+        registry.finish(&started.token, true, 102);
+        assert!(directory.path().join("a").join("one.png").exists());
+        registry
+            .acquire(&started.token, account, session, target, 0, 103)
+            .unwrap();
+        registry.finish(&started.token, false, 104);
+        assert!(!directory.path().join("a").exists());
+    }
+
+    #[test]
+    fn an_expired_selection_takes_its_staged_copies_with_it() {
+        let directory = tempfile::tempdir().unwrap();
+        let (account, session, target) = binding();
+        let mut registry = AttachmentSelectionRegistry::default();
+        let copy = staged_copy(directory.path(), "a", "one.png");
+        let started = registry
+            .add_files(None, account, session, target, vec![copy], 100)
+            .unwrap();
+        // The next selection made after it expired forgets it.
+        let copy = staged_copy(directory.path(), "b", "two.png");
+        registry
+            .add_files(
+                None,
+                account,
+                session,
+                target,
+                vec![copy],
+                started.expires_at_ms,
+            )
+            .unwrap();
+        assert!(!directory.path().join("a").exists());
+        assert!(directory.path().join("b").join("two.png").exists());
+
+        // Asked to grow when it expired, a selection says so and goes.
+        let copy = staged_copy(directory.path(), "c", "three.png");
+        let older = registry
+            .add_files(None, account, session, target, vec![copy], 200)
+            .unwrap();
+        let copy = staged_copy(directory.path(), "d", "four.png");
+        assert!(matches!(
+            registry.add_files(
+                Some((older.token.as_str(), 0)),
+                account,
+                session,
+                target,
+                vec![copy],
+                older.expires_at_ms
+            ),
+            Err(AttachmentAddError::Selection(
+                AttachmentSelectionError::Expired
+            ))
+        ));
+        assert!(!directory.path().join("c").exists());
+    }
+
+    #[test]
+    fn a_selection_a_send_reads_keeps_its_copies_past_its_expiry_until_the_send_is_done() {
+        let directory = tempfile::tempdir().unwrap();
+        let (account, session, target) = binding();
+        let mut registry = AttachmentSelectionRegistry::default();
+        let copy = staged_copy(directory.path(), "a", "one.png");
+        let started = registry
+            .add_files(None, account, session, target, vec![copy], 100)
+            .unwrap();
+        registry
+            .acquire(&started.token, account, session, target, 0, 101)
+            .unwrap();
+        // Another selection, made after the expiry, does not pull the files from under the send.
+        let copy = staged_copy(directory.path(), "b", "two.png");
+        registry
+            .add_files(
+                None,
+                account,
+                session,
+                target,
+                vec![copy],
+                started.expires_at_ms,
+            )
+            .unwrap();
+        assert!(directory.path().join("a").join("one.png").exists());
+        registry.finish(&started.token, false, started.expires_at_ms + 1);
+        assert!(!directory.path().join("a").exists());
     }
 }

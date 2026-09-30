@@ -1,8 +1,12 @@
 import { ArrowUp, CirclePlus, Paperclip, Plus } from "lucide-react";
-import { useEffect, useMemo, useRef, useState, type ReactNode, type Ref } from "react";
+import { useMergeRefs } from "@floating-ui/react";
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode, type Ref } from "react";
 
-import type { SpaceAttachmentSelection } from "../../bridge/backend";
+import { useSpacePresence } from "../../app/shell/spacePresence";
+import type { ContactSnapshot, SpaceAttachmentSelection } from "../../bridge/backend";
 import type { ScopedMessage } from "../../bridge/scopedMessageDto";
+import type { ScopedSpaceMember } from "../../bridge/scopedSpacesBridge";
+import { commandErrorCode } from "../../bridge/scopedValidation";
 import { useI18n } from "../../i18n/I18nProvider";
 import type { ExperienceId } from "../../shared/theme/experiences";
 import { useAppearance } from "../../shared/theme/useAppearance";
@@ -12,23 +16,45 @@ import {
   type ComposerFeedback,
   type ComposerSendState,
 } from "../../shared/ui/composite/HubComposer";
+import { useConfirm } from "../../shared/ui/overlay/useConfirm";
 import { HubKbd } from "../../shared/ui/primitive/HubKbd";
 import { AttachmentTray } from "../../shared/ui/viewer/AttachmentTray";
 import { trayProblem } from "../../shared/ui/viewer/trayModel";
 import { installDroppedInputTrace, TRACE_LATENCY, traceLatency } from "../../shared/trace/latencyTrace";
+import {
+  addDroppedFiles,
+  addPastedFiles,
+  type Adopt,
+  type AddOutcome,
+  type FileAdder,
+  type PastedSource,
+} from "../composer/composerFiles";
+import { DropOverlay } from "../composer/DropOverlay";
+import { EmojiPicker } from "../composer/EmojiPicker";
+import { mentionCandidates } from "../composer/mentionModel";
+import { insertText } from "../composer/pasteModel";
+import { composerReplies } from "../composer/replyStore";
+import { currentSelection, useDraftEditor } from "../composer/useDraftEditor";
+import { useComposerPaste } from "../composer/useComposerPaste";
+import { useFileDrop } from "../composer/useFileDrop";
+import { useMentionSuggest } from "../composer/useMentionSuggest";
+import { useReplyStrip } from "../composer/useReplyStrip";
 
 import { ChatSecurityNote, type ChatSecurityWording } from "./ChatSecurityNote";
 import {
   discardScopedAttachmentSelection,
+  isScopedAttachmentSelectionAbsent,
   pickScopedAttachments,
   removeScopedAttachmentFile,
   sendScopedAttachmentsAction,
 } from "./scopedAttachmentActions";
-import { scopedSendQueue } from "./scopedSendQueue";
+import { scopedSendKey, scopedSendQueue } from "./scopedSendQueue";
 import { editScopedMessageAction } from "./scopedSpaceActions";
 import { scopedSpaceQueryStore } from "./scopedSpaceQueryStore";
+import { scopedMemberNames, type ScopedAuthorNaming } from "./scopedTimelineAdapter";
 import { ScopedTypingLine } from "./ScopedTypingLine";
 import { useScopedTypingSender } from "./useScopedTypingSender";
+import { useWordFilterGate } from "./useWordFilterGate";
 
 /** The channel message limit in characters (design-system 10.2); the counter shows from 3,600. */
 export const SCOPED_MESSAGE_MAX_LENGTH = 4_000;
@@ -68,10 +94,17 @@ export const COMPOSER_GLYPHS: Partial<Record<ExperienceId, { attach: ReactNode; 
 };
 
 export interface ScopedComposerProps {
+  /** The reader's account: who "You" is, and whose friends' names people are mentioned by. */
+  accountId: string;
   spaceId: string;
   channelId: string;
   channelName: string;
   readOnly: boolean;
+  /** The Space's members once loaded: who an @mention offers. */
+  members: readonly ScopedSpaceMember[] | null;
+  contacts: readonly ContactSnapshot[];
+  /** The reader's own profile name, when set. */
+  localName: string | null;
   /** The reader's own message being edited in this composer (the edit strip), or null. */
   editing: ScopedMessage | null;
   /** Up in an empty composer: edit the last own message. */
@@ -105,12 +138,28 @@ export interface ScopedComposerProps {
  * for the session, so a channel switch or a Space round trip finds it
  * again. A result that lands while its Space is hidden still settles the
  * composer's state.
+ *
+ * Test round 1, wave 4 (the composer lane): a message's Reply action begins
+ * an answer (`composer/replyStore.ts`): the "Replying to ..." strip shows above
+ * the input until it is sent or cancelled, and both kinds of send carry it. An
+ * "@" and letters open the list of the Space's members (online first) to
+ * mention. A picture or file pasted, or files dropped on the channel, join the
+ * tray (a copy of pasted bytes is staged by the desktop, see
+ * `composerAttachmentsBridge.ts`); a paste that takes the draft over 2,000
+ * characters offers to send it as message.txt. The emoji button opens the
+ * picker. A reply asked for during an edit ends the edit first, asking if it
+ * holds changes. The selection the tray holds is let go of again when the
+ * composer goes.
  */
 export function ScopedComposer({
+  accountId,
   spaceId,
   channelId,
   channelName,
   readOnly,
+  members,
+  contacts,
+  localName,
   editing,
   onEditLast,
   onEditEnd,
@@ -119,21 +168,49 @@ export function ScopedComposer({
 }: ScopedComposerProps) {
   const { localeTag, messages } = useI18n();
   const text = messages.scopedSpaces;
+  const composerText = messages.composer;
   const { effective } = useAppearance();
   const glyphs = COMPOSER_GLYPHS[effective.experience];
   const numbers = useMemo(() => new Intl.NumberFormat(localeTag), [localeTag]);
+  const confirm = useConfirm();
   const [value, setValue] = useState(() => scopedDraft(spaceId, channelId));
   const [sendState, setSendState] = useState<ComposerSendState>("idle");
   const [feedback, setFeedback] = useState<ComposerFeedback | null>(null);
   const [selection, setSelection] = useState<SpaceAttachmentSelection | null>(null);
   const [picking, setPicking] = useState(false);
+  const [adding, setAdding] = useState(false);
   const [removingIndex, setRemovingIndex] = useState<number | null>(null);
   const [discarding, setDiscarding] = useState(false);
   const stash = useRef("");
   const editingId = editing?.messageId ?? null;
-  const busy = sendState === "sending" || picking || removingIndex !== null || discarding;
+  const busy = sendState === "sending" || picking || adding || removingIndex !== null || discarding;
   // The typing signals of a new message: not in a read-only channel, not while editing.
   const typing = useScopedTypingSender(spaceId, channelId, !readOnly && editing === null);
+
+  // What the async work below reads at the moment it lands, not as it was when it began.
+  const selectionRef = useRef<SpaceAttachmentSelection | null>(null);
+  selectionRef.current = selection;
+  const busyRef = useRef(false);
+  busyRef.current = busy;
+  const working = useRef(false);
+  const mounted = useRef(true);
+  const latest = useRef({ editing, onEditEnd });
+  latest.current = { editing, onEditEnd };
+
+  // The input, for the focus, the caret and the suggestion list; the view's own ref gets it too.
+  const input = useRef<HTMLTextAreaElement | null>(null);
+  const mergedInput = useMergeRefs<HTMLTextAreaElement>([input, inputRef]);
+  const root = useRef<HTMLDivElement | null>(null);
+
+  // The tray's selection is the backend's: when the composer goes (a channel switch), so does it.
+  useEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+      const held = selectionRef.current;
+      if (held !== null) void discardScopedAttachmentSelection(spaceId, channelId, held);
+    };
+  }, [channelId, spaceId]);
 
   // The draft outlives the composer (a channel switch, a Space round trip);
   // during an edit the draft is the stashed text.
@@ -150,6 +227,8 @@ export function ScopedComposer({
   // new edit.
   const latestValue = useRef(value);
   latestValue.current = value;
+  // The Space's word filter (test round 1, T34b): looks at a text before it is sent or saved.
+  const wordFilter = useWordFilterGate(spaceId, latestValue, setFeedback);
   const editingRef = useRef<string | null>(null);
   useEffect(() => {
     if (editingRef.current === editingId) return;
@@ -165,6 +244,168 @@ export function ScopedComposer({
       stash.current = "";
     }
   }, [editing, editingId]);
+
+  // A reply (test round 1, T20): the rows of this channel offer Reply while the composer takes them.
+  const replyKey = scopedSendKey(spaceId, channelId);
+  const strip = useReplyStrip({
+    conversationKey: replyKey,
+    takesReplies: !readOnly,
+    showing: editing === null,
+    inputRef: input,
+  });
+  const { reply } = strip;
+
+  // A reply asked for while an edit is open ends the edit first, as Escape would, after asking if the
+  // edit holds changes. One question at a time: a second reply meanwhile is answered by the same one.
+  const asking = useRef(false);
+  useEffect(() => {
+    const open = latest.current.editing;
+    if (reply === null || open === null || asking.current) return;
+    const original = open.content.kind === "available" ? (open.content.text ?? "") : null;
+    const changed = original !== null && latestValue.current.trim() !== original.trim();
+    const finish = () => {
+      latest.current.onEditEnd();
+      input.current?.focus({ preventScroll: true });
+    };
+    if (!changed) {
+      finish();
+      return;
+    }
+    asking.current = true;
+    void confirm({
+      title: composerText.replyDropsEditTitle,
+      description: composerText.replyDropsEditDescription,
+      confirmLabel: composerText.replyDropsEditConfirm,
+      tone: "danger",
+      target: {
+        key: `scoped-reply-over-edit:${replyKey}`,
+        isCurrent: () => mounted.current && latest.current.editing !== null,
+      },
+    }).then((answer) => {
+      asking.current = false;
+      if (!mounted.current) return;
+      if (answer.status === "confirmed") finish();
+      else if (answer.status === "cancelled") composerReplies.clear(replyKey);
+    });
+    // Only a new reply asks; the edit and the wording are read as they are then.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [reply]);
+
+  // The people an @mention offers: the members but the reader, by the names the timeline shows them by.
+  const presence = useSpacePresence(accountId, spaceId);
+  const naming = useMemo<ScopedAuthorNaming>(
+    () => ({
+      localAccountId: accountId,
+      localName,
+      youLabel: text.authorYou,
+      contacts,
+      memberNames: scopedMemberNames(members ?? []),
+    }),
+    [accountId, contacts, localName, members, text.authorYou],
+  );
+  const candidates = useMemo(() => mentionCandidates(members, naming, presence), [members, naming, presence]);
+
+  // Changes to the draft that are not typing: a picked name, an emoji, a paste kept as text.
+  const followRef = useRef<(next: string) => void>(() => undefined);
+  const edit = useDraftEditor(input, setValue, (next) => {
+    followRef.current(next);
+    typing.input(next);
+  });
+  const mention = useMentionSuggest({
+    enabled: !readOnly,
+    value,
+    inputRef: input,
+    candidates,
+    edit,
+  });
+  followRef.current = mention.follow;
+
+  // Files that join the tray without the picker: a paste, a drop. One piece of tray work at a time.
+  const adopt = useCallback<Adopt>(
+    async (stage) => {
+      if (busyRef.current || working.current) return "busy";
+      working.current = true;
+      setAdding(true);
+      setFeedback(null);
+      try {
+        const next = await stage(selectionRef.current);
+        // The composer left while the backend worked: the selection is nobody's.
+        if (!mounted.current) {
+          void discardScopedAttachmentSelection(spaceId, channelId, next);
+          return "added";
+        }
+        setSelection(next);
+        return "added";
+      } catch (error) {
+        const code = commandErrorCode(error);
+        if (mounted.current) {
+          if (isScopedAttachmentSelectionAbsent(code)) setSelection(null);
+          setFeedback({ tone: "danger", text: text.errorMessage(code) });
+        }
+        return "failed";
+      } finally {
+        working.current = false;
+        if (mounted.current) setAdding(false);
+      }
+    },
+    [channelId, spaceId, text],
+  );
+  const adder = useMemo<FileAdder>(
+    () => ({
+      target: { kind: "space", spaceId, channelId },
+      held: () => selectionRef.current?.files.length ?? 0,
+      adopt,
+    }),
+    [adopt, channelId, spaceId],
+  );
+
+  /** Says how adding files went, where the tray has not said it. */
+  function report(outcome: AddOutcome): AddOutcome {
+    if (outcome.kind === "refused") setFeedback({ tone: "danger", text: text.errorMessage(outcome.code) });
+    else if (outcome.kind === "busy") setFeedback({ tone: "danger", text: composerText.filesBusy });
+    return outcome;
+  }
+
+  async function addFiles(sources: PastedSource[]): Promise<AddOutcome> {
+    if (readOnly) return { kind: "busy" };
+    if (editing !== null) {
+      setFeedback({ tone: "danger", text: composerText.filesNotWhileEditing });
+      return { kind: "busy" };
+    }
+    return report(await addPastedFiles(sources, adder));
+  }
+
+  async function dropFiles(paths: string[]) {
+    if (readOnly) return;
+    if (editing !== null) {
+      setFeedback({ tone: "danger", text: composerText.filesNotWhileEditing });
+      return;
+    }
+    report(await addDroppedFiles(paths, adder));
+  }
+
+  const onPaste = useComposerPaste({
+    value,
+    setValue,
+    edit,
+    maxLength: SCOPED_MESSAGE_MAX_LENGTH,
+    counter: { showFrom: COUNTER_FROM },
+    limitLabel: composerText.limitCharacters(numbers.format(SCOPED_MESSAGE_MAX_LENGTH)),
+    longText: editing === null,
+    addFiles,
+  });
+
+  // Files dropped on the channel, its timeline or its composer, land in the tray.
+  const drop = useFileDrop({
+    zone: () => root.current?.closest<HTMLElement>("[data-chat-surface]") ?? root.current,
+    onDrop: (paths) => void dropFiles(paths),
+  });
+
+  function insertEmoji(emoji: string) {
+    const { start, end } = currentSelection(input.current, latestValue.current);
+    const inserted = insertText(latestValue.current, emoji, start, end);
+    edit(inserted.value, inserted.caret);
+  }
 
   async function pickAttachments() {
     if (busy || readOnly) return;
@@ -206,6 +447,7 @@ export function ScopedComposer({
       if (TRACE_LATENCY) traceLatency("composer.submit", { length: trimmed.length, outcome: "ignored-busy" });
       return;
     }
+    if (!(await wordFilter.passes(trimmed, submitted))) return;
     if (editing !== null) {
       if (trimmed.length === 0 || editing.content.kind !== "available") return;
       setSendState("sending");
@@ -238,9 +480,12 @@ export function ScopedComposer({
       setFeedback({ tone: "danger", text: messages.viewer.tray.fixBeforeSending });
       return;
     }
+    // The answer this message carries; a reply begun while it sends is not this one's to clear.
+    const answered = reply;
     if (selection === null) {
       // Queued and cleared at once: the next message can follow while this one sends.
-      scopedSendQueue.enqueue({ spaceId, channelId }, trimmed);
+      scopedSendQueue.enqueue({ spaceId, channelId, ...(answered === null ? {} : { replyTo: answered }) }, trimmed);
+      if (answered !== null) composerReplies.clear(replyKey);
       setValue("");
       typing.stop();
       if (TRACE_LATENCY) traceLatency("composer.submit", { length: trimmed.length, outcome: "queued" });
@@ -254,6 +499,7 @@ export function ScopedComposer({
       channelId,
       trimmed.length > 0 ? trimmed : null,
       selection,
+      answered?.targetId ?? null,
     );
     if (!result.ok) {
       setSendState("failed");
@@ -263,6 +509,9 @@ export function ScopedComposer({
     }
     setSelection(null);
     setSendState("confirmed");
+    if (answered !== null && composerReplies.store.getState().replies[replyKey] === answered) {
+      composerReplies.clear(replyKey);
+    }
     // Only what was sent is cleared: text typed during the upload stays.
     setValue((current) => {
       if (TRACE_LATENCY) {
@@ -272,7 +521,7 @@ export function ScopedComposer({
     });
   }
 
-  const context: ComposerContext | null =
+  const editContext: ComposerContext | null =
     editing === null
       ? null
       : {
@@ -288,6 +537,8 @@ export function ScopedComposer({
           onCancel: onEditEnd,
           unavailable: editing.content.kind === "available" ? null : text.editedMessageDeleted,
         };
+  // An edit has the strip; the reply waits behind it and comes back when the edit ends.
+  const context = editContext ?? strip.context;
 
   if (readOnly) {
     return (
@@ -301,7 +552,7 @@ export function ScopedComposer({
 
   return (
     // Leaving the text box (or the window) ends the typing signal.
-    <div data-scope="space-composer" data-part="root" onBlur={() => typing.stop()}>
+    <div ref={root} data-scope="space-composer" data-part="root" onBlur={() => typing.stop()}>
       {/* The typing line, in the room the concept keeps for it; its end holds Night's statement. */}
       <div data-scope="space-composer" data-part="typing">
         <ScopedTypingLine spaceId={spaceId} channelId={channelId} />
@@ -312,6 +563,8 @@ export function ScopedComposer({
         onValueChange={(next) => {
           setValue(next);
           typing.input(next);
+          wordFilter.typed();
+          mention.follow(next);
           if (sendState === "failed" || sendState === "confirmed") setSendState("idle");
         }}
         onSubmit={() => void submit()}
@@ -335,7 +588,7 @@ export function ScopedComposer({
           )
         }
         onAttach={editing !== null ? undefined : () => void pickAttachments()}
-        attachBusy={picking}
+        attachBusy={picking || adding}
         maxLength={SCOPED_MESSAGE_MAX_LENGTH}
         counter={{ showFrom: COUNTER_FROM }}
         placeholder={text.composerPlaceholder(channelName)}
@@ -349,9 +602,14 @@ export function ScopedComposer({
             </span>
           </>
         }
-        inputRef={inputRef}
+        inputRef={mergedInput}
         attachIcon={glyphs?.attach}
         sendIcon={glyphs?.send}
+        trailing={<EmojiPicker onPick={insertEmoji} />}
+        onPaste={onPaste}
+        onInputKeyDown={mention.onKeyDown}
+        onInputSelect={mention.onSelect}
+        inputAria={mention.inputAria}
         labels={{
           send: text.send,
           saveEdit: text.saveEdit,
@@ -362,7 +620,9 @@ export function ScopedComposer({
           counter: (count, max) => text.counter(numbers.format(count), numbers.format(max)),
         }}
       />
+      {mention.list}
       {securityNote !== null && <ChatSecurityNote wording={securityNote} placement="bar" />}
+      {drop.over && editing === null && drop.rect !== null && <DropOverlay rect={drop.rect} count={drop.count} />}
     </div>
   );
 }

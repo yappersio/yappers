@@ -8,13 +8,14 @@
 
 const MARKS = /\p{M}/gu;
 const DOTLESS_I = /\u{131}/gu;
-const WORD_BEFORE = /[\p{L}\p{N}_.]$/u;
+/** Text ending in a word character or a period: an "@" after it is inside an address, no mention. */
+export const WORD_BEFORE = /[\p{L}\p{N}_.]$/u;
 const WORD_AFTER = /^[\p{L}\p{N}_]/u;
 /** A name shorter than this cannot be a mention: "@a" is too often something else. */
 const MIN_NAME_LENGTH = 2;
 
 /** Lower case without accents or combining marks, whitespace runs folded to one space. */
-function fold(value: string): string {
+export function fold(value: string): string {
   return value
     .normalize("NFD")
     .replace(MARKS, "")
