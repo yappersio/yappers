@@ -1662,6 +1662,12 @@ impl<'a> Ctx<'a> {
                 Reason::SpaceMailboxRouteNotMember,
             ),
             Action::OwnershipTransferred(_) => self.ownership_transferred(node),
+            Action::WordFilterSet(_) | Action::WordFilterEntriesSet(_) => self.require(
+                node,
+                RoomPermissions::MODERATE_MESSAGES,
+                Reason::WordFilterPermissionDenied,
+            ),
+            Action::MessageApproved(_) => self.message_approved(node),
         }
     }
 
@@ -2339,6 +2345,23 @@ impl<'a> Ctx<'a> {
             node,
             RoomPermissions::DELETE_OTHERS_MESSAGES,
             Reason::PinPermissionDenied,
+        )
+    }
+
+    /// An approval of a held message (test round 1, T34): `moderate_messages`
+    /// and access to its channel, which must exist. What it names is content
+    /// governance never reads; a second approval of one revision changes
+    /// nothing.
+    fn message_approved(&self, node: NodeId) -> Judged<GovernanceVerdict> {
+        use ScopedRejectReason as Reason;
+        let Some(channel) = self.record(node).channel() else {
+            return Ok(reject(Reason::InvalidPayload));
+        };
+        self.channel_exists(channel)?;
+        self.require_channel(
+            node,
+            RoomPermissions::MODERATE_MESSAGES,
+            Reason::MessageApprovalPermissionDenied,
         )
     }
 

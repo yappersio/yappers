@@ -219,6 +219,12 @@ fn draft_writes(
             }]
         }
         Action::OwnershipTransferred(_) => vec![SubjectKey::SpaceField(SpaceField::Owner)],
+        Action::WordFilterSet(_) => vec![SubjectKey::SpaceField(SpaceField::WordFilter)],
+        Action::WordFilterEntriesSet(set) => vec![SubjectKey::WordFilterPage(set.page)],
+        Action::MessageApproved(approval) => vec![SubjectKey::Approval {
+            channel_id: in_channel()?,
+            revision_operation_id: approval.revision_operation_id,
+        }],
     };
     Ok(writes)
 }

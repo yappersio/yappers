@@ -29,6 +29,7 @@ export const ALL_PERMISSIONS = [
   "manage_channels",
   "manage_roles",
   "manage_space",
+  "moderate_messages",
   "send_message",
   "speak",
   "unban",
@@ -83,6 +84,7 @@ function messageRecord(spaceKey, channelKey, localKey, index, entry) {
     pinned: extra.pinned === true,
     blockedAuthor: extra.blockedAuthor === true,
     replyTo: null,
+    review: null,
   };
 }
 

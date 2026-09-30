@@ -21,6 +21,7 @@ mod scoped_moderation_commands;
 mod scoped_role_commands;
 mod scoped_settings_commands;
 mod scoped_voice_commands;
+mod scoped_word_filter_commands;
 mod short_code_commands;
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 mod single_instance;
@@ -223,6 +224,11 @@ pub fn run() {
             scoped_moderation_commands::scoped_unban_member,
             scoped_moderation_commands::scoped_leave_space,
             scoped_moderation_commands::scoped_space_moderation,
+            scoped_word_filter_commands::scoped_word_filter,
+            scoped_word_filter_commands::scoped_set_word_filter,
+            scoped_word_filter_commands::scoped_held_messages,
+            scoped_word_filter_commands::scoped_approve_message,
+            scoped_word_filter_commands::scoped_check_outgoing_text,
             scoped_role_commands::scoped_space_roles,
             scoped_role_commands::scoped_define_role,
             scoped_role_commands::scoped_update_role,
@@ -561,6 +567,30 @@ mod tests {
             "scoped_moderation_commands::scoped_unban_member",
             "scoped_moderation_commands::scoped_leave_space",
             "scoped_moderation_commands::scoped_space_moderation",
+        ] {
+            assert!(
+                handler.contains(command),
+                "missing Tauri command registration: {command}"
+            );
+        }
+    }
+
+    /// Test round 1, T34: the word filter, its review queue and the
+    /// composer's check, registered beside the other scoped commands.
+    #[test]
+    fn run_registers_every_scoped_word_filter_command() {
+        let source = include_str!("lib.rs");
+        let handler = source
+            .split_once(".invoke_handler(tauri::generate_handler![")
+            .and_then(|(_, rest)| rest.split_once("])"))
+            .map(|(handler, _)| handler)
+            .expect("Tauri handler list is present");
+        for command in [
+            "scoped_word_filter_commands::scoped_word_filter",
+            "scoped_word_filter_commands::scoped_set_word_filter",
+            "scoped_word_filter_commands::scoped_held_messages",
+            "scoped_word_filter_commands::scoped_approve_message",
+            "scoped_word_filter_commands::scoped_check_outgoing_text",
         ] {
             assert!(
                 handler.contains(command),

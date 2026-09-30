@@ -35,8 +35,8 @@ use crate::{
     limits::{
         GOVERNANCE_HEADER_BODY_BYTES, GOVERNANCE_HEADER_READS, GOVERNANCE_HEADER_WRITES,
         GOVERNANCE_NAMED_IDS, ROOM_OPERATION_BODY_BYTES, ROOM_SCOPED_CHAIN_REF_ID_BODY_BYTES,
-        SUBJECT_CLOCK_BYTES, SUBJECT_CLOCK_ENTRIES, SUBJECT_KEY_BYTES, SUBJECT_READ_BYTES,
-        SUBJECT_WRITE_BYTES,
+        ROOM_WORD_FILTER_PAGES, SUBJECT_CLOCK_BYTES, SUBJECT_CLOCK_ENTRIES, SUBJECT_KEY_BYTES,
+        SUBJECT_READ_BYTES, SUBJECT_WRITE_BYTES,
     },
     room_operation::RoomOperationKind,
     room_scope::RoomScopeIdBody,
@@ -52,7 +52,8 @@ use crate::{
 /// writes `Avatar`, `SPACE_JOIN_POLICY_SET` writes `JoinPolicy`, and
 /// `SPACE_HISTORY_POLICY_SET` writes `HistoryPolicy`. Since plan slice S38
 /// `OWNERSHIP_TRANSFERRED` writes `Owner`, the Space's owner after its
-/// genesis, which a role assignment may read.
+/// genesis, which a role assignment may read. Since test round 1, T34
+/// `WORD_FILTER_SET` writes `WordFilter`, the word filter's settings.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum SpaceField {
     Name,
@@ -60,6 +61,7 @@ pub enum SpaceField {
     JoinPolicy,
     HistoryPolicy,
     Owner,
+    WordFilter,
 }
 
 /// The channel setting a [`SubjectKey::ChannelField`] subject names (ADR
@@ -147,6 +149,16 @@ pub enum SubjectKey {
         channel_id: RoomChannelId,
         message_create_operation_id: RoomOperationId,
     },
+    /// `WORD_FILTER_PAGE(page)`: one page of the Space's word-filter entries
+    /// (test round 1, T34), below `ROOM_WORD_FILTER_PAGES`.
+    WordFilterPage(u8),
+    /// `APPROVAL(channel, revision)`: a moderator's approval of one message
+    /// revision the word filter holds (test round 1, T34), keyed by the
+    /// revision's operation id.
+    Approval {
+        channel_id: RoomChannelId,
+        revision_operation_id: RoomOperationId,
+    },
 }
 
 impl SubjectKey {
@@ -226,6 +238,19 @@ impl SubjectKey {
             } => {
                 reject_zero_id(channel_id.as_bytes())?;
                 reject_zero_id(message_create_operation_id.as_bytes())
+            }
+            Self::WordFilterPage(page) => {
+                if usize::from(*page) >= ROOM_WORD_FILTER_PAGES {
+                    return Err(RoomScopedGovernanceShapeError::InvalidWordFilterPage);
+                }
+                Ok(())
+            }
+            Self::Approval {
+                channel_id,
+                revision_operation_id,
+            } => {
+                reject_zero_id(channel_id.as_bytes())?;
+                reject_zero_id(revision_operation_id.as_bytes())
             }
         }
     }
@@ -469,6 +494,8 @@ pub enum RoomScopedGovernanceShapeError {
     InvalidScope,
     #[error("invalid governance action")]
     InvalidAction,
+    #[error("a word-filter page subject is past the last page")]
+    InvalidWordFilterPage,
 }
 
 macro_rules! canonical {

@@ -5,7 +5,7 @@ use hub_core::{
 
 #[test]
 fn permission_registry_matches_fixed_bit_and_byte_vectors() {
-    let vectors: [(RoomPermissions, u16, &[u8]); 15] = [
+    let vectors: [(RoomPermissions, u16, &[u8]); 16] = [
         (RoomPermissions::NONE, 0, &[0]),
         (RoomPermissions::VIEW_CHANNEL, 1, &[1]),
         (RoomPermissions::SEND_MESSAGE, 2, &[2]),
@@ -21,7 +21,9 @@ fn permission_registry_matches_fixed_bit_and_byte_vectors() {
         (RoomPermissions::MANAGE_SPACE, 2048, &[0x80, 16]),
         // ADR 0055 plan slice S42a: bit 12.
         (RoomPermissions::ADD_REACTIONS, 4096, &[0x80, 32]),
-        (RoomPermissions::ALL_ASSIGNABLE, 8191, &[0xff, 0x3f]),
+        // Test round 1, T34: bit 13.
+        (RoomPermissions::MODERATE_MESSAGES, 8192, &[0x80, 64]),
+        (RoomPermissions::ALL_ASSIGNABLE, 16383, &[0xff, 0x7f]),
     ];
     for (permission, bits, encoded) in vectors {
         assert_eq!(permission.bits(), bits);
@@ -39,21 +41,23 @@ fn permission_registry_matches_fixed_bit_and_byte_vectors() {
 }
 
 /// ADR 0055 plan slice S42a: `add_reactions` is the thirteenth assignable
-/// bit, and a full mask holds it.
+/// bit, and test round 1, T34's `moderate_messages` the fourteenth; a full
+/// mask holds both.
 #[test]
-fn full_permission_mask_includes_add_reactions() {
-    let full = RoomPermissions::from_bits(0x1fff).unwrap();
+fn full_permission_mask_includes_add_reactions_and_moderate_messages() {
+    let full = RoomPermissions::from_bits(0x3fff).unwrap();
     assert_eq!(full, RoomPermissions::ALL_ASSIGNABLE);
     assert!(full.contains(RoomPermissions::ADD_REACTIONS));
+    assert!(full.contains(RoomPermissions::MODERATE_MESSAGES));
     assert_eq!(
-        RoomPermissions::from_bits(0x2000),
+        RoomPermissions::from_bits(0x4000),
         Err(RoomPermissionShapeError::UnknownPermissionBits)
     );
 }
 
 #[test]
 fn permission_mask_rejects_every_unassigned_bit_and_noncanonical_encoding() {
-    for bit in 13..16 {
+    for bit in 14..16 {
         for known in [0, RoomPermissions::ALL_ASSIGNABLE.bits()] {
             let bits = (1 << bit) | known;
             assert_eq!(

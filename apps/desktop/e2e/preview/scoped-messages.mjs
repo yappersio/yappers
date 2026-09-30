@@ -135,6 +135,7 @@ export function messageHandlers(context) {
       pinned: false,
       blockedAuthor: false,
       replyTo: null,
+      review: null,
     };
     channel.messages.push(message);
     context.invalidate(scope.channel(space.spaceId, channel.channelId));
@@ -272,6 +273,7 @@ export function messageHandlers(context) {
           pinned: false,
           blockedAuthor: false,
           replyTo: null,
+          review: null,
         });
       }
       channel.unreadCount = Math.min(channel.unreadCount + 1, MAX_UNREAD_COUNT);

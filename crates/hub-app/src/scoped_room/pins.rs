@@ -228,6 +228,10 @@ impl ScopedRoomUseCases {
             );
         }
         self.mark_message_views(device, room_id, channel_id, &state, &mut views)?;
+        // Test round 1, T34: a pinned message waiting for review shows only
+        // to its author and to a reviewer, as on the page.
+        let reader = self.held_reader(&state)?;
+        views.retain(|view| reader.shows(view));
         Ok(views)
     }
 

@@ -6,8 +6,9 @@
 // exactly (ADR 0055 plan slice S7b2a), plus that same file's
 // `ScopedMessageDeliveryDto` (ADR 0055 plan slice M07e2, owner decision 57),
 // `ScopedReactionDto` with the pinned flag (ADR 0055 plan slice S42d), the
-// blocked-author flag (plan slice S40) and the reply reference,
-// `ScopedMessageReplyDto` (test round 1, T20).
+// blocked-author flag (plan slice S40), the reply reference,
+// `ScopedMessageReplyDto` (test round 1, T20), and why a message waits for
+// review, `ScopedMessageReviewDto` (test round 1, T34).
 
 import {
   array,
@@ -118,6 +119,21 @@ export interface ScopedMessageReply {
   mentionsReader: boolean;
 }
 
+/**
+ * `ScopedMessageReviewDto` (test round 1, T34): why a message waits for review
+ * under the Space's word filter. Only its author and members who hold
+ * `moderate_messages` are shown such a message. `revisionOperationId` is the
+ * revision held -- the create, or the edit whose text is current -- which
+ * `scopedApproveMessage` names; `entries` the word-filter entries that hold
+ * it, by label (`spam`, `salak*`, or a built-in list's word), at least one;
+ * `expiresAtMs` when it is gone for everyone unless approved.
+ */
+export interface ScopedMessageReview {
+  revisionOperationId: string;
+  entries: string[];
+  expiresAtMs: number;
+}
+
 export interface ScopedMessage {
   messageId: string;
   createOperationId: string;
@@ -135,6 +151,12 @@ export interface ScopedMessage {
   blockedAuthor: boolean;
   /** The message this one answers, `null` for one that answers nothing. */
   replyTo: ScopedMessageReply | null;
+  /**
+   * Why the message waits for review, `null` for one that does not. Every
+   * parsed message carries it; a row made on this device before the backend
+   * answered (the send queue's own) may leave it out.
+   */
+  review?: ScopedMessageReview | null;
 }
 
 export function parseScopedMessageAttachment(value: unknown): ScopedMessageAttachment {
@@ -280,6 +302,23 @@ function parseScopedMessageReply(value: unknown): ScopedMessageReply {
   };
 }
 
+function parseScopedMessageReview(value: unknown): ScopedMessageReview {
+  const review = record(value, "Scoped message review");
+  exactKeys(review, ["revisionOperationId", "entries", "expiresAtMs"], "Scoped message review");
+  assertScopedId(review.revisionOperationId, "review revisionOperationId");
+  const entries = array(review.entries, "Scoped message review entries").map((entry) => {
+    assertNonEmptyString(entry, "Scoped message review entry");
+    return entry;
+  });
+  if (entries.length === 0) throw new Error("Scoped message review entries is invalid");
+  assertSafeCount(review.expiresAtMs, "review expiresAtMs");
+  return {
+    revisionOperationId: review.revisionOperationId,
+    entries,
+    expiresAtMs: review.expiresAtMs,
+  };
+}
+
 export function parseScopedMessage(value: unknown): ScopedMessage {
   const message = record(value, "Scoped message");
   exactKeys(
@@ -297,6 +336,7 @@ export function parseScopedMessage(value: unknown): ScopedMessage {
       "pinned",
       "blockedAuthor",
       "replyTo",
+      "review",
     ],
     "Scoped message",
   );
@@ -312,6 +352,7 @@ export function parseScopedMessage(value: unknown): ScopedMessage {
   assertBoolean(message.pinned, "pinned");
   assertBoolean(message.blockedAuthor, "blockedAuthor");
   const replyTo = message.replyTo === null ? null : parseScopedMessageReply(message.replyTo);
+  const review = message.review === null ? null : parseScopedMessageReview(message.review);
   return {
     messageId: message.messageId,
     createOperationId: message.createOperationId,
@@ -325,6 +366,7 @@ export function parseScopedMessage(value: unknown): ScopedMessage {
     pinned: message.pinned,
     blockedAuthor: message.blockedAuthor,
     replyTo,
+    review,
   };
 }
 

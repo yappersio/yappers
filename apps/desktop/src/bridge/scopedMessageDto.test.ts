@@ -22,6 +22,7 @@ function baseMessage(content: unknown, delivery: unknown = null) {
     pinned: false,
     blockedAuthor: false,
     replyTo: null,
+    review: null,
   };
 }
 
@@ -43,6 +44,7 @@ describe("parseScopedMessage: available content", () => {
       pinned: false,
       blockedAuthor: false,
       replyTo: null,
+      review: null,
     });
   });
 
@@ -233,6 +235,41 @@ describe("parseScopedMessage: blockedAuthor (plan slice S40)", () => {
     expect(() =>
       parseScopedMessage({ ...baseMessage({ kind: "deleted" }), blockedAuthor: "yes" }),
     ).toThrow();
+  });
+});
+
+describe("parseScopedMessage: review (test round 1, T34)", () => {
+  const REVISION_ID = "7".repeat(64);
+  const review = {
+    revisionOperationId: REVISION_ID,
+    entries: ["pills", "salak*"],
+    expiresAtMs: 1_737_604_800_000,
+  };
+
+  it("accepts a message waiting for review, and one that does not", () => {
+    const held = parseScopedMessage({
+      ...baseMessage({ kind: "available", text: "more *** now", attachments: [] }),
+      review,
+    });
+    expect(held.review).toEqual(review);
+    expect(parseScopedMessage(baseMessage({ kind: "deleted" })).review).toBeNull();
+  });
+
+  it("rejects a message missing the field or with a malformed review", () => {
+    const { review: _review, ...withoutReview } = baseMessage({ kind: "deleted" });
+    expect(() => parseScopedMessage(withoutReview)).toThrow();
+    for (const malformed of [
+      { ...review, revisionOperationId: "short" },
+      { ...review, entries: [] },
+      { ...review, entries: [""] },
+      { ...review, expiresAtMs: -1 },
+      { ...review, extra: true },
+      "held",
+    ]) {
+      expect(() =>
+        parseScopedMessage({ ...baseMessage({ kind: "deleted" }), review: malformed }),
+      ).toThrow();
+    }
   });
 });
 

@@ -10,10 +10,10 @@ use hub_app::{
     ScopedAttachmentState, ScopedCategorySummary, ScopedChannelSummary, ScopedEndpointHintError,
     ScopedInviteLink, ScopedInviteLinkError, ScopedInviteRedemptionError, ScopedInviteTicket,
     ScopedMessageAttachmentReference, ScopedMessageContent, ScopedMessageCursor,
-    ScopedMessageDelivery, ScopedMessagePageRequest, ScopedMessageReply, ScopedMessageView,
-    ScopedProjectionError, ScopedReactionSummary, ScopedReadMarkerError, ScopedReplyState,
-    ScopedRoomError, ScopedSpaceMember, ScopedSpaceSummary, ScopedSyncingSpace, ScopedSyncingState,
-    UnlockedLocalDevice,
+    ScopedMessageDelivery, ScopedMessagePageRequest, ScopedMessageReply, ScopedMessageReview,
+    ScopedMessageView, ScopedProjectionError, ScopedReactionSummary, ScopedReadMarkerError,
+    ScopedReplyState, ScopedRoomError, ScopedSpaceMember, ScopedSpaceSummary, ScopedSyncingSpace,
+    ScopedSyncingState, UnlockedLocalDevice,
 };
 use hub_core::ids::{AccountId, RoomChannelId, RoomId, RoomMessageId, RoomOperationId};
 use hub_core::room_scoped_control::{
@@ -62,6 +62,9 @@ pub(crate) enum ScopedErrorKind {
     /// A reply named a message this device holds in another channel, or
     /// holds as no message at all (test round 1, T20).
     ReplyTargetOutsideChannel,
+    /// The Space's word filter blocks the text about to be sent (test round
+    /// 1, T34): `scoped_check_outgoing_text` names the entries.
+    WordFilterBlocked,
     Internal,
 }
 
@@ -79,6 +82,7 @@ impl ScopedErrorKind {
             Self::AttachmentNotDownloaded => "scoped_attachment_not_downloaded",
             Self::AttachmentPreviewTooLarge => "scoped_attachment_preview_too_large",
             Self::ReplyTargetOutsideChannel => "scoped_reply_target_outside_channel",
+            Self::WordFilterBlocked => "scoped_word_filter_blocked",
             Self::Internal => "scoped_internal",
         }
     }
@@ -338,7 +342,9 @@ struct ScopedSpaceMemberDto {
 /// `blocked_author` is whether the local account blocked the author (plan
 /// slice S40): the content is still there, for a UI to collapse. `reply_to`
 /// is the message it answers (test round 1, T20), `null` for one that
-/// answers nothing.
+/// answers nothing. `review` is why the message waits for review (test round
+/// 1, T34), `null` for one that does not: only its author and members who
+/// hold `moderate_messages` are shown such a message.
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(super) struct ScopedMessageDto {
@@ -354,6 +360,20 @@ pub(super) struct ScopedMessageDto {
     pinned: bool,
     blocked_author: bool,
     reply_to: Option<ScopedMessageReplyDto>,
+    review: Option<ScopedMessageReviewDto>,
+}
+
+/// Why a message waits for review (test round 1, T34):
+/// `revision_operation_id` is the revision held -- its create, or the edit
+/// whose text is current -- which `scoped_approve_message` names; `entries`
+/// the word-filter entries that hold it, by label (`spam`, `salak*`, or a
+/// built-in list's word); `expires_at_ms` when it is gone unless approved.
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ScopedMessageReviewDto {
+    revision_operation_id: String,
+    entries: Vec<String>,
+    expires_at_ms: u64,
 }
 
 /// The message a reply answers (test round 1, T20), as this device resolves
@@ -547,6 +567,15 @@ pub(super) fn scoped_message_dto(view: ScopedMessageView) -> ScopedMessageDto {
         pinned: view.pinned,
         blocked_author: view.blocked_author,
         reply_to: view.reply_to.map(scoped_message_reply_dto),
+        review: view.review.map(scoped_message_review_dto),
+    }
+}
+
+fn scoped_message_review_dto(review: ScopedMessageReview) -> ScopedMessageReviewDto {
+    ScopedMessageReviewDto {
+        revision_operation_id: encode_id(review.revision_operation_id.as_bytes()),
+        entries: review.entries,
+        expires_at_ms: review.expires_at_ms,
     }
 }
 
@@ -761,7 +790,8 @@ pub(super) fn scoped_room_error_kind(error: &ScopedRoomError) -> ScopedErrorKind
         | E::ReactionNotFound { .. }
         | E::ChannelArchived { .. }
         | E::SpaceArchived { .. }
-        | E::AttachmentOriginNotFound { .. } => ScopedErrorKind::NotFound,
+        | E::AttachmentOriginNotFound { .. }
+        | E::HeldMessageNotFound { .. } => ScopedErrorKind::NotFound,
         E::AuthorityUnavailable { .. } | E::NotSpaceMember { .. } => ScopedErrorKind::NotMember,
         E::NoChannelAccess { .. } => ScopedErrorKind::NoChannelAccess,
         E::RoomLockUnavailable
@@ -813,13 +843,15 @@ pub(super) fn scoped_room_error_kind(error: &ScopedRoomError) -> ScopedErrorKind
         | E::RoomOrigin(_) => ScopedErrorKind::StorageUnavailable,
         E::AttachmentPreviewTooLarge { .. } => ScopedErrorKind::AttachmentPreviewTooLarge,
         E::ReplyTargetOutsideChannel { .. } => ScopedErrorKind::ReplyTargetOutsideChannel,
+        E::WordFilterBlocked { .. } => ScopedErrorKind::WordFilterBlocked,
         E::Limit(_)
         | E::ControlShape(_)
         | E::Reaction(_)
         | E::TooManyAttachments { .. }
         | E::AttachmentFileSizeInvalid { .. }
         | E::AttachmentExportDestinationInvalid { .. }
-        | E::SpaceAvatarImage(_) => ScopedErrorKind::InvalidInput,
+        | E::SpaceAvatarImage(_)
+        | E::WordFilterEntriesExceeded { .. } => ScopedErrorKind::InvalidInput,
     }
 }
 
@@ -2189,6 +2221,7 @@ mod tests {
                 "pinned",
                 "reactions",
                 "replyTo",
+                "review",
             ]
         );
         assert_eq!(message["reactions"], serde_json::json!([]));
@@ -2480,6 +2513,7 @@ mod tests {
                 pinned: false,
                 blocked_author: false,
                 reply_to: None,
+                review: None,
             }
         }
 
@@ -2518,6 +2552,7 @@ mod tests {
             pinned: false,
             blocked_author,
             reply_to: None,
+            review: None,
         };
 
         let blocked = serde_json::to_value(scoped_message_dto(view(true))).unwrap();
@@ -2541,8 +2576,52 @@ mod tests {
                 "pinned",
                 "reactions",
                 "replyTo",
+                "review",
             ]
         );
+    }
+
+    /// Test round 1, T34: a message waiting for review carries why, and one
+    /// that does not carries `null`.
+    #[test]
+    fn scoped_message_dto_carries_the_review() {
+        use hub_core::ids::{DeviceId, RoomMessageId};
+
+        let view = |review| ScopedMessageView {
+            message_id: RoomMessageId::from_bytes([1; 32]),
+            create_operation_id: RoomOperationId::from_bytes([2; 32]),
+            author_account_id: AccountId::from_bytes([3; 32]),
+            author_device_id: DeviceId::from_bytes([4; 32]),
+            created_at_ms: 0,
+            content: ScopedMessageContent::Available {
+                text: Some("more *** now".to_owned()),
+                attachments: Vec::new(),
+            },
+            edited: false,
+            delivery: None,
+            reactions: Vec::new(),
+            pinned: false,
+            blocked_author: false,
+            reply_to: None,
+            review,
+        };
+
+        let held = serde_json::to_value(scoped_message_dto(view(Some(ScopedMessageReview {
+            revision_operation_id: RoomOperationId::from_bytes([7; 32]),
+            entries: vec!["pills".to_owned(), "salak*".to_owned()],
+            expires_at_ms: 604_800_000,
+        }))))
+        .unwrap();
+        assert_eq!(
+            held["review"],
+            serde_json::json!({
+                "revisionOperationId": encode_id(&[7; 32]),
+                "entries": ["pills", "salak*"],
+                "expiresAtMs": 604_800_000_u64,
+            })
+        );
+        let shown = serde_json::to_value(scoped_message_dto(view(None))).unwrap();
+        assert!(shown["review"].is_null());
     }
 
     /// Test round 1, T20: a reply's target crosses the DTO in each of its
@@ -2570,6 +2649,7 @@ mod tests {
                 target_operation_id: RoomOperationId::from_bytes([5; 32]),
                 state,
             }),
+            review: None,
         };
         let reply_of = |state| {
             serde_json::to_value(scoped_message_dto(view(state))).unwrap()["replyTo"].clone()

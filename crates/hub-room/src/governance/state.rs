@@ -15,6 +15,11 @@
 //! semantics and a deletion is final (erratum E12). A join's history is
 //! the Space's history policy its invite read (design section 3.1.12,
 //! difference 2), `ALL_RETAINED` when it read none.
+//!
+//! The word filter (test round 1, T34) reads the same way -- its settings
+//! and each page of its entries are subjects of their own -- and keeps every
+//! effective version besides, since a hold judges a message by the filter in
+//! force when it was written. Approvals are a set, as pins are, and final.
 
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -27,12 +32,14 @@ use hub_core::{
         AccountId, ChannelKeyEpochId, DeviceId, ManifestId, RoomCategoryId, RoomChannelId, RoomId,
         RoomOperationId,
     },
+    limits::ROOM_WORD_FILTER_PAGES,
     room::RoomName,
     room_category::derive_room_category_id,
     room_permissions::{RoomHistoryEntitlement, RoomPermissions},
     room_scoped_control::{
         DecodedRoomScopedControlAction as Action, RoomChannelAccessGrantee, RoomChannelAccessMode,
-        RoomChannelType, RoomScopedDenialKind, RoomScopedJoinPolicy,
+        RoomChannelType, RoomScopedDenialKind, RoomScopedJoinPolicy, RoomWordFilterEntry,
+        RoomWordFilterSetAction,
     },
     room_scoped_governance::{ChannelField, SpaceField, SubjectKey},
 };
@@ -83,6 +90,25 @@ pub struct GovernanceDeviceLoss {
 pub struct GovernanceLossRecord {
     pub record_operation_ids: BTreeSet<RoomOperationId>,
     pub cutoffs: ScopedChainCutoffs,
+}
+
+/// One effective record of the Space's word filter (test round 1, T34): its
+/// id, when it was signed, and what it sets.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct GovernanceWordFilterVersion {
+    pub operation_id: RoomOperationId,
+    pub created_at_ms: u64,
+    pub part: GovernanceWordFilterPart,
+}
+
+/// What one word-filter record sets: the settings, or one page's entries.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum GovernanceWordFilterPart {
+    Settings(RoomWordFilterSetAction),
+    Page {
+        page: u8,
+        entries: Vec<RoomWordFilterEntry>,
+    },
 }
 
 /// One live access grant of a channel.
@@ -162,6 +188,13 @@ pub struct GovernanceState {
     join_histories: BTreeMap<RoomOperationId, RoomHistoryEntitlement>,
     routes: BTreeMap<(AccountId, RoomOperationId), ScopedSpaceMailboxRoute>,
     pins: BTreeMap<RoomChannelId, BTreeMap<RoomOperationId, RoomOperationId>>,
+    /// The word filter's current settings and pages (test round 1, T34).
+    word_filter_settings: Option<GovernanceWordFilterVersion>,
+    word_filter_pages: BTreeMap<u8, GovernanceWordFilterVersion>,
+    /// Every effective word-filter record, ascending by (creation time, id).
+    word_filter_versions: Vec<GovernanceWordFilterVersion>,
+    /// Each channel to the message revisions an effective approval names.
+    approvals: BTreeMap<RoomChannelId, BTreeSet<RoomOperationId>>,
     /// Every stored record's creation time, with or without effect: a
     /// history anchor's.
     created: BTreeMap<RoomOperationId, u64>,
@@ -213,6 +246,25 @@ fn effective_of(ctx: &Ctx<'_>, subject: SubjectId) -> Vec<NodeId> {
         .copied()
         .filter(|node| graph.nodes[*node].verdict.is_effective())
         .collect()
+}
+
+/// The word-filter record `node` as a version: `None` for a record of
+/// another kind.
+fn word_filter_version(ctx: &Ctx<'_>, node: NodeId) -> Option<GovernanceWordFilterVersion> {
+    let record = ctx.record(node);
+    let part = match &record.action {
+        Action::WordFilterSet(set) => GovernanceWordFilterPart::Settings(set.clone()),
+        Action::WordFilterEntriesSet(set) => GovernanceWordFilterPart::Page {
+            page: set.page,
+            entries: set.entries.as_slice().to_vec(),
+        },
+        _ => return None,
+    };
+    Some(GovernanceWordFilterVersion {
+        operation_id: record.id(),
+        created_at_ms: record.body().created_at_ms,
+        part,
+    })
 }
 
 /// Whether the effective `grant`, an assignment or appointment, stands: no
@@ -316,6 +368,10 @@ impl GovernanceState {
             join_histories: BTreeMap::new(),
             routes: BTreeMap::new(),
             pins: BTreeMap::new(),
+            word_filter_settings: None,
+            word_filter_pages: BTreeMap::new(),
+            word_filter_versions: Vec::new(),
+            approvals: BTreeMap::new(),
             created: BTreeMap::new(),
             admitted: BTreeMap::new(),
         };
@@ -344,6 +400,18 @@ impl GovernanceState {
             && let Action::SpaceHistoryPolicySet(set) = &graph.nodes[node].action
         {
             state.history_policy = Some((graph.nodes[node].id(), set.history));
+        }
+        state.word_filter_settings = current(&ctx, space_field(SpaceField::WordFilter), |_| true)
+            .and_then(|node| word_filter_version(&ctx, node));
+        for page in 0..ROOM_WORD_FILTER_PAGES {
+            let Ok(page) = u8::try_from(page) else {
+                continue;
+            };
+            let current_page = current(&ctx, SubjectId::WordFilterPage(page), |_| true)
+                .and_then(|node| word_filter_version(&ctx, node));
+            if let Some(version) = current_page {
+                state.word_filter_pages.insert(page, version);
+            }
         }
         if let Some(genesis) = &state.genesis {
             state
@@ -398,6 +466,9 @@ impl GovernanceState {
         state
             .ineffective_epochs
             .retain(|epoch_id, _| !epochs.contains_key(epoch_id));
+        state
+            .word_filter_versions
+            .sort_by_key(|version| (version.created_at_ms, version.operation_id));
         state.add_accounts(&ctx);
         state.add_open_invites(&ctx);
         state.add_channels(&ctx);
@@ -562,6 +633,17 @@ impl GovernanceState {
                         },
                     );
                 }
+            }
+            (Action::WordFilterSet(_) | Action::WordFilterEntriesSet(_), _) => {
+                if let Some(version) = word_filter_version(ctx, node) {
+                    self.word_filter_versions.push(version);
+                }
+            }
+            (Action::MessageApproved(approval), Some(channel)) => {
+                self.approvals
+                    .entry(channel)
+                    .or_default()
+                    .insert(approval.revision_operation_id);
             }
             (Action::MessagePinned(pin), Some(channel)) => {
                 let unpinned = effective_of(
@@ -1772,6 +1854,39 @@ impl GovernanceState {
             .into_iter()
             .flatten()
             .map(|(pin_id, message)| (*pin_id, *message))
+    }
+
+    /// The word filter's current settings (test round 1, T34), once a
+    /// record set them.
+    #[must_use]
+    pub fn word_filter_settings(&self) -> Option<&GovernanceWordFilterVersion> {
+        self.word_filter_settings.as_ref()
+    }
+
+    /// The word filter's current page records, ascending by page: its
+    /// entries are theirs, in page order.
+    pub fn word_filter_pages(&self) -> impl Iterator<Item = &GovernanceWordFilterVersion> + '_ {
+        self.word_filter_pages.values()
+    }
+
+    /// Every effective word-filter record, current or not, ascending by
+    /// (creation time, id): what the filter was when a message was written.
+    #[must_use]
+    pub fn word_filter_versions(&self) -> &[GovernanceWordFilterVersion] {
+        &self.word_filter_versions
+    }
+
+    /// Whether an effective approval in `channel_id` names the message
+    /// revision `revision_operation_id` (test round 1, T34).
+    #[must_use]
+    pub fn is_approved(
+        &self,
+        channel_id: RoomChannelId,
+        revision_operation_id: RoomOperationId,
+    ) -> bool {
+        self.approvals
+            .get(&channel_id)
+            .is_some_and(|approved| approved.contains(&revision_operation_id))
     }
 
     /// Whether the governance record `operation_id` is admitted, with

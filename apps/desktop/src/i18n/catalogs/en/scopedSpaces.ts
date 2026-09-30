@@ -271,6 +271,8 @@ export const scopedSpacesMessages = {
         return "Manage roles";
       case "manage_space":
         return "Manage Space";
+      case "moderate_messages":
+        return "Moderate messages";
     }
   },
 
@@ -520,6 +522,8 @@ export const scopedSpacesMessages = {
         return "Local storage is unavailable on this device right now.";
       case "scoped_audio_unavailable":
         return "This device's microphones and speakers can't be listed right now. Check that one is connected, then try again.";
+      case "scoped_word_filter_blocked":
+        return "This Space's word filter blocks that message.";
       case "scoped_internal":
         return "Something went wrong on this device.";
       case "scoped_avatar_invalid_type":

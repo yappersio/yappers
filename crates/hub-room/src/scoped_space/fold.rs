@@ -3370,6 +3370,16 @@ fn authorize_governance(
         DecodedRoomScopedControlAction::OwnershipTransferred(action) => {
             authorize_ownership_transferred(state, operation, &action)
         }
+        DecodedRoomScopedControlAction::WordFilterSet(_)
+        | DecodedRoomScopedControlAction::WordFilterEntriesSet(_) => require_permission(
+            state,
+            operation,
+            RoomPermissions::MODERATE_MESSAGES,
+            ScopedRejectReason::WordFilterPermissionDenied,
+        ),
+        DecodedRoomScopedControlAction::MessageApproved(_) => {
+            authorize_message_approved(state, operation)
+        }
     }
 }
 
@@ -4283,6 +4293,29 @@ fn authorize_channel_setting(
         return ScopedAuthorization::Reject(ScopedRejectReason::UnknownChannel);
     }
     require_channel_permission(state, operation, RoomPermissions::MANAGE_CHANNELS, denied)
+}
+
+/// Approves a message the word filter holds (test round 1, T34) under the
+/// rule [`authorize_channel_setting`] gives a channel's settings, with
+/// `moderate_messages` for `manage_channels`: the channel must exist, and the
+/// author needs the permission and access to it at its own position. The
+/// fold keeps no approvals: the subject model's reads are the only ones.
+fn authorize_message_approved(
+    state: &ScopedSpaceState,
+    operation: &SignedRoomScopedOperation,
+) -> ScopedAuthorization {
+    let Some(channel_id) = operation.unsigned.id_body.scope.channel_id else {
+        return ScopedAuthorization::Reject(ScopedRejectReason::InvalidPayload);
+    };
+    if !state.channels.contains_key(&channel_id) {
+        return ScopedAuthorization::Reject(ScopedRejectReason::UnknownChannel);
+    }
+    require_channel_permission(
+        state,
+        operation,
+        RoomPermissions::MODERATE_MESSAGES,
+        ScopedRejectReason::MessageApprovalPermissionDenied,
+    )
 }
 
 /// Renames the Space (ADR 0055 plan slice S41b) under exactly the rule
@@ -7854,6 +7887,11 @@ fn apply_admitted_governance(
                 pin.unpins.insert(operation_id);
             }
         }
+        // Test round 1, T34: the word filter and its approvals change no
+        // state this fold reads; the subject model's state carries them.
+        DecodedRoomScopedControlAction::WordFilterSet(_)
+        | DecodedRoomScopedControlAction::WordFilterEntriesSet(_)
+        | DecodedRoomScopedControlAction::MessageApproved(_) => {}
     }
 }
 

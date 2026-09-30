@@ -290,6 +290,10 @@ mod voice_links_tests;
 mod voice_presence;
 #[cfg(test)]
 mod voice_presence_tests;
+// Test round 1, T34: the Space's word filter -- masking, holding for review
+// and blocking by a signed Space rule every member enforces -- and its review
+// queue.
+mod word_filter;
 // SYNC-ROBUST (SR-A2): a session's writer queue -- bounded classes with
 // declared overflow actions, none of which closes the session -- and the
 // task that owns its send stream.
@@ -377,6 +381,10 @@ pub use sync::{
     ScopedAttachmentPermitRequestError, ScopedSyncError, ScopedSyncHandle, spawn_scoped_sync,
 };
 pub use voice_links::ScopedVoiceMediaError;
+pub use word_filter::{
+    MAX_SCOPED_HELD_MESSAGES, SCOPED_WORD_FILTER_DEFAULT_HOLD_DAYS, ScopedHeldMessage,
+    ScopedMessageReview, ScopedOutgoingTextCheck, ScopedWordFilter, ScopedWordFilterRule,
+};
 // `pub(crate)`: `HubApp` (crate root) holds this device's voice links, and
 // `crate::account_protocol_server` hands them the voice link transport of
 // the shared router (plan slice V5b).
@@ -1067,6 +1075,30 @@ pub enum ScopedRoomError {
     /// `crate::AccountNetworkRuntime::fetch_scoped_space_avatar`.
     #[error("room {room_id:?} space avatar ciphertext has not been downloaded to this device")]
     SpaceAvatarNotDownloaded { room_id: RoomId },
+    /// Test round 1, T34: the Space's word filter blocks the text about to
+    /// be sent, by the entries named; an honest client refuses to send it
+    /// (`word_filter`'s module doc). Checked before anything is signed.
+    #[error("room {room_id:?} word filter blocks this text: {entries:?}")]
+    WordFilterBlocked {
+        room_id: RoomId,
+        entries: Vec<String>,
+    },
+    /// Test round 1, T34: [`ScopedRoomUseCases::set_word_filter`]'s refusal
+    /// of more entries than a word filter holds.
+    #[error("word filter of {actual} entries exceeds the bound of {max}")]
+    WordFilterEntriesExceeded { max: usize, actual: usize },
+    /// Test round 1, T34: [`ScopedRoomUseCases::approve_message`]'s refusal
+    /// when `revision_operation_id` is not the current revision of a message
+    /// of `channel_id` the word filter holds here now: edited, deleted,
+    /// approved or gone meanwhile, or never held.
+    #[error(
+        "room {room_id:?} channel {channel_id:?} holds no revision {revision_operation_id:?} for review"
+    )]
+    HeldMessageNotFound {
+        room_id: RoomId,
+        channel_id: RoomChannelId,
+        revision_operation_id: RoomOperationId,
+    },
 }
 
 /// Scoped-room use cases (ADR 0055 plan slice S6). Construct through
@@ -2607,7 +2639,8 @@ impl ScopedRoomUseCases {
     /// when the local account does not read the channel, and with
     /// [`ScopedRoomError::Rejected`] carrying `ChannelReadOnly` when it
     /// reads it only (`authoring::writing_membership`), as [`Self::edit_text`]
-    /// is.
+    /// is, and with [`ScopedRoomError::WordFilterBlocked`] when the Space's
+    /// word filter blocks `text` (test round 1, T34, `word_filter`).
     ///
     /// ADR 0055 plan slice S32: before anything is encrypted, the send
     /// path's rotation hook ([`Self::refresh_channel_epoch`]) gives the
@@ -2684,6 +2717,9 @@ impl ScopedRoomUseCases {
         require_text_channel(&context_state, channel_id)?;
         let membership =
             authoring::writing_membership(&context_state, room_id, channel_id, account_id)?;
+        // Test round 1, T34: an honest sender refuses what the word filter
+        // blocks, before anything is signed.
+        self.refuse_blocked_text(&context_state, text, now_ms)?;
         let epoch = context_state.channel_key_epoch(channel_id).ok_or(
             ScopedRoomError::NoChannelKeyEpoch {
                 room_id,
@@ -2878,6 +2914,8 @@ impl ScopedRoomUseCases {
         require_text_channel(&context_state, channel_id)?;
         let membership =
             authoring::writing_membership(&context_state, room_id, channel_id, account_id)?;
+        // Test round 1, T34: an edit is refused as a new message would be.
+        self.refuse_blocked_text(&context_state, text, now_ms)?;
         let epoch = context_state.channel_key_epoch(channel_id).ok_or(
             ScopedRoomError::NoChannelKeyEpoch {
                 room_id,

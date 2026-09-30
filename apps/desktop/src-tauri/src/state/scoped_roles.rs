@@ -62,7 +62,7 @@ use super::{DesktopState, DesktopStateError, encode_id, now_ms};
 /// Every assignable permission ([`RoomPermissions`]) by its stable name, in
 /// ascending name order: the order every permission list crosses the bridge
 /// in, both ways (see this module's own doc).
-const SCOPED_PERMISSION_NAMES: [(&str, RoomPermissions); 13] = [
+const SCOPED_PERMISSION_NAMES: [(&str, RoomPermissions); 14] = [
     ("add_reactions", RoomPermissions::ADD_REACTIONS),
     ("ban", RoomPermissions::BAN),
     (
@@ -75,6 +75,7 @@ const SCOPED_PERMISSION_NAMES: [(&str, RoomPermissions); 13] = [
     ("manage_channels", RoomPermissions::MANAGE_CHANNELS),
     ("manage_roles", RoomPermissions::MANAGE_ROLES),
     ("manage_space", RoomPermissions::MANAGE_SPACE),
+    ("moderate_messages", RoomPermissions::MODERATE_MESSAGES),
     ("send_message", RoomPermissions::SEND_MESSAGE),
     ("speak", RoomPermissions::SPEAK),
     ("unban", RoomPermissions::UNBAN),
@@ -417,7 +418,7 @@ mod tests {
     use crate::state::ScopedErrorKind;
 
     /// Every permission name, in the order the bridge carries them.
-    const ALL_PERMISSIONS: [&str; 13] = [
+    const ALL_PERMISSIONS: [&str; 14] = [
         "add_reactions",
         "ban",
         "delete_others_messages",
@@ -427,6 +428,7 @@ mod tests {
         "manage_channels",
         "manage_roles",
         "manage_space",
+        "moderate_messages",
         "send_message",
         "speak",
         "unban",

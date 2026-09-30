@@ -253,7 +253,7 @@ const _: () = assert!(
     "a KEYS_SEALED action must fit one scoped operation's body"
 );
 /// Exact maximum canonical `RoomPermissions` mask inside an action (ADR 0055
-/// plan slice S33a): `ALL_ASSIGNABLE` (0x1fff) is a two-byte Postcard varint,
+/// plan slice S33a): `ALL_ASSIGNABLE` (0x3fff) is a two-byte Postcard varint,
 /// and a mask with any other bit fails to decode.
 pub const ROOM_PERMISSIONS_MASK_BYTES: usize = 2;
 const _: () = assert!(
@@ -382,6 +382,44 @@ const _: () = assert!(
 const _: () = assert!(
     ROOM_CHANNEL_UPDATED_ACTION_BYTES <= ROOM_SCOPED_CONTROL_BODY_BYTES,
     "the largest channel metadata action must fit the scoped control body budget"
+);
+// --- Test round 1, T34: the Space's word filter and its review queue. ---
+/// Bound on one word-filter entry's text, in bytes.
+pub const ROOM_WORD_FILTER_ENTRY_BYTES: usize = 64;
+/// Entries one `WORD_FILTER_ENTRIES_SET` page carries at most.
+pub const ROOM_WORD_FILTER_PAGE_ENTRIES: usize = 100;
+/// Pages a Space's word filter has: `ROOM_WORD_FILTER_PAGES *
+/// ROOM_WORD_FILTER_PAGE_ENTRIES` = 1,000 entries in all.
+pub const ROOM_WORD_FILTER_PAGES: usize = 10;
+/// Built-in lists a `WORD_FILTER_SET` switches on at most: one each.
+pub const ROOM_WORD_FILTER_PRESETS: usize = 2;
+/// The longest a held message waits for review before it is gone, in days.
+pub const ROOM_WORD_FILTER_MAX_HOLD_DAYS: u8 = 90;
+/// Exact maximum canonical `WORD_FILTER_SET` body: V1 byte + a one-byte
+/// length prefix and `ROOM_WORD_FILTER_PRESETS` presets, each a one-byte list
+/// code and a one-byte action code + the one-byte hold retention: 7 bytes.
+pub const ROOM_WORD_FILTER_SET_ACTION_BYTES: usize = 1 + 1 + ROOM_WORD_FILTER_PRESETS * 2 + 1;
+/// Exact maximum canonical word-filter entry: a one-byte length prefix and
+/// the bounded text, a one-byte match code and a one-byte action code = 1 +
+/// 64 + 1 + 1 = 67.
+pub const ROOM_WORD_FILTER_ENTRY_ENCODED_BYTES: usize = 1 + ROOM_WORD_FILTER_ENTRY_BYTES + 1 + 1;
+/// Exact maximum canonical `WORD_FILTER_ENTRIES_SET` body: V1 byte + the
+/// one-byte page + a one-byte length prefix and `ROOM_WORD_FILTER_PAGE_ENTRIES`
+/// entries = 1 + 1 + 1 + 100 * 67 = 6,703.
+pub const ROOM_WORD_FILTER_ENTRIES_SET_ACTION_BYTES: usize =
+    1 + 1 + 1 + ROOM_WORD_FILTER_PAGE_ENTRIES * ROOM_WORD_FILTER_ENTRY_ENCODED_BYTES;
+/// Exact canonical `MESSAGE_APPROVED` body: V1 byte + the approved
+/// revision's 32-byte operation = 33.
+pub const ROOM_MESSAGE_APPROVED_ACTION_BYTES: usize = 1 + 32;
+const _: () = assert!(
+    ROOM_WORD_FILTER_ENTRY_BYTES < 1 << 7
+        && ROOM_WORD_FILTER_PAGE_ENTRIES < 1 << 7
+        && ROOM_WORD_FILTER_PAGES <= u8::MAX as usize,
+    "an entry's and a page's length prefixes must be one Postcard varint byte, a page a u8"
+);
+const _: () = assert!(
+    ROOM_WORD_FILTER_ENTRIES_SET_ACTION_BYTES <= ROOM_SCOPED_CONTROL_BODY_BYTES,
+    "a full word-filter page must fit the scoped control body budget"
 );
 // --- ADR 0055 plan slice S46j: the governance record header (wire only), ---
 // --- owner decision 91.                                                 ---

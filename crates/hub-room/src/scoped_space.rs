@@ -562,4 +562,8 @@ pub enum ScopedRejectReason {
     ConcurrentOwnershipTransfer,
     #[error("the invite's issuer lost the right to invite before or while it was accepted")]
     InviteIssuerLostRight,
+    #[error("issuer lacks moderate_messages permission for the word filter")]
+    WordFilterPermissionDenied,
+    #[error("issuer lacks moderate_messages permission for approving held messages")]
+    MessageApprovalPermissionDenied,
 }

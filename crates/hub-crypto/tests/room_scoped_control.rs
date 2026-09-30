@@ -415,7 +415,10 @@ fn scoped_control_signature_rejects_rebound_denial_subject_cutoffs_and_observed_
                 | DecodedRoomScopedControlAction::MessagePinned(_)
                 | DecodedRoomScopedControlAction::MessageUnpinned(_)
                 | DecodedRoomScopedControlAction::DeviceRevoked(_)
-                | DecodedRoomScopedControlAction::OwnershipTransferred(_) => {
+                | DecodedRoomScopedControlAction::OwnershipTransferred(_)
+                | DecodedRoomScopedControlAction::WordFilterSet(_)
+                | DecodedRoomScopedControlAction::WordFilterEntriesSet(_)
+                | DecodedRoomScopedControlAction::MessageApproved(_) => {
                     unreachable!("this regression selects only denial vectors")
                 }
             };

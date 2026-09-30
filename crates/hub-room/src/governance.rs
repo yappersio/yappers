@@ -232,7 +232,10 @@ pub use author::{
 };
 pub use graph::Frontier;
 pub use input::governance_chain_ref;
-pub use state::{GovernanceDenial, GovernanceDeviceLoss, GovernanceLossRecord, GovernanceState};
+pub use state::{
+    GovernanceDenial, GovernanceDeviceLoss, GovernanceLossRecord, GovernanceState,
+    GovernanceWordFilterPart, GovernanceWordFilterVersion,
+};
 pub use store::{GovernanceReference, SubjectHeads};
 #[cfg(test)]
 pub(crate) use subject::{action_references, implied_subject_keys};

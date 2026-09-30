@@ -29,7 +29,11 @@ impl RoomPermissions {
     /// ADR 0055 plan slice S42a: react to a message of a channel one reads,
     /// read-only (announcement) access included, as in comparable chat apps.
     pub const ADD_REACTIONS: Self = Self(1 << 12);
-    pub const ALL_ASSIGNABLE: Self = Self(0x1fff);
+    /// Test round 1, T34: write the Space's word filter and approve a
+    /// message it holds for review. The owner and an Admin hold it, as they
+    /// hold every bit, and a role can grant it.
+    pub const MODERATE_MESSAGES: Self = Self(1 << 13);
+    pub const ALL_ASSIGNABLE: Self = Self(0x3fff);
 
     pub const fn from_bits(bits: u16) -> Result<Self, RoomPermissionShapeError> {
         if bits & !Self::ALL_ASSIGNABLE.0 != 0 {

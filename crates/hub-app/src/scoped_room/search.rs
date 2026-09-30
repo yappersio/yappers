@@ -309,6 +309,12 @@ impl ScopedRoomUseCases {
             .map_err(ScopedProjectionError::from)?;
 
         let limit = limit.clamp(1, MAX_SCOPED_MESSAGE_SEARCH_PAGE_RESULTS);
+        // Test round 1, T34: a message waiting for review is a candidate only
+        // for its author and a reviewer, and every candidate matches on its
+        // masked text.
+        let reader = self
+            .held_reader(&state)
+            .map_err(ScopedProjectionError::from)?;
         let (mut results, next_within_fetched) = scan_search_candidates(
             &candidates,
             candidates.len(),
@@ -336,7 +342,7 @@ impl ScopedRoomUseCases {
                         .map_err(ScopedProjectionError::from)?;
                 let delivery = deliveries.delivery(&message.create);
                 self.open_scoped_message_view(device, room_id, channel_id, &message, delivery)
-                    .map(Some)
+                    .map(|view| reader.shows(&view).then_some(view))
             },
         )?;
         // ADR 0055 plan slice S42c: a result shows its reactions and pinned

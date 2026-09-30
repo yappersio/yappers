@@ -119,6 +119,7 @@ mod scoped_roles;
 mod scoped_space_settings;
 mod scoped_spaces;
 mod scoped_voice;
+mod scoped_word_filter;
 mod settings_file;
 mod short_codes;
 pub use scoped_attachments::{
@@ -153,6 +154,10 @@ pub use scoped_voice::{
     ScopedVoiceDevicesResponse, ScopedVoiceLevel, ScopedVoiceMicTestResponse,
     ScopedVoiceParticipantsResponse, ScopedVoicePeerVolumeResponse, ScopedVoicePeerVolumesResponse,
     ScopedVoiceSpeakersResponse, ScopedVoiceStateResponse, ScopedVoiceTransmitResponse,
+};
+pub use scoped_word_filter::{
+    ScopedHeldMessagesResponse, ScopedOutgoingTextCheckResponse, ScopedWordFilterEntryInput,
+    ScopedWordFilterPresetInput, ScopedWordFilterResponse,
 };
 pub use short_codes::{
     FriendShortCodeResponse, ResolvedShortCodeResponse, RevokeSpaceShortCodeResponse,

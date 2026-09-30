@@ -16,5 +16,8 @@ The filter folds case and diacritics and matches whole words, so a short entry t
 catch innocent messages, in the other language too. These entries are skipped:
 - Turkish: `am` (English "I am"), `ana` ("main", "mother"), `mal` ("goods"), `ag` ("ağ", network), `cim` ("çim",
   grass), `pic` (English "pic"), `oc`, `oç` and `OÇ` (English "OC"), `emi`, `sie`, `cif`, `amm` (a hesitation).
+  Also the entries that folding `ı` to `i` turns into everyday words: `siki` ("sıkı"), `sikti` ("sıktı"), `sikip`
+  ("sıkıp"), `sikici` ("sıkıcı", boring), `cikar` ("çıkar"); the family words `anam`, `anan`, `anana`, `anasi`;
+  `yaram` ("my wound"), `meme` (English "meme") and `allah`.
 - English: `xx` (kisses), `nsfw` (a content tag), `suck`, `sex`, `sexy`, `scat`, `tit`, `butt`.
 An admin can still add any of them to the Space's own list.

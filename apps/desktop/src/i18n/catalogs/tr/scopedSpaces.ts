@@ -249,6 +249,8 @@ export const scopedSpacesMessages: MessageCatalog["scopedSpaces"] = {
         return "Rolleri yönet";
       case "manage_space":
         return "Space'i yönet";
+      case "moderate_messages":
+        return "Mesajları denetle";
     }
   },
 
@@ -497,6 +499,8 @@ export const scopedSpacesMessages: MessageCatalog["scopedSpaces"] = {
         return "Yerel depolama şu anda bu cihazda kullanılamıyor.";
       case "scoped_audio_unavailable":
         return "Bu cihazın mikrofonları ve hoparlörleri şu anda listelenemiyor. Birinin bağlı olduğunu kontrol et, sonra yeniden dene.";
+      case "scoped_word_filter_blocked":
+        return "Bu Space'in kelime filtresi o mesajı engelliyor.";
       case "scoped_internal":
         return "Bu cihazda bir şeyler ters gitti.";
       case "scoped_avatar_invalid_type":

@@ -110,10 +110,10 @@ function count(html: string, text: string): number {
 }
 
 describe("ScopedRoleFields", () => {
-  it("asks for a name and the thirteen permissions grouped four ways, none checked for a new role", () => {
+  it("asks for a name and the fourteen permissions grouped four ways, none checked for a new role", () => {
     const html = render(null);
     expect(html).toContain("Role name");
-    expect(count(html, 'data-permission="')).toBe(13);
+    expect(count(html, 'data-permission="')).toBe(14);
     for (const group of ["General", "Voice", "Moderation", "Management"]) {
       expect(html).toContain(`>${group}</legend>`);
     }
@@ -132,8 +132,8 @@ describe("ScopedRoleFields", () => {
     const ban = permissionRow(html, "Ban members");
     expect(ban).toContain('disabled=""');
     expect(ban).toContain("You don&#x27;t hold this permission, so you can&#x27;t grant it.");
-    // Thirteen permissions, four of them held.
-    expect(count(html, "so you can&#x27;t grant it")).toBe(9);
+    // Fourteen permissions, four of them held.
+    expect(count(html, "so you can&#x27;t grant it")).toBe(10);
   });
 
   it("disables nothing about permissions for an account holding every one", () => {

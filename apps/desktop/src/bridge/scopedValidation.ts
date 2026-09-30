@@ -40,6 +40,7 @@ export type ScopedErrorCode =
   | "scoped_audio_unavailable"
   | "scoped_attachment_not_downloaded"
   | "scoped_attachment_preview_too_large"
+  | "scoped_word_filter_blocked"
   | "scoped_internal";
 
 export function record(value: unknown, context: string): Record<string, unknown> {
@@ -182,6 +183,7 @@ export const SCOPED_PERMISSIONS = [
   "manage_channels",
   "manage_roles",
   "manage_space",
+  "moderate_messages",
   "send_message",
   "speak",
   "unban",

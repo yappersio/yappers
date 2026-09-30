@@ -29,6 +29,9 @@
 //! | `ADMIN_APPOINTED` / `_REMOVED` | `ADMIN(incarnation)` | -- |
 //! | `SPACE_MAILBOX_ROUTE` | `ROUTE(author, incarnation)` | -- |
 //! | `OWNERSHIP_TRANSFERRED` | `SPACE_FIELD(owner)` | -- |
+//! | `WORD_FILTER_SET` | `SPACE_FIELD(word filter)` | -- |
+//! | `WORD_FILTER_ENTRIES_SET` | `WORD_FILTER_PAGE(page)` | -- |
+//! | `MESSAGE_APPROVED` | `APPROVAL(c, revision)` | -- |
 //!
 //! A route's incarnation is its `authority[0]`, or the one the transfer
 //! there names when that is the author's ownership (plan slice S38).
@@ -77,6 +80,8 @@ pub(super) enum SubjectId {
     Epoch(RoomChannelId, ChannelKeyEpochId),
     Record(RoomOperationId, RoomChannelId, AccountId),
     Pin(RoomChannelId, RoomOperationId),
+    WordFilterPage(u8),
+    Approval(RoomChannelId, RoomOperationId),
 }
 
 /// A [`RoomChannelAccessGrantee`] the evaluator can order.
@@ -107,6 +112,7 @@ const fn space_field(field: SpaceField) -> u8 {
         SpaceField::JoinPolicy => 2,
         SpaceField::HistoryPolicy => 3,
         SpaceField::Owner => 4,
+        SpaceField::WordFilter => 5,
     }
 }
 
@@ -168,6 +174,11 @@ impl SubjectId {
                 channel_id,
                 message_create_operation_id,
             } => Self::Pin(channel_id, message_create_operation_id),
+            SubjectKey::WordFilterPage(page) => Self::WordFilterPage(page),
+            SubjectKey::Approval {
+                channel_id,
+                revision_operation_id,
+            } => Self::Approval(channel_id, revision_operation_id),
         }
     }
 
@@ -255,7 +266,10 @@ pub(crate) fn action_references(action: &DecodedRoomScopedControlAction) -> Vec<
         | Action::SpaceUpdated(_)
         | Action::SpaceArchived(_)
         | Action::MessagePinned(_)
-        | Action::DeviceRevoked(_) => Vec::new(),
+        | Action::DeviceRevoked(_)
+        | Action::WordFilterSet(_)
+        | Action::WordFilterEntriesSet(_)
+        | Action::MessageApproved(_) => Vec::new(),
     }
 }
 
@@ -411,6 +425,12 @@ pub(crate) fn implied_subject_keys<'a>(
             }]
         }
         Action::OwnershipTransferred(_) => vec![SubjectKey::SpaceField(SpaceField::Owner)],
+        Action::WordFilterSet(_) => vec![SubjectKey::SpaceField(SpaceField::WordFilter)],
+        Action::WordFilterEntriesSet(set) => vec![SubjectKey::WordFilterPage(set.page)],
+        Action::MessageApproved(approval) => vec![SubjectKey::Approval {
+            channel_id: channel?,
+            revision_operation_id: approval.revision_operation_id,
+        }],
     };
     Some(writes)
 }
@@ -612,6 +632,7 @@ pub(super) fn conflict_class(action: &DecodedRoomScopedControlAction) -> u8 {
         | Action::AdminAppointed(_)
         | Action::ChannelAccessGranted(_)
         | Action::MessagePinned(_)
+        | Action::MessageApproved(_)
         | Action::RoleDefined(_)
         | Action::RoleUpdated(_)
         | Action::OwnershipTransferred(_) => 1,

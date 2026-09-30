@@ -30,19 +30,23 @@ use crate::{
         ROOM_CHANNEL_ACCESS_GRANTED_ACTION_BYTES, ROOM_CHANNEL_ACCESS_REVOKED_ACTION_BYTES,
         ROOM_CHANNEL_ARCHIVED_ACTION_BYTES, ROOM_CHANNEL_CREATED_ACTION_BYTES,
         ROOM_CHANNEL_PLACEMENT_SET_ACTION_BYTES, ROOM_CHANNEL_UPDATED_ACTION_BYTES,
-        ROOM_DEVICE_REVOKED_ACTION_BYTES, ROOM_ICON_ID_BYTES, ROOM_MESSAGE_PINNED_ACTION_BYTES,
-        ROOM_MESSAGE_UNPINNED_ACTION_BYTES, ROOM_OBSERVED_UNBAN_ACTION_BYTES,
-        ROOM_OWNERSHIP_TRANSFERRED_ACTION_BYTES, ROOM_REVOCATION_CUTOFF_ACTION_BYTES,
-        ROOM_ROLE_ASSIGNED_ACTION_BYTES, ROOM_ROLE_DEFINED_ACTION_BYTES,
-        ROOM_ROLE_DELETED_ACTION_BYTES, ROOM_ROLE_UNASSIGNED_ACTION_BYTES,
-        ROOM_ROLE_UPDATED_ACTION_BYTES, ROOM_SCOPED_CHAIN_CUTOFFS, ROOM_SCOPED_CONTROL_BODY_BYTES,
-        ROOM_SCOPED_DENIAL_ACTION_BYTES, ROOM_SCOPED_GENESIS_ID_BODY_BYTES,
-        ROOM_SCOPED_OBSERVED_BANS, ROOM_SPACE_ARCHIVED_ACTION_BYTES,
-        ROOM_SPACE_AVATAR_SET_ACTION_BYTES, ROOM_SPACE_CREATED_ACTION_BYTES,
-        ROOM_SPACE_HISTORY_POLICY_SET_ACTION_BYTES, ROOM_SPACE_JOIN_POLICY_SET_ACTION_BYTES,
-        ROOM_SPACE_MAILBOX_ROUTE_ACTION_BYTES, ROOM_SPACE_UPDATED_ACTION_BYTES,
-        ROOM_TARGET_INVITE_ACCEPTANCE_BODY_BYTES, ROOM_TARGET_INVITE_BODY_BYTES,
-        ROOM_TARGET_INVITE_CANCELLATION_BODY_BYTES, ROOM_TARGET_INVITE_DEFAULT_LIFETIME_MS,
+        ROOM_DEVICE_REVOKED_ACTION_BYTES, ROOM_ICON_ID_BYTES, ROOM_MESSAGE_APPROVED_ACTION_BYTES,
+        ROOM_MESSAGE_PINNED_ACTION_BYTES, ROOM_MESSAGE_UNPINNED_ACTION_BYTES,
+        ROOM_OBSERVED_UNBAN_ACTION_BYTES, ROOM_OWNERSHIP_TRANSFERRED_ACTION_BYTES,
+        ROOM_REVOCATION_CUTOFF_ACTION_BYTES, ROOM_ROLE_ASSIGNED_ACTION_BYTES,
+        ROOM_ROLE_DEFINED_ACTION_BYTES, ROOM_ROLE_DELETED_ACTION_BYTES,
+        ROOM_ROLE_UNASSIGNED_ACTION_BYTES, ROOM_ROLE_UPDATED_ACTION_BYTES,
+        ROOM_SCOPED_CHAIN_CUTOFFS, ROOM_SCOPED_CONTROL_BODY_BYTES, ROOM_SCOPED_DENIAL_ACTION_BYTES,
+        ROOM_SCOPED_GENESIS_ID_BODY_BYTES, ROOM_SCOPED_OBSERVED_BANS,
+        ROOM_SPACE_ARCHIVED_ACTION_BYTES, ROOM_SPACE_AVATAR_SET_ACTION_BYTES,
+        ROOM_SPACE_CREATED_ACTION_BYTES, ROOM_SPACE_HISTORY_POLICY_SET_ACTION_BYTES,
+        ROOM_SPACE_JOIN_POLICY_SET_ACTION_BYTES, ROOM_SPACE_MAILBOX_ROUTE_ACTION_BYTES,
+        ROOM_SPACE_UPDATED_ACTION_BYTES, ROOM_TARGET_INVITE_ACCEPTANCE_BODY_BYTES,
+        ROOM_TARGET_INVITE_BODY_BYTES, ROOM_TARGET_INVITE_CANCELLATION_BODY_BYTES,
+        ROOM_TARGET_INVITE_DEFAULT_LIFETIME_MS, ROOM_WORD_FILTER_ENTRIES_SET_ACTION_BYTES,
+        ROOM_WORD_FILTER_ENTRY_BYTES, ROOM_WORD_FILTER_MAX_HOLD_DAYS,
+        ROOM_WORD_FILTER_PAGE_ENTRIES, ROOM_WORD_FILTER_PAGES, ROOM_WORD_FILTER_PRESETS,
+        ROOM_WORD_FILTER_SET_ACTION_BYTES,
     },
     room::RoomName,
     room_category::RoomCategoryIdBody,
@@ -164,8 +168,24 @@ closed_kind!(
     // in SPACE_GOVERNANCE beside the Admin controls only the owner authors.
     // Each channel records what it takes from the old owner through a
     // REVOCATION_CUTOFF naming it, as for an Admin removal.
-    OWNERSHIP_TRANSFERRED = 35
+    OWNERSHIP_TRANSFERRED = 35,
+    // Test round 1, T34: the Space's word filter -- its settings and its
+    // entries, a page at a time -- in SPACE_GOVERNANCE, since every member
+    // enforces it; a moderator's approval of a message it holds, in the
+    // message's own CHANNEL_AUTHORITY scope beside its pins.
+    WORD_FILTER_SET = 36,
+    WORD_FILTER_ENTRIES_SET = 37,
+    MESSAGE_APPROVED = 38
 );
+// Test round 1, T34: how a word-filter entry matches -- a whole word, or a
+// word's start, for suffixed forms -- and what a match does: masks the
+// matched text, holds the message for review, or holds it and has an honest
+// sender refuse to send it.
+closed_kind!(RoomWordFilterMatch, WORD = 1, PREFIX = 2);
+closed_kind!(RoomWordFilterAction, MASK = 1, HOLD = 2, BLOCK = 3);
+// Test round 1, T34 and T37: the built-in word lists a Space may switch on.
+// A rule names a list and never carries its words.
+closed_kind!(RoomWordFilterPresetList, ENGLISH = 1, TURKISH = 2);
 // ADR 0055 plan slice S34c, owner decisions 32 and 34: what one channel
 // access grant lets its grantee do there. A grantee reads and writes when any
 // of its grants is `READ_WRITE`; an announcement channel is a grant to
@@ -1101,6 +1121,117 @@ impl RoomMessageUnpinnedAction {
     }
 }
 
+/// One entry of the Space's word filter (test round 1, T34): its text, how
+/// it matches -- a whole word, or a word's start (`PREFIX`, shown as
+/// `salak*`, for suffixed forms) -- and what a match does. The text is
+/// nonempty, free of surrounding whitespace, control characters and `*`, and
+/// holds a letter or a digit. How a reader normalizes and matches it is the
+/// reader's: every honest one does it the same way.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RoomWordFilterEntry {
+    pub text: BoundedString<ROOM_WORD_FILTER_ENTRY_BYTES>,
+    pub match_mode: RoomWordFilterMatch,
+    pub action: RoomWordFilterAction,
+}
+
+impl RoomWordFilterEntry {
+    pub fn validate_shape(&self) -> Result<(), RoomScopedControlShapeError> {
+        let text = self.text.as_str();
+        let forbidden = |character: char| character.is_control() || character == '*';
+        if text.trim() != text
+            || text.chars().any(forbidden)
+            || !text.chars().any(char::is_alphanumeric)
+        {
+            return Err(RoomScopedControlShapeError::InvalidWordFilterEntry);
+        }
+        Ok(())
+    }
+}
+
+/// One built-in word list a Space's word filter switches on (test round 1,
+/// T34 and T37), and what a match of its words does.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RoomWordFilterPreset {
+    pub list: RoomWordFilterPresetList,
+    pub action: RoomWordFilterAction,
+}
+
+/// Sets the Space's word filter settings (test round 1, T34), in
+/// `SPACE_GOVERNANCE`: the built-in lists it switches on, strictly ascending
+/// by list code so each at most once, and for how many days, 1 to
+/// [`ROOM_WORD_FILTER_MAX_HOLD_DAYS`], a message it holds waits for review
+/// before it is gone. The entries travel apart, a page at a time
+/// ([`RoomWordFilterEntriesSetAction`]). The current record wins as every
+/// Space setting's does.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RoomWordFilterSetAction {
+    pub version: WireVersion,
+    pub presets: BoundedVec<RoomWordFilterPreset, ROOM_WORD_FILTER_PRESETS>,
+    pub hold_days: u8,
+}
+
+impl RoomWordFilterSetAction {
+    pub fn validate_shape(&self) -> Result<(), RoomScopedControlShapeError> {
+        let presets = self.presets.as_slice();
+        if presets
+            .windows(2)
+            .any(|pair| pair[0].list.code() >= pair[1].list.code())
+        {
+            return Err(RoomScopedControlShapeError::InvalidWordFilterPresets);
+        }
+        if !(1..=ROOM_WORD_FILTER_MAX_HOLD_DAYS).contains(&self.hold_days) {
+            return Err(RoomScopedControlShapeError::InvalidWordFilterHoldDays);
+        }
+        Ok(())
+    }
+}
+
+/// Replaces one page of the Space's word-filter entries (test round 1, T34),
+/// in `SPACE_GOVERNANCE`: page `page`, below [`ROOM_WORD_FILTER_PAGES`], and
+/// its at most [`ROOM_WORD_FILTER_PAGE_ENTRIES`] entries, an empty page
+/// clearing it. The filter's entries are every page's current record's, in
+/// page order; each page is its own subject, so one control body never has
+/// to hold all 1,000.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RoomWordFilterEntriesSetAction {
+    pub version: WireVersion,
+    pub page: u8,
+    pub entries: BoundedVec<RoomWordFilterEntry, ROOM_WORD_FILTER_PAGE_ENTRIES>,
+}
+
+impl RoomWordFilterEntriesSetAction {
+    pub fn validate_shape(&self) -> Result<(), RoomScopedControlShapeError> {
+        if usize::from(self.page) >= ROOM_WORD_FILTER_PAGES {
+            return Err(RoomScopedControlShapeError::InvalidWordFilterPage);
+        }
+        for entry in self.entries.as_slice() {
+            entry.validate_shape()?;
+        }
+        Ok(())
+    }
+}
+
+/// Approves one revision of a message of its own channel that the word
+/// filter holds for review (test round 1, T34), in that channel's
+/// `CHANNEL_AUTHORITY` scope: `revision_operation_id` names the message's
+/// `MESSAGE_CREATED`, or the `MESSAGE_EDITED` whose text is current, so an
+/// edit after the approval is judged again. Governance cannot read the
+/// message and never resolves it; the read side does.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RoomMessageApprovedAction {
+    pub version: WireVersion,
+    pub revision_operation_id: RoomOperationId,
+}
+
+impl RoomMessageApprovedAction {
+    pub fn validate_shape(&self) -> Result<(), RoomScopedControlShapeError> {
+        if self.revision_operation_id.as_bytes() == &[0; 32] {
+            return Err(RoomScopedControlShapeError::ZeroIdentifier);
+        }
+        Ok(())
+    }
+}
+
 /// A role name is a display name bounded like a channel's: nonempty, free of
 /// surrounding whitespace and control characters. Naming a role "Admin"
 /// grants nothing of the system Admin class (ADR 0055 plan section 2.4).
@@ -1452,6 +1583,9 @@ pub enum DecodedRoomScopedControlAction {
     MessageUnpinned(RoomMessageUnpinnedAction),
     DeviceRevoked(RoomDeviceRevokedAction),
     OwnershipTransferred(RoomOwnershipTransferredAction),
+    WordFilterSet(RoomWordFilterSetAction),
+    WordFilterEntriesSet(RoomWordFilterEntriesSetAction),
+    MessageApproved(RoomMessageApprovedAction),
 }
 
 impl RoomChannelAccessGrantedAction {
@@ -1678,6 +1812,17 @@ impl RoomScopedControlAction {
     ) -> Result<Self, CanonicalWireError> {
         Self::encode(RoomScopedControlKind::OWNERSHIP_TRANSFERRED, body)
     }
+    pub fn word_filter_set(body: &RoomWordFilterSetAction) -> Result<Self, CanonicalWireError> {
+        Self::encode(RoomScopedControlKind::WORD_FILTER_SET, body)
+    }
+    pub fn word_filter_entries_set(
+        body: &RoomWordFilterEntriesSetAction,
+    ) -> Result<Self, CanonicalWireError> {
+        Self::encode(RoomScopedControlKind::WORD_FILTER_ENTRIES_SET, body)
+    }
+    pub fn message_approved(body: &RoomMessageApprovedAction) -> Result<Self, CanonicalWireError> {
+        Self::encode(RoomScopedControlKind::MESSAGE_APPROVED, body)
+    }
 
     fn encode<T: CanonicalBody>(
         kind: RoomScopedControlKind,
@@ -1786,6 +1931,14 @@ impl RoomScopedControlAction {
                 decode_canonical_body(self.body.as_slice())
                     .map(DecodedRoomScopedControlAction::OwnershipTransferred)
             }
+            RoomScopedControlKind::WORD_FILTER_SET => decode_canonical_body(self.body.as_slice())
+                .map(DecodedRoomScopedControlAction::WordFilterSet),
+            RoomScopedControlKind::WORD_FILTER_ENTRIES_SET => {
+                decode_canonical_body(self.body.as_slice())
+                    .map(DecodedRoomScopedControlAction::WordFilterEntriesSet)
+            }
+            RoomScopedControlKind::MESSAGE_APPROVED => decode_canonical_body(self.body.as_slice())
+                .map(DecodedRoomScopedControlAction::MessageApproved),
             _ => unreachable!("closed control kind"),
         }
     }
@@ -1893,6 +2046,12 @@ pub fn decode_room_scoped_control_action(
         // ADR 0055 plan slice S38: ownership is Space-wide, like the Admin
         // class only the owner appoints.
         DecodedRoomScopedControlAction::OwnershipTransferred(_) => public,
+        // Test round 1, T34: every member enforces the word filter, so it is
+        // Space-wide governance; an approval names a message of one channel
+        // and reaches only its readers, as a pin does.
+        DecodedRoomScopedControlAction::WordFilterSet(_)
+        | DecodedRoomScopedControlAction::WordFilterEntriesSet(_) => public,
+        DecodedRoomScopedControlAction::MessageApproved(_) => channel,
     };
     if !allowed {
         return Err(RoomScopedControlDecodeError::WrongScope);
@@ -2610,6 +2769,21 @@ canonical!(
     "room-ownership-transferred-action-v1",
     ROOM_OWNERSHIP_TRANSFERRED_ACTION_BYTES
 );
+canonical!(
+    RoomWordFilterSetAction,
+    "room-word-filter-set-action-v1",
+    ROOM_WORD_FILTER_SET_ACTION_BYTES
+);
+canonical!(
+    RoomWordFilterEntriesSetAction,
+    "room-word-filter-entries-set-action-v1",
+    ROOM_WORD_FILTER_ENTRIES_SET_ACTION_BYTES
+);
+canonical!(
+    RoomMessageApprovedAction,
+    "room-message-approved-action-v1",
+    ROOM_MESSAGE_APPROVED_ACTION_BYTES
+);
 impl private::Sealed for RoomScopedControlAction {}
 impl CanonicalBody for RoomScopedControlAction {
     const BODY_NAME: &'static str = "room-scoped-control-action-v1";
@@ -2665,6 +2839,14 @@ pub enum RoomScopedControlShapeError {
     InvalidRoleColor,
     #[error("icon id is not kebab-case ASCII within its bound")]
     InvalidIconId,
+    #[error("word filter entry is padded, holds a control character or `*`, or no letter")]
+    InvalidWordFilterEntry,
+    #[error("word filter presets are not strictly ascending by list")]
+    InvalidWordFilterPresets,
+    #[error("word filter hold retention is outside 1 to 90 days")]
+    InvalidWordFilterHoldDays,
+    #[error("word filter page is past the last page")]
+    InvalidWordFilterPage,
 }
 
 #[derive(Debug, thiserror::Error)]

@@ -1,5 +1,5 @@
 use hub_core::{
-    bounded::{BoundedBytes, BoundedVec},
+    bounded::{BoundedBytes, BoundedString, BoundedVec},
     codec::{decode_canonical_body, encode_canonical_body},
     content::{CONTENT_AEAD_TAG_BYTES, CONTENT_CONTAINER_PREFIX_BYTES, content_chunk_count},
     ids::{
@@ -12,16 +12,19 @@ use hub_core::{
         ROOM_CHANNEL_ACCESS_GRANTED_ACTION_BYTES, ROOM_CHANNEL_ACCESS_REVOKED_ACTION_BYTES,
         ROOM_CHANNEL_ARCHIVED_ACTION_BYTES, ROOM_CHANNEL_CREATED_ACTION_BYTES,
         ROOM_CHANNEL_NAME_BYTES, ROOM_CHANNEL_TOPIC_BYTES, ROOM_CHANNEL_UPDATED_ACTION_BYTES,
-        ROOM_DEVICE_REVOKED_ACTION_BYTES, ROOM_ICON_ID_BYTES, ROOM_MESSAGE_PINNED_ACTION_BYTES,
-        ROOM_MESSAGE_UNPINNED_ACTION_BYTES, ROOM_NAME_BYTES, ROOM_OBSERVED_UNBAN_ACTION_BYTES,
-        ROOM_OWNERSHIP_TRANSFERRED_ACTION_BYTES, ROOM_REVOCATION_CUTOFF_ACTION_BYTES,
-        ROOM_ROLE_ASSIGNED_ACTION_BYTES, ROOM_ROLE_DEFINED_ACTION_BYTES,
-        ROOM_ROLE_DELETED_ACTION_BYTES, ROOM_ROLE_UNASSIGNED_ACTION_BYTES,
-        ROOM_ROLE_UPDATED_ACTION_BYTES, ROOM_SCOPED_CHAIN_CUTOFF_BYTES, ROOM_SCOPED_CHAIN_CUTOFFS,
-        ROOM_SCOPED_CONTROL_BODY_BYTES, ROOM_SCOPED_DENIAL_ACTION_BYTES, ROOM_SCOPED_OBSERVED_BANS,
+        ROOM_DEVICE_REVOKED_ACTION_BYTES, ROOM_ICON_ID_BYTES, ROOM_MESSAGE_APPROVED_ACTION_BYTES,
+        ROOM_MESSAGE_PINNED_ACTION_BYTES, ROOM_MESSAGE_UNPINNED_ACTION_BYTES, ROOM_NAME_BYTES,
+        ROOM_OBSERVED_UNBAN_ACTION_BYTES, ROOM_OWNERSHIP_TRANSFERRED_ACTION_BYTES,
+        ROOM_REVOCATION_CUTOFF_ACTION_BYTES, ROOM_ROLE_ASSIGNED_ACTION_BYTES,
+        ROOM_ROLE_DEFINED_ACTION_BYTES, ROOM_ROLE_DELETED_ACTION_BYTES,
+        ROOM_ROLE_UNASSIGNED_ACTION_BYTES, ROOM_ROLE_UPDATED_ACTION_BYTES,
+        ROOM_SCOPED_CHAIN_CUTOFF_BYTES, ROOM_SCOPED_CHAIN_CUTOFFS, ROOM_SCOPED_CONTROL_BODY_BYTES,
+        ROOM_SCOPED_DENIAL_ACTION_BYTES, ROOM_SCOPED_OBSERVED_BANS,
         ROOM_SPACE_ARCHIVED_ACTION_BYTES, ROOM_SPACE_AVATAR_SET_ACTION_BYTES,
         ROOM_SPACE_HISTORY_POLICY_SET_ACTION_BYTES, ROOM_SPACE_JOIN_POLICY_SET_ACTION_BYTES,
         ROOM_SPACE_MAILBOX_ROUTE_ACTION_BYTES, ROOM_SPACE_UPDATED_ACTION_BYTES,
+        ROOM_WORD_FILTER_ENTRIES_SET_ACTION_BYTES, ROOM_WORD_FILTER_ENTRY_BYTES,
+        ROOM_WORD_FILTER_PAGE_ENTRIES, ROOM_WORD_FILTER_SET_ACTION_BYTES,
     },
     room::RoomName,
     room_channel::{RoomChannelName, RoomChannelTopic},
@@ -1118,9 +1121,10 @@ fn scoped_control_rejects_unknown_kinds_and_noncanonical_payloads() {
     // M07; 27 is SPACE_HISTORY_POLICY_SET since plan slice S35; 28-33 are
     // the channel and Space settings and pins since plan slice S41a; 34 is
     // DEVICE_REVOKED since plan slice S37g, owner decision 88; 35 is
-    // OWNERSHIP_TRANSFERRED since plan slice S38; 36 is the first unassigned
+    // OWNERSHIP_TRANSFERRED since plan slice S38; 36-38 are the word filter
+    // and its approvals since test round 1, T34; 39 is the first unassigned
     // code.
-    for code in [0, 17, 36, u16::MAX] {
+    for code in [0, 17, 39, u16::MAX] {
         assert!(RoomScopedControlKind::from_code(code).is_err());
     }
     // 3 is MEMBER_LEFT since ADR 0055 owner decision 28.
@@ -2080,14 +2084,15 @@ fn role_and_admin_controls_reject_malformed_shapes() {
         assert_eq!(invalid, Err(RoomScopedControlShapeError::ZeroIdentifier));
     }
 
-    // The mask closes the permission registry: bit 13 (0x2000, the
-    // two-byte varint 80 40) is no permission. The mask follows the version
-    // and the length-prefixed name: "Moderators" in the definition, "Mods"
-    // after the role id in the update.
+    // The mask closes the permission registry: bit 14 (0x4000, the
+    // three-byte varint 80 80 01, in place of the vector's two-byte mask) is
+    // no permission. The mask follows the version and the length-prefixed
+    // name: "Moderators" in the definition, "Mods" after the role id in the
+    // update.
     let defined = vector("role_define.payload");
     let mut unknown_bit = defined.clone();
     let mask_at = 1 + 1 + "Moderators".len();
-    unknown_bit[mask_at..mask_at + 2].copy_from_slice(&[0x80, 0x40]);
+    unknown_bit.splice(mask_at..mask_at + 2, [0x80, 0x80, 0x01]);
     assert!(decode_canonical_body::<RoomRoleDefinedAction>(&unknown_bit).is_err());
     // `kick` (0x40) spelled as an overlong two-byte varint is noncanonical.
     let mut overlong = vector("role_update.payload");
@@ -3488,5 +3493,353 @@ fn ownership_transferred_kind_code_is_thirty_five() {
         RoomScopedControlKind::from_code(35).unwrap(),
         RoomScopedControlKind::OWNERSHIP_TRANSFERRED
     );
-    assert!(RoomScopedControlKind::from_code(36).is_err());
+    // 36 is WORD_FILTER_SET since test round 1, T34 -- see
+    // `word_filter_kind_codes_are_thirty_six_to_thirty_eight`.
+    assert_eq!(
+        RoomScopedControlKind::from_code(36).unwrap(),
+        RoomScopedControlKind::WORD_FILTER_SET
+    );
+}
+
+// Test round 1, T34: the word filter and its approvals.
+
+fn word_filter_entry(
+    text: &str,
+    match_mode: RoomWordFilterMatch,
+    action: RoomWordFilterAction,
+) -> RoomWordFilterEntry {
+    RoomWordFilterEntry {
+        text: BoundedString::new(text.to_owned()).unwrap(),
+        match_mode,
+        action,
+    }
+}
+
+/// English masked and Turkish held, held messages kept seven days.
+fn word_filter_set() -> RoomWordFilterSetAction {
+    RoomWordFilterSetAction {
+        version: WireVersion::new(),
+        presets: BoundedVec::new(vec![
+            RoomWordFilterPreset {
+                list: RoomWordFilterPresetList::ENGLISH,
+                action: RoomWordFilterAction::MASK,
+            },
+            RoomWordFilterPreset {
+                list: RoomWordFilterPresetList::TURKISH,
+                action: RoomWordFilterAction::HOLD,
+            },
+        ])
+        .unwrap(),
+        hold_days: 7,
+    }
+}
+
+/// Page 3: `salak*` held, `spam` blocked.
+fn word_filter_entries_set() -> RoomWordFilterEntriesSetAction {
+    RoomWordFilterEntriesSetAction {
+        version: WireVersion::new(),
+        page: 3,
+        entries: BoundedVec::new(vec![
+            word_filter_entry(
+                "salak",
+                RoomWordFilterMatch::PREFIX,
+                RoomWordFilterAction::HOLD,
+            ),
+            word_filter_entry(
+                "spam",
+                RoomWordFilterMatch::WORD,
+                RoomWordFilterAction::BLOCK,
+            ),
+        ])
+        .unwrap(),
+    }
+}
+
+fn message_approved() -> RoomMessageApprovedAction {
+    RoomMessageApprovedAction {
+        version: WireVersion::new(),
+        revision_operation_id: RoomOperationId::from_bytes([9; 32]),
+    }
+}
+
+/// Each body assembled field by field matches its golden vector, and its
+/// wrapper is V1 byte, kind, the body's length prefix and the body; a
+/// settings record with both presets, a full page of 64-byte entries and an
+/// approval each reach their exact bound, and nothing past it decodes.
+#[test]
+fn word_filter_controls_match_their_golden_vectors_at_their_exact_bounds() {
+    let settings = vec![0x01, 0x02, 0x01, 0x01, 0x02, 0x02, 0x07];
+    let mut entries = vec![0x01, 0x03, 0x02];
+    entries.extend(prefixed(b"salak"));
+    entries.extend([0x02, 0x02]);
+    entries.extend(prefixed(b"spam"));
+    entries.extend([0x01, 0x03]);
+    let mut approved = vec![0x01];
+    approved.extend([9; 32]);
+    let cases = [
+        (
+            "word_filter_set",
+            RoomScopedControlAction::word_filter_set(&word_filter_set()).unwrap(),
+            36,
+            settings,
+        ),
+        (
+            "word_filter_entries_set",
+            RoomScopedControlAction::word_filter_entries_set(&word_filter_entries_set()).unwrap(),
+            37,
+            entries,
+        ),
+        (
+            "message_approved",
+            RoomScopedControlAction::message_approved(&message_approved()).unwrap(),
+            38,
+            approved,
+        ),
+    ];
+    for (name, action, kind, body) in cases {
+        assert_eq!(body, vector(&format!("{name}.payload")), "{name}");
+        assert_eq!(action.kind.code(), kind);
+        assert_eq!(action.body.as_slice(), body.as_slice(), "{name}");
+        let mut wrapper = vec![0x01, kind as u8];
+        wrapper.extend(prefixed(&body));
+        assert_eq!(wrapper, vector(&format!("{name}.wrapper")), "{name}");
+        assert_eq!(encode_canonical_body(&action).unwrap(), wrapper);
+    }
+    assert_eq!(
+        RoomScopedControlAction::word_filter_set(&word_filter_set())
+            .unwrap()
+            .decode()
+            .unwrap(),
+        DecodedRoomScopedControlAction::WordFilterSet(word_filter_set())
+    );
+    assert_eq!(
+        RoomScopedControlAction::word_filter_entries_set(&word_filter_entries_set())
+            .unwrap()
+            .decode()
+            .unwrap(),
+        DecodedRoomScopedControlAction::WordFilterEntriesSet(word_filter_entries_set())
+    );
+    assert_eq!(
+        RoomScopedControlAction::message_approved(&message_approved())
+            .unwrap()
+            .decode()
+            .unwrap(),
+        DecodedRoomScopedControlAction::MessageApproved(message_approved())
+    );
+
+    let longest = "a".repeat(ROOM_WORD_FILTER_ENTRY_BYTES);
+    let full_page = RoomWordFilterEntriesSetAction {
+        version: WireVersion::new(),
+        page: 9,
+        entries: BoundedVec::new(
+            (0..ROOM_WORD_FILTER_PAGE_ENTRIES)
+                .map(|_| {
+                    word_filter_entry(
+                        &longest,
+                        RoomWordFilterMatch::PREFIX,
+                        RoomWordFilterAction::BLOCK,
+                    )
+                })
+                .collect(),
+        )
+        .unwrap(),
+    };
+    let widest_settings = RoomWordFilterSetAction {
+        hold_days: 90,
+        ..word_filter_set()
+    };
+    for (bytes, bound) in [
+        (
+            encode_canonical_body(&widest_settings).unwrap(),
+            ROOM_WORD_FILTER_SET_ACTION_BYTES,
+        ),
+        (
+            encode_canonical_body(&full_page).unwrap(),
+            ROOM_WORD_FILTER_ENTRIES_SET_ACTION_BYTES,
+        ),
+        (
+            encode_canonical_body(&message_approved()).unwrap(),
+            ROOM_MESSAGE_APPROVED_ACTION_BYTES,
+        ),
+    ] {
+        assert_eq!(bytes.len(), bound);
+    }
+    RoomScopedControlAction::word_filter_entries_set(&full_page).unwrap();
+    let oversized = [1; ROOM_WORD_FILTER_SET_ACTION_BYTES + 1];
+    assert!(decode_canonical_body::<RoomWordFilterSetAction>(&oversized).is_err());
+    let oversized = [1; ROOM_MESSAGE_APPROVED_ACTION_BYTES + 1];
+    assert!(decode_canonical_body::<RoomMessageApprovedAction>(&oversized).is_err());
+}
+
+/// Presets are strictly ascending by list and a record keeps held messages
+/// 1 to 90 days; a page is below the tenth and every entry is unpadded, free
+/// of control characters and `*`, and holds a letter or digit; an approval
+/// names a nonzero revision. Unknown codes and noncanonical bytes fail to
+/// decode.
+#[test]
+fn word_filter_controls_reject_malformed_bodies() {
+    word_filter_set().validate_shape().unwrap();
+    word_filter_entries_set().validate_shape().unwrap();
+    message_approved().validate_shape().unwrap();
+
+    let english = RoomWordFilterPreset {
+        list: RoomWordFilterPresetList::ENGLISH,
+        action: RoomWordFilterAction::MASK,
+    };
+    let turkish = RoomWordFilterPreset {
+        list: RoomWordFilterPresetList::TURKISH,
+        action: RoomWordFilterAction::BLOCK,
+    };
+    for (presets, hold_days, error) in [
+        (
+            vec![english, english],
+            7,
+            RoomScopedControlShapeError::InvalidWordFilterPresets,
+        ),
+        (
+            vec![turkish, english],
+            7,
+            RoomScopedControlShapeError::InvalidWordFilterPresets,
+        ),
+        (
+            vec![english],
+            0,
+            RoomScopedControlShapeError::InvalidWordFilterHoldDays,
+        ),
+        (
+            Vec::new(),
+            91,
+            RoomScopedControlShapeError::InvalidWordFilterHoldDays,
+        ),
+    ] {
+        let invalid = RoomWordFilterSetAction {
+            version: WireVersion::new(),
+            presets: BoundedVec::new(presets).unwrap(),
+            hold_days,
+        };
+        assert_eq!(invalid.validate_shape(), Err(error));
+        assert!(encode_canonical_body(&invalid).is_err());
+        assert!(RoomScopedControlAction::word_filter_set(&invalid).is_err());
+    }
+
+    let page_ten = RoomWordFilterEntriesSetAction {
+        page: 10,
+        ..word_filter_entries_set()
+    };
+    assert_eq!(
+        page_ten.validate_shape(),
+        Err(RoomScopedControlShapeError::InvalidWordFilterPage)
+    );
+    assert!(RoomScopedControlAction::word_filter_entries_set(&page_ten).is_err());
+    for text in ["", " spam", "spam ", "sp*m", "sp\u{7}am", "!!!", "\u{200b}"] {
+        let invalid = RoomWordFilterEntriesSetAction {
+            entries: BoundedVec::new(vec![word_filter_entry(
+                text,
+                RoomWordFilterMatch::WORD,
+                RoomWordFilterAction::MASK,
+            )])
+            .unwrap(),
+            ..word_filter_entries_set()
+        };
+        assert_eq!(
+            invalid.validate_shape(),
+            Err(RoomScopedControlShapeError::InvalidWordFilterEntry),
+            "{text:?}"
+        );
+        assert!(encode_canonical_body(&invalid).is_err(), "{text:?}");
+    }
+    // Two words, a Turkish entry with its own letters and a leetspeak one
+    // are entries.
+    for text in ["hate speech", "\u{0131}\u{015f}\u{00e7}i", "4ss"] {
+        let entry = word_filter_entry(text, RoomWordFilterMatch::WORD, RoomWordFilterAction::HOLD);
+        entry.validate_shape().unwrap();
+    }
+
+    let zero = RoomMessageApprovedAction {
+        revision_operation_id: RoomOperationId::from_bytes([0; 32]),
+        ..message_approved()
+    };
+    assert_eq!(
+        zero.validate_shape(),
+        Err(RoomScopedControlShapeError::ZeroIdentifier)
+    );
+    assert!(RoomScopedControlAction::message_approved(&zero).is_err());
+
+    let settings = vector("word_filter_set.payload");
+    let entries = vector("word_filter_entries_set.payload");
+    let approved = vector("message_approved.payload");
+    let rejects_settings =
+        |input: &[u8]| decode_canonical_body::<RoomWordFilterSetAction>(input).is_err();
+    let rejects_entries =
+        |input: &[u8]| decode_canonical_body::<RoomWordFilterEntriesSetAction>(input).is_err();
+    for (at, byte) in [(0, 2), (2, 3), (3, 0), (3, 4), (6, 0), (6, 91)] {
+        let mut malformed = settings.clone();
+        malformed[at] = byte;
+        assert!(rejects_settings(&malformed), "{at} {byte}");
+    }
+    assert!(rejects_settings(&settings[..settings.len() - 1]));
+    let mut trailing = settings.clone();
+    trailing.push(0);
+    assert!(rejects_settings(&trailing));
+    // The first entry's text sits at 4..9, its match code at 9 and its
+    // action at 10.
+    for (at, byte) in [(0, 2), (1, 10), (9, 3), (10, 0), (10, 4), (4, b'*')] {
+        let mut malformed = entries.clone();
+        malformed[at] = byte;
+        assert!(rejects_entries(&malformed), "{at} {byte}");
+    }
+    let mut trailing = entries;
+    trailing.push(0);
+    assert!(rejects_entries(&trailing));
+    let mut zero_revision = approved;
+    zero_revision[1..].fill(0);
+    assert!(decode_canonical_body::<RoomMessageApprovedAction>(&zero_revision).is_err());
+}
+
+/// The word filter lives in the Space scope only, and an approval in its
+/// channel's scope only.
+#[test]
+fn word_filter_controls_live_in_their_scopes() {
+    for action in [
+        RoomScopedControlAction::word_filter_set(&word_filter_set()).unwrap(),
+        RoomScopedControlAction::word_filter_entries_set(&word_filter_entries_set()).unwrap(),
+    ] {
+        decode_room_scoped_control_action(&envelope(&action, false)).unwrap();
+        assert!(matches!(
+            decode_room_scoped_control_action(&envelope(&action, true)),
+            Err(RoomScopedControlDecodeError::WrongScope)
+        ));
+    }
+    let approval = RoomScopedControlAction::message_approved(&message_approved()).unwrap();
+    assert_eq!(
+        decode_room_scoped_control_action(&envelope(&approval, true)).unwrap(),
+        DecodedRoomScopedControlAction::MessageApproved(message_approved())
+    );
+    assert!(matches!(
+        decode_room_scoped_control_action(&envelope(&approval, false)),
+        Err(RoomScopedControlDecodeError::WrongScope)
+    ));
+}
+
+#[test]
+fn word_filter_kind_codes_are_thirty_six_to_thirty_eight() {
+    for (code, kind) in [
+        (36, RoomScopedControlKind::WORD_FILTER_SET),
+        (37, RoomScopedControlKind::WORD_FILTER_ENTRIES_SET),
+        (38, RoomScopedControlKind::MESSAGE_APPROVED),
+    ] {
+        assert_eq!(kind.code(), code);
+        assert_eq!(RoomScopedControlKind::from_code(code).unwrap(), kind);
+    }
+    assert!(RoomScopedControlKind::from_code(39).is_err());
+    for (code, known) in [(1, true), (2, true), (3, false)] {
+        assert_eq!(RoomWordFilterMatch::from_code(code).is_ok(), known);
+        assert_eq!(RoomWordFilterPresetList::from_code(code).is_ok(), known);
+    }
+    for code in [1, 2, 3] {
+        RoomWordFilterAction::from_code(code).unwrap();
+    }
+    for code in [0, 4] {
+        assert!(RoomWordFilterAction::from_code(code).is_err());
+    }
 }

@@ -172,7 +172,7 @@ use hub_store::Store;
 
 use super::{
     ScopedRoomError, ScopedRoomUseCases, authoring, blocks, delivery::ScopedDeliveryWatermarks,
-    derived, governance, index, member_profiles,
+    derived, governance, index, member_profiles, word_filter::ScopedMessageReview,
 };
 
 /// Bounds one [`ScopedRoomUseCases::messages`] page. A request naming a
@@ -873,6 +873,12 @@ pub struct ScopedMessageView {
     /// answers nothing -- and for one whose content does not show, since the
     /// reference travels inside its encrypted body (see `super::replies`).
     pub reply_to: Option<ScopedMessageReply>,
+    /// Why the message waits for review (test round 1, T34,
+    /// `super::word_filter`), `None` for one that does not: a view that
+    /// carries one is shown only to its author and to members who hold
+    /// `moderate_messages`, until it is approved or gone. Its text is
+    /// masked by the Space's word filter either way.
+    pub review: Option<ScopedMessageReview>,
 }
 
 /// The message a reply answers (test round 1, T20): the target's create
@@ -1669,6 +1675,10 @@ impl ScopedRoomUseCases {
             );
         }
         self.mark_message_views(device, room_id, channel_id, state, &mut messages)?;
+        // Test round 1, T34: a message waiting for review shows only to its
+        // author and to a reviewer.
+        let reader = self.held_reader(state)?;
+        messages.retain(|view| reader.shows(view));
 
         Ok(ScopedMessagePage {
             room_id,
@@ -1726,6 +1736,10 @@ impl ScopedRoomUseCases {
             [self.open_scoped_message_view(device, room_id, channel_id, &message, delivery)?];
         self.mark_message_views(device, room_id, channel_id, &state, &mut view)?;
         let [view] = view;
+        // Test round 1, T34: as a page leaves it out.
+        if !self.held_reader(&state)?.shows(&view) {
+            return Ok(None);
+        }
         Ok(Some(view))
     }
 
@@ -1830,6 +1844,7 @@ impl ScopedRoomUseCases {
                 pinned: false,
                 blocked_author,
                 reply_to: None,
+                review: None,
             });
         }
         let Some(current) = &message.current else {
@@ -1846,6 +1861,7 @@ impl ScopedRoomUseCases {
                 pinned: false,
                 blocked_author,
                 reply_to: None,
+                review: None,
             });
         };
         let edited = current.unsigned.operation_id != create_operation_id;
@@ -1853,6 +1869,10 @@ impl ScopedRoomUseCases {
             hub_core::channel_publication::decode_scoped_channel_publication(current)?;
         let (content, reply_target) =
             self.open_scoped_message_content(device, room_id, channel_id, &current_publication)?;
+        // Test round 1, T34: the Space's word filter masks the text, and may
+        // hold this revision for review.
+        let (content, review) =
+            self.filter_message_content(room_id, channel_id, current, content)?;
 
         Ok(ScopedMessageView {
             message_id,
@@ -1872,6 +1892,7 @@ impl ScopedRoomUseCases {
                 target_operation_id,
                 state: ScopedReplyState::Missing,
             }),
+            review,
         })
     }
 

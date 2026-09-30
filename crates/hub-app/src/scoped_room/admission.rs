@@ -2572,6 +2572,12 @@ impl ScopedRoomUseCases {
                     roles_changed = true;
                     every_channel = true;
                 }
+                // Test round 1, T34: the word filter masks and holds what
+                // every channel shows.
+                Ok(
+                    DecodedRoomScopedControlAction::WordFilterSet(_)
+                    | DecodedRoomScopedControlAction::WordFilterEntriesSet(_),
+                ) => every_channel = true,
                 Ok(action) => roles_changed |= is_role_action(&action),
                 Err(_) => {}
             }

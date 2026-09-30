@@ -33,6 +33,7 @@ const message = {
   pinned: false,
   blockedAuthor: false,
   replyTo: null,
+  review: null,
 };
 
 beforeEach(() => {

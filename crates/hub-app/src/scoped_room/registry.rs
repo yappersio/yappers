@@ -526,6 +526,9 @@ pub(crate) struct ScopedRoomRuntime {
     /// Plan slice S40: the local account's blocks as last read; see
     /// [`Self::blocks`].
     blocks: super::blocks::ScopedBlocks,
+    /// Test round 1, T34: the word filter's compiled matchers and what each
+    /// message revision matched; see [`Self::word_filters`].
+    word_filters: super::word_filter::ScopedWordFilters,
     /// SR-A1: each room's repairs and topic pulls across its sessions; see
     /// [`Self::repairs`].
     repairs: super::repair::Repairs,
@@ -1369,6 +1372,12 @@ impl ScopedRoomRuntime {
     /// `pub(crate)`: `HubApp::publish_state_invalidation` marks them stale.
     pub(crate) const fn blocks(&self) -> &super::blocks::ScopedBlocks {
         &self.blocks
+    }
+
+    /// Test round 1, T34: this app's word-filter cache
+    /// (`super::word_filter`).
+    pub(super) const fn word_filters(&self) -> &super::word_filter::ScopedWordFilters {
+        &self.word_filters
     }
 
     /// SR-A1: every room's single-flight repairs and topic pulls

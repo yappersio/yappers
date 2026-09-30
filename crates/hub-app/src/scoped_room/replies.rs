@@ -51,6 +51,7 @@ use hub_room::{GovernanceState, ScopedChannelHistory};
 use super::{
     ScopedRoomError, ScopedRoomUseCases, index, member_profiles,
     projection::{MessageBodyRead, ScopedMessageView, ScopedReplyState},
+    word_filter::HeldReader,
 };
 use crate::message_history::reply_excerpt;
 
@@ -142,6 +143,7 @@ impl ScopedRoomUseCases {
         }
         let local_account_id = self.local_account_id()?;
         let history = state.channel_history(local_account_id, channel_id);
+        let reader = self.held_reader(state)?;
         let names =
             member_profiles::member_display_names(&self.app, room_id, state, local_account_id);
         let mut targets: BTreeMap<RoomOperationId, ReplyTarget> = BTreeMap::new();
@@ -152,8 +154,15 @@ impl ScopedRoomUseCases {
             };
             let target_operation_id = reply.target_operation_id;
             if !targets.contains_key(&target_operation_id) {
-                let target =
-                    self.reply_target(device, room_id, channel_id, history, target_operation_id)?;
+                let target = self.reply_target(
+                    device,
+                    room_id,
+                    channel_id,
+                    history,
+                    state,
+                    &reader,
+                    target_operation_id,
+                )?;
                 targets.insert(target_operation_id, target);
             }
             let mentions = |author_account_id: AccountId| {
@@ -185,13 +194,18 @@ impl ScopedRoomUseCases {
     /// What the message `target_operation_id` creates in `channel_id` is
     /// to a reader whose history of the channel is `history`: the same
     /// resolution a page gives the message itself, reduced to what a reply
-    /// shows of it.
+    /// shows of it -- the Space's word filter, in `state`, masking its
+    /// excerpt, and a target that waits for review missing for a reader the
+    /// page would not show it to, `reader` (test round 1, T34).
+    #[allow(clippy::too_many_arguments)]
     fn reply_target(
         &self,
         device: &DeviceKeyBundle,
         room_id: RoomId,
         channel_id: RoomChannelId,
         history: Option<ScopedChannelHistory>,
+        state: &GovernanceState,
+        reader: &HeldReader,
         target_operation_id: RoomOperationId,
     ) -> Result<ReplyTarget, ScopedRoomError> {
         let Some(history) = history else {
@@ -218,12 +232,16 @@ impl ScopedRoomUseCases {
             | MessageBodyRead::KeyPending
             | MessageBodyRead::Malformed => return Ok(ReplyTarget::Missing),
         };
+        let text = body.payload.text.map(|text| text.into_inner());
+        let filtered = self.filter_revision(state, channel_id, current, text);
+        if !reader.shows_review(author_account_id, filtered.review.as_ref()) {
+            return Ok(ReplyTarget::Missing);
+        }
         Ok(ReplyTarget::Available {
             author_account_id,
-            excerpt: body
-                .payload
+            excerpt: filtered
                 .text
-                .map(|text| reply_excerpt(text.as_str()))
+                .map(|text| reply_excerpt(&text))
                 .unwrap_or_default(),
             has_attachments: !body.payload.attachments.is_empty(),
         })

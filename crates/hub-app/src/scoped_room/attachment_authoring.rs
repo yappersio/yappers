@@ -481,6 +481,9 @@ impl ScopedRoomUseCases {
         require_text_channel(&context_state, channel_id)?;
         let current_membership =
             authoring::writing_membership(&context_state, room_id, channel_id, account_id)?;
+        // Test round 1, T34: an honest sender refuses a caption the word
+        // filter blocks, before anything is signed.
+        self.refuse_blocked_text(&context_state, text, now_ms)?;
         let current_epoch = context_state.channel_key_epoch(channel_id).ok_or(
             ScopedRoomError::NoChannelKeyEpoch {
                 room_id,
