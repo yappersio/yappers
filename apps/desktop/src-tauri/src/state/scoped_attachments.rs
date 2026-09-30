@@ -253,6 +253,7 @@ fn map_scoped_attachment_fetch_network_error(
     error: DesktopScopedAttachmentFetchNetworkError,
 ) -> DesktopStateError {
     use DesktopScopedAttachmentFetchNetworkError as E;
+    tracing::warn!(error = ?error, "scoped attachment fetch failed");
     let kind = match &error {
         E::Unconfigured | E::Supervisor(_) => ScopedErrorKind::NetworkUnavailable,
         E::Fetch(inner) => scoped_attachment_fetch_error_kind(inner),
