@@ -1,4 +1,5 @@
 import type {
+  ConversationAroundResponse,
   ConversationMessageSnapshot,
   ConversationPageResponse,
 } from "../../bridge/backend";
@@ -28,6 +29,22 @@ export function replaceConversationWindow(
 ): ConversationWindow {
   return normalizeWindow(
     "tail",
+    [deduplicatePage(page.messages)],
+    page.nextBeforeSeq,
+    "oldest",
+  );
+}
+
+/**
+ * The window of the page around one message (test round 1, T23, "Show in chat"). While newer
+ * messages remain it stands apart from the newest end (`archive`: the way back is
+ * `returnToNewest`); once the page reaches the newest it is the tail, like any other.
+ */
+export function aroundConversationWindow(
+  page: ConversationAroundResponse,
+): ConversationWindow {
+  return normalizeWindow(
+    page.hasNewer ? "archive" : "tail",
     [deduplicatePage(page.messages)],
     page.nextBeforeSeq,
     "oldest",

@@ -1,12 +1,16 @@
-import { ArrowUp } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
 
+import { DM_ATTACHMENTS_TEXT_BYTES } from "../../bridge/dmAttachmentsBridge";
 import { useI18n } from "../../i18n/I18nProvider";
+import { COMPOSER_GLYPHS } from "../scopedSpaces/ScopedComposer";
 import { ChatSecurityNote, type ChatSecurityWording } from "../scopedSpaces/ChatSecurityNote";
 import { useAppearance } from "../../shared/theme/useAppearance";
 import { HubComposer, type ComposerFeedback } from "../../shared/ui/composite/HubComposer";
+import { utf8Length } from "../../shared/ui/composite/sendMorphModel";
+import { AttachmentTray } from "../../shared/ui/viewer/AttachmentTray";
 import { TRACE_LATENCY, traceLatency } from "../../shared/trace/latencyTrace";
 import { directSendKey, directSendQueue } from "./directSendQueue";
+import { dmTray, useDmTray } from "./dmTrayStore";
 import { encodeMessageDraft, MESSAGE_TEXT_MAX_BYTES } from "./messagesModel";
 
 /** Drafts per conversation for this session, oldest first (bounded). */
@@ -33,10 +37,18 @@ function keepDraft(key: string, value: string): void {
  * failed) until the conversation holds it. The draft is kept per
  * conversation for the session. It sits in the Space composer's wrapper
  * (`space-composer`), so each look places and dresses it exactly as its
- * channel's; a direct message has no attachments. The encryption statement
- * sits where each look writes it (the typing line, the footer hint, or
- * beside Send): the content is end-to-end encrypted to the other person's
- * devices.
+ * channel's. The encryption statement sits where each look writes it (the
+ * typing line, the footer hint, or beside Send): the content is end-to-end
+ * encrypted to the other person's devices.
+ *
+ * The attach button (test round 1, T29h) opens the native picker over the
+ * conversation's tray (`dmTrayStore.ts`, which any other way of adding files
+ * shares): the picked files show as the attachment tray, a file the send
+ * would refuse is marked, and the caption then counts against 8,192 bytes
+ * instead of 16,384. Send hands the files to the same queue as a message
+ * whose text is their caption (it may be empty) and the composer clears at
+ * once; the pending row lists the files until the conversation holds the
+ * message.
  */
 export function MessageComposer({
   accountId,
@@ -49,7 +61,9 @@ export function MessageComposer({
 }) {
   const { localeTag, messages } = useI18n();
   const text = messages.messages;
+  const files = messages.dmFiles;
   const { effective } = useAppearance();
+  const glyphs = COMPOSER_GLYPHS[effective.experience];
   const numbers = useMemo(() => new Intl.NumberFormat(localeTag), [localeTag]);
   const securityNote = useMemo<ChatSecurityWording>(
     () => ({
@@ -62,18 +76,38 @@ export function MessageComposer({
     [text],
   );
   const key = directSendKey(accountId, peerAccountId);
+  const target = useMemo(() => ({ accountId, peerAccountId }), [accountId, peerAccountId]);
+  const tray = useDmTray(target);
   const [draft, setDraft] = useState(() => drafts.get(key) ?? "");
   const [draftKey, setDraftKey] = useState(key);
+  // A note of this composer's own (the files the send would refuse), until the files change.
+  const [notice, setNotice] = useState<string | null>(null);
   // Another conversation brings its own draft back.
   if (draftKey !== key) {
     setDraftKey(key);
     setDraft(drafts.get(key) ?? "");
+    setNotice(null);
   }
   useEffect(() => keepDraft(draftKey, draft), [draft, draftKey]);
-  const encoded = encodeMessageDraft(draft);
-  const tooLarge = encoded.kind === "invalid" && encoded.reason === "too_large";
+  useEffect(() => setNotice(null), [tray.selection]);
+
+  const withFiles = tray.selection !== null;
+  const limit = withFiles ? DM_ATTACHMENTS_TEXT_BYTES : MESSAGE_TEXT_MAX_BYTES;
+  const tooLarge = utf8Length(draft) > limit;
 
   function submit() {
+    if (withFiles) {
+      if (tooLarge) return;
+      const taken = dmTray.takeForSend(target);
+      if (taken.kind === "unsendable") setNotice(messages.viewer.tray.fixBeforeSending);
+      // "expired" shows through the tray's own error; "busy" is a removal that is still running.
+      if (taken.kind !== "ready") return;
+      // Queued and cleared at once, with the files: the next message can follow while this one is staged.
+      directSendQueue.enqueue({ accountId, peerAccountId, files: taken.files }, draft.trim());
+      setDraft("");
+      if (TRACE_LATENCY) traceLatency("composer.submit", { length: draft.length, outcome: "queued", direct: true, files: true });
+      return;
+    }
     if (encodeMessageDraft(draft).kind === "invalid") return;
     // Queued and cleared at once: the next message can follow while this one sends.
     directSendQueue.enqueue({ accountId, peerAccountId }, draft);
@@ -81,7 +115,13 @@ export function MessageComposer({
     if (TRACE_LATENCY) traceLatency("composer.submit", { length: draft.length, outcome: "queued", direct: true });
   }
 
-  const feedback: ComposerFeedback | null = tooLarge ? { tone: "danger", text: text.draftTooLarge } : null;
+  const feedback: ComposerFeedback | null = tooLarge
+    ? { tone: "danger", text: withFiles ? files.captionTooLarge : text.draftTooLarge }
+    : notice !== null
+      ? { tone: "danger", text: notice }
+      : tray.errorCode !== null
+        ? { tone: "danger", text: files.errorMessage(tray.errorCode) }
+        : null;
 
   return (
     <div data-scope="space-composer" data-part="root">
@@ -96,11 +136,27 @@ export function MessageComposer({
         sendState="idle"
         readOnly={false}
         feedback={feedback}
-        maxLength={MESSAGE_TEXT_MAX_BYTES}
-        counter={{ bytes: true }}
-        sendIcon={
-          effective.experience === "lens" ? <ArrowUp focusable={false} /> : undefined
+        attachments={
+          tray.selection === null ? null : (
+            <AttachmentTray
+              files={tray.selection.files.map((file) => ({
+                fileName: file.fileName,
+                sizeBytes: Number(file.sizeBytes),
+              }))}
+              disabled={tray.work !== null}
+              removingIndex={tray.work?.kind === "removing" ? tray.work.index : null}
+              clearing={tray.work?.kind === "clearing"}
+              onRemove={(index) => void dmTray.remove(target, index)}
+              onClear={() => void dmTray.clear(target)}
+            />
+          )
         }
+        onAttach={() => void dmTray.pick(target)}
+        attachBusy={tray.work?.kind === "picking"}
+        maxLength={limit}
+        counter={{ bytes: true }}
+        attachIcon={glyphs?.attach}
+        sendIcon={glyphs?.send}
         placeholder={text.composerPlaceholder(peerName)}
         label={text.composerLabel(peerName)}
         hint={
@@ -117,6 +173,7 @@ export function MessageComposer({
           sending: text.sending,
           sent: text.sent,
           retry: text.retrySend,
+          attach: files.attachFiles,
           counter: (count, max) =>
             text.byteCount(numbers.format(count), numbers.format(max)),
         }}

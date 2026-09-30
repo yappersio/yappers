@@ -5,15 +5,22 @@
 // once the message lands, and what a pending row settles on. The open
 // conversation hears each confirmed send (`onDirectSent`) for its delivery
 // ticks and the snapshot the response carries.
+//
+// A message with files (test round 1, T29h) waits in the same queue, in its place among the text
+// messages: its target carries the picked files (`DmSendFiles`), its text is the caption, and it
+// goes out through `dm_send_attachments`, which consumes the backend's selection. A failed one
+// keeps the selection for a retry, and its pending row lists the files meanwhile.
 
 import { useStore } from "zustand";
 
+import { uiSound } from "../../app/sounds/uiSounds";
 import {
   commandErrorCode,
   sendPacket,
   type ConversationMessageSnapshot,
   type PacketDeliveryResponse,
 } from "../../bridge/backend";
+import { dmSendAttachments } from "../../bridge/dmAttachmentsBridge";
 import { TRACE_LATENCY, traceLatency } from "../../shared/trace/latencyTrace";
 import {
   createSendQueue,
@@ -25,11 +32,14 @@ import {
 } from "../../state/sendQueue";
 
 import { conversationQueryAdapter } from "./ConversationQueryAdapter";
+import { pendingDmAttachments, type DmSendFiles } from "./dmAttachmentModel";
 import { encodeMessageDraft, MESSAGE_TEXT_CONTENT_TYPE } from "./messagesModel";
 
 export interface DirectSendTarget {
   accountId: string;
   peerAccountId: string;
+  /** The files this message carries; its text is then their caption. */
+  files?: DmSendFiles;
 }
 
 export type DirectPendingSend = PendingSend<DirectSendTarget>;
@@ -47,8 +57,14 @@ export function onDirectSent(listener: SentListener): () => void {
   return () => sentListeners.delete(listener);
 }
 
-/** Encodes a message as `send_packet` takes it; a draft that does not encode is refused. */
-async function sendDirectText(target: DirectSendTarget, text: string): Promise<PacketDeliveryResponse> {
+/**
+ * Sends one queued message: a caption with its files through `dm_send_attachments` (an empty
+ * caption is none), else the text as `send_packet` takes it; a draft that does not encode is refused.
+ */
+export async function sendDirect(target: DirectSendTarget, text: string): Promise<PacketDeliveryResponse> {
+  if (target.files !== undefined) {
+    return dmSendAttachments(target.peerAccountId, text.trim().length > 0 ? text : null, target.files.selection);
+  }
   const payload = encodeMessageDraft(text);
   if (payload.kind === "invalid") throw { code: `message_${payload.reason}` };
   return sendPacket(target.peerAccountId, MESSAGE_TEXT_CONTENT_TYPE, payload.payload);
@@ -65,6 +81,7 @@ export function directSendDependencies(
     confirmationIdOf: (response) => response.deliveryId,
     onSent: (target, response) => {
       for (const listener of [...sentListeners]) listener(target, response);
+      if (target.files !== undefined) uiSound("transferDone");
       refresh(target);
     },
     errorCodeOf: commandErrorCode,
@@ -76,8 +93,8 @@ export function directSendDependencies(
 
 export const directSendQueue: SendQueue<DirectSendTarget> = createSendQueue(
   directSendDependencies(
-    sendDirectText,
-    (target) => void conversationQueryAdapter.refreshNewest(target.accountId, target.peerAccountId),
+    sendDirect,
+    (target) => void conversationQueryAdapter.refreshAfterSend(target.accountId, target.peerAccountId),
   ),
 );
 
@@ -102,7 +119,7 @@ export function useDirectSendAliases(): ReadonlyMap<string, string> {
   return useStore(directSendQueue.store, (state) => state.aliases);
 }
 
-/** A pending row as the timeline draws a message (pure): outgoing, under its local id. */
+/** A pending row as the timeline draws a message (pure): outgoing, under its local id, with its files. */
 export function pendingDirectMessage(row: DirectPendingSend): ConversationMessageSnapshot {
   return {
     direction: "outgoing",
@@ -114,6 +131,6 @@ export function pendingDirectMessage(row: DirectPendingSend): ConversationMessag
     archiveSeq: "",
     text: row.text,
     replyTo: null,
-    attachments: [],
+    attachments: pendingDmAttachments(row.localId, row.target.files?.files ?? []),
   };
 }

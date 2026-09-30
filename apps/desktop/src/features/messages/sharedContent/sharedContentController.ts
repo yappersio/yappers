@@ -1,0 +1,246 @@
+// What the shared-content panel has read (test round 1, T23), pure of React: one list per tab, each
+// read a page at a time on its own cursor, newest first, and a search that filters what is read.
+//
+// A page can hold no row at all while its cursor is still set (a long stretch of messages without
+// any file), and a search can hide every row of the pages read. So the panel keeps asking while a
+// cursor comes back, and `dry` counts the pages that added nothing the search shows: past
+// `STALL_PAGES` the list stops asking by itself and offers "Keep looking", so a long history never
+// makes the backend read on for a reader who is not there.
+//
+// Loads are serialised per tab (a second ask while one runs does nothing) and never repeat by
+// themselves after a failure. A read that ends in an error keeps the rows and the cursor it had.
+
+import { createStore, type StoreApi } from "zustand/vanilla";
+
+import { commandErrorCode } from "../../../bridge/backend";
+import {
+  SHARED_CONTENT_KINDS,
+  sharedRowMatches,
+  type SharedContentKind,
+  type SharedRow,
+} from "./sharedContentModel";
+
+/** Pages in a row that add nothing the search shows, before the list stops asking by itself. */
+export const STALL_PAGES = 4;
+
+export const SHARED_PAGE_SIZE = 30;
+
+export interface SharedPage<Row> {
+  rows: readonly Row[];
+  /** Where the next older page starts; null once the oldest message was read. */
+  next: string | null;
+}
+
+export type SharedKindStatus = "idle" | "loading" | "more" | "ready" | "error";
+
+export interface SharedKindState<Row> {
+  /** Newest first, each once. */
+  rows: readonly Row[];
+  /** The next older page's start, null once the oldest message was read (also before any page). */
+  cursor: string | null;
+  status: SharedKindStatus;
+  errorCode: string | null;
+  /** The failed read was the tab's first: there is no cursor to resume from. */
+  failedFirst: boolean;
+  /** Pages read since one last added a row the search shows. */
+  dry: number;
+}
+
+export interface SharedContentState<Row> {
+  active: SharedContentKind;
+  query: string;
+  kinds: Readonly<Record<SharedContentKind, SharedKindState<Row>>>;
+}
+
+export interface SharedContentOptions<Row> {
+  load(kind: SharedContentKind, cursor: string | null, limit: number): Promise<SharedPage<Row>>;
+  pageSize?: number;
+  stallPages?: number;
+}
+
+export interface SharedContent<Row> {
+  store: StoreApi<SharedContentState<Row>>;
+  /** Shows a tab, reading its first page on the first visit. */
+  select(kind: SharedContentKind): void;
+  setQuery(query: string): void;
+  /**
+   * Reads the next older page of a tab: nothing while a read runs, after a failure (that is
+   * `retry`), once the oldest is read, or while the tab is stalled unless `force`.
+   */
+  loadMore(kind: SharedContentKind, options?: { force?: boolean }): void;
+  /** Reads a failed page again. */
+  retry(kind: SharedContentKind): void;
+  /** Something may have been shared: reads the newest page of each tab already read and adds what is new. */
+  refreshNewest(): void;
+}
+
+const idleKind = <Row>(): SharedKindState<Row> => ({
+  rows: [],
+  cursor: null,
+  status: "idle",
+  errorCode: null,
+  failedFirst: false,
+  dry: 0,
+});
+
+/** Whether a tab has more to read but has stopped asking by itself. */
+export function sharedKindStalled(state: SharedKindState<unknown>, stallPages = STALL_PAGES): boolean {
+  return state.status === "ready" && state.cursor !== null && state.dry >= stallPages;
+}
+
+/** What a tab's body shows (pure): the first page on its way or failed, no rows to show, or the rows. */
+export type SharedListView =
+  | { kind: "loading" }
+  | { kind: "failed" }
+  /** Nothing is shared; `more`: older messages have not been read and may hold some. */
+  | { kind: "empty"; more: boolean }
+  /** The search hides every row read; `more`: older ones have not been read. */
+  | { kind: "no-match"; more: boolean }
+  | { kind: "rows" };
+
+/** `visible` is how many of the tab's rows the search shows. */
+export function sharedListView(state: SharedKindState<unknown>, visible: number): SharedListView {
+  if (state.status === "idle" || (state.status === "loading" && state.rows.length === 0)) {
+    return { kind: "loading" };
+  }
+  if (state.status === "error" && state.failedFirst) return { kind: "failed" };
+  if (visible > 0) return { kind: "rows" };
+  const more = state.cursor !== null;
+  return state.rows.length === 0 ? { kind: "empty", more } : { kind: "no-match", more };
+}
+
+/** What sits under a tab's rows (pure): a read running, a failed one, the way on, or the end. */
+export type SharedListFooter = "none" | "looking" | "failed" | "stalled" | "sentinel" | "end";
+
+export function sharedListFooter(
+  state: SharedKindState<unknown>,
+  visible: number,
+  stallPages = STALL_PAGES,
+): SharedListFooter {
+  if (state.status === "more") return "looking";
+  if (state.status === "error") return state.failedFirst ? "none" : "failed";
+  if (state.status !== "ready") return "none";
+  if (state.cursor === null) return visible > 0 ? "end" : "none";
+  return sharedKindStalled(state, stallPages) ? "stalled" : "sentinel";
+}
+
+export function createSharedContent<Row extends SharedRow<unknown, unknown>>(
+  options: SharedContentOptions<Row>,
+): SharedContent<Row> {
+  const pageSize = options.pageSize ?? SHARED_PAGE_SIZE;
+  const stallPages = options.stallPages ?? STALL_PAGES;
+  const store = createStore<SharedContentState<Row>>()(() => ({
+    active: "media",
+    query: "",
+    kinds: { media: idleKind<Row>(), files: idleKind<Row>(), links: idleKind<Row>() },
+  }));
+  /** Tabs whose newest page should be read again once the read running on them ends. */
+  const headStale = new Set<SharedContentKind>();
+
+  function patch(kind: SharedContentKind, update: (state: SharedKindState<Row>) => SharedKindState<Row>): void {
+    store.setState((state) => ({ kinds: { ...state.kinds, [kind]: update(state.kinds[kind]) } }));
+  }
+
+  const busy = (state: SharedKindState<Row>) => state.status === "loading" || state.status === "more";
+
+  async function read(kind: SharedContentKind, first: boolean): Promise<void> {
+    const cursor = first ? null : store.getState().kinds[kind].cursor;
+    patch(kind, (state) => ({ ...state, status: first ? "loading" : "more", errorCode: null, failedFirst: false }));
+    try {
+      const page = await options.load(kind, cursor, pageSize);
+      patch(kind, (state) => {
+        const known = new Set(state.rows.map((row) => row.key));
+        const added = page.rows.filter((row) => !known.has(row.key));
+        const query = store.getState().query;
+        return {
+          ...state,
+          rows: [...state.rows, ...added],
+          cursor: page.next,
+          status: "ready",
+          errorCode: null,
+          failedFirst: false,
+          dry: added.some((row) => sharedRowMatches(row, query)) ? 0 : state.dry + 1,
+        };
+      });
+    } catch (error) {
+      patch(kind, (state) => ({
+        ...state,
+        status: "error",
+        errorCode: commandErrorCode(error),
+        failedFirst: first,
+      }));
+    }
+    if (headStale.delete(kind)) void refreshHead(kind);
+  }
+
+  /** Reads the newest page and puts what is new above the rows held. */
+  async function refreshHead(kind: SharedContentKind): Promise<void> {
+    const before = store.getState().kinds[kind];
+    if (before.status === "idle" || before.failedFirst) return;
+    if (busy(before)) {
+      headStale.add(kind);
+      return;
+    }
+    let page: SharedPage<Row>;
+    try {
+      page = await options.load(kind, null, pageSize);
+    } catch {
+      // What is shown stays; the panel's next visit reads again.
+      return;
+    }
+    if (busy(store.getState().kinds[kind])) {
+      headStale.add(kind);
+      return;
+    }
+    patch(kind, (state) => {
+      const known = new Set(state.rows.map((row) => row.key));
+      const fresh = page.rows.filter((row) => !known.has(row.key));
+      if (fresh.length === 0) return state;
+      // A page with nothing in common with the rows held may have left a gap between them (more
+      // arrived than a page holds): the newest page then replaces the list and starts over.
+      if (fresh.length === page.rows.length && state.rows.length > 0 && page.next !== null) {
+        return { ...state, rows: page.rows, cursor: page.next, status: "ready", errorCode: null, dry: 0 };
+      }
+      return { ...state, rows: [...fresh, ...state.rows] };
+    });
+  }
+
+  return {
+    store,
+    select(kind) {
+      store.setState({ active: kind });
+      if (store.getState().kinds[kind].status === "idle") void read(kind, true);
+    },
+    setQuery(query) {
+      store.setState((state) => ({
+        query,
+        // A new search deserves a fresh try in every tab.
+        kinds: {
+          media: { ...state.kinds.media, dry: 0 },
+          files: { ...state.kinds.files, dry: 0 },
+          links: { ...state.kinds.links, dry: 0 },
+        },
+      }));
+    },
+    loadMore(kind, loadOptions) {
+      const state = store.getState().kinds[kind];
+      if (busy(state) || state.status === "error") return;
+      if (state.status === "idle") {
+        void read(kind, true);
+        return;
+      }
+      if (state.cursor === null) return;
+      if (loadOptions?.force === true) patch(kind, (held) => ({ ...held, dry: 0 }));
+      else if (sharedKindStalled(state, stallPages)) return;
+      void read(kind, false);
+    },
+    retry(kind) {
+      const state = store.getState().kinds[kind];
+      if (state.status !== "error") return;
+      void read(kind, state.failedFirst);
+    },
+    refreshNewest() {
+      for (const kind of SHARED_CONTENT_KINDS) void refreshHead(kind);
+    },
+  };
+}

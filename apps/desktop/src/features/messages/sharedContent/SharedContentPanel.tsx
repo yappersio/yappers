@@ -1,0 +1,289 @@
+// The shared-content panel (test round 1, T23), as Telegram's: a panel from the right of a
+// conversation with Media, Files and Links tabs, a search over what is read, and the lists paged on
+// their cursor as the reader scrolls. The same panel serves a DM and a Space channel; each hands it
+// its `SharedContent` (what has been read, `sharedContentController.ts`) and draws its rows.
+//
+// It keeps the results panels' anatomy for the header (`space-search`), so every look draws it as
+// its own pins and results. Each tab stays mounted while hidden, so it keeps its place when the
+// reader comes back; a tab reads its first page on the first visit. Under a list an observer asks
+// for the next page when the end nears; a list that has stopped asking by itself says so and
+// offers "Keep looking", and a failed page offers Try again -- nothing repeats by itself.
+
+import { RotateCcw, X } from "lucide-react";
+import { useEffect, useId, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
+import { useStore } from "zustand";
+
+import { useI18n } from "../../../i18n/I18nProvider";
+import { HubButton, HubIconButton } from "../../../shared/ui/primitive/HubButton";
+import { HubEmptyState } from "../../../shared/ui/primitive/HubEmptyState";
+import { HubSearchField } from "../../../shared/ui/primitive/HubSearchField";
+import { HubSkeleton, HubSkeletonGroup } from "../../../shared/ui/primitive/HubSkeleton";
+import { HubSpinner } from "../../../shared/ui/primitive/HubSpinner";
+import { HubTabs } from "../../../shared/ui/primitive/HubTabs";
+
+import {
+  sharedListFooter,
+  sharedListView,
+  type SharedContent,
+} from "./sharedContentController";
+import {
+  SHARED_CONTENT_KINDS,
+  visibleSharedRows,
+  type SharedContentKind,
+  type SharedRow,
+} from "./sharedContentModel";
+
+/** Loading skeletons appear only after this long (design-system 10.1). */
+const SKELETON_DELAY_MS = 150;
+const SKELETON_ROWS = 6;
+/** The next page is asked for while the list's end is this far below the fold. */
+const LOOK_AHEAD = "0px 0px 240px 0px";
+
+export type SharedScope = "dm" | "channel";
+
+export interface SharedContentPanelProps<Row extends SharedRow<unknown, unknown>> {
+  scope: SharedScope;
+  title: string;
+  content: SharedContent<Row>;
+  /** One row of a tab: a tile in Media, a row in the others. */
+  renderRow(row: Row, layout: "tile" | "row"): ReactNode;
+  onClose(): void;
+}
+
+export function SharedContentPanel<Row extends SharedRow<unknown, unknown>>({
+  scope,
+  title,
+  content,
+  renderRow,
+  onClose,
+}: SharedContentPanelProps<Row>) {
+  const { messages } = useI18n();
+  const text = messages.sharedContent;
+  const titleId = useId();
+  const active = useStore(content.store, (state) => state.active);
+  const query = useStore(content.store, (state) => state.query);
+
+  // The first tab reads its first page as the panel opens.
+  useEffect(() => {
+    content.select(content.store.getState().active);
+  }, [content]);
+
+  const labels: Record<SharedContentKind, string> = { media: text.media, files: text.files, links: text.links };
+
+  return (
+    <section data-scope="shared-content" data-part="root" data-shared-scope={scope} aria-labelledby={titleId}>
+      <header data-scope="space-search" data-part="header">
+        <h2 id={titleId} data-scope="space-search" data-part="title" data-type="panel-title">
+          {title}
+        </h2>
+        <HubIconButton label={text.close} size="sm" icon={<X aria-hidden="true" />} onClick={onClose} />
+      </header>
+      <div data-scope="shared-content" data-part="search">
+        <HubSearchField
+          value={query}
+          onValueChange={content.setQuery}
+          clearLabel={text.clearSearch}
+          label={text.searchLabel(active)}
+          placeholder={text.searchPlaceholder(active)}
+        />
+      </div>
+      <HubTabs
+        label={text.tabsLabel}
+        closeLabel={() => ""}
+        value={active}
+        onValueChange={(value) => {
+          const kind = SHARED_CONTENT_KINDS.find((candidate) => candidate === value);
+          if (kind !== undefined) content.select(kind);
+        }}
+        items={SHARED_CONTENT_KINDS.map((kind) => ({
+          id: kind,
+          label: labels[kind],
+          content: <SharedKindList kind={kind} scope={scope} content={content} renderRow={renderRow} />,
+        }))}
+      />
+    </section>
+  );
+}
+
+/** The skeleton waits a moment, so a page that arrives at once never flashes one. */
+function useSkeletonDelay(loading: boolean): boolean {
+  const [shown, setShown] = useState(false);
+  useEffect(() => {
+    if (!loading) {
+      setShown(false);
+      return undefined;
+    }
+    const timer = window.setTimeout(() => setShown(true), SKELETON_DELAY_MS);
+    return () => window.clearTimeout(timer);
+  }, [loading]);
+  return shown;
+}
+
+/** Arrow keys move between a list's main buttons; Home and End go to its ends. */
+function moveFocus(event: KeyboardEvent<HTMLElement>): void {
+  const forward = event.key === "ArrowDown" || event.key === "ArrowRight";
+  const back = event.key === "ArrowUp" || event.key === "ArrowLeft";
+  if (!forward && !back && event.key !== "Home" && event.key !== "End") return;
+  const buttons = Array.from(
+    event.currentTarget.querySelectorAll<HTMLElement>(
+      '[data-scope="shared-item"][data-part="primary"]',
+    ),
+  );
+  const at = buttons.findIndex((button) => button === document.activeElement);
+  if (at < 0) return;
+  const last = buttons.length - 1;
+  const step = Math.min(last, Math.max(0, at + (forward ? 1 : -1)));
+  const next = event.key === "Home" ? 0 : event.key === "End" ? last : step;
+  event.preventDefault();
+  buttons[next]?.focus();
+}
+
+function SharedKindList<Row extends SharedRow<unknown, unknown>>({
+  kind,
+  scope,
+  content,
+  renderRow,
+}: {
+  kind: SharedContentKind;
+  scope: SharedScope;
+  content: SharedContent<Row>;
+  renderRow(row: Row, layout: "tile" | "row"): ReactNode;
+}) {
+  const { messages } = useI18n();
+  const text = messages.sharedContent;
+  const state = useStore(content.store, (held) => held.kinds[kind]);
+  const query = useStore(content.store, (held) => held.query);
+  const rows = useMemo(() => visibleSharedRows(state.rows, query), [state.rows, query]);
+  const view = sharedListView(state, rows.length);
+  const footer = sharedListFooter(state, rows.length);
+  const skeletons = useSkeletonDelay(view.kind === "loading");
+  const layout = kind === "media" ? "tile" : "row";
+  const body = useRef<HTMLDivElement>(null);
+  const sentinel = useRef<HTMLDivElement>(null);
+
+  // Infinite scroll: whenever the list settles with more to read, an observer waits for its end to
+  // come near. A new observer reports at once, so a page that did not fill the panel asks for the next.
+  useEffect(() => {
+    const node = sentinel.current;
+    const root = body.current;
+    if (footer !== "sentinel" || node === null || root === null) return undefined;
+    const observer = new IntersectionObserver(
+      (entries) => {
+        if (entries.some((entry) => entry.isIntersecting)) content.loadMore(kind);
+      },
+      { root, rootMargin: LOOK_AHEAD },
+    );
+    observer.observe(node);
+    return () => observer.disconnect();
+  }, [content, footer, kind, state.rows.length, state.status]);
+
+  const keepLooking = (
+    <HubButton variant="secondary" size="sm" onClick={() => content.loadMore(kind, { force: true })}>
+      {text.keepLooking}
+    </HubButton>
+  );
+
+  return (
+    <div
+      ref={body}
+      data-scope="shared-list"
+      data-part="body"
+      data-kind={kind}
+      aria-busy={state.status === "loading" || state.status === "more" || undefined}
+    >
+      {view.kind === "loading" && skeletons && (
+        <HubSkeletonGroup label={text.loading}>
+          <span data-scope="shared-list" data-part="skeleton" data-layout={layout}>
+            {Array.from({ length: SKELETON_ROWS }, (_, index) => (
+              <span key={index} data-scope="shared-list" data-part="skeleton-item">
+                <HubSkeleton width="short" />
+                <HubSkeleton width="long" />
+              </span>
+            ))}
+          </span>
+        </HubSkeletonGroup>
+      )}
+
+      {view.kind === "failed" && (
+        <HubEmptyState
+          kind="error"
+          size="panel"
+          title={text.errorTitle}
+          description={messages.dmFiles.errorMessage(state.errorCode ?? "")}
+          actions={
+            <HubButton
+              variant="secondary"
+              size="sm"
+              icon={<RotateCcw aria-hidden="true" size={16} />}
+              onClick={() => content.retry(kind)}
+            >
+              {text.retry}
+            </HubButton>
+          }
+        />
+      )}
+
+      {view.kind === "empty" && (
+        <HubEmptyState
+          kind="no-results"
+          size="panel"
+          title={text.emptyTitle(kind)}
+          description={text.emptyDetail(kind, scope)}
+          actions={view.more && footer === "stalled" ? keepLooking : undefined}
+        />
+      )}
+
+      {view.kind === "no-match" && (
+        <HubEmptyState
+          kind="no-results"
+          size="panel"
+          description={text.noMatch(query.trim())}
+          actions={view.more && footer === "stalled" ? keepLooking : undefined}
+        />
+      )}
+
+      {view.kind === "rows" && (
+        <ul
+          data-scope="shared-list"
+          data-part={kind === "media" ? "grid" : "list"}
+          aria-label={text.listLabel(kind)}
+          onKeyDown={moveFocus}
+        >
+          {rows.map((row) => (
+            <li key={row.key} data-scope="shared-list" data-part="entry">
+              {renderRow(row, layout)}
+            </li>
+          ))}
+        </ul>
+      )}
+
+      <div data-scope="shared-list" data-part="footer">
+        {footer === "looking" && (
+          <p data-scope="shared-list" data-part="looking" data-type="caption" role="status">
+            <HubSpinner size={16} />
+            <span>{text.lookingOlder}</span>
+          </p>
+        )}
+        {footer === "failed" && (
+          <>
+            <p data-scope="shared-list" data-part="more-error" data-type="caption" role="alert">
+              {text.moreFailed}
+            </p>
+            <HubButton variant="secondary" size="sm" onClick={() => content.retry(kind)}>
+              {text.retry}
+            </HubButton>
+          </>
+        )}
+        {footer === "stalled" && view.kind === "rows" && keepLooking}
+        {footer === "sentinel" && (
+          <div ref={sentinel} data-scope="shared-list" data-part="sentinel" aria-hidden="true" />
+        )}
+        {footer === "end" && (
+          <p data-scope="shared-list" data-part="end" data-type="caption">
+            {text.end(scope)}
+          </p>
+        )}
+      </div>
+    </div>
+  );
+}

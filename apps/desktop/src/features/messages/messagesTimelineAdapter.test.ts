@@ -258,6 +258,26 @@ describe("stabilizeGroups", () => {
     const next = groupDirectMessages(newestFirst(message(1, "incoming", 0)), null, oneDay);
     expect(stabilizeGroups([], next)).toBe(next);
   });
+
+  it("lets a file that changed state reach its row: a group whose files stand differently is new (test round 1, T29h)", () => {
+    const file = (state: "not_downloaded" | "available") => ({
+      contentId: "c".repeat(64),
+      fileName: "report.pdf",
+      mediaType: "application/pdf",
+      plaintextBytes: 10,
+      state,
+      failure: null,
+    });
+    const withFile = (state: "not_downloaded" | "available") => ({
+      ...message(1, "incoming", 0),
+      attachments: [file(state)],
+    });
+    const first = groupDirectMessages(newestFirst(withFile("not_downloaded")), null, oneDay);
+    const refreshed = groupDirectMessages(newestFirst(withFile("available")), null, oneDay);
+    expect(stabilizeGroups(first, refreshed)[0]).toBe(refreshed[0]);
+    const again = groupDirectMessages(newestFirst(withFile("not_downloaded")), null, oneDay);
+    expect(stabilizeGroups(first, again)[0]).toBe(first[0]);
+  });
 });
 
 describe("labels", () => {

@@ -2,12 +2,14 @@ import { useStore } from "zustand";
 import { createStore, type StoreApi } from "zustand/vanilla";
 
 import {
+  type ConversationAroundResponse,
   type ConversationMessageSnapshot,
   type ConversationPageResponse,
   type MarkConversationReadResponse,
 } from "../../bridge/backend";
 import { compareDecimalStrings } from "./messagesModel";
 import {
+  aroundConversationWindow,
   appendConversationOlder,
   emptyConversationWindow,
   refreshConversationTail,
@@ -24,7 +26,7 @@ export interface ConversationEntry {
   nextBeforeSeq: string | null;
   readThroughSeq: string | null;
   newestGeneration: number;
-  newestStrategy: "refresh" | "replace" | null;
+  newestStrategy: "refresh" | "replace" | "around" | null;
   newestInvalidationRevision: number;
   olderGeneration: number;
   readGeneration: number;
@@ -50,7 +52,7 @@ interface ConversationState {
   reset(): void;
   beginNewest(
     key: string,
-    strategy: "refresh" | "replace",
+    strategy: "refresh" | "replace" | "around",
     invalidationRevision?: number,
   ): number | null;
   applyNewest(
@@ -58,6 +60,12 @@ interface ConversationState {
     generation: number,
     page: ConversationPageResponse,
     strategy: "refresh" | "replace",
+  ): boolean;
+  /** Replaces the window with the page around one DM (`beginNewest(key, "around")` opened it). */
+  applyAround(
+    key: string,
+    generation: number,
+    page: ConversationAroundResponse,
   ): boolean;
   failNewest(key: string, generation: number, code: string): boolean;
   cancelNewest(key: string): void;
@@ -160,11 +168,11 @@ export function createConversationStore(): ConversationStore {
               invalidationRevision ?? -1,
             ),
             olderGeneration:
-              strategy === "replace"
+              strategy !== "refresh"
                 ? nextOperationId()
                 : current.olderGeneration,
             older:
-              strategy === "replace" ? { status: "idle" } : current.older,
+              strategy !== "refresh" ? { status: "idle" } : current.older,
           },
         },
       }));
@@ -202,6 +210,40 @@ export function createConversationStore(): ConversationStore {
               ? nextOperationId()
               : current.olderGeneration,
             older: frontierChanged ? { status: "idle" } : current.older,
+            readThroughSeq: furthestSequence(
+              current.readThroughSeq,
+              page.readThroughSeq,
+            ),
+          },
+        },
+      }));
+      return true;
+    },
+    applyAround: (key, generation, page) => {
+      const current = get().entries[key];
+      if (
+        current === undefined ||
+        current.newestGeneration !== generation ||
+        current.newestStrategy !== "around" ||
+        (current.status !== "loading" && current.status !== "refreshing")
+      ) {
+        return false;
+      }
+      const window = aroundConversationWindow(page);
+      set((state) => ({
+        entries: {
+          ...state.entries,
+          [key]: {
+            ...current,
+            revision: page.revision,
+            status: "ready",
+            errorCode: null,
+            newestStrategy: null,
+            window,
+            messages: window.messages,
+            nextBeforeSeq: window.nextBeforeSeq,
+            olderGeneration: nextOperationId(),
+            older: { status: "idle" },
             readThroughSeq: furthestSequence(
               current.readThroughSeq,
               page.readThroughSeq,

@@ -91,6 +91,26 @@ export function groupDirectMessages(
   }));
 }
 
+/** The files of two reads of one message stand alike: same files, each in the same state. */
+function sameFiles(
+  left: ConversationMessageSnapshot["attachments"],
+  right: ConversationMessageSnapshot["attachments"],
+): boolean {
+  return (
+    left === right ||
+    (left.length === right.length &&
+      left.every((file, index) => {
+        const other = right[index];
+        return (
+          other !== undefined &&
+          file.contentId === other.contentId &&
+          file.state === other.state &&
+          file.failure === other.failure
+        );
+      }))
+  );
+}
+
 function sameMessage(
   left: ConversationMessageSnapshot,
   right: ConversationMessageSnapshot,
@@ -100,7 +120,8 @@ function sameMessage(
     (left.deliveryId === right.deliveryId &&
       left.archiveSeq === right.archiveSeq &&
       left.text === right.text &&
-      left.createdAtMs === right.createdAtMs)
+      left.createdAtMs === right.createdAtMs &&
+      sameFiles(left.attachments, right.attachments))
   );
 }
 

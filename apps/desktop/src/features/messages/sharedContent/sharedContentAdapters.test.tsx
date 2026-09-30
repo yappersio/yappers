@@ -1,0 +1,75 @@
+import { renderToStaticMarkup } from "react-dom/server";
+import { describe, expect, it, vi } from "vitest";
+
+import { I18nProvider } from "../../../i18n/I18nProvider";
+import { byRole, countRole } from "../../../test/markup";
+
+import { DmSharedContent } from "./DmSharedContent";
+import { ScopedSharedContent } from "./ScopedSharedContent";
+
+vi.mock("../ConversationQueryAdapter", () => ({
+  conversationQueryAdapter: { refreshNewest: vi.fn() },
+}));
+
+const ACCOUNT_ID = "a".repeat(64);
+const PEER_ID = "b".repeat(64);
+
+describe("the shared-content panel of a DM conversation (test round 1, T23)", () => {
+  it("is titled by the person, with the three tabs and the search over names", () => {
+    const html = renderToStaticMarkup(
+      <I18nProvider initialPreference="en" systemLanguages={["en"]}>
+        <DmSharedContent
+          accountId={ACCOUNT_ID}
+          peerAccountId={PEER_ID}
+          peerName="Kenji Sato"
+          onClose={() => undefined}
+        />
+      </I18nProvider>,
+    );
+    expect(html).toContain("Shared with Kenji Sato");
+    expect(countRole(html, "tab")).toBe(3);
+    expect(byRole(html, "button", "Close shared content")).not.toBeNull();
+    expect(html).toContain("Search file names");
+  });
+
+  it("speaks Turkish", () => {
+    const html = renderToStaticMarkup(
+      <I18nProvider initialPreference="tr" systemLanguages={["tr"]}>
+        <DmSharedContent
+          accountId={ACCOUNT_ID}
+          peerAccountId={PEER_ID}
+          peerName="Kenji Sato"
+          onClose={() => undefined}
+        />
+      </I18nProvider>,
+    );
+    expect(html).toContain("Kenji Sato ile payla\u{15f}\u{131}lanlar");
+  });
+});
+
+describe("the shared-content panel of a Space channel", () => {
+  it("is titled by the channel, in the same panel", () => {
+    const html = renderToStaticMarkup(
+      <I18nProvider initialPreference="en" systemLanguages={["en"]}>
+        <ScopedSharedContent
+          spaceId={"c".repeat(64)}
+          channelId={"d".repeat(64)}
+          channelName="general"
+          naming={{
+            localAccountId: ACCOUNT_ID,
+            localName: null,
+            youLabel: "You",
+            contacts: [],
+            memberNames: new Map(),
+          }}
+          signal={null}
+          onShow={() => Promise.resolve("loaded")}
+          onClose={() => undefined}
+        />
+      </I18nProvider>,
+    );
+    expect(html).toContain("Shared in #general");
+    expect(html).toContain('data-shared-scope="channel"');
+    expect(countRole(html, "tab")).toBe(3);
+  });
+});

@@ -132,6 +132,18 @@ export class ConversationQueryAdapter {
     return trailing;
   }
 
+  /**
+   * Reads the newest page after the reader's own send was confirmed. A window standing apart from
+   * the newest end (a jump to an old message, `archive`) goes back to it first, or the message
+   * would never show.
+   */
+  refreshAfterSend(accountId: string, peerAccountId: string): Promise<boolean> {
+    const current = this.store.getState().entries[conversationKey(accountId, peerAccountId)];
+    return current?.window.mode === "archive"
+      ? this.returnToNewest(accountId, peerAccountId)
+      : this.refreshNewest(accountId, peerAccountId);
+  }
+
   open(accountId: string, peerAccountId: string): Promise<boolean> {
     const key = conversationKey(accountId, peerAccountId);
     this.visible.set(key, { accountId, peerAccountId });

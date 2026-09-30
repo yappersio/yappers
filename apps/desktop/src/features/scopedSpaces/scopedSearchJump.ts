@@ -5,7 +5,9 @@
 // message still further back reports `notLoaded`, and the result row offers
 // "Keep loading" (another attempt of the same budget). The loop checks,
 // before every page, that the jump is still the current one for the same
-// channel, so a superseded attempt never loads pages or reports.
+// channel, so a superseded attempt never loads pages or reports. A search
+// result and a pinned message name their message by its `messageId`; a
+// shared-content entry (test round 1, T23) by the operation that created it.
 
 import { loadOlderScopedChannelMessages } from "./scopedChannelMessagesQuery";
 import { scopedChannelMessagesKey } from "./scopedSpaceQueryRuntime";
@@ -26,11 +28,14 @@ export type ScopedJumpOutcome =
   /** A newer jump superseded this one. */
   | "stale";
 
+/** The message to jump to: by its `messageId`, or by the operation that created it. */
+export type ScopedJumpTarget = { messageId: string } | { createOperationId: string };
+
 export interface ScopedJumpRequest {
   store: ScopedSpaceQueryStore;
   spaceId: string;
   channelId: string;
-  messageId: string;
+  target: ScopedJumpTarget;
   /** True while this attempt is still the current one. */
   isCurrent(): boolean;
   /** Loads the next older page (the existing query, injectable for tests). */
@@ -40,19 +45,30 @@ export interface ScopedJumpRequest {
 
 type Step = { kind: "done"; outcome: ScopedJumpOutcome } | { kind: "load" } | { kind: "wait" };
 
+function isJumpTarget(message: { messageId: string; createOperationId: string }, target: ScopedJumpTarget): boolean {
+  return "messageId" in target
+    ? message.messageId === target.messageId
+    : message.createOperationId === target.createOperationId;
+}
+
 /** What the store's entry says about the jump now (pure). */
 export function scopedJumpStep(
   entry:
-    | { kind: string; status?: string; messages?: readonly { messageId: string }[]; nextCursor?: string | null }
+    | {
+        kind: string;
+        status?: string;
+        messages?: readonly { messageId: string; createOperationId: string }[];
+        nextCursor?: string | null;
+      }
     | undefined,
-  messageId: string,
+  target: ScopedJumpTarget,
   pagesLoaded: number,
   budget: number,
 ): Step {
   if (entry === undefined || entry.kind !== "messages" || entry.messages === undefined) {
     return { kind: "done", outcome: "failed" };
   }
-  if (entry.messages.some((message) => message.messageId === messageId)) return { kind: "done", outcome: "loaded" };
+  if (entry.messages.some((message) => isJumpTarget(message, target))) return { kind: "done", outcome: "loaded" };
   // A page already in flight (the timeline's own near-top load): wait for it rather than count it.
   if (entry.status === "loading" || entry.status === "loadingMore") return { kind: "wait" };
   if (entry.nextCursor === null || entry.nextCursor === undefined) return { kind: "done", outcome: "missing" };
@@ -63,14 +79,14 @@ export function scopedJumpStep(
 
 /** Runs one jump attempt (up to `budget` older pages). */
 export async function jumpToScopedMessage(request: ScopedJumpRequest): Promise<ScopedJumpOutcome> {
-  const { store, spaceId, channelId, messageId, isCurrent } = request;
+  const { store, spaceId, channelId, target, isCurrent } = request;
   const loadOlder = request.loadOlder ?? loadOlderScopedChannelMessages;
   const budget = request.budget ?? JUMP_PAGE_BUDGET;
   const key = scopedChannelMessagesKey(spaceId, channelId);
   let pages = 0;
   for (;;) {
     if (!isCurrent()) return "stale";
-    const step = scopedJumpStep(store.getState().entries[key], messageId, pages, budget);
+    const step = scopedJumpStep(store.getState().entries[key], target, pages, budget);
     if (step.kind === "done") return step.outcome;
     if (step.kind === "wait") {
       await settled(store, key);

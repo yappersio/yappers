@@ -1,0 +1,408 @@
+/*
+ * The shared-content panel (test round 1, T23): a conversation's media, files and links in the
+ * context column, with Media, Files and Links tabs, a search over them and lists that page on
+ * their cursor as the reader scrolls. Imported into hub.features by styles/imports/
+ * shared-content.css; each concept's dialect is styles/skins/shared-content.css. The panel wears
+ * the results panels' header (`space-search`, styles/features/spaces-channel.css). Every rule reads
+ * look tokens only: the file tile reads the attachment tray's tile tokens (`--hub-tray-tile-*`),
+ * so a concept that dresses its file tiles once dresses them here too; `--hub-shared-*` are what a
+ * skin overrides on top. Only opacity and transform move.
+ */
+
+[data-scope="shared-content"][data-part="host"] {
+  display: grid;
+  block-size: 100%;
+  min-height: 0;
+}
+
+[data-scope="shared-content"][data-part="root"] {
+  display: grid;
+  grid-template-rows: auto auto minmax(0, 1fr);
+  block-size: 100%;
+  min-height: 0;
+}
+
+[data-scope="shared-content"][data-part="search"] {
+  padding: 0 var(--hub-space-2-5) var(--hub-space-2);
+}
+
+/* The tab strip sits over the lists, which scroll on their own. */
+[data-scope="shared-content"][data-part="root"] > [data-scope="tabs"][data-part="root"] {
+  grid-template-rows: auto minmax(0, 1fr);
+  gap: 0;
+  min-height: 0;
+  padding-inline: var(--hub-space-2-5);
+}
+
+[data-scope="shared-content"] [data-scope="tabs"][data-part="list"] {
+  gap: var(--hub-space-0-5);
+}
+
+/* Three tabs in a narrow column: the longer word gets the room, and none wraps (Turkish "Baglantilar"). */
+[data-scope="shared-content"] [data-scope="tabs"][data-part="trigger"] {
+  flex: 1 1 auto;
+  justify-content: center;
+  min-inline-size: 0;
+  padding-inline: var(--hub-space-1-5);
+}
+
+[data-scope="shared-content"] [data-scope="tabs"][data-part="trigger-label"] {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+[data-scope="shared-content"] [data-scope="tabs"][data-part="content"] {
+  min-height: 0;
+  overflow: hidden;
+}
+
+/* ------------------------------------------------------------------------------------------ */
+/* A tab's lists                                                                                */
+
+[data-scope="shared-list"][data-part="body"] {
+  block-size: 100%;
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding: var(--hub-space-2) 0 var(--hub-space-3);
+}
+
+[data-scope="shared-list"]:is([data-part="list"], [data-part="grid"]) {
+  display: grid;
+  gap: var(--hub-space-0-5);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+[data-scope="shared-list"][data-part="grid"] {
+  grid-template-columns: repeat(auto-fill, minmax(92px, 1fr));
+  gap: var(--hub-space-1-5);
+}
+
+/* Off-screen entries cost nothing to keep: a long history stays a plain list. */
+[data-scope="shared-list"][data-part="entry"] {
+  min-width: 0;
+  content-visibility: auto;
+  contain-intrinsic-size: auto 72px;
+}
+
+[data-scope="shared-list"][data-part="grid"] > [data-part="entry"] {
+  contain-intrinsic-size: auto 112px;
+}
+
+[data-scope="shared-list"][data-part="skeleton"] {
+  display: grid;
+  gap: var(--hub-space-1-5);
+}
+
+[data-scope="shared-list"][data-part="skeleton"][data-layout="tile"] {
+  grid-template-columns: repeat(auto-fill, minmax(92px, 1fr));
+}
+
+[data-scope="shared-list"][data-part="skeleton-item"] {
+  display: grid;
+  gap: var(--hub-space-2);
+  padding: var(--hub-space-2-5);
+}
+
+[data-scope="shared-list"][data-part="footer"] {
+  display: grid;
+  justify-items: center;
+  gap: var(--hub-space-1-5);
+  padding-block: var(--hub-space-3);
+}
+
+[data-scope="shared-list"][data-part="footer"]:empty {
+  padding-block: 0;
+}
+
+[data-scope="shared-list"]:is([data-part="looking"], [data-part="end"], [data-part="more-error"]) {
+  margin: 0;
+  color: var(--hub-text-tertiary);
+  text-align: center;
+}
+
+[data-scope="shared-list"][data-part="looking"] {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--hub-space-2);
+}
+
+[data-scope="shared-list"][data-part="more-error"] {
+  color: var(--hub-danger-ink);
+}
+
+/* The observer's mark, a hair tall: it only has to come near the scroller's end. */
+[data-scope="shared-list"][data-part="sentinel"] {
+  inline-size: 100%;
+  block-size: 1px;
+}
+
+/* ------------------------------------------------------------------------------------------ */
+/* One shared file or link                                                                      */
+
+[data-scope="shared-item"][data-part="root"] {
+  --_tile: var(--hub-shared-tile, var(--hub-tray-tile, 38px));
+  position: relative;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  border-radius: var(--hub-shared-radius, var(--hub-radius-row));
+}
+
+[data-scope="shared-item"][data-part="root"]:is(:hover, :focus-within) {
+  background: var(--hub-surface-hover);
+}
+
+/* The main button is the whole row; the actions sit beside it, never inside it. */
+[data-scope="shared-item"][data-part="primary"] {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  align-items: center;
+  column-gap: var(--hub-space-2-5);
+  min-inline-size: 0;
+  padding: var(--hub-space-2) var(--hub-space-1) var(--hub-space-2) var(--hub-space-2-5);
+  border: 0;
+  border-radius: inherit;
+  background: none;
+  color: var(--hub-text-body);
+  cursor: pointer;
+  font: inherit;
+  text-align: start;
+}
+
+[data-scope="shared-item"][data-part="primary"][aria-disabled="true"] {
+  cursor: default;
+}
+
+[data-scope="shared-item"][data-part="root"][data-state="downloading"] [data-part="primary"] {
+  cursor: progress;
+}
+
+[data-scope="shared-item"][data-part="icon"] {
+  position: relative;
+  display: grid;
+  inline-size: var(--_tile);
+  block-size: var(--_tile);
+  place-items: center;
+  border-radius: var(--hub-shared-tile-radius, var(--hub-tray-tile-radius, var(--hub-radius-sm)));
+  background: var(--hub-shared-tile-bg, var(--hub-tray-tile-bg, var(--hub-accent-soft)));
+  color: var(--hub-shared-tile-ink, var(--hub-tray-tile-ink, var(--hub-accent-ink)));
+}
+
+[data-scope="shared-item"][data-part="icon"] > svg {
+  inline-size: var(--hub-icon-xl);
+  block-size: var(--hub-icon-xl);
+  stroke-width: var(--hub-icon-stroke);
+}
+
+/* The state, drawn on the tile's corner: fetch it, it is coming, or it went wrong. */
+[data-scope="shared-item"][data-part="state-glyph"] {
+  position: absolute;
+  inset-block-end: -4px;
+  inset-inline-end: -4px;
+  display: grid;
+  inline-size: 16px;
+  block-size: 16px;
+  place-items: center;
+  border-radius: var(--hub-radius-capsule);
+  background: var(--hub-surface-raised);
+  box-shadow: inset 0 0 0 var(--hub-line-width) var(--hub-line-default);
+  color: var(--hub-text-secondary);
+}
+
+[data-scope="shared-item"][data-part="state-glyph"]:empty {
+  display: none;
+}
+
+[data-scope="shared-item"][data-part="state-glyph"] > svg {
+  inline-size: 10px;
+  block-size: 10px;
+}
+
+[data-scope="shared-item"]:is([data-state="failed"], [data-state="unavailable"]) [data-part="state-glyph"] {
+  color: var(--hub-danger-ink);
+}
+
+[data-scope="shared-item"][data-part="text"] {
+  display: grid;
+  gap: 1px;
+  min-inline-size: 0;
+}
+
+[data-scope="shared-item"][data-part="name"] {
+  display: flex;
+  min-inline-size: 0;
+  color: var(--hub-text-primary);
+  font-weight: 600;
+}
+
+/* A link's host is one line of its own; its address runs on under it. */
+[data-scope="shared-item"][data-layout="link"] [data-part="name"] {
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* The size on one line, the state under it; a file the device holds needs no state said. */
+[data-scope="shared-item"][data-part="facts"] {
+  display: grid;
+  min-inline-size: 0;
+  color: var(--hub-text-tertiary);
+}
+
+[data-scope="shared-item"]:is([data-part="meta"], [data-part="state"]) {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+[data-scope="shared-item"][data-state="available"] [data-part="state"] {
+  position: absolute;
+  inline-size: 1px;
+  block-size: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+}
+
+[data-scope="shared-item"]:is([data-state="failed"], [data-state="unavailable"]) [data-part="state"] {
+  color: var(--hub-danger-ink);
+}
+
+[data-scope="shared-item"][data-part="address"] {
+  overflow: hidden;
+  color: var(--hub-text-tertiary);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* Who shared it gives way to when. */
+[data-scope="shared-item"][data-part="detail"] {
+  display: flex;
+  min-inline-size: 0;
+  color: var(--hub-text-tertiary);
+  white-space: nowrap;
+}
+
+[data-scope="shared-item"][data-part="who"] {
+  min-inline-size: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+[data-scope="shared-item"][data-part="when"] {
+  flex: none;
+}
+
+[data-scope="shared-item"][data-part="when"]::before {
+  content: " \00b7 ";
+  white-space: pre;
+}
+
+[data-scope="shared-item"][data-part="actions"] {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  padding-inline-end: var(--hub-space-1-5);
+}
+
+[data-scope="shared-item"][data-part="note"] {
+  grid-column: 1 / -1;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0 var(--hub-space-1-5);
+  margin: 0;
+  padding: 0 var(--hub-space-2-5) var(--hub-space-2)
+    calc(var(--hub-space-2-5) + var(--_tile) + var(--hub-space-2-5));
+  color: var(--hub-text-secondary);
+}
+
+[data-scope="shared-item"][data-part="note"][data-tone="danger"] {
+  color: var(--hub-danger-ink);
+}
+
+/* The Media tab's tile: the file's glyph over its name, the actions on the corner while it is used. */
+[data-scope="shared-item"][data-layout="tile"] {
+  --_tile: var(--hub-shared-tile-large, 44px);
+  grid-template-columns: minmax(0, 1fr);
+  border-radius: var(--hub-shared-tile-frame-radius, var(--hub-radius-row));
+  background: var(--hub-shared-tile-frame-bg, var(--hub-surface-content-muted));
+}
+
+[data-scope="shared-item"][data-layout="tile"] [data-part="primary"] {
+  grid-template-columns: minmax(0, 1fr);
+  justify-items: center;
+  row-gap: var(--hub-space-1-5);
+  min-block-size: 108px;
+  padding: var(--hub-space-3) var(--hub-space-1-5) var(--hub-space-2);
+  text-align: center;
+}
+
+[data-scope="shared-item"][data-layout="tile"] [data-part="text"] {
+  justify-items: center;
+  inline-size: 100%;
+}
+
+[data-scope="shared-item"][data-layout="tile"] [data-part="name"] {
+  justify-content: center;
+  font-size: 12px;
+}
+
+/* The tile keeps to the name and the size; the rest is for a screen reader. */
+[data-scope="shared-item"][data-layout="tile"] [data-part="detail"],
+[data-scope="shared-item"][data-layout="tile"] [data-part="state"] {
+  position: absolute;
+  inline-size: 1px;
+  block-size: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+
+[data-scope="shared-item"][data-layout="tile"] [data-part="actions"] {
+  position: absolute;
+  inset-block-start: var(--hub-space-1);
+  inset-inline-end: var(--hub-space-1);
+  padding: 0;
+  opacity: 0;
+  transition: opacity var(--hub-motion-micro) var(--hub-ease-standard);
+}
+
+[data-scope="shared-item"][data-layout="tile"]:is(:hover, :focus-within) [data-part="actions"] {
+  opacity: 1;
+}
+
+[data-scope="shared-item"][data-layout="tile"] [data-part="note"] {
+  padding: 0 var(--hub-space-2) var(--hub-space-2);
+  text-align: center;
+  justify-content: center;
+}
+
+/* The address a link confirmation shows in full. */
+[data-scope="shared-item"][data-part="confirm-address"] {
+  display: block;
+  padding: var(--hub-space-2) var(--hub-space-2-5);
+  border-radius: var(--hub-radius-control);
+  background: var(--hub-surface-field);
+  color: var(--hub-text-primary);
+  font-family: var(--hub-font-mono);
+  overflow-wrap: anywhere;
+  user-select: text;
+}
+
+:root[data-hub-motion="reduced"] [data-scope="shared-item"][data-layout="tile"] [data-part="actions"] {
+  transition: none;
+}
+
+/* Forced colours: the tiles and the state marks keep an outline where their fills are removed. */
+@media (forced-colors: active) {
+  [data-scope="shared-item"][data-layout="tile"],
+  [data-scope="shared-item"][data-part="icon"],
+  [data-scope="shared-item"][data-part="state-glyph"] {
+    border: 1px solid CanvasText;
+  }
+}

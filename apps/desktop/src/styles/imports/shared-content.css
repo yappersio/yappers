@@ -1,0 +1,6 @@
+/*
+ * Shared-content import manifest (design-system 2.5): the panel with a conversation's media, files
+ * and links (test round 1, T23). The package has no pre-existing stylesheets.
+ */
+@import url("../features/shared-content.css") layer(hub.features);
+@import url("../skins/shared-content.css") layer(hub.skins);

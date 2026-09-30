@@ -4,6 +4,7 @@ import { describe, expect, it } from "vitest";
 
 import type {
   ConversationMessageSnapshot,
+  DmAttachmentSnapshot,
   PacketDeliveryResponse,
 } from "../../bridge/backend";
 import { I18nProvider } from "../../i18n/I18nProvider";
@@ -168,6 +169,47 @@ describe("MessageTimeline groups and ticks", () => {
     const html = render([fixture()]);
     expect(hasPart(html, "messages-start", "root")).toBe(true);
     expect(html).toContain("This is the start of your conversation on this device.");
+  });
+});
+
+// Test round 1, T29h: the files a DM carries are a card each under its text.
+describe("MessageTimeline files", () => {
+  const file = (name: string, state: DmAttachmentSnapshot["state"], index: number): DmAttachmentSnapshot => ({
+    contentId: String(index).repeat(64),
+    fileName: name,
+    mediaType: name.endsWith(".png") ? "image/png" : "application/pdf",
+    plaintextBytes: 2_000 * (index + 1),
+    state,
+    failure: state === "failed" ? "dm_attachment_sender_unreachable" : null,
+  });
+
+  it("renders a card per file under the text, each in its own state", () => {
+    const html = render([
+      fixture({
+        text: "the report and a photo",
+        attachments: [file("report.pdf", "available", 1), file("photo.png", "not_downloaded", 2)],
+      }),
+    ]);
+    expect(bodies(html)).toEqual(["the report and a photo"]);
+    expect(countRole(html, "group")).toBe(3);
+    expect(html).toContain("report.pdf");
+    expect(html).toContain("photo.png");
+    expect(html).toContain('data-attachment-state="available"');
+    expect(html).toContain('data-attachment-state="not_downloaded"');
+    expect(byRole(html, "button", "Save\u{2026}")).not.toBeNull();
+    expect(byRole(html, "button", "Download")).not.toBeNull();
+  });
+
+  it("shows only the cards for a message that is files alone", () => {
+    const html = render([fixture({ text: "", attachments: [file("report.pdf", "failed", 1)] })]);
+    expect(bodies(html)).toEqual([]);
+    expect(html).toContain("The sender&#x27;s device is offline; try again later.");
+    expect(byRole(html, "button", "Try again")).not.toBeNull();
+  });
+
+  it("gives a message without files no cards", () => {
+    const html = render([fixture({ text: "hello" })]);
+    expect(html).not.toContain('data-scope="space-attachment"');
   });
 });
 

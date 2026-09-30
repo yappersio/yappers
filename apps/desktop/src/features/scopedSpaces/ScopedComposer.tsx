@@ -57,8 +57,8 @@ function keepDraft(spaceId: string, channelId: string, value: string): void {
   if (oldest !== undefined) drafts.delete(oldest);
 }
 
-/** Each concept's attach and send glyphs (design-system 6.50 lets the skin choose them). */
-const GLYPHS: Partial<Record<ExperienceId, { attach: ReactNode; send?: ReactNode }>> = {
+/** Each concept's attach and send glyphs (design-system 6.50 lets the skin choose them); the DM composer wears the same. */
+export const COMPOSER_GLYPHS: Partial<Record<ExperienceId, { attach: ReactNode; send?: ReactNode }>> = {
   sky: { attach: <CirclePlus focusable={false} /> },
   night: { attach: <Plus focusable={false} /> },
   lens: { attach: <Plus focusable={false} />, send: <ArrowUp focusable={false} /> },
@@ -120,7 +120,7 @@ export function ScopedComposer({
   const { localeTag, messages } = useI18n();
   const text = messages.scopedSpaces;
   const { effective } = useAppearance();
-  const glyphs = GLYPHS[effective.experience];
+  const glyphs = COMPOSER_GLYPHS[effective.experience];
   const numbers = useMemo(() => new Intl.NumberFormat(localeTag), [localeTag]);
   const [value, setValue] = useState(() => scopedDraft(spaceId, channelId));
   const [sendState, setSendState] = useState<ComposerSendState>("idle");

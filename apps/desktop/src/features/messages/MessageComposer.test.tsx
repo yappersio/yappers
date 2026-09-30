@@ -1,0 +1,100 @@
+import { renderToStaticMarkup } from "react-dom/server";
+import { beforeEach, describe, expect, it, vi } from "vitest";
+
+import type { SpaceAttachmentSelection } from "../../bridge/backend";
+import { I18nProvider } from "../../i18n/I18nProvider";
+import { byRole, countRole, hasPart } from "../../test/markup";
+
+import { MessageComposer } from "./MessageComposer";
+import { IDLE_TRAY, useDmTray, type DmTray } from "./dmTrayStore";
+
+// A static render reads a store's initial state only, so the tray of this conversation is scripted.
+vi.mock("./dmTrayStore", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("./dmTrayStore")>()),
+  useDmTray: vi.fn(),
+}));
+
+const ACCOUNT_ID = "a".repeat(64);
+const PEER_ID = "b".repeat(64);
+
+function selection(files: readonly [string, string][]): SpaceAttachmentSelection {
+  return {
+    selectionToken: "token",
+    files: files.map(([fileName, sizeBytes]) => ({ fileName, sizeBytes })),
+    expiresAtMs: String(Date.now() + 600_000),
+    generation: 0,
+  };
+}
+
+function render(tray: Partial<DmTray> = {}, locale: "en" | "tr" = "en") {
+  vi.mocked(useDmTray).mockReturnValue({ ...IDLE_TRAY, ...tray });
+  return renderToStaticMarkup(
+    <I18nProvider initialPreference={locale} systemLanguages={[locale]}>
+      <MessageComposer accountId={ACCOUNT_ID} peerAccountId={PEER_ID} peerName="Aiko" />
+    </I18nProvider>,
+  );
+}
+
+beforeEach(() => {
+  vi.mocked(useDmTray).mockReset();
+});
+
+describe("the DM composer's attachments (test round 1, T29h)", () => {
+  it("offers the attach button, and shows no tray while nothing is picked", () => {
+    const html = render();
+    expect(byRole(html, "button", "Attach files")).not.toBeNull();
+    expect(hasPart(html, "attachment-tray", "root")).toBe(false);
+    expect(html).toContain("0 / 16,384");
+  });
+
+  it("shows the picked files as the tray, one card each, and counts the caption against 8,192 bytes", () => {
+    const html = render({ selection: selection([["report.pdf", "2000"], ["photo.png", "40000"]]) });
+    expect(hasPart(html, "attachment-tray", "root")).toBe(true);
+    expect(countRole(html, "listitem")).toBe(2);
+    expect(html).toContain("report.pdf");
+    expect(html).toContain("photo.png");
+    expect(html).toContain("0 / 8,192");
+    // Files alone are a message: Send is available with an empty caption.
+    expect(byRole(html, "button", "Send")?.attrs["aria-disabled"]).toBeUndefined();
+  });
+
+  it("marks a picked file the send would refuse, and says why", () => {
+    const html = render({ selection: selection([["empty.txt", "0"]]) });
+    expect(html).toContain('data-state="error"');
+    expect(html).toContain("Empty file");
+  });
+
+  it("shows the removal that is running in its card, and keeps the other cards' buttons from starting another", () => {
+    const html = render({
+      selection: selection([["a.pdf", "10"], ["b.pdf", "10"]]),
+      work: { kind: "removing", index: 1 },
+    });
+    expect(html).toContain("Removing\u{2026}");
+    expect(html).toContain("data-removing");
+    expect(byRole(html, "button", "Remove a.pdf")?.attrs["aria-disabled"]).toBe("true");
+  });
+
+  it("marks the attach button busy while the picker is open", () => {
+    const html = render({ work: { kind: "picking" } });
+    expect(byRole(html, "button", "Attach files")?.attrs["aria-busy"]).toBe("true");
+  });
+
+  it("says in the feedback strip how the last pick, removal or send of files failed", () => {
+    expect(render({ errorCode: "space_attachment_picker_unavailable" })).toContain(
+      "The file picker is unavailable right now.",
+    );
+    // A selection that expired is emptied with its reason, so the reader knows to pick again.
+    expect(render({ errorCode: "space_attachment_selection_expired" })).toContain(
+      "Selected attachments expired. Choose them again.",
+    );
+    expect(render({ errorCode: "dm_attachment_storage_unavailable" })).toContain(
+      "couldn&#x27;t read or store the file",
+    );
+  });
+
+  it("speaks Turkish", () => {
+    const html = render({ selection: selection([["report.pdf", "2000"]]) }, "tr");
+    expect(byRole(html, "button", "Dosya ekle")).not.toBeNull();
+    expect(html).toContain("0 / 8.192");
+  });
+});

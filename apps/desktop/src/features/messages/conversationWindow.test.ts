@@ -6,6 +6,7 @@ import type {
 } from "../../bridge/backend";
 import {
   appendConversationOlder,
+  aroundConversationWindow,
   CONVERSATION_MAX_LOADED_PAGES,
   CONVERSATION_MAX_RETAINED_MESSAGES,
   refreshConversationTail,
@@ -153,6 +154,31 @@ describe("conversation window", () => {
     expect(refreshed.messages.some((item) => item.archiveSeq === "100")).toBe(
       false,
     );
+  });
+
+  it("stands a page around one message apart while newer ones remain (Show in chat)", () => {
+    const apart = aroundConversationWindow({
+      ...page([message(20), message(19), message(18)], "18"),
+      hasNewer: true,
+    });
+
+    expect(apart.mode).toBe("archive");
+    expect(apart.messages.map((item) => item.archiveSeq)).toEqual([
+      "20",
+      "19",
+      "18",
+    ]);
+    expect(apart.nextBeforeSeq).toBe("18");
+  });
+
+  it("makes a page around a message that reaches the newest end the ordinary tail", () => {
+    const reaching = aroundConversationWindow({
+      ...page([message(20), message(19)], null),
+      hasNewer: false,
+    });
+
+    expect(reaching.mode).toBe("tail");
+    expect(reaching.nextBeforeSeq).toBeNull();
   });
 
   it("deduplicates a refreshed newest page across older page boundaries", () => {
