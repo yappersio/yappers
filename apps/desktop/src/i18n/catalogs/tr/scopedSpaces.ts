@@ -141,6 +141,8 @@ export const scopedSpacesMessages: MessageCatalog["scopedSpaces"] = {
   leaveSpaceTitle: "Bu Space'ten ayrılmak istiyor musun?",
   leaveSpaceDetail:
     "Kanallarına erişimini kaybedersin. Yalnızca yeni bir davetle yeniden katılabilirsin.",
+  leaveSpaceGone: "Artık bu Space'te değilsin.",
+  memberGone: (name: string) => `${name} artık bu Space'te değil.`,
   leavingSpace: "Ayrılınıyor…",
   bannedHeading: "Yasaklılar",
   bannedEmpty: "Yasaklı kimse yok.",
@@ -503,6 +505,8 @@ export const scopedSpacesMessages: MessageCatalog["scopedSpaces"] = {
         return "Bu Space'in kelime filtresi o mesajı engelliyor. Kelimeleri değiştirip tekrar gönder.";
       case "scoped_internal":
         return "Bu cihazda bir şeyler ters gitti.";
+      case "call_not_ended":
+        return "Mevcut görüşme sona ermedi. Yeniden dene.";
       case "scoped_avatar_invalid_type":
         return "Bir PNG veya JPEG görseli seç.";
       case "scoped_avatar_empty":

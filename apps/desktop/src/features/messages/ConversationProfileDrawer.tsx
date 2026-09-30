@@ -1,12 +1,7 @@
 import { Ban, Eraser, X } from "lucide-react";
 import { useNavigate } from "react-router";
 
-import {
-  blockContact,
-  commandErrorCode,
-  type AppSnapshot,
-  type ContactSnapshot,
-} from "../../bridge/backend";
+import { blockContact, type AppSnapshot, type ContactSnapshot } from "../../bridge/backend";
 import { useI18n } from "../../i18n/I18nProvider";
 import {
   productLocationState,
@@ -21,9 +16,10 @@ import { HubCopyField } from "../../shared/ui/primitive/HubCopyField";
 import { HubEmptyState } from "../../shared/ui/primitive/HubEmptyState";
 import { canonicalStore } from "../../state/canonical/canonicalStore";
 import { useUtilityStore } from "../../state/utility/utilityStore";
+import { endPersonCallsAfter, personCallLinesNow } from "../calls/callImpact";
 import { markConversationClearOpener } from "./ClearConversationModal";
 import {
-  blockSnapshotMatchesTarget,
+  conversationBlockRequest,
   projectConversationProfile,
 } from "./messageControlsModel";
 
@@ -106,30 +102,19 @@ export function ConversationProfileDrawer({
   const name = profile.displayName ?? shortId(profile.accountId);
 
   async function block() {
-    const answer = await confirm<AppSnapshot>({
-      title: text.blockTitle(name),
-      description: text.blockDetail,
-      confirmLabel: text.blockPerson,
-      tone: "danger",
-      target: {
-        key: `block:${current.accountId}`,
+    const answer = await confirm(
+      conversationBlockRequest({
+        text,
+        name,
+        accountId,
+        peerAccountId: current.accountId,
+        // A call with them, or a stream of theirs the reader watches, ends with the block.
+        callLines: personCallLinesNow(messages.calls, name, current.accountId, true),
         isCurrent: () => liveContact(accountId, current.accountId)?.canBlock === true,
-      },
-      action: async () => {
-        try {
-          const snapshot = await blockContact(current.accountId);
-          if (!blockSnapshotMatchesTarget(snapshot, accountId, current.accountId)) {
-            return {
-              ok: false,
-              message: text.controlFailed("message_control_target_mismatch"),
-            };
-          }
-          return { ok: true, value: snapshot };
-        } catch (error) {
-          return { ok: false, message: text.controlFailed(commandErrorCode(error)) };
-        }
-      },
-    });
+        block: () => blockContact(current.accountId),
+        endCalls: () => endPersonCallsAfter(current.accountId, true),
+      }),
+    );
     if (answer.status !== "confirmed" || answer.value === undefined) return;
     onSnapshot(answer.value);
     onClose?.();

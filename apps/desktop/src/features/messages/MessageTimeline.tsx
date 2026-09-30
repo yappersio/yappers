@@ -37,6 +37,7 @@ import {
 } from "../../shared/ui/composite/HubMessageRow";
 import { localDayKey } from "../../shared/ui/composite/messageGrouping";
 import { toast } from "../../shared/ui/overlay/toast";
+import { useConfirm } from "../../shared/ui/overlay/useConfirm";
 import { HubAvatar } from "../../shared/ui/primitive/HubAvatar";
 import { HubButton, HubIconButton } from "../../shared/ui/primitive/HubButton";
 import {
@@ -64,6 +65,7 @@ import {
   useDeliveryActions,
   type DeliveryActions,
 } from "./DeliveryIndicator";
+import { askDiscardSend } from "../composer/discardSend";
 import { directReplyOf, isReplyKey } from "../composer/replyModel";
 import { composerReplies, useCanReply } from "../composer/replyStore";
 import { dmSendRetryable } from "./dmAttachmentModel";
@@ -489,6 +491,7 @@ const DirectMessageRow = memo(function DirectMessageRow({
   const { messages } = useI18n();
   const text = messages.messages;
   const composerText = messages.composer;
+  const confirm = useConfirm();
   const [menu, setMenu] = useState<{
     position: ContextMenuPosition;
     anchor: HTMLElement | null;
@@ -621,7 +624,13 @@ const DirectMessageRow = memo(function DirectMessageRow({
                     {text.retrySend}
                   </HubButton>
                 )}
-                <HubButton variant="link" size="xs" onClick={() => directSendQueue.discard(pendingId)}>
+                <HubButton
+                  variant="link"
+                  size="xs"
+                  onClick={() =>
+                    void askDiscardSend(confirm, directSendQueue, pendingId, composerText)
+                  }
+                >
                   {text.discardMessage}
                 </HubButton>
               </p>

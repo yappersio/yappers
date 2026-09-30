@@ -14,6 +14,7 @@ import {
   banScopedMemberAction,
   kickScopedMemberAction,
   leaveScopedSpaceAction,
+  moderationTargetListed,
   runScopedModerationAction,
   unbanScopedMemberAction,
 } from "./scopedModerationActions";
@@ -23,6 +24,7 @@ import {
   scopedModerationKey,
 } from "./scopedSpaceQueryRuntime";
 import { createScopedSpaceQueryStore } from "./scopedSpaceQueryStore";
+import { CALL_NOT_ENDED } from "../calls/callImpact";
 
 vi.mock("../../bridge/scopedModerationBridge", () => ({
   scopedKickMember: vi.fn(),
@@ -183,6 +185,109 @@ describe("leaveScopedSpaceAction", () => {
     });
     expect(scopedSpaceMembers).not.toHaveBeenCalled();
     expect(scopedSpaceModeration).not.toHaveBeenCalled();
+  });
+
+  it("ends the call held in the Space first, so the device never keeps a call in a Space it left", async () => {
+    const order: string[] = [];
+    const endCall = vi.fn(async () => {
+      order.push("end");
+      return true;
+    });
+    vi.mocked(scopedLeaveSpace).mockImplementation(async () => {
+      order.push("leave");
+      return { operationId: OPERATION_ID };
+    });
+    vi.mocked(scopedListSpaces).mockResolvedValue({ spaces: [], syncing: [] });
+
+    await expect(leaveScopedSpaceAction(createScopedSpaceQueryStore(), SPACE_ID, endCall)).resolves.toEqual({
+      ok: true,
+    });
+
+    expect(endCall).toHaveBeenCalledWith(SPACE_ID);
+    expect(order).toEqual(["end", "leave"]);
+  });
+
+  it("leaves nothing while the call would not end, and says so with a code of its own", async () => {
+    const store = createScopedSpaceQueryStore();
+
+    await expect(leaveScopedSpaceAction(store, SPACE_ID, async () => false)).resolves.toEqual({
+      ok: false,
+      errorCode: CALL_NOT_ENDED,
+    });
+    expect(scopedLeaveSpace).not.toHaveBeenCalled();
+    expect(scopedListSpaces).not.toHaveBeenCalled();
+  });
+
+  it("is the leave a confirmed target runs, so every entry point ends the call first", async () => {
+    vi.mocked(scopedLeaveSpace).mockResolvedValue({ operationId: OPERATION_ID });
+    vi.mocked(scopedListSpaces).mockResolvedValue({ spaces: [], syncing: [] });
+
+    // No call is held in the tests' voice session, so the default ending finds nothing to end.
+    await expect(
+      runScopedModerationAction(createScopedSpaceQueryStore(), SPACE_ID, { kind: "leave" }),
+    ).resolves.toEqual({ ok: true });
+  });
+});
+
+describe("moderationTargetListed", () => {
+  const base = { requestGeneration: 1, errorCode: null } as const;
+  const space = {
+    spaceId: SPACE_ID,
+    name: "Film Club",
+    ownerAccountId: null,
+    isOwner: false,
+    isMember: true,
+    permissions: [],
+    isAdmin: false,
+    channelCount: 0,
+    avatar: null,
+    archived: false,
+  };
+
+  function seed(status: "ready" | "refreshing" = "ready", withMember = true, withSpace = true) {
+    const store = createScopedSpaceQueryStore();
+    store.getState().replace(scopedMembersKey(SPACE_ID), {
+      ...base,
+      kind: "members",
+      status,
+      spaceId: SPACE_ID,
+      members: withMember ? [{ ...OWNER, accountId: MEMBER_ACCOUNT_ID, isOwner: false }] : [],
+    });
+    store.getState().replace(SCOPED_SPACE_LIST_KEY, {
+      ...base,
+      kind: "spaceList",
+      status,
+      syncing: [],
+      spaces: withSpace ? [space] : [],
+    });
+    return store;
+  }
+
+  const kick = { kind: "kick", accountId: MEMBER_ACCOUNT_ID } as const;
+
+  it("holds while the lists have not settled, since they say nothing yet", () => {
+    expect(moderationTargetListed(createScopedSpaceQueryStore(), SPACE_ID, kick)).toBe(true);
+    expect(moderationTargetListed(seed("refreshing", false, false), SPACE_ID, kick)).toBe(true);
+    expect(moderationTargetListed(seed("refreshing", false, false), SPACE_ID, { kind: "leave" })).toBe(true);
+  });
+
+  it("follows the settled member list for a kick and the Admin changes", () => {
+    for (const kind of ["kick", "appointAdmin", "removeAdmin"] as const) {
+      const target = { kind, accountId: MEMBER_ACCOUNT_ID };
+      expect(moderationTargetListed(seed(), SPACE_ID, target)).toBe(true);
+      expect(moderationTargetListed(seed("ready", false), SPACE_ID, target)).toBe(false);
+      expect(moderationTargetListed(seed(), SPACE_ID, { ...target, accountId: "f".repeat(64) })).toBe(false);
+    }
+  });
+
+  it("follows the settled Space list for a leave", () => {
+    expect(moderationTargetListed(seed(), SPACE_ID, { kind: "leave" })).toBe(true);
+    expect(moderationTargetListed(seed("ready", true, false), SPACE_ID, { kind: "leave" })).toBe(false);
+  });
+
+  it("never waits on a member for a ban, which needs none", () => {
+    const ban = { kind: "ban", accountId: MEMBER_ACCOUNT_ID } as const;
+    expect(moderationTargetListed(seed("ready", false), SPACE_ID, ban)).toBe(true);
   });
 });
 

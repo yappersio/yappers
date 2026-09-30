@@ -9,6 +9,10 @@
 // arrive as a `ScopedSpaceDeleteGuard`, which this request shows under the
 // typed name and runs before anything is deleted; nothing else here changes
 // when it lands.
+//
+// A Space whose voice channel the owner is in (and may be sharing a screen in)
+// says the call ends with it (`callLines`); the deletion itself ends the call
+// first, after the guard passed (`deleteScopedSpaceAction`).
 
 import { useCallback, type ReactNode } from "react";
 
@@ -16,6 +20,7 @@ import { useI18n } from "../../i18n/I18nProvider";
 import type { MessageCatalog } from "../../i18n/types";
 import type { ConfirmActionResult, ConfirmRequest } from "../../shared/ui/overlay/confirmQueue";
 import { useConfirm } from "../../shared/ui/overlay/useConfirm";
+import { heldSpaceCall, spaceCallLine, withCallLines } from "../calls/callImpact";
 
 import { deleteScopedSpaceAction } from "./scopedSpaceManageActions";
 import { SCOPED_SPACE_LIST_KEY } from "./scopedSpaceQueryRuntime";
@@ -38,13 +43,15 @@ export interface ScopedSpaceDeleteRequestInput {
   /** Deletes the Space; its refusal words are already the dialog's. */
   run(): Promise<ConfirmActionResult<void>>;
   guard?: ScopedSpaceDeleteGuard;
+  /** What else the deletion ends: the call the owner is in there, said in the question. */
+  callLines?: readonly string[];
 }
 
 export function scopedSpaceDeleteRequest(input: ScopedSpaceDeleteRequestInput): ConfirmRequest {
   const { spaceId, name, copy, guard } = input;
   return {
     title: copy.deleteSpaceTitle(name),
-    description: copy.deleteSpaceDetail,
+    description: withCallLines(copy.deleteSpaceDetail, input.callLines ?? []),
     details: guard?.details,
     confirmLabel: copy.deleteSpaceConfirm,
     tone: "danger",
@@ -82,14 +89,17 @@ export function useScopedSpaceDelete(
   const { messages } = useI18n();
   const confirm = useConfirm();
   const copy = messages.spaceManage;
+  const calls = messages.calls;
   const { spaceId, name } = space;
   return useCallback(() => {
+    const call = heldSpaceCall(spaceId);
     void confirm(
       scopedSpaceDeleteRequest({
         spaceId,
         name,
         copy,
         guard,
+        callLines: call === null ? [] : [spaceCallLine(calls, call)],
         isCurrent: () => ownsListedScopedSpace(spaceId),
         run: async () => {
           const result = await deleteScopedSpaceAction(scopedSpaceQueryStore, spaceId);
@@ -97,5 +107,5 @@ export function useScopedSpaceDelete(
         },
       }),
     );
-  }, [confirm, copy, guard, name, spaceId]);
+  }, [calls, confirm, copy, guard, name, spaceId]);
 }

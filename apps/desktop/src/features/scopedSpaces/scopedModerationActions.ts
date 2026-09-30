@@ -9,7 +9,9 @@
 // list, a ban the member list and the bans, an unban only the bans, and a
 // leave the Space list: that refresh takes the Space off the rail, and the
 // route then leaves its view (`scopedSpaceDeparture.ts`), so the left
-// Space's own entries are not refetched here only to fail.
+// Space's own entries are not refetched here only to fail. A leave ends the
+// call the reader holds in that Space first (`callImpact.ts`), so the device
+// never keeps a call in a room it left.
 //
 // ADR 0055 plan slice S36b: the owner's Admin appointment and removal run
 // behind the same confirmation, through `scopedRoleActions.ts`.
@@ -21,6 +23,7 @@ import {
   scopedUnbanMember,
 } from "../../bridge/scopedModerationBridge";
 import { commandErrorCode } from "../../bridge/scopedValidation";
+import { CALL_NOT_ENDED, endSpaceCall } from "../calls/callImpact";
 
 import { appointScopedAdminAction, removeScopedAdminAction } from "./scopedRoleActions";
 import type { ScopedActionResult } from "./scopedSpaceActions";
@@ -29,6 +32,7 @@ import {
   fetchScopedSpaceMembers,
   fetchScopedSpaceModeration,
 } from "./scopedSpaceQueries";
+import { SCOPED_SPACE_LIST_KEY, scopedMembersKey } from "./scopedSpaceQueryRuntime";
 import type { ScopedSpaceQueryStore } from "./scopedSpaceQueryStore";
 
 /** A member-row action that runs only once its confirmation is given: another member's kick or ban, the local account's own leave, or (S36b) the owner making another member an Admin or removing one. An unban restores no membership and needs none. */
@@ -38,6 +42,35 @@ export type ScopedModerationTarget =
   | { kind: "leave" }
   | { kind: "appointAdmin"; accountId: string }
   | { kind: "removeAdmin"; accountId: string };
+
+/**
+ * Whether the last settled lists still show what a confirmed target is about: the member (kick and
+ * the Admin changes) or, for a leave, the Space. A ban needs no member, and anything unsettled says
+ * nothing yet, so those hold.
+ */
+export function moderationTargetListed(
+  store: ScopedSpaceQueryStore,
+  spaceId: string,
+  target: ScopedModerationTarget,
+): boolean {
+  const { entries } = store.getState();
+  switch (target.kind) {
+    case "ban":
+      return true;
+    case "leave": {
+      const list = entries[SCOPED_SPACE_LIST_KEY];
+      if (list?.kind !== "spaceList" || list.status !== "ready") return true;
+      return list.spaces.some((space) => space.spaceId === spaceId);
+    }
+    case "kick":
+    case "appointAdmin":
+    case "removeAdmin": {
+      const members = entries[scopedMembersKey(spaceId)];
+      if (members?.kind !== "members" || members.status !== "ready") return true;
+      return members.members.some((member) => member.accountId === target.accountId);
+    }
+  }
+}
 
 export async function kickScopedMemberAction(
   store: ScopedSpaceQueryStore,
@@ -84,10 +117,13 @@ export async function unbanScopedMemberAction(
   }
 }
 
+/** Leaves the Space; a call held there that will not end stops it (`CALL_NOT_ENDED`). */
 export async function leaveScopedSpaceAction(
   store: ScopedSpaceQueryStore,
   spaceId: string,
+  endCall: (spaceId: string) => Promise<boolean> = endSpaceCall,
 ): Promise<ScopedActionResult> {
+  if (!(await endCall(spaceId))) return { ok: false, errorCode: CALL_NOT_ENDED };
   try {
     await scopedLeaveSpace(spaceId);
     await fetchScopedSpaceList(store);

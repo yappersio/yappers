@@ -5,15 +5,16 @@
 // off a member's device: the leave authors nothing in its channels, and the
 // account's other devices hide it too. It runs the same for a device that was
 // offline when the Space was deleted, the first time its sync brings the
-// deletion in. A voice call in that Space ends first. A leave that fails (the
-// device is locked, say) is tried again the next time the Space list shows the
-// Space, without a second notice.
+// deletion in. A voice call in that Space ends first, as every leave ends it
+// (`leaveScopedSpaceAction`). A leave that fails (the device is locked, say) is
+// tried again the next time the Space list shows the Space, without a second
+// notice.
 //
 // What the backend keeps on disk after the leave (messages, attachments and
 // keys stay, hidden, until a purge exists) is not touched here.
 //
 // `createDeletedSpaceHandler` takes its effects, so the rule is testable
-// without the toast deck, the voice store or the bridge.
+// without the toast deck or the bridge.
 
 import { useEffect, useRef } from "react";
 
@@ -28,8 +29,6 @@ import {
 import { leaveScopedSpaceAction } from "./scopedModerationActions";
 import type { ScopedActionResult } from "./scopedSpaceActions";
 import { scopedSpaceQueryStore } from "./scopedSpaceQueryStore";
-import { leaveScopedVoiceChannel } from "./scopedVoiceActions";
-import { scopedVoiceStore } from "./scopedVoiceStore";
 
 /** How many Spaces one session remembers having told the member about (oldest out). */
 const REMEMBERED_NOTICES = 256;
@@ -37,9 +36,6 @@ const REMEMBERED_NOTICES = 256;
 export interface DeletedSpaceEffects {
   /** Tells the member, once per Space. */
   notify(space: DeletedScopedSpace): void;
-  /** The Space of the voice channel this device is in, if any. */
-  connectedVoiceSpaceId(): string | null;
-  leaveVoice(): Promise<void>;
   leaveSpace(spaceId: string): Promise<ScopedActionResult>;
 }
 
@@ -63,7 +59,6 @@ export function createDeletedSpaceHandler(
     if (leaving.has(space.spaceId)) return;
     leaving.add(space.spaceId);
     try {
-      if (effects.connectedVoiceSpaceId() === space.spaceId) await effects.leaveVoice();
       await effects.leaveSpace(space.spaceId);
     } finally {
       leaving.delete(space.spaceId);
@@ -88,8 +83,6 @@ export function useScopedDeletedSpaces(accountId: string): void {
           owner: "scoped-spaces",
         });
       },
-      connectedVoiceSpaceId: () => scopedVoiceStore.getState().voice?.channel?.spaceId ?? null,
-      leaveVoice: () => leaveScopedVoiceChannel(scopedVoiceStore, scopedSpaceQueryStore),
       leaveSpace: (spaceId) => leaveScopedSpaceAction(scopedSpaceQueryStore, spaceId),
     });
     const drain = () => {

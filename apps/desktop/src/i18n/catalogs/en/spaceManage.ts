@@ -42,6 +42,8 @@ export const spaceManageMessages = {
   deleteChannelVoiceDetail:
     "It disappears for every member and anyone in its call is disconnected. This cannot be undone.",
   deleteChannelConnected: "You are in its call, so deleting it disconnects you.",
+  deleteChannelConnectedSharing:
+    "You are in its call and sharing your screen, so deleting it disconnects you and stops your stream.",
   deleteChannelConfirm: "Delete channel",
   deleteChannelStale: "This channel was deleted meanwhile.",
 

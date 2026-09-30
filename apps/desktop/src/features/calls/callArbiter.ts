@@ -20,6 +20,9 @@
 // its place was not asked about and stops the action. One arbitration runs at a time; a second
 // one meanwhile is ignored (its control is disabled while it is pending).
 //
+// An action that asked its own question and only needs calls ended -- leaving a Space, blocking
+// a friend -- ends them through `end` (`CallEnder`, `callImpact.ts`).
+//
 // Everything it touches comes in through `CallArbiterEnv` and the per-run `VoiceSide`, so the
 // tests run it on fakes; `callArbiterRuntime.ts` wires the real stores.
 
@@ -87,7 +90,8 @@ function voiceSlotOf(voice: ScopedVoiceState | null): VoiceSlot | null {
     : { kind: "voice", spaceId: channel.spaceId, channelId: channel.channelId };
 }
 
-function dmSlotOf(call: DmCall | null): DmSlot | null {
+/** The call that holds this device's slot, else `null`. */
+export function dmSlotOf(call: DmCall | null): DmSlot | null {
   if (call === null || !dmCallHoldsSlot(call)) return null;
   return {
     kind: "dm",
@@ -97,7 +101,8 @@ function dmSlotOf(call: DmCall | null): DmSlot | null {
   };
 }
 
-function ringSlotOf(call: DmCall | null): RingSlot | null {
+/** The ring that shows and holds nothing, else `null`. */
+export function ringSlotOf(call: DmCall | null): RingSlot | null {
   if (call === null || dmCallHoldsSlot(call)) return null;
   return { kind: "ring", callId: call.callId, peerAccountId: call.peerAccountId };
 }
@@ -334,6 +339,16 @@ export interface CallArbiter {
   run<T>(intent: CallIntent, voice: VoiceSide, act: () => Promise<T>): Promise<ArbiterResult<T>>;
 }
 
+/** What the arbiter also does: ends calls for an action whose own question named them already. */
+export interface CallEnder {
+  /**
+   * Ends `ends`, in order and each to its end (leaving or deleting a Space in whose channel the
+   * device is, blocking a friend it is talking to; `callImpact.ts`). `false`: one of them did not
+   * end in time, and the action must not go on.
+   */
+  end(ends: readonly CallSlot[], voice: VoiceSide): Promise<boolean>;
+}
+
 /** Resolves `true` once `done()` holds, `false` if it still does not after `timeoutMs`. */
 function waitUntil(
   done: () => boolean,
@@ -356,7 +371,7 @@ function waitUntil(
   });
 }
 
-export function createCallArbiter(env: CallArbiterEnv): CallArbiter {
+export function createCallArbiter(env: CallArbiterEnv): CallArbiter & CallEnder {
   let running = false;
 
   async function endSlot(slot: CallSlot, voice: VoiceSide): Promise<boolean> {
@@ -483,5 +498,6 @@ export function createCallArbiter(env: CallArbiterEnv): CallArbiter {
         running = false;
       }
     },
+    end: (ends, voice) => endSlots(ends, voice),
   };
 }

@@ -15,6 +15,10 @@
 // request. While it is on its way the item says so and cannot be chosen
 // again; a refusal (no friend code on the card, the network) shows in the
 // members panel until dismissed, and a sent request is announced.
+//
+// A member the reader is in a call with -- a DM call, or a stream they watch --
+// is named in the question, and the call ends with the block (or with the
+// friendship; `callImpact.ts`).
 
 import { useCallback, useState } from "react";
 import { useNavigate } from "react-router";
@@ -27,6 +31,7 @@ import type { MessageCatalog } from "../../i18n/types";
 import type { ConfirmActionResult, ConfirmRequest } from "../../shared/ui/overlay/confirmQueue";
 import { useConfirm } from "../../shared/ui/overlay/useConfirm";
 import { announceMessage } from "../../shared/ui/primitive/liveAnnouncer";
+import { endPersonCallsAfter, personCallLinesNow, withCallLines } from "../calls/callImpact";
 import { isContactFriend, removeFriendRequest, runRemoveFriend } from "../people/removeFriend";
 import { isContactBlocked, runUnblockContact, unblockContactRequest } from "../people/unblockContact";
 
@@ -57,16 +62,20 @@ export function memberRelationActions(relation: MemberRelation): MemberRelationA
 
 type PeopleText = MessageCatalog["people"];
 
-/** The block confirmation (pure): names the person, says what a block does, danger, runs `run`. */
+/**
+ * The block confirmation (pure): names the person, says what a block does -- and, in `callLines`,
+ * the reader's call with them that it ends -- danger, runs `run`.
+ */
 export function blockMemberRequest(
   accountId: string,
   name: string,
   text: PeopleText,
   run: () => Promise<ConfirmActionResult<void>>,
+  callLines: readonly string[] = [],
 ): ConfirmRequest {
   return {
     title: text.blockMemberTitle(name),
-    description: text.blockMemberDetail,
+    description: withCallLines(text.blockMemberDetail, callLines),
     confirmLabel: text.block,
     tone: "danger",
     action: () => run(),
@@ -78,7 +87,10 @@ export function blockMemberRequest(
   };
 }
 
-/** Blocks `accountId` and hands the fresh snapshot on; a refusal becomes its message. */
+/**
+ * Blocks `accountId` and hands the fresh snapshot on, then ends the calls the reader has with them;
+ * a refusal becomes its message.
+ */
 export async function runBlockMember(
   accountId: string,
   onSnapshot: (snapshot: AppSnapshot) => void,
@@ -86,10 +98,11 @@ export async function runBlockMember(
 ): Promise<ConfirmActionResult<void>> {
   try {
     onSnapshot(await blockContact(accountId));
-    return { ok: true };
   } catch (error) {
     return { ok: false, message: text.error(commandErrorCode(error)) };
   }
+  await endPersonCallsAfter(accountId, true);
+  return { ok: true };
 }
 
 /**
@@ -180,12 +193,19 @@ export function useMemberRelation(
               text,
               () => runRemoveFriend(accountId, onSnapshot, text),
               () => isContactFriend(accountId),
+              personCallLinesNow(messages.calls, name, accountId, false),
             ),
           );
           return;
         case "block":
           void confirm(
-            blockMemberRequest(accountId, name, text, () => runBlockMember(accountId, onSnapshot, text)),
+            blockMemberRequest(
+              accountId,
+              name,
+              text,
+              () => runBlockMember(accountId, onSnapshot, text),
+              personCallLinesNow(messages.calls, name, accountId, true),
+            ),
           );
           return;
         case "unblock":
@@ -200,7 +220,7 @@ export function useMemberRelation(
           );
       }
     },
-    [addFriend, confirm, localAccountId, navigate, onSnapshot, sending, text],
+    [addFriend, confirm, localAccountId, messages.calls, navigate, onSnapshot, sending, text],
   );
   const dismissFailure = useCallback(() => setFailure(null), []);
   return { onRelation, sending, failure, dismissFailure };

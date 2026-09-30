@@ -119,6 +119,19 @@ export const callsMessages: MessageCatalog["calls"] = {
   endFailed: "Mevcut görüşme sona ermedi. Yeniden dene.",
   ringGone: "Sen yanıtlamadan arama sona erdi.",
 
+  endsCall: (channel: string | null) =>
+    channel === null
+      ? "Bu, görüşmeni bitirir."
+      : `Bu, ${channel} kanalındaki görüşmeni bitirir.`,
+  endsCallAndStream: (channel: string | null) =>
+    channel === null
+      ? "Bu, görüşmeni bitirir ve yayınını durdurur."
+      : `Bu, ${channel} kanalındaki görüşmeni bitirir ve yayınını durdurur.`,
+  endsCallWith: (name: string) => `Bu ayrıca ${name} ile görüşmeni de bitirir.`,
+  declinesCallFrom: (name: string) => `Bu ayrıca ${name} kişisinden gelen aramayı da reddeder.`,
+  stopsWatching: (name: string) =>
+    `Bu ayrıca ${name} kişisinden izlediğin yayını da durdurur.`,
+
   notificationTitle: (name: string) => `${name} kişisinden gelen arama`,
   notificationTitleHidden: "Gelen arama",
   notificationBody: "Yanıtlamak veya reddetmek için Hub'ı aç.",

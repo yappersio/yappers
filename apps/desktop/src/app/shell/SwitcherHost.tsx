@@ -18,6 +18,12 @@ import { useLocation, useNavigate } from "react-router";
 import { useStore } from "zustand";
 
 import type { ScopedSpaceSummary, ScopedSyncingSpace } from "../../bridge/scopedSpacesBridge";
+import {
+  CALL_NOT_ENDED,
+  heldSpaceCall,
+  spaceCallLine,
+  withCallLines,
+} from "../../features/calls/callImpact";
 import { createDockFolderAndMove } from "../../features/dock/dockCommitWorkflow";
 import { leaveScopedSpaceAction } from "../../features/scopedSpaces/scopedModerationActions";
 import { fetchScopedSpaceList } from "../../features/scopedSpaces/scopedSpaceQueries";
@@ -273,9 +279,14 @@ export function SwitcherHost({ accountId, data }: { accountId: string; data: Swi
           tone: "danger",
           icon: <LogOut size={14} aria-hidden="true" />,
           onSelect: () => {
+            const call = heldSpaceCall(item.spaceId);
             void confirm({
               title: messages.scopedSpaces.leaveSpaceTitle,
-              description: messages.scopedSpaces.leaveSpaceDetail,
+              // A leave ends the call the reader is in there, and says so.
+              description: withCallLines(
+                messages.scopedSpaces.leaveSpaceDetail,
+                call === null ? [] : [spaceCallLine(messages.calls, call)],
+              ),
               confirmLabel: messages.scopedSpaces.leaveSpace,
               tone: "danger",
               target: {
@@ -287,7 +298,15 @@ export function SwitcherHost({ accountId, data }: { accountId: string; data: Swi
               },
               action: async () => {
                 const result = await leaveScopedSpaceAction(scopedSpaceQueryStore, item.spaceId);
-                return result.ok ? { ok: true } : { ok: false, message: text.leaveFailed(result.errorCode) };
+                if (result.ok) return { ok: true };
+                // A call that would not end is said in words, not as a code.
+                return {
+                  ok: false,
+                  message:
+                    result.errorCode === CALL_NOT_ENDED
+                      ? messages.calls.endFailed
+                      : text.leaveFailed(result.errorCode),
+                };
               },
             });
           },

@@ -23,6 +23,7 @@ import {
   scopedVoiceParticipantsKey,
 } from "./scopedSpaceQueryRuntime";
 import { createScopedSpaceQueryStore } from "./scopedSpaceQueryStore";
+import { CALL_NOT_ENDED } from "../calls/callImpact";
 
 vi.mock("../../bridge/scopedSpacesBridge", () => ({
   scopedListSpaces: vi.fn(),
@@ -97,6 +98,36 @@ describe("deleteScopedSpaceAction", () => {
       ok: false,
       errorCode: "scoped_rejected",
     });
+    expect(scopedListSpaces).not.toHaveBeenCalled();
+  });
+
+  it("ends the call held in the Space first, then deletes it", async () => {
+    const order: string[] = [];
+    const endCall = vi.fn(async () => {
+      order.push("end");
+      return true;
+    });
+    vi.mocked(scopedDeleteSpace).mockImplementation(async () => {
+      order.push("delete");
+      return OPERATION;
+    });
+
+    await expect(
+      deleteScopedSpaceAction(createScopedSpaceQueryStore(), SPACE_ID, endCall),
+    ).resolves.toEqual({ ok: true });
+
+    expect(endCall).toHaveBeenCalledWith(SPACE_ID);
+    expect(order).toEqual(["end", "delete"]);
+  });
+
+  it("deletes nothing while the call would not end", async () => {
+    const store = createScopedSpaceQueryStore();
+
+    await expect(deleteScopedSpaceAction(store, SPACE_ID, async () => false)).resolves.toEqual({
+      ok: false,
+      errorCode: CALL_NOT_ENDED,
+    });
+    expect(scopedDeleteSpace).not.toHaveBeenCalled();
     expect(scopedListSpaces).not.toHaveBeenCalled();
   });
 });
@@ -174,6 +205,36 @@ describe("deleteScopedChannelAction", () => {
     await expect(deleteScopedChannelAction(store, SPACE_ID, CHANNEL_ID)).resolves.toEqual({ ok: true });
     expect(scopedSpaceChannels).toHaveBeenCalledWith(SPACE_ID);
     expect(store.getState().entries[scopedChannelMessagesKey(SPACE_ID, CHANNEL_ID)]).toBeUndefined();
+  });
+
+  it("ends the call held in the channel first, then deletes it", async () => {
+    const order: string[] = [];
+    const endCall = vi.fn(async () => {
+      order.push("end");
+      return true;
+    });
+    vi.mocked(scopedDeleteChannel).mockImplementation(async () => {
+      order.push("delete");
+      return OPERATION;
+    });
+
+    await expect(
+      deleteScopedChannelAction(createScopedSpaceQueryStore(), SPACE_ID, CHANNEL_ID, endCall),
+    ).resolves.toEqual({ ok: true });
+
+    expect(endCall).toHaveBeenCalledWith(SPACE_ID, CHANNEL_ID);
+    expect(order).toEqual(["end", "delete"]);
+  });
+
+  it("deletes nothing, and keeps everything cached, while the call would not end", async () => {
+    const store = createScopedSpaceQueryStore();
+    seedChannelEntries(store);
+
+    await expect(
+      deleteScopedChannelAction(store, SPACE_ID, CHANNEL_ID, async () => false),
+    ).resolves.toEqual({ ok: false, errorCode: CALL_NOT_ENDED });
+    expect(scopedDeleteChannel).not.toHaveBeenCalled();
+    expect(store.getState().entries[scopedChannelMessagesKey(SPACE_ID, CHANNEL_ID)]).toBeDefined();
   });
 
   it("keeps everything cached when the backend refuses", async () => {

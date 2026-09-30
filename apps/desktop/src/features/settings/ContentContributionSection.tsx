@@ -16,8 +16,10 @@ import { HubNumberField } from "../../shared/ui/primitive/HubNumberField";
 import { HubProgress } from "../../shared/ui/primitive/HubProgress";
 import { HubSpinner } from "../../shared/ui/primitive/HubSpinner";
 import { HubSelect, type SelectOption } from "../../shared/ui/overlay/HubSelect";
+import { useConfirm } from "../../shared/ui/overlay/useConfirm";
 import { HubSwitch } from "../../shared/ui/primitive/HubSwitch";
 import {
+  releasesCopies,
   toDraft,
   toInput,
   type ContentSettingsDraft,
@@ -34,6 +36,9 @@ export function ContentContributionSection() {
   const [noticeCode, setNoticeCode] = useState<string | null>(null);
   const loadGeneration = useRef(0);
   const actionGeneration = useRef(0);
+  const confirm = useConfirm();
+  /** The question of `releasesCopies` is open: a second Enter asks nothing more. */
+  const asking = useRef(false);
 
   async function loadCurrent(showLoading: boolean) {
     const generation = loadGeneration.current + 1;
@@ -66,9 +71,28 @@ export function ContentContributionSection() {
 
   async function save(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (settings === null || draft === null || saving) return;
+    if (settings === null || draft === null || saving || asking.current) return;
     const generation = actionGeneration.current + 1;
     actionGeneration.current = generation;
+    // Lower limits let go of copies as they are saved, and a released file comes back only from
+    // someone who has it, so the person says yes first.
+    if (releasesCopies(settings, draft)) {
+      asking.current = true;
+      const answer = await confirm({
+        title: messages.settings.releaseCopiesTitle,
+        description: messages.settings.releaseCopiesDetail,
+        confirmLabel: messages.settings.releaseCopiesConfirm,
+        tone: "danger",
+        target: {
+          key: "content-release-copies",
+          // The page left, or a save began again meanwhile.
+          isCurrent: () => actionGeneration.current === generation,
+          invalidatedMessage: messages.settings.releaseCopiesChanged,
+        },
+      });
+      asking.current = false;
+      if (answer.status !== "confirmed" || actionGeneration.current !== generation) return;
+    }
     setSaving(true);
     setErrorCode(null);
     setNoticeCode(null);

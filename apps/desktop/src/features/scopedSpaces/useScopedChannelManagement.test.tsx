@@ -66,6 +66,7 @@ describe("scopedChannelDeleteRequest", () => {
       channel: channel(GENERAL, "general"),
       copy,
       connected: false,
+      sharing: false,
       isCurrent: () => true,
       run: async () => ({ ok: true }),
       ...overrides,
@@ -92,6 +93,21 @@ describe("scopedChannelDeleteRequest", () => {
     expect(renderToStaticMarkup(<>{inCall.details}</>)).toContain("deleting it disconnects you");
   });
 
+  it("says the stream stops too for a device that shares its screen in the call", () => {
+    const sharing = request({
+      channel: channel(LOUNGE, "Lounge", "voice"),
+      connected: true,
+      sharing: true,
+    });
+    const shown = renderToStaticMarkup(<>{sharing.details}</>);
+    expect(shown).toContain("sharing your screen");
+    expect(shown).toContain("stops your stream");
+    // A device that only listens is told about the call alone; one that is not in it, nothing.
+    const listening = request({ channel: channel(LOUNGE, "Lounge", "voice"), connected: true });
+    expect(renderToStaticMarkup(<>{listening.details}</>)).not.toContain("stream");
+    expect(request({ channel: channel(LOUNGE, "Lounge", "voice"), sharing: true }).details).toBeUndefined();
+  });
+
   it("closes itself, with a word for why, once the channel is deleted meanwhile", () => {
     let listed = true;
     const built = request({ isCurrent: () => listed });
@@ -114,5 +130,12 @@ describe("scopedChannelDeleteRequest", () => {
     const built = request({ copy: trCatalog.spaceManage });
     expect(built.title).toBe("#general silinsin mi?");
     expect(built.confirmLabel).toBe("Kanalı sil");
+    const sharing = request({
+      copy: trCatalog.spaceManage,
+      channel: channel(LOUNGE, "Lounge", "voice"),
+      connected: true,
+      sharing: true,
+    });
+    expect(renderToStaticMarkup(<>{sharing.details}</>)).toContain("yayının durur");
   });
 });

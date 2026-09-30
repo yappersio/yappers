@@ -9,8 +9,6 @@ const BOOK_CLUB: DeletedScopedSpace = { accountId: "1".repeat(64), spaceId: "c".
 function effects(overrides: Partial<DeletedSpaceEffects> = {}): DeletedSpaceEffects {
   return {
     notify: vi.fn(),
-    connectedVoiceSpaceId: vi.fn(() => null),
-    leaveVoice: vi.fn(async () => {}),
     leaveSpace: vi.fn(async () => ({ ok: true }) as const),
     ...overrides,
   };
@@ -22,7 +20,6 @@ describe("createDeletedSpaceHandler", () => {
     await createDeletedSpaceHandler(fake)(FILM_CLUB);
     expect(fake.notify).toHaveBeenCalledWith(FILM_CLUB);
     expect(fake.leaveSpace).toHaveBeenCalledWith(FILM_CLUB.spaceId);
-    expect(fake.leaveVoice).not.toHaveBeenCalled();
   });
 
   it("tells the member once, however often the list shows the Space, but tries the leave again", async () => {
@@ -57,28 +54,6 @@ describe("createDeletedSpaceHandler", () => {
     finish();
     await again;
     expect(fake.leaveSpace).toHaveBeenCalledTimes(2);
-  });
-
-  it("leaves the voice channel first when this device is in a call in that Space", async () => {
-    const order: string[] = [];
-    const fake = effects({
-      connectedVoiceSpaceId: vi.fn(() => FILM_CLUB.spaceId),
-      leaveVoice: vi.fn(async () => {
-        order.push("voice");
-      }),
-      leaveSpace: vi.fn(async () => {
-        order.push("space");
-        return { ok: true } as const;
-      }),
-    });
-    await createDeletedSpaceHandler(fake)(FILM_CLUB);
-    expect(order).toEqual(["voice", "space"]);
-  });
-
-  it("leaves a call in another Space alone", async () => {
-    const fake = effects({ connectedVoiceSpaceId: vi.fn(() => BOOK_CLUB.spaceId) });
-    await createDeletedSpaceHandler(fake)(FILM_CLUB);
-    expect(fake.leaveVoice).not.toHaveBeenCalled();
   });
 
   it("handles several Spaces deleted at once, each told and left on its own", async () => {

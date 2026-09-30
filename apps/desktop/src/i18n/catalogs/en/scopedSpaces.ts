@@ -161,6 +161,8 @@ export const scopedSpacesMessages = {
   leaveSpace: "Leave Space",
   leaveSpaceTitle: "Leave this Space?",
   leaveSpaceDetail: "You lose access to its channels. Only a new invite lets you join again.",
+  leaveSpaceGone: "You are not in this Space any more.",
+  memberGone: (name: string) => `${name} is no longer in this Space.`,
   leavingSpace: "Leaving…",
   bannedHeading: "Banned",
   bannedEmpty: "No one is banned.",
@@ -526,6 +528,9 @@ export const scopedSpacesMessages = {
         return "This Space's word filter blocks that message. Change the words and send it again.";
       case "scoped_internal":
         return "Something went wrong on this device.";
+      // A leave or a deletion that could not end the call this device holds in the Space first.
+      case "call_not_ended":
+        return "The current call didn't end. Try again.";
       case "scoped_avatar_invalid_type":
         return "Choose a PNG or JPEG image.";
       case "scoped_avatar_empty":

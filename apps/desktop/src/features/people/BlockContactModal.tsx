@@ -12,6 +12,12 @@ import { HubDialog } from "../../shared/ui/overlay/HubDialog";
 import { HubButton } from "../../shared/ui/primitive/HubButton";
 import { beginModalAsyncOperation } from "../../shared/utility/modalAsyncOperation";
 import {
+  endPersonCallsAfter,
+  heldPersonCalls,
+  personCallLines,
+  withCallLines,
+} from "../calls/callImpact";
+import {
   peopleSessionStore,
   type RelationshipMutationClaim,
 } from "./peopleSessionStore";
@@ -21,7 +27,9 @@ import { contactDisplayName, useKnownMemberNames } from "./personName";
  * Block confirmation (design-system 7.5, 10.11): a danger alert dialog
  * naming the person, direct on `HubDialog` (not the deprecated
  * `DestructiveConfirmationModal`) since this modal already carries its own
- * async claim and stale-target tracking through `peopleSessionStore`.
+ * async claim and stale-target tracking through `peopleSessionStore`. A call
+ * with the person, or a stream of theirs the reader watches, is named in what
+ * it says and ends with the block (`callImpact.ts`).
  */
 export function BlockContactModal({
   sessionId,
@@ -44,6 +52,8 @@ export function BlockContactModal({
   const text = messages.people;
   const [busy, setBusy] = useState(false);
   const [errorCode, setErrorCode] = useState<string | null>(null);
+  // The calls the reader had with the person when the question opened.
+  const [calls] = useState(() => heldPersonCalls(contact.accountId, true));
   const activeClaim = useRef<RelationshipMutationClaim | null>(null);
   const mounted = useRef(false);
   const target = useRef({
@@ -89,6 +99,8 @@ export function BlockContactModal({
     activeClaim.current = claim;
     try {
       const snapshot = await blockContact(starting.peerAccountId);
+      // The person is blocked whatever happens to this dialog; the calls with them end too.
+      await endPersonCallsAfter(starting.peerAccountId, true);
       if (!claim.isPending()) {
         invalidate();
         return;
@@ -146,7 +158,10 @@ export function BlockContactModal({
       size="sm"
       titleId="block-contact-title"
       title={text.blockContactTitle}
-      description={text.blockContactDetail(displayName)}
+      description={withCallLines(
+        text.blockContactDetail(displayName),
+        personCallLines(messages.calls, displayName, calls),
+      )}
       closeLabel={messages.common.close}
       dismissLocked={busy}
       busy={busy}

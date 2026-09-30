@@ -5,6 +5,7 @@ import { removeFriend, type AppSnapshot, type ContactSnapshot } from "../../brid
 import { enCatalog } from "../../i18n/catalogs/en";
 import { trCatalog } from "../../i18n/catalogs/tr";
 import { canonicalStore } from "../../state/canonical/canonicalStore";
+import { endPersonCallsAfter } from "../calls/callImpact";
 
 import { contactMenuItemIds } from "./ContactSection";
 import {
@@ -19,6 +20,10 @@ vi.mock("../../app/sounds/uiSounds", () => ({ uiSound: vi.fn() }));
 vi.mock("../../bridge/backend", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../bridge/backend")>()),
   removeFriend: vi.fn(),
+}));
+vi.mock("../calls/callImpact", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../calls/callImpact")>()),
+  endPersonCallsAfter: vi.fn(async () => undefined),
 }));
 
 const TEXT = enCatalog.people;
@@ -39,6 +44,7 @@ function contact(state: ContactSnapshot["state"]): ContactSnapshot {
 beforeEach(() => {
   vi.mocked(removeFriend).mockReset();
   vi.mocked(uiSound).mockClear();
+  vi.mocked(endPersonCallsAfter).mockClear();
 });
 
 describe("removeFriendRequest", () => {
@@ -54,6 +60,19 @@ describe("removeFriendRequest", () => {
     expect(run).not.toHaveBeenCalled();
     await expect(request.action?.(new AbortController().signal)).resolves.toEqual({ ok: true });
     expect(run).toHaveBeenCalledTimes(1);
+  });
+
+  it("says the call with the friend ends with the friendship, and nothing when there is none", () => {
+    const plain = removeFriendRequest(YUKI, "Yuki", TEXT, async () => ({ ok: true }), () => true);
+    const inCall = removeFriendRequest(
+      YUKI,
+      "Yuki",
+      TEXT,
+      async () => ({ ok: true }),
+      () => true,
+      ["This also ends your call with Yuki."],
+    );
+    expect(inCall.description).toBe(`${plain.description} This also ends your call with Yuki.`);
   });
 
   it("has Turkish words", () => {
@@ -88,6 +107,22 @@ describe("runRemoveFriend", () => {
     await expect(runRemoveFriend(YUKI, onSnapshot, TEXT)).resolves.toEqual({ ok: true });
     expect(removeFriend).toHaveBeenCalledWith(YUKI);
     expect(onSnapshot).toHaveBeenCalledWith(snapshot);
+  });
+
+  it("ends the call with the friend once the friendship has ended, not before", async () => {
+    vi.mocked(removeFriend).mockImplementation(async () => {
+      expect(endPersonCallsAfter).not.toHaveBeenCalled();
+      return { revision: 9 } as unknown as AppSnapshot;
+    });
+    await runRemoveFriend(YUKI, vi.fn(), TEXT);
+    // A friendship's end does not touch a stream watched in a Space call.
+    expect(endPersonCallsAfter).toHaveBeenCalledWith(YUKI, false);
+  });
+
+  it("ends no call when the friendship was not ended", async () => {
+    vi.mocked(removeFriend).mockRejectedValue({ code: "contact_not_friend" });
+    await runRemoveFriend(YUKI, vi.fn(), TEXT);
+    expect(endPersonCallsAfter).not.toHaveBeenCalled();
   });
 
   it("maps contact_not_friend to its words and refreshes nothing", async () => {

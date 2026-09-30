@@ -23,6 +23,13 @@ export const composerMessages = {
     "You changed a message you are editing. Replying to another message closes the edit and drops those changes.",
   replyDropsEditConfirm: "Discard and reply",
 
+  // Discarding a message that failed to send (the last UI step).
+  discardSendTitle: "Discard this message?",
+  discardSendDetail:
+    "It was not sent, and this device keeps no other copy of it. This cannot be undone.",
+  discardSendConfirm: "Discard message",
+  discardSendChanged: "That message changed while you were deciding.",
+
   // Mentions (T22).
   mentionListLabel: "People you can mention",
   mentionOnline: "Online",

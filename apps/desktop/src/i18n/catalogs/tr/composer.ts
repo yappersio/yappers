@@ -17,6 +17,12 @@ export const composerMessages: MessageCatalog["composer"] = {
     "Düzenlediğin mesajda değişiklik yaptın. Başka bir mesaja yanıt vermek düzenlemeyi kapatır ve bu değişiklikleri atar.",
   replyDropsEditConfirm: "At ve yanıtla",
 
+  discardSendTitle: "Bu mesaj atılsın mı?",
+  discardSendDetail:
+    "Gönderilmedi ve bu cihazda başka bir kopyası yok. Bu geri alınamaz.",
+  discardSendConfirm: "Mesajı at",
+  discardSendChanged: "Sen karar verirken bu mesaj değişti.",
+
   // Mentions (T22).
   mentionListLabel: "Bahsedebileceğin kişiler",
   mentionOnline: "Çevrimiçi",

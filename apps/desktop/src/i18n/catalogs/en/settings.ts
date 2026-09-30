@@ -162,6 +162,12 @@ export const settingsMessages = {
   uploadRateDetail: "Upload speed for copies. 0: never upload copies.",
   retention: "Retention",
   retentionDetail: "Let go of a copy unused this long. 0: never by age.",
+  /** Saving lower limits lets go of copies at once (`releasesCopies`), so it asks first. */
+  releaseCopiesTitle: "Let go of some copies?",
+  releaseCopiesDetail:
+    "These limits are lower than the copies of others' files this device keeps now. Saving lets go of the least recently used ones until they fit, and of the ones unused for longer than the retention. A released file comes back only while someone who has it is online.",
+  releaseCopiesConfirm: "Save and let go",
+  releaseCopiesChanged: "These settings changed while you were deciding.",
   conditions: "Conditions",
   network: "Network",
   battery: "Battery",

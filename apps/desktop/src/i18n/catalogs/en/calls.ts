@@ -130,6 +130,18 @@ export const callsMessages = {
   endFailed: "The current call didn't end. Try again.",
   ringGone: "That call ended before you could answer.",
 
+  // What else the question of a destructive action ends (`callImpact.ts`): the Space's call, and a
+  // person's calls. The channel is `null` while this device does not know its name.
+  endsCall: (channel: string | null) =>
+    channel === null ? "This ends your call." : `This ends your call in ${channel}.`,
+  endsCallAndStream: (channel: string | null) =>
+    channel === null
+      ? "This ends your call and stops your stream."
+      : `This ends your call in ${channel} and stops your stream.`,
+  endsCallWith: (name: string) => `This also ends your call with ${name}.`,
+  declinesCallFrom: (name: string) => `This also declines the call from ${name}.`,
+  stopsWatching: (name: string) => `This also stops the stream you are watching from ${name}.`,
+
   // The system notification for a ring (the name is left out when message content is hidden).
   notificationTitle: (name: string) => `Incoming call from ${name}`,
   notificationTitleHidden: "Incoming call",

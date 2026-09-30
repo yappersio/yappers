@@ -7,6 +7,10 @@
 // A deletion whose target is already gone (`scoped_not_found`: another device
 // of the account, or the owner, got there first) is the outcome the caller
 // asked for, so it answers `ok` after refreshing what it now knows.
+//
+// A deletion ends the call this device holds in what it deletes first (a Space
+// or a channel; `callImpact.ts`): the call stands in a room that is going, and
+// a call that will not end stops the deletion (`CALL_NOT_ENDED`).
 
 import {
   scopedDeleteChannel,
@@ -17,6 +21,7 @@ import {
 } from "../../bridge/scopedSpacesBridge";
 import { commandErrorCode } from "../../bridge/scopedValidation";
 import { uiSound } from "../../app/sounds/uiSounds";
+import { CALL_NOT_ENDED, endChannelCall, endSpaceCall } from "../calls/callImpact";
 
 import type { ScopedActionResult } from "./scopedSpaceActions";
 import { fetchScopedSpaceChannels, fetchScopedSpaceList } from "./scopedSpaceQueries";
@@ -53,7 +58,9 @@ export async function renameScopedSpaceAction(
 export async function deleteScopedSpaceAction(
   store: ScopedSpaceQueryStore,
   spaceId: string,
+  endCall: (spaceId: string) => Promise<boolean> = endSpaceCall,
 ): Promise<ScopedActionResult> {
+  if (!(await endCall(spaceId))) return { ok: false, errorCode: CALL_NOT_ENDED };
   try {
     await scopedDeleteSpace(spaceId);
   } catch (error) {
@@ -89,7 +96,9 @@ export async function deleteScopedChannelAction(
   store: ScopedSpaceQueryStore,
   spaceId: string,
   channelId: string,
+  endCall: (spaceId: string, channelId: string) => Promise<boolean> = endChannelCall,
 ): Promise<ScopedActionResult> {
+  if (!(await endCall(spaceId, channelId))) return { ok: false, errorCode: CALL_NOT_ENDED };
   try {
     await scopedDeleteChannel(spaceId, channelId);
   } catch (error) {

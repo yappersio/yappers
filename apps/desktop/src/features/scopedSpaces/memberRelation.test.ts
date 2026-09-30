@@ -3,6 +3,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { blockContact, type AppSnapshot, type FriendControlResponse } from "../../bridge/backend";
 import { requestFriendFromSpace } from "../../bridge/shortCodesBridge";
 import { enCatalog } from "../../i18n/catalogs/en";
+import { endPersonCallsAfter } from "../calls/callImpact";
 
 import { blockMemberRequest, runBlockMember, runMemberFriendRequest } from "./memberRelation";
 
@@ -13,6 +14,10 @@ vi.mock("../../bridge/backend", async (importOriginal) => ({
 vi.mock("../../bridge/shortCodesBridge", () => ({
   requestFriendFromSpace: vi.fn(),
 }));
+vi.mock("../calls/callImpact", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../calls/callImpact")>()),
+  endPersonCallsAfter: vi.fn(async () => undefined),
+}));
 
 const TEXT = enCatalog.people;
 const YUKI = "b".repeat(64);
@@ -21,6 +26,7 @@ const SPACE_ID = "c".repeat(64);
 beforeEach(() => {
   vi.mocked(blockContact).mockReset();
   vi.mocked(requestFriendFromSpace).mockReset();
+  vi.mocked(endPersonCallsAfter).mockClear();
 });
 
 describe("blocking a Space member", () => {
@@ -42,6 +48,34 @@ describe("blocking a Space member", () => {
     await expect(runBlockMember(YUKI, onSnapshot, TEXT)).resolves.toEqual({ ok: true });
     expect(blockContact).toHaveBeenCalledWith(YUKI);
     expect(onSnapshot).toHaveBeenCalledWith(snapshot);
+  });
+
+  it("says the call and the stream that end with the block, and nothing when there are none", () => {
+    const plain = blockMemberRequest(YUKI, "Yuki", TEXT, async () => ({ ok: true }));
+    const inCall = blockMemberRequest(YUKI, "Yuki", TEXT, async () => ({ ok: true }), [
+      "This also ends your call with Yuki.",
+      "This also stops the stream you are watching from Yuki.",
+    ]);
+    expect(plain.description).toBe(TEXT.blockMemberDetail);
+    expect(inCall.description).toBe(
+      `${TEXT.blockMemberDetail} This also ends your call with Yuki.` +
+        " This also stops the stream you are watching from Yuki.",
+    );
+  });
+
+  it("ends the calls with the member, including a stream they share, once the block went through", async () => {
+    vi.mocked(blockContact).mockImplementation(async () => {
+      expect(endPersonCallsAfter).not.toHaveBeenCalled();
+      return { revision: 3 } as unknown as AppSnapshot;
+    });
+    await runBlockMember(YUKI, vi.fn(), TEXT);
+    expect(endPersonCallsAfter).toHaveBeenCalledWith(YUKI, true);
+  });
+
+  it("ends no call when the block was refused", async () => {
+    vi.mocked(blockContact).mockRejectedValue({ code: "contact_capacity" });
+    await runBlockMember(YUKI, vi.fn(), TEXT);
+    expect(endPersonCallsAfter).not.toHaveBeenCalled();
   });
 
   it("says a refusal in People's words", async () => {

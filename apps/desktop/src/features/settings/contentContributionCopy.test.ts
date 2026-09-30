@@ -48,6 +48,19 @@ describe.each([
     expect(text.networkSignal("constrained")).not.toBe(text.batterySignal("constrained"));
   });
 
+  it("asks before saving lets go of copies, and says a released file needs someone online", () => {
+    for (const line of [
+      text.releaseCopiesTitle,
+      text.releaseCopiesDetail,
+      text.releaseCopiesConfirm,
+      text.releaseCopiesChanged,
+    ]) {
+      expect(line.length).toBeGreaterThan(0);
+    }
+    // A released file is fetched again only from someone who has it.
+    expect(text.releaseCopiesDetail).toMatch(/online|çevrimiçi/u);
+  });
+
   it("counts the user's own uploads", () => {
     expect(text.ownUsageValue("2 MB", 3)).toContain("2 MB");
     expect(text.ownUsageValue("2 MB", 3)).toContain("3");

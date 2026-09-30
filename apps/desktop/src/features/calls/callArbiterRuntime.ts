@@ -31,7 +31,7 @@ const dmSide: DmSide = {
 };
 
 /** This device's screen share as the arbiter reaches it. */
-const shareSide: ShareSide = {
+export const shareSide: ShareSide = {
   sharing: () => {
     const { phase } = shareController.getState();
     return phase === "starting" || phase === "live";

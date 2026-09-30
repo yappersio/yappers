@@ -1,6 +1,7 @@
+import { isValidElement, type ReactElement, type ReactNode } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { MemoryRouter } from "react-router";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 
 import type { ScopedMessage } from "../../bridge/scopedMessageDto";
 import { I18nProvider } from "../../i18n/I18nProvider";
@@ -280,6 +281,19 @@ describe("ScopedMessageRow reactions and pins (S42d)", () => {
   });
 });
 
+type AnyElement = ReactElement<Record<string, unknown>>;
+
+/** Every element under `node` (through its props, so slots like `reactions` count) that `match` accepts. */
+function elementsWhere(node: ReactNode, match: (element: AnyElement) => boolean): AnyElement[] {
+  if (Array.isArray(node)) return node.flatMap((child: ReactNode) => elementsWhere(child, match));
+  if (!isValidElement<Record<string, unknown>>(node)) return [];
+  const found = match(node) ? [node] : [];
+  return [
+    ...found,
+    ...Object.values(node.props).flatMap((value) => elementsWhere(value as ReactNode, match)),
+  ];
+}
+
 describe("a pending row (a send the queue still holds, MC3 finding F2)", () => {
   const row = pendingScopedMessage(
     {
@@ -305,6 +319,7 @@ describe("a pending row (a send the queue still holds, MC3 finding F2)", () => {
           {
             body: { text: "on my way", body: undefined, embeds: undefined, mentionsReader: false },
             reply: undefined,
+            discard: () => undefined,
           },
         )}
       </I18nProvider>,
@@ -338,6 +353,27 @@ describe("a pending row (a send the queue still holds, MC3 finding F2)", () => {
     const pendingHtml = renderPending({ state: "sent", errorCode: null, confirmationId: "m".repeat(64) });
     expect(pendingHtml).toContain('data-scope="message-row" data-part="row"');
     expect(pendingHtml).toContain('data-key="local-1"');
+  });
+
+  it("hands Discard to the caller's question instead of dropping the message itself", () => {
+    const discard = vi.fn();
+    const element = pendingMessageRow(
+      "local-1",
+      row,
+      { state: "failed", errorCode: "scoped_network_unavailable", confirmationId: null },
+      { label: "12:00", dateTime: "2023-11-14T22:13:20.000Z" },
+      "inline",
+      enCatalog.scopedSpaces,
+      {
+        body: { text: "on my way", body: undefined, embeds: undefined, mentionsReader: false },
+        reply: undefined,
+        discard,
+      },
+    );
+    const buttons = elementsWhere(element, (found) => found.props.children === "Discard");
+    expect(buttons).toHaveLength(1);
+    (buttons[0]?.props.onClick as () => void)();
+    expect(discard).toHaveBeenCalledTimes(1);
   });
 });
 

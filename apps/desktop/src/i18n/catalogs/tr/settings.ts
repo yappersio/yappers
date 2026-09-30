@@ -160,6 +160,11 @@ export const settingsMessages: MessageCatalog["settings"] = {
   uploadRateDetail: "Kopyalar için yükleme hızı. 0: kopyaları hiç yükleme.",
   retention: "Saklama süresi",
   retentionDetail: "Bu kadar süre kullanılmayan kopyayı bırak. 0: yaşı yüzünden hiç bırakma.",
+  releaseCopiesTitle: "Bazı kopyalar bırakılsın mı?",
+  releaseCopiesDetail:
+    "Bu sınırlar, bu cihazın şu an tuttuğu başkalarının dosya kopyalarından daha düşük. Kaydetmek, sığana kadar en uzun süredir kullanılmayanları ve saklama süresinden uzun süredir kullanılmayanları bırakır. Bırakılan bir dosya, ancak onu tutan biri çevrimiçiyken geri gelir.",
+  releaseCopiesConfirm: "Kaydet ve bırak",
+  releaseCopiesChanged: "Sen karar verirken bu ayarlar değişti.",
   conditions: "Koşullar",
   network: "Ağ",
   battery: "Pil",

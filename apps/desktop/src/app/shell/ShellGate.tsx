@@ -21,6 +21,7 @@ import {
   isUninitializedOnboardingStage,
 } from "../../features/onboarding/model/deriveStage";
 import { useI18n } from "../../i18n/I18nProvider";
+import { ConfirmHost } from "../../shared/ui/overlay/ConfirmHost";
 import { HubIconButton } from "../../shared/ui/primitive/HubButton";
 import { HubSpinner } from "../../shared/ui/primitive/HubSpinner";
 import type { LoadState } from "../../state/canonical/canonicalStore";
@@ -185,7 +186,13 @@ function ProductRouterGate({
   );
 }
 
-function GateFrame({
+/**
+ * The frame of every screen before the product shell: onboarding, the startup states and the
+ * finalization card. It has no Utility Layer yet, so it hosts the one confirmation queue itself
+ * (Clear words, Back with words typed and Remove photo ask from here); the product shell's own
+ * host takes over once the router mounts, and the two are never mounted together.
+ */
+export function GateFrame({
   children,
   refreshDisabled = false,
   identityRole,
@@ -216,6 +223,7 @@ function GateFrame({
           <IdentityGlass role={identityRole}>{children}</IdentityGlass>
         </section>
       </main>
+      <ConfirmHost />
     </OnboardingStage>
   );
 }

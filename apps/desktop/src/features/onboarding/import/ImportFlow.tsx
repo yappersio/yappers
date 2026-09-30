@@ -6,7 +6,8 @@
 // or, when none is reachable, through any member's invite link (ADR 0055
 // decisions 63 and 68). Import goes on to the optional password step (test
 // round 1, T30) with the words kept, and imports from there. The typed words
-// are erased when the flow is left.
+// are erased when the flow is left, so Back asks first once there are words,
+// as Clear does.
 
 import { Eye, Trash2 } from "lucide-react";
 import { useEffect, useId, useMemo, useRef, useState, type FormEvent } from "react";
@@ -16,7 +17,8 @@ import { useI18n } from "../../../i18n/I18nProvider";
 import { useConfirm } from "../../../shared/ui/overlay/useConfirm";
 import { HubButton } from "../../../shared/ui/primitive/HubButton";
 import { PasswordStep } from "../create/PasswordStep";
-import { OnboardingCard } from "../OnboardingCard";
+import { cancelBackMotion, OnboardingCard } from "../OnboardingCard";
+import { leaveImportRequest } from "./importRequests";
 import {
   analyzeSeedInput,
   composeSeedWords,
@@ -106,7 +108,15 @@ export function ImportFlow({
     if (answer.status === "confirmed") clearSeed();
   }
 
-  function abandon() {
+  async function abandon() {
+    if (seed.length > 0) {
+      const answer = await confirm(leaveImportRequest(copy));
+      if (answer.status !== "confirmed") {
+        cancelBackMotion();
+        return;
+      }
+      if (!mounted.current) return;
+    }
     requestToken.current += 1;
     clearSeed();
     setErrorCode(null);
@@ -169,7 +179,7 @@ export function ImportFlow({
       path="import"
       title={copy.importTitle}
       onSubmit={submit}
-      back={{ label: messages.common.back, onBack: abandon }}
+      back={{ label: messages.common.back, onBack: () => void abandon() }}
       lead={
         <>
           <p data-type="caption">{copy.importSecurityNote}</p>

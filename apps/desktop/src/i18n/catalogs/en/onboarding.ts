@@ -64,6 +64,9 @@ export const onboardingMessages = {
   clearSeedConfirmTitle: "Clear the typed words?",
   clearSeedConfirmBody: "Every word you typed on this screen is removed.",
   clearSeedConfirmAction: "Clear words",
+  leaveImportConfirmTitle: "Go back and clear the words?",
+  leaveImportConfirmBody: "Every word you typed on this screen is removed when you leave it.",
+  leaveImportConfirmAction: "Go back",
   importing: "Importing",
   import: "Import",
   // Profile setup (10.13.6).

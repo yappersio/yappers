@@ -50,6 +50,26 @@ export function toInput(
   };
 }
 
+/**
+ * Whether saving `draft` lets go of copies of other people's files that `settings` keeps now
+ * (`enforce_content_custody`, which runs as the settings are saved): the disk or the content limit
+ * is under what is kept (0 keeps none), or a retention is new or shorter, which releases the
+ * copies unused for that long. Nothing kept, nothing to release.
+ */
+export function releasesCopies(
+  settings: ContentResourceSettings,
+  draft: ContentSettingsDraft,
+): boolean {
+  if (settings.contentCount === 0) return false;
+  const input = toInput(settings.policyRevision, draft);
+  if (input.maxDiskBytes < settings.ciphertextBytes) return true;
+  if (input.maxContentCount < settings.contentCount) return true;
+  return (
+    input.retentionMs > 0 &&
+    (settings.retentionMs === 0 || input.retentionMs < settings.retentionMs)
+  );
+}
+
 export function numberValue(raw: string, min: number, max: number): number {
   const parsed = Number(raw);
   if (!Number.isFinite(parsed)) return min;

@@ -833,3 +833,46 @@ describe("the one-call table with a screen share", () => {
     expect(h.order).toEqual(["stopShare", "act"]);
   });
 });
+
+describe("end: calls named by the question of another action", () => {
+  const share: CallSlot = { kind: "share" };
+  const lounge: CallSlot = { kind: "voice", spaceId: SPACE, channelId: LOUNGE };
+  const dm: CallSlot = { kind: "dm", callId: CALL_ID, peerAccountId: AIKO, ringingOut: false };
+
+  it("ends the share, then the channel, then a DM call, in the order given, and asks nothing", async () => {
+    const h = harness({ voice: voiceIn(LOUNGE), dm: callState(IN_CALL), share: "live" });
+    expect(await h.arbiter.end([share, lounge, dm], h.voiceSide)).toBe(true);
+    expect(h.order).toEqual(["stopShare", "leave", "hangUp"]);
+    expect(h.questions).toHaveLength(0);
+  });
+
+  it("ends only what is still there: a call that ended meanwhile is not ended again", async () => {
+    const h = harness();
+    expect(await h.arbiter.end([share, lounge, dm], h.voiceSide)).toBe(true);
+    expect(h.order).toEqual([]);
+  });
+
+  it("says a call did not end, and goes no further", async () => {
+    const h = harness({ voice: voiceIn(LOUNGE), dm: callState(IN_CALL), share: "live" });
+    h.voiceSide.leave = async () => false;
+    expect(await h.arbiter.end([share, lounge, dm], h.voiceSide)).toBe(false);
+    expect(h.order).toEqual(["stopShare"]);
+  });
+
+  it("waits for a voice command in flight, and gives up on one that never ends", async () => {
+    vi.useFakeTimers();
+    const waiting = harness({ voice: voiceIn(LOUNGE), voicePending: true });
+    const ending = waiting.arbiter.end([lounge], waiting.voiceSide);
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(waiting.order).toEqual([]);
+    waiting.setVoicePending(false);
+    expect(await ending).toBe(true);
+    expect(waiting.order).toEqual(["leave"]);
+
+    const stuck = harness({ voice: voiceIn(LOUNGE), voicePending: true });
+    const giving = stuck.arbiter.end([lounge], stuck.voiceSide);
+    await vi.advanceTimersByTimeAsync(CALL_END_TIMEOUT_MS);
+    expect(await giving).toBe(false);
+    expect(stuck.order).toEqual([]);
+  });
+});

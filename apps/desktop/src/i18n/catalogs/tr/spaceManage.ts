@@ -36,6 +36,8 @@ export const spaceManageMessages: MessageCatalog["spaceManage"] = {
   deleteChannelVoiceDetail:
     "Tüm üyeler için ortadan kalkar ve görüşmedeki herkesin bağlantısı kesilir. Bu geri alınamaz.",
   deleteChannelConnected: "Bu kanalın görüşmesindesin; silersen bağlantın kesilir.",
+  deleteChannelConnectedSharing:
+    "Bu kanalın görüşmesindesin ve ekranını paylaşıyorsun; silersen bağlantın kesilir ve yayının durur.",
   deleteChannelConfirm: "Kanalı sil",
   deleteChannelStale: "Bu kanal bu arada silindi.",
 

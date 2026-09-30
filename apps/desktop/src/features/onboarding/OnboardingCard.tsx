@@ -75,6 +75,11 @@ export function onboardingPath(): OnboardingPath {
   return journeyPath;
 }
 
+/** A back control that asked before leaving was answered no: the next card enters forward again. */
+export function cancelBackMotion(): void {
+  backPending = false;
+}
+
 /**
  * Set by the back control just before it leaves, so the card that replaces
  * this one enters from the other side. UI-local: read once by the next card.

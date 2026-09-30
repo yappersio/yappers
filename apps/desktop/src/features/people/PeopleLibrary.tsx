@@ -22,6 +22,7 @@ import {
   utilityStore,
   useUtilityStore,
 } from "../../state/utility/utilityStore";
+import { personCallLinesNow } from "../calls/callImpact";
 import { deviceDisplayName } from "../devices/deviceModel";
 import { initialFriendRequestSession } from "./friendRequestSession";
 import { buildPeopleLibrary } from "./peopleModel";
@@ -168,13 +169,15 @@ export function PeopleLibrary({
     if (contact.state !== "accepted") return;
     const peerAccountId = contact.accountId;
     const text = messages.people;
+    const name = contactDisplayName(contact, memberNames);
     void confirm(
       removeFriendRequest(
         peerAccountId,
-        contactDisplayName(contact, memberNames),
+        name,
         text,
         () => runRemoveFriend(peerAccountId, onSnapshot, text),
         () => isContactFriend(peerAccountId),
+        personCallLinesNow(messages.calls, name, peerAccountId, false),
       ),
     );
   }

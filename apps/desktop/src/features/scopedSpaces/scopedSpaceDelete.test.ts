@@ -45,6 +45,17 @@ describe("scopedSpaceDeleteRequest", () => {
     expect(typedTextMatches("Tokyo", expected)).toBe(false);
   });
 
+  it("says the call ends with the Space when the owner is in its voice channel", () => {
+    const plain = request();
+    expect(plain.description).toBe(copy.deleteSpaceDetail);
+    const inCall = request({ callLines: ["This ends your call in Lounge and stops your stream."] });
+    expect(inCall.description).toBe(
+      `${copy.deleteSpaceDetail} This ends your call in Lounge and stops your stream.`,
+    );
+    // It stays a typed-name question, whatever else it says.
+    expect(inCall.typeToConfirm?.expected).toBe("Tokyo Crew");
+  });
+
   it("closes itself, with a word for why, once the Space is no longer the reader's to delete", () => {
     let owned = true;
     const built = request({ isCurrent: () => owned });

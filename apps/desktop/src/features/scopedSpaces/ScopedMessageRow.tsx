@@ -16,6 +16,7 @@ import type { HubMenuEntry } from "../../shared/ui/primitive/menuModel";
 import { SpaceReplyQuote } from "../messageBody/ReplyQuote";
 import { useMessageBody, type MessageBodyParts } from "../messageBody/useMessageBody";
 
+import { askDiscardSend } from "../composer/discardSend";
 import { isReplyKey, scopedReplyOf } from "../composer/replyModel";
 import { composerReplies, useCanReply } from "../composer/replyStore";
 
@@ -358,7 +359,11 @@ export function ScopedMessageRow({
 
   if (pending !== undefined && pendingId !== null) {
     // The same element as a confirmed row's first child, so confirming keeps the DOM row.
-    const extras = { body, reply };
+    const extras = {
+      body,
+      reply,
+      discard: () => void askDiscardSend(confirm, scopedSendQueue, pendingId, composerText),
+    };
     return <>{pendingMessageRow(pendingId, message, pending, time, metaPlacement, text, extras)}</>;
   }
 
@@ -487,7 +492,8 @@ export function ScopedMessageRow({
 /**
  * A message the send queue still holds, as the row it will be once
  * confirmed: dimmed (`data-pending`), its tick in the same box, no actions;
- * a failed one adds the reason with Retry and Discard under its text.
+ * a failed one adds the reason with Retry and Discard under its text. `extras.discard` asks
+ * before the message is dropped (`askDiscardSend`).
  */
 export function pendingMessageRow(
   localId: string,
@@ -496,7 +502,7 @@ export function pendingMessageRow(
   time: { label: string; dateTime: string },
   metaPlacement: "end" | "inline",
   text: SpacesText,
-  extras: { body: MessageBodyParts; reply: ReactNode },
+  extras: { body: MessageBodyParts; reply: ReactNode; discard: () => void },
 ) {
   const tick = sendTick(status.state);
   const label =
@@ -527,7 +533,7 @@ export function pendingMessageRow(
             <HubButton variant="link" size="xs" onClick={() => scopedSendQueue.retry(localId)}>
               {text.retry}
             </HubButton>
-            <HubButton variant="link" size="xs" onClick={() => scopedSendQueue.discard(localId)}>
+            <HubButton variant="link" size="xs" onClick={extras.discard}>
               {text.discardMessage}
             </HubButton>
           </p>

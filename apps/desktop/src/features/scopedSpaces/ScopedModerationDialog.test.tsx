@@ -1,6 +1,8 @@
 import { describe, expect, it } from "vitest";
 
 import { enCatalog } from "../../i18n/catalogs/en";
+import { trCatalog } from "../../i18n/catalogs/tr";
+import { spaceCallLine } from "../calls/callImpact";
 
 import { scopedModerationRequest } from "./ScopedModerationDialog";
 import type { ScopedModerationTarget } from "./scopedModerationActions";
@@ -51,6 +53,106 @@ describe("scopedModerationRequest", () => {
     expect(remove.title).toBe(`Remove ${NAME} as an Admin?`);
     expect(remove.confirmLabel).toBe("Remove Admin");
     expect(remove.tone).toBe("danger");
+  });
+
+  it("says the call ends with a leave from a Space whose voice channel the reader is in", () => {
+    const plain = request({ kind: "leave" });
+    expect(plain.description).toBe(
+      "You lose access to its channels. Only a new invite lets you join again.",
+    );
+    const call = { spaceId: "a".repeat(64), channelId: "c".repeat(64), channel: "Lounge", sharing: false };
+    const inCall = scopedModerationRequest(
+      { kind: "leave" },
+      NAME,
+      enCatalog.scopedSpaces,
+      enCatalog.spaceAdmin,
+      async () => ({ ok: true }),
+      { callLines: [spaceCallLine(enCatalog.calls, call)] },
+    );
+    expect(inCall.description).toBe(`${plain.description} This ends your call in Lounge.`);
+    const sharing = scopedModerationRequest(
+      { kind: "leave" },
+      NAME,
+      trCatalog.scopedSpaces,
+      trCatalog.spaceAdmin,
+      async () => ({ ok: true }),
+      { callLines: [spaceCallLine(trCatalog.calls, { ...call, sharing: true })] },
+    );
+    expect(sharing.description).toContain("Lounge kanalındaki görüşmeni bitirir ve yayınını durdurur.");
+  });
+
+  it("adds nothing about a call to what a kick or a ban says", () => {
+    const kick = scopedModerationRequest(
+      { kind: "kick", accountId: MEMBER_ACCOUNT_ID },
+      NAME,
+      enCatalog.scopedSpaces,
+      enCatalog.spaceAdmin,
+      async () => ({ ok: true }),
+    );
+    expect(kick.description).toBe(enCatalog.scopedSpaces.removeMemberDetail);
+  });
+
+  it("closes a question about a member who left meanwhile, with a word for why", () => {
+    let listed = true;
+    const ask = (target: ScopedModerationTarget) =>
+      scopedModerationRequest(
+        target,
+        NAME,
+        enCatalog.scopedSpaces,
+        enCatalog.spaceAdmin,
+        async () => ({ ok: true }),
+        { isCurrent: () => listed },
+      );
+    for (const kind of ["kick", "appointAdmin", "removeAdmin"] as const) {
+      const built = ask({ kind, accountId: MEMBER_ACCOUNT_ID });
+      expect(built.target?.key).toBe(`moderation:${kind}:${MEMBER_ACCOUNT_ID}`);
+      expect(built.target?.invalidatedMessage).toBe(`${NAME} is no longer in this Space.`);
+      listed = true;
+      expect(built.target?.isCurrent()).toBe(true);
+      listed = false;
+      expect(built.target?.isCurrent()).toBe(false);
+    }
+  });
+
+  it("closes a question about leaving a Space the reader already left", () => {
+    const built = scopedModerationRequest(
+      { kind: "leave" },
+      NAME,
+      enCatalog.scopedSpaces,
+      enCatalog.spaceAdmin,
+      async () => ({ ok: true }),
+      { isCurrent: () => false },
+    );
+    expect(built.target?.isCurrent()).toBe(false);
+    expect(built.target?.invalidatedMessage).toBe("You are not in this Space any more.");
+  });
+
+  it("never closes a ban for a member who is gone, since a ban needs no member", () => {
+    const built = scopedModerationRequest(
+      { kind: "ban", accountId: MEMBER_ACCOUNT_ID },
+      NAME,
+      enCatalog.scopedSpaces,
+      enCatalog.spaceAdmin,
+      async () => ({ ok: true }),
+      { isCurrent: () => false },
+    );
+    expect(built.target).toBeUndefined();
+  });
+
+  it("asks without a stale guard where the caller gives none", () => {
+    expect(request({ kind: "kick", accountId: MEMBER_ACCOUNT_ID }).target).toBeUndefined();
+  });
+
+  it("says the same in Turkish", () => {
+    const built = scopedModerationRequest(
+      { kind: "kick", accountId: MEMBER_ACCOUNT_ID },
+      NAME,
+      trCatalog.scopedSpaces,
+      trCatalog.spaceAdmin,
+      async () => ({ ok: true }),
+      { isCurrent: () => false },
+    );
+    expect(built.target?.invalidatedMessage).toBe(`${NAME} artık bu Space'te değil.`);
   });
 
   it("hands the action's typed refusal to the dialog's feedback line", async () => {

@@ -4,11 +4,12 @@
 //
 // Deleting confirms first, through the app's confirmation service: it names
 // the channel, says what disappears and that it cannot be undone, and -- for
-// a voice channel this device is in -- that the call ends with it. What can
-// meet the request meanwhile is settled here: the channel deleted by someone
-// else while the question is open closes it (its `target`), the call this
-// device is in is left before the channel goes, and a channel the reader has
-// open leaves the reader on the Space's landing channel.
+// a voice channel this device is in -- that the call ends with it, and the
+// stream too when this device shares its screen there. What can meet the
+// request meanwhile is settled here: the channel deleted by someone else
+// while the question is open closes it (its `target`), the call this device
+// is in is ended before the channel goes (`deleteScopedChannelAction`), and a
+// channel the reader has open leaves the reader on the Space's landing channel.
 
 import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import { useNavigate } from "react-router";
@@ -20,6 +21,7 @@ import type { MessageCatalog } from "../../i18n/types";
 import type { ConfirmActionResult, ConfirmRequest } from "../../shared/ui/overlay/confirmQueue";
 import { toast } from "../../shared/ui/overlay/toast";
 import { useConfirm } from "../../shared/ui/overlay/useConfirm";
+import { heldSpaceCall } from "../calls/callImpact";
 
 import { ScopedChannelEditDialog } from "./ScopedChannelEditDialog";
 import { deleteScopedChannelAction } from "./scopedSpaceManageActions";
@@ -28,8 +30,6 @@ import {
   scopedSpaceQueryStore,
   type ScopedSpaceQueryStore,
 } from "./scopedSpaceQueryStore";
-import { leaveScopedVoiceChannel } from "./scopedVoiceActions";
-import { scopedVoiceStore } from "./scopedVoiceStore";
 
 /**
  * Whether the Space's last settled channel list still shows the channel.
@@ -51,6 +51,8 @@ export interface ScopedChannelDeleteRequestInput {
   copy: MessageCatalog["spaceManage"];
   /** Whether this device is in this channel's call now. */
   connected: boolean;
+  /** Whether it shares its screen in that call. */
+  sharing: boolean;
   /** Whether the channel is still listed; a question about one that is not closes itself. */
   isCurrent(): boolean;
   /** Deletes the channel; its refusal words are already the dialog's. */
@@ -63,7 +65,9 @@ export function scopedChannelDeleteRequest(input: ScopedChannelDeleteRequestInpu
     title: copy.deleteChannelTitle(channel.name),
     description:
       channel.channelType === "voice" ? copy.deleteChannelVoiceDetail : copy.deleteChannelDetail,
-    details: input.connected ? <p>{copy.deleteChannelConnected}</p> : undefined,
+    details: input.connected ? (
+      <p>{input.sharing ? copy.deleteChannelConnectedSharing : copy.deleteChannelConnected}</p>
+    ) : undefined,
     confirmLabel: copy.deleteChannelConfirm,
     tone: "danger",
     target: {
@@ -119,17 +123,19 @@ export function useScopedChannelManagement({
 
   const remove = useCallback(
     (channel: ScopedChannelSummary) => {
-      const inCall = () => scopedVoiceStore.getState().voice?.channel?.channelId === channel.channelId;
+      // The call this device holds in this very channel; one in the Space's other channels stays.
+      const held = heldSpaceCall(spaceId);
+      const call = held !== null && held.channelId === channel.channelId ? held : null;
       void confirm(
         scopedChannelDeleteRequest({
           spaceId,
           channel,
           copy,
-          connected: inCall(),
+          connected: call !== null,
+          sharing: call?.sharing === true,
           isCurrent: () => isListedScopedChannel(scopedSpaceQueryStore, spaceId, channel.channelId),
           run: async () => {
-            // A call in the channel ends with it; leave it first so the device never holds a dead one.
-            if (inCall()) await leaveScopedVoiceChannel(scopedVoiceStore, scopedSpaceQueryStore);
+            // A call in the channel ends with it: the action ends it first, so no dead call stays.
             const result = await deleteScopedChannelAction(
               scopedSpaceQueryStore,
               spaceId,
