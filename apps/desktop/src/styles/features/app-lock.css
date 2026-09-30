@@ -1,0 +1,277 @@
+/*
+ * The app password and the lock (test round 1, T30): the lock layer and the hiding of the app
+ * behind it, the lock screen's card (which is the onboarding card, so each look's own material,
+ * frame and type come with it), the calls a locked app shows, and Settings > Privacy's app
+ * password forms. Imported into hub.features by styles/imports/app-lock.css; the per-look
+ * refinements are styles/skins/app-lock.css.
+ *
+ * Only transform and opacity ever animate. Nothing here sets a raw colour or radius: every value
+ * is a token, with the floating surface's own tokens for what floats (the calls).
+ */
+
+/* ------------------------------------------------------------------------
+ * The lock layer (features/lock/lockDom.ts): a root of its own above every layer root. While
+ * the app is locked, `<html>` carries `data-app-locked`, and the app root and every layer root
+ * are hidden (they are also aria-hidden): nothing of the app is painted, so not even a taskbar
+ * preview shows it. A few skins give elements their own `visibility: visible`, which an opaque
+ * layer above covers.
+ */
+:root {
+  --hub-layer-lock: 140;
+}
+
+/* Inert unless the app is covered: the root is empty then (the lock screen renders nothing while
+   the app is open), and an empty root has no box at all -- nothing painted, nothing for a press
+   to land on, no node for assistive technology. It is click-through as well (design-system 7.1),
+   the two together, so a rule that changes its display later still cannot swallow a press; what
+   it holds takes the pointer. */
+#hub-lock-root {
+  position: fixed;
+  inset: 0;
+  z-index: var(--hub-layer-lock);
+  isolation: isolate;
+  pointer-events: none;
+}
+
+#hub-lock-root:empty {
+  display: none;
+}
+
+#hub-lock-root > * {
+  pointer-events: auto;
+}
+
+html[data-app-locked] :is(#root, [data-hub-layer-root]) {
+  visibility: hidden;
+}
+
+/* Before the lock is known: the window's own colour and nothing else. */
+[data-scope="lock"][data-part="cover"] {
+  position: fixed;
+  inset: 0;
+  background: var(--hub-bg-window);
+}
+
+/* ------------------------------------------------------------------------
+ * The screen: one card in the stage's content box. The calls float above it, out of flow, so a
+ * ring arriving never moves the card.
+ */
+[data-scope="lock"][data-part="root"] {
+  position: relative;
+  inline-size: min(500px, 100%);
+  max-block-size: 100%;
+}
+
+[data-scope="lock"][data-part="root"] [data-scope="onboarding-card"][data-part="root"] {
+  inline-size: 100%;
+}
+
+[data-scope="lock"][data-part="root"] [data-scope="onboarding-card"][data-part="root"][data-kind="notice"] {
+  max-block-size: calc(100cqh - 2 * var(--onb-margin));
+}
+
+/* The clock: the time large, the date under it, at the card's head. */
+[data-scope="onboarding-card"][data-part="hero"] {
+  min-width: 0;
+  margin-block-end: var(--hub-space-2);
+}
+
+[data-scope="lock"][data-part="clock"] {
+  display: grid;
+  gap: var(--hub-space-1);
+  min-width: 0;
+}
+
+[data-scope="lock"][data-part="time"] {
+  font: 700 clamp(48px, 12cqh, 92px) / 1 var(--hub-font-display);
+  letter-spacing: -0.02em;
+  font-variant-numeric: tabular-nums;
+  color: var(--hub-text-primary);
+  white-space: nowrap;
+}
+
+[data-scope="lock"][data-part="date"] {
+  margin: 0;
+  color: var(--hub-text-secondary);
+}
+
+/* The account: its avatar and name, on one row. */
+[data-scope="lock"][data-part="identity"] {
+  display: flex;
+  align-items: center;
+  gap: var(--hub-space-3);
+  min-width: 0;
+}
+
+[data-scope="lock"][data-part="name"] {
+  min-width: 0;
+  margin: 0;
+  color: var(--hub-text-primary);
+}
+
+[data-scope="lock"][data-part="mark"] {
+  display: grid;
+  flex: none;
+  place-items: center;
+  inline-size: var(--hub-space-14);
+  block-size: var(--hub-space-14);
+  border-radius: 50%;
+  background: var(--hub-surface-sunken);
+  color: var(--hub-text-secondary);
+}
+
+/* Caps Lock: a line of its own under the field, its room always reserved. */
+[data-scope="lock"][data-part="caps"] {
+  min-block-size: 1lh;
+  margin: 0;
+  color: var(--hub-warning-ink);
+}
+
+/* ------------------------------------------------------------------------
+ * The calls: a ring, and the chip of a call in progress. They float above the card in the look's
+ * own floating surface.
+ */
+[data-scope="lock"][data-part="calls"] {
+  position: absolute;
+  inset-inline: 0;
+  inset-block-end: calc(100% + var(--hub-space-3));
+  display: grid;
+  gap: var(--hub-space-2);
+}
+
+[data-scope="lock"]:is([data-part="ring"], [data-part="held"]) {
+  border: var(--hub-line-width, 1px) solid var(--hub-floating-edge, transparent);
+  border-radius: var(--hub-floating-radius, var(--hub-radius-lg));
+  background: var(--hub-floating-bg, var(--hub-surface-overlay-solid));
+  box-shadow: var(--hub-floating-shadow, var(--hub-shadow-float));
+  color: var(--hub-text-body);
+}
+
+[data-scope="lock"][data-part="ring"] {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  align-items: center;
+  gap: var(--hub-space-3);
+  padding: var(--hub-space-3) var(--hub-space-4);
+}
+
+[data-scope="lock"][data-part="ring-icon"] {
+  display: grid;
+  place-items: center;
+  inline-size: 40px;
+  block-size: 40px;
+  border-radius: 50%;
+  background: var(--hub-accent);
+  color: var(--hub-text-on-accent);
+}
+
+[data-scope="lock"][data-part="ring-copy"] {
+  display: grid;
+  gap: var(--hub-space-0-5);
+  min-width: 0;
+}
+
+[data-scope="lock"]:is([data-part="ring-title"], [data-part="ring-note"]) {
+  margin: 0;
+}
+
+[data-scope="lock"][data-part="ring-note"] {
+  color: var(--hub-text-secondary);
+}
+
+[data-scope="lock"][data-part="ring-actions"] {
+  display: flex;
+  gap: var(--hub-space-2);
+}
+
+[data-scope="lock"][data-part="held"] {
+  display: flex;
+  align-items: center;
+  gap: var(--hub-space-2);
+  padding: var(--hub-space-2) var(--hub-space-3);
+}
+
+[data-scope="lock"][data-part="held-dot"] {
+  flex: none;
+  inline-size: 8px;
+  block-size: 8px;
+  border-radius: 50%;
+  background: var(--hub-positive);
+}
+
+[data-scope="lock"][data-part="held-label"] {
+  margin-inline-end: auto;
+  color: var(--hub-text-primary);
+}
+
+[data-scope="lock"][data-part="call-ended"] {
+  margin: 0;
+  padding: var(--hub-space-2) var(--hub-space-3);
+  border-radius: var(--hub-floating-radius, var(--hub-radius-lg));
+  background: var(--hub-floating-bg, var(--hub-surface-overlay-solid));
+  color: var(--hub-text-secondary);
+}
+
+/* The ring rises in with opacity and a short rise, once. */
+@keyframes hub-lock-rise {
+  from {
+    opacity: 0;
+    transform: translateY(var(--hub-space-2));
+  }
+}
+
+[data-scope="lock"][data-part="ring"] {
+  animation: hub-lock-rise var(--hub-motion-enter, 200ms) var(--hub-ease-standard, ease-out) both;
+}
+
+/* The card settles in the same way when the lock arrives. */
+[data-scope="lock"][data-part="root"] > [data-scope="onboarding-card"][data-part="root"] {
+  animation: hub-lock-rise var(--hub-motion-enter, 200ms) var(--hub-ease-standard, ease-out) both;
+}
+
+:root[data-hub-motion="reduced"] [data-scope="lock"] {
+  animation: none;
+}
+
+:root[data-hub-motion="reduced"] [data-scope="lock"] * {
+  animation: none;
+}
+
+/* ------------------------------------------------------------------------
+ * Settings > Privacy > App password: the forms, and the strength hint under a new password.
+ */
+[data-scope="app-password"][data-part="form"] {
+  display: grid;
+  gap: var(--hub-space-3);
+  min-width: 0;
+}
+
+[data-scope="app-password"][data-part="actions"] {
+  display: flex;
+  justify-content: flex-end;
+}
+
+[data-scope="app-password"][data-part="strength"] {
+  display: grid;
+  gap: var(--hub-space-1);
+  margin-block: calc(var(--hub-space-1) * -1) var(--hub-space-1);
+}
+
+[data-scope="app-password"][data-part="strength-hint"] {
+  min-block-size: 1lh;
+  margin: 0;
+  color: var(--hub-text-secondary);
+}
+
+[data-scope="app-password"][data-part="strength"][data-level="weak"] [data-scope="meter"][data-part="range"] {
+  background: var(--hub-danger);
+}
+
+[data-scope="app-password"][data-part="strength"][data-level="fair"] [data-scope="meter"][data-part="range"] {
+  background: var(--hub-warning);
+}
+
+[data-scope="app-password"][data-part="strength"]:is([data-level="good"], [data-level="strong"])
+  [data-scope="meter"][data-part="range"] {
+  background: var(--hub-positive);
+}

@@ -1,0 +1,106 @@
+/*
+ * The lock screen per look (test round 1, T30). The card is the onboarding card, so every look's
+ * material, frame, type and field come from styles/skins/onboarding-<experience>.css; what is
+ * new here is the clock at its head, set in each look's own voice: the type its titles use, the
+ * caps its labels use. The art behind is the pack's onboarding stage, with the ambient loops the
+ * concept gives it. Imported into hub.skins by styles/imports/app-lock.css, after the
+ * onboarding skins.
+ */
+
+/* The title under the clock names the screen, at the size of a dialog's: the look's own family,
+   weight, stretch and tracking stay. The onboarding skins set the title's and the lead's size and
+   display, so this outranks them from this later import. */
+[data-scope="lock"][data-part="root"] [data-scope="onboarding-card"][data-part="title"] {
+  font-size: 22px;
+  line-height: 1.2;
+}
+
+/* A short stage (the 1280 x 680 laptop window, 1024 x 700) keeps the clock and the field, and
+   drops the sentence between them. */
+@container onb-stage (height < 680px) {
+  [data-scope="lock"][data-part="root"] [data-scope="onboarding-card"][data-part="lead"] {
+    display: none;
+  }
+}
+
+.hub-exp-sky {
+  /* Monda, mixed case, tight: the paper sheet's own voice. */
+  [data-scope="lock"][data-part="time"] {
+    font-weight: 700;
+    letter-spacing: -0.03em;
+  }
+}
+
+.hub-exp-night {
+  /* The route bar's sign: condensed, spaced, in caps like the title, with a neon tick. */
+  [data-scope="lock"][data-part="time"] {
+    font-weight: 600;
+    font-stretch: 75%;
+    letter-spacing: 0.04em;
+    text-transform: uppercase;
+  }
+
+  [data-scope="lock"][data-part="date"] {
+    font: var(--hub-type-kicker);
+    font-stretch: var(--hub-type-kicker-stretch);
+    letter-spacing: 0.14em;
+    text-transform: uppercase;
+    color: var(--hub-accent);
+  }
+}
+
+.hub-exp-lens {
+  /* An engraved numeral: medium weight, a little tracking closer, on the white sheet. */
+  [data-scope="lock"][data-part="time"] {
+    font-weight: 600;
+    letter-spacing: -0.04em;
+  }
+}
+
+.hub-exp-horizon {
+  /* An instrument readout: the display type's stretch, light and spaced, its date in caps. */
+  [data-scope="lock"][data-part="time"] {
+    font-family: var(--hub-font-display);
+    font-stretch: var(--hub-type-display-stretch);
+    font-weight: 400;
+    letter-spacing: 0.06em;
+  }
+
+  [data-scope="lock"][data-part="date"] {
+    font: var(--hub-type-kicker);
+    font-stretch: var(--hub-type-kicker-stretch);
+    letter-spacing: 0.22em;
+    text-transform: uppercase;
+  }
+}
+
+.hub-exp-pixel {
+  /* Bold pixel-board numerals with a hard one-pixel-step shadow, as the board's own plates. */
+  [data-scope="lock"][data-part="time"] {
+    font-weight: 700;
+    letter-spacing: 0;
+    text-shadow: var(--hub-px) var(--hub-px) 0 var(--hub-line-soft);
+  }
+}
+
+.hub-exp-relay {
+  /* A terminal readout: condensed caps, the date after the slashes the panels number with. */
+  [data-scope="lock"][data-part="time"] {
+    font-weight: 700;
+    font-stretch: 75%;
+    letter-spacing: 0.02em;
+    text-transform: uppercase;
+  }
+
+  [data-scope="lock"][data-part="date"] {
+    font: var(--hub-type-kicker);
+    font-stretch: var(--hub-type-kicker-stretch);
+    letter-spacing: 0.12em;
+    text-transform: uppercase;
+  }
+
+  [data-scope="lock"][data-part="date"]::before {
+    content: "// ";
+    color: var(--hub-accent);
+  }
+}

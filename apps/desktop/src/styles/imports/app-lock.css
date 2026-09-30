@@ -1,0 +1,8 @@
+/*
+ * App lock import manifest (design-system 2.5): the lock layer and screen, the calls a locked app
+ * shows and Settings > Privacy's app password forms (test round 1, T30). The package has no
+ * pre-existing stylesheets; the lock screen's card is the onboarding card, so this manifest
+ * follows the onboarding skins.
+ */
+@import url("../features/app-lock.css") layer(hub.features);
+@import url("../skins/app-lock.css") layer(hub.skins);

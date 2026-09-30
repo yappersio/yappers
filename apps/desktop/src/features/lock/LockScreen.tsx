@@ -1,0 +1,121 @@
+// The lock layer's screens (test round 1, T30). The lock screen is the look's own art like a
+// screensaver's: the active pack's onboarding stage (the same place, ambient loops and window strip
+// the look shows before an account exists, which are each concept's own language) with one card
+// on it in the look's own dialect, whose head is a large clock and date. Text never sits on the art
+// itself (design-system 4.1.1). Before the status is known, or when it cannot be read, the layer
+// is an opaque cover, so a slow start never shows the app.
+//
+// The layer renders in a root of its own above every layer root (`lockDom.ts`), and nothing of the
+// app shows beneath it.
+
+import { RefreshCw } from "lucide-react";
+import { Component, useState, type ReactNode } from "react";
+
+import { OnboardingStage as DefaultOnboardingStage } from "../../app/shell/decor-defaults/OnboardingStage";
+import { PreProductChrome } from "../../app/shell/WindowChromeStrip";
+import { useI18n } from "../../i18n/I18nProvider";
+import { registerDefaultDecor, useDecor } from "../../shared/theme/decorSlots";
+import { HubButton } from "../../shared/ui/primitive/HubButton";
+import { ONBOARDING_PLACE } from "../../state/appearance/spaceArtStore";
+import { OnboardingCard } from "../onboarding/OnboardingCard";
+import { OnboardingStage as PreProductRoot } from "../onboarding/visual/OnboardingStage";
+import type { AppLockPhase } from "./appLockStore";
+import { LockPrompt } from "./LockPrompt";
+import { refreshAppLockStatus } from "./lockRuntime";
+
+// The only way back into the app must show whatever else has loaded: the stage's default is
+// registered by the shell's module, so the lock registers the same one itself rather than count on
+// the shell having been imported (without it a missing stage would render no card at all).
+registerDefaultDecor("OnboardingStage", DefaultOnboardingStage);
+
+/**
+ * The pre-product frame (strip, then the pack's stage) around the lock's content. `plain` draws
+ * the default stage instead of the pack's.
+ */
+export function LockFrame({ children, plain = false }: { children: ReactNode; plain?: boolean }) {
+  const Themed = useDecor("OnboardingStage");
+  const Stage = plain ? DefaultOnboardingStage : Themed;
+  return (
+    <PreProductRoot role="lock">
+      <main className="shell onboarding-shell-frame">
+        <PreProductChrome />
+        <section className="content">
+          <Stage step="lock" place={ONBOARDING_PLACE}>
+            {children}
+          </Stage>
+        </section>
+      </main>
+    </PreProductRoot>
+  );
+}
+
+/** Nothing shows until the lock is known: the window's own colour, no words, no controls. */
+export function LockCover() {
+  return <div data-scope="lock" data-part="cover" aria-hidden="true" />;
+}
+
+/** The status could not be read: nothing of the app shows, and reading it again is offered. */
+function LockUnreadable() {
+  const { messages } = useI18n();
+  const [retrying, setRetrying] = useState(false);
+  return (
+    <LockFrame>
+      <OnboardingCard
+        title={messages.lock.unreadableTitle}
+        lead={<p>{messages.lock.unreadableLead}</p>}
+        feedbackLines={0}
+        actions={
+          <HubButton
+            variant="primary"
+            size="lg"
+            busy={retrying}
+            icon={<RefreshCw aria-hidden="true" size={18} />}
+            onClick={() => {
+              setRetrying(true);
+              refreshAppLockStatus();
+              window.setTimeout(() => setRetrying(false), 1200);
+            }}
+          >
+            {messages.common.retry}
+          </HubButton>
+        }
+      />
+    </LockFrame>
+  );
+}
+
+/**
+ * A look's art that fails to render must never leave the window without a way to unlock it: the
+ * screen then draws again on the default stage.
+ */
+export class LockBoundary extends Component<
+  { fallback: ReactNode; children: ReactNode },
+  { failed: boolean }
+> {
+  state = { failed: false };
+
+  static getDerivedStateFromError() {
+    return { failed: true };
+  }
+
+  render() {
+    return this.state.failed ? this.props.fallback : this.props.children;
+  }
+}
+
+/** What the lock layer shows for a phase; the `open` phase shows nothing. */
+export function LockScreen({ phase }: { phase: AppLockPhase }) {
+  if (phase === "open") return null;
+  if (phase === "unknown") return <LockCover />;
+  if (phase === "failed") return <LockUnreadable />;
+  const prompt = (
+    <div data-scope="lock" data-part="root" data-kind={phase}>
+      <LockPrompt kind={phase} />
+    </div>
+  );
+  return (
+    <LockBoundary fallback={<LockFrame plain>{prompt}</LockFrame>}>
+      <LockFrame>{prompt}</LockFrame>
+    </LockBoundary>
+  );
+}
