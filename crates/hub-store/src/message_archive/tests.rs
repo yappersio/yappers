@@ -575,6 +575,71 @@ fn message_archive_read_cursor_is_incoming_and_monotonic() {
 }
 
 #[test]
+fn message_archive_eviction_below_read_cursor_preserves_it() {
+    assert_cursor_after_eviction(2, Some(2), 1);
+}
+
+#[test]
+fn message_archive_eviction_at_read_cursor_removes_it() {
+    assert_cursor_after_eviction(1, None, 2);
+}
+
+fn assert_cursor_after_eviction(cursor: u64, expected: Option<u64>, unread: usize) {
+    let directory = tempfile::tempdir().unwrap();
+    let store = Store::open(Some(directory.path())).unwrap();
+    let device = test_device(45);
+    let account = test_account(45);
+    let peer = test_account(46);
+    let limits = ArchiveLimits {
+        total_records: 2,
+        total_bytes: MAX_MESSAGE_ARCHIVE_BYTES,
+        conversation_records: 2,
+        retention_ms: MESSAGE_ARCHIVE_RETENTION_MS,
+    };
+    for marker in 1..=3 {
+        if marker == 3 {
+            store
+                .message_archive()
+                .mark_read_through(account, peer, cursor)
+                .unwrap();
+        }
+        let packet = envelope(
+            &device,
+            account,
+            peer,
+            LocalMessageDirection::Incoming,
+            marker,
+        );
+        insert_with_limits(
+            &store,
+            &device,
+            account,
+            LocalMessageDirection::Incoming,
+            &packet,
+            b"incoming",
+            4_000 + u64::from(marker),
+            limits,
+        )
+        .unwrap();
+    }
+    drop(store);
+    let reopened = Store::open(Some(directory.path())).expect("cursor passes startup audit");
+    let page = reopened
+        .message_archive()
+        .page(account, peer, None, 10)
+        .unwrap();
+    assert_eq!(page.read_through_seq, expected);
+    assert_eq!(page.messages.len(), 2);
+    assert_eq!(
+        page.messages
+            .iter()
+            .filter(|message| message.archive_seq() > expected.unwrap_or(0))
+            .count(),
+        unread
+    );
+}
+
+#[test]
 fn message_archive_startup_corruption_fails_closed() {
     let directory = tempfile::tempdir().unwrap();
     let store = Store::open(Some(directory.path())).unwrap();
