@@ -668,7 +668,7 @@ fn answer_preview(
 /// `inbound`, for as long as its router lives (see the module doc).
 pub(crate) fn attach_join_preview_server(
     app: &Arc<HubApp>,
-    inbound: tokio::sync::mpsc::UnboundedReceiver<Arc<dyn ScopedLink>>,
+    inbound: tokio::sync::mpsc::Receiver<Arc<dyn ScopedLink>>,
 ) {
     let listener = crate::account_network_runtime::ChannelScopedListener::new(inbound);
     tokio::spawn(serve_join_previews(Arc::downgrade(app), Arc::new(listener)));

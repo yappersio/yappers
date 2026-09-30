@@ -52,7 +52,7 @@ pub struct AccountProtocolServer {
     // `crate::account_network_runtime`) can take the receiver and drive
     // `scoped_session_accept`/the join exchange itself; taken at most once,
     // the same "take" shape `incoming_audio` right above already uses.
-    scoped_room_inbound: Mutex<Option<mpsc::UnboundedReceiver<Arc<dyn ScopedLink>>>>,
+    scoped_room_inbound: Mutex<Option<mpsc::Receiver<Arc<dyn ScopedLink>>>>,
     router: HubRouter,
     recovery: Option<AccountRecoveryContext>,
     /// DM calls ring out from the router's endpoint until this is dropped
@@ -414,13 +414,13 @@ impl AccountProtocolServer {
     /// forwarded to, for `crate::account_network_runtime` to hand to a
     /// freshly spawned `ScopedRoomSessionRuntime`. `None` once already
     /// taken. Never taking it is not a build failure, but the receiver
-    /// then stays alive inside this server, so every inbound scoped link
-    /// queues unanswered and its dialer waits out its own handshake
-    /// deadline (see `IrohScopedAcceptHandler::channel`); production always
+    /// then stays alive inside this server, so a bounded backlog waits for
+    /// its consumer and further links are closed with BUSY
+    /// (see `IrohScopedAcceptHandler::channel`); production always
     /// takes it in `AccountNetworkRuntime::start_backgrounds`.
     pub(crate) fn take_scoped_room_inbound_sessions(
         &self,
-    ) -> Option<mpsc::UnboundedReceiver<Arc<dyn ScopedLink>>> {
+    ) -> Option<mpsc::Receiver<Arc<dyn ScopedLink>>> {
         self.scoped_room_inbound
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)

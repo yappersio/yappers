@@ -1727,11 +1727,11 @@ impl AccountNetworkBackgrounds {
 /// `scoped_attachment_fetch_tests` can give a test owner's server this exact
 /// accept path.
 pub(crate) struct ChannelScopedListener {
-    receiver: tokio::sync::Mutex<mpsc::UnboundedReceiver<Arc<dyn ScopedLink>>>,
+    receiver: tokio::sync::Mutex<mpsc::Receiver<Arc<dyn ScopedLink>>>,
 }
 
 impl ChannelScopedListener {
-    pub(crate) fn new(receiver: mpsc::UnboundedReceiver<Arc<dyn ScopedLink>>) -> Self {
+    pub(crate) fn new(receiver: mpsc::Receiver<Arc<dyn ScopedLink>>) -> Self {
         Self {
             receiver: tokio::sync::Mutex::new(receiver),
         }

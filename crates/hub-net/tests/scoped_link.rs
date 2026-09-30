@@ -9,8 +9,9 @@ use std::{
 
 use hub_core::{ids::IrohEndpointId, message::MessageType};
 use hub_net::{
-    EndpointConfig, EndpointMode, HubTransportPath, IrohScopedDialer, IrohScopedListener,
-    MemoryNetwork, ScopedDialer, ScopedLinkError, ScopedListener, read_frame_generic,
+    EndpointConfig, EndpointMode, HubTransportPath, IrohScopedAcceptHandler, IrohScopedDialer,
+    IrohScopedListener, MemoryNetwork, ScopedDialer, ScopedLinkError, ScopedListener,
+    read_frame_generic,
     scoped_link::{MemoryStreamWrite, MemoryWriteTap, ScopedLinkTransport},
     write_frame_generic,
 };
@@ -19,6 +20,39 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
 const TEST_ALPN: &[u8] = b"/hub/room-scoped/test";
 const TEST_DEADLINE: Duration = Duration::from_secs(5);
+
+#[tokio::test]
+async fn iroh_scoped_handler_closes_live_transport_when_consumer_is_dropped() {
+    let server_endpoint = with_timeout(
+        EndpointConfig::new(SecretKey::from_bytes(&[73; 32]), EndpointMode::LocalOnly).bind(),
+    )
+    .await
+    .unwrap();
+    let server_addr = server_endpoint.addr();
+    let (handler, mut inbound) = IrohScopedAcceptHandler::channel();
+    let router = iroh::protocol::Router::builder(server_endpoint)
+        .accept(TEST_ALPN, handler)
+        .spawn();
+    let client_endpoint = with_timeout(
+        EndpointConfig::new(SecretKey::from_bytes(&[74; 32]), EndpointMode::LocalOnly).bind(),
+    )
+    .await
+    .unwrap();
+    let dialer = IrohScopedDialer::new(client_endpoint.clone());
+    let client = with_timeout(dialer.dial(server_addr, TEST_ALPN))
+        .await
+        .unwrap();
+    let server = with_timeout(inbound.recv()).await.unwrap();
+    drop(inbound);
+    let closed = with_timeout(client.closed()).await;
+    assert_eq!(
+        closed.code,
+        u32::from(hub_core::room_scoped_session::RoomScopedCloseCode::BUSY.code())
+    );
+    with_timeout(server.closed()).await;
+    with_timeout(router.shutdown()).await.unwrap();
+    with_timeout(client_endpoint.close()).await;
+}
 
 /// Derives a valid Iroh endpoint identity from a byte seed, along with the
 /// raw `hub-core` identity `MemoryNetwork` keys endpoints by.

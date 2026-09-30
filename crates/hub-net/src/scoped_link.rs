@@ -34,6 +34,7 @@ use std::{
 use hub_core::{
     frame::{FRAME_HEADER_LEN, FrameHeader},
     ids::IrohEndpointId as CoreEndpointId,
+    room_scoped_session::RoomScopedCloseCode,
 };
 use iroh::{
     endpoint::{ConnectError, Connection, ConnectionError, VarInt},
@@ -210,7 +211,7 @@ impl ScopedDialer for IrohScopedDialer {
 /// through this type, registering the same handler on that shared router so
 /// only one task ever drives the endpoint's accept loop.
 pub struct IrohScopedListener {
-    receiver: TokioMutex<mpsc::UnboundedReceiver<Arc<dyn ScopedLink>>>,
+    receiver: TokioMutex<mpsc::Receiver<Arc<dyn ScopedLink>>>,
     _router: Router,
 }
 
@@ -246,21 +247,33 @@ impl ScopedListener for IrohScopedListener {
 /// dedicated `Router`.
 #[derive(Debug)]
 pub struct IrohScopedAcceptHandler {
-    sender: mpsc::UnboundedSender<Arc<dyn ScopedLink>>,
+    sender: mpsc::Sender<Arc<dyn ScopedLink>>,
 }
+
+const MAX_QUEUED_SCOPED_LINKS: usize = 64;
 
 impl IrohScopedAcceptHandler {
     /// Builds a fresh handler together with the channel receiver its
-    /// accepted links are delivered on. A dropped receiver makes every future
-    /// `accept` call fail its `send` and let the connection close naturally
-    /// -- see [`ProtocolHandler::accept`]'s own implementation below. A
-    /// receiver kept alive but never read does not: every accepted link
-    /// queues, its connection held open and unanswered, so a dialer waits out
-    /// its own deadline. Whoever holds the receiver must keep draining it.
+    /// accepted links are delivered on. The bounded backlog lets a consumer
+    /// start after its router. Overflow and a dropped consumer explicitly
+    /// close transports, including links the consumer has not read yet.
     #[must_use]
-    pub fn channel() -> (Self, mpsc::UnboundedReceiver<Arc<dyn ScopedLink>>) {
-        let (sender, receiver) = mpsc::unbounded_channel();
+    pub fn channel() -> (Self, mpsc::Receiver<Arc<dyn ScopedLink>>) {
+        let (sender, receiver) = mpsc::channel(MAX_QUEUED_SCOPED_LINKS);
         (Self { sender }, receiver)
+    }
+
+    fn queue_link(&self, link: Arc<dyn ScopedLink>) -> bool {
+        match self.sender.try_send(link) {
+            Ok(()) => true,
+            Err(error) => {
+                error.into_inner().close(
+                    u32::from(RoomScopedCloseCode::BUSY.code()),
+                    b"scoped listener unavailable",
+                );
+                false
+            }
+        }
     }
 }
 
@@ -269,15 +282,22 @@ impl ProtocolHandler for IrohScopedAcceptHandler {
         let link: Arc<dyn ScopedLink> = Arc::new(IrohScopedLink {
             connection: connection.clone(),
         });
-        if self.sender.send(link).is_err() {
-            // No listener is waiting; let the connection close naturally.
+        if !self.queue_link(link) {
             return Ok(());
         }
         // Keep this router task alive for the connection's whole lifetime.
         // Once `accept()` returns, Iroh drops its clone of the connection,
         // which would otherwise close it out from under the link we just
         // handed to the listener's caller.
-        let _ = connection.closed().await;
+        tokio::select! {
+            _ = connection.closed() => {},
+            () = self.sender.closed() => {
+                connection.close(
+                    VarInt::from_u32(u32::from(RoomScopedCloseCode::BUSY.code())),
+                    b"scoped listener closed",
+                );
+            }
+        }
         Ok(())
     }
 }
@@ -1776,6 +1796,55 @@ fn derive_export_secret(link_secret: &[u8; 32], label: &[u8], context: &[u8]) ->
     hasher.update(&(context.len() as u64).to_le_bytes());
     hasher.update(context);
     *hasher.finalize().as_bytes()
+}
+
+#[cfg(test)]
+mod inbound_queue_tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn scoped_accept_backlog_overflow_and_missing_consumer_close_transports() {
+        let network = MemoryNetwork::new();
+        let public = iroh::SecretKey::from_bytes(&[77; 32]).public();
+        let server_id = CoreEndpointId::from_bytes(*public.as_bytes());
+        let listener = network.listen(server_id, b"queue-test");
+        let dialer = network.dialer(CoreEndpointId::from_bytes([78; 32]));
+        let (handler, mut receiver) = IrohScopedAcceptHandler::channel();
+        let mut held = Vec::new();
+        for _ in 0..MAX_QUEUED_SCOPED_LINKS {
+            let client = dialer
+                .dial(IrohEndpointAddr::new(public), b"queue-test")
+                .await
+                .unwrap();
+            let accepted = listener.accept().await.unwrap();
+            assert!(handler.queue_link(accepted));
+            held.push(client);
+        }
+        assert_eq!(receiver.len(), MAX_QUEUED_SCOPED_LINKS);
+        let overflow = dialer
+            .dial(IrohEndpointAddr::new(public), b"queue-test")
+            .await
+            .unwrap();
+        assert!(!handler.queue_link(listener.accept().await.unwrap()));
+        let closed = tokio::time::timeout(Duration::from_secs(1), overflow.closed())
+            .await
+            .unwrap();
+        assert_eq!(closed.code, u32::from(RoomScopedCloseCode::BUSY.code()));
+        while let Ok(link) = receiver.try_recv() {
+            link.close(0, b"test complete");
+        }
+        drop(receiver);
+        let without_consumer = dialer
+            .dial(IrohEndpointAddr::new(public), b"queue-test")
+            .await
+            .unwrap();
+        assert!(!handler.queue_link(listener.accept().await.unwrap()));
+        let closed = tokio::time::timeout(Duration::from_secs(1), without_consumer.closed())
+            .await
+            .unwrap();
+        assert_eq!(closed.code, u32::from(RoomScopedCloseCode::BUSY.code()));
+        drop(held);
+    }
 }
 
 #[cfg(test)]

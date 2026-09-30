@@ -355,6 +355,8 @@ const RECONCILE_TICK: Duration = Duration::from_secs(1);
 /// ever does cheap work (spawn a task, loop back) before reading the next
 /// one, exactly `super::sync::spawn_frame_reader`'s own one-slot precedent.
 const INBOUND_LINK_CHANNEL_CAPACITY: usize = 1;
+/// Node-wide bound before the peer's room or account has been authenticated.
+pub(super) const MAX_INBOUND_ACCEPTS: usize = 32;
 /// Bound on the [`RuntimeCommand`] channel [`ScopedRoomSessionRuntime::redeem_invite`]
 /// sends into. Generous relative to `INBOUND_LINK_CHANNEL_CAPACITY`'s own
 /// single slot: unlike an inbound link (a continuous stream this process
@@ -2279,6 +2281,9 @@ async fn run(
             maybe_link = accept_rx.recv(), if !listener_closed => {
                 match maybe_link {
                     Some(link) => {
+                        if !inbound_accept_has_capacity(&mut inbound_accepts, &link) {
+                            continue;
+                        }
                         inbound_accepts.spawn(run_inbound_accept(
                             Arc::clone(&app),
                             Arc::clone(&device),
@@ -2598,6 +2603,13 @@ async fn run(
         }
     }
 
+    accept_rx.close();
+    while let Ok(link) = accept_rx.try_recv() {
+        link.close(
+            u32::from(RoomScopedCloseCode::DONE.code()),
+            b"runtime stopped",
+        );
+    }
     introductions.close(local_account_id);
     tracing::info!(
         account = ?local_account_id,
@@ -4255,6 +4267,51 @@ async fn run_inbound_accept(
     inbound_limit_per_room: usize,
     directory: SharedDirectory,
 ) -> Option<InboundEstablished> {
+    let mut pending = super::session::PendingScopedLink::new(Arc::clone(&link));
+    let result = tokio::time::timeout(
+        SCOPED_SESSION_ESTABLISH_DEADLINE,
+        run_inbound_accept_inner(
+            app,
+            device,
+            local_account_id,
+            link,
+            session_slots,
+            inbound_limit_per_room,
+            directory,
+        ),
+    )
+    .await
+    .ok()
+    .flatten();
+    if result.is_some() {
+        pending.established();
+    }
+    result
+}
+
+fn inbound_accept_has_capacity(
+    accepts: &mut JoinSet<Option<InboundEstablished>>,
+    link: &Arc<dyn ScopedLink>,
+) -> bool {
+    if accepts.len() < MAX_INBOUND_ACCEPTS {
+        return true;
+    }
+    link.close(
+        u32::from(RoomScopedCloseCode::BUSY.code()),
+        b"inbound accepts busy",
+    );
+    false
+}
+
+async fn run_inbound_accept_inner(
+    app: Arc<HubApp>,
+    device: Arc<DeviceKeyBundle>,
+    local_account_id: AccountId,
+    link: Arc<dyn ScopedLink>,
+    session_slots: Arc<Mutex<RoomSessionSlots>>,
+    inbound_limit_per_room: usize,
+    directory: SharedDirectory,
+) -> Option<InboundEstablished> {
     let Some(now_ms) = current_time_ms() else {
         return None;
     };
@@ -4422,6 +4479,7 @@ fn spawn_accept_loop(
             let Ok(link) = accepted else {
                 return;
             };
+            let mut pending = super::session::PendingScopedLink::new(Arc::clone(&link));
             tokio::select! {
                 biased;
                 _ = cancel.cancelled() => return,
@@ -4429,6 +4487,7 @@ fn spawn_accept_loop(
                     if sent.is_err() {
                         return;
                     }
+                    pending.established();
                 }
             }
         }

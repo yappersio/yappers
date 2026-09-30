@@ -82,6 +82,54 @@ use super::{
 
 const WAIT_FOR_HARD_BOUND: Duration = Duration::from_secs(120);
 
+#[tokio::test(start_paused = true)]
+async fn inbound_accepts_over_node_cap_are_closed_and_shutdown_closes_pending_accepts() {
+    let owner = TestAccount::create("batch-cr02-inbound-cap").await;
+    let network = MemoryNetwork::new();
+    let listener = network.listen(owner.endpoint_id(), ROOM_SCOPED_SESSION_ALPN);
+    let runtime = ScopedRoomSessionRuntime::spawn_with_fanout(
+        Arc::clone(&owner.app),
+        owner.identity,
+        Arc::clone(&owner.device),
+        network.dialer(owner.endpoint_id()) as Arc<dyn ScopedDialer>,
+        listener as Arc<dyn ScopedListener>,
+        session_runtime::ScopedSessionFanout {
+            outbound_target_per_room: 0,
+            inbound_limit_per_room: 15,
+        },
+    );
+    let mut held = Vec::new();
+    for marker in 0..=session_runtime::MAX_INBOUND_ACCEPTS {
+        let dialer_id = IrohEndpointId::from_bytes([marker as u8 + 101; 32]);
+        let link = network
+            .dialer(dialer_id)
+            .dial(
+                endpoint_addr_from_id(owner.endpoint_id()).unwrap(),
+                ROOM_SCOPED_SESSION_ALPN,
+            )
+            .await
+            .unwrap();
+        held.push(link);
+        tokio::task::yield_now().await;
+    }
+    let over_cap = held.last().unwrap();
+    let closed = tokio::time::timeout(Duration::from_secs(1), over_cap.closed())
+        .await
+        .expect("the first accept beyond the node cap closes immediately");
+    assert_eq!(closed.code, u32::from(RoomScopedCloseCode::BUSY.code()));
+    assert!(
+        tokio::time::timeout(Duration::from_millis(1), held[0].closed())
+            .await
+            .is_err()
+    );
+    runtime.shutdown().await.unwrap();
+    for link in held {
+        tokio::time::timeout(Duration::from_secs(1), link.closed())
+            .await
+            .expect("shutdown closes every unestablished transport");
+    }
+}
+
 /// One locally created account plus its data directory, closed over its own
 /// `HubApp`. Unlike `sync_tests.rs`'s own `TestAccount`, this keeps an owned
 /// `Arc<DeviceKeyBundle>` (never just a borrow), since

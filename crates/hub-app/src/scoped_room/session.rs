@@ -105,7 +105,9 @@
 //! and [`SCOPED_SESSION_AUTHORITY_PAGE_TIMEOUT`] for each `AuthorityPage`
 //! frame (larger, since one page can carry up to 512 envelopes); writes use
 //! [`SCOPED_SESSION_HANDSHAKE_WRITE_TIMEOUT`]. No step in this module ever
-//! awaits a peer without one of these bounds.
+//! awaits a peer without one of these bounds. An inbound handshake also has
+//! one total deadline including its first `accept_bi`; cancellation and any
+//! refusal before establishment close its transport.
 //!
 //! ## Close-code mapping
 //!
@@ -172,6 +174,8 @@ pub const SCOPED_SESSION_HANDSHAKE_WRITE_TIMEOUT: Duration = Duration::from_secs
 /// [`hub_core::limits::ROOM_SCOPED_SESSION_AUTHORITY_PAGE_ENVELOPES`]
 /// governance envelopes.
 pub const SCOPED_SESSION_AUTHORITY_PAGE_TIMEOUT: Duration = Duration::from_secs(20);
+/// One deadline for the whole inbound handshake, including the first stream.
+pub(super) const SCOPED_SESSION_ACCEPT_DEADLINE: Duration = Duration::from_secs(20);
 /// Hard ceiling on the number of `AuthorityPage` frames one handshake will
 /// read from a peer, independent of each page's own bounded envelope count:
 /// bounds a misbehaving peer's page count even though every individual page
@@ -399,6 +403,56 @@ pub async fn scoped_session_initiate(
 /// established `link`. See the module doc, especially "Visibility", for the
 /// admission rule this enforces before any authority is exchanged.
 pub async fn scoped_session_accept(
+    app: &Arc<HubApp>,
+    link: Arc<dyn ScopedLink>,
+    device: &DeviceKeyBundle,
+    now_ms: u64,
+) -> Result<EstablishedScopedSession, ScopedSessionError> {
+    let mut pending = PendingScopedLink::new(Arc::clone(&link));
+    let result = tokio::time::timeout(
+        SCOPED_SESSION_ACCEPT_DEADLINE,
+        scoped_session_accept_inner(app, link, device, now_ms),
+    )
+    .await
+    .unwrap_or(Err(ScopedSessionError::Frame(
+        GenericFrameIoError::ReadTimeout,
+    )));
+    if result.is_ok() {
+        pending.established();
+    } else if let Err(error) = &result
+        && let Some(code) = close_code_for(error)
+        && let Some(link) = pending.0.take()
+    {
+        link.close(u32::from(code.code()), b"session refused");
+    }
+    result
+}
+
+/// Closing on drop also covers timeout, task cancellation and an early `?`.
+pub(super) struct PendingScopedLink(Option<Arc<dyn ScopedLink>>);
+
+impl PendingScopedLink {
+    pub(super) fn new(link: Arc<dyn ScopedLink>) -> Self {
+        Self(Some(link))
+    }
+
+    pub(super) fn established(&mut self) {
+        self.0 = None;
+    }
+}
+
+impl Drop for PendingScopedLink {
+    fn drop(&mut self) {
+        if let Some(link) = &self.0 {
+            link.close(
+                u32::from(RoomScopedCloseCode::PROTOCOL.code()),
+                b"session not established",
+            );
+        }
+    }
+}
+
+async fn scoped_session_accept_inner(
     app: &Arc<HubApp>,
     link: Arc<dyn ScopedLink>,
     device: &DeviceKeyBundle,

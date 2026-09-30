@@ -417,7 +417,7 @@ async fn non_member_is_closed_unauthorized() {
     let (initiate_result, accept_result) = tokio::join!(
         scoped_session_initiate(
             &outsider.app,
-            dialer_link,
+            Arc::clone(&dialer_link),
             room_id,
             outsider.device(),
             2_000
@@ -429,6 +429,13 @@ async fn non_member_is_closed_unauthorized() {
         accept_result,
         Err(ScopedSessionError::Unauthorized)
     ));
+    let closed = tokio::time::timeout(TEST_TIMEOUT, dialer_link.closed())
+        .await
+        .expect("a refused hello closes the transport");
+    assert_eq!(
+        closed.code,
+        u32::from(RoomScopedCloseCode::UNAUTHORIZED.code())
+    );
     assert!(matches!(
         initiate_result,
         Err(ScopedSessionError::ClosedByPeer {
@@ -436,6 +443,52 @@ async fn non_member_is_closed_unauthorized() {
             retry_after_ms: None,
         })
     ));
+}
+
+#[tokio::test(start_paused = true)]
+async fn inbound_without_stream_is_closed_by_whole_handshake_deadline() {
+    let owner = TestAccount::create("batch-cr02-no-stream");
+    let network = MemoryNetwork::new();
+    let (dialer, accepted) = dial_pair(&network, 97, 98).await;
+    let started = tokio::time::Instant::now();
+    let now_ms = super::session_runtime::current_time_ms().unwrap();
+    let result = scoped_session_accept(&owner.app, accepted, owner.device(), now_ms).await;
+    assert!(matches!(
+        result,
+        Err(ScopedSessionError::Frame(
+            hub_net::GenericFrameIoError::ReadTimeout
+        ))
+    ));
+    assert_eq!(
+        started.elapsed(),
+        super::session::SCOPED_SESSION_ACCEPT_DEADLINE
+    );
+    let closed = tokio::time::timeout(TEST_TIMEOUT, dialer.closed())
+        .await
+        .unwrap();
+    assert_eq!(closed.code, u32::from(RoomScopedCloseCode::PROTOCOL.code()));
+}
+
+#[tokio::test(start_paused = true)]
+async fn cancelling_an_inbound_handshake_closes_its_transport() {
+    let owner = TestAccount::create("batch-cr02-cancel-accept");
+    let network = MemoryNetwork::new();
+    let (dialer, accepted) = dial_pair(&network, 99, 100).await;
+    let result = tokio::time::timeout(
+        std::time::Duration::from_millis(1),
+        scoped_session_accept(
+            &owner.app,
+            accepted,
+            owner.device(),
+            super::session_runtime::current_time_ms().unwrap(),
+        ),
+    )
+    .await;
+    assert!(result.is_err());
+    let closed = tokio::time::timeout(TEST_TIMEOUT, dialer.closed())
+        .await
+        .unwrap();
+    assert_eq!(closed.code, u32::from(RoomScopedCloseCode::PROTOCOL.code()));
 }
 
 #[tokio::test(start_paused = true)]
