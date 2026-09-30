@@ -13,7 +13,7 @@ use tauri::{
 
 use crate::state::{DesktopShutdownOutcome, DesktopState};
 
-const MAIN_WINDOW_LABEL: &str = "main";
+pub(crate) const MAIN_WINDOW_LABEL: &str = "main";
 const OPEN_MENU_ID: &str = "hub-tray-open";
 const QUIT_MENU_ID: &str = "hub-tray-quit";
 const TRAY_ID: &str = "hub-main";
@@ -157,6 +157,14 @@ pub fn reveal_main_window(app: AppHandle, red: u8, green: u8, blue: u8) {
     {
         let _ = window.show();
     }
+}
+
+/// Brings the main window back, unminimised, shown and focused, as the tray's
+/// Open does: the panic shortcut (test round 1, T44) summons a window that sits
+/// in the tray before its prompt opens.
+#[tauri::command]
+pub fn summon_main_window(app: AppHandle) {
+    show_main_window(&app);
 }
 
 /// Paints the main window and its webview in the look's window colour, so a

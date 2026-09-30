@@ -1,0 +1,335 @@
+//! Screen sharing Tauri commands and events (T13, SS3). Each command forwards
+//! straight to its `DesktopState` method; see `state/screen_share.rs` for the
+//! rules, `state/screen_share/dto.rs` for the shapes and `frame.rs` there for
+//! the binary frame message. `src/bridge/screenShareBridge.ts` is the
+//! frontend's side.
+//!
+//! ## Commands
+//!
+//! - Settings and state: `screen_share_settings`, `screen_share_set_help_relay`,
+//!   `screen_share_state`, `screen_share_streamers`.
+//! - Capture: `screen_share_arm_capture` before the page calls
+//!   `getDisplayMedia`, `screen_share_disarm_capture` once that call settled.
+//! - Sharing: `screen_share_start` takes a channel for the share's events,
+//!   `screen_share_push_frame` takes a frame as a raw body (never JSON),
+//!   `screen_share_update`, `screen_share_stop`.
+//! - Watching: `screen_share_watch` takes a channel for the stream's info,
+//!   notices and frames (JSON events and byte frames on one channel),
+//!   `screen_share_watch_video`, `screen_share_request_keyframe`,
+//!   `screen_share_report_decoder`, `screen_share_ack_frames`,
+//!   `screen_share_unwatch`.
+//!
+//! ## Event
+//!
+//! `screen-share-changed` with the whole screen share state
+//! ([`ScreenShareStateResponse`]) at every change: this device goes live or
+//! stops, a viewer joins or leaves, this device starts or stops watching, a
+//! peer of the call announces a stream or ends it. A share's and a watch's own
+//! events ride their channels.
+//!
+//! ## The webview's capture
+//!
+//! [`install_capture_guard`] hooks the webview's screen capture into the
+//! capture gate (`state/screen_share/capture.rs`). Windows: WebView2's
+//! `ScreenCaptureStarting` event cancels a capture the page did not arm.
+//! Linux: WebKitGTK's `permission-request` signal grants display capture only
+//! to a page of the app that armed it, and turns `enable-media-stream` on,
+//! which wry leaves off. macOS captures natively, in a later slice.
+
+use std::sync::Arc;
+
+use tauri::{
+    AppHandle, Emitter, Manager, State,
+    ipc::{Channel, InvokeBody, InvokeResponseBody, Request},
+};
+
+use crate::commands::CommandError;
+use crate::state::{
+    CaptureGate, CodecDto, DesktopState, PushOutcomeDto, ScreenShareSettingsResponse,
+    ScreenShareStartedResponse, ScreenShareStateResponse, ScreenShareStreamersResponse,
+    ShareSettingsInput, SharerEventDto, SharerSink, StreamPeerDto, ViewerMessage, ViewerSink,
+};
+
+pub(crate) const SCREEN_SHARE_CHANGED_EVENT: &str = "screen-share-changed";
+
+#[tauri::command]
+pub fn screen_share_settings(state: State<'_, DesktopState>) -> ScreenShareSettingsResponse {
+    state.screen_share_settings()
+}
+
+#[tauri::command]
+pub async fn screen_share_set_help_relay(
+    enabled: bool,
+    state: State<'_, DesktopState>,
+) -> Result<ScreenShareSettingsResponse, CommandError> {
+    state
+        .screen_share_set_help_relay(enabled)
+        .await
+        .map_err(Into::into)
+}
+
+#[tauri::command]
+pub fn screen_share_state(state: State<'_, DesktopState>) -> ScreenShareStateResponse {
+    state.screen_share_state()
+}
+
+#[tauri::command]
+pub fn screen_share_streamers(
+    space_id: String,
+    channel_id: String,
+    state: State<'_, DesktopState>,
+) -> Result<ScreenShareStreamersResponse, CommandError> {
+    state
+        .screen_share_streamers(space_id, channel_id)
+        .map_err(Into::into)
+}
+
+#[tauri::command]
+pub fn screen_share_arm_capture(state: State<'_, DesktopState>) -> Result<(), CommandError> {
+    state.screen_share_arm_capture().map_err(Into::into)
+}
+
+#[tauri::command]
+pub fn screen_share_disarm_capture(state: State<'_, DesktopState>) {
+    state.screen_share_disarm_capture();
+}
+
+#[tauri::command]
+pub async fn screen_share_start(
+    settings: ShareSettingsInput,
+    events: Channel<SharerEventDto>,
+    state: State<'_, DesktopState>,
+) -> Result<ScreenShareStartedResponse, CommandError> {
+    let sink: SharerSink = Arc::new(move |event| events.send(event).is_ok());
+    state
+        .screen_share_start(settings, sink)
+        .await
+        .map_err(Into::into)
+}
+
+/// Takes one frame as the raw body of the invoke: a frame message
+/// (`state/screen_share/frame.rs`). It runs where the invoke arrives, so
+/// frames reach the share in the order they were pushed, and answers at once.
+#[tauri::command]
+pub fn screen_share_push_frame(
+    request: Request<'_>,
+    state: State<'_, DesktopState>,
+) -> Result<PushOutcomeDto, CommandError> {
+    // A body that is JSON is no frame message: it reads as an empty one.
+    let message: &[u8] = match request.body() {
+        InvokeBody::Raw(bytes) => bytes,
+        InvokeBody::Json(_) => &[],
+    };
+    state.screen_share_push_frame(message).map_err(Into::into)
+}
+
+#[tauri::command]
+pub async fn screen_share_update(
+    settings: ShareSettingsInput,
+    state: State<'_, DesktopState>,
+) -> Result<(), CommandError> {
+    state
+        .screen_share_update(settings)
+        .await
+        .map_err(Into::into)
+}
+
+#[tauri::command]
+pub async fn screen_share_stop(state: State<'_, DesktopState>) -> Result<(), CommandError> {
+    state.screen_share_stop().await.map_err(Into::into)
+}
+
+/// Watches a stream. `frames` carries the watch from here on: JSON events
+/// (the stream's info, notices, the end) and binary frames, in order.
+#[tauri::command]
+pub async fn screen_share_watch(
+    sharer: StreamPeerDto,
+    decoders: Vec<CodecDto>,
+    frames: Channel<InvokeResponseBody>,
+    state: State<'_, DesktopState>,
+) -> Result<(), CommandError> {
+    let channel = frames.id();
+    let sink: ViewerSink = Arc::new(move |message| {
+        let body = match message {
+            ViewerMessage::Frame(bytes) => InvokeResponseBody::Raw(bytes),
+            ViewerMessage::Event(event) => match serde_json::to_string(&event) {
+                Ok(json) => InvokeResponseBody::Json(json),
+                // An event that does not serialize is lost, not the watch.
+                Err(_) => return true,
+            },
+        };
+        frames.send(body).is_ok()
+    });
+    state
+        .screen_share_watch(sharer, &decoders, channel, sink)
+        .await
+        .map_err(Into::into)
+}
+
+#[tauri::command]
+pub async fn screen_share_watch_video(
+    video: bool,
+    state: State<'_, DesktopState>,
+) -> Result<(), CommandError> {
+    state
+        .screen_share_watch_video(video)
+        .await
+        .map_err(Into::into)
+}
+
+#[tauri::command]
+pub async fn screen_share_request_keyframe(
+    state: State<'_, DesktopState>,
+) -> Result<(), CommandError> {
+    state
+        .screen_share_request_keyframe()
+        .await
+        .map_err(Into::into)
+}
+
+/// Answers at once on the main thread.
+#[tauri::command]
+pub fn screen_share_report_decoder(frames: u16, state: State<'_, DesktopState>) {
+    state.screen_share_report_decoder(frames);
+}
+
+/// The webview received `received` frames of the watch on `channel` in all:
+/// `channel` is the `id` of the JS `Channel` the watch was opened with.
+#[tauri::command]
+pub fn screen_share_ack_frames(channel: u32, received: u64, state: State<'_, DesktopState>) {
+    state.screen_share_ack_frames(channel, received);
+}
+
+#[tauri::command]
+pub async fn screen_share_unwatch(state: State<'_, DesktopState>) -> Result<(), CommandError> {
+    state.screen_share_unwatch().await.map_err(Into::into)
+}
+
+/// Starts the task that turns screen share changes into the desktop's
+/// `screen-share-changed` event (see the module doc), after handing hub-app
+/// the relay settings; it ends once the subscription closed.
+pub(crate) fn spawn_events(app: AppHandle) {
+    let mut changes = app.state::<DesktopState>().subscribe_screen_share();
+    tauri::async_runtime::spawn(async move {
+        app.state::<DesktopState>()
+            .apply_screen_share_relay_settings()
+            .await;
+        while changes.changed().await.is_ok() {
+            let state = app.state::<DesktopState>().screen_share_state();
+            let _ = app.emit(SCREEN_SHARE_CHANGED_EVENT, state);
+        }
+    });
+}
+
+/// Hooks the webview's screen capture into the capture gate (see the module
+/// doc), on the platforms whose webview captures.
+pub(crate) fn install_capture_guard(app: &tauri::App) {
+    let gate = app.state::<DesktopState>().screen_share_capture_gate();
+    install_platform_guard(app, gate);
+}
+
+/// The webviews that capture natively, or not at all, have no hook.
+#[cfg(not(any(target_os = "windows", target_os = "linux")))]
+fn install_platform_guard(_app: &tauri::App, _gate: Arc<CaptureGate>) {}
+
+/// WebView2 raises `ScreenCaptureStarting` before its picker: a capture the
+/// gate does not allow is cancelled there.
+#[cfg(target_os = "windows")]
+fn install_platform_guard(app: &tauri::App, gate: Arc<CaptureGate>) {
+    use std::time::Instant;
+
+    use webview2_com::{
+        Microsoft::Web::WebView2::Win32::ICoreWebView2_27, ScreenCaptureStartingEventHandler,
+    };
+    use windows_core::Interface;
+
+    use crate::window_lifecycle::MAIN_WINDOW_LABEL;
+
+    let Some(window) = app.get_webview_window(MAIN_WINDOW_LABEL) else {
+        return;
+    };
+    let _ = window.with_webview(move |webview| {
+        // SAFETY: WebView2 COM calls on the controller Tauri hands to this
+        // closure, on the thread that owns it. The handler is a COM object
+        // WebView2 holds a reference to; it owns a clone of the gate.
+        unsafe {
+            let Ok(core) = webview.controller().CoreWebView2() else {
+                return;
+            };
+            // Older WebView2 runtimes lack the event: capture stays off.
+            let Ok(core) = core.cast::<ICoreWebView2_27>() else {
+                return;
+            };
+            let guard = Arc::clone(&gate);
+            let handler = ScreenCaptureStartingEventHandler::create(Box::new(move |_, args| {
+                if !guard.take(Instant::now())
+                    && let Some(args) = args
+                {
+                    let _ = args.SetCancel(true);
+                }
+                Ok(())
+            }));
+            let mut token = 0_i64;
+            if core.add_ScreenCaptureStarting(&handler, &mut token).is_ok() {
+                gate.guard_installed();
+            }
+        }
+    });
+}
+
+/// WebKitGTK asks the host before it captures the screen: only the app's own
+/// page may, and only for a capture the gate allows. The `enable-media-stream`
+/// setting, off in wry, turns capture on at all.
+#[cfg(target_os = "linux")]
+fn install_platform_guard(app: &tauri::App, gate: Arc<CaptureGate>) {
+    use std::time::Instant;
+
+    use webkit2gtk::{
+        PermissionRequestExt, SettingsExt, UserMediaPermissionRequest, WebViewExt,
+        glib::prelude::{Cast, ObjectExt},
+    };
+
+    use crate::window_lifecycle::MAIN_WINDOW_LABEL;
+
+    let Some(window) = app.get_webview_window(MAIN_WINDOW_LABEL) else {
+        return;
+    };
+    let _ = window.with_webview(move |webview| {
+        let webview = webview.inner();
+        if let Some(settings) = webview.settings() {
+            settings.set_enable_media_stream(true);
+        }
+        let guard = Arc::clone(&gate);
+        webview.connect_permission_request(move |webview, request| {
+            let display = request
+                .downcast_ref::<UserMediaPermissionRequest>()
+                .is_some_and(|media| {
+                    media.find_property("is-for-display-device").is_some()
+                        && media.property::<bool>("is-for-display-device")
+                });
+            if !display {
+                return false;
+            }
+            let own_page = webview
+                .uri()
+                .is_some_and(|uri| CaptureGate::allows_page(uri.as_str()));
+            if own_page && guard.take(Instant::now()) {
+                request.allow();
+            } else {
+                request.deny();
+            }
+            true
+        });
+        gate.guard_installed();
+    });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_screen_share_event_has_a_stable_name() {
+        assert_eq!(SCREEN_SHARE_CHANGED_EVENT, "screen-share-changed");
+    }
+}

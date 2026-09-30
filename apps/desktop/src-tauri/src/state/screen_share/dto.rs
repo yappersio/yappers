@@ -1,0 +1,978 @@
+//! What crosses the bridge for screen sharing (T13, SS3): the requests the
+//! webview sends, the settings and state it reads, and the events a share and
+//! a watch send it. Shapes are camelCase; a closed value is a snake_case
+//! string; a share's generation is a decimal string, since it is a random
+//! `u64` that a JS number cannot hold. `src/bridge/screenShareBridge.ts`
+//! mirrors and checks every one of them.
+
+use hub_app::{
+    AnnouncedStream, EncoderTargets, LiveShare, LiveViewer, RelaySettings, ScreenShareState,
+    ShareEnd, ShareFrameRate, ShareQuality, ShareResolution, ShareSettings, SharerEvent,
+    SharerNotice, StreamInfo, StreamPeer, StreamSettings, VideoDecoders, ViewerNotice, WatchEnd,
+};
+use hub_core::{
+    ids::{AccountId, DeviceId},
+    wire::AudioCodecProfile,
+};
+use serde::{Deserialize, Serialize};
+
+use crate::state::{DesktopStateError, device::parse_device_id, encode_id, parse_account_id};
+
+use super::ScreenShareErrorKind;
+
+// -- Closed values --
+
+/// A size preset (`ShareResolution`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ResolutionDto {
+    P720,
+    P1080,
+    P1440,
+    Source,
+}
+
+/// A video codec (`AudioCodecProfile`'s two video entries).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CodecDto {
+    H264Annexb,
+    Vp8,
+}
+
+impl From<ResolutionDto> for ShareResolution {
+    fn from(resolution: ResolutionDto) -> Self {
+        match resolution {
+            ResolutionDto::P720 => Self::P720,
+            ResolutionDto::P1080 => Self::P1080,
+            ResolutionDto::P1440 => Self::P1440,
+            ResolutionDto::Source => Self::Source,
+        }
+    }
+}
+
+impl From<ShareResolution> for ResolutionDto {
+    fn from(resolution: ShareResolution) -> Self {
+        match resolution {
+            ShareResolution::P720 => Self::P720,
+            ShareResolution::P1080 => Self::P1080,
+            ShareResolution::P1440 => Self::P1440,
+            ShareResolution::Source => Self::Source,
+        }
+    }
+}
+
+impl From<CodecDto> for AudioCodecProfile {
+    fn from(codec: CodecDto) -> Self {
+        match codec {
+            CodecDto::H264Annexb => Self::H264_ANNEXB,
+            CodecDto::Vp8 => Self::VP8,
+        }
+    }
+}
+
+impl From<AudioCodecProfile> for CodecDto {
+    /// A stream's codec is a video one, and the two video codecs are these.
+    fn from(codec: AudioCodecProfile) -> Self {
+        if codec == AudioCodecProfile::H264_ANNEXB {
+            Self::H264Annexb
+        } else {
+            Self::Vp8
+        }
+    }
+}
+
+/// The frame rate presets, as the frame rate a share is asked for.
+const FRAME_RATES: [ShareFrameRate; 3] = [
+    ShareFrameRate::Fps15,
+    ShareFrameRate::Fps30,
+    ShareFrameRate::Fps60,
+];
+
+const RESOLUTIONS: [ShareResolution; 4] = [
+    ShareResolution::P720,
+    ShareResolution::P1080,
+    ShareResolution::P1440,
+    ShareResolution::Source,
+];
+
+fn frame_rate_of(fps: u8) -> Result<ShareFrameRate, DesktopStateError> {
+    FRAME_RATES
+        .into_iter()
+        .find(|rate| rate.fps() == fps)
+        .ok_or(DesktopStateError::ScreenShare(
+            ScreenShareErrorKind::InvalidSettings,
+        ))
+}
+
+/// A share's generation, as JSON carries it: decimal text.
+fn generation_text(generation: u64) -> String {
+    generation.to_string()
+}
+
+// -- Requests --
+
+/// The Go Live modal's quality: a size preset and a frame rate (15, 30 or 60).
+#[derive(Clone, Copy, Debug, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ShareQualityInput {
+    resolution: ResolutionDto,
+    frame_rate: u8,
+}
+
+/// What the encoder produces.
+#[derive(Clone, Copy, Debug, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct StreamSettingsInput {
+    codec: CodecDto,
+    width: u16,
+    height: u16,
+    fps: u8,
+    audio: bool,
+}
+
+/// What going live, or changing a live share, asks for.
+#[derive(Clone, Copy, Debug, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ShareSettingsInput {
+    quality: ShareQualityInput,
+    stream: StreamSettingsInput,
+}
+
+impl ShareSettingsInput {
+    /// The settings as the share takes them; the share checks the sizes.
+    pub(super) fn into_hub(self) -> Result<ShareSettings, DesktopStateError> {
+        Ok(ShareSettings {
+            quality: ShareQuality {
+                resolution: self.quality.resolution.into(),
+                frame_rate: frame_rate_of(self.quality.frame_rate)?,
+            },
+            stream: StreamSettings {
+                codec: self.stream.codec.into(),
+                width: self.stream.width,
+                height: self.stream.height,
+                fps: self.stream.fps,
+                audio: self.stream.audio,
+            },
+        })
+    }
+}
+
+/// A participant device of the call.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct StreamPeerDto {
+    account_id: String,
+    device_id: String,
+}
+
+impl StreamPeerDto {
+    pub(super) fn of(peer: StreamPeer) -> Self {
+        Self {
+            account_id: encode_id(peer.account_id.as_bytes()),
+            device_id: encode_id(peer.device_id.as_bytes()),
+        }
+    }
+
+    pub(super) fn into_hub(self) -> Result<StreamPeer, DesktopStateError> {
+        Ok(StreamPeer {
+            account_id: parse_account_id(&self.account_id)?,
+            device_id: parse_device_id(&self.device_id)?,
+        })
+    }
+}
+
+/// The codecs a viewer device decodes.
+pub(super) fn decoders_of(codecs: &[CodecDto]) -> VideoDecoders {
+    codecs
+        .iter()
+        .fold(VideoDecoders::NONE, |decoders, codec| match codec {
+            CodecDto::H264Annexb => decoders | VideoDecoders::H264_ANNEXB,
+            CodecDto::Vp8 => decoders | VideoDecoders::VP8,
+        })
+}
+
+// -- Settings --
+
+/// One quality the Go Live modal offers, with what it costs.
+#[derive(Clone, Debug, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct ScreenSharePresetDto {
+    resolution: ResolutionDto,
+    frame_rate: u8,
+    /// The largest size the preset encodes at, keeping the aspect and never
+    /// upscaling.
+    max_width: u16,
+    max_height: u16,
+    /// The bitrate the preset aims for, in bits a second.
+    target_bps: u32,
+    /// How many viewers this device's upload feeds directly at it.
+    direct_viewers: u8,
+}
+
+/// The screen share settings (`screen_share_settings`).
+#[derive(Clone, Debug, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct ScreenShareSettingsResponse {
+    /// "Help relay streams" (Settings > Voice): this device passes streams on
+    /// to other viewers. On by default, and kept per device.
+    help_relay: bool,
+    /// Privacy mode sends everything through relays.
+    privacy_mode: bool,
+    /// What this device's upload is taken to carry, in bits a second.
+    upload_estimate_bps: u64,
+    /// Whether the webview captures the screen on this platform, its guard
+    /// installed: `false` hides "Share screen".
+    webview_capture: bool,
+    /// Every combination of a size preset and a frame rate, in order.
+    presets: Vec<ScreenSharePresetDto>,
+}
+
+impl ScreenShareSettingsResponse {
+    pub(super) fn new(relay: RelaySettings, webview_capture: bool) -> Self {
+        let presets = RESOLUTIONS
+            .into_iter()
+            .flat_map(|resolution| {
+                FRAME_RATES.into_iter().map(move |frame_rate| {
+                    let quality = ShareQuality {
+                        resolution,
+                        frame_rate,
+                    };
+                    let (max_width, max_height) = resolution.size_cap();
+                    ScreenSharePresetDto {
+                        resolution: resolution.into(),
+                        frame_rate: frame_rate.fps(),
+                        max_width,
+                        max_height,
+                        target_bps: quality.target_bps(),
+                        direct_viewers: quality.direct_viewers(relay.upload_estimate_bps),
+                    }
+                })
+            })
+            .collect();
+        Self {
+            help_relay: relay.help_relay,
+            privacy_mode: relay.privacy_mode,
+            upload_estimate_bps: relay.upload_estimate_bps,
+            webview_capture,
+            presets,
+        }
+    }
+}
+
+// -- State --
+
+/// The stream a peer announced (`StreamInfo`).
+#[derive(Clone, Debug, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct StreamInfoDto {
+    generation: String,
+    codec: CodecDto,
+    width: u16,
+    height: u16,
+    fps: u8,
+    audio: bool,
+}
+
+impl StreamInfoDto {
+    fn of(info: StreamInfo) -> Self {
+        Self {
+            generation: generation_text(info.generation),
+            codec: info.codec.into(),
+            width: info.width,
+            height: info.height,
+            fps: info.fps,
+            audio: info.audio,
+        }
+    }
+}
+
+#[derive(Clone, Debug, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+struct ShareQualityDto {
+    resolution: ResolutionDto,
+    frame_rate: u8,
+}
+
+#[derive(Clone, Debug, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+struct StreamSettingsDto {
+    codec: CodecDto,
+    width: u16,
+    height: u16,
+    fps: u8,
+    audio: bool,
+}
+
+/// One viewer of this device's share, and where the relay tree placed it.
+#[derive(Clone, Debug, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+struct LiveViewerDto {
+    peer: StreamPeerDto,
+    /// The relaying viewer that feeds it, `null` for this device itself.
+    parent: Option<StreamPeerDto>,
+    /// Hops from this device.
+    depth: u8,
+}
+
+impl LiveViewerDto {
+    fn of(viewer: &LiveViewer) -> Self {
+        Self {
+            peer: StreamPeerDto::of(viewer.peer),
+            parent: viewer.parent.map(StreamPeerDto::of),
+            depth: viewer.depth,
+        }
+    }
+}
+
+/// This device's share, as its sharer sees it.
+#[derive(Clone, Debug, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+struct LiveShareDto {
+    generation: String,
+    quality: ShareQualityDto,
+    stream: StreamSettingsDto,
+    viewers: Vec<LiveViewerDto>,
+}
+
+impl LiveShareDto {
+    fn of(live: &LiveShare) -> Self {
+        let ShareSettings { quality, stream } = live.settings;
+        Self {
+            generation: generation_text(live.generation),
+            quality: ShareQualityDto {
+                resolution: quality.resolution.into(),
+                frame_rate: quality.frame_rate.fps(),
+            },
+            stream: StreamSettingsDto {
+                codec: stream.codec.into(),
+                width: stream.width,
+                height: stream.height,
+                fps: stream.fps,
+                audio: stream.audio,
+            },
+            viewers: live.viewers.iter().map(LiveViewerDto::of).collect(),
+        }
+    }
+}
+
+/// A peer of the call that announced it is live.
+#[derive(Clone, Debug, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+struct AnnouncedStreamDto {
+    sharer: StreamPeerDto,
+    info: StreamInfoDto,
+}
+
+impl AnnouncedStreamDto {
+    fn of(stream: &AnnouncedStream) -> Self {
+        Self {
+            sharer: StreamPeerDto::of(stream.sharer),
+            info: StreamInfoDto::of(stream.info),
+        }
+    }
+}
+
+/// Screen sharing in this device's call now: the `screen_share_state`
+/// answer, and the `screen-share-changed` event's payload.
+#[derive(Clone, Debug, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct ScreenShareStateResponse {
+    live: Option<LiveShareDto>,
+    watching: Option<StreamPeerDto>,
+    /// The call's peers that announced they are live.
+    streams: Vec<AnnouncedStreamDto>,
+}
+
+impl ScreenShareStateResponse {
+    pub(super) fn of(state: &ScreenShareState) -> Self {
+        Self {
+            live: state.live.as_ref().map(LiveShareDto::of),
+            watching: state.watching.map(StreamPeerDto::of),
+            streams: state.streams.iter().map(AnnouncedStreamDto::of).collect(),
+        }
+    }
+}
+
+/// Who shares their screen in one voice channel.
+#[derive(Clone, Debug, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct ScreenShareStreamersResponse {
+    streamers: Vec<StreamPeerDto>,
+}
+
+impl ScreenShareStreamersResponse {
+    pub(super) fn of(streamers: Vec<(AccountId, DeviceId)>) -> Self {
+        Self {
+            streamers: streamers
+                .into_iter()
+                .map(|(account_id, device_id)| {
+                    StreamPeerDto::of(StreamPeer {
+                        account_id,
+                        device_id,
+                    })
+                })
+                .collect(),
+        }
+    }
+}
+
+// -- Answers --
+
+/// `screen_share_start`'s answer: the number of the share, a decimal string.
+#[derive(Clone, Debug, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct ScreenShareStartedResponse {
+    generation: String,
+}
+
+impl ScreenShareStartedResponse {
+    pub(super) fn of(generation: u64) -> Self {
+        Self {
+            generation: generation_text(generation),
+        }
+    }
+}
+
+/// What became of one pushed frame. `Stale` is a frame of a share that is not
+/// the live one: the encoder stops.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PushOutcomeDto {
+    Accepted,
+    /// Turned back: the encoder's next frame should be a keyframe, and the
+    /// frames before it are of no use.
+    Dropped,
+    Stale,
+}
+
+// -- Events --
+
+/// What a share tells its sharer, on the share's channel.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(
+    tag = "type",
+    rename_all = "snake_case",
+    rename_all_fields = "camelCase"
+)]
+pub enum SharerEventDto {
+    /// What the encoder aims for now.
+    Targets {
+        bitrate_bps: u32,
+        fps: u8,
+        resolution: ResolutionDto,
+    },
+    /// Encode the next frame as a keyframe.
+    KeyframeWanted,
+    /// `slow_upload` or `relay_budget`: the quality was lowered.
+    Notice { notice: SharerNoticeDto },
+    /// Everyone who watches now, relayed viewers included.
+    Viewers { viewers: Vec<StreamPeerDto> },
+    /// The share ended; the channel closes after it.
+    Ended { reason: ShareEndDto },
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SharerNoticeDto {
+    SlowUpload,
+    RelayBudget,
+}
+
+/// Why a share ended.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ShareEndDto {
+    Stopped,
+    ListenStanding,
+    CallLeft,
+    AppLocked,
+}
+
+impl SharerEventDto {
+    pub(super) fn of(event: SharerEvent) -> Self {
+        match event {
+            SharerEvent::Targets(EncoderTargets {
+                bitrate_bps,
+                fps,
+                resolution,
+            }) => Self::Targets {
+                bitrate_bps,
+                fps,
+                resolution: resolution.into(),
+            },
+            SharerEvent::KeyframeWanted => Self::KeyframeWanted,
+            SharerEvent::Notice(notice) => Self::Notice {
+                notice: match notice {
+                    SharerNotice::SlowUpload => SharerNoticeDto::SlowUpload,
+                    SharerNotice::RelayBudget => SharerNoticeDto::RelayBudget,
+                },
+            },
+            SharerEvent::Viewers(viewers) => Self::Viewers {
+                viewers: viewers.into_iter().map(StreamPeerDto::of).collect(),
+            },
+            SharerEvent::Ended(end) => Self::Ended {
+                reason: match end {
+                    ShareEnd::Stopped => ShareEndDto::Stopped,
+                    ShareEnd::ListenStanding => ShareEndDto::ListenStanding,
+                    ShareEnd::CallLeft => ShareEndDto::CallLeft,
+                    ShareEnd::AppLocked => ShareEndDto::AppLocked,
+                },
+            },
+        }
+    }
+}
+
+/// What a watch tells its viewer, as a JSON message on the watch's channel;
+/// frames are the channel's other kind of message (`frame.rs`).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(
+    tag = "type",
+    rename_all = "snake_case",
+    rename_all_fields = "camelCase"
+)]
+pub enum ViewerEventDto {
+    /// The stream this watch gets: at the start and at every change.
+    Info { info: StreamInfoDto },
+    /// `reconnecting` or `catching_up`.
+    Notice { notice: ViewerNoticeDto },
+    /// The watch ended; the channel closes after it.
+    Ended { reason: WatchEndDto },
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ViewerNoticeDto {
+    Reconnecting,
+    CatchingUp,
+}
+
+/// Why a watch ended.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum WatchEndDto {
+    StreamEnded,
+    Full,
+    NotLive,
+    UnsupportedCodec,
+    Unavailable,
+    LinkLost,
+    Blocked,
+    Stopped,
+    CallLeft,
+    AppLocked,
+}
+
+impl ViewerEventDto {
+    pub(super) fn info(info: StreamInfo) -> Self {
+        Self::Info {
+            info: StreamInfoDto::of(info),
+        }
+    }
+
+    pub(super) fn notice(notice: ViewerNotice) -> Self {
+        Self::Notice {
+            notice: match notice {
+                ViewerNotice::Reconnecting => ViewerNoticeDto::Reconnecting,
+                ViewerNotice::CatchingUp => ViewerNoticeDto::CatchingUp,
+            },
+        }
+    }
+
+    pub(super) fn ended(end: WatchEnd) -> Self {
+        Self::Ended {
+            reason: match end {
+                WatchEnd::StreamEnded => WatchEndDto::StreamEnded,
+                WatchEnd::Full => WatchEndDto::Full,
+                WatchEnd::NotLive => WatchEndDto::NotLive,
+                WatchEnd::UnsupportedCodec => WatchEndDto::UnsupportedCodec,
+                WatchEnd::Unavailable => WatchEndDto::Unavailable,
+                WatchEnd::LinkLost => WatchEndDto::LinkLost,
+                WatchEnd::Blocked => WatchEndDto::Blocked,
+                WatchEnd::Stopped => WatchEndDto::Stopped,
+                WatchEnd::CallLeft => WatchEndDto::CallLeft,
+                WatchEnd::AppLocked => WatchEndDto::AppLocked,
+            },
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    use super::*;
+
+    fn peer(byte: u8) -> StreamPeer {
+        StreamPeer {
+            account_id: AccountId::from_bytes([byte; 32]),
+            device_id: DeviceId::from_bytes([byte + 1; 32]),
+        }
+    }
+
+    fn info() -> StreamInfo {
+        StreamInfo {
+            generation: u64::MAX - 1,
+            codec: AudioCodecProfile::H264_ANNEXB,
+            width: 1_920,
+            height: 1_080,
+            fps: 30,
+            audio: false,
+        }
+    }
+
+    fn settings_input() -> serde_json::Value {
+        json!({
+            "quality": { "resolution": "p1080", "frameRate": 30 },
+            "stream": {
+                "codec": "h264_annexb", "width": 1920, "height": 1080, "fps": 30, "audio": false
+            }
+        })
+    }
+
+    #[test]
+    fn share_settings_read_as_the_share_takes_them() {
+        let input: ShareSettingsInput = serde_json::from_value(settings_input()).unwrap();
+        let settings = input.into_hub().unwrap();
+        assert_eq!(settings.quality.resolution, ShareResolution::P1080);
+        assert_eq!(settings.quality.frame_rate, ShareFrameRate::Fps30);
+        assert_eq!(settings.stream.codec, AudioCodecProfile::H264_ANNEXB);
+        assert_eq!(
+            (settings.stream.width, settings.stream.height),
+            (1_920, 1_080)
+        );
+        assert_eq!(settings.stream.fps, 30);
+        assert!(!settings.stream.audio);
+    }
+
+    #[test]
+    fn every_size_preset_and_codec_round_trips_by_name() {
+        for (name, resolution) in [
+            ("p720", ShareResolution::P720),
+            ("p1080", ShareResolution::P1080),
+            ("p1440", ShareResolution::P1440),
+            ("source", ShareResolution::Source),
+        ] {
+            let dto: ResolutionDto = serde_json::from_value(json!(name)).unwrap();
+            assert_eq!(ShareResolution::from(dto), resolution);
+            assert_eq!(serde_json::to_value(dto).unwrap(), json!(name));
+        }
+        for (name, codec) in [
+            ("h264_annexb", AudioCodecProfile::H264_ANNEXB),
+            ("vp8", AudioCodecProfile::VP8),
+        ] {
+            let dto: CodecDto = serde_json::from_value(json!(name)).unwrap();
+            assert_eq!(AudioCodecProfile::from(dto), codec);
+            assert_eq!(CodecDto::from(codec), dto);
+            assert_eq!(serde_json::to_value(dto).unwrap(), json!(name));
+        }
+    }
+
+    #[test]
+    fn a_frame_rate_outside_the_presets_is_invalid_settings() {
+        for fps in [0, 1, 24, 45, 120] {
+            let mut input = settings_input();
+            input["quality"]["frameRate"] = json!(fps);
+            let input: ShareSettingsInput = serde_json::from_value(input).unwrap();
+            assert!(matches!(
+                input.into_hub(),
+                Err(DesktopStateError::ScreenShare(
+                    ScreenShareErrorKind::InvalidSettings
+                ))
+            ));
+        }
+        for fps in [15, 30, 60] {
+            let mut input = settings_input();
+            input["quality"]["frameRate"] = json!(fps);
+            let input: ShareSettingsInput = serde_json::from_value(input).unwrap();
+            assert!(input.into_hub().is_ok());
+        }
+    }
+
+    #[test]
+    fn settings_with_an_unknown_name_or_key_do_not_parse() {
+        for (path, value) in [
+            ("/quality/resolution", json!("p4k")),
+            ("/stream/codec", json!("av1")),
+            ("/stream/width", json!(70_000)),
+            ("/stream/audio", json!("yes")),
+        ] {
+            let mut input = settings_input();
+            *input.pointer_mut(path).unwrap() = value;
+            assert!(
+                serde_json::from_value::<ShareSettingsInput>(input).is_err(),
+                "{path}"
+            );
+        }
+        let mut input = settings_input();
+        input["stream"]["extra"] = json!(1);
+        assert!(serde_json::from_value::<ShareSettingsInput>(input).is_err());
+    }
+
+    #[test]
+    fn a_peer_is_two_hex_ids_and_reads_back() {
+        let dto = StreamPeerDto::of(peer(0xab));
+        assert_eq!(
+            serde_json::to_value(&dto).unwrap(),
+            json!({ "accountId": "ab".repeat(32), "deviceId": "ac".repeat(32) })
+        );
+        assert_eq!(dto.into_hub().unwrap(), peer(0xab));
+
+        let bad_account = StreamPeerDto {
+            account_id: "zz".repeat(32),
+            device_id: "ac".repeat(32),
+        };
+        assert!(matches!(
+            bad_account.into_hub(),
+            Err(DesktopStateError::InvalidAccountId)
+        ));
+        for device_id in ["ac".repeat(31), "AC".repeat(32), String::new()] {
+            let bad_device = StreamPeerDto {
+                account_id: "ab".repeat(32),
+                device_id,
+            };
+            assert!(matches!(
+                bad_device.into_hub(),
+                Err(DesktopStateError::InvalidDeviceId)
+            ));
+        }
+    }
+
+    #[test]
+    fn decoders_are_the_codecs_named() {
+        assert_eq!(decoders_of(&[]), VideoDecoders::NONE);
+        assert_eq!(decoders_of(&[CodecDto::Vp8]), VideoDecoders::VP8);
+        assert_eq!(
+            decoders_of(&[CodecDto::H264Annexb, CodecDto::Vp8, CodecDto::Vp8]),
+            VideoDecoders::H264_ANNEXB | VideoDecoders::VP8
+        );
+    }
+
+    #[test]
+    fn the_settings_list_every_preset_with_its_cost() {
+        let relay = RelaySettings {
+            help_relay: false,
+            privacy_mode: true,
+            upload_estimate_bps: 10_000_000,
+        };
+        let response = ScreenShareSettingsResponse::new(relay, true);
+        assert_eq!(response.presets.len(), 12);
+        let value = serde_json::to_value(&response).unwrap();
+        assert_eq!(value["helpRelay"], json!(false));
+        assert_eq!(value["privacyMode"], json!(true));
+        assert_eq!(value["uploadEstimateBps"], json!(10_000_000));
+        assert_eq!(value["webviewCapture"], json!(true));
+        // 1080p at 30 fps: the design's 2.5 Mbit/s, a size cap of 1920 x 1080,
+        // and the 80% of a 10 Mbit/s upload that video may take over the bitrate.
+        assert_eq!(
+            value["presets"][4],
+            json!({
+                "resolution": "p1080", "frameRate": 30, "maxWidth": 1920, "maxHeight": 1080,
+                "targetBps": 2_500_000, "directViewers": 3
+            })
+        );
+        // The order: sizes ascending, each with 15, 30 and 60 fps.
+        let order: Vec<(String, u64)> = value["presets"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|preset| {
+                (
+                    preset["resolution"].as_str().unwrap().to_owned(),
+                    preset["frameRate"].as_u64().unwrap(),
+                )
+            })
+            .collect();
+        assert_eq!(order[0], ("p720".to_owned(), 15));
+        assert_eq!(order[2], ("p720".to_owned(), 60));
+        assert_eq!(order[11], ("source".to_owned(), 60));
+        assert_eq!(value["presets"][11]["maxWidth"], json!(2_560));
+        assert_eq!(value["presets"][11]["targetBps"], json!(6_800_000));
+    }
+
+    #[test]
+    fn the_state_names_a_generation_as_text() {
+        let state = ScreenShareState {
+            live: Some(LiveShare {
+                generation: u64::MAX,
+                settings: settings_input_hub(),
+                viewers: vec![LiveViewer {
+                    peer: peer(1),
+                    parent: Some(peer(2)),
+                    depth: 2,
+                }],
+            }),
+            watching: Some(peer(3)),
+            streams: vec![AnnouncedStream {
+                sharer: peer(4),
+                info: info(),
+            }],
+        };
+        let value = serde_json::to_value(ScreenShareStateResponse::of(&state)).unwrap();
+        assert_eq!(value["live"]["generation"], json!("18446744073709551615"));
+        assert_eq!(
+            value["live"]["quality"],
+            json!({ "resolution": "p720", "frameRate": 15 })
+        );
+        assert_eq!(
+            value["live"]["stream"],
+            json!({ "codec": "vp8", "width": 1280, "height": 720, "fps": 15, "audio": true })
+        );
+        assert_eq!(value["live"]["viewers"][0]["depth"], json!(2));
+        assert_eq!(
+            value["live"]["viewers"][0]["parent"]["accountId"],
+            json!("02".repeat(32))
+        );
+        assert_eq!(value["watching"]["deviceId"], json!("04".repeat(32)));
+        assert_eq!(
+            value["streams"][0]["info"],
+            json!({
+                "generation": "18446744073709551614", "codec": "h264_annexb",
+                "width": 1920, "height": 1080, "fps": 30, "audio": false
+            })
+        );
+
+        let idle = ScreenShareStateResponse::of(&ScreenShareState::default());
+        assert_eq!(
+            serde_json::to_value(idle).unwrap(),
+            json!({ "live": null, "watching": null, "streams": [] })
+        );
+    }
+
+    fn settings_input_hub() -> ShareSettings {
+        ShareSettings {
+            quality: ShareQuality {
+                resolution: ShareResolution::P720,
+                frame_rate: ShareFrameRate::Fps15,
+            },
+            stream: StreamSettings {
+                codec: AudioCodecProfile::VP8,
+                width: 1_280,
+                height: 720,
+                fps: 15,
+                audio: true,
+            },
+        }
+    }
+
+    #[test]
+    fn a_push_outcome_is_a_word() {
+        for (outcome, word) in [
+            (PushOutcomeDto::Accepted, "accepted"),
+            (PushOutcomeDto::Dropped, "dropped"),
+            (PushOutcomeDto::Stale, "stale"),
+        ] {
+            assert_eq!(serde_json::to_value(outcome).unwrap(), json!(word));
+        }
+    }
+
+    #[test]
+    fn a_sharer_event_is_a_tagged_camel_case_message() {
+        let cases = [
+            (
+                SharerEvent::Targets(EncoderTargets {
+                    bitrate_bps: 2_125_000,
+                    fps: 30,
+                    resolution: ShareResolution::Source,
+                }),
+                json!({
+                    "type": "targets", "bitrateBps": 2_125_000, "fps": 30, "resolution": "source"
+                }),
+            ),
+            (
+                SharerEvent::KeyframeWanted,
+                json!({ "type": "keyframe_wanted" }),
+            ),
+            (
+                SharerEvent::Notice(SharerNotice::RelayBudget),
+                json!({ "type": "notice", "notice": "relay_budget" }),
+            ),
+            (
+                SharerEvent::Notice(SharerNotice::SlowUpload),
+                json!({ "type": "notice", "notice": "slow_upload" }),
+            ),
+            (
+                SharerEvent::Viewers(vec![peer(5)]),
+                json!({
+                    "type": "viewers",
+                    "viewers": [{ "accountId": "05".repeat(32), "deviceId": "06".repeat(32) }]
+                }),
+            ),
+        ];
+        for (event, expected) in cases {
+            assert_eq!(
+                serde_json::to_value(SharerEventDto::of(event)).unwrap(),
+                expected
+            );
+        }
+        for (end, word) in [
+            (ShareEnd::Stopped, "stopped"),
+            (ShareEnd::ListenStanding, "listen_standing"),
+            (ShareEnd::CallLeft, "call_left"),
+            (ShareEnd::AppLocked, "app_locked"),
+        ] {
+            assert_eq!(
+                serde_json::to_value(SharerEventDto::of(SharerEvent::Ended(end))).unwrap(),
+                json!({ "type": "ended", "reason": word })
+            );
+        }
+    }
+
+    #[test]
+    fn a_viewer_event_is_a_tagged_camel_case_message() {
+        assert_eq!(
+            serde_json::to_value(ViewerEventDto::info(info())).unwrap(),
+            json!({
+                "type": "info",
+                "info": {
+                    "generation": "18446744073709551614", "codec": "h264_annexb",
+                    "width": 1920, "height": 1080, "fps": 30, "audio": false
+                }
+            })
+        );
+        for (notice, word) in [
+            (ViewerNotice::Reconnecting, "reconnecting"),
+            (ViewerNotice::CatchingUp, "catching_up"),
+        ] {
+            assert_eq!(
+                serde_json::to_value(ViewerEventDto::notice(notice)).unwrap(),
+                json!({ "type": "notice", "notice": word })
+            );
+        }
+        for (end, word) in [
+            (WatchEnd::StreamEnded, "stream_ended"),
+            (WatchEnd::Full, "full"),
+            (WatchEnd::NotLive, "not_live"),
+            (WatchEnd::UnsupportedCodec, "unsupported_codec"),
+            (WatchEnd::Unavailable, "unavailable"),
+            (WatchEnd::LinkLost, "link_lost"),
+            (WatchEnd::Blocked, "blocked"),
+            (WatchEnd::Stopped, "stopped"),
+            (WatchEnd::CallLeft, "call_left"),
+            (WatchEnd::AppLocked, "app_locked"),
+        ] {
+            assert_eq!(
+                serde_json::to_value(ViewerEventDto::ended(end)).unwrap(),
+                json!({ "type": "ended", "reason": word })
+            );
+        }
+    }
+
+    #[test]
+    fn a_streamers_answer_lists_the_devices() {
+        let streamers = vec![(
+            AccountId::from_bytes([7; 32]),
+            DeviceId::from_bytes([8; 32]),
+        )];
+        assert_eq!(
+            serde_json::to_value(ScreenShareStreamersResponse::of(streamers)).unwrap(),
+            json!({
+                "streamers": [{ "accountId": "07".repeat(32), "deviceId": "08".repeat(32) }]
+            })
+        );
+        assert_eq!(
+            serde_json::to_value(ScreenShareStartedResponse::of(12)).unwrap(),
+            json!({ "generation": "12" })
+        );
+    }
+}

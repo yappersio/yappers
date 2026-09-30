@@ -122,6 +122,7 @@ mod scoped_space_settings;
 mod scoped_spaces;
 mod scoped_voice;
 mod scoped_word_filter;
+mod screen_share;
 mod settings_file;
 mod short_codes;
 pub use scoped_attachments::{
@@ -160,6 +161,13 @@ pub use scoped_voice::{
 pub use scoped_word_filter::{
     ScopedHeldMessagesResponse, ScopedOutgoingTextCheckResponse, ScopedWordFilterEntryInput,
     ScopedWordFilterPresetInput, ScopedWordFilterResponse,
+};
+use screen_share::DesktopScreenShare;
+pub(crate) use screen_share::{CaptureGate, SharerSink, ViewerMessage, ViewerSink};
+pub use screen_share::{
+    CodecDto, PushOutcomeDto, ScreenShareSettingsResponse, ScreenShareStartedResponse,
+    ScreenShareStateResponse, ScreenShareStreamersResponse, ShareSettingsInput, SharerEventDto,
+    StreamPeerDto,
 };
 pub use short_codes::{
     FriendShortCodeResponse, ResolvedShortCodeResponse, RevokeSpaceShortCodeResponse,
@@ -253,6 +261,9 @@ pub struct DesktopState {
     /// The deadhand's wipe and timer (test round 1, T44; see
     /// `state/deadhand.rs`).
     deadhand: DesktopDeadhand,
+    /// Screen sharing and this device's "Help relay streams" choice (T13; see
+    /// `state/screen_share.rs`).
+    screen_share: Arc<DesktopScreenShare>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -703,6 +714,8 @@ pub enum DesktopStateError {
     /// while the app password keeps the keys sealed (test round 1, T30; see
     /// `state/app_lock.rs`).
     AppLock(AppLockErrorKind),
+    /// A screen share command was refused (T13; see `state/screen_share.rs`).
+    ScreenShare(screen_share::ScreenShareErrorKind),
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -1073,6 +1086,7 @@ impl DesktopState {
             }),
         );
         let app_lock = DesktopAppLock::open(&app);
+        let screen_share = Arc::new(DesktopScreenShare::open(app.store().data_dir()));
         // No selection outlives a run, so the copies an earlier one staged for pasted files go.
         composer_attachments::sweep_staged_files(app.store().data_dir());
         let state = Self {
@@ -1143,6 +1157,7 @@ impl DesktopState {
             device_book,
             app_lock,
             deadhand: DesktopDeadhand::new(false),
+            screen_share,
         };
         state.apply_presence_settings();
         Ok(state)

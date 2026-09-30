@@ -28,6 +28,7 @@ mod scoped_role_commands;
 mod scoped_settings_commands;
 mod scoped_voice_commands;
 mod scoped_word_filter_commands;
+mod screen_share_commands;
 mod short_code_commands;
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 mod single_instance;
@@ -113,6 +114,8 @@ pub fn run() {
             dm_call_commands::spawn_events(app.handle().clone());
             relay_commands::spawn_events(app.handle().clone());
             typing_events::spawn_events(app.handle().clone());
+            screen_share_commands::spawn_events(app.handle().clone());
+            screen_share_commands::install_capture_guard(app);
             deadhand_commands::install(app.handle());
             spawn_network_start(app.handle().clone());
             spawn_content_storage_start(app.handle().clone());
@@ -171,6 +174,8 @@ pub fn run() {
             deadhand_commands::deadhand_panic,
             #[cfg(not(any(target_os = "android", target_os = "ios")))]
             window_lifecycle::reveal_main_window,
+            #[cfg(not(any(target_os = "android", target_os = "ios")))]
+            window_lifecycle::summon_main_window,
             #[cfg(not(any(target_os = "android", target_os = "ios")))]
             window_lifecycle::set_main_window_background,
             #[cfg(not(any(target_os = "android", target_os = "ios")))]
@@ -273,6 +278,22 @@ pub fn run() {
             dm_call_commands::dm_call_set_flags,
             dm_call_commands::dm_call_state,
             dm_call_commands::dm_call_log,
+            screen_share_commands::screen_share_settings,
+            screen_share_commands::screen_share_set_help_relay,
+            screen_share_commands::screen_share_state,
+            screen_share_commands::screen_share_streamers,
+            screen_share_commands::screen_share_arm_capture,
+            screen_share_commands::screen_share_disarm_capture,
+            screen_share_commands::screen_share_start,
+            screen_share_commands::screen_share_push_frame,
+            screen_share_commands::screen_share_update,
+            screen_share_commands::screen_share_stop,
+            screen_share_commands::screen_share_watch,
+            screen_share_commands::screen_share_watch_video,
+            screen_share_commands::screen_share_request_keyframe,
+            screen_share_commands::screen_share_report_decoder,
+            screen_share_commands::screen_share_ack_frames,
+            screen_share_commands::screen_share_unwatch,
             dm_attachment_commands::pick_dm_attachments,
             dm_attachment_commands::discard_dm_attachment_selection,
             dm_attachment_commands::remove_dm_attachment_selection_file,
@@ -804,6 +825,68 @@ mod tests {
         );
     }
 
+    /// Test round 1, T13 (SS3): the screen share commands, registered beside
+    /// the DM call ones, the task sending their event started with the state
+    /// invalidations', and the webview's capture guard hooked in once the
+    /// desktop state is managed.
+    #[test]
+    fn run_registers_every_screen_share_command() {
+        let source = include_str!("lib.rs");
+        let handler = source
+            .split_once(".invoke_handler(tauri::generate_handler![")
+            .and_then(|(_, rest)| rest.split_once("])"))
+            .map(|(handler, _)| handler)
+            .expect("Tauri handler list is present");
+        for command in [
+            "screen_share_commands::screen_share_settings",
+            "screen_share_commands::screen_share_set_help_relay",
+            "screen_share_commands::screen_share_state",
+            "screen_share_commands::screen_share_streamers",
+            "screen_share_commands::screen_share_arm_capture",
+            "screen_share_commands::screen_share_disarm_capture",
+            "screen_share_commands::screen_share_start",
+            "screen_share_commands::screen_share_push_frame",
+            "screen_share_commands::screen_share_update",
+            "screen_share_commands::screen_share_stop",
+            "screen_share_commands::screen_share_watch",
+            "screen_share_commands::screen_share_watch_video",
+            "screen_share_commands::screen_share_request_keyframe",
+            "screen_share_commands::screen_share_report_decoder",
+            "screen_share_commands::screen_share_ack_frames",
+            "screen_share_commands::screen_share_unwatch",
+        ] {
+            assert!(
+                handler.contains(command),
+                "missing Tauri command registration: {command}"
+            );
+        }
+        let setup = source
+            .split_once(".setup(|app| {")
+            .and_then(|(_, rest)| rest.split_once(".invoke_handler("))
+            .map(|(setup, _)| setup)
+            .expect("Tauri setup closure is present");
+        let invalidations = setup
+            .find("invalidation::spawn(app.handle().clone());")
+            .expect("the state invalidation task is spawned during setup");
+        let events = setup
+            .find("screen_share_commands::spawn_events(app.handle().clone());")
+            .expect("the screen share event task is spawned during setup");
+        assert!(
+            invalidations < events,
+            "the screen share event task starts beside the state invalidations'"
+        );
+        let managed_at = setup
+            .find("app.manage(state);")
+            .expect("the desktop state is managed during setup");
+        let guard_at = setup
+            .find("screen_share_commands::install_capture_guard(app);")
+            .expect("the capture guard is installed during setup");
+        assert!(
+            managed_at < guard_at,
+            "the capture guard asks the managed desktop state's gate"
+        );
+    }
+
     /// Test round 1, T29h and T23: the DM file and shared content commands,
     /// registered beside the DM call ones.
     #[test]
@@ -935,6 +1018,7 @@ mod tests {
         let desktop_only = r#"#[cfg(not(any(target_os = "android", target_os = "ios")))]"#;
         for command in [
             "window_lifecycle::reveal_main_window",
+            "window_lifecycle::summon_main_window",
             "window_lifecycle::set_main_window_background",
         ] {
             let registration = format!("{desktop_only}\n            {command},");

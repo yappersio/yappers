@@ -173,6 +173,7 @@ impl From<DesktopStateError> for CommandError {
             DesktopStateError::DmCall(kind) => kind.code(),
             DesktopStateError::DmAttachment(kind) => kind.code(),
             DesktopStateError::AppLock(kind) => kind.code(),
+            DesktopStateError::ScreenShare(kind) => kind.code(),
         };
         Self {
             code,
@@ -1394,10 +1395,13 @@ mod tests {
                 "core:image:allow-new",
                 "core:window:allow-close",
                 "core:window:allow-internal-toggle-maximize",
+                // A watched stream's full screen (test round 1, T13).
+                "core:window:allow-is-fullscreen",
                 "core:window:allow-is-maximized",
                 "core:window:allow-is-visible",
                 "core:window:allow-minimize",
                 "core:window:allow-set-badge-count",
+                "core:window:allow-set-fullscreen",
                 "core:window:allow-set-overlay-icon",
                 "core:window:allow-start-dragging",
                 "core:window:allow-toggle-maximize",

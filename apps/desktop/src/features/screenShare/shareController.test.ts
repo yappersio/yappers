@@ -1,0 +1,1020 @@
+import { describe, expect, it, vi } from "vitest";
+
+import type {
+  EncoderTargets,
+  ShareHandle,
+  ShareQuality,
+  ShareSettings,
+  SharerHandlers,
+} from "../../bridge/screenShareBridge";
+
+import type { PresetCapability, ScreenShareCapabilities } from "./capabilityProbe";
+import type { EncodedFrame, EncodeClient, EncodeHandlers } from "./encodeClient";
+import type { EncodeStart } from "./encodeRuntime";
+import type { EncoderChoice } from "./screenSharePresets";
+import { MAX_REFUSED_FRAMES } from "./pushPipeline";
+import {
+  createShareController,
+  STALE_END_GRACE_MS,
+  type ShareControllerDependencies,
+  type ShareResult,
+} from "./shareController";
+
+// The controller runs against fakes for everything the webview and the bridge would do: a
+// picker the test answers, tracks that can end, an encoder that records its calls, and a
+// share handle.
+
+const H264: EncoderChoice = {
+  codec: "h264_annexb",
+  codecString: "avc1.640028",
+  hardwareAcceleration: "prefer-hardware",
+};
+const VP8: EncoderChoice = {
+  codec: "vp8",
+  codecString: "vp8",
+  hardwareAcceleration: "no-preference",
+};
+
+const SIZES = {
+  p720: [1_280, 720, 1_500_000],
+  p1080: [1_920, 1_080, 2_500_000],
+  p1440: [2_560, 1_440, 4_000_000],
+  source: [2_560, 1_440, 4_000_000],
+} as const;
+
+function capabilities(
+  encoderOf: (preset: PresetCapability) => EncoderChoice | null = () => H264,
+  canCapture = true,
+): ScreenShareCapabilities {
+  const presets = (Object.keys(SIZES) as Array<keyof typeof SIZES>).flatMap((resolution) =>
+    ([15, 30, 60] as const).map((frameRate) => {
+      const [maxWidth, maxHeight, targetBps] = SIZES[resolution];
+      const preset: PresetCapability = {
+        resolution,
+        frameRate,
+        maxWidth,
+        maxHeight,
+        targetBps,
+        directViewers: 3,
+        encoder: null,
+      };
+      return { ...preset, encoder: encoderOf(preset) };
+    }),
+  );
+  return { canCapture, presets, decoders: ["h264_annexb", "vp8"] };
+}
+
+const Q1080: ShareQuality = { resolution: "p1080", frameRate: 30 };
+const Q720_15: ShareQuality = { resolution: "p720", frameRate: 15 };
+const Q1440_60: ShareQuality = { resolution: "p1440", frameRate: 60 };
+
+class FakeTrack {
+  stopped = false;
+  contentHint = "";
+  constraints: MediaTrackConstraints[] = [];
+  private listeners = new Set<() => void>();
+  constructor(
+    public native: { width: number; height: number },
+    public settings: { width?: number; height?: number } = {},
+  ) {
+    this.settings = { width: native.width, height: native.height, ...settings };
+  }
+  addEventListener(_type: string, listener: () => void) {
+    this.listeners.add(listener);
+  }
+  removeEventListener(_type: string, listener: () => void) {
+    this.listeners.delete(listener);
+  }
+  getSettings() {
+    return this.settings;
+  }
+  async applyConstraints(constraints: MediaTrackConstraints) {
+    this.constraints.push(constraints);
+    // The capture follows a size cap, never past what the screen has.
+    const max = (constraints.width as { max?: number } | undefined)?.max;
+    const maxHeight = (constraints.height as { max?: number } | undefined)?.max;
+    if (max !== undefined && maxHeight !== undefined) {
+      const scale = Math.min(1, max / this.native.width, maxHeight / this.native.height);
+      this.settings = {
+        width: Math.round(this.native.width * scale),
+        height: Math.round(this.native.height * scale),
+      };
+    }
+  }
+  stop() {
+    this.stopped = true;
+  }
+  /** The shared window closes, or the user stops sharing. */
+  end() {
+    for (const listener of [...this.listeners]) listener();
+  }
+  get listenerCount() {
+    return this.listeners.size;
+  }
+}
+
+class FakeStream {
+  constructor(readonly track: FakeTrack | null) {}
+  getVideoTracks() {
+    return this.track === null ? [] : [this.track];
+  }
+  getTracks() {
+    return this.track === null ? [] : [this.track];
+  }
+}
+
+function fakeEncoder() {
+  const calls: Array<{ call: string; argument?: unknown }> = [];
+  let handlers!: EncodeHandlers;
+  const client: EncodeClient = {
+    start: (input: EncodeStart) => void calls.push({ call: "start", argument: input }),
+    replaceSource: (readable) => void calls.push({ call: "replaceSource", argument: readable }),
+    setTargets: (targets) => void calls.push({ call: "setTargets", argument: targets }),
+    requestKeyframe: () => void calls.push({ call: "requestKeyframe" }),
+    stop: () => void calls.push({ call: "stop" }),
+  };
+  return {
+    client,
+    calls,
+    named: (call: string) =>
+      calls.filter((each) => each.call === call).map((each) => each.argument),
+    bind: (bound: EncodeHandlers) => void (handlers = bound),
+    emit: (frame: EncodedFrame) => handlers.onFrame(frame),
+    fail: (message = "encoder lost") => handlers.onError(message),
+  };
+}
+
+function frame(sequence: number, keyframe = false): EncodedFrame {
+  return { message: new ArrayBuffer(sequence + 1), keyframe, sequence };
+}
+
+/** A picker the test answers. */
+function picker() {
+  const asked: DisplayMediaStreamOptions[] = [];
+  const answers: Array<{
+    resolve: (stream: FakeStream) => void;
+    reject: (error: unknown) => void;
+  }> = [];
+  return {
+    asked,
+    answers,
+    getDisplayMedia: (options: DisplayMediaStreamOptions) => {
+      asked.push(options);
+      return new Promise<MediaStream>((resolve, reject) => {
+        answers.push({
+          resolve: (stream) => resolve(stream as unknown as MediaStream),
+          reject,
+        });
+      });
+    },
+  };
+}
+
+function harness(options: { caps?: ScreenShareCapabilities } = {}) {
+  const pick = picker();
+  const order: string[] = [];
+  const encoders: Array<ReturnType<typeof fakeEncoder>> = [];
+  const timers = new Map<number, { at: number; callback: () => void }>();
+  let nextTimer = 1;
+  let now = 0;
+  let handlers: SharerHandlers | null = null;
+  const handle = {
+    generation: "18446744073709551615",
+    pushFrame: vi.fn<ShareHandle["pushFrame"]>(async () => "accepted"),
+    update: vi.fn<ShareHandle["update"]>(async () => undefined),
+    stop: vi.fn<ShareHandle["stop"]>(async () => undefined),
+  } satisfies ShareHandle;
+  const backendStart = vi.fn<ShareControllerDependencies["start"]>(async (_settings, given) => {
+    order.push("start");
+    handlers = given;
+    return handle;
+  });
+  const controller = createShareController({
+    arm: vi.fn(async () => void order.push("arm")),
+    disarm: vi.fn(async () => void order.push("disarm")),
+    start: backendStart,
+    getDisplayMedia: (constraints) => {
+      order.push("pick");
+      return pick.getDisplayMedia(constraints);
+    },
+    readFrames: vi.fn((track) => ({ track }) as unknown as ReadableStream<VideoFrame>),
+    createEncoder: (given) => {
+      const encoder = fakeEncoder();
+      encoder.bind(given);
+      encoders.push(encoder);
+      return encoder.client;
+    },
+    errorCode: (error) => (error as { code?: string }).code ?? "backend_unavailable",
+    setTimeout: (callback, ms) => {
+      const id = nextTimer++;
+      timers.set(id, { at: now + ms, callback });
+      return id;
+    },
+    clearTimeout: (id) => void timers.delete(id),
+  });
+  const caps = options.caps ?? capabilities();
+  return {
+    controller,
+    pick,
+    order,
+    handle,
+    backendStart,
+    encoders,
+    encoder: () => encoders.at(-1) as ReturnType<typeof fakeEncoder>,
+    handlers: () => handlers as SharerHandlers,
+    timers,
+    advance(ms: number) {
+      now += ms;
+      for (const [id, timer] of [...timers]) {
+        if (timer.at <= now) {
+          timers.delete(id);
+          timer.callback();
+        }
+      }
+    },
+    caps,
+    /** Starts a share, and returns the promise of its result. */
+    begin(surface: "monitor" | "window" = "monitor", quality: ShareQuality = Q1080) {
+      return controller.start({ surface, quality, capabilities: caps });
+    },
+    /** Starts a share and answers the picker with a capture of `native` size. */
+    async goLive(
+      quality: ShareQuality = Q1080,
+      native = { width: 2_560, height: 1_440 },
+      surface: "monitor" | "window" = "monitor",
+    ) {
+      const track = new FakeTrack(native);
+      const started = controller.start({ surface, quality, capabilities: caps });
+      await tick();
+      pick.answers.at(-1)?.resolve(new FakeStream(track));
+      const result = await started;
+      return { track, result };
+    },
+  };
+}
+
+async function tick() {
+  await new Promise((resolve) => setTimeout(resolve, 0));
+}
+
+const targetsOf = (overrides: Partial<EncoderTargets> = {}): EncoderTargets => ({
+  bitrateBps: 2_500_000,
+  fps: 30,
+  resolution: "p1080",
+  ...overrides,
+});
+
+const failed = (result: ShareResult) => (result.ok ? null : result);
+
+describe("going live", () => {
+  it("arms the host, opens the picker under the preset's cap, then goes live", async () => {
+    const h = harness();
+    const { track, result } = await h.goLive();
+    expect(result).toEqual({ ok: true });
+    expect(h.order).toEqual(["arm", "pick", "disarm", "start"]);
+    expect(h.pick.asked[0]).toEqual({
+      video: {
+        displaySurface: "monitor",
+        frameRate: { ideal: 30, max: 30 },
+        width: { max: 1_920 },
+        height: { max: 1_080 },
+      },
+      audio: false,
+    });
+    // Text stays sharp below 60 fps.
+    expect(track.contentHint).toBe("detail");
+    const state = h.controller.getState();
+    expect(state).toMatchObject({
+      phase: "live",
+      surface: "monitor",
+      quality: Q1080,
+      generation: "18446744073709551615",
+      encoding: {
+        codec: "h264_annexb",
+        width: 1_920,
+        height: 1_080,
+        fps: 30,
+        bitrateBps: 2_500_000,
+        hardware: true,
+      },
+      ended: null,
+      changing: false,
+    });
+    expect(state.preview).not.toBeNull();
+  });
+
+  it("asks a window share for windows, and motion at 60 fps", async () => {
+    const h = harness();
+    const { track } = await h.goLive(Q1440_60, { width: 2_560, height: 1_440 }, "window");
+    expect(h.pick.asked[0]?.video).toMatchObject({
+      displaySurface: "window",
+      frameRate: { ideal: 60, max: 60 },
+      width: { max: 2_560 },
+    });
+    expect(track.contentHint).toBe("motion");
+  });
+
+  it("tells the share the size the encoder makes of the source, never upscaled", async () => {
+    for (const [native, expected] of [
+      [{ width: 3_840, height: 2_160 }, [1_920, 1_080]],
+      [{ width: 1_366, height: 768 }, [1_366, 768]],
+      [{ width: 1_367, height: 769 }, [1_366, 768]],
+    ] as const) {
+      const h = harness();
+      // The picker's capture already follows the cap; the track reports what it delivers.
+      await h.goLive(Q1080, native);
+      const settings = h.backendStart.mock.calls[0]?.[0] as ShareSettings;
+      expect(settings).toEqual({
+        quality: Q1080,
+        stream: {
+          codec: "h264_annexb",
+          width: expected[0],
+          height: expected[1],
+          fps: 30,
+          audio: false,
+        },
+      });
+    }
+  });
+
+  it("starts the encoder on the capture track's frames with the preset's bitrate", async () => {
+    const h = harness();
+    const { track } = await h.goLive();
+    const [start] = h.encoder().named("start") as EncodeStart[];
+    expect(start).toMatchObject({
+      choice: H264,
+      size: { width: 1_920, height: 1_080 },
+      fps: 30,
+      bitrateBps: 2_500_000,
+      generation: 18_446_744_073_709_551_615n,
+    });
+    expect(start?.readable).toEqual({ track });
+  });
+
+  it("is refused at a quality no encoder takes, or where the device cannot capture", async () => {
+    const none = harness({ caps: capabilities(() => null) });
+    const refused = await none.begin();
+    expect(failed(refused)).toEqual({ ok: false, reason: "unsupported" });
+    const bare = harness({ caps: capabilities(() => H264, false) });
+    expect(
+      failed(await bare.begin()),
+    ).toEqual({ ok: false, reason: "unsupported" });
+    expect(none.order).toEqual([]);
+    expect(bare.order).toEqual([]);
+    expect(none.controller.getState().phase).toBe("idle");
+  });
+
+  it("opens no second picker while one is open or a share is live", async () => {
+    const h = harness();
+    const first = h.begin();
+    await tick();
+    expect(h.controller.getState().phase).toBe("picking");
+    const second = await h.begin("window");
+    expect(failed(second)).toEqual({ ok: false, reason: "busy" });
+    expect(h.pick.asked).toHaveLength(1);
+
+    h.pick.answers[0]?.resolve(new FakeStream(new FakeTrack({ width: 1_920, height: 1_080 })));
+    await first;
+    const third = await h.begin();
+    expect(failed(third)).toEqual({ ok: false, reason: "busy" });
+    expect(h.pick.asked).toHaveLength(1);
+  });
+});
+
+describe("a picker or a start that does not end in a share", () => {
+  it("takes a cancelled picker for nothing: no share, no error, the host disarmed", async () => {
+    const h = harness();
+    const started = h.begin();
+    await tick();
+    h.pick.answers[0]?.reject(new DOMException("Permission denied", "NotAllowedError"));
+    expect(failed(await started)).toEqual({ ok: false, reason: "cancelled" });
+    expect(h.order).toEqual(["arm", "pick", "disarm"]);
+    expect(h.backendStart).not.toHaveBeenCalled();
+    expect(h.controller.getState()).toMatchObject({ phase: "idle", ended: null, surface: null });
+  });
+
+  it("reports a capture that fails for another reason", async () => {
+    for (const [error, name] of [
+      [new DOMException("no source", "NotFoundError"), "NotFoundError"],
+      [new DOMException("busy", "NotReadableError"), "NotReadableError"],
+      [new TypeError("bad constraint"), "TypeError"],
+    ] as const) {
+      const h = harness();
+      const started = h.begin();
+      await tick();
+      h.pick.answers[0]?.reject(error);
+      expect(failed(await started)).toEqual({ ok: false, reason: "capture_failed", name });
+      expect(h.controller.getState().phase).toBe("idle");
+    }
+  });
+
+  it("stops a capture that has no video", async () => {
+    const h = harness();
+    const started = h.begin();
+    await tick();
+    const stream = new FakeStream(null);
+    h.pick.answers[0]?.resolve(stream);
+    expect(failed(await started)).toEqual({
+      ok: false,
+      reason: "capture_failed",
+      name: "NoVideoTrack",
+    });
+  });
+
+  it("does not open the picker when the host refuses to arm the capture", async () => {
+    const h = harness();
+    const refused = createShareController({
+      arm: async () => Promise.reject({ code: "app_locked" }),
+      disarm: vi.fn(async () => undefined),
+      start: h.backendStart,
+      getDisplayMedia: h.pick.getDisplayMedia as never,
+      readFrames: vi.fn(),
+      createEncoder: vi.fn(),
+      errorCode: (error) => (error as { code: string }).code,
+      setTimeout: () => 0,
+      clearTimeout: () => undefined,
+    });
+    const result = await refused.start({
+      surface: "monitor",
+      quality: Q1080,
+      capabilities: h.caps,
+    });
+    expect(failed(result)).toEqual({ ok: false, reason: "backend", code: "app_locked" });
+    expect(h.pick.asked).toHaveLength(0);
+  });
+
+  it("releases the capture when the backend refuses the share", async () => {
+    for (const code of [
+      "screen_share_not_in_call",
+      "screen_share_no_speak_standing",
+      "screen_share_already_live",
+      "app_locked",
+    ]) {
+      const h = harness();
+      h.backendStart.mockRejectedValueOnce({ code });
+      const { track, result } = await h.goLive();
+      expect(failed(result)).toEqual({ ok: false, reason: "backend", code });
+      expect(track.stopped).toBe(true);
+      expect(track.listenerCount).toBe(0);
+      expect(h.controller.getState()).toMatchObject({ phase: "idle", ended: null });
+      expect(h.encoders).toHaveLength(0);
+    }
+  });
+
+  it("takes back a start when the user stops while the picker is open", async () => {
+    const h = harness();
+    const started = h.begin();
+    await tick();
+    await h.controller.stop();
+    // The picker cannot be closed from here: the state waits for its answer.
+    expect(h.controller.getState().phase).toBe("picking");
+    const track = new FakeTrack({ width: 1_920, height: 1_080 });
+    h.pick.answers[0]?.resolve(new FakeStream(track));
+    expect(failed(await started)).toEqual({ ok: false, reason: "cancelled" });
+    expect(track.stopped).toBe(true);
+    expect(h.backendStart).not.toHaveBeenCalled();
+    expect(h.controller.getState().phase).toBe("idle");
+  });
+
+  it("stops the share it just started when the user stops while it starts", async () => {
+    const h = harness();
+    let finish: (handle: ShareHandle) => void = () => undefined;
+    h.backendStart.mockReturnValueOnce(new Promise((resolve) => (finish = resolve)));
+    const track = new FakeTrack({ width: 1_920, height: 1_080 });
+    const started = h.begin();
+    await tick();
+    h.pick.answers[0]?.resolve(new FakeStream(track));
+    await tick();
+    expect(h.controller.getState().phase).toBe("starting");
+    await h.controller.stop();
+    finish(h.handle);
+    expect(failed(await started)).toEqual({ ok: false, reason: "cancelled" });
+    expect(h.handle.stop).toHaveBeenCalledOnce();
+    expect(track.stopped).toBe(true);
+    expect(h.encoders).toHaveLength(0);
+    expect(h.controller.getState()).toMatchObject({ phase: "idle", ended: null });
+  });
+
+  it("stops the share it just started when the source closes while it starts", async () => {
+    const h = harness();
+    let finish: (handle: ShareHandle) => void = () => undefined;
+    h.backendStart.mockReturnValueOnce(new Promise((resolve) => (finish = resolve)));
+    const track = new FakeTrack({ width: 1_920, height: 1_080 });
+    const started = h.begin("window");
+    await tick();
+    h.pick.answers[0]?.resolve(new FakeStream(track));
+    await tick();
+    track.end();
+    finish(h.handle);
+    expect(failed(await started)).toEqual({ ok: false, reason: "cancelled" });
+    expect(h.handle.stop).toHaveBeenCalledOnce();
+    expect(h.controller.getState()).toMatchObject({
+      phase: "idle",
+      ended: { reason: "source_closed" },
+    });
+  });
+});
+
+describe("what the share tells its sharer", () => {
+  it("applies the targets: the bitrate, the frame rate, and a size preset's size", async () => {
+    const h = harness();
+    await h.goLive();
+    h.handlers().onTargets(targetsOf({ bitrateBps: 2_125_000, fps: 30 }));
+    h.handlers().onTargets(targetsOf({ bitrateBps: 1_000_000, fps: 15, resolution: "p720" }));
+    const setTargets = h.encoder().named("setTargets");
+    expect(setTargets).toEqual([
+      { bitrateBps: 2_125_000, fps: 30, size: { width: 1_920, height: 1_080 }, choice: H264 },
+      { bitrateBps: 1_000_000, fps: 15, size: { width: 1_280, height: 720 }, choice: H264 },
+    ]);
+    expect(h.controller.getState().encoding).toMatchObject({
+      width: 1_280,
+      height: 720,
+      fps: 15,
+      bitrateBps: 1_000_000,
+    });
+  });
+
+  it("tells the viewers a new size, and narrows the capture", async () => {
+    const h = harness();
+    const { track } = await h.goLive();
+    h.handle.update.mockClear();
+    h.handlers().onTargets(targetsOf({ bitrateBps: 1_000_000, fps: 15, resolution: "p720" }));
+    expect(h.handle.update).toHaveBeenCalledExactlyOnceWith({
+      quality: Q1080,
+      stream: { codec: "h264_annexb", width: 1_280, height: 720, fps: 30, audio: false },
+    });
+    expect(track.constraints.at(-1)).toEqual({
+      width: { max: 1_280 },
+      height: { max: 720 },
+      frameRate: { max: 15 },
+    });
+    // The 60 fps hint stays as the quality's, whatever the frame rate falls to.
+    expect(track.contentHint).toBe("detail");
+  });
+
+  it("does not tell the viewers again when only the bitrate moves", async () => {
+    const h = harness();
+    await h.goLive();
+    h.handle.update.mockClear();
+    h.handlers().onTargets(targetsOf({ bitrateBps: 1_800_000 }));
+    expect(h.handle.update).not.toHaveBeenCalled();
+  });
+
+  it("makes a keyframe when asked", async () => {
+    const h = harness();
+    await h.goLive();
+    h.handlers().onKeyframeWanted();
+    expect(h.encoder().named("requestKeyframe")).toHaveLength(1);
+  });
+
+  it("shows the viewers and each notice", async () => {
+    const h = harness();
+    await h.goLive();
+    const viewer = { accountId: "a".repeat(64), deviceId: "b".repeat(64) };
+    h.handlers().onViewers([viewer]);
+    h.handlers().onNotice("slow_upload");
+    expect(h.controller.getState().viewers).toEqual([viewer]);
+    expect(h.controller.getState().notice).toEqual({ kind: "slow_upload", seq: 1 });
+    h.handlers().onNotice("slow_upload");
+    expect(h.controller.getState().notice).toEqual({ kind: "slow_upload", seq: 2 });
+    h.handlers().onNotice("relay_budget");
+    expect(h.controller.getState().notice).toEqual({ kind: "relay_budget", seq: 3 });
+  });
+
+  it.each(["listen_standing", "call_left", "app_locked", "stopped"] as const)(
+    "ends the share when the backend ends it: %s",
+    async (reason) => {
+      const h = harness();
+      const { track } = await h.goLive();
+      h.handlers().onEnded(reason);
+      await tick();
+      expect(h.encoder().named("stop")).toHaveLength(1);
+      expect(track.stopped).toBe(true);
+      expect(track.listenerCount).toBe(0);
+      expect(h.handle.stop).not.toHaveBeenCalled();
+      expect(h.controller.getState()).toMatchObject({
+        phase: "idle",
+        ended: reason === "stopped" ? null : { reason },
+        preview: null,
+        encoding: null,
+        viewers: [],
+      });
+    },
+  );
+
+  it("ignores what a share that is over tells", async () => {
+    const h = harness();
+    await h.goLive();
+    const handlers = h.handlers();
+    handlers.onEnded("call_left");
+    await tick();
+    const before = h.controller.getState();
+    handlers.onTargets(targetsOf({ resolution: "p720" }));
+    handlers.onNotice("slow_upload");
+    handlers.onViewers([{ accountId: "a".repeat(64), deviceId: "b".repeat(64) }]);
+    handlers.onKeyframeWanted();
+    expect(h.controller.getState()).toBe(before);
+    expect(h.encoder().named("setTargets")).toHaveLength(0);
+  });
+});
+
+describe("pushing frames", () => {
+  it("pushes the encoded frames in order, one at a time", async () => {
+    const h = harness();
+    await h.goLive();
+    let release: (outcome: "accepted") => void = () => undefined;
+    h.handle.pushFrame.mockReturnValueOnce(new Promise((resolve) => (release = resolve)));
+    const [first, second, third] = [frame(1, true), frame(2), frame(3)];
+    h.encoder().emit(first as EncodedFrame);
+    h.encoder().emit(second as EncodedFrame);
+    h.encoder().emit(third as EncodedFrame);
+    expect(h.handle.pushFrame).toHaveBeenCalledTimes(1);
+    expect(h.handle.pushFrame).toHaveBeenLastCalledWith(first?.message);
+    release("accepted");
+    await tick();
+    const pushed = h.handle.pushFrame.mock.calls.map(([message]) => message.byteLength);
+    expect(pushed).toEqual([2, 3, 4]);
+  });
+
+  it("waits for the backend's own end when the frames come back stale", async () => {
+    const h = harness();
+    const { track } = await h.goLive();
+    h.handle.pushFrame.mockResolvedValueOnce("stale");
+    h.encoder().emit(frame(1, true));
+    await tick();
+    h.encoder().emit(frame(2, true));
+    await tick();
+    expect(h.handle.pushFrame).toHaveBeenCalledTimes(1);
+    expect(h.controller.getState().phase).toBe("live");
+
+    h.handlers().onEnded("app_locked");
+    await tick();
+    expect(h.controller.getState().ended).toEqual({ reason: "app_locked" });
+    expect(h.timers.size).toBe(0);
+    expect(track.stopped).toBe(true);
+  });
+
+  it("ends the share itself when no end comes after stale frames", async () => {
+    const h = harness();
+    await h.goLive();
+    h.handle.pushFrame.mockResolvedValueOnce("stale");
+    h.encoder().emit(frame(1, true));
+    await tick();
+    h.advance(STALE_END_GRACE_MS - 1);
+    expect(h.controller.getState().phase).toBe("live");
+    h.advance(1);
+    await tick();
+    expect(h.controller.getState()).toMatchObject({
+      phase: "idle",
+      ended: { reason: "call_left" },
+    });
+  });
+
+  it("takes a push into a call that is over for a stale share", async () => {
+    const h = harness();
+    await h.goLive();
+    h.handle.pushFrame.mockRejectedValueOnce({ code: "screen_share_not_in_call" });
+    h.encoder().emit(frame(1, true));
+    await tick();
+    h.advance(STALE_END_GRACE_MS);
+    await tick();
+    expect(h.controller.getState().ended).toEqual({ reason: "call_left" });
+  });
+
+  it("gives up on an encoder whose frames the share keeps refusing", async () => {
+    const h = harness();
+    await h.goLive();
+    h.handle.pushFrame.mockRejectedValue({ code: "screen_share_invalid_frame" });
+    for (let round = 1; round < MAX_REFUSED_FRAMES; round += 1) {
+      h.encoder().emit(frame(round, true));
+      await tick();
+      expect(h.controller.getState().phase).toBe("live");
+    }
+    expect(h.encoder().named("requestKeyframe")).toHaveLength(MAX_REFUSED_FRAMES - 1);
+    h.encoder().emit(frame(99, true));
+    await tick();
+    expect(h.controller.getState()).toMatchObject({
+      phase: "idle",
+      ended: { reason: "encoder_failed" },
+    });
+    expect(h.handle.stop).toHaveBeenCalledOnce();
+  });
+
+});
+
+describe("ending a share", () => {
+  it("stops the encoder, the capture and the share when the encoder fails", async () => {
+    const h = harness();
+    const { track } = await h.goLive();
+    h.encoder().fail("hardware encoder lost");
+    await tick();
+    expect(h.encoder().named("stop")).toHaveLength(1);
+    expect(track.stopped).toBe(true);
+    expect(h.handle.stop).toHaveBeenCalledOnce();
+    expect(h.controller.getState()).toMatchObject({
+      phase: "idle",
+      ended: { reason: "encoder_failed" },
+    });
+  });
+
+  it("stops the share when the shared window closes", async () => {
+    const h = harness();
+    const { track } = await h.goLive(Q1080, { width: 1_600, height: 900 }, "window");
+    track.end();
+    await tick();
+    expect(h.handle.stop).toHaveBeenCalledOnce();
+    expect(h.controller.getState()).toMatchObject({
+      phase: "idle",
+      ended: { reason: "source_closed" },
+      preview: null,
+    });
+    // The badge clears with the share; another can start.
+    const again = await h.goLive();
+    expect(again.result).toEqual({ ok: true });
+  });
+
+  it("stops at the user's word, and says nothing of it", async () => {
+    const h = harness();
+    const { track } = await h.goLive();
+    const seen: string[] = [];
+    h.controller.subscribe(() => seen.push(h.controller.getState().phase));
+    await h.controller.stop();
+    expect(seen).toEqual(["stopping", "idle"]);
+    expect(h.handle.stop).toHaveBeenCalledOnce();
+    expect(h.encoder().named("stop")).toHaveLength(1);
+    expect(track.stopped).toBe(true);
+    expect(h.controller.getState()).toMatchObject({ phase: "idle", ended: null, preview: null });
+  });
+
+  it("stops once however many times it is asked, and a stop with no share is nothing", async () => {
+    const h = harness();
+    await h.controller.stop();
+    await h.goLive();
+    await Promise.all([h.controller.stop(), h.controller.stop()]);
+    await h.controller.stop();
+    expect(h.handle.stop).toHaveBeenCalledOnce();
+    expect(h.encoder().named("stop")).toHaveLength(1);
+  });
+
+  it("does not start another share until the last one has stopped", async () => {
+    const h = harness();
+    await h.goLive();
+    let finish: () => void = () => undefined;
+    h.handle.stop.mockReturnValueOnce(new Promise<void>((resolve) => (finish = resolve)));
+    const stopping = h.controller.stop();
+    const refused = await h.begin();
+    expect(failed(refused)).toEqual({ ok: false, reason: "busy" });
+    finish();
+    await stopping;
+    expect(h.controller.getState().phase).toBe("idle");
+  });
+
+  it("forgets why the last share ended when asked, and at the next start", async () => {
+    const h = harness();
+    await h.goLive();
+    h.handlers().onEnded("listen_standing");
+    await tick();
+    expect(h.controller.getState().ended).toEqual({ reason: "listen_standing" });
+    h.controller.dismissEnded();
+    expect(h.controller.getState().ended).toBeNull();
+
+    h.handlers().onEnded("listen_standing");
+    const next = harness();
+    await next.goLive();
+    expect(next.controller.getState().ended).toBeNull();
+  });
+
+  it("tells its listeners of each change, and stops telling one that unsubscribed", async () => {
+    const h = harness();
+    const listener = vi.fn();
+    const unsubscribe = h.controller.subscribe(listener);
+    await h.goLive();
+    const calls = listener.mock.calls.length;
+    expect(calls).toBeGreaterThan(2);
+    unsubscribe();
+    await h.controller.stop();
+    expect(listener).toHaveBeenCalledTimes(calls);
+  });
+});
+
+describe("changing the source", () => {
+  it("opens the picker again, keeps the stream going and switches to the new source", async () => {
+    const h = harness();
+    const { track: first } = await h.goLive(Q1080, { width: 1_920, height: 1_080 });
+    const second = new FakeTrack({ width: 1_920, height: 1_080 });
+    const changing = h.controller.changeSource();
+    await tick();
+    expect(h.controller.getState().changing).toBe(true);
+    expect(h.pick.asked[1]).toMatchObject({ video: { displaySurface: "monitor" } });
+    h.pick.answers[1]?.resolve(new FakeStream(second));
+    expect(await changing).toEqual({ ok: true });
+
+    expect(h.encoder().named("replaceSource")).toEqual([{ track: second }]);
+    expect(first.stopped).toBe(true);
+    expect(second.stopped).toBe(false);
+    expect(second.contentHint).toBe("detail");
+    expect(h.controller.getState()).toMatchObject({ phase: "live", changing: false });
+    expect(h.controller.getState().preview).not.toBeNull();
+    // The same size: the viewers are not told anything.
+    expect(h.handle.update).not.toHaveBeenCalled();
+    expect(h.handle.stop).not.toHaveBeenCalled();
+  });
+
+  it("tells the viewers when the new source has another size", async () => {
+    const h = harness();
+    await h.goLive(Q1080, { width: 1_920, height: 1_080 });
+    const changing = h.controller.changeSource();
+    await tick();
+    h.pick.answers[1]?.resolve(new FakeStream(new FakeTrack({ width: 1_280, height: 800 })));
+    await changing;
+    expect(h.encoder().named("setTargets").at(-1)).toMatchObject({
+      size: { width: 1_280, height: 800 },
+    });
+    expect(h.handle.update).toHaveBeenCalledExactlyOnceWith({
+      quality: Q1080,
+      stream: { codec: "h264_annexb", width: 1_280, height: 800, fps: 30, audio: false },
+    });
+  });
+
+  it("goes on with the old source when the picker is cancelled", async () => {
+    const h = harness();
+    const { track } = await h.goLive();
+    const changing = h.controller.changeSource();
+    await tick();
+    h.pick.answers[1]?.reject(new DOMException("Permission denied", "NotAllowedError"));
+    expect(failed(await changing)).toEqual({ ok: false, reason: "cancelled" });
+    expect(track.stopped).toBe(false);
+    expect(h.encoder().named("replaceSource")).toHaveLength(0);
+    expect(h.controller.getState()).toMatchObject({ phase: "live", changing: false });
+  });
+
+  it("opens one picker however many times it is asked", async () => {
+    const h = harness();
+    await h.goLive();
+    const first = h.controller.changeSource();
+    const second = await h.controller.changeSource();
+    expect(failed(second)).toEqual({ ok: false, reason: "busy" });
+    expect(h.pick.asked).toHaveLength(2);
+    await tick();
+    h.pick.answers[1]?.reject(new DOMException("closed", "NotAllowedError"));
+    await first;
+  });
+
+  it("is refused where no share is live", async () => {
+    const h = harness();
+    expect(failed(await h.controller.changeSource())).toEqual({ ok: false, reason: "busy" });
+    expect(h.pick.asked).toHaveLength(0);
+  });
+
+  it("releases the new source when the share ended while the picker was open", async () => {
+    const h = harness();
+    await h.goLive();
+    const changing = h.controller.changeSource();
+    await tick();
+    h.handlers().onEnded("call_left");
+    await tick();
+    const late = new FakeTrack({ width: 1_920, height: 1_080 });
+    h.pick.answers[1]?.resolve(new FakeStream(late));
+    expect(failed(await changing)).toEqual({ ok: false, reason: "cancelled" });
+    expect(late.stopped).toBe(true);
+    expect(h.encoder().named("replaceSource")).toHaveLength(0);
+  });
+
+  it("follows the new source's end, not the old one's", async () => {
+    const h = harness();
+    const { track: first } = await h.goLive();
+    const second = new FakeTrack({ width: 1_920, height: 1_080 });
+    const changing = h.controller.changeSource();
+    await tick();
+    h.pick.answers[1]?.resolve(new FakeStream(second));
+    await changing;
+    expect(first.listenerCount).toBe(0);
+    first.end();
+    await tick();
+    expect(h.controller.getState().phase).toBe("live");
+
+    second.end();
+    await tick();
+    expect(h.controller.getState().ended).toEqual({ reason: "source_closed" });
+  });
+});
+
+describe("changing the quality", () => {
+  it("reconfigures the encoder for the new preset and tells the viewers", async () => {
+    const h = harness();
+    const { track } = await h.goLive();
+    h.handle.update.mockClear();
+    const result = await h.controller.setQuality(Q720_15);
+    expect(result).toEqual({ ok: true });
+    expect(h.encoder().named("setTargets").at(-1)).toEqual({
+      bitrateBps: 1_500_000,
+      fps: 15,
+      size: { width: 1_280, height: 720 },
+      choice: H264,
+    });
+    expect(track.constraints.at(-1)).toEqual({
+      width: { max: 1_280 },
+      height: { max: 720 },
+      frameRate: { max: 15 },
+    });
+    expect(h.handle.update).toHaveBeenCalledExactlyOnceWith({
+      quality: Q720_15,
+      stream: { codec: "h264_annexb", width: 1_280, height: 720, fps: 15, audio: false },
+    });
+    expect(h.controller.getState()).toMatchObject({
+      phase: "live",
+      quality: Q720_15,
+      changing: false,
+      encoding: { width: 1_280, height: 720, fps: 15, bitrateBps: 1_500_000 },
+    });
+  });
+
+  it("captures a larger size when the new preset is larger", async () => {
+    const h = harness();
+    const { track } = await h.goLive(Q720_15, { width: 2_560, height: 1_440 });
+    expect(h.controller.getState().encoding).toMatchObject({ width: 1_280, height: 720 });
+    await h.controller.setQuality(Q1440_60);
+    expect(track.contentHint).toBe("motion");
+    expect(h.encoder().named("setTargets").at(-1)).toMatchObject({
+      fps: 60,
+      size: { width: 2_560, height: 1_440 },
+    });
+    expect(h.controller.getState().encoding).toMatchObject({
+      width: 2_560,
+      height: 1_440,
+      fps: 60,
+    });
+  });
+
+  it("refuses a quality whose encoder is of another codec, or that no encoder takes", async () => {
+    const mixed = harness({
+      caps: capabilities((preset) => (preset.resolution === "p1440" ? VP8 : H264)),
+    });
+    await mixed.goLive();
+    expect(failed(await mixed.controller.setQuality(Q1440_60))).toEqual({
+      ok: false,
+      reason: "unsupported",
+    });
+    const limited = harness({
+      caps: capabilities((preset) => (preset.frameRate === 60 ? null : H264)),
+    });
+    await limited.goLive();
+    expect(failed(await limited.controller.setQuality(Q1440_60))).toEqual({
+      ok: false,
+      reason: "unsupported",
+    });
+    expect(mixed.controller.getState().quality).toEqual(Q1080);
+    expect(mixed.handle.update).not.toHaveBeenCalled();
+  });
+
+  it("does nothing for the quality it has", async () => {
+    const h = harness();
+    await h.goLive();
+    expect(await h.controller.setQuality(Q1080)).toEqual({ ok: true });
+    expect(h.encoder().named("setTargets")).toHaveLength(0);
+    expect(h.handle.update).not.toHaveBeenCalled();
+  });
+
+  it("is refused where no share is live, and while a change is under way", async () => {
+    const idle = harness();
+    expect(failed(await idle.controller.setQuality(Q720_15))).toEqual({
+      ok: false,
+      reason: "busy",
+    });
+
+    const h = harness();
+    await h.goLive();
+    let finish: () => void = () => undefined;
+    h.handle.update.mockReturnValueOnce(new Promise<void>((resolve) => (finish = resolve)));
+    const first = h.controller.setQuality(Q720_15);
+    await tick();
+    expect(h.controller.getState().changing).toBe(true);
+    expect(failed(await h.controller.setQuality(Q1440_60))).toEqual({ ok: false, reason: "busy" });
+    expect(failed(await h.controller.changeSource())).toEqual({ ok: false, reason: "busy" });
+    finish();
+    expect(await first).toEqual({ ok: true });
+  });
+
+  it("puts the encoder back when the backend refuses the change", async () => {
+    const h = harness();
+    await h.goLive();
+    h.handle.update.mockRejectedValueOnce({ code: "screen_share_invalid_settings" });
+    const result = await h.controller.setQuality(Q720_15);
+    expect(failed(result)).toEqual({
+      ok: false,
+      reason: "backend",
+      code: "screen_share_invalid_settings",
+    });
+    expect(h.encoder().named("setTargets").at(-1)).toEqual({
+      bitrateBps: 2_500_000,
+      fps: 30,
+      size: { width: 1_920, height: 1_080 },
+      choice: H264,
+    });
+    expect(h.controller.getState()).toMatchObject({
+      quality: Q1080,
+      changing: false,
+      encoding: { width: 1_920, height: 1_080, fps: 30 },
+    });
+  });
+});

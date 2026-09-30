@@ -185,7 +185,7 @@ pub(super) fn map_root_unlock_error(error: LocalRootUnlockError) -> DesktopState
     }
 }
 
-fn parse_device_id(value: &str) -> Result<DeviceId, DesktopStateError> {
+pub(super) fn parse_device_id(value: &str) -> Result<DeviceId, DesktopStateError> {
     if value.len() != 64 {
         return Err(DesktopStateError::InvalidDeviceId);
     }

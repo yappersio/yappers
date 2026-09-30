@@ -331,16 +331,18 @@ impl DesktopState {
             .map_err(map_deadhand_error)
     }
 
-    /// Wipes this device: locks the UI, destroys the keys (hub-app's
-    /// `begin_deadhand_wipe`), then ends calls, voice, transfers and the
-    /// network within [`WIPE_SHUTDOWN_TIMEOUT`]. The caller restarts the
-    /// process, whose start deletes the rest. One wipe runs per process: a
-    /// second trigger meanwhile is refused as `deadhand_wiping`.
+    /// Wipes this device: locks the UI and stops a screen share and a watch,
+    /// destroys the keys (hub-app's `begin_deadhand_wipe`), then ends calls,
+    /// voice, transfers and the network within [`WIPE_SHUTDOWN_TIMEOUT`]. The
+    /// caller restarts the process, whose start deletes the rest. One wipe
+    /// runs per process: a second trigger meanwhile is refused as
+    /// `deadhand_wiping`.
     pub(crate) async fn deadhand_wipe(&self) -> Result<(), DesktopStateError> {
         if self.deadhand.wiping.swap(true, Ordering::AcqRel) {
             return Err(deadhand_refusal(DeadhandErrorKind::Wiping));
         }
         self.lock_for_wipe();
+        self.screen_share_lock_stop().await;
         if let Err(error) = self.app.begin_deadhand_wipe().await {
             // Nothing was destroyed: the marker could not be written.
             self.deadhand.wiping.store(false, Ordering::Release);
