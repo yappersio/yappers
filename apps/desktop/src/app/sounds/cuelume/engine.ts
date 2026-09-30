@@ -39,7 +39,7 @@ export interface CueOptions {
   emphasis: Emphasis;
   /** Which way the interaction moved, for the cues that bend to it. */
   direction?: Direction;
-  /** A multiplier from 0 to 1. */
+  /** The level, 1 being cuelume's own default. */
   volume: number;
 }
 
@@ -131,7 +131,7 @@ const ROOM_PREDELAY = 0.008;
 const ROOM_LOWPASS = 3500;
 /** Lowpass Q in dB that gives a flat, unresonant corner. Web Audio reads a lowpass Q in dB. */
 const FLAT_Q = -3;
-/** How much of every cue reaches the room: about 22 dB down, faint enough to feel rather than hear. */
+/** How much of every cue reaches the room: about 22 dB down, faint enough to feel, not hear. */
 const ROOM_SEND = 0.08;
 /** 60 dB of decay, the conventional end of a room's tail. */
 const ROOM_DECAY_DB = 60;
@@ -199,7 +199,8 @@ function buildGraph(context: CueContext): Graph {
   limiter.attack.value = 0.002;
   limiter.release.value = 0.08;
   output.connect(limiter).connect(context.destination);
-  return { output, room: buildRoom(context, output), noise: buildNoise(context), voices: new Map() };
+  const room = buildRoom(context, output);
+  return { output, room, noise: buildNoise(context), voices: new Map() };
 }
 
 const nudge = (amount: number) => 1 + (Math.random() * 2 - 1) * amount;
@@ -211,9 +212,9 @@ interface Strike {
 }
 
 const STEADY_STRIKE: Strike = { pitch: 1, force: 1 };
-/** Within one strike, each layer's ring length moves by up to this: same object, a slightly different hit. */
+/** Within one strike, each layer's ring length moves by up to this: the same object, hit anew. */
 const DECAY_JITTER = 0.1;
-/** And each tone's pitch by up to this, about 9 cents: the object's modes never sit exactly the same twice. */
+/** And each tone's pitch by up to this, about 9 cents: an object's modes never repeat exactly. */
 const MODE_JITTER = 0.005;
 /** How long a cue's last play takes to fade when the same cue plays again, in seconds. */
 const RELEASE_TIME = 0.08;
@@ -236,8 +237,10 @@ function shaped(
   const peak = layer.peak * factors.gain * strike.force;
   const decay = layer.decay * factors.length * (vary ? nudge(DECAY_JITTER) : 1);
   const start = layer.kind === "tone" ? layer.frequency : layer.filterFrequency;
-  const [from, to]: [number, number | undefined] =
-    shape.sweep < 0 && layer.glideTo !== undefined ? [layer.glideTo, start] : [start, layer.glideTo];
+  const reversed = shape.sweep < 0 && layer.glideTo !== undefined;
+  const [from, to]: [number, number | undefined] = reversed
+    ? [layer.glideTo!, start]
+    : [start, layer.glideTo];
   const glideTo = to === undefined ? undefined : to * pitch;
   return layer.kind === "tone"
     ? { ...layer, frequency: from * pitch, glideTo, peak, decay }
@@ -245,7 +248,8 @@ function shaped(
 }
 
 /**
- * @param now milliseconds on a monotonic clock, for the cadence of repeated cues (tests pass their own)
+ * `now` is milliseconds on a monotonic clock, for the cadence of repeated cues; tests pass their
+ * own.
  */
 export function createCueEngine(now: () => number = () => performance.now()): CueEngine {
   const graphs = new WeakMap<CueContext, Graph>();

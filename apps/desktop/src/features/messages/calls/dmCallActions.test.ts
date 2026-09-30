@@ -1,5 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
+import { uiSound } from "../../../app/sounds/uiSounds";
 import {
   dmCallAccept,
   dmCallDecline,
@@ -31,6 +32,8 @@ import {
 } from "./dmCallActions";
 import { IDLE_DM_CALL_STATE } from "./dmCallModel";
 import { createDmCallStore, nextDmCallGeneration } from "./dmCallStore";
+
+vi.mock("../../../app/sounds/uiSounds", () => ({ uiSound: vi.fn() }));
 
 vi.mock("../../../bridge/dmCallsBridge", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../../bridge/dmCallsBridge")>()),
@@ -386,5 +389,75 @@ describe("what reaches the store in what order", () => {
     await reading;
 
     expect(store.getState().state).toBe(IDLE_DM_CALL_STATE);
+  });
+});
+
+describe("the interface sounds of DM calls", () => {
+  const heard = () => vi.mocked(uiSound).mock.calls.map((call) => call[0]);
+
+  beforeEach(() => {
+    vi.mocked(uiSound).mockClear();
+  });
+
+  it("hears a call started or answered as a join, and a hang up as a leave", async () => {
+    const store = activeStore();
+    vi.mocked(dmCallStart).mockResolvedValue(state());
+    await startDmCall(store, PEER, deps().deps);
+    vi.mocked(dmCallHangUp).mockResolvedValue(IDLE_DM_CALL_STATE);
+    await hangUpDmCall(store, deps().deps);
+
+    const ringing = activeStore(state({ call: RING }));
+    vi.mocked(dmCallAccept).mockResolvedValue(state({ call: { ...RING, phase: "connecting" } }));
+    await acceptDmCall(ringing, CALL_ID, deps().deps);
+    expect(heard()).toEqual(["callJoin", "callLeave", "callJoin"]);
+  });
+
+  it("is silent for a ring declined, a question the person declined and a refused command", async () => {
+    const ringing = activeStore(state({ call: RING }));
+    vi.mocked(dmCallDecline).mockResolvedValue(IDLE_DM_CALL_STATE);
+    await declineDmCall(ringing, CALL_ID, deps().deps);
+
+    await startDmCall(activeStore(), PEER, deps(passThrough({ status: "cancelled" }).arbiter).deps);
+    await acceptDmCall(activeStore(state({ call: RING })), CALL_ID, deps(passThrough({ status: "failed" }).arbiter).deps);
+
+    vi.mocked(dmCallStart).mockRejectedValue({ code: "dm_call_not_a_contact" });
+    await startDmCall(activeStore(), PEER, deps().deps);
+    vi.mocked(dmCallHangUp).mockRejectedValue({ code: "dm_call_unknown" });
+    await hangUpDmCall(activeStore(state({ call: IN_CALL })), deps().deps);
+    expect(heard()).toEqual([]);
+  });
+
+  it("hears mute and deafen switched on and off", async () => {
+    const store = activeStore(state({ call: IN_CALL }));
+    vi.mocked(dmCallSetFlags).mockResolvedValueOnce(state({ call: IN_CALL, muted: true }));
+    await toggleDmCallFlag(store, "mute", deps().deps);
+    vi.mocked(dmCallSetFlags).mockResolvedValueOnce(state({ call: IN_CALL }));
+    await toggleDmCallFlag(store, "mute", deps().deps);
+    vi.mocked(dmCallSetFlags).mockResolvedValueOnce(state({ call: IN_CALL, muted: true, deafened: true }));
+    await toggleDmCallFlag(store, "deafen", deps().deps);
+    vi.mocked(dmCallSetFlags).mockResolvedValueOnce(state({ call: IN_CALL }));
+    await toggleDmCallFlag(store, "deafen", deps().deps);
+    expect(heard()).toEqual(["toggleOn", "toggleOff", "toggleOn", "toggleOff"]);
+  });
+
+  it("is silent for an answer that lands after the account changed, and for a state read", async () => {
+    const store = activeStore();
+    let answer: (value: DmCallState) => void = () => {};
+    vi.mocked(dmCallStart).mockReturnValue(new Promise((resolve) => (answer = resolve)));
+    const starting = startDmCall(store, PEER, deps().deps);
+    store.getState().activateAccount("acc-2");
+    answer(state());
+    await starting;
+    // A call another device of the account started shows up by a read or an event: not heard.
+    vi.mocked(dmCallState).mockResolvedValue(state({ call: IN_CALL }));
+    await refreshDmCallState(store);
+    expect(heard()).toEqual([]);
+  });
+
+  it("is silent for a toggle before the call has media, or that the backend refuses", async () => {
+    await toggleDmCallFlag(activeStore(state({ call: RING })), "mute", deps().deps);
+    vi.mocked(dmCallSetFlags).mockRejectedValue({ code: "dm_call_unknown" });
+    await toggleDmCallFlag(activeStore(state({ call: IN_CALL })), "mute", deps().deps);
+    expect(heard()).toEqual([]);
   });
 });

@@ -1,5 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
+import { uiSound } from "../../app/sounds/uiSounds";
 import {
   scopedVoiceDevices,
   scopedVoiceJoin,
@@ -34,6 +35,8 @@ import {
 } from "./scopedVoiceActions";
 import { DEFAULT_SCOPED_VOICE_SHORTCUT_PREFERENCE } from "./scopedVoiceKeyBinding";
 import { createScopedVoiceStore, nextScopedVoiceGeneration } from "./scopedVoiceStore";
+
+vi.mock("../../app/sounds/uiSounds", () => ({ uiSound: vi.fn() }));
 
 vi.mock("../../bridge/scopedVoiceBridge", () => ({
   scopedVoiceDevices: vi.fn(),
@@ -504,5 +507,94 @@ describe("push to talk", () => {
     sendScopedVoiceTransmit(true);
     sendScopedVoiceTransmit(false);
     expect(vi.mocked(scopedVoiceSetTransmit).mock.calls).toEqual([[true], [false]]);
+  });
+});
+
+describe("the interface sounds of voice", () => {
+  const heard = () => vi.mocked(uiSound).mock.calls.map((call) => call[0]);
+
+  beforeEach(() => {
+    vi.mocked(uiSound).mockClear();
+  });
+
+  it("hears a channel joined, and moving to another as a join", async () => {
+    const { store, queryStore } = stores(voiceState());
+    vi.mocked(scopedVoiceJoin).mockResolvedValue(inChannel(LOUNGE_ID));
+    await joinScopedVoiceChannel(store, queryStore, SPACE_ID, LOUNGE_ID);
+    vi.mocked(scopedVoiceJoin).mockResolvedValue(inChannel(STAGE_ID));
+    await joinScopedVoiceChannel(store, queryStore, SPACE_ID, STAGE_ID);
+    expect(heard()).toEqual(["callJoin", "callJoin"]);
+  });
+
+  it("is silent when the join is refused, unneeded or declined at the arbiter's question", async () => {
+    const { store, queryStore } = stores(inChannel(LOUNGE_ID));
+    vi.mocked(scopedVoiceJoin).mockRejectedValue({ code: "scoped_rejected", message: "no" });
+    await joinScopedVoiceChannel(store, queryStore, SPACE_ID, STAGE_ID);
+    await joinScopedVoiceChannel(store, queryStore, SPACE_ID, LOUNGE_ID);
+    const { arbiter } = arbiterAnswering({ status: "cancelled" });
+    await joinScopedVoiceChannel(store, queryStore, SPACE_ID, STAGE_ID, arbiter);
+    expect(heard()).toEqual([]);
+  });
+
+  it("hears the channel left, and nothing when there was none to leave", async () => {
+    const { store, queryStore } = stores(inChannel(LOUNGE_ID));
+    vi.mocked(scopedVoiceLeave).mockResolvedValue(voiceState());
+    await leaveScopedVoiceChannel(store, queryStore);
+    expect(heard()).toEqual(["callLeave"]);
+    await leaveScopedVoiceChannel(store, queryStore);
+    expect(heard()).toEqual(["callLeave"]);
+  });
+
+  it("is silent when leaving is refused", async () => {
+    const { store, queryStore } = stores(inChannel(LOUNGE_ID));
+    vi.mocked(scopedVoiceLeave).mockRejectedValue({ code: "scoped_rejected", message: "no" });
+    await leaveScopedVoiceChannel(store, queryStore);
+    expect(heard()).toEqual([]);
+  });
+
+  it("hears mute and deafen switched on and off, and push to talk too", async () => {
+    const { store, queryStore } = stores(inChannel(LOUNGE_ID));
+    vi.mocked(scopedVoiceSetFlags).mockResolvedValue(inChannel(LOUNGE_ID, { muted: true, deafened: false }));
+    await toggleScopedVoiceFlag(store, queryStore, "mute");
+    vi.mocked(scopedVoiceSetFlags).mockResolvedValue(inChannel(LOUNGE_ID));
+    await toggleScopedVoiceFlag(store, queryStore, "mute");
+    vi.mocked(scopedVoiceSetFlags).mockResolvedValue(inChannel(LOUNGE_ID, { muted: true, deafened: true }));
+    await toggleScopedVoiceFlag(store, queryStore, "deafen");
+    vi.mocked(scopedVoiceSetFlags).mockResolvedValue(inChannel(LOUNGE_ID, { muted: true, deafened: false }));
+    await toggleScopedVoiceFlag(store, queryStore, "deafen");
+    vi.mocked(scopedVoiceSetPushToTalk).mockResolvedValue(inChannel(LOUNGE_ID, undefined, { pushToTalk: true }));
+    await setScopedVoicePushToTalk(store, true);
+    vi.mocked(scopedVoiceSetPushToTalk).mockResolvedValue(inChannel(LOUNGE_ID));
+    await setScopedVoicePushToTalk(store, false);
+    expect(heard()).toEqual(["toggleOn", "toggleOff", "toggleOn", "toggleOff", "toggleOn", "toggleOff"]);
+  });
+
+  it("is silent for an answer that lands after the account changed, and for a state read", async () => {
+    const { store, queryStore } = stores(voiceState());
+    let finish: (state: ScopedVoiceState) => void = () => {};
+    vi.mocked(scopedVoiceJoin).mockReturnValue(
+      new Promise((resolve) => {
+        finish = resolve;
+      }),
+    );
+    const joining = joinScopedVoiceChannel(store, queryStore, SPACE_ID, LOUNGE_ID);
+    store.getState().activateAccount("acc-2", DEFAULT_SCOPED_VOICE_SHORTCUT_PREFERENCE);
+    finish(inChannel(LOUNGE_ID));
+    await joining;
+    // What another device of the account did, or the backend's own change event, is not heard.
+    vi.mocked(scopedVoiceState).mockResolvedValue(inChannel(STAGE_ID));
+    await refreshScopedVoiceState(store);
+    expect(heard()).toEqual([]);
+  });
+
+  it("is silent for a toggle outside a channel, and when the bridge refuses one", async () => {
+    const outside = stores(voiceState());
+    await toggleScopedVoiceFlag(outside.store, outside.queryStore, "mute");
+    const inside = stores(inChannel(LOUNGE_ID));
+    vi.mocked(scopedVoiceSetFlags).mockRejectedValue({ code: "scoped_rejected", message: "no" });
+    await toggleScopedVoiceFlag(inside.store, inside.queryStore, "mute");
+    vi.mocked(scopedVoiceSetPushToTalk).mockRejectedValue({ code: "scoped_rejected", message: "no" });
+    await setScopedVoicePushToTalk(inside.store, true);
+    expect(heard()).toEqual([]);
   });
 });

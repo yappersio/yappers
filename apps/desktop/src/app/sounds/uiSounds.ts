@@ -10,8 +10,9 @@
 // and while the window is hidden; Do Not Disturb leaves them on, as they answer the person's own
 // actions. Several pieces of news in one moment make one sound, the most important: a cue less
 // important than the one played a moment ago is dropped (a dialog closing after the deletion
-// that closed it), and the same cue never restarts within a few ticks of itself (four invites made
-// at once).
+// that closed it), the same cue never restarts within a few ticks of itself (four invites made at
+// once), and a layer that closes the moment it opened (a strict-mode remount) is heard opening
+// only.
 
 import { appLockCovers } from "../../features/lock/appLockStore";
 import { appliedAppearanceStore } from "../../shared/theme/applyAppearance";
@@ -105,10 +106,21 @@ export const EXPERIENCE_TO_THEME: Readonly<Record<ExperienceId, ThemeName>> = {
   relay: "press",
 };
 
+/**
+ * cuelume's cues are made for a quiet page: at the same slider they sit 20 to 40 dB under the
+ * notification sounds (A-weighted, over their loudest 30 ms, rendered offline in Edge 154), and a
+ * toggle or a reaction hardly rises above the noise of a room. This lifts every cue by 12 dB, so
+ * a joined call or a created item sits about 8 dB under a message notification, a tick is heard,
+ * and the limiter behind every cue keeps the top of the slider clean.
+ */
+export const CUE_GAIN = 4;
+
 /** A cue less important than the one played less than this ago is dropped. */
 export const SETTLE_MS = 250;
 /** The same event never restarts within this. */
 export const REPEAT_MS = 100;
+/** A layer closing within this of opening is a flicker, not a person: only the open is heard. */
+export const FLICKER_MS = 30;
 
 export interface UISoundsDeps {
   player: Pick<SharedSoundPlayer, "withContext">;
@@ -142,15 +154,20 @@ export function createUISounds(deps: UISoundsDeps): UISounds {
         const since = at - last.at;
         if (event === last.event && since < REPEAT_MS) return;
         if (since < SETTLE_MS && mapped.priority < EVENT_MAP[last.event].priority) return;
+        if (event === "layerClose" && last.event === "layerOpen" && since < FLICKER_MS) return;
       }
       const options = {
         theme: EXPERIENCE_TO_THEME[deps.experience()],
         emphasis: mapped.emphasis,
         direction: mapped.direction,
-        volume: volumeLevel(preferences.volume),
+        volume: volumeLevel(preferences.volume) * CUE_GAIN,
       };
-      if (deps.player.withContext((context) => deps.engine.render(context, mapped.cue, options))) {
-        last = { event, at };
+      try {
+        const render = (context: Parameters<CueEngine["render"]>[0]) =>
+          deps.engine.render(context, mapped.cue, options);
+        if (deps.player.withContext(render)) last = { event, at };
+      } catch {
+        // A cue is never worth a failed action: a context that refuses a node stays silent.
       }
     },
   };
@@ -163,7 +180,8 @@ const sounds = createUISounds({
   experience: () => appliedAppearanceStore.getState().effective.experience,
   windowHidden: () => typeof document !== "undefined" && document.visibilityState === "hidden",
   appLocked: () => appLockCovers(),
-  userActive: () => typeof navigator === "undefined" || navigator.userActivation?.hasBeenActive !== false,
+  userActive: () =>
+    typeof navigator === "undefined" || navigator.userActivation?.hasBeenActive !== false,
   now: () => performance.now(),
 });
 

@@ -20,7 +20,7 @@
 
 import { useLayoutEffect, useRef } from "react";
 
-import { uiSound } from "../../../app/sounds/uiSounds";
+import { uiSound, type UISoundEvent } from "../../../app/sounds/uiSounds";
 import { APP_ROOT_ID, getLayerRoots, LAYER_ROOT_NAMES, type LayerRootName } from "./useLayerRoot";
 
 export type LayerKind =
@@ -51,6 +51,16 @@ const FLOATING_KINDS: ReadonlySet<LayerKind> = new Set([
 
 /** The kinds that make no interface sound when they open or close: hover-driven or typed into. */
 const SILENT_KINDS: ReadonlySet<LayerKind> = new Set(["hover-card", "combobox", "tooltip"]);
+
+/** The interface cue of a layer opening or beginning to close, if it makes one. */
+export function layerSound(
+  change: "open" | "close",
+  layer: Pick<LayerEntryOptions, "kind" | "alert">,
+): UISoundEvent | null {
+  if (SILENT_KINDS.has(layer.kind)) return null;
+  if (change === "close") return "layerClose";
+  return layer.alert === true ? "confirmOpen" : "layerOpen";
+}
 
 /** The roots that never become inert: the portal and switch layers, static textures, the live region. */
 const NEVER_INERT: ReadonlySet<LayerRootName> = new Set(["transition", "texture", "announce"]);
@@ -460,9 +470,9 @@ const browserHost: LayerStackHost = {
   aboveLayers(target) {
     return target instanceof Element && target.closest("[data-hub-lock-layer]") !== null;
   },
-  announce(change, { kind, alert }) {
-    if (SILENT_KINDS.has(kind)) return;
-    uiSound(change === "close" ? "layerClose" : alert === true ? "confirmOpen" : "layerOpen");
+  announce(change, layer) {
+    const sound = layerSound(change, layer);
+    if (sound !== null) uiSound(sound);
   },
 };
 

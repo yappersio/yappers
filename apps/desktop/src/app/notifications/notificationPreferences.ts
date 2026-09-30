@@ -34,10 +34,6 @@ export interface NotificationPreferences {
   mutedSpaces: readonly string[];
   /** The muted channels, each as `channelMuteKey`. */
   mutedChannels: readonly string[];
-  /** Plays UI sounds for the user's own actions (join call, create item, delete, etc.). */
-  uiSounds: boolean;
-  /** Plays a tap sound when buttons are clicked; UI sounds must be on. */
-  clickSounds: boolean;
 }
 
 export const DEFAULT_NOTIFICATION_PREFERENCES: NotificationPreferences = {
@@ -49,8 +45,6 @@ export const DEFAULT_NOTIFICATION_PREFERENCES: NotificationPreferences = {
   doNotDisturb: false,
   mutedSpaces: [],
   mutedChannels: [],
-  uiSounds: true,
-  clickSounds: false,
 };
 
 const DOCUMENT_KEYS = [
@@ -62,8 +56,6 @@ const DOCUMENT_KEYS = [
   "doNotDisturb",
   "mutedSpaces",
   "mutedChannels",
-  "uiSounds",
-  "clickSounds",
 ] as const;
 
 /** The key a muted channel is stored under: channel ids are only unique within their Space. */
@@ -106,8 +98,6 @@ export function parseNotificationPreferences(input: unknown): NotificationPrefer
     input.volume > 100 ||
     typeof input.showContent !== "boolean" ||
     typeof input.doNotDisturb !== "boolean" ||
-    typeof input.uiSounds !== "boolean" ||
-    typeof input.clickSounds !== "boolean" ||
     mutedSpaces === null ||
     mutedChannels === null
   ) {
@@ -122,8 +112,6 @@ export function parseNotificationPreferences(input: unknown): NotificationPrefer
     doNotDisturb: input.doNotDisturb,
     mutedSpaces,
     mutedChannels,
-    uiSounds: input.uiSounds,
-    clickSounds: input.clickSounds,
   };
 }
 
@@ -174,10 +162,7 @@ function writeNotificationPreferences(
 }
 
 export type NotificationSettingsPatch = Partial<
-  Pick<
-    NotificationPreferences,
-    "desktop" | "sounds" | "volume" | "showContent" | "doNotDisturb" | "uiSounds" | "clickSounds"
-  >
+  Pick<NotificationPreferences, "desktop" | "sounds" | "volume" | "showContent" | "doNotDisturb">
 >;
 
 export interface NotificationPreferencesState {
@@ -233,8 +218,6 @@ export function createNotificationPreferencesStore(
           volume,
           showContent: patch.showContent ?? current.showContent,
           doNotDisturb: patch.doNotDisturb ?? current.doNotDisturb,
-          uiSounds: patch.uiSounds ?? current.uiSounds,
-          clickSounds: patch.clickSounds ?? current.clickSounds,
         };
         if (DOCUMENT_KEYS.every((key) => next[key] === current[key])) return;
         commit(next);

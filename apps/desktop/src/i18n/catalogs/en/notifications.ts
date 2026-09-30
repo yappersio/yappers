@@ -24,15 +24,14 @@ export const notificationsMessages = {
   uiSoundsGroup: "Interface sounds",
   uiSounds: "Play interface sounds",
   uiSoundsDescription:
-    "Sounds for your actions like joining calls, toggling mute, creating and deleting items, and navigating.",
-  uiVolume: "Volume",
+    "A short sound for what you do: joining or leaving a call, muting, reacting, creating and deleting, saving a setting and moving between Spaces. Do Not Disturb leaves them on.",
+  uiVolume: "Interface volume",
   clickSounds: "Play click sounds on buttons",
-  clickSoundsDescription:
-    "A subtle tap sound when you click any button. Requires interface sounds to be on.",
+  clickSoundsDescription: "A soft tap when you press a button. Needs interface sounds.",
   doNotDisturbGroup: "Do Not Disturb",
   doNotDisturb: "Do Not Disturb",
   doNotDisturbDescription:
-    "Silences every notification and sound on this device. Unread counts and the badge on the app icon still update.",
+    "Silences every notification and notification sound on this device. Interface sounds stay on. Unread counts and the badge on the app icon still update.",
   mutesNote:
     "Mute a Space from its menu in your list of Spaces, and a channel with the bell in its header. A muted Space or channel makes no notifications or sounds and adds nothing to the badge.",
   muteSpace: "Mute Space",

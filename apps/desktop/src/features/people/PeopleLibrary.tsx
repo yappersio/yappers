@@ -4,7 +4,6 @@ import { useNavigate } from "react-router";
 import { ContextSlot, useContextColumn } from "../../app/shell/RegionSlots";
 import { setFriendRequestPrefill } from "../../app/open-intents/friendRequestPrefill";
 import { isFriendInvite } from "../../app/open-intents/parseOpenIntent";
-import { uiSound } from "../../app/sounds/uiSounds";
 import { executeMessagesContactIntent } from "../../app/targets/messagesContactHandoff";
 import {
   acceptContact,
@@ -135,7 +134,6 @@ export function PeopleLibrary({
       const snapshot = "snapshot" in response ? response.snapshot : response;
       current.settleRelationship(accountId, contact.accountId, generation);
       onSnapshot(snapshot);
-      if (action === "accept") uiSound("friendRequestAccepted");
       current.reconcileRelationship(accountId, snapshot.account.state === "ready" ? snapshot.account.contacts : []);
     } catch (error) {
       peopleSessionStore.getState().failRelationship(accountId, contact.accountId, generation, commandErrorCode(error));

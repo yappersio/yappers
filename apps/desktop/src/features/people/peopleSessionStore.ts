@@ -1,6 +1,7 @@
 import { useStore } from "zustand";
 import { createStore, type StoreApi } from "zustand/vanilla";
 
+import { uiSound } from "../../app/sounds/uiSounds";
 import type {
   ContactSnapshot,
   FriendControlResponse,
@@ -159,6 +160,8 @@ export function createPeopleSessionStore(): PeopleSessionStore {
       set({
         request: settleFriendRequest(state.request, generation, response),
       });
+      // The request went out (or is queued to): a sent request is heard.
+      uiSound("friendRequestSent");
       return true;
     },
     fail: (accountId, generation, errorCode) => {
@@ -273,6 +276,8 @@ export function createPeopleSessionStore(): PeopleSessionStore {
           phase: "awaiting_canonical",
         },
       });
+      // The backend accepted the request: the new friendship is heard, ahead of the snapshot.
+      if (state.relationship.action === "accept") uiSound("friendRequestAccepted");
       return true;
     },
     failRelationship: (

@@ -22,15 +22,15 @@ export const notificationsMessages: MessageCatalog["notifications"] = {
   uiSoundsGroup: "Arayüz sesleri",
   uiSounds: "Arayüz seslerini çal",
   uiSoundsDescription:
-    "Çağrılara katılma, sesi kapat açma, öğe oluşturma ve silme, ve gezinme gibi eylemleriniz için sesler.",
-  uiVolume: "Ses düzeyi",
+    "Yaptıkların için kısa sesler: bir çağrıya girip çıkma, sesi kapatma, tepki verme, oluşturma ve silme, bir ayarı kaydetme ve Space'ler arasında gezinme. Rahatsız Etme bunları kapatmaz.",
+  uiVolume: "Arayüz ses düzeyi",
   clickSounds: "Düğmelerde tıklama sesi çal",
   clickSoundsDescription:
-    "Herhangi bir düğmeye tıkladığında ince bir tıklama sesi. Arayüz seslerinin açık olması gerekir.",
+    "Bir düğmeye bastığında yumuşak bir tık sesi. Arayüz seslerinin açık olması gerekir.",
   doNotDisturbGroup: "Rahatsız Etme",
   doNotDisturb: "Rahatsız Etme",
   doNotDisturbDescription:
-    "Bu cihazdaki tüm bildirimleri ve sesleri kapatır. Okunmamış sayıları ve uygulama simgesindeki rozet yine de güncellenir.",
+    "Bu cihazdaki tüm bildirimleri ve bildirim seslerini kapatır. Arayüz sesleri açık kalır. Okunmamış sayıları ve uygulama simgesindeki rozet yine de güncellenir.",
   mutesNote:
     "Bir Space'i Space'ler listesindeki menüsünden, bir kanalı ise başlığındaki zil düğmesiyle sessize alabilirsin. Sessize alınan Space veya kanal bildirim ya da ses çıkarmaz ve rozete sayı eklemez.",
   muteSpace: "Space'i sessize al",

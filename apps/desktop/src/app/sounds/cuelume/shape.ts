@@ -9,7 +9,7 @@
 
 import type { CueName, Emphasis, SoundLayer } from "./recipes";
 
-/** Which way an interaction moved: `back` plays a toggle and a navigation backwards, a select lower. */
+/** Which way it moved: `back` plays a toggle or a navigation backwards and a select lower. */
 export type Direction = "forward" | "back";
 
 /** What one play scales; `sweep` is 1, or -1 to play a cue's glides backwards. */
@@ -42,7 +42,12 @@ const DIRECTION_STEP = 0.05;
 /** Repeats closer than FAST_MS play fully lightened; slower than SLOW_MS, not at all. */
 const FAST_MS = 70;
 const SLOW_MS = 220;
-const CADENCE_CUES: ReadonlySet<CueName> = new Set<CueName>(["select", "tap", "toggle", "navigate"]);
+const CADENCE_CUES: ReadonlySet<CueName> = new Set<CueName>([
+  "select",
+  "tap",
+  "toggle",
+  "navigate",
+]);
 
 /** Going back plays these cues' glides backwards, so they fall. */
 const REVERSIBLE: ReadonlySet<CueName> = new Set<CueName>(["navigate", "toggle"]);

@@ -5,20 +5,40 @@ import {
   DEFAULT_NOTIFICATION_PREFERENCES,
   type NotificationPreferences,
 } from "../../app/notifications/notificationPreferences";
+import {
+  DEFAULT_UI_SOUND_PREFERENCES,
+  type UISoundPreferences,
+} from "../../app/sounds/uiSoundPreferences";
 import { I18nProvider } from "../../i18n/I18nProvider";
 import { byRole, hasPart, isChecked } from "../../test/markup";
 import { SettingsNotificationsView } from "./SettingsNotificationsSection";
 
-function render(preferences: NotificationPreferences, locale: "en" | "tr" = "en") {
+function render(
+  preferences: NotificationPreferences,
+  locale: "en" | "tr" = "en",
+  interfaceSounds: UISoundPreferences = DEFAULT_UI_SOUND_PREFERENCES,
+) {
   return renderToStaticMarkup(
     <I18nProvider initialPreference={locale} systemLanguages={[locale]}>
-      <SettingsNotificationsView preferences={preferences} onUpdate={() => undefined} onPlay={() => undefined} />
+      <SettingsNotificationsView
+        preferences={preferences}
+        onUpdate={() => undefined}
+        onPlay={() => undefined}
+        interfaceSounds={interfaceSounds}
+        onUpdateInterfaceSounds={() => undefined}
+        onPlayInterfaceSound={() => undefined}
+      />
     </I18nProvider>,
   );
 }
 
 const preferences = (overrides: Partial<NotificationPreferences> = {}): NotificationPreferences => ({
   ...DEFAULT_NOTIFICATION_PREFERENCES,
+  ...overrides,
+});
+
+const interfaceSounds = (overrides: Partial<UISoundPreferences> = {}): UISoundPreferences => ({
+  ...DEFAULT_UI_SOUND_PREFERENCES,
   ...overrides,
 });
 
@@ -72,6 +92,44 @@ describe("the Notifications settings section", () => {
     expect(byRole(render(preferences()), "switch", "Show message content")?.attrs.disabled).toBeUndefined();
   });
 
+  it("has an interface sounds group: on by default, with a volume of its own, and click sounds off", () => {
+    const html = render(preferences());
+    expect(html).toContain("Interface sounds");
+    expect(isChecked(html, "Play interface sounds")).toBe(true);
+    expect(isChecked(html, "Play click sounds on buttons")).toBe(false);
+    const slider = byRole(html, "slider", "Interface volume");
+    expect(slider?.attrs["aria-valuenow"]).toBe("70");
+    expect(slider?.attrs["aria-valuetext"]).toBe("70%");
+    const changed = render(preferences(), "en", interfaceSounds({ uiSounds: false, clickSounds: true, volume: 20 }));
+    expect(isChecked(changed, "Play interface sounds")).toBe(false);
+    expect(isChecked(changed, "Play click sounds on buttons")).toBe(true);
+    expect(byRole(changed, "slider", "Interface volume")?.attrs["aria-valuenow"]).toBe("20");
+  });
+
+  it("keeps the interface volume apart from the notification sounds' volume", () => {
+    const html = render(preferences({ volume: 35 }), "en", interfaceSounds({ volume: 80 }));
+    expect(byRole(html, "slider", "Volume")?.attrs["aria-valuenow"]).toBe("35");
+    expect(byRole(html, "slider", "Interface volume")?.attrs["aria-valuenow"]).toBe("80");
+  });
+
+  it("puts the interface volume and the click switch out of reach while the interface sounds are off", () => {
+    const on = render(preferences());
+    expect(byRole(on, "slider", "Interface volume")?.attrs["aria-disabled"]).toBeUndefined();
+    expect(byRole(on, "switch", "Play click sounds on buttons")?.attrs.disabled).toBeUndefined();
+    const off = render(preferences(), "en", interfaceSounds({ uiSounds: false }));
+    expect(byRole(off, "slider", "Interface volume")?.attrs["aria-disabled"]).toBe("true");
+    expect(byRole(off, "switch", "Play click sounds on buttons")?.attrs.disabled).toBeDefined();
+    expect(byRole(off, "switch", "Play interface sounds")?.attrs.disabled).toBeUndefined();
+    // The notification sounds do not depend on them.
+    expect(byRole(off, "slider", "Volume")?.attrs["aria-disabled"]).toBeUndefined();
+  });
+
+  it("says that Do Not Disturb leaves the interface sounds on", () => {
+    const html = render(preferences());
+    expect(html).toContain("Do Not Disturb leaves them on");
+    expect(html).toContain("Interface sounds stay on");
+  });
+
   it("explains where a Space or a channel is muted", () => {
     expect(render(preferences())).toContain("Mute a Space from its menu in your list of Spaces");
   });
@@ -84,5 +142,9 @@ describe("the Notifications settings section", () => {
     expect(byRole(html, "slider", "Ses d\u{fc}zeyi")?.attrs["aria-valuetext"]).toBe("%70");
     expect(html).not.toContain("Do Not Disturb");
     expect(html).not.toContain("Show desktop notifications");
+    expect(html).toContain("Aray\u{fc}z sesleri");
+    expect(isChecked(html, "Aray\u{fc}z seslerini \u{e7}al")).toBe(true);
+    expect(byRole(html, "slider", "Aray\u{fc}z ses d\u{fc}zeyi")?.attrs["aria-valuetext"]).toBe("%70");
+    expect(html).not.toContain("Interface");
   });
 });

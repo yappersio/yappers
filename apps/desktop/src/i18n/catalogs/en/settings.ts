@@ -141,7 +141,7 @@ export const settingsMessages = {
   noiseLicenseTrigger: "Noise suppression licence (BSD-3-Clause)",
   soundsCreditTitle: "Interface sounds",
   soundsCredit:
-    "Interface sounds use Cuelume, by Daniel Hultin, a curated collection of Web Audio synthesized interaction sounds (MIT).",
+    "Interface sounds are synthesized with an adapted copy of Cuelume, by Daniel Belyi, a curated set of Web Audio interaction sounds (MIT).",
   soundsLicenseTrigger: "Interface sounds licence (MIT)",
   yes: "Yes",
   no: "No",

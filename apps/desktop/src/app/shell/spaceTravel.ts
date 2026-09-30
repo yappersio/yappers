@@ -46,6 +46,7 @@ import {
   type PlaceRef,
 } from "../../state/appearance/spaceArtStore";
 import { canonicalStore } from "../../state/canonical/canonicalStore";
+import { uiSound } from "../sounds/uiSounds";
 import { dispatchCanvasContactIntent } from "../targets/messagesContactHandoff";
 import {
   buildConversationRoute,
@@ -55,6 +56,7 @@ import {
   productLocationState,
   productRoutePaths,
 } from "../router/routeDescriptors";
+import { spaceTravelSound } from "./spaceTravelSound";
 
 export interface SpaceTravelTarget {
   spaceId: string;
@@ -362,6 +364,7 @@ export function useSpaceTravel(): (target: SpaceTravelTarget) => void {
       }
       const req = build(target, target.quick === true ? "space-quick" : "space");
       if (req === null) return;
+      uiSound(spaceTravelSound(cachedSpaces(), spaceIdOfPath(pathname), target.spaceId));
       playTravel(req, target.keyboard === true);
       afterFirstFrame(() => prefetchSpace(target.spaceId));
     },
@@ -402,6 +405,7 @@ export function usePeerTravel(): (target: PeerTravelTarget) => void {
           void navigateRef.current(route, { state: productLocationState(accountId) });
         },
       };
+      uiSound("travelForward");
       playTravel(req, target.keyboard === true);
     },
     [origin, peerName],

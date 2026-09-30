@@ -497,3 +497,112 @@ describe("the audio context rests", () => {
     await Promise.resolve();
   });
 });
+
+describe("the audio context lent to the interface cues", () => {
+  /** One timer at a time, as the player keeps: its delay, and the call that fires it. */
+  function timerLog() {
+    const log: { ms: number; fire(): void; live: boolean }[] = [];
+    const timers: SoundTimers = {
+      set(callback, ms) {
+        const entry = {
+          ms,
+          live: true,
+          fire() {
+            entry.live = false;
+            callback();
+          },
+        };
+        log.push(entry);
+        return entry;
+      },
+      clear(handle) {
+        (handle as { live: boolean }).live = false;
+      },
+    };
+    const live = () => log.filter((entry) => entry.live);
+    return { timers, live };
+  }
+
+  it("runs the cue's build on the awake context and keeps it awake until the sound ends, plus the grace", () => {
+    const fake = fakeContext();
+    const { timers, live } = timerLog();
+    const player = createSoundPlayer(() => fake.context, timers);
+    let lent: SoundContext | null = null;
+    const played = player.withContext((context) => {
+      lent = context;
+      // Ends at context time 5, three seconds after the fake's clock.
+      return 5;
+    });
+    expect(played).toBe(true);
+    expect(lent).toBe(fake.context);
+    expect(live()).toHaveLength(1);
+    expect(live()[0]!.ms).toBeCloseTo((5 - 2) * 1_000 + SUSPEND_GRACE_MS, 6);
+    live()[0]!.fire();
+    expect(fake.raw.suspend).toHaveBeenCalledTimes(1);
+  });
+
+  it("does not pull the rest back for a shorter sound, and a longer one moves it out", () => {
+    const fake = fakeContext();
+    const { timers, live } = timerLog();
+    const player = createSoundPlayer(() => fake.context, timers);
+    player.withContext(() => 5);
+    player.withContext(() => 3);
+    expect(live()).toHaveLength(1);
+    expect(live()[0]!.ms).toBeCloseTo(3_000 + SUSPEND_GRACE_MS, 6);
+    player.withContext(() => 8);
+    expect(live()).toHaveLength(1);
+    expect(live()[0]!.ms).toBeCloseTo(6_000 + SUSPEND_GRACE_MS, 6);
+  });
+
+  it("shares one context and one rest with the notification sounds", () => {
+    const fake = fakeContext();
+    const { timers, live } = timerLog();
+    const created = vi.fn(() => fake.context);
+    const player = createSoundPlayer(created, timers);
+    player.play("message", "sky", 80);
+    player.withContext(() => 9);
+    expect(created).toHaveBeenCalledTimes(1);
+    expect(live()).toHaveLength(1);
+    expect(live()[0]!.ms).toBeCloseTo((9 - 2) * 1_000 + SUSPEND_GRACE_MS, 6);
+    // A notification sound that ends sooner leaves the lent one's rest alone.
+    player.play("message", "sky", 80);
+    expect(live()[0]!.ms).toBeCloseTo((9 - 2) * 1_000 + SUSPEND_GRACE_MS, 6);
+  });
+
+  it("wakes a suspended context for the lent sound", () => {
+    const fake = fakeContext();
+    fake.raw.suspend.mockImplementation(() => {
+      fake.raw.state = "suspended";
+      return Promise.resolve();
+    });
+    const { timers, live } = timerLog();
+    const player = createSoundPlayer(() => fake.context, timers);
+    player.withContext(() => 3);
+    live()[0]!.fire();
+    expect(fake.raw.state).toBe("suspended");
+    expect(fake.raw.resume).not.toHaveBeenCalled();
+    expect(player.withContext(() => 3)).toBe(true);
+    expect(fake.raw.resume).toHaveBeenCalledTimes(1);
+    expect(live()).toHaveLength(1);
+  });
+
+  it("builds nothing where there is no audio", () => {
+    const build = vi.fn(() => 1);
+    expect(createSoundPlayer(() => null).withContext(build)).toBe(false);
+    expect(build).not.toHaveBeenCalled();
+  });
+
+  it("still lets the context rest when the sound could not be built", () => {
+    const fake = fakeContext();
+    const { timers, live } = timerLog();
+    const player = createSoundPlayer(() => fake.context, timers);
+    expect(() =>
+      player.withContext(() => {
+        throw new Error("no room for another node");
+      }),
+    ).toThrow("no room for another node");
+    expect(live()).toHaveLength(1);
+    live()[0]!.fire();
+    expect(fake.raw.suspend).toHaveBeenCalledTimes(1);
+  });
+});

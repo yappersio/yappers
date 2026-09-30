@@ -30,7 +30,7 @@ export const DEFAULT_UI_SOUND_PREFERENCES: UISoundPreferences = {
 
 const DOCUMENT_KEYS = ["version", "uiSounds", "clickSounds", "volume"] as const;
 
-/** Strict parse: unknown or missing keys and wrong types make the whole document invalid (`null`). */
+/** Strict parse: an unknown or missing key, or a wrong type, makes the document invalid (`null`). */
 export function parseUISoundPreferences(input: unknown): UISoundPreferences | null {
   if (typeof input !== "object" || input === null || Array.isArray(input)) return null;
   const record = input as Record<string, unknown>;
@@ -68,7 +68,10 @@ export function readUISoundPreferences(storage: Storage | null): UISoundPreferen
 }
 
 /** Writes the preferences; false when storage refused them (the caller keeps them in memory). */
-function writeUISoundPreferences(preferences: UISoundPreferences, storage: Storage | null): boolean {
+function writeUISoundPreferences(
+  preferences: UISoundPreferences,
+  storage: Storage | null,
+): boolean {
   if (storage === null) return false;
   try {
     storage.setItem(UI_SOUND_PREFERENCES_STORAGE_KEY, JSON.stringify(preferences));
@@ -78,7 +81,9 @@ function writeUISoundPreferences(preferences: UISoundPreferences, storage: Stora
   }
 }
 
-export type UISoundSettingsPatch = Partial<Pick<UISoundPreferences, "uiSounds" | "clickSounds" | "volume">>;
+export type UISoundSettingsPatch = Partial<
+  Pick<UISoundPreferences, "uiSounds" | "clickSounds" | "volume">
+>;
 
 export interface UISoundPreferencesState {
   preferences: UISoundPreferences;
@@ -92,7 +97,9 @@ export interface UISoundPreferencesState {
 
 export type UISoundPreferencesStore = StoreApi<UISoundPreferencesState>;
 
-export function createUISoundPreferencesStore(getStorage: () => Storage | null): UISoundPreferencesStore {
+export function createUISoundPreferencesStore(
+  getStorage: () => Storage | null,
+): UISoundPreferencesStore {
   return createStore<UISoundPreferencesState>()((set, get) => ({
     preferences: readUISoundPreferences(getStorage()),
     saveFailed: false,
@@ -110,18 +117,21 @@ export function createUISoundPreferencesStore(getStorage: () => Storage | null):
       };
       if (DOCUMENT_KEYS.every((key) => next[key] === current[key])) return;
       const storage = getStorage();
-      set({ preferences: next, saveFailed: storage !== null && !writeUISoundPreferences(next, storage) });
+      const saved = writeUISoundPreferences(next, storage);
+      set({ preferences: next, saveFailed: storage !== null && !saved });
     },
   }));
 }
 
-export const uiSoundPreferencesStore: UISoundPreferencesStore = createUISoundPreferencesStore(() => {
-  try {
-    return typeof window === "undefined" ? null : window.localStorage;
-  } catch {
-    return null;
-  }
-});
+export const uiSoundPreferencesStore: UISoundPreferencesStore = createUISoundPreferencesStore(
+  () => {
+    try {
+      return typeof window === "undefined" ? null : window.localStorage;
+    } catch {
+      return null;
+    }
+  },
+);
 
 export function useUISoundPreferences<Selected>(
   selector: (state: UISoundPreferencesState) => Selected,

@@ -1,6 +1,5 @@
 import { useEffect, useRef, useState } from "react";
 
-import { uiSound } from "../../app/sounds/uiSounds";
 import {
   commandErrorCode,
   requestFriend,
@@ -79,7 +78,6 @@ export function FriendRequestModal({
       if (!current.isCurrent(accountId, generation)) return;
       onSnapshot(response.snapshot);
       current.settle(accountId, generation, response);
-      uiSound("friendRequestSent");
       activeGeneration.current = null;
       operation.complete();
     } catch (error) {

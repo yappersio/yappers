@@ -1,352 +1,318 @@
-import { describe, it, expect, vi, beforeEach } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 
-import { type UIEvent, uiSound, setUITheme, EVENT_MAP, EXPERIENCE_TO_THEME } from "./uiSounds";
-import type { UISoundsDeps } from "./uiSounds";
-import * as cuelume from "cuelume";
+import { EXPERIENCE_IDS, type ExperienceId } from "../../shared/theme/experiences";
+import { volumeLevel } from "../notifications/notificationSounds";
+import type { CueContext, CueEngine } from "./cuelume/engine";
+import { THEMES } from "./cuelume/themes";
+import { DEFAULT_UI_SOUND_PREFERENCES, type UISoundPreferences } from "./uiSoundPreferences";
+import {
+  CUE_GAIN,
+  EVENT_MAP,
+  EXPERIENCE_TO_THEME,
+  FLICKER_MS,
+  REPEAT_MS,
+  SETTLE_MS,
+  createUISounds,
+  type UISoundEvent,
+} from "./uiSounds";
 
-// Mock cuelume
-vi.mock("cuelume");
+const EVENTS = Object.keys(EVENT_MAP) as UISoundEvent[];
 
-const mockPlay = vi.mocked(cuelume.play);
-const mockSetTheme = vi.mocked(cuelume.setTheme);
+function setup(overrides: Partial<UISoundPreferences> = {}) {
+  const state = {
+    preferences: { ...DEFAULT_UI_SOUND_PREFERENCES, ...overrides },
+    experience: "sky" as ExperienceId,
+    hidden: false,
+    locked: false,
+    active: true,
+    audio: true,
+    at: 10_000,
+  };
+  const context = {} as CueContext;
+  const render = vi.fn<CueEngine["render"]>(() => 5);
+  const withContext = vi.fn((build: (context: CueContext) => number) => {
+    if (!state.audio) return false;
+    build(context);
+    return true;
+  });
+  const sounds = createUISounds({
+    player: { withContext },
+    engine: { render },
+    preferences: () => state.preferences,
+    experience: () => state.experience,
+    windowHidden: () => state.hidden,
+    appLocked: () => state.locked,
+    userActive: () => state.active,
+    now: () => state.at,
+  });
+  return { state, render, withContext, context, play: sounds.play };
+}
 
-describe("uiSounds", () => {
-  beforeEach(() => {
-    vi.clearAllMocks();
+describe("the event map", () => {
+  it("gives every event a cue every theme carries, and a known emphasis", () => {
+    for (const event of EVENTS) {
+      const { cue, emphasis } = EVENT_MAP[event];
+      for (const theme of Object.values(THEMES)) expect(theme[cue], `${event} ${cue}`).toBeDefined();
+      expect(["subtle", "normal", "strong"]).toContain(emphasis);
+    }
   });
 
-  describe("event map", () => {
-    it("maps all UI events to valid cues and emphasis levels", () => {
-      const validCues = ["tap", "type", "select", "toggle", "open", "close", "navigate",
-                         "success", "warning", "error", "loading", "ready", "attention", "count"];
-      const validEmphasis = ["subtle", "normal", "strong"];
+  it("is the brief's table: each event, its cue, its emphasis and which way it goes", () => {
+    const table: [UISoundEvent, string, string, string | undefined][] = [
+      ["callJoin", "open", "normal", undefined],
+      ["callLeave", "close", "normal", undefined],
+      ["toggleOn", "toggle", "subtle", "forward"],
+      ["toggleOff", "toggle", "subtle", "back"],
+      ["reactionAdd", "select", "subtle", "forward"],
+      ["reactionRemove", "select", "subtle", "back"],
+      ["created", "success", "normal", undefined],
+      ["confirmOpen", "warning", "subtle", undefined],
+      ["deleted", "close", "strong", undefined],
+      ["errorToast", "error", "normal", undefined],
+      ["successToast", "success", "subtle", undefined],
+      ["travelForward", "navigate", "subtle", "forward"],
+      ["travelBack", "navigate", "subtle", "back"],
+      ["friendRequestSent", "success", "subtle", undefined],
+      ["friendRequestAccepted", "success", "normal", undefined],
+      ["transferDone", "ready", "subtle", undefined],
+      ["layerOpen", "open", "subtle", undefined],
+      ["layerClose", "close", "subtle", undefined],
+      ["click", "tap", "subtle", undefined],
+    ];
+    expect(table.map(([event]) => event).sort()).toEqual([...EVENTS].sort());
+    for (const [event, cue, emphasis, direction] of table) {
+      expect(EVENT_MAP[event], event).toMatchObject({ cue, emphasis });
+      expect(EVENT_MAP[event].direction, event).toBe(direction);
+    }
+  });
 
-      Object.entries(EVENT_MAP).forEach(([event, mapping]) => {
-        expect(validCues).toContain(mapping.cue);
-        expect(validEmphasis).toContain(mapping.emphasis);
+  it("plays no sound for typing, loading or counts", () => {
+    const cues = new Set(EVENTS.map((event) => EVENT_MAP[event].cue));
+    for (const cue of ["type", "loading", "count", "attention"]) expect(cues.has(cue as never)).toBe(false);
+  });
+
+  it("puts the look in a material: Night and Lens mech, Pixel bubble, Relay press, the rest default", () => {
+    expect(EXPERIENCE_TO_THEME).toEqual({
+      sky: "default",
+      night: "mech",
+      lens: "mech",
+      horizon: "default",
+      pixel: "bubble",
+      relay: "press",
+    });
+    expect(Object.keys(EXPERIENCE_TO_THEME).sort()).toEqual([...EXPERIENCE_IDS].sort());
+  });
+});
+
+describe("playing an event", () => {
+  it("renders its cue on the shared context at its emphasis, direction and the volume", () => {
+    const { state, play, render, context } = setup({ clickSounds: true, volume: 50 });
+    for (const event of EVENTS) {
+      state.at += 10_000;
+      render.mockClear();
+      play(event);
+      const { cue, emphasis, direction } = EVENT_MAP[event];
+      expect(render, event).toHaveBeenCalledTimes(1);
+      expect(render).toHaveBeenCalledWith(context, cue, {
+        theme: "default",
+        emphasis,
+        direction,
+        volume: volumeLevel(50) * CUE_GAIN,
       });
-    });
-
-    it("includes all documented events from the brief", () => {
-      const expectedEvents: UIEvent[] = [
-        "callJoin",
-        "callLeave",
-        "muteToggle",
-        "deafenToggle",
-        "pttLatch",
-        "reactionAdd",
-        "reactionRemove",
-        "itemCreate",
-        "confirmOpen",
-        "itemDelete",
-        "errorToast",
-        "successToast",
-        "navigateForward",
-        "navigateBack",
-        "friendRequestSend",
-        "friendRequestAccept",
-        "uploadComplete",
-        "downloadComplete",
-        "menuOpen",
-        "menuClose",
-      ];
-
-      expectedEvents.forEach((event) => {
-        expect(EVENT_MAP).toHaveProperty(event);
-      });
-    });
-
-    it("plays the correct cue for join/leave events", () => {
-      const deps: UISoundsDeps = {
-        soundsEnabled: () => true,
-        volume: () => 70,
-        experience: () => "sky",
-        windowHidden: () => false,
-        appLocked: () => false,
-      };
-
-      uiSound("callJoin", deps);
-      expect(mockPlay).toHaveBeenCalledWith("open", expect.objectContaining({ emphasis: "normal" }));
-
-      mockPlay.mockClear();
-
-      uiSound("callLeave", deps);
-      expect(mockPlay).toHaveBeenCalledWith("close", expect.objectContaining({ emphasis: "normal" }));
-    });
-
-    it("plays subtle toggles for mute/deafen/ptt", () => {
-      const deps: UISoundsDeps = {
-        soundsEnabled: () => true,
-        volume: () => 70,
-        experience: () => "sky",
-        windowHidden: () => false,
-        appLocked: () => false,
-      };
-
-      uiSound("muteToggle", deps);
-      expect(mockPlay).toHaveBeenCalledWith("toggle", expect.objectContaining({ emphasis: "subtle" }));
-    });
+    }
   });
 
-  describe("experience to theme mapping", () => {
-    it("maps each experience to its correct theme", () => {
-      const expectedMapping = {
-        sky: "default",
-        night: "mech",
-        lens: "mech",
-        horizon: "default",
-        pixel: "bubble",
-        relay: "press",
-      } as const;
-
-      (Object.entries(expectedMapping) as Array<[keyof typeof expectedMapping, string]>).forEach(
-        ([experience, theme]) => {
-          expect(EXPERIENCE_TO_THEME[experience]).toBe(theme);
-        },
-      );
-    });
-
-    it("passes the correct theme to cuelume when playing a sound", () => {
-      const deps: UISoundsDeps = {
-        soundsEnabled: () => true,
-        volume: () => 70,
-        experience: () => "pixel",
-        windowHidden: () => false,
-        appLocked: () => false,
-      };
-
-      uiSound("itemCreate", deps);
-      expect(mockPlay).toHaveBeenCalledWith("success", expect.objectContaining({ theme: "bubble" }));
-    });
+  it("plays in the material of the look on screen", () => {
+    for (const experience of EXPERIENCE_IDS) {
+      const { state, play, render } = setup();
+      state.experience = experience;
+      play("created");
+      expect(render.mock.calls[0]?.[2].theme, experience).toBe(EXPERIENCE_TO_THEME[experience]);
+    }
   });
 
-  describe("settings control", () => {
-    it("silences when UI sounds are disabled", () => {
-      const deps: UISoundsDeps = {
-        soundsEnabled: () => false,
-        volume: () => 70,
-        experience: () => "sky",
-        windowHidden: () => false,
-        appLocked: () => false,
-      };
-
-      uiSound("callJoin", deps);
-      expect(mockPlay).not.toHaveBeenCalled();
-    });
-
-    it("silences when volume is zero", () => {
-      const deps: UISoundsDeps = {
-        soundsEnabled: () => true,
-        volume: () => 0,
-        experience: () => "sky",
-        windowHidden: () => false,
-        appLocked: () => false,
-      };
-
-      uiSound("callJoin", deps);
-      expect(mockPlay).not.toHaveBeenCalled();
-    });
-
-    it("passes volume to cuelume", () => {
-      const deps: UISoundsDeps = {
-        soundsEnabled: () => true,
-        volume: () => 50,
-        experience: () => "sky",
-        windowHidden: () => false,
-        appLocked: () => false,
-      };
-
-      uiSound("successToast", deps);
-      expect(mockPlay).toHaveBeenCalledWith("success", expect.objectContaining({ volume: 50 }));
-    });
+  it("follows a look switch from the next cue on", () => {
+    const { state, play, render } = setup();
+    play("created");
+    state.experience = "night";
+    state.at += SETTLE_MS;
+    play("created");
+    state.experience = "pixel";
+    state.at += SETTLE_MS;
+    play("created");
+    expect(render.mock.calls.map((call) => call[2].theme)).toEqual(["default", "mech", "bubble"]);
   });
 
-  describe("window and lock state", () => {
-    it("silences when the window is hidden", () => {
-      const deps: UISoundsDeps = {
-        soundsEnabled: () => true,
-        volume: () => 70,
-        experience: () => "sky",
-        windowHidden: () => true,
-        appLocked: () => false,
-      };
+  it("reads the volume when the cue plays", () => {
+    const { state, play, render } = setup({ volume: 100 });
+    play("created");
+    state.preferences = { ...state.preferences, volume: 20 };
+    state.at += SETTLE_MS;
+    play("created");
+    expect(render.mock.calls.map((call) => call[2].volume)).toEqual([
+      CUE_GAIN,
+      volumeLevel(20) * CUE_GAIN,
+    ]);
+  });
+});
 
-      uiSound("callJoin", deps);
-      expect(mockPlay).not.toHaveBeenCalled();
-    });
-
-    it("silences when the app is locked", () => {
-      const deps: UISoundsDeps = {
-        soundsEnabled: () => true,
-        volume: () => 70,
-        experience: () => "sky",
-        windowHidden: () => false,
-        appLocked: () => true,
-      };
-
-      uiSound("callJoin", deps);
-      expect(mockPlay).not.toHaveBeenCalled();
-    });
-
-    it("plays normally when unlocked and window is visible", () => {
-      const deps: UISoundsDeps = {
-        soundsEnabled: () => true,
-        volume: () => 70,
-        experience: () => "sky",
-        windowHidden: () => false,
-        appLocked: () => false,
-      };
-
-      uiSound("itemCreate", deps);
-      expect(mockPlay).toHaveBeenCalled();
-    });
+describe("what silences the cues", () => {
+  it("turning interface sounds off silences every event, clicks included", () => {
+    const { state, play, render } = setup({ uiSounds: false, clickSounds: true });
+    for (const event of EVENTS) {
+      state.at += 10_000;
+      play(event);
+    }
+    expect(render).not.toHaveBeenCalled();
   });
 
-  describe("theme switching", () => {
-    it("updates cuelume theme on every look switch", () => {
-      setUITheme("night");
-      expect(mockSetTheme).toHaveBeenCalledWith("mech");
-
-      mockSetTheme.mockClear();
-
-      setUITheme("pixel");
-      expect(mockSetTheme).toHaveBeenCalledWith("bubble");
-    });
+  it("silences at volume zero", () => {
+    const { play, render } = setup({ volume: 0 });
+    play("created");
+    expect(render).not.toHaveBeenCalled();
   });
 
-  describe("edge cases", () => {
-    it("handles rapid repeated events", () => {
-      const deps: UISoundsDeps = {
-        soundsEnabled: () => true,
-        volume: () => 70,
-        experience: () => "sky",
-        windowHidden: () => false,
-        appLocked: () => false,
-      };
+  it("keeps click sounds off by default, and a click needs interface sounds on", () => {
+    expect(DEFAULT_UI_SOUND_PREFERENCES.clickSounds).toBe(false);
+    const off = setup();
+    off.play("click");
+    off.state.at += 1_000;
+    off.play("created");
+    expect(off.render.mock.calls.map((call) => call[1])).toEqual(["success"]);
 
-      uiSound("muteToggle", deps);
-      uiSound("muteToggle", deps);
-      uiSound("muteToggle", deps);
+    const on = setup({ clickSounds: true });
+    on.play("click");
+    expect(on.render.mock.calls.map((call) => call[1])).toEqual(["tap"]);
 
-      expect(mockPlay).toHaveBeenCalledTimes(3);
-    });
-
-    it("handles rapid look switches", () => {
-      const experiences = ["sky", "night", "lens", "horizon", "pixel", "relay"] as const;
-
-      experiences.forEach((exp) => {
-        setUITheme(exp);
-      });
-
-      expect(mockSetTheme).toHaveBeenCalledTimes(6);
-    });
-
-    it("ignores invalid event types gracefully", () => {
-      const deps: UISoundsDeps = {
-        soundsEnabled: () => true,
-        volume: () => 70,
-        experience: () => "sky",
-        windowHidden: () => false,
-        appLocked: () => false,
-      };
-
-      // TypeScript would normally prevent this, but testing defensive behavior
-      uiSound("invalidEvent" as UIEvent, deps);
-      expect(mockPlay).not.toHaveBeenCalled();
-    });
-
-    it("respects all silencing conditions simultaneously", () => {
-      const deps: UISoundsDeps = {
-        soundsEnabled: () => false,
-        volume: () => 0,
-        experience: () => "sky",
-        windowHidden: () => true,
-        appLocked: () => true,
-      };
-
-      uiSound("callJoin", deps);
-      expect(mockPlay).not.toHaveBeenCalled();
-    });
-
-    it("plays with various volume levels", () => {
-      const volumes = [1, 25, 50, 75, 100];
-
-      volumes.forEach((vol) => {
-        mockPlay.mockClear();
-
-        const deps: UISoundsDeps = {
-          soundsEnabled: () => true,
-          volume: () => vol,
-          experience: () => "sky",
-          windowHidden: () => false,
-          appLocked: () => false,
-        };
-
-        uiSound("successToast", deps);
-        expect(mockPlay).toHaveBeenCalledWith("success", expect.objectContaining({ volume: vol }));
-      });
-    });
-
-    it("transitions from locked to unlocked state", () => {
-      const deps: UISoundsDeps = {
-        soundsEnabled: () => true,
-        volume: () => 70,
-        experience: () => "sky",
-        windowHidden: () => false,
-        appLocked: () => true,
-      };
-
-      // Locked: no sound
-      uiSound("callJoin", deps);
-      expect(mockPlay).not.toHaveBeenCalled();
-
-      // Transition to unlocked
-      const unlockedDeps: UISoundsDeps = { ...deps, appLocked: () => false };
-
-      mockPlay.mockClear();
-      uiSound("callJoin", unlockedDeps);
-      expect(mockPlay).toHaveBeenCalled();
-    });
-
-    it("transitions from hidden to visible window", () => {
-      const deps: UISoundsDeps = {
-        soundsEnabled: () => true,
-        volume: () => 70,
-        experience: () => "sky",
-        windowHidden: () => true,
-        appLocked: () => false,
-      };
-
-      // Hidden: no sound
-      uiSound("callJoin", deps);
-      expect(mockPlay).not.toHaveBeenCalled();
-
-      // Transition to visible
-      const visibleDeps: UISoundsDeps = { ...deps, windowHidden: () => false };
-
-      mockPlay.mockClear();
-      uiSound("callJoin", visibleDeps);
-      expect(mockPlay).toHaveBeenCalled();
-    });
+    const needs = setup({ clickSounds: true, uiSounds: false });
+    needs.play("click");
+    expect(needs.render).not.toHaveBeenCalled();
   });
 
-  describe("all mapped events play", () => {
-    it("plays a sound for every mapped event when enabled", () => {
-      const deps: UISoundsDeps = {
-        soundsEnabled: () => true,
-        volume: () => 70,
-        experience: () => "sky",
-        windowHidden: () => false,
-        appLocked: () => false,
-      };
+  it("is silent while the app is locked, and plays again once it is not", () => {
+    const { state, play, render } = setup();
+    state.locked = true;
+    play("created");
+    expect(render).not.toHaveBeenCalled();
+    state.locked = false;
+    play("created");
+    expect(render).toHaveBeenCalledTimes(1);
+  });
 
-      const events = Object.keys(EVENT_MAP) as UIEvent[];
+  it("is silent while the window is hidden, and plays again once it shows", () => {
+    const { state, play, render } = setup();
+    state.hidden = true;
+    play("created");
+    expect(render).not.toHaveBeenCalled();
+    state.hidden = false;
+    play("created");
+    expect(render).toHaveBeenCalledTimes(1);
+  });
 
-      events.forEach((event) => {
-        mockPlay.mockClear();
-        uiSound(event, deps);
-        expect(mockPlay).toHaveBeenCalledTimes(1);
-      });
+  it("is silent until the person has touched the page (a browser starts no audio before)", () => {
+    const { state, play, render, withContext } = setup();
+    state.active = false;
+    play("created");
+    expect(render).not.toHaveBeenCalled();
+    expect(withContext).not.toHaveBeenCalled();
+  });
+
+  it("never fails the action it answers: a context that throws is skipped and not remembered", () => {
+    const { play, render } = setup();
+    render.mockImplementationOnce(() => {
+      throw new Error("createConvolver is not supported");
     });
+    expect(() => play("created")).not.toThrow();
+    play("layerClose");
+    expect(render).toHaveBeenCalledTimes(2);
+  });
+
+  it("does not remember a cue that made no sound, so the next one is not held back", () => {
+    const { state, play, render } = setup();
+    state.audio = false;
+    play("deleted");
+    state.audio = true;
+    play("layerClose");
+    expect(render.mock.calls.map((call) => call[1])).toEqual(["close"]);
+    expect(render.mock.calls[0]?.[2].emphasis).toBe("subtle");
+  });
+});
+
+describe("several events in one moment", () => {
+  const played = (render: ReturnType<typeof setup>["render"]) =>
+    render.mock.calls.map((call) => `${call[1]}:${call[2].emphasis}`);
+
+  it("drops a cue less important than the one just played: a dialog closing after its deletion", () => {
+    const { state, play, render } = setup();
+    play("deleted");
+    state.at += 20;
+    play("layerClose");
+    state.at += 20;
+    play("successToast");
+    expect(played(render)).toEqual(["close:strong"]);
+  });
+
+  it("lets the more important cue through at once, and equals side by side", () => {
+    const { state, play, render } = setup();
+    play("layerClose");
+    state.at += 20;
+    play("deleted");
+    state.at += 20;
+    play("callJoin");
+    state.at += 20;
+    play("errorToast");
+    expect(played(render)).toEqual(["close:subtle", "close:strong", "open:normal", "error:normal"]);
+  });
+
+  it("lets an unimportant cue through again once the moment has passed", () => {
+    const { state, play, render } = setup();
+    play("deleted");
+    state.at += SETTLE_MS;
+    play("layerClose");
+    expect(played(render)).toEqual(["close:strong", "close:subtle"]);
+  });
+
+  it("plays two cues of the same importance both: mute on, then off", () => {
+    const { state, play, render } = setup();
+    play("toggleOn");
+    state.at += REPEAT_MS;
+    play("toggleOff");
+    expect(render.mock.calls.map((call) => call[2].direction)).toEqual(["forward", "back"]);
+  });
+
+  it("never restarts the same event within a few ticks of itself: four invites made at once", () => {
+    const { state, play, render } = setup();
+    for (let invite = 0; invite < 4; invite += 1) {
+      play("created");
+      state.at += 20;
+    }
+    expect(render).toHaveBeenCalledTimes(1);
+    state.at += REPEAT_MS;
+    play("created");
+    expect(render).toHaveBeenCalledTimes(2);
+  });
+
+  it("hears a layer that closes the moment it opened as opening only, and a real close as both", () => {
+    const flicker = setup();
+    flicker.play("layerOpen");
+    flicker.state.at += FLICKER_MS - 1;
+    flicker.play("layerClose");
+    flicker.state.at += 1;
+    flicker.play("layerOpen");
+    expect(played(flicker.render)).toEqual(["open:subtle"]);
+
+    const real = setup();
+    real.play("layerOpen");
+    real.state.at += FLICKER_MS;
+    real.play("layerClose");
+    expect(played(real.render)).toEqual(["open:subtle", "close:subtle"]);
+  });
+
+  it("warns for a confirmation and says nothing more for the dialog that shows it", () => {
+    const { state, play, render } = setup();
+    play("confirmOpen");
+    state.at += 5;
+    play("layerOpen");
+    expect(played(render)).toEqual(["warning:subtle"]);
   });
 });

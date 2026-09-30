@@ -21,6 +21,23 @@ import { HubTooltip } from "./HubTooltip";
 const BUSY_APPEAR_DELAY_MS = 120;
 const BUSY_MIN_VISIBLE_MS = 400;
 
+/**
+ * A press on a button: refused while the button is blocked, else heard (with click sounds on, see
+ * `uiSounds.ts`) and handed to the caller.
+ */
+export function pressButton(
+  blocked: boolean,
+  event: MouseEvent<HTMLButtonElement>,
+  onClick: ((event: MouseEvent<HTMLButtonElement>) => void) | undefined,
+): void {
+  if (blocked) {
+    event.preventDefault();
+    return;
+  }
+  uiSound("click");
+  onClick?.(event);
+}
+
 export type HubButtonVariant = "primary" | "secondary" | "ghost" | "quiet" | "danger" | "link";
 /** "compact"/"default"/"large" are the pre-rebuild names, kept as aliases of "sm"/"md"/"lg". */
 export type HubButtonSize = "xs" | "sm" | "md" | "lg" | "compact" | "default" | "large";
@@ -81,14 +98,7 @@ export const HubButton = forwardRef<HTMLButtonElement, HubButtonProps>(function 
   const showBusyIndicator = useDelayedBusyIndicator(effectiveState);
   const blocked = effectiveState === "busy" || disabled === true;
 
-  const handleClick = (event: MouseEvent<HTMLButtonElement>) => {
-    if (blocked) {
-      event.preventDefault();
-      return;
-    }
-    uiSound("click");
-    onClick?.(event);
-  };
+  const handleClick = (event: MouseEvent<HTMLButtonElement>) => pressButton(blocked, event, onClick);
   const handleKeyDown = (event: KeyboardEvent<HTMLButtonElement>) => {
     if (blocked && (event.key === "Enter" || event.key === " ")) {
       event.preventDefault();
@@ -281,14 +291,7 @@ export const HubIconButton = forwardRef<HTMLButtonElement, HubIconButtonProps>(f
   // and only its activation is blocked, so focus never falls to the page
   // while the command it started runs.
   const blocked = disabled === true;
-  const handleClick = (event: MouseEvent<HTMLButtonElement>) => {
-    if (blocked) {
-      event.preventDefault();
-      return;
-    }
-    uiSound("click");
-    onClick?.(event);
-  };
+  const handleClick = (event: MouseEvent<HTMLButtonElement>) => pressButton(blocked, event, onClick);
   const handleKeyDown = (event: KeyboardEvent<HTMLButtonElement>) => {
     if (blocked && (event.key === "Enter" || event.key === " ")) {
       event.preventDefault();

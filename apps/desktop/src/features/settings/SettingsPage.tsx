@@ -4,8 +4,9 @@
 // (the label column is 40% wide, stacking under 720px of the `hub-stage`
 // container), and a reserved action bar for sections that save explicitly.
 
-import type { ReactNode } from "react";
+import { useEffect, type ReactNode } from "react";
 
+import { uiSound } from "../../app/sounds/uiSounds";
 import { HubSurface } from "../../shared/ui/primitive/HubSurface";
 
 export function SettingsPage({
@@ -148,6 +149,10 @@ export function SettingsResult({
   icon?: ReactNode;
   children: ReactNode;
 }) {
+  // A saved setting is heard once, as its confirmation appears.
+  useEffect(() => {
+    if (tone === "success") uiSound("successToast");
+  }, [tone]);
   return (
     <p
       data-scope="settings-page"

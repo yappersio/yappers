@@ -1,7 +1,10 @@
-import { describe, expect, it } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 
+import { uiSound } from "../../app/sounds/uiSounds";
 import type { FriendControlResponse } from "../../bridge/backend";
 import { createPeopleSessionStore } from "./peopleSessionStore";
+
+vi.mock("../../app/sounds/uiSounds", () => ({ uiSound: vi.fn() }));
 
 describe("People feature session", () => {
   it("scopes outcomes to account and request generation", () => {
@@ -215,3 +218,59 @@ function response(
     networkRefreshFailed: false,
   };
 }
+
+describe("the interface sounds of friend requests", () => {
+  const heard = () => vi.mocked(uiSound).mock.calls.map((call) => call[0]);
+
+  beforeEach(() => {
+    vi.mocked(uiSound).mockClear();
+  });
+
+  it("hears a request sent when it settles, whichever way it went out", () => {
+    const store = createPeopleSessionStore();
+    store.getState().activate("account-a");
+    for (const path of ["direct_receipt", "deferred"] as const) {
+      const generation = store.getState().begin("account-a");
+      expect(store.getState().settle("account-a", generation, response(path))).toBe(true);
+    }
+    expect(heard()).toEqual(["friendRequestSent", "friendRequestSent"]);
+  });
+
+  it("is silent for a request that failed, was abandoned or settles late for a stale generation", () => {
+    const store = createPeopleSessionStore();
+    store.getState().activate("account-a");
+    const failed = store.getState().begin("account-a");
+    store.getState().fail("account-a", failed, "friend_request_failed");
+    const abandoned = store.getState().begin("account-a");
+    store.getState().abandon("account-a", abandoned);
+    const stale = store.getState().begin("account-a");
+    store.getState().begin("account-a");
+    expect(store.getState().settle("account-a", stale, response("deferred"))).toBe(false);
+    expect(heard()).toEqual([]);
+  });
+
+  it("hears a request accepted when the backend has taken the decision, not an ignored one", () => {
+    const store = createPeopleSessionStore();
+    store.getState().activate("account-a");
+    const accepting = store.getState().beginRelationship("account-a", "contact-a", "accept", "pending");
+    expect(store.getState().settleRelationship("account-a", "contact-a", accepting)).toBe(true);
+    expect(heard()).toEqual(["friendRequestAccepted"]);
+
+    const ignoring = store.getState().beginRelationship("account-a", "contact-b", "ignore", "pending");
+    store.getState().settleRelationship("account-a", "contact-b", ignoring);
+    const blocking = store.getState().beginRelationship("account-a", "contact-c", "block", "accepted");
+    store.getState().settleRelationship("account-a", "contact-c", blocking);
+    expect(heard()).toEqual(["friendRequestAccepted"]);
+  });
+
+  it("is silent for an accept that failed or that a newer decision replaced", () => {
+    const store = createPeopleSessionStore();
+    store.getState().activate("account-a");
+    const failing = store.getState().beginRelationship("account-a", "contact-a", "accept", "pending");
+    store.getState().failRelationship("account-a", "contact-a", failing, "friend_decision_failed");
+    const replaced = store.getState().beginRelationship("account-a", "contact-a", "accept", "pending");
+    store.getState().beginRelationship("account-a", "contact-a", "ignore", "pending");
+    expect(store.getState().settleRelationship("account-a", "contact-a", replaced)).toBe(false);
+    expect(heard()).toEqual([]);
+  });
+});

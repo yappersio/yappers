@@ -38,6 +38,7 @@ export async function renameScopedSpaceAction(
   try {
     await scopedRenameSpace(spaceId, name);
     await fetchScopedSpaceList(store);
+    uiSound("successToast");
     return { ok: true };
   } catch (error) {
     return { ok: false, errorCode: commandErrorCode(error) };

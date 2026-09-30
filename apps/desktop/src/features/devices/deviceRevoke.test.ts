@@ -1,5 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
+import { uiSound } from "../../app/sounds/uiSounds";
 import type { AppSnapshot, DeviceRevokeResponse, DeviceSnapshot } from "../../bridge/backend";
 import { getAppSnapshot, revokeDevice } from "../../bridge/backend";
 import { enCatalog } from "../../i18n/catalogs/en";
@@ -8,6 +9,8 @@ import { createConfirmQueue } from "../../shared/ui/overlay/confirmQueue";
 import { canonicalStore } from "../../state/canonical/canonicalStore";
 import { feedbackStore } from "../../state/utility/feedbackStore";
 import { deviceRevokeRequest, revokeDeviceAction, type DeviceRevokeContext } from "./deviceRevoke";
+
+vi.mock("../../app/sounds/uiSounds", () => ({ uiSound: vi.fn() }));
 
 vi.mock("../../bridge/backend", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../bridge/backend")>()),
@@ -203,5 +206,31 @@ describe("revokeDeviceAction", () => {
       ok: false,
       message: trCatalog.devices.error("device_generation_not_active"),
     });
+  });
+});
+
+describe("the interface sound of a revoked device", () => {
+  beforeEach(() => {
+    vi.mocked(uiSound).mockClear();
+  });
+
+  it("is heard as a deletion once the backend has revoked the device", async () => {
+    vi.mocked(revokeDevice).mockResolvedValue(answer({ snapshot: appSnapshot("revoked") }));
+    await expect(revokeDeviceAction(context())).resolves.toMatchObject({ ok: true });
+    expect(vi.mocked(uiSound).mock.calls).toEqual([["deleted"]]);
+  });
+
+  it("is heard for a revocation whose refresh fell short too, and silent for a refusal", async () => {
+    vi.mocked(revokeDevice).mockResolvedValue(answer({ snapshot: null, viewRefreshDegraded: true }));
+    vi.mocked(getAppSnapshot).mockRejectedValue(new Error("offline"));
+    await expect(revokeDeviceAction(context())).resolves.toMatchObject({ ok: true });
+    expect(vi.mocked(uiSound).mock.calls).toEqual([["deleted"]]);
+
+    vi.mocked(uiSound).mockClear();
+    vi.mocked(revokeDevice).mockRejectedValue({ code: "device_revoke_failed" });
+    await expect(revokeDeviceAction(context())).resolves.toMatchObject({ ok: false });
+    vi.mocked(revokeDevice).mockResolvedValue(answer({ deviceId: "another-device" }));
+    await expect(revokeDeviceAction(context())).resolves.toMatchObject({ ok: false });
+    expect(uiSound).not.toHaveBeenCalled();
   });
 });

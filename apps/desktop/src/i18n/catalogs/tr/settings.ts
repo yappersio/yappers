@@ -139,7 +139,7 @@ export const settingsMessages: MessageCatalog["settings"] = {
   noiseLicenseTrigger: "Gürültü engelleme lisansı (BSD-3-Clause)",
   soundsCreditTitle: "Arayüz sesleri",
   soundsCredit:
-    "Arayüz sesleri, Daniel Hultin'in Cuelume'unu kullanır, Web Audio ile sentezlenen kuratörlü etkileşim sesleri (MIT).",
+    "Arayüz sesleri, Daniel Belyi'nin Web Audio ile sentezlenen özenle seçilmiş etkileşim seslerinden oluşan Cuelume kitaplığının uyarlanmış bir kopyasıyla üretilir (MIT).",
   soundsLicenseTrigger: "Arayüz sesleri lisansı (MIT)",
   yes: "Evet",
   no: "Hayır",

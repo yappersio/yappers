@@ -1,5 +1,6 @@
-import { describe, expect, it, vi } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 
+import { uiSound } from "../../app/sounds/uiSounds";
 import type { DmAttachmentSnapshot } from "../../bridge/dmAttachmentsBridge";
 
 import {
@@ -10,6 +11,7 @@ import {
   type DmTransferDependencies,
 } from "./dmAttachmentStore";
 
+vi.mock("../../app/sounds/uiSounds", () => ({ uiSound: vi.fn() }));
 vi.mock("./ConversationQueryAdapter", () => ({
   conversationQueryAdapter: { refreshNewest: vi.fn() },
 }));
@@ -214,5 +216,36 @@ describe("effectiveDmAttachment", () => {
       state: "failed",
       failure: "dm_attachment_sender_unreachable",
     });
+  });
+});
+
+describe("the interface sound of a downloaded file", () => {
+  beforeEach(() => {
+    vi.mocked(uiSound).mockClear();
+  });
+
+  it("is heard once the download has ended, not while it runs", async () => {
+    const { store, fetcher } = transfers();
+    const running = store.download(TARGET);
+    expect(uiSound).not.toHaveBeenCalled();
+    fetcher.calls[0]?.resolve();
+    await running;
+    expect(vi.mocked(uiSound).mock.calls).toEqual([["transferDone"]]);
+  });
+
+  it("is silent for a download that failed and for a double click on one already running", async () => {
+    const { store, fetcher } = transfers();
+    const running = store.download(TARGET);
+    await expect(store.download(TARGET)).resolves.toEqual({ kind: "running" });
+    fetcher.calls[0]?.reject({ code: "dm_attachment_unavailable" });
+    await running;
+    expect(uiSound).not.toHaveBeenCalled();
+  });
+
+  it("is silent for a save to disk, which has its own toast", async () => {
+    const { store, exported } = transfers();
+    exported.mockResolvedValue({ destination: "C:/Downloads" });
+    await store.save(TARGET);
+    expect(uiSound).not.toHaveBeenCalled();
   });
 });

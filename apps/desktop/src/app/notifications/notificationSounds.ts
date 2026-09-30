@@ -47,7 +47,7 @@ export interface SoundPlayer {
   prime(): void;
 }
 
-/** The player, and the loan of its one audio context to the app's other sounds (the interface cues). */
+/** The player, and the loan of its one audio context to the app's other sounds (interface cues). */
 export interface SharedSoundPlayer extends SoundPlayer {
   /**
    * Runs `build` on the awake context. `build` schedules a sound and returns when it ends, in
@@ -166,8 +166,12 @@ export function createSoundPlayer(
     withContext(build) {
       const ready = ensure();
       if (ready === null) return false;
-      silentAt = Math.max(silentAt, build(ready.context));
-      rest(ready.context);
+      try {
+        silentAt = Math.max(silentAt, build(ready.context));
+      } finally {
+        // An awake context always has its rest coming, whether or not the sound was built.
+        rest(ready.context);
+      }
       return true;
     },
   };

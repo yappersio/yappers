@@ -5,6 +5,13 @@ import {
   type NotificationSettingsPatch,
 } from "../../app/notifications/notificationPreferences";
 import { soundPlayer } from "../../app/notifications/notificationSounds";
+import {
+  uiSoundPreferencesStore,
+  useUISoundPreferences,
+  type UISoundPreferences,
+  type UISoundSettingsPatch,
+} from "../../app/sounds/uiSoundPreferences";
+import { uiSound } from "../../app/sounds/uiSounds";
 import { useI18n } from "../../i18n/I18nProvider";
 import { useAppearance } from "../../shared/theme/useAppearance";
 import { HubButton } from "../../shared/ui/primitive/HubButton";
@@ -14,33 +21,46 @@ import { SettingsGroup, SettingsPage, SettingsRow } from "./SettingsPage";
 
 /**
  * The notification settings of this device (plan slice T5): system notifications and whether they
- * show the message text, the look's sounds and their volume, and Do Not Disturb. Every control
- * writes the device preference store at once (`notificationPreferences.ts`); nothing is saved per
- * account or synced. Which Spaces and channels are muted is set where they are: the Space's menu in
- * the switcher and the bell in the channel header.
+ * show the message text, the look's sounds and their volume, and Do Not Disturb; and the interface
+ * sounds (test round 1, T47): the cues that answer the person's own actions, their volume of their
+ * own, and a tap on every button click. Every control writes a device preference store at once
+ * (`notificationPreferences.ts`, `uiSoundPreferences.ts`); nothing is saved per account or synced.
+ * Which Spaces and channels are muted is set where they are: the Space's menu in the switcher and
+ * the bell in the channel header.
  */
 export function SettingsNotificationsSection() {
   const { effective } = useAppearance();
   const preferences = useNotificationPreferences((state) => state.preferences);
+  const interfaceSounds = useUISoundPreferences((state) => state.preferences);
   return (
     <SettingsNotificationsView
       preferences={preferences}
       onUpdate={notificationPreferencesStore.getState().update}
       onPlay={(volume) => soundPlayer.play("message", effective.experience, volume)}
+      interfaceSounds={interfaceSounds}
+      onUpdateInterfaceSounds={uiSoundPreferencesStore.getState().update}
+      onPlayInterfaceSound={() => uiSound("created")}
     />
   );
 }
 
-/** The controls themselves, presentational so they render without the store. */
+/** The controls themselves, presentational so they render without the stores. */
 export function SettingsNotificationsView({
   preferences,
   onUpdate,
   onPlay,
+  interfaceSounds,
+  onUpdateInterfaceSounds,
+  onPlayInterfaceSound,
 }: {
   preferences: NotificationPreferences;
   onUpdate(patch: NotificationSettingsPatch): void;
   /** Plays the look's message sound at `volume` (0 to 100). */
   onPlay(volume: number): void;
+  interfaceSounds: UISoundPreferences;
+  onUpdateInterfaceSounds(patch: UISoundSettingsPatch): void;
+  /** Plays an interface cue in the look at the volume just set. */
+  onPlayInterfaceSound(): void;
 }) {
   const { messages } = useI18n();
   const text = messages.notifications;
@@ -102,31 +122,31 @@ export function SettingsNotificationsView({
 
       <SettingsGroup title={text.uiSoundsGroup}>
         <HubSwitch
-          checked={preferences.uiSounds}
+          checked={interfaceSounds.uiSounds}
           label={text.uiSounds}
           description={text.uiSoundsDescription}
-          onCheckedChange={(uiSounds) => onUpdate({ uiSounds })}
+          onCheckedChange={(uiSounds) => onUpdateInterfaceSounds({ uiSounds })}
         />
         <HubSlider
           label={text.uiVolume}
-          value={preferences.volume}
+          value={interfaceSounds.volume}
           min={0}
           max={100}
           step={5}
           format={text.volumePercent}
-          disabled={!preferences.uiSounds}
+          disabled={!interfaceSounds.uiSounds}
           onValueCommit={(volume) => {
-            onUpdate({ volume });
-            // The level just set, heard in the look's UI sound.
-            onPlay(volume);
+            onUpdateInterfaceSounds({ volume });
+            // The level just set, heard in the look's own cue.
+            onPlayInterfaceSound();
           }}
         />
         <HubSwitch
-          checked={preferences.clickSounds}
-          disabled={!preferences.uiSounds}
+          checked={interfaceSounds.clickSounds}
+          disabled={!interfaceSounds.uiSounds}
           label={text.clickSounds}
           description={text.clickSoundsDescription}
-          onCheckedChange={(clickSounds) => onUpdate({ clickSounds })}
+          onCheckedChange={(clickSounds) => onUpdateInterfaceSounds({ clickSounds })}
         />
       </SettingsGroup>
 

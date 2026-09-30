@@ -25,8 +25,6 @@ const stored: NotificationPreferences = {
   doNotDisturb: true,
   mutedSpaces: [SPACE],
   mutedChannels: [channelMuteKey(SPACE, GENERAL)],
-  uiSounds: true,
-  clickSounds: false,
 };
 
 function setup(initial: Record<string, string> = {}) {
@@ -101,8 +99,6 @@ describe("the notification preferences document", () => {
       doNotDisturb: false,
       mutedSpaces: [],
       mutedChannels: [],
-      uiSounds: true,
-      clickSounds: false,
     });
   });
 });

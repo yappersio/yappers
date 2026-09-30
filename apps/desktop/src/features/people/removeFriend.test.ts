@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
+import { uiSound } from "../../app/sounds/uiSounds";
 import { removeFriend, type AppSnapshot, type ContactSnapshot } from "../../bridge/backend";
 import { enCatalog } from "../../i18n/catalogs/en";
 import { trCatalog } from "../../i18n/catalogs/tr";
@@ -12,6 +13,8 @@ import {
   removeFriendRequest,
   runRemoveFriend,
 } from "./removeFriend";
+
+vi.mock("../../app/sounds/uiSounds", () => ({ uiSound: vi.fn() }));
 
 vi.mock("../../bridge/backend", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../bridge/backend")>()),
@@ -35,6 +38,7 @@ function contact(state: ContactSnapshot["state"]): ContactSnapshot {
 
 beforeEach(() => {
   vi.mocked(removeFriend).mockReset();
+  vi.mocked(uiSound).mockClear();
 });
 
 describe("removeFriendRequest", () => {
@@ -131,5 +135,18 @@ describe("a People row's menu", () => {
     expect(contactMenuItemIds(contact("accepted"), { removeFriend: false, unblock: true })).toEqual([
       "block",
     ]);
+  });
+});
+
+describe("the interface sound of a removed friend", () => {
+  it("is heard as a deletion once the friendship has ended, and not when it is refused", async () => {
+    vi.mocked(removeFriend).mockResolvedValue({ revision: 9 } as unknown as AppSnapshot);
+    await runRemoveFriend(YUKI, vi.fn(), TEXT);
+    expect(vi.mocked(uiSound).mock.calls).toEqual([["deleted"]]);
+
+    vi.mocked(uiSound).mockClear();
+    vi.mocked(removeFriend).mockRejectedValue({ code: "contact_not_friend" });
+    await runRemoveFriend(YUKI, vi.fn(), TEXT);
+    expect(uiSound).not.toHaveBeenCalled();
   });
 });

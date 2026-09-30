@@ -1,6 +1,6 @@
 import { useState } from "react";
 
-import cuelumeLicense from "cuelume/LICENSE?raw";
+import cuelumeLicense from "../../app/sounds/cuelume/CUELUME-MIT.txt?raw";
 import noiseSuppressionLicense from "../../shared/audio/NNNOISELESS-BSD-3-CLAUSE.txt?raw";
 import fireCodeLicense from "../../shared/fonts/FIRA-CODE-OFL.txt?raw";
 import mondaLicense from "../../shared/fonts/MONDA-OFL.txt?raw";
@@ -17,8 +17,9 @@ import { SettingsGroup, SettingsPage } from "./SettingsPage";
  * report needs (the build, the relays and paths, the sync state, with Copy
  * diagnostics; `SettingsDiagnostics`), plus the bundled fonts' licences, the
  * credit the fantasy icons' licence (CC BY 3.0) asks for (`SettingsIconsCredit`,
- * test round 1, T11) and the notice of the AI noise suppression's licence
- * (`SettingsNoiseSuppressionCredit`, test round 1, T17).
+ * test round 1, T11), the notice of the interface sounds' licence
+ * (`SettingsSoundsCredit`, test round 1, T47) and the notice of the AI noise
+ * suppression's licence (`SettingsNoiseSuppressionCredit`, test round 1, T17).
  */
 export function SettingsAboutSection({ backend }: { backend: AppSnapshot["backend"] }) {
   const { messages } = useI18n();

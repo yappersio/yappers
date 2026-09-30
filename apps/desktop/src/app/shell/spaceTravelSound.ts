@@ -1,7 +1,7 @@
 // Which way a Space travel sounds (test round 1, T47): forward when the destination is further
-// down the list of Spaces than the one on screen, or when the travel starts from somewhere that
-// is no Space (Home, a chat, Settings); back when it is further up. The list is the switcher's
-// order, so Ctrl+Alt+Up is always the back cue and Ctrl+Alt+Down the forward one.
+// down the account's list of Spaces than the one on screen, or when the travel starts from
+// somewhere that is no Space (Home, a chat, Settings); back when it is further up. The list is
+// the Space list as the query store holds it, not the switcher's arrangement of it.
 
 import type { UISoundEvent } from "../sounds/uiSounds";
 
