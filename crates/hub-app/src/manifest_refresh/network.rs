@@ -654,6 +654,8 @@ pub enum ManifestRefreshNetworkError {
     #[error(transparent)]
     Rebuild(#[from] crate::AccountRebuildError),
     #[error(transparent)]
+    RebuildView(#[from] crate::RebuildAccountViewError),
+    #[error(transparent)]
     GovernanceStore(#[from] hub_store::GovernanceStoreError),
     #[error(transparent)]
     DeviceRouteStore(#[from] hub_store::DeviceRouteStoreError),

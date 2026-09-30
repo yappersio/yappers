@@ -358,11 +358,14 @@ fn require_accepted_contact(
     local_account: AccountId,
     peer_account: AccountId,
 ) -> Result<(), ManifestRefreshNetworkError> {
-    let checkpoint = app
+    let checkpoint = match app
         .store()
         .account_views()
         .load_current_checkpoint(local_account)?
-        .ok_or(ManifestRefreshNetworkError::Unauthorized)?;
+    {
+        Some(checkpoint) => checkpoint,
+        None => app.rebuild_account_view(local_account)?,
+    };
     let accepted = checkpoint
         .snapshot
         .id_body

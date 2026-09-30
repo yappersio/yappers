@@ -579,11 +579,42 @@ fn build_peer_contexts(
     let mut contexts = BTreeMap::new();
     for peer in peers.iter().filter(|peer| peer.frontier.is_some()) {
         let governance = validate_complete_governance(peer.peer_account, &peer.operations)?;
-        let manifests = build_manifest_catalog(
-            peer.peer_account,
-            &governance,
-            &peer.operations,
-            &peer.manifests,
+        let current = governance
+            .reduction()
+            .manifest
+            .clone()
+            .map_err(hub_viewbase::AccountReduceError::from)?;
+        let mut manifests = ManifestCatalog::new();
+        manifests.seed_from_complete_governance(&current, &peer.operations, &governance)?;
+        let anchor = manifests.trusted_manifest_anchor(current.manifest_id)?;
+        let known_operations = peer
+            .operations
+            .iter()
+            .map(|operation| operation.unsigned.governance_op_id)
+            .collect::<BTreeSet<_>>();
+        for manifest in &peer.manifests {
+            if manifest.id_body.account_id != peer.peer_account {
+                return Err(AccountViewPublicationError::EvidenceMismatch);
+            }
+        }
+        manifests.validate_and_insert_from_trusted_anchor_batch(
+            peer.manifests.iter().filter(|manifest| {
+                let available = manifest
+                    .id_body
+                    .governance_heads
+                    .as_slice()
+                    .iter()
+                    .all(|head| known_operations.contains(head));
+                if !available {
+                    tracing::warn!(
+                        peer = ?peer.peer_account,
+                        manifest = ?manifest.manifest_id,
+                        "account view: peer manifest awaits governance refresh"
+                    );
+                }
+                available && manifest.manifest_id != current.manifest_id
+            }),
+            &anchor,
         )?;
         contexts.insert(
             peer.peer_account,

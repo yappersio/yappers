@@ -698,7 +698,23 @@ impl AccountSyncUseCases {
                     remote.target_governance_op_ids.as_slice().to_vec(),
                     entropy,
                 )
-                .await?;
+                .await;
+            let result = match result {
+                Ok(result) => result,
+                Err(error) if is_remote_peer_governance_failure(&error) => {
+                    tracing::warn!(
+                        peer = ?requirement.peer_account,
+                        ?error,
+                        "account sync: peer authority refresh failed"
+                    );
+                    let _ = self.app.publish_state_invalidation(
+                        fetched.account_id(),
+                        [crate::StateInvalidationScope::NetworkRoutes],
+                    );
+                    continue;
+                }
+                Err(error) => return Err(error.into()),
+            };
             if result.manifest_id != target_manifest_id
                 || result.frontier.local_account != fetched.account_id()
                 || result.frontier.peer_account != remote.peer_account
@@ -1099,6 +1115,30 @@ impl From<ManifestRefreshNetworkError> for AccountSyncError {
     }
 }
 
+fn is_remote_peer_governance_failure(error: &PeerGovernanceError) -> bool {
+    matches!(
+        error,
+        PeerGovernanceError::Network(_)
+            | PeerGovernanceError::InvalidClosure
+            | PeerGovernanceError::InvalidPagination
+            | PeerGovernanceError::Shape(_)
+            | PeerGovernanceError::Canonical(_)
+            | PeerGovernanceError::PeerShape(_)
+            | PeerGovernanceError::Crypto(hub_crypto::CryptoError::InvalidSignature)
+            | PeerGovernanceError::RefreshStore(
+                hub_store::PeerGovernanceRefreshStoreError::InvalidPage
+                    | hub_store::PeerGovernanceRefreshStoreError::PageContinuity
+                    | hub_store::PeerGovernanceRefreshStoreError::InvalidClosure
+                    | hub_store::PeerGovernanceRefreshStoreError::MissingTarget
+                    | hub_store::PeerGovernanceRefreshStoreError::TargetManifestMismatch
+                    | hub_store::PeerGovernanceRefreshStoreError::InvalidEvidence
+                    | hub_store::PeerGovernanceRefreshStoreError::ConflictingEvidence
+                    | hub_store::PeerGovernanceRefreshStoreError::PageIndexExhausted
+                    | hub_store::PeerGovernanceRefreshStoreError::ManifestCatalog(_)
+            )
+    )
+}
+
 impl AccountSyncError {
     fn permits_manifest_refresh_fallback(&self) -> bool {
         matches!(
@@ -1130,5 +1170,40 @@ mod manifest_fallback_tests {
 
         assert!(rejected.permits_manifest_refresh_fallback());
         assert!(!unavailable.permits_manifest_refresh_fallback());
+    }
+
+    #[test]
+    fn individual_peer_refresh_failures_do_not_hide_local_authority_errors() {
+        assert!(is_remote_peer_governance_failure(
+            &PeerGovernanceError::Network(hub_net::PeerGovernanceClientError::Timeout,)
+        ));
+        assert!(is_remote_peer_governance_failure(
+            &PeerGovernanceError::InvalidClosure
+        ));
+        assert!(is_remote_peer_governance_failure(
+            &PeerGovernanceError::RefreshStore(
+                hub_store::PeerGovernanceRefreshStoreError::TargetManifestMismatch,
+            )
+        ));
+        assert!(!is_remote_peer_governance_failure(
+            &PeerGovernanceError::Store(hub_store::PeerGovernanceStoreError::Corrupt,)
+        ));
+        assert!(!is_remote_peer_governance_failure(
+            &PeerGovernanceError::AuthorityChanged
+        ));
+        assert!(!is_remote_peer_governance_failure(
+            &PeerGovernanceError::Unauthorized
+        ));
+        assert!(!is_remote_peer_governance_failure(
+            &PeerGovernanceError::Unavailable
+        ));
+        assert!(!is_remote_peer_governance_failure(
+            &PeerGovernanceError::RefreshStore(hub_store::PeerGovernanceRefreshStoreError::Corrupt)
+        ));
+        assert!(!is_remote_peer_governance_failure(
+            &PeerGovernanceError::RefreshStore(
+                hub_store::PeerGovernanceRefreshStoreError::QuotaExceeded,
+            )
+        ));
     }
 }

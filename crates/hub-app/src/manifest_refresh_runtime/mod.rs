@@ -12,13 +12,15 @@ use crate::HubApp;
 
 mod scheduler;
 
-pub const MAX_MANIFEST_REFRESH_RETRY_ROUTES: usize = 64;
+pub const MAX_MANIFEST_REFRESH_RETRY_ROUTES: usize =
+    hub_core::limits::RELATIONSHIP_CONTACT_VIEWS + hub_core::limits::ACTIVE_DEVICES;
 const COMMAND_CAPACITY: usize = 32;
 
 type RouteKey = (AccountId, DeviceId, u32);
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ManifestRefreshRetryRoute {
+    local_account: AccountId,
     account_id: AccountId,
     responder_device_id: DeviceId,
     responder_device_generation: u32,
@@ -34,11 +36,34 @@ impl ManifestRefreshRetryRoute {
         destination: IrohEndpointAddr,
     ) -> Self {
         Self {
+            local_account: account_id,
             account_id,
             responder_device_id,
             responder_device_generation,
             destination,
         }
+    }
+
+    /// Refresh a contact's authority independently of its delivery route.
+    #[must_use]
+    pub const fn new_for_contact(
+        local_account: AccountId,
+        peer_account: AccountId,
+        responder_device_id: DeviceId,
+        responder_device_generation: u32,
+        destination: IrohEndpointAddr,
+    ) -> Self {
+        Self {
+            local_account,
+            account_id: peer_account,
+            responder_device_id,
+            responder_device_generation,
+            destination,
+        }
+    }
+
+    pub(crate) fn is_contact(&self) -> bool {
+        self.local_account != self.account_id
     }
 
     const fn key(&self) -> RouteKey {

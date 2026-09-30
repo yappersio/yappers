@@ -365,45 +365,12 @@ impl<'store> HubCardRepository<'store> {
         governance: &[RootGovernanceEnvelope],
     ) -> Result<HubCardPutOutcome, HubCardStoreError> {
         let peer_account = verified_card.card().unsigned.account_id;
-        crate::peer_governance::validate_closure(local_account, peer_account, governance)
+        let governance = ValidatedGovernanceClosure::validate(peer_account, governance.to_vec())
             .map_err(|_| HubCardStoreError::AuthorityMismatch)?;
-        let prepared_governance = self
-            .store
-            .peer_governance()
-            .prepare_merge(local_account, peer_account, governance)
-            .map_err(|_| HubCardStoreError::AuthorityMismatch)?;
-        let read = self
-            .store
-            .database()
-            .begin_read()
-            .map_err(StoreError::from)?;
-        let prepared_card = prepare_pairing_contact_in_read(
-            &read,
-            local_account,
-            validated_manifest,
-            verified_card,
-            governance,
-        )?;
-        drop(read);
-        let mut write = self
-            .store
-            .database()
-            .begin_write()
-            .map_err(StoreError::from)?;
-        write
-            .set_durability(redb::Durability::Immediate)
-            .map_err(StoreError::from)?;
-        write.set_two_phase_commit(true);
-        write.set_quick_repair(true);
-        let checked_card = check_prepared_hub_card_in_write(&write, &prepared_card)?;
-        crate::peer_governance::prepared_delta::apply_prepared_in_write(
-            &write,
-            &prepared_governance,
-        )
-        .map_err(|_| HubCardStoreError::AuthorityMismatch)?;
-        let outcome = apply_checked_hub_card_in_write(checked_card)?;
-        write.commit().map_err(StoreError::from)?;
-        Ok(outcome)
+        if governance.manifest() != validated_manifest.manifest() {
+            return Err(HubCardStoreError::AuthorityMismatch);
+        }
+        self.put_bootstrap_contact_validated(local_account, &governance, verified_card)
     }
 
     /// Persists a proofless peer HubCard with a sealed closure and card token
@@ -417,16 +384,28 @@ impl<'store> HubCardRepository<'store> {
         let peer_account = verified_card.card().unsigned.account_id;
         let inline_authority =
             validate_bootstrap_contact_validated(local_account, governance, verified_card)?;
-        let prepared_governance = self
-            .store
-            .peer_governance()
-            .prepare_merge_validated(local_account, peer_account, governance)
-            .map_err(|_| HubCardStoreError::AuthorityMismatch)?;
         let read = self
             .store
             .database()
             .begin_read()
             .map_err(StoreError::from)?;
+        let refresh_cleanup =
+            crate::peer_governance_refresh::prepare_contact_refresh_cleanup_in_read(
+                &read,
+                local_account,
+                peer_account,
+            )
+            .map_err(map_contact_refresh_cleanup_error)?;
+        let prepared_governance = self
+            .store
+            .peer_governance()
+            .prepare_contact_refresh_merge_validated_in_read(
+                &read,
+                local_account,
+                peer_account,
+                governance,
+            )
+            .map_err(map_contact_governance_prepare_error)?;
         let prepared_card = prepare_bootstrap_contact_validated_in_read(
             &read,
             local_account,
@@ -446,11 +425,21 @@ impl<'store> HubCardRepository<'store> {
         write.set_two_phase_commit(true);
         write.set_quick_repair(true);
         let checked_card = check_prepared_hub_card_in_write(&write, &prepared_card)?;
+        crate::peer_governance_refresh::check_contact_refresh_cleanup_in_write(
+            &write,
+            &refresh_cleanup,
+        )
+        .map_err(map_contact_refresh_cleanup_error)?;
         crate::peer_governance::prepared_delta::apply_prepared_in_write(
             &write,
             &prepared_governance,
         )
-        .map_err(|_| HubCardStoreError::AuthorityMismatch)?;
+        .map_err(map_contact_governance_apply_error)?;
+        crate::peer_governance_refresh::apply_contact_refresh_cleanup_in_write(
+            &write,
+            &refresh_cleanup,
+        )
+        .map_err(map_contact_refresh_cleanup_error)?;
         let outcome = apply_checked_hub_card_in_write(checked_card)?;
         write.commit().map_err(StoreError::from)?;
         Ok(outcome)
@@ -1941,6 +1930,7 @@ fn detached_authority_from_validated_closure(
     })
 }
 
+#[cfg(test)]
 pub(crate) fn prepare_pairing_contact_in_read(
     read: &redb::ReadTransaction,
     local_account: AccountId,
@@ -2830,10 +2820,67 @@ pub(crate) fn audit_hub_cards(database: &redb::Database) -> Result<(), StoreErro
     Ok(())
 }
 
+fn map_contact_governance_prepare_error(
+    error: crate::PeerGovernanceDeltaPrepareError,
+) -> HubCardStoreError {
+    use crate::{PeerGovernanceDeltaPrepareError, PeerGovernanceStoreError};
+    let error = match error {
+        PeerGovernanceDeltaPrepareError::Store(error) => return error.into(),
+        PeerGovernanceDeltaPrepareError::Corrupt => PeerGovernanceStoreError::Corrupt,
+        PeerGovernanceDeltaPrepareError::QuotaExceeded => PeerGovernanceStoreError::QuotaExceeded,
+        PeerGovernanceDeltaPrepareError::RevisionExhausted => {
+            PeerGovernanceStoreError::RevisionExhausted
+        }
+        PeerGovernanceDeltaPrepareError::CurrentRefreshRequired => {
+            PeerGovernanceStoreError::RefreshInProgress
+        }
+        _ => return HubCardStoreError::AuthorityMismatch,
+    };
+    error.into()
+}
+
+fn map_contact_governance_apply_error(
+    error: crate::PeerGovernanceDeltaApplyError,
+) -> HubCardStoreError {
+    use crate::{PeerGovernanceDeltaApplyError, PeerGovernanceStoreError};
+    let error = match error {
+        PeerGovernanceDeltaApplyError::Store(error) => return error.into(),
+        PeerGovernanceDeltaApplyError::Manifest(error) => return error.into(),
+        PeerGovernanceDeltaApplyError::Corrupt => PeerGovernanceStoreError::Corrupt,
+        PeerGovernanceDeltaApplyError::QuotaExceeded => PeerGovernanceStoreError::QuotaExceeded,
+        PeerGovernanceDeltaApplyError::CasChanged
+        | PeerGovernanceDeltaApplyError::EvidenceChanged => {
+            return HubCardStoreError::PreparedStateChanged;
+        }
+        _ => return HubCardStoreError::AuthorityMismatch,
+    };
+    error.into()
+}
+
+fn map_contact_refresh_cleanup_error(
+    error: crate::PeerGovernanceRefreshStoreError,
+) -> HubCardStoreError {
+    use crate::{PeerGovernanceRefreshStoreError, PeerGovernanceStoreError};
+    match error {
+        PeerGovernanceRefreshStoreError::Store(error) => error.into(),
+        PeerGovernanceRefreshStoreError::PeerGovernance(error) => error.into(),
+        PeerGovernanceRefreshStoreError::ManifestStore(error) => error.into(),
+        PeerGovernanceRefreshStoreError::ConflictingEvidence => {
+            HubCardStoreError::PreparedStateChanged
+        }
+        PeerGovernanceRefreshStoreError::QuotaExceeded => {
+            PeerGovernanceStoreError::QuotaExceeded.into()
+        }
+        _ => PeerGovernanceStoreError::Corrupt.into(),
+    }
+}
+
 #[derive(Debug, thiserror::Error)]
 pub enum HubCardStoreError {
     #[error(transparent)]
     Store(#[from] StoreError),
+    #[error(transparent)]
+    PeerGovernance(#[from] crate::PeerGovernanceStoreError),
     #[error(transparent)]
     Crypto(#[from] CryptoError),
     #[error("HubCard canonical encoding failed: {0}")]
@@ -3548,7 +3595,7 @@ mod tests {
                 "validated bootstrap path must not call {forbidden}",
             );
         }
-        assert!(validated.contains(".prepare_merge_validated("));
+        assert!(validated.contains(".prepare_contact_refresh_merge_validated_in_read("));
         let inline = [validate, prepare_in_read].concat();
         for forbidden in [
             "verify_manifest_governance_proof(",

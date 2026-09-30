@@ -316,7 +316,7 @@ impl<'app> PeerGovernanceUseCases<'app> {
                 || page.unsigned.responder_device_generation != responder_device_generation
                 || page.unsigned.responder_manifest_id != current_manifest.manifest_id
             {
-                return Err(PeerGovernanceError::Unauthorized);
+                return Err(PeerGovernanceError::InvalidClosure);
             }
             verify_peer_governance_page_signature(responder.signing_public_key, page)?;
             operations.extend(page.unsigned.envelopes.as_slice().iter().cloned());

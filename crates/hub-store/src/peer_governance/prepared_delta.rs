@@ -187,7 +187,23 @@ impl PeerGovernanceRepository<'_> {
         self.prepare_merge_validated_in_read(&read, local_account, peer_account, incoming)
     }
 
-    pub(crate) fn prepare_merge_in_read(
+    fn prepare_merge_validated_in_read(
+        &self,
+        read: &redb::ReadTransaction,
+        local_account: AccountId,
+        peer_account: AccountId,
+        incoming: &ValidatedGovernanceClosure,
+    ) -> Result<PreparedPeerGovernanceDelta, PeerGovernanceDeltaPrepareError> {
+        self.prepare_merge_validated_with_refresh_in_read(
+            read,
+            local_account,
+            peer_account,
+            incoming,
+            false,
+        )
+    }
+
+    pub(crate) fn prepare_contact_refresh_merge_in_read(
         &self,
         read: &redb::ReadTransaction,
         local_account: AccountId,
@@ -195,15 +211,37 @@ impl PeerGovernanceRepository<'_> {
         incoming: &[RootGovernanceEnvelope],
     ) -> Result<PreparedPeerGovernanceDelta, PeerGovernanceDeltaPrepareError> {
         let incoming = validate_governance_closure(peer_account, incoming)?;
-        self.prepare_merge_validated_in_read(read, local_account, peer_account, &incoming)
+        self.prepare_contact_refresh_merge_validated_in_read(
+            read,
+            local_account,
+            peer_account,
+            &incoming,
+        )
     }
 
-    fn prepare_merge_validated_in_read(
+    pub(crate) fn prepare_contact_refresh_merge_validated_in_read(
         &self,
         read: &redb::ReadTransaction,
         local_account: AccountId,
         peer_account: AccountId,
         incoming: &ValidatedGovernanceClosure,
+    ) -> Result<PreparedPeerGovernanceDelta, PeerGovernanceDeltaPrepareError> {
+        self.prepare_merge_validated_with_refresh_in_read(
+            read,
+            local_account,
+            peer_account,
+            incoming,
+            true,
+        )
+    }
+
+    fn prepare_merge_validated_with_refresh_in_read(
+        &self,
+        read: &redb::ReadTransaction,
+        local_account: AccountId,
+        peer_account: AccountId,
+        incoming: &ValidatedGovernanceClosure,
+        allow_refresh: bool,
     ) -> Result<PreparedPeerGovernanceDelta, PeerGovernanceDeltaPrepareError> {
         if local_account == peer_account
             || incoming.account_id() != peer_account
@@ -213,13 +251,13 @@ impl PeerGovernanceRepository<'_> {
         }
         let current = pair_snapshot_in_read(&read, local_account, peer_account)
             .map_err(map_prepare_repository_error)?;
-        if crate::peer_governance_refresh::refresh_exists_in_read(
+        let refresh_exists = crate::peer_governance_refresh::refresh_exists_in_read(
             &read,
             local_account,
             peer_account,
         )
-        .map_err(map_prepare_repository_error)?
-        {
+        .map_err(map_prepare_repository_error)?;
+        if refresh_exists && !allow_refresh {
             return Err(PeerGovernanceDeltaPrepareError::CurrentRefreshRequired);
         }
         let expected_governance = current
@@ -241,7 +279,7 @@ impl PeerGovernanceRepository<'_> {
             current,
             expected_governance,
             proposed_governance,
-            false,
+            refresh_exists,
         )
     }
 

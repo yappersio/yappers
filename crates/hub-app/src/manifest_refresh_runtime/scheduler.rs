@@ -3,6 +3,7 @@ use std::{
     sync::{Arc, Weak},
 };
 
+use hub_core::{ids::ManifestId, wire::ContactState};
 use hub_crypto::{DeviceKeyBundle, OsEntropy};
 use hub_net::IrohEndpoint;
 use tokio::{
@@ -362,30 +363,119 @@ async fn refresh_routes(
     for route in routes {
         report.routes_considered = report.routes_considered.saturating_add(1);
         let mut entropy = OsEntropy;
-        match app
-            .manifest_refresh()
-            .refresh_same_account(
-                &endpoint,
-                route.destination,
-                route.account_id,
-                &local_device,
-                route.responder_device_id,
-                route.responder_device_generation,
-                &mut entropy,
-            )
-            .await
-        {
-            Ok(refreshed) => {
+        match refresh_route(&app, &endpoint, &local_device, &route, &mut entropy).await {
+            Ok(manifest_id) => {
                 report.succeeded = 1;
-                report.manifest_id = Some(refreshed.durable.manifest_id);
+                report.manifest_id = Some(manifest_id);
                 successful_account = Some(route.account_id);
                 break;
             }
-            Err(_) => report.failed = report.failed.saturating_add(1),
+            Err(error) => {
+                tracing::warn!(peer = ?route.account_id, ?error, "manifest authority refresh failed");
+                report.failed = report.failed.saturating_add(1);
+            }
         }
     }
     drop(app);
     (report, successful_account)
+}
+
+#[derive(Debug, thiserror::Error)]
+enum RefreshRouteError {
+    #[error(transparent)]
+    ManifestRefresh(#[from] crate::ManifestRefreshNetworkError),
+    #[error(transparent)]
+    AccountView(#[from] hub_store::AccountViewCheckpointStoreError),
+    #[error(transparent)]
+    RebuildView(#[from] crate::RebuildAccountViewError),
+    #[error(transparent)]
+    HubCard(#[from] hub_store::HubCardStoreError),
+    #[error(transparent)]
+    InlineImport(#[from] crate::ImportHubCardError),
+    #[error(transparent)]
+    BootstrapImport(#[from] crate::HubCardBootstrapImportError),
+    #[error("contact authority refresh no longer has a current contact route")]
+    ContactUnavailable,
+}
+
+async fn refresh_route(
+    app: &Arc<HubApp>,
+    endpoint: &IrohEndpoint,
+    local_device: &DeviceKeyBundle,
+    route: &ManifestRefreshRetryRoute,
+    entropy: &mut OsEntropy,
+) -> Result<ManifestId, RefreshRouteError> {
+    if route.local_account == route.account_id {
+        return app
+            .manifest_refresh()
+            .refresh_same_account(
+                endpoint,
+                route.destination.clone(),
+                route.account_id,
+                local_device,
+                route.responder_device_id,
+                route.responder_device_generation,
+                entropy,
+            )
+            .await
+            .map(|refreshed| refreshed.durable.manifest_id)
+            .map_err(RefreshRouteError::from);
+    }
+    let checkpoint = match app
+        .store()
+        .account_views()
+        .load_current_checkpoint(route.local_account)?
+    {
+        Some(checkpoint) => checkpoint,
+        None => app.rebuild_account_view(route.local_account)?,
+    };
+    let contact = checkpoint
+        .snapshot
+        .id_body
+        .contacts
+        .as_slice()
+        .iter()
+        .find(|contact| contact.peer_account == route.account_id)
+        .ok_or(RefreshRouteError::ContactUnavailable)?;
+    if contact.state == ContactState::ACCEPTED {
+        return app
+            .manifest_refresh()
+            .refresh_accepted_contact(
+                endpoint,
+                route.destination.clone(),
+                route.local_account,
+                local_device,
+                route.account_id,
+                route.responder_device_id,
+                route.responder_device_generation,
+                entropy,
+            )
+            .await
+            .map(|refreshed| refreshed.durable.manifest_id())
+            .map_err(RefreshRouteError::from);
+    }
+    if contact.state != ContactState::PENDING {
+        return Err(RefreshRouteError::ContactUnavailable);
+    }
+    let snapshot = app
+        .store()
+        .hub_cards()
+        .current(route.account_id)?
+        .ok_or(RefreshRouteError::ContactUnavailable)?;
+    let card = snapshot
+        .cards()
+        .first()
+        .ok_or(RefreshRouteError::ContactUnavailable)?;
+    let imported = if card.unsigned.inline_manifest_proof.is_some() {
+        app.import_inline_contact_hub_card(route.local_account, card)?
+    } else {
+        app.import_hub_card_via_bootstrap(endpoint, card).await?
+    };
+    let _ = app.publish_state_invalidation(
+        route.local_account,
+        [crate::StateInvalidationScope::NetworkRoutes],
+    );
+    Ok(imported.manifest().manifest_id)
 }
 
 #[cfg(test)]

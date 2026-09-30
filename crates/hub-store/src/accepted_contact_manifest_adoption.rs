@@ -28,6 +28,7 @@ struct PreparedAcceptedContactAdoption {
     peer_account: AccountId,
     manifest_id: ManifestId,
     governance: peer_governance::PreparedPeerGovernanceDelta,
+    refresh_cleanup: crate::peer_governance_refresh::PreparedContactRefreshCleanup,
     hub_cards: hub_card::PreparedHubCardBatch,
     hub_card_outcome: HubCardPutOutcome,
     route_authority: hub_viewbase::GovernanceAuthoritySnapshot,
@@ -383,10 +384,16 @@ fn prepare_accepted_contact_adoption_inner(
     detached_route: Option<&DeviceRouteEnvelope>,
 ) -> Result<PreparedAcceptedContactAdoption, AcceptedContactManifestAdoptionError> {
     let read = store.database().begin_read().map_err(StoreError::from)?;
+    let refresh_cleanup = crate::peer_governance_refresh::prepare_contact_refresh_cleanup_in_read(
+        &read,
+        local_account,
+        peer_account,
+    )
+    .map_err(map_refresh_cleanup_error)?;
     let prepared_governance = store
         .peer_governance()
-        .prepare_merge_in_read(&read, local_account, peer_account, governance)
-        .map_err(|_| AcceptedContactManifestAdoptionError::InvalidGovernance)?;
+        .prepare_contact_refresh_merge_in_read(&read, local_account, peer_account, governance)
+        .map_err(map_governance_prepare_error)?;
     let route_authority = validate_complete_governance(peer_account, governance)
         .map_err(|_| AcceptedContactManifestAdoptionError::InvalidGovernance)?
         .authority_snapshot()
@@ -459,6 +466,7 @@ fn prepare_accepted_contact_adoption_inner(
         peer_account,
         manifest_id: validated_manifest.manifest_id(),
         governance: prepared_governance,
+        refresh_cleanup,
         hub_cards: prepared_cards,
         hub_card_outcome,
         route_authority,
@@ -520,6 +528,11 @@ fn apply_prepared_accepted_contact_adoption_inner(
     .map_err(map_current_contact_error)?;
     let checked_cards =
         hub_card::check_prepared_hub_card_batch_in_write(&write, &prepared.hub_cards)?;
+    crate::peer_governance_refresh::check_contact_refresh_cleanup_in_write(
+        &write,
+        &prepared.refresh_cleanup,
+    )
+    .map_err(map_refresh_cleanup_error)?;
     let route_authority = prepared
         .route
         .as_ref()
@@ -535,7 +548,12 @@ fn apply_prepared_accepted_contact_adoption_inner(
         .transpose()?;
     let governance_outcome =
         peer_governance::prepared_delta::apply_prepared_in_write(&write, &prepared.governance)
-            .map_err(|_| PeerGovernanceStoreError::InvalidEvidence)?;
+            .map_err(map_governance_apply_error)?;
+    crate::peer_governance_refresh::apply_contact_refresh_cleanup_in_write(
+        &write,
+        &prepared.refresh_cleanup,
+    )
+    .map_err(map_refresh_cleanup_error)?;
     let checked_route = prepared
         .route
         .as_ref()
@@ -682,6 +700,7 @@ fn accepted_contact_digest(
     hasher.update(prepared.peer_account.as_bytes());
     hasher.update(prepared.manifest_id.as_bytes());
     hasher.update(prepared.governance.digest());
+    hasher.update(prepared.refresh_cleanup.digest());
     hasher.update(&prepared.hub_cards.digest());
     hasher.update(prepared.route_authority.manifest().manifest_id.as_bytes());
     match &prepared.route {
@@ -736,6 +755,66 @@ fn accepted_contact_digest(
         HubCardPutOutcome::AlreadyPresent => 3,
     }]);
     Ok(*hasher.finalize().as_bytes())
+}
+
+fn map_governance_prepare_error(
+    error: crate::PeerGovernanceDeltaPrepareError,
+) -> AcceptedContactManifestAdoptionError {
+    use crate::PeerGovernanceDeltaPrepareError;
+    match error {
+        PeerGovernanceDeltaPrepareError::Store(error) => error.into(),
+        PeerGovernanceDeltaPrepareError::Corrupt => PeerGovernanceStoreError::Corrupt.into(),
+        PeerGovernanceDeltaPrepareError::QuotaExceeded => {
+            PeerGovernanceStoreError::QuotaExceeded.into()
+        }
+        PeerGovernanceDeltaPrepareError::RevisionExhausted => {
+            PeerGovernanceStoreError::RevisionExhausted.into()
+        }
+        _ => AcceptedContactManifestAdoptionError::InvalidGovernance,
+    }
+}
+
+fn map_governance_apply_error(
+    error: crate::PeerGovernanceDeltaApplyError,
+) -> AcceptedContactManifestAdoptionError {
+    use crate::PeerGovernanceDeltaApplyError;
+    match error {
+        PeerGovernanceDeltaApplyError::Store(error) => error.into(),
+        PeerGovernanceDeltaApplyError::Manifest(error) => error.into(),
+        PeerGovernanceDeltaApplyError::Corrupt => PeerGovernanceStoreError::Corrupt.into(),
+        PeerGovernanceDeltaApplyError::QuotaExceeded => {
+            PeerGovernanceStoreError::QuotaExceeded.into()
+        }
+        PeerGovernanceDeltaApplyError::CasChanged
+        | PeerGovernanceDeltaApplyError::EvidenceChanged => {
+            AcceptedContactManifestAdoptionError::PreparedStateChanged
+        }
+        PeerGovernanceDeltaApplyError::InvalidPrepared => {
+            AcceptedContactManifestAdoptionError::InvalidPrepared
+        }
+        #[cfg(test)]
+        PeerGovernanceDeltaApplyError::InjectedWriteFault => {
+            AcceptedContactManifestAdoptionError::InjectedWriteFault
+        }
+    }
+}
+
+fn map_refresh_cleanup_error(
+    error: crate::PeerGovernanceRefreshStoreError,
+) -> AcceptedContactManifestAdoptionError {
+    use crate::PeerGovernanceRefreshStoreError;
+    match error {
+        PeerGovernanceRefreshStoreError::Store(error) => error.into(),
+        PeerGovernanceRefreshStoreError::PeerGovernance(error) => error.into(),
+        PeerGovernanceRefreshStoreError::ManifestStore(error) => error.into(),
+        PeerGovernanceRefreshStoreError::ConflictingEvidence => {
+            AcceptedContactManifestAdoptionError::PreparedStateChanged
+        }
+        PeerGovernanceRefreshStoreError::QuotaExceeded => {
+            PeerGovernanceStoreError::QuotaExceeded.into()
+        }
+        _ => PeerGovernanceStoreError::Corrupt.into(),
+    }
 }
 
 fn map_current_contact_error(
@@ -1343,6 +1422,212 @@ mod tests {
                 .device_routes(),
             std::slice::from_ref(route)
         );
+    }
+
+    fn interrupted_refresh(
+        store: &Store,
+        local: AccountId,
+        peer: &PeerFixture,
+        nonce: u8,
+    ) -> crate::PeerGovernanceRefresh {
+        use hub_core::peer_governance_exchange::{
+            PeerGovernancePageUnsigned, PeerGovernanceRequestUnsigned,
+        };
+        let request = peer
+            .current_device
+            .sign_peer_governance_request(PeerGovernanceRequestUnsigned {
+                version: WireVersion::new(),
+                local_account: local,
+                peer_account: peer.account,
+                target_manifest_id: peer.manifest.manifest_id(),
+                target_governance_op_ids: BoundedVec::new(
+                    peer.manifest
+                        .manifest()
+                        .id_body
+                        .governance_heads
+                        .as_slice()
+                        .to_vec(),
+                )
+                .unwrap(),
+                requester_device_id: peer.current_device.device_id(),
+                requester_device_generation: peer.current_device.generation(),
+                requester_manifest_id: ManifestId::from_bytes([221; 32]),
+                initiator_endpoint_id: IrohEndpointId::from_bytes([222; 32]),
+                responder_endpoint_id: IrohEndpointId::from_bytes([223; 32]),
+                request_nonce: hub_core::wire::PeerGovernanceRequestNonce::from_bytes([nonce; 32]),
+                limit: 512,
+            })
+            .unwrap();
+        store
+            .peer_governance_refresh()
+            .begin(request.clone())
+            .unwrap();
+        let envelope = peer.governance.last().unwrap().clone();
+        let page = peer
+            .current_device
+            .sign_peer_governance_page(PeerGovernancePageUnsigned {
+                version: WireVersion::new(),
+                request_id: request.request_id,
+                request_nonce: request.unsigned.request_nonce,
+                local_account: local,
+                peer_account: peer.account,
+                target_manifest_id: peer.manifest.manifest_id(),
+                responder_device_id: peer.current_device.device_id(),
+                responder_device_generation: peer.current_device.generation(),
+                responder_manifest_id: request.unsigned.requester_manifest_id,
+                initiator_endpoint_id: request.unsigned.initiator_endpoint_id,
+                responder_endpoint_id: request.unsigned.responder_endpoint_id,
+                closure_id: hub_core::ids::PeerGovernanceClosureId::from_bytes([224; 32]),
+                page_index: 0,
+                next_cursor: Some(envelope.unsigned.governance_op_id),
+                envelopes: BoundedVec::new(vec![envelope]).unwrap(),
+                complete: false,
+            })
+            .unwrap();
+        store.peer_governance_refresh().stage_page(&page).unwrap()
+    }
+
+    #[test]
+    fn interrupted_contact_refresh_abort_keeps_old_authority_and_staging() {
+        let temp = tempfile::tempdir().unwrap();
+        let local = AccountId::from_bytes([225; 32]);
+        let peer = PeerFixture::new();
+        let store = Store::open(Some(temp.path())).unwrap();
+        store
+            .hub_cards()
+            .put(&peer.old_manifest, &peer.old_card)
+            .unwrap();
+        store
+            .peer_governance()
+            .merge_verified_closure(local, peer.account, &peer.governance[..1])
+            .unwrap();
+        let marker = interrupted_refresh(&store, local, &peer, 226);
+        let old = store
+            .peer_governance()
+            .snapshot(local, peer.account)
+            .unwrap()
+            .unwrap();
+        install_interrupted_refresh_checkpoint(&store, local, &peer);
+        let prepared = prepare_accepted_contact_adoption(
+            &store,
+            local,
+            peer.account,
+            &peer.governance,
+            &peer.manifest,
+            &peer.card,
+            2,
+        )
+        .unwrap();
+        assert!(matches!(
+            apply_prepared_accepted_contact_adoption(&store, &prepared, true, None),
+            Err(AcceptedContactManifestAdoptionError::InjectedWriteFault)
+        ));
+        assert_eq!(
+            store
+                .peer_governance_refresh()
+                .marker(local, peer.account)
+                .unwrap(),
+            Some(marker.clone())
+        );
+        assert_eq!(
+            store
+                .peer_governance()
+                .snapshot(local, peer.account)
+                .unwrap(),
+            Some(old.clone())
+        );
+        assert_eq!(
+            store
+                .hub_cards()
+                .current(peer.account)
+                .unwrap()
+                .unwrap()
+                .manifest(),
+            peer.old_manifest.manifest()
+        );
+        drop(store);
+        let reopened = Store::open(Some(temp.path())).unwrap();
+        assert_eq!(
+            reopened
+                .peer_governance_refresh()
+                .marker(local, peer.account)
+                .unwrap(),
+            Some(marker)
+        );
+        assert_eq!(
+            reopened
+                .peer_governance()
+                .snapshot(local, peer.account)
+                .unwrap(),
+            Some(old)
+        );
+    }
+
+    #[test]
+    fn interrupted_contact_refresh_rechecks_marker_before_commit() {
+        let temp = tempfile::tempdir().unwrap();
+        let local = AccountId::from_bytes([227; 32]);
+        let peer = PeerFixture::new();
+        let store = Store::open(Some(temp.path())).unwrap();
+        store
+            .peer_governance()
+            .merge_verified_closure(local, peer.account, &peer.governance[..1])
+            .unwrap();
+        interrupted_refresh(&store, local, &peer, 228);
+        install_interrupted_refresh_checkpoint(&store, local, &peer);
+        let prepared = prepare_accepted_contact_adoption(
+            &store,
+            local,
+            peer.account,
+            &peer.governance,
+            &peer.manifest,
+            &peer.card,
+            2,
+        )
+        .unwrap();
+        let newer = interrupted_refresh(&store, local, &peer, 229);
+        assert!(matches!(
+            apply_prepared_accepted_contact_adoption(&store, &prepared, false, None),
+            Err(AcceptedContactManifestAdoptionError::PreparedStateChanged)
+        ));
+        assert_eq!(
+            store
+                .peer_governance_refresh()
+                .marker(local, peer.account)
+                .unwrap(),
+            Some(newer)
+        );
+        assert!(
+            store
+                .peer_governance()
+                .snapshot(local, peer.account)
+                .unwrap()
+                .unwrap()
+                .frontier
+                .refresh_required
+        );
+    }
+
+    fn install_interrupted_refresh_checkpoint(store: &Store, local: AccountId, peer: &PeerFixture) {
+        let mut checkpoint = install_checkpoint(
+            store,
+            local,
+            peer,
+            peer.account,
+            peer.old_manifest.manifest_id(),
+            ContactState::ACCEPTED,
+        );
+        checkpoint.frontier.peer_governance = AccountPeerGovernanceFrontiers::new(vec![
+            store
+                .peer_governance()
+                .snapshot(local, peer.account)
+                .unwrap()
+                .unwrap()
+                .frontier,
+        ])
+        .unwrap();
+        checkpoint.validate_integrity().unwrap();
+        account_view::put_trusted_checkpoint_for_test(store, &checkpoint);
     }
 
     #[test]

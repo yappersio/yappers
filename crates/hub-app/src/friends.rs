@@ -56,12 +56,24 @@ impl ImportedHubCard {
 
 impl HubApp {
     pub fn import_hub_card(&self, card: &HubCard) -> Result<ImportedHubCard, ImportHubCardError> {
-        let (validated, verified, _) = validate_import(card)?;
+        let (validated, verified, governance) = validate_import(card)?;
         let local_frontier = self.store.governance().frontier(card.unsigned.account_id)?;
         if !local_frontier.is_empty() {
             return Err(ImportHubCardError::LocalRouteRequiresExplicitInstall);
         }
-        let put_outcome = self.store.hub_cards().put(&validated, &verified)?;
+        let identity = self
+            .store
+            .local_identity()
+            .map_err(HubCardStoreError::from)?;
+        let put_outcome = match identity {
+            Some(identity) => self.store.hub_cards().put_bootstrap_contact(
+                identity.account_id(),
+                &validated,
+                &verified,
+                &governance,
+            )?,
+            None => self.store.hub_cards().put(&validated, &verified)?,
+        };
 
         Ok(ImportedHubCard::new(verified, put_outcome))
     }

@@ -67,6 +67,134 @@ struct PreparedRefreshCompletion {
     digest: [u8; 32],
 }
 
+pub(crate) struct PreparedContactRefreshCleanup {
+    marker: RefreshRawGuard,
+    staged: Vec<RefreshRawGuard>,
+    refresh: Option<PeerGovernanceRefresh>,
+    digest: [u8; 32],
+}
+
+impl PreparedContactRefreshCleanup {
+    pub(crate) const fn digest(&self) -> &[u8; 32] {
+        &self.digest
+    }
+}
+
+pub(crate) fn prepare_contact_refresh_cleanup_in_read(
+    read: &redb::ReadTransaction,
+    local: AccountId,
+    peer: AccountId,
+) -> Result<PreparedContactRefreshCleanup, PeerGovernanceRefreshStoreError> {
+    let key = refresh_key(local, peer).to_vec();
+    let raw = read
+        .open_table(schema::PEER_GOVERNANCE_REFRESH)
+        .map_err(StoreError::from)?
+        .get(key.as_slice())
+        .map_err(StoreError::from)?
+        .map(|value| value.value().to_vec());
+    let refresh = raw.as_deref().map(decode_marker).transpose()?;
+    if refresh
+        .as_ref()
+        .is_some_and(|marker| marker.local_account != local || marker.peer_account != peer)
+    {
+        return Err(PeerGovernanceRefreshStoreError::Corrupt);
+    }
+    let staged = refresh
+        .as_ref()
+        .map(|marker| prepare_staging_guards(read, marker).map(|(_, guards)| guards))
+        .transpose()?
+        .unwrap_or_default();
+    let mut prepared = PreparedContactRefreshCleanup {
+        marker: RefreshRawGuard {
+            key,
+            expected: raw,
+            proposed: None,
+        },
+        staged,
+        refresh,
+        digest: [0; 32],
+    };
+    prepared.digest = contact_refresh_cleanup_digest(&prepared)?;
+    Ok(prepared)
+}
+
+pub(crate) fn check_contact_refresh_cleanup_in_write(
+    write: &WriteTransaction,
+    prepared: &PreparedContactRefreshCleanup,
+) -> Result<(), PeerGovernanceRefreshStoreError> {
+    if contact_refresh_cleanup_digest(prepared)? != prepared.digest {
+        return Err(PeerGovernanceRefreshStoreError::Corrupt);
+    }
+    check_refresh_guard(write, schema::PEER_GOVERNANCE_REFRESH, &prepared.marker)?;
+    for guard in &prepared.staged {
+        check_refresh_guard(write, schema::PEER_GOVERNANCE_STAGING, guard)?;
+    }
+    Ok(())
+}
+
+/// Called only after the same transaction installed a verified complete peer closure.
+pub(crate) fn apply_contact_refresh_cleanup_in_write(
+    write: &WriteTransaction,
+    prepared: &PreparedContactRefreshCleanup,
+) -> Result<(), PeerGovernanceRefreshStoreError> {
+    check_contact_refresh_cleanup_in_write(write, prepared)?;
+    let Some(marker) = &prepared.refresh else {
+        return Ok(());
+    };
+    let frontier = crate::peer_governance::frontier_in_write(
+        write,
+        marker.local_account,
+        marker.peer_account,
+    )?
+    .ok_or(PeerGovernanceRefreshStoreError::Corrupt)?;
+    if frontier.refresh_required {
+        return Err(PeerGovernanceRefreshStoreError::Corrupt);
+    }
+    let mut account = account_usage(write, marker.local_account)?;
+    let mut directory = directory_usage(write)?;
+    remove_staging(write, marker, &mut account, &mut directory)?;
+    account.refresh_count = account
+        .refresh_count
+        .checked_sub(1)
+        .ok_or(PeerGovernanceRefreshStoreError::Corrupt)?;
+    directory.refresh_count = directory
+        .refresh_count
+        .checked_sub(1)
+        .ok_or(PeerGovernanceRefreshStoreError::Corrupt)?;
+    apply_refresh_guard(write, schema::PEER_GOVERNANCE_REFRESH, &prepared.marker)?;
+    persist_usage(write, &account, &directory)
+}
+
+fn contact_refresh_cleanup_digest(
+    prepared: &PreparedContactRefreshCleanup,
+) -> Result<[u8; 32], PeerGovernanceRefreshStoreError> {
+    let mut hasher = blake3::Hasher::new_derive_key("hub.contact-refresh-cleanup.v1");
+    for guard in std::iter::once(&prepared.marker).chain(&prepared.staged) {
+        if guard.proposed.is_some() {
+            return Err(PeerGovernanceRefreshStoreError::Corrupt);
+        }
+        hasher.update(&guard.key);
+        let bytes = guard.expected.as_deref().unwrap_or_default();
+        hasher.update(
+            &u64::try_from(bytes.len())
+                .map_err(|_| PeerGovernanceRefreshStoreError::Corrupt)?
+                .to_be_bytes(),
+        );
+        hasher.update(bytes);
+    }
+    if prepared
+        .refresh
+        .as_ref()
+        .map(encode_exact)
+        .transpose()?
+        .as_ref()
+        != prepared.marker.expected.as_ref()
+    {
+        return Err(PeerGovernanceRefreshStoreError::Corrupt);
+    }
+    Ok(*hasher.finalize().as_bytes())
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(transparent)]
 pub struct PeerGovernanceRefreshState(u16);

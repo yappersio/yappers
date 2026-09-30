@@ -7,12 +7,14 @@ use crate::{
     ManifestRefreshRetryRuntimeError, ManifestRefreshRetryTrigger,
 };
 
-fn route(index: u8) -> ManifestRefreshRetryRoute {
+fn route(index: u16) -> ManifestRefreshRetryRoute {
+    let mut key = [0_u8; 32];
+    key[..2].copy_from_slice(&index.to_be_bytes());
     ManifestRefreshRetryRoute::new(
         AccountId::from_bytes([1; 32]),
-        DeviceId::from_bytes([index; 32]),
+        DeviceId::from_bytes(key),
         1,
-        EndpointAddr::new(SecretKey::from_bytes(&[index; 32]).public()),
+        EndpointAddr::new(SecretKey::from_bytes(&key).public()),
     )
 }
 
@@ -25,7 +27,7 @@ fn route_bounds_duplicates_and_round_robin_are_deterministic() {
     assert!(matches!(
         initial_route_map(
             (0..=MAX_MANIFEST_REFRESH_RETRY_ROUTES)
-                .map(|index| route(u8::try_from(index + 1).unwrap()))
+                .map(|index| route(u16::try_from(index + 1).unwrap()))
                 .collect()
         ),
         Err(ManifestRefreshRetryRuntimeError::RouteCapacityExceeded)
