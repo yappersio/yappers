@@ -65,6 +65,24 @@ fn scoped_identifier(base_identifier: &str, canonical_data_dir: &Path) -> String
     )
 }
 
+/// The identifier the build was configured with: `identifier` without the suffix
+/// [`scoped_identifier`] gave it, else `identifier` as it is. Windows attributes a toast to the
+/// identifier the installer put on the Start menu shortcut, which is the configured one.
+#[cfg(any(windows, test))]
+pub(crate) fn unscoped_identifier(identifier: &str) -> &str {
+    match identifier.rsplit_once(".d") {
+        Some((base, suffix))
+            if suffix.len() == DATA_DIR_SCOPE_HEX_LEN
+                && suffix
+                    .bytes()
+                    .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f')) =>
+        {
+            base
+        }
+        _ => identifier,
+    }
+}
+
 #[cfg(windows)]
 fn canonical_path_bytes(path: &Path) -> Vec<u8> {
     use std::os::windows::ffi::OsStrExt;
@@ -156,6 +174,40 @@ mod tests {
                 .bytes()
                 .all(|byte| { byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'.') })
         );
+    }
+
+    #[test]
+    fn the_configured_identifier_comes_back_from_the_scoped_one() {
+        let temp = tempfile::tempdir().unwrap();
+        let data_dir = DataDir::resolve(Some(temp.path())).unwrap();
+        let scoped = scoped_identifier(BASE_IDENTIFIER, data_dir.path());
+
+        assert_ne!(scoped, BASE_IDENTIFIER);
+        assert_eq!(unscoped_identifier(&scoped), BASE_IDENTIFIER);
+        assert_eq!(unscoped_identifier(BASE_IDENTIFIER), BASE_IDENTIFIER);
+    }
+
+    #[test]
+    fn only_the_suffix_scoping_writes_is_taken_off() {
+        let hex = "0123456789abcdef01234567";
+        assert_eq!(hex.len(), DATA_DIR_SCOPE_HEX_LEN);
+        assert_eq!(
+            unscoped_identifier(&format!("{BASE_IDENTIFIER}.d{hex}")),
+            BASE_IDENTIFIER
+        );
+        // Too short, too long, upper case or not hex: not what `scoped_identifier` writes.
+        for suffix in [
+            &hex[1..],
+            "0123456789abcdef012345678",
+            "0123456789ABCDEF01234567",
+            "ghijklmnopqrstuvwxyzghij",
+        ] {
+            let identifier = format!("{BASE_IDENTIFIER}.d{suffix}");
+            assert_eq!(unscoped_identifier(&identifier), identifier);
+        }
+        for identifier in ["computer.iroh.hub.dev", "d", ""] {
+            assert_eq!(unscoped_identifier(identifier), identifier);
+        }
     }
 
     #[test]

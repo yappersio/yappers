@@ -87,6 +87,8 @@ pub use attachment_selections::{
 };
 mod device;
 pub use device::DeviceRevokeResponse;
+mod device_book;
+pub(crate) use device_book::{DeviceBook, DeviceDetails};
 use dm_calls::DesktopDmCalls;
 pub(crate) use dm_calls::incoming_ring;
 pub use dm_calls::{DmCallLogResponse, DmCallStateResponse};
@@ -233,6 +235,9 @@ pub struct DesktopState {
     /// Status sharing and typing indicators (plan slices S44f and S45c; see
     /// `state/presence_settings.rs`).
     presence_settings: DesktopPresenceSettings,
+    /// What this machine knows of the account's devices beyond the account's own records (see
+    /// `state/device_book.rs`).
+    device_book: DeviceBook,
     /// The app password's lock (test round 1, T30; see `state/app_lock.rs`).
     app_lock: DesktopAppLock,
     /// The deadhand's wipe and timer (test round 1, T44; see
@@ -380,6 +385,16 @@ impl NetworkCondition {
             status: NetworkStatus::Error,
             failure: Some(failure),
         }
+    }
+
+    /// What the network shows while it refreshes: starting only when the refresh
+    /// really starts or recovers the runtime. Reconciling a running network keeps
+    /// the status it has (`None`), so the top-right pill does not flicker on
+    /// every route change.
+    fn while_refreshing(network: &DesktopNetwork) -> Option<Self> {
+        network
+            .refresh_starts_runtime()
+            .then_some(Self::healthy(NetworkStatus::Starting))
     }
 }
 
@@ -1028,6 +1043,15 @@ impl DesktopState {
         );
         let relay_settings = DesktopRelaySettings::open(app.store().data_dir());
         let presence_settings = DesktopPresenceSettings::open(app.store().data_dir());
+        let device_book = DeviceBook::open(
+            app.store().data_dir(),
+            app.store().local_identity().ok().flatten().map(|identity| {
+                (
+                    encode_id(identity.device_id().as_bytes()),
+                    identity.device_generation(),
+                )
+            }),
+        );
         let app_lock = DesktopAppLock::open(&app);
         let state = Self {
             app,
@@ -1093,6 +1117,7 @@ impl DesktopState {
             relay_settings,
             relay_status: RelayStatusPublisher::default(),
             presence_settings,
+            device_book,
             app_lock,
             deadhand: DesktopDeadhand::new(false),
         };
@@ -2111,10 +2136,8 @@ impl DesktopState {
                 NetworkCondition::healthy(NetworkStatus::Unconfigured),
             );
         }
-        let mut revision = self.set_network_condition_for_generation(
-            generation,
-            NetworkCondition::healthy(NetworkStatus::Starting),
-        );
+        let mut revision = NetworkCondition::while_refreshing(&network)
+            .and_then(|progress| self.set_network_condition_for_generation(generation, progress));
         let condition = match network.refresh_after_mutation(Arc::clone(&self.app)).await {
             Ok(true) => NetworkCondition::healthy(NetworkStatus::Ready),
             Ok(false) => NetworkCondition::healthy(NetworkStatus::Unconfigured),
@@ -2136,7 +2159,9 @@ impl DesktopState {
             ));
             return;
         }
-        self.store_network_condition_if_active(NetworkCondition::healthy(NetworkStatus::Starting));
+        if let Some(progress) = NetworkCondition::while_refreshing(&network) {
+            self.store_network_condition_if_active(progress);
+        }
         let condition = match network.refresh_after_mutation(Arc::clone(&self.app)).await {
             Ok(true) => NetworkCondition::healthy(NetworkStatus::Ready),
             Ok(false) => NetworkCondition::healthy(NetworkStatus::Unconfigured),
@@ -2382,6 +2407,13 @@ impl DesktopState {
             .friend_invite
             .lock()
             .map_err(|_| DesktopStateError::StateUnavailable)? = None;
+        if let Ok(approved_at_ms) = now_ms() {
+            self.device_book.note_added(
+                &encode_id(report.bootstrap.device_id.as_bytes()),
+                report.bootstrap.device_generation,
+                approved_at_ms,
+            );
+        }
         let revision = self.revision.fetch_add(1, Ordering::AcqRel) + 1;
         Ok(ApprovedPairingResponse {
             snapshot: self.build_snapshot(StartupAccount::Ready(context.identity), revision)?,
@@ -2727,6 +2759,7 @@ impl DesktopState {
                     .map_err(|_| DesktopStateError::StateUnavailable)?
                     .clone(),
                 self.joiner_pairing_snapshot()?,
+                &self.device_book,
             )?,
         })
     }
@@ -3231,6 +3264,7 @@ fn account_snapshot(
     now_ms: u64,
     friend_invite: Option<String>,
     pairing: Option<JoinerPairingSnapshot>,
+    device_book: &DeviceBook,
 ) -> Result<AccountSnapshot, DesktopStateError> {
     Ok(match account {
         StartupAccount::Uninitialized => AccountSnapshot::Uninitialized { pairing },
@@ -3239,6 +3273,7 @@ fn account_snapshot(
             identity,
             now_ms,
             friend_invite,
+            device_book,
         )?),
         StartupAccount::Recovering(identity) => recovery_required_snapshot(app, Some(identity))?,
         StartupAccount::RecoveryRequired(identity) => recovery_required_snapshot(app, identity)?,

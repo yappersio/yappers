@@ -1,0 +1,268 @@
+//! System notifications that hear their click (test round 1, T5 follow-up).
+//!
+//! `tauri-plugin-notification` shows a desktop notification and tells the app nothing more of it:
+//! no click reaches the app. So the frontend asks for its notifications here
+//! (`show_system_notification`), each with an opaque target of its own, and the platform decides
+//! what a click can do:
+//!
+//! - **Windows** raises the toast itself (WinRT, `Windows.UI.Notifications`) and hears its
+//!   activation. A click brings the main window forward (`show_main_window`, which also shows it
+//!   again from the tray) and sends the frontend the `notification-clicked` event, carrying the
+//!   target the notification was asked for with; the frontend opens the conversation it names. The
+//!   toast is attributed to the identifier the installer put on the Start menu shortcut
+//!   (`single_instance::unscoped_identifier`), else, from a build tree, to PowerShell's, as the
+//!   plugin does. Only a toast that is still on screen hears its click. One left in the action
+//!   center is activated by the system through that shortcut: the second instance hands over to
+//!   the running one, which shows the window (`tauri-plugin-single-instance`), and no
+//!   conversation opens.
+//! - **macOS and Linux** keep the plugin. The notification shows; a click does what the system
+//!   does, and on macOS that activates the app, which shows its window again
+//!   (`window_lifecycle`'s reopen). The target is dropped: the plugin hears no click there.
+//!
+//! The command never fails the caller: a notification that cannot be shown is logged, as it is
+//! not an app error.
+
+use tauri::AppHandle;
+
+/// The event a click sends: the target the notification was asked for with, as text.
+#[cfg(windows)]
+pub(crate) const NOTIFICATION_CLICKED_EVENT: &str = "notification-clicked";
+
+/// The longest title and body, in characters. The frontend cuts both far shorter; this bounds what
+/// a call can ask.
+const MAX_TEXT_CHARS: usize = 512;
+
+/// The longest target, in bytes; a longer one is dropped and the notification has no click.
+const MAX_TARGET_BYTES: usize = 1_024;
+
+/// PowerShell's application id, which a toast from a build tree borrows: Windows shows a toast
+/// only for an application it knows, and an unpackaged build has no shortcut of its own.
+#[cfg(any(windows, test))]
+const POWERSHELL_APP_ID: &str =
+    "{1AC14E77-02E7-4E5D-B744-2EB1AE5198B7}\\WindowsPowerShell\\v1.0\\powershell.exe";
+
+/// Shows a system notification with `title` and `body`. `target`, when it has one, is what a click
+/// gives back through the `notification-clicked` event (see the module doc).
+#[tauri::command]
+pub fn show_system_notification(
+    app: AppHandle,
+    title: String,
+    body: String,
+    target: Option<String>,
+) {
+    show(&app, &clip(&title), &clip(&body), bounded_target(target));
+}
+
+/// `text` cut at [`MAX_TEXT_CHARS`] characters.
+fn clip(text: &str) -> String {
+    text.chars().take(MAX_TEXT_CHARS).collect()
+}
+
+/// `target` when it fits [`MAX_TARGET_BYTES`]; a longer one is dropped, and its notification is
+/// shown without a click to hear.
+fn bounded_target(target: Option<String>) -> Option<String> {
+    target.filter(|target| target.len() <= MAX_TARGET_BYTES)
+}
+
+/// The toast XML for `title` and `body`: two lines of text and no sound of its own, because Hub
+/// plays its own.
+#[cfg(any(windows, test))]
+fn toast_xml(title: &str, body: &str) -> String {
+    format!(
+        "<toast><visual><binding template=\"ToastGeneric\"><text>{}</text><text>{}</text>\
+         </binding></visual><audio silent=\"true\"/></toast>",
+        escape_xml(title),
+        escape_xml(body)
+    )
+}
+
+/// `text` as XML character data: the five reserved characters escaped and the characters XML 1.0
+/// does not allow left out, which the parser would refuse and lose the whole toast for.
+#[cfg(any(windows, test))]
+fn escape_xml(text: &str) -> String {
+    let mut escaped = String::with_capacity(text.len());
+    for character in text.chars() {
+        match character {
+            '&' => escaped.push_str("&amp;"),
+            '<' => escaped.push_str("&lt;"),
+            '>' => escaped.push_str("&gt;"),
+            '"' => escaped.push_str("&quot;"),
+            '\'' => escaped.push_str("&apos;"),
+            '\t' | '\n' | '\r' => escaped.push(character),
+            character if character < ' ' || matches!(character, '\u{fffe}' | '\u{ffff}') => {}
+            character => escaped.push(character),
+        }
+    }
+    escaped
+}
+
+/// The application id a toast is attributed to: `identifier` without its data directory's suffix,
+/// else PowerShell's from a cargo build tree (`exe_directory` named `debug` or `release`).
+#[cfg(any(windows, test))]
+fn toast_app_id(identifier: &str, exe_directory: Option<&std::path::Path>) -> String {
+    let in_build_tree = exe_directory
+        .and_then(std::path::Path::file_name)
+        .and_then(std::ffi::OsStr::to_str)
+        .is_some_and(|name| matches!(name, "debug" | "release"));
+    if in_build_tree {
+        POWERSHELL_APP_ID.to_owned()
+    } else {
+        crate::single_instance::unscoped_identifier(identifier).to_owned()
+    }
+}
+
+#[cfg(windows)]
+fn show(app: &AppHandle, title: &str, body: &str, target: Option<String>) {
+    let exe_directory = std::env::current_exe()
+        .ok()
+        .and_then(|exe| exe.parent().map(std::path::Path::to_path_buf));
+    let app_id = toast_app_id(&app.config().identifier, exe_directory.as_deref());
+    let xml = toast_xml(title, body);
+    let clicked = app.clone();
+    // WinRT belongs on a thread that has entered COM, which the main thread has.
+    let queued = app.run_on_main_thread(move || {
+        let on_click = move || activate(&clicked, target.as_deref());
+        if let Err(error) = toast::show(&app_id, &xml, on_click) {
+            eprintln!("Hub desktop notification was not shown: {error}");
+        }
+    });
+    if let Err(error) = queued {
+        eprintln!("Hub desktop notification was not queued: {error}");
+    }
+}
+
+/// A click on a toast: the window comes forward, and the frontend hears which conversation the
+/// toast named.
+#[cfg(windows)]
+fn activate(app: &AppHandle, target: Option<&str>) {
+    use tauri::Emitter;
+
+    crate::window_lifecycle::show_main_window(app);
+    if let Some(target) = target {
+        let _ = app.emit(NOTIFICATION_CLICKED_EVENT, target);
+    }
+}
+
+/// The plugin's notification, which hears no click on this platform (see the module doc).
+#[cfg(not(windows))]
+fn show(app: &AppHandle, title: &str, body: &str, _target: Option<String>) {
+    use tauri_plugin_notification::NotificationExt;
+
+    let shown = app.notification().builder().title(title).body(body).show();
+    if let Err(error) = shown {
+        eprintln!("Hub desktop notification was not shown: {error}");
+    }
+}
+
+#[cfg(windows)]
+mod toast {
+    use windows::{
+        Data::Xml::Dom::XmlDocument,
+        Foundation::TypedEventHandler,
+        UI::Notifications::{ToastNotification, ToastNotificationManager},
+        core::{HSTRING, IInspectable, Result},
+    };
+
+    /// Shows the toast `xml` describes for the application `app_id`. `on_click` runs on the
+    /// thread the system hears each activation on, for as long as the toast is on screen.
+    pub(super) fn show(
+        app_id: &str,
+        xml: &str,
+        on_click: impl Fn() + Send + 'static,
+    ) -> Result<()> {
+        let document = XmlDocument::new()?;
+        document.LoadXml(&HSTRING::from(xml))?;
+        let toast = ToastNotification::CreateToastNotification(&document)?;
+        toast.Activated(&TypedEventHandler::<ToastNotification, IInspectable>::new(
+            move |_, _| {
+                on_click();
+                Ok(())
+            },
+        ))?;
+        ToastNotificationManager::CreateToastNotifierWithId(&HSTRING::from(app_id))?.Show(&toast)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::Path;
+
+    use super::*;
+
+    /// The identifier the build is configured with, which the installer's shortcut carries.
+    const CONFIGURED: &str = "computer.iroh.hub";
+
+    #[test]
+    fn a_title_and_a_body_are_cut_at_their_bound_on_a_character() {
+        assert_eq!(clip("short"), "short");
+        assert_eq!(clip(""), "");
+        let long = "x".repeat(MAX_TEXT_CHARS + 40);
+        assert_eq!(clip(&long).chars().count(), MAX_TEXT_CHARS);
+        // Characters wider than one byte are counted as one and never split.
+        let wide = "\u{1F600}".repeat(MAX_TEXT_CHARS + 1);
+        assert_eq!(clip(&wide).chars().count(), MAX_TEXT_CHARS);
+    }
+
+    #[test]
+    fn a_target_past_its_bound_is_dropped_and_the_notification_still_shows() {
+        assert_eq!(bounded_target(None), None);
+        let fits = "t".repeat(MAX_TARGET_BYTES);
+        assert_eq!(bounded_target(Some(fits.clone())), Some(fits));
+        assert_eq!(bounded_target(Some("t".repeat(MAX_TARGET_BYTES + 1))), None);
+        // The bound is in bytes: half as many two-byte characters fill it, one more overflows.
+        let wide = "\u{e9}".repeat(MAX_TARGET_BYTES / 2);
+        assert_eq!(bounded_target(Some(wide.clone())), Some(wide));
+        let overflowing = "\u{e9}".repeat(MAX_TARGET_BYTES / 2 + 1);
+        assert_eq!(bounded_target(Some(overflowing)), None);
+    }
+
+    #[test]
+    fn text_reaches_the_toast_as_character_data_and_never_as_markup() {
+        let xml = toast_xml("Atlas > #general", "<b>hi</b> & \"bye\" it's");
+        assert!(xml.contains("<text>Atlas &gt; #general</text>"));
+        let escaped = "<text>&lt;b&gt;hi&lt;/b&gt; &amp; &quot;bye&quot; it&apos;s</text>";
+        assert!(xml.contains(escaped));
+        // Two text lines and a silent toast: nothing of the words became an element.
+        assert_eq!(xml.matches("<text>").count(), 2);
+        let opening = "<toast><visual><binding template=\"ToastGeneric\">";
+        assert!(xml.starts_with(opening));
+        assert!(xml.ends_with("<audio silent=\"true\"/></toast>"));
+    }
+
+    #[test]
+    fn characters_xml_forbids_are_left_out_and_whitespace_stays() {
+        assert_eq!(escape_xml("a\u{0}b\u{7}c\u{1b}d"), "abcd");
+        assert_eq!(escape_xml("a\tb\nc\rd"), "a\tb\nc\rd");
+        assert_eq!(escape_xml("a\u{fffe}b\u{ffff}c"), "abc");
+        assert_eq!(
+            escape_xml("Caner'in \u{1F5A5} caf\u{e9}"),
+            "Caner&apos;in \u{1F5A5} caf\u{e9}"
+        );
+    }
+
+    #[test]
+    fn an_installed_app_is_attributed_to_the_configured_identifier() {
+        let scoped = "computer.iroh.hub.d0123456789abcdef01234567";
+        let installed = Path::new("C:\\Users\\user\\AppData\\Local\\Hub");
+        assert_eq!(toast_app_id(scoped, Some(installed)), CONFIGURED);
+        assert_eq!(toast_app_id(scoped, None), CONFIGURED);
+        assert_eq!(toast_app_id(CONFIGURED, Some(installed)), CONFIGURED);
+    }
+
+    #[test]
+    fn a_build_tree_borrows_powershells_identifier_like_the_plugin() {
+        let scoped = "computer.iroh.hub.d0123456789abcdef01234567";
+        for directory in ["target/debug", "target/release", "C:/cargo-target/debug"] {
+            assert_eq!(
+                toast_app_id(scoped, Some(Path::new(directory))),
+                POWERSHELL_APP_ID,
+                "{directory}"
+            );
+        }
+        // A directory that only ends like one is not a profile directory.
+        assert_eq!(
+            toast_app_id(scoped, Some(Path::new("C:/Program Files/Hub/debugger"))),
+            CONFIGURED
+        );
+    }
+}

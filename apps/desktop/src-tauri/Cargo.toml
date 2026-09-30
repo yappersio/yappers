@@ -65,6 +65,10 @@ hub-audio-platform.workspace = true
 # Linux have no WebView2, and window_lifecycle.rs uses them under the same cfg.
 webview2-com = "=0.38.2"
 windows-core = "=0.61.2"
+# The system notification toast (system_notification.rs): the workspace's own
+# windows crate, at the version it already pins and tauri-winrt-notification
+# already builds with these features, so nothing new is fetched or compiled.
+windows = { workspace = true, features = ["Data_Xml_Dom", "Foundation", "UI_Notifications"] }
 
 [dev-dependencies]
 redb.workspace = true

@@ -228,6 +228,13 @@ pub fn handle_run_event(app: &AppHandle, event: RunEvent) {
             });
             state.consume_shutdown_outcome(outcome);
         }
+        // Clicking a notification, or the Dock icon, activates a Mac app whose window sits hidden
+        // in the tray (`system_notification.rs`): show it again.
+        #[cfg(target_os = "macos")]
+        RunEvent::Reopen {
+            has_visible_windows: false,
+            ..
+        } => show_main_window(app),
         _ => {}
     }
 }

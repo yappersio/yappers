@@ -1844,6 +1844,75 @@ async fn account_network_starts_after_onboarding_and_stops_explicitly() {
     mailbox.shutdown().await.unwrap();
 }
 
+#[test]
+fn a_stopped_network_shows_starting_while_it_refreshes() {
+    let network = DesktopNetwork::new(None, 0);
+    assert_eq!(
+        NetworkCondition::while_refreshing(&network),
+        Some(NetworkCondition::healthy(NetworkStatus::Starting))
+    );
+}
+
+/// Reconciling a network that runs (a contact decision, a device revoke, a
+/// route change) is not a start: its status stays Ready and no revision is
+/// published for it, so the top-right pill does not flicker.
+#[cfg(windows)]
+#[tokio::test]
+async fn reconciling_a_running_network_never_shows_it_as_starting() {
+    use hub_mailbox::{MailboxService, MailboxServiceConfig};
+    use hub_net::EndpointMode;
+
+    let mailbox_directory = tempfile::tempdir().unwrap();
+    let mailbox = MailboxService::start(
+        MailboxServiceConfig::load_or_create(
+            Some(mailbox_directory.path()),
+            EndpointMode::LocalOnly,
+        )
+        .unwrap(),
+    )
+    .await
+    .unwrap();
+    let route = hub_app::DefaultMailboxRoute::from_endpoint_addr(mailbox.endpoint_addr()).unwrap();
+    let account_directory = tempfile::tempdir().unwrap();
+    let state = DesktopState::open_with_network(
+        Some(account_directory.path()),
+        Some(DesktopNetworkConfig::local(route)),
+    )
+    .unwrap();
+    state.create_account().await.unwrap();
+    state.start_network().await.unwrap();
+    let ready = NetworkCondition::healthy(NetworkStatus::Ready);
+    assert_eq!(state.network_condition(), ready);
+    {
+        let network = state.network.lock().await;
+        assert!(network.is_running());
+        assert_eq!(NetworkCondition::while_refreshing(&network), None);
+    }
+
+    let generation = state.network_generation_value.load(Ordering::Acquire);
+    let revision_before = state.revision();
+    assert_eq!(
+        state
+            .refresh_network_after_mutation_for_generation(generation)
+            .await,
+        None
+    );
+    assert_eq!(state.revision(), revision_before);
+    assert_eq!(state.network_condition(), ready);
+
+    // The refresh after an invalidation publishes its one revision and
+    // changes nothing else.
+    let account_id = state.event_account_id().unwrap();
+    assert_eq!(
+        state.refresh_network_after_invalidation(account_id).await,
+        Some(revision_before + 1)
+    );
+    assert_eq!(state.network_condition(), ready);
+
+    state.shutdown_network().await;
+    mailbox.shutdown().await.unwrap();
+}
+
 #[cfg(windows)]
 #[tokio::test]
 async fn cli_style_publish_then_desktop_preserves_stable_local_hub_card() {
@@ -2083,6 +2152,37 @@ async fn created_account_can_approve_real_local_pairing() {
         .unwrap();
         assert_eq!(approved.paired_device_id, joined.device_id);
         assert_eq!(approved.paired_device_generation, joined.device_generation);
+
+        // Each device reports its own machine and dates itself, and the approver dated the
+        // device it approved; what only another machine knows stays unknown.
+        let approved_view = serde_json::to_value(&approved.snapshot).unwrap();
+        let owner_devices = approved_view["account"]["devices"]["items"]
+            .as_array()
+            .unwrap();
+        let created = owner_devices
+            .iter()
+            .find(|device| device["isLocal"] == true)
+            .unwrap();
+        assert_eq!(created["platform"], std::env::consts::OS);
+        assert!(created["addedAtMs"].as_u64().is_some());
+        assert!(created["lastActiveAtMs"].as_u64().is_some());
+        let paired = owner_devices
+            .iter()
+            .find(|device| device["deviceId"] == approved.paired_device_id.as_str())
+            .unwrap();
+        assert!(paired["addedAtMs"].as_u64().is_some());
+        for unknown in ["name", "platform", "lastActiveAtMs"] {
+            assert!(paired[unknown].is_null(), "{unknown}");
+        }
+        let joined_view = serde_json::to_value(&joined).unwrap();
+        let joined_local = joined_view["devices"]["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|device| device["isLocal"] == true)
+            .unwrap();
+        assert_eq!(joined_local["platform"], std::env::consts::OS);
+        assert!(joined_local["addedAtMs"].as_u64().is_some());
 
         joiner.shutdown_network().await;
         assert!(owner.shutdown_network().await.is_clean());

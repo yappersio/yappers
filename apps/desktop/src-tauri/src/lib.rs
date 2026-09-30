@@ -24,6 +24,8 @@ mod short_code_commands;
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 mod single_instance;
 mod state;
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+mod system_notification;
 mod typing_events;
 mod voice_audio;
 #[cfg(any(target_os = "android", target_os = "ios"))]
@@ -162,6 +164,8 @@ pub fn run() {
             window_lifecycle::reveal_main_window,
             #[cfg(not(any(target_os = "android", target_os = "ios")))]
             window_lifecycle::set_main_window_background,
+            #[cfg(not(any(target_os = "android", target_os = "ios")))]
+            system_notification::show_system_notification,
             scoped_commands::scoped_list_spaces,
             scoped_commands::scoped_create_space,
             scoped_commands::scoped_space_channels,
@@ -845,6 +849,25 @@ mod tests {
                 "missing desktop-only Tauri command registration: {command}"
             );
         }
+    }
+
+    /// System notifications go through Hub's own command, so a click on one
+    /// can be heard where the platform allows: on desktop only.
+    #[test]
+    fn run_registers_the_system_notification_command_on_desktop() {
+        let source = include_str!("lib.rs");
+        let handler = source
+            .split_once(".invoke_handler(tauri::generate_handler![")
+            .and_then(|(_, rest)| rest.split_once("])"))
+            .map(|(handler, _)| handler)
+            .expect("Tauri handler list is present");
+        let desktop_only = r#"#[cfg(not(any(target_os = "android", target_os = "ios")))]"#;
+        let registration =
+            format!("{desktop_only}\n            system_notification::show_system_notification,");
+        assert!(
+            handler.contains(&registration),
+            "missing desktop-only Tauri command registration"
+        );
     }
 
     /// Plan slice N1: the relay settings commands, registered beside the

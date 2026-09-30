@@ -4,7 +4,7 @@ use hub_app::{
 use hub_store::LocalIdentity;
 use serde::Serialize;
 
-use crate::state::{DesktopStateError, encode_id};
+use crate::state::{DesktopStateError, DeviceBook, DeviceDetails, encode_id};
 
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -76,6 +76,15 @@ struct DeviceSnapshot {
     status: DeviceStatusSnapshot,
     is_local: bool,
     iroh_endpoint_id: Option<String>,
+    /// The machine's host name; this device's own, else unknown (see `state/device_book.rs`
+    /// for where each of these four comes from).
+    name: Option<String>,
+    /// The operating system, as `std::env::consts::OS` names it; this device's own.
+    platform: Option<String>,
+    /// When this machine saw the device join the account.
+    added_at_ms: Option<u64>,
+    /// The last time the device was seen active: now, for this device.
+    last_active_at_ms: Option<u64>,
 }
 
 #[derive(Debug, Serialize)]
@@ -92,12 +101,31 @@ pub fn ready_account_snapshot(
     identity: LocalIdentity,
     now_ms: u64,
     friend_invite: Option<String>,
+    device_book: &DeviceBook,
 ) -> Result<ReadyAccountSnapshot, DesktopStateError> {
     let projection = app
         .project_ready_account(identity.account_id(), now_ms)
         .map_err(|error| DesktopStateError::AccountProjection(Box::new(error)))?;
     let devices = projection.devices;
     let projection = projection.account;
+    // A ready account with no record of this device is one created, imported or paired just now.
+    device_book.note_added(
+        &encode_id(identity.device_id().as_bytes()),
+        identity.device_generation(),
+        now_ms,
+    );
+    let details: Vec<DeviceDetails> = devices
+        .devices
+        .iter()
+        .map(|device| {
+            device_book.details(
+                &encode_id(device.device_id.as_bytes()),
+                device.device_generation,
+                device.is_local,
+                now_ms,
+            )
+        })
+        .collect();
     let is_admin = app
         .has_local_root(identity.account_id())
         .map_err(|_| DesktopStateError::DeviceProjection)?;
@@ -108,6 +136,7 @@ pub fn ready_account_snapshot(
         identity,
         projection,
         devices,
+        details,
         is_admin,
         friend_invite,
         backup_pending,
@@ -118,6 +147,7 @@ fn map_projection(
     identity: LocalIdentity,
     projection: AccountProjection,
     devices: AccountDeviceList,
+    details: Vec<DeviceDetails>,
     is_admin: bool,
     friend_invite: Option<String>,
     backup_pending: bool,
@@ -165,7 +195,8 @@ fn map_projection(
             items: devices
                 .devices
                 .into_iter()
-                .map(|device| DeviceSnapshot {
+                .zip(details)
+                .map(|(device, details)| DeviceSnapshot {
                     device_id: encode_id(device.device_id.as_bytes()),
                     device_generation: device.device_generation,
                     status: match device.status {
@@ -176,6 +207,10 @@ fn map_projection(
                     },
                     is_local: device.is_local,
                     iroh_endpoint_id: device.iroh_endpoint_id.map(|id| encode_id(id.as_bytes())),
+                    name: details.name,
+                    platform: details.platform,
+                    added_at_ms: details.added_at_ms,
+                    last_active_at_ms: details.last_active_at_ms,
                 })
                 .collect(),
         },
@@ -204,5 +239,47 @@ mod tests {
         assert_eq!(value["canIgnore"], true);
         assert_eq!(value["canBlock"], true);
         assert!(value.get("can_accept").is_none());
+    }
+
+    fn device(details: DeviceDetails) -> DeviceSnapshot {
+        DeviceSnapshot {
+            device_id: "ab".repeat(32),
+            device_generation: 2,
+            status: DeviceStatusSnapshot::Active,
+            is_local: details.name.is_some(),
+            iroh_endpoint_id: None,
+            name: details.name,
+            platform: details.platform,
+            added_at_ms: details.added_at_ms,
+            last_active_at_ms: details.last_active_at_ms,
+        }
+    }
+
+    #[test]
+    fn serializes_a_devices_details_with_camel_case_keys() {
+        let value = serde_json::to_value(device(DeviceDetails {
+            name: Some("CANER-PC".to_owned()),
+            platform: Some("windows".to_owned()),
+            added_at_ms: Some(1_000),
+            last_active_at_ms: Some(2_000),
+        }))
+        .unwrap();
+        assert_eq!(value["name"], "CANER-PC");
+        assert_eq!(value["platform"], "windows");
+        assert_eq!(value["addedAtMs"], 1_000);
+        assert_eq!(value["lastActiveAtMs"], 2_000);
+        assert!(value.get("added_at_ms").is_none());
+        assert!(value.get("last_active_at_ms").is_none());
+    }
+
+    #[test]
+    fn a_device_with_nothing_known_carries_nulls_not_missing_keys() {
+        let value = serde_json::to_value(device(DeviceDetails::default())).unwrap();
+        for key in ["name", "platform", "addedAtMs", "lastActiveAtMs"] {
+            assert!(
+                value.get(key).is_some_and(serde_json::Value::is_null),
+                "{key}"
+            );
+        }
     }
 }

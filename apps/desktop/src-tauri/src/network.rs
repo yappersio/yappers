@@ -495,6 +495,20 @@ impl DesktopNetwork {
         )
     }
 
+    /// Whether [`Self::refresh_after_mutation`] starts or recovers the runtime.
+    /// Only then is the network starting: refreshing a running one reconciles
+    /// its routes and never takes it down, and a refresh of a recovering or
+    /// stopping owner is refused at once.
+    pub fn refresh_starts_runtime(&self) -> bool {
+        match self.owner.as_ref() {
+            None => true,
+            Some(DesktopNetworkOwner::Full(supervisor)) => supervisor.identity().is_none(),
+            Some(
+                DesktopNetworkOwner::Recovery { .. } | DesktopNetworkOwner::ShuttingDown { .. },
+            ) => false,
+        }
+    }
+
     pub fn ensure_recovery_running(
         &mut self,
         app: Arc<HubApp>,
@@ -1548,6 +1562,22 @@ mod tests {
     fn diagnostic_snapshot_marks_absent_owner_stopped() {
         let network = DesktopNetwork::new(None, 0);
         assert_eq!(network.diagnostic_snapshot().network_owner, "stopped");
+    }
+
+    #[test]
+    fn refreshing_a_stopped_network_starts_its_runtime() {
+        let network = DesktopNetwork::new(None, 0);
+        assert!(network.refresh_starts_runtime());
+    }
+
+    #[tokio::test]
+    async fn refreshing_a_stopping_network_starts_nothing() {
+        let mut network = DesktopNetwork::new(None, 0);
+        network.owner = Some(shutting_down_owner(
+            tokio::spawn(async { Ok(()) }),
+            "full_shutdown",
+        ));
+        assert!(!network.refresh_starts_runtime());
     }
 
     #[tokio::test]
