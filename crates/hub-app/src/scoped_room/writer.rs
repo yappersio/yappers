@@ -12,7 +12,7 @@
 //! session loop that wrote inline stopped reading while a slow peer held one
 //! of its writes, and two such loops stopped each other for good. So the loop
 //! never writes: it hands every frame to a [`WriterQueue`], which never
-//! awaits the network, and one dedicated task ([`WriterQueue::spawn`]) writes
+//! awaits the network, and one dedicated task ([`WriterQueue::start`]) writes
 //! what the queue holds, in the order its classes set, for the rest of the
 //! session.
 //!
@@ -66,7 +66,32 @@
 //! A close frame ([`WriterQueue::enqueue_close`]) is the session's last: the
 //! live, bulk and ephemeral classes are dropped at once, what waits in C0 and
 //! C1 repair is written, then the close. Once the session drops its queue the
-//! writer drains the same way and ends.
+//! writer drains the same way and ends; the session waits a bounded time for
+//! that, and a writer the peer still holds past it is aborted with whatever
+//! it holds, the frame it is writing included.
+//!
+//! ## Authority loss
+//!
+//! Test round 1, N2: what waits here was queued under the authority the peer
+//! held then, and it is never written once that authority is gone.
+//!
+//! - A topic the peer may no longer read -- a channel whose access it lost,
+//!   or every topic of a Space it was removed from -- is withheld
+//!   ([`WriterQueue::withhold_topics`], from the room's gossip driver, which
+//!   follows who reads what): every waiting frame showing it is dropped,
+//!   whatever its class, and no frame showing it is taken until the peer
+//!   reads it again ([`WriterQueue::release_topics`]). A frame shows a topic
+//!   when it names it, or a scope on it, or carries an operation of such a
+//!   scope.
+//! - A session ended for the peer's lost authority -- its account removed
+//!   from the Space, or its device revoked -- is cut ([`WriterCut`]): every
+//!   waiting frame is dropped, whatever its class, and the close is written
+//!   next, alone. It is the same `DONE` a clean stop sends, so the peer's
+//!   redial waits as after any stop, and a removed device is then served its
+//!   removal notice (`super::join`).
+//!
+//! Either way, a frame the writer already took is finished first, so the
+//! stream is not left mid-frame.
 //!
 //! ## Dead peers
 //!
@@ -90,10 +115,11 @@ use hub_core::{
         ROOM_SCOPED_SESSION_OPS_PUSH_BYTES,
     },
     message::MessageType,
-    room_scope::derive_room_scope_id,
+    room_scope::{RoomScopeIdBody, derive_room_scope_id},
     room_scoped_session::{
         RoomScopedAdmittedOpsList, RoomScopedCloseCode, RoomScopedFrame, RoomScopedFrameKind,
         RoomScopedGossipAnnouncement, RoomScopedGossipAnnouncements,
+        derive_room_scoped_gossip_topic,
     },
     wire::WireVersion,
 };
@@ -155,6 +181,15 @@ enum FrameClass {
 
 /// How many classes there are.
 const CLASSES: usize = 5;
+
+/// Every class, in the order the writer takes them (module doc "Classes").
+const TAKE_ORDER: [FrameClass; CLASSES] = [
+    FrameClass::Control,
+    FrameClass::Repair,
+    FrameClass::Live,
+    FrameClass::Bulk,
+    FrameClass::Ephemeral,
+];
 
 impl FrameClass {
     const fn index(self) -> usize {
@@ -282,13 +317,21 @@ struct QueueState {
     finished: bool,
     /// Frames the writer took since it last took a bulk one.
     since_bulk: u32,
+    /// Topics the peer may no longer read: no frame showing one is taken
+    /// (module doc "Authority loss").
+    withheld: BTreeSet<RoomScopeId>,
 }
 
 impl QueueState {
     /// Takes `queued` into its class, as the module doc's "Classes" says;
-    /// whether it was taken. `requested` marks a graft's answer.
+    /// whether it was taken. `requested` marks a graft's answer. A frame
+    /// showing a withheld topic is never taken (module doc "Authority
+    /// loss").
     fn admit(&mut self, queued: QueuedFrame, requested: bool) -> bool {
         if self.closing {
+            return false;
+        }
+        if !self.withheld.is_empty() && frame_touches(&queued.frame, &self.withheld) {
             return false;
         }
         let index = queued.class.index();
@@ -389,20 +432,13 @@ impl QueueState {
     /// expired push on the way is dropped and announced instead. The close
     /// frame comes last; `None` when nothing waits.
     fn take(&mut self, now: Instant) -> Option<QueuedFrame> {
-        const ORDER: [FrameClass; CLASSES] = [
-            FrameClass::Control,
-            FrameClass::Repair,
-            FrameClass::Live,
-            FrameClass::Bulk,
-            FrameClass::Ephemeral,
-        ];
         loop {
             let bulk_turn = self.since_bulk + 1 >= BULK_SHARE
                 && !self.queues[FrameClass::Bulk.index()].is_empty();
             let class = if bulk_turn {
                 Some(FrameClass::Bulk)
             } else {
-                ORDER
+                TAKE_ORDER
                     .into_iter()
                     .find(|class| !self.queues[class.index()].is_empty())
             };
@@ -461,6 +497,117 @@ impl QueueState {
         }
         self.live_congested = false;
         self.close = Some(close);
+    }
+
+    /// Withholds `lost`, topics the peer may no longer read: every waiting
+    /// frame showing a withheld topic is dropped, whatever its class (module
+    /// doc "Authority loss").
+    fn withhold(&mut self, lost: &[RoomScopeId]) {
+        if lost.is_empty() {
+            return;
+        }
+        self.withheld.extend(lost.iter().copied());
+        let withheld = &self.withheld;
+        let mut dropped = [0_usize; CLASSES];
+        for (queue, bytes) in self.queues.iter_mut().zip(&mut dropped) {
+            queue.retain(|queued| {
+                let touches = frame_touches(&queued.frame, withheld);
+                if touches {
+                    *bytes += queued.encoded_len;
+                }
+                !touches
+            });
+        }
+        for class in TAKE_ORDER {
+            self.written(class, dropped[class.index()]);
+        }
+    }
+
+    /// Takes frames showing `gained`, topics the peer may read again, from
+    /// now on.
+    fn release(&mut self, gained: &[RoomScopeId]) {
+        for topic in gained {
+            self.withheld.remove(topic);
+        }
+    }
+
+    /// Drops every waiting frame, whatever its class, and queues `close`
+    /// alone, in place of any close already waiting: the peer lost its
+    /// authority (module doc "Authority loss"). Nothing once the writer took
+    /// the close.
+    fn cut(&mut self, close: QueuedFrame) {
+        if self.finished {
+            return;
+        }
+        self.closing = true;
+        for class in TAKE_ORDER {
+            self.queues[class.index()].clear();
+            self.outstanding[class.index()] = 0;
+        }
+        self.live_congested = false;
+        self.close = Some(close);
+    }
+}
+
+/// Whether `frame` shows anything of `topics` (module doc "Authority loss"):
+/// it names one, or a scope on one, or carries an operation of such a scope.
+fn frame_touches(frame: &RoomScopedFrame, topics: &BTreeSet<RoomScopeId>) -> bool {
+    let on_topics = |scope: &RoomScopeIdBody| {
+        derive_room_scoped_gossip_topic(scope)
+            .ok()
+            .flatten()
+            .is_some_and(|topic| topics.contains(&topic))
+    };
+    match &frame.kind {
+        RoomScopedFrameKind::Heads { scope, .. }
+        | RoomScopedFrameKind::OpsAdmitted { scope, .. } => on_topics(scope),
+        RoomScopedFrameKind::OpsPush { ops, .. } => {
+            // An answer comes chain by chain: each run of one scope is
+            // looked up once.
+            let mut previous = None;
+            ops.as_slice().iter().any(|operation| {
+                let scope = &operation.unsigned.id_body.scope;
+                if previous == Some(scope) {
+                    return false;
+                }
+                previous = Some(scope);
+                on_topics(scope)
+            })
+        }
+        RoomScopedFrameKind::GossipPush { topic, .. }
+        | RoomScopedFrameKind::GossipIHave { topic, .. }
+        | RoomScopedFrameKind::GossipGraft { topic, .. }
+        | RoomScopedFrameKind::GossipPrune { topic }
+        | RoomScopedFrameKind::HeadsDigest { topic, .. }
+        | RoomScopedFrameKind::VoiceState { topic, .. }
+        | RoomScopedFrameKind::VoiceStateRequest { topic }
+        | RoomScopedFrameKind::PresenceState { topic, .. }
+        | RoomScopedFrameKind::PresenceRequest { topic, .. }
+        | RoomScopedFrameKind::Typing { topic, .. }
+        | RoomScopedFrameKind::MemberProfiles { topic, .. }
+        | RoomScopedFrameKind::MemberProfilesRequest { topic }
+        | RoomScopedFrameKind::TopicPullEnd { topic, .. } => topics.contains(topic),
+        RoomScopedFrameKind::TopicPull(pull) => topics.contains(&pull.topic),
+        _ => false,
+    }
+}
+
+/// The session's close frame carrying `code`, its last (module doc
+/// "Closing"). Only a `BUSY` refusal carries a `retry_after_ms`, and no
+/// session loop sends one.
+fn close_frame(code: RoomScopedCloseCode) -> QueuedFrame {
+    QueuedFrame {
+        frame: RoomScopedFrame {
+            version: WireVersion::new(),
+            kind: RoomScopedFrameKind::Close {
+                code,
+                retry_after_ms: None,
+            },
+        },
+        encoded_len: 0,
+        class: FrameClass::Control,
+        key: None,
+        expires_at: None,
     }
 }
 
@@ -645,6 +792,20 @@ impl QueueShared {
         self.ready.notify_one();
     }
 
+    /// Cuts the queue for the peer's lost authority, its `DONE` close next
+    /// (see [`QueueState::cut`]), and wakes the writer.
+    fn cut(&self) {
+        {
+            let mut state = self.state();
+            state.cut(close_frame(RoomScopedCloseCode::DONE));
+            #[cfg(test)]
+            self.pump_for_test(&mut state);
+        }
+        self.ready.notify_one();
+        #[cfg(test)]
+        self.observe();
+    }
+
     /// Test-only: a stand-in queue hands every frame it takes to its test at
     /// once, still charged until the test writes it.
     #[cfg(test)]
@@ -690,28 +851,37 @@ impl Drop for QueueHandle {
 /// One session's writer queue (see the module doc). The session loop
 /// (`super::sync::run_scoped_sync_loop`) owns the one instance for the
 /// session's lifetime, lending it out by reference; the room's gossip driver
-/// and the presence books hold it only as a [`WeakWriterQueue`].
+/// and the presence books hold it only as a [`WeakWriterQueue`], and the
+/// session's handle only as a [`WriterCut`].
 pub(super) struct WriterQueue {
     handle: Arc<QueueHandle>,
 }
 
 impl WriterQueue {
-    /// A queue whose writer task owns `send` from now on, reporting its first
-    /// write failure -- a dead peer, or the stream's own -- on `failure_tx`
-    /// and ending there; see the module doc.
-    pub(super) fn spawn(
-        send: ScopedSendStream,
-        failure_tx: mpsc::UnboundedSender<ScopedSyncError>,
-    ) -> (Self, tokio::task::JoinHandle<()>) {
+    /// A queue with no writer task yet: [`Self::start`] starts it, once the
+    /// session's stream is there. What is queued before waits for it.
+    pub(super) fn new() -> Self {
         let shared = Arc::new(QueueShared {
             state: Mutex::default(),
             ready: Notify::new(),
             #[cfg(test)]
             test_sink: None,
         });
-        let task = tokio::spawn(write_queued(send, Arc::clone(&shared), failure_tx));
-        let handle = Arc::new(QueueHandle { shared });
-        (Self { handle }, task)
+        Self {
+            handle: Arc::new(QueueHandle { shared }),
+        }
+    }
+
+    /// Starts the queue's writer task, called once: it owns `send` from now
+    /// on, reporting its first write failure -- a dead peer, or the stream's
+    /// own -- on `failure_tx` and ending there; see the module doc.
+    pub(super) fn start(
+        &self,
+        send: ScopedSendStream,
+        failure_tx: mpsc::UnboundedSender<ScopedSyncError>,
+    ) -> tokio::task::JoinHandle<()> {
+        let shared = Arc::clone(&self.handle.shared);
+        tokio::spawn(write_queued(send, shared, failure_tx))
     }
 
     /// A queue with no writer task and no session behind it, so a test can
@@ -805,30 +975,40 @@ impl WriterQueue {
     }
 
     /// Queues the session's close frame, carrying `code`, its last (module
-    /// doc "Closing"). Only a `BUSY` refusal carries a `retry_after_ms`, and
-    /// no session loop sends one.
+    /// doc "Closing").
     pub(super) fn enqueue_close(&self, code: RoomScopedCloseCode) {
-        let frame = RoomScopedFrame {
-            version: WireVersion::new(),
-            kind: RoomScopedFrameKind::Close {
-                code,
-                retry_after_ms: None,
-            },
-        };
-        let close = QueuedFrame {
-            frame,
-            encoded_len: 0,
-            class: FrameClass::Control,
-            key: None,
-            expires_at: None,
-        };
         {
             let mut state = self.shared().state();
-            state.close(close);
+            state.close(close_frame(code));
             #[cfg(test)]
             self.shared().pump_for_test(&mut state);
         }
         self.shared().ready.notify_one();
+    }
+
+    /// Test round 1, N2: the peer may no longer read `lost`; what waits of
+    /// those topics is dropped, and nothing more of them is taken (module doc
+    /// "Authority loss").
+    pub(super) fn withhold_topics(&self, lost: &[RoomScopeId]) {
+        if lost.is_empty() {
+            return;
+        }
+        self.shared().state().withhold(lost);
+        #[cfg(test)]
+        self.shared().observe();
+    }
+
+    /// Test round 1, N2: the peer may read `gained` again, withheld or not.
+    pub(super) fn release_topics(&self, gained: &[RoomScopeId]) {
+        self.shared().state().release(gained);
+    }
+
+    /// Test round 1, N2: this queue as the session's handle holds it, to cut
+    /// it should the peer lose its authority (module doc "Authority loss").
+    pub(super) fn cut_handle(&self) -> WriterCut {
+        WriterCut {
+            shared: Arc::downgrade(&self.handle.shared),
+        }
     }
 
     /// Test-only: what the writer task does with `queued` once it has
@@ -867,6 +1047,26 @@ impl WeakWriterQueue {
         Some(WriterQueue {
             handle: self.handle.upgrade()?,
         })
+    }
+}
+
+/// Test round 1, N2: a session's hold on its writer queue for an
+/// authority-loss close (module doc "Authority loss"), keeping neither the
+/// queue nor its writer task alive. It reaches the queue for as long as the
+/// writer may still write, its session's loop gone or not.
+#[derive(Debug)]
+pub(super) struct WriterCut {
+    shared: Weak<QueueShared>,
+}
+
+impl WriterCut {
+    /// Drops every frame still waiting, whatever its class, and has the
+    /// writer write the session's `DONE` close next, alone, and end; the
+    /// frame it is writing is finished first.
+    pub(super) fn cut(&self) {
+        if let Some(shared) = self.shared.upgrade() {
+            shared.cut();
+        }
     }
 }
 

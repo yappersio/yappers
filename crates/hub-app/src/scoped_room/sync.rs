@@ -331,7 +331,15 @@
 //! itself has drained and finished (bounded by
 //! [`SCOPED_SYNC_FRAME_WRITE_TIMEOUT`]), so by the time a caller observes
 //! this session as stopped, any close frame it enqueued has already had its
-//! chance to actually reach the peer. Every network await in this module
+//! chance to actually reach the peer. Test round 1, N2: a writer the peer
+//! still holds past that bound is aborted, and so is a loop still running
+//! once [`ScopedSyncHandle::stop`]'s own bound passes, so nothing a session
+//! queued reaches the peer after it ended. A peer that lost its authority --
+//! removed from the Space, or its device revoked -- is stopped with
+//! [`ScopedSyncHandle::stop_revoked`] instead, which first cuts every frame
+//! the writer still holds, and a topic the peer may no longer read is
+//! withheld from its queue at once (`super::writer`'s module doc, "Authority
+//! loss"). Every network await in this module
 //! carries an explicit timeout, and the loop's own per-iteration `select!`
 //! (whose `frame_rx.recv()` branch is otherwise unbounded on its own, since
 //! it waits on real work rather than a timer) is additionally wrapped
@@ -579,7 +587,7 @@ use super::{
     index, member_profiles, objects, registry,
     repair::{PullClaim, RepairSession},
     space_presence, voice_presence,
-    writer::SCOPED_SYNC_QUEUE_HARD_CEILING_BYTES,
+    writer::{SCOPED_SYNC_QUEUE_HARD_CEILING_BYTES, WriterCut},
 };
 
 #[cfg(test)]
@@ -1046,6 +1054,9 @@ async fn send_attachment_permit_request(
 pub struct ScopedSyncHandle {
     cancel: CancellationToken,
     task: tokio::task::JoinHandle<Result<(), ScopedSyncError>>,
+    /// Test round 1, N2: this session's writer queue, to cut should its peer
+    /// lose its authority -- see [`Self::stop_revoked`].
+    writer: WriterCut,
     /// ADR 0055 plan slice S23c2a: this session's own attachment-permit
     /// request channel -- see [`Self::request_attachment_permit`] and
     /// [`Self::attachment_permit_requester`].
@@ -1067,14 +1078,30 @@ impl ScopedSyncHandle {
     /// Signals the loop to stop, waits (bounded by [`SCOPED_SYNC_STOP_TIMEOUT`])
     /// for it to write its clean close and return, and surfaces the loop's
     /// own result. A session that had already ended (for any reason) before
-    /// this call simply returns that same result.
-    pub async fn stop(self) -> Result<(), ScopedSyncError> {
+    /// this call simply returns that same result. One still running past the
+    /// bound is aborted, and its writer task with it, so nothing it still
+    /// holds reaches the peer later.
+    pub async fn stop(mut self) -> Result<(), ScopedSyncError> {
         self.cancel.cancel();
-        match tokio::time::timeout(SCOPED_SYNC_STOP_TIMEOUT, self.task).await {
+        match tokio::time::timeout(SCOPED_SYNC_STOP_TIMEOUT, &mut self.task).await {
             Ok(Ok(result)) => result,
             Ok(Err(_join_error)) => Err(ScopedSyncError::TaskPanicked),
-            Err(_elapsed) => Err(ScopedSyncError::StopTimedOut),
+            Err(_elapsed) => {
+                self.task.abort();
+                Err(ScopedSyncError::StopTimedOut)
+            }
         }
+    }
+
+    /// Test round 1, N2: stops the session of a peer that lost its authority
+    /// -- its account removed from the Space, or its device revoked -- as
+    /// [`Self::stop`] does, but first cuts every frame its writer queue still
+    /// holds, whatever its class, so the close is the next frame the peer
+    /// reads after the one being written (`super::writer`'s module doc,
+    /// "Authority loss").
+    pub(super) async fn stop_revoked(self) -> Result<(), ScopedSyncError> {
+        self.writer.cut();
+        self.stop().await
     }
 
     /// Whether the session has already ended, for any reason.
@@ -1162,12 +1189,15 @@ pub fn spawn_scoped_sync(
     let peer_endpoint_id = link.remote().endpoint_id();
     let peer_device = (session.peer_device_id, session.peer_device_generation);
     let (permit_tx, permit_rx) = mpsc::channel(SCOPED_SYNC_ATTACHMENT_PERMIT_COMMAND_CAPACITY);
+    let queue = WriterQueue::new();
+    let writer = queue.cut_handle();
     let task = tokio::spawn(async move {
-        establish_and_drive(app, link, session, task_cancel, device, permit_rx).await
+        establish_and_drive(app, link, session, queue, task_cancel, device, permit_rx).await
     });
     ScopedSyncHandle {
         cancel,
         task,
+        writer,
         permit_requests: permit_tx,
         peer_endpoint_id,
         peer_device,
@@ -1178,6 +1208,7 @@ async fn establish_and_drive(
     app: Arc<HubApp>,
     link: Arc<dyn ScopedLink>,
     session: EstablishedScopedSession,
+    queue: WriterQueue,
     cancel: CancellationToken,
     device: Arc<DeviceKeyBundle>,
     permit_commands: mpsc::Receiver<AttachmentPermitCommand>,
@@ -1187,6 +1218,7 @@ async fn establish_and_drive(
         &app,
         session.room_id,
         session.peer_account_id,
+        queue,
         send,
         recv,
         &link,
@@ -1243,11 +1275,14 @@ pub(super) fn spawn_from_established_stream(
     // resolved here rather than only inside the loop.
     let peer_endpoint_id = link.remote().endpoint_id();
     let (permit_tx, permit_rx) = mpsc::channel(SCOPED_SYNC_ATTACHMENT_PERMIT_COMMAND_CAPACITY);
+    let queue = WriterQueue::new();
+    let writer = queue.cut_handle();
     let task = tokio::spawn(async move {
         run_scoped_sync_loop(
             &app,
             room_id,
             peer_account_id,
+            queue,
             send,
             recv,
             &link,
@@ -1260,6 +1295,7 @@ pub(super) fn spawn_from_established_stream(
     ScopedSyncHandle {
         cancel,
         task,
+        writer,
         permit_requests: permit_tx,
         peer_endpoint_id,
         peer_device,
@@ -1361,7 +1397,9 @@ enum LoopControl {
 /// [`run_scoped_sync_loop`] (an early `?`, the clean-close `return`, or any
 /// other `return`) uniformly stops [`spawn_frame_reader`]'s task and drops
 /// its exclusively owned [`ScopedRecvStream`], without repeating
-/// `reader.abort()` at each one.
+/// `reader.abort()` at each one -- and, test round 1 N2, so the session's
+/// writer task ends with it once the loop no longer waits for it, rather
+/// than writing on, detached, what it still holds.
 struct AbortOnDrop(tokio::task::JoinHandle<()>);
 
 impl Drop for AbortOnDrop {
@@ -1424,22 +1462,25 @@ enum LoopStep {
 }
 
 /// Runs the ordinary sync loop to completion over an already-established
-/// stream (ADR 0055 plan slice S26): hands `send` to a [`WriterQueue`]'s
-/// own writer task for the rest of this call, drives
-/// [`run_scoped_sync_loop_body`] over that queue instead of `send`
-/// directly, then -- whatever that returns -- enqueues a best-effort close
-/// frame for any error it does not already report as a clean `DONE`
-/// (`close_code_for`), drops the queue so the writer task drains and ends,
-/// and waits (bounded by [`SCOPED_SYNC_FRAME_WRITE_TIMEOUT`]) for it to do
-/// so -- so by the time this call returns, any close frame it enqueued has
-/// already had its chance to reach the peer. The session registers with
-/// its room's gossip driver (ADR 0055 plan slices M11c and M11d) before the
-/// body runs -- before the loop reads a frame, so the topics its peer may
-/// read are known first -- and leaves it once its queue is gone.
+/// stream (ADR 0055 plan slice S26): hands `send` to `queue`'s own writer
+/// task for the rest of this call, drives [`run_scoped_sync_loop_body`] over
+/// that queue instead of `send` directly, then -- whatever that returns --
+/// enqueues a best-effort close frame for any error it does not already
+/// report as a clean `DONE` (`close_code_for`), drops the queue so the writer
+/// task drains and ends, and waits (bounded by
+/// [`SCOPED_SYNC_FRAME_WRITE_TIMEOUT`]) for it to do so -- so by the time
+/// this call returns, any close frame it enqueued has already had its chance
+/// to reach the peer. A writer the peer still holds past that bound is
+/// aborted (test round 1, N2): what it held was queued under the authority
+/// the peer had then. The session registers with its room's gossip driver
+/// (ADR 0055 plan slices M11c and M11d) before the body runs -- before the
+/// loop reads a frame, so the topics its peer may read are known first --
+/// and leaves it once its queue is gone.
 async fn run_scoped_sync_loop(
     app: &Arc<HubApp>,
     room_id: RoomId,
     peer_account_id: AccountId,
+    queue: WriterQueue,
     send: ScopedSendStream,
     recv: ScopedRecvStream,
     link: &Arc<dyn ScopedLink>,
@@ -1448,7 +1489,7 @@ async fn run_scoped_sync_loop(
     permit_commands: mpsc::Receiver<AttachmentPermitCommand>,
 ) -> Result<(), ScopedSyncError> {
     let (failure_tx, failure_rx) = mpsc::unbounded_channel();
-    let (queue, writer_task) = WriterQueue::spawn(send, failure_tx);
+    let mut writer_task = AbortOnDrop(queue.start(send, failure_tx));
     // Test round 1, T33: a session shows the peer reachable, so whatever this
     // account still owes it -- a friend request, an acceptance -- goes now,
     // its backoff reset.
@@ -1522,7 +1563,8 @@ async fn run_scoped_sync_loop(
     // Unregisters this session from its room's gossip driver, voice
     // presence and online presence, if it registered at all.
     drop(registrations);
-    let _ = tokio::time::timeout(SCOPED_SYNC_FRAME_WRITE_TIMEOUT, writer_task).await;
+    // Past the bound, dropping `writer_task` aborts the writer.
+    let _ = tokio::time::timeout(SCOPED_SYNC_FRAME_WRITE_TIMEOUT, &mut writer_task.0).await;
     result
 }
 

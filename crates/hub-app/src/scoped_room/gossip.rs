@@ -28,7 +28,10 @@
 //! session registers, when a Space-scope or channel-authority-scope
 //! operation is admitted -- a membership, a denial, a channel or an access
 //! grant, so a removed member leaves every topic in the admitting step --
-//! and when the driver falls behind the broadcast, never otherwise. A peer
+//! and when the driver falls behind the broadcast, never otherwise. A topic a
+//! peer loses is withheld from its sessions' writer queues then and there:
+//! what they still hold of it is dropped, however it was queued (test round
+//! 1, N2, `super::writer`'s module doc, "Authority loss"). A peer
 //! whose visible scopes grow gets an immediate heads round (plan slice S16):
 //! most commonly a channel it was just granted, whose history it then reads
 //! at once instead of at its next anti-entropy round. Voice presence (plan
@@ -2125,6 +2128,20 @@ impl GossipDriver {
             .collect();
         let readable: BTreeSet<RoomScopeId> = topics.keys().copied().collect();
         state.topics = topics;
+        // Test round 1, N2: what the peer's sessions still hold of a topic it
+        // lost is never written, and nothing more of it is taken until it
+        // reads the topic again (`super::writer`'s module doc, "Authority
+        // loss").
+        if !lost.is_empty() || !gained.is_empty() {
+            for queue in state
+                .sessions
+                .iter()
+                .filter_map(|(_, queue)| queue.upgrade())
+            {
+                queue.withhold_topics(&lost);
+                queue.release_topics(&gained);
+            }
+        }
         self.shared.set_peer_topics(peer, readable);
         for topic in lost {
             actions.extend(self.core.neighbour_down(topic, peer, now));

@@ -2768,9 +2768,10 @@ fn space_hidden_here(
 /// its account's authority, as this device now holds it, shows inactive --
 /// revoked. A session with a sibling is checked when the local account's
 /// authority changed (`local_changed`); one with a member, when that
-/// member's authority is among `changed`, every member's for `None`. No
-/// retry follows: a revoked device's handshake is refused anyway, and its
-/// account's active devices are dialed as ever.
+/// member's authority is among `changed`, every member's for `None`. What
+/// the session's writer still held for the revoked device is cut, its close
+/// next (test round 1, N2). No retry follows: a revoked device's handshake is
+/// refused anyway, and its account's active devices are dialed as ever.
 async fn stop_inactive_device_sessions(
     app: &Arc<HubApp>,
     local_account_id: AccountId,
@@ -2815,7 +2816,7 @@ async fn stop_inactive_device_sessions(
             );
             #[cfg(test)]
             super::metrics::record_session_event(super::metrics::SessionEvent::StoppedPolicy);
-            let _ = entry.handle.stop().await;
+            let _ = entry.handle.stop_revoked().await;
         }
     }
 }
@@ -3110,9 +3111,11 @@ async fn reap_finished_sessions(
 /// (`hub_room::GovernanceState::has_joined`) and is no current member -- so a
 /// denied member stops receiving anything within one [`RECONCILE_TICK`] of
 /// this device admitting its denial; [`reconcile_targets`] never dials it
-/// again. The stop is the session's own clean `DONE` close, and the pair
-/// gets no retry. Only a removal this device has admitted counts: a peer it
-/// has not seen join yet -- the issuer a freshly redeemed invite is still
+/// again. The stop is the session's own `DONE` close, written next after
+/// the frame being written: whatever else its writer still held for the
+/// peer is cut (test round 1, N2, [`super::ScopedSyncHandle::stop_revoked`]).
+/// The pair gets no retry. Only a removal this device has admitted counts:
+/// a peer it has not seen join yet -- the issuer a freshly redeemed invite is still
 /// catching up from -- keeps its session. So does every session of a Space
 /// this device's own account left or was removed from: its peers end those
 /// once they admit the denial, which that very session may be what carries
@@ -3149,7 +3152,7 @@ async fn stop_removed_member_sessions(
             );
             #[cfg(test)]
             super::metrics::record_session_event(super::metrics::SessionEvent::StoppedPolicy);
-            let _ = entry.handle.stop().await;
+            let _ = entry.handle.stop_revoked().await;
         }
     }
 }

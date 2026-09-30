@@ -16,7 +16,10 @@
 //! task over a pipe of its own. The twenty-member and partition tests run full
 //! session runtimes instead, bar the idle-digest test, whose members each
 //! hold one session with the owner and nothing else, so no session rotation
-//! adds a heads round to what it counts.
+//! adds a heads round to what it counts. Test round 1's N2 tests hold the
+//! owner's writer on one answer to a hand-driven member that reads nothing
+//! through a bounded stream window ([`StalledPeer`]), so what the owner
+//! queues after it waits until the member reads again.
 //!
 //! `TestAccount`, `dial_pair`, `invite_and_join`, `join_space_with_members`,
 //! `channel_lane`, `settle` and `test_now_ms` are trimmed copies of
@@ -34,6 +37,7 @@ use std::{
 
 use hub_core::{
     bounded::BoundedBytes,
+    channel_message_payload::CHANNEL_MESSAGE_TEXT_BYTES,
     channel_object::derive_channel_object_commitment_digest,
     channel_publication::decode_scoped_channel_publication,
     codec::{decode_canonical_body, encode_canonical_body},
@@ -44,7 +48,7 @@ use hub_core::{
     room_scoped_control::{RoomChannelAccessGrantee, RoomChannelAccessMode},
     room_scoped_operation::SignedRoomScopedOperation,
     room_scoped_session::{
-        ROOM_SCOPED_SESSION_ALPN, RoomScopedFrame, RoomScopedFrameKind,
+        ROOM_SCOPED_SESSION_ALPN, RoomScopedCloseCode, RoomScopedFrame, RoomScopedFrameKind,
         RoomScopedGossipAnnouncement, RoomScopedGossipAnnouncements, RoomScopedGossipPushEntries,
         RoomScopedGossipPushEntry, RoomScopedHeadsDigest, RoomScopedObjectBatch,
         RoomScopedObjectPush, RoomScopedOpsList, RoomScopedWantOpsList,
@@ -53,8 +57,9 @@ use hub_core::{
 };
 use hub_crypto::{DeviceKeyBundle, VaultPassword};
 use hub_net::{
-    EndpointMode, MemoryNetwork, ROOM_GOSSIP_GRAFT_TIMEOUT, ScopedDialer, ScopedLink,
-    ScopedListener, ScopedSendStream, read_frame_generic, write_frame_generic,
+    EndpointMode, GenericFrameIoError, MemoryNetwork, ROOM_GOSSIP_GRAFT_TIMEOUT, ScopedDialer,
+    ScopedLink, ScopedListener, ScopedRecvStream, ScopedSendStream, read_frame_generic,
+    write_frame_generic,
 };
 use hub_store::{LocalIdentity, RoomScopedAdmissionObject};
 use tokio::sync::mpsc;
@@ -1658,7 +1663,8 @@ async fn expired_push_is_announced_instead() {
 
     let (send, mut recv) = tokio::io::duplex(1_024);
     let (failure_tx, mut failure_rx) = mpsc::unbounded_channel();
-    let (queue, writer) = sync::WriterQueue::spawn(Box::pin(send), failure_tx);
+    let queue = sync::WriterQueue::new();
+    let writer = queue.start(Box::pin(send), failure_tx);
     let wanted = (1..=64_u8)
         .map(|seed| RoomOperationId::from_bytes([seed; 32]))
         .collect();
@@ -2781,4 +2787,394 @@ async fn want_ops_answer_leaves_out_what_the_peer_showed_it_holds() {
     );
 
     peer.stop().await;
+}
+
+/// Test round 1, N2: the stream window a [`StalledPeer`] leaves unread: past
+/// what either side of a handshake writes before it reads, and well short of
+/// one answer of [`STALLING_MESSAGES`] messages of the largest text.
+const STALLED_WINDOW_BYTES: usize = 16 * 1024;
+
+/// Test round 1, N2: how many messages of the largest text the answer that
+/// holds the owner's writer carries.
+const STALLING_MESSAGES: u64 = 4;
+
+/// Test round 1, N2: how long a [`StalledPeer`] reading again waits for one
+/// more frame before it takes the owner for done.
+const READ_QUIET: Duration = Duration::from_secs(2);
+
+/// Test round 1, N2: a member's side of a session with the owner, driven by
+/// hand, that reads nothing until [`Self::read_all`]. Its first frame asks
+/// for [`STALLING_MESSAGES`] messages of the largest text, whose answer the
+/// owner's writer cannot finish through a window of [`STALLED_WINDOW_BYTES`]:
+/// whatever the owner's session queues from then on waits behind it.
+struct StalledPeer {
+    _network: MemoryNetwork,
+    _link: Arc<dyn ScopedLink>,
+    send: ScopedSendStream,
+    recv: ScopedRecvStream,
+    /// The messages the answer holding the owner's writer carries.
+    stalling: Vec<RoomOperationId>,
+}
+
+impl StalledPeer {
+    /// `owner` sends the stalling messages in `channel_id` from `now_ms` on,
+    /// and `member` asks for them over a fresh session; returns the member's
+    /// side and the owner's session.
+    async fn connect(
+        owner: &TestAccount,
+        member: &TestAccount,
+        room_id: RoomId,
+        channel_id: RoomChannelId,
+        now_ms: u64,
+    ) -> (Self, sync::ScopedSyncHandle) {
+        let rooms = owner.app.scoped_rooms();
+        let stalling: Vec<RoomOperationId> = (0..STALLING_MESSAGES)
+            .map(|index| {
+                let mut text = format!("stalling {index} ");
+                text.push_str(&"x".repeat(CHANNEL_MESSAGE_TEXT_BYTES - text.len()));
+                rooms
+                    .send_text(&owner.device, room_id, channel_id, &text, now_ms + index)
+                    .expect("the owner sends a message of the largest text")
+                    .operation_id
+            })
+            .collect();
+        let network = MemoryNetwork::with_stream_window(STALLED_WINDOW_BYTES);
+        let (link, _session, owner_session) =
+            handshake_with_owner(&network, member, owner, room_id, (210, 211)).await;
+        let (send, recv) = link.open_bi().await.expect("open the sync stream");
+        let mut peer = Self {
+            _network: network,
+            _link: link,
+            send,
+            recv,
+            stalling,
+        };
+        // The first frame starts the owner's session.
+        let asked = want_ops(&peer.stalling);
+        peer.write(asked).await;
+        settle().await;
+        (peer, owner_session)
+    }
+
+    /// Writes one frame to the owner.
+    async fn write(&mut self, kind: RoomScopedFrameKind) {
+        let frame = RoomScopedFrame {
+            version: WireVersion::new(),
+            kind,
+        };
+        let body = encode_canonical_body(&frame).expect("encode a frame");
+        write_frame_generic(&mut self.send, MessageType::RoomScoped, &body, LIVE_BOUND)
+            .await
+            .expect("write a frame");
+    }
+
+    /// Reads everything the owner sends from now on, until its stream ends
+    /// or nothing more arrives for [`READ_QUIET`]; with whether it ended.
+    async fn read_all(&mut self) -> (Vec<RoomScopedFrameKind>, bool) {
+        let mut frames = Vec::new();
+        loop {
+            let read = read_frame_generic(&mut self.recv, &[MessageType::RoomScoped], READ_QUIET);
+            match read.await {
+                Ok(frame) => {
+                    let frame = decode_canonical_body::<RoomScopedFrame>(frame.body())
+                        .expect("decode a frame");
+                    frames.push(frame.kind);
+                }
+                Err(GenericFrameIoError::ReadTimeout) => return (frames, false),
+                Err(_) => return (frames, true),
+            }
+        }
+    }
+}
+
+/// A `WantOps` naming `operation_ids`.
+fn want_ops(operation_ids: &[RoomOperationId]) -> RoomScopedFrameKind {
+    // The wire list is canonical: ascending and without repeats.
+    let wanted: BTreeSet<RoomOperationId> = operation_ids.iter().copied().collect();
+    RoomScopedFrameKind::WantOps {
+        operation_ids: RoomScopedWantOpsList::new(wanted.into_iter().collect())
+            .expect("bounded wanted ids"),
+    }
+}
+
+/// Every operation `frames` push, by `OpsPush` or `GossipPush`.
+fn carried(frames: &[RoomScopedFrameKind]) -> BTreeSet<RoomOperationId> {
+    let mut carried = BTreeSet::new();
+    for kind in frames {
+        match kind {
+            RoomScopedFrameKind::OpsPush { ops, .. } => carried.extend(
+                ops.as_slice()
+                    .iter()
+                    .map(|operation| operation.unsigned.operation_id),
+            ),
+            RoomScopedFrameKind::GossipPush { entries, .. } => carried.extend(
+                entries
+                    .as_slice()
+                    .iter()
+                    .map(|entry| entry.operation.unsigned.operation_id),
+            ),
+            _ => {}
+        }
+    }
+    carried
+}
+
+/// `owner` sends three short messages in `channel_id` from `now_ms` on,
+/// named after `label`; returns their ids.
+fn short_messages(
+    owner: &TestAccount,
+    room_id: RoomId,
+    channel_id: RoomChannelId,
+    label: &str,
+    now_ms: u64,
+) -> Vec<RoomOperationId> {
+    (0..3)
+        .map(|index| {
+            owner
+                .app
+                .scoped_rooms()
+                .send_text(
+                    &owner.device,
+                    room_id,
+                    channel_id,
+                    &format!("{label} {index}"),
+                    now_ms + index,
+                )
+                .expect("the owner sends text")
+                .operation_id
+        })
+        .collect()
+}
+
+/// Whether `kind` is a `DONE` close.
+fn closes_done(kind: &RoomScopedFrameKind) -> bool {
+    matches!(
+        kind,
+        RoomScopedFrameKind::Close { code, .. } if *code == RoomScopedCloseCode::DONE
+    )
+}
+
+/// Test round 1, N2: a queued answer of a channel whose access the reader
+/// loses is never written, while one of a channel it keeps still is. The
+/// owner's writer is held on an answer of `general`; the reader asks for
+/// `secret`'s messages behind it, the owner revokes its grant there, and once
+/// the reader reads again it gets the whole answer of `general` and nothing
+/// of `secret`'s.
+#[tokio::test(start_paused = true)]
+async fn a_queued_answer_of_a_channel_the_reader_lost_is_never_written() {
+    let owner = TestAccount::create("n2-revoke-owner").await;
+    let reader = TestAccount::create("n2-revoke-reader").await;
+    let (room_id, general) = join_space_with_members(&owner, &[&reader], 1_000);
+    let reader_id = reader.account_id();
+    let grantee = RoomChannelAccessGrantee::Member {
+        account_id: reader_id,
+        membership_operation_id: channel_lane(&owner, room_id, general, reader_id),
+    };
+    let rooms = owner.app.scoped_rooms();
+    let secret = rooms
+        .create_channel_with_access(
+            &owner.device,
+            room_id,
+            "secret",
+            &[(grantee, RoomChannelAccessMode::READ_WRITE)],
+            1_500,
+        )
+        .expect("create the private channel");
+    rooms
+        .ensure_writer_lane(&owner.device, room_id, secret, 1_510)
+        .expect("open the owner's lane in the private channel");
+    let hidden = short_messages(&owner, room_id, secret, "secret", 1_520);
+
+    let (mut peer, owner_session) =
+        StalledPeer::connect(&owner, &reader, room_id, general, 1_600).await;
+    peer.write(want_ops(&hidden)).await;
+    settle().await;
+    let grant = governance::state(&owner.app, room_id)
+        .expect("read the Space's governance")
+        .live_access_grants(secret)
+        .into_iter()
+        .find(|(_, (grantee, _))| {
+            matches!(
+                grantee,
+                RoomChannelAccessGrantee::Member { account_id, .. } if *account_id == reader_id
+            )
+        })
+        .map(|(grant, _)| grant)
+        .expect("the reader's grant stands");
+    rooms
+        .revoke_channel_access(&owner.device, room_id, secret, grant, 2_200)
+        .expect("the owner revokes the reader's grant");
+    settle().await;
+
+    let (frames, _) = peer.read_all().await;
+    let carried = carried(&frames);
+    assert!(
+        peer.stalling.iter().all(|id| carried.contains(id)),
+        "the answer of the channel the reader keeps was dropped"
+    );
+    assert!(
+        hidden.iter().all(|id| !carried.contains(id)),
+        "an answer queued before the revoke reached the reader after it"
+    );
+
+    let _ = owner_session.stop().await;
+}
+
+/// Test round 1, N2: nothing the owner queued for a member it bans is
+/// written. The owner's writer is held on an answer; the member asks for
+/// more behind it, the owner bans it -- which withholds every topic from the
+/// session -- and stops the session as its runtime stops a removed member's.
+/// The member, reading again, gets the rest of the frame being written, then
+/// the `DONE` close, and nothing it asked for behind it.
+#[tokio::test(start_paused = true)]
+async fn nothing_queued_for_a_banned_member_is_written() {
+    let owner = TestAccount::create("n2-ban-owner").await;
+    let member = TestAccount::create("n2-ban-member").await;
+    let (room_id, general) = join_space_with_members(&owner, &[&member], 1_000);
+
+    let (mut peer, owner_session) =
+        StalledPeer::connect(&owner, &member, room_id, general, 1_600).await;
+    let later = short_messages(&owner, room_id, general, "later", 1_700);
+    peer.write(want_ops(&later)).await;
+    settle().await;
+    owner
+        .app
+        .scoped_rooms()
+        .ban_member(&owner.device, room_id, member.account_id(), 2_200)
+        .expect("the owner bans the member");
+    settle().await;
+
+    // The stop cuts the queue before the member reads again.
+    let stopping = tokio::spawn(owner_session.stop_revoked());
+    settle().await;
+    let (frames, ended) = peer.read_all().await;
+    let _ = stopping.await.expect("the owner's stop does not panic");
+    assert!(ended, "the owner's writer outlived the session");
+    assert!(
+        frames.last().is_some_and(closes_done),
+        "the session's close is the last frame: {:?}",
+        frames.last()
+    );
+    let carried = carried(&frames);
+    assert!(
+        later.iter().all(|id| !carried.contains(id)),
+        "an answer queued before the ban reached the banned member"
+    );
+}
+
+/// Test round 1, N2: stopping a session for its peer's lost authority -- as
+/// the runtime stops a revoked device's, with no topic withheld -- cuts what
+/// its writer still holds, whatever its class. The owner's writer is held on
+/// an answer, the member asks for more behind it, and the session is stopped
+/// so: the member, reading again, gets the rest of the frame being written,
+/// then the `DONE` close, and nothing it asked for behind it.
+#[tokio::test(start_paused = true)]
+async fn a_revoked_stop_cuts_the_queue_and_closes_next() {
+    let owner = TestAccount::create("n2-cut-owner").await;
+    let member = TestAccount::create("n2-cut-member").await;
+    let (room_id, general) = join_space_with_members(&owner, &[&member], 1_000);
+
+    let (mut peer, owner_session) =
+        StalledPeer::connect(&owner, &member, room_id, general, 1_600).await;
+    let later = short_messages(&owner, room_id, general, "later", 1_700);
+    peer.write(want_ops(&later)).await;
+    settle().await;
+
+    // The stop cuts the queue before the member reads again.
+    let stopping = tokio::spawn(owner_session.stop_revoked());
+    settle().await;
+    let (frames, ended) = peer.read_all().await;
+    let _ = stopping.await.expect("the owner's stop does not panic");
+    assert!(ended, "the owner's writer outlived the session");
+    assert!(
+        frames.last().is_some_and(closes_done),
+        "the session's close is the last frame: {:?}",
+        frames.last()
+    );
+    let carried = carried(&frames);
+    assert!(
+        later.iter().all(|id| !carried.contains(id)),
+        "an answer queued before the stop reached the peer"
+    );
+}
+
+/// Test round 1, N2: a session's writer ends once its session stopped and
+/// the wait for it is over, whatever it still holds. The owner's writer is
+/// held on an answer, the member asks for more behind it, and the owner stops
+/// the session while the member reads nothing; the member, reading only once
+/// the wait is over, finds the stream ended and nothing it asked for behind
+/// the held answer.
+#[tokio::test(start_paused = true)]
+async fn a_held_writer_ends_at_its_wait_timeout() {
+    let owner = TestAccount::create("n2-timeout-owner").await;
+    let member = TestAccount::create("n2-timeout-member").await;
+    let (room_id, general) = join_space_with_members(&owner, &[&member], 1_000);
+
+    let (mut peer, owner_session) =
+        StalledPeer::connect(&owner, &member, room_id, general, 1_600).await;
+    let later = short_messages(&owner, room_id, general, "later", 1_700);
+    peer.write(want_ops(&later)).await;
+    settle().await;
+
+    let _ = owner_session.stop().await;
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    let (frames, ended) = peer.read_all().await;
+    assert!(ended, "the owner's writer outlived its wait");
+    let carried = carried(&frames);
+    assert!(
+        later.iter().all(|id| !carried.contains(id)),
+        "the writer went on writing after its session ended"
+    );
+}
+
+/// Test round 1, N2: a writer queue takes no frame showing a topic the peer
+/// may no longer read -- one naming the topic, or an answer carrying one of
+/// its operations -- until the peer reads it again, and still takes frames
+/// of every other topic.
+#[tokio::test(start_paused = true)]
+async fn a_withheld_topic_is_refused_until_released() {
+    let owner = TestAccount::create("n2-withheld-owner").await;
+    let (room_id, channel_id) = join_space_with_members(&owner, &[], 1_000);
+    let (message, objects) = authored(&owner, room_id, channel_id, "withheld", 2_000);
+    let topic = channel_topic(room_id, channel_id);
+    let frame = |kind: RoomScopedFrameKind| RoomScopedFrame {
+        version: WireVersion::new(),
+        kind,
+    };
+    let answer = frame(ops_push(vec![message], objects));
+    let prune = frame(RoomScopedFrameKind::GossipPrune { topic });
+    let space_prune = frame(RoomScopedFrameKind::GossipPrune {
+        topic: space_topic(room_id),
+    });
+
+    let (queue, _frames) = sync::WriterQueue::new_for_test();
+    queue.withhold_topics(&[topic]);
+    assert!(
+        !queue
+            .enqueue_required(answer.clone())
+            .expect("encode the answer"),
+        "an answer carrying an operation of a withheld topic was taken"
+    );
+    assert!(
+        !queue
+            .enqueue_control(prune.clone())
+            .expect("encode the prune"),
+        "a frame naming a withheld topic was taken"
+    );
+    assert!(
+        queue
+            .enqueue_control(space_prune)
+            .expect("encode the prune"),
+        "a frame of another topic was refused"
+    );
+
+    queue.release_topics(&[topic]);
+    assert!(
+        queue.enqueue_required(answer).expect("encode the answer"),
+        "an answer of a released topic was refused"
+    );
+    assert!(
+        queue.enqueue_control(prune).expect("encode the prune"),
+        "a frame naming a released topic was refused"
+    );
 }
