@@ -676,6 +676,7 @@ impl AccountNetworkSupervisor {
                     continue;
                 }
                 Err(error) => {
+                    tracing::warn!(?error, "account network: the runtime did not start");
                     return Err(AccountNetworkSupervisorError::Restart(Box::new(error)));
                 }
             };
