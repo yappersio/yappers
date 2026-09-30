@@ -494,7 +494,7 @@ async function exerciseExplicitMenuTriggers({ browser, url, artifacts }) {
   assert.equal(
     await menu.evaluate((element) => element.parentElement === document.body),
     true,
-    "explicit menu did not render through HubPortal",
+    "explicit menu did not render through the layer root",
   );
   await menu.getByRole("menuitem", { name: "Choose icon action" }).click();
   await menu.waitFor({ state: "detached" });
@@ -2526,7 +2526,7 @@ function activityFixture(deliveryId, overrides = {}) {
 async function captureSettingsEvidence({ browser, url, artifacts }) {
   const state = mockState();
   const accountA = state.snapshot.account.accountId;
-  const preferenceKey = `hub.preferences.v1.${encodeURIComponent(accountA)}`;
+  const preferenceKey = "hub.appearance.v1";
   const context = await browser.newContext({
     locale: "en-US",
     viewport: { width: 1280, height: 800 },
@@ -2615,21 +2615,14 @@ async function captureSettingsEvidence({ browser, url, artifacts }) {
   });
   const repaired = await page.evaluate((key) => JSON.parse(localStorage.getItem(key)), preferenceKey);
   assert.equal(repaired.version, 1);
-  assert.equal(repaired.accountId, accountA);
   await page.screenshot({
     path: path.join(artifacts, "settings-desktop.png"),
   });
 
   await page.getByRole("link", { name: "Appearance & motion", exact: true }).click();
   await page.waitForFunction(async () => {
-    const [{ productRouter }, { preferencesStore }] = await Promise.all([
-      import("/src/app/router/router.tsx"),
-      import("/src/state/preferences/preferencesStore.ts"),
-    ]);
-    return (
-      productRouter.state.location.pathname === "/settings/appearance" &&
-      preferencesStore.getState().hydration === "ready"
-    );
+    const { productRouter } = await import("/src/app/router/router.tsx");
+    return productRouter.state.location.pathname === "/settings/appearance";
   });
   await page.getByRole("combobox", { name: /^Theme/ }).selectOption("light");
   assert.equal(
@@ -2650,13 +2643,6 @@ async function captureSettingsEvidence({ browser, url, artifacts }) {
   await page
     .getByRole("combobox", { name: /^Ambient effects/ })
     .selectOption("off");
-  assert.equal(
-    await page
-      .locator("[data-app-background-noise]")
-      .evaluate((element) => getComputedStyle(element).display),
-    "none",
-    "ambient off retained product Noise",
-  );
   await page
     .getByRole("combobox", { name: /^Ambient effects/ })
     .selectOption("low");
@@ -2719,7 +2705,7 @@ async function captureSettingsEvidence({ browser, url, artifacts }) {
     .selectOption("reduced-transparency");
   assert.equal(
     await page.evaluate(
-      () => document.documentElement.dataset.hubReducedTransparency,
+      () => String(document.documentElement.dataset.hubMaterial === "solid"),
     ),
     "true",
   );
@@ -2855,24 +2841,16 @@ async function captureSettingsEvidence({ browser, url, artifacts }) {
     { accountId: accountB },
   );
   await page.getByRole("heading", { name: "Home", exact: true }).waitFor();
-  await page.waitForFunction(
-    async ({ accountId }) => {
-      const { preferencesStore } = await import(
-        "/src/state/preferences/preferencesStore.ts"
-      );
-      return (
-        preferencesStore.getState().accountId === accountId &&
-        preferencesStore.getState().hydration === "ready"
-      );
-    },
-    { accountId: accountB },
-  );
+  await page.waitForFunction(async () => {
+    const { appearanceStore } = await import("/src/state/appearance/appearanceStore.ts");
+    return appearanceStore.getState().committed !== null;
+  });
   assert.deepEqual(
     await page.evaluate(() => {
       const root = document.documentElement;
       return {
         theme: root.dataset.hubTheme,
-        preview: root.dataset.hubReducedTransparency,
+        preview: String(root.dataset.hubMaterial === "solid"),
       };
     }),
     { theme: "system", preview: "false" },
@@ -6787,17 +6765,6 @@ async function assertLayout(page, label) {
 
 async function assertTruthfulHome(page) {
   const text = await page.locator(".home-surface").innerText();
-  const noise = page.locator("[data-app-background-noise]");
-  assert.equal(
-    await noise.count(),
-    1,
-    "product shell did not own exactly one Noise background",
-  );
-  assert.equal(
-    await noise.evaluate((element) => getComputedStyle(element).opacity),
-    "0.04",
-    "product Noise background opacity drifted from the approved value",
-  );
   for (const unsupported of ["Spaces", "Files", "Apps"]) {
     assert.equal(
       text.includes(unsupported),

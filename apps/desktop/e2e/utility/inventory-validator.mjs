@@ -15,7 +15,6 @@ const allowed = {
 };
 const discovery = {
   modal: { extensions: [".tsx"], pattern: /aria-modal\s*=\s*"true"/g, marker: 'aria-modal="true"' },
-  portal: { extensions: [".tsx"], pattern: /<\s*HubPortal\s*>/g, marker: "<HubPortal>" },
   "floating-portal": {
     extensions: [".tsx"],
     pattern: /<\s*FloatingPortal(?:\s[^>]*)?>/g,
@@ -32,7 +31,6 @@ const requiredExceptions = [
   ["exception.recovery-gate", "src/features/recovery/AccountRecoveryGate.tsx", "export function AccountRecoveryGate"],
   ["portal.canvas-drag-ghost", "src/features/messages/canvas/CanvasViewport.tsx", 'data-part="drag-ghost"'],
   ["exception.onboarding-handoff", "src/features/onboarding/visual/OnboardingHandoff.tsx", "className=\"onboarding-handoff\""],
-  ["exception.noise", "src/shared/ui/effects/Noise.tsx", "className=\"noise-overlay\""],
   ["portal.hub-menu", "src/shared/ui/primitive/HubMenu.tsx", "export function HubMenu"],
 ];
 

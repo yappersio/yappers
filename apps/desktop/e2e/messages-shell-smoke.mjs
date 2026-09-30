@@ -438,9 +438,9 @@ async function assertMinimumTarget(locator, label) {
 async function setPreviewDensity(page, density) {
   await page.waitForFunction(async (expected) => {
     if (document.documentElement.dataset.hubDensity === expected) return true;
-    const { preferencesStore } =
-      await import("/src/state/preferences/preferencesStore.ts");
-    preferencesStore.getState().previewPatch({ density: expected });
+    const { appearanceStore } =
+      await import("/src/state/appearance/appearanceStore.ts");
+    appearanceStore.getState().previewPatch({ density: expected });
     return false;
   }, density);
 }

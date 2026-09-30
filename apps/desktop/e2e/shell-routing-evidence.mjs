@@ -115,7 +115,7 @@ async function captureHandoffEvidence(
   );
   assert.equal(
     await page
-      .locator("video, canvas:not([data-app-background-noise])")
+      .locator("video, canvas")
       .count(),
     0,
     `${label} handoff retained media or GPU surfaces`,

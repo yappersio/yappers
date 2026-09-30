@@ -11,9 +11,9 @@
       "sourceComponent": "src/features/people/PeopleDialogs.tsx",
       "styleOwners": ["src/styles/features/people.css"],
       "classification": "frame-only",
-      "targetPrimitive": "ModalFrame",
+      "targetPrimitive": "HubDialog",
       "compactBehavior": "blocking-fit",
-      "scrollOwner": "ModalFrame.body",
+      "scrollOwner": "HubDialog.body",
       "phase002Invariant": "preserve-modal-session-focus",
       "nonGoals": ["friend-code semantics"],
       "coverage": [["modal","src/features/people/PeopleDialogs.tsx","aria-modal=\"true\"",1],["fixed","src/styles/features/people.css","position: fixed;",1]]
@@ -25,9 +25,9 @@
       "sourceComponent": "src/features/people/PeopleDialogs.tsx",
       "styleOwners": ["src/styles/features/people.css"],
       "classification": "frame-only",
-      "targetPrimitive": "ModalFrame",
+      "targetPrimitive": "HubDialog",
       "compactBehavior": "blocking-fit",
-      "scrollOwner": "ModalFrame.body",
+      "scrollOwner": "HubDialog.body",
       "phase002Invariant": "preserve-modal-session-focus",
       "nonGoals": ["request workflow"],
       "coverage": [["modal","src/features/people/PeopleDialogs.tsx","aria-modal=\"true\"",1]]
@@ -39,12 +39,12 @@
       "sourceComponent": "src/features/profile/ProfileDialog.tsx",
       "styleOwners": ["src/styles/features/people.css"],
       "classification": "frame-only",
-      "targetPrimitive": "ModalFrame",
+      "targetPrimitive": "HubDialog",
       "compactBehavior": "blocking-fit",
-      "scrollOwner": "ModalFrame.body",
+      "scrollOwner": "HubDialog.body",
       "phase002Invariant": "preserve-modal-session-focus",
       "nonGoals": ["profile mutation"],
-      "coverage": [["modal","src/features/profile/ProfileDialog.tsx","aria-modal=\"true\"",1],["portal","src/features/profile/ProfileDialog.tsx","<HubPortal>",1]]
+      "coverage": [["modal","src/features/profile/ProfileDialog.tsx","aria-modal=\"true\"",1]]
     },
     {
       "id": "modal.governance-frame",
@@ -53,9 +53,9 @@
       "sourceComponent": "src/features/devices/GovernanceModalFrame.tsx",
       "styleOwners": ["src/styles/features/people.css","src/styles/features/devices.css"],
       "classification": "frame-only",
-      "targetPrimitive": "ModalFrame",
+      "targetPrimitive": "HubDialog",
       "compactBehavior": "blocking-fit",
-      "scrollOwner": "ModalFrame.body",
+      "scrollOwner": "HubDialog.body",
       "phase002Invariant": "preserve-modal-session-focus",
       "nonGoals": ["pair, admin, revoke, clear, delete workflows"],
       "coverage": [["modal","src/features/devices/GovernanceModalFrame.tsx","aria-modal=\"true\"",1]]
@@ -67,9 +67,9 @@
       "sourceComponent": "src/features/devices/PairingFlow.tsx",
       "styleOwners": ["src/features/devices/GovernanceModalFrame.tsx"],
       "classification": "frame-only",
-      "targetPrimitive": "ModalFrame",
+      "targetPrimitive": "HubDialog",
       "compactBehavior": "blocking-fit",
-      "scrollOwner": "ModalFrame.body",
+      "scrollOwner": "HubDialog.body",
       "phase002Invariant": "preserve-modal-session-focus",
       "nonGoals": ["pairing workflow"],
       "coverage": []
@@ -81,9 +81,9 @@
       "sourceComponent": "src/features/devices/AdminEnableModal.tsx",
       "styleOwners": ["src/features/devices/GovernanceModalFrame.tsx"],
       "classification": "frame-only",
-      "targetPrimitive": "ModalFrame",
+      "targetPrimitive": "HubDialog",
       "compactBehavior": "blocking-fit",
-      "scrollOwner": "ModalFrame.body",
+      "scrollOwner": "HubDialog.body",
       "phase002Invariant": "preserve-modal-session-focus",
       "nonGoals": ["admin workflow"],
       "coverage": []
@@ -95,9 +95,9 @@
       "sourceComponent": "src/features/messages/ClearConversationModal.tsx",
       "styleOwners": ["src/features/devices/GovernanceModalFrame.tsx"],
       "classification": "frame-only",
-      "targetPrimitive": "ModalFrame",
+      "targetPrimitive": "HubDialog",
       "compactBehavior": "blocking-fit",
-      "scrollOwner": "ModalFrame.body",
+      "scrollOwner": "HubDialog.body",
       "phase002Invariant": "preserve-modal-session-focus",
       "nonGoals": ["history clearing"],
       "coverage": []
@@ -107,11 +107,11 @@
       "semanticKind": "modal",
       "descriptorKind": "block-contact",
       "sourceComponent": "src/features/people/BlockContactModal.tsx",
-      "styleOwners": ["src/shared/ui/utility/ModalFrame.tsx"],
+      "styleOwners": ["src/shared/ui/overlay/HubDialog.tsx"],
       "classification": "conforming",
-      "targetPrimitive": "DestructiveConfirmationModal",
+      "targetPrimitive": "HubDialog",
       "compactBehavior": "blocking-fit",
-      "scrollOwner": "ModalFrame.body",
+      "scrollOwner": "HubDialog.body",
       "phase002Invariant": "preserve-modal-session-focus",
       "nonGoals": ["contact authority or transport mutation"],
       "coverage": []
@@ -121,25 +121,25 @@
       "semanticKind": "modal",
       "descriptorKind": "delete-canvas",
       "sourceComponent": "src/features/messages/DeleteCanvasModal.tsx",
-      "styleOwners": ["src/shared/ui/utility/ModalFrame.tsx"],
+      "styleOwners": ["src/shared/ui/overlay/HubDialog.tsx"],
       "classification": "conforming",
-      "targetPrimitive": "ModalFrame",
+      "targetPrimitive": "HubDialog",
       "compactBehavior": "blocking-fit",
-      "scrollOwner": "ModalFrame.body",
+      "scrollOwner": "HubDialog.body",
       "phase002Invariant": "preserve-modal-session-focus",
       "nonGoals": ["Canvas deletion"],
-      "coverage": [["modal","src/shared/ui/utility/ModalFrame.tsx","aria-modal=\"true\"",1],["portal","src/shared/ui/utility/ModalFrame.tsx","<HubPortal>",1],["scroll","src/styles/components/utility-frames.css","overflow-y: auto;",1]]
+      "coverage": [["scroll","src/styles/components/utility-frames.css","overflow-y: auto;",1]]
     },
     {
       "id": "modal.canvas-create",
       "semanticKind": "modal",
       "descriptorKind": "canvas-create",
       "sourceComponent": "src/features/messages/CanvasModalHost.tsx",
-      "styleOwners": ["src/shared/ui/utility/ModalFrame.tsx"],
+      "styleOwners": ["src/shared/ui/overlay/HubDialog.tsx"],
       "classification": "conforming",
-      "targetPrimitive": "ModalFrame",
+      "targetPrimitive": "HubDialog",
       "compactBehavior": "blocking-fit",
-      "scrollOwner": "ModalFrame.body",
+      "scrollOwner": "HubDialog.body",
       "phase002Invariant": "preserve-modal-session-focus",
       "nonGoals": ["Canvas creation"],
       "coverage": []
@@ -149,11 +149,11 @@
       "semanticKind": "modal",
       "descriptorKind": "canvas-rename",
       "sourceComponent": "src/features/messages/CanvasModalHost.tsx",
-      "styleOwners": ["src/shared/ui/utility/ModalFrame.tsx"],
+      "styleOwners": ["src/shared/ui/overlay/HubDialog.tsx"],
       "classification": "conforming",
-      "targetPrimitive": "ModalFrame",
+      "targetPrimitive": "HubDialog",
       "compactBehavior": "blocking-fit",
-      "scrollOwner": "ModalFrame.body",
+      "scrollOwner": "HubDialog.body",
       "phase002Invariant": "preserve-modal-session-focus",
       "nonGoals": ["Canvas renaming"],
       "coverage": []
@@ -163,11 +163,11 @@
       "semanticKind": "modal",
       "descriptorKind": "dock-folder-rename",
       "sourceComponent": "src/features/dock/DockFolderModalHost.tsx",
-      "styleOwners": ["src/shared/ui/utility/ModalFrame.tsx"],
+      "styleOwners": ["src/shared/ui/overlay/HubDialog.tsx"],
       "classification": "conforming",
-      "targetPrimitive": "ModalFrame",
+      "targetPrimitive": "HubDialog",
       "compactBehavior": "blocking-fit",
-      "scrollOwner": "ModalFrame.body",
+      "scrollOwner": "HubDialog.body",
       "phase002Invariant": "preserve-modal-session-focus",
       "nonGoals": ["Dock membership changes"],
       "coverage": []
@@ -254,7 +254,7 @@
       "scrollOwner": null,
       "phase002Invariant": "preserve-utility-slot-focus",
       "nonGoals": ["new floating owner"],
-      "coverage": [["portal","src/shared/utility/FloatingHost.tsx","<HubPortal>",1],["fixed","src/styles/app/utility-activity-sidebar.css","position: fixed;",1]]
+      "coverage": [["fixed","src/styles/app/utility-activity-sidebar.css","position: fixed;",1]]
     },
     {
       "id": "portal.hub-menu",
@@ -268,7 +268,7 @@
       "scrollOwner": ".hub-context-menu",
       "phase002Invariant": "no-modal-contract",
       "nonGoals": ["menu semantics"],
-      "coverage": [["portal","src/shared/ui/primitive/HubMenu.tsx","<HubPortal>",2],["fixed","src/styles/components/primitives.css","position: fixed;",1],["scroll","src/styles/components/primitives.css","overflow: auto;",1]]
+      "coverage": [["fixed","src/styles/components/primitives.css","position: fixed;",1],["scroll","src/styles/components/primitives.css","overflow: auto;",1]]
     },
     {
       "id": "portal.hub-popover",
@@ -297,20 +297,6 @@
       "phase002Invariant": "preserve-canvas-geometry",
       "nonGoals": ["Canvas layout and pointer math"],
       "coverage": [["create-portal","src/features/messages/canvas/CanvasViewport.tsx","createPortal(",1],["fixed","src/styles/features/messages-base.css","position: fixed;",1]]
-    },
-    {
-      "id": "portal.body-primitive",
-      "semanticKind": "portal",
-      "descriptorKind": null,
-      "sourceComponent": "src/shared/ui/primitive/HubPortal.tsx",
-      "styleOwners": [],
-      "classification": "conforming",
-      "targetPrimitive": "HubPortal",
-      "compactBehavior": "unchanged",
-      "scrollOwner": null,
-      "phase002Invariant": "no-modal-contract",
-      "nonGoals": ["portal target change"],
-      "coverage": [["create-portal","src/shared/ui/primitive/HubPortal.tsx","createPortal(",1]]
     },
     {
       "id": "feedback.global-host",
@@ -381,20 +367,6 @@
       "phase002Invariant": "no-modal-contract",
       "nonGoals": ["video and transition timing"],
       "coverage": [["fixed","src/styles/features/onboarding.css","position: fixed;",1]]
-    },
-    {
-      "id": "exception.noise",
-      "semanticKind": "exception",
-      "descriptorKind": null,
-      "sourceComponent": "src/shared/ui/effects/Noise.tsx",
-      "styleOwners": ["src/shared/ui/effects/Noise.css"],
-      "classification": "semantic-exception",
-      "targetPrimitive": "Noise",
-      "compactBehavior": "unchanged",
-      "scrollOwner": null,
-      "phase002Invariant": "no-modal-contract",
-      "nonGoals": ["ambient effect"],
-      "coverage": [["fixed","src/shared/ui/effects/Noise.css","position: fixed;",1]]
     },
     {
       "id": "exception.relay-status-toast",

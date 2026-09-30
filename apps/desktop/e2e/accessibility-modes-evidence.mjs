@@ -80,25 +80,13 @@ export async function exerciseAccessibilityModes({ page, artifacts }) {
     "solid",
     "forced colors lost its visible focus outline",
   );
-  assert.equal(
-    await page
-      .locator("[data-app-background-noise]")
-      .evaluate((element) => getComputedStyle(element).display),
-    "none",
-    "forced colors retained decorative Noise",
-  );
   await page.screenshot({
     path: path.join(artifacts, "phase-01-final-forced-colors.png"),
   });
   await page.emulateMedia({ forcedColors: "none" });
 
   await page.emulateMedia({ reducedMotion: "reduce" });
-  await page.waitForFunction(
-    () =>
-      document.querySelector("[data-app-background-noise]")?.getAttribute(
-        "data-noise-motion",
-      ) === "static",
-  );
+  await page.waitForFunction(() => document.documentElement.dataset.hubMotion === "reduced");
   assert.equal(
     await page.evaluate(() =>
       getComputedStyle(document.documentElement)
@@ -114,7 +102,7 @@ export async function exerciseAccessibilityModes({ page, artifacts }) {
   await page.emulateMedia({ reducedMotion: "no-preference" });
 
   await page.evaluate(() => {
-    document.documentElement.dataset.hubReducedTransparency = "true";
+    document.documentElement.dataset.hubMaterial = "solid";
   });
   await page.getByRole("button", { name: "Edit profile" }).focus();
   await page.keyboard.press("Enter");
@@ -151,7 +139,7 @@ export async function exerciseAccessibilityModes({ page, artifacts }) {
   });
   await page.keyboard.press("Escape");
   await page.evaluate(() => {
-    delete document.documentElement.dataset.hubReducedTransparency;
+    delete document.documentElement.dataset.hubMaterial;
   });
   await writeFile(
     path.join(artifacts, "phase-01-accessibility-matrix.json"),

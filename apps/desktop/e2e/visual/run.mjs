@@ -762,8 +762,8 @@ async function arrangeReducedTransparencyNetworkActivityInspector(page) {
     "reduced-transparency preference did not remove inspector backdrop filtering",
   );
   assert.equal(
-    await page.locator("html").getAttribute("data-hub-reduced-transparency"),
-    "true",
+    await page.locator("html").getAttribute("data-hub-material"),
+    "solid",
     "reduced-transparency preference did not reach the document root",
   );
 }
@@ -1216,8 +1216,7 @@ async function assertVisualScenarioContract(page, scenario, accountId) {
     await page.waitForFunction(
       ({ density, reducedTransparency }) =>
         document.documentElement.dataset.hubDensity === density &&
-        document.documentElement.dataset.hubReducedTransparency ===
-          String(reducedTransparency),
+        (document.documentElement.dataset.hubMaterial === "solid") === reducedTransparency,
       {
         density: scenario.density,
         reducedTransparency: scenario.reducedTransparency,
@@ -1230,16 +1229,10 @@ async function assertVisualScenarioContract(page, scenario, accountId) {
     let stored = null;
     let committed = null;
     if (readyAccountId !== null) {
-      const [{ preferencesStorageKey }, { preferencesStore }] =
-        await Promise.all([
-          import("/src/state/preferences/storage.ts"),
-          import("/src/state/preferences/preferencesStore.ts"),
-        ]);
-      const serialized = localStorage.getItem(
-        preferencesStorageKey(readyAccountId),
-      );
+      const { appearanceStore } = await import("/src/state/appearance/appearanceStore.ts");
+      const serialized = localStorage.getItem("hub.appearance.v1");
       stored = serialized === null ? null : JSON.parse(serialized);
-      committed = preferencesStore.getState().committed;
+      committed = appearanceStore.getState().committed;
     }
     return {
       colorSchemeLight: matchMedia(
@@ -1251,7 +1244,7 @@ async function assertVisualScenarioContract(page, scenario, accountId) {
       forcedColors: matchMedia("(forced-colors: active)").matches,
       density: root.dataset.hubDensity ?? null,
       reducedTransparency:
-        root.dataset.hubReducedTransparency ?? null,
+        String(root.dataset.hubMaterial === "solid"),
       routeMotion: computed
         .getPropertyValue("--hub-motion-route")
         .trim(),
@@ -1337,21 +1330,19 @@ async function assertVisualScenarioContract(page, scenario, accountId) {
     actual.reducedTransparency,
     String(scenario.reducedTransparency),
   );
-  assert.equal(actual.stored?.accountId, accountId);
   assert.equal(actual.stored?.density, scenario.density);
   assert.equal(
     actual.stored?.material,
     scenario.reducedTransparency
-      ? "reduced-transparency"
-      : "soft-glass",
+      ? "solid"
+      : "glass",
   );
-  assert.equal(actual.committed?.accountId, accountId);
   assert.equal(actual.committed?.density, scenario.density);
   assert.equal(
     actual.committed?.material,
     scenario.reducedTransparency
-      ? "reduced-transparency"
-      : "soft-glass",
+      ? "solid"
+      : "glass",
   );
 }
 
@@ -1473,27 +1464,19 @@ function freezeRuntime({ timestamp, uuidSeed }) {
   Reflect.set(window, "__HUB_VISUAL_FIXTURE__", uuidSeed);
 }
 
-function installVisualPreferences({
-  accountId,
-  density,
-  reducedTransparency,
-}) {
-  const preferences = {
+function installVisualPreferences({ density, reducedTransparency }) {
+  localStorage.setItem("hub.appearance.v1", JSON.stringify({
     version: 1,
-    accountId,
-    theme: "system",
-    material: reducedTransparency
-      ? "reduced-transparency"
-      : "soft-glass",
+    selection: { kind: "auto", day: "sky-light", night: "night-dark" },
+    schemePreference: "system",
+    material: reducedTransparency ? "solid" : "glass",
     motion: "system",
-    ambientEffects: "low",
+    portals: "full",
+    ambient: "low",
     density,
-    backgroundPreset: null,
-  };
-  localStorage.setItem(
-    `hub.preferences.v1.${encodeURIComponent(accountId)}`,
-    JSON.stringify(preferences),
-  );
+    autoTuned: { material: false, ambient: false },
+    pickedAt: 1,
+  }));
 }
 
 function assertEnvironment(environment, metadata) {

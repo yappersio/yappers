@@ -74,7 +74,6 @@ export const appearanceMessages: MessageCatalog["appearance"] = {
   autoTunedNote: "Bu cihazın grafik donanımına göre seçildi",
   keepChanges: "Değişiklikleri koru",
   cancelPreview: "Vazgeç",
-  resetDefaults: "Varsayılanlara dön",
   previewPending: "Değişiklikleri önizliyorsun.",
   saveFailed: "Görünüm bu cihaza kaydedilemedi.",
   homePlaceLabel: "Ana yer",

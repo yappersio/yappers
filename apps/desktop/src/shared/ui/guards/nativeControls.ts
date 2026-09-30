@@ -12,7 +12,7 @@
 // number input) are tag-aware: they walk each JSX opening tag's own
 // attribute span (respecting quotes and `{...}` expressions) and only fire on
 // a *host* element -- a lowercase, unqualified tag name, exactly what React
-// treats as a DOM element rather than a component -- so `<ModalFrame
+// treats as a DOM element rather than a component -- so `<HubDialog
 // title={title}>` or `<Section title="...">` (component props) never match,
 // only a real `<div title="...">` would. Attribute names match only at a
 // name boundary (after whitespace), with quoted values and `{...}`

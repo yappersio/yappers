@@ -18,10 +18,6 @@ html {
   background-position: 0 0 !important;
 }
 
-.noise-overlay {
-  visibility: hidden !important;
-}
-
 .onboarding-handoff-video {
   visibility: hidden !important;
 }

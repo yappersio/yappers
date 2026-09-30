@@ -208,7 +208,7 @@ export async function capturePrimitiveEvidence({
   });
 
   await page.evaluate(() => {
-    document.documentElement.dataset.hubReducedTransparency = "true";
+    document.documentElement.dataset.hubMaterial = "solid";
   });
   assert.equal(
     await page
@@ -218,7 +218,7 @@ export async function capturePrimitiveEvidence({
     "reduced transparency did not replace glass",
   );
   await page.evaluate(() => {
-    delete document.documentElement.dataset.hubReducedTransparency;
+    delete document.documentElement.dataset.hubMaterial;
   });
 
   await context.tracing.stop({
@@ -319,7 +319,7 @@ async function captureVisualMatrix({ browser, url, artifacts }) {
     {
       name: "reduced-transparency",
       context: { colorScheme: "dark" },
-      dataset: { hubTheme: "dark", hubReducedTransparency: "true" },
+      dataset: { hubTheme: "dark", hubMaterial: "solid" },
     },
   ];
   for (const variant of variants) {

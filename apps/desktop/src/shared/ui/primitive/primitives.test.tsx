@@ -896,22 +896,26 @@ describe("reserved geometry and legacy sizes (V4, V14, V16, V17, V18)", () => {
     const names = listDeprecatedAliases().map((alias) => alias.name);
     expect(names).toEqual(
       expect.arrayContaining([
-        "ModalFrame",
-        "DestructiveConfirmationModal",
         "UtilityFrame",
         "UtilityFramePresentation",
         "UtilityFrameEdge",
         "UtilityFrameSize",
         "InspectorFrame",
-        "useModalKeyboard",
-        "useDismissableDetails",
         "useDismissibleLayer",
-        "HubPortal",
         "HubTooltip label",
         "HubField raw native child",
       ]),
     );
     expect(deprecatedAlias("HubTooltip label")?.replacement).toBe("content");
+  });
+
+  it("does not register removed overlay helpers as deprecated exports", () => {
+    const names = listDeprecatedAliases().map((alias) => alias.name);
+    for (const removed of [
+      "ModalFrame", "DestructiveConfirmationModal", "useModalKeyboard", "useDismissableDetails", "HubPortal",
+    ]) {
+      expect(names).not.toContain(removed);
+    }
   });
 });
 

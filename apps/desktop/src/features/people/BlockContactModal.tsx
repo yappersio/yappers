@@ -25,8 +25,7 @@ import { contactDisplayName, useKnownMemberNames } from "./personName";
 
 /**
  * Block confirmation (design-system 7.5, 10.11): a danger alert dialog
- * naming the person, direct on `HubDialog` (not the deprecated
- * `DestructiveConfirmationModal`) since this modal already carries its own
+ * naming the person, direct on `HubDialog` since this modal carries its own
  * async claim and stale-target tracking through `peopleSessionStore`. A call
  * with the person, or a stream of theirs the reader watches, is named in what
  * it says and ends with the block (`callImpact.ts`).

@@ -7,8 +7,8 @@ const { readFileSync } = (await import(/* @vite-ignore */ nodeFs)) as {
 };
 
 // The cascade layer order is declared once, in styles/layers.css, and main.tsx imports that file
-// before anything else. The stylesheets the components import (GameIcon, the icon picker, the
-// noise overlay) reach the browser ahead of styles/index.css, so they only fill layers: the first
+// before anything else. The stylesheets the components import (GameIcon and the icon picker)
+// reach the browser ahead of styles/index.css, so they only fill layers: the first
 // layer statement the browser reads fixes the order of them all, and a restated list would go
 // stale the day a layer is added.
 
@@ -19,7 +19,6 @@ const CANONICAL = layerStatement(readFileSync(LAYERS_URL, "utf8"));
 const STYLESHEETS = {
   "GameIcon.css": new URL("../icons/game/GameIcon.css", import.meta.url),
   "iconPicker.css": new URL("./iconPicker.css", import.meta.url),
-  "Noise.css": new URL("../effects/Noise.css", import.meta.url),
 };
 
 /** The layers named by the first `@layer a, b, c;` statement of `css`, in order. */

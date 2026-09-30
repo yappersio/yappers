@@ -26,8 +26,5 @@ windows = { workspace = true, features = ["Win32_Storage_FileSystem"] }
 [target.'cfg(unix)'.dependencies]
 libc.workspace = true
 
-[dev-dependencies]
-zeroize.workspace = true
-
 [target.'cfg(windows)'.dev-dependencies]
 windows = { workspace = true, features = ["Win32_Foundation", "Win32_System_Threading"] }

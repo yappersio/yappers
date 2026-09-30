@@ -15,10 +15,10 @@ describe("scanSourceForNativeControls", () => {
 
   it("never flags a component prop named title, even on a component named Title", () => {
     const source = [
-      '<ModalFrame title={title} subtitle="s">',
+      '<HubDialog title={title} subtitle="s">',
       '  <Section title="Colour tokens" />',
       '  <Title title="also fine" />',
-      "</ModalFrame>",
+      "</HubDialog>",
     ].join("\n");
     expect(scanSourceForNativeControls(source, "f.tsx")).toEqual([]);
   });

@@ -76,7 +76,6 @@ export const appearanceMessages = {
   autoTunedNote: "Chosen for this device's graphics",
   keepChanges: "Keep changes",
   cancelPreview: "Cancel",
-  resetDefaults: "Reset to defaults",
   previewPending: "You are previewing changes.",
   saveFailed: "Appearance could not be saved on this device.",
   homePlaceLabel: "Home place",

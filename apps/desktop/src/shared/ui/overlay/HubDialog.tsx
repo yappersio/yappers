@@ -1,5 +1,5 @@
 // Dialog (design-system 7.4): the one modal dialog, replacing native
-// `<dialog>`, `ModalFrame` and the bespoke backdrops. It portals into the
+// `<dialog>` and bespoke backdrops. It portals into the
 // modal root of its depth (1, or 2 over another dialog), where its floating
 // children stack above it; the layer stack makes everything below inert and
 // routes Escape. Escape and a backdrop press (down and up on the backdrop)

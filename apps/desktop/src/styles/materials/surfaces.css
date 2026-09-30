@@ -46,18 +46,18 @@
   -webkit-backdrop-filter: var(--hub-material-filter-floating);
 }
 
-:root[data-hub-reduced-transparency="true"] .hub-glass-surface {
+:root[data-hub-material="solid"] .hub-glass-surface {
   background: var(--hub-material-reduced-fill);
   backdrop-filter: none;
   -webkit-backdrop-filter: none;
 }
 
-:root[data-hub-reduced-transparency="true"] .hub-glass-surface::before,
+:root[data-hub-material="solid"] .hub-glass-surface::before,
 :root[data-hub-material="clear"] .hub-glass-surface::before {
   content: none;
 }
 
-:root[data-hub-reduced-transparency="true"] {
+:root[data-hub-material="solid"] {
   --hub-material-filter-soft: none;
   --hub-material-filter-floating: none;
   --hub-material-stage-fill: var(--hub-material-reduced-fill);
