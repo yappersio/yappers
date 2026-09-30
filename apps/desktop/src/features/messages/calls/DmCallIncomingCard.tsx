@@ -1,0 +1,134 @@
+import { Phone, PhoneOff } from "lucide-react";
+import { useEffect } from "react";
+
+import type { DmCall } from "../../../bridge/dmCallsBridge";
+import { useI18n } from "../../../i18n/I18nProvider";
+import { userTextLang } from "../../../shared/theme/userTextLang";
+import { HubAvatar } from "../../../shared/ui/primitive/HubAvatar";
+import { HubButton } from "../../../shared/ui/primitive/HubButton";
+import { announceMessage } from "../../../shared/ui/primitive/liveAnnouncer";
+import { scopedChannelsKey } from "../../scopedSpaces/scopedSpaceQueryRuntime";
+import { useScopedSpaceQuery } from "../../scopedSpaces/scopedSpaceQueryStore";
+import { useScopedVoiceStore } from "../../scopedSpaces/scopedVoiceStore";
+
+import { acceptDmCall, declineDmCall } from "./dmCallActions";
+import { dmCallRing } from "./dmCallModel";
+import { usePeerName } from "./dmCallPeer";
+import { dmCallStore, useDmCallStore, type DmCallCommand } from "./dmCallStore";
+
+/**
+ * The incoming call card, on every route (mounted by the shell): shows while a ring rings here.
+ * It reads the ring from the call store, and the voice channel this device is in, whose name the
+ * card gives as what accepting leaves.
+ */
+export function DmCallIncomingHost({ accountId }: { accountId: string }) {
+  const ring = useDmCallStore((state) => dmCallRing(state.state));
+  if (ring === null) return null;
+  return <ConnectedIncomingCard accountId={accountId} ring={ring} />;
+}
+
+function ConnectedIncomingCard({ accountId, ring }: { accountId: string; ring: DmCall }) {
+  const { messages } = useI18n();
+  const name = usePeerName(ring.peerAccountId);
+  const pending = useDmCallStore((state) => state.pending);
+  const voiceChannel = useScopedVoiceStore((state) => state.voice?.channel ?? null);
+  const channels = useScopedSpaceQuery(accountId, scopedChannelsKey(voiceChannel?.spaceId ?? ""));
+  const channelName =
+    voiceChannel !== null && channels?.kind === "channels"
+      ? (channels.channels.find((channel) => channel.channelId === voiceChannel.channelId)?.name ??
+        null)
+      : null;
+
+  // A ring is news even to a screen reader: said once, when it starts.
+  const incoming = messages.calls.notificationTitle(name);
+  useEffect(() => {
+    announceMessage(incoming, { politeness: "assertive", dedupeKey: `dm-call:${ring.callId}` });
+  }, [incoming, ring.callId]);
+
+  return (
+    <DmCallIncomingCard
+      peerAccountId={ring.peerAccountId}
+      name={name}
+      leaves={voiceChannel === null ? null : { channelName }}
+      pending={pending}
+      onAccept={() => void acceptDmCall(dmCallStore, ring.callId)}
+      onDecline={() => void declineDmCall(dmCallStore, ring.callId)}
+    />
+  );
+}
+
+/**
+ * The card itself, presentational: the caller's avatar with the look's pulsing ring, their name
+ * and "Incoming voice call", what accepting leaves when the device is in a voice channel, and
+ * Decline and Accept. While a command runs both wait, and Accept shows it is the one running.
+ */
+export function DmCallIncomingCard({
+  peerAccountId,
+  name,
+  leaves,
+  pending,
+  onAccept,
+  onDecline,
+}: {
+  peerAccountId: string;
+  name: string;
+  /** The voice channel accepting leaves: `null` in none, else its name if this device knows it. */
+  leaves: { channelName: string | null } | null;
+  pending: DmCallCommand | null;
+  onAccept(): void;
+  onDecline(): void;
+}) {
+  const { messages } = useI18n();
+  const text = messages.calls;
+  const busy = pending !== null;
+  return (
+    <section data-scope="dm-call-card" data-part="root" aria-label={text.incomingLabel}>
+      <span data-scope="dm-call-card" data-part="avatar">
+        <HubAvatar seed={peerAccountId} name={name} size="3xl" speaking standalone={false} />
+      </span>
+      <div data-scope="dm-call-card" data-part="copy">
+        <p
+          data-scope="dm-call-card"
+          data-part="name"
+          data-type="author"
+          data-truncate=""
+          lang={userTextLang(name)}
+        >
+          {name}
+        </p>
+        <p data-scope="dm-call-card" data-part="caption" data-type="caption">
+          {text.incomingCaption}
+        </p>
+        {leaves !== null && (
+          <p data-scope="dm-call-card" data-part="leaves" data-type="caption">
+            {leaves.channelName === null
+              ? text.acceptLeavesUnknown
+              : text.acceptLeaves(leaves.channelName)}
+          </p>
+        )}
+      </div>
+      <div data-scope="dm-call-card" data-part="actions">
+        <HubButton
+          variant="danger"
+          icon={<PhoneOff aria-hidden="true" />}
+          aria-label={text.declineCall(name)}
+          state={pending === "decline" ? "busy" : "idle"}
+          disabled={busy}
+          onClick={onDecline}
+        >
+          {text.decline}
+        </HubButton>
+        <HubButton
+          variant="primary"
+          icon={<Phone aria-hidden="true" />}
+          aria-label={text.acceptCall(name)}
+          state={pending === "accept" ? "busy" : "idle"}
+          disabled={busy}
+          onClick={onAccept}
+        >
+          {text.accept}
+        </HubButton>
+      </div>
+    </section>
+  );
+}

@@ -1,0 +1,252 @@
+import { AudioLines, HeadphoneOff, Headphones, Mic, MicOff, PhoneOff } from "lucide-react";
+import { useNavigate } from "react-router";
+
+import {
+  buildConversationRoute,
+  productLocationState,
+} from "../../../app/router/routeDescriptors";
+import type { DmCall, DmCallMediaError } from "../../../bridge/dmCallsBridge";
+import { useI18n } from "../../../i18n/I18nProvider";
+import { HubButton, HubIconButton } from "../../../shared/ui/primitive/HubButton";
+import { HubKbd } from "../../../shared/ui/primitive/HubKbd";
+import { HubTooltip } from "../../../shared/ui/primitive/HubTooltip";
+import { ScopedVoiceSettingsPopover } from "../../scopedSpaces/ScopedVoiceSettings";
+import { VoiceClock } from "../../scopedSpaces/ScopedVoiceStage";
+import { voiceShortcut } from "../../scopedSpaces/ScopedVoiceStageBar";
+import { retryScopedVoiceMedia } from "../../scopedSpaces/scopedVoiceActions";
+import { scopedVoiceBindingLabel } from "../../scopedSpaces/scopedVoiceKeyBinding";
+import { scopedVoiceStore, useScopedVoiceStore } from "../../scopedSpaces/scopedVoiceStore";
+
+import { hangUpDmCall, toggleDmCallFlag } from "./dmCallActions";
+import {
+  dmCallDisplay,
+  dmCallHeldStage,
+  dmCallStateText,
+  type DmCallDisplay,
+  type DmHeldStage,
+} from "./dmCallModel";
+import { usePeerName } from "./dmCallPeer";
+import { dmCallStore, useDmCallStore, type DmCallCommand } from "./dmCallStore";
+
+/**
+ * The call panel in the nav footer (with the voice panel: at most one of the two shows) while a
+ * DM call rings out, connects or runs, on every route. It reads the call store, and the voice
+ * store for push-to-talk. Activating the place line opens the conversation.
+ */
+export function DmCallPanelContainer({ accountId }: { accountId: string }) {
+  const call = useDmCallStore((state) => state.state.call);
+  const held = call === null ? null : dmCallHeldStage(call);
+  if (call === null || held === null) return null;
+  return <ConnectedDmCallPanel accountId={accountId} call={call} stage={held} />;
+}
+
+function ConnectedDmCallPanel({
+  accountId,
+  call,
+  stage,
+}: {
+  accountId: string;
+  call: DmCall;
+  stage: DmHeldStage;
+}) {
+  const { messages } = useI18n();
+  const navigate = useNavigate();
+  const peerName = usePeerName(call.peerAccountId);
+  const { muted, deafened, mediaError } = useDmCallStore((state) => state.state);
+  const pending = useDmCallStore((state) => state.pending);
+  const pushToTalk = useScopedVoiceStore((state) => state.voice?.pushToTalk ?? false);
+  const transmitHeld = useScopedVoiceStore((state) => state.voice?.transmitHeld ?? false);
+  const shortcut = useScopedVoiceStore((state) => state.shortcut);
+  return (
+    <DmCallPanel
+      stage={stage}
+      display={dmCallDisplay(stage, mediaError)}
+      peerName={peerName}
+      connectedAtMs={call.connectedAtMs}
+      muted={muted}
+      deafened={deafened}
+      mediaError={mediaError}
+      pending={pending}
+      pushToTalk={pushToTalk}
+      transmitHeld={transmitHeld}
+      pushToTalkKey={scopedVoiceBindingLabel(shortcut.binding, messages.voice)}
+      onOpenConversation={() =>
+        void navigate(buildConversationRoute(call.peerAccountId), {
+          state: productLocationState(accountId),
+        })
+      }
+      onToggleMute={() => void toggleDmCallFlag(dmCallStore, "mute")}
+      onToggleDeafen={() => void toggleDmCallFlag(dmCallStore, "deafen")}
+      onHangUp={() => void hangUpDmCall(dmCallStore)}
+      onRetryMedia={() => void retryScopedVoiceMedia(scopedVoiceStore)}
+    />
+  );
+}
+
+/**
+ * The panel itself, presentational: the voice panel's card (`voice-panel`, so every look draws
+ * it as it draws the voice channel's) with the state line ("Calling Aiko...", "Ringing Aiko...",
+ * "Connecting to Aiko...", "In call with Aiko"), the place line that opens the conversation, how
+ * long the call has run, push-to-talk's hint, the media error with Try again in the reserved
+ * notice line, and Mute, Deafen (`aria-pressed`), Voice settings and Hang up (Cancel while the
+ * call rings out).
+ */
+export function DmCallPanel({
+  stage,
+  display,
+  peerName,
+  connectedAtMs,
+  muted,
+  deafened,
+  mediaError,
+  pending,
+  pushToTalk,
+  transmitHeld,
+  pushToTalkKey,
+  onOpenConversation,
+  onToggleMute,
+  onToggleDeafen,
+  onHangUp,
+  onRetryMedia,
+}: {
+  stage: DmHeldStage;
+  display: DmCallDisplay;
+  peerName: string;
+  connectedAtMs: number | null;
+  muted: boolean;
+  deafened: boolean;
+  mediaError: DmCallMediaError | null;
+  pending: DmCallCommand | null;
+  pushToTalk: boolean;
+  transmitHeld: boolean;
+  pushToTalkKey: string;
+  onOpenConversation(): void;
+  onToggleMute(): void;
+  onToggleDeafen(): void;
+  onHangUp(): void;
+  onRetryMedia(): void;
+}) {
+  const { messages } = useI18n();
+  const text = messages.calls;
+  const voice = messages.voice;
+  const busy = pending !== null;
+  const ringingOut = stage === "calling" || stage === "ringing";
+  const state = display === "connected" || display === "no_audio" ? display : "joining";
+  const stateText = dmCallStateText(text, display, peerName);
+  const notice = mediaError !== null ? voice.mediaError(mediaError) : null;
+
+  return (
+    <section
+      data-scope="voice-panel"
+      data-part="root"
+      data-state={state}
+      aria-label={text.panelLabel}
+    >
+      <div data-scope="voice-panel" data-part="top">
+        <span data-scope="voice-panel" data-part="signal" aria-hidden="true">
+          <span data-scope="voice-panel" data-part="bars">
+            <i />
+            <i />
+            <i />
+          </span>
+        </span>
+        <div data-scope="voice-panel" data-part="text">
+          <p data-scope="voice-panel" data-part="state" data-state={state} role="status">
+            <AudioLines aria-hidden="true" size={15} />
+            {stateText}
+          </p>
+          <div
+            data-scope="voice-panel"
+            data-part="where"
+            data-notice={notice !== null ? "" : undefined}
+          >
+            <button
+              type="button"
+              data-scope="voice-panel"
+              data-part="place"
+              aria-label={text.openConversation(peerName)}
+              onClick={onOpenConversation}
+            >
+              <span data-truncate="">
+                <b data-scope="voice-panel" data-part="channel">
+                  {text.panelPlace}
+                </b>
+              </span>
+            </button>
+            {pushToTalk && (
+              <span
+                data-scope="voice-panel"
+                data-part="ptt"
+                data-transmitting={transmitHeld ? "" : undefined}
+              >
+                <span data-scope="voice-panel" data-part="ptt-label">
+                  {transmitHeld ? voice.transmitting : voice.pttShort}
+                </span>
+                <HubKbd keys={pushToTalkKey.split(" + ")} />
+              </span>
+            )}
+            <HubTooltip content={notice ?? ""} kind="truncation" disabled={notice === null}>
+              <span data-scope="voice-panel" data-part="notice" role="alert">
+                <span data-truncate="">{notice}</span>
+              </span>
+            </HubTooltip>
+            {mediaError !== null && (
+              <HubButton
+                variant="link"
+                size="xs"
+                data-voice-part="media-retry"
+                onClick={onRetryMedia}
+              >
+                {voice.retryMedia}
+              </HubButton>
+            )}
+          </div>
+        </div>
+        {connectedAtMs !== null && (
+          <span data-scope="voice-panel" data-part="timer">
+            <VoiceClock sinceMs={connectedAtMs} label={voice.inCallFor} />
+          </span>
+        )}
+      </div>
+      <p data-scope="voice-panel" data-part="line">
+        {pushToTalk && (
+          <span data-scope="voice-panel" data-part="ptt-line">
+            {transmitHeld ? voice.transmitting : voice.pushToTalkHint(pushToTalkKey)}
+          </span>
+        )}
+      </p>
+      <div data-scope="voice-panel" data-part="controls">
+        <HubIconButton
+          data-voice-part="panel-mute"
+          label={voice.mute}
+          pressed={muted}
+          disabled={busy}
+          shortcut={voiceShortcut("mute", voice)}
+          icon={muted ? <MicOff size={18} /> : <Mic size={18} />}
+          onClick={onToggleMute}
+        />
+        <HubIconButton
+          data-voice-part="panel-deafen"
+          label={voice.deafen}
+          pressed={deafened}
+          disabled={busy}
+          shortcut={voiceShortcut("deafen", voice)}
+          icon={deafened ? <HeadphoneOff size={18} /> : <Headphones size={18} />}
+          onClick={onToggleDeafen}
+        />
+        <ScopedVoiceSettingsPopover part="panel-settings" />
+        <HubButton
+          variant="danger"
+          data-voice-part="panel-leave"
+          icon={<PhoneOff size={18} aria-hidden="true" />}
+          aria-label={ringingOut ? text.cancelCallLabel(peerName) : text.hangUpLabel(peerName)}
+          state={pending === "hangUp" ? "busy" : "idle"}
+          disabled={busy}
+          onClick={onHangUp}
+        >
+          {text.panelEnd}
+        </HubButton>
+      </div>
+    </section>
+  );
+}

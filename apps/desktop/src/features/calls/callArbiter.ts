@@ -1,0 +1,419 @@
+// The one-call arbiter (test round 1, wave 3; owner 2026-09-29: "when joining another call while
+// in one, end the current call or ask for confirmation, then act"). This device is in one call
+// at a time: a Space voice channel or a DM call. Every way of starting one -- joining a voice
+// channel, calling a friend, accepting a ring -- goes through `run`, which reads the voice
+// session and the DM call, and follows the table of `docs/design/dm-calls.md`:
+//
+//   - moving between voice channels is not a new call: the join itself is the move;
+//   - a ring that shows holds nothing: a join goes on and the ring keeps ringing; accepting it
+//     while in a voice channel leaves the channel first, without asking (the card says so);
+//   - everything else that is in the way (a DM call in any phase, a voice channel when calling,
+//     a ring when calling someone else) is ended first, after the shared confirm names it.
+//
+// It waits for each ending to finish before it acts, and it plans again at confirm time, from the
+// state as it is then: a call that ended meanwhile is simply not ended, a different call that took
+// its place was not asked about and stops the action. One arbitration runs at a time; a second
+// one meanwhile is ignored (its control is disabled while it is pending).
+//
+// Everything it touches comes in through `CallArbiterEnv` and the per-run `VoiceSide`, so the
+// tests run it on fakes; `callArbiterRuntime.ts` wires the real stores.
+
+import type { DmCall, DmCallState } from "../../bridge/dmCallsBridge";
+import { commandErrorCode } from "../../bridge/scopedValidation";
+import type { ScopedVoiceState } from "../../bridge/scopedVoiceBridge";
+import type { MessageCatalog } from "../../i18n/types";
+import type { ConfirmRequest, ConfirmResult } from "../../shared/ui/overlay/confirmQueue";
+import { dmCallHoldsSlot, dmCallStage, isRingingOut } from "../messages/calls/dmCallModel";
+
+import { callErrorMessage } from "./callErrors";
+
+/** How long an ending DM call may take to leave its slot before the arbiter gives up on it. */
+export const CALL_END_TIMEOUT_MS = 5_000;
+
+export interface VoiceSlot {
+  kind: "voice";
+  spaceId: string;
+  channelId: string;
+}
+
+/** A DM call that holds the slot (any phase but an unanswered ring). */
+export interface DmSlot {
+  kind: "dm";
+  callId: string;
+  peerAccountId: string;
+  ringingOut: boolean;
+}
+
+/** A ring that shows here and holds nothing. */
+export interface RingSlot {
+  kind: "ring";
+  callId: string;
+  peerAccountId: string;
+}
+
+export type CallSlot = VoiceSlot | DmSlot | RingSlot;
+
+export type CallIntent =
+  | { kind: "joinVoice"; spaceId: string; channelId: string }
+  | { kind: "startDm"; peerAccountId: string }
+  | { kind: "acceptDm"; callId: string };
+
+export type CallPlan =
+  /** Nothing is in the way. */
+  | { kind: "go" }
+  /** The device is there already: the same channel, or a call with that friend. */
+  | { kind: "same" }
+  /** The ring to accept is not there any more. */
+  | { kind: "gone" }
+  /** These are ended first, without asking (accepting a ring). */
+  | { kind: "end"; ends: CallSlot[] }
+  /** These are ended first, once the shared confirm names them. */
+  | { kind: "ask"; ends: CallSlot[] };
+
+function voiceSlotOf(voice: ScopedVoiceState | null): VoiceSlot | null {
+  const channel = voice?.channel ?? null;
+  return channel === null
+    ? null
+    : { kind: "voice", spaceId: channel.spaceId, channelId: channel.channelId };
+}
+
+function dmSlotOf(call: DmCall | null): DmSlot | null {
+  if (call === null || !dmCallHoldsSlot(call)) return null;
+  return {
+    kind: "dm",
+    callId: call.callId,
+    peerAccountId: call.peerAccountId,
+    ringingOut: isRingingOut(dmCallStage(call)),
+  };
+}
+
+function ringSlotOf(call: DmCall | null): RingSlot | null {
+  if (call === null || dmCallHoldsSlot(call)) return null;
+  return { kind: "ring", callId: call.callId, peerAccountId: call.peerAccountId };
+}
+
+/** What `intent` finds in the way, from the voice session and the DM call as they are now. */
+export function planCall(
+  intent: CallIntent,
+  voice: ScopedVoiceState | null,
+  dm: DmCallState,
+): CallPlan {
+  const inVoice = voiceSlotOf(voice);
+  const held = dmSlotOf(dm.call);
+  const ring = ringSlotOf(dm.call);
+  switch (intent.kind) {
+    case "joinVoice":
+      if (held !== null) return { kind: "ask", ends: [held] };
+      if (inVoice?.spaceId === intent.spaceId && inVoice.channelId === intent.channelId) {
+        return { kind: "same" };
+      }
+      // A move between channels, or a join while a ring goes on ringing.
+      return { kind: "go" };
+    case "startDm": {
+      if (held !== null) {
+        return held.peerAccountId === intent.peerAccountId
+          ? { kind: "same" }
+          : { kind: "ask", ends: [held] };
+      }
+      if (ring?.peerAccountId === intent.peerAccountId) return { kind: "same" };
+      const ends = [inVoice, ring].filter((slot): slot is VoiceSlot | RingSlot => slot !== null);
+      return ends.length === 0 ? { kind: "go" } : { kind: "ask", ends };
+    }
+    case "acceptDm":
+      if (ring === null || ring.callId !== intent.callId) return { kind: "gone" };
+      return inVoice === null ? { kind: "go" } : { kind: "end", ends: [inVoice] };
+  }
+}
+
+function sameSlot(left: CallSlot, right: CallSlot): boolean {
+  if (left.kind === "voice") {
+    return (
+      right.kind === "voice" &&
+      left.spaceId === right.spaceId &&
+      left.channelId === right.channelId
+    );
+  }
+  return right.kind !== "voice" && left.callId === right.callId;
+}
+
+/** Whether every slot `plan` would end is one the person was asked about. */
+function covers(asked: readonly CallSlot[], plan: CallPlan): boolean {
+  if (plan.kind !== "ask" && plan.kind !== "end") return true;
+  return plan.ends.every((end) => asked.some((slot) => sameSlot(slot, end)));
+}
+
+// -- The words of the question -----------------------------------------------------------------
+
+/** The names the question uses. */
+export interface CallNames {
+  peer(accountId: string): string;
+  /** A voice channel's name, `null` while this device does not know it. */
+  channel(spaceId: string, channelId: string): string | null;
+}
+
+export interface CallQuestion {
+  title: string;
+  description: string;
+  confirmLabel: string;
+}
+
+/** The question that names `ends` and what the person is about to do (pure). */
+export function callQuestion(
+  text: MessageCatalog["calls"],
+  intent: CallIntent,
+  ends: readonly CallSlot[],
+  names: CallNames,
+): CallQuestion {
+  const channelName = (slot: VoiceSlot) =>
+    names.channel(slot.spaceId, slot.channelId) ?? text.unknownChannel;
+  const voice = ends.find((slot): slot is VoiceSlot => slot.kind === "voice");
+  const dm = ends.find((slot): slot is DmSlot => slot.kind === "dm");
+  const ring = ends.find((slot): slot is RingSlot => slot.kind === "ring");
+  if (dm !== undefined) {
+    const current = names.peer(dm.peerAccountId);
+    if (intent.kind === "joinVoice") {
+      const target = names.channel(intent.spaceId, intent.channelId) ?? text.unknownChannel;
+      return dm.ringingOut
+        ? {
+            title: text.askCancelAndJoin(current, target),
+            description: text.askDescriptionCancel(current),
+            confirmLabel: text.confirmCancelAndJoin,
+          }
+        : {
+            title: text.askHangUpAndJoin(current, target),
+            description: text.askDescriptionHangUp(current),
+            confirmLabel: text.confirmHangUpAndJoin,
+          };
+    }
+    const callee = intent.kind === "startDm" ? names.peer(intent.peerAccountId) : "";
+    return dm.ringingOut
+      ? {
+          title: text.askCancelAndCall(current, callee),
+          description: text.askDescriptionCancel(current),
+          confirmLabel: text.confirmCancelAndCall,
+        }
+      : {
+          title: text.askHangUpAndCall(current, callee),
+          description: text.askDescriptionHangUp(current),
+          confirmLabel: text.confirmHangUpAndCall,
+        };
+  }
+  const callee = intent.kind === "startDm" ? names.peer(intent.peerAccountId) : "";
+  if (voice !== undefined && ring !== undefined) {
+    const caller = names.peer(ring.peerAccountId);
+    return {
+      title: text.askLeaveDeclineAndCall(channelName(voice), caller, callee),
+      description: text.askDescriptionLeaveDecline(channelName(voice), caller),
+      confirmLabel: text.confirmLeaveDeclineAndCall,
+    };
+  }
+  if (ring !== undefined) {
+    const caller = names.peer(ring.peerAccountId);
+    return {
+      title: text.askDeclineAndCall(caller, callee),
+      description: text.askDescriptionDecline(caller),
+      confirmLabel: text.confirmDeclineAndCall,
+    };
+  }
+  const left = voice === undefined ? text.unknownChannel : channelName(voice);
+  return {
+    title: text.askLeaveAndCall(left, callee),
+    description: text.askDescriptionLeave(left),
+    confirmLabel: text.confirmLeaveAndCall,
+  };
+}
+
+// -- The arbiter -------------------------------------------------------------------------------
+
+/** The DM call as the arbiter reaches it. */
+export interface DmSide {
+  read(): DmCallState;
+  subscribe(listener: () => void): () => void;
+  /** Hangs up (declines a ring); the call itself ends a moment after the backend answered. */
+  hangUp(): Promise<void>;
+}
+
+/** The voice session as one arbitration reaches it. */
+export interface VoiceSide {
+  read(): ScopedVoiceState | null;
+  /** A voice command is in flight; it must finish before a channel can be left. */
+  busy(): boolean;
+  subscribe(listener: () => void): () => void;
+  /**
+   * Leaves the channel; whether it is left. Only the DM intents use it: a voice join moves, it
+   * never leaves first.
+   */
+  leave(): Promise<boolean>;
+}
+
+export interface CallArbiterEnv {
+  dm: DmSide;
+  names: CallNames;
+  messages(): MessageCatalog;
+  confirm<R>(request: ConfirmRequest<R>): Promise<ConfirmResult<R>>;
+  /** A quiet notice (a toast). */
+  notify(notice: { tone: "info" | "warning"; title: string }): void;
+}
+
+export type ArbiterResult<T> =
+  | { status: "done"; value: T }
+  /** Already there: the same channel, or a call with that friend. */
+  | { status: "noop" }
+  /** The question was declined, or the calls changed under it; a notice says so if it matters. */
+  | { status: "cancelled" }
+  /** The ending call did not leave its slot; a notice says so. */
+  | { status: "failed" }
+  /** Another arbitration is running. */
+  | { status: "ignored" };
+
+export interface CallArbiter {
+  /**
+   * Makes room for `intent`, asking first when the table says so, then runs `act`. `act` may
+   * throw: its error is not the arbiter's (in the confirm it shows in the dialog, otherwise it
+   * reaches the caller as thrown).
+   */
+  run<T>(intent: CallIntent, voice: VoiceSide, act: () => Promise<T>): Promise<ArbiterResult<T>>;
+}
+
+/** Resolves `true` once `done()` holds, `false` if it still does not after `timeoutMs`. */
+function waitUntil(
+  done: () => boolean,
+  subscribe: (listener: () => void) => () => void,
+  timeoutMs: number,
+): Promise<boolean> {
+  if (done()) return Promise.resolve(true);
+  return new Promise((resolve) => {
+    let stop = () => {};
+    const timer = setTimeout(() => {
+      stop();
+      resolve(done());
+    }, timeoutMs);
+    stop = subscribe(() => {
+      if (!done()) return;
+      clearTimeout(timer);
+      stop();
+      resolve(true);
+    });
+  });
+}
+
+export function createCallArbiter(env: CallArbiterEnv): CallArbiter {
+  let running = false;
+
+  async function endSlot(slot: CallSlot, voice: VoiceSide): Promise<boolean> {
+    if (slot.kind === "voice") {
+      // A command in flight (a mute, a move) finishes first: it would refuse the leave.
+      if (!(await waitUntil(() => !voice.busy(), voice.subscribe, CALL_END_TIMEOUT_MS))) {
+        return false;
+      }
+      return voice.read()?.channel == null || (await voice.leave());
+    }
+    const gone = () => env.dm.read().call?.callId !== slot.callId;
+    if (!gone()) {
+      try {
+        await env.dm.hangUp();
+      } catch {
+        return false;
+      }
+    }
+    return waitUntil(gone, env.dm.subscribe, CALL_END_TIMEOUT_MS);
+  }
+
+  async function endSlots(ends: readonly CallSlot[], voice: VoiceSide): Promise<boolean> {
+    for (const slot of ends) {
+      if (!(await endSlot(slot, voice))) return false;
+    }
+    return true;
+  }
+
+  const plan = (intent: CallIntent, voice: VoiceSide) =>
+    planCall(intent, voice.read(), env.dm.read());
+
+  async function ask<T>(
+    intent: CallIntent,
+    voice: VoiceSide,
+    asked: CallSlot[],
+    act: () => Promise<T>,
+  ): Promise<ArbiterResult<T>> {
+    const text = env.messages().calls;
+    const question = callQuestion(text, intent, asked, env.names);
+    const result = await env.confirm<{ value: T } | null>({
+      title: question.title,
+      description: question.description,
+      confirmLabel: question.confirmLabel,
+      tone: "neutral",
+      target: {
+        key: `call:${JSON.stringify(intent)}`,
+        isCurrent: () => covers(asked, plan(intent, voice)),
+        invalidatedMessage: text.askChanged,
+      },
+      // The state is read again now: what already ended is not ended, and a slot the person
+      // was not asked about stops the action.
+      action: async () => {
+        const current = plan(intent, voice);
+        if (!covers(asked, current)) return { ok: false, message: text.askChanged };
+        if (current.kind === "same") return { ok: true, value: null };
+        if (current.kind === "gone") return { ok: false, message: text.ringGone };
+        const ends = current.kind === "ask" || current.kind === "end" ? current.ends : [];
+        if (!(await endSlots(ends, voice))) return { ok: false, message: text.endFailed };
+        try {
+          return { ok: true, value: { value: await act() } };
+        } catch (error) {
+          return { ok: false, message: callErrorMessage(env.messages(), commandErrorCode(error)) };
+        }
+      },
+    });
+    if (result.status !== "confirmed") return { status: "cancelled" };
+    return result.value === undefined || result.value === null
+      ? { status: "noop" }
+      : { status: "done", value: result.value.value };
+  }
+
+  async function arbitrate<T>(
+    intent: CallIntent,
+    voice: VoiceSide,
+    act: () => Promise<T>,
+  ): Promise<ArbiterResult<T>> {
+    const text = env.messages().calls;
+    const first = plan(intent, voice);
+    switch (first.kind) {
+      case "same":
+        return { status: "noop" };
+      case "gone":
+        env.notify({ tone: "info", title: text.ringGone });
+        return { status: "cancelled" };
+      case "go":
+        return { status: "done", value: await act() };
+      case "ask":
+        return ask(intent, voice, first.ends, act);
+      case "end": {
+        if (!(await endSlots(first.ends, voice))) {
+          env.notify({ tone: "warning", title: text.endFailed });
+          return { status: "failed" };
+        }
+        // The ring may have ended, or the calls changed, while the channel was left.
+        const after = plan(intent, voice);
+        if (after.kind !== "go") {
+          env.notify({
+            tone: "info",
+            title: after.kind === "gone" ? text.ringGone : text.askChanged,
+          });
+          return { status: "cancelled" };
+        }
+        return { status: "done", value: await act() };
+      }
+    }
+  }
+
+  return {
+    async run(intent, voice, act) {
+      if (running) return { status: "ignored" };
+      running = true;
+      try {
+        return await arbitrate(intent, voice, act);
+      } finally {
+        running = false;
+      }
+    },
+  };
+}

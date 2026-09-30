@@ -1,0 +1,242 @@
+// DM voice calls for the scoped preview backend (`docs/design/dm-calls.md`): the seven `dm_call_*`
+// commands (`src/bridge/dmCallsBridge.ts`) and the three events, over one call state that the
+// commands really change. A friend answers as `FRIEND_ANSWERS` says (fixtures/dm-calls.mjs): the
+// call rings after a moment, then they answer, decline, are busy, cannot be reached, or say
+// nothing until the 45 seconds are over. A hang-up answers with the call still up and ends it a
+// moment later, as the backend's call task does. The one-call rule reads this device's voice
+// channel (`scoped-voice.mjs` refuses a join while a call holds the slot). A scenario starts in a
+// call or a ring (`world.dmCall.script`); `controls.ring(personKey)` rings the device by hand.
+
+import {
+  ANSWER_AFTER_MS,
+  DECLINE_AFTER_MS,
+  FRIEND_ANSWERS,
+  RINGING_AFTER_MS,
+  callId,
+} from "./fixtures/dm-calls.mjs";
+import { accountId } from "./ids.mjs";
+import { refuse } from "./scoped-context.mjs";
+
+export const DM_CALL_INCOMING_EVENT = "dm-call-incoming";
+export const DM_CALL_CHANGED_EVENT = "dm-call-changed";
+export const DM_CALL_ENDED_EVENT = "dm-call-ended";
+
+/** How long a call rings before its caller gives up, and how much longer a callee device waits. */
+const RING_TIMEOUT_MS = 45_000;
+const CALLEE_GRACE_MS = 5_000;
+/** How long a hang-up takes to end the call after it answered. */
+const HANG_UP_SETTLE_MS = 60;
+/** How long an accepted call takes to connect. */
+const CONNECT_AFTER_MS = 800;
+
+/** The friend whose account id this is, by fixture key. */
+function friendKeyOf(peerAccountId) {
+  return Object.keys(FRIEND_ANSWERS).find((key) => accountId(key) === peerAccountId) ?? null;
+}
+
+export function dmCallBackend(context) {
+  const script = context.world.dmCall ?? null;
+  const log = script === null ? [] : structuredClone(script.log);
+  const state = { call: null, mediaActive: false, mediaError: null, muted: false, deafened: false };
+  let started = 0;
+
+  function view() {
+    return {
+      call: state.call === null ? null : { ...state.call },
+      mediaActive: state.mediaActive,
+      mediaError: state.mediaError,
+      muted: state.muted,
+      deafened: state.deafened,
+    };
+  }
+
+  const changed = () => context.emit(DM_CALL_CHANGED_EVENT, view());
+
+  /** Whether the call holds this device's one-call slot: everything but an unanswered ring. */
+  function holdsSlot() {
+    return (
+      state.call !== null && !(state.call.direction === "incoming" && state.call.phase === "ringing")
+    );
+  }
+  context.dmCallHoldsSlot = holdsSlot;
+
+  /** Runs `step` after `delayMs`, when call `id` is still the current one. */
+  function during(id, delayMs, step) {
+    context.later(() => {
+      if (state.call?.callId === id) step();
+    }, delayMs);
+  }
+
+  function record(call, outcome) {
+    const now = Date.now();
+    const entry = {
+      callId: call.callId,
+      peerAccountId: call.peerAccountId,
+      direction: call.direction,
+      outcome,
+      startedAtMs: call.startedAtMs,
+      connectedAtMs: call.connectedAtMs,
+      endedAtMs: now,
+      durationMs: call.connectedAtMs === null ? 0 : now - call.connectedAtMs,
+    };
+    log.push(entry);
+    context.emit(DM_CALL_ENDED_EVENT, structuredClone(entry));
+  }
+
+  function end(outcome) {
+    const call = state.call;
+    if (call === null) return;
+    record(call, outcome);
+    state.call = null;
+    Object.assign(state, { mediaActive: false, mediaError: null, muted: false, deafened: false });
+    changed();
+  }
+
+  function connect(call) {
+    call.phase = "in_call";
+    call.connectedAtMs = Date.now();
+    changed();
+  }
+
+  /** The friend's scripted answer to a call this device made. */
+  function friendAnswers(call) {
+    const answer = FRIEND_ANSWERS[friendKeyOf(call.peerAccountId)] ?? "answers";
+    const id = call.callId;
+    if (answer === "unavailable") {
+      during(id, 300, () => end("unavailable"));
+      return;
+    }
+    during(id, RINGING_AFTER_MS, () => {
+      call.peerRinging = true;
+      changed();
+    });
+    if (answer === "answers") during(id, ANSWER_AFTER_MS, () => connect(call));
+    else if (answer === "declines") during(id, DECLINE_AFTER_MS, () => end("declined"));
+    else if (answer === "busy") during(id, DECLINE_AFTER_MS, () => end("busy"));
+    else during(id, RING_TIMEOUT_MS, () => end("no_answer"));
+  }
+
+  function startCall(direction, peerAccountId, phase) {
+    started += 1;
+    state.call = {
+      callId: callId(`${script?.script ?? "call"}:${started}`),
+      peerAccountId,
+      direction,
+      phase,
+      startedAtMs: Date.now(),
+      connectedAtMs: null,
+      peerRinging: false,
+    };
+    return state.call;
+  }
+
+  /** A friend rings this device; busy while a call or a ring is up, as the backend answers. */
+  function ring(personKey) {
+    const peerAccountId = accountId(personKey);
+    if (state.call !== null) {
+      const now = Date.now();
+      record(
+        {
+          callId: callId(`busy:${++started}`),
+          peerAccountId,
+          direction: "incoming",
+          startedAtMs: now,
+          connectedAtMs: null,
+        },
+        "busy",
+      );
+      return;
+    }
+    const call = startCall("incoming", peerAccountId, "ringing");
+    context.emit(DM_CALL_INCOMING_EVENT, {
+      callId: call.callId,
+      peerAccountId,
+      ringingSinceMs: call.startedAtMs,
+    });
+    changed();
+    during(call.callId, RING_TIMEOUT_MS + CALLEE_GRACE_MS, () => end("missed"));
+  }
+
+  // A scenario starts in a call or a ring.
+  if (script?.script === "incoming") {
+    const call = startCall("incoming", accountId(script.peerKey), "ringing");
+    during(call.callId, RING_TIMEOUT_MS + CALLEE_GRACE_MS, () => end("missed"));
+  } else if (script?.script === "ringing-out") {
+    const call = startCall("outgoing", accountId(script.peerKey), "ringing");
+    call.peerRinging = true;
+    state.mediaActive = true;
+    during(call.callId, RING_TIMEOUT_MS, () => end("no_answer"));
+  } else if (script?.script === "in-call") {
+    const call = startCall("outgoing", accountId(script.peerKey), "in_call");
+    call.startedAtMs = Date.now() - 4 * 60_000 - 5_000;
+    call.connectedAtMs = Date.now() - 4 * 60_000;
+    state.mediaActive = true;
+  }
+
+  const commands = {
+    dm_call_start(args) {
+      if (state.call !== null || context.state.voice.channel !== null) refuse("already_in_call");
+      if (context.offline) refuse("dm_call_network_unavailable");
+      const contacts = context.world.snapshot?.account?.contacts ?? [];
+      const accepted = contacts.some(
+        (contact) => contact.accountId === args.peerAccountId && contact.state === "accepted",
+      );
+      if (!accepted || args.peerAccountId === context.localAccountId()) {
+        refuse("dm_call_not_a_contact");
+      }
+      const call = startCall("outgoing", args.peerAccountId, "ringing");
+      state.mediaActive = true;
+      friendAnswers(call);
+      changed();
+      return view();
+    },
+    dm_call_accept(args) {
+      const call = state.call;
+      if (call?.callId !== args.callId || call.direction !== "incoming" || call.phase !== "ringing") {
+        refuse("dm_call_unknown");
+      }
+      if (context.state.voice.channel !== null) refuse("already_in_call");
+      call.phase = "connecting";
+      state.mediaActive = true;
+      during(call.callId, CONNECT_AFTER_MS, () => connect(call));
+      changed();
+      return view();
+    },
+    dm_call_decline(args) {
+      const call = state.call;
+      if (call?.callId !== args.callId || call.direction !== "incoming" || call.phase !== "ringing") {
+        refuse("dm_call_unknown");
+      }
+      during(call.callId, HANG_UP_SETTLE_MS, () => end("declined"));
+      return view();
+    },
+    dm_call_hang_up() {
+      const call = state.call;
+      if (call !== null) {
+        const outcome =
+          call.phase === "in_call"
+            ? "completed"
+            : call.direction === "incoming" && call.phase === "ringing"
+              ? "declined"
+              : "cancelled";
+        during(call.callId, HANG_UP_SETTLE_MS, () => end(outcome));
+      }
+      return view();
+    },
+    dm_call_set_flags(args) {
+      if (!holdsSlot()) refuse("dm_call_not_in_call");
+      state.muted = args.muted;
+      state.deafened = args.deafened;
+      changed();
+      return view();
+    },
+    dm_call_state() {
+      return view();
+    },
+    dm_call_log(args) {
+      return { entries: structuredClone(log.filter((entry) => entry.peerAccountId === args.peerAccountId)) };
+    },
+  };
+
+  return { commands, controls: { ring } };
+}

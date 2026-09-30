@@ -1,0 +1,76 @@
+// This device's DM voice call as the UI holds it (`docs/design/dm-calls.md`): the call state the
+// backend last answered or announced, and the one command in flight. `dmCallActions.ts` is the
+// only writer besides `useDmCallOwner.ts`, which activates it per account and feeds it the
+// `dm-call-changed` events. Every response carrying a full state is stamped with a request
+// generation before it is awaited and lands only when no newer one already has, so a slow
+// command's answer never overwrites a newer event's (the same rule as `scopedVoiceStore.ts`).
+
+import { useStore } from "zustand";
+import { createStore, type StoreApi } from "zustand/vanilla";
+
+import type { DmCallState } from "../../../bridge/dmCallsBridge";
+
+import { IDLE_DM_CALL_STATE } from "./dmCallModel";
+
+export type DmCallCommand = "start" | "accept" | "decline" | "hangUp" | "flags";
+
+export interface DmCallSessionState {
+  accountId: string | null;
+  /** The call and its media as the backend last said. */
+  state: DmCallState;
+  /** The newest generation whose state has landed. */
+  appliedGeneration: number;
+  /** The command in flight; the call controls wait while one runs. */
+  pending: DmCallCommand | null;
+  /** Whether the device was muted when it deafened, which undeafening restores. */
+  mutedBeforeDeafen: boolean;
+  /** Resets the session for `accountId` (`null`: no account), nothing in a call. */
+  activateAccount(accountId: string | null): void;
+  applyState(generation: number, state: DmCallState): void;
+  begin(command: DmCallCommand): void;
+  finish(): void;
+  setMutedBeforeDeafen(muted: boolean): void;
+}
+
+export type DmCallStore = StoreApi<DmCallSessionState>;
+
+let dmCallGenerationCounter = 0;
+
+/** One process-wide counter: generations only need to be unique and increasing. */
+export function nextDmCallGeneration(): number {
+  dmCallGenerationCounter += 1;
+  return dmCallGenerationCounter;
+}
+
+export function createDmCallStore(): DmCallStore {
+  return createStore<DmCallSessionState>()((set) => ({
+    accountId: null,
+    state: IDLE_DM_CALL_STATE,
+    appliedGeneration: 0,
+    pending: null,
+    mutedBeforeDeafen: false,
+    activateAccount: (accountId) =>
+      set({
+        accountId,
+        state: IDLE_DM_CALL_STATE,
+        appliedGeneration: 0,
+        pending: null,
+        mutedBeforeDeafen: false,
+      }),
+    applyState: (generation, state) =>
+      set((current) =>
+        generation > current.appliedGeneration ? { state, appliedGeneration: generation } : current,
+      ),
+    begin: (pending) => set({ pending }),
+    finish: () => set({ pending: null }),
+    setMutedBeforeDeafen: (mutedBeforeDeafen) => set({ mutedBeforeDeafen }),
+  }));
+}
+
+export const dmCallStore = createDmCallStore();
+
+export function useDmCallStore<Selected>(
+  selector: (state: DmCallSessionState) => Selected,
+): Selected {
+  return useStore(dmCallStore, selector);
+}

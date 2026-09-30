@@ -1,0 +1,257 @@
+import {
+  AudioLines,
+  HeadphoneOff,
+  Headphones,
+  Mic,
+  MicOff,
+  PhoneOff,
+  TriangleAlert,
+} from "lucide-react";
+
+import { StageNoticeSlot } from "../../../app/shell/RegionSlots";
+import { useStageNotices } from "../../../app/shell/StageFrame";
+import type { DmCall, DmCallMediaError } from "../../../bridge/dmCallsBridge";
+import { useI18n } from "../../../i18n/I18nProvider";
+import { userTextLang } from "../../../shared/theme/userTextLang";
+import { HubAvatar } from "../../../shared/ui/primitive/HubAvatar";
+import { HubButton, HubIconButton } from "../../../shared/ui/primitive/HubButton";
+import { useCanonicalStore } from "../../../state/canonical/canonicalStore";
+import { ScopedVoiceSettingsPopover } from "../../scopedSpaces/ScopedVoiceSettings";
+import { VoiceClock } from "../../scopedSpaces/ScopedVoiceStage";
+import { voiceShortcut } from "../../scopedSpaces/ScopedVoiceStageBar";
+import { retryScopedVoiceMedia } from "../../scopedSpaces/scopedVoiceActions";
+import { scopedVoiceStore } from "../../scopedSpaces/scopedVoiceStore";
+
+import { hangUpDmCall, toggleDmCallFlag } from "./dmCallActions";
+import {
+  dmCallDisplay,
+  dmCallHeldStage,
+  dmCallWith,
+  type DmCallDisplay,
+  type DmHeldStage,
+} from "./dmCallModel";
+import { usePeerName } from "./dmCallPeer";
+import { dmCallStore, useDmCallStore, type DmCallCommand } from "./dmCallStore";
+
+/**
+ * The stage notice slot of the conversation with `peerAccountId` while a call with them is
+ * calling, ringing, connecting or running: the view of the call between the header and the
+ * history. It declares the notice so the slot's height is reserved before it shows.
+ */
+export function DmCallStageSlot({
+  accountId,
+  peerAccountId,
+}: {
+  accountId: string;
+  peerAccountId: string;
+}) {
+  const call = useDmCallStore((state) => dmCallWith(state.state, peerAccountId));
+  const held = call === null ? null : dmCallHeldStage(call);
+  useStageNotices(held !== null);
+  if (call === null || held === null) return null;
+  return (
+    <StageNoticeSlot>
+      <ConnectedDmCallStage accountId={accountId} call={call} stage={held} />
+    </StageNoticeSlot>
+  );
+}
+
+function ConnectedDmCallStage({
+  accountId,
+  call,
+  stage,
+}: {
+  accountId: string;
+  call: DmCall;
+  stage: DmHeldStage;
+}) {
+  const { messages } = useI18n();
+  const peerName = usePeerName(call.peerAccountId);
+  const selfName = useCanonicalStore((state) =>
+    state.loadState.kind === "ready" && state.loadState.snapshot.account.state === "ready"
+      ? (state.loadState.snapshot.account.profile?.displayName ?? null)
+      : null,
+  );
+  const { muted, deafened, mediaError } = useDmCallStore((state) => state.state);
+  const pending = useDmCallStore((state) => state.pending);
+  const own = selfName !== null && selfName.trim().length > 0 ? selfName : messages.voice.you;
+  return (
+    <DmCallStage
+      stage={stage}
+      display={dmCallDisplay(stage, mediaError)}
+      self={{ accountId, name: own }}
+      peer={{ accountId: call.peerAccountId, name: peerName }}
+      connectedAtMs={call.connectedAtMs}
+      muted={muted}
+      deafened={deafened}
+      mediaError={mediaError}
+      pending={pending}
+      onToggleMute={() => void toggleDmCallFlag(dmCallStore, "mute")}
+      onToggleDeafen={() => void toggleDmCallFlag(dmCallStore, "deafen")}
+      onHangUp={() => void hangUpDmCall(dmCallStore)}
+      onRetryMedia={() => void retryScopedVoiceMedia(scopedVoiceStore)}
+    />
+  );
+}
+
+interface Person {
+  accountId: string;
+  name: string;
+}
+
+/**
+ * The call's view in the conversation, presentational: the two people side by side -- this
+ * device's account with its mute and deafen, the friend with the look's pulsing ring while their
+ * devices ring -- what the call is doing ("Calling...", "Ringing...", "Connecting...", or how
+ * long it has run), the media error with Try again, and Mute, Deafen, the voice settings and
+ * Cancel or Hang up. While a command runs the controls wait.
+ */
+export function DmCallStage({
+  stage,
+  display,
+  self,
+  peer,
+  connectedAtMs,
+  muted,
+  deafened,
+  mediaError,
+  pending,
+  onToggleMute,
+  onToggleDeafen,
+  onHangUp,
+  onRetryMedia,
+}: {
+  stage: DmHeldStage;
+  display: DmCallDisplay;
+  self: Person;
+  peer: Person;
+  connectedAtMs: number | null;
+  muted: boolean;
+  deafened: boolean;
+  mediaError: DmCallMediaError | null;
+  pending: DmCallCommand | null;
+  onToggleMute(): void;
+  onToggleDeafen(): void;
+  onHangUp(): void;
+  onRetryMedia(): void;
+}) {
+  const { messages } = useI18n();
+  const text = messages.calls;
+  const voice = messages.voice;
+  const busy = pending !== null;
+  const ringingOut = stage === "calling" || stage === "ringing";
+  const stateText =
+    display === "calling"
+      ? text.calling
+      : display === "ringing"
+        ? text.ringing
+        : display === "connecting"
+          ? text.connecting
+          : display === "no_audio"
+            ? voice.connectedNoAudio
+            : text.inCall;
+  return (
+    <section
+      data-scope="dm-call"
+      data-part="root"
+      data-stage={stage}
+      data-display={display}
+      aria-label={text.stageLabel(peer.name)}
+    >
+      <div data-scope="dm-call" data-part="people">
+        <div data-scope="dm-call" data-part="person" data-side="self">
+          <HubAvatar
+            seed={self.accountId}
+            name={self.name}
+            size="3xl"
+            flags={{ muted, deafened }}
+            standalone={false}
+          />
+          <span
+            data-scope="dm-call"
+            data-part="name"
+            data-truncate=""
+            lang={userTextLang(self.name)}
+          >
+            {self.name}
+          </span>
+        </div>
+        <span data-scope="dm-call" data-part="link" aria-hidden="true">
+          <i />
+          <i />
+          <i />
+        </span>
+        <div data-scope="dm-call" data-part="person" data-side="peer">
+          <HubAvatar
+            seed={peer.accountId}
+            name={peer.name}
+            size="3xl"
+            speaking={ringingOut}
+            standalone={false}
+          />
+          <span
+            data-scope="dm-call"
+            data-part="name"
+            data-truncate=""
+            lang={userTextLang(peer.name)}
+          >
+            {peer.name}
+          </span>
+        </div>
+      </div>
+      <div data-scope="dm-call" data-part="status">
+        <p data-scope="dm-call" data-part="state" data-display={display} role="status">
+          <AudioLines aria-hidden="true" size={15} />
+          <span data-scope="dm-call" data-part="state-text">
+            {stateText}
+          </span>
+          {connectedAtMs !== null && (
+            <span data-scope="dm-call" data-part="clock">
+              <VoiceClock sinceMs={connectedAtMs} label={voice.inCallFor} />
+            </span>
+          )}
+        </p>
+        {mediaError !== null && (
+          <p data-scope="dm-call" data-part="notice" role="alert">
+            <TriangleAlert aria-hidden="true" size={14} />
+            <span data-scope="dm-call" data-part="notice-text">
+              {voice.mediaError(mediaError)}
+            </span>
+            <HubButton variant="link" size="xs" onClick={onRetryMedia}>
+              {voice.retryMedia}
+            </HubButton>
+          </p>
+        )}
+      </div>
+      <div data-scope="dm-call" data-part="controls" role="group" aria-label={voice.callControls}>
+        <HubIconButton
+          label={voice.mute}
+          pressed={muted}
+          disabled={busy}
+          shortcut={voiceShortcut("mute", voice)}
+          icon={muted ? <MicOff size={18} /> : <Mic size={18} />}
+          onClick={onToggleMute}
+        />
+        <HubIconButton
+          label={voice.deafen}
+          pressed={deafened}
+          disabled={busy}
+          shortcut={voiceShortcut("deafen", voice)}
+          icon={deafened ? <HeadphoneOff size={18} /> : <Headphones size={18} />}
+          onClick={onToggleDeafen}
+        />
+        <ScopedVoiceSettingsPopover part="dm-settings" />
+        <HubButton
+          variant="danger"
+          icon={<PhoneOff size={18} aria-hidden="true" />}
+          aria-label={ringingOut ? text.cancelCallLabel(peer.name) : text.hangUpLabel(peer.name)}
+          state={pending === "hangUp" ? "busy" : "idle"}
+          disabled={busy}
+          onClick={onHangUp}
+        >
+          {ringingOut ? text.cancelCall : text.hangUp}
+        </HubButton>
+      </div>
+    </section>
+  );
+}
