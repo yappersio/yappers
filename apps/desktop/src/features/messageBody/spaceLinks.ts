@@ -1,0 +1,95 @@
+// Space invitation links inside message text (test round 1, T7): where they are, so the parser
+// keeps each whole (its letters include the underscore and the hyphen, which are also markup),
+// and which of them get a card. Three forms are links: a raw invite link (`hubinvite1:...`), a
+// raw join link (`hubjoin1:...`), and the deep link that wraps one
+// (`iroh-hub://spaces/join?link=...`); the same rule that reads a whole message
+// (`detectSpaceInviteLinkMessage`) decides each one, and this never decodes a ticket. A link is
+// base64url, so a run of underscores right after one (the closing of `__link__`) reads as part
+// of it; the marks that are not base64url (`**`, `~~`, `||`) end it.
+
+import { SPACES_JOIN_OPEN_INTENT_MAX_URL_CHARS } from "../../app/open-intents/parseOpenIntent";
+import { createMarkupParser } from "../../shared/ui/composite/messageMarkup/markupParser";
+import { collectAtoms, type AtomNode } from "../../shared/ui/composite/messageMarkup/markupText";
+import type { MarkupDocument, TextAtom } from "../../shared/ui/composite/messageMarkup/markupTypes";
+import {
+  detectSpaceInviteLinkMessage,
+  type SpaceInviteLinkMessage,
+} from "../messages/messagePresentation";
+
+/** The word the parser keeps a Space link under. */
+export const SPACE_LINK_TAG = "spaceLink";
+/** At most this many cards under one message. */
+export const MAX_INVITE_CARDS = 3;
+/** A text is read for this many links at most. */
+const MAX_SPACE_LINKS = 32;
+/** A text is tried for this many candidates at most, however many of them turn out to be links. */
+const MAX_CANDIDATES = 48;
+/** How many trailing characters of a deep link are tried off before it is given up as invalid. */
+const MAX_DEEP_LINK_TRIMS = 8;
+
+const CANDIDATE = /hubinvite1:|hubjoin1:|iroh-hub:\/\//gu;
+const LINK_BODY = /[A-Za-z0-9_-]/u;
+const WORD_BEFORE = /[A-Za-z0-9]/u;
+const WHITESPACE = /\s/u;
+
+/** Where the link that begins at `start` ends, or null when it is not one. */
+function linkEnd(text: string, start: number, prefix: string): number | null {
+  if (prefix !== "iroh-hub://") {
+    let end = start + prefix.length;
+    while (end < text.length && LINK_BODY.test(text[end]!)) end += 1;
+    return detectSpaceInviteLinkMessage(text.slice(start, end)) === null ? null : end;
+  }
+  // A deep link is at most this long, so the scan never runs past it.
+  const limit = Math.min(text.length, start + SPACES_JOIN_OPEN_INTENT_MAX_URL_CHARS);
+  let end = start;
+  while (end < limit && !WHITESPACE.test(text[end]!)) end += 1;
+  // The words around a deep link ("...&link=hubinvite1:AAA.") end in punctuation, never a letter.
+  for (let trims = 0; trims <= MAX_DEEP_LINK_TRIMS && end > start; trims += 1) {
+    if (detectSpaceInviteLinkMessage(text.slice(start, end)) !== null) return end;
+    if (LINK_BODY.test(text[end - 1]!)) return null;
+    end -= 1;
+  }
+  return null;
+}
+
+/** The Space links of `text`, in order (the parser's `findAtoms`). */
+export function findSpaceLinkAtoms(text: string): TextAtom[] {
+  const atoms: TextAtom[] = [];
+  if (!text.includes("hub")) return atoms;
+  let cursor = 0;
+  let tried = 0;
+  for (const match of text.matchAll(CANDIDATE)) {
+    if (atoms.length >= MAX_SPACE_LINKS || tried >= MAX_CANDIDATES) break;
+    const start = match.index;
+    if (start < cursor || (start > 0 && WORD_BEFORE.test(text[start - 1]!))) continue;
+    tried += 1;
+    const end = linkEnd(text, start, match[0]);
+    if (end === null) continue;
+    atoms.push({ start, end, tag: SPACE_LINK_TAG });
+    cursor = end;
+  }
+  return atoms;
+}
+
+/** The parser of every message: markup, addresses and Space links. */
+export const messageMarkup = createMarkupParser({ findAtoms: findSpaceLinkAtoms });
+
+/** What a Space link atom stands for (`link` is the raw link, unwrapped from a deep link). */
+export function spaceLinkOf(atom: Pick<AtomNode, "text">): SpaceInviteLinkMessage | null {
+  return detectSpaceInviteLinkMessage(atom.text);
+}
+
+/**
+ * The Space links of a message that get a card, in order: each link once, at most
+ * `MAX_INVITE_CARDS`, none inside a spoiler or code.
+ */
+export function inviteCardLinks(document: MarkupDocument): SpaceInviteLinkMessage[] {
+  const cards: SpaceInviteLinkMessage[] = [];
+  for (const atom of collectAtoms(document, SPACE_LINK_TAG)) {
+    const link = spaceLinkOf(atom);
+    if (link === null || cards.some((card) => card.link === link.link)) continue;
+    cards.push(link);
+    if (cards.length === MAX_INVITE_CARDS) break;
+  }
+  return cards;
+}

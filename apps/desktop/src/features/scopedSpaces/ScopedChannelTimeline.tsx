@@ -11,6 +11,7 @@ import { fnv1a32 } from "../../shared/ui/art/seed";
 import { HubMessageGroup } from "../../shared/ui/composite/HubMessageGroup";
 import { HubTimeline, type OlderStatus, type TimelineGroupInfo } from "../../shared/ui/composite/HubTimeline";
 import { localDayKey } from "../../shared/ui/composite/messageGrouping";
+import { MentionEnvironmentProvider } from "../messageBody/mentionEnvironment";
 
 import { ScopedBlockedRun, createRevealedStore } from "./ScopedBlockedNotice";
 import { ScopedMessageRow } from "./ScopedMessageRow";
@@ -141,6 +142,15 @@ export const ScopedChannelTimeline = memo(function ScopedChannelTimeline({
     [contacts, localAccountId, localName, memberNames, text.authorYou],
   );
   const roleLabels = useMemo(() => ({ owner: text.ownerBadge, admin: text.adminBadge }), [text]);
+  // Who a "@name" can name in this channel, and the names the reader is mentioned by (T22).
+  const mentionNames = useMemo(() => [...memberNames.values()], [memberNames]);
+  const mentionSelf = useMemo(
+    () =>
+      [localName, memberNames.get(localAccountId)].filter(
+        (name): name is string => name !== null && name !== undefined,
+      ),
+    [localAccountId, localName, memberNames],
+  );
   // The author's colour in the look's people palette (design-system 11.3), where the look names authors by person.
   const { effective } = useAppearance();
   const people = packPalette(effective.look).people;
@@ -260,29 +270,31 @@ export const ScopedChannelTimeline = memo(function ScopedChannelTimeline({
   );
 
   return (
-    <HubTimeline
-      groups={groups}
-      groupKey={groupKey}
-      renderGroup={renderGroup}
-      head={head}
-      hasOlder={hasOlder}
-      olderStatus={olderStatus}
-      onLoadOlder={onLoadOlder}
-      onReachNewest={onReachNewest}
-      jumpLabel={text.jumpToNewest}
-      newDividerKey={scopedGroupKeyOf(groups, newDividerId)}
-      newDivider={newDivider}
-      label={text.timelineLabel(channelName)}
-      highlightKey={highlightId}
-      onHighlightEnd={onHighlightEnd}
-      messageCount={messageCount}
-      messageKeys={messageKeys}
-      isOwn={isOwn}
-      dayOf={dayOf}
-      olderCopy={olderCopy}
-      announce={text.newMessagesAnnouncement}
-      keepMounted={keepMounted}
-    />
+    <MentionEnvironmentProvider names={mentionNames} selfNames={mentionSelf}>
+      <HubTimeline
+        groups={groups}
+        groupKey={groupKey}
+        renderGroup={renderGroup}
+        head={head}
+        hasOlder={hasOlder}
+        olderStatus={olderStatus}
+        onLoadOlder={onLoadOlder}
+        onReachNewest={onReachNewest}
+        jumpLabel={text.jumpToNewest}
+        newDividerKey={scopedGroupKeyOf(groups, newDividerId)}
+        newDivider={newDivider}
+        label={text.timelineLabel(channelName)}
+        highlightKey={highlightId}
+        onHighlightEnd={onHighlightEnd}
+        messageCount={messageCount}
+        messageKeys={messageKeys}
+        isOwn={isOwn}
+        dayOf={dayOf}
+        olderCopy={olderCopy}
+        announce={text.newMessagesAnnouncement}
+        keepMounted={keepMounted}
+      />
+    </MentionEnvironmentProvider>
   );
 });
 

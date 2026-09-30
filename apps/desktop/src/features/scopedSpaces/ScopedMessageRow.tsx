@@ -1,4 +1,4 @@
-import { Copy, Pencil, Pin, PinOff, SmilePlus, Trash2 } from "lucide-react";
+import { Copy, Pencil, Pin, PinOff, Reply, SmilePlus, Trash2 } from "lucide-react";
 import { useCallback, useRef, useState, type KeyboardEvent, type MouseEvent, type ReactNode } from "react";
 
 import type { ScopedMessage } from "../../bridge/scopedMessageDto";
@@ -13,16 +13,27 @@ import { HubContextMenuLayer, type ContextMenuPosition } from "../../shared/ui/p
 import { HubToolbar, type HubToolbarItem } from "../../shared/ui/primitive/HubToolbar";
 import { announceMessage } from "../../shared/ui/primitive/liveAnnouncer";
 import type { HubMenuEntry } from "../../shared/ui/primitive/menuModel";
+import { SpaceReplyQuote } from "../messageBody/ReplyQuote";
+import { useMessageBody, type MessageBodyParts } from "../messageBody/useMessageBody";
+
+import { isReplyKey, scopedReplyOf } from "../composer/replyModel";
+import { composerReplies, useCanReply } from "../composer/replyStore";
 
 import { ScopedMessageAttachmentView } from "./ScopedMessageAttachmentView";
 import { ScopedReactionBar } from "./ScopedReactionBar";
 import { ScopedReactionPicker } from "./ScopedReactionPicker";
-import { scopedSendQueue, useScopedPendingStatus } from "./scopedSendQueue";
+import { ScopedReviewNote } from "./ScopedReviewNote";
+import { scopedSendKey, scopedSendQueue, useScopedPendingStatus } from "./scopedSendQueue";
 import { setScopedPinAction, setScopedReactionAction } from "./scopedReactionActions";
 import { deleteScopedMessageAction } from "./scopedSpaceActions";
 import { scopedChannelMessagesKey } from "./scopedSpaceQueryRuntime";
 import { scopedSpaceQueryStore } from "./scopedSpaceQueryStore";
-import { scopedDeliveryTick, scopedMessageMutable, type ScopedAuthorNaming } from "./scopedTimelineAdapter";
+import {
+  scopedAuthor,
+  scopedDeliveryTick,
+  scopedMessageMutable,
+  type ScopedAuthorNaming,
+} from "./scopedTimelineAdapter";
 
 export interface ScopedMessageRowProps {
   spaceId: string;
@@ -93,6 +104,7 @@ export function ScopedMessageRow({
 }: ScopedMessageRowProps) {
   const { messages } = useI18n();
   const text = messages.scopedSpaces;
+  const composerText = messages.composer;
   const confirm = useConfirm();
   const [menu, setMenu] = useState<{ position: ContextMenuPosition; anchor: HTMLElement | null } | null>(null);
   const pending = useScopedPendingStatus(pendingId);
@@ -108,6 +120,25 @@ export function ScopedMessageRow({
   const [pickerOpen, setPickerOpen] = useState(false);
   const rowRef = useRef<HTMLElement | null>(null);
   const { messageId } = message;
+  // The text as the row draws it (markup, links, mentions) and the cards under it, and the line a
+  // reply quotes above it (the reader's own pending message included).
+  const body = useMessageBody(
+    message.content.kind === "available" ? message.content.text : null,
+    localAccountId,
+  );
+  const reply =
+    message.replyTo !== null && live ? (
+      <SpaceReplyQuote reply={message.replyTo} naming={naming} />
+    ) : undefined;
+
+  // Reply (test round 1, T20): offered on a message the reader can read that is not a pending send
+  // (a deleted or unreadable one cannot be answered), while the channel's composer takes replies.
+  const replyKey = scopedSendKey(spaceId, channelId);
+  const replyable = useCanReply(replyKey) && pendingId === null && message.content.kind === "available";
+  const startReply = useCallback(() => {
+    const answered = scopedReplyOf(message, localAccountId, scopedAuthor(message.authorAccountId, naming).name);
+    if (answered !== null) composerReplies.begin(replyKey, answered);
+  }, [localAccountId, message, naming, replyKey]);
 
   const toggleReaction = useCallback(
     async function attempt(emoji: string, present: boolean): Promise<void> {
@@ -223,6 +254,20 @@ export function ScopedMessageRow({
       ),
     });
   }
+  if (replyable) {
+    toolbarItems.push({
+      id: "reply",
+      content: (
+        <HubIconButton
+          label={composerText.reply}
+          size="sm"
+          icon={<Reply aria-hidden="true" />}
+          shortcut={{ keys: ["R"] }}
+          onClick={startReply}
+        />
+      ),
+    });
+  }
   if (mutable && onEdit !== null) {
     toolbarItems.push({
       id: "edit",
@@ -273,6 +318,14 @@ export function ScopedMessageRow({
       onSelect: openPickerFromMenu,
     });
   }
+  if (replyable) {
+    menuItems.push({
+      id: "reply",
+      label: composerText.reply,
+      icon: <Reply aria-hidden="true" />,
+      onSelect: startReply,
+    });
+  }
   if (mutable && onEdit !== null) {
     menuItems.push({
       id: "edit",
@@ -305,19 +358,25 @@ export function ScopedMessageRow({
 
   if (pending !== undefined && pendingId !== null) {
     // The same element as a confirmed row's first child, so confirming keeps the DOM row.
-    return <>{pendingMessageRow(pendingId, message, pending, time, metaPlacement, text)}</>;
+    const extras = { body, reply };
+    return <>{pendingMessageRow(pendingId, message, pending, time, metaPlacement, text, extras)}</>;
   }
 
   const tick = scopedDeliveryTick(message);
-  const content = rowContent(message, text, (attachment) => (
-    <ScopedMessageAttachmentView
-      key={attachment.originOperationId}
-      spaceId={spaceId}
-      channelId={channelId}
-      createOperationId={message.createOperationId}
-      attachment={attachment}
-    />
-  ));
+  const content = rowContent(
+    message,
+    text,
+    (attachment) => (
+      <ScopedMessageAttachmentView
+        key={attachment.originOperationId}
+        spaceId={spaceId}
+        channelId={channelId}
+        createOperationId={message.createOperationId}
+        attachment={attachment}
+      />
+    ),
+    body,
+  );
 
   function openMenuFromPointer(event: MouseEvent<HTMLElement>) {
     if (menuItems.length === 0 || hasTextSelection()) return;
@@ -328,6 +387,12 @@ export function ScopedMessageRow({
   }
 
   function openMenuFromKeyboard(event: KeyboardEvent<HTMLElement>) {
+    // R on the focused row answers it.
+    if (replyable && event.target === event.currentTarget && isReplyKey(event)) {
+      event.preventDefault();
+      startReply();
+      return;
+    }
     if (menuItems.length === 0) return;
     if (event.key !== "ContextMenu" && !(event.shiftKey && event.key === "F10")) return;
     if (event.target !== event.currentTarget) return;
@@ -347,6 +412,8 @@ export function ScopedMessageRow({
         time={time}
         editing={editing}
         highlighted={highlighted}
+        mentioned={!own && (body.mentionsReader || message.replyTo?.mentionsReader === true)}
+        reply={reply}
         tick={
           tick === null ? undefined : (
             <>
@@ -377,15 +444,29 @@ export function ScopedMessageRow({
         }
         reactions={
           live ? (
-            <ScopedReactionBar
-              target={{ spaceId, channelId, messageId }}
-              reactions={message.reactions}
-              naming={naming}
-              onToggle={reactable ? (emoji, present) => void toggleReaction(emoji, present) : null}
-              onPickerOpenChange={setPickerOpen}
-            />
+            <>
+              <ScopedReactionBar
+                target={{ spaceId, channelId, messageId }}
+                reactions={message.reactions}
+                naming={naming}
+                onToggle={reactable ? (emoji, present) => void toggleReaction(emoji, present) : null}
+                onPickerOpenChange={setPickerOpen}
+              />
+              {message.review != null && (
+                <ScopedReviewNote
+                  spaceId={spaceId}
+                  channelId={channelId}
+                  message={message}
+                  review={message.review}
+                  localAccountId={localAccountId}
+                  canDeleteOthers={canDeleteOthers}
+                  onDelete={() => void requestDelete()}
+                />
+              )}
+            </>
           ) : undefined
         }
+        data-review={message.review != null ? "" : undefined}
         aria-haspopup={menuItems.length === 0 ? undefined : "menu"}
         onContextMenu={openMenuFromPointer}
         onKeyDown={openMenuFromKeyboard}
@@ -415,6 +496,7 @@ export function pendingMessageRow(
   time: { label: string; dateTime: string },
   metaPlacement: "end" | "inline",
   text: SpacesText,
+  extras: { body: MessageBodyParts; reply: ReactNode },
 ) {
   const tick = sendTick(status.state);
   const label =
@@ -422,7 +504,8 @@ export function pendingMessageRow(
   return (
     <HubMessageRow
       messageKey={message.messageId}
-      content={rowContent(message, text, () => null)}
+      content={rowContent(message, text, () => null, extras.body)}
+      reply={extras.reply}
       own
       time={time}
       metaPlacement={metaPlacement}
@@ -462,18 +545,24 @@ function hasTextSelection(): boolean {
 type SpacesText = ReturnType<typeof useI18n>["messages"]["scopedSpaces"];
 type ScopedAvailableAttachment = Extract<ScopedMessage["content"], { kind: "available" }>["attachments"][number];
 
-/** The row body for each content kind (design-system 6.47; pending history is never "empty"). */
+/**
+ * The row body for each content kind (design-system 6.47; pending history is never "empty"). An
+ * available message draws its text as `body` says (markup, links, mentions, the cards under it).
+ */
 export function rowContent(
   message: ScopedMessage,
   text: SpacesText,
   renderAttachment: (attachment: ScopedAvailableAttachment) => ReactNode,
+  body: MessageBodyParts,
 ): MessageRowContent {
   const content = message.content;
   switch (content.kind) {
     case "available":
       return {
         kind: "available",
-        text: content.text,
+        text: body.text,
+        body: body.body,
+        embeds: body.embeds,
         attachments: content.attachments.length === 0 ? undefined : <>{content.attachments.map(renderAttachment)}</>,
         emptyLabel: text.emptyMessageContent,
       };

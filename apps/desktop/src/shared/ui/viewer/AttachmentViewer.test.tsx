@@ -167,6 +167,35 @@ describe("ViewerBody, when the preview could not be read", () => {
   });
 });
 
+// Test round 1, T16: a picture fetched for a link's embed opens here with no file behind it, so
+// the window offers no Save anywhere, whatever state the preview is in.
+describe("ViewerBody, without Save", () => {
+  const noSave = { onSave: undefined };
+
+  it("shows the card of a file that has no preview without a Save button", () => {
+    const html = body("a.zip", "application/zip", ready({ kind: "other", reason: "unsupported" }), noSave);
+    expect(html).toContain("This kind of file has no preview here.");
+    expect(byRole(html, "button", "Save")).toBeNull();
+  });
+
+  it("offers no Save for a file over the preview limit either", () => {
+    const html = body("movie.mp4", "video/mp4", ready({ kind: "other", reason: "too_large" }), noSave);
+    expect(html).toContain("Too large to preview.");
+    expect(byRole(html, "button", "Save")).toBeNull();
+  });
+
+  it("still offers Try again after a failure, but no Save", () => {
+    const html = body("a.png", "image/png", { status: "failed", failure: "failed" }, noSave);
+    expect(byRole(html, "button", "Save")).toBeNull();
+    expect(byRole(html, "button", "Try again")).not.toBeNull();
+  });
+
+  it("shows a picture as before", () => {
+    const html = body("a.png", "image/png", ready({ kind: "image", url: "blob:preview/1" }), noSave);
+    expect(html).toContain('src="blob:preview/1"');
+  });
+});
+
 describe("ViewerBody, with a hostile file name", () => {
   const HOSTILE = "invoice\u{202e}gnp.exe";
 

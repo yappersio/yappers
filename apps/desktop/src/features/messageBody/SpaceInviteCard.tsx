@@ -1,0 +1,255 @@
+// The card under a message that holds a Space invitation link (test round 1, T7): what the link
+// leads to, in the message that carries it, as on Discord. It asks for the preview when it scrolls
+// into view (`invitePreviewCache.ts`) and shows the Space's name, its members and who is online,
+// who invited, and when the invitation ends, with Join, or Open for a Space the reader is in, or
+// the state of a link that cannot be used (expired, revoked, not for this account, invalid,
+// unreachable). Join runs the existing join flow: it fills the join screen with the link
+// (`openScopedSpaceJoin`) and the reader's own Join there redeems it; the card never joins by
+// itself. With previews off the card asks nothing and only says what kind of link it is.
+//
+// The card never acts on what it showed a while ago: `inviteCardController.ts` looks afresh before
+// Join, Open and Try again do anything (a Space the reader has joined meanwhile, on this or another
+// device, opens instead of joining; a link that has run out or been taken back shows its new state
+// and goes nowhere), takes one press at a time, and drops an answer that arrives after the card
+// left the screen.
+
+import { Link2 } from "lucide-react";
+import { useEffect, useMemo, type Ref } from "react";
+import { useNavigate } from "react-router";
+import { useStore } from "zustand";
+
+import { openScopedSpaceJoin } from "../../app/open-intents/scopedJoinLinkPrefill";
+import { buildSpaceRoute, productLocationState } from "../../app/router/routeDescriptors";
+import { useI18n } from "../../i18n/I18nProvider";
+import type { MessageCatalog } from "../../i18n/types";
+import { userTextLang } from "../../shared/theme/userTextLang";
+import { HubAvatar } from "../../shared/ui/primitive/HubAvatar";
+import { HubButton } from "../../shared/ui/primitive/HubButton";
+import type { SpaceInviteLinkMessage } from "../messages/messagePresentation";
+
+import { createInviteCardController } from "./inviteCardController";
+import {
+  expiryPhrase,
+  inviteCardFacts,
+  type InviteCardFacts,
+  type InviteCardState,
+} from "./inviteCardModel";
+import { invitePreviews } from "./invitePreviewCache";
+import { usePreviewsEnabled } from "./linkPolicyStore";
+import { useSeen } from "./useSeen";
+
+type InviteText = MessageCatalog["messageBody"]["invite"];
+
+/**
+ * The words on a card: its title, its lines under it, and the state that stands where a button
+ * would (pure).
+ */
+export function inviteCardLines(
+  facts: InviteCardFacts,
+  kind: SpaceInviteLinkMessage["kind"],
+  text: InviteText,
+  nowMs: number,
+  localeTag: string,
+): { title: string; lines: string[]; status: string | null } {
+  const title = facts.name ?? text.title;
+  const lines: string[] = [];
+  switch (facts.tone) {
+    case "plain":
+      lines.push(text.kind(kind));
+      break;
+    case "waiting":
+      lines.push(text.waiting);
+      break;
+    case "open":
+    case "member": {
+      const counts = [
+        facts.members === null ? null : text.members(facts.members),
+        facts.online === null ? null : text.online(facts.online),
+      ].filter((part): part is string => part !== null);
+      if (counts.length > 0) lines.push(counts.join(" \u{b7} "));
+      const when =
+        facts.expiresAtMs === null ? null : expiryPhrase(facts.expiresAtMs, nowMs, localeTag);
+      const more = [
+        facts.inviter === null ? null : text.invitedBy(facts.inviter, kind),
+        facts.approval ? text.needsApproval : null,
+        when === null ? null : text.expires(when),
+      ].filter((part): part is string => part !== null);
+      if (more.length > 0) lines.push(more.join(" \u{b7} "));
+      break;
+    }
+    case "expired":
+    case "revoked":
+    case "notForYou":
+    case "invalid":
+    case "unreachable":
+      lines.push(text.details[facts.tone]);
+      break;
+  }
+  const status =
+    facts.tone === "member"
+      ? text.member
+      : facts.tone === "expired" ||
+          facts.tone === "revoked" ||
+          facts.tone === "notForYou" ||
+          facts.tone === "invalid" ||
+          facts.tone === "unreachable"
+        ? text.states[facts.tone]
+        : null;
+  return { title, lines, status };
+}
+
+export interface InviteCardViewProps {
+  facts: InviteCardFacts;
+  kind: SpaceInviteLinkMessage["kind"];
+  /** A look is under way: the button is busy. */
+  busy: boolean;
+  nowMs: number;
+  onAction(): void;
+  cardRef?: Ref<HTMLDivElement>;
+}
+
+/** The card as it draws one state. */
+export function InviteCardView({
+  facts,
+  kind,
+  busy,
+  nowMs,
+  onAction,
+  cardRef,
+}: InviteCardViewProps) {
+  const { localeTag, messages } = useI18n();
+  const text = messages.messageBody.invite;
+  const { title, lines, status } = inviteCardLines(facts, kind, text, nowMs, localeTag);
+  const label =
+    facts.action === "open" ? text.open : facts.action === "retry" ? text.retry : text.join;
+  const name = facts.name ?? text.title;
+  return (
+    <div
+      ref={cardRef}
+      role="group"
+      aria-label={title}
+      aria-busy={facts.tone === "waiting" || busy ? true : undefined}
+      data-scope="messages-invite"
+      data-part="root"
+      data-tone={facts.tone}
+    >
+      <span data-scope="messages-invite" data-part="icon" aria-hidden="true">
+        {facts.name === null ? (
+          <Link2 focusable={false} />
+        ) : (
+          <HubAvatar
+            name={facts.name}
+            seed={facts.spaceId ?? facts.name}
+            size="xl"
+            standalone={false}
+          />
+        )}
+      </span>
+      <span data-scope="messages-invite" data-part="copy">
+        <span
+          data-scope="messages-invite"
+          data-part="title"
+          data-type="author"
+          dir="auto"
+          lang={facts.name === null ? undefined : userTextLang(facts.name)}
+        >
+          {title}
+        </span>
+        {lines.map((line, index) => (
+          <span key={index} data-scope="messages-invite" data-part="detail" data-type="caption">
+            {line}
+          </span>
+        ))}
+      </span>
+      <span data-scope="messages-invite" data-part="side">
+        {status !== null && (
+          <span
+            data-scope="messages-invite"
+            data-part="status"
+            data-type="badge"
+            data-tone={facts.tone}
+          >
+            {status}
+          </span>
+        )}
+        {facts.action !== null && (
+          <HubButton
+            type="button"
+            variant={facts.action === "join" ? "primary" : "secondary"}
+            size="sm"
+            state={busy ? "busy" : "idle"}
+            disabled={facts.actionDisabled}
+            aria-label={
+              facts.action === "join"
+                ? text.joinLabel(name)
+                : facts.action === "open"
+                  ? text.openLabel(name)
+                  : undefined
+            }
+            onClick={onAction}
+          >
+            {label}
+          </HubButton>
+        )}
+      </span>
+    </div>
+  );
+}
+
+export function SpaceInviteCard({
+  accountId,
+  invite,
+}: {
+  accountId: string;
+  invite: SpaceInviteLinkMessage;
+}) {
+  const previews = usePreviewsEnabled();
+  const navigate = useNavigate();
+  const { ref, seen } = useSeen<HTMLDivElement>();
+  const { link } = invite;
+  const controller = useMemo(
+    () =>
+      createInviteCardController({
+        link,
+        previews: invitePreviews,
+        openSpace: (spaceId) => {
+          void navigate(buildSpaceRoute(spaceId), { state: productLocationState(accountId) });
+        },
+        prefillJoin: () => openScopedSpaceJoin(accountId, link, navigate),
+      }),
+    [accountId, link, navigate],
+  );
+  useEffect(
+    () => (previews && seen ? controller.watch() : undefined),
+    [controller, previews, seen],
+  );
+  const answer = useStore(controller.store, (state) => state.answer);
+  const busy = useStore(controller.store, (state) => state.busy);
+
+  const state: InviteCardState = !previews
+    ? { kind: "plain" }
+    : answer === null
+      ? { kind: "waiting" }
+      : answer === "failed"
+        ? { kind: "failed" }
+        : { kind: "answer", preview: answer };
+  const facts = inviteCardFacts(state);
+
+  function press(): void {
+    if (facts.action === null || facts.actionDisabled) return;
+    // With previews off there is nothing to look at: the join screen does the asking.
+    if (!previews) openScopedSpaceJoin(accountId, link, navigate);
+    else void controller.press(facts.action);
+  }
+
+  return (
+    <InviteCardView
+      cardRef={ref}
+      facts={facts}
+      kind={invite.kind}
+      busy={busy}
+      nowMs={Date.now()}
+      onAction={press}
+    />
+  );
+}

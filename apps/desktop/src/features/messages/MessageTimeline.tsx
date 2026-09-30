@@ -1,4 +1,4 @@
-import { Ban, Copy, Link2, RotateCcw } from "lucide-react";
+import { Ban, Copy, Reply, RotateCcw } from "lucide-react";
 import {
   memo,
   useCallback,
@@ -13,9 +13,7 @@ import {
   type MouseEvent,
   type MutableRefObject,
 } from "react";
-import { useNavigate } from "react-router";
 
-import { openScopedSpaceJoin } from "../../app/open-intents/scopedJoinLinkPrefill";
 import type {
   ActivityItemSnapshot,
   ConversationMessageSnapshot,
@@ -66,16 +64,17 @@ import {
   useDeliveryActions,
   type DeliveryActions,
 } from "./DeliveryIndicator";
+import { directReplyOf, isReplyKey } from "../composer/replyModel";
+import { composerReplies, useCanReply } from "../composer/replyStore";
 import { dmSendRetryable } from "./dmAttachmentModel";
 import { DmAttachmentView } from "./DmAttachmentView";
 import { DmPendingFiles } from "./DmPendingFiles";
-import {
-  detectSpaceInviteLinkMessage,
-  isEmojiOnlyMessage,
-  type SpaceInviteLinkMessage,
-} from "./messagePresentation";
+import { MentionEnvironmentProvider } from "../messageBody/mentionEnvironment";
+import { DmReplyQuote } from "../messageBody/ReplyQuote";
+import { useMessageBody } from "../messageBody/useMessageBody";
+import { isEmojiOnlyMessage } from "./messagePresentation";
 import { sendTick } from "../../state/sendQueue";
-import { directSendQueue, useDirectPendingStatus } from "./directSendQueue";
+import { directSendKey, directSendQueue, useDirectPendingStatus } from "./directSendQueue";
 import { highestIncomingArchiveSequence } from "./messagesModel";
 import {
   dayDividerFormat,
@@ -285,6 +284,7 @@ export function MessageTimeline({
                 pendingId={rows.current.pendingIds.has(message.deliveryId) ? message.deliveryId : null}
                 accountId={accountId}
                 message={message}
+                selfName={selfName}
                 peerName={peer.name}
                 timeLabel={timeFormat.format(message.createdAtMs)}
                 highlighted={info.highlightedKey === directMessageKey(message)}
@@ -369,33 +369,40 @@ export function MessageTimeline({
     [peer.name, text],
   );
 
+  // The two people a "@name" can name here, and the reader's own name (a message that mentions it
+  // is tinted).
+  const mentionNames = useMemo(() => [selfName, peer.name], [peer.name, selfName]);
+  const mentionSelf = useMemo(() => [selfName], [selfName]);
+
   return (
-    <HubTimeline
-      groups={timelineGroups}
-      groupKey={groupKey}
-      renderGroup={renderGroup}
-      head={<ConversationStart peer={peer} empty={newestFirst.length === 0} />}
-      hasOlder={nextBeforeSeq !== null}
-      olderStatus={olderStatus}
-      onLoadOlder={onLoadOlder}
-      onReachNewest={reachNewest}
-      jumpLabel={text.jumpToNew}
-      newDividerKey={groupKeyOf(groups, unreadKey)}
-      newDivider={{ label: text.newMessagesDivider, read: false }}
-      label={text.timelineLabel(peer.name)}
-      messageCount={messageCount}
-      messageKeys={messageKeys}
-      isOwn={isOwn}
-      dayOf={dayOf}
-      olderCopy={{
-        loading: text.loadingOlder,
-        failed: text.olderFailed(olderErrorCode ?? "message_history_failed"),
-        retry: text.retryOlder,
-      }}
-      announce={announce}
-      highlightKey={highlightKey}
-      onHighlightEnd={onHighlightEnd}
-    />
+    <MentionEnvironmentProvider names={mentionNames} selfNames={mentionSelf}>
+      <HubTimeline
+        groups={timelineGroups}
+        groupKey={groupKey}
+        renderGroup={renderGroup}
+        head={<ConversationStart peer={peer} empty={newestFirst.length === 0} />}
+        hasOlder={nextBeforeSeq !== null}
+        olderStatus={olderStatus}
+        onLoadOlder={onLoadOlder}
+        onReachNewest={reachNewest}
+        jumpLabel={text.jumpToNew}
+        newDividerKey={groupKeyOf(groups, unreadKey)}
+        newDivider={{ label: text.newMessagesDivider, read: false }}
+        label={text.timelineLabel(peer.name)}
+        messageCount={messageCount}
+        messageKeys={messageKeys}
+        isOwn={isOwn}
+        dayOf={dayOf}
+        olderCopy={{
+          loading: text.loadingOlder,
+          failed: text.olderFailed(olderErrorCode ?? "message_history_failed"),
+          retry: text.retryOlder,
+        }}
+        announce={announce}
+        highlightKey={highlightKey}
+        onHighlightEnd={onHighlightEnd}
+      />
+    </MentionEnvironmentProvider>
   );
 }
 
@@ -445,6 +452,7 @@ function ConversationStart({
 interface DirectMessageRowProps {
   accountId: string;
   message: ConversationMessageSnapshot;
+  selfName: string;
   peerName: string;
   timeLabel: string;
   highlighted: boolean;
@@ -456,9 +464,10 @@ interface DirectMessageRowProps {
 }
 
 /**
- * One direct message over `HubMessageRow`: plain text (or the invitation
- * card), the tick on the reader's own messages, and the actions in the
- * hover toolbar and the context menu -- Retry and Cancel while a delivery
+ * One direct message over `HubMessageRow`: its text as markup, links and
+ * mentions with the cards under it (`useMessageBody`), the line a reply
+ * quotes above it, the tick on the reader's own messages, and the actions in
+ * the hover toolbar and the context menu -- Retry and Cancel while a delivery
  * can still be acted on, Copy text on any message. Memoised: a refreshed
  * projection re-renders only the rows whose tick changed. A pending row (a
  * send the queue still holds) is dimmed with the queued or sending tick and
@@ -468,6 +477,7 @@ interface DirectMessageRowProps {
 const DirectMessageRow = memo(function DirectMessageRow({
   accountId,
   message,
+  selfName,
   peerName,
   timeLabel,
   highlighted,
@@ -478,6 +488,7 @@ const DirectMessageRow = memo(function DirectMessageRow({
 }: DirectMessageRowProps) {
   const { messages } = useI18n();
   const text = messages.messages;
+  const composerText = messages.composer;
   const [menu, setMenu] = useState<{
     position: ContextMenuPosition;
     anchor: HTMLElement | null;
@@ -492,7 +503,14 @@ const DirectMessageRow = memo(function DirectMessageRow({
   const actions = useRef<DeliveryActions | null>(null);
   const actionable = delivery?.actionable === true;
   const own = message.direction === "outgoing";
-  const invite = useMemo(() => detectSpaceInviteLinkMessage(message.text), [message.text]);
+  // Reply (test round 1, T20): offered on a DM that has been sent or has arrived, while the conversation's
+  // composer takes replies.
+  const replyKey = directSendKey(accountId, message.peerAccountId);
+  const replyable = useCanReply(replyKey) && pendingId === null;
+  const startReply = useCallback(() => {
+    composerReplies.begin(replyKey, directReplyOf(message, accountId, peerName));
+  }, [accountId, message, peerName, replyKey]);
+  const body = useMessageBody(message.text, accountId);
   const emojiOnly = useMemo(() => isEmojiOnlyMessage(message.text), [message.text]);
   const time = useMemo(
     () => ({ label: timeLabel, dateTime: new Date(message.createdAtMs).toISOString() }),
@@ -509,6 +527,9 @@ const DirectMessageRow = memo(function DirectMessageRow({
   /** Built when the menu opens, from the actions the toolbar holds right then. */
   function menuItems(): HubMenuEntry[] {
     const items: HubMenuEntry[] = [];
+    if (replyable) {
+      items.push({ id: "reply", label: composerText.reply, icon: <Reply aria-hidden="true" />, onSelect: startReply });
+    }
     if (message.text.trim().length > 0) {
       items.push({ id: "copy", label: text.copyText, icon: <Copy aria-hidden="true" />, onSelect: copyText });
     }
@@ -533,17 +554,18 @@ const DirectMessageRow = memo(function DirectMessageRow({
     }
     return items;
   }
-  const hasMenu = message.text.trim().length > 0 || actionable;
+  const hasMenu = message.text.trim().length > 0 || actionable || replyable;
 
-  // The invitation card, and the files a message carries (test round 1, T29h), under its text.
+  // The files a message carries (test round 1, T29h) under its text and the cards that come with it.
   const files = message.attachments;
   const content: MessageRowContent = {
     kind: "available",
-    text: invite === null ? message.text : null,
+    text: body.text,
+    body: body.body,
+    embeds: body.embeds,
     attachments:
-      invite === null && files.length === 0 ? undefined : (
+      files.length === 0 ? undefined : (
         <>
-          {invite !== null && <SpaceInviteMessageCard accountId={accountId} invite={invite} />}
           {files.map((file) => (
             <DmAttachmentView
               key={file.contentId}
@@ -556,6 +578,15 @@ const DirectMessageRow = memo(function DirectMessageRow({
         </>
       ),
   };
+  // The line a reply quotes of the message it answers, above the text.
+  const reply =
+    message.replyTo === null ? undefined : (
+      <DmReplyQuote
+        reply={message.replyTo}
+        names={{ accountId, selfName, peerName }}
+        peerAccountId={message.peerAccountId}
+      />
+    );
 
   if (pending !== undefined && pendingId !== null) {
     const tick = sendTick(pending.state);
@@ -567,10 +598,13 @@ const DirectMessageRow = memo(function DirectMessageRow({
           messageKey={directMessageKey(message)}
           content={{
             kind: "available",
-            text: message.text,
+            text: body.text,
+            body: body.body,
+            embeds: body.embeds,
             attachments:
               files.length === 0 ? undefined : <DmPendingFiles files={files} failed={pending.state === "failed"} />,
           }}
+          reply={reply}
           own
           time={time}
           metaPlacement={metaPlacement}
@@ -606,6 +640,12 @@ const DirectMessageRow = memo(function DirectMessageRow({
   }
 
   function openMenuFromKeyboard(event: KeyboardEvent<HTMLElement>) {
+    // R on the focused row answers it.
+    if (replyable && event.target === event.currentTarget && isReplyKey(event)) {
+      event.preventDefault();
+      startReply();
+      return;
+    }
     if (!hasMenu) return;
     if (event.key !== "ContextMenu" && !(event.shiftKey && event.key === "F10")) return;
     if (event.target !== event.currentTarget) return;
@@ -619,9 +659,11 @@ const DirectMessageRow = memo(function DirectMessageRow({
       <HubMessageRow
         messageKey={directMessageKey(message)}
         content={content}
+        reply={reply}
         own={own}
         time={time}
         highlighted={highlighted}
+        mentioned={!own && (body.mentionsReader || message.replyTo?.mentionsReader === true)}
         metaPlacement={metaPlacement}
         tick={delivery === undefined ? undefined : <DeliveryIndicator state={delivery.tick} />}
         toolbar={
@@ -632,7 +674,10 @@ const DirectMessageRow = memo(function DirectMessageRow({
               deliveryStore={deliveryStore}
               actionsRef={actions}
               onDeliveryChanged={onDeliveryChanged}
+              onReply={replyable ? startReply : null}
             />
+          ) : replyable ? (
+            <HubToolbar items={[replyToolbarItem(composerText.reply, startReply)]} label={text.messageActions} />
           ) : undefined
         }
         aria-haspopup={hasMenu ? "menu" : undefined}
@@ -654,19 +699,40 @@ const DirectMessageRow = memo(function DirectMessageRow({
   );
 });
 
-/** Retry and Cancel of an own message whose delivery can still be acted on (only such rows mount it). */
+/** The toolbar's Reply button (test round 1, T20). */
+function replyToolbarItem(label: string, onReply: () => void): HubToolbarItem {
+  return {
+    id: "reply",
+    content: (
+      <HubIconButton
+        label={label}
+        size="sm"
+        icon={<Reply aria-hidden="true" />}
+        shortcut={{ keys: ["R"] }}
+        onClick={onReply}
+      />
+    ),
+  };
+}
+
+/**
+ * Retry and Cancel of an own message whose delivery can still be acted on (only such rows mount it),
+ * after Reply where the conversation's composer takes replies.
+ */
 function DeliveryToolbar({
   message,
   peerName,
   deliveryStore,
   actionsRef,
   onDeliveryChanged,
+  onReply,
 }: {
   message: ConversationMessageSnapshot;
   peerName: string;
   deliveryStore: DeliveryViewStore;
   actionsRef: MutableRefObject<DeliveryActions | null>;
   onDeliveryChanged(): void;
+  onReply: (() => void) | null;
 }) {
   const { messages } = useI18n();
   const text = messages.messages;
@@ -684,6 +750,7 @@ function DeliveryToolbar({
     [actionsRef],
   );
   const items: HubToolbarItem[] = [
+    ...(onReply === null ? [] : [replyToolbarItem(messages.composer.reply, onReply)]),
     {
       id: "retry",
       disabled: actions.busy,
@@ -720,47 +787,5 @@ function hasTextSelection(): boolean {
     selection !== null &&
     !selection.isCollapsed &&
     selection.toString().trim().length > 0
-  );
-}
-
-/**
- * The DM timeline's compact "Space invitation" card (MVP plan section 2.4,
- * item 4): replaces the raw link text for a message that is exactly one
- * recognized Space link (see `detectSpaceInviteLinkMessage`'s own doc).
- * Join only ever prefills and navigates to the join screen through the same
- * `openScopedSpaceJoin` path the deep link uses -- it never redeems the
- * link itself.
- */
-function SpaceInviteMessageCard({
-  accountId,
-  invite,
-}: {
-  accountId: string;
-  invite: SpaceInviteLinkMessage;
-}) {
-  const { messages } = useI18n();
-  const navigate = useNavigate();
-  return (
-    <div data-scope="messages-invite" data-part="root">
-      <span data-scope="messages-invite" data-part="icon" aria-hidden="true">
-        <Link2 focusable={false} />
-      </span>
-      <span data-scope="messages-invite" data-part="copy">
-        <span data-scope="messages-invite" data-part="title" data-type="author">
-          {messages.messages.spaceInviteCardTitle}
-        </span>
-        <span data-scope="messages-invite" data-part="kind" data-type="caption">
-          {messages.messages.spaceInviteCardKind(invite.kind)}
-        </span>
-      </span>
-      <HubButton
-        type="button"
-        variant="secondary"
-        size="sm"
-        onClick={() => openScopedSpaceJoin(accountId, invite.link, navigate)}
-      >
-        {messages.scopedSpaces.join}
-      </HubButton>
-    </div>
   );
 }

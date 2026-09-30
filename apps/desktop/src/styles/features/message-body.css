@@ -1,0 +1,687 @@
+/*
+ * How a message's text shows (test round 1, wave 4): the markup (bold, italic, underline,
+ * strike-through, spoilers, code, quotes), addresses, mention pills, the line a reply quotes, the
+ * Space invitation card, link embeds and the question a link asks. Imported into hub.features by
+ * styles/imports/message-body.css; each concept's dialect is styles/skins/message-body.css. Every
+ * rule reads look tokens only: the marks take the row's own text colours, and a look sets the
+ * component tokens named here (`--msg-*`) where it draws a part its own way. Only opacity and
+ * transform move.
+ */
+
+/* ------------------------------------------------------------------------------------------ */
+/* The text                                                                                     */
+
+/* The body keeps the row's line breaks (pre-wrap, set on the body); a paragraph is a block of them. */
+[data-scope="message-markup"][data-part="paragraph"] {
+  margin: 0;
+  min-inline-size: 0;
+}
+
+[data-scope="message-markup"][data-part="bold"] {
+  font-weight: 700;
+}
+
+[data-scope="message-markup"][data-part="italic"] {
+  font-style: italic;
+}
+
+[data-scope="message-markup"][data-part="underline"] {
+  text-decoration: underline;
+  text-underline-offset: 0.16em;
+}
+
+[data-scope="message-markup"][data-part="strike"] {
+  text-decoration: line-through;
+}
+
+/* Inline code. */
+[data-scope="message-markup"][data-part="code"] {
+  padding: 0.08em 0.36em;
+  border-radius: var(--msg-code-radius, var(--hub-radius-xs));
+  background: var(--msg-code-bg, var(--hub-surface-sunken));
+  box-shadow: var(--msg-code-edge, inset 0 0 0 var(--hub-line-width) var(--hub-line-subtle));
+  color: var(--msg-code-ink, var(--hub-text-primary));
+  font-family: var(--hub-font-mono);
+  font-size: 0.9em;
+  font-variant-ligatures: none;
+  overflow-wrap: anywhere;
+  -webkit-box-decoration-break: clone;
+  box-decoration-break: clone;
+}
+
+/* An address: always the text that was written, underlined, and it opens after a question. */
+[data-scope="message-markup"][data-part="link"] {
+  color: var(--msg-link-ink, var(--hub-text-link));
+  text-decoration: underline;
+  text-decoration-thickness: 1px;
+  text-underline-offset: 0.18em;
+  overflow-wrap: anywhere;
+  cursor: pointer;
+}
+
+[data-scope="message-markup"][data-part="link"]:hover {
+  color: var(--msg-link-hover, var(--hub-accent-hover));
+  text-decoration-thickness: 2px;
+}
+
+/* A quote. */
+[data-scope="message-markup"][data-part="quote"] {
+  margin-block: var(--hub-space-0-5);
+  margin-inline: 0;
+  padding-inline-start: var(--hub-space-3);
+  border-inline-start: var(--msg-quote-bar-width, 3px) solid var(--msg-quote-bar, var(--hub-line-strong));
+  border-radius: var(--msg-quote-radius, 1.5px);
+  color: var(--msg-quote-ink, var(--hub-text-secondary));
+}
+
+/* A mention: the name of a member, and the reader's own name in the reader's tint. */
+[data-scope="message-markup"][data-part="mention"] {
+  padding: 0 0.28em;
+  border-radius: var(--msg-mention-radius, var(--hub-radius-xs));
+  background: var(--msg-mention-bg, var(--hub-accent-soft));
+  color: var(--msg-mention-ink, var(--hub-accent-ink));
+  font-weight: 600;
+  white-space: nowrap;
+  -webkit-box-decoration-break: clone;
+  box-decoration-break: clone;
+}
+
+[data-scope="message-markup"][data-part="mention"][data-self] {
+  background: var(--msg-mention-self-bg, var(--hub-attention-soft));
+  color: var(--msg-mention-self-ink, var(--hub-attention-ink));
+}
+
+/* A Space invitation link inside the text: its start, then an ellipsis (the rest stays for copying). */
+[data-scope="message-markup"][data-part="space-link"] {
+  display: inline-block;
+  max-inline-size: min(100%, 18em);
+  vertical-align: bottom;
+}
+
+[data-scope="message-markup"][data-part="space-link-text"] {
+  display: block;
+  overflow: hidden;
+  color: var(--msg-link-ink, var(--hub-text-link));
+  font-family: var(--hub-font-mono);
+  font-size: 0.86em;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* ------------------------------------------------------------------------------------------ */
+/* Spoilers: a cover the look draws, faded with opacity, over content that is hidden until pressed */
+
+[data-scope="message-markup"][data-part="spoiler"] {
+  border-radius: var(--msg-spoiler-radius, var(--hub-radius-xs));
+  -webkit-box-decoration-break: clone;
+  box-decoration-break: clone;
+}
+
+/* Hidden: the cover is the element's own fill (it wraps line by line with the text). */
+[data-scope="message-markup"][data-part="spoiler"][data-state="hidden"] {
+  background: var(--msg-spoiler-cover, color-mix(in srgb, var(--hub-text-primary) 22%, transparent));
+  box-shadow: var(--msg-spoiler-edge, none);
+  cursor: pointer;
+}
+
+/* The content fades in when it is revealed (the cover leaves at once); until then it is not there. */
+[data-scope="message-markup"][data-part="spoiler-content"] {
+  transition: opacity var(--hub-motion-control) var(--hub-ease-standard);
+}
+
+[data-scope="message-markup"][data-part="spoiler"][data-state="hidden"] [data-part="spoiler-content"] {
+  opacity: 0;
+  user-select: none;
+}
+
+:root[data-hub-motion="reduced"] [data-scope="message-markup"][data-part="spoiler-content"] {
+  transition: none;
+}
+
+/* ------------------------------------------------------------------------------------------ */
+/* Code blocks                                                                                  */
+
+[data-scope="message-markup"][data-part="code-block"] {
+  --hub-code-keyword: var(--hub-accent-ink);
+  --hub-code-tag: var(--hub-accent-ink);
+  --hub-code-string: var(--hub-positive-ink);
+  --hub-code-number: var(--hub-warning-ink);
+  --hub-code-escape: var(--hub-warning-ink);
+  --hub-code-changed: var(--hub-warning-ink);
+  --hub-code-function: var(--hub-info-ink);
+  --hub-code-attribute: var(--hub-info-ink);
+  --hub-code-type: var(--hub-attention-ink);
+  --hub-code-property: var(--hub-text-primary);
+  --hub-code-punctuation: var(--hub-text-secondary);
+  --hub-code-comment: var(--hub-text-tertiary);
+  --hub-code-meta: var(--hub-text-tertiary);
+  --hub-code-deleted: var(--hub-danger-ink);
+  --hub-code-inserted: var(--hub-positive-ink);
+  --hub-code-link: var(--hub-text-link);
+  position: relative;
+  margin-block: var(--hub-space-1);
+  border-radius: var(--msg-block-radius, var(--hub-radius-md));
+  background: var(--msg-block-bg, var(--hub-surface-sunken));
+  box-shadow: var(--msg-block-edge, inset 0 0 0 var(--hub-line-width) var(--hub-line-subtle));
+  color: var(--hub-text-body);
+  overflow: hidden;
+}
+
+/* The language and Copy sit in the block's top corner; Copy shows on hover and focus. */
+[data-scope="message-markup"][data-part="code-bar"] {
+  position: absolute;
+  inset-block-start: var(--hub-space-1);
+  inset-inline-end: var(--hub-space-1);
+  z-index: var(--hub-layer-local-raised);
+  display: flex;
+  align-items: center;
+  gap: var(--hub-space-1);
+  pointer-events: none;
+}
+
+[data-scope="message-markup"][data-part="code-language"] {
+  color: var(--hub-text-tertiary);
+  text-transform: lowercase;
+}
+
+[data-scope="message-markup"][data-part="code-bar"] > [data-scope="icon-button"] {
+  opacity: 0;
+  pointer-events: auto;
+  transition: opacity var(--hub-motion-micro) var(--hub-ease-standard);
+}
+
+[data-scope="message-markup"][data-part="code-block"]:is(:hover, :focus-within) [data-scope="icon-button"] {
+  opacity: 1;
+}
+
+[data-scope="message-markup"][data-part="code-body"] {
+  margin: 0;
+  max-block-size: 24rem;
+  padding: var(--hub-space-2-5) var(--hub-space-12) var(--hub-space-2-5) var(--hub-space-3);
+  overflow: auto;
+  overscroll-behavior: contain;
+  color: inherit;
+  font: 400 12.5px/1.55 var(--hub-font-mono);
+  font-variant-ligatures: none;
+  tab-size: 4;
+  white-space: pre;
+  user-select: text;
+}
+
+[data-scope="message-markup"][data-part="code-body"] code {
+  font: inherit;
+}
+
+[data-scope="message-markup"] [data-role="keyword"] { color: var(--hub-code-keyword); }
+[data-scope="message-markup"] [data-role="tag"] { color: var(--hub-code-tag); }
+[data-scope="message-markup"] [data-role="string"] { color: var(--hub-code-string); }
+[data-scope="message-markup"] [data-role="number"] { color: var(--hub-code-number); }
+[data-scope="message-markup"] [data-role="escape"] { color: var(--hub-code-escape); }
+[data-scope="message-markup"] [data-role="function"] { color: var(--hub-code-function); }
+[data-scope="message-markup"] [data-role="attribute"] { color: var(--hub-code-attribute); }
+[data-scope="message-markup"] [data-role="type"] { color: var(--hub-code-type); }
+[data-scope="message-markup"] [data-role="property"] { color: var(--hub-code-property); }
+[data-scope="message-markup"] [data-role="punctuation"] { color: var(--hub-code-punctuation); }
+[data-scope="message-markup"] [data-role="comment"] { color: var(--hub-code-comment); font-style: italic; }
+[data-scope="message-markup"] [data-role="meta"] { color: var(--hub-code-meta); }
+[data-scope="message-markup"] [data-role="heading"] { color: var(--hub-text-primary); font-weight: 700; }
+[data-scope="message-markup"] [data-role="strong"] { color: var(--hub-text-primary); font-weight: 700; }
+[data-scope="message-markup"] [data-role="emphasis"] { color: var(--hub-text-primary); font-style: italic; }
+[data-scope="message-markup"] [data-role="link"] { color: var(--hub-code-link); text-decoration: underline; }
+[data-scope="message-markup"] [data-role="deleted"] { background: var(--hub-danger-soft); color: var(--hub-code-deleted); }
+[data-scope="message-markup"] [data-role="inserted"] { background: var(--hub-positive-soft); color: var(--hub-code-inserted); }
+[data-scope="message-markup"] [data-role="changed"] { background: var(--hub-warning-soft); color: var(--hub-code-changed); }
+
+/* ------------------------------------------------------------------------------------------ */
+/* The row: cards under the text, and the tint of a message that mentions the reader            */
+
+[data-scope="message-row"][data-part="embeds"] {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: var(--hub-space-2);
+  min-inline-size: 0;
+}
+
+[data-scope="message-row"][data-part="embeds"]:empty {
+  display: none;
+}
+
+/*
+ * A message that mentions the reader, or answers one of the reader's own: a wash across the row
+ * and a bar at its start, as Discord tints them. The wash is the row's own background, under the
+ * hover and highlight layers (their fills are translucent), so they still show through.
+ */
+[data-scope="message-row"][data-part="row"][data-mentioned] {
+  background: var(--msg-row-mention-bg, var(--hub-attention-soft));
+  box-shadow: inset var(--msg-row-mention-bar-width, 3px) 0 0 var(--msg-row-mention-bar, var(--hub-attention));
+}
+
+:dir(rtl) [data-scope="message-row"][data-part="row"][data-mentioned] {
+  box-shadow: inset calc(-1 * var(--msg-row-mention-bar-width, 3px)) 0 0 var(--msg-row-mention-bar, var(--hub-attention));
+}
+
+/* ------------------------------------------------------------------------------------------ */
+/* The line a reply quotes                                                                      */
+
+[data-scope="reply-quote"][data-part="root"] {
+  --_connector: 22px;
+  /* The name takes the author's colour as a group's header does (the looks that colour by person set it). */
+  --hub-message-author: var(--hub-author-color);
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: var(--hub-space-1-5);
+  box-sizing: border-box;
+  inline-size: 100%;
+  max-inline-size: 100%;
+  min-block-size: 20px;
+  padding: 0;
+  padding-inline-start: calc(var(--_connector) + var(--hub-space-1-5));
+  color: var(--msg-reply-ink, var(--hub-text-secondary));
+  font: 400 13px/20px var(--hub-font-ui);
+  text-align: start;
+}
+
+[data-scope="reply-quote"][data-part="root"]::before {
+  content: "";
+  position: absolute;
+  inset-inline-start: 0;
+  inset-block-start: 50%;
+  inline-size: var(--_connector);
+  block-size: calc(50% + var(--hub-space-2));
+  border-inline-start: 2px solid var(--msg-reply-line, var(--hub-line-strong));
+  border-block-start: 2px solid var(--msg-reply-line, var(--hub-line-strong));
+  border-start-start-radius: var(--msg-reply-radius, 8px);
+  pointer-events: none;
+}
+
+[data-scope="reply-quote"][data-part="root"][data-actionable] {
+  cursor: pointer;
+}
+
+[data-scope="reply-quote"][data-part="root"][data-actionable]:is(:hover, :focus-visible) {
+  color: var(--hub-text-primary);
+}
+
+[data-scope="reply-quote"][data-part="root"][data-actionable]:is(:hover, :focus-visible)::before {
+  border-color: var(--hub-line-accent);
+}
+
+[data-scope="reply-quote"][data-part="connector"] {
+  display: none;
+}
+
+[data-scope="reply-quote"][data-part="name"] {
+  flex: none;
+  max-inline-size: 40%;
+  color: var(--hub-message-author, var(--hub-text-primary));
+  font: inherit;
+  font-weight: 600;
+}
+
+[data-scope="reply-quote"][data-part="excerpt"] {
+  flex: 1 1 auto;
+  min-inline-size: 0;
+  color: inherit;
+  font: inherit;
+}
+
+[data-scope="reply-quote"][data-part="excerpt"][data-empty] {
+  font-style: italic;
+}
+
+[data-scope="reply-quote"][data-part="attachment"] {
+  flex: none;
+  inline-size: var(--hub-icon-sm);
+  block-size: var(--hub-icon-sm);
+  color: var(--hub-text-tertiary);
+  stroke-width: var(--hub-icon-stroke);
+}
+
+[data-scope="reply-quote"][data-part="note"] {
+  min-inline-size: 0;
+  font-style: italic;
+}
+
+[data-scope="reply-quote"][data-part="root"][aria-busy="true"] {
+  opacity: 0.6;
+}
+
+/* ------------------------------------------------------------------------------------------ */
+/* The Space invitation card                                                                    */
+
+[data-scope="messages-invite"][data-part="root"] {
+  position: relative;
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  align-items: center;
+  gap: var(--hub-space-3);
+  box-sizing: border-box;
+  inline-size: min(100%, 27rem);
+  margin-block: var(--hub-space-1);
+  padding: var(--hub-space-2-5) var(--hub-space-3);
+  border-radius: var(--msg-card-radius, var(--hub-radius-lg));
+  background: var(--msg-card-bg, var(--hub-surface-raised));
+  outline: var(--hub-line-width) solid var(--msg-card-line, var(--hub-line-default));
+  outline-offset: calc(-1 * var(--hub-line-width));
+}
+
+[data-scope="messages-invite"][data-part="icon"] {
+  display: grid;
+  place-items: center;
+  inline-size: var(--hub-space-10);
+  block-size: var(--hub-space-10);
+  border-radius: var(--msg-card-icon-radius, var(--hub-radius-md));
+  background: var(--hub-accent-soft);
+  color: var(--hub-accent-ink);
+  overflow: hidden;
+}
+
+[data-scope="messages-invite"][data-part="icon"] > svg {
+  inline-size: var(--hub-icon-md);
+  block-size: var(--hub-icon-md);
+  stroke-width: var(--hub-icon-stroke);
+}
+
+[data-scope="messages-invite"][data-part="copy"] {
+  display: grid;
+  gap: var(--hub-space-px);
+  min-inline-size: 0;
+}
+
+[data-scope="messages-invite"]:is([data-part="title"], [data-part="detail"]) {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+[data-scope="messages-invite"][data-part="title"] {
+  color: var(--hub-text-primary);
+}
+
+[data-scope="messages-invite"][data-part="detail"] {
+  color: var(--hub-text-tertiary);
+}
+
+[data-scope="messages-invite"][data-part="side"] {
+  display: flex;
+  align-items: center;
+  gap: var(--hub-space-2);
+}
+
+[data-scope="messages-invite"][data-part="status"] {
+  color: var(--hub-text-secondary);
+  white-space: nowrap;
+}
+
+[data-scope="messages-invite"][data-part="status"]:is([data-tone="expired"], [data-tone="revoked"], [data-tone="invalid"]) {
+  color: var(--hub-danger-ink);
+}
+
+[data-scope="messages-invite"][data-part="status"]:is([data-tone="notForYou"], [data-tone="unreachable"]) {
+  color: var(--hub-warning-ink);
+}
+
+[data-scope="messages-invite"][data-part="status"][data-tone="member"] {
+  color: var(--hub-positive-ink);
+}
+
+/* A card that cannot be used, or is still being looked up, is quieter. */
+[data-scope="messages-invite"][data-part="root"]:is([data-tone="expired"], [data-tone="revoked"], [data-tone="invalid"], [data-tone="notForYou"]) [data-part="icon"] {
+  background: var(--hub-surface-hover);
+  color: var(--hub-text-tertiary);
+}
+
+[data-scope="messages-invite"][data-part="root"][data-tone="waiting"] [data-part="title"],
+[data-scope="messages-invite"][data-part="root"][data-tone="waiting"] [data-part="detail"] {
+  opacity: 0.7;
+}
+
+/* ------------------------------------------------------------------------------------------ */
+/* Link embeds                                                                                  */
+
+[data-scope="link-embed"][data-part="root"] {
+  position: relative;
+  min-inline-size: 0;
+  max-inline-size: 100%;
+}
+
+/* An image: sized to fit the column, opening in the viewer. */
+[data-scope="link-embed"][data-kind="image"] {
+  inline-size: fit-content;
+  max-inline-size: min(100%, 26rem);
+}
+
+[data-scope="link-embed"][data-part="image-button"] {
+  display: block;
+  max-inline-size: 100%;
+  padding: 0;
+  border-radius: var(--msg-embed-radius, var(--hub-radius-md));
+  background: var(--hub-surface-sunken);
+  box-shadow: var(--msg-embed-edge, inset 0 0 0 var(--hub-line-width) var(--hub-line-subtle));
+  line-height: 0;
+  overflow: hidden;
+  cursor: zoom-in;
+}
+
+[data-scope="link-embed"][data-part="image"] {
+  display: block;
+  inline-size: auto;
+  block-size: auto;
+  max-inline-size: 100%;
+  max-block-size: 20rem;
+  object-fit: contain;
+}
+
+[data-scope="link-embed"][data-part="placeholder"] {
+  display: grid;
+  place-items: center;
+  inline-size: min(100vw - 8rem, 22rem);
+  max-inline-size: 100%;
+  aspect-ratio: 16 / 9;
+  border-radius: var(--msg-embed-radius, var(--hub-radius-md));
+  background: var(--hub-surface-sunken);
+  box-shadow: var(--msg-embed-edge, inset 0 0 0 var(--hub-line-width) var(--hub-line-subtle));
+  color: var(--hub-text-tertiary);
+}
+
+[data-scope="link-embed"][data-part="note"] {
+  display: flex;
+  align-items: center;
+  gap: var(--hub-space-2);
+  margin: 0;
+  color: var(--hub-text-tertiary);
+}
+
+/* A YouTube or video card: a play mark, the name, and what it does. */
+[data-scope="link-embed"]:is([data-kind="youtube"], [data-kind="video"])[data-state="card"] {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  gap: var(--hub-space-3);
+  inline-size: min(100%, 27rem);
+  padding: var(--hub-space-2-5) var(--hub-space-3);
+  border-radius: var(--msg-card-radius, var(--hub-radius-lg));
+  background: var(--msg-card-bg, var(--hub-surface-raised));
+  outline: var(--hub-line-width) solid var(--msg-card-line, var(--hub-line-default));
+  outline-offset: calc(-1 * var(--hub-line-width));
+}
+
+[data-scope="link-embed"][data-kind="video"][data-state="card"] {
+  grid-template-columns: auto minmax(0, 1fr) auto;
+}
+
+[data-scope="link-embed"][data-part="play"] {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  align-items: center;
+  gap: var(--hub-space-3);
+  min-inline-size: 0;
+  padding: 0;
+  text-align: start;
+  cursor: pointer;
+}
+
+[data-scope="link-embed"][data-part="play-icon"] {
+  display: grid;
+  place-items: center;
+  inline-size: var(--hub-space-10);
+  block-size: var(--hub-space-10);
+  border-radius: var(--msg-card-icon-radius, var(--hub-radius-md));
+  background: var(--msg-play-bg, var(--hub-accent-soft));
+  color: var(--msg-play-ink, var(--hub-accent-ink));
+}
+
+[data-scope="link-embed"][data-part="play-icon"] > svg {
+  inline-size: var(--hub-icon-md);
+  block-size: var(--hub-icon-md);
+  stroke-width: var(--hub-icon-stroke);
+}
+
+[data-scope="link-embed"][data-part="copy"] {
+  display: grid;
+  gap: var(--hub-space-px);
+  min-inline-size: 0;
+}
+
+[data-scope="link-embed"]:is([data-part="title"], [data-part="detail"]) {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+[data-scope="link-embed"][data-part="title"] {
+  color: var(--hub-text-primary);
+}
+
+[data-scope="link-embed"][data-part="detail"] {
+  color: var(--hub-text-tertiary);
+}
+
+[data-scope="link-embed"][data-part="side"] {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: flex-end;
+  gap: var(--hub-space-1) var(--hub-space-2);
+}
+
+/* The player: YouTube's frame at 16:9 with Stop and Open on YouTube under it. */
+[data-scope="link-embed"][data-kind="youtube"][data-state="playing"] {
+  display: grid;
+  gap: var(--hub-space-1);
+  inline-size: min(100%, 30rem);
+}
+
+[data-scope="link-embed"][data-part="frame"] {
+  aspect-ratio: 16 / 9;
+  border-radius: var(--msg-embed-radius, var(--hub-radius-md));
+  background: var(--hub-surface-sunken);
+  overflow: hidden;
+}
+
+[data-scope="link-embed"][data-part="player"] {
+  inline-size: 100%;
+  block-size: 100%;
+  border: 0;
+}
+
+[data-scope="link-embed"][data-kind="youtube"][data-state="playing"] > [data-part="side"] {
+  justify-content: flex-start;
+}
+
+/* ------------------------------------------------------------------------------------------ */
+/* The question a link asks                                                                     */
+
+[data-scope="link-confirm"][data-part="root"] {
+  display: grid;
+  gap: var(--hub-space-3);
+}
+
+[data-scope="link-confirm"][data-part="address"] {
+  display: block;
+  max-block-size: 9rem;
+  padding: var(--hub-space-2) var(--hub-space-2-5);
+  border-radius: var(--hub-radius-control);
+  background: var(--hub-surface-sunken);
+  box-shadow: inset 0 0 0 var(--hub-line-width) var(--hub-line-subtle);
+  color: var(--hub-text-tertiary);
+  font: 400 12.5px/1.55 var(--hub-font-mono);
+  overflow: auto;
+  overflow-wrap: anywhere;
+  user-select: text;
+}
+
+/* The site is what the reader is trusting: it stands out from the rest of the address. */
+[data-scope="link-confirm"][data-part="address-host"] {
+  color: var(--hub-text-primary);
+  font-weight: 700;
+}
+
+[data-scope="link-confirm"][data-part="address-before"],
+[data-scope="link-confirm"][data-part="address-after"] {
+  color: var(--hub-text-tertiary);
+}
+
+[data-scope="link-confirm"][data-part="note"] {
+  margin: 0;
+  color: var(--hub-text-secondary);
+}
+
+[data-scope="link-confirm"][data-part="note"][data-tone="warning"] {
+  padding: var(--hub-space-2) var(--hub-space-2-5);
+  border-radius: var(--hub-radius-control);
+  background: var(--hub-warning-soft);
+  color: var(--hub-warning-ink);
+}
+
+/* ------------------------------------------------------------------------------------------ */
+/* Settings > Privacy: the sites whose links open without asking                                 */
+
+[data-scope="link-trust"][data-part="root"] {
+  display: grid;
+  gap: var(--hub-space-1);
+  padding-block-start: var(--hub-space-2);
+}
+
+[data-scope="link-trust"][data-part="title"],
+[data-scope="link-trust"][data-part="description"] {
+  margin: 0;
+}
+
+[data-scope="link-trust"][data-part="description"] {
+  color: var(--hub-text-tertiary);
+}
+
+[data-scope="link-trust"][data-part="list"] {
+  display: grid;
+  gap: var(--hub-space-px);
+  margin: var(--hub-space-1) 0 0;
+  padding: 0;
+  list-style: none;
+}
+
+/* ------------------------------------------------------------------------------------------ */
+/* Forced colours: the marks keep an edge where their fills are removed.                         */
+
+@media (forced-colors: active) {
+  [data-scope="message-markup"]:is([data-part="code"], [data-part="mention"], [data-part="code-block"]),
+  [data-scope="link-embed"]:is([data-part="image-button"], [data-part="placeholder"]),
+  [data-scope="link-embed"]:is([data-kind="youtube"], [data-kind="video"])[data-state="card"] {
+    border: 1px solid CanvasText;
+    box-shadow: none;
+  }
+
+  [data-scope="message-markup"][data-part="spoiler"][data-state="hidden"] {
+    background: CanvasText;
+  }
+
+  [data-scope="message-markup"][data-part="link"] {
+    color: LinkText;
+  }
+
+  [data-scope="message-row"][data-part="row"][data-mentioned] {
+    box-shadow: inset 3px 0 0 Highlight;
+  }
+}

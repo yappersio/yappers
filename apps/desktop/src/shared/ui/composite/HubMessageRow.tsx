@@ -1,6 +1,8 @@
 // Message row (design-system 6.47): one message inside a group. The body is
-// selectable plain text with preserved line breaks in its own direction;
-// placeholder kinds say why there is no text. The hover and focus toolbar is
+// selectable text with preserved line breaks, each paragraph in its own
+// direction; the owner may draw it as markup, links and mentions (`body`),
+// and puts cards under it (`embeds`) and the line a reply quotes above it
+// (`reply`). Placeholder kinds say why there is no text. The hover and focus toolbar is
 // an overlay at the row's top-end corner and takes no space; the gutter (the
 // group's avatar column) shows a continuation row's time on hover and the
 // meta column holds the delivery tick, both in fixed boxes, so no state
@@ -22,7 +24,20 @@ import { MessageGroupContext } from "./HubMessageGroup";
 
 /** What the row shows (the Spaces content kinds; direct messages use `available`). */
 export type MessageRowContent =
-  | { kind: "available"; text: string | null; attachments?: ReactNode; emptyLabel?: string }
+  | {
+      kind: "available";
+      /** The plain text; the row has a body only while this is not empty. */
+      text: string | null;
+      /**
+       * The text as the message shows it (markup, links, mentions), given what follows its last
+       * line (the edited marker, the inline tick). Without it the plain text shows as it is.
+       */
+      body?: (trailing: ReactNode) => ReactNode;
+      /** Cards under the text: a Space invitation, a link's preview. */
+      embeds?: ReactNode;
+      attachments?: ReactNode;
+      emptyLabel?: string;
+    }
   | { kind: "keyPending"; label: string }
   | { kind: "contentPending"; label: string }
   | { kind: "deleted"; label: string }
@@ -45,12 +60,16 @@ export interface HubMessageRowProps extends Omit<HTMLAttributes<HTMLElement>, "c
   actionsOpen?: boolean;
   /** A line above the body stating the message's standing ("Pinned"). */
   marker?: ReactNode;
+  /** The line a reply quotes of the message it answers, above the body. */
+  reply?: ReactNode;
   /** The reaction bar under the body and attachments. */
   reactions?: ReactNode;
   /** The message is being edited in the composer (a static ring). */
   editing?: boolean;
   /** A jump-to-message highlight (2 s, owned by the timeline). */
   highlighted?: boolean;
+  /** The message mentions the reader or answers one of theirs: the look's mention tint. */
+  mentioned?: boolean;
   /** The time shown in the gutter on hover of a continuation row. */
   time?: { label: string; dateTime: string };
 }
@@ -65,9 +84,11 @@ export function HubMessageRow({
   toolbar,
   actionsOpen = false,
   marker,
+  reply,
   reactions,
   editing = false,
   highlighted = false,
+  mentioned = false,
   time,
   ...articleProps
 }: HubMessageRowProps) {
@@ -97,6 +118,7 @@ export function HubMessageRow({
       data-own={own ? "" : undefined}
       data-editing={editing ? "" : undefined}
       data-highlighted={highlighted ? "" : undefined}
+      data-mentioned={mentioned ? "" : undefined}
       data-meta={metaPlacement === "inline" ? "inline" : undefined}
       data-actions-open={actionsOpen ? "" : undefined}
     >
@@ -113,6 +135,7 @@ export function HubMessageRow({
             {marker}
           </p>
         )}
+        {reply}
         <MessageRowBody content={content} edited={edited} inlineMeta={inlineMeta} />
         {reactions}
       </div>
@@ -150,28 +173,49 @@ function MessageRowBody({
   switch (content.kind) {
     case "available": {
       const hasText = content.text !== null && content.text.length > 0;
+      // What follows the last line of text, on that line. A real space before each part, so the
+      // text and the marker never run together when read out.
+      const trailing =
+        editedMarker === null && inlineMeta === null ? null : (
+          <>
+            {editedMarker === null ? null : " "}
+            {editedMarker}
+            {inlineMeta === null ? null : " "}
+            {inlineMeta}
+          </>
+        );
       return (
         <>
           {hasText && (
-            <p data-scope="message-row" data-part="body" data-type="body" dir="auto" data-selectable="">
-              {content.text}
-              {/* A real space, so the text and the marker never run together when read out. */}
-              {editedMarker === null ? null : " "}
-              {editedMarker}
-              {inlineMeta === null ? null : " "}
-              {inlineMeta}
-            </p>
+            <div data-scope="message-row" data-part="body" data-type="body" data-selectable="">
+              {content.body === undefined ? (
+                <p dir="auto" data-scope="message-markup" data-part="paragraph">
+                  {content.text}
+                  {trailing}
+                </p>
+              ) : (
+                content.body(trailing)
+              )}
+            </div>
+          )}
+          {content.embeds !== undefined && (
+            <div data-scope="message-row" data-part="embeds">
+              {content.embeds}
+            </div>
           )}
           {content.attachments !== undefined && (
             <div data-scope="message-row" data-part="attachments">
               {content.attachments}
             </div>
           )}
-          {!hasText && content.attachments === undefined && content.emptyLabel !== undefined && (
-            <p data-scope="message-row" data-part="status" data-type="body" data-status="empty">
-              {content.emptyLabel}
-            </p>
-          )}
+          {!hasText &&
+            content.attachments === undefined &&
+            content.embeds === undefined &&
+            content.emptyLabel !== undefined && (
+              <p data-scope="message-row" data-part="status" data-type="body" data-status="empty">
+                {content.emptyLabel}
+              </p>
+            )}
           {!hasText && editedMarker}
           {!hasText && inlineMeta}
         </>

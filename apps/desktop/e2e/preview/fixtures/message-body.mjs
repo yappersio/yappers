@@ -1,0 +1,102 @@
+// The message body's showcase (test round 1, wave 4): a channel and a conversation whose messages
+// hold every kind of text the body draws -- markup, code blocks, spoilers, quotes, links, images,
+// YouTube and video cards, Space invitation cards in every state, mentions, and replies in every
+// state. Only the `message-body` scenario has them (scenarios.mjs), so the other worlds and
+// their screenshots stay as they were. Turkish and Arabic letters are escaped to keep the source
+// ASCII.
+
+import { accountId } from "../ids.mjs";
+
+/** Tokyo Crew's showcase channel. */
+export const MESSAGE_LAB_CHANNEL = {
+  key: "message-lab",
+  category: "chat",
+  access: { kind: "open" },
+  unread: 0,
+  topic: "Every kind of message text, for looking at",
+};
+
+/** `[author, minutesAgo, text, extra]`, oldest first; `extra.replyTo` is an earlier message's index. */
+function lab() {
+  const messages = [];
+  /** Adds a message and returns its index, for a reply to name. */
+  const add = (author, minutes, text, extra) => {
+    messages.push(extra === undefined ? [author, minutes, text] : [author, minutes, text, extra]);
+    return messages.length - 1;
+  };
+
+  add("aiko", 400, "Formatting check: **bold**, *italic*, __underline__, ~~strike~~ and ||a spoiler|| in one line");
+  add("kenji", 396, "Inline `code` and a block:\n```ts\nexport function planLegs(stops: readonly Stop[]): Leg[] {\n  const legs: Leg[] = [];\n  for (let i = 1; i < stops.length; i += 1) {\n    legs.push({ from: stops[i - 1]!, to: stops[i]! }); // walk\n  }\n  return legs;\n}\n```\nthat is the whole planner");
+  add("sofia", 392, "> Bring sunscreen. Kenji, that means you.\nAgreed, especially Kenji");
+  add("mert", 388, "Timetable: https://timetable.example.com/shonan and www.example.com/kamakura?day=sat (also https://en.wikipedia.org/wiki/Kamakura_(city)).");
+  add("aiko", 384, "The route map: https://images.example.com/kamakura-route.png");
+  add("kenji", 380, "For the train https://www.youtube.com/watch?v=dQw4w9WgXcQ");
+  add("sofia", 376, "Harbour timelapse https://media.example.com/harbour-timelapse.mp4");
+  add("mert", 372, "Our other crew: hubinvite1:OPENkamakuratrip0001AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA");
+  add("elif", 368, "hubjoin1:MEMBERtokyo0002BBBB");
+  add("elif", 367, "Older links, for the states: hubinvite1:EXPIREDnightowls03CCCC hubinvite1:REVOKEDbookclub04DDDD hubinvite1:NOTFORYOU05EEEE");
+  add("kenji", 360, "hubinvite1:UNREACHABLEfilmclub06FFFF");
+  add("noah", 350, "@Deniz can you check the booking? and @Aiko Tanaka too");
+  const mine = add("deniz", 340, "Booked for 7, under Tanaka");
+  add("aiko", 336, "Thanks! Seven works for everyone", { replyTo: mine });
+  const gone = add("mert", 330, null, { content: "deleted" });
+  add("elif", 326, "A reply to a message that was deleted", { replyTo: gone });
+  add("sofia", 322, "A reply to a message this device does not hold", { replyTo: "missing" });
+  const photo = add("kenji", 318, null, {
+    attachments: [{ file: "shibuya-crossing.jpg", type: "image/jpeg", bytes: 2_481_337, state: "available" }],
+  });
+  add("aiko", 314, "Love this one", { replyTo: photo });
+  add("mert", 310, "Escapes and near misses: \\*not bold\\*, snake_case_name, 2 * 3 * 4, a_b_c and `**still code**`");
+  add("sofia", 306, "A spoiler with a link ||https://images.example.com/secret.png|| stays hidden, and no preview shows");
+  add("kenji", 302, "\u{645}\u{631}\u{62d}\u{628}\u{627} \u{628}\u{627}\u{644}\u{62c}\u{645}\u{64a}\u{639}, this line starts right to left\nand this second line is English again");
+  add("elif", 298, "Bir b\u{fc}t\u{fc}n kod blo\u{11f}u:\n```py\ndef selam(ad):\n    return f\"Merhaba, {ad}!\"\n```");
+  add("aiko", 294, "Look-alike: https://\u{43f}\u{440}\u{438}\u{43c}\u{435}\u{440}.\u{440}\u{444}/paths and https://user:secret@login.example.net/a");
+  add("mert", 290, "Images: https://images.example.com/wide-panorama.png https://images.example.com/tall-poster.png https://images.example.com/broken-photo.png");
+  add("sofia", 286, "**Bold link:** _https://example.com/notes_ and <https://images.example.com/no-preview.png> (no preview)");
+  add("deniz", 282, "My own message with `code` and a link https://timetable.example.com/shonan", { delivery: "sent" });
+  return messages;
+}
+
+export const MESSAGE_LAB_MESSAGES = lab();
+
+/** Aiko's conversation with the local account, with the same kinds of text. */
+export const MESSAGE_LAB_DM = {
+  readThrough: 14,
+  messages: [
+    ["in", 60, "Formatting in a chat: **bold**, *italic*, __underline__, ~~strike~~ and ||a spoiler||"],
+    ["out", 58, "Nice. And code: `npm run dev`\n```sh\ncargo check --workspace\n```"],
+    ["in", 56, "> quoted line\nand my answer under it"],
+    ["out", 54, "Here is the map https://images.example.com/kamakura-route.png"],
+    ["in", 52, "hubinvite1:OPENkamakuratrip0001AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"],
+    ["in", 50, "and a lot of others: hubjoin1:MEMBERtokyo0002BBBB hubinvite1:EXPIREDnightowls03CCCC"],
+    ["out", 48, "Got it, thanks"],
+    ["in", 46, "@Deniz did you see the timetable? https://timetable.example.com/shonan", null, null],
+    ["out", 44, "Yes, checking it now", null, 7],
+    ["in", 42, "You are quick! For the train: https://youtu.be/dQw4w9WgXcQ?t=42"],
+    ["in", 40, "This is a reply to your first line", null, 1],
+    ["out", 38, "A reply to something this device no longer has", null, "missing"],
+    ["in", 36, "Last one, with a link to a page: www.example.com/kamakura"],
+    ["out", 34, "\u{1f389}\u{1f389}\u{1f389}"],
+  ],
+};
+
+/** `spaces` with Tokyo Crew's showcase channel added, or `null` when this world has none. */
+export function withMessageLab(scenario, spaces) {
+  if (scenario !== "message-body") return null;
+  return spaces.map((space) =>
+    space.key !== "tokyo"
+      ? space
+      : {
+          ...space,
+          channels: [...space.channels, MESSAGE_LAB_CHANNEL],
+          messages: { ...space.messages, [MESSAGE_LAB_CHANNEL.key]: MESSAGE_LAB_MESSAGES },
+        },
+  );
+}
+
+/** The showcase conversation replaces Aiko's in the `message-body` world; the other friends keep theirs. */
+export function withMessageLabDm(scenario, directMessages) {
+  return scenario === "message-body"
+    ? { ...directMessages, [accountId("aiko")]: structuredClone(MESSAGE_LAB_DM) }
+    : directMessages;
+}

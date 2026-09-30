@@ -4,10 +4,12 @@ import { describe, expect, it } from "vitest";
 
 import type { ScopedMessage } from "../../bridge/scopedMessageDto";
 import { I18nProvider } from "../../i18n/I18nProvider";
-import { byRole, hasPart } from "../../test/markup";
+import { byRole, hasPart, parseMarkup, textContent, type MarkupNode } from "../../test/markup";
 
 import { enCatalog } from "../../i18n/catalogs/en";
 import type { SendStatus } from "../../state/sendQueue";
+import { MentionEnvironmentProvider } from "../messageBody/mentionEnvironment";
+import { SpaceReplyJumpProvider, type SpaceReplyJump } from "../messageBody/replyJump";
 
 import { pendingMessageRow, ScopedMessageRow, type ScopedMessageRowProps } from "./ScopedMessageRow";
 import { pendingScopedMessage } from "./scopedSendQueue";
@@ -35,31 +37,48 @@ function message(overrides: Partial<ScopedMessage> = {}): ScopedMessage {
   };
 }
 
-function render(props: Partial<ScopedMessageRowProps> = {}, locale: "en" | "tr" = "en") {
+/** The people a "@name" can name in the rows under test, and the names the reader is called. */
+interface People {
+  names: readonly string[];
+  selfNames: readonly string[];
+}
+
+const NOBODY: People = { names: [], selfNames: [] };
+
+function render(
+  props: Partial<ScopedMessageRowProps> = {},
+  locale: "en" | "tr" = "en",
+  people: People = NOBODY,
+  jump: SpaceReplyJump | null = null,
+) {
   return renderToStaticMarkup(
     <MemoryRouter>
       <I18nProvider initialPreference={locale} systemLanguages={[locale]}>
-        <ScopedMessageRow
-          spaceId={SPACE_ID}
-          channelId={CHANNEL_ID}
-          channelName="general"
-          message={message()}
-          localAccountId={LOCAL_ACCOUNT_ID}
-          time={{ label: "12:00", dateTime: "2023-11-14T22:13:20.000Z" }}
-          editing={false}
-          highlighted={false}
-          canDeleteOthers={false}
-          canReact={false}
-          naming={{
-            localAccountId: LOCAL_ACCOUNT_ID,
-            localName: null,
-            youLabel: "You",
-            contacts: [],
-            memberNames: new Map(),
-          }}
-          onEdit={() => {}}
-          {...props}
-        />
+        <MentionEnvironmentProvider names={people.names} selfNames={people.selfNames}>
+          <SpaceReplyJumpProvider value={jump}>
+            <ScopedMessageRow
+              spaceId={SPACE_ID}
+              channelId={CHANNEL_ID}
+              channelName="general"
+              message={message()}
+              localAccountId={LOCAL_ACCOUNT_ID}
+              time={{ label: "12:00", dateTime: "2023-11-14T22:13:20.000Z" }}
+              editing={false}
+              highlighted={false}
+              canDeleteOthers={false}
+              canReact={false}
+              naming={{
+                localAccountId: LOCAL_ACCOUNT_ID,
+                localName: null,
+                youLabel: "You",
+                contacts: [],
+                memberNames: new Map(),
+              }}
+              onEdit={() => {}}
+              {...props}
+            />
+          </SpaceReplyJumpProvider>
+        </MentionEnvironmentProvider>
       </I18nProvider>
     </MemoryRouter>,
   );
@@ -283,6 +302,10 @@ describe("a pending row (a send the queue still holds, MC3 finding F2)", () => {
           { label: "12:00", dateTime: "2023-11-14T22:13:20.000Z" },
           "inline",
           enCatalog.scopedSpaces,
+          {
+            body: { text: "on my way", body: undefined, embeds: undefined, mentionsReader: false },
+            reply: undefined,
+          },
         )}
       </I18nProvider>,
     );
@@ -315,5 +338,184 @@ describe("a pending row (a send the queue still holds, MC3 finding F2)", () => {
     const pendingHtml = renderPending({ state: "sent", errorCode: null, confirmationId: "m".repeat(64) });
     expect(pendingHtml).toContain('data-scope="message-row" data-part="row"');
     expect(pendingHtml).toContain('data-key="local-1"');
+  });
+});
+
+describe("ScopedMessageRow text (test round 1, wave 4)", () => {
+  const SELF = "Selin";
+  const PEOPLE: People = { names: [SELF, "Mira"], selfNames: [SELF] };
+  const INVITE = `hubinvite1:${"A".repeat(40)}`;
+
+  const withText = (text: string | null, overrides: Partial<ScopedMessage> = {}) =>
+    message({ content: { kind: "available", text, attachments: [] }, ...overrides });
+
+  function all(html: string, match: (node: MarkupNode) => boolean): MarkupNode[] {
+    const found: MarkupNode[] = [];
+    const visit = (node: MarkupNode) => {
+      if (node.tag !== "#text" && match(node)) found.push(node);
+      for (const child of node.children) visit(child);
+    };
+    visit(parseMarkup(html));
+    return found;
+  }
+  const part = (html: string, scope: string, name: string) =>
+    all(html, (node) => node.attrs["data-scope"] === scope && node.attrs["data-part"] === name);
+  const row = (html: string) => part(html, "message-row", "row")[0]!;
+
+  const reply = (patch: Partial<NonNullable<ScopedMessage["replyTo"]>> = {}) => ({
+    targetOperationId: "t".repeat(64),
+    state: "available" as const,
+    authorAccountId: AUTHOR_ACCOUNT_ID,
+    authorDisplayName: "Mira",
+    excerpt: "the plan is **set**",
+    hasAttachments: false,
+    mentionsReader: false,
+    ...patch,
+  });
+  const naming = {
+    localAccountId: LOCAL_ACCOUNT_ID,
+    localName: null,
+    youLabel: "You",
+    contacts: [],
+    memberNames: new Map([[AUTHOR_ACCOUNT_ID, "Mira"]]),
+  };
+
+  describe("the text", () => {
+    it("is drawn as markup, and stays plain text selectable in one body", () => {
+      const html = render({ message: withText("**bold** and `code`") });
+      expect(part(html, "message-markup", "bold")).toHaveLength(1);
+      expect(part(html, "message-markup", "code")).toHaveLength(1);
+      const [body] = part(html, "message-row", "body");
+      expect(body?.attrs["data-selectable"]).toBeDefined();
+      expect(textContent(body!)).toBe("bold and code");
+    });
+
+    it("draws an address as a link that asks before it opens", () => {
+      const html = render({ message: withText("see https://example.com/a") });
+      const [link] = part(html, "message-markup", "link");
+      expect(link?.tag).toBe("a");
+      expect(link?.attrs["href"]).toBe("https://example.com/a");
+      expect(link?.attrs["rel"]).toContain("noopener");
+    });
+
+    it("never turns hostile text into markup of the page", () => {
+      const html = render({ message: withText("<img src=x onerror=alert(1)> <script>x</script>") });
+      expect(html).not.toContain("<img src=x");
+      expect(html).not.toContain("<script>x");
+    });
+
+    it("draws a message that is one Space link as its card alone", () => {
+      const html = render({ message: withText(INVITE) });
+      expect(part(html, "messages-invite", "root")).toHaveLength(1);
+      expect(part(html, "message-row", "body")).toHaveLength(0);
+    });
+
+    it("draws embeds under the text, before the files", () => {
+      const html = render({ message: withText("look https://cdn.example.com/a.png") });
+      const [embeds] = part(html, "message-row", "embeds");
+      expect(part(html, "link-embed", "root")[0]?.attrs["data-kind"]).toBe("image");
+      expect(embeds?.children.length).toBe(1);
+      expect(html.indexOf('data-part="body"')).toBeLessThan(html.indexOf('data-part="embeds"'));
+    });
+  });
+
+  describe("a mention (T22)", () => {
+    it("draws the reader's name as a pill and tints the row", () => {
+      const html = render({ message: withText(`hi @${SELF}`) }, "en", PEOPLE);
+      const [pill] = part(html, "message-markup", "mention");
+      expect(textContent(pill!)).toBe(`@${SELF}`);
+      expect(pill?.attrs["data-self"]).toBeDefined();
+      expect(row(html).attrs["data-mentioned"]).toBeDefined();
+    });
+
+    it("draws another member's name as a pill without tinting the row", () => {
+      const html = render({ message: withText("hi @Mira") }, "en", PEOPLE);
+      const [pill] = part(html, "message-markup", "mention");
+      expect(pill?.attrs["data-self"]).toBeUndefined();
+      expect(row(html).attrs["data-mentioned"]).toBeUndefined();
+    });
+
+    it("does not tint the reader's own message, whatever it says", () => {
+      const html = render(
+        { message: withText(`note to @${SELF}`, { authorAccountId: LOCAL_ACCOUNT_ID }) },
+        "en",
+        PEOPLE,
+      );
+      expect(part(html, "message-markup", "mention")).toHaveLength(1);
+      expect(row(html).attrs["data-mentioned"]).toBeUndefined();
+    });
+
+    it("tints a reply to the reader's message, with no name in it", () => {
+      const html = render(
+        { message: withText("agreed", { replyTo: reply({ mentionsReader: true }) }), naming },
+        "en",
+        PEOPLE,
+      );
+      expect(part(html, "message-markup", "mention")).toHaveLength(0);
+      expect(row(html).attrs["data-mentioned"]).toBeDefined();
+    });
+
+    it("leaves a name nobody has as plain text", () => {
+      const html = render({ message: withText("hi @Nobody") }, "en", PEOPLE);
+      expect(part(html, "message-markup", "mention")).toHaveLength(0);
+      expect(row(html).attrs["data-mentioned"]).toBeUndefined();
+    });
+  });
+
+  describe("the quote above a reply (T20)", () => {
+    it("shows the author and the first line, without its marks, above the text", () => {
+      const html = render({ message: withText("agreed", { replyTo: reply() }), naming });
+      expect(textContent(part(html, "reply-quote", "name")[0]!)).toBe("Mira");
+      expect(textContent(part(html, "reply-quote", "excerpt")[0]!)).toBe("the plan is set");
+      expect(html.indexOf('data-scope="reply-quote"')).toBeLessThan(html.indexOf('data-part="body"'));
+    });
+
+    it("goes to the original when the Space scene provides the jump", () => {
+      const html = render({ message: withText("agreed", { replyTo: reply() }), naming }, "en", NOBODY, () =>
+        Promise.resolve("loaded"),
+      );
+      expect(byRole(html, "button", "Reply to Mira: the plan is set. Go to the message.")).not.toBeNull();
+    });
+
+    it("cannot go to an original that is deleted or not held, whatever the scene provides", () => {
+      for (const state of ["deleted", "missing"] as const) {
+        const html = render(
+          { message: withText("agreed", { replyTo: reply({ state }) }), naming },
+          "en",
+          NOBODY,
+          () => Promise.resolve("loaded"),
+        );
+        expect(byRole(html, "button", "Reply to Mira: the plan is set. Go to the message."), state).toBeNull();
+      }
+    });
+
+    it("shows the note, not a button, when the original was deleted", () => {
+      const html = render({ message: withText("agreed", { replyTo: reply({ state: "deleted" }) }), naming });
+      expect(textContent(part(html, "reply-quote", "note")[0]!)).toBe("Original message was deleted");
+      expect(part(html, "reply-quote", "root")[0]?.tag).toBe("div");
+    });
+
+    it("shows the note when this device does not hold the original", () => {
+      const html = render({ message: withText("agreed", { replyTo: reply({ state: "missing" }) }), naming });
+      expect(textContent(part(html, "reply-quote", "note")[0]!)).toBe("Original message is not available");
+    });
+
+    it("has no quote on a message that was itself deleted", () => {
+      const html = render({ message: message({ content: { kind: "deleted" }, replyTo: reply() }), naming });
+      expect(part(html, "reply-quote", "root")).toHaveLength(0);
+    });
+
+    it("only reads outside a Space scene, which alone can jump", () => {
+      const html = render({ message: withText("agreed", { replyTo: reply() }), naming });
+      expect(part(html, "reply-quote", "root")[0]?.attrs["data-actionable"]).toBeUndefined();
+    });
+
+    it("speaks Turkish", () => {
+      const html = render(
+        { message: withText("agreed", { replyTo: reply({ state: "missing" }) }), naming },
+        "tr",
+      );
+      expect(textContent(part(html, "reply-quote", "note")[0]!)).toBe("As\u{131}l mesaj kullan\u{131}lam\u{131}yor");
+    });
   });
 });

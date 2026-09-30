@@ -73,7 +73,7 @@ export function SettingsRoute({
         )}
         {section === "appearance" && <SettingsAppearanceSection accountId={account.accountId} />}
         {section === "language" && <SettingsLanguageSection />}
-        {section === "privacy" && <SettingsPrivacySection />}
+        {section === "privacy" && <SettingsPrivacySection accountId={account.accountId} />}
         {section === "contribution" && <ContentContributionSection />}
         {section === "voice" && <SettingsVoiceSection />}
         {section === "notifications" && <SettingsNotificationsSection />}

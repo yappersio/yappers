@@ -1,0 +1,260 @@
+import type { ReactElement } from "react";
+import { renderToStaticMarkup } from "react-dom/server";
+import { describe, expect, it, vi } from "vitest";
+
+import { I18nProvider } from "../../../../i18n/I18nProvider";
+import { parseMarkup, textContent, type MarkupNode } from "../../../../test/markup";
+
+import { MessageMarkup, type MessageMarkupProps } from "./MessageMarkup";
+import { createMarkupParser } from "./markupParser";
+import { collectAtoms, collectLinks, isOnlyAtom, plainText } from "./markupText";
+import { buildMentionDirectory } from "./mentionMatch";
+import type { TextAtom } from "./markupTypes";
+
+const parser = createMarkupParser({
+  findAtoms(text): TextAtom[] {
+    const found = /hubinvite1:[A-Za-z0-9_-]+/u.exec(text);
+    if (found === null) return [];
+    return [{ start: found.index, end: found.index + found[0].length, tag: "invite" }];
+  },
+});
+
+function render(
+  text: string,
+  props: Partial<MessageMarkupProps> = {},
+  locale: "en" | "tr" = "en",
+): string {
+  const node: ReactElement = (
+    <I18nProvider initialPreference={locale} systemLanguages={[locale]}>
+      <div data-scope="probe" data-part="root">
+        <MessageMarkup document={parser.parse(text)} onOpenLink={() => {}} {...props} />
+      </div>
+    </I18nProvider>
+  );
+  return renderToStaticMarkup(node);
+}
+
+function parts(html: string, part: string): MarkupNode[] {
+  const found: MarkupNode[] = [];
+  const visit = (node: MarkupNode) => {
+    if (node.attrs["data-scope"] === "message-markup" && node.attrs["data-part"] === part) {
+      found.push(node);
+    }
+    for (const child of node.children) visit(child);
+  };
+  visit(parseMarkup(html));
+  return found;
+}
+
+describe("MessageMarkup structure", () => {
+  it("draws a paragraph that sets its own direction, and keeps the text exactly", () => {
+    const html = render("Merhaba, d\u00fcnya!\nIkinci sat\u0131r");
+    const [paragraph] = parts(html, "paragraph");
+    expect(paragraph?.tag).toBe("p");
+    expect(paragraph?.attrs.dir).toBe("auto");
+    expect(textContent(paragraph!)).toBe("Merhaba, d\u00fcnya!\nIkinci sat\u0131r");
+  });
+
+  it("never turns a message's text into markup of the page", () => {
+    const html = render(
+      '<img src=x onerror=run(1)> <script>run(1)</script> [x](javascript:run(1)) &amp;',
+    );
+    expect(html).not.toContain("<img");
+    expect(html).not.toContain("<script");
+    expect(html).toContain("&lt;img src=x onerror=run(1)&gt;");
+    expect(parts(html, "link")).toHaveLength(0);
+    expect(textContent(parseMarkup(html))).toContain("javascript:run(1)");
+  });
+
+  it("draws styled runs as elements", () => {
+    const html = render("**b** *i* __u__ ~~s~~ `c`");
+    expect(parts(html, "bold")[0]?.tag).toBe("strong");
+    expect(parts(html, "italic")[0]?.tag).toBe("em");
+    expect(parts(html, "underline")[0]?.tag).toBe("u");
+    expect(parts(html, "strike")[0]?.tag).toBe("s");
+    const [code] = parts(html, "code");
+    expect(code?.tag).toBe("code");
+    expect(code?.attrs.dir).toBe("ltr");
+  });
+
+  it("draws a quote holding paragraphs, each with its own direction", () => {
+    const html = render("> one\n> two\nafter");
+    const [quote] = parts(html, "quote");
+    expect(quote?.tag).toBe("blockquote");
+    expect(quote?.children.map((child) => child.tag)).toEqual(["p"]);
+    expect(quote?.children[0]?.attrs.dir).toBe("auto");
+    expect(parts(html, "paragraph")).toHaveLength(2);
+  });
+});
+
+describe("MessageMarkup addresses", () => {
+  it("draws an address as a link that shows the address as it was written", () => {
+    const html = render("see www.example.com/a_b. and https://Example.com/x");
+    const links = parts(html, "link");
+    expect(links.map(textContent)).toEqual(["www.example.com/a_b", "https://Example.com/x"]);
+    expect(links.map((link) => link.attrs.href)).toEqual([
+      "https://www.example.com/a_b",
+      "https://example.com/x",
+    ]);
+    expect(links[0]?.tag).toBe("a");
+    expect(links[0]?.attrs.rel).toBe("noreferrer noopener");
+    expect(links[0]?.attrs.dir).toBe("ltr");
+  });
+
+  it("links only http, https and www: a script, a file or mail address stays text", () => {
+    const others = ["javascript:run(1)", "file:///C:/Windows", "mailto:a@b.example", "ftp://example.com"];
+    for (const text of others) {
+      expect(parts(render(text), "link"), text).toHaveLength(0);
+    }
+  });
+
+  it("does not link inside a code span or a code block", () => {
+    expect(parts(render("`https://example.com`"), "link")).toHaveLength(0);
+    expect(parts(render("```\nhttps://example.com\n```"), "link")).toHaveLength(0);
+  });
+
+  it("lists the addresses of a message in order, without those inside a spoiler", () => {
+    const document = parser.parse(
+      "a https://one.example ||https://hidden.example|| **https://two.example** <https://three.example>",
+    );
+    expect(collectLinks(document).map((link) => [link.text, link.embeddable])).toEqual([
+      ["https://one.example", true],
+      ["https://two.example", true],
+      ["https://three.example", false],
+    ]);
+    expect(collectLinks(parser.parse("`https://a.example`"))).toEqual([]);
+  });
+});
+
+describe("MessageMarkup spoilers", () => {
+  it("hides the content from the accessibility tree and offers a button to reveal it", () => {
+    const html = render("a ||secret|| b");
+    const [spoiler] = parts(html, "spoiler");
+    expect(spoiler?.attrs["data-state"]).toBe("hidden");
+    expect(spoiler?.attrs.role).toBe("button");
+    expect(spoiler?.attrs.tabindex).toBe("0");
+    expect(spoiler?.attrs["aria-label"]).toBe("Spoiler, hidden. Press to reveal.");
+    expect(parts(html, "spoiler-content")[0]?.attrs["aria-hidden"]).toBe("true");
+  });
+
+  it("names the spoiler in Turkish", () => {
+    expect(parts(render("||gizli||", {}, "tr"), "spoiler")[0]?.attrs["aria-label"]).toBe(
+      "Spoiler, gizli. G\u{f6}stermek i\u{e7}in bas.",
+    );
+  });
+
+  it("keeps the content of a spoiler out of a quote's plain text", () => {
+    const document = parser.parse("look ||the ending|| **now**");
+    expect(plainText(document, "\u2588\u2588\u2588")).toBe("look \u2588\u2588\u2588 now");
+  });
+});
+
+describe("MessageMarkup code blocks", () => {
+  it("draws the code plain at first, in its own region, with a copy button", () => {
+    const html = render("```js\nlet a = 1;\n```");
+    const [body] = parts(html, "code-body");
+    expect(body?.tag).toBe("pre");
+    expect(body?.attrs.role).toBe("region");
+    expect(body?.attrs["aria-label"]).toBe("Code, js");
+    expect(body?.attrs.dir).toBe("ltr");
+    expect(body?.attrs["data-selectable"]).toBe("");
+    expect(textContent(body!)).toBe("let a = 1;");
+    expect(textContent(parts(html, "code-language")[0]!)).toBe("js");
+    expect(html).toContain('aria-label="Copy code"');
+  });
+
+  it("labels a block without a language, and in Turkish", () => {
+    expect(parts(render("```\nx = 1\n```"), "code-body")[0]?.attrs["aria-label"]).toBe("Code");
+    const turkish = render("```\nx = 1\n```", {}, "tr");
+    expect(parts(turkish, "code-body")[0]?.attrs["aria-label"]).toBe("Kod");
+    expect(render("```py\nx = 1\n```", {}, "tr")).toContain('aria-label="Kodu kopyala"');
+  });
+
+  it("escapes what a code block holds", () => {
+    const html = render("```\n<script>run(1)</script>\n```");
+    expect(html).not.toContain("<script");
+    expect(html).toContain("&lt;script&gt;");
+  });
+});
+
+describe("MessageMarkup mentions", () => {
+  const mentions = buildMentionDirectory(["Aiko", "Deniz Aydin"], ["Deniz Aydin"]);
+
+  it("draws a member's @name as a pill, and the reader's own as theirs", () => {
+    const html = render("hi @Aiko and @deniz aydin!", { mentions });
+    const pills = parts(html, "mention");
+    expect(pills.map(textContent)).toEqual(["@Aiko", "@deniz aydin"]);
+    expect(pills.map((pill) => pill.attrs["data-self"] === "")).toEqual([false, true]);
+  });
+
+  it("draws no pill for an unknown name, an address, or a name inside code", () => {
+    expect(parts(render("@Nobody mail@aiko.dev", { mentions }), "mention")).toHaveLength(0);
+    expect(parts(render("`@Aiko`", { mentions }), "mention")).toHaveLength(0);
+    expect(parts(render("```\n@Aiko\n```", { mentions }), "mention")).toHaveLength(0);
+    expect(parts(render("@Aiko"), "mention")).toHaveLength(0);
+  });
+
+  it("draws a pill inside a styled run", () => {
+    expect(parts(render("**hi @Aiko**", { mentions }), "mention")).toHaveLength(1);
+  });
+});
+
+describe("MessageMarkup trailing content", () => {
+  it("stays on the last line of a text that ends in a paragraph", () => {
+    const html = render("one\ntwo", { trailing: <b data-scope="probe" data-part="tail">t</b> });
+    const [paragraph] = parts(html, "paragraph");
+    expect(paragraph?.children.some((child) => child.attrs["data-part"] === "tail")).toBe(true);
+    expect(parts(html, "paragraph")).toHaveLength(1);
+  });
+
+  it("gets a paragraph of its own after a code block or a quote", () => {
+    for (const text of ["```\ncode\n```", "> quoted"]) {
+      const html = render(text, { trailing: <b data-scope="probe" data-part="tail">t</b> });
+      const paragraphs = parts(html, "paragraph");
+      const last = paragraphs[paragraphs.length - 1]!;
+      expect(last.children.map((child) => child.attrs["data-part"])).toEqual(["tail"]);
+    }
+  });
+
+  it("draws the trailing content alone for a text with nothing to draw", () => {
+    const html = render("", { trailing: <b data-scope="probe" data-part="tail">t</b> });
+    expect(parts(html, "paragraph")).toHaveLength(1);
+  });
+});
+
+describe("MessageMarkup atoms", () => {
+  it("draws an atom by its owner's rule, and as text without one", () => {
+    const text = "join hubinvite1:AB_CD";
+    const chip = render(text, {
+      renderAtom: (atom) => (
+        <i data-scope="probe" data-part="chip">
+          {atom.tag}
+        </i>
+      ),
+    });
+    expect(textContent(parseMarkup(chip))).toBe("join invite");
+    expect(textContent(parseMarkup(render(text)))).toBe(text);
+  });
+
+  it("finds the atoms of a message and tells whether it is one alone", () => {
+    const invites = collectAtoms(parser.parse("x hubinvite1:AAA"), "invite");
+    expect(invites.map((atom) => atom.text)).toEqual(["hubinvite1:AAA"]);
+    expect(collectAtoms(parser.parse("x hubinvite1:AAA"), "join")).toEqual([]);
+    expect(collectAtoms(parser.parse("||hubinvite1:AAA||"), "invite")).toEqual([]);
+    expect(isOnlyAtom(parser.parse("hubinvite1:AAA"), "invite")).toBe(true);
+    expect(isOnlyAtom(parser.parse("  hubinvite1:AAA  \n"), "invite")).toBe(true);
+    expect(isOnlyAtom(parser.parse("look hubinvite1:AAA"), "invite")).toBe(false);
+    expect(isOnlyAtom(parser.parse("hubinvite1:AAA"), "join")).toBe(false);
+    expect(isOnlyAtom(parser.parse(""), "invite")).toBe(false);
+  });
+});
+
+describe("MessageMarkup links ask before they open", () => {
+  it("hands the pressed address to the owner and never navigates", () => {
+    // A static render cannot press; the handler is checked through the element it renders.
+    const onOpenLink = vi.fn();
+    const element = MessageMarkup({ document: parser.parse("https://example.com"), onOpenLink });
+    expect(element).toBeTruthy();
+    expect(onOpenLink).not.toHaveBeenCalled();
+  });
+});

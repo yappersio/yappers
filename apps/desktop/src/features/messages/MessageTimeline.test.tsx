@@ -8,7 +8,7 @@ import type {
   PacketDeliveryResponse,
 } from "../../bridge/backend";
 import { I18nProvider } from "../../i18n/I18nProvider";
-import { byRole, countRole, hasPart } from "../../test/markup";
+import { byRole, countRole, hasPart, parseMarkup, textContent, type MarkupNode } from "../../test/markup";
 
 import { cancelOutcome } from "./DeliveryIndicator";
 import { MessageTimeline } from "./MessageTimeline";
@@ -82,45 +82,73 @@ function render(
   );
 }
 
+/** The text of every message body, in reading order. */
 function bodies(html: string): string[] {
-  return [...html.matchAll(/data-part="body"[^>]*>([^<]*)</g)].map((match) => match[1]);
+  const found: string[] = [];
+  const visit = (node: MarkupNode) => {
+    if (node.attrs["data-scope"] === "message-row" && node.attrs["data-part"] === "body") {
+      found.push(textContent(node));
+    }
+    node.children.forEach(visit);
+  };
+  visit(parseMarkup(html));
+  return found;
 }
 
-// MVP plan section 2.4, DM timeline item: a message whose trimmed text is
-// exactly one recognized Space link renders as a compact Join card instead
-// of the raw link text; everything else renders as its text.
-describe("MessageTimeline Space-invitation card", () => {
+// Test round 1, T7: every Space invitation link in a message gets a card under its text, in a
+// conversation as in a Space; a message that is nothing but one link shows the card alone. A
+// static render cannot ask the backend, so the cards here are as they wait for their answer (the
+// states they show are the invite card's own tests).
+describe("MessageTimeline Space-invitation cards", () => {
   const inviteLink = `hubinvite1:${"A".repeat(20)}`;
-  const joinLink = `hubjoin1:${"B".repeat(20)}`;
+  const cards = (html: string): number =>
+    (html.match(/role="group" aria-label="Space invitation"/g) ?? []).length;
 
-  it("renders a raw invite link as a compact card, not the raw text", () => {
+  it("shows a message that is one invite link as its card alone, not the raw text", () => {
     const html = render([fixture({ text: inviteLink })]);
-    expect(html).toContain("Space invitation");
-    expect(html).toContain("Personal invite link");
-    expect(byRole(html, "button", "Join")).not.toBeNull();
-    expect(bodies(html)).not.toContain(inviteLink);
+    expect(cards(html)).toBe(1);
+    expect(byRole(html, "button", "Join Space invitation")).not.toBeNull();
+    expect(bodies(html)).toEqual([]);
+    expect(html).not.toContain(inviteLink);
   });
 
-  it("renders a raw join link as a compact card labeled as a join link", () => {
-    const html = render([fixture({ text: joinLink })]);
-    expect(html).toContain("Space invitation");
-    expect(html).toContain("Space join link");
-    expect(bodies(html)).not.toContain(joinLink);
+  it("shows a card that waits for its answer with Join that cannot be pressed yet", () => {
+    const html = render([fixture({ text: inviteLink })]);
+    expect(html).toContain("Looking up this invitation");
+    expect(byRole(html, "button", "Join Space invitation")?.attrs["aria-disabled"]).toBe("true");
   });
 
-  it("renders the iroh-hub://spaces/join deep-link form as the same card", () => {
+  it("shows the iroh-hub://spaces/join deep-link form as the same card", () => {
     const html = render([fixture({ text: `iroh-hub://spaces/join?link=${inviteLink}` })]);
-    expect(html).toContain("Space invitation");
-    expect(html).toContain("Personal invite link");
+    expect(cards(html)).toBe(1);
+    expect(bodies(html)).toEqual([]);
   });
 
-  it("renders ordinary text, and a link inside a longer message, as text", () => {
+  it("keeps the text of a longer message, the link in it shortened, and adds the card", () => {
     const html = render([
       fixture({ deliveryId: "d2", archiveSeq: "2", text: `come join: ${inviteLink}` }),
       fixture({ deliveryId: "d1", archiveSeq: "1", text: "hello there" }),
     ]);
     expect(bodies(html)).toEqual(["hello there", `come join: ${inviteLink}`]);
-    expect(html).not.toContain("Space invitation");
+    expect(cards(html)).toBe(1);
+    expect(html).toContain('aria-label="Space invitation link"');
+  });
+
+  it("gives ordinary text no card", () => {
+    expect(cards(render([fixture({ text: "hello there" })]))).toBe(0);
+  });
+
+  it("gives each link one card, and at most three to a message", () => {
+    const links = ["A", "B", "C", "D", "E"].map((letter) => `hubinvite1:${letter.repeat(20)}`);
+    expect(cards(render([fixture({ text: links.join(" ") })]))).toBe(3);
+    expect(cards(render([fixture({ text: `${inviteLink} and ${inviteLink} again` })]))).toBe(1);
+  });
+
+  it("gives a link in code or in a spoiler no card", () => {
+    expect(cards(render([fixture({ text: `\`${inviteLink}\`` })]))).toBe(0);
+    expect(cards(render([fixture({ text: `||${inviteLink}||` })]))).toBe(0);
+    const fenced = ["```", inviteLink, "```"].join("\n");
+    expect(cards(render([fixture({ text: fenced })]))).toBe(0);
   });
 });
 
@@ -210,6 +238,95 @@ describe("MessageTimeline files", () => {
   it("gives a message without files no cards", () => {
     const html = render([fixture({ text: "hello" })]);
     expect(html).not.toContain('data-scope="space-attachment"');
+  });
+});
+
+// Test round 1, wave 4: a DM's text is drawn as markup with pills for the two people's names, and a
+// reply quotes the message it answers above its text, in a conversation as in a Space.
+describe("MessageTimeline text", () => {
+  const part = (html: string, scope: string, name: string): MarkupNode[] => {
+    const found: MarkupNode[] = [];
+    const visit = (node: MarkupNode) => {
+      if (node.tag !== "#text" && node.attrs["data-scope"] === scope && node.attrs["data-part"] === name) {
+        found.push(node);
+      }
+      node.children.forEach(visit);
+    };
+    visit(parseMarkup(html));
+    return found;
+  };
+  const row = (html: string) => part(html, "message-row", "row")[0]!;
+  const reply = (patch: Partial<NonNullable<ConversationMessageSnapshot["replyTo"]>> = {}) => ({
+    deliveryId: "target-1",
+    state: "available" as const,
+    authorAccountId: PEER_ACCOUNT_ID,
+    excerpt: "see you at **six**",
+    mentionsReader: false,
+    ...patch,
+  });
+
+  it("draws the text as markup, and an address as a link that asks first", () => {
+    const html = render([fixture({ text: "**bold** and https://example.com/a" })]);
+    expect(part(html, "message-markup", "bold")).toHaveLength(1);
+    const [link] = part(html, "message-markup", "link");
+    expect(link?.attrs["href"]).toBe("https://example.com/a");
+  });
+
+  it("draws the reader's name as a pill and tints the row for a message from the peer", () => {
+    const html = render([fixture({ text: "hey @Deniz, ready?" })]);
+    const [pill] = part(html, "message-markup", "mention");
+    expect(textContent(pill!)).toBe("@Deniz");
+    expect(pill?.attrs["data-self"]).toBeDefined();
+    expect(row(html).attrs["data-mentioned"]).toBeDefined();
+  });
+
+  it("draws the peer's name as a pill that does not tint the row", () => {
+    const html = render([fixture({ direction: "outgoing", text: "cc @Aiko Tanaka" })]);
+    const [pill] = part(html, "message-markup", "mention");
+    expect(textContent(pill!)).toBe("@Aiko Tanaka");
+    expect(pill?.attrs["data-self"]).toBeUndefined();
+    expect(row(html).attrs["data-mentioned"]).toBeUndefined();
+  });
+
+  it("does not tint the reader's own message, whatever it says", () => {
+    const html = render([fixture({ direction: "outgoing", text: "note to @Deniz" })]);
+    expect(part(html, "message-markup", "mention")).toHaveLength(1);
+    expect(row(html).attrs["data-mentioned"]).toBeUndefined();
+  });
+
+  it("tints a reply to the reader's message that names nobody", () => {
+    const html = render([fixture({ text: "ok", replyTo: reply({ mentionsReader: true }) })]);
+    expect(part(html, "message-markup", "mention")).toHaveLength(0);
+    expect(row(html).attrs["data-mentioned"]).toBeDefined();
+  });
+
+  it("quotes the message a reply answers, by its author, above the text", () => {
+    const html = render([fixture({ text: "ok", replyTo: reply() })]);
+    expect(byRole(html, "button", "Reply to Aiko Tanaka: see you at six. Go to the message.")).not.toBeNull();
+    expect(html.indexOf('data-scope="reply-quote"')).toBeLessThan(html.indexOf('data-part="body"'));
+  });
+
+  it("names the reader by their own name when the quoted message was theirs", () => {
+    const html = render([
+      fixture({ text: "ok", replyTo: reply({ authorAccountId: ACCOUNT_ID, excerpt: "on my way" }) }),
+    ]);
+    expect(byRole(html, "button", "Reply to Deniz: on my way. Go to the message.")).not.toBeNull();
+  });
+
+  it("says a message this device does not hold is not available, with nothing to press", () => {
+    const html = render([
+      fixture({ text: "ok", replyTo: reply({ state: "missing", authorAccountId: null, excerpt: null }) }),
+    ]);
+    expect(textContent(part(html, "reply-quote", "note")[0]!)).toBe("Original message is not available");
+    expect(part(html, "reply-quote", "root")[0]?.tag).toBe("div");
+  });
+
+  it("keeps the text selectable in one body per message", () => {
+    const html = render([fixture({ text: "one" }), fixture({ deliveryId: "d2", archiveSeq: "2", text: "two" })]);
+    expect(part(html, "message-row", "body").every((body) => body.attrs["data-selectable"] !== undefined)).toBe(
+      true,
+    );
+    expect(bodies(html).sort()).toEqual(["one", "two"]);
   });
 });
 

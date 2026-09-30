@@ -1,0 +1,121 @@
+// Link previews for the preview backend (test round 1, wave 4): the Space join preview
+// (`scoped_preview_join`, T7/T8), the safe image fetch (`fetch_link_image`, T16) and the opener
+// plugin (`plugin:opener|open_url`, T6). No network is touched.
+//
+// A link's fate is read from a marker in its text, so a fixture message picks the state it wants
+// its card to show: `OPEN` (the default), `MEMBER` (the local account is in the Space), `EXPIRED`,
+// `REVOKED`, `NOTFORYOU`, `INVALID`, `UNREACHABLE`; a link with `SLOW` in it answers after two
+// seconds. An image address is answered with a generated picture; `broken`, `toolarge`, `notimage`
+// and `private` in it refuse with the backend's own codes, `wide` and `tall` change its shape, and
+// `slow` holds it for two seconds. `preview_opened_urls` lists what the opener was asked to open
+// (a page under test reads it; nothing leaves the page).
+
+import { hexId } from "./ids.mjs";
+import { previewPng } from "./preview-files.mjs";
+
+const SLOW_MS = 2_000;
+const TEXT = new TextEncoder();
+
+/** The Spaces the marked links lead to: the name, its counts and who invited. */
+const OPEN_DETAILS = {
+  spaceName: "Kamakura Day Trip",
+  memberCount: 12,
+  onlineCount: 4,
+  inviterName: "Aiko Tanaka",
+  admission: "invite",
+  expiresAtMs: null,
+};
+
+function toBuffer(bytes) {
+  return bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength);
+}
+
+/** `fetch_link_image`'s raw answer: one byte of the type's length, the type in ASCII, then the image. */
+function imageAnswer(contentType, image) {
+  const type = TEXT.encode(contentType);
+  const out = new Uint8Array(1 + type.length + image.length);
+  out[0] = type.length;
+  out.set(type, 1);
+  out.set(image, 1 + type.length);
+  return toBuffer(out);
+}
+
+export function linkPreviewHandlers(context) {
+  const opened = [];
+
+  function later(value, ms) {
+    return new Promise((resolve) => {
+      const wait = context.later ?? ((callback, delay) => setTimeout(callback, delay));
+      wait(() => resolve(value), ms);
+    });
+  }
+
+  function joinPreview(link) {
+    const kind = link.startsWith("hubjoin1:") || link.includes("join?link=hubjoin1") ? "join" : "invite";
+    const raw = link.startsWith("iroh-hub://") ? link.slice(link.indexOf("link=") + 5) : link;
+    const spaceId = hexId(`preview:invite:${raw}`);
+    const linked = { spaceId, linkKind: kind, linkText: raw };
+    const marker = (name) => raw.toUpperCase().includes(name);
+    if (marker("INVALID")) {
+      return { status: "invalid", spaceId: null, linkKind: null, linkText: null, hintedName: null, details: null };
+    }
+    if (marker("UNREACHABLE")) {
+      return { status: "unreachable", ...linked, hintedName: "Film Photography Club", details: null };
+    }
+    if (marker("EXPIRED")) return { status: "expired", ...linked, hintedName: "Night Owls", details: null };
+    if (marker("REVOKED")) return { status: "revoked", ...linked, hintedName: "Book Club", details: null };
+    if (marker("NOTFORYOU")) return { status: "notForYou", ...linked, hintedName: null, details: null };
+    if (marker("MEMBER")) {
+      return {
+        status: "alreadyMember",
+        ...linked,
+        spaceId: context.state.spaces[0]?.spaceId ?? spaceId,
+        hintedName: null,
+        details: { ...OPEN_DETAILS, spaceName: "Tokyo Crew", memberCount: 7, onlineCount: 3, inviterName: null },
+      };
+    }
+    return {
+      status: "open",
+      ...linked,
+      hintedName: "Kamakura Day Trip",
+      details: {
+        ...OPEN_DETAILS,
+        inviterName: kind === "join" ? "Kenji Sato" : "Aiko Tanaka",
+        admission: kind === "join" ? "approval" : "invite",
+        expiresAtMs: kind === "invite" ? Date.now() + 2 * 24 * 3_600_000 + 3_600_000 : null,
+      },
+    };
+  }
+
+  return {
+    async scoped_preview_join(args) {
+      if (typeof args.linkOrCode !== "string" || args.linkOrCode.length === 0) {
+        throw { code: "scoped_invalid_input" };
+      }
+      const answer = joinPreview(args.linkOrCode);
+      return args.linkOrCode.toUpperCase().includes("SLOW") ? later(answer, SLOW_MS) : answer;
+    },
+
+    async fetch_link_image(args) {
+      const url = String(args.url ?? "");
+      const lower = url.toLowerCase();
+      if (lower.includes("private")) throw { code: "link_image_private_address" };
+      if (lower.includes("broken")) throw { code: "link_image_unavailable" };
+      if (lower.includes("toolarge")) throw { code: "link_image_too_large" };
+      if (lower.includes("notimage")) throw { code: "link_image_not_an_image" };
+      const name = decodeURIComponent(new URL(url).pathname.split("/").pop() ?? "image.png");
+      const [width, height] = lower.includes("wide") ? [640, 220] : lower.includes("tall") ? [240, 420] : [480, 300];
+      const answer = imageAnswer("image/png", previewPng(name, width, height));
+      return lower.includes("slow") ? later(answer, SLOW_MS) : answer;
+    },
+
+    "plugin:opener|open_url"(args) {
+      opened.push(String(args.url ?? ""));
+      return null;
+    },
+
+    preview_opened_urls() {
+      return [...opened];
+    },
+  };
+}

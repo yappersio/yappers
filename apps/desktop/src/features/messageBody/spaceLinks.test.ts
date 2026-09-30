@@ -1,0 +1,142 @@
+import { describe, expect, it } from "vitest";
+
+import {
+  collectAtoms,
+  isOnlyAtom,
+  plainText,
+} from "../../shared/ui/composite/messageMarkup/markupText";
+
+import {
+  findSpaceLinkAtoms,
+  inviteCardLinks,
+  MAX_INVITE_CARDS,
+  messageMarkup,
+  SPACE_LINK_TAG,
+  spaceLinkOf,
+} from "./spaceLinks";
+
+const invite = (letter: string) => `hubinvite1:${letter.repeat(24)}`;
+const join = (letter: string) => `hubjoin1:${letter.repeat(24)}`;
+
+/** The link texts `findSpaceLinkAtoms` finds in `text`. */
+function found(text: string): string[] {
+  return findSpaceLinkAtoms(text).map((atom) => text.slice(atom.start, atom.end));
+}
+
+describe("finding Space links in text", () => {
+  it("finds an invite link, a join link and the deep link that wraps one", () => {
+    const deep = `iroh-hub://spaces/join?link=${invite("D")}`;
+    const text = `a ${invite("A")} b ${join("B")} c ${deep} d`;
+    expect(found(text)).toEqual([invite("A"), join("B"), deep]);
+  });
+
+  it("keeps a link whole whatever marks its letters hold, and leaves the punctuation off", () => {
+    const ticket = "hubinvite1:AB_CD-_x__y-9";
+    expect(found(`(${ticket}), then ${ticket}.`)).toEqual([ticket, ticket]);
+    expect(found(`**${ticket}**`)).toEqual([ticket]);
+    expect(found(`see iroh-hub://spaces/join?link=${ticket}.`)).toEqual([
+      `iroh-hub://spaces/join?link=${ticket}`,
+    ]);
+  });
+
+  it("finds no link in a word that merely contains a prefix, or in text that is not a link", () => {
+    expect(found(`xhubinvite1:${"A".repeat(20)}`)).toEqual([]);
+    expect(found("hubinvite1:")).toEqual([]);
+    // Shaped like a link, so it gets a card that says the link is invalid.
+    expect(found("hubinvite1:not valid!")).toEqual(["hubinvite1:not"]);
+    expect(found("iroh-hub://devices")).toEqual([]);
+    expect(found("iroh-hub://spaces/join?link=nonsense")).toEqual([]);
+    expect(found("hello there")).toEqual([]);
+    expect(found("")).toEqual([]);
+  });
+
+  it("does not read more than a bounded number of links, and reads a long text quickly", () => {
+    const many = Array.from({ length: 200 }, () => invite("A")).join(" ");
+    expect(found(many)).toHaveLength(32);
+    const started = Date.now();
+    findSpaceLinkAtoms("hubinvite1:".repeat(3_000));
+    findSpaceLinkAtoms(`iroh-hub://${"x".repeat(9_000)}`);
+    expect(Date.now() - started).toBeLessThan(1_000);
+  });
+
+  it("reads thousands of deep-link starts in bounded time, finding none in them", () => {
+    // Each start scans towards the next blank: unbounded, that is quadratic in the text.
+    const started = Date.now();
+    expect(findSpaceLinkAtoms("iroh-hub://".repeat(6_000))).toEqual([]);
+    expect(findSpaceLinkAtoms("iroh-hub://spaces/join?link=".repeat(2_000))).toEqual([]);
+    expect(Date.now() - started).toBeLessThan(500);
+  });
+
+  it("still finds a link after a run of failed candidates, up to the bound", () => {
+    const broken = "hubinvite1: ".repeat(60);
+    expect(found(`${broken}${invite("A")}`)).toEqual([]);
+    const fewer = "hubinvite1: ".repeat(10);
+    expect(found(`${fewer}${invite("A")}`)).toEqual([invite("A")]);
+  });
+
+  it("does not read past the longest deep link there can be", () => {
+    const tooLong = `iroh-hub://spaces/join?link=${invite("A")}${"x".repeat(9_000)}`;
+    expect(found(tooLong)).toEqual([]);
+  });
+});
+
+describe("a message with Space links in it", () => {
+  it("parses the link as one atom that no markup can split", () => {
+    const document = messageMarkup.parse(`join **${invite("A")}** or ||${join("B")}||`);
+    const atoms = collectAtoms(document, SPACE_LINK_TAG);
+    // The one in the spoiler is left out: its card would tell what the spoiler hides.
+    expect(atoms.map((atom) => atom.text)).toEqual([invite("A")]);
+    expect(plainText(document, "?")).toBe(`join ${invite("A")} or ?`);
+  });
+
+  it("reads a message that is one link alone, for the card to stand for", () => {
+    expect(isOnlyAtom(messageMarkup.parse(invite("A")), SPACE_LINK_TAG)).toBe(true);
+    expect(isOnlyAtom(messageMarkup.parse(`  ${join("A")}\n`), SPACE_LINK_TAG)).toBe(true);
+    const deepLink = messageMarkup.parse(`iroh-hub://spaces/join?link=${invite("A")}`);
+    expect(isOnlyAtom(deepLink, SPACE_LINK_TAG)).toBe(true);
+    expect(isOnlyAtom(messageMarkup.parse(`come in ${invite("A")}`), SPACE_LINK_TAG)).toBe(false);
+    const two = messageMarkup.parse(`${invite("A")} ${invite("B")}`);
+    expect(isOnlyAtom(two, SPACE_LINK_TAG)).toBe(false);
+  });
+
+  it("names each link's kind and unwraps a deep link", () => {
+    expect(spaceLinkOf({ text: invite("A") })).toEqual({ kind: "invite", link: invite("A") });
+    expect(spaceLinkOf({ text: join("B") })).toEqual({ kind: "join", link: join("B") });
+    expect(spaceLinkOf({ text: `iroh-hub://spaces/join?link=${join("C")}` })).toEqual({
+      kind: "join",
+      link: join("C"),
+    });
+    expect(spaceLinkOf({ text: "hubinvite1:" })).toBeNull();
+  });
+});
+
+describe("the cards of a message", () => {
+  it("gives each link one card, in order", () => {
+    const document = messageMarkup.parse(
+      `${invite("A")} and ${join("B")} and ${invite("A")} again`,
+    );
+    expect(inviteCardLinks(document)).toEqual([
+      { kind: "invite", link: invite("A") },
+      { kind: "join", link: join("B") },
+    ]);
+  });
+
+  it("gives a deep link and the raw link inside it one card between them", () => {
+    const document = messageMarkup.parse(
+      `iroh-hub://spaces/join?link=${invite("A")} ${invite("A")}`,
+    );
+    expect(inviteCardLinks(document)).toEqual([{ kind: "invite", link: invite("A") }]);
+  });
+
+  it(`gives at most ${MAX_INVITE_CARDS} cards to a message`, () => {
+    const links = ["A", "B", "C", "D", "E"].map(invite);
+    expect(inviteCardLinks(messageMarkup.parse(links.join(" ")))).toHaveLength(MAX_INVITE_CARDS);
+  });
+
+  it("gives no card to a link in code or in a spoiler", () => {
+    expect(inviteCardLinks(messageMarkup.parse(`\`${invite("A")}\``))).toEqual([]);
+    const fenced = messageMarkup.parse(["```", invite("A"), "```"].join("\n"));
+    expect(inviteCardLinks(fenced)).toEqual([]);
+    expect(inviteCardLinks(messageMarkup.parse(`||${invite("A")}||`))).toEqual([]);
+  });
+});

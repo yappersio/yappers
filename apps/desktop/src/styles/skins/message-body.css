@@ -1,0 +1,306 @@
+/*
+ * How a message's text shows, in each concept's own language (test round 1, wave 4), one block per
+ * experience nested under .hub-exp-<id> (design-system 2.5), imported into hub.skins by
+ * styles/imports/message-body.css. The structure is styles/features/message-body.css; a look sets
+ * the component tokens it reads (`--msg-*`: the marks' radii, fills and inks, the row's mention
+ * tint, the cover of a spoiler, the frame of a card) and adds part rules only where a token cannot
+ * say it. The values follow the concept mockups where a mockup draws the part (docs/design/
+ * mockups/<exp>/index.html: `.mention`, `.mrow.is-mentioned`, `.grp.mention`, `.reply`, code in
+ * `.msg__line`); the rest is drawn from the look's own tokens the way its neighbouring parts are.
+ */
+
+/* ------------------------------------------------------------------------------------------ */
+/* PACK TOKENS (plan 6.6): the mockup values no look token carries.                             */
+
+.hub-look-pixel-light {
+  /* --mention-bg, --mention-bar (amber-500) */
+  --pixel-mention-bg: #fff3cf;
+  --pixel-mention-bar: #eba21c;
+}
+
+.hub-look-pixel-dark {
+  --pixel-mention-bg: rgba(235, 162, 28, 0.14);
+  --pixel-mention-bar: #eba21c;
+}
+
+/* ------------------------------------------------------------------------------------------ */
+/* Open Sky: cream paper and round shapes; terracotta means "you".                              */
+
+.hub-exp-sky {
+  /* .mention: 4 px, 600, sky-700 on sky-100; .is-me in terracotta */
+  --msg-mention-radius: 4px;
+  --msg-code-radius: 5px;
+  --msg-block-radius: var(--hub-radius-lg);
+  --msg-quote-bar: var(--hub-line-accent);
+  --msg-spoiler-radius: 4px;
+  --msg-spoiler-cover: color-mix(in srgb, var(--hub-text-secondary) 64%, var(--hub-surface-sunken));
+  --msg-card-radius: var(--hub-radius-lg);
+  --msg-embed-radius: var(--hub-radius-lg);
+  --msg-reply-radius: 9px;
+  /* .mrow.is-mentioned: a wash of terracotta fading out, and a 3 px bar */
+  --msg-row-mention-bg: linear-gradient(90deg, var(--hub-attention-soft), transparent 88%);
+  --msg-row-mention-bar: var(--hub-attention);
+
+  [data-scope="messages-invite"][data-part="root"],
+  [data-scope="link-embed"]:is([data-kind="youtube"], [data-kind="video"])[data-state="card"] {
+    box-shadow: var(--hub-shadow-raised);
+  }
+}
+
+/* ------------------------------------------------------------------------------------------ */
+/* Night Transit: ink panels with hairlines; neon for what is addressed, sodium for "you".       */
+
+.hub-exp-night {
+  /* .mention: 5 px, 4 px padding, neon on 12 % neon; .msg__line code: 5 px on 9 % of the ink */
+  --msg-mention-radius: 5px;
+  --msg-code-radius: 5px;
+  --msg-code-bg: rgba(150, 180, 255, 0.09);
+  --msg-code-edge: none;
+  --msg-block-radius: var(--hub-radius-lg);
+  --msg-block-bg: var(--hub-surface-sunken);
+  --msg-quote-bar: var(--hub-accent);
+  --msg-spoiler-radius: 3px;
+  --msg-spoiler-cover: repeating-linear-gradient(
+    0deg,
+    rgba(150, 180, 255, 0.22) 0 1px,
+    rgba(150, 180, 255, 0.07) 1px 3px
+  );
+  --msg-spoiler-edge: inset 0 0 0 1px rgba(69, 227, 255, 0.38);
+  --msg-card-radius: var(--hub-radius-lg);
+  --msg-embed-radius: var(--hub-radius-lg);
+  --msg-reply-radius: 8px;
+  --msg-row-mention-bg: linear-gradient(90deg, var(--hub-attention-soft), transparent 78%);
+  --msg-row-mention-bar: var(--hub-attention);
+
+  [data-scope="messages-invite"][data-part="icon"],
+  [data-scope="link-embed"][data-part="play-icon"] {
+    box-shadow: inset 0 0 0 var(--hub-line-width) var(--hub-line-accent);
+  }
+
+  /* Names are coloured by person here (as a group's header is): so is the name in a quote. */
+  [data-scope="reply-quote"][data-part="root"] {
+    --hub-message-author: var(--person-color, var(--hub-author-color));
+  }
+
+  [data-scope="messages-invite"][data-part="root"],
+  [data-scope="link-embed"]:is([data-kind="youtube"], [data-kind="video"])[data-state="card"] {
+    background: var(--hub-surface-raised);
+  }
+}
+
+/* ------------------------------------------------------------------------------------------ */
+/* Aperture: white sheets, precise radii; red is what asks for the reader.                       */
+
+.hub-exp-lens {
+  --msg-mention-radius: 6px;
+  --msg-code-radius: 5px;
+  --msg-block-radius: var(--hub-radius-lg);
+  --msg-quote-bar: var(--hub-line-strong);
+  --msg-spoiler-radius: 4px;
+  --msg-spoiler-cover: color-mix(in srgb, var(--hub-text-secondary) 58%, var(--hub-surface-raised));
+  --msg-card-radius: var(--hub-radius-lg);
+  --msg-embed-radius: var(--hub-radius-lg);
+  --msg-reply-radius: 8px;
+  --msg-row-mention-bg: var(--hub-attention-soft);
+  --msg-row-mention-bar: var(--hub-attention);
+
+  [data-scope="messages-invite"][data-part="root"],
+  [data-scope="link-embed"]:is([data-kind="youtube"], [data-kind="video"])[data-state="card"] {
+    box-shadow: var(--hub-shadow-float);
+  }
+}
+
+/* ------------------------------------------------------------------------------------------ */
+/* Horizon: glass over the globe, pill-shaped controls; ember is what mentions the reader.        */
+
+.hub-exp-horizon {
+  --msg-mention-radius: var(--hub-radius-pill);
+  --msg-code-radius: 7px;
+  --msg-block-radius: var(--hub-radius-xl);
+  --msg-block-edge: var(--hub-rim);
+  --msg-quote-bar: var(--hub-line-accent);
+  --msg-quote-radius: 2px;
+  --msg-spoiler-radius: var(--hub-radius-pill);
+  --msg-spoiler-cover: rgba(255, 255, 255, 0.22);
+  --msg-spoiler-edge: inset 0 0 0 1px rgba(255, 255, 255, 0.28);
+  --msg-card-radius: var(--hub-radius-xl);
+  --msg-embed-radius: var(--hub-radius-xl);
+  --msg-reply-radius: 10px;
+  --msg-row-mention-bg: linear-gradient(90deg, var(--hub-attention-soft), transparent 82%);
+  --msg-row-mention-bar: var(--hub-attention);
+
+  [data-scope="messages-invite"][data-part="root"],
+  [data-scope="link-embed"]:is([data-kind="youtube"], [data-kind="video"])[data-state="card"] {
+    background: var(--hub-surface-raised);
+    box-shadow: var(--hub-rim);
+  }
+
+  /* The cover is frosted glass over the words it hides. */
+  [data-scope="message-markup"][data-part="spoiler"][data-state="hidden"] {
+    backdrop-filter: blur(7px) saturate(1.3);
+  }
+}
+
+/* ------------------------------------------------------------------------------------------ */
+/* Pixel City: frames of --hub-px, square corners; amber is what mentions the reader.             */
+
+.hub-exp-pixel {
+  --_fc: var(--hub-line-strong);
+  --msg-pixel-frame:
+    0 calc(-1 * var(--hub-px)) 0 var(--_fc), 0 var(--hub-px) 0 var(--_fc),
+    calc(-1 * var(--hub-px)) 0 0 var(--_fc), var(--hub-px) 0 0 var(--_fc);
+  --msg-mention-radius: 0;
+  --msg-code-radius: 0;
+  --msg-code-edge: 0 calc(-1 * var(--hub-px)) 0 var(--hub-line-default), 0 var(--hub-px) 0 var(--hub-line-default),
+    calc(-1 * var(--hub-px)) 0 0 var(--hub-line-default), var(--hub-px) 0 0 var(--hub-line-default);
+  --msg-block-radius: 0;
+  --msg-block-edge: var(--msg-pixel-frame);
+  --msg-quote-bar-width: 4px;
+  --msg-quote-bar: var(--hub-line-accent);
+  --msg-quote-radius: 0;
+  --msg-spoiler-radius: 0;
+  /* a checker of 2-pixel squares: the dithered block that hides */
+  --msg-spoiler-cover: repeating-conic-gradient(
+      var(--hub-text-secondary) 0% 25%,
+      var(--hub-text-primary) 0% 50%
+    )
+    0 0 / calc(var(--hub-px) * 2) calc(var(--hub-px) * 2);
+  --msg-card-radius: 0;
+  --msg-card-icon-radius: 0;
+  --msg-embed-radius: 0;
+  --msg-embed-edge: var(--msg-pixel-frame);
+  --msg-reply-radius: 0;
+  /* .grp.mention: --mention-bg with a 4 px --mention-bar */
+  --msg-row-mention-bg: var(--pixel-mention-bg, var(--hub-attention-soft));
+  --msg-row-mention-bar: var(--pixel-mention-bar, var(--hub-attention));
+  --msg-row-mention-bar-width: 4px;
+
+  [data-scope="messages-invite"][data-part="root"],
+  [data-scope="link-embed"]:is([data-kind="youtube"], [data-kind="video"])[data-state="card"] {
+    outline: none;
+    box-shadow:
+      inset 0 0 0 var(--hub-px) var(--hub-line-strong),
+      0 var(--hub-px) 0 0 var(--hub-line-strong);
+  }
+
+  [data-scope="link-embed"][data-part="image-button"] {
+    box-shadow: var(--msg-pixel-frame);
+    margin: var(--hub-px);
+  }
+
+  [data-scope="message-markup"][data-part="spoiler"][data-state="hidden"] {
+    background-clip: padding-box;
+  }
+
+  [data-scope="message-markup"][data-part="code-block"] {
+    margin-inline: var(--hub-px);
+  }
+}
+
+/* ------------------------------------------------------------------------------------------ */
+/* Relay: black panels with chamfered corners; lime means you and open.                          */
+
+.hub-exp-relay {
+  /* .mention: lime at 12 %, lime type, 600; square */
+  --msg-mention-radius: 0;
+  --msg-mention-bg: rgba(212, 255, 0, 0.12);
+  --msg-mention-ink: var(--hub-accent);
+  --msg-mention-self-bg: rgba(212, 255, 0, 0.12);
+  --msg-mention-self-ink: var(--hub-accent);
+  --msg-code-radius: 0;
+  --msg-code-bg: var(--hub-surface-sunken);
+  --msg-code-ink: var(--hub-accent);
+  --msg-code-edge: inset 0 0 0 var(--hub-line-width) var(--hub-line-default);
+  --msg-block-radius: 0;
+  --msg-block-edge: none;
+  --msg-quote-bar-width: 2px;
+  --msg-quote-bar: var(--hub-accent);
+  --msg-quote-radius: 0;
+  --msg-spoiler-radius: 0;
+  /* the barcode of the concept, as a bar that redacts */
+  --msg-spoiler-cover: repeating-linear-gradient(
+    90deg,
+    var(--hub-text-secondary) 0 2px,
+    var(--hub-surface-pressed) 2px 5px
+  );
+  --msg-card-radius: 0;
+  --msg-card-icon-radius: 0;
+  --msg-embed-radius: 0;
+  --msg-reply-radius: 0;
+  --msg-play-bg: transparent;
+  --msg-play-ink: var(--hub-accent);
+  /* .grp.is-mention: lime fading out over the row, and a 2 px lime bar */
+  --msg-row-mention-bg: linear-gradient(
+    90deg,
+    rgba(212, 255, 0, 0.075),
+    rgba(212, 255, 0, 0.015) 70%,
+    rgba(212, 255, 0, 0)
+  );
+  --msg-row-mention-bar: var(--hub-accent);
+  --msg-row-mention-bar-width: 2px;
+
+  /* A card or a code block: the chamfered top-right corner, its line one notched ring. */
+  [data-scope="messages-invite"][data-part="root"],
+  [data-scope="link-embed"]:is([data-kind="youtube"], [data-kind="video"])[data-state="card"],
+  [data-scope="message-markup"][data-part="code-block"] {
+    --_cut: var(--hub-cut-m);
+    --_line: var(--hub-line-default);
+    --_line-w: var(--hub-line-width);
+    position: relative;
+    outline: none;
+    box-shadow: none;
+    clip-path: polygon(0 0, calc(100% - var(--_cut)) 0, 100% var(--_cut), 100% 100%, 0 100%);
+  }
+
+  [data-scope="messages-invite"][data-part="root"]::after,
+  [data-scope="link-embed"]:is([data-kind="youtube"], [data-kind="video"])[data-state="card"]::after,
+  [data-scope="message-markup"][data-part="code-block"]::after {
+    content: "";
+    position: absolute;
+    inset: 0;
+    z-index: var(--hub-layer-local-raised);
+    background: var(--_line);
+    clip-path: polygon(
+      evenodd,
+      0 0,
+      calc(100% - var(--_cut)) 0,
+      100% var(--_cut),
+      100% 100%,
+      0 100%,
+      0 0,
+      var(--_line-w) var(--_line-w),
+      var(--_line-w) calc(100% - var(--_line-w)),
+      calc(100% - var(--_line-w)) calc(100% - var(--_line-w)),
+      calc(100% - var(--_line-w)) calc(var(--_cut) + var(--_line-w) * 0.4142),
+      calc(100% - var(--_cut) - var(--_line-w) * 0.4142) var(--_line-w),
+      var(--_line-w) var(--_line-w)
+    );
+    forced-color-adjust: none;
+    pointer-events: none;
+  }
+
+  [data-scope="link-embed"][data-part="play-icon"] {
+    box-shadow: inset 0 0 0 var(--hub-line-width) var(--relay-line-lime, var(--hub-line-accent));
+  }
+
+  /* Names are coloured by person here (as a group's header is): so is the name in a quote. */
+  [data-scope="reply-quote"][data-part="root"] {
+    --hub-message-author: var(--person-color, var(--hub-author-color));
+  }
+
+  [data-scope="link-embed"][data-part="image-button"],
+  [data-scope="link-embed"][data-part="placeholder"] {
+    clip-path: polygon(0 0, calc(100% - var(--hub-cut-s)) 0, 100% var(--hub-cut-s), 100% 100%, 0 100%);
+  }
+}
+
+@media (forced-colors: active) {
+  .hub-exp-relay
+    :is(
+      [data-scope="messages-invite"][data-part="root"],
+      [data-scope="link-embed"]:is([data-kind="youtube"], [data-kind="video"])[data-state="card"],
+      [data-scope="message-markup"][data-part="code-block"]
+    ) {
+    --_line: CanvasText;
+  }
+}

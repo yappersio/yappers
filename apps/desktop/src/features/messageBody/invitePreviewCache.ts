@@ -1,0 +1,80 @@
+// The answers that Space invitation cards show (test round 1, T7), kept briefly. A card asks for
+// its preview when it scrolls into view, and a timeline mounts the row again each time it scrolls
+// back, so the same answer is kept for a few seconds and one lookup is shared by the cards that ask
+// for the same link at once. The backend keeps its own answer for 30 seconds and reads "joined" and
+// "expired" from local state on every call, so a fresh look (`fresh`, what Join and Try again ask
+// for) is cheap and always tells the state now. A nobody-answered ("unreachable") answer is kept
+// for less time than the rest, and a lookup that failed outright is never kept.
+
+import { scopedPreviewJoin, type ScopedJoinPreview } from "../../bridge/linkPreviewBridge";
+
+/** How long an answer counts. */
+const KEPT_MS = 20_000;
+/** How long an "unreachable" answer counts. */
+const UNREACHABLE_KEPT_MS = 4_000;
+/** Answers kept, least recently used out first. */
+const KEPT_ANSWERS = 64;
+
+export interface InvitePreviewCache {
+  /** The state of `link`; `fresh` skips the kept answer. A failed lookup is thrown. */
+  load(link: string, fresh?: boolean): Promise<ScopedJoinPreview>;
+  /** The answer kept for `link`, if it still counts. */
+  peek(link: string): ScopedJoinPreview | null;
+}
+
+export interface InvitePreviewCacheDependencies {
+  preview(link: string): Promise<ScopedJoinPreview>;
+  now(): number;
+}
+
+export function createInvitePreviewCache(
+  dependencies: InvitePreviewCacheDependencies = { preview: scopedPreviewJoin, now: Date.now },
+): InvitePreviewCache {
+  const kept = new Map<string, { preview: ScopedJoinPreview; at: number }>();
+  const running = new Map<string, Promise<ScopedJoinPreview>>();
+
+  function counts(entry: { preview: ScopedJoinPreview; at: number }): boolean {
+    const lifetime = entry.preview.status === "unreachable" ? UNREACHABLE_KEPT_MS : KEPT_MS;
+    return dependencies.now() - entry.at < lifetime;
+  }
+
+  function peek(link: string): ScopedJoinPreview | null {
+    const entry = kept.get(link);
+    if (entry === undefined) return null;
+    if (!counts(entry)) {
+      kept.delete(link);
+      return null;
+    }
+    kept.delete(link);
+    kept.set(link, entry);
+    return entry.preview;
+  }
+
+  return {
+    peek,
+    load(link, fresh = false) {
+      if (!fresh) {
+        const held = peek(link);
+        if (held !== null) return Promise.resolve(held);
+        const shared = running.get(link);
+        if (shared !== undefined) return shared;
+      }
+      const looking = dependencies
+        .preview(link)
+        .then((preview) => {
+          kept.delete(link);
+          kept.set(link, { preview, at: dependencies.now() });
+          if (kept.size > KEPT_ANSWERS) kept.delete(kept.keys().next().value!);
+          return preview;
+        })
+        .finally(() => {
+          if (running.get(link) === looking) running.delete(link);
+        });
+      running.set(link, looking);
+      return looking;
+    },
+  };
+}
+
+/** The app's one preview cache. */
+export const invitePreviews = createInvitePreviewCache();

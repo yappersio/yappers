@@ -1,0 +1,7 @@
+/*
+ * Message body import manifest (design-system 2.5): how a message's text shows (test round 1, wave 4) --
+ * markup, addresses, mentions, the line a reply quotes, Space invitation cards, link embeds and the
+ * question a link asks. The package has no pre-existing stylesheets.
+ */
+@import url("../features/message-body.css") layer(hub.features);
+@import url("../skins/message-body.css") layer(hub.skins);

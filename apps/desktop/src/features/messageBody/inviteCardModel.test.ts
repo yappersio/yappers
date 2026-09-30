@@ -1,0 +1,149 @@
+import { describe, expect, it } from "vitest";
+
+import type {
+  ScopedJoinPreview,
+  ScopedJoinPreviewDetails,
+} from "../../bridge/linkPreviewBridge";
+
+import { expiryPhrase, inviteCardFacts, type InviteCardState } from "./inviteCardModel";
+
+const SPACE = "s".repeat(64);
+
+const DETAILS: ScopedJoinPreviewDetails = {
+  spaceName: "Harbour Club",
+  memberCount: 41,
+  onlineCount: 7,
+  inviterName: "Mira",
+  admission: "invite",
+  expiresAtMs: 5_000_000,
+};
+
+function answer(
+  status: ScopedJoinPreview["status"],
+  patch: Partial<ScopedJoinPreview> = {},
+): InviteCardState {
+  return {
+    kind: "answer",
+    preview: {
+      status,
+      spaceId: SPACE,
+      linkKind: "invite",
+      linkText: "hubinvite1:AAAA",
+      hintedName: null,
+      details: DETAILS,
+      ...patch,
+    },
+  };
+}
+
+describe("the card before an answer", () => {
+  it("says only what kind of link it is when previews are off, and Join can be pressed", () => {
+    expect(inviteCardFacts({ kind: "plain" })).toMatchObject({
+      tone: "plain",
+      name: null,
+      action: "join",
+      actionDisabled: false,
+    });
+  });
+
+  it("shows Join that cannot be pressed until the answer comes", () => {
+    expect(inviteCardFacts({ kind: "waiting" })).toMatchObject({
+      tone: "waiting",
+      action: "join",
+      actionDisabled: true,
+    });
+  });
+
+  it("offers Try again when the lookup itself failed", () => {
+    expect(inviteCardFacts({ kind: "failed" })).toMatchObject({
+      tone: "unreachable",
+      action: "retry",
+      actionDisabled: false,
+    });
+  });
+});
+
+describe("the card for each answer", () => {
+  it("shows the Space, its members, who is online, the inviter and the end, with Join", () => {
+    expect(inviteCardFacts(answer("open"))).toEqual({
+      tone: "open",
+      name: "Harbour Club",
+      members: 41,
+      online: 7,
+      inviter: "Mira",
+      expiresAtMs: 5_000_000,
+      approval: false,
+      spaceId: SPACE,
+      action: "join",
+      actionDisabled: false,
+    });
+  });
+
+  it("says that joining needs approval when the Space asks a moderator", () => {
+    const admitting = (admission: ScopedJoinPreviewDetails["admission"]) =>
+      inviteCardFacts(answer("open", { details: { ...DETAILS, admission } }));
+    expect(admitting("approval").approval).toBe(true);
+    expect(admitting("open").approval).toBe(false);
+  });
+
+  it("keeps an unknown count unknown rather than zero", () => {
+    const facts = inviteCardFacts(answer("open", { details: { ...DETAILS, onlineCount: null } }));
+    expect(facts.online).toBeNull();
+    expect(facts.members).toBe(41);
+  });
+
+  it("uses the name the link's device signed while the details are not known", () => {
+    const facts = inviteCardFacts(answer("expired", { details: null, hintedName: "Harbour Club" }));
+    expect(facts).toMatchObject({
+      tone: "expired",
+      name: "Harbour Club",
+      members: null,
+      action: null,
+    });
+    expect(inviteCardFacts(answer("invalid", { details: null, spaceId: null })).name).toBeNull();
+  });
+
+  it("opens a Space the reader is in", () => {
+    expect(inviteCardFacts(answer("alreadyMember"))).toMatchObject({
+      tone: "member",
+      action: "open",
+      actionDisabled: false,
+    });
+  });
+
+  it("offers Try again when nobody answered", () => {
+    expect(inviteCardFacts(answer("unreachable", { details: null }))).toMatchObject({
+      tone: "unreachable",
+      action: "retry",
+    });
+  });
+
+  it("offers nothing to press for an invitation that cannot be used", () => {
+    for (const status of ["expired", "revoked", "notForYou", "invalid"] as const) {
+      expect(inviteCardFacts(answer(status)), status).toMatchObject({ tone: status, action: null });
+    }
+  });
+});
+
+describe("when an invitation ends", () => {
+  const now = 1_000_000;
+  const at = (ms: number) => expiryPhrase(now + ms, now, "en-US");
+
+  it("counts minutes, then hours, then days", () => {
+    expect(at(5 * 60_000)).toBe("in 5 minutes");
+    expect(at(30_000)).toBe("in 1 minute");
+    expect(at(90 * 60_000)).toBe("in 2 hours");
+    expect(at(47 * 3_600_000)).toBe("in 47 hours");
+    expect(at(48 * 3_600_000)).toBe("in 2 days");
+    expect(at(12 * 86_400_000)).toBe("in 12 days");
+  });
+
+  it("says nothing once it has ended", () => {
+    expect(at(0)).toBeNull();
+    expect(at(-5_000)).toBeNull();
+  });
+
+  it("speaks the reader's language", () => {
+    expect(expiryPhrase(now + 5 * 60_000, now, "tr-TR")).toBe("5 dakika sonra");
+  });
+});

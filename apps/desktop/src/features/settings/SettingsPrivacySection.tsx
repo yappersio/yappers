@@ -1,15 +1,19 @@
 import { useI18n } from "../../i18n/I18nProvider";
 import { HubCallout } from "../../shared/ui/primitive/HubCallout";
+import { DeadhandGroups } from "../deadhand/DeadhandGroups";
 import { AppPasswordGroups } from "../lock/AppPasswordGroups";
+import { SettingsLinkPreviewsGroup } from "./SettingsLinkPreviewsGroup";
 import { SettingsPage } from "./SettingsPage";
 import { SettingsPresenceGroup } from "./SettingsPresenceGroup";
 
 /**
- * This device's presence choices (`SettingsPresenceGroup`), its app password (`AppPasswordGroups`,
- * test round 1, T30), then the existing privacy statements as a list of info Callouts
+ * This device's presence choices (`SettingsPresenceGroup`), what a message's links can do
+ * (`SettingsLinkPreviewsGroup`, test round 1, T6 and T16), its app password (`AppPasswordGroups`,
+ * test round 1, T30), the panic and deadhand triggers that need that password (`DeadhandGroups`,
+ * test round 1, T44), then the existing privacy statements as a list of info Callouts
  * (design-system 10.12.6).
  */
-export function SettingsPrivacySection() {
+export function SettingsPrivacySection({ accountId }: { accountId: string }) {
   const { messages } = useI18n();
   const text = messages.settings;
 
@@ -21,8 +25,9 @@ export function SettingsPrivacySection() {
       description={text.privacyDescription}
     >
       <SettingsPresenceGroup />
+      <SettingsLinkPreviewsGroup accountId={accountId} />
       <AppPasswordGroups />
-      {/* T44's "Panic and deadhand" group goes here: every trigger of it needs the app password. */}
+      <DeadhandGroups />
       <div data-scope="settings-page" data-part="callout-list">
         <HubCallout tone="info" title={text.privacyRootTitle}>
           {text.privacyRoot}

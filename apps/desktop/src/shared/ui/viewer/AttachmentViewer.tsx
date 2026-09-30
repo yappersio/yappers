@@ -36,8 +36,11 @@ export interface AttachmentViewerProps {
   open: boolean;
   onClose(): void;
   source: ViewerSource;
-  /** Saves the file outside the app (the owner's export); the window shows how it went. */
-  onSave(): Promise<ViewerSaveResult>;
+  /**
+   * Saves the file outside the app (the owner's export); the window shows how it went. Without
+   * it the window offers no Save: a picture fetched for a link's embed has no file to export.
+   */
+  onSave?(): Promise<ViewerSaveResult>;
   /** Where focus goes when the opener is gone. */
   focusFallback?(): HTMLElement | null;
 }
@@ -53,7 +56,8 @@ export interface ViewerBodyProps {
   saving: boolean;
   onUndecodable(): void;
   onFill(filled: boolean): void;
-  onSave(): void;
+  /** Absent when the window offers no Save. */
+  onSave?(): void;
   onRetry(): void;
 }
 
@@ -81,7 +85,7 @@ export function ViewerBody({
       size={size}
       message={message}
       tone={tone}
-      canSave={canSave}
+      canSave={canSave && onSave !== undefined}
       saving={saving}
       onSave={onSave}
       onRetry={retry ? onRetry : undefined}
@@ -210,7 +214,7 @@ export function AttachmentViewer({
   }
 
   async function save() {
-    if (saving) return;
+    if (saving || onSave === undefined) return;
     generation.current += 1;
     const mine = generation.current;
     setSaving(true);
@@ -243,17 +247,19 @@ export function AttachmentViewer({
       closeLabel={messages.common.close}
       draggable
       headerActions={
-        <HubButton
-          variant="secondary"
-          size="sm"
-          icon={<Download aria-hidden="true" />}
-          state={saving ? "busy" : "idle"}
-          busyLabel={text.saving}
-          disabled={!saveable}
-          onClick={() => void save()}
-        >
-          {text.save}
-        </HubButton>
+        onSave === undefined ? undefined : (
+          <HubButton
+            variant="secondary"
+            size="sm"
+            icon={<Download aria-hidden="true" />}
+            state={saving ? "busy" : "idle"}
+            busyLabel={text.saving}
+            disabled={!saveable}
+            onClick={() => void save()}
+          >
+            {text.save}
+          </HubButton>
+        )
       }
       feedback={
         line === null ? null : (
@@ -274,7 +280,7 @@ export function AttachmentViewer({
         saving={saving}
         onUndecodable={() => setUndecodable(true)}
         onFill={setFilled}
-        onSave={() => void save()}
+        onSave={onSave === undefined ? undefined : () => void save()}
         onRetry={() => {
           setUndecodable(false);
           setAttempt((count) => count + 1);

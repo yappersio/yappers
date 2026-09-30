@@ -13,10 +13,10 @@ export interface OtherViewProps {
   /** Why there is no preview, or what went wrong. */
   message: string;
   tone: "neutral" | "danger";
-  /** Save is offered (it is not while the file is not on this device). */
+  /** Save is offered (not while the file is off this device, nor where nothing can save it). */
   canSave: boolean;
   saving: boolean;
-  onSave(): void;
+  onSave?(): void;
   /** Reading the preview failed in a way another try may fix. */
   onRetry?(): void;
 }
