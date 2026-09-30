@@ -38,6 +38,7 @@ use crate::{
 };
 
 const EVENT_CAPACITY: usize = 64;
+const MAX_PENDING_THROTTLES: usize = EVENT_CAPACITY;
 const LEASE_HEARTBEAT_MS: u64 = 60_000;
 /// How long a scoped attachment transfer may keep sending between two checks
 /// that the authority it was admitted under still stands. The throttle hook
@@ -174,9 +175,14 @@ async fn run(
     let mut connections = BTreeMap::new();
     let bandwidth_cursor = Arc::new(Mutex::new(Instant::now()));
     let mut holders = JoinSet::new();
+    let mut pacing = JoinSet::new();
     loop {
+        reap_completed_tasks(&mut holders);
+        reap_completed_tasks(&mut pacing);
         tokio::select! {
             () = cancel.cancelled() => break,
+            _ = holders.join_next(), if !holders.is_empty() => {},
+            _ = pacing.join_next(), if !pacing.is_empty() => {},
             message = messages.recv() => {
                 let Some(message) = message else { break };
                 match message {
@@ -233,6 +239,7 @@ async fn run(
                                 let holder_active = Arc::clone(&active_policy_serves);
                                 let holder_requests = Arc::clone(&active_requests);
                                 let mut updates = message.rx;
+                                let holder_cancel = cancel.child_token();
                                 holders.spawn(async move {
                                     let mut heartbeat = tokio::time::interval(
                                         Duration::from_millis(LEASE_HEARTBEAT_MS),
@@ -241,6 +248,9 @@ async fn run(
                                     heartbeat.tick().await;
                                     let (outcome, byte_count) = loop {
                                         tokio::select! {
+                                            () = holder_cancel.cancelled() => {
+                                                break (LocalDiagnosticOutcome::TransportError, 0);
+                                            }
                                             update = updates.recv() => match update {
                                                 Ok(Some(RequestUpdate::Completed(completed))) => {
                                                     break (
@@ -328,16 +338,42 @@ async fn run(
                         let request_key = (message.inner.connection_id, message.inner.request_id);
                         let request = active_requests.lock().await.get(&request_key).cloned();
                         let current_signals = *signals.borrow();
-                        let allowed = throttle(
-                            &app,
-                            current_signals,
-                            active_policy_serves.load(Ordering::Acquire),
-                            request,
-                            message.inner.size,
-                            Arc::clone(&bandwidth_cursor),
-                        )
-                        .await;
-                        let _ = message.tx.send(allowed).await;
+                        if request.as_ref().is_none_or(|request| request.class == ServeClass::Direct) {
+                            let allowed = throttle(
+                                &app,
+                                current_signals,
+                                active_policy_serves.load(Ordering::Acquire),
+                                request,
+                                message.inner.size,
+                                Arc::clone(&bandwidth_cursor),
+                            )
+                            .await;
+                            let _ = message.tx.send(allowed).await;
+                            continue;
+                        }
+                        if !pacing_has_capacity(&mut pacing) {
+                            let _ = message.tx.send(Err(AbortReason::RateLimited)).await;
+                            continue;
+                        }
+                        let pacing_app = Arc::clone(&app);
+                        let active = active_policy_serves.load(Ordering::Acquire);
+                        let cursor = Arc::clone(&bandwidth_cursor);
+                        let pacing_cancel = cancel.child_token();
+                        pacing.spawn(async move {
+                            let allowed = cancellable_throttle(
+                                &pacing_cancel,
+                                throttle(
+                                    &pacing_app,
+                                    current_signals,
+                                    active,
+                                    request,
+                                    message.inner.size,
+                                    cursor,
+                                ),
+                            )
+                            .await;
+                            let _ = message.tx.send(allowed).await;
+                        });
                     }
                     ProviderMessage::ObserveRequestReceived(message) => {
                         let _ = message.tx.send(Err(AbortReason::Permission)).await;
@@ -347,7 +383,29 @@ async fn run(
             }
         }
     }
+    cancel.cancel();
+    while pacing.join_next().await.is_some() {}
     while holders.join_next().await.is_some() {}
+}
+
+fn reap_completed_tasks(tasks: &mut JoinSet<()>) {
+    while tasks.try_join_next().is_some() {}
+}
+
+fn pacing_has_capacity(tasks: &mut JoinSet<()>) -> bool {
+    reap_completed_tasks(tasks);
+    tasks.len() < MAX_PENDING_THROTTLES
+}
+
+async fn cancellable_throttle(
+    cancel: &CancellationToken,
+    throttle: impl std::future::Future<Output = Result<(), AbortReason>>,
+) -> Result<(), AbortReason> {
+    tokio::select! {
+        biased;
+        () = cancel.cancelled() => Err(AbortReason::RateLimited),
+        result = throttle => result,
+    }
 }
 
 struct ServeAdmission {
@@ -979,6 +1037,245 @@ mod tests {
     use hub_store::{ContentPinOwnerId, ContentPinReason, ContentPinReference};
 
     use crate::scoped_room::test_support::space_scope_operations_for_tests;
+
+    #[tokio::test]
+    async fn completed_serve_holders_are_reaped_without_shutdown() {
+        let mut holders = JoinSet::new();
+        let (done, finished) = tokio::sync::oneshot::channel();
+        holders.spawn(async move {
+            let _ = done.send(());
+        });
+        finished.await.unwrap();
+        reap_completed_tasks(&mut holders);
+        assert!(holders.is_empty());
+    }
+
+    #[tokio::test]
+    async fn pacing_workers_are_bounded_and_completed_workers_free_capacity() {
+        let mut pacing = JoinSet::new();
+        let (release, wait) = tokio::sync::oneshot::channel();
+        let (done, finished) = tokio::sync::oneshot::channel();
+        pacing.spawn(async move {
+            let _ = wait.await;
+            let _ = done.send(());
+        });
+        for _ in 1..MAX_PENDING_THROTTLES {
+            pacing.spawn(std::future::pending());
+        }
+        assert!(!pacing_has_capacity(&mut pacing));
+        release.send(()).unwrap();
+        finished.await.unwrap();
+        assert!(pacing_has_capacity(&mut pacing));
+        assert_eq!(pacing.len(), MAX_PENDING_THROTTLES - 1);
+        pacing.abort_all();
+        while pacing.join_next().await.is_some() {}
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_slow_copy_throttle_is_cancelled_without_waiting_for_its_budget() {
+        let fixture = setup_scoped_attachment_fixture().await;
+        change_policy(&fixture, |policy| policy.max_upload_bytes_per_second = 1);
+        let cancel = CancellationToken::new();
+        let worker_cancel = cancel.child_token();
+        let app = Arc::clone(&fixture.app);
+        let signals = *allowed_signals().borrow();
+        let started = Instant::now();
+        let worker = tokio::spawn(async move {
+            cancellable_throttle(
+                &worker_cancel,
+                throttle(
+                    &app,
+                    signals,
+                    1,
+                    Some(ActiveRequest {
+                        class: ServeClass::Policy,
+                        scoped: None,
+                    }),
+                    100,
+                    Arc::new(Mutex::new(Instant::now())),
+                ),
+            )
+            .await
+        });
+        tokio::task::yield_now().await;
+        assert!(!worker.is_finished());
+        cancel.cancel();
+        assert_eq!(worker.await.unwrap(), Err(AbortReason::RateLimited));
+        assert!(started.elapsed() < Duration::from_secs(1));
+    }
+
+    #[tokio::test]
+    async fn slow_policy_throttles_do_not_block_direct_serves_or_provider_shutdown() {
+        use iroh_blobs::provider::events::{ClientConnected, RequestReceived, Throttle};
+
+        let fixture = setup_scoped_attachment_fixture().await;
+        make_copy(&fixture);
+        change_policy(&fixture, |policy| policy.max_upload_bytes_per_second = 1);
+        let peer = iroh::SecretKey::from_bytes(&[13; 32]).public();
+        let endpoint_id = IrohEndpointId::from_bytes(*peer.as_bytes());
+        reserve_fixture_permit(&fixture, fixture.account_id, endpoint_id);
+        let (messages, receiver) = tokio::sync::mpsc::channel(EVENT_CAPACITY);
+        let cancel = CancellationToken::new();
+        let runtime = tokio::spawn(run(
+            Arc::clone(&fixture.app),
+            fixture.account_id,
+            fixture.blobs.clone(),
+            allowed_signals(),
+            receiver,
+            cancel.child_token(),
+        ));
+        let (reply, received) = tokio::sync::oneshot::channel();
+        messages
+            .send(ProviderMessage::ClientConnected(
+                (
+                    ClientConnected {
+                        connection_id: 1,
+                        endpoint_id: Some(peer),
+                    },
+                    reply,
+                )
+                    .into(),
+            ))
+            .await
+            .unwrap();
+        received.await.unwrap().unwrap();
+        let (updates, update_receiver) = tokio::sync::mpsc::channel(4);
+        let (reply, received) = tokio::sync::oneshot::channel();
+        messages
+            .send(ProviderMessage::GetRequestReceived(
+                (
+                    RequestReceived {
+                        connection_id: 1,
+                        request_id: 1,
+                        request: whole_blob_get_request(fixture.reference.ciphertext_blob_hash),
+                    },
+                    reply,
+                    update_receiver,
+                )
+                    .into(),
+            ))
+            .await
+            .unwrap();
+        received.await.unwrap().unwrap();
+        let mut pending_replies = Vec::new();
+        for _ in 0..MAX_PENDING_THROTTLES {
+            let (reply, received) = tokio::sync::oneshot::channel();
+            messages
+                .send(ProviderMessage::Throttle(
+                    (
+                        Throttle {
+                            connection_id: 1,
+                            request_id: 1,
+                            size: 100,
+                        },
+                        reply,
+                    )
+                        .into(),
+                ))
+                .await
+                .unwrap();
+            pending_replies.push(received);
+        }
+        let (reply, received) = tokio::sync::oneshot::channel();
+        messages
+            .send(ProviderMessage::Throttle(
+                (
+                    Throttle {
+                        connection_id: 1,
+                        request_id: 1,
+                        size: 100,
+                    },
+                    reply,
+                )
+                    .into(),
+            ))
+            .await
+            .unwrap();
+        assert_eq!(
+            tokio::time::timeout(Duration::from_secs(1), received)
+                .await
+                .unwrap()
+                .unwrap(),
+            Err(AbortReason::RateLimited)
+        );
+        // The same blob is now an own upload for the next independent GET.
+        fixture
+            .app
+            .store()
+            .physical_blobs()
+            .add_owner(
+                PhysicalBlobKey::from_bytes(*fixture.reference.ciphertext_blob_hash.as_bytes()),
+                fixture.reference.ciphertext_bytes,
+                hub_store::PhysicalBlobOwner {
+                    kind: PhysicalBlobOwnerKind::ScopedAttachment(fixture.reference.content_id),
+                },
+                system_now_ms().unwrap(),
+            )
+            .unwrap();
+        reserve_fixture_permit(&fixture, fixture.account_id, endpoint_id);
+        let (direct_updates, update_receiver) = tokio::sync::mpsc::channel(4);
+        let (reply, received) = tokio::sync::oneshot::channel();
+        let direct_started = std::time::Instant::now();
+        messages
+            .send(ProviderMessage::GetRequestReceived(
+                (
+                    RequestReceived {
+                        connection_id: 1,
+                        request_id: 2,
+                        request: whole_blob_get_request(fixture.reference.ciphertext_blob_hash),
+                    },
+                    reply,
+                    update_receiver,
+                )
+                    .into(),
+            ))
+            .await
+            .unwrap();
+        // The blob store runs disk I/O on its own actor. Use a real clock:
+        // paused Tokio time can jump to this timeout before that actor runs.
+        tokio::time::timeout(Duration::from_secs(1), received)
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap();
+        println!(
+            "Direct GET admission while Policy pacing is full: {:?}",
+            direct_started.elapsed()
+        );
+        let (reply, received) = tokio::sync::oneshot::channel();
+        messages
+            .send(ProviderMessage::Throttle(
+                (
+                    Throttle {
+                        connection_id: 1,
+                        request_id: 2,
+                        size: 100,
+                    },
+                    reply,
+                )
+                    .into(),
+            ))
+            .await
+            .unwrap();
+        tokio::time::timeout(Duration::from_secs(1), received)
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap();
+        assert!(pending_replies.iter_mut().all(|reply| matches!(
+            reply.try_recv(),
+            Err(tokio::sync::oneshot::error::TryRecvError::Empty)
+        )));
+        cancel.cancel();
+        tokio::time::timeout(Duration::from_secs(1), runtime)
+            .await
+            .unwrap()
+            .unwrap();
+        for reply in pending_replies {
+            assert_eq!(reply.await.unwrap(), Err(AbortReason::RateLimited));
+        }
+        drop((updates, direct_updates));
+    }
 
     #[test]
     fn content_direct_and_policy_classification_remain_distinct() {
