@@ -512,8 +512,8 @@
 }
 
 /*
- * Rows (doorLayout.ts models them): each door a row, 24 px squares three to a row, the 80 x 42
- * plate. Every row carries its 8 px gap above it and the list starts one gap higher, so a hidden
+ * Rows (doorLayout.ts models them): each door a row, 24 px squares three to a row, the create and join
+ * buttons. Every row carries its 8 px gap above it and the list starts one gap higher, so a hidden
  * door (a zero-height line break) costs nothing and the runs of squares around it never merge.
  */
 .hub-exp-relay [data-layout="relay"] [data-scope="switcher"][data-part="list"][data-orientation="vertical"] {
@@ -860,22 +860,54 @@
   font: 500 7.5px/1 var(--hub-font-mono);
 }
 
-/* The "+ JOIN" plate (the mockup's .door-join): one dashed 80 x 42 box of two buttons, create and join. */
-.hub-exp-relay [data-layout="relay"] [data-scope="switcher"][data-part="entry"][data-kind="actions"] {
-  position: relative;
-  display: flex;
-  justify-content: center;
-  height: 42px;
-  border: 1px dashed var(--hub-line-default);
-  color: var(--hub-text-secondary);
-  font: 700 11px/1 var(--hub-font-display);
-  font-stretch: 87.5%;
-  letter-spacing: 0.12em;
-  text-transform: uppercase;
+/*
+ * The create and join buttons under the doors (the mockup's .door-join, split in two at the owner's
+ * request, 2026-09-30, so neither reads as the other's label): each an 80 x 30 box of its own with a
+ * dashed edge, a 12 px glyph and its word in condensed caps, both at the doors' 8 px text inset, the
+ * two boxes 6 px apart (doorLayout.ts models the rows). Hover fades the lime edge in over the grey one
+ * (opacity only) and turns the word lime; a press fills the box lime and sets it down 1 px; the focus
+ * ring is the doors' (lime inside the box, an ink ring inside that, the dashes stepping aside).
+ */
+.hub-exp-relay [data-layout="relay"] [data-scope="switcher"][data-part="entry"]:is([data-kind="create"], [data-kind="join"]) {
+  height: 30px;
 }
 
-/* On hover the lime edge fades in over the grey one (opacity only). */
-.hub-exp-relay [data-layout="relay"] [data-scope="switcher"][data-part="entry"][data-kind="actions"]::after {
+.hub-exp-relay [data-layout="relay"] [data-scope="switcher"][data-part="entry"][data-kind="join"] {
+  margin-block-start: 6px;
+}
+
+.hub-exp-relay [data-layout="relay"] [data-scope="switcher"][data-part="item"][data-door="action"] {
+  display: flex;
+  align-items: center;
+  justify-content: flex-start;
+  gap: 4px;
+  width: 100%;
+  height: 100%;
+  padding: 0 4px 0 7px;
+  border: 1px dashed var(--hub-line-default);
+  border-radius: 0;
+  color: var(--hub-text-secondary);
+  background: none;
+  box-shadow: none;
+  clip-path: none;
+  font: 700 10px/1 var(--hub-font-display);
+  font-stretch: 87.5%;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  white-space: nowrap;
+}
+
+.hub-exp-relay [data-layout="relay"] [data-scope="switcher"][data-part="item"][data-door="action"] > svg {
+  flex: none;
+}
+
+.hub-exp-relay [data-scope="relay-door"][data-part="action-label"] {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.hub-exp-relay [data-layout="relay"] [data-scope="switcher"][data-part="item"][data-door="action"]::before {
   content: "";
   position: absolute;
   inset: -1px;
@@ -885,62 +917,22 @@
   transition: opacity var(--hub-motion-control) linear;
 }
 
-.hub-exp-relay [data-layout="relay"] [data-scope="switcher"][data-part="entry"][data-kind="actions"]:hover::after {
+.hub-exp-relay [data-layout="relay"] [data-scope="switcher"][data-part="item"][data-door="action"]:hover {
+  color: var(--hub-accent);
+}
+
+.hub-exp-relay [data-layout="relay"] [data-scope="switcher"][data-part="item"][data-door="action"]:hover::before {
   opacity: 1;
 }
 
-.hub-exp-relay [data-layout="relay"] [data-scope="switcher"][data-part="item"]:is([data-door="action"], [data-door="more"]) {
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  height: 100%;
-  padding: 0;
-  border-radius: 0;
-  color: var(--hub-text-secondary);
-  background: none;
-  box-shadow: none;
-  clip-path: none;
-  font: 700 11px/1 var(--hub-font-display);
-  font-stretch: 87.5%;
-  letter-spacing: 0.12em;
-  text-transform: uppercase;
+.hub-exp-relay [data-layout="relay"] [data-scope="switcher"][data-part="item"][data-door="action"]:focus-visible {
+  border-color: transparent;
 }
 
-/* "+ JOIN" reads as one label (the concept's 6 px gap): the plus is a 24 px target, the word follows it. */
-.hub-exp-relay [data-layout="relay"] [data-scope="switcher"][data-part="item"][data-door="action"] {
-  flex: none;
-  width: auto;
-}
-
-.hub-exp-relay [data-layout="relay"] [data-scope="switcher"][data-part="item"][data-door="action"][data-action="create"] {
-  width: 24px;
-}
-
-.hub-exp-relay [data-layout="relay"] [data-scope="switcher"][data-part="item"][data-door="action"][data-action="join"] {
-  padding-inline: 1px 5px;
-}
-
-.hub-exp-relay [data-layout="relay"] [data-scope="switcher"][data-part="item"]:is([data-door="action"], [data-door="more"]):hover {
-  color: var(--hub-accent);
-  background: none;
-}
-
-.hub-exp-relay [data-layout="relay"] [data-scope="switcher"][data-part="item"][data-door="more"] {
-  width: 24px;
-  font: 500 9px/1 var(--hub-font-mono);
-  letter-spacing: 0;
-}
-
-.hub-exp-relay [data-layout="relay"] [data-scope="switcher"][data-part="item"][data-door="more"]::before {
-  content: "";
-  position: absolute;
-  inset: 0;
-  border: 1px dashed var(--hub-line-default);
-  pointer-events: none;
-}
-
-.hub-exp-relay [data-layout="relay"] [data-scope="switcher"][data-part="item"][data-door="more"]:hover::before {
-  border-color: var(--hub-accent);
+.hub-exp-relay [data-layout="relay"] [data-scope="switcher"][data-part="item"][data-door="action"]:active {
+  color: var(--hub-text-on-accent);
+  background: var(--hub-accent);
+  transform: scale(var(--hub-press-scale)) translateY(var(--hub-press-shift));
 }
 
 .hub-exp-relay [data-scope="relay-door"][data-part="dot"] {
@@ -1911,7 +1903,7 @@
    REDUCED MOTION, FORCED COLOURS
    ====================================================================== */
 :root[data-hub-motion="reduced"].hub-exp-relay :is([data-scope="relay-door"], [data-scope="space-peek"]):is([data-part="colour"], [data-part="colour-inner"], [data-part="plate"], [data-part="duo"]),
-:root[data-hub-motion="reduced"].hub-exp-relay [data-layout="relay"] [data-scope="switcher"][data-part="entry"][data-kind="actions"]::after {
+:root[data-hub-motion="reduced"].hub-exp-relay [data-layout="relay"] [data-scope="switcher"][data-part="item"][data-door="action"]::before {
   transition: none;
 }
 

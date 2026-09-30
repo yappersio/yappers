@@ -10,18 +10,20 @@
 // doors in view glitch once every 7 s, phase-shifted per Space (ambient).
 // Groups ride as 24 px squares with a folder glyph and their Space count,
 // between the doors where they are docked, else after them. Under the doors,
-// one dashed "+ JOIN" plate holds the create and join buttons, pinned.
+// pinned, stand two dashed buttons of their own, "+ New Space" and "Join":
+// each has its own box, glyph, word and states, so neither reads as a label
+// of the other (owner 2026-09-30).
 //
 // Behaviour is the host's: every item spreads `useSwitcherItem` on its one
 // button. More doors than the column holds scroll (owner 2026-09-29,
 // useSwitcherScroller): the doors scroll down under the head and over the
-// plate, the column's ends fade where there are more, the marker rides with
-// its door, and the current door scrolls into view. The foot's tag and
+// two buttons, the column's ends fade where there are more, the marker rides
+// with its door, and the current door scrolls into view. The foot's tag and
 // barcode give way first, when the doors would not all fit with them (a pure
 // model of the column's rows, `doorLayout.ts`). The column's head, marker and
 // foot are decoration (`aria-hidden`).
 
-import { Folder, Plus, RotateCcw } from "lucide-react";
+import { Folder, Link2, Plus, RotateCcw } from "lucide-react";
 import { createRef, useEffect, useLayoutEffect, useMemo, useRef, useState, type RefObject } from "react";
 
 import { BUILD_VERSION } from "../../../../app/shell/buildInfo";
@@ -186,9 +188,13 @@ function CompactDoor({ props, index }: { props: SpaceSwitcherProps; index: numbe
   );
 }
 
-/** One of the "+ JOIN" plate's two buttons: create shows the plus, join the word. */
-function PlateButton({ props, index }: { props: SpaceSwitcherProps; index: number }) {
+/**
+ * One of the two buttons under the doors, create or join: its glyph and its word. The visible
+ * word is short ("New Space", "Join"); the host's label is the full name and the tooltip.
+ */
+function ActionButton({ props, index }: { props: SpaceSwitcherProps; index: number }) {
   const { messages } = useI18n();
+  const text = messages.experienceRelay.doors;
   const bindings = useSwitcherItem(props, index);
   const create = props.items[index].kind === "create";
   return (
@@ -201,13 +207,10 @@ function PlateButton({ props, index }: { props: SpaceSwitcherProps; index: numbe
         data-action={create ? "create" : "join"}
         {...bindings}
       >
-        {create ? (
-          <Plus size={14} aria-hidden="true" />
-        ) : (
-          <span data-scope="relay-door" data-part="action-label" aria-hidden="true">
-            {messages.experienceRelay.doors.join}
-          </span>
-        )}
+        {create ? <Plus size={12} aria-hidden="true" /> : <Link2 size={12} aria-hidden="true" />}
+        <span data-scope="relay-door" data-part="action-label" aria-hidden="true">
+          {create ? text.create : text.join}
+        </span>
       </button>
     </HubTooltip>
   );
@@ -315,8 +318,8 @@ export function SpaceSwitcher(props: SpaceSwitcherProps) {
 
   // The foot's tag and barcode give way when the doors would not all fit with them
   // (`data-compact`), from the room alone: the column's height less its head and foot.
-  const layout = useRef({ kinds, entities, currentId, plate: actions.length > 0 });
-  layout.current = { kinds, entities, currentId, plate: actions.length > 0 };
+  const layout = useRef({ kinds, entities, currentId, actions: actions.length > 0 });
+  layout.current = { kinds, entities, currentId, actions: actions.length > 0 };
   useLayoutEffect(() => {
     const root = column.current;
     if (root === null) return undefined;
@@ -328,7 +331,7 @@ export function SpaceSwitcher(props: SpaceSwitcherProps) {
       // The list starts one gap above its first row (every row carries its gap).
       const room = root.clientHeight - (head?.offsetHeight ?? 0) - (hazard?.offsetHeight ?? 0) + DOOR_COLUMN.gap;
       const currentEntry = current.entities.findIndex(({ item }) => item.id === current.currentId);
-      const full = doorColumnOverflow(current.kinds, currentEntry, room - (extra?.offsetHeight ?? 0), current.plate);
+      const full = doorColumnOverflow(current.kinds, currentEntry, room - (extra?.offsetHeight ?? 0), current.actions);
       if (full.length > 0) root.dataset.compact = "";
       else delete root.dataset.compact;
     };
@@ -428,11 +431,11 @@ export function SpaceSwitcher(props: SpaceSwitcherProps) {
       </div>
       {actions.length > 0 && (
         <ul data-scope="switcher" data-part="actions" data-orientation="vertical">
-          <li data-scope="switcher" data-part="entry" data-kind="actions">
-            {actions.map(({ item, index }) => (
-              <PlateButton key={item.id} props={props} index={index} />
-            ))}
-          </li>
+          {actions.map(({ item, index }) => (
+            <li key={item.id} data-scope="switcher" data-part="entry" data-kind={item.kind} data-index={index}>
+              <ActionButton props={props} index={index} />
+            </li>
+          ))}
         </ul>
       )}
       <div data-scope="relay-doors" data-part="foot" aria-hidden="true">

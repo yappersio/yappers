@@ -471,11 +471,6 @@
       ]
     },
     {
-      "label": "join plate (create + join)",
-      "mockup": "nav#jump .door-join",
-      "app": "[data-scope=\"switcher\"][data-part=\"entry\"][data-kind=\"actions\"]"
-    },
-    {
       "label": "vertical tag",
       "mockup": "nav#jump .vtag",
       "app": "[data-scope=\"relay-doors\"][data-part=\"tag\"]"

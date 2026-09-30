@@ -10,6 +10,7 @@ import { BUILD_VERSION } from "../../../../app/shell/buildInfo";
 import type { SwitcherItem, SwitcherSpaceItem } from "../../../../app/shell/switcherModel";
 import type { SwitcherItemBindings, SwitcherProps } from "../../../../app/shell/useSwitcherItem";
 import { I18nProvider } from "../../../../i18n/I18nProvider";
+import { enCatalog } from "../../../../i18n/catalogs/en";
 import { defaultSpacePlace } from "../../../../state/appearance/spaceArtStore";
 import { byRole, countRole, hasPart, parseMarkup, textContent, type MarkupNode } from "../../../../test/markup";
 import type { LinkEdge, LinkNode } from "../../../theme/decorSlots";
@@ -67,6 +68,9 @@ function space(spaceId: string, name: string, extra: Partial<SwitcherSpaceItem> 
   };
 }
 
+/** How the host names the create and join items. */
+const ACTION_NAMES = enCatalog.shell.switcher;
+
 function switcherProps(items: SwitcherItem[], currentId: string | null): SwitcherProps {
   const noop = () => undefined;
   return {
@@ -85,7 +89,7 @@ function switcherProps(items: SwitcherItem[], currentId: string | null): Switche
       return {
         ref: noop,
         tabIndex: item.id === currentId ? 0 : -1,
-        "aria-label": item.kind === "space" ? item.name : item.id,
+        "aria-label": item.kind === "space" ? item.name : item.kind === "group" ? item.id : ACTION_NAMES[item.kind],
         "aria-current": item.id === currentId ? "page" : undefined,
         "data-switcher-item": item.id,
         "data-kind": item.kind,
@@ -133,28 +137,62 @@ describe("Relay door column", () => {
     },
   ];
 
-  it("renders the doors and the squares after the last door, then one pinned '+ JOIN' plate of two buttons", () => {
+  it("renders the doors and the squares after the last door, then create and join pinned under them", () => {
     const html = render(<SpaceSwitcher {...switcherProps(items, "space:tokyo")} />);
     const root = parseMarkup(html);
     const entries = findAll(root, { "data-scope": "switcher", "data-part": "entry" });
-    expect(entries.map((entry) => entry.attrs["data-kind"])).toEqual(["space", "group", "space", "group", "actions"]);
-    const plate = entries[4];
-    const buttons = findAll(plate, { "data-door": "action" });
-    expect(buttons.map((button) => button.attrs["data-action"])).toEqual(["create", "join"]);
-    expect(textContent(plate)).toContain("Join");
+    expect(entries.map((entry) => entry.attrs["data-kind"])).toEqual([
+      "space",
+      "group",
+      "space",
+      "group",
+      "create",
+      "join",
+    ]);
+    // One entry each: neither button is a part of the other's box.
+    for (const [index, action] of [[4, "create"], [5, "join"]] as const) {
+      const buttons = findAll(entries[index], { "data-door": "action" });
+      expect(buttons.map((button) => button.attrs["data-action"])).toEqual([action]);
+    }
     expect(byRole(html, "button", "Tokyo Crew")?.attrs["aria-current"]).toBe("page");
     // Unread counts only where known and above zero (the skin hides the current door's).
     const badges = findAll(root, { "data-scope": "relay-door", "data-part": "badge" }).map(textContent);
     expect(badges).toEqual(["3", "12"]);
   });
 
-  it("scrolls its doors instead of hiding any, with the + JOIN plate pinned under them (no More)", () => {
+  it("names each button in full and writes its word beside a glyph of its own, in both languages", () => {
+    const html = (locale: Locale) => render(<SpaceSwitcher {...switcherProps(items, "space:tokyo")} />, locale);
+    const buttons = (locale: Locale) => findAll(parseMarkup(html(locale)), { "data-door": "action" });
+    for (const [locale, words] of [
+      ["en", ["New Space", "Join"]],
+      ["tr", ["Yeni Space", "Kat\u0131l"]],
+    ] as const) {
+      const [create, join] = buttons(locale);
+      expect([create.attrs["data-action"], join.attrs["data-action"]]).toEqual(["create", "join"]);
+      expect([textContent(create), textContent(join)]).toEqual(words);
+      for (const button of [create, join]) {
+        // A drawn glyph, then the visible word, which the button's own name stands for.
+        expect(button.children.map((child) => child.tag)).toEqual(["svg", "span"]);
+        expect(button.children[1].attrs["aria-hidden"]).toBe("true");
+      }
+    }
+    // The name is the host's full one; the visible word is only a shorter form of it.
+    const [create, join] = buttons("en");
+    expect([create.attrs["aria-label"], join.attrs["aria-label"]]).toEqual([
+      "New Space",
+      "Join with a code or link",
+    ]);
+    expect(byRole(html("en"), "button", "New Space")?.attrs["data-action"]).toBe("create");
+    expect(byRole(html("en"), "button", "Join with a code or link")?.attrs["data-action"]).toBe("join");
+  });
+
+  it("scrolls its doors instead of hiding any, with create and join pinned under them (no More)", () => {
     const root = parseMarkup(render(<SpaceSwitcher {...switcherProps(items, "space:tokyo")} />));
     const doors = findAll(root, { "data-scope": "relay-doors", "data-part": "doors" })[0];
     expect(doors.attrs["data-scroller"]).toBe("");
-    expect(findAll(doors, { "data-kind": "actions" })).toHaveLength(0);
-    const plate = findAll(root, { "data-scope": "switcher", "data-part": "actions" })[0];
-    expect(findAll(plate, { "data-kind": "actions" })).toHaveLength(1);
+    expect(findAll(doors, { "data-door": "action" })).toHaveLength(0);
+    const pinned = findAll(root, { "data-scope": "switcher", "data-part": "actions" })[0];
+    expect(findAll(pinned, { "data-door": "action" })).toHaveLength(2);
     expect(findAll(root, { "data-kind": "more" })).toHaveLength(0);
     expect(findAll(root, { "data-overflow": "" })).toHaveLength(0);
   });

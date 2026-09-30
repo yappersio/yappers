@@ -633,6 +633,20 @@
   color: var(--pixel-sign-action);
 }
 
+/* The crane and the door are buttons: the sign whitens on hover like a landmark's, and a press sets
+   the sprite and the sign down one unit (the action colour above would otherwise hide the hover). */
+.hub-exp-pixel [data-layout="pixel"] [data-scope="switcher"][data-part="item"]:is([data-kind="create"], [data-kind="join"]):hover [data-part="label"] {
+  color: var(--pixel-sign-hover);
+}
+
+.hub-exp-pixel [data-layout="pixel"] [data-scope="switcher"][data-part="item"]:is([data-kind="create"], [data-kind="join"]):active [data-part="thumb-frame"] {
+  transform: translate(-50%, var(--hub-px));
+}
+
+.hub-exp-pixel [data-layout="pixel"] [data-scope="switcher"][data-part="item"]:is([data-kind="create"], [data-kind="join"]):active [data-part="label"] {
+  transform: translate(-50%, var(--hub-px));
+}
+
 .hub-exp-pixel [data-layout="pixel"] [data-scope="switcher"][data-part="dot"] {
   flex: none;
   width: calc(3 * var(--hub-px));

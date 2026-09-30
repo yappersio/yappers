@@ -45,7 +45,7 @@ describe("Relay door column overflow", () => {
 
   it("lets the squares after the last door overflow into More", () => {
     const entries: DoorColumnEntry[] = ["door", "door", ...Array.from({ length: 30 }, (): DoorColumnEntry => "square")];
-    const available = 2 * (DOOR_COLUMN.door + DOOR_COLUMN.gap) + DOOR_COLUMN.plate + DOOR_COLUMN.gap + 3 * (DOOR_COLUMN.square + DOOR_COLUMN.gap);
+    const available = 2 * (DOOR_COLUMN.door + DOOR_COLUMN.gap) + DOOR_COLUMN.actions + DOOR_COLUMN.gap + 3 * (DOOR_COLUMN.square + DOOR_COLUMN.gap);
     const hidden = doorColumnOverflow(entries, 0, available, true);
     expect(hidden).not.toContain(0);
     expect(hidden).not.toContain(1);

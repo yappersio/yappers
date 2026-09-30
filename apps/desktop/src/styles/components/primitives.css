@@ -124,6 +124,10 @@
 [data-scope="button"][data-part="icon"] {
   display: grid;
   place-items: center;
+  /* A glyph given no size (lucide's default is 24 px) is only narrowed to the slot by the reset;
+     its height overflows, and the overflow must grow out of both ends. Started at the top, it
+     hung the glyph 4 px below the label's middle. */
+  align-content: center;
   flex: 0 0 auto;
   inline-size: var(--hub-icon-md);
   block-size: var(--hub-icon-md);

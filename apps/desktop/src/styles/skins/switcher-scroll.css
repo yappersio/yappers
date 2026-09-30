@@ -206,12 +206,12 @@
 }
 
 /* ------------------------------------------------------------------------------------------ */
-/* Relay: the doors scroll down between the head and the pinned "+ JOIN" plate; the scroller   */
-/* is 8 px wider each side, so the marker at a door's end rides inside it.                     */
+/* Relay: the doors scroll down between the head and the pinned create and join buttons; the  */
+/* scroller is 8 px wider each side, so the marker at a door's end rides inside it.            */
 
 .hub-exp-relay {
-  /* The doors take their own height, up to the column's room: the plate sits right under the
-     last door, and the foot stays at the column's end. */
+  /* The doors take their own height, up to the column's room: the two buttons sit right under
+     the last door, and the foot stays at the column's end. */
   [data-scope="relay-doors"][data-part="doors"][data-scroller] {
     --_fade: 32px;
     flex: 0 1 auto;
