@@ -257,6 +257,7 @@ pub fn run() {
             dm_attachment_commands::scoped_shared_content,
             mailbox_commands::mailbox_settings,
             mailbox_commands::set_mailbox_settings,
+            mailbox_commands::test_mailbox,
             relay_commands::relay_settings,
             relay_commands::set_relay_settings,
             relay_commands::test_relay,
@@ -797,6 +798,7 @@ mod tests {
         for command in [
             "mailbox_commands::mailbox_settings",
             "mailbox_commands::set_mailbox_settings",
+            "mailbox_commands::test_mailbox",
         ] {
             assert!(
                 handler.contains(command),

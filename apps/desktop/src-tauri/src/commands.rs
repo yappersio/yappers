@@ -157,6 +157,8 @@ impl From<DesktopStateError> for CommandError {
             }
             DesktopStateError::MailboxRouteInvalid => "mailbox_route_invalid",
             DesktopStateError::MailboxRotationInGrace => "mailbox_rotation_in_grace",
+            DesktopStateError::MailboxUnreachable => "mailbox_unreachable",
+            DesktopStateError::MailboxNotAMailbox => "mailbox_not_a_mailbox",
             DesktopStateError::MailboxSettingsUnavailable => "mailbox_settings_unavailable",
             DesktopStateError::RelayUrlsInvalid(error) => relay_urls_code(error),
             DesktopStateError::RelaySettingsUnavailable => "relay_settings_unavailable",
@@ -1737,5 +1739,23 @@ mod tests {
             .unwrap(),
             serde_json::json!({ "code": "relay_settings_unavailable" })
         );
+    }
+
+    /// Test round 1, T39: a custom mailbox route the probe refuses names why
+    /// by its own code.
+    #[test]
+    fn mailbox_probe_refusals_have_their_codes() {
+        for (error, code) in [
+            (DesktopStateError::MailboxUnreachable, "mailbox_unreachable"),
+            (
+                DesktopStateError::MailboxNotAMailbox,
+                "mailbox_not_a_mailbox",
+            ),
+        ] {
+            assert_eq!(
+                serde_json::to_value(CommandError::from(error)).unwrap(),
+                serde_json::json!({ "code": code })
+            );
+        }
     }
 }

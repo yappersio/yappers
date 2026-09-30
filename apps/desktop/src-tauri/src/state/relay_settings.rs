@@ -178,10 +178,16 @@ impl DesktopState {
                     network.set_relay_choice(choice);
                     // The local-only network uses no relays; the choice
                     // applies once a public one starts.
-                    network.endpoint_mode() != EndpointMode::LocalOnly
+                    let restarted = network.endpoint_mode() != EndpointMode::LocalOnly
                         && self
                             .restart_network_for_settings(&mut network, generation)
-                            .await
+                            .await;
+                    if restarted {
+                        // The start may have moved the card to a mailbox
+                        // chosen while the network was down.
+                        self.note_mailbox_applied(&network);
+                    }
+                    restarted
                 }
             }
         };

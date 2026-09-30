@@ -391,7 +391,7 @@ async fn probe_relay_with(
         .clear_ip_transports()
         .portmapper_config(PortmapperConfig::Disabled);
     let endpoint = match tokio::time::timeout_at(deadline, tls.apply(builder).bind()).await {
-        Ok(bound) => ProbeEndpoint(Some(bound.map_err(RelayProbeError::Bind)?)),
+        Ok(bound) => ProbeEndpoint::new(bound.map_err(RelayProbeError::Bind)?),
         Err(_) => return Err(RelayProbeError::Unreachable { last_error: None }),
     };
     let probe = endpoint.get();
@@ -408,10 +408,14 @@ async fn probe_relay_with(
 }
 
 /// Closes a probe endpoint when dropped, without waiting for the close.
-struct ProbeEndpoint(Option<Endpoint>);
+pub(crate) struct ProbeEndpoint(Option<Endpoint>);
 
 impl ProbeEndpoint {
-    fn get(&self) -> &Endpoint {
+    pub(crate) fn new(endpoint: Endpoint) -> Self {
+        Self(Some(endpoint))
+    }
+
+    pub(crate) fn get(&self) -> &Endpoint {
         self.0
             .as_ref()
             .expect("a probe endpoint is held until dropped")

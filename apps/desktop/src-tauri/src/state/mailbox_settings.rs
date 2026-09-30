@@ -25,31 +25,62 @@
 //!
 //! A full network start on public transport has the card adopt a chosen
 //! hosted mailbox (`DesktopAdoptedMailbox`), which the Space routes
-//! advertise; with `this_device`, or `operator` without an operator route, a
-//! start keeps whatever the card names, so the devices of one account never
-//! rotate it back and forth between their own embedded mailboxes, and only
-//! choosing `this_device` in the settings moves the card to this device's
-//! embedded mailbox. The embedded mailbox runs in every case, polled through
-//! a rotation's grace. A card that cannot take the chosen mailbox keeps its
-//! own, and the settings show why (`AccountMailboxAdoption`). A changed
-//! choice restarts a running network with it, after refusing one the card
-//! cannot take now (a rotation still in its grace). The local-only network
-//! adopts nothing: its card keeps the mailbox it names.
+//! advertise. `this_device`, and `operator` without an operator route, adopt
+//! nothing at a start unless a move to this device's embedded mailbox still
+//! waits (see "Which choice wins"): adopting it at every start would have the
+//! devices of one account rotate the card back and forth between their own
+//! embedded mailboxes, so a start otherwise keeps whatever the card names,
+//! and only choosing `this_device` in the settings moves the card to this
+//! device's embedded mailbox. The embedded mailbox runs in every case, polled
+//! through a rotation's grace. A card that cannot take the chosen mailbox
+//! keeps its own, and the settings show why (`AccountMailboxAdoption`). A
+//! changed choice restarts a running network with it, after refusing one the
+//! card cannot take now (a rotation still in its grace). The local-only
+//! network adopts nothing: its card keeps the mailbox it names.
+//!
+//! ## Which choice wins
+//!
+//! The devices of one account may choose differently, and a start must not
+//! have them rotate the card back and forth. A choice is adopted at a start
+//! only until the card has named its mailbox: `mailbox-applied.json` holds
+//! the mailbox the card was last seen naming while it was the choice's
+//! target, and a saved choice starts without one. A start that finds the card
+//! naming another mailbox than the target of a choice it applied before
+//! leaves the card alone -- the card moved after this device's choice, so
+//! another device chose more recently, and the latest choice wins -- and the
+//! settings say so (`changed_elsewhere`). Choosing again in the settings is
+//! the explicit move back. A choice saved while the network was down, or
+//! before it ever started, is still pending after any number of restarts
+//! (`this_device` included), and the next start moves the card
+//! (`waits_for_network` until then).
+//!
+//! ## Probing a custom mailbox
+//!
+//! A custom route is probed before anything changes (`hub_net::probe_mailbox`,
+//! on the transport and relays the account network runs on): one that does
+//! not answer within [`MAILBOX_PROBE_TIMEOUT`] is refused with
+//! [`DesktopStateError::MailboxUnreachable`], one whose endpoint answers as
+//! no Hub mailbox with [`DesktopStateError::MailboxNotAMailbox`]. A card that
+//! cannot take the route now is refused first, without a probe.
+//! `test_mailbox` probes a route on its own, for the Test button of the
+//! settings page.
 
 use std::{
     ffi::OsString,
     path::{Path, PathBuf},
     sync::{Mutex, PoisonError, atomic::Ordering},
+    time::Duration,
 };
 
 use hub_app::{AccountMailboxAdoption, AccountNetworkSupervisor, DefaultMailboxRoute};
 use hub_core::ids::IrohEndpointId;
 use hub_mailbox::MailboxRouteFile;
-use hub_net::EndpointMode;
+use hub_net::{EndpointMode, MailboxProbeError, probe_mailbox};
 use serde::{Deserialize, Serialize};
 
-use crate::network::DesktopAdoptedMailbox;
+use crate::network::{DesktopAdoptedMailbox, DesktopNetwork};
 
+use super::settings_file::{read_settings_file, write_settings_file};
 use super::{DesktopState, DesktopStateError, encode_id, now_ms};
 
 /// Names the operator's mailbox route file, before the bundled one.
@@ -60,6 +91,13 @@ const OPERATOR_MAILBOX_RESOURCE: &str = "operator-mailbox.json";
 
 /// Where the choice persists, in the data directory.
 const MAILBOX_SETTINGS_FILE: &str = "mailbox-settings.json";
+
+/// Where the mailbox the card was last seen naming persists (see the module
+/// doc), in the data directory.
+const MAILBOX_APPLIED_FILE: &str = "mailbox-applied.json";
+
+/// How long a custom mailbox route has to answer a probe.
+const MAILBOX_PROBE_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// This machine's mailbox choice, as `mailbox-settings.json` holds it and as
 /// `set_mailbox_settings` takes it: `{ "choice": "operator" }`,
@@ -111,12 +149,39 @@ impl MailboxChoice {
     }
 }
 
+/// `mailbox-applied.json`: `{ "mailbox": "<64 lowercase hex>" }`.
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct AppliedMailbox {
+    mailbox: String,
+}
+
+/// How the account's HubCard stands with the mailbox a choice moves it to
+/// (see "Which choice wins" in the module doc).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum CardStanding {
+    /// The card names the mailbox, or there is none to move it to, or no card
+    /// to move.
+    Agrees,
+    /// The card names another mailbox, and the move has not landed yet.
+    Waiting,
+    /// The card named the mailbox once, and names another now: it moved after
+    /// this device's choice.
+    MovedElsewhere,
+}
+
 /// This machine's mailbox choice (see the module doc), held by
 /// [`DesktopState`].
 pub(super) struct DesktopMailboxSettings {
     path: PathBuf,
+    applied_path: PathBuf,
     operator: Option<DefaultMailboxRoute>,
     choice: Mutex<MailboxChoice>,
+    /// The mailbox the card was last seen naming while it was the choice's
+    /// target (see "Which choice wins" in the module doc).
+    applied: Mutex<Option<IrohEndpointId>>,
+    #[cfg(test)]
+    stubbed_probe: Mutex<Option<StubbedProbe>>,
 }
 
 impl DesktopMailboxSettings {
@@ -128,6 +193,7 @@ impl DesktopMailboxSettings {
         operator: Option<DefaultMailboxRoute>,
     ) -> Self {
         let path = data_dir.join(MAILBOX_SETTINGS_FILE);
+        let applied_path = data_dir.join(MAILBOX_APPLIED_FILE);
         let choice = MailboxChoice::resolve(read_setting(&path), mode).unwrap_or_else(|_| {
             eprintln!(
                 "Hub desktop mailbox settings name an unusable custom mailbox; using the defaults"
@@ -138,9 +204,13 @@ impl DesktopMailboxSettings {
             }
         });
         Self {
+            applied: Mutex::new(read_applied(&applied_path)),
             path,
+            applied_path,
             operator,
             choice: Mutex::new(choice),
+            #[cfg(test)]
+            stubbed_probe: Mutex::new(None),
         }
     }
 
@@ -151,27 +221,92 @@ impl DesktopMailboxSettings {
             .clone()
     }
 
-    /// Persists `choice` and makes it current.
+    /// Persists `choice` and makes it current. A saved choice has not moved
+    /// the card yet, so the mailbox the card was seen naming is forgotten.
     fn save(&self, choice: MailboxChoice) -> Result<(), DesktopStateError> {
         write_setting(&self.path, &choice.setting)
             .map_err(|_| DesktopStateError::MailboxSettingsUnavailable)?;
         *self.choice.lock().unwrap_or_else(PoisonError::into_inner) = choice;
+        self.set_applied(None);
         Ok(())
     }
 
-    /// What every network start has the account's HubCard adopt: the chosen
-    /// hosted mailbox, or nothing -- with `this_device`, or `operator`
-    /// without an operator route, a start keeps whatever the card names (its
-    /// own, one inherited when this device was paired, or the embedded
-    /// fallback). Adopting this device's embedded mailbox on every start
-    /// would have the devices of one account rotate the card back and forth
-    /// between their own embedded mailboxes.
-    pub(super) fn start_adoption(&self) -> Option<DesktopAdoptedMailbox> {
-        self.hosted(&self.choice())
-            .map(|route| DesktopAdoptedMailbox {
+    fn applied(&self) -> Option<IrohEndpointId> {
+        *self.applied.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Makes `mailbox` the one the card was last seen naming. A failed write
+    /// is logged and costs a start that adopts the choice once more.
+    fn set_applied(&self, mailbox: Option<IrohEndpointId>) {
+        let mut applied = self.applied.lock().unwrap_or_else(PoisonError::into_inner);
+        if *applied != mailbox {
+            write_applied(&self.applied_path, mailbox);
+            *applied = mailbox;
+        }
+    }
+
+    /// Notes that the card names `card`: once it is the choice's `target`,
+    /// the choice has moved the card.
+    fn note_card(&self, target: IrohEndpointId, card: IrohEndpointId) {
+        if card == target {
+            self.set_applied(Some(target));
+        }
+    }
+
+    /// How the card, naming `card`, stands with `target`, the mailbox the
+    /// choice moves it to.
+    fn standing(
+        &self,
+        target: Option<IrohEndpointId>,
+        card: Option<IrohEndpointId>,
+    ) -> CardStanding {
+        match (target, card) {
+            (Some(target), Some(card)) if target != card => {
+                if self.applied() == Some(target) {
+                    CardStanding::MovedElsewhere
+                } else {
+                    CardStanding::Waiting
+                }
+            }
+            _ => CardStanding::Agrees,
+        }
+    }
+
+    /// What every network start has the account's HubCard adopt, given the
+    /// mailbox `card` it names now (`None` before it has a card):
+    ///
+    /// - the chosen hosted mailbox -- at every start, so a changed route file
+    ///   reaches the card -- unless the card moved elsewhere after this
+    ///   device applied the choice;
+    /// - this device's `embedded` mailbox for `this_device`, only while the
+    ///   move to it waits;
+    /// - nothing otherwise: a start keeps whatever the card names (its own,
+    ///   one inherited when this device was paired, or the embedded
+    ///   fallback). Adopting this device's embedded mailbox at every start
+    ///   would have the devices of one account rotate the card back and forth
+    ///   between their own embedded mailboxes.
+    pub(super) fn start_adoption(
+        &self,
+        embedded: &DefaultMailboxRoute,
+        card: Option<IrohEndpointId>,
+    ) -> Option<DesktopAdoptedMailbox> {
+        let choice = self.choice();
+        let target = self.target(&choice, embedded)?;
+        let target_id = endpoint_id(target);
+        let standing = self.standing(Some(target_id), card);
+        if standing == CardStanding::MovedElsewhere {
+            return None;
+        }
+        match self.hosted(&choice) {
+            Some(route) => Some(DesktopAdoptedMailbox {
                 route: route.clone(),
-                hosted: Some(endpoint_id(route)),
-            })
+                hosted: Some(target_id),
+            }),
+            None => (standing == CardStanding::Waiting).then(|| DesktopAdoptedMailbox {
+                route: embedded.clone(),
+                hosted: None,
+            }),
+        }
     }
 
     /// What a choice the user just made has the card adopt: its hosted
@@ -192,6 +327,21 @@ impl DesktopMailboxSettings {
         }
     }
 
+    /// The mailbox `choice` moves the card to: its hosted one, or `embedded`
+    /// for `this_device`; `None` for `operator` without an operator route,
+    /// which moves nothing.
+    fn target<'a>(
+        &'a self,
+        choice: &'a MailboxChoice,
+        embedded: &'a DefaultMailboxRoute,
+    ) -> Option<&'a DefaultMailboxRoute> {
+        match self.hosted(choice) {
+            Some(route) => Some(route),
+            None if choice.setting == MailboxSetting::ThisDevice => Some(embedded),
+            None => None,
+        }
+    }
+
     /// The mailbox `choice` adopts: its hosted one, else `embedded`.
     fn adopted_for(
         &self,
@@ -207,6 +357,43 @@ impl DesktopMailboxSettings {
                 route: embedded.clone(),
                 hosted: None,
             },
+        }
+    }
+
+    /// Has the next probe answer as `probe` says, whatever the route.
+    #[cfg(test)]
+    fn stub_probe(&self, probe: StubbedProbe) {
+        *self
+            .stubbed_probe
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = Some(probe);
+    }
+
+    #[cfg(test)]
+    fn stubbed_probe(&self) -> Option<StubbedProbe> {
+        *self
+            .stubbed_probe
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+    }
+}
+
+/// What a probe stubbed for a test answers.
+#[cfg(test)]
+#[derive(Clone, Copy, Debug)]
+enum StubbedProbe {
+    Answers,
+    Silent,
+    NoMailbox,
+}
+
+#[cfg(test)]
+impl StubbedProbe {
+    fn answer(self) -> Result<Duration, DesktopStateError> {
+        match self {
+            Self::Answers => Ok(Duration::from_millis(42)),
+            Self::Silent => Err(DesktopStateError::MailboxUnreachable),
+            Self::NoMailbox => Err(DesktopStateError::MailboxNotAMailbox),
         }
     }
 }
@@ -226,10 +413,11 @@ impl DesktopState {
         let settings = &self.mailbox_settings;
         let choice = settings.choice();
         let card = self.card_mailboxes()?;
+        let card_id = card.map(|(current, _)| current);
         let adopted = embedded
             .as_ref()
             .map(|embedded| settings.adopted_for(&choice, embedded));
-        let effective = card.map(|(current, _)| current).or_else(|| {
+        let effective = card_id.or_else(|| {
             let route = if mode == EndpointMode::LocalOnly {
                 embedded.as_ref()
             } else {
@@ -239,17 +427,16 @@ impl DesktopState {
         });
         let operator_unavailable =
             choice.setting == MailboxSetting::Operator && settings.operator.is_none();
-        let fallback_reason = if operator_unavailable {
-            Some(MailboxFallbackReason::OperatorUnavailable)
+        let target = embedded
+            .as_ref()
+            .and_then(|embedded| settings.target(&choice, embedded))
+            .map(endpoint_id);
+        let standing = if mode == EndpointMode::LocalOnly {
+            CardStanding::Agrees
         } else {
-            match adoption {
-                Some(AccountMailboxAdoption::RotationInGrace { .. }) => {
-                    Some(MailboxFallbackReason::RotationInGrace)
-                }
-                Some(AccountMailboxAdoption::Refused) => Some(MailboxFallbackReason::NotAdopted),
-                Some(AccountMailboxAdoption::Adopted) | None => None,
-            }
+            settings.standing(target, card_id)
         };
+        let reason = fallback_reason(operator_unavailable, adoption, standing);
         let kinds = [
             (
                 adopted.as_ref().map(|adopted| endpoint_id(&adopted.route)),
@@ -277,17 +464,20 @@ impl DesktopState {
                     .map_or("other", |(_, kind)| kind)
             }),
             effective_endpoint_id: effective.map(|effective| encode_id(effective.as_bytes())),
-            fallback_reason: fallback_reason.map(MailboxFallbackReason::code),
+            fallback_reason: reason.map(MailboxFallbackReason::code),
             grace_ends_at_ms: card.and_then(|(_, grace)| grace),
         })
     }
 
     /// Persists `setting` and applies it (see the module doc): refused with
     /// [`DesktopStateError::MailboxRotationInGrace`], before anything
-    /// changes, when the account's HubCard cannot take its mailbox now, and
-    /// with [`DesktopStateError::MailboxRouteInvalid`] for an unusable custom
-    /// route. A running network restarts with it, keeping the network state
-    /// the frontend reads current through the restart.
+    /// changes, when the account's HubCard cannot take its mailbox now, with
+    /// [`DesktopStateError::MailboxRouteInvalid`] for an unusable custom
+    /// route, and with [`DesktopStateError::MailboxUnreachable`] or
+    /// [`DesktopStateError::MailboxNotAMailbox`] for a custom route that
+    /// does not answer as a mailbox. A running network restarts with it,
+    /// keeping the network state the frontend reads current through the
+    /// restart; without one, the choice waits for the next start.
     pub async fn set_mailbox_settings(
         &self,
         setting: MailboxSetting,
@@ -299,6 +489,10 @@ impl DesktopState {
             }
             self.network_generation_value.load(Ordering::Acquire)
         };
+        // The probe can take seconds, so it runs before any lock is held.
+        if let MailboxSetting::Custom { route } = &setting {
+            self.vet_custom_mailbox(route).await?;
+        }
         let restarted = {
             let _transition = self.network_owner_transition.lock().await;
             let mut network = self.network.lock().await;
@@ -328,8 +522,11 @@ impl DesktopState {
                 Some(embedded) if mode != EndpointMode::LocalOnly => {
                     network
                         .set_adopted_mailbox(Some(self.mailbox_settings.chosen_adoption(embedded)));
-                    self.restart_network_for_settings(&mut network, generation)
-                        .await
+                    let restarted = self
+                        .restart_network_for_settings(&mut network, generation)
+                        .await;
+                    self.note_mailbox_applied(&network);
+                    restarted
                 }
                 _ => false,
             }
@@ -340,6 +537,109 @@ impl DesktopState {
             let _ = self.prepare_friend_invite_if_network_running().await;
         }
         self.mailbox_settings().await
+    }
+
+    /// Probes `route` alone (see the module doc); a route the network's
+    /// transport cannot use binds nothing. Answers with the test's outcome,
+    /// never fails.
+    pub async fn test_mailbox(&self, route: MailboxRouteFile) -> MailboxTestResponse {
+        if self.shutting_down.load(Ordering::Acquire) {
+            return MailboxTestResponse::failed("unavailable");
+        }
+        let mode = self.network.lock().await.endpoint_mode();
+        let Ok(choice) = MailboxChoice::resolve(MailboxSetting::Custom { route }, mode) else {
+            return MailboxTestResponse::failed("invalid_route");
+        };
+        let Some(route) = self.mailbox_settings.hosted(&choice) else {
+            return MailboxTestResponse::failed("invalid_route");
+        };
+        match self.probe_mailbox_route(route, mode).await {
+            Ok(took) => MailboxTestResponse::answered(took),
+            Err(DesktopStateError::MailboxUnreachable) => {
+                MailboxTestResponse::failed("unreachable")
+            }
+            Err(DesktopStateError::MailboxNotAMailbox) => {
+                MailboxTestResponse::failed("not_a_mailbox")
+            }
+            Err(_) => MailboxTestResponse::failed("unavailable"),
+        }
+    }
+
+    /// Refuses a custom route the account cannot use now, before anything is
+    /// locked or changed: one the network's transport cannot use, one the
+    /// card cannot take yet (its rotation is in a grace; asked before the
+    /// probe, which would only wait), and one that does not answer.
+    async fn vet_custom_mailbox(&self, route: &MailboxRouteFile) -> Result<(), DesktopStateError> {
+        let mode = self.network.lock().await.endpoint_mode();
+        let setting = MailboxSetting::Custom {
+            route: route.clone(),
+        };
+        let choice = MailboxChoice::resolve(setting, mode)?;
+        let Some(target) = self.mailbox_settings.hosted(&choice) else {
+            return Ok(());
+        };
+        let adoption =
+            AccountNetworkSupervisor::check_mailbox_adoption(&self.app, target, now_ms()?)
+                .map_err(|_| DesktopStateError::MailboxSettingsUnavailable)?;
+        if matches!(adoption, AccountMailboxAdoption::RotationInGrace { .. }) {
+            return Err(DesktopStateError::MailboxRotationInGrace);
+        }
+        self.probe_mailbox_route(target, mode).await.map(|_| ())
+    }
+
+    /// Asks `route` whether it answers as a mailbox, over `mode`'s transport
+    /// and the relays this machine chose; the time the answer took.
+    async fn probe_mailbox_route(
+        &self,
+        route: &DefaultMailboxRoute,
+        mode: EndpointMode,
+    ) -> Result<Duration, DesktopStateError> {
+        #[cfg(test)]
+        if let Some(stubbed) = self.mailbox_settings.stubbed_probe() {
+            return stubbed.answer();
+        }
+        let relays = self.relay_settings.choice();
+        match probe_mailbox(route.destination(), mode, &relays, MAILBOX_PROBE_TIMEOUT).await {
+            Ok(took) => Ok(took),
+            Err(MailboxProbeError::Unreachable) => Err(DesktopStateError::MailboxUnreachable),
+            Err(MailboxProbeError::NotAMailbox(error)) => {
+                eprintln!("Hub desktop mailbox test: the route answers as no mailbox: {error}");
+                Err(DesktopStateError::MailboxNotAMailbox)
+            }
+            Err(MailboxProbeError::Bind(error)) => {
+                eprintln!("Hub desktop mailbox test could not start: {error}");
+                Err(DesktopStateError::MailboxSettingsUnavailable)
+            }
+        }
+    }
+
+    /// What a network start has the account's HubCard adopt (see
+    /// [`DesktopMailboxSettings::start_adoption`]): `embedded` is this
+    /// device's own mailbox.
+    pub(super) fn start_mailbox_adoption(
+        &self,
+        embedded: &DefaultMailboxRoute,
+    ) -> Option<DesktopAdoptedMailbox> {
+        let card = self.card_mailboxes().ok()?.map(|(current, _)| current);
+        self.mailbox_settings.start_adoption(embedded, card)
+    }
+
+    /// Notes that the card names the choice's mailbox, once it does, after a
+    /// start of `network` (see "Which choice wins" in the module doc).
+    pub(super) fn note_mailbox_applied(&self, network: &DesktopNetwork) {
+        if network.endpoint_mode() == EndpointMode::LocalOnly {
+            return;
+        }
+        let Some(embedded) = network.embedded_mailbox() else {
+            return;
+        };
+        let choice = self.mailbox_settings.choice();
+        let Some(target) = self.mailbox_settings.target(&choice, embedded) else {
+            return;
+        };
+        if let Ok(Some((card, _))) = self.card_mailboxes() {
+            self.mailbox_settings.note_card(endpoint_id(target), card);
+        }
     }
 
     /// The mailbox the account's HubCard names now and, while its rotation
@@ -382,6 +682,11 @@ enum MailboxFallbackReason {
     RotationInGrace,
     /// Preparing the card with the chosen mailbox failed.
     NotAdopted,
+    /// The choice is saved, and the next network start moves the card.
+    WaitsForNetwork,
+    /// The card named the chosen mailbox and was moved to another after
+    /// that, so another device of the account chose more recently.
+    ChangedElsewhere,
 }
 
 impl MailboxFallbackReason {
@@ -390,7 +695,36 @@ impl MailboxFallbackReason {
             Self::OperatorUnavailable => "operator_unavailable",
             Self::RotationInGrace => "rotation_in_grace",
             Self::NotAdopted => "mailbox_not_adopted",
+            Self::WaitsForNetwork => "waits_for_network",
+            Self::ChangedElsewhere => "changed_elsewhere",
         }
+    }
+}
+
+/// Why the card names another mailbox than the chosen one, if it does: this
+/// build has no operator mailbox; the running network's start found the
+/// card in a rotation's grace, or could not prepare it; or, without that
+/// word from a running network, the move waits for a start or another device
+/// moved the card since.
+fn fallback_reason(
+    operator_unavailable: bool,
+    adoption: Option<AccountMailboxAdoption>,
+    standing: CardStanding,
+) -> Option<MailboxFallbackReason> {
+    if operator_unavailable {
+        return Some(MailboxFallbackReason::OperatorUnavailable);
+    }
+    match adoption {
+        Some(AccountMailboxAdoption::RotationInGrace { .. }) => {
+            Some(MailboxFallbackReason::RotationInGrace)
+        }
+        Some(AccountMailboxAdoption::Refused) => Some(MailboxFallbackReason::NotAdopted),
+        Some(AccountMailboxAdoption::Adopted) => None,
+        None => match standing {
+            CardStanding::Agrees => None,
+            CardStanding::Waiting => Some(MailboxFallbackReason::WaitsForNetwork),
+            CardStanding::MovedElsewhere => Some(MailboxFallbackReason::ChangedElsewhere),
+        },
     }
 }
 
@@ -455,7 +789,45 @@ fn write_setting(path: &Path, setting: &MailboxSetting) -> std::io::Result<()> {
     std::fs::rename(&staged, path)
 }
 
-// -- Response DTO --
+/// The mailbox `path` holds; none when there is no file, and, logged, when
+/// it does not read, parse or name a mailbox.
+fn read_applied(path: &Path) -> Option<IrohEndpointId> {
+    let stored = match read_settings_file::<AppliedMailbox>(path) {
+        Ok(stored) => stored?,
+        Err(error) => {
+            eprintln!("Hub desktop applied mailbox unreadable, ignored: {error}");
+            return None;
+        }
+    };
+    let bytes: [u8; 32] = data_encoding::HEXLOWER
+        .decode(stored.mailbox.as_bytes())
+        .ok()?
+        .try_into()
+        .ok()?;
+    Some(IrohEndpointId::from_bytes(bytes))
+}
+
+/// Writes `mailbox` to `path` durably, or removes the file for none. A
+/// failure is logged: the marker only spares a start one more adoption.
+fn write_applied(path: &Path, mailbox: Option<IrohEndpointId>) {
+    let written = match mailbox {
+        Some(mailbox) => write_settings_file(
+            path,
+            &AppliedMailbox {
+                mailbox: encode_id(mailbox.as_bytes()),
+            },
+        ),
+        None => match std::fs::remove_file(path) {
+            Err(error) if error.kind() != std::io::ErrorKind::NotFound => Err(error),
+            _ => Ok(()),
+        },
+    };
+    if let Err(error) = written {
+        eprintln!("Hub desktop could not save the applied mailbox: {error}");
+    }
+}
+
+// -- Response DTOs --
 
 /// The mailbox settings (see the module doc).
 #[derive(Debug, Serialize)]
@@ -474,11 +846,40 @@ pub struct MailboxSettingsResponse {
     /// card, will name; `None` when neither is known.
     effective: Option<&'static str>,
     effective_endpoint_id: Option<String>,
-    /// `operator_unavailable`, `rotation_in_grace` or `mailbox_not_adopted`
-    /// while the card names another mailbox than the chosen one.
+    /// `operator_unavailable`, `rotation_in_grace`, `mailbox_not_adopted`,
+    /// `waits_for_network` or `changed_elsewhere` while the card names
+    /// another mailbox than the chosen one.
     fallback_reason: Option<&'static str>,
     /// When the grace of the card's latest rotation ends, while it lasts.
     grace_ends_at_ms: Option<u64>,
+}
+
+/// One mailbox test: `ok` with the time the probe took, or an `error` of
+/// `invalid_route`, `unreachable`, `not_a_mailbox` or `unavailable`.
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MailboxTestResponse {
+    ok: bool,
+    connect_ms: Option<u64>,
+    error: Option<&'static str>,
+}
+
+impl MailboxTestResponse {
+    fn answered(took: Duration) -> Self {
+        Self {
+            ok: true,
+            connect_ms: Some(u64::try_from(took.as_millis()).unwrap_or(u64::MAX)),
+            error: None,
+        }
+    }
+
+    const fn failed(error: &'static str) -> Self {
+        Self {
+            ok: false,
+            connect_ms: None,
+            error: Some(error),
+        }
+    }
 }
 
 #[cfg(test)]
@@ -502,6 +903,10 @@ mod tests {
     fn route(marker: u8) -> DefaultMailboxRoute {
         DefaultMailboxRoute::from_endpoint_addr(route_file(marker).endpoint_addr().unwrap())
             .unwrap()
+    }
+
+    fn choice(setting: MailboxSetting) -> MailboxChoice {
+        MailboxChoice::resolve(setting, EndpointMode::Public).unwrap()
     }
 
     #[test]
@@ -589,7 +994,6 @@ mod tests {
         );
         let without_operator =
             DesktopMailboxSettings::open(directory.path(), EndpointMode::Public, None);
-        let choice = |setting| MailboxChoice::resolve(setting, EndpointMode::Public).unwrap();
 
         let adopted = with_operator.adopted_for(&choice(MailboxSetting::Operator), &embedded);
         assert_eq!(endpoint_id(&adopted.route), endpoint_id(&operator));
@@ -605,33 +1009,314 @@ mod tests {
         assert_eq!(adopted.hosted, Some(endpoint_id(&route(6))));
     }
 
-    /// A start adopts only a hosted mailbox: with `this_device`, or
-    /// `operator` without an operator route, it keeps whatever the card
-    /// names, so two devices of one account never rotate the card between
-    /// their own embedded mailboxes.
+    /// A start adopts a hosted mailbox, and keeps whatever the card names
+    /// with `this_device` or `operator` without an operator route -- so two
+    /// devices of one account never rotate the card between their own
+    /// embedded mailboxes -- unless a move to this device waits.
     #[test]
-    fn a_start_adopts_only_a_hosted_mailbox() {
+    fn a_start_adopts_a_hosted_mailbox_and_moves_to_this_device_only_when_asked() {
         let directory = tempfile::tempdir().unwrap();
+        let embedded = route(4);
         let operator = route(5);
+        let elsewhere = Some(endpoint_id(&route(9)));
         let with_operator = DesktopMailboxSettings::open(
             directory.path(),
             EndpointMode::Public,
             Some(operator.clone()),
         );
-        let adopted = with_operator
-            .start_adoption()
-            .expect("the operator's mailbox");
-        assert_eq!(endpoint_id(&adopted.route), endpoint_id(&operator));
-        assert_eq!(adopted.hosted, Some(endpoint_id(&operator)));
+        for card in [None, elsewhere, Some(endpoint_id(&operator))] {
+            let adopted = with_operator
+                .start_adoption(&embedded, card)
+                .expect("the operator's mailbox");
+            assert_eq!(endpoint_id(&adopted.route), endpoint_id(&operator));
+            assert_eq!(adopted.hosted, Some(endpoint_id(&operator)));
+        }
 
         let without_operator =
             DesktopMailboxSettings::open(directory.path(), EndpointMode::Public, None);
-        assert!(without_operator.start_adoption().is_none());
+        for card in [None, elsewhere, Some(endpoint_id(&embedded))] {
+            assert!(without_operator.start_adoption(&embedded, card).is_none());
+        }
 
+        // This device only: nothing to move while the card names this
+        // device's mailbox, or none yet.
         with_operator
-            .save(MailboxChoice::resolve(MailboxSetting::ThisDevice, EndpointMode::Public).unwrap())
+            .save(choice(MailboxSetting::ThisDevice))
             .unwrap();
-        assert!(with_operator.start_adoption().is_none());
+        assert!(with_operator.start_adoption(&embedded, None).is_none());
+        assert!(
+            with_operator
+                .start_adoption(&embedded, Some(endpoint_id(&embedded)))
+                .is_none()
+        );
+        let moved = with_operator
+            .start_adoption(&embedded, elsewhere)
+            .expect("the move to this device waits");
+        assert_eq!(endpoint_id(&moved.route), endpoint_id(&embedded));
+        assert_eq!(moved.hosted, None);
+    }
+
+    /// The choice of `this_device`, made while the network was down: the
+    /// card still names another mailbox at every restart until a start moves
+    /// it, and then no start moves it again.
+    #[test]
+    fn this_device_chosen_while_the_network_was_down_survives_restarts() {
+        let directory = tempfile::tempdir().unwrap();
+        let embedded = route(4);
+        let operator = route(5);
+        let operator_id = endpoint_id(&operator);
+        let open = || {
+            DesktopMailboxSettings::open(
+                directory.path(),
+                EndpointMode::Public,
+                Some(operator.clone()),
+            )
+        };
+        open().save(choice(MailboxSetting::ThisDevice)).unwrap();
+
+        for _ in 0..3 {
+            let restarted = open();
+            let moved = restarted
+                .start_adoption(&embedded, Some(operator_id))
+                .expect("the move to this device still waits");
+            assert_eq!(endpoint_id(&moved.route), endpoint_id(&embedded));
+        }
+
+        // A start moves the card, and notes it.
+        let started = open();
+        started.note_card(endpoint_id(&embedded), endpoint_id(&embedded));
+        assert_eq!(open().applied(), Some(endpoint_id(&embedded)));
+        assert!(
+            open()
+                .start_adoption(&embedded, Some(endpoint_id(&embedded)))
+                .is_none()
+        );
+    }
+
+    /// Once the card has named the choice's mailbox, a start that finds it
+    /// moved leaves it alone: another device chose later. Choosing again is
+    /// the explicit move back.
+    #[test]
+    fn a_card_moved_by_another_device_is_left_alone_until_the_choice_is_made_again() {
+        let directory = tempfile::tempdir().unwrap();
+        let embedded = route(4);
+        let operator = route(5);
+        let operator_id = endpoint_id(&operator);
+        let other_id = endpoint_id(&route(9));
+        let settings = DesktopMailboxSettings::open(
+            directory.path(),
+            EndpointMode::Public,
+            Some(operator.clone()),
+        );
+
+        // Before the card names the operator's mailbox: adopted.
+        assert!(settings.start_adoption(&embedded, Some(other_id)).is_some());
+        settings.note_card(operator_id, other_id);
+        assert_eq!(settings.applied(), None);
+        settings.note_card(operator_id, operator_id);
+        assert_eq!(settings.applied(), Some(operator_id));
+        assert_eq!(
+            settings.standing(Some(operator_id), Some(other_id)),
+            CardStanding::MovedElsewhere
+        );
+
+        // The card moved: left alone, across restarts too.
+        for _ in 0..2 {
+            let reopened = DesktopMailboxSettings::open(
+                directory.path(),
+                EndpointMode::Public,
+                Some(operator.clone()),
+            );
+            assert!(reopened.start_adoption(&embedded, Some(other_id)).is_none());
+        }
+        // While it names the mailbox, a start refreshes it as before.
+        assert!(
+            settings
+                .start_adoption(&embedded, Some(operator_id))
+                .is_some()
+        );
+
+        // Choosing the same mailbox again forgets the old note.
+        settings.save(choice(MailboxSetting::Operator)).unwrap();
+        assert_eq!(settings.applied(), None);
+        assert!(!directory.path().join(MAILBOX_APPLIED_FILE).exists());
+        assert_eq!(
+            settings.standing(Some(operator_id), Some(other_id)),
+            CardStanding::Waiting
+        );
+        assert!(settings.start_adoption(&embedded, Some(other_id)).is_some());
+    }
+
+    /// Two devices of one account with different hosted choices, one card:
+    /// the card changes when a device is asked to choose, never at a start.
+    #[test]
+    fn two_devices_with_different_hosted_choices_do_not_flip_the_card() {
+        struct Device {
+            _directory: tempfile::TempDir,
+            settings: DesktopMailboxSettings,
+            embedded: DefaultMailboxRoute,
+        }
+
+        impl Device {
+            fn new(marker: u8, operator: Option<DefaultMailboxRoute>) -> Self {
+                let directory = tempfile::tempdir().unwrap();
+                let settings =
+                    DesktopMailboxSettings::open(directory.path(), EndpointMode::Public, operator);
+                Self {
+                    _directory: directory,
+                    settings,
+                    embedded: route(marker),
+                }
+            }
+
+            /// Notes what a start or an explicit move left on the card.
+            fn note(&self, card: Option<IrohEndpointId>) {
+                let choice = self.settings.choice();
+                if let (Some(target), Some(card)) =
+                    (self.settings.target(&choice, &self.embedded), card)
+                {
+                    self.settings.note_card(endpoint_id(target), card);
+                }
+            }
+
+            /// A network start of this device on the account's `card`.
+            fn start(&self, card: &mut Option<IrohEndpointId>, moves: &mut usize) {
+                if let Some(adopted) = self.settings.start_adoption(&self.embedded, *card) {
+                    let next = Some(endpoint_id(&adopted.route));
+                    *moves += usize::from(next != *card);
+                    *card = next;
+                }
+                self.note(*card);
+            }
+
+            /// The choice made in the settings while the network runs.
+            fn choose(
+                &self,
+                setting: MailboxSetting,
+                card: &mut Option<IrohEndpointId>,
+                moves: &mut usize,
+            ) {
+                self.settings.save(choice(setting)).unwrap();
+                let next = Some(endpoint_id(
+                    &self.settings.chosen_adoption(&self.embedded).route,
+                ));
+                *moves += usize::from(next != *card);
+                *card = next;
+                self.note(*card);
+            }
+        }
+
+        let operator = route(5);
+        let custom = route(6);
+        let first = Device::new(10, Some(operator.clone()));
+        let second = Device::new(11, Some(operator.clone()));
+        let mut card = None;
+        let mut moves = 0;
+
+        first.start(&mut card, &mut moves);
+        assert_eq!(card, Some(endpoint_id(&operator)));
+        second.start(&mut card, &mut moves);
+        assert_eq!(moves, 1, "the operator's mailbox is adopted once");
+
+        // The second device chooses a custom mailbox, the latest choice.
+        second.choose(
+            MailboxSetting::Custom {
+                route: route_file(6),
+            },
+            &mut card,
+            &mut moves,
+        );
+        assert_eq!(card, Some(endpoint_id(&custom)));
+        assert_eq!(moves, 2);
+
+        // Any number of starts on either device leave the card where the
+        // latest choice put it.
+        for _ in 0..3 {
+            first.start(&mut card, &mut moves);
+            second.start(&mut card, &mut moves);
+        }
+        assert_eq!(card, Some(endpoint_id(&custom)));
+        assert_eq!(moves, 2, "no start rotated the card");
+
+        // The first device chooses again and now wins.
+        first.choose(MailboxSetting::Operator, &mut card, &mut moves);
+        assert_eq!(card, Some(endpoint_id(&operator)));
+        for _ in 0..3 {
+            second.start(&mut card, &mut moves);
+            first.start(&mut card, &mut moves);
+        }
+        assert_eq!(card, Some(endpoint_id(&operator)));
+        assert_eq!(moves, 3);
+    }
+
+    #[test]
+    fn the_applied_mailbox_reads_back_and_a_bad_file_names_none() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join(MAILBOX_APPLIED_FILE);
+        assert_eq!(read_applied(&path), None);
+
+        let mailbox = endpoint_id(&route(7));
+        write_applied(&path, Some(mailbox));
+        assert_eq!(read_applied(&path), Some(mailbox));
+        assert_eq!(
+            std::fs::read_to_string(&path).unwrap(),
+            format!(r#"{{"mailbox":"{}"}}"#, encode_id(mailbox.as_bytes()))
+        );
+        assert!(!directory.path().join("mailbox-applied.json.tmp").exists());
+        write_applied(&path, None);
+        assert!(!path.exists());
+        write_applied(&path, None);
+
+        for contents in [
+            b"not json".to_vec(),
+            br#"{"mailbox":"short"}"#.to_vec(),
+            br#"{"mailbox":"zz"}"#.to_vec(),
+            br#"{"mailbox":null}"#.to_vec(),
+            format!(r#"{{"mailbox":"{}","other":1}}"#, "a".repeat(64)).into_bytes(),
+        ] {
+            std::fs::write(&path, &contents).unwrap();
+            assert_eq!(
+                read_applied(&path),
+                None,
+                "{}",
+                String::from_utf8_lossy(&contents)
+            );
+        }
+    }
+
+    #[test]
+    fn the_settings_say_why_the_card_names_another_mailbox() {
+        use AccountMailboxAdoption::{Adopted, Refused, RotationInGrace};
+        use CardStanding::{Agrees, MovedElsewhere, Waiting};
+
+        let grace = RotationInGrace {
+            grace_ends_at_ms: 1,
+        };
+        let cases = [
+            (false, None, Agrees, None),
+            (false, None, Waiting, Some("waits_for_network")),
+            (false, None, MovedElsewhere, Some("changed_elsewhere")),
+            // A running network's own word comes first.
+            (false, Some(grace), Waiting, Some("rotation_in_grace")),
+            (
+                false,
+                Some(Refused),
+                MovedElsewhere,
+                Some("mailbox_not_adopted"),
+            ),
+            (false, Some(Adopted), Waiting, None),
+            // A build without an operator's mailbox explains itself.
+            (true, Some(grace), Waiting, Some("operator_unavailable")),
+            (true, None, Agrees, Some("operator_unavailable")),
+        ];
+        for (operator_unavailable, adoption, standing, expected) in cases {
+            assert_eq!(
+                fallback_reason(operator_unavailable, adoption, standing)
+                    .map(MailboxFallbackReason::code),
+                expected,
+                "{operator_unavailable} {adoption:?} {standing:?}"
+            );
+        }
     }
 
     #[test]
@@ -716,9 +1401,95 @@ mod tests {
         }
     }
 
+    /// A custom route the probe finds silent, or no mailbox, is refused
+    /// before anything is saved; one that answers is taken and persisted.
+    #[tokio::test]
+    async fn a_custom_route_that_does_not_answer_is_refused_before_anything_changes() {
+        let directory = tempfile::tempdir().unwrap();
+        let state = DesktopState::open(Some(directory.path())).unwrap();
+        let path = state.app.store().data_dir().join(MAILBOX_SETTINGS_FILE);
+        let custom = MailboxSetting::Custom {
+            route: route_file(12),
+        };
+
+        state.mailbox_settings.stub_probe(StubbedProbe::Silent);
+        assert!(matches!(
+            state.set_mailbox_settings(custom.clone()).await,
+            Err(DesktopStateError::MailboxUnreachable)
+        ));
+        state.mailbox_settings.stub_probe(StubbedProbe::NoMailbox);
+        assert!(matches!(
+            state.set_mailbox_settings(custom.clone()).await,
+            Err(DesktopStateError::MailboxNotAMailbox)
+        ));
+        assert!(!path.exists());
+        assert_eq!(
+            state.mailbox_settings.choice().setting,
+            MailboxSetting::Operator
+        );
+
+        state.mailbox_settings.stub_probe(StubbedProbe::Answers);
+        let settings = state.set_mailbox_settings(custom.clone()).await.unwrap();
+        let settings = serde_json::to_value(settings).unwrap();
+        assert_eq!(settings["choice"], "custom");
+        assert_eq!(read_setting(&path), custom);
+    }
+
+    /// Only a custom route is probed: the operator's mailbox is the build's
+    /// own, and this device's answers by being here.
+    #[tokio::test]
+    async fn only_a_custom_route_is_probed() {
+        let directory = tempfile::tempdir().unwrap();
+        let state = DesktopState::open(Some(directory.path())).unwrap();
+        state.mailbox_settings.stub_probe(StubbedProbe::Silent);
+
+        for setting in [MailboxSetting::ThisDevice, MailboxSetting::Operator] {
+            let settings = state.set_mailbox_settings(setting.clone()).await.unwrap();
+            let settings = serde_json::to_value(settings).unwrap();
+            assert_eq!(settings["choice"], setting.code());
+        }
+    }
+
+    /// `route` tested on `state`, as the command answers it.
+    async fn tested(state: &DesktopState, route: MailboxRouteFile) -> serde_json::Value {
+        serde_json::to_value(state.test_mailbox(route).await).unwrap()
+    }
+
+    #[tokio::test]
+    async fn a_route_test_says_why_it_fails() {
+        let directory = tempfile::tempdir().unwrap();
+        let state = DesktopState::open(Some(directory.path())).unwrap();
+
+        state.mailbox_settings.stub_probe(StubbedProbe::Answers);
+        assert_eq!(
+            tested(&state, route_file(13)).await,
+            serde_json::json!({ "ok": true, "connectMs": 42, "error": null })
+        );
+        for (probe, error) in [
+            (StubbedProbe::Silent, "unreachable"),
+            (StubbedProbe::NoMailbox, "not_a_mailbox"),
+        ] {
+            state.mailbox_settings.stub_probe(probe);
+            assert_eq!(
+                tested(&state, route_file(13)).await,
+                serde_json::json!({ "ok": false, "connectMs": null, "error": error })
+            );
+        }
+
+        // A route public transport cannot use is refused before any probe.
+        state.mailbox_settings.stub_probe(StubbedProbe::Answers);
+        let mut local = route_file(13);
+        local.relay_urls.clear();
+        assert_eq!(
+            tested(&state, local).await,
+            serde_json::json!({ "ok": false, "connectMs": null, "error": "invalid_route" })
+        );
+    }
+
     /// A third mailbox while the HubCard's rotation is in its grace is
-    /// refused with its typed code before anything changes; switching back
-    /// to the mailbox in grace is taken and persisted.
+    /// refused with its typed code before anything changes, and before the
+    /// route is probed; switching back to the mailbox in grace is taken and
+    /// persisted.
     #[cfg(windows)]
     #[tokio::test]
     async fn a_third_mailbox_during_a_grace_is_refused() {
@@ -750,6 +1521,9 @@ mod tests {
         );
         assert!(settings["graceEndsAtMs"].as_u64().unwrap() > now_ms().unwrap());
 
+        // A silent probe would refuse the route as unreachable if it ran
+        // first.
+        state.mailbox_settings.stub_probe(StubbedProbe::Silent);
         assert!(matches!(
             state
                 .set_mailbox_settings(MailboxSetting::Custom {
@@ -764,6 +1538,7 @@ mod tests {
             MailboxSetting::Operator
         );
 
+        state.mailbox_settings.stub_probe(StubbedProbe::Answers);
         let settings = state
             .set_mailbox_settings(MailboxSetting::Custom {
                 route: route_file(9),

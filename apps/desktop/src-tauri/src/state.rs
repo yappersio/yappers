@@ -100,7 +100,7 @@ pub use dm_attachments::{
 mod dm_calls;
 mod mailbox_settings;
 use mailbox_settings::DesktopMailboxSettings;
-pub use mailbox_settings::{MailboxSetting, MailboxSettingsResponse};
+pub use mailbox_settings::{MailboxSetting, MailboxSettingsResponse, MailboxTestResponse};
 mod presence_settings;
 use presence_settings::DesktopPresenceSettings;
 pub use presence_settings::{PresenceSettings, ScopedChannelTypers, ScopedSpacePresenceResponse};
@@ -646,6 +646,11 @@ pub enum DesktopStateError {
     /// The account's HubCard cannot take the chosen mailbox until its latest
     /// rotation's grace ends (plan slice M07i).
     MailboxRotationInGrace,
+    /// A custom mailbox route did not answer in time (test round 1, T39).
+    MailboxUnreachable,
+    /// A custom mailbox route's endpoint answered, but not as a Hub mailbox
+    /// does (test round 1, T39).
+    MailboxNotAMailbox,
     MailboxSettingsUnavailable,
     /// A custom relay list breaks the relay URL rules (plan slice N1).
     RelayUrlsInvalid(hub_net::CustomRelaysError),
@@ -1262,7 +1267,7 @@ impl DesktopState {
             // adopts a chosen hosted mailbox; otherwise, and on the
             // local-only network, it keeps the one it names.
             let adopted = (embedded.mode != EndpointMode::LocalOnly)
-                .then(|| self.mailbox_settings.start_adoption())
+                .then(|| self.start_mailbox_adoption(&mailbox))
                 .flatten();
             network.configure(DesktopNetworkConfig::embedded(
                 embedded.mode,
@@ -1751,6 +1756,11 @@ impl DesktopState {
                         revision = self
                             .set_network_condition_for_generation(generation, condition)
                             .or(revision);
+                        // The start had the card adopt the chosen mailbox, if
+                        // it could (plan slice M07i, test round 1, T39).
+                        if condition.status == NetworkStatus::Ready {
+                            self.note_mailbox_applied(&network);
+                        }
                     }
                     return revision;
                 }

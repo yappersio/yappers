@@ -11,6 +11,7 @@ mod diagnostics;
 pub mod endpoint;
 pub mod frame_io;
 pub mod live_audio;
+mod mailbox_probe;
 pub mod protocols;
 pub mod relays;
 pub mod resources;
@@ -65,6 +66,7 @@ pub use frame_io::{
     read_frame_with_byte_budget, read_wire_body, write_frame, write_frame_generic,
     write_frame_until, write_wire_body,
 };
+pub use mailbox_probe::{MailboxProbeError, probe_mailbox};
 pub use protocols::{
     DeviceCatalogClient, DeviceCatalogClientError, DeviceCatalogHandler, DeviceCatalogService,
     DeviceCatalogServiceError, FriendControlBody, FriendPacketClient, FriendPacketClientError,
