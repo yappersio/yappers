@@ -188,6 +188,32 @@ describe("Aperture Space identity", () => {
     expect(markup).toContain("Yenilenemedi");
     expect(markup).toContain("Yeniden dene");
   });
+
+  it("keeps one live status region and the same member facts through refresh and failure", () => {
+    for (const locale of ["en", "tr"] as const) {
+      for (const state of ["ready", "refreshing", "error"] as const) {
+        const markup = render(
+          <SpaceHeader
+            {...props}
+            status={state}
+            facts={{ syncing: null, members: 38, online: 5, peers: null }}
+            onRetry={() => undefined}
+          />,
+          locale,
+        );
+        const root = parseMarkup(markup);
+        const regions = findAll(root, { "data-part": "status", role: "status" });
+        expect(regions).toHaveLength(1);
+        expect(regions[0].attrs["data-state"]).toBe(state);
+        expect(findAll(root, { "data-part": "members" })).toHaveLength(1);
+        expect(findAll(root, { "data-part": "here" })).toHaveLength(1);
+        if (state === "ready") expect(textContent(regions[0])).toBe("");
+        else expect(textContent(regions[0]).length).toBeGreaterThan(0);
+        expect(findAll(regions[0], { "data-scope": "button", "data-part": "root" }))
+          .toHaveLength(state === "error" ? 1 : 0);
+      }
+    }
+  });
 });
 
 describe("Aperture small decor", () => {

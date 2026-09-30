@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
 import {
   createScopedSpaceQueryStore,
@@ -7,6 +7,9 @@ import {
   type ScopedSpaceListEntry,
   type ScopedSpaceRolesEntry,
 } from "./scopedSpaceQueryStore";
+import { SCOPED_REFRESH_DELAY_MS, scopedRefreshVisible } from "./scopedRefreshPolicy";
+
+afterEach(() => vi.useRealTimers());
 
 function readyList(spaces: ScopedSpaceListEntry["spaces"] = []): ScopedSpaceListEntry {
   return { kind: "spaceList", status: "ready", spaces, syncing: [], requestGeneration: 1, errorCode: null };
@@ -190,5 +193,118 @@ describe("createScopedSpaceQueryStore", () => {
     releases.forEach((release) => release());
     store.getState().replace("next", readyList());
     expect(store.getState().order).toHaveLength(MAX_SCOPED_QUERY_ENTRIES);
+  });
+});
+
+describe("scoped query store background refresh lifecycle", () => {
+  it("keeps fast cached empty reads quiet and preserves their data references", () => {
+    vi.useFakeTimers();
+    const store = createScopedSpaceQueryStore();
+    const previous = readyList();
+    store.getState().replace("spaceList", previous);
+    store.getState().replace("spaceList", { ...previous, status: "loading", requestGeneration: 2 });
+    const marker = store.getState().entries.spaceList as ScopedSpaceListEntry;
+    expect(marker.status).toBe("refreshing");
+    expect(scopedRefreshVisible(marker)).toBe(false);
+    expect(marker.requestGeneration).toBe(2);
+    expect(marker.spaces).toBe(previous.spaces);
+    expect(marker.syncing).toBe(previous.syncing);
+    vi.advanceTimersByTime(100);
+    store.getState().replace("spaceList", { ...marker, status: "ready" });
+    vi.advanceTimersByTime(SCOPED_REFRESH_DELAY_MS);
+    expect(store.getState().entries.spaceList.status).toBe("ready");
+    expect(scopedRefreshVisible(store.getState().entries.spaceList)).toBe(false);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it("reveals a slow refresh after one second without reordering cached keys", () => {
+    vi.useFakeTimers();
+    const store = createScopedSpaceQueryStore();
+    store.getState().replace("spaceList", readyList());
+    store.getState().replace("spaceList", { ...readyList(), status: "refreshing", requestGeneration: 2 });
+    store.getState().replace("channels:other", readyList());
+    vi.advanceTimersByTime(SCOPED_REFRESH_DELAY_MS - 1);
+    expect(scopedRefreshVisible(store.getState().entries.spaceList)).toBe(false);
+    vi.advanceTimersByTime(1);
+    expect(store.getState().entries.spaceList).toMatchObject({ status: "refreshing", refreshVisible: true, requestGeneration: 2 });
+    expect(store.getState().order).toEqual(["spaceList", "channels:other"]);
+  });
+
+  it("cancels the delayed status when a query is removed", () => {
+    vi.useFakeTimers();
+    const store = createScopedSpaceQueryStore();
+    store.getState().replace("spaceList", readyList());
+    store.getState().replace("spaceList", { ...readyList(), status: "refreshing" });
+    store.getState().remove("spaceList");
+    expect(vi.getTimerCount()).toBe(0);
+    vi.advanceTimersByTime(SCOPED_REFRESH_DELAY_MS);
+    expect(store.getState().entries.spaceList).toBeUndefined();
+  });
+
+  it.each(["reset", "account switch"])("cancels all delayed statuses on %s", (change) => {
+    vi.useFakeTimers();
+    const store = createScopedSpaceQueryStore();
+    store.getState().activateAccount("account-a");
+    store.getState().replace("spaceList", readyList());
+    store.getState().replace("spaceList", { ...readyList(), status: "refreshing" });
+    if (change === "reset") store.getState().reset();
+    else store.getState().activateAccount("account-b");
+    expect(vi.getTimerCount()).toBe(0);
+    const current = readyList();
+    store.getState().replace("spaceList", current);
+    vi.advanceTimersByTime(SCOPED_REFRESH_DELAY_MS);
+    expect(store.getState().entries.spaceList).toBe(current);
+  });
+
+  it("keeps a same-account activation from cancelling an in-flight refresh", () => {
+    vi.useFakeTimers();
+    const store = createScopedSpaceQueryStore();
+    store.getState().activateAccount("account-a");
+    store.getState().replace("spaceList", readyList());
+    store.getState().replace("spaceList", { ...readyList(), status: "refreshing" });
+    store.getState().activateAccount("account-a");
+    vi.advanceTimersByTime(SCOPED_REFRESH_DELAY_MS);
+    expect(scopedRefreshVisible(store.getState().entries.spaceList)).toBe(true);
+  });
+
+  it("cancels an evicted query's timer while keeping the pinned list", () => {
+    vi.useFakeTimers();
+    const store = createScopedSpaceQueryStore();
+    store.getState().replace("spaceList", readyList());
+    store.getState().replace("channels:old", readyList());
+    store.getState().replace("channels:old", { ...readyList(), status: "refreshing" });
+    for (let index = 0; index < MAX_SCOPED_QUERY_ENTRIES; index += 1) {
+      store.getState().replace(`channels:prefetch-${index}`, readyList());
+    }
+    expect(vi.getTimerCount()).toBe(0);
+    vi.advanceTimersByTime(SCOPED_REFRESH_DELAY_MS);
+    expect(store.getState().entries["channels:old"]).toBeUndefined();
+    expect(store.getState().entries.spaceList).toBeDefined();
+  });
+
+  it("never applies the delayed marker of a superseded request", () => {
+    vi.useFakeTimers();
+    const store = createScopedSpaceQueryStore();
+    store.getState().replace("spaceList", readyList());
+    store.getState().replace("spaceList", { ...readyList(), status: "refreshing", requestGeneration: 2 });
+    vi.advanceTimersByTime(900);
+    store.getState().replace("spaceList", { ...readyList(), status: "refreshing", requestGeneration: 3 });
+    vi.advanceTimersByTime(100);
+    expect(store.getState().entries.spaceList).toMatchObject({ status: "refreshing", refreshVisible: false, requestGeneration: 3 });
+    vi.advanceTimersByTime(900);
+    expect(store.getState().entries.spaceList).toMatchObject({ status: "refreshing", refreshVisible: true, requestGeneration: 3 });
+  });
+
+  it("keeps older-page loading distinct from quiet newest-page refreshes", () => {
+    vi.useFakeTimers();
+    const store = createScopedSpaceQueryStore();
+    const entry = {
+      kind: "messages" as const, spaceId: "space", channelId: "channel", status: "loadingMore" as const,
+      messages: [], nextCursor: "older", requestGeneration: 1, errorCode: null,
+    };
+    store.getState().replace("messages:space:channel", entry);
+    store.getState().replace("messages:space:channel", { ...entry, status: "refreshing" });
+    expect(store.getState().entries["messages:space:channel"].status).toBe("loadingMore");
+    expect(vi.getTimerCount()).toBe(0);
   });
 });

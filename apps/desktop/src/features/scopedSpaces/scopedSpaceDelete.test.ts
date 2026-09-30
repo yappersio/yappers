@@ -11,6 +11,7 @@ import {
 } from "./scopedSpaceDelete";
 import { SCOPED_SPACE_LIST_KEY } from "./scopedSpaceQueryRuntime";
 import { scopedSpaceQueryStore, type ScopedQueryStatus } from "./scopedSpaceQueryStore";
+import { scopedRefreshVisible } from "./scopedRefreshPolicy";
 
 const SPACE_ID = "a".repeat(64);
 const copy = enCatalog.spaceManage;
@@ -28,6 +29,7 @@ function request(overrides: Partial<Parameters<typeof scopedSpaceDeleteRequest>[
 
 afterEach(() => {
   scopedSpaceQueryStore.getState().reset();
+  vi.useRealTimers();
 });
 
 describe("scopedSpaceDeleteRequest", () => {
@@ -149,6 +151,24 @@ describe("ownsListedScopedSpace", () => {
   it("holds while a settled list shows the Space as the reader's own", () => {
     seed([{ isOwner: true }]);
     expect(ownsListedScopedSpace(SPACE_ID)).toBe(true);
+  });
+
+  it("keeps the ownership guard undecided during a quiet refresh of the same cached list", () => {
+    vi.useFakeTimers();
+    seed([]);
+    const cached = scopedSpaceQueryStore.getState().entries[SCOPED_SPACE_LIST_KEY];
+    scopedSpaceQueryStore.getState().replace(SCOPED_SPACE_LIST_KEY, {
+      ...cached, status: "loading", requestGeneration: 2,
+    });
+    const pending = scopedSpaceQueryStore.getState().entries[SCOPED_SPACE_LIST_KEY];
+    expect(pending.kind === "spaceList" && cached.kind === "spaceList" && pending.spaces === cached.spaces)
+      .toBe(true);
+    expect(scopedRefreshVisible(pending)).toBe(false);
+    expect(ownsListedScopedSpace(SPACE_ID)).toBe(true);
+    scopedSpaceQueryStore.getState().replace(SCOPED_SPACE_LIST_KEY, {
+      ...cached, status: "ready", requestGeneration: 2,
+    });
+    expect(ownsListedScopedSpace(SPACE_ID)).toBe(false);
   });
 
   it("fails once the settled list lacks the Space, or shows someone else as its owner", () => {

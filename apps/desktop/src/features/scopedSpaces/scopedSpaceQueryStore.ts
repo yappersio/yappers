@@ -12,6 +12,7 @@
 // The Space list is pinned, and visible readers lease their keys so
 // idle prefetch cannot evict the data they are showing. Hidden Activity
 // readers release their leases when React pauses their effects.
+// Background reads stay refreshing internally; their visible indicator waits one second.
 
 import { useLayoutEffect } from "react";
 import { useStore } from "zustand";
@@ -32,6 +33,7 @@ import type {
   ScopedSyncingSpace,
 } from "../../bridge/scopedSpacesBridge";
 import { SCOPED_SPACE_LIST_KEY } from "./scopedSpaceQueryRuntime";
+import { createScopedRefreshPolicy } from "./scopedRefreshPolicy";
 
 export type ScopedQueryStatus =
   | "idle"
@@ -43,6 +45,8 @@ export type ScopedQueryStatus =
 
 interface ScopedEntryBase {
   status: ScopedQueryStatus;
+  /** Presentation only: false during the first second of a background read. */
+  refreshVisible?: boolean;
   /** Set by the dispatching fetch action before it awaits anything; a resolving fetch only ever writes its result when this still matches, so a late response can never overwrite a newer fetch's data (see `scopedSpaceQueryRuntime.ts`'s own `isLatestGeneration`). */
   requestGeneration: number;
   errorCode: string | null;
@@ -145,57 +149,70 @@ export const MAX_SCOPED_QUERY_ENTRIES = 64;
 
 export function createScopedSpaceQueryStore(): ScopedSpaceQueryStore {
   const leases = new Map<string, Map<string, number>>();
-  return createStore<ScopedSpaceQueryState>()((set) => ({
-    accountId: null,
-    entries: {},
-    order: [],
-    activateAccount: (accountId) =>
-      set((state) =>
-        state.accountId === accountId ? state : { accountId, entries: {}, order: [] },
-      ),
-    replace: (key, entry) =>
-      set((state) => {
-        const order = [...state.order.filter((candidate) => candidate !== key), key];
-        const entries = { ...state.entries, [key]: entry };
-        if (order.length <= MAX_SCOPED_QUERY_ENTRIES) {
-          return { entries, order };
+  return createStore<ScopedSpaceQueryState>()((set, get) => {
+    const refresh = createScopedRefreshPolicy(
+      (key) => get().entries[key],
+      (key, entry) => set((state) => ({ entries: { ...state.entries, [key]: entry } })),
+    );
+    return {
+      accountId: null,
+      entries: {},
+      order: [],
+      activateAccount: (accountId) =>
+        set((state) => {
+          if (state.accountId === accountId) return state;
+          refresh.clear();
+          return { accountId, entries: {}, order: [] };
+        }),
+      replace: (key, entry) =>
+        set((state) => {
+          const order = [...state.order.filter((candidate) => candidate !== key), key];
+          const entries = { ...state.entries, [key]: refresh.prepare(key, entry) };
+          if (order.length <= MAX_SCOPED_QUERY_ENTRIES) {
+            return { entries, order };
+          }
+          const visible = state.accountId === null ? undefined : leases.get(state.accountId);
+          let excess = order.length - MAX_SCOPED_QUERY_ENTRIES;
+          const boundedOrder = order.filter((candidate) => {
+            if (excess === 0 || candidate === SCOPED_SPACE_LIST_KEY || visible?.has(candidate)) return true;
+            refresh.cancel(candidate);
+            delete entries[candidate];
+            excess -= 1;
+            return false;
+          });
+          return { entries, order: boundedOrder };
+        }),
+      retain: (accountId, key) => {
+        let accountLeases = leases.get(accountId);
+        if (accountLeases === undefined) {
+          accountLeases = new Map();
+          leases.set(accountId, accountLeases);
         }
-        const visible = state.accountId === null ? undefined : leases.get(state.accountId);
-        let excess = order.length - MAX_SCOPED_QUERY_ENTRIES;
-        const boundedOrder = order.filter((candidate) => {
-          if (excess === 0 || candidate === SCOPED_SPACE_LIST_KEY || visible?.has(candidate)) return true;
-          delete entries[candidate];
-          excess -= 1;
-          return false;
-        });
-        return { entries, order: boundedOrder };
-      }),
-    retain: (accountId, key) => {
-      let accountLeases = leases.get(accountId);
-      if (accountLeases === undefined) {
-        accountLeases = new Map();
-        leases.set(accountId, accountLeases);
-      }
-      accountLeases.set(key, (accountLeases.get(key) ?? 0) + 1);
-      let released = false;
-      return () => {
-        if (released) return;
-        released = true;
-        const count = accountLeases.get(key) ?? 0;
-        if (count > 1) accountLeases.set(key, count - 1);
-        else accountLeases.delete(key);
-        if (accountLeases.size === 0) leases.delete(accountId);
-      };
-    },
-    remove: (key) =>
-      set((state) => {
-        if (!(key in state.entries)) return state;
-        const entries = { ...state.entries };
-        delete entries[key];
-        return { entries, order: state.order.filter((candidate) => candidate !== key) };
-      }),
-    reset: () => set({ accountId: null, entries: {}, order: [] }),
-  }));
+        accountLeases.set(key, (accountLeases.get(key) ?? 0) + 1);
+        let released = false;
+        return () => {
+          if (released) return;
+          released = true;
+          const count = accountLeases.get(key) ?? 0;
+          if (count > 1) accountLeases.set(key, count - 1);
+          else accountLeases.delete(key);
+          if (accountLeases.size === 0) leases.delete(accountId);
+        };
+      },
+      remove: (key) =>
+        set((state) => {
+          refresh.cancel(key);
+          if (!(key in state.entries)) return state;
+          const entries = { ...state.entries };
+          delete entries[key];
+          return { entries, order: state.order.filter((candidate) => candidate !== key) };
+        }),
+      reset: () => {
+        refresh.clear();
+        set({ accountId: null, entries: {}, order: [] });
+      },
+    };
+  });
 }
 
 export const scopedSpaceQueryStore = createScopedSpaceQueryStore();

@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import {
   scopedChannelAccess,
@@ -33,6 +33,9 @@ import {
   SCOPED_SPACE_LIST_KEY,
 } from "./scopedSpaceQueryRuntime";
 import { createScopedSpaceQueryStore } from "./scopedSpaceQueryStore";
+import { SCOPED_REFRESH_DELAY_MS, scopedRefreshVisible } from "./scopedRefreshPolicy";
+
+afterEach(() => vi.useRealTimers());
 
 vi.mock("../../bridge/scopedSpacesBridge", () => ({
   scopedListSpaces: vi.fn(),
@@ -109,7 +112,7 @@ describe("fetchScopedSpaceList", () => {
     expect(store.getState().entries[SCOPED_SPACE_LIST_KEY]).toMatchObject({ status: "ready", syncing });
     vi.mocked(scopedListSpaces).mockRejectedValue({ code: "scoped_network_unavailable" });
     const refresh = fetchScopedSpaceList(store);
-    expect(store.getState().entries[SCOPED_SPACE_LIST_KEY]).toMatchObject({ status: "loading", syncing });
+    expect(store.getState().entries[SCOPED_SPACE_LIST_KEY]).toMatchObject({ status: "refreshing", refreshVisible: false, syncing });
     await refresh;
     expect(store.getState().entries[SCOPED_SPACE_LIST_KEY]).toMatchObject({ status: "error", syncing });
   });
@@ -308,7 +311,8 @@ describe("fetchScopedSpaceRoles", () => {
     });
   });
 
-  it("marks a first fetch loading and a later one refreshing over the retained roles", () => {
+  it("marks a first fetch loading and delays the later refresh indicator over retained roles", () => {
+    vi.useFakeTimers();
     const store = createScopedSpaceQueryStore();
     vi.mocked(scopedSpaceRoles).mockReturnValue(new Promise<never>(() => {}));
     void fetchScopedSpaceRoles(store, SPACE_ID);
@@ -327,6 +331,13 @@ describe("fetchScopedSpaceRoles", () => {
       errorCode: null,
     });
     void fetchScopedSpaceRoles(store, SPACE_ID);
+    expect(store.getState().entries[scopedRolesKey(SPACE_ID)]).toMatchObject({
+      status: "refreshing",
+      refreshVisible: false,
+      roles: [moderators],
+    });
+    vi.advanceTimersByTime(SCOPED_REFRESH_DELAY_MS);
+    expect(scopedRefreshVisible(store.getState().entries[scopedRolesKey(SPACE_ID)])).toBe(true);
     expect(store.getState().entries[scopedRolesKey(SPACE_ID)]).toMatchObject({
       status: "refreshing",
       roles: [moderators],
@@ -410,7 +421,8 @@ describe("fetchScopedChannelAccess", () => {
     });
   });
 
-  it("marks a first fetch loading and a later one refreshing over the retained grants", () => {
+  it("marks a first fetch loading and delays the later refresh indicator over retained grants", () => {
+    vi.useFakeTimers();
     const store = createScopedSpaceQueryStore();
     vi.mocked(scopedChannelAccess).mockReturnValue(new Promise(() => {}));
     void fetchScopedChannelAccess(store, SPACE_ID, CHANNEL_ID);
@@ -426,6 +438,9 @@ describe("fetchScopedChannelAccess", () => {
       errorCode: null,
     });
     void fetchScopedChannelAccess(store, SPACE_ID, CHANNEL_ID);
+    expect(store.getState().entries[key]).toMatchObject({ status: "refreshing", refreshVisible: false, grants: [everyone] });
+    vi.advanceTimersByTime(SCOPED_REFRESH_DELAY_MS);
+    expect(scopedRefreshVisible(store.getState().entries[key])).toBe(true);
     expect(store.getState().entries[key]).toMatchObject({
       status: "refreshing",
       grants: [everyone],

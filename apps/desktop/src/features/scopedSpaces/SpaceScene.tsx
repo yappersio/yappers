@@ -101,6 +101,7 @@ import {
 } from "./scopedSpaceQueryRuntime";
 import { scopedSpaceQueryStore, useScopedSpaceQuery } from "./scopedSpaceQueryStore";
 import { groupScopedChannels, scopedListPhase } from "./scopedSpaceViewModel";
+import { scopedRefreshVisible } from "./scopedRefreshPolicy";
 import { scopedMemberNames, type ScopedAuthorNaming } from "./scopedTimelineAdapter";
 
 const NO_PERMISSIONS: readonly ScopedPermission[] = [];
@@ -640,7 +641,7 @@ const SpaceSceneBody = memo(function SpaceSceneBody({
   const status =
     channelsEntry === null || channelsPhase === "loading"
       ? "loading"
-      : channelsEntry.status === "refreshing"
+      : scopedRefreshVisible(channelsEntry)
         ? "refreshing"
         : channelsEntry.status === "error"
           ? "error"

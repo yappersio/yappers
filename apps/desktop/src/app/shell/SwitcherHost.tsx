@@ -27,6 +27,7 @@ import {
 import { createDockFolderAndMove } from "../../features/dock/dockCommitWorkflow";
 import { leaveScopedSpaceAction } from "../../features/scopedSpaces/scopedModerationActions";
 import { fetchScopedSpaceList } from "../../features/scopedSpaces/scopedSpaceQueries";
+import { scopedRefreshVisible } from "../../features/scopedSpaces/scopedRefreshPolicy";
 import { SCOPED_SPACE_LIST_KEY, scopedChannelsKey } from "../../features/scopedSpaces/scopedSpaceQueryRuntime";
 import {
   scopedSpaceQueryStore,
@@ -96,7 +97,7 @@ export function useSwitcherItems({
       const entry = entries[index];
       facts.set(space.spaceId, {
         channels: entry?.kind === "channels" && entry.status !== "loading" ? entry.channels : null,
-        refreshing: entry?.status === "refreshing",
+        refreshing: scopedRefreshVisible(entry),
       });
     });
     const codes = spaceCodes(spaces.map((space) => ({ id: space.spaceId, name: space.name })));

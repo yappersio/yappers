@@ -1,9 +1,12 @@
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
 import type { ScopedSpaceSummary } from "../../bridge/scopedSpacesBridge";
 
 import { checkScopedSpaceDeparture } from "./scopedSpaceDeparture";
-import type { ScopedQueryEntry, ScopedQueryStatus } from "./scopedSpaceQueryStore";
+import { createScopedSpaceQueryStore, type ScopedQueryEntry, type ScopedQueryStatus } from "./scopedSpaceQueryStore";
+import { scopedRefreshVisible } from "./scopedRefreshPolicy";
+
+afterEach(() => vi.useRealTimers());
 
 const SPACE_ID = "a".repeat(64);
 const OTHER_SPACE_ID = "b".repeat(64);
@@ -33,6 +36,24 @@ function list(
 const NEVER_DELETED = () => false;
 
 describe("checkScopedSpaceDeparture", () => {
+  it("does not infer departure from the same cached snapshot during a quiet refresh", () => {
+    vi.useFakeTimers();
+    const store = createScopedSpaceQueryStore();
+    const cached = list([space(OTHER_SPACE_ID, "Other")]);
+    const lastListed = { spaceId: SPACE_ID, name: "Design", isOwner: false };
+    store.getState().replace("spaceList", cached);
+    store.getState().replace("spaceList", { ...cached, status: "refreshing", requestGeneration: 2 });
+    const pending = store.getState().entries.spaceList;
+    expect(pending.kind === "spaceList" && cached.kind === "spaceList" && pending.spaces === cached.spaces)
+      .toBe(true);
+    expect(scopedRefreshVisible(pending)).toBe(false);
+    expect(checkScopedSpaceDeparture(pending, SPACE_ID, lastListed, NEVER_DELETED))
+      .toEqual({ kind: "unchanged" });
+    store.getState().replace("spaceList", { ...cached, status: "ready", requestGeneration: 2 });
+    expect(checkScopedSpaceDeparture(store.getState().entries.spaceList, SPACE_ID, lastListed, NEVER_DELETED))
+      .toEqual({ kind: "departed", name: "Design", reason: "left" });
+  });
+
   it("remembers the open Space while a settled list shows it", () => {
     const check = checkScopedSpaceDeparture(
       list([space(SPACE_ID, "Design")]),

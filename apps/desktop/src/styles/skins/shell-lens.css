@@ -660,7 +660,7 @@
   }
 
   /* The Space identity (`.spacehead`): the slot's parts join the header grid -- the name as the menu
-   * button in row 1 beside Invite, the meta in row 2, the refresh state in row 3. */
+   * button in row 1 beside Invite, the meta in row 2, the reserved refresh state in row 3. */
   [data-scope="space-nav"][data-part="header"] > [data-scope="space-header"][data-part="root"] {
     display: contents;
   }
@@ -741,7 +741,7 @@
     display: flex;
     align-items: center;
     gap: 6px;
-    min-height: 0;
+    min-height: var(--hub-control-xs);
     margin: 0;
     color: var(--hub-text-tertiary);
     font: 400 12px/16px var(--hub-font-ui);
@@ -752,7 +752,7 @@
   }
 
   [data-scope="space-header"][data-part="status"]:empty {
-    display: none;
+    visibility: hidden;
   }
 
   /* The footer: the voice panel (`.vpanel`, margin 0 10 4) and the identity (`.me`, margin
