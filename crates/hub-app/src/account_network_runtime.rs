@@ -1827,14 +1827,26 @@ fn build_routes(
             &card.unsigned.mailbox_service_direct_addresses,
             &card.unsigned.mailbox_service_relay_urls,
         );
-        let route = DeliveryRetryRoute::new_for_peer_card(
+        let route = match DeliveryRetryRoute::new_for_peer_card(
             app,
             Arc::clone(&device),
             identity.account_id(),
             contact.peer_account,
             now_ms()?,
             card,
-        )?
+        ) {
+            Ok(route) => route,
+            // A contact whose stored card and authority disagree (its account changed while this
+            // device was away) is left without a route; it never stops the whole network.
+            Err(DeliveryRetryRuntimeError::Delivery(
+                crate::DeliveryRetryError::PeerDestination(error),
+            )) if !matches!(error, hub_store::PeerDestinationStoreError::Store(_)) => {
+                tracing::warn!(?error, "account network: a contact has no delivery route");
+                unresolved_delivery_peers = unresolved_delivery_peers.saturating_add(1);
+                continue;
+            }
+            Err(error) => return Err(error.into()),
+        }
         .with_manifest_refresh(
             Arc::clone(app),
             Arc::clone(&device),
