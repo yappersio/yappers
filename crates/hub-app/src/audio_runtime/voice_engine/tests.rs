@@ -25,6 +25,7 @@ fn plain_processing() -> VoiceProcessingConfig {
     VoiceProcessingConfig {
         echo_cancellation: false,
         noise_suppression: None,
+        ai_noise_suppression: false,
         automatic_gain_control: false,
         high_pass_filter: false,
     }
@@ -468,6 +469,199 @@ fn one_encode_is_sealed_once_for_each_of_99_links() {
             frame
         );
     }
+}
+
+/// Amplitude of the component at `frequency_hz` in one 20 ms frame; the tones
+/// here sit on multiples of 50 Hz, whole cycles in a frame.
+fn tone_amplitude(pcm: &[i16], frequency_hz: u32) -> f64 {
+    let (mut real, mut imaginary) = (0.0_f64, 0.0_f64);
+    for (index, sample) in pcm.iter().enumerate() {
+        let phase = std::f64::consts::TAU * f64::from(frequency_hz) * index as f64 / 48_000.0;
+        real += f64::from(*sample) * phase.cos();
+        imaginary -= f64::from(*sample) * phase.sin();
+    }
+    2.0 * real.hypot(imaginary) / pcm.len() as f64
+}
+
+/// Two remote senders of steady tones (350 and 400 Hz) heard through an
+/// engine for a second: the mean amplitude of each in the mix once playout
+/// runs, after `tune` set the volumes.
+fn heard_amplitudes(tune: impl FnOnce(&mut VoiceEngine, [VoiceLinkId; 2])) -> (f64, f64) {
+    let links = [1, 2].map(VoiceLinkId::new);
+    let mut engine = engine();
+    let mut remotes = Vec::new();
+    for (index, link) in links.iter().enumerate() {
+        let marker = index as u8 + 1;
+        engine
+            .add_link(*link, VoiceLinkKind::Peer, binding(marker))
+            .unwrap();
+        remotes.push(Remote::new(marker));
+    }
+    tune(&mut engine, links);
+    let (mut first, mut second, mut counted) = (0.0, 0.0, 0.0);
+    for tick in 0..50_u64 {
+        for (link, remote) in links.iter().zip(&mut remotes) {
+            engine
+                .ingest(*link, remote.frame(tick), timestamp(tick))
+                .unwrap();
+        }
+        let mix = engine.playout().unwrap();
+        if let Some(mix) = mix.filter(|_| tick >= 20) {
+            first += tone_amplitude(&mix, 350);
+            second += tone_amplitude(&mix, 400);
+            counted += 1.0;
+        }
+    }
+    (first / counted, second / counted)
+}
+
+#[test]
+fn a_links_sender_plays_at_the_volume_set_for_it_and_only_that_one() {
+    let (first, second) = heard_amplitudes(|_, _| {});
+    assert!(first > 1_000.0 && second > 1_000.0, "{first} {second}");
+
+    let (muted, boosted) = heard_amplitudes(|engine, links| {
+        engine.set_link_volume(
+            links[0],
+            PeerVolume {
+                gain_percent: 100,
+                muted: true,
+            },
+        );
+        engine.set_link_volume(
+            links[1],
+            PeerVolume {
+                gain_percent: 200,
+                muted: false,
+            },
+        );
+    });
+    assert!(
+        muted < first / 20.0,
+        "the muted person is not heard: {muted}"
+    );
+    assert!(
+        (boosted / second - 2.0).abs() < 0.2,
+        "the other plays twice as loud: {boosted} against {second}"
+    );
+
+    let (halved, _) = heard_amplitudes(|engine, links| {
+        engine.set_link_volume(
+            links[0],
+            PeerVolume {
+                gain_percent: 50,
+                muted: false,
+            },
+        );
+    });
+    assert!(
+        (halved / first - 0.5).abs() < 0.1,
+        "{halved} against {first}"
+    );
+}
+
+#[test]
+fn a_volume_for_a_link_that_left_or_never_was_is_dropped() {
+    let link = VoiceLinkId::new(1);
+    let mut engine = engine();
+    let muted = PeerVolume {
+        gain_percent: 100,
+        muted: true,
+    };
+    engine.set_link_volume(link, muted);
+    engine
+        .add_link(link, VoiceLinkKind::Peer, binding(1))
+        .unwrap();
+    let mut remote = Remote::new(1);
+    let mut heard = 0.0;
+    for tick in 0..30_u64 {
+        engine
+            .ingest(link, remote.frame(tick), timestamp(tick))
+            .unwrap();
+        if let Some(mix) = engine.playout().unwrap().filter(|_| tick >= 10) {
+            heard += tone_amplitude(&mix, 350);
+        }
+    }
+    assert!(
+        heard > 10_000.0,
+        "a volume set before the link was there is not kept: {heard}"
+    );
+
+    engine.set_link_volume(link, muted);
+    engine.remove_link(link).unwrap().unwrap();
+    engine
+        .add_link(link, VoiceLinkKind::Peer, binding(1))
+        .unwrap();
+    let mut remote = Remote::new(1);
+    let mut heard = 0.0;
+    for tick in 0..30_u64 {
+        engine
+            .ingest(link, remote.frame(tick), timestamp(tick))
+            .unwrap();
+        if let Some(mix) = engine.playout().unwrap().filter(|_| tick >= 10) {
+            heard += tone_amplitude(&mix, 350);
+        }
+    }
+    assert!(
+        heard > 10_000.0,
+        "a link that left takes its volume with it: {heard}"
+    );
+}
+
+#[test]
+fn the_capture_reading_follows_the_frames_the_chain_processed() {
+    let mut engine = engine();
+    assert_eq!(engine.last_capture(), None, "nothing processed yet");
+
+    engine
+        .encode_capture(&tone(440), timestamp(0), false)
+        .unwrap();
+    let reading = engine.last_capture().expect("the frame was processed");
+    assert!(reading.open);
+    assert!((0.6..0.9).contains(&reading.level), "{}", reading.level);
+
+    engine.set_muted(true);
+    engine
+        .encode_capture(&tone(440), timestamp(1), false)
+        .unwrap();
+    assert_eq!(
+        engine.last_capture(),
+        None,
+        "a muted frame never reaches the chain"
+    );
+}
+
+#[test]
+fn a_retune_reaches_the_capture_chain_once_and_holds_back_what_is_too_quiet() {
+    let mut engine = engine();
+    let tuning = VoiceTuning {
+        ai_noise_suppression: false,
+        gate_sensitivity: 100,
+    };
+    engine.set_tuning(tuning).unwrap();
+    engine.set_tuning(tuning).unwrap();
+    for tick in 0..5_u64 {
+        engine
+            .encode_capture(&tone(440), timestamp(tick), false)
+            .unwrap();
+    }
+    let reading = engine.last_capture().unwrap();
+    assert!(
+        !reading.open,
+        "a tone below the top of the scale is held back"
+    );
+    assert!(reading.level > 0.6);
+
+    engine
+        .set_tuning(VoiceTuning {
+            gate_sensitivity: 0,
+            ..tuning
+        })
+        .unwrap();
+    engine
+        .encode_capture(&tone(440), timestamp(5), false)
+        .unwrap();
+    assert!(engine.last_capture().unwrap().open);
 }
 
 /// Run with `cargo test -p hub-app --release fan_out_to_99_links -- --ignored --nocapture`.

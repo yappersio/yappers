@@ -11,6 +11,7 @@ mod admission;
 mod media_crypto;
 pub use media_crypto::AudioMediaCipherError;
 mod media_io;
+mod media_settings;
 mod responder;
 mod ring_admission;
 mod space_link;
@@ -20,13 +21,16 @@ mod voice_engine;
 mod voice_session;
 
 use admission::*;
-pub use hub_audio::VoiceLinkId;
+pub use hub_audio::{
+    MAX_GATE_SENSITIVITY, MAX_PEER_GAIN_PERCENT, MeterReading, PeerVolume, VoiceLinkId, VoiceTuning,
+};
 use media_crypto::*;
 pub(crate) use media_io::LiveAudioMediaControls;
 pub use media_io::{
     AudioCaptureFrame, AudioCaptureFrameError, AudioPlayoutFrame, LiveAudioMediaHandle,
     LiveAudioMediaIo, MediaQueuePush, VoiceReceiveTotals, live_audio_media_channel,
 };
+pub use media_settings::VoiceMediaSettings;
 pub use responder::{
     HubLiveAudioResponder, IncomingAudioSession, IncomingAudioSessions, incoming_audio_responder,
 };

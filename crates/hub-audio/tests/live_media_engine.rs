@@ -19,7 +19,13 @@ fn pcm(phase: usize) -> Vec<i16> {
 }
 
 fn linked_sender(bitrate: VoiceBitrate) -> VoiceSender {
-    let mut sender = VoiceSender::new(VoiceProcessingConfig::default(), bitrate).unwrap();
+    // Sonora's default pipeline: whether RNNoise takes this synthetic
+    // sawtooth for a voice is not what these tests are about.
+    let processing = VoiceProcessingConfig {
+        ai_noise_suppression: false,
+        ..VoiceProcessingConfig::default()
+    };
+    let mut sender = VoiceSender::new(processing, bitrate).unwrap();
     sender.add_link(LINK, 7).unwrap();
     sender
 }

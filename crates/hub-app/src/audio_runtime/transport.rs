@@ -10,7 +10,7 @@ use hub_core::{
         SignedMediaKeyGrant, decode_encrypted_media_datagram, encode_encrypted_media_datagram,
     },
     audio_session::{AudioReceiverReport, AudioSessionParameters, AudioSessionShapeError},
-    ids::{AudioSessionId, DeviceId},
+    ids::{AccountId, AudioSessionId, DeviceId},
     wire::WireVersion,
 };
 use hub_crypto::OsEntropy;
@@ -94,6 +94,7 @@ pub async fn run_live_audio_session(
 pub(super) struct DirectLink {
     session: Arc<LiveAudioSession<HubAudioAuthority>>,
     parameters: AudioSessionParameters,
+    peer_account_id: AccountId,
     binding: MediaBinding,
     cipher: AudioMediaCipher,
     control_tx: mpsc::Sender<MediaControlMessage>,
@@ -136,9 +137,10 @@ impl DirectLink {
             return Err(LiveAudioTransportError::VoiceLinkDevice);
         }
         let local_account_id = authority.local_account_id();
+        let peer_account_id = authority.peer_account_id();
         let peer_entry = authority.peer_device();
         let peer = MediaPeer {
-            account_id: authority.peer_account_id(),
+            account_id: peer_account_id,
             device_id: peer_entry.device_id,
             device_generation: peer_entry.device_generation,
             signing_public_key: peer_entry.signing_public_key,
@@ -172,6 +174,7 @@ impl DirectLink {
         Ok(Self {
             session,
             parameters,
+            peer_account_id,
             binding: MediaBinding {
                 session_id: *parameters.context.session_id.as_bytes(),
                 transport_epoch: parameters.transport_epoch,
@@ -190,6 +193,11 @@ impl DirectLink {
 
     pub(super) const fn binding(&self) -> MediaBinding {
         self.binding
+    }
+
+    /// The account on the other end of the call.
+    pub(super) const fn peer_account_id(&self) -> AccountId {
+        self.peer_account_id
     }
 
     /// Seals one frame under this link's key and sends it as a datagram.

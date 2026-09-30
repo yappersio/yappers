@@ -150,6 +150,7 @@ fn echo_is_cancelled_for_delayed_attenuated_render() {
     let config = VoiceProcessingConfig {
         echo_cancellation: true,
         noise_suppression: None,
+        ai_noise_suppression: false,
         automatic_gain_control: false,
         high_pass_filter: false,
     };
@@ -193,10 +194,15 @@ fn near_end_speech_survives_processing() {
     let near_end_unprocessed = speech_like_signal(total_samples);
     let silence = vec![0.0_f32; PROCESSING_BLOCK_SAMPLES];
 
-    // Full default pipeline: echo cancellation, NS, AGC2, and HPF all on,
-    // matching the real voice-chat configuration.
+    // Sonora's whole pipeline: echo cancellation, NS, AGC2, and HPF all on,
+    // matching the real voice-chat configuration. The AI noise suppression
+    // has its own tests below: this synthetic tone stack is no recording of a
+    // voice, so whether RNNoise keeps it is not what this test is about.
     let mut processor = VoiceProcessor::new(
-        VoiceProcessingConfig::default(),
+        VoiceProcessingConfig {
+            ai_noise_suppression: false,
+            ..VoiceProcessingConfig::default()
+        },
         SAMPLE_RATE_HZ,
         AudioChannels::Mono,
     )
@@ -250,6 +256,7 @@ fn noise_suppression_reduces_stationary_noise() {
     let config = VoiceProcessingConfig {
         echo_cancellation: false,
         noise_suppression: Some(NoiseSuppressionLevel::High),
+        ai_noise_suppression: false,
         automatic_gain_control: false,
         high_pass_filter: false,
     };
@@ -319,4 +326,89 @@ fn two_blocks_form_one_opus_frame() {
     );
     assert_eq!(assembler.push_block(&first_block).unwrap(), None);
     assert!(assembler.push_block(&second_block).unwrap().is_some());
+}
+
+/// Only RNNoise: nothing of Sonora's pipeline changes the signal, so what
+/// comes out is the AI noise suppression's own.
+fn ai_only() -> VoiceProcessingConfig {
+    VoiceProcessingConfig {
+        echo_cancellation: false,
+        noise_suppression: None,
+        ai_noise_suppression: true,
+        automatic_gain_control: false,
+        high_pass_filter: false,
+    }
+}
+
+fn white_noise(seed: u64, samples: usize, amplitude: f32) -> Vec<f32> {
+    let mut rng = Xorshift64::new(seed);
+    (0..samples).map(|_| rng.next_f32() * amplitude).collect()
+}
+
+/// `signal` through `processor`, one 10 ms block at a time.
+fn process_all(processor: &mut VoiceProcessor, signal: &[f32]) -> Vec<f32> {
+    let mut output = Vec::with_capacity(signal.len());
+    for block in signal.chunks_exact(PROCESSING_BLOCK_SAMPLES) {
+        let mut block = block.to_vec();
+        processor.process_capture_10ms(&mut block).unwrap();
+        output.extend_from_slice(&block);
+    }
+    output
+}
+
+#[test]
+fn ai_noise_suppression_attenuates_the_noise_around_a_voice_like_signal() {
+    let second = SAMPLE_RATE_HZ as usize;
+    // Noise for five seconds, and a voice-like signal over it from 1.5 s to
+    // 3.5 s. The noise alone after the voice is what the suppression must
+    // remove, measured over the last second, which RNNoise has had half a
+    // second to relax into.
+    let mut input = white_noise(0x1234_5678_9ABC_DEF1, 5 * second, 0.08);
+    let voice = speech_like_signal(2 * second);
+    for (sample, voiced) in input[3 * second / 2..7 * second / 2].iter_mut().zip(&voice) {
+        *sample += voiced;
+    }
+    let mut processor =
+        VoiceProcessor::new(ai_only(), SAMPLE_RATE_HZ, AudioChannels::Mono).unwrap();
+    let output = process_all(&mut processor, &input);
+
+    let tail = 4 * second..5 * second;
+    let before = sum_of_squares(&input[tail.clone()]);
+    let after = sum_of_squares(&output[tail]);
+    // At least 6 dB, a fraction of what RNNoise takes out of steady noise,
+    // so the bound holds with a wide margin.
+    assert!(
+        after <= before / 3.981,
+        "expected >= 6 dB of noise reduction: input energy {before:.6}, output energy {after:.6}"
+    );
+    let probability = processor
+        .voice_probability()
+        .expect("the AI noise suppression is on");
+    assert!(
+        (0.0..0.5).contains(&probability),
+        "noise alone is not a voice: {probability}"
+    );
+}
+
+#[test]
+fn the_ai_noise_suppression_keeps_its_state_across_blocks_and_forgets_it_on_reset() {
+    let signal = white_noise(0x0DDB_A11, 2 * SAMPLE_RATE_HZ as usize, 0.05);
+    let split = 100 * PROCESSING_BLOCK_SAMPLES;
+    let mut continuous =
+        VoiceProcessor::new(ai_only(), SAMPLE_RATE_HZ, AudioChannels::Mono).unwrap();
+    let expected = process_all(&mut continuous, &signal);
+
+    let mut reset = VoiceProcessor::new(ai_only(), SAMPLE_RATE_HZ, AudioChannels::Mono).unwrap();
+    let before = process_all(&mut reset, &signal[..split]);
+    reset.reset_ai_noise_suppression();
+    let after = process_all(&mut reset, &signal[split..]);
+
+    assert!(
+        before == expected[..split],
+        "until the reset the state carries on exactly as a processor that never resets"
+    );
+    assert!(
+        after != expected[split..],
+        "the reset started the suppression over from a clean state"
+    );
 }

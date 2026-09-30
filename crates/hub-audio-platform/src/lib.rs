@@ -5,12 +5,16 @@
 #[cfg(any(target_os = "windows", target_os = "macos", target_os = "linux"))]
 mod callback_ring;
 mod devices;
+#[cfg(any(target_os = "windows", target_os = "macos", target_os = "linux"))]
+mod mic_test;
 mod pipeline;
 mod resampler;
 #[cfg(any(target_os = "windows", target_os = "macos", target_os = "linux"))]
 mod streams;
 
 pub use devices::{AudioDeviceCatalog, AudioDeviceCatalogError, AudioDeviceInfo};
+#[cfg(any(target_os = "windows", target_os = "macos", target_os = "linux"))]
+pub use mic_test::{MicTestBridge, MicTestControls};
 pub use pipeline::{AudioPipelineError, AudioPipelineReport, DesktopAudioPipeline};
 pub use resampler::{MonoResampler, ResamplerError};
 #[cfg(any(target_os = "windows", target_os = "macos", target_os = "linux"))]

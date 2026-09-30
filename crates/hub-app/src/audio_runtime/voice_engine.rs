@@ -1,13 +1,15 @@
 //! The media core of one voice session, free of transport and keys: one
 //! [`VoiceSender`] fanned out to every link, one [`VoiceReceiver`] per
-//! link's remote sender and one [`VoiceMixer`] for playback. The session
+//! link's remote sender and one [`VoiceMixer`] for playback, which plays each
+//! link's sender at the volume this device gave its person. The session
 //! runtime drives it with explicit frame times; so do its tests.
 
 use std::collections::BTreeMap;
 
 use hub_audio::{
-    DecodedPlayout, MediaBinding, MediaDatagram, PlayoutSource, ReceiverReport, VoiceBitrate,
-    VoiceLinkId, VoiceMediaError, VoiceMixer, VoiceProcessingConfig, VoiceReceiver, VoiceSender,
+    DecodedPlayout, MediaBinding, MediaDatagram, MeterReading, PeerVolume, PlayoutSource,
+    ReceiverReport, VoiceBitrate, VoiceLinkId, VoiceMediaError, VoiceMixer, VoiceProcessingConfig,
+    VoiceReceiver, VoiceSender, VoiceTuning,
 };
 
 use super::LiveAudioTransportError;
@@ -92,6 +94,9 @@ pub(super) struct VoiceEngine {
     voiced: bool,
     /// The sequence of the last capture frame encoded to a packet.
     last_packet: Option<u64>,
+    /// The level and gate of the last capture frame the capture chain
+    /// processed, `None` when the last one never reached it (muted).
+    capture: Option<MeterReading>,
 }
 
 impl VoiceEngine {
@@ -107,6 +112,7 @@ impl VoiceEngine {
             deafened: false,
             voiced: false,
             last_packet: None,
+            capture: None,
         })
     }
 
@@ -155,6 +161,7 @@ impl VoiceEngine {
         let Some(mut state) = self.links.remove(&link) else {
             return Ok(None);
         };
+        self.mixer.forget(link);
         self.sender.remove_link(link)?;
         if let Some(report) = state.receiver.take_receiver_report() {
             state.metrics.observe_report(report);
@@ -170,6 +177,23 @@ impl VoiceEngine {
         self.deafened = deafened;
     }
 
+    /// Plays `link`'s remote sender at `volume` from its next frame on;
+    /// nothing for a link not in the session.
+    pub(super) fn set_link_volume(&mut self, link: VoiceLinkId, volume: PeerVolume) {
+        if self.links.contains_key(&link) {
+            self.mixer.set_volume(link, volume);
+        }
+    }
+
+    /// Retunes the capture chain from the next capture frame; nothing when
+    /// it is tuned so already.
+    pub(super) fn set_tuning(&mut self, tuning: VoiceTuning) -> Result<(), VoiceMediaError> {
+        if self.sender.tuning() == tuning.clamped() {
+            return Ok(());
+        }
+        self.sender.set_tuning(tuning)
+    }
+
     /// Encodes one capture frame once and addresses it to every link still
     /// sending. Empty while muted and for a frame left to discontinuous
     /// transmission.
@@ -180,13 +204,15 @@ impl VoiceEngine {
         discontinuous: bool,
     ) -> Result<Vec<(VoiceLinkId, MediaDatagram)>, VoiceMediaError> {
         self.voiced = false;
+        self.capture = None;
         if self.muted {
             return Ok(Vec::new());
         }
-        let Some(frame) = self
+        let encoded = self
             .sender
-            .encode(pcm, capture_timestamp_us, discontinuous)?
-        else {
+            .encode(pcm, capture_timestamp_us, discontinuous)?;
+        self.capture = Some(self.sender.last_capture());
+        let Some(frame) = encoded else {
             return Ok(Vec::new());
         };
         self.voiced = self
@@ -214,6 +240,12 @@ impl VoiceEngine {
         self.voiced
     }
 
+    /// The level and gate of the last capture frame [`Self::encode_capture`]
+    /// processed; `None` when it never reached the capture chain (muted).
+    pub(super) const fn last_capture(&self) -> Option<MeterReading> {
+        self.capture
+    }
+
     /// Queues one frame from the link's remote sender. A frame for a link no
     /// longer in the session was in flight when it left and is dropped.
     pub(super) fn ingest(
@@ -233,16 +265,17 @@ impl VoiceEngine {
     /// the echo canceller's far-end reference. `None` when nothing plays.
     pub(super) fn playout(&mut self) -> Result<Option<Vec<i16>>, VoiceMediaError> {
         let mut frames = Vec::with_capacity(self.links.len());
-        for state in self.links.values_mut() {
+        for (link, state) in &mut self.links {
             if let DecodedPlayout::Frame { pcm, source, .. } = state.receiver.playout()? {
                 state.metrics.observe_playout(source);
-                frames.push(pcm);
+                frames.push((*link, pcm));
             }
         }
         if self.deafened {
             return Ok(None);
         }
-        let Some(mix) = self.mixer.mix(frames.iter().map(Vec::as_slice))? else {
+        let played = frames.iter().map(|(link, pcm)| (*link, pcm.as_slice()));
+        let Some(mix) = self.mixer.mix(played)? else {
             return Ok(None);
         };
         self.sender.feed_render(&mix);

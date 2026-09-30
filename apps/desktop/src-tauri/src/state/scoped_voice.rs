@@ -34,9 +34,23 @@
 //!
 //! ## Settings
 //!
-//! The selected devices and whether push-to-talk is on persist in
-//! `voice-settings.json` in the data directory: they name this machine's
-//! devices, so they belong to it rather than to the account's preferences.
+//! The selected devices, whether push-to-talk is on, whether the AI noise
+//! suppression is on (on by default) and the voice gate's sensitivity persist
+//! in `voice-settings.json` in the data directory: they name this machine's
+//! devices and tune its microphone, so they belong to it rather than to the
+//! account's preferences. The last two tune the capture chain of every voice
+//! media -- a voice channel's and a DM call's -- while it runs (`media_hub.rs`).
+//!
+//! ## Volumes
+//!
+//! How loud each person plays here, and a local mute, are kept per account on
+//! this machine (`media_hub.rs`) and apply to every voice media, in a voice
+//! channel and in a DM call, the moment that person's link comes up.
+//!
+//! ## Microphone test
+//!
+//! The voice settings show the microphone's level and can play it back to
+//! the user, in a call or outside one (`mic_test.rs`).
 //!
 //! ## Changes
 //!
@@ -51,8 +65,9 @@ use std::{
 };
 
 use hub_app::{
-    HubApp, LiveAudioMediaHandle, LiveAudioTransportError, ScopedVoiceLinkRetry,
-    ScopedVoiceLinkState, ScopedVoiceLinkStatus, ScopedVoiceMediaError, ScopedVoiceParticipant,
+    HubApp, LiveAudioMediaHandle, LiveAudioTransportError, MAX_GATE_SENSITIVITY,
+    MAX_PEER_GAIN_PERCENT, PeerVolume, ScopedVoiceLinkRetry, ScopedVoiceLinkState,
+    ScopedVoiceLinkStatus, ScopedVoiceMediaError, ScopedVoiceParticipant, VoiceTuning,
     live_audio_media_channel,
 };
 use hub_core::ids::{AccountId, DeviceId};
@@ -71,7 +86,14 @@ use super::scoped_spaces::{
     ScopedErrorKind, map_scoped_projection_error, map_scoped_room_error, parse_scoped_channel_id,
     parse_scoped_room_id, scoped_invalid_input, scoped_stale_binding,
 };
-use super::{DesktopState, DesktopStateError, StartupAccount, encode_id};
+use super::{DesktopState, DesktopStateError, StartupAccount, encode_id, parse_account_id};
+
+mod media_hub;
+mod mic_test;
+
+use media_hub::{MediaHub, VolumeError};
+use mic_test::MicTest;
+pub use mic_test::{ScopedVoiceLevel, ScopedVoiceMicTestResponse};
 
 /// Where the voice settings persist, in the data directory.
 const VOICE_SETTINGS_FILE: &str = "voice-settings.json";
@@ -84,12 +106,37 @@ const MAX_AUDIO_DEVICE_ID_BYTES: usize = 1_024;
 const ATTACH_ATTEMPTS: usize = 10;
 const ATTACH_RETRY_DELAY: Duration = Duration::from_millis(25);
 
-/// What persists of voice (see the module doc's "Settings").
-#[derive(Debug, Default, Serialize, Deserialize)]
+/// What persists of voice (see the module doc's "Settings"). A missing field
+/// is its default: the AI noise suppression on, the gate wide open.
+#[derive(Debug, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 struct VoiceSettings {
     devices: VoiceDeviceSelection,
     push_to_talk: bool,
+    ai_noise_suppression: bool,
+    input_sensitivity: u8,
+}
+
+impl Default for VoiceSettings {
+    fn default() -> Self {
+        let tuning = VoiceTuning::default();
+        Self {
+            devices: VoiceDeviceSelection::default(),
+            push_to_talk: false,
+            ai_noise_suppression: tuning.ai_noise_suppression,
+            input_sensitivity: tuning.gate_sensitivity,
+        }
+    }
+}
+
+impl VoiceSettings {
+    fn tuning(&self) -> VoiceTuning {
+        VoiceTuning {
+            ai_noise_suppression: self.ai_noise_suppression,
+            gate_sensitivity: self.input_sensitivity,
+        }
+        .clamped()
+    }
 }
 
 /// This desktop's voice (see the module doc), held by [`DesktopState`].
@@ -102,6 +149,10 @@ pub(super) struct DesktopVoice {
     media: AsyncMutex<VoiceMedia>,
     /// Moves at every change of the local voice state.
     changes: watch::Sender<u64>,
+    /// The medias in use, how they are tuned and how loud each person plays.
+    media_hub: MediaHub,
+    /// The microphone test.
+    mic_test: MicTest,
 }
 
 struct VoiceMedia {
@@ -148,6 +199,7 @@ impl DesktopVoice {
         let settings = read_settings(&settings_path);
         let gate = Arc::new(VoiceTransmitGate::default());
         gate.set_push_to_talk(settings.push_to_talk);
+        let media_hub = MediaHub::open(app.store().data_dir(), settings.tuning());
         Arc::new(Self {
             app,
             settings_path,
@@ -160,6 +212,8 @@ impl DesktopVoice {
                 attachments: 0,
             }),
             changes: watch::Sender::new(0),
+            media_hub,
+            mic_test: MicTest::new(),
         })
     }
 
@@ -177,26 +231,34 @@ impl DesktopVoice {
             .send_modify(|changes| *changes = changes.wrapping_add(1));
     }
 
-    /// Persists `devices` and `push_to_talk`.
+    /// Persists `devices` and `push_to_talk`, with the tuning as it is.
     fn save(
         &self,
         devices: &VoiceDeviceSelection,
         push_to_talk: bool,
     ) -> Result<(), DesktopStateError> {
+        let tuning = self.media_hub.tuning();
         let settings = VoiceSettings {
             devices: devices.clone(),
             push_to_talk,
+            ai_noise_suppression: tuning.ai_noise_suppression,
+            input_sensitivity: tuning.gate_sensitivity,
         };
         write_settings(&self.settings_path, &settings)
             .map_err(|_| DesktopStateError::Scoped(ScopedErrorKind::StorageUnavailable))
     }
 
-    /// Opens `devices` on `handle`, on a blocking thread.
+    /// Opens `devices` on `handle`, on a blocking thread. The media comes
+    /// under the media hub first -- tuned, and every person at their volume,
+    /// whenever it runs or its links come up -- and the microphone test lets
+    /// go of the devices.
     pub(super) async fn open_streams(
         &self,
         devices: &VoiceDeviceSelection,
         handle: &Arc<LiveAudioMediaHandle>,
     ) -> Result<Box<dyn VoiceAudioStreams>, VoiceAudioError> {
+        self.media_hub.bind(handle.settings());
+        self.mic_test_yield().await;
         let backend = self.backend();
         let devices = devices.clone();
         let media = Arc::clone(handle);
@@ -406,8 +468,10 @@ struct ScopedVoiceDeviceDto {
 }
 
 /// The local voice state: the channel this device is in with its own flags,
-/// whether media runs there and why not, push-to-talk and its gate, and the
-/// selected devices (`None` for the system default).
+/// whether media runs there and why not, push-to-talk and its gate, the
+/// selected devices (`None` for the system default), whether the AI noise
+/// suppression is on and the voice gate's sensitivity (`0..=100` percent of
+/// the level meter's scale).
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ScopedVoiceStateResponse {
@@ -418,6 +482,8 @@ pub struct ScopedVoiceStateResponse {
     transmit_held: bool,
     input_device_id: Option<String>,
     output_device_id: Option<String>,
+    ai_noise_suppression: bool,
+    input_sensitivity: u8,
 }
 
 #[derive(Debug, Serialize)]
@@ -434,6 +500,34 @@ struct ScopedVoiceChannelDto {
 #[serde(rename_all = "camelCase")]
 pub struct ScopedVoiceTransmitResponse {
     transmitting: bool,
+}
+
+/// How loud one person plays on this device (test round 1, T12): `0..=200`
+/// percent of their own level, and a local mute.
+#[derive(Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ScopedVoicePeerVolumeResponse {
+    account_id: String,
+    gain_percent: u16,
+    muted: bool,
+}
+
+/// Every person whose volume differs from the default.
+#[derive(Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ScopedVoicePeerVolumesResponse {
+    volumes: Vec<ScopedVoicePeerVolumeResponse>,
+}
+
+fn peer_volume_response(
+    account_id: AccountId,
+    volume: PeerVolume,
+) -> ScopedVoicePeerVolumeResponse {
+    ScopedVoicePeerVolumeResponse {
+        account_id: encode_id(account_id.as_bytes()),
+        gain_percent: volume.gain_percent,
+        muted: volume.muted,
+    }
 }
 
 #[derive(Debug, Serialize)]
@@ -630,6 +724,7 @@ impl DesktopState {
         let response = self.voice_state_response(identity, &media);
         drop(media);
         if changed {
+            self.voice.mic_test_devices(&devices).await;
             self.dm_call_reopen_devices(&devices).await;
         }
         Ok(response)
@@ -737,6 +832,139 @@ impl DesktopState {
         }
     }
 
+    /// Turns the AI noise suppression on or off and persists it (test round
+    /// 1, T17). It tunes every voice media while it runs -- a voice channel's
+    /// and a DM call's -- and the microphone test; a setting that could not
+    /// be saved changes nothing.
+    pub async fn scoped_voice_set_noise_suppression(
+        &self,
+        enabled: bool,
+    ) -> Result<ScopedVoiceStateResponse, DesktopStateError> {
+        let identity = self.voice_identity().await?;
+        let media = self.voice.media.lock().await;
+        let hub = &self.voice.media_hub;
+        let previous = hub.tuning();
+        hub.set_tuning(VoiceTuning {
+            ai_noise_suppression: enabled,
+            ..previous
+        });
+        if let Err(error) = self
+            .voice
+            .save(&media.devices, self.voice.gate.push_to_talk())
+        {
+            hub.set_tuning(previous);
+            return Err(error);
+        }
+        self.voice.changed();
+        Ok(self.voice_state_response(identity, &media))
+    }
+
+    /// Sets the voice gate's sensitivity, `0..=100` percent of the level
+    /// meter's scale, and persists it (test round 1, T27) when `commit`;
+    /// without it the sensitivity only applies, as a slider being dragged
+    /// asks. Refused `scoped_invalid_input` beyond 100.
+    pub async fn scoped_voice_set_input_sensitivity(
+        &self,
+        percent: u8,
+        commit: bool,
+    ) -> Result<ScopedVoiceStateResponse, DesktopStateError> {
+        if percent > MAX_GATE_SENSITIVITY {
+            return Err(scoped_invalid_input());
+        }
+        let identity = self.voice_identity().await?;
+        let media = self.voice.media.lock().await;
+        let hub = &self.voice.media_hub;
+        let previous = hub.tuning();
+        hub.set_tuning(VoiceTuning {
+            gate_sensitivity: percent,
+            ..previous
+        });
+        if commit
+            && let Err(error) = self
+                .voice
+                .save(&media.devices, self.voice.gate.push_to_talk())
+        {
+            hub.set_tuning(previous);
+            return Err(error);
+        }
+        self.voice.changed();
+        Ok(self.voice_state_response(identity, &media))
+    }
+
+    /// Turns the microphone test on or off, and hearing oneself with it (test
+    /// round 1, T27; see `mic_test.rs`). Needs no account: the devices belong
+    /// to the machine. Answers how the test stands.
+    pub async fn scoped_voice_mic_test(
+        &self,
+        active: bool,
+        hearing: bool,
+    ) -> ScopedVoiceMicTestResponse {
+        let selection = self.voice.media.lock().await.devices.clone();
+        self.voice.set_mic_test(active, hearing, selection).await
+    }
+
+    /// Follows the microphone test's input level.
+    #[must_use]
+    pub(crate) fn subscribe_voice_level(&self) -> watch::Receiver<ScopedVoiceLevel> {
+        self.voice.mic_test.subscribe_level()
+    }
+
+    /// Follows how the microphone test stands.
+    #[must_use]
+    pub(crate) fn subscribe_mic_test(&self) -> watch::Receiver<ScopedVoiceMicTestResponse> {
+        self.voice.mic_test.subscribe_status()
+    }
+
+    /// Every person whose volume on this device differs from the default
+    /// (test round 1, T12).
+    pub async fn scoped_voice_peer_volumes(&self) -> ScopedVoicePeerVolumesResponse {
+        ScopedVoicePeerVolumesResponse {
+            volumes: self
+                .voice
+                .media_hub
+                .volumes()
+                .into_iter()
+                .map(|(account_id, volume)| peer_volume_response(account_id, volume))
+                .collect(),
+        }
+    }
+
+    /// Plays `account_id` at `gain_percent` (`0..=200`) percent of their own
+    /// level, muted or not, on every voice media -- now and whenever their
+    /// link comes up -- and, when `commit`, keeps it on this machine; without
+    /// it the volume only applies, as a slider being dragged asks. Refused
+    /// `invalid_account_id` for a malformed account, `scoped_invalid_input`
+    /// for a gain beyond 200, `scoped_rejected` when so many people already
+    /// have a volume that another cannot be kept (the volume does not apply
+    /// either) and `scoped_storage_unavailable` when it could not be written
+    /// (the volume still applies).
+    pub async fn scoped_voice_set_peer_volume(
+        &self,
+        account_id: String,
+        gain_percent: u16,
+        muted: bool,
+        commit: bool,
+    ) -> Result<ScopedVoicePeerVolumeResponse, DesktopStateError> {
+        let account_id = parse_account_id(&account_id)?;
+        if gain_percent > MAX_PEER_GAIN_PERCENT {
+            return Err(scoped_invalid_input());
+        }
+        let volume = PeerVolume {
+            gain_percent,
+            muted,
+        };
+        self.voice
+            .media_hub
+            .set_volume(account_id, volume, commit)
+            .map_err(|error| match error {
+                VolumeError::Full => DesktopStateError::Scoped(ScopedErrorKind::Rejected),
+                VolumeError::NotSaved => {
+                    DesktopStateError::Scoped(ScopedErrorKind::StorageUnavailable)
+                }
+            })?;
+        Ok(peer_volume_response(account_id, volume))
+    }
+
     /// The local voice state (plan slice V8).
     pub async fn scoped_voice_state(&self) -> Result<ScopedVoiceStateResponse, DesktopStateError> {
         let identity = self.voice_identity().await?;
@@ -812,6 +1040,7 @@ impl DesktopState {
     /// Leaves the voice channel and shuts its devices down as the desktop
     /// shuts down, while the network can still carry the leaving state.
     pub(super) async fn shutdown_voice(&self) {
+        self.voice.stop_mic_test().await;
         let mut media = self.voice.media.lock().await;
         let _ = self.app.scoped_rooms().leave_voice();
         DesktopVoice::detach(&mut media).await;
@@ -832,6 +1061,7 @@ impl DesktopState {
         media: &VoiceMedia,
     ) -> ScopedVoiceStateResponse {
         let rooms = self.app.scoped_rooms();
+        let tuning = self.voice.media_hub.tuning();
         let channel = rooms.local_voice_channel().map(|(room_id, channel_id)| {
             let own = rooms
                 .voice_participants(room_id, channel_id)
@@ -857,19 +1087,22 @@ impl DesktopState {
             transmit_held: self.voice.gate.held(),
             input_device_id: media.devices.input_device_id.clone(),
             output_device_id: media.devices.output_device_id.clone(),
+            ai_noise_suppression: tuning.ai_noise_suppression,
+            input_sensitivity: tuning.gate_sensitivity,
         }
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
+    use hub_app::MeterReading;
     use hub_core::room_scoped_control::{RoomChannelAccessGrantee, RoomChannelAccessMode};
 
     use super::super::{ScopedChannelAccessChoice, now_ms};
     use super::*;
-    use crate::voice_audio::VoiceAudioDevices;
+    use crate::voice_audio::{MicTestStreams, VoiceAudioDevices};
 
     /// Plan slice S47b: a participant row carries the member's display name,
     /// and `null` for one this device holds no name of.
@@ -966,11 +1199,53 @@ mod tests {
             Arc<Mutex<Option<VoiceAudioError>>>,
             Arc<LiveAudioMediaHandle>,
         )>,
+        mics: Vec<Arc<FakeMic>>,
     }
 
     struct FakeStreams {
         fault: Arc<Mutex<Option<VoiceAudioError>>>,
         open_streams: Arc<AtomicUsize>,
+    }
+
+    /// One microphone test the fake backend opened: what it was given and
+    /// what it answers.
+    #[derive(Default)]
+    struct FakeMic {
+        selection: VoiceDeviceSelection,
+        tuning: Mutex<VoiceTuning>,
+        hearing: AtomicBool,
+        /// What every look at the level answers.
+        level: Mutex<MeterReading>,
+        /// Set to make the devices stop, as a lost device does.
+        fault: Mutex<Option<VoiceAudioError>>,
+        shut_down: AtomicBool,
+    }
+
+    struct FakeMicStreams {
+        mic: Arc<FakeMic>,
+    }
+
+    impl MicTestStreams for FakeMicStreams {
+        fn set_tuning(&self, tuning: VoiceTuning) {
+            *self.mic.tuning.lock().unwrap() = tuning;
+        }
+
+        fn set_hearing(&self, hearing: bool) {
+            self.mic.hearing.store(hearing, Ordering::Release);
+        }
+
+        fn read_level(&self) -> MeterReading {
+            *self.mic.level.lock().unwrap()
+        }
+
+        fn is_stopped(&self) -> bool {
+            self.mic.fault.lock().unwrap().is_some()
+        }
+
+        fn shutdown(self: Box<Self>) -> Result<(), VoiceAudioError> {
+            self.mic.shut_down.store(true, Ordering::Release);
+            self.mic.fault.lock().unwrap().take().map_or(Ok(()), Err)
+        }
     }
 
     impl VoiceAudioBackend for FakeVoiceAudio {
@@ -1008,6 +1283,26 @@ mod tests {
                 open_streams: Arc::clone(&self.open_streams),
             }))
         }
+
+        fn open_mic_test(
+            &self,
+            selection: &VoiceDeviceSelection,
+            tuning: VoiceTuning,
+            hearing: bool,
+        ) -> Result<Box<dyn MicTestStreams>, VoiceAudioError> {
+            let mut state = self.state.lock().unwrap();
+            if let Some(error) = state.refuse {
+                return Err(error);
+            }
+            let mic = Arc::new(FakeMic {
+                selection: selection.clone(),
+                tuning: Mutex::new(tuning),
+                hearing: AtomicBool::new(hearing),
+                ..FakeMic::default()
+            });
+            state.mics.push(Arc::clone(&mic));
+            Ok(Box::new(FakeMicStreams { mic }))
+        }
     }
 
     impl VoiceAudioStreams for FakeStreams {
@@ -1034,6 +1329,24 @@ mod tests {
         fn media(&self) -> Arc<LiveAudioMediaHandle> {
             let state = self.state.lock().unwrap();
             Arc::clone(&state.current.as_ref().expect("devices were opened").1)
+        }
+
+        /// Every microphone test opened, oldest first.
+        fn mics(&self) -> Vec<Arc<FakeMic>> {
+            self.state.lock().unwrap().mics.clone()
+        }
+
+        /// The microphone test opened last.
+        fn mic(&self) -> Arc<FakeMic> {
+            Arc::clone(self.mics().last().expect("a microphone test was opened"))
+        }
+
+        /// How many microphone tests have their devices open.
+        fn live_mics(&self) -> usize {
+            self.mics()
+                .iter()
+                .filter(|mic| !mic.shut_down.load(Ordering::Acquire))
+                .count()
         }
 
         /// The open device disappears: the worker stops the media and its
@@ -1391,5 +1704,404 @@ mod tests {
             json(scoped_voice_link_dto(ScopedVoiceLinkState::AwaitingPeer)),
             serde_json::json!({ "state": "awaiting_peer" })
         );
+    }
+
+    /// Waits until `condition` holds; the fakes change it from other tasks.
+    async fn eventually(what: &str, condition: impl Fn() -> bool) {
+        tokio::time::timeout(Duration::from_secs(10), async {
+            while !condition() {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .unwrap_or_else(|_| panic!("never happened: {what}"));
+    }
+
+    /// Waits until the microphone test's status satisfies `done`.
+    async fn mic_status_until(
+        state: &DesktopState,
+        mut done: impl FnMut(&serde_json::Value) -> bool,
+    ) -> serde_json::Value {
+        let mut status = state.subscribe_mic_test();
+        tokio::time::timeout(Duration::from_secs(10), async {
+            loop {
+                let current = json(*status.borrow_and_update());
+                if done(&current) {
+                    return current;
+                }
+                status.changed().await.unwrap();
+            }
+        })
+        .await
+        .expect("the microphone test never got there")
+    }
+
+    /// Test round 1, T17 and T27: the AI switch and the gate's sensitivity
+    /// are part of the voice state, persist, and tune every media that runs
+    /// and every one that opens later.
+    #[tokio::test]
+    async fn the_ai_switch_and_the_sensitivity_persist_and_tune_the_media() {
+        let (directory, state, audio) = voice_state().await;
+        let (space_id, lounge, stage, _) = voice_space(&state).await;
+        let path = directory.path().join(VOICE_SETTINGS_FILE);
+        let idle = json(state.scoped_voice_state().await.unwrap());
+        assert_eq!(idle["aiNoiseSuppression"], true, "on by default");
+        assert_eq!(idle["inputSensitivity"], 0);
+
+        state
+            .scoped_voice_join(space_id.clone(), lounge)
+            .await
+            .unwrap();
+        let settings = audio.media().settings();
+        assert_eq!(settings.tuning(), VoiceTuning::default());
+
+        let off = json(
+            state
+                .scoped_voice_set_noise_suppression(false)
+                .await
+                .unwrap(),
+        );
+        assert_eq!(off["aiNoiseSuppression"], false);
+        assert!(
+            !settings.tuning().ai_noise_suppression,
+            "the running media follows the switch"
+        );
+        assert!(!read_settings(&path).ai_noise_suppression);
+
+        let dragged = json(
+            state
+                .scoped_voice_set_input_sensitivity(40, false)
+                .await
+                .unwrap(),
+        );
+        assert_eq!(dragged["inputSensitivity"], 40);
+        assert_eq!(settings.tuning().gate_sensitivity, 40);
+        assert_eq!(
+            read_settings(&path).input_sensitivity,
+            0,
+            "a slider being dragged is not written"
+        );
+        state
+            .scoped_voice_set_input_sensitivity(40, true)
+            .await
+            .unwrap();
+        assert_eq!(read_settings(&path).input_sensitivity, 40);
+
+        assert!(matches!(
+            state.scoped_voice_set_input_sensitivity(101, true).await,
+            Err(DesktopStateError::Scoped(ScopedErrorKind::InvalidInput))
+        ));
+        assert_eq!(settings.tuning().gate_sensitivity, 40, "nothing changed");
+
+        // A media that opens after the settings changed is tuned by them.
+        state.scoped_voice_leave().await.unwrap();
+        state.scoped_voice_join(space_id, stage).await.unwrap();
+        assert_eq!(
+            audio.media().settings().tuning(),
+            VoiceTuning {
+                ai_noise_suppression: false,
+                gate_sensitivity: 40,
+            }
+        );
+    }
+
+    #[tokio::test]
+    async fn a_setting_that_could_not_be_saved_changes_nothing() {
+        let (directory, state, _audio) = voice_state().await;
+        // The staged file cannot be created where a directory stands.
+        std::fs::create_dir(directory.path().join("voice-settings.json.tmp")).unwrap();
+
+        assert!(matches!(
+            state.scoped_voice_set_noise_suppression(false).await,
+            Err(DesktopStateError::Scoped(
+                ScopedErrorKind::StorageUnavailable
+            ))
+        ));
+        assert!(matches!(
+            state.scoped_voice_set_input_sensitivity(60, true).await,
+            Err(DesktopStateError::Scoped(
+                ScopedErrorKind::StorageUnavailable
+            ))
+        ));
+        let voice = json(state.scoped_voice_state().await.unwrap());
+        assert_eq!(voice["aiNoiseSuppression"], true);
+        assert_eq!(voice["inputSensitivity"], 0);
+    }
+
+    /// Test round 1, T12: a person's volume is kept per account, applies to
+    /// every media, before their link exists and again whenever a media
+    /// opens, and persists.
+    #[tokio::test]
+    async fn a_persons_volume_applies_now_and_to_every_media_opened_later_and_persists() {
+        let (directory, state, audio) = voice_state().await;
+        let (space_id, lounge, stage, _) = voice_space(&state).await;
+        let person = "07".repeat(32);
+        let account = AccountId::from_bytes([7; 32]);
+        let path = directory.path().join("voice-peer-volumes.json");
+
+        // Set with no media and no link of the person anywhere.
+        let set = json(
+            state
+                .scoped_voice_set_peer_volume(person.clone(), 150, false, false)
+                .await
+                .unwrap(),
+        );
+        assert_eq!(
+            set,
+            serde_json::json!({ "accountId": person, "gainPercent": 150, "muted": false })
+        );
+        assert!(!path.exists(), "a slider being dragged is not written");
+
+        state
+            .scoped_voice_join(space_id.clone(), lounge)
+            .await
+            .unwrap();
+        let settings = audio.media().settings();
+        assert_eq!(
+            settings.peer_volume(account).gain_percent,
+            150,
+            "a media that opens later gets every volume"
+        );
+
+        state
+            .scoped_voice_set_peer_volume(person.clone(), 30, true, true)
+            .await
+            .unwrap();
+        assert_eq!(
+            settings.peer_volume(account),
+            PeerVolume {
+                gain_percent: 30,
+                muted: true,
+            },
+            "and the running one follows"
+        );
+        assert_eq!(
+            json(state.scoped_voice_peer_volumes().await),
+            serde_json::json!({
+                "volumes": [{ "accountId": person, "gainPercent": 30, "muted": true }]
+            })
+        );
+        assert!(path.exists());
+
+        state.scoped_voice_leave().await.unwrap();
+        state.scoped_voice_join(space_id, stage).await.unwrap();
+        assert!(
+            audio.media().settings().peer_volume(account).muted,
+            "the next media plays the person as before"
+        );
+
+        state
+            .scoped_voice_set_peer_volume(person, 100, false, true)
+            .await
+            .unwrap();
+        assert_eq!(
+            json(state.scoped_voice_peer_volumes().await),
+            serde_json::json!({ "volumes": [] })
+        );
+    }
+
+    #[tokio::test]
+    async fn a_volume_command_refuses_a_malformed_account_and_a_gain_beyond_the_range() {
+        let (_directory, state, _audio) = voice_state().await;
+        assert!(matches!(
+            state
+                .scoped_voice_set_peer_volume("short".to_owned(), 100, false, true)
+                .await,
+            Err(DesktopStateError::InvalidAccountId)
+        ));
+        assert!(matches!(
+            state
+                .scoped_voice_set_peer_volume("07".repeat(32), 201, false, true)
+                .await,
+            Err(DesktopStateError::Scoped(ScopedErrorKind::InvalidInput))
+        ));
+        assert_eq!(
+            json(state.scoped_voice_peer_volumes().await),
+            serde_json::json!({ "volumes": [] })
+        );
+    }
+
+    /// A thousand people with a volume leave no room for one more, which is
+    /// refused `scoped_rejected` and not applied; those who have one still
+    /// change it.
+    #[tokio::test]
+    async fn a_thousand_people_with_a_volume_leave_no_room_for_one_more() {
+        let (_directory, state, _audio) = voice_state().await;
+        let person = |number: u16| format!("{number:04x}").repeat(16);
+        for number in 0..1_000 {
+            state
+                .scoped_voice_set_peer_volume(person(number), 150, false, false)
+                .await
+                .unwrap();
+        }
+        assert!(matches!(
+            state
+                .scoped_voice_set_peer_volume(person(1_000), 150, false, false)
+                .await,
+            Err(DesktopStateError::Scoped(ScopedErrorKind::Rejected))
+        ));
+        state
+            .scoped_voice_set_peer_volume(person(7), 90, false, false)
+            .await
+            .unwrap();
+        state
+            .scoped_voice_set_peer_volume(person(8), 100, false, false)
+            .await
+            .unwrap();
+        assert_eq!(
+            state.scoped_voice_peer_volumes().await.volumes.len(),
+            999,
+            "a default volume frees its place"
+        );
+    }
+
+    /// Test round 1, T27: outside a call the test opens the selected devices
+    /// itself, tuned as the settings say, and reports what they hear.
+    #[tokio::test]
+    async fn the_mic_test_runs_the_devices_outside_a_call_and_reports_the_level() {
+        let (_directory, state, audio) = voice_state().await;
+        let mut levels = state.subscribe_voice_level();
+
+        let started = json(state.scoped_voice_mic_test(true, false).await);
+        assert_eq!(
+            started,
+            serde_json::json!({
+                "active": true, "hearing": false, "source": "device", "error": null
+            })
+        );
+        assert_eq!(audio.mics().len(), 1);
+        let mic = audio.mic();
+        assert_eq!(*mic.tuning.lock().unwrap(), VoiceTuning::default());
+
+        *mic.level.lock().unwrap() = MeterReading {
+            level: 0.5,
+            open: true,
+        };
+        let heard = tokio::time::timeout(Duration::from_secs(10), async {
+            loop {
+                levels.changed().await.unwrap();
+                let level = json(*levels.borrow_and_update());
+                if level["level"] != 0.0 {
+                    return level;
+                }
+            }
+        })
+        .await
+        .expect("the level never came");
+        assert_eq!(heard, serde_json::json!({ "level": 0.5, "open": true }));
+
+        // A change of the settings reaches the running test.
+        state
+            .scoped_voice_set_noise_suppression(false)
+            .await
+            .unwrap();
+        eventually("the test is retuned", || {
+            !mic.tuning.lock().unwrap().ai_noise_suppression
+        })
+        .await;
+
+        let hearing = json(state.scoped_voice_mic_test(true, true).await);
+        assert_eq!(hearing["hearing"], true);
+        assert!(mic.hearing.load(Ordering::Acquire), "the loopback is on");
+        assert_eq!(audio.mics().len(), 1, "the same devices go on");
+
+        let stopped = json(state.scoped_voice_mic_test(false, false).await);
+        assert_eq!(
+            stopped,
+            serde_json::json!({
+                "active": false, "hearing": false, "source": null, "error": null
+            })
+        );
+        assert_eq!(audio.live_mics(), 0, "the devices were shut down");
+    }
+
+    /// The edge cases of a mic test meeting a call: the devices belong to
+    /// the call while it lasts, hearing oneself turns off for good, and the
+    /// test picks its own devices up again after.
+    #[tokio::test]
+    async fn a_call_takes_the_devices_from_the_mic_test_and_gives_them_back() {
+        let (_directory, state, audio) = voice_state().await;
+        let (space_id, lounge, _, _) = voice_space(&state).await;
+        state.scoped_voice_mic_test(true, true).await;
+        assert_eq!(audio.live_mics(), 1);
+        assert!(audio.mic().hearing.load(Ordering::Acquire));
+
+        state.scoped_voice_join(space_id, lounge).await.unwrap();
+        assert_eq!(
+            audio.live_mics(),
+            0,
+            "the test let go of the devices before the call opened them"
+        );
+        assert_eq!(audio.live_streams(), 1);
+        let in_call = mic_status_until(&state, |status| {
+            status["source"] == "call" && status["hearing"] == false
+        })
+        .await;
+        assert_eq!(
+            in_call["active"], true,
+            "the test goes on with the call's level"
+        );
+        assert!(
+            json(state.scoped_voice_mic_test(true, true).await)["hearing"] == false,
+            "hearing oneself is not offered in a call"
+        );
+
+        state.scoped_voice_leave().await.unwrap();
+        eventually("the test reopens its devices", || audio.live_mics() == 1).await;
+        assert_eq!(audio.mics().len(), 2);
+        assert!(
+            !audio.mic().hearing.load(Ordering::Acquire),
+            "hearing stayed off after the call"
+        );
+        let after = mic_status_until(&state, |status| status["source"] == "device").await;
+        assert_eq!(after["hearing"], false);
+    }
+
+    #[tokio::test]
+    async fn devices_that_fail_are_reported_and_asked_again_only_on_request() {
+        let (_directory, state, audio) = voice_state().await;
+        audio.refuse(Some(VoiceAudioError::PermissionDenied));
+        let failed = json(state.scoped_voice_mic_test(true, false).await);
+        assert_eq!(failed["error"], "permission_denied");
+        assert_eq!(failed["active"], true);
+
+        // Not tried again on its own.
+        tokio::time::sleep(Duration::from_millis(250)).await;
+        assert_eq!(audio.mics().len(), 0);
+
+        audio.refuse(None);
+        let retried = json(state.scoped_voice_mic_test(true, false).await);
+        assert!(retried["error"].is_null());
+        assert_eq!(audio.mics().len(), 1);
+    }
+
+    #[tokio::test]
+    async fn a_device_that_stops_by_itself_is_reported() {
+        let (_directory, state, audio) = voice_state().await;
+        state.scoped_voice_mic_test(true, false).await;
+        *audio.mic().fault.lock().unwrap() = Some(VoiceAudioError::DeviceUnavailable);
+
+        let status =
+            mic_status_until(&state, |status| status["error"] == "device_unavailable").await;
+        assert_eq!(status["active"], true);
+        assert_eq!(audio.live_mics(), 0);
+    }
+
+    #[tokio::test]
+    async fn selecting_other_devices_reopens_the_running_mic_test_on_them() {
+        let (_directory, state, audio) = voice_state().await;
+        state.scoped_voice_mic_test(true, false).await;
+        assert_eq!(audio.mics().len(), 1);
+
+        state
+            .scoped_voice_select_devices(Some("mic-2".to_owned()), None)
+            .await
+            .unwrap();
+        assert_eq!(audio.mics().len(), 2);
+        assert_eq!(
+            audio.mic().selection.input_device_id.as_deref(),
+            Some("mic-2")
+        );
+        assert_eq!(audio.live_mics(), 1, "the old devices were shut down");
     }
 }

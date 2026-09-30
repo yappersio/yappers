@@ -148,8 +148,9 @@ pub use scoped_spaces::{
 };
 use scoped_voice::DesktopVoice;
 pub use scoped_voice::{
-    ScopedVoiceDevicesResponse, ScopedVoiceParticipantsResponse, ScopedVoiceSpeakersResponse,
-    ScopedVoiceStateResponse, ScopedVoiceTransmitResponse,
+    ScopedVoiceDevicesResponse, ScopedVoiceLevel, ScopedVoiceMicTestResponse,
+    ScopedVoiceParticipantsResponse, ScopedVoicePeerVolumeResponse, ScopedVoicePeerVolumesResponse,
+    ScopedVoiceSpeakersResponse, ScopedVoiceStateResponse, ScopedVoiceTransmitResponse,
 };
 pub use short_codes::{
     FriendShortCodeResponse, ResolvedShortCodeResponse, RevokeSpaceShortCodeResponse,

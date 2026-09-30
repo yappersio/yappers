@@ -1,20 +1,23 @@
-//! Voice-chat audio processing: echo cancellation, noise suppression, AGC2,
-//! and a high-pass filter, built on the pure-Rust Sonora port of the WebRTC
-//! audio processing module (APM).
+//! Voice-chat audio processing: AI noise suppression, echo cancellation,
+//! noise suppression, AGC2, and a high-pass filter. The last four are the
+//! pure-Rust Sonora port of the WebRTC audio processing module (APM); the
+//! AI noise suppression is RNNoise, through the `nnnoiseless` crate (test
+//! round 1, T17).
 //!
-//! [`VoiceProcessor`] wraps a `sonora::AudioProcessing` pipeline configured
-//! once at construction. Callers push the mixed playback (far-end reference)
+//! [`VoiceProcessor`] wraps a `sonora::AudioProcessing` pipeline and, ahead
+//! of it, RNNoise. Callers push the mixed playback (far-end reference)
 //! through [`VoiceProcessor::process_render_10ms`] and the microphone signal
 //! (near-end) through [`VoiceProcessor::process_capture_10ms`], one 10 ms
-//! block at a time, matching the block size the APM pipeline is built
-//! around. [`OpusFrameAssembler`] then pairs two processed 10 ms capture
-//! blocks into one 20 ms PCM frame for [`crate::LiveEncoder::encode`], which
-//! is how the rest of this crate's live path already frames Opus (see
+//! block at a time, matching the block size both stages are built around.
+//! [`OpusFrameAssembler`] then pairs two processed 10 ms capture blocks into
+//! one 20 ms PCM frame for [`crate::LiveEncoder::encode`], which is how the
+//! rest of this crate's live path already frames Opus (see
 //! [`crate::FRAME_SAMPLES_PER_CHANNEL`]).
 //!
 //! This module does not talk to any audio device or capture thread; wiring
 //! it into a platform capture loop is left to the platform crate.
 
+use nnnoiseless::DenoiseState;
 use sonora::config::{
     AdaptiveDigital, EchoCanceller, GainController2, HighPassFilter, MaxProcessingRate,
     NoiseSuppression, NoiseSuppressionLevel as SonoraNoiseSuppressionLevel, Pipeline,
@@ -27,6 +30,11 @@ use crate::{AudioChannels, FRAME_SAMPLES_PER_CHANNEL};
 const MIN_SAMPLE_RATE_HZ: u32 = 8_000;
 /// Highest sample rate Sonora's `AudioProcessing` accepts.
 const MAX_SAMPLE_RATE_HZ: u32 = 384_000;
+
+/// The one sample rate RNNoise works at.
+const AI_SAMPLE_RATE_HZ: u32 = 48_000;
+/// RNNoise takes and gives `f32` samples on the `i16` scale.
+const AI_SAMPLE_SCALE: f32 = 32_768.0;
 
 /// Number of mono samples in one 10 ms block at [`crate::SAMPLE_RATE_HZ`],
 /// i.e. one half of one 20 ms Opus frame ([`FRAME_SAMPLES_PER_CHANNEL`]).
@@ -43,6 +51,11 @@ pub struct VoiceProcessingConfig {
     /// Enables noise suppression at the given aggressiveness; disabled
     /// entirely when `None`.
     pub noise_suppression: Option<NoiseSuppressionLevel>,
+    /// Runs RNNoise on the microphone signal before the rest of the
+    /// pipeline (48 kHz only). While it runs, the noise suppression above
+    /// drops to [`NoiseSuppressionLevel::Low`], so the voice is not
+    /// processed twice.
+    pub ai_noise_suppression: bool,
     /// Enables AGC2 (adaptive digital gain and limiter).
     pub automatic_gain_control: bool,
     /// Enables the full-band high-pass filter (removes DC offset / rumble).
@@ -54,6 +67,7 @@ impl Default for VoiceProcessingConfig {
         Self {
             echo_cancellation: true,
             noise_suppression: Some(NoiseSuppressionLevel::Moderate),
+            ai_noise_suppression: true,
             automatic_gain_control: true,
             high_pass_filter: true,
         }
@@ -84,34 +98,73 @@ pub enum VoiceProcessingError {
     InvalidSampleRate(u32),
     #[error("voice processing v0 only supports mono audio")]
     UnsupportedChannels,
+    #[error("AI noise suppression only works at 48000 Hz, got {0}")]
+    AiNoiseSuppressionRate(u32),
     #[error("voice processing block must contain exactly {expected} samples, got {actual}")]
     BlockLength { expected: usize, actual: usize },
     #[error(transparent)]
     Backend(#[from] sonora::Error),
 }
 
-/// A preallocated echo cancellation / noise suppression / AGC2 / high-pass
-/// pipeline for one voice call leg.
+/// RNNoise for one call leg: removes noise from 10 ms blocks at 48 kHz and
+/// keeps its state from block to block.
+struct AiNoiseSuppressor {
+    state: Box<DenoiseState<'static>>,
+    input: [f32; PROCESSING_BLOCK_SAMPLES],
+    output: [f32; PROCESSING_BLOCK_SAMPLES],
+    /// RNNoise's answer for the last block: near `1.0` for a voice, near
+    /// `0.0` for noise.
+    voice_probability: f32,
+}
+
+impl AiNoiseSuppressor {
+    fn new() -> Self {
+        Self {
+            state: DenoiseState::new(),
+            input: [0.0; PROCESSING_BLOCK_SAMPLES],
+            output: [0.0; PROCESSING_BLOCK_SAMPLES],
+            voice_probability: 0.0,
+        }
+    }
+
+    /// Denoises one block of `-1.0..=1.0` samples in place.
+    fn denoise(&mut self, block: &mut [f32]) {
+        for (scaled, sample) in self.input.iter_mut().zip(block.iter()) {
+            *scaled = sample * AI_SAMPLE_SCALE;
+        }
+        self.voice_probability = self.state.process_frame(&mut self.output, &self.input);
+        for (sample, denoised) in block.iter_mut().zip(&self.output) {
+            *sample = (denoised / AI_SAMPLE_SCALE).clamp(-1.0, 1.0);
+        }
+    }
+}
+
+/// A preallocated AI noise suppression / echo cancellation / noise
+/// suppression / AGC2 / high-pass pipeline for one voice call leg.
 ///
 /// Construct once per call with [`VoiceProcessor::new`]; from then on,
 /// [`process_render_10ms`](Self::process_render_10ms) and
 /// [`process_capture_10ms`](Self::process_capture_10ms) run in constant
-/// time with no heap allocation, so they are safe to call from a real-time
-/// audio callback.
+/// time and allocate nothing themselves. The AI noise suppression can be
+/// switched on and off while the call runs ([`set_config`](Self::set_config)).
 pub struct VoiceProcessor {
     apm: AudioProcessing,
+    config: VoiceProcessingConfig,
+    sample_rate_hz: u32,
     block_len: usize,
+    ai: Option<AiNoiseSuppressor>,
     capture_scratch: Vec<f32>,
     render_scratch: Vec<f32>,
 }
 
 impl VoiceProcessor {
-    /// Builds the Sonora pipeline for one call leg.
+    /// Builds the pipeline for one call leg.
     ///
     /// `sample_rate_hz` must be in `8_000..=384_000` and a multiple of 100
-    /// so every 10 ms block has a whole number of samples; `channels` must
-    /// currently be [`AudioChannels::Mono`] (stereo voice chat is not part
-    /// of this slice).
+    /// so every 10 ms block has a whole number of samples, and exactly
+    /// 48 000 with the AI noise suppression on; `channels` must currently be
+    /// [`AudioChannels::Mono`] (stereo voice chat is not part of this
+    /// slice).
     pub fn new(
         config: VoiceProcessingConfig,
         sample_rate_hz: u32,
@@ -125,6 +178,9 @@ impl VoiceProcessor {
         {
             return Err(VoiceProcessingError::InvalidSampleRate(sample_rate_hz));
         }
+        if config.ai_noise_suppression && sample_rate_hz != AI_SAMPLE_RATE_HZ {
+            return Err(VoiceProcessingError::AiNoiseSuppressionRate(sample_rate_hz));
+        }
 
         let stream = StreamConfig::new(sample_rate_hz, 1);
         let apm = AudioProcessing::builder()
@@ -136,7 +192,10 @@ impl VoiceProcessor {
 
         Ok(Self {
             apm,
+            config,
+            sample_rate_hz,
             block_len,
+            ai: config.ai_noise_suppression.then(AiNoiseSuppressor::new),
             capture_scratch: vec![0.0; block_len],
             render_scratch: vec![0.0; block_len],
         })
@@ -149,6 +208,51 @@ impl VoiceProcessor {
     #[must_use]
     pub const fn block_samples(&self) -> usize {
         self.block_len
+    }
+
+    /// The stages this processor runs now.
+    #[must_use]
+    pub const fn config(&self) -> VoiceProcessingConfig {
+        self.config
+    }
+
+    /// Switches stages on and off while the processor runs. Only what
+    /// differs is touched, and the AI noise suppression starts from a clean
+    /// state when it comes on.
+    pub fn set_config(
+        &mut self,
+        config: VoiceProcessingConfig,
+    ) -> Result<(), VoiceProcessingError> {
+        if config.ai_noise_suppression && self.sample_rate_hz != AI_SAMPLE_RATE_HZ {
+            return Err(VoiceProcessingError::AiNoiseSuppressionRate(
+                self.sample_rate_hz,
+            ));
+        }
+        if config == self.config {
+            return Ok(());
+        }
+        if config.ai_noise_suppression != self.config.ai_noise_suppression {
+            self.ai = config.ai_noise_suppression.then(AiNoiseSuppressor::new);
+        }
+        self.apm.apply_config(build_apm_config(config));
+        self.config = config;
+        Ok(())
+    }
+
+    /// The AI noise suppression's voice probability for the last capture
+    /// block, `None` while it is off.
+    #[must_use]
+    pub fn voice_probability(&self) -> Option<f32> {
+        self.ai.as_ref().map(|ai| ai.voice_probability)
+    }
+
+    /// Forgets what the AI noise suppression has heard: its next block
+    /// starts from a clean state. For a capture that restarts, as it does on
+    /// a device change; nothing when it is off.
+    pub fn reset_ai_noise_suppression(&mut self) {
+        if self.ai.is_some() {
+            self.ai = Some(AiNoiseSuppressor::new());
+        }
     }
 
     /// Feeds one 10 ms block of the mixed audio about to reach the speaker,
@@ -166,9 +270,10 @@ impl VoiceProcessor {
         Ok(())
     }
 
-    /// Processes one 10 ms microphone block in place: echo cancellation,
-    /// noise suppression, AGC2, and the high-pass filter, per whichever
-    /// stages [`VoiceProcessingConfig`] enabled. No allocation.
+    /// Processes one 10 ms microphone block in place: the AI noise
+    /// suppression, echo cancellation, noise suppression, AGC2, and the
+    /// high-pass filter, per whichever stages [`VoiceProcessingConfig`]
+    /// enabled. No allocation.
     pub fn process_capture_10ms(
         &mut self,
         near_end: &mut [f32],
@@ -178,6 +283,9 @@ impl VoiceProcessor {
                 expected: self.block_len,
                 actual: near_end.len(),
             });
+        }
+        if let Some(ai) = &mut self.ai {
+            ai.denoise(near_end);
         }
         let input: &[f32] = near_end;
         self.apm
@@ -286,7 +394,7 @@ fn build_apm_config(config: VoiceProcessingConfig) -> sonora::Config {
         },
         echo_canceller: config.echo_cancellation.then(EchoCanceller::default),
         noise_suppression: config.noise_suppression.map(|level| NoiseSuppression {
-            level: map_ns_level(level),
+            level: map_ns_level(sonora_noise_level(level, config.ai_noise_suppression)),
             ..NoiseSuppression::default()
         }),
         gain_controller2: config.automatic_gain_control.then(|| GainController2 {
@@ -298,11 +406,124 @@ fn build_apm_config(config: VoiceProcessingConfig) -> sonora::Config {
     }
 }
 
+/// The level Sonora's own noise suppression runs at: the configured one, or
+/// the lowest while the AI noise suppression has cleaned the voice already.
+const fn sonora_noise_level(
+    level: NoiseSuppressionLevel,
+    ai_noise_suppression: bool,
+) -> NoiseSuppressionLevel {
+    if ai_noise_suppression {
+        NoiseSuppressionLevel::Low
+    } else {
+        level
+    }
+}
+
 const fn map_ns_level(level: NoiseSuppressionLevel) -> SonoraNoiseSuppressionLevel {
     match level {
         NoiseSuppressionLevel::Low => SonoraNoiseSuppressionLevel::Low,
         NoiseSuppressionLevel::Moderate => SonoraNoiseSuppressionLevel::Moderate,
         NoiseSuppressionLevel::High => SonoraNoiseSuppressionLevel::High,
         NoiseSuppressionLevel::VeryHigh => SonoraNoiseSuppressionLevel::VeryHigh,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn rnnoise_takes_the_blocks_this_crate_processes() {
+        assert_eq!(DenoiseState::FRAME_SIZE, PROCESSING_BLOCK_SAMPLES);
+    }
+
+    #[test]
+    fn the_ai_noise_suppression_drops_sonoras_to_low() {
+        for level in [
+            NoiseSuppressionLevel::Low,
+            NoiseSuppressionLevel::Moderate,
+            NoiseSuppressionLevel::High,
+            NoiseSuppressionLevel::VeryHigh,
+        ] {
+            assert_eq!(sonora_noise_level(level, true), NoiseSuppressionLevel::Low);
+            assert_eq!(sonora_noise_level(level, false), level);
+        }
+
+        let apm_level = |config: VoiceProcessingConfig| {
+            build_apm_config(config)
+                .noise_suppression
+                .map(|suppression| suppression.level)
+        };
+        let moderate = VoiceProcessingConfig {
+            ai_noise_suppression: false,
+            ..VoiceProcessingConfig::default()
+        };
+        assert_eq!(
+            apm_level(moderate),
+            Some(SonoraNoiseSuppressionLevel::Moderate)
+        );
+        assert_eq!(
+            apm_level(VoiceProcessingConfig {
+                ai_noise_suppression: true,
+                ..moderate
+            }),
+            Some(SonoraNoiseSuppressionLevel::Low)
+        );
+        assert_eq!(
+            apm_level(VoiceProcessingConfig {
+                noise_suppression: None,
+                ai_noise_suppression: true,
+                ..moderate
+            }),
+            None,
+            "a disabled noise suppression stays disabled"
+        );
+    }
+
+    #[test]
+    fn the_ai_noise_suppression_needs_48_khz() {
+        let config = VoiceProcessingConfig::default();
+        assert!(config.ai_noise_suppression, "on by default");
+        assert_eq!(
+            VoiceProcessor::new(config, 16_000, AudioChannels::Mono).err(),
+            Some(VoiceProcessingError::AiNoiseSuppressionRate(16_000))
+        );
+        let without_ai = VoiceProcessingConfig {
+            ai_noise_suppression: false,
+            ..config
+        };
+        let mut processor = VoiceProcessor::new(without_ai, 16_000, AudioChannels::Mono).unwrap();
+        assert_eq!(
+            processor.set_config(config),
+            Err(VoiceProcessingError::AiNoiseSuppressionRate(16_000))
+        );
+        assert_eq!(
+            processor.config(),
+            without_ai,
+            "a refused config changes nothing"
+        );
+    }
+
+    #[test]
+    fn the_ai_noise_suppression_switches_on_and_off_while_running() {
+        let on = VoiceProcessingConfig::default();
+        let off = VoiceProcessingConfig {
+            ai_noise_suppression: false,
+            ..on
+        };
+        let mut processor = VoiceProcessor::new(off, 48_000, AudioChannels::Mono).unwrap();
+        let mut block = vec![0.01_f32; PROCESSING_BLOCK_SAMPLES];
+        processor.process_capture_10ms(&mut block).unwrap();
+        assert_eq!(processor.voice_probability(), None);
+
+        processor.set_config(on).unwrap();
+        assert_eq!(processor.config(), on);
+        processor.process_capture_10ms(&mut block).unwrap();
+        assert!(processor.voice_probability().is_some());
+
+        processor.set_config(off).unwrap();
+        assert_eq!(processor.voice_probability(), None);
+        processor.reset_ai_noise_suppression();
+        assert_eq!(processor.voice_probability(), None, "nothing to reset");
     }
 }

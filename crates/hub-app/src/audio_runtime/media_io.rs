@@ -10,7 +10,7 @@ use hub_audio::{FRAME_SAMPLES_PER_CHANNEL, ReceiverReport};
 use tokio::sync::Notify;
 use tokio_util::sync::CancellationToken;
 
-use super::voice_activity::VoiceActivity;
+use super::{media_settings::VoiceMediaSettings, voice_activity::VoiceActivity};
 
 const MEDIA_QUEUE_FRAMES: usize = 8;
 
@@ -133,6 +133,7 @@ pub struct LiveAudioMediaHandle {
     transmit_gate: Arc<Mutex<()>>,
     activity: Arc<VoiceActivity>,
     receive: Arc<Mutex<VoiceReceiveTotals>>,
+    settings: VoiceMediaSettings,
     stop: CancellationToken,
 }
 
@@ -149,6 +150,7 @@ pub struct LiveAudioMediaIo {
     /// Who speaks in the voice session this media feeds (plan slice V8).
     activity: Arc<VoiceActivity>,
     receive: Arc<Mutex<VoiceReceiveTotals>>,
+    settings: VoiceMediaSettings,
     stop: CancellationToken,
 }
 
@@ -179,6 +181,7 @@ pub fn live_audio_media_channel() -> (LiveAudioMediaHandle, LiveAudioMediaIo) {
     let activity = Arc::new(VoiceActivity::default());
     let receive = Arc::new(Mutex::new(VoiceReceiveTotals::default()));
     let stop = CancellationToken::new();
+    let settings = VoiceMediaSettings::new(stop.clone());
     (
         LiveAudioMediaHandle {
             capture: Arc::clone(&capture),
@@ -188,6 +191,7 @@ pub fn live_audio_media_channel() -> (LiveAudioMediaHandle, LiveAudioMediaIo) {
             transmit_gate: Arc::clone(&transmit_gate),
             activity: Arc::clone(&activity),
             receive: Arc::clone(&receive),
+            settings: settings.clone(),
             stop: stop.clone(),
         },
         LiveAudioMediaIo {
@@ -199,6 +203,7 @@ pub fn live_audio_media_channel() -> (LiveAudioMediaHandle, LiveAudioMediaIo) {
             transmit_gate,
             activity,
             receive,
+            settings,
             stop,
         },
     )
@@ -285,6 +290,14 @@ impl LiveAudioMediaHandle {
         *self.receive.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
+    /// How the voice session's capture chain is tuned, how loud each person
+    /// plays and the capture level, set and read while the session runs
+    /// (see [`VoiceMediaSettings`]).
+    #[must_use]
+    pub fn settings(&self) -> VoiceMediaSettings {
+        self.settings.clone()
+    }
+
     #[must_use]
     pub fn is_stopped(&self) -> bool {
         self.stop.is_cancelled()
@@ -355,6 +368,11 @@ impl LiveAudioMediaIo {
     /// Where the voice session sums what its receivers take.
     pub(crate) fn receive_totals(&self) -> Arc<Mutex<VoiceReceiveTotals>> {
         Arc::clone(&self.receive)
+    }
+
+    /// What the voice session reads from beside its media handle.
+    pub(crate) fn settings(&self) -> VoiceMediaSettings {
+        self.settings.clone()
     }
 
     pub(crate) fn is_deafened(&self) -> bool {

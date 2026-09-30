@@ -7,16 +7,14 @@
 //! frames, and [`crate::VoiceMixer`] sums the receivers' output into one
 //! playback frame. Nothing here knows about networks or keys.
 
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::BTreeMap;
 
 use crate::{
-    Adaptation, AdaptationError, AudioChannels, DecodedPlayout, EncoderSettings,
-    FLAG_DISCONTINUOUS, FLAG_FEC, FRAME_SAMPLES_PER_CHANNEL, FRAME_TIMESTAMP_STEP_US,
-    INITIAL_BITRATE_BPS, JitterPush, LiveCodecError, LiveEncoder, LivePlayoutEngine,
-    LivePlayoutError, MAX_BITRATE_BPS, MIN_BITRATE_BPS, MediaBinding, MediaDatagram,
-    OpusFrameAssembler, PROCESSING_BLOCK_SAMPLES, PlayoutSource, ReceiverReport, SAMPLE_RATE_HZ,
-    VoiceProcessingConfig, VoiceProcessingError, VoiceProcessor, live_codec::DTX_PACKET_MAX_BYTES,
-    pcm16_to_float,
+    Adaptation, AdaptationError, CaptureChain, DecodedPlayout, EncoderSettings, FLAG_DISCONTINUOUS,
+    FLAG_FEC, FRAME_TIMESTAMP_STEP_US, INITIAL_BITRATE_BPS, JitterPush, LiveCodecError,
+    LiveEncoder, LivePlayoutEngine, LivePlayoutError, MAX_BITRATE_BPS, MIN_BITRATE_BPS,
+    MediaBinding, MediaDatagram, MeterReading, PlayoutSource, ReceiverReport,
+    VoiceProcessingConfig, VoiceProcessingError, VoiceTuning, live_codec::DTX_PACKET_MAX_BYTES,
 };
 
 /// Frames a link stays dropped from sending the first time it is exhausted
@@ -24,9 +22,6 @@ use crate::{
 pub const DROPPED_LINK_RETRY_FRAMES: u64 = 500;
 /// Longest wait before a dropped link is tried again, 160 seconds.
 const MAX_DROPPED_LINK_RETRY_FRAMES: u64 = 16 * DROPPED_LINK_RETRY_FRAMES;
-/// Pending 10 ms far-end reference blocks the echo canceller may lag behind
-/// playout by, 160 ms.
-const RENDER_FIFO_BLOCKS: usize = 16;
 
 /// One link of a voice session as the media stages see it: an opaque key
 /// the caller assigns and never reuses within the session.
@@ -103,9 +98,9 @@ impl EncodedVoiceFrame {
     }
 }
 
-/// The sending half of a voice session: capture processing with the
-/// playback mix as echo reference, then one Opus encode per frame with
-/// discontinuous transmission on, shared by every link.
+/// The sending half of a voice session: the capture chain (see
+/// [`CaptureChain`]) with the playback mix as echo reference, then one Opus
+/// encode per frame with discontinuous transmission on, shared by every link.
 ///
 /// Sequence numbers follow the capture clock, one per 20 ms whether or not
 /// the frame is sent, so a receiver can tell a pause from loss. Frames left
@@ -119,12 +114,14 @@ impl EncodedVoiceFrame {
 /// tried again at the floor after [`DROPPED_LINK_RETRY_FRAMES`], doubling
 /// each time it fails.
 pub struct VoiceSender {
-    capture: CaptureProcessing,
+    capture: CaptureChain,
     encoder: LiveEncoder,
     bitrate: VoiceBitrate,
     links: BTreeMap<VoiceLinkId, SenderLink>,
     last_frame: Option<(u64, u64)>,
     suppressed: bool,
+    /// What the capture chain made of the last frame.
+    last_capture: MeterReading,
 }
 
 struct SenderLink {
@@ -167,13 +164,34 @@ impl VoiceSender {
             packet_loss_percent: 0,
         };
         Ok(Self {
-            capture: CaptureProcessing::new(processing)?,
+            capture: CaptureChain::new(processing)?,
             encoder: LiveEncoder::new(settings)?,
             bitrate,
             links: BTreeMap::new(),
             last_frame: None,
             suppressed: false,
+            last_capture: MeterReading::default(),
         })
+    }
+
+    /// Retunes the capture chain while the session runs (the AI noise
+    /// suppression and the voice gate's sensitivity); nothing changes that
+    /// already is as asked.
+    pub fn set_tuning(&mut self, tuning: VoiceTuning) -> Result<(), VoiceMediaError> {
+        self.capture.set_tuning(tuning)?;
+        Ok(())
+    }
+
+    /// How the capture chain is tuned now.
+    #[must_use]
+    pub const fn tuning(&self) -> VoiceTuning {
+        self.capture.tuning()
+    }
+
+    /// The level and gate of the last frame [`Self::encode`] processed.
+    #[must_use]
+    pub const fn last_capture(&self) -> MeterReading {
+        self.last_capture
     }
 
     /// Starts sending to `link`. Its adaptation starts at the current shared
@@ -243,10 +261,14 @@ impl VoiceSender {
         if capture_timestamp_us == 0 {
             return Err(VoiceMediaError::CaptureTimestamp);
         }
-        let processed = self.capture.process(pcm)?;
+        let processed = self.capture.process(pcm, discontinuous)?;
+        self.last_capture = MeterReading {
+            level: processed.level,
+            open: processed.open,
+        };
         let (sequence, gap) = self.next_sequence(capture_timestamp_us)?;
         self.last_frame = Some((sequence, capture_timestamp_us));
-        let payload = self.encoder.encode(&processed)?;
+        let payload = self.encoder.encode(&processed.pcm)?;
         if payload.len() <= DTX_PACKET_MAX_BYTES {
             self.suppressed = true;
             return Ok(None);
@@ -471,71 +493,6 @@ impl VoiceReceiver {
         self.report_late = 0;
         Some(report)
     }
-}
-
-/// Echo cancellation, noise suppression, AGC2 and high-pass processing for
-/// the capture path, plus the 10 ms far-end reference blocks it needs ahead
-/// of each capture block.
-struct CaptureProcessing {
-    processor: VoiceProcessor,
-    assembler: OpusFrameAssembler,
-    render_fifo: VecDeque<[f32; PROCESSING_BLOCK_SAMPLES]>,
-}
-
-impl CaptureProcessing {
-    fn new(config: VoiceProcessingConfig) -> Result<Self, VoiceProcessingError> {
-        Ok(Self {
-            processor: VoiceProcessor::new(config, SAMPLE_RATE_HZ, AudioChannels::Mono)?,
-            assembler: OpusFrameAssembler::new(),
-            render_fifo: VecDeque::with_capacity(RENDER_FIFO_BLOCKS),
-        })
-    }
-
-    fn feed_render(&mut self, pcm: &[i16]) {
-        if pcm.len() != FRAME_SAMPLES_PER_CHANNEL {
-            return;
-        }
-        for half in pcm.chunks_exact(PROCESSING_BLOCK_SAMPLES) {
-            if self.render_fifo.len() == RENDER_FIFO_BLOCKS {
-                self.render_fifo.pop_front();
-            }
-            self.render_fifo.push_back(to_float_block(half));
-        }
-    }
-
-    /// Processes one 20 ms capture frame as its two 10 ms blocks, each after
-    /// its far-end reference block (silence when playback queued none).
-    fn process(
-        &mut self,
-        pcm: &[i16],
-    ) -> Result<[i16; FRAME_SAMPLES_PER_CHANNEL], VoiceProcessingError> {
-        if pcm.len() != FRAME_SAMPLES_PER_CHANNEL {
-            return Err(VoiceProcessingError::BlockLength {
-                expected: FRAME_SAMPLES_PER_CHANNEL,
-                actual: pcm.len(),
-            });
-        }
-        let mut frame = None;
-        for half in pcm.chunks_exact(PROCESSING_BLOCK_SAMPLES) {
-            let render = self
-                .render_fifo
-                .pop_front()
-                .unwrap_or([0.0; PROCESSING_BLOCK_SAMPLES]);
-            let mut block = to_float_block(half);
-            self.processor.process_render_10ms(&render)?;
-            self.processor.process_capture_10ms(&mut block)?;
-            frame = self.assembler.push_block(&block)?;
-        }
-        Ok(frame.unwrap_or([0; FRAME_SAMPLES_PER_CHANNEL]))
-    }
-}
-
-fn to_float_block(pcm: &[i16]) -> [f32; PROCESSING_BLOCK_SAMPLES] {
-    let mut block = [0.0_f32; PROCESSING_BLOCK_SAMPLES];
-    for (dest, &sample) in block.iter_mut().zip(pcm) {
-        *dest = pcm16_to_float(sample);
-    }
-    block
 }
 
 #[derive(Debug, thiserror::Error, Eq, PartialEq)]

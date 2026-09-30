@@ -239,6 +239,11 @@ pub fn run() {
             scoped_voice_commands::scoped_voice_state,
             scoped_voice_commands::scoped_voice_participants,
             scoped_voice_commands::scoped_voice_speakers,
+            scoped_voice_commands::scoped_voice_set_noise_suppression,
+            scoped_voice_commands::scoped_voice_set_input_sensitivity,
+            scoped_voice_commands::scoped_voice_mic_test,
+            scoped_voice_commands::scoped_voice_peer_volumes,
+            scoped_voice_commands::scoped_voice_set_peer_volume,
             dm_call_commands::dm_call_start,
             dm_call_commands::dm_call_accept,
             dm_call_commands::dm_call_decline,
@@ -631,6 +636,11 @@ mod tests {
             "scoped_voice_commands::scoped_voice_state",
             "scoped_voice_commands::scoped_voice_participants",
             "scoped_voice_commands::scoped_voice_speakers",
+            "scoped_voice_commands::scoped_voice_set_noise_suppression",
+            "scoped_voice_commands::scoped_voice_set_input_sensitivity",
+            "scoped_voice_commands::scoped_voice_mic_test",
+            "scoped_voice_commands::scoped_voice_peer_volumes",
+            "scoped_voice_commands::scoped_voice_set_peer_volume",
         ] {
             assert!(
                 handler.contains(command),

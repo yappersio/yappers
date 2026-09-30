@@ -1,0 +1,146 @@
+//! The capture chain: what a 20 ms microphone frame goes through before it
+//! is encoded, shared by a voice session and the microphone test (test
+//! round 1, T17 and T27). AI noise suppression, echo cancellation, noise
+//! suppression, AGC2 and the high-pass filter process it as two 10 ms blocks
+//! (see [`crate::VoiceProcessor`]), each after its far-end reference block;
+//! the voice gate then keeps the frame or replaces it by silence, and the
+//! frame's level goes to whoever shows the meter.
+
+use std::collections::VecDeque;
+
+use crate::{
+    AudioChannels, FRAME_SAMPLES_PER_CHANNEL, OpusFrameAssembler, PROCESSING_BLOCK_SAMPLES,
+    SAMPLE_RATE_HZ, VoiceGate, VoiceProcessingConfig, VoiceProcessingError, VoiceProcessor,
+    VoiceTuning, frame_level, pcm16_to_float,
+};
+
+/// Pending 10 ms far-end reference blocks the echo canceller may lag behind
+/// playout by, 160 ms.
+const RENDER_FIFO_BLOCKS: usize = 16;
+
+/// One processed 20 ms capture frame.
+#[derive(Clone, Debug)]
+pub struct ProcessedCapture {
+    /// The frame to encode: the processed capture, or silence while the
+    /// voice gate holds it back.
+    pub pcm: [i16; FRAME_SAMPLES_PER_CHANNEL],
+    /// How loud the processed capture was, before the gate (see
+    /// [`crate::frame_level`]).
+    pub level: f32,
+    /// The voice gate let the frame through.
+    pub open: bool,
+}
+
+/// The capture chain (see the module doc).
+pub struct CaptureChain {
+    processor: VoiceProcessor,
+    assembler: OpusFrameAssembler,
+    render_fifo: VecDeque<[f32; PROCESSING_BLOCK_SAMPLES]>,
+    gate: VoiceGate,
+    gate_sensitivity: u8,
+}
+
+impl CaptureChain {
+    /// A chain running `config`'s stages with the voice gate wide open.
+    pub fn new(config: VoiceProcessingConfig) -> Result<Self, VoiceProcessingError> {
+        Ok(Self {
+            processor: VoiceProcessor::new(config, SAMPLE_RATE_HZ, AudioChannels::Mono)?,
+            assembler: OpusFrameAssembler::new(),
+            render_fifo: VecDeque::with_capacity(RENDER_FIFO_BLOCKS),
+            gate: VoiceGate::new(0),
+            gate_sensitivity: 0,
+        })
+    }
+
+    /// How the chain is tuned now.
+    #[must_use]
+    pub const fn tuning(&self) -> VoiceTuning {
+        VoiceTuning {
+            ai_noise_suppression: self.processor.config().ai_noise_suppression,
+            gate_sensitivity: self.gate_sensitivity,
+        }
+    }
+
+    /// Retunes the chain while it runs; nothing changes that already is as
+    /// asked.
+    pub fn set_tuning(&mut self, tuning: VoiceTuning) -> Result<(), VoiceProcessingError> {
+        let tuning = tuning.clamped();
+        self.processor.set_config(VoiceProcessingConfig {
+            ai_noise_suppression: tuning.ai_noise_suppression,
+            ..self.processor.config()
+        })?;
+        self.gate.set_sensitivity(tuning.gate_sensitivity);
+        self.gate_sensitivity = tuning.gate_sensitivity;
+        Ok(())
+    }
+
+    /// Queues the playback mix about to reach the speaker as the echo
+    /// canceller's far-end reference for the next capture frames. Anything
+    /// but one 20 ms frame is ignored: a malformed mix is a playback
+    /// problem, not a capture one.
+    pub fn feed_render(&mut self, pcm: &[i16]) {
+        if pcm.len() != FRAME_SAMPLES_PER_CHANNEL {
+            return;
+        }
+        for half in pcm.chunks_exact(PROCESSING_BLOCK_SAMPLES) {
+            if self.render_fifo.len() == RENDER_FIFO_BLOCKS {
+                self.render_fifo.pop_front();
+            }
+            self.render_fifo.push_back(to_float_block(half));
+        }
+    }
+
+    /// Processes one 20 ms capture frame as its two 10 ms blocks, each after
+    /// its far-end reference block (silence when playback queued none).
+    /// `discontinuous` marks a frame that does not follow the one before it
+    /// -- the first after a device change, a mute or dropped capture --
+    /// and the AI noise suppression forgets what it heard.
+    pub fn process(
+        &mut self,
+        pcm: &[i16],
+        discontinuous: bool,
+    ) -> Result<ProcessedCapture, VoiceProcessingError> {
+        if pcm.len() != FRAME_SAMPLES_PER_CHANNEL {
+            return Err(VoiceProcessingError::BlockLength {
+                expected: FRAME_SAMPLES_PER_CHANNEL,
+                actual: pcm.len(),
+            });
+        }
+        if discontinuous {
+            self.processor.reset_ai_noise_suppression();
+        }
+        let mut frame = None;
+        let mut sum_of_squares = 0.0_f32;
+        let mut voice_probability: Option<f32> = None;
+        for half in pcm.chunks_exact(PROCESSING_BLOCK_SAMPLES) {
+            let render = self
+                .render_fifo
+                .pop_front()
+                .unwrap_or([0.0; PROCESSING_BLOCK_SAMPLES]);
+            let mut block = to_float_block(half);
+            self.processor.process_render_10ms(&render)?;
+            self.processor.process_capture_10ms(&mut block)?;
+            sum_of_squares += block.iter().map(|sample| sample * sample).sum::<f32>();
+            if let Some(probability) = self.processor.voice_probability() {
+                voice_probability =
+                    Some(voice_probability.map_or(probability, |seen| seen.max(probability)));
+            }
+            frame = self.assembler.push_block(&block)?;
+        }
+        let level = frame_level(sum_of_squares / FRAME_SAMPLES_PER_CHANNEL as f32);
+        let open = self.gate.admit(level, voice_probability);
+        let pcm = match frame {
+            Some(frame) if open => frame,
+            _ => [0; FRAME_SAMPLES_PER_CHANNEL],
+        };
+        Ok(ProcessedCapture { pcm, level, open })
+    }
+}
+
+fn to_float_block(pcm: &[i16]) -> [f32; PROCESSING_BLOCK_SAMPLES] {
+    let mut block = [0.0_f32; PROCESSING_BLOCK_SAMPLES];
+    for (dest, &sample) in block.iter_mut().zip(pcm) {
+        *dest = pcm16_to_float(sample);
+    }
+    block
+}

@@ -1,15 +1,16 @@
 use std::sync::Arc;
 
-use hub_app::{AudioCaptureFrame, LiveAudioMediaHandle, MediaQueuePush};
+use hub_app::{AudioCaptureFrame, LiveAudioMediaHandle, MediaQueuePush, MeterReading, VoiceTuning};
 use hub_audio_platform::{
     AudioDeviceCatalog, AudioDeviceCatalogError, AudioDeviceInfo, AudioDeviceSelection,
     AudioPlatformError, AudioStreamFault, DesktopAudioBridge, DesktopAudioCaptureFrame,
     DesktopAudioPlayoutFrame, DesktopAudioStreams, DesktopAudioWorker, DesktopAudioWorkerError,
+    MicTestBridge, MicTestControls,
 };
 
 use crate::voice_audio::{
-    VoiceAudioBackend, VoiceAudioDevice, VoiceAudioDevices, VoiceAudioError, VoiceAudioStreams,
-    VoiceDeviceSelection, VoiceTransmitGate,
+    MicTestStreams, VoiceAudioBackend, VoiceAudioDevice, VoiceAudioDevices, VoiceAudioError,
+    VoiceAudioStreams, VoiceDeviceSelection, VoiceTransmitGate,
 };
 
 /// Moves audio between the worker and a media handle, a voice channel's or a
@@ -101,6 +102,24 @@ impl VoiceAudioBackend for PlatformVoiceAudio {
             .map_err(worker_voice_error)?;
         Ok(Box::new(PlatformVoiceStreams { worker }))
     }
+
+    fn open_mic_test(
+        &self,
+        selection: &VoiceDeviceSelection,
+        tuning: VoiceTuning,
+        hearing: bool,
+    ) -> Result<Box<dyn MicTestStreams>, VoiceAudioError> {
+        let controls = Arc::new(MicTestControls::new(tuning, hearing));
+        let bridge =
+            MicTestBridge::new(Arc::clone(&controls)).map_err(|_| VoiceAudioError::Failed)?;
+        let streams = DesktopAudioStreams::open(&AudioDeviceSelection {
+            input_device_id: selection.input_device_id.clone(),
+            output_device_id: selection.output_device_id.clone(),
+        })
+        .map_err(platform_voice_error)?;
+        let worker = DesktopAudioWorker::spawn(streams, bridge).map_err(worker_voice_error)?;
+        Ok(Box::new(PlatformMicTest { controls, worker }))
+    }
 }
 
 /// A voice channel's open devices on Windows, macOS and Linux: their audio
@@ -110,6 +129,35 @@ struct PlatformVoiceStreams {
 }
 
 impl VoiceAudioStreams for PlatformVoiceStreams {
+    fn shutdown(self: Box<Self>) -> Result<(), VoiceAudioError> {
+        self.worker.shutdown().map_err(worker_voice_error)
+    }
+}
+
+/// The microphone test's open devices on Windows, macOS and Linux: their
+/// audio worker and the controls it shares with the test's bridge.
+struct PlatformMicTest {
+    controls: Arc<MicTestControls>,
+    worker: DesktopAudioWorker,
+}
+
+impl MicTestStreams for PlatformMicTest {
+    fn set_tuning(&self, tuning: VoiceTuning) {
+        self.controls.set_tuning(tuning);
+    }
+
+    fn set_hearing(&self, hearing: bool) {
+        self.controls.set_hearing(hearing);
+    }
+
+    fn read_level(&self) -> MeterReading {
+        self.controls.read_level()
+    }
+
+    fn is_stopped(&self) -> bool {
+        self.controls.is_stopped()
+    }
+
     fn shutdown(self: Box<Self>) -> Result<(), VoiceAudioError> {
         self.worker.shutdown().map_err(worker_voice_error)
     }

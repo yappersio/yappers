@@ -7,20 +7,28 @@
 //! Participants and their flags reach the frontend as the existing
 //! `app-state-changed` event's `spaceChannel` invalidation, which voice
 //! presence already publishes for every change of who is in a channel or of
-//! their flags. This module adds two events, fed by subscriptions and never
+//! their flags. This module adds four events, fed by subscriptions and never
 //! by polling:
 //!
 //! - `scoped-voice-changed` invalidates: `{ "kind": "state" }` at every
 //!   change of the local voice state (joined, left, flags, push-to-talk,
-//!   devices, media attached, detached or failed), `{ "kind": "links" }`
-//!   when this device's voice links change; the frontend asks
-//!   `scoped_voice_state` or `scoped_voice_participants` again.
+//!   devices, media attached, detached or failed, the AI switch and the
+//!   voice gate's sensitivity), `{ "kind": "links" }` when this device's
+//!   voice links change; the frontend asks `scoped_voice_state` or
+//!   `scoped_voice_participants` again.
 //! - `scoped-voice-speaking` carries the current speaking set
 //!   ([`ScopedVoiceSpeakersResponse`]) whenever it changes.
+//! - `scoped-voice-level` carries the microphone test's input level
+//!   ([`ScopedVoiceLevel`]), about twenty times a second while the test runs
+//!   and its level moves.
+//! - `scoped-voice-mic-test` carries how the microphone test stands
+//!   ([`ScopedVoiceMicTestResponse`]) whenever that changes: a call took the
+//!   devices, a device failed or stopped.
 //!
 //! The links and speaking events are each held to at most one per
 //! [`VOICE_EVENT_INTERVAL`]: a change inside the interval is sent once the
-//! interval has passed, reading the state as it is then.
+//! interval has passed, reading the state as it is then. The level event is
+//! not held: the microphone test paces it itself.
 
 use std::time::Duration;
 
@@ -30,12 +38,15 @@ use tokio::{sync::watch, time::Instant};
 
 use crate::commands::CommandError;
 use crate::state::{
-    DesktopState, ScopedVoiceDevicesResponse, ScopedVoiceParticipantsResponse,
+    DesktopState, ScopedVoiceDevicesResponse, ScopedVoiceLevel, ScopedVoiceMicTestResponse,
+    ScopedVoiceParticipantsResponse, ScopedVoicePeerVolumeResponse, ScopedVoicePeerVolumesResponse,
     ScopedVoiceSpeakersResponse, ScopedVoiceStateResponse, ScopedVoiceTransmitResponse,
 };
 
 pub(crate) const VOICE_CHANGED_EVENT: &str = "scoped-voice-changed";
 pub(crate) const VOICE_SPEAKING_EVENT: &str = "scoped-voice-speaking";
+pub(crate) const VOICE_LEVEL_EVENT: &str = "scoped-voice-level";
+pub(crate) const VOICE_MIC_TEST_EVENT: &str = "scoped-voice-mic-test";
 
 /// The least time between two links events, and between two speaking
 /// events: ten a second at most.
@@ -98,6 +109,64 @@ pub async fn scoped_voice_set_push_to_talk(
 ) -> Result<ScopedVoiceStateResponse, CommandError> {
     state
         .scoped_voice_set_push_to_talk(enabled)
+        .await
+        .map_err(Into::into)
+}
+
+#[tauri::command]
+pub async fn scoped_voice_set_noise_suppression(
+    enabled: bool,
+    state: State<'_, DesktopState>,
+) -> Result<ScopedVoiceStateResponse, CommandError> {
+    state
+        .scoped_voice_set_noise_suppression(enabled)
+        .await
+        .map_err(Into::into)
+}
+
+/// `commit` keeps the sensitivity across restarts; without it, a slider being
+/// dragged only applies it.
+#[tauri::command]
+pub async fn scoped_voice_set_input_sensitivity(
+    percent: u8,
+    commit: bool,
+    state: State<'_, DesktopState>,
+) -> Result<ScopedVoiceStateResponse, CommandError> {
+    state
+        .scoped_voice_set_input_sensitivity(percent, commit)
+        .await
+        .map_err(Into::into)
+}
+
+/// Turns the microphone test on or off, and hearing oneself with it.
+#[tauri::command]
+pub async fn scoped_voice_mic_test(
+    active: bool,
+    hearing: bool,
+    state: State<'_, DesktopState>,
+) -> Result<ScopedVoiceMicTestResponse, CommandError> {
+    Ok(state.scoped_voice_mic_test(active, hearing).await)
+}
+
+#[tauri::command]
+pub async fn scoped_voice_peer_volumes(
+    state: State<'_, DesktopState>,
+) -> Result<ScopedVoicePeerVolumesResponse, CommandError> {
+    Ok(state.scoped_voice_peer_volumes().await)
+}
+
+/// `commit` keeps the volume on this machine; without it, a slider being
+/// dragged only applies it.
+#[tauri::command]
+pub async fn scoped_voice_set_peer_volume(
+    account_id: String,
+    gain_percent: u16,
+    muted: bool,
+    commit: bool,
+    state: State<'_, DesktopState>,
+) -> Result<ScopedVoicePeerVolumeResponse, CommandError> {
+    state
+        .scoped_voice_set_peer_volume(account_id, gain_percent, muted, commit)
         .await
         .map_err(Into::into)
 }
@@ -197,6 +266,8 @@ enum EventStep {
     State,
     Links,
     Speakers,
+    Level,
+    MicTest,
     Due,
     /// A subscription's sender is gone.
     Closed(Subscription),
@@ -207,23 +278,32 @@ enum Subscription {
     State,
     Links,
     Speakers,
+    Level,
+    MicTest,
 }
 
 /// Starts the task that turns voice changes into the desktop's voice events
 /// (see the module doc's "Events"); it ends once every subscription closed.
 pub(crate) fn spawn_events(app: AppHandle) {
-    let (mut changes, mut links, mut speakers) = {
+    let (mut changes, mut links, mut speakers, mut level, mut mic_test) = {
         let state = app.state::<DesktopState>();
         (
             Some(state.subscribe_voice_changes()),
             Some(state.subscribe_voice_links()),
             Some(state.subscribe_voice_speakers()),
+            Some(state.subscribe_voice_level()),
+            Some(state.subscribe_mic_test()),
         )
     };
     tauri::async_runtime::spawn(async move {
         let mut links_throttle = EventThrottle::new(VOICE_EVENT_INTERVAL);
         let mut speakers_throttle = EventThrottle::new(VOICE_EVENT_INTERVAL);
-        while changes.is_some() || links.is_some() || speakers.is_some() {
+        while changes.is_some()
+            || links.is_some()
+            || speakers.is_some()
+            || level.is_some()
+            || mic_test.is_some()
+        {
             let due = [links_throttle.due(), speakers_throttle.due()]
                 .into_iter()
                 .flatten()
@@ -242,6 +322,16 @@ pub(crate) fn spawn_events(app: AppHandle) {
                         EventStep::Closed(Subscription::Speakers)
                     }
                 }
+                changed = next_change(&mut level) => {
+                    if changed { EventStep::Level } else { EventStep::Closed(Subscription::Level) }
+                }
+                changed = next_change(&mut mic_test) => {
+                    if changed {
+                        EventStep::MicTest
+                    } else {
+                        EventStep::Closed(Subscription::MicTest)
+                    }
+                }
                 () = until(due) => EventStep::Due,
             };
             let now = Instant::now();
@@ -257,6 +347,18 @@ pub(crate) fn spawn_events(app: AppHandle) {
                         emit_speakers(&app);
                     }
                 }
+                EventStep::Level => {
+                    if let Some(level) = &level {
+                        let payload: ScopedVoiceLevel = *level.borrow();
+                        let _ = app.emit(VOICE_LEVEL_EVENT, payload);
+                    }
+                }
+                EventStep::MicTest => {
+                    if let Some(mic_test) = &mic_test {
+                        let payload: ScopedVoiceMicTestResponse = *mic_test.borrow();
+                        let _ = app.emit(VOICE_MIC_TEST_EVENT, payload);
+                    }
+                }
                 EventStep::Due => {
                     if links_throttle.fire(now) {
                         emit_changed(&app, VoiceChangedEvent::Links);
@@ -270,6 +372,8 @@ pub(crate) fn spawn_events(app: AppHandle) {
                 EventStep::Closed(Subscription::State) => changes = None,
                 EventStep::Closed(Subscription::Links) => links = None,
                 EventStep::Closed(Subscription::Speakers) => speakers = None,
+                EventStep::Closed(Subscription::Level) => level = None,
+                EventStep::Closed(Subscription::MicTest) => mic_test = None,
             }
         }
     });
@@ -354,6 +458,22 @@ mod tests {
         assert_eq!(
             serde_json::to_value(VoiceChangedEvent::Links).unwrap(),
             serde_json::json!({ "kind": "links" })
+        );
+    }
+
+    #[test]
+    fn the_microphone_test_events_have_stable_names_and_payloads() {
+        assert_eq!(VOICE_LEVEL_EVENT, "scoped-voice-level");
+        assert_eq!(VOICE_MIC_TEST_EVENT, "scoped-voice-mic-test");
+        assert_eq!(
+            serde_json::to_value(ScopedVoiceLevel::default()).unwrap(),
+            serde_json::json!({ "level": 0.0, "open": false })
+        );
+        assert_eq!(
+            serde_json::to_value(ScopedVoiceMicTestResponse::default()).unwrap(),
+            serde_json::json!({
+                "active": false, "hearing": false, "source": null, "error": null
+            })
         );
     }
 }

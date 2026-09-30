@@ -1,17 +1,21 @@
 //! DM calls over the in-memory network (`memory.rs`): who rings, who wins,
 //! how each side's call ends, the ring timeout on a paused clock, and the
-//! one-call slot, and the network going away. The live-audio admission and
-//! media of a ring are tested over real endpoints in
-//! `tests/friend_request_ingress/audio_control_tests.rs`.
+//! one-call slot (a Space voice channel included), and the network going
+//! away. The live-audio admission and media of a ring are tested over real
+//! endpoints in `tests/friend_request_ingress/audio_control_tests.rs`.
 
 use std::{num::NonZeroU16, sync::Arc, time::Duration};
 
-use hub_core::ids::{AccountId, DeviceId};
+use hub_core::{
+    ids::{AccountId, DeviceId},
+    room_scoped_control::{RoomChannelAccessGrantee, RoomChannelAccessMode},
+};
+use hub_crypto::VaultPassword;
 use hub_net::{EndpointConfig, EndpointMode};
 use tokio::{sync::watch, time::timeout};
 
 use super::{memory::MemoryNetwork, *};
-use crate::{HubApp, live_audio_media_channel};
+use crate::{HubApp, InitialVaultProtector, live_audio_media_channel};
 
 /// How long a test waits for a call to get somewhere.
 const WAIT: Duration = Duration::from_secs(10);
@@ -37,6 +41,58 @@ fn device_id(marker: u8) -> DeviceId {
 fn device(network: &Arc<MemoryNetwork>, account_marker: u8, device_marker: u8) -> Device {
     let directory = tempfile::tempdir().unwrap();
     let app = Arc::new(HubApp::open(Some(directory.path())).unwrap());
+    attach(network, directory, app, account_marker, device_marker)
+}
+
+/// A device like [`device`] whose application also holds a real local
+/// account, in a voice channel of a Space that account created.
+fn device_in_voice_channel(
+    network: &Arc<MemoryNetwork>,
+    account_marker: u8,
+    device_marker: u8,
+) -> Device {
+    let directory = tempfile::tempdir().unwrap();
+    let app = Arc::new(HubApp::open(Some(directory.path())).unwrap());
+    let password = VaultPassword::new("dm-call-in-a-voice-channel");
+    app.create_account(InitialVaultProtector::Password(&password))
+        .unwrap();
+    let signing = app
+        .unlock_local_device_password(&password, 1)
+        .unwrap()
+        .into_shared_signing_device();
+    let rooms = app.scoped_rooms();
+    let room_id = rooms
+        .create_space(&signing, "Space", 1_000)
+        .unwrap()
+        .room_id;
+    let channel_id = rooms
+        .create_voice_channel(
+            &signing,
+            room_id,
+            "lounge",
+            &[(
+                RoomChannelAccessGrantee::Everyone,
+                RoomChannelAccessMode::READ_WRITE,
+            )],
+            1_010,
+        )
+        .unwrap();
+    rooms.join_voice(&signing, room_id, channel_id).unwrap();
+    assert!(
+        rooms.local_voice_channel().is_some(),
+        "the device is in the voice channel"
+    );
+    attach(network, directory, app, account_marker, device_marker)
+}
+
+/// `app` as device `device_marker` of account `account_marker`, online on `network`.
+fn attach(
+    network: &Arc<MemoryNetwork>,
+    directory: tempfile::TempDir,
+    app: Arc<HubApp>,
+    account_marker: u8,
+    device_marker: u8,
+) -> Device {
     let attachment = network.join(&app, account(account_marker), device_id(device_marker));
     let (records, receiver) = watch::channel(Vec::new());
     app.dm_calls()
@@ -352,6 +408,54 @@ async fn the_one_call_slot_holds_a_space_voice_channel_or_a_dm_call() {
     view_until(&bob, idle).await;
     assert_eq!(alice.app.dm_calls().join_space_voice(|| 10), Ok(10));
     assert_eq!(bob.app.dm_calls().join_space_voice(|| 11), Ok(11));
+}
+
+/// Test round 1, wave 3: a Space voice channel no longer makes a device busy.
+/// The ring reaches it and rings, accepting is refused while the channel is
+/// held (the UI leaves the channel first), and once it is left the accept goes
+/// through. A device in a DM call still answers busy
+/// (`a_callee_in_a_call_answers_a_new_ring_busy_and_stays_in_its_call`).
+#[tokio::test]
+async fn a_ring_reaches_a_device_in_a_space_voice_channel_and_is_accepted_after_leaving_it() {
+    let network = Arc::new(MemoryNetwork::default());
+    let alice = device(&network, 1, 11);
+    let bob = device_in_voice_channel(&network, 2, 21);
+
+    let (_alice_media, alice_io) = live_audio_media_channel();
+    let started = alice.app.dm_calls().start(account(2), alice_io).unwrap();
+
+    let ring = view_until(&bob, ringing).await.unwrap();
+    assert_eq!(ring.call_id, started.call_id);
+    assert_eq!(ring.direction, DmCallDirection::Incoming);
+    view_until(&alice, |view| view.is_some_and(|view| view.peer_ringing)).await;
+    assert!(
+        bob.records.borrow().is_empty(),
+        "a voice channel does not answer the ring busy"
+    );
+
+    assert_eq!(
+        bob.app
+            .dm_calls()
+            .accept(started.call_id, live_audio_media_channel().1),
+        Err(DmCallError::AlreadyInCall),
+        "the channel holds the slot until it is left"
+    );
+    assert!(
+        ringing(bob.app.dm_calls().current()),
+        "the refused accept leaves the ring ringing"
+    );
+    assert!(ringing(alice.app.dm_calls().current()));
+
+    bob.app.scoped_rooms().leave_voice().unwrap();
+    let (_bob_media, bob_io) = live_audio_media_channel();
+    let accepted = bob.app.dm_calls().accept(started.call_id, bob_io).unwrap();
+    assert_eq!(accepted.phase, DmCallPhase::Connecting);
+    view_until(&alice, in_call).await;
+    view_until(&bob, in_call).await;
+
+    alice.app.dm_calls().hang_up();
+    view_until(&alice, idle).await;
+    view_until(&bob, idle).await;
 }
 
 #[tokio::test]

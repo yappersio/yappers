@@ -34,9 +34,12 @@
 //! [`DmCallUseCases`] is the one place that enforces it: starting or
 //! accepting a DM call and joining a voice channel
 //! ([`DmCallUseCases::join_space_voice`]) all check it under one lock. An
-//! incoming ring does not hold the slot, but this device takes one DM call
-//! at a time: a ring that arrives while it holds a call or rings for another
-//! is answered busy.
+//! incoming ring does not hold the slot, and neither does a Space voice
+//! channel make the device busy: a ring reaches a device in a voice channel
+//! and rings, and accepting it is refused [`DmCallError::AlreadyInCall`]
+//! until the channel is left (the UI leaves it first). But this device takes
+//! one DM call at a time: a ring that arrives while it holds a DM call or
+//! rings for another is answered busy.
 
 mod link;
 #[cfg(test)]
@@ -650,7 +653,9 @@ fn incoming_ring(
     };
     let receiver = {
         let mut state = runtime.state();
-        if state.call.is_some() || app.scoped_rooms().local_voice_channel().is_some() {
+        // Busy only for a DM call this device holds or rings for: a Space voice channel it is in
+        // does not answer the ring busy (accepting it leaves the channel first).
+        if state.call.is_some() {
             None
         } else {
             let (commands, receiver) = mpsc::unbounded_channel();

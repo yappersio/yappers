@@ -1,0 +1,431 @@
+//! The voice medias in use on this machine and what they all share (test
+//! round 1, T12 and T17): how the capture chain is tuned, and how loud each
+//! person plays. A Space voice channel's media and a DM call's are the same
+//! to it: [`MediaHub::bind`] hands every new media the current tuning and
+//! every person's volume, and a later change reaches every media that still
+//! runs, so a person's volume applies again whenever their link comes up.
+//!
+//! ## Volumes
+//!
+//! A volume belongs to an account, on this machine only: `0` to `200` percent
+//! of the person's own level and a local mute. They persist in
+//! `voice-peer-volumes.json` in the data directory, written durably
+//! (`settings_file.rs`); a file that does not read or parse is logged and
+//! starts empty, and an entry that names no account or a gain beyond the
+//! range is dropped. Only volumes that differ from the default are kept, at
+//! most [`MAX_PEER_VOLUMES`]. A change may apply without being saved -- while
+//! a slider is dragged -- and is saved once it settles.
+
+use std::{
+    collections::BTreeMap,
+    path::{Path, PathBuf},
+    sync::{Mutex, MutexGuard, PoisonError},
+};
+
+use hub_app::{MAX_PEER_GAIN_PERCENT, PeerVolume, VoiceMediaSettings, VoiceTuning};
+use hub_core::ids::AccountId;
+use serde::{Deserialize, Serialize};
+
+use super::super::settings_file::{read_settings_file, write_settings_file};
+use super::super::{encode_id, parse_account_id};
+
+/// Where the volumes persist, in the data directory.
+const PEER_VOLUMES_FILE: &str = "voice-peer-volumes.json";
+
+/// The most volumes kept: people whose volume differs from the default.
+pub(super) const MAX_PEER_VOLUMES: usize = 1_000;
+
+/// One person's volume as `voice-peer-volumes.json` holds it.
+#[derive(Clone, Copy, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct StoredVolume {
+    gain_percent: u16,
+    muted: bool,
+}
+
+/// The file itself: volumes by the account's hex id.
+#[derive(Debug, Default, Serialize, Deserialize)]
+#[serde(default)]
+struct StoredVolumes {
+    volumes: BTreeMap<String, StoredVolume>,
+}
+
+/// Why a volume could not be set.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum VolumeError {
+    /// [`MAX_PEER_VOLUMES`] other people have a volume already.
+    Full,
+    /// The volume applies now but could not be saved.
+    NotSaved,
+}
+
+/// The medias and what they share (see the module doc).
+pub(super) struct MediaHub {
+    path: PathBuf,
+    state: Mutex<HubState>,
+}
+
+struct HubState {
+    tuning: VoiceTuning,
+    volumes: BTreeMap<AccountId, PeerVolume>,
+    /// The medias bound so far that have not been found stopped.
+    bound: Vec<VoiceMediaSettings>,
+}
+
+impl MediaHub {
+    /// A hub over `data_dir`'s saved volumes, tuning every media `tuning`
+    /// until told otherwise.
+    pub(super) fn open(data_dir: &Path, tuning: VoiceTuning) -> Self {
+        let path = data_dir.join(PEER_VOLUMES_FILE);
+        let stored = match read_settings_file::<StoredVolumes>(&path) {
+            Ok(stored) => stored.unwrap_or_default(),
+            Err(error) => {
+                eprintln!("Hub desktop voice volumes unreadable, starting empty: {error}");
+                StoredVolumes::default()
+            }
+        };
+        let volumes = stored
+            .volumes
+            .into_iter()
+            .filter_map(|(account_id, stored)| {
+                let volume = PeerVolume {
+                    gain_percent: stored.gain_percent,
+                    muted: stored.muted,
+                };
+                if stored.gain_percent > MAX_PEER_GAIN_PERCENT || volume == PeerVolume::default() {
+                    return None;
+                }
+                let account = parse_account_id(&account_id).ok()?;
+                Some((account, volume))
+            })
+            .take(MAX_PEER_VOLUMES)
+            .collect();
+        Self {
+            path,
+            state: Mutex::new(HubState {
+                tuning: tuning.clamped(),
+                volumes,
+                bound: Vec::new(),
+            }),
+        }
+    }
+
+    fn state(&self) -> MutexGuard<'_, HubState> {
+        self.state.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Brings `media` under the hub: it is tuned and given every volume now,
+    /// and follows every change from here on. Binding a media again changes
+    /// nothing but its settings, brought up to date.
+    pub(super) fn bind(&self, media: VoiceMediaSettings) {
+        let mut state = self.state();
+        state
+            .bound
+            .retain(|bound| !bound.is_stopped() && !bound.is_same_media(&media));
+        media.set_tuning(state.tuning);
+        media.set_peer_volumes(
+            state
+                .volumes
+                .iter()
+                .map(|(account, volume)| (*account, *volume)),
+        );
+        state.bound.push(media);
+    }
+
+    /// How every media is tuned.
+    pub(super) fn tuning(&self) -> VoiceTuning {
+        self.state().tuning
+    }
+
+    /// Tunes every media that runs, and every one bound later.
+    pub(super) fn set_tuning(&self, tuning: VoiceTuning) {
+        let mut state = self.state();
+        state.tuning = tuning.clamped();
+        state.bound.retain(|bound| !bound.is_stopped());
+        for media in &state.bound {
+            media.set_tuning(state.tuning);
+        }
+    }
+
+    /// Every person whose volume differs from the default, by account.
+    pub(super) fn volumes(&self) -> Vec<(AccountId, PeerVolume)> {
+        self.state()
+            .volumes
+            .iter()
+            .map(|(account, volume)| (*account, *volume))
+            .collect()
+    }
+
+    /// Plays `account_id` at `volume` on every media that runs and every one
+    /// bound later, and, with `save`, keeps it across restarts. Refused
+    /// [`VolumeError::Full`] for one more person than [`MAX_PEER_VOLUMES`]
+    /// hold; [`VolumeError::NotSaved`] when it plays but could not be saved.
+    pub(super) fn set_volume(
+        &self,
+        account_id: AccountId,
+        volume: PeerVolume,
+        save: bool,
+    ) -> Result<(), VolumeError> {
+        let mut state = self.state();
+        if volume == PeerVolume::default() {
+            state.volumes.remove(&account_id);
+        } else if state.volumes.contains_key(&account_id) || state.volumes.len() < MAX_PEER_VOLUMES
+        {
+            state.volumes.insert(account_id, volume);
+        } else {
+            return Err(VolumeError::Full);
+        }
+        state.bound.retain(|bound| !bound.is_stopped());
+        for media in &state.bound {
+            media.set_peer_volume(account_id, volume);
+        }
+        if !save {
+            return Ok(());
+        }
+        let stored = StoredVolumes {
+            volumes: state
+                .volumes
+                .iter()
+                .map(|(account, volume)| {
+                    (
+                        encode_id(account.as_bytes()),
+                        StoredVolume {
+                            gain_percent: volume.gain_percent,
+                            muted: volume.muted,
+                        },
+                    )
+                })
+                .collect(),
+        };
+        write_settings_file(&self.path, &stored).map_err(|error| {
+            eprintln!("Hub desktop voice volumes were not saved: {error}");
+            VolumeError::NotSaved
+        })
+    }
+
+    /// The newest media that has not stopped: the call this device is in.
+    pub(super) fn live_media(&self) -> Option<VoiceMediaSettings> {
+        let mut state = self.state();
+        state.bound.retain(|bound| !bound.is_stopped());
+        state.bound.last().cloned()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use hub_app::live_audio_media_channel;
+
+    use super::*;
+
+    fn account(marker: u8) -> AccountId {
+        AccountId::from_bytes([marker; 32])
+    }
+
+    fn muted() -> PeerVolume {
+        PeerVolume {
+            gain_percent: 100,
+            muted: true,
+        }
+    }
+
+    fn louder() -> PeerVolume {
+        PeerVolume {
+            gain_percent: 170,
+            muted: false,
+        }
+    }
+
+    fn tuned(gate_sensitivity: u8) -> VoiceTuning {
+        VoiceTuning {
+            ai_noise_suppression: true,
+            gate_sensitivity,
+        }
+    }
+
+    #[test]
+    fn volumes_persist_across_a_restart_and_only_a_differing_one_is_kept() {
+        let directory = tempfile::tempdir().unwrap();
+        let hub = MediaHub::open(directory.path(), tuned(0));
+        hub.set_volume(account(1), muted(), true).unwrap();
+        hub.set_volume(account(2), louder(), true).unwrap();
+        hub.set_volume(account(3), PeerVolume::default(), true)
+            .unwrap();
+
+        let stored = std::fs::read_to_string(directory.path().join(PEER_VOLUMES_FILE)).unwrap();
+        let stored: serde_json::Value = serde_json::from_str(&stored).unwrap();
+        assert_eq!(
+            stored,
+            serde_json::json!({
+                "volumes": {
+                    encode_id(account(1).as_bytes()): { "gainPercent": 100, "muted": true },
+                    encode_id(account(2).as_bytes()): { "gainPercent": 170, "muted": false },
+                }
+            })
+        );
+
+        let reopened = MediaHub::open(directory.path(), tuned(0));
+        assert_eq!(
+            reopened.volumes(),
+            vec![(account(1), muted()), (account(2), louder())]
+        );
+
+        reopened
+            .set_volume(account(1), PeerVolume::default(), true)
+            .unwrap();
+        let again = MediaHub::open(directory.path(), tuned(0));
+        assert_eq!(again.volumes(), vec![(account(2), louder())]);
+    }
+
+    #[test]
+    fn a_volume_applies_without_being_saved_until_it_settles() {
+        let directory = tempfile::tempdir().unwrap();
+        let hub = MediaHub::open(directory.path(), tuned(0));
+        let (handle, _io) = live_audio_media_channel();
+        hub.bind(handle.settings());
+
+        hub.set_volume(account(1), louder(), false).unwrap();
+        assert_eq!(handle.settings().peer_volume(account(1)), louder());
+        assert!(
+            !directory.path().join(PEER_VOLUMES_FILE).exists(),
+            "a volume being dragged is not written"
+        );
+
+        hub.set_volume(account(1), louder(), true).unwrap();
+        assert!(directory.path().join(PEER_VOLUMES_FILE).exists());
+    }
+
+    #[test]
+    fn a_media_bound_later_gets_every_volume_and_the_tuning_and_follows_changes() {
+        let directory = tempfile::tempdir().unwrap();
+        let hub = MediaHub::open(directory.path(), tuned(35));
+        // Set before any media, or any link of the person, exists.
+        hub.set_volume(account(1), muted(), false).unwrap();
+
+        let (handle, _io) = live_audio_media_channel();
+        hub.bind(handle.settings());
+        let settings = handle.settings();
+        assert_eq!(settings.peer_volume(account(1)), muted());
+        assert_eq!(settings.tuning(), tuned(35));
+
+        hub.set_tuning(tuned(80));
+        hub.set_volume(account(2), louder(), false).unwrap();
+        hub.set_volume(account(1), PeerVolume::default(), false)
+            .unwrap();
+        assert_eq!(settings.tuning(), tuned(80));
+        assert_eq!(settings.peer_volume(account(2)), louder());
+        assert_eq!(settings.peer_volume(account(1)), PeerVolume::default());
+
+        // Bound again, as devices reopen on the same media: nothing doubles.
+        hub.bind(handle.settings());
+        assert!(hub.live_media().unwrap().is_same_media(&settings));
+    }
+
+    #[test]
+    fn a_media_that_stopped_is_no_longer_followed_or_taken_for_a_call() {
+        let directory = tempfile::tempdir().unwrap();
+        let hub = MediaHub::open(directory.path(), tuned(0));
+        assert!(hub.live_media().is_none());
+
+        let (first, _first_io) = live_audio_media_channel();
+        let (second, _second_io) = live_audio_media_channel();
+        hub.bind(first.settings());
+        hub.bind(second.settings());
+        assert!(hub.live_media().unwrap().is_same_media(&second.settings()));
+
+        second.stop();
+        assert!(
+            hub.live_media().unwrap().is_same_media(&first.settings()),
+            "the older media still runs"
+        );
+        first.stop();
+        assert!(hub.live_media().is_none());
+        hub.set_volume(account(1), muted(), false).unwrap();
+        assert_eq!(
+            first.settings().peer_volume(account(1)),
+            PeerVolume::default()
+        );
+    }
+
+    #[test]
+    fn a_full_hub_takes_no_new_person_but_changes_and_clears_the_known() {
+        let directory = tempfile::tempdir().unwrap();
+        let hub = MediaHub::open(directory.path(), tuned(0));
+        {
+            let mut state = hub.state();
+            for index in 0..MAX_PEER_VOLUMES {
+                let mut bytes = [0_u8; 32];
+                bytes[..8].copy_from_slice(&(index as u64).to_le_bytes());
+                state.volumes.insert(AccountId::from_bytes(bytes), muted());
+            }
+        }
+        assert_eq!(
+            hub.set_volume(account(255), louder(), false),
+            Err(VolumeError::Full)
+        );
+        assert_eq!(
+            hub.set_volume(account(255), PeerVolume::default(), false),
+            Ok(()),
+            "a default volume is nothing to keep"
+        );
+        let known = *hub.state().volumes.keys().next().unwrap();
+        assert_eq!(hub.set_volume(known, louder(), false), Ok(()));
+        assert_eq!(hub.set_volume(known, PeerVolume::default(), false), Ok(()));
+        assert_eq!(hub.set_volume(account(255), louder(), false), Ok(()));
+    }
+
+    #[test]
+    fn a_volume_that_could_not_be_saved_still_plays() {
+        let directory = tempfile::tempdir().unwrap();
+        // The staged file cannot be created where a directory stands.
+        std::fs::create_dir(directory.path().join("voice-peer-volumes.json.tmp")).unwrap();
+        let hub = MediaHub::open(directory.path(), tuned(0));
+        let (handle, _io) = live_audio_media_channel();
+        hub.bind(handle.settings());
+
+        assert_eq!(
+            hub.set_volume(account(1), muted(), true),
+            Err(VolumeError::NotSaved)
+        );
+        assert_eq!(handle.settings().peer_volume(account(1)), muted());
+        assert_eq!(hub.volumes(), vec![(account(1), muted())]);
+    }
+
+    #[test]
+    fn unreadable_and_invalid_saved_volumes_are_dropped() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join(PEER_VOLUMES_FILE);
+        std::fs::write(&path, b"{\"volumes\": [").unwrap();
+        assert!(
+            MediaHub::open(directory.path(), tuned(0))
+                .volumes()
+                .is_empty()
+        );
+
+        let valid = encode_id(account(4).as_bytes());
+        std::fs::write(
+            &path,
+            serde_json::to_vec(&serde_json::json!({
+                "volumes": {
+                    valid.clone(): { "gainPercent": 20, "muted": false },
+                    "not-an-account": { "gainPercent": 20, "muted": false },
+                    encode_id(account(5).as_bytes()): { "gainPercent": 900, "muted": false },
+                    encode_id(account(6).as_bytes()): { "gainPercent": 100, "muted": false },
+                }
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+        let hub = MediaHub::open(directory.path(), tuned(0));
+        assert_eq!(
+            hub.volumes(),
+            vec![(
+                account(4),
+                PeerVolume {
+                    gain_percent: 20,
+                    muted: false,
+                }
+            )],
+            "a bad account, a gain beyond the range and a default volume are dropped"
+        );
+    }
+}

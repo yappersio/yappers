@@ -31,7 +31,7 @@ use hub_audio::{
 };
 use hub_core::{
     audio_media::{EncryptedMediaDatagram, SignedMediaKeyGrant},
-    ids::{AudioSessionId, DeviceId},
+    ids::{AccountId, AudioSessionId, DeviceId},
     limits::{AUDIO_JITTER_BUFFER_FRAMES, AUDIO_RECEIVER_REPORT_JITTER_US},
     voice_link::{VoiceLinkCloseReason, VoiceLinkReceiverReport},
     wire::{AudioCodecProfile, X25519PublicKey},
@@ -82,6 +82,7 @@ enum SpaceControl {
 /// One Space voice link as a link of a voice session (see the module doc).
 pub(super) struct SpaceLink {
     link: Arc<VoiceLink>,
+    peer_account_id: AccountId,
     binding: MediaBinding,
     cipher: AudioMediaCipher,
     control_tx: mpsc::Sender<SpaceControl>,
@@ -150,6 +151,7 @@ impl SpaceLink {
             .try_send(SpaceControl::Grant(local_grant))
             .map_err(|_| LiveAudioTransportError::ControlBackpressure)?;
         Ok(Self {
+            peer_account_id: peer.account_id,
             link,
             binding,
             cipher,
@@ -166,6 +168,11 @@ impl SpaceLink {
 
     pub(super) const fn binding(&self) -> MediaBinding {
         self.binding
+    }
+
+    /// The account whose device is on the other end of the link.
+    pub(super) const fn peer_account_id(&self) -> AccountId {
+        self.peer_account_id
     }
 
     /// Seals one frame under this link's key and sends it over whatever path

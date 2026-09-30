@@ -8,13 +8,17 @@
 //! while [`VoiceTransmitGate`] lets it through, and its playback mix comes
 //! out of it. A device fault stops the media handle, as `hub-audio-platform`'s
 //! worker does, and [`VoiceAudioStreams::shutdown`] reports the fault.
+//!
+//! The microphone test (test round 1, T27) opens the same devices on no media
+//! at all: [`VoiceAudioBackend::open_mic_test`] runs what the microphone
+//! hears through the capture chain of a call and reports its level.
 
 use std::sync::{
     Arc,
     atomic::{AtomicBool, Ordering},
 };
 
-use hub_app::LiveAudioMediaHandle;
+use hub_app::{LiveAudioMediaHandle, MeterReading, VoiceTuning};
 use serde::{Deserialize, Serialize};
 
 /// One audio device the system offers, by the id a selection names it by.
@@ -140,12 +144,43 @@ pub(crate) trait VoiceAudioBackend: Send + Sync {
         media: Arc<LiveAudioMediaHandle>,
         gate: Arc<VoiceTransmitGate>,
     ) -> Result<Box<dyn VoiceAudioStreams>, VoiceAudioError>;
+
+    /// Opens `selection`'s devices for the microphone test: what the
+    /// microphone hears goes through a voice call's capture chain tuned as
+    /// `tuning` says, its level can be read, and while `hearing` the
+    /// processed capture plays on the speaker. No voice media is involved.
+    fn open_mic_test(
+        &self,
+        selection: &VoiceDeviceSelection,
+        tuning: VoiceTuning,
+        hearing: bool,
+    ) -> Result<Box<dyn MicTestStreams>, VoiceAudioError>;
 }
 
 /// Devices a backend opened, moving audio until shut down or until a fault.
 pub(crate) trait VoiceAudioStreams: Send {
     /// Stops the streams, leaving the media handle as it is, and reports the
     /// fault that stopped them first, if one did. Blocks until they stopped.
+    fn shutdown(self: Box<Self>) -> Result<(), VoiceAudioError>;
+}
+
+/// Devices a backend opened for the microphone test, running until shut
+/// down or until a fault. Everything but `shutdown` answers at once.
+pub(crate) trait MicTestStreams: Send {
+    /// Retunes the test's capture chain from its next frame.
+    fn set_tuning(&self, tuning: VoiceTuning);
+
+    /// Starts or stops playing the processed capture on the speaker.
+    fn set_hearing(&self, hearing: bool);
+
+    /// The capture level since the last look (one reader).
+    fn read_level(&self) -> MeterReading;
+
+    /// Whether the streams stopped by themselves: a device fault.
+    fn is_stopped(&self) -> bool;
+
+    /// Stops the streams and reports the fault that stopped them first, if
+    /// one did. Blocks until they stopped.
     fn shutdown(self: Box<Self>) -> Result<(), VoiceAudioError>;
 }
 
@@ -177,6 +212,15 @@ impl VoiceAudioBackend for UnsupportedVoiceAudio {
         _media: Arc<LiveAudioMediaHandle>,
         _gate: Arc<VoiceTransmitGate>,
     ) -> Result<Box<dyn VoiceAudioStreams>, VoiceAudioError> {
+        Err(VoiceAudioError::Unsupported)
+    }
+
+    fn open_mic_test(
+        &self,
+        _selection: &VoiceDeviceSelection,
+        _tuning: VoiceTuning,
+        _hearing: bool,
+    ) -> Result<Box<dyn MicTestStreams>, VoiceAudioError> {
         Err(VoiceAudioError::Unsupported)
     }
 }

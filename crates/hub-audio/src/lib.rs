@@ -7,15 +7,19 @@
 
 mod adaptation;
 mod capture;
+mod chain;
+mod gate;
 mod jitter;
 mod lifecycle;
 mod live_codec;
 mod media;
+mod meter;
 mod mixer;
 mod playout;
 mod processing;
 mod recorded;
 mod session;
+mod tuning;
 
 pub use adaptation::{
     Adaptation, AdaptationDecision, AdaptationError, EncoderSettings, INITIAL_BITRATE_BPS,
@@ -23,6 +27,8 @@ pub use adaptation::{
     RECEIVER_REPORT_MAX_JITTER_MS, RECEIVER_REPORT_MAX_RTT_MS, ReceiverReport,
 };
 pub use capture::{CaptureQueue, CaptureQueuePush, MAX_CAPTURE_QUEUE_FRAMES};
+pub use chain::{CaptureChain, ProcessedCapture};
+pub use gate::{GATE_HOLD_FRAMES, VoiceGate, frame_level};
 pub use jitter::{
     INITIAL_PLAYOUT_TARGET_MS, JitterBuffer, JitterError, JitterPush, MAX_JITTER_BUFFER_FRAMES,
     MAX_PLAYOUT_TARGET_MS, MIN_PLAYOUT_TARGET_MS, Playout, UNDERRUN_CONCEALMENT_FRAMES,
@@ -36,7 +42,8 @@ pub use media::{
     MAX_MEDIA_PAYLOAD_BYTES, MEDIA_HEADER_BYTES, MEDIA_MAGIC, MEDIA_VERSION, MediaBinding,
     MediaDatagram, MediaDatagramError, decode_media_datagram, encode_media_datagram,
 };
-pub use mixer::{MAX_MIX_SAMPLE, VoiceMixer};
+pub use meter::{CaptureMeter, MeterReading};
+pub use mixer::{MAX_MIX_SAMPLE, MAX_PEER_GAIN_PERCENT, PeerVolume, VoiceMixer};
 pub use playout::{DecodedPlayout, LivePlayoutEngine, LivePlayoutError, PlayoutSource};
 pub use processing::{
     NoiseSuppressionLevel, OpusFrameAssembler, PROCESSING_BLOCK_SAMPLES, VoiceProcessingConfig,
@@ -55,3 +62,4 @@ pub use session::{
     DROPPED_LINK_RETRY_FRAMES, EncodedVoiceFrame, VoiceBitrate, VoiceLinkId, VoiceMediaError,
     VoiceReceiver, VoiceRecipient, VoiceSender,
 };
+pub use tuning::{MAX_GATE_SENSITIVITY, SharedTuning, VoiceTuning};

@@ -23,7 +23,7 @@ use hub_audio::{
 use hub_core::{
     audio_media::{EncryptedMediaDatagram, SignedMediaKeyGrant},
     audio_session::AudioReceiverReport,
-    ids::DeviceId,
+    ids::{AccountId, DeviceId},
 };
 use hub_net::live_audio::LiveAudioSession;
 use tokio::{
@@ -33,7 +33,9 @@ use tokio::{
 
 use super::{
     AudioPlayoutFrame, HubAudioAuthority, LiveAudioMediaIo, LiveAudioSessionEnd,
-    LiveAudioSessionReport, LiveAudioTransportError, runtime_time_ms,
+    LiveAudioSessionReport, LiveAudioTransportError,
+    media_settings::VoiceMediaSettings,
+    runtime_time_ms,
     space_link::{SpaceLink, SpaceLinkSetup},
     transport::{DirectLink, LinkEvent, LinkEventKind, duration_ms},
     voice_activity::VoiceActivity,
@@ -189,6 +191,9 @@ pub fn start_voice_session(
 pub struct VoiceSession {
     core: SessionCore,
     media: LiveAudioMediaIo,
+    /// How the capture chain is tuned, how loud each person plays and the
+    /// capture level, beside the media handle.
+    settings: VoiceMediaSettings,
     commands: Option<mpsc::Receiver<LinkCommand>>,
     events: mpsc::Receiver<LinkEvent>,
     _claim: VoiceDeviceClaim,
@@ -204,7 +209,11 @@ struct SessionCore {
     /// Every receiver report this session sends, summed for its media
     /// handle.
     receive: Arc<Mutex<super::VoiceReceiveTotals>>,
+    /// The media settings: how loud each person plays here.
+    settings: VoiceMediaSettings,
     links: BTreeMap<VoiceLinkId, SessionLink>,
+    /// The account behind each link, whose volume its sender plays at.
+    link_accounts: BTreeMap<VoiceLinkId, AccountId>,
     finished: Vec<(VoiceLinkId, LinkOutcome)>,
     event_sender: mpsc::Sender<LinkEvent>,
     next_link: u64,
@@ -221,6 +230,14 @@ impl SessionLink {
         match self {
             Self::Direct(direct) => direct.binding(),
             Self::Space(space) => space.binding(),
+        }
+    }
+
+    /// The account whose voice this link carries.
+    const fn peer_account_id(&self) -> AccountId {
+        match self {
+            Self::Direct(direct) => direct.peer_account_id(),
+            Self::Space(space) => space.peer_account_id(),
         }
     }
 
@@ -324,7 +341,16 @@ impl VoiceSession {
         commands: Option<mpsc::Receiver<LinkCommand>>,
     ) -> Result<Self, LiveAudioTransportError> {
         let claim = app.voice_devices.claim(local_device)?;
-        let engine = VoiceEngine::new(VoiceProcessingConfig::default(), bitrate)?;
+        let settings = media.settings();
+        let tuning = settings.tuning();
+        let mut engine = VoiceEngine::new(
+            VoiceProcessingConfig {
+                ai_noise_suppression: tuning.ai_noise_suppression,
+                ..VoiceProcessingConfig::default()
+            },
+            bitrate,
+        )?;
+        engine.set_tuning(tuning)?;
         let (event_sender, events) = mpsc::channel(LINK_EVENT_CAPACITY);
         Ok(Self {
             core: SessionCore {
@@ -333,12 +359,15 @@ impl VoiceSession {
                 local_device,
                 activity: media.activity(),
                 receive: media.receive_totals(),
+                settings: settings.clone(),
                 links: BTreeMap::new(),
+                link_accounts: BTreeMap::new(),
                 finished: Vec::new(),
                 event_sender,
                 next_link: 1,
             },
             media,
+            settings,
             commands,
             events,
             _claim: claim,
@@ -416,6 +445,11 @@ impl VoiceSession {
                         }
                         muted_since_validation = false;
                     }
+                    // A change of the voice settings reaches the capture chain
+                    // with the next frame.
+                    if let Err(error) = self.core.engine.set_tuning(self.settings.tuning()) {
+                        break Err(error.into());
+                    }
                     let (pcm, capture_timestamp_us, discontinuous) = capture.into_parts();
                     let outgoing = match self.core.engine.encode_capture(
                         &pcm,
@@ -425,6 +459,9 @@ impl VoiceSession {
                         Ok(outgoing) => outgoing,
                         Err(error) => break Err(error.into()),
                     };
+                    if let Some(reading) = self.core.engine.last_capture() {
+                        self.settings.record_capture(reading);
+                    }
                     if self.core.engine.last_frame_voiced() {
                         self.core.activity.voiced_local(Instant::now());
                     }
@@ -460,6 +497,9 @@ impl VoiceSession {
                         Ok(None) => {}
                         Err(error) => break Err(error.into()),
                     }
+                }
+                () = self.settings.volumes_changed() => {
+                    self.core.apply_volumes();
                 }
                 _ = report_tick.tick() => {
                     if let Err(error) = self.core.send_reports() {
@@ -529,8 +569,27 @@ impl SessionCore {
             entry.close();
             return Err(error);
         }
+        self.link_accounts.insert(link, entry.peer_account_id());
         self.links.insert(link, entry);
+        self.apply_volume(link);
         Ok(link)
+    }
+
+    /// Plays `link` sender at the volume its person has now.
+    fn apply_volume(&mut self, link: VoiceLinkId) {
+        if let Some(account_id) = self.link_accounts.get(&link) {
+            self.engine
+                .set_link_volume(link, self.settings.peer_volume(*account_id));
+        }
+    }
+
+    /// Plays every link sender at the volume its person has now, as a
+    /// volume changed.
+    fn apply_volumes(&mut self) {
+        for (link, account_id) in &self.link_accounts {
+            self.engine
+                .set_link_volume(*link, self.settings.peer_volume(*account_id));
+        }
     }
 
     fn handle_command(&mut self, command: LinkCommand) -> Result<(), LiveAudioTransportError> {
@@ -690,6 +749,7 @@ impl SessionCore {
         };
         tracing::debug!(?link, ?end, "voice session: a link ended");
         self.activity.forget(link);
+        self.link_accounts.remove(&link);
         let receive = match self.engine.remove_link(link) {
             Ok(receive) => receive.unwrap_or_default(),
             Err(error) => {
@@ -735,3 +795,6 @@ fn elapsed_us(started: Instant) -> u64 {
         .unwrap_or(u64::MAX)
         .saturating_add(1)
 }
+
+#[cfg(test)]
+mod tests;
