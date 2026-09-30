@@ -1,0 +1,6 @@
+/*
+ * Word filter import manifest (design-system 2.5): the Space's word filter, its review queue and the
+ * note a held message wears (test round 1, T34b). The package has no pre-existing stylesheets.
+ */
+@import url("../features/word-filter.css") layer(hub.features);
+@import url("../skins/word-filter.css") layer(hub.skins);

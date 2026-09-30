@@ -1,0 +1,73 @@
+/*
+ * The panic prompt per look (test round 1, T44). The card is the onboarding card, so every look's
+ * material, frame, type and field come from styles/skins/onboarding-<experience>.css; what is new
+ * here is the danger rule along its head, drawn in each look's own dialect, and the title at a
+ * dialog's size. Imported into hub.skins by styles/imports/deadhand.css, after the onboarding skins.
+ */
+
+/* The title names the prompt at the size of a dialog's, in the danger ink: the look's own family,
+   weight, stretch and tracking stay. The onboarding skins set the title's size and colour, so this
+   outranks them from this later import. */
+[data-scope="panic"][data-part="root"] [data-scope="onboarding-card"][data-part="title"] {
+  color: var(--hub-danger-ink);
+  font-size: 22px;
+  line-height: 1.2;
+}
+
+.hub-exp-sky {
+  /* A strip of tape across the sheet's top edge. */
+  [data-scope="panic"][data-part="root"] > [data-scope="onboarding-card"][data-part="root"]::before {
+    inset-inline: var(--hub-space-8);
+    border-radius: 0 0 var(--hub-radius-control) var(--hub-radius-control);
+  }
+}
+
+.hub-exp-night {
+  /* The neon line the ink panel wears, turned to danger and lit. */
+  [data-scope="panic"][data-part="root"] > [data-scope="onboarding-card"][data-part="root"]::before {
+    inset-inline: var(--hub-space-8);
+    block-size: 2px;
+    border-radius: 2px;
+    box-shadow: 0 0 10px color-mix(in srgb, var(--hub-danger) 60%, transparent);
+  }
+}
+
+.hub-exp-lens {
+  /* An engraved hairline pair, not a bar. */
+  [data-scope="panic"][data-part="root"] > [data-scope="onboarding-card"][data-part="root"]::before {
+    inset-inline: var(--hub-space-6);
+    block-size: 1px;
+    box-shadow: 0 3px 0 var(--hub-danger);
+  }
+}
+
+.hub-exp-horizon {
+  /* A thin lit rim across the glass. */
+  [data-scope="panic"][data-part="root"] > [data-scope="onboarding-card"][data-part="root"]::before {
+    inset-inline: var(--hub-space-4);
+    block-size: 2px;
+    opacity: 0.85;
+    box-shadow: 0 0 12px color-mix(in srgb, var(--hub-danger) 45%, transparent);
+  }
+}
+
+.hub-exp-pixel {
+  /* A hard, stepped stripe with the board's one-pixel shadow. */
+  [data-scope="panic"][data-part="root"] > [data-scope="onboarding-card"][data-part="root"]::before {
+    block-size: calc(var(--hub-px) * 3);
+    border-radius: 0;
+    box-shadow: 0 var(--hub-px) 0 var(--hub-line-soft);
+  }
+}
+
+.hub-exp-relay {
+  /* Hazard stripes, the way the terminal marks a destructive panel. */
+  [data-scope="panic"][data-part="root"] > [data-scope="onboarding-card"][data-part="root"]::before {
+    block-size: 6px;
+    background: repeating-linear-gradient(
+      -45deg,
+      var(--hub-danger) 0 6px,
+      transparent 6px 12px
+    );
+  }
+}

@@ -1,0 +1,8 @@
+/*
+ * Panic and deadhand import manifest (design-system 2.5): Settings > Privacy's triggers, the dialog
+ * that changes them and the panic prompt (test round 1, T44). The package has no pre-existing
+ * stylesheets; the prompt's card is the onboarding card, so this manifest follows the onboarding
+ * skins.
+ */
+@import url("../features/deadhand.css") layer(hub.features);
+@import url("../skins/deadhand.css") layer(hub.skins);

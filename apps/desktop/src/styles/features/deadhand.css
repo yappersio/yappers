@@ -1,0 +1,100 @@
+/*
+ * Panic and deadhand (test round 1, T44): Settings > Privacy's triggers, the dialog behind them and
+ * the panic prompt. Imported into hub.features by styles/imports/deadhand.css; the per-look
+ * refinements are styles/skins/deadhand.css.
+ *
+ * Only transform and opacity ever animate. Nothing here sets a raw colour or radius: every value is
+ * a token, with the danger tokens for what can erase the device.
+ */
+
+/* ------------------------------------------------------------------------
+ * Settings > Privacy > Panic and deadhand.
+ */
+
+/* The setting beside a row's label: the keys or the value, then its Change button. */
+[data-scope="deadhand"][data-part="value"] {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--hub-space-3);
+  min-width: 0;
+}
+
+/* ------------------------------------------------------------------------
+ * The dialog: one column of fields, the recovery check in a sunken frame of its own.
+ */
+[data-scope="deadhand"][data-part="dialog-body"] {
+  display: grid;
+  gap: var(--hub-space-3);
+  min-width: 0;
+}
+
+[data-scope="deadhand"][data-part="proof"] {
+  display: grid;
+  gap: var(--hub-space-2);
+  min-width: 0;
+  margin: 0;
+  padding: var(--hub-space-3);
+  border: var(--hub-line-width, 1px) solid var(--hub-line-subtle);
+  border-radius: var(--hub-radius-control);
+  background: var(--hub-surface-sunken);
+}
+
+[data-scope="deadhand"][data-part="proof-title"] {
+  padding-inline: var(--hub-space-1);
+  color: var(--hub-text-primary);
+}
+
+[data-scope="deadhand"][data-part="proof-lead"] {
+  margin: 0;
+  color: var(--hub-text-secondary);
+}
+
+/* The words asked for: as many to a row as the dialog is wide enough for. */
+[data-scope="deadhand"][data-part="proof-words"] {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(9.5rem, 1fr));
+  gap: var(--hub-space-2);
+}
+
+/* ------------------------------------------------------------------------
+ * The panic prompt: the lock frame's card (the look's own onboarding card) with the danger tone.
+ */
+[data-scope="panic"][data-part="root"] {
+  position: relative;
+  inline-size: min(500px, 100%);
+  max-block-size: 100%;
+}
+
+[data-scope="panic"][data-part="root"] > [data-scope="onboarding-card"][data-part="root"] {
+  position: relative;
+  inline-size: 100%;
+  animation: hub-panic-rise var(--hub-motion-enter, 200ms) var(--hub-ease-standard, ease-out) both;
+}
+
+/* The rule along the card's head that says this one can erase the device. */
+[data-scope="panic"][data-part="root"] > [data-scope="onboarding-card"][data-part="root"]::before {
+  content: "";
+  position: absolute;
+  inset-inline: 0;
+  inset-block-start: 0;
+  block-size: 3px;
+  background: var(--hub-danger);
+  pointer-events: none;
+}
+
+[data-scope="panic"][data-part="root"] [data-scope="onboarding-card"][data-part="actions"] {
+  justify-content: flex-end;
+  gap: var(--hub-space-2);
+}
+
+@keyframes hub-panic-rise {
+  from {
+    opacity: 0;
+    transform: translateY(var(--hub-space-2));
+  }
+}
+
+:root[data-hub-motion="reduced"] [data-scope="panic"] * {
+  animation: none;
+}

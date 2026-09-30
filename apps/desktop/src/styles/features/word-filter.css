@@ -1,0 +1,278 @@
+/*
+ * The Space word filter and its review queue (test round 1, T34b): Space settings > Moderation (the
+ * rule editor and the queue of held messages), the note a held message wears in the timeline, and the
+ * mark on its row. Imported into hub.features by styles/imports/word-filter.css; the per-look
+ * refinements are styles/skins/word-filter.css.
+ *
+ * Only transform and opacity ever animate. Nothing here sets a raw colour or radius: every value is
+ * a token, with the warning tokens for what waits for review and the danger tokens for what is blocked.
+ */
+
+/* ------------------------------------------------------------------------
+ * Space settings > Moderation: the queue, then the filter, in the settings sheet's column.
+ */
+[data-scope="word-filter"][data-part="section"] {
+  display: grid;
+  gap: var(--hub-space-5);
+  min-width: 0;
+}
+
+[data-scope="word-filter"][data-part="editor"] {
+  display: grid;
+  gap: var(--hub-space-3);
+  min-width: 0;
+}
+
+[data-scope="word-filter"]:is([data-part="lead"], [data-part="action-hint"], [data-part="added"]),
+[data-scope="word-filter"][data-part="limits"],
+[data-scope="word-filter"][data-part="honesty"] {
+  margin: 0;
+  color: var(--hub-text-secondary);
+}
+
+[data-scope="word-filter"][data-part="group-title"] {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: var(--hub-space-2);
+  margin: 0;
+  color: var(--hub-text-primary);
+}
+
+/* The add field: the words, the action they take, and Add. */
+[data-scope="word-filter"][data-part="add"] {
+  display: grid;
+  gap: var(--hub-space-2);
+  min-width: 0;
+}
+
+[data-scope="word-filter"][data-part="add-row"] {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--hub-space-2);
+}
+
+/* The Space's own words: one group per action, the chips wrapping, a long list scrolling in place. */
+[data-scope="word-filter"][data-part="entries"] {
+  display: grid;
+  gap: var(--hub-space-3);
+  min-width: 0;
+}
+
+[data-scope="word-filter"][data-part="group"] {
+  display: grid;
+  gap: var(--hub-space-2);
+  min-width: 0;
+}
+
+[data-scope="word-filter"][data-part="chips"] {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--hub-space-1-5);
+  max-block-size: 9.5rem;
+  margin: 0;
+  padding: 0;
+  overflow-y: auto;
+  list-style: none;
+}
+
+[data-scope="word-filter"][data-part="chip"] {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--hub-space-0-5);
+  min-block-size: var(--hub-space-6);
+  padding-inline: var(--hub-space-2) var(--hub-space-0-5);
+  border: var(--hub-line-width, 1px) solid var(--hub-line-subtle);
+  border-radius: var(--hub-radius-pill);
+  background: var(--hub-surface-sunken);
+  color: var(--hub-text-primary);
+}
+
+[data-scope="word-filter"][data-part="group"][data-action="hold"] [data-part="chip"] {
+  border-color: var(--hub-warning);
+  background: var(--hub-warning-soft);
+}
+
+[data-scope="word-filter"][data-part="group"][data-action="block"] [data-part="chip"] {
+  border-color: var(--hub-danger);
+  background: var(--hub-danger-soft);
+}
+
+[data-scope="word-filter"][data-part="chip-text"] {
+  overflow-wrap: anywhere;
+}
+
+/* A prefix entry (spam*) reads as its own thing: the star in the accent. */
+[data-scope="word-filter"][data-part="chip"][data-match="prefix"] [data-part="chip-text"] {
+  font-weight: 600;
+}
+
+[data-scope="word-filter"][data-part="presets"] {
+  display: grid;
+  gap: var(--hub-space-2);
+  min-width: 0;
+}
+
+[data-scope="word-filter"][data-part="preset"] {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--hub-space-3);
+}
+
+[data-scope="word-filter"][data-part="actions"] {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--hub-space-2);
+}
+
+[data-scope="word-filter"][data-part="outcome"] {
+  min-block-size: 1lh;
+  margin: 0;
+}
+
+[data-scope="word-filter"][data-part="outcome"][data-tone="positive"] {
+  color: var(--hub-positive-ink);
+}
+
+[data-scope="word-filter"][data-part="outcome"][data-tone="danger"] {
+  color: var(--hub-danger-ink);
+}
+
+[data-scope="word-filter"][data-part="loading"] {
+  display: grid;
+  gap: var(--hub-space-2);
+}
+
+/* ------------------------------------------------------------------------
+ * The review queue: one row per held message.
+ */
+[data-scope="review-queue"][data-part="root"] {
+  display: grid;
+  gap: var(--hub-space-2);
+  min-width: 0;
+}
+
+[data-scope="review-queue"][data-part="head"] {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--hub-space-2);
+}
+
+[data-scope="review-queue"][data-part="count"] {
+  color: var(--hub-text-tertiary);
+  font: var(--hub-type-caption);
+}
+
+[data-scope="review-queue"][data-part="loading"] {
+  display: grid;
+  gap: var(--hub-space-2);
+}
+
+[data-scope="review-queue"][data-part="list"] {
+  display: flex;
+  flex-direction: column;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+[data-scope="review-queue"][data-part="row"] {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  align-items: start;
+  gap: var(--hub-space-2) var(--hub-space-3);
+  padding-block: var(--hub-space-3);
+  border-bottom: var(--hub-line-width, 1px) solid var(--hub-line-subtle);
+}
+
+[data-scope="review-queue"][data-part="row"][data-busy] {
+  opacity: 0.7;
+}
+
+[data-scope="review-queue"][data-part="text"] {
+  display: grid;
+  gap: var(--hub-space-1);
+  min-width: 0;
+}
+
+[data-scope="review-queue"]:is([data-part="meta"], [data-part="matched"], [data-part="left"]) {
+  margin: 0;
+  color: var(--hub-text-tertiary);
+}
+
+[data-scope="review-queue"][data-part="meta"] {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: var(--hub-space-1) var(--hub-space-2);
+}
+
+[data-scope="review-queue"][data-part="meta"] b {
+  color: var(--hub-text-primary);
+  font-weight: 600;
+}
+
+[data-scope="review-queue"][data-part="body"] {
+  margin: 0;
+  color: var(--hub-text-body);
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+}
+
+[data-scope="review-queue"][data-part="left"] {
+  color: var(--hub-warning-ink);
+}
+
+[data-scope="review-queue"][data-part="actions"] {
+  display: flex;
+  grid-column: 2;
+  gap: var(--hub-space-2);
+}
+
+/* ------------------------------------------------------------------------
+ * A held message in the timeline: the row is marked, and the note sits under its text.
+ */
+[data-scope="message-row"][data-part="row"][data-review] {
+  border-inline-start: var(--hub-space-0-5) dashed var(--hub-warning);
+}
+
+[data-scope="review-note"][data-part="root"] {
+  display: grid;
+  gap: var(--hub-space-1);
+  margin-block-start: var(--hub-space-2);
+  padding: var(--hub-space-2) var(--hub-space-3);
+  border-radius: var(--hub-radius-sm);
+  background: var(--hub-warning-soft);
+  color: var(--hub-text-body);
+}
+
+[data-scope="review-note"][data-part="title"] {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--hub-space-1) var(--hub-space-2);
+  margin: 0;
+  color: var(--hub-warning-ink);
+  font-weight: 600;
+}
+
+[data-scope="review-note"][data-part="left"] {
+  color: var(--hub-text-secondary);
+  font-weight: 400;
+}
+
+[data-scope="review-note"]:is([data-part="detail"], [data-part="matched"]) {
+  margin: 0;
+  color: var(--hub-text-secondary);
+}
+
+[data-scope="review-note"][data-part="actions"] {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--hub-space-2);
+  margin-block-start: var(--hub-space-1);
+}

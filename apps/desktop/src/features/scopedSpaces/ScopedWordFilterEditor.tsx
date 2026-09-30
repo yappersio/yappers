@@ -1,0 +1,376 @@
+// The Space's word filter, as a moderator edits it (test round 1, T34b; Discord's AutoMod keyword
+// list is the model). The Space's own words are chips grouped by what happens on a match -- mask,
+// hold for review, block -- added a few at a time (comma separated; a final `*` makes a prefix entry,
+// `salak*`), with the action they take chosen beside the field; the two built-in lists each get an
+// action or stay off; held messages wait 1 to 90 days. Nothing is saved until Save: the draft is the
+// editor's, the saved rule is the Space's, and the limits (1,000 words of 64 bytes) are on screen
+// before the save, not after a refusal.
+//
+// The filter is read through the bridge when the section opens and again whenever the Space says it
+// changed. A draft with no changes takes the new rule at once; a draft with changes is kept, and the
+// editor says another moderator saved meanwhile and offers to reload. Saving a rule that stops
+// filtering words asks first through the shared confirm.
+
+import { X } from "lucide-react";
+import { useEffect, useMemo, useRef, useSyncExternalStore } from "react";
+
+import {
+  scopedWordFilter,
+  SCOPED_WORD_FILTER_ENTRY_BYTES,
+  SCOPED_WORD_FILTER_LISTS,
+  SCOPED_WORD_FILTER_MAX_ENTRIES,
+  SCOPED_WORD_FILTER_MAX_HOLD_DAYS,
+  type ScopedWordFilterAction,
+  type ScopedWordFilterList,
+} from "../../bridge/scopedWordFilterBridge";
+import { useI18n } from "../../i18n/I18nProvider";
+import { HubSelect, type SelectOption } from "../../shared/ui/overlay/HubSelect";
+import { useConfirm } from "../../shared/ui/overlay/useConfirm";
+import { HubButton, HubIconButton } from "../../shared/ui/primitive/HubButton";
+import { HubCallout } from "../../shared/ui/primitive/HubCallout";
+import { HubEmptyState } from "../../shared/ui/primitive/HubEmptyState";
+import { HubField } from "../../shared/ui/primitive/HubField";
+import { HubNumberField } from "../../shared/ui/primitive/HubNumberField";
+import { HubSegmented } from "../../shared/ui/primitive/HubSegmented";
+import { HubSkeleton } from "../../shared/ui/primitive/HubSkeleton";
+import { HubTextField } from "../../shared/ui/primitive/HubTextField";
+
+import { saveScopedWordFilterAction } from "./scopedWordFilterActions";
+import { useSpaceInvalidation } from "./useSpaceInvalidation";
+import { createWordFilterEditor } from "./wordFilterEditorController";
+import { editorCanSave, editorDirty, type EditorState } from "./wordFilterEditorModel";
+import { entryBytes, groupEntries, presetAction } from "./wordFilterModel";
+
+const ACTIONS: readonly ScopedWordFilterAction[] = ["mask", "hold", "block"];
+/** The value of a built-in list's select while it is off. */
+const OFF = "off";
+
+export interface WordFilterEditorViewProps {
+  state: EditorState;
+  onInput(text: string): void;
+  onAction(action: ScopedWordFilterAction): void;
+  onAdd(): void;
+  onRemove(index: number): void;
+  onPreset(list: ScopedWordFilterList, action: ScopedWordFilterAction | null): void;
+  onHoldDays(days: number): void;
+  onSave(): void;
+  onRevert(): void;
+  onReload(): void;
+  onRetry(): void;
+}
+
+export function ScopedWordFilterEditorView({
+  state,
+  onInput,
+  onAction,
+  onAdd,
+  onRemove,
+  onPreset,
+  onHoldDays,
+  onSave,
+  onRevert,
+  onReload,
+  onRetry,
+}: WordFilterEditorViewProps) {
+  const { localeTag, messages } = useI18n();
+  const text = messages.wordFilter.section;
+  const errors = messages.scopedSpaces;
+
+  if (state.phase === "loading") {
+    return (
+      <div data-scope="word-filter" data-part="loading" role="status" aria-label={text.loading}>
+        <HubSkeleton shape="line" width="long" />
+        <HubSkeleton shape="line" width="medium" />
+      </div>
+    );
+  }
+  if (state.phase === "error" || state.draft === null || state.saved === null) {
+    return (
+      <HubEmptyState
+        kind="error"
+        title={text.loadFailedTitle}
+        description={errors.errorMessage(state.errorCode)}
+        actions={
+          <HubButton type="button" variant="secondary" size="sm" onClick={onRetry}>
+            {errors.retry}
+          </HubButton>
+        }
+      />
+    );
+  }
+
+  if (!state.saved.canModerate) {
+    return (
+      <p data-scope="word-filter" data-part="lead" data-type="caption" role="status">
+        {text.noPermission}
+      </p>
+    );
+  }
+  const { draft } = state;
+  const dirty = editorDirty(state);
+  const groups = groupEntries(draft);
+  const problem = state.failures[0] ?? null;
+  const typedBytes = entryBytes(state.input.replace(/\*+$/u, "").trim());
+  const actionOptions = ACTIONS.map((action) => ({ value: action, label: text.actions[action] }));
+  const presetOptions: SelectOption[] = [
+    { value: OFF, label: text.presetOff },
+    ...ACTIONS.map((action) => ({ value: action, label: text.actions[action] })),
+  ];
+  const problemLine =
+    problem === null
+      ? null
+      : text.entryProblem(problem.problem, problem.problem === "duplicate" ? problem.label : "");
+  const outcome = state.outcome;
+
+  return (
+    <div data-scope="word-filter" data-part="editor">
+      <p data-scope="word-filter" data-part="lead" data-type="caption">
+        {text.filterLead}
+      </p>
+
+      <form
+        noValidate
+        data-scope="word-filter"
+        data-part="add"
+        onSubmit={(event) => {
+          event.preventDefault();
+          onAdd();
+        }}
+      >
+        <HubField
+          label={text.addLabel}
+          description={text.addHint}
+          error={problemLine}
+          counter={
+            typedBytes > 0 ? (
+              <span data-numeric="">{`${typedBytes} / ${SCOPED_WORD_FILTER_ENTRY_BYTES}`}</span>
+            ) : undefined
+          }
+          messageLines={2}
+        >
+          <HubTextField
+            value={state.input}
+            placeholder={text.addPlaceholder}
+            autoComplete="off"
+            spellCheck={false}
+            onChange={(event) => onInput(event.target.value)}
+          />
+        </HubField>
+        <div data-scope="word-filter" data-part="add-row">
+          <HubSegmented
+            label={text.actionLabel}
+            options={actionOptions}
+            value={state.action}
+            onValueChange={(value) => {
+              const action = ACTIONS.find((candidate) => candidate === value);
+              if (action !== undefined) onAction(action);
+            }}
+          />
+          <HubButton type="submit" variant="secondary" size="sm">
+            {text.addAction}
+          </HubButton>
+        </div>
+        <p data-scope="word-filter" data-part="action-hint" data-type="caption">
+          {text.actionHints[state.action]}
+        </p>
+        {state.lastAdded > 0 && (
+          <p data-scope="word-filter" data-part="added" data-type="caption" role="status">
+            {text.added(state.lastAdded)}
+          </p>
+        )}
+      </form>
+
+      <div data-scope="word-filter" data-part="entries">
+        {draft.entries.length === 0 ? (
+          <p data-scope="word-filter" data-part="empty" data-type="caption">
+            {text.noEntries}
+          </p>
+        ) : (
+          ACTIONS.filter((action) => groups[action].length > 0).map((action) => (
+            <section
+              key={action}
+              data-scope="word-filter"
+              data-part="group"
+              data-action={action}
+              aria-label={text.groupTitle(action, groups[action].length)}
+            >
+              <h5 data-scope="word-filter" data-part="group-title" data-type="panel-title">
+                {text.groupTitle(action, groups[action].length)}
+              </h5>
+              <ul data-scope="word-filter" data-part="chips">
+                {groups[action].map(({ entry, index }) => {
+                  const label = entry.matchMode === "prefix" ? `${entry.text}*` : entry.text;
+                  return (
+                    <li
+                      key={`${entry.matchMode}:${entry.text}`}
+                      data-scope="word-filter"
+                      data-part="chip"
+                      data-match={entry.matchMode}
+                    >
+                      <span
+                        data-scope="word-filter"
+                        data-part="chip-text"
+                        data-type="body"
+                        aria-label={entry.matchMode === "prefix" ? text.prefixEntry(label) : undefined}
+                      >
+                        {label}
+                      </span>
+                      <HubIconButton
+                        label={text.removeEntry(label)}
+                        size="sm"
+                        icon={<X aria-hidden="true" size={12} />}
+                        onClick={() => onRemove(index)}
+                      />
+                    </li>
+                  );
+                })}
+              </ul>
+            </section>
+          ))
+        )}
+      </div>
+
+      <div data-scope="word-filter" data-part="presets">
+        <h5 data-scope="word-filter" data-part="group-title" data-type="panel-title">
+          {text.presetsTitle}
+        </h5>
+        <p data-scope="word-filter" data-part="lead" data-type="caption">
+          {text.presetsLead}
+        </p>
+        {SCOPED_WORD_FILTER_LISTS.map((list) => (
+          <div key={list} data-scope="word-filter" data-part="preset">
+            <span data-scope="word-filter" data-part="preset-name" data-type="body">
+              {text.presetNames[list]}
+            </span>
+            <HubSelect
+              label={text.presetNames[list]}
+              labelVisibility="hidden"
+              value={presetAction(draft, list) ?? OFF}
+              options={presetOptions}
+              placeholder={text.presetOff}
+              onValueChange={(value) =>
+                onPreset(list, ACTIONS.find((candidate) => candidate === value) ?? null)
+              }
+            />
+          </div>
+        ))}
+      </div>
+
+      <HubField
+        label={text.holdDaysLabel}
+        description={text.holdDaysHint}
+        messageLines={2}
+      >
+        <HubNumberField
+          value={draft.holdDays}
+          min={1}
+          max={SCOPED_WORD_FILTER_MAX_HOLD_DAYS}
+          unit={text.holdDaysUnit}
+          rangeMessage={text.holdDaysRange}
+          decrementLabel={text.holdDaysDecrement}
+          incrementLabel={text.holdDaysIncrement}
+          decimalSeparator={localeTag.startsWith("tr") ? "," : "."}
+          onCommit={onHoldDays}
+        />
+      </HubField>
+
+      {state.changedElsewhere && (
+        <HubCallout
+          tone="warning"
+          title={text.changedElsewhereTitle}
+          actions={
+            <HubButton type="button" variant="secondary" size="sm" onClick={onReload}>
+              {text.reload}
+            </HubButton>
+          }
+        >
+          {text.changedElsewhere}
+        </HubCallout>
+      )}
+
+      <p data-scope="word-filter" data-part="limits" data-type="caption" data-numeric="">
+        {text.limits(
+          draft.entries.length,
+          SCOPED_WORD_FILTER_MAX_ENTRIES,
+          SCOPED_WORD_FILTER_ENTRY_BYTES,
+        )}
+      </p>
+      <div data-scope="word-filter" data-part="actions">
+        <HubButton
+          type="button"
+          variant="primary"
+          size="sm"
+          busy={state.saving}
+          disabled={!editorCanSave(state)}
+          onClick={onSave}
+        >
+          {text.save}
+        </HubButton>
+        <HubButton type="button" variant="ghost" size="sm" disabled={!dirty || state.saving} onClick={onRevert}>
+          {text.revert}
+        </HubButton>
+      </div>
+      <p
+        data-scope="word-filter"
+        data-part="outcome"
+        data-type="caption"
+        data-tone={outcome?.kind === "failed" ? "danger" : "positive"}
+        role={outcome?.kind === "failed" ? "alert" : "status"}
+      >
+        {outcome === null
+          ? null
+          : outcome.kind === "saved"
+            ? text.saved
+            : outcome.kind === "unchanged"
+              ? text.nothingChanged
+              : `${text.saveFailed} ${errors.errorMessage(outcome.errorCode)}`}
+      </p>
+      <p data-scope="word-filter" data-part="honesty" data-type="caption">
+        {text.honesty}
+      </p>
+    </div>
+  );
+}
+
+/** The editor on a Space: reads its filter, follows its changes, and saves what the moderator drafts. */
+export function ScopedWordFilterEditor({ spaceId }: { spaceId: string }) {
+  const { messages } = useI18n();
+  const confirm = useConfirm();
+  // The controller reads its words when it speaks, so a language change reaches it without a new one.
+  const words = useRef(messages.wordFilter.section);
+  words.current = messages.wordFilter.section;
+  const editor = useMemo(
+    () =>
+      createWordFilterEditor({
+        load: () => scopedWordFilter(spaceId),
+        save: (rule) => saveScopedWordFilterAction(spaceId, rule),
+        confirm,
+        text: () => words.current,
+      }),
+    [confirm, spaceId],
+  );
+  const state = useSyncExternalStore(editor.subscribe, editor.getState, editor.getState);
+
+  useEffect(() => {
+    void editor.start();
+    return () => editor.stop();
+  }, [editor]);
+  // Another moderator's save, or this device's own: read again, unless a save of ours is under way.
+  useSpaceInvalidation(spaceId, () => editor.changed());
+
+  return (
+    <ScopedWordFilterEditorView
+      state={state}
+      onInput={(text) => editor.dispatch({ type: "input", text })}
+      onAction={(action) => editor.dispatch({ type: "chooseAction", action })}
+      onAdd={() => editor.dispatch({ type: "add" })}
+      onRemove={(index) => editor.dispatch({ type: "remove", index })}
+      onPreset={(list, action) => editor.dispatch({ type: "preset", list, action })}
+      onHoldDays={(days) => editor.dispatch({ type: "holdDays", days })}
+      onSave={() => void editor.save()}
+      onRevert={() => editor.dispatch({ type: "revert" })}
+      onReload={() => void editor.read(false)}
+      onRetry={() => void editor.restart()}
+    />
+  );
+}
