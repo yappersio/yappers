@@ -46,15 +46,18 @@ fn audio_primitives_and_closed_registries_are_exact() {
     assert_eq!(AudioCodecProfile::OPUS_VOIP_MONO_48K_20MS.code(), 1);
     assert_eq!(AudioCodecProfile::H264_ANNEXB.code(), 2);
     assert_eq!(AudioCodecProfile::VP8.code(), 3);
+    assert_eq!(AudioCodecProfile::OPUS_STEREO_48K_20MS.code(), 4);
     assert!(!AudioCodecProfile::OPUS_VOIP_MONO_48K_20MS.is_video());
     assert!(AudioCodecProfile::H264_ANNEXB.is_video() && AudioCodecProfile::VP8.is_video());
+    assert!(!AudioCodecProfile::OPUS_VOIP_MONO_48K_20MS.is_share_media());
+    assert!(AudioCodecProfile::OPUS_STEREO_48K_20MS.is_stream_audio());
     assert_eq!(AudioRejectReason::DECLINED.code(), 1);
     assert_eq!(AudioRejectReason::EXPIRED.code(), 5);
     assert_eq!(AudioStopReason::CANCELLED.code(), 1);
     assert_eq!(AudioStopReason::PROTOCOL_ERROR.code(), 4);
     assert_eq!(AudioStopReason::DEVICE_LOST.code(), 5);
     assert!(postcard::from_bytes::<AudioScopeKind>(&[0]).is_err());
-    assert!(postcard::from_bytes::<AudioCodecProfile>(&[4]).is_err());
+    assert!(postcard::from_bytes::<AudioCodecProfile>(&[5]).is_err());
     assert!(postcard::from_bytes::<AudioRejectReason>(&[6]).is_err());
     assert!(postcard::from_bytes::<AudioStopReason>(&[6]).is_err());
 }

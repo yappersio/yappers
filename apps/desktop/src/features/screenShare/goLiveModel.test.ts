@@ -188,6 +188,7 @@ describe("what the modal starts with", () => {
     expect(initialChoice(null, offered, false)).toEqual({
       surface: "monitor",
       quality: DEFAULT_QUALITY,
+      sound: true,
     });
   });
 
@@ -201,6 +202,7 @@ describe("what the modal starts with", () => {
     const saved = {
       surface: "window" as const,
       quality: { resolution: "p1440", frameRate: 60 } as const,
+      sound: false,
     };
     expect(initialChoice(saved, offered, false)).toEqual(saved);
   });
@@ -210,13 +212,19 @@ describe("what the modal starts with", () => {
     const saved = {
       surface: "window" as const,
       quality: { resolution: "p1440", frameRate: 60 } as const,
+      sound: true,
     };
     // 1440p60 is not offered in privacy mode: 1080p30 is the nearest that is.
     expect(initialChoice(saved, privacy, true)).toEqual({
       surface: "window",
       quality: { resolution: "p1080", frameRate: 30 },
+      sound: true,
     });
-    expect(initialChoice(saved, [], false)).toEqual({ surface: "window", quality: null });
+    expect(initialChoice(saved, [], false)).toEqual({
+      surface: "window",
+      quality: null,
+      sound: true,
+    });
   });
 });
 
@@ -226,16 +234,26 @@ describe("the last choice, kept per device", () => {
     writeGoLiveChoice(storage, {
       surface: "window",
       quality: { resolution: "p720", frameRate: 15 },
+      sound: false,
     });
     expect(JSON.parse(storage.values.get(GO_LIVE_STORAGE_KEY) ?? "null")).toEqual({
       surface: "window",
       resolution: "p720",
       frameRate: 15,
+      sound: false,
     });
     expect(readGoLiveChoice(storage)).toEqual({
       surface: "window",
       quality: { resolution: "p720", frameRate: 15 },
+      sound: false,
     });
+  });
+
+  it("keeps sound on for a choice kept without a word on it", () => {
+    const kept = JSON.stringify({ surface: "monitor", resolution: "p720", frameRate: 30 });
+    expect(readGoLiveChoice(memoryStorage({ [GO_LIVE_STORAGE_KEY]: kept }))?.sound).toBe(true);
+    const odd = JSON.stringify({ surface: "monitor", resolution: "p720", frameRate: 30, sound: 1 });
+    expect(readGoLiveChoice(memoryStorage({ [GO_LIVE_STORAGE_KEY]: odd }))?.sound).toBe(true);
   });
 
   it("reads nothing where nothing is kept, or what is kept is not a choice", () => {
@@ -263,10 +281,10 @@ describe("the last choice, kept per device", () => {
     };
     expect(readGoLiveChoice(refusing)).toBeNull();
     expect(() =>
-      writeGoLiveChoice(refusing, { surface: "monitor", quality: DEFAULT_QUALITY }),
+      writeGoLiveChoice(refusing, { surface: "monitor", quality: DEFAULT_QUALITY, sound: true }),
     ).not.toThrow();
     expect(() =>
-      writeGoLiveChoice(null, { surface: "monitor", quality: DEFAULT_QUALITY }),
+      writeGoLiveChoice(null, { surface: "monitor", quality: DEFAULT_QUALITY, sound: true }),
     ).not.toThrow();
   });
 });

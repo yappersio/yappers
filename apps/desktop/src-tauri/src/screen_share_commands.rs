@@ -7,12 +7,14 @@
 //! ## Commands
 //!
 //! - Settings and state: `screen_share_settings`, `screen_share_set_help_relay`,
-//!   `screen_share_state`, `screen_share_streamers`.
+//!   `screen_share_set_stream_volume`, `screen_share_state`,
+//!   `screen_share_streamers`.
 //! - Capture: `screen_share_arm_capture` before the page calls
 //!   `getDisplayMedia`, `screen_share_disarm_capture` once that call settled.
 //! - Sharing: `screen_share_start` takes a channel for the share's events,
 //!   `screen_share_push_frame` takes a frame as a raw body (never JSON),
-//!   `screen_share_update`, `screen_share_stop`.
+//!   `screen_share_update`, `screen_share_stop`. A share with sound captures
+//!   the system's sound in Rust itself (`state/screen_share/sound.rs`).
 //! - Watching: `screen_share_watch` takes a channel for the stream's info,
 //!   notices and frames (JSON events and byte frames on one channel),
 //!   `screen_share_watch_video`, `screen_share_request_keyframe`,
@@ -65,6 +67,18 @@ pub async fn screen_share_set_help_relay(
     state
         .screen_share_set_help_relay(enabled)
         .await
+        .map_err(Into::into)
+}
+
+/// Keeps the stream volume, a gain of `0..=200` percent and a mute.
+#[tauri::command]
+pub fn screen_share_set_stream_volume(
+    gain_percent: u16,
+    muted: bool,
+    state: State<'_, DesktopState>,
+) -> Result<ScreenShareSettingsResponse, CommandError> {
+    state
+        .screen_share_set_stream_volume(gain_percent, muted)
         .map_err(Into::into)
 }
 

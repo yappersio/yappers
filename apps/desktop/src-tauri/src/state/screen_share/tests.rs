@@ -64,7 +64,23 @@ fn frame_message(generation: u64, sequence: u64, keyframe: bool, payload: &[u8])
 fn hold_share(state: &DesktopState, generation: u64) {
     *lock(&state.screen_share.share) = Some(ShareSlot {
         gate: PushGate::new(generation),
+        sound: None,
     });
+}
+
+fn settings_with_sound() -> ShareSettingsInput {
+    serde_json::from_value(json!({
+        "quality": { "resolution": "p1080", "frameRate": 30 },
+        "stream": {
+            "codec": "h264_annexb", "width": 1920, "height": 1080, "fps": 30, "audio": true
+        }
+    }))
+    .unwrap()
+}
+
+/// The stream volume the settings answer holds.
+fn stream_volume_of(settings: &ScreenShareSettingsResponse) -> serde_json::Value {
+    serde_json::to_value(settings).unwrap()["streamVolume"].clone()
 }
 
 fn hold_watch(state: &DesktopState, channel: u32) -> (watch::Receiver<u64>, Arc<Notify>) {
@@ -121,9 +137,18 @@ fn every_hub_app_refusal_reaches_the_webview_under_its_own_stable_code() {
         json!({ "code": "screen_share_settings_unavailable" })
     );
     codes.push("screen_share_settings_unavailable");
+    // And of sound where the platform cannot capture it.
+    let silent = CommandError::from(DesktopStateError::ScreenShare(
+        ScreenShareErrorKind::SoundUnavailable,
+    ));
+    assert_eq!(
+        serde_json::to_value(silent).unwrap(),
+        json!({ "code": "screen_share_sound_unavailable" })
+    );
+    codes.push("screen_share_sound_unavailable");
     codes.sort_unstable();
     codes.dedup();
-    assert_eq!(codes.len(), 12, "every code is its own");
+    assert_eq!(codes.len(), 13, "every code is its own");
 }
 
 #[test]
@@ -157,15 +182,15 @@ fn help_relay_is_on_by_default_and_kept_per_device() {
     let settings = DesktopScreenShare::open(directory.path());
     assert!(settings.help_relay());
 
-    settings.save_help_relay(false).unwrap();
+    settings.save(false, PeerVolume::default()).unwrap();
     assert!(!settings.help_relay());
     assert!(!DesktopScreenShare::open(directory.path()).help_relay());
 
-    settings.save_help_relay(true).unwrap();
+    settings.save(true, PeerVolume::default()).unwrap();
     assert!(DesktopScreenShare::open(directory.path()).help_relay());
     assert_eq!(
         std::fs::read_to_string(directory.path().join(SCREEN_SHARE_SETTINGS_FILE)).unwrap(),
-        r#"{"helpRelay":true}"#
+        r#"{"helpRelay":true,"streamVolume":{"gainPercent":100,"muted":false}}"#
     );
 }
 
@@ -181,23 +206,39 @@ fn a_settings_file_that_says_less_or_nothing_readable_gives_the_defaults() {
         ("", true),
     ] {
         std::fs::write(&path, contents).unwrap();
-        assert_eq!(
-            DesktopScreenShare::open(directory.path()).help_relay(),
-            expected,
-            "{contents:?}"
-        );
+        let settings = DesktopScreenShare::open(directory.path());
+        assert_eq!(settings.help_relay(), expected, "{contents:?}");
+        assert_eq!(settings.stream_volume(), PeerVolume::default());
     }
+    // A gain past the most is held to it.
+    std::fs::write(
+        &path,
+        r#"{"streamVolume":{"gainPercent":900,"muted":true}}"#,
+    )
+    .unwrap();
+    assert_eq!(
+        DesktopScreenShare::open(directory.path()).stream_volume(),
+        PeerVolume {
+            gain_percent: 200,
+            muted: true,
+        }
+    );
 }
 
 #[test]
 fn a_choice_that_cannot_be_saved_is_refused_and_changes_nothing() {
     let directory = tempfile::tempdir().unwrap();
     let settings = DesktopScreenShare::open(&directory.path().join("missing"));
+    let quiet = PeerVolume {
+        gain_percent: 20,
+        muted: false,
+    };
     assert_eq!(
-        kind_of(settings.save_help_relay(false)),
+        kind_of(settings.save(false, quiet)),
         ScreenShareErrorKind::SettingsUnavailable
     );
     assert!(settings.help_relay());
+    assert_eq!(settings.stream_volume(), PeerVolume::default());
 }
 
 #[test]
@@ -214,6 +255,86 @@ fn the_settings_answer_lists_the_presets_and_no_capture_without_a_guard() {
         "no platform hook is installed in a test"
     );
     assert_eq!(value["presets"].as_array().unwrap().len(), 12);
+    assert_eq!(
+        value["streamAudio"],
+        json!(false),
+        "sound is not offered before the platform said it captures it"
+    );
+    assert_eq!(
+        value["streamVolume"],
+        json!({ "gainPercent": 100, "muted": false })
+    );
+}
+
+#[test]
+fn the_stream_volume_is_kept_per_device_and_plays_at_once() {
+    let (directory, state) = open_state();
+    let answer = state.screen_share_set_stream_volume(150, true).unwrap();
+    assert_eq!(
+        stream_volume_of(&answer),
+        json!({ "gainPercent": 150, "muted": true })
+    );
+    let applied = PeerVolume {
+        gain_percent: 150,
+        muted: true,
+    };
+    assert_eq!(state.app.screen_share().stream_volume(), applied);
+    // Past the most is refused, and changes nothing.
+    assert_eq!(
+        kind_of(state.screen_share_set_stream_volume(201, false)),
+        ScreenShareErrorKind::InvalidSettings
+    );
+    assert_eq!(state.app.screen_share().stream_volume(), applied);
+    // The help relay choice stays as it was, and the volume is kept.
+    assert!(help_relay_of(&state.screen_share_settings()));
+    assert_eq!(
+        DesktopScreenShare::open(directory.path()).stream_volume(),
+        applied
+    );
+}
+
+#[test]
+fn startup_plays_streams_at_the_saved_volume() {
+    let directory = tempfile::tempdir().unwrap();
+    std::fs::write(
+        directory.path().join(SCREEN_SHARE_SETTINGS_FILE),
+        r#"{"streamVolume":{"gainPercent":40,"muted":false}}"#,
+    )
+    .unwrap();
+    let state = DesktopState::open(Some(directory.path())).unwrap();
+    assert_eq!(
+        state.app.screen_share().stream_volume(),
+        PeerVolume {
+            gain_percent: 40,
+            muted: false,
+        }
+    );
+    assert_eq!(
+        stream_volume_of(&state.screen_share_settings()),
+        json!({ "gainPercent": 40, "muted": false })
+    );
+}
+
+#[tokio::test]
+async fn sound_is_refused_until_the_platform_said_it_captures_it() {
+    let (_directory, state) = open_state();
+    let sink: SharerSink = Arc::new(|_| true);
+    // The first ask starts the platform's probe and answers no.
+    assert_eq!(
+        kind_of(state.screen_share_start(settings_with_sound(), sink).await),
+        ScreenShareErrorKind::SoundUnavailable
+    );
+    assert_eq!(
+        state.app.screen_share().state().live,
+        None,
+        "the share never went live"
+    );
+    // Outside a share, turning sound on reaches hub-app, which is in no
+    // call: nothing is captured for nothing.
+    assert_eq!(
+        kind_of(state.screen_share_update(settings_with_sound()).await),
+        ScreenShareErrorKind::NotInCall
+    );
 }
 
 #[tokio::test]

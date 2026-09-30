@@ -66,6 +66,18 @@ export async function changeShareQuality(
   return result;
 }
 
+/** Turns the share's sound on or off; viewers hear of it with the stream's info. */
+export async function changeShareSound(
+  on: boolean,
+  dependencies: ShareActionDependencies = productionDependencies,
+): Promise<ShareResult> {
+  const result = await dependencies.share.setSound(on);
+  if (!result.ok && (result.reason === "unsupported" || result.reason === "backend")) {
+    dependencies.notify({ tone: "warning", title: dependencies.text().soundFailed });
+  }
+  return result;
+}
+
 /** Stops the share; nothing to tell, the person asked for it. */
 export function stopShare(
   dependencies: ShareActionDependencies = productionDependencies,

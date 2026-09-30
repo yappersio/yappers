@@ -1018,3 +1018,103 @@ describe("changing the quality", () => {
     });
   });
 });
+
+describe("the share's sound", () => {
+  async function goLiveWith(
+    h: ReturnType<typeof harness>,
+    sound: { soundAvailable?: boolean; sound?: boolean },
+  ): Promise<ShareResult> {
+    const started = h.controller.start({
+      surface: "monitor",
+      quality: Q1080,
+      capabilities: h.caps,
+      ...sound,
+    });
+    await tick();
+    h.pick.answers.at(-1)?.resolve(new FakeStream(new FakeTrack({ width: 1_920, height: 1_080 })));
+    return started;
+  }
+
+  const audioOf = (settings: unknown) => (settings as ShareSettings).stream.audio;
+
+  it("goes live with sound where the host captures it and it was asked for, never elsewhere", async () => {
+    for (const [request, audio] of [
+      [{ soundAvailable: true, sound: true }, true],
+      [{ soundAvailable: true, sound: false }, false],
+      [{ soundAvailable: false, sound: true }, false],
+      [{}, false],
+    ] as const) {
+      const h = harness();
+      expect(await goLiveWith(h, request)).toEqual({ ok: true });
+      expect(audioOf(h.backendStart.mock.calls[0]?.[0])).toBe(audio);
+      expect(h.controller.getState()).toMatchObject({
+        sound: audio,
+        soundAvailable: "soundAvailable" in request && request.soundAvailable,
+      });
+    }
+  });
+
+  it("turns the sound off and on while live, telling the share each change once", async () => {
+    const h = harness();
+    await goLiveWith(h, { soundAvailable: true, sound: true });
+    expect(await h.controller.setSound(false)).toEqual({ ok: true });
+    expect(audioOf(h.handle.update.mock.calls.at(-1)?.[0])).toBe(false);
+    expect(h.controller.getState()).toMatchObject({ sound: false, changing: false });
+    // The same again is no change.
+    expect(await h.controller.setSound(false)).toEqual({ ok: true });
+    expect(h.handle.update).toHaveBeenCalledTimes(1);
+    expect(await h.controller.setSound(true)).toEqual({ ok: true });
+    expect(audioOf(h.handle.update.mock.calls.at(-1)?.[0])).toBe(true);
+    expect(h.controller.getState().sound).toBe(true);
+  });
+
+  it("goes back when the share refuses, and has no sound where the host cannot capture it", async () => {
+    const h = harness();
+    await goLiveWith(h, { soundAvailable: true, sound: false });
+    h.handle.update.mockRejectedValueOnce({ code: "screen_share_sound_unavailable" });
+    expect(failed(await h.controller.setSound(true))).toEqual({
+      ok: false,
+      reason: "backend",
+      code: "screen_share_sound_unavailable",
+    });
+    expect(h.controller.getState()).toMatchObject({ sound: false, changing: false });
+
+    const quiet = harness();
+    await goLiveWith(quiet, {});
+    expect(failed(await quiet.controller.setSound(true))).toEqual({
+      ok: false,
+      reason: "unsupported",
+    });
+    expect(quiet.handle.update).not.toHaveBeenCalled();
+  });
+
+  it("is one change at a time, with a change of quality too, and nothing before going live", async () => {
+    const idle = harness();
+    expect(failed(await idle.controller.setSound(true))).toEqual({ ok: false, reason: "busy" });
+
+    const h = harness();
+    await goLiveWith(h, { soundAvailable: true, sound: true });
+    let release: () => void = () => {};
+    h.handle.update.mockImplementationOnce(
+      () => new Promise<void>((resolve) => (release = resolve)),
+    );
+    const first = h.controller.setSound(false);
+    expect(h.controller.getState()).toMatchObject({ sound: false, changing: true });
+    expect(failed(await h.controller.setSound(true))).toEqual({ ok: false, reason: "busy" });
+    expect(failed(await h.controller.setQuality(Q720_15))).toEqual({ ok: false, reason: "busy" });
+    release();
+    expect(await first).toEqual({ ok: true });
+    expect(h.controller.getState()).toMatchObject({ sound: false, changing: false });
+  });
+
+  it("ends with the share: a new start begins without sound until asked", async () => {
+    const h = harness();
+    await goLiveWith(h, { soundAvailable: true, sound: true });
+    await h.controller.stop();
+    expect(h.controller.getState()).toMatchObject({
+      phase: "idle",
+      sound: false,
+      soundAvailable: false,
+    });
+  });
+});

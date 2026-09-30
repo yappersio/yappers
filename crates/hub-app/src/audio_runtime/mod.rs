@@ -40,8 +40,8 @@ pub use screen_share::{
     AnnouncedStream, EncodedVideoFrame, EncoderTargets, LiveShare, LiveViewer, LockStopped,
     PushOutcome, RelaySettings, ScreenShareError, ScreenShareState, ScreenShareUseCases, ShareEnd,
     ShareFrameRate, ShareQuality, ShareResolution, ShareSession, ShareSettings, SharerEvent,
-    SharerNotice, StreamInfo, StreamPeer, StreamSettings, VideoDecoders, ViewerEvent, ViewerFrame,
-    ViewerNotice, WatchEnd, WatchSession,
+    SharerNotice, StreamAudioFrame, StreamInfo, StreamPeer, StreamSettings, VideoDecoders,
+    ViewerEvent, ViewerFrame, ViewerNotice, WatchEnd, WatchSession,
 };
 pub(crate) use screen_share::{ScreenShareRuntime, ShareScope, ShareScopeKey, VoiceLinkCarrier};
 pub(crate) use space_link::{SpaceLinkEnded, SpaceLinkSetup};

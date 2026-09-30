@@ -1,4 +1,4 @@
-// Screen sharing (T13, SS3; `docs/design/screen-share.md`). Mirrors the sixteen `screen_share_*`
+// Screen sharing (T13, SS3; `docs/design/screen-share.md`). Mirrors the seventeen `screen_share_*`
 // Tauri commands registered from `src-tauri/src/screen_share_commands.rs`, whose state methods and
 // DTOs live in `src-tauri/src/state/screen_share.rs` and `screen_share/dto.rs`, and the
 // `screen-share-changed` event that module sends. In short:
@@ -21,6 +21,10 @@
 //     malformed event or frame is dropped, never handed on.
 //   - The webview may capture only while a click armed it: `armScreenCapture` right before
 //     `getDisplayMedia`, `disarmScreenCapture` once that call settled.
+//   - A share's sound (SS7) is Rust's own: `stream.audio` in the share's settings turns the
+//     capture of what the system plays, less Hub's own sound, on and off, where the platform can
+//     (`ScreenShareSettings.streamAudio`, Windows for now). A viewer hears it in its voice mix at
+//     the stream volume (`setScreenShareStreamVolume`), which no person's volume touches.
 //   - Locking the app, leaving the call, a Listen standing and the like end a share or a watch
 //     from the Rust side, with the reason in the `ended` event.
 
@@ -62,6 +66,7 @@ export const SCREEN_SHARE_ERROR_CODES = [
   "screen_share_invalid_settings",
   "screen_share_invalid_frame",
   "screen_share_settings_unavailable",
+  "screen_share_sound_unavailable",
 ] as const;
 
 export type ScreenShareErrorCode = (typeof SCREEN_SHARE_ERROR_CODES)[number];
@@ -159,6 +164,16 @@ export interface ScreenSharePreset {
   directViewers: number;
 }
 
+/** The loudest the stream volume goes, in percent of the sound as sent. */
+export const MAX_STREAM_GAIN_PERCENT = 200;
+
+/** How loud the sound of a watched stream plays, apart from every voice. */
+export interface StreamVolume {
+  /** `0..=200`, 100 as the sharer sends it. */
+  gainPercent: number;
+  muted: boolean;
+}
+
 export interface ScreenShareSettings {
   /** "Help relay streams" (Settings > Voice): this device passes streams on. On by default. */
   helpRelay: boolean;
@@ -168,6 +183,13 @@ export interface ScreenShareSettings {
   uploadEstimateBps: number;
   /** Whether the webview captures the screen here, its guard installed; `false` hides sharing. */
   webviewCapture: boolean;
+  /**
+   * Whether this platform captures the system's sound without Hub's own; `false` hides "Include
+   * sound". `false` until the host has found out, which it starts doing at the first ask.
+   */
+  streamAudio: boolean;
+  /** How loud every stream this device watches plays, kept per device. */
+  streamVolume: StreamVolume;
   /** Every size preset at every frame rate: sizes ascending, each at 15, 30 and 60. */
   presets: ScreenSharePreset[];
 }
@@ -329,22 +351,41 @@ function parsePreset(value: unknown): ScreenSharePreset {
   };
 }
 
+function parseStreamVolume(value: unknown): StreamVolume {
+  const volume = record(value, "Stream volume");
+  exactKeys(volume, ["gainPercent", "muted"], "Stream volume");
+  assertSafeCount(volume.gainPercent, "Stream volume gainPercent", MAX_STREAM_GAIN_PERCENT);
+  assertBoolean(volume.muted, "Stream volume muted");
+  return { gainPercent: volume.gainPercent, muted: volume.muted };
+}
+
 function parseSettings(value: unknown): ScreenShareSettings {
   const settings = record(value, "Screen share settings");
   exactKeys(
     settings,
-    ["helpRelay", "privacyMode", "uploadEstimateBps", "webviewCapture", "presets"],
+    [
+      "helpRelay",
+      "privacyMode",
+      "uploadEstimateBps",
+      "webviewCapture",
+      "streamAudio",
+      "streamVolume",
+      "presets",
+    ],
     "Screen share settings",
   );
   assertBoolean(settings.helpRelay, "Screen share settings helpRelay");
   assertBoolean(settings.privacyMode, "Screen share settings privacyMode");
   assertSafeCount(settings.uploadEstimateBps, "Screen share settings uploadEstimateBps");
   assertBoolean(settings.webviewCapture, "Screen share settings webviewCapture");
+  assertBoolean(settings.streamAudio, "Screen share settings streamAudio");
   return {
     helpRelay: settings.helpRelay,
     privacyMode: settings.privacyMode,
     uploadEstimateBps: settings.uploadEstimateBps,
     webviewCapture: settings.webviewCapture,
+    streamAudio: settings.streamAudio,
+    streamVolume: parseStreamVolume(settings.streamVolume),
     presets: array(settings.presets, "Screen share settings presets").map(parsePreset),
   };
 }
@@ -531,6 +572,19 @@ export async function setScreenShareHelpRelay(enabled: boolean): Promise<ScreenS
   return invoke<unknown>("screen_share_set_help_relay", { enabled }).then(parseSettings);
 }
 
+/**
+ * Keeps the stream volume on this device and plays every stream this device watches at it at once.
+ * Refused with `screen_share_invalid_settings` past 200 percent.
+ */
+export async function setScreenShareStreamVolume(
+  volume: StreamVolume,
+): Promise<ScreenShareSettings> {
+  const { gainPercent, muted } = parseStreamVolume({ ...volume });
+  return invoke<unknown>("screen_share_set_stream_volume", { gainPercent, muted }).then(
+    parseSettings,
+  );
+}
+
 export async function getScreenShareState(): Promise<ScreenShareState> {
   return invoke<unknown>("screen_share_state").then(parseScreenShareState);
 }
@@ -611,7 +665,10 @@ export interface ShareHandle {
   readonly generation: string;
   /** Hands the share one frame message (`screenShareFrame.ts`) and says what became of it. */
   pushFrame(message: ArrayBuffer): Promise<PushOutcome>;
-  /** The quality, or what the encoder produces, changed: a new source, size or frame rate. */
+  /**
+   * The quality, or what the encoder produces, changed -- a new source, size or frame rate -- or
+   * the sound was turned on or off (`stream.audio`).
+   */
   update(settings: ShareSettings): Promise<void>;
   /** Stops the share; a share that is over already is no error. */
   stop(): Promise<void>;
@@ -642,8 +699,8 @@ function dispatchSharerEvent(event: SharerEvent, handlers: SharerHandlers): void
 
 /**
  * Goes live in the call this device is in. The first event is the targets to encode at. Refused
- * with `screen_share_not_in_call`, `screen_share_no_speak_standing`, `screen_share_already_live`
- * or `app_locked`.
+ * with `screen_share_not_in_call`, `screen_share_no_speak_standing`, `screen_share_already_live`,
+ * `screen_share_sound_unavailable` (sound asked for where it cannot be captured) or `app_locked`.
  */
 export async function startScreenShare(
   settings: ShareSettings,

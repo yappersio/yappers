@@ -4,6 +4,7 @@ import { enCatalog } from "../../i18n/catalogs/en";
 
 import {
   changeShareQuality,
+  changeShareSound,
   changeShareSource,
   startWatching,
   stopShare,
@@ -20,6 +21,7 @@ function setup(answers: { share?: ShareResult; watch?: WatchResult } = {}) {
   const share = {
     changeSource: vi.fn(async () => answers.share ?? { ok: true }),
     setQuality: vi.fn(async () => answers.share ?? { ok: true }),
+    setSound: vi.fn(async () => answers.share ?? { ok: true }),
     stop: vi.fn(async () => undefined),
   } as unknown as ShareController;
   const watch = {
@@ -67,6 +69,28 @@ describe("changing the source of a share", () => {
     expect(notices).toEqual([
       { tone: "warning", title: enCatalog.screenShare.startFailure("backend", "") },
     ]);
+  });
+});
+
+describe("turning the sound of a share on or off", () => {
+  it("hands the choice to the controller and says nothing of a success or a second click", async () => {
+    for (const answer of [{ ok: true }, { ok: false, reason: "busy" }] as ShareResult[]) {
+      const { dependencies, notices, share } = setup({ share: answer });
+      expect(await changeShareSound(false, dependencies)).toEqual(answer);
+      expect(share.setSound).toHaveBeenCalledWith(false);
+      expect(notices).toEqual([]);
+    }
+  });
+
+  it("tells that the sound could not change, and the stream goes on as it was", async () => {
+    for (const answer of [
+      { ok: false, reason: "unsupported" },
+      { ok: false, reason: "backend", code: "screen_share_sound_unavailable" },
+    ] as ShareResult[]) {
+      const { dependencies, notices } = setup({ share: answer });
+      await changeShareSound(true, dependencies);
+      expect(notices).toEqual([{ tone: "warning", title: enCatalog.screenShare.soundFailed }]);
+    }
   });
 });
 

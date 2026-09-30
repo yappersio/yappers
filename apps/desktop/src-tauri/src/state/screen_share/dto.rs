@@ -6,9 +6,10 @@
 //! mirrors and checks every one of them.
 
 use hub_app::{
-    AnnouncedStream, EncoderTargets, LiveShare, LiveViewer, RelaySettings, ScreenShareState,
-    ShareEnd, ShareFrameRate, ShareQuality, ShareResolution, ShareSettings, SharerEvent,
-    SharerNotice, StreamInfo, StreamPeer, StreamSettings, VideoDecoders, ViewerNotice, WatchEnd,
+    AnnouncedStream, EncoderTargets, LiveShare, LiveViewer, PeerVolume, RelaySettings,
+    ScreenShareState, ShareEnd, ShareFrameRate, ShareQuality, ShareResolution, ShareSettings,
+    SharerEvent, SharerNotice, StreamInfo, StreamPeer, StreamSettings, VideoDecoders, ViewerNotice,
+    WatchEnd,
 };
 use hub_core::{
     ids::{AccountId, DeviceId},
@@ -210,6 +211,15 @@ pub struct ScreenSharePresetDto {
     direct_viewers: u8,
 }
 
+/// How loud the sound of a watched stream plays, apart from every voice.
+#[derive(Clone, Copy, Debug, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct StreamVolumeDto {
+    /// Percent of the sound as sent, `0..=200`.
+    gain_percent: u16,
+    muted: bool,
+}
+
 /// The screen share settings (`screen_share_settings`).
 #[derive(Clone, Debug, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
@@ -224,12 +234,22 @@ pub struct ScreenShareSettingsResponse {
     /// Whether the webview captures the screen on this platform, its guard
     /// installed: `false` hides "Share screen".
     webview_capture: bool,
+    /// Whether this platform captures the system's sound without this app's
+    /// own: `false` hides "Include sound".
+    stream_audio: bool,
+    /// How loud every stream this device watches plays.
+    stream_volume: StreamVolumeDto,
     /// Every combination of a size preset and a frame rate, in order.
     presets: Vec<ScreenSharePresetDto>,
 }
 
 impl ScreenShareSettingsResponse {
-    pub(super) fn new(relay: RelaySettings, webview_capture: bool) -> Self {
+    pub(super) fn new(
+        relay: RelaySettings,
+        webview_capture: bool,
+        stream_audio: bool,
+        stream_volume: PeerVolume,
+    ) -> Self {
         let presets = RESOLUTIONS
             .into_iter()
             .flat_map(|resolution| {
@@ -255,6 +275,11 @@ impl ScreenShareSettingsResponse {
             privacy_mode: relay.privacy_mode,
             upload_estimate_bps: relay.upload_estimate_bps,
             webview_capture,
+            stream_audio,
+            stream_volume: StreamVolumeDto {
+                gain_percent: stream_volume.gain_percent,
+                muted: stream_volume.muted,
+            },
             presets,
         }
     }
@@ -755,13 +780,22 @@ mod tests {
             privacy_mode: true,
             upload_estimate_bps: 10_000_000,
         };
-        let response = ScreenShareSettingsResponse::new(relay, true);
+        let volume = PeerVolume {
+            gain_percent: 150,
+            muted: true,
+        };
+        let response = ScreenShareSettingsResponse::new(relay, true, false, volume);
         assert_eq!(response.presets.len(), 12);
         let value = serde_json::to_value(&response).unwrap();
         assert_eq!(value["helpRelay"], json!(false));
         assert_eq!(value["privacyMode"], json!(true));
         assert_eq!(value["uploadEstimateBps"], json!(10_000_000));
         assert_eq!(value["webviewCapture"], json!(true));
+        assert_eq!(value["streamAudio"], json!(false));
+        assert_eq!(
+            value["streamVolume"],
+            json!({ "gainPercent": 150, "muted": true })
+        );
         // 1080p at 30 fps: the design's 2.5 Mbit/s, a size cap of 1920 x 1080,
         // and the 80% of a 10 Mbit/s upload that video may take over the bitrate.
         assert_eq!(

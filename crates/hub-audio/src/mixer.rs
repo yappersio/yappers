@@ -1,7 +1,9 @@
 //! Sums the decoded 20 ms frames of every remote sender into one playback
 //! frame, which is also the echo canceller's far-end reference. Each sender
 //! plays at the volume this device gave the person behind it (test round 1,
-//! T12): a gain and a local mute, applied before the limiter.
+//! T12): a gain and a local mute, applied before the limiter. The sound of a
+//! screen share this device watches (T13) is one more source, at a volume of
+//! its own that no person's volume touches.
 
 use std::collections::BTreeMap;
 
@@ -64,11 +66,13 @@ struct PeerGain {
 ///
 /// A sender with a volume (see [`Self::set_volume`]) is scaled as it is added
 /// to the sum, ahead of the limiter, so a person turned up cannot clip the
-/// mix either.
+/// mix either; so is a watched stream's sound (see
+/// [`Self::set_stream_volume`]).
 pub struct VoiceMixer {
     gain: f32,
     sum: Vec<i32>,
     peers: BTreeMap<VoiceLinkId, PeerGain>,
+    stream: PeerGain,
 }
 
 impl VoiceMixer {
@@ -78,6 +82,10 @@ impl VoiceMixer {
             gain: 1.0,
             sum: vec![0; FRAME_SAMPLES_PER_CHANNEL],
             peers: BTreeMap::new(),
+            stream: PeerGain {
+                current: 1.0,
+                target: 1.0,
+            },
         }
     }
 
@@ -100,11 +108,19 @@ impl VoiceMixer {
         self.peers.remove(&link);
     }
 
-    /// Mixes one 20 ms frame per contributing sender into one playback
-    /// frame, or returns `None` when no sender contributed.
+    /// Plays the watched stream's sound at `volume` from its next frame on;
+    /// the change ramps across that frame.
+    pub fn set_stream_volume(&mut self, volume: PeerVolume) {
+        self.stream.target = volume.factor();
+    }
+
+    /// Mixes one 20 ms frame per contributing sender, and the watched
+    /// stream's sound when it has a frame, into one playback frame, or
+    /// returns `None` when nothing contributed.
     pub fn mix<'a>(
         &mut self,
         frames: impl IntoIterator<Item = (VoiceLinkId, &'a [i16])>,
+        stream: Option<&[i16]>,
     ) -> Result<Option<Vec<i16>>, VoiceMediaError> {
         self.sum.fill(0);
         let mut contributors = 0_usize;
@@ -113,12 +129,16 @@ impl VoiceMixer {
                 return Err(VoiceMediaError::MixFrameSize(frame.len()));
             }
             match self.peers.get_mut(&link) {
-                Some(peer) if peer.current != 1.0 || peer.target != 1.0 => {
-                    add_ramped(&mut self.sum, frame, peer.current, peer.target);
-                    peer.current = peer.target;
-                }
-                _ => add_plain(&mut self.sum, frame),
+                Some(peer) => add_scaled(&mut self.sum, frame, peer),
+                None => add_plain(&mut self.sum, frame),
             }
+            contributors += 1;
+        }
+        if let Some(frame) = stream {
+            if frame.len() != FRAME_SAMPLES_PER_CHANNEL {
+                return Err(VoiceMediaError::MixFrameSize(frame.len()));
+            }
+            add_scaled(&mut self.sum, frame, &mut self.stream);
             contributors += 1;
         }
         if contributors == 0 {
@@ -177,6 +197,16 @@ impl VoiceMixer {
 impl Default for VoiceMixer {
     fn default() -> Self {
         Self::new()
+    }
+}
+
+/// Adds `frame` to `sum` at `gain`, ramping to its target across the frame.
+fn add_scaled(sum: &mut [i32], frame: &[i16], gain: &mut PeerGain) {
+    if gain.current != 1.0 || gain.target != 1.0 {
+        add_ramped(sum, frame, gain.current, gain.target);
+        gain.current = gain.target;
+    } else {
+        add_plain(sum, frame);
     }
 }
 

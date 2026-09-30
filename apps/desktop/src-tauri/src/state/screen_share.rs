@@ -1,8 +1,9 @@
 //! Screen sharing's state (T13, SS3, `docs/design/screen-share.md`): the
 //! bridge between the webview and hub-app's screen share -- going live with
-//! frames the webview encoded, watching a stream the webview decodes, this
-//! device's "Help relay streams" choice, and the host's say over the webview's
-//! screen capture.
+//! frames the webview encoded and, where the platform captures it, the
+//! system's sound, watching a stream the webview decodes, this device's
+//! "Help relay streams" choice and stream volume, and the host's say over
+//! the webview's screen capture.
 //!
 //! ## Sharing
 //!
@@ -15,6 +16,11 @@
 //! call ends or the standing falls, and when the app locks; a webview that
 //! stops listening ends it too, since nothing would feed it.
 //!
+//! A share with sound ("Include sound", SS7) runs a capture of what the
+//! system plays, less this app's own sound, beside it (`sound.rs`); the
+//! capture starts before the share goes live, turns on and off with the
+//! share's settings, and stops with the share, whichever way it ends.
+//!
 //! ## Watching
 //!
 //! A watch opens a channel of its own. The stream's info and notices arrive
@@ -26,10 +32,11 @@
 //! ## Settings and relaying
 //!
 //! `screen-share-settings.json` in the data directory holds this device's
-//! "Help relay streams" choice, on by default. The choice and privacy mode --
-//! the network's relay-only mode -- go into hub-app's relay settings, which
-//! decide whether this device feeds other viewers
-//! ([`DesktopState::apply_screen_share_relay_settings`]).
+//! "Help relay streams" choice, on by default, and its stream volume: how
+//! loud the sound of every stream it watches plays, apart from every voice.
+//! The choice and privacy mode -- the network's relay-only mode -- go into
+//! hub-app's relay settings, which decide whether this device feeds other
+//! viewers ([`DesktopState::apply_screen_share_relay_settings`]).
 //!
 //! ## Capture
 //!
@@ -38,7 +45,7 @@
 //!
 //! ## The app lock
 //!
-//! Locking the app stops the share and the watch
+//! Locking the app stops the share, its sound capture first, and the watch
 //! ([`DesktopState::screen_share_lock_stop`]), and a locked app starts neither.
 
 use std::{
@@ -51,7 +58,8 @@ use std::{
 };
 
 use hub_app::{
-    EncodedVideoFrame, LockStopped, PushOutcome, RelaySettings, ScreenShareError, ScreenShareState,
+    EncodedVideoFrame, LockStopped, MAX_PEER_GAIN_PERCENT, PeerVolume, PushOutcome, RelaySettings,
+    ScreenShareError, ScreenShareState,
 };
 use hub_net::EndpointMode;
 use serde::{Deserialize, Serialize};
@@ -65,6 +73,7 @@ mod capture;
 mod dto;
 mod forward;
 mod frame;
+mod sound;
 
 pub(crate) use capture::CaptureGate;
 pub use dto::{
@@ -75,6 +84,7 @@ pub use dto::{
 use forward::{ForwardEnd, FrameAcks, forward_sharer_events, forward_viewer_events};
 pub(crate) use forward::{SharerSink, ViewerMessage, ViewerSink};
 use frame::{Admission, FrameHeader, PushGate};
+use sound::{SoundCapture, SoundSupport};
 
 /// Where the settings persist, in the data directory.
 const SCREEN_SHARE_SETTINGS_FILE: &str = "screen-share-settings.json";
@@ -99,8 +109,11 @@ pub(crate) enum ScreenShareErrorKind {
     Blocked,
     /// A device does not watch its own stream.
     OwnStream,
-    /// A size, a frame rate or a name outside its bounds.
+    /// A size, a frame rate, a volume or a name outside its bounds.
     InvalidSettings,
+    /// Sound was asked for where this platform cannot capture it, or its
+    /// capture did not start.
+    SoundUnavailable,
     /// A frame that is empty, too large, of another codec, or no frame message.
     InvalidFrame,
     /// The settings could not be saved.
@@ -120,6 +133,7 @@ impl ScreenShareErrorKind {
             Self::Blocked => "screen_share_blocked",
             Self::OwnStream => "screen_share_own_stream",
             Self::InvalidSettings => "screen_share_invalid_settings",
+            Self::SoundUnavailable => "screen_share_sound_unavailable",
             Self::InvalidFrame => "screen_share_invalid_frame",
             Self::SettingsUnavailable => "screen_share_settings_unavailable",
         }
@@ -172,18 +186,55 @@ fn relay_settings_for(
 #[serde(default, rename_all = "camelCase")]
 struct ScreenShareSettingsFile {
     help_relay: bool,
+    stream_volume: StreamVolumeFile,
 }
 
 impl Default for ScreenShareSettingsFile {
     fn default() -> Self {
-        Self { help_relay: true }
+        Self {
+            help_relay: true,
+            stream_volume: StreamVolumeFile::default(),
+        }
+    }
+}
+
+/// The stream volume as it persists: a gain in percent, as sent at 100, and
+/// a local mute.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+struct StreamVolumeFile {
+    gain_percent: u16,
+    muted: bool,
+}
+
+impl Default for StreamVolumeFile {
+    fn default() -> Self {
+        Self::of(PeerVolume::default())
+    }
+}
+
+impl StreamVolumeFile {
+    const fn of(volume: PeerVolume) -> Self {
+        Self {
+            gain_percent: volume.gain_percent,
+            muted: volume.muted,
+        }
+    }
+
+    /// The volume it holds, a gain past the most held to it.
+    fn volume(self) -> PeerVolume {
+        PeerVolume {
+            gain_percent: self.gain_percent.min(MAX_PEER_GAIN_PERCENT),
+            muted: self.muted,
+        }
     }
 }
 
 /// The share this device is live with: the order and the chain of its
-/// pushed frames.
+/// pushed frames, and the capture of its sound while it carries sound.
 struct ShareSlot {
     gate: PushGate,
+    sound: Option<SoundCapture>,
 }
 
 /// The stream this device watches: the webview's channel, the count of
@@ -200,9 +251,11 @@ struct WatchSlot {
 pub(super) struct DesktopScreenShare {
     path: PathBuf,
     help_relay: AtomicBool,
+    stream_volume: Mutex<PeerVolume>,
     share: Mutex<Option<ShareSlot>>,
     watch: Mutex<Option<WatchSlot>>,
     capture: Arc<CaptureGate>,
+    sound: Arc<SoundSupport>,
 }
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -211,7 +264,8 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 
 impl DesktopScreenShare {
     /// The settings read back from `data_dir`; a file that does not read is
-    /// logged and the defaults are used, never fatal.
+    /// logged and the defaults are used, never fatal. The stream volume is
+    /// the opener's to hand to hub-app ([`Self::stream_volume`]).
     pub(super) fn open(data_dir: &Path) -> Self {
         let path = data_dir.join(SCREEN_SHARE_SETTINGS_FILE);
         let settings = match read_settings_file::<ScreenShareSettingsFile>(&path) {
@@ -224,9 +278,11 @@ impl DesktopScreenShare {
         Self {
             path,
             help_relay: AtomicBool::new(settings.help_relay),
+            stream_volume: Mutex::new(settings.stream_volume.volume()),
             share: Mutex::new(None),
             watch: Mutex::new(None),
             capture: Arc::new(CaptureGate::default()),
+            sound: Arc::new(SoundSupport::system()),
         }
     }
 
@@ -234,18 +290,26 @@ impl DesktopScreenShare {
         self.help_relay.load(Ordering::Acquire)
     }
 
-    /// Persists the choice and makes it current.
-    fn save_help_relay(&self, enabled: bool) -> Result<(), DesktopStateError> {
+    /// How loud every stream this device watches plays.
+    pub(super) fn stream_volume(&self) -> PeerVolume {
+        *lock(&self.stream_volume)
+    }
+
+    /// Persists "Help relay streams" and the stream volume, and makes them
+    /// current.
+    fn save(&self, help_relay: bool, stream_volume: PeerVolume) -> Result<(), DesktopStateError> {
         let settings = ScreenShareSettingsFile {
-            help_relay: enabled,
+            help_relay,
+            stream_volume: StreamVolumeFile::of(stream_volume),
         };
         write_settings_file(&self.path, &settings).map_err(|_| settings_unavailable())?;
-        self.help_relay.store(enabled, Ordering::Release);
+        self.help_relay.store(help_relay, Ordering::Release);
+        *lock(&self.stream_volume) = stream_volume;
         Ok(())
     }
 
-    /// The share numbered `generation` is over: its slot is emptied.
-    /// Whether it was still held.
+    /// The share numbered `generation` is over: its slot is emptied, and its
+    /// sound capture stops. Whether it was still held.
     fn finish_share(&self, generation: u64) -> bool {
         let mut share = lock(&self.share);
         if share
@@ -271,15 +335,21 @@ impl DesktopScreenShare {
 }
 
 impl DesktopState {
-    /// The screen share settings, and whether this platform's webview can
-    /// capture the screen.
+    /// The screen share settings, whether this platform's webview can
+    /// capture the screen, and whether this platform can capture the
+    /// system's sound.
     #[must_use]
     pub fn screen_share_settings(&self) -> ScreenShareSettingsResponse {
         let relay = RelaySettings {
             help_relay: self.screen_share.help_relay(),
             ..self.app.screen_share().relay_settings()
         };
-        ScreenShareSettingsResponse::new(relay, self.screen_share.capture.webview_capture())
+        ScreenShareSettingsResponse::new(
+            relay,
+            self.screen_share.capture.webview_capture(),
+            self.screen_share.sound.available(),
+            self.screen_share.stream_volume(),
+        )
     }
 
     /// Keeps "Help relay streams" as `enabled` on this device, and applies it.
@@ -287,8 +357,32 @@ impl DesktopState {
         &self,
         enabled: bool,
     ) -> Result<ScreenShareSettingsResponse, DesktopStateError> {
-        self.screen_share.save_help_relay(enabled)?;
+        let screen = &self.screen_share;
+        screen.save(enabled, screen.stream_volume())?;
         self.apply_screen_share_relay_settings().await;
+        Ok(self.screen_share_settings())
+    }
+
+    /// Keeps the stream volume -- `gain_percent` of the sound as sent, at
+    /// most `MAX_PEER_GAIN_PERCENT`, and a mute -- on this device, and plays
+    /// every stream this device watches at it from the next 20 ms on.
+    pub fn screen_share_set_stream_volume(
+        &self,
+        gain_percent: u16,
+        muted: bool,
+    ) -> Result<ScreenShareSettingsResponse, DesktopStateError> {
+        if gain_percent > MAX_PEER_GAIN_PERCENT {
+            return Err(DesktopStateError::ScreenShare(
+                ScreenShareErrorKind::InvalidSettings,
+            ));
+        }
+        let volume = PeerVolume {
+            gain_percent,
+            muted,
+        };
+        let screen = &self.screen_share;
+        screen.save(screen.help_relay(), volume)?;
+        self.app.screen_share().set_stream_volume(volume);
         Ok(self.screen_share_settings())
     }
 
@@ -351,7 +445,9 @@ impl DesktopState {
 
     /// Goes live in the call this device is in (see the module doc), telling
     /// `sink` what the share tells its sharer. Refused while the app is
-    /// locked.
+    /// locked, and with sound where this platform cannot capture it; the
+    /// sound's capture runs before the share goes live, and stops if it does
+    /// not.
     pub(crate) async fn screen_share_start(
         &self,
         settings: ShareSettingsInput,
@@ -359,6 +455,11 @@ impl DesktopState {
     ) -> Result<ScreenShareStartedResponse, DesktopStateError> {
         self.require_app_unlocked()?;
         let settings = settings.into_hub()?;
+        let sound = if settings.stream.audio {
+            Some(SoundCapture::start(&self.screen_share.sound, &self.app).await?)
+        } else {
+            None
+        };
         let share = self.app.screen_share();
         let session = share
             .start(settings)
@@ -367,6 +468,7 @@ impl DesktopState {
         let generation = session.generation;
         *lock(&self.screen_share.share) = Some(ShareSlot {
             gate: PushGate::new(generation),
+            sound,
         });
         let screen = Arc::clone(&self.screen_share);
         let app = Arc::clone(&self.app);
@@ -377,9 +479,10 @@ impl DesktopState {
                 let _ = app.screen_share().stop().await;
             }
         });
-        // The app locked between the check and the start: the share ends.
+        // The app locked between the check and the start: the share ends,
+        // its sound first.
         if self.app_locked() == Some(true) {
-            share.lock_stop().await;
+            self.screen_share_lock_stop().await;
             return Err(DesktopStateError::AppLock(super::AppLockErrorKind::Locked));
         }
         Ok(ScreenShareStartedResponse::of(generation))
@@ -421,16 +524,45 @@ impl DesktopState {
         }
     }
 
-    /// The sharer changed its quality, or what the encoder produces.
+    /// The sharer changed its quality, or what the encoder produces, or
+    /// turned its sound on or off: a capture of the system's sound starts
+    /// first, or the running one stops first. Refused with sound where this
+    /// platform cannot capture it.
     pub async fn screen_share_update(
         &self,
         settings: ShareSettingsInput,
     ) -> Result<(), DesktopStateError> {
+        let settings = settings.into_hub()?;
+        let held = lock(&self.screen_share.share)
+            .as_ref()
+            .map(|slot| (slot.gate.generation(), slot.sound.is_some()));
+        let started = match held {
+            Some((generation, false)) if settings.stream.audio => Some((
+                generation,
+                SoundCapture::start(&self.screen_share.sound, &self.app).await?,
+            )),
+            Some((_, true)) if !settings.stream.audio => {
+                if let Some(slot) = lock(&self.screen_share.share).as_mut() {
+                    slot.sound = None;
+                }
+                None
+            }
+            _ => None,
+        };
         self.app
             .screen_share()
-            .update_share(settings.into_hub()?)
+            .update_share(settings)
             .await
-            .map_err(map_screen_share_error)
+            .map_err(map_screen_share_error)?;
+        // The capture joins its share only while that share is still held.
+        if let Some((generation, capture)) = started
+            && let Some(slot) = lock(&self.screen_share.share)
+                .as_mut()
+                .filter(|slot| slot.gate.generation() == generation)
+        {
+            slot.sound = Some(capture);
+        }
+        Ok(())
     }
 
     /// Stops the share. Frames pushed after it are turned back as stale.
@@ -543,11 +675,15 @@ impl DesktopState {
     }
 
     /// The app locks (T30): a locked app keeps neither broadcasting nor
-    /// showing a stream. Both ended events reach the webview, which says so
-    /// after the unlock.
+    /// showing a stream. The sound capture stops at once; both ended events
+    /// reach the webview, which says so after the unlock.
     ///
     /// Bounded by [`LOCK_STOP_TIMEOUT`]: a lock is never held up.
     pub async fn screen_share_lock_stop(&self) -> LockStopped {
+        let sound = lock(&self.screen_share.share)
+            .as_mut()
+            .and_then(|slot| slot.sound.take());
+        drop(sound);
         tokio::time::timeout(LOCK_STOP_TIMEOUT, self.app.screen_share().lock_stop())
             .await
             .unwrap_or_default()

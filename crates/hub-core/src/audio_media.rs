@@ -237,7 +237,7 @@ impl EncryptedMediaDatagram {
         if self.key_epoch == 0 {
             return Err(EncryptedMediaDatagramError::ZeroKeyEpoch);
         }
-        if AudioCodecProfile::from_code(self.codec.code()).is_err() || self.codec.is_video() {
+        if AudioCodecProfile::from_code(self.codec.code()).is_err() || self.codec.is_share_media() {
             return Err(EncryptedMediaDatagramError::InvalidCodec);
         }
         if self.ciphertext.is_empty()
@@ -295,7 +295,7 @@ pub fn decode_encrypted_media_datagram(
     }
     let codec = AudioCodecProfile::from_code(read_u16(data, 6))
         .ok()
-        .filter(|codec| !codec.is_video())
+        .filter(|codec| !codec.is_share_media())
         .ok_or(EncryptedMediaDatagramError::InvalidCodec)?;
 
     let mut session_id = [0_u8; AudioSessionId::BYTE_LEN];

@@ -75,6 +75,9 @@ export const screenShareMessages = {
     surface === "window"
       ? "Next, your system asks which window to share."
       : "Next, your system asks which screen to share.",
+  includeSound: "Include sound",
+  includeSoundHint: "Everything your computer plays, except Hub's own sounds and voices",
+  soundLabel: "Share the sound your computer plays",
   goLive: "Go live",
   goLiveWorking: "Waiting for your choice…",
   noQualityOffered: "This device can't encode video for sharing.",
@@ -95,6 +98,8 @@ export const screenShareMessages = {
         return "You can't stream in this channel.";
       case "screen_share_already_live":
         return "You're already sharing your screen.";
+      case "screen_share_sound_unavailable":
+        return "Your computer's sound couldn't be captured. Go live without sound, or try again.";
       case "app_locked":
         return "Hub is locked. Unlock it first.";
       default:
@@ -103,6 +108,7 @@ export const screenShareMessages = {
   },
   changeSourceFailed: "The new source couldn't be shared. Your stream goes on with the old one.",
   qualityFailed: "That quality isn't available while you're live.",
+  soundFailed: "The sound couldn't be changed. Your stream goes on as it was.",
 
   // The sharer is told why a stream stopped (a stop by the person, or leaving the call, is not news).
   shareEnded: (reason: Exclude<ShareEndedReason, "stopped" | "call_left">): string => {
@@ -148,6 +154,11 @@ export const screenShareMessages = {
   connecting: "Connecting to the stream…",
   fullScreen: "Full screen",
   exitFullScreen: "Exit full screen",
+  streamVolume: "Stream volume",
+  streamVolumeValue: (percent: number) => `${percent} %`,
+  muteStream: "Mute the stream",
+  unmuteStream: "Unmute the stream",
+  streamVolumeFailed: "The stream volume couldn't be saved.",
   fullScreenHint: "Double-click or press Esc to leave full screen",
   stripLabel: "In this call",
   dismissEnded: "Close",

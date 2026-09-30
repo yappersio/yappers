@@ -2,7 +2,8 @@
 //! stream, checking and ordering its frames, relaying them to the children
 //! the sharer gives it before decoding, reporting what it sees and can feed,
 //! and asking for another parent when its own leaves, stalls, forges frames
-//! or is one it will not take.
+//! or is one it will not take. The stream's sound is relayed the same way,
+//! then played through the voice mix (`audio.rs`) rather than decoded here.
 
 use std::{
     collections::{BTreeSet, VecDeque},
@@ -22,6 +23,7 @@ use tokio::{sync::mpsc, time::Instant};
 
 use super::{
     ScreenShareError, ViewerEvent, ViewerFrame, ViewerNotice, WatchEnd,
+    frame::ShareFrame,
     hub::ShareHub,
     rate::{children_for, relayed_children_for},
     receiver::{InboundFrame, ReorderBuffer, Reordered},
@@ -210,6 +212,12 @@ impl ShareHub {
         Ok(())
     }
 
+    /// The sharer and share this device watches, once the share is known.
+    pub(super) fn watched_stream(&self) -> Option<(StreamPeer, u64)> {
+        let viewer = self.viewer.as_ref()?;
+        Some((viewer.sharer, viewer.generation()?))
+    }
+
     pub(super) fn viewer_wants_keyframe(&mut self) -> Result<(), ScreenShareError> {
         let viewer = self.viewer.as_ref().ok_or(ScreenShareError::NotWatching)?;
         if let Some(generation) = viewer.generation() {
@@ -278,6 +286,10 @@ impl ShareHub {
             }
             return;
         }
+        if frame.origin.codec.is_stream_audio() {
+            self.viewer_sound(&frame, generation);
+            return;
+        }
 
         // Relayed before it is decoded.
         let bound = viewer.bound();
@@ -326,6 +338,33 @@ impl ShareHub {
             step.wants_keyframe |= step.ready.is_empty();
         }
         self.deliver(step);
+    }
+
+    /// One checked frame of the stream's sound: relayed to this device's
+    /// children, then played. It never waits for a keyframe, and a hidden
+    /// stage plays it as a shown one does.
+    fn viewer_sound(&mut self, frame: &Arc<ShareFrame>, generation: u64) {
+        let hub = self.id();
+        let Some(viewer) = self.viewer.as_mut() else {
+            return;
+        };
+        let bytes = u64::try_from(frame.len()).unwrap_or(u64::MAX);
+        if let Some(second) = viewer.seconds.back_mut() {
+            *second = second.saturating_add(bytes);
+        } else {
+            viewer.seconds.push_back(bytes);
+        }
+        let sharer = viewer.sharer;
+        let children: Vec<StreamPeer> = viewer.children.iter().copied().collect();
+        for child in children {
+            if let Some(sender) = self
+                .link_of(child)
+                .and_then(|link| link.relay_sender.as_ref())
+            {
+                sender.push_audio(frame);
+            }
+        }
+        self.stream_audio.push(hub, sharer, generation, frame);
     }
 
     /// Hands the frames `step` made ready to the application, in order; one

@@ -122,6 +122,9 @@ export function screenShareBackend(context, options = {}) {
     helpRelay: true,
     privacyMode: script?.privacyMode === true,
     webviewCapture: script?.webviewCapture !== false,
+    // The preview plays a Windows desktop: the system's sound can be captured.
+    streamAudio: script?.webviewCapture !== false,
+    streamVolume: { gainPercent: 100, muted: false },
     live: null,
     watch: null,
     stopped: new Set(),
@@ -191,13 +194,14 @@ export function screenShareBackend(context, options = {}) {
   function announcedStreams() {
     const place = callPlace();
     if (place === null) return [];
+    // A scripted streamer's stream has sound: the stage shows its volume.
     const info = (generation) => ({
       generation,
       codec: "vp8",
       width: 1_280,
       height: 720,
       fps: 15,
-      audio: false,
+      audio: true,
     });
     if (place.kind === "voice") {
       return streamersIn(place.spaceId, place.channelId)
@@ -244,6 +248,8 @@ export function screenShareBackend(context, options = {}) {
       privacyMode: state.privacyMode,
       uploadEstimateBps: UPLOAD_ESTIMATE_BPS,
       webviewCapture: state.webviewCapture,
+      streamAudio: state.streamAudio,
+      streamVolume: { ...state.streamVolume },
       presets: screenSharePresets({ privacyMode: state.privacyMode }),
     };
   }
@@ -330,7 +336,7 @@ export function screenShareBackend(context, options = {}) {
         width: 1_280,
         height: 720,
         fps: feed.fps ?? 15,
-        audio: false,
+        audio: true,
       },
     });
     const period = 1_000 / (feed.fps ?? 15);
@@ -362,6 +368,14 @@ export function screenShareBackend(context, options = {}) {
       state.helpRelay = args.enabled === true;
       return settingsView();
     },
+    screen_share_set_stream_volume(args) {
+      const gainPercent = args.gainPercent;
+      if (!Number.isInteger(gainPercent) || gainPercent < 0 || gainPercent > 200) {
+        refuse("screen_share_invalid_settings");
+      }
+      state.streamVolume = { gainPercent, muted: args.muted === true };
+      return settingsView();
+    },
     screen_share_state() {
       return view();
     },
@@ -379,6 +393,9 @@ export function screenShareBackend(context, options = {}) {
     screen_share_start(args) {
       const place = requireCall();
       if (state.live !== null) refuse("screen_share_already_live");
+      if (args.settings.stream.audio === true && !state.streamAudio) {
+        refuse("screen_share_sound_unavailable");
+      }
       state.started += 1;
       const live = {
         generation: String(SHARE_GENERATION_BASE + state.started),
@@ -399,6 +416,9 @@ export function screenShareBackend(context, options = {}) {
     screen_share_update(args) {
       const live = state.live;
       if (live === null) refuse("screen_share_not_live");
+      if (args.settings.stream.audio === true && !state.streamAudio) {
+        refuse("screen_share_sound_unavailable");
+      }
       live.quality = { ...args.settings.quality };
       live.stream = { ...args.settings.stream };
       send(live.events, targetsFor(live.quality));

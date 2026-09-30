@@ -69,6 +69,9 @@ export const screenShareMessages: MessageCatalog["screenShare"] = {
     surface === "window"
       ? "Ardından sistemin hangi pencerenin paylaşılacağını soracak."
       : "Ardından sistemin hangi ekranın paylaşılacağını soracak.",
+  includeSound: "Sesi de paylaş",
+  includeSoundHint: "Bilgisayarının çaldığı her şey; Hub'ın kendi sesleri ve konuşmalar hariç",
+  soundLabel: "Bilgisayarının çaldığı sesi paylaş",
   goLive: "Yayına başla",
   goLiveWorking: "Seçimin bekleniyor…",
   noQualityOffered: "Bu cihaz paylaşım için video kodlayamıyor.",
@@ -89,6 +92,8 @@ export const screenShareMessages: MessageCatalog["screenShare"] = {
         return "Bu kanalda yayın yapamazsın.";
       case "screen_share_already_live":
         return "Ekranını zaten paylaşıyorsun.";
+      case "screen_share_sound_unavailable":
+        return "Bilgisayarının sesi yakalanamadı. Sessiz yayına başla ya da tekrar dene.";
       case "app_locked":
         return "Hub kilitli. Önce kilidi aç.";
       default:
@@ -97,6 +102,7 @@ export const screenShareMessages: MessageCatalog["screenShare"] = {
   },
   changeSourceFailed: "Yeni kaynak paylaşılamadı. Yayın eski kaynakla sürüyor.",
   qualityFailed: "Yayındayken bu kalite kullanılamıyor.",
+  soundFailed: "Ses değiştirilemedi. Yayın olduğu gibi sürüyor.",
 
   // The sharer is told why a stream stopped (a stop by the person, or leaving the call, is not news).
   shareEnded: (reason: "listen_standing" | "app_locked" | "source_closed" | "encoder_failed") => {
@@ -142,6 +148,11 @@ export const screenShareMessages: MessageCatalog["screenShare"] = {
   connecting: "Yayına bağlanılıyor…",
   fullScreen: "Tam ekran",
   exitFullScreen: "Tam ekrandan çık",
+  streamVolume: "Yayın sesi",
+  streamVolumeValue: (percent: number) => `%${percent}`,
+  muteStream: "Yayının sesini kapat",
+  unmuteStream: "Yayının sesini aç",
+  streamVolumeFailed: "Yayın sesi kaydedilemedi.",
   fullScreenHint: "Tam ekrandan çıkmak için çift tıkla ya da Esc'ye bas",
   stripLabel: "Bu görüşmede",
   dismissEnded: "Kapat",

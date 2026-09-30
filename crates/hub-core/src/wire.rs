@@ -832,12 +832,14 @@ closed_u16_registry!(
 );
 closed_u16_registry!(
     /// The codec of one media frame: a live-audio session's negotiated
-    /// profile, and (T13, `docs/design/screen-share.md`) the video codecs a
-    /// screen share carries, which the same media frame AAD names.
+    /// profile, and (T13, `docs/design/screen-share.md`) the video codecs and
+    /// the sound a screen share carries -- Opus, stereo, 48 kHz, 20 ms frames
+    /// -- which the same media frame AAD names.
     AudioCodecProfile {
         OPUS_VOIP_MONO_48K_20MS = 1,
         H264_ANNEXB = 2,
         VP8 = 3,
+        OPUS_STEREO_48K_20MS = 4,
     }
 );
 
@@ -847,6 +849,20 @@ impl AudioCodecProfile {
     #[must_use]
     pub const fn is_video(self) -> bool {
         matches!(self.0, 2 | 3)
+    }
+
+    /// Whether this is a screen share's sound, which travels with its video
+    /// and never as a live-audio session's voice.
+    #[must_use]
+    pub const fn is_stream_audio(self) -> bool {
+        self.0 == 4
+    }
+
+    /// Whether a screen share's frame may carry this codec: its video or its
+    /// sound.
+    #[must_use]
+    pub const fn is_share_media(self) -> bool {
+        self.is_video() || self.is_stream_audio()
     }
 }
 closed_u16_registry!(

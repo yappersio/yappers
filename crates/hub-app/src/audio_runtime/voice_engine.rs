@@ -1,7 +1,8 @@
 //! The media core of one voice session, free of transport and keys: one
 //! [`VoiceSender`] fanned out to every link, one [`VoiceReceiver`] per
 //! link's remote sender and one [`VoiceMixer`] for playback, which plays each
-//! link's sender at the volume this device gave its person. The session
+//! link's sender at the volume this device gave its person, and the sound of
+//! a screen share this device watches at the stream volume. The session
 //! runtime drives it with explicit frame times; so do its tests.
 
 use std::collections::BTreeMap;
@@ -82,7 +83,8 @@ struct EngineLink {
 
 /// Muted, nothing is encoded or sent and receivers keep playing; the first
 /// frame after unmuting marks the pause. Deafened, receivers keep draining
-/// but nothing is mixed or played, while sending still follows mute.
+/// but nothing is mixed or played -- a watched stream's sound neither --
+/// while sending still follows mute. Muting never touches a stream's sound.
 pub(super) struct VoiceEngine {
     sender: VoiceSender,
     mixer: VoiceMixer,
@@ -260,10 +262,19 @@ impl VoiceEngine {
         Ok(())
     }
 
+    /// Plays a watched stream's sound at `volume` from its next frame on.
+    pub(super) fn set_stream_volume(&mut self, volume: PeerVolume) {
+        self.mixer.set_stream_volume(volume);
+    }
+
     /// Plays one 20 ms tick: every receiver advances, and unless deafened
-    /// their frames are mixed into one playback frame, which also becomes
-    /// the echo canceller's far-end reference. `None` when nothing plays.
-    pub(super) fn playout(&mut self) -> Result<Option<Vec<i16>>, VoiceMediaError> {
+    /// their frames, and the watched stream's sound `stream` when it has a
+    /// frame, are mixed into one playback frame, which also becomes the echo
+    /// canceller's far-end reference. `None` when nothing plays.
+    pub(super) fn playout(
+        &mut self,
+        stream: Option<&[i16]>,
+    ) -> Result<Option<Vec<i16>>, VoiceMediaError> {
         let mut frames = Vec::with_capacity(self.links.len());
         for (link, state) in &mut self.links {
             if let DecodedPlayout::Frame { pcm, source, .. } = state.receiver.playout()? {
@@ -275,7 +286,7 @@ impl VoiceEngine {
             return Ok(None);
         }
         let played = frames.iter().map(|(link, pcm)| (*link, pcm.as_slice()));
-        let Some(mix) = self.mixer.mix(played)? else {
+        let Some(mix) = self.mixer.mix(played, stream)? else {
             return Ok(None);
         };
         self.sender.feed_render(&mix);

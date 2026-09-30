@@ -14,3 +14,18 @@ thiserror.workspace = true
 
 [target.'cfg(any(target_os = "windows", target_os = "macos", target_os = "linux"))'.dependencies]
 cpal.workspace = true
+
+# T13 SS7: WASAPI process loopback for a screen share's sound. Features of the
+# locked `windows` crate only, and its `windows-core` at the locked version,
+# whose `#[implement]` builds the activation's COM completion handler.
+[target.'cfg(target_os = "windows")'.dependencies]
+windows-core = { version = "=0.62.2", default-features = false }
+windows = { workspace = true, features = [
+    "Win32_Foundation",
+    "Win32_Media_Audio",
+    "Win32_Security",
+    "Win32_System_Com",
+    "Win32_System_Com_StructuredStorage",
+    "Win32_System_Threading",
+    "Win32_System_Variant",
+] }

@@ -26,6 +26,10 @@
 //! relays the stream seals the same signed frame again for each child: it can
 //! drop frames, never change them.
 //!
+//! A share's sound (SS7) travels the same way, each 20 ms frame of it a
+//! frame of the stereo sound codec (`OPUS_STEREO_48K_20MS`), numbered apart
+//! from the video and never a keyframe.
+//!
 //! Shape and bounds only. A decoded carrier proves nothing about a
 //! signature, a grant's key or a peer's right to watch.
 
@@ -613,8 +617,9 @@ pub struct VideoFrameOrigin {
     pub channel_id: RoomChannelId,
     pub sharer_device_id: DeviceId,
     pub generation: u64,
-    /// The sharer's frame number within its share, from 0, with no gaps:
-    /// every frame the encoder hands over gets the next.
+    /// The sharer's frame number within its share and kind, video or sound,
+    /// from 0, with no gaps: every frame the encoder hands over gets the
+    /// next.
     pub sequence: u64,
     pub capture_timestamp_us: u64,
     pub flags: VideoFrameFlags,
@@ -634,8 +639,8 @@ impl VideoFrameOrigin {
             return Err(VideoShapeError::ZeroIdentifier);
         }
         nonzero_generation(self.generation)?;
-        if !self.codec.is_video() {
-            return Err(VideoShapeError::NotAVideoCodec);
+        if !self.codec.is_share_media() {
+            return Err(VideoShapeError::NotAShareCodec);
         }
         Ok(())
     }
@@ -755,8 +760,8 @@ pub struct VideoFrameHeader {
 
 impl VideoFrameHeader {
     pub fn validate(&self) -> Result<(), VideoFrameError> {
-        if !self.codec.is_video() {
-            return Err(VideoFrameError::Header(VideoShapeError::NotAVideoCodec));
+        if !self.codec.is_share_media() {
+            return Err(VideoFrameError::Header(VideoShapeError::NotAShareCodec));
         }
         nonzero_generation(self.generation).map_err(VideoFrameError::Header)?;
         if self.key_epoch == 0 {
@@ -793,7 +798,7 @@ impl VideoFrameHeader {
             return Err(VideoFrameError::Version(version));
         }
         let codec = AudioCodecProfile::from_code(u16::from_le_bytes([bytes[6], bytes[7]]))
-            .map_err(|_| VideoFrameError::Header(VideoShapeError::NotAVideoCodec))?;
+            .map_err(|_| VideoFrameError::Header(VideoShapeError::NotAShareCodec))?;
         let flags = VideoFrameFlags::from_bits(bytes[8]).map_err(VideoFrameError::Header)?;
         let header = Self {
             codec,
@@ -884,6 +889,8 @@ pub enum VideoShapeError {
     ZeroIdentifier,
     #[error("the codec is not a video codec")]
     NotAVideoCodec,
+    #[error("the codec is neither a video codec nor a screen share's sound")]
+    NotAShareCodec,
     #[error("stream dimensions are outside their bounds")]
     InvalidDimensions,
     #[error("stream frame rate is outside its bounds")]

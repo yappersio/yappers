@@ -80,14 +80,26 @@ impl LiveEncoder {
     }
 }
 
+/// Opus decoder of one live sender: mono for a voice, stereo for a screen
+/// share's sound, whose 20 ms frames decode to interleaved left and right
+/// samples.
 pub struct LiveDecoder {
     decoder: Decoder,
+    channels: Channels,
 }
 
 impl LiveDecoder {
     pub fn new() -> Result<Self, LiveCodecError> {
-        Decoder::new(SAMPLE_RATE_HZ, Channels::Mono)
-            .map(|decoder| Self { decoder })
+        Self::with_channels(Channels::Mono)
+    }
+
+    pub fn stereo() -> Result<Self, LiveCodecError> {
+        Self::with_channels(Channels::Stereo)
+    }
+
+    fn with_channels(channels: Channels) -> Result<Self, LiveCodecError> {
+        Decoder::new(SAMPLE_RATE_HZ, channels)
+            .map(|decoder| Self { decoder, channels })
             .map_err(|_| LiveCodecError::Setup)
     }
 
@@ -112,7 +124,7 @@ impl LiveDecoder {
         if (!allow_empty && packet.is_empty()) || packet.len() > MAX_MEDIA_PAYLOAD_BYTES {
             return Err(LiveCodecError::PacketSize);
         }
-        let mut pcm = vec![0_i16; FRAME_SAMPLES_PER_CHANNEL];
+        let mut pcm = vec![0_i16; FRAME_SAMPLES_PER_CHANNEL * self.channels.count()];
         let decoded = self
             .decoder
             .decode(packet, &mut pcm, mode)
@@ -147,7 +159,7 @@ pub enum LiveCodecError {
     Setup,
     #[error("live Opus encoder settings are invalid")]
     Settings,
-    #[error("live PCM frame must contain exactly 960 mono samples")]
+    #[error("live PCM frame must hold exactly one 20 ms frame")]
     PcmFrameSize,
     #[error("live Opus encode failed")]
     Encode,

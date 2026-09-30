@@ -8,6 +8,8 @@
 //   - The choice a person made last is kept per device. It comes back only as far as it is still
 //     offered: a preset the device or privacy mode no longer allows becomes the nearest one that
 //     is, never a silent failure at "Go live".
+//   - "Include sound" (SS7) is on by default and kept with the rest; it only counts where the
+//     host can capture the system's sound, and the modal shows it only there.
 
 import {
   SHARE_FRAME_RATES,
@@ -27,10 +29,15 @@ export const SHARE_SURFACES: readonly ShareSurface[] = ["monitor", "window"];
 export interface GoLiveChoice {
   surface: ShareSurface;
   quality: ShareQuality;
+  /** Include the sound the system plays. */
+  sound: boolean;
 }
 
 /** Discord's default, and the design's: 1080p at 30 fps. */
 export const DEFAULT_QUALITY: ShareQuality = { resolution: "p1080", frameRate: 30 };
+
+/** A stream carries its sound unless the person turned it off. */
+export const DEFAULT_SOUND = true;
 
 /** Privacy mode starts lower: every viewer is reached through a relay. */
 export const PRIVACY_DEFAULT_QUALITY: ShareQuality = { resolution: "p720", frameRate: 30 };
@@ -143,17 +150,18 @@ export function withResolution(
 
 /**
  * What the modal starts with: the last choice as far as it is still offered, else the default
- * (720p30 in privacy mode). `quality` is `null` when nothing at all is offered.
+ * (720p30 in privacy mode, sound on). `quality` is `null` when nothing at all is offered.
  */
 export function initialChoice(
   saved: GoLiveChoice | null,
   offered: readonly PresetCapability[],
   privacyMode: boolean,
-): { surface: ShareSurface; quality: ShareQuality | null } {
+): { surface: ShareSurface; quality: ShareQuality | null; sound: boolean } {
   const wanted = saved?.quality ?? (privacyMode ? PRIVACY_DEFAULT_QUALITY : DEFAULT_QUALITY);
   return {
     surface: saved?.surface ?? "monitor",
     quality: nearestQuality(offered, wanted),
+    sound: saved?.sound ?? DEFAULT_SOUND,
   };
 }
 
@@ -179,7 +187,10 @@ function isFrameRate(value: unknown): value is ShareFrameRate {
   return SHARE_FRAME_RATES.includes(value as ShareFrameRate);
 }
 
-/** The choice kept on this device; `null` when none is kept or what is kept is not a choice. */
+/**
+ * The choice kept on this device; `null` when none is kept or what is kept is not a choice. A
+ * choice kept without a word on sound has the default.
+ */
 export function readGoLiveChoice(storage: ChoiceStorage | null): GoLiveChoice | null {
   if (storage === null) return null;
   try {
@@ -187,9 +198,13 @@ export function readGoLiveChoice(storage: ChoiceStorage | null): GoLiveChoice | 
     if (raw === null) return null;
     const value: unknown = JSON.parse(raw);
     if (typeof value !== "object" || value === null) return null;
-    const { surface, resolution, frameRate } = value as Record<string, unknown>;
+    const { surface, resolution, frameRate, sound } = value as Record<string, unknown>;
     if (!isSurface(surface) || !isResolution(resolution) || !isFrameRate(frameRate)) return null;
-    return { surface, quality: { resolution, frameRate } };
+    return {
+      surface,
+      quality: { resolution, frameRate },
+      sound: typeof sound === "boolean" ? sound : DEFAULT_SOUND,
+    };
   } catch {
     return null;
   }
@@ -205,6 +220,7 @@ export function writeGoLiveChoice(storage: ChoiceStorage | null, choice: GoLiveC
         surface: choice.surface,
         resolution: choice.quality.resolution,
         frameRate: choice.quality.frameRate,
+        sound: choice.sound,
       }),
     );
   } catch {

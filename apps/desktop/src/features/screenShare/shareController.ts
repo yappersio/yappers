@@ -5,7 +5,7 @@
 //   const result = await shareController.start({ surface: "monitor", quality, capabilities });
 //   shareController.subscribe(listener); shareController.getState()  // for `useSyncExternalStore`
 //   await shareController.changeSource(); await shareController.setQuality(next);
-//   await shareController.stop();
+//   await shareController.setSound(false); await shareController.stop();
 //
 // `start` opens the platform's source picker with the chosen kind preselected (`getDisplayMedia`,
 // armed with the host first), goes live in the call through the bridge, and runs the whole
@@ -25,6 +25,10 @@
 //     source is a keyframe. `setQuality` reconfigures the encoder and viewers get a keyframe. The
 //     codec of a session does not change: a quality whose encoder is of another codec answers
 //     `unsupported` (`state.encoding.codec` tells which codec the session uses).
+//   - The share's sound (SS7) is captured by the host, not the page: `start` asks for it with
+//     `sound` where the host said it can (`soundAvailable`), and `setSound` turns it on or off
+//     while live, one action at a time like a change of quality. Where sound cannot be captured,
+//     `setSound` answers `unsupported`.
 //   - The local preview is `state.preview`, the captured stream itself and never decoded: a muted
 //     `<video>` with it as `srcObject` shows it.
 //   - `state.ended` says why the last share ended until the next start or `dismissEnded()`; a
@@ -85,16 +89,24 @@ export interface ShareControllerState {
   notice: { kind: ShareNotice; seq: number } | null;
   /** Why the last share ended, `null` after a stop by the user. */
   ended: { reason: ShareEndedReason } | null;
-  /** A change of source or quality is in flight. */
+  /** A change of source, quality or sound is in flight. */
   changing: boolean;
   /** The captured stream, for the local preview. */
   preview: MediaStream | null;
+  /** The share carries the sound the system plays. */
+  sound: boolean;
+  /** The host can capture the system's sound: the sound can be turned on and off. */
+  soundAvailable: boolean;
 }
 
 export interface StartRequest {
   surface: ShareSurface;
   quality: ShareQuality;
   capabilities: ScreenShareCapabilities;
+  /** Whether the host can capture the system's sound (`ScreenShareSettings.streamAudio`). */
+  soundAvailable?: boolean;
+  /** Include the sound the system plays; only where `soundAvailable`. */
+  sound?: boolean;
 }
 
 /** Why an action did not happen. */
@@ -115,6 +127,8 @@ export interface ShareController {
   start(request: StartRequest): Promise<ShareResult>;
   changeSource(): Promise<ShareResult>;
   setQuality(quality: ShareQuality): Promise<ShareResult>;
+  /** Turns the share's sound on or off; viewers hear of it with the stream's info. */
+  setSound(on: boolean): Promise<ShareResult>;
   /** Stops the share, or takes back a start that is under way. */
   stop(): Promise<void>;
   /** Forgets why the last share ended. */
@@ -149,6 +163,8 @@ const IDLE: ShareControllerState = {
   ended: null,
   changing: false,
   preview: null,
+  sound: false,
+  soundAvailable: false,
 };
 
 /** Everything one share holds while it runs. */
@@ -167,6 +183,9 @@ interface Session {
   size: Size;
   fps: number;
   bitrateBps: number;
+  /** The share carries the system's sound. */
+  sound: boolean;
+  soundAvailable: boolean;
   encoder: EncodeClient | null;
   handle: ShareHandle | null;
   /** The share is over: nothing of it is used any more. */
@@ -336,7 +355,7 @@ export function createShareController(
     });
   };
 
-  /** What viewers are told: the encoder's size, at the quality's frame rate. */
+  /** What viewers are told: the encoder's size, at the quality's frame rate, and the sound. */
   const streamSettings = (candidate: Session): ShareSettings => ({
     quality: candidate.quality,
     stream: {
@@ -344,7 +363,7 @@ export function createShareController(
       width: candidate.size.width,
       height: candidate.size.height,
       fps: candidate.quality.frameRate,
-      audio: false,
+      audio: candidate.sound,
     },
   });
 
@@ -422,6 +441,8 @@ export function createShareController(
       size: fitSize(sourceSize, cap),
       fps: preset.frameRate,
       bitrateBps: preset.targetBps,
+      sound: request.soundAvailable === true && request.sound === true,
+      soundAvailable: request.soundAvailable === true,
       encoder: null,
       handle: null,
       over: false,
@@ -482,6 +503,8 @@ export function createShareController(
       generation: handle.generation,
       encoding: encodingOf(candidate),
       preview: candidate.stream,
+      sound: candidate.sound,
+      soundAvailable: candidate.soundAvailable,
     });
     return { ok: true };
   };
@@ -632,6 +655,34 @@ export function createShareController(
     }
   };
 
+  const setSound = async (on: boolean): Promise<ShareResult> => {
+    const candidate = session;
+    if (candidate === null || !running(candidate) || state.phase !== "live" || candidate.busy) {
+      return { ok: false, reason: "busy" };
+    }
+    if (!candidate.soundAvailable) return { ok: false, reason: "unsupported" };
+    if (candidate.sound === on) return { ok: true };
+    candidate.busy = true;
+    candidate.sound = on;
+    update({ changing: true, sound: on });
+    try {
+      if (candidate.handle === null) return { ok: false, reason: "cancelled" };
+      try {
+        await candidate.handle.update(streamSettings(candidate));
+      } catch (error) {
+        if (running(candidate)) {
+          candidate.sound = !on;
+          update({ sound: !on });
+        }
+        return { ok: false, reason: "backend", code: dependencies.errorCode(error) };
+      }
+      return running(candidate) ? { ok: true } : { ok: false, reason: "cancelled" };
+    } finally {
+      candidate.busy = false;
+      if (session === candidate) update({ changing: false });
+    }
+  };
+
   return {
     getState: () => state,
     subscribe(listener) {
@@ -641,6 +692,7 @@ export function createShareController(
     start,
     changeSource,
     setQuality,
+    setSound,
     async stop() {
       if (attempt !== null) {
         attempt.cancelRequested = true;

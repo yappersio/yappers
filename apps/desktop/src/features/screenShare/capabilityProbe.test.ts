@@ -263,6 +263,8 @@ describe("the loader", () => {
     privacyMode: false,
     uploadEstimateBps: 10_000_000,
     webviewCapture,
+    streamAudio: false,
+    streamVolume: { gainPercent: 100, muted: false },
     presets: presets(),
   });
 

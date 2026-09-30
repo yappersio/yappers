@@ -128,7 +128,7 @@ fn mixing_twenty_senders_stays_within_bounds_and_keeps_each_audible() {
             }
         }
         let frames = decoded.iter().map(|(link, pcm)| (*link, pcm.as_slice()));
-        if let Some(mix) = mixer.mix(frames).unwrap() {
+        if let Some(mix) = mixer.mix(frames, None).unwrap() {
             assert_eq!(mix.len(), FRAME_SAMPLES_PER_CHANNEL);
             assert!(
                 mix.iter()
@@ -155,17 +155,17 @@ fn mixer_passes_one_quiet_sender_unchanged_and_rejects_short_frames() {
     let link = VoiceLinkId::new(1);
     let mut mixer = VoiceMixer::new();
     assert_eq!(
-        mixer.mix([(link, quiet.as_slice())]).unwrap(),
+        mixer.mix([(link, quiet.as_slice())], None).unwrap(),
         Some(quiet.clone())
     );
     assert_eq!(
         mixer
-            .mix(std::iter::empty::<(VoiceLinkId, &[i16])>())
+            .mix(std::iter::empty::<(VoiceLinkId, &[i16])>(), None)
             .unwrap(),
         None
     );
     assert_eq!(
-        mixer.mix([(link, &quiet[1..])]),
+        mixer.mix([(link, &quiet[1..])], None),
         Err(VoiceMediaError::MixFrameSize(FRAME_SAMPLES_PER_CHANNEL - 1))
     );
 }
@@ -448,11 +448,14 @@ fn each_sender_plays_at_the_volume_given_to_its_person() {
     let (a, b, c) = (steady(4_000), steady(3_000), steady(9_000));
 
     let mix = mixer
-        .mix([
-            (quiet, a.as_slice()),
-            (boosted, b.as_slice()),
-            (silenced, c.as_slice()),
-        ])
+        .mix(
+            [
+                (quiet, a.as_slice()),
+                (boosted, b.as_slice()),
+                (silenced, c.as_slice()),
+            ],
+            None,
+        )
         .unwrap()
         .expect("three senders contributed");
     // 4_000 * 0.5 + 3_000 * 2.0, and none of the muted one.
@@ -461,7 +464,10 @@ fn each_sender_plays_at_the_volume_given_to_its_person() {
     // A person nobody sets a volume for plays as sent.
     let other = VoiceLinkId::new(4);
     let d = steady(1_234);
-    assert_eq!(mixer.mix([(other, d.as_slice())]).unwrap(), Some(d.clone()));
+    assert_eq!(
+        mixer.mix([(other, d.as_slice())], None).unwrap(),
+        Some(d.clone())
+    );
 }
 
 #[test]
@@ -478,7 +484,7 @@ fn a_muted_sender_still_counts_as_a_contributor_and_plays_from_its_first_sample(
     );
     let loud = steady(20_000);
     assert_eq!(
-        mixer.mix([(link, loud.as_slice())]).unwrap(),
+        mixer.mix([(link, loud.as_slice())], None).unwrap(),
         Some(vec![0; FRAME_SAMPLES_PER_CHANNEL]),
         "the mix is silence, not nothing"
     );
@@ -491,7 +497,7 @@ fn a_volume_change_ramps_across_one_frame() {
     let mut mixer = VoiceMixer::new();
     mixer.set_volume(link, PeerVolume::default());
     assert_eq!(
-        mixer.mix([(link, frame.as_slice())]).unwrap(),
+        mixer.mix([(link, frame.as_slice())], None).unwrap(),
         Some(frame.clone())
     );
 
@@ -502,7 +508,10 @@ fn a_volume_change_ramps_across_one_frame() {
             muted: true,
         },
     );
-    let fall = mixer.mix([(link, frame.as_slice())]).unwrap().unwrap();
+    let fall = mixer
+        .mix([(link, frame.as_slice())], None)
+        .unwrap()
+        .unwrap();
     assert!(
         (9_980..10_000).contains(&fall[0]),
         "the frame starts where the last one ended, not at the new volume: {}",
@@ -517,16 +526,79 @@ fn a_volume_change_ramps_across_one_frame() {
         fall.windows(2).all(|pair| pair[1] <= pair[0]),
         "a straight fall"
     );
-    let after = mixer.mix([(link, frame.as_slice())]).unwrap().unwrap();
+    let after = mixer
+        .mix([(link, frame.as_slice())], None)
+        .unwrap()
+        .unwrap();
     assert!(after.iter().all(|sample| *sample == 0), "then it holds");
 
     mixer.set_volume(link, PeerVolume::default());
-    let rise = mixer.mix([(link, frame.as_slice())]).unwrap().unwrap();
+    let rise = mixer
+        .mix([(link, frame.as_slice())], None)
+        .unwrap()
+        .unwrap();
     assert!(rise[0] <= 20, "a rise starts from silence: {}", rise[0]);
     assert_eq!(rise[FRAME_SAMPLES_PER_CHANNEL - 1], 10_000);
     assert!(
         rise.windows(2).all(|pair| pair[1] >= pair[0]),
         "a straight rise"
+    );
+}
+
+#[test]
+fn a_watched_streams_sound_mixes_at_a_volume_of_its_own() {
+    let link = VoiceLinkId::new(1);
+    let nobody: [(VoiceLinkId, &[i16]); 0] = [];
+    let (voice, sound) = (steady(2_000), steady(3_000));
+    let mut mixer = VoiceMixer::new();
+    // Alone, the sound is the mix; nothing at all is no mix.
+    assert_eq!(
+        mixer.mix(nobody, Some(sound.as_slice())).unwrap(),
+        Some(sound.clone())
+    );
+    assert_eq!(mixer.mix(nobody, None).unwrap(), None);
+
+    // The person's volume and the stream's are apart: once the stream's
+    // change has ramped over one frame, 2_000 * 0.5 + 3_000 * 2.0.
+    mixer.set_volume(
+        link,
+        PeerVolume {
+            gain_percent: 50,
+            muted: false,
+        },
+    );
+    mixer.set_stream_volume(PeerVolume {
+        gain_percent: 200,
+        muted: false,
+    });
+    let ramp = mixer
+        .mix([(link, voice.as_slice())], Some(sound.as_slice()))
+        .unwrap()
+        .unwrap();
+    assert!(ramp.windows(2).all(|pair| pair[1] >= pair[0]), "a rise");
+    let steady_mix = mixer
+        .mix([(link, voice.as_slice())], Some(sound.as_slice()))
+        .unwrap()
+        .unwrap();
+    assert!(steady_mix.iter().all(|sample| *sample == 7_000));
+
+    // A muted stream leaves the voice alone.
+    mixer.set_stream_volume(PeerVolume {
+        gain_percent: 200,
+        muted: true,
+    });
+    mixer
+        .mix([(link, voice.as_slice())], Some(sound.as_slice()))
+        .unwrap();
+    let muted = mixer
+        .mix([(link, voice.as_slice())], Some(sound.as_slice()))
+        .unwrap()
+        .unwrap();
+    assert!(muted.iter().all(|sample| *sample == 1_000));
+
+    assert_eq!(
+        mixer.mix(nobody, Some(&sound[1..])),
+        Err(VoiceMediaError::MixFrameSize(FRAME_SAMPLES_PER_CHANNEL - 1))
     );
 }
 
@@ -543,7 +615,7 @@ fn a_person_turned_up_still_meets_the_limiter() {
     );
     let loud = steady(20_000);
     for frame in 0..5 {
-        let mix = mixer.mix([(link, loud.as_slice())]).unwrap().unwrap();
+        let mix = mixer.mix([(link, loud.as_slice())], None).unwrap().unwrap();
         assert!(
             mix.iter()
                 .all(|sample| sample.unsigned_abs() <= MAX_MIX_SAMPLE.unsigned_abs()),
@@ -564,7 +636,10 @@ fn a_gain_beyond_the_range_plays_at_its_end_and_a_forgotten_link_plays_as_sent()
             muted: false,
         },
     );
-    let mix = mixer.mix([(link, frame.as_slice())]).unwrap().unwrap();
+    let mix = mixer
+        .mix([(link, frame.as_slice())], None)
+        .unwrap()
+        .unwrap();
     assert!(mix.iter().all(|sample| *sample == 10_000), "held to 200 %");
 
     mixer.set_volume(
@@ -576,7 +651,7 @@ fn a_gain_beyond_the_range_plays_at_its_end_and_a_forgotten_link_plays_as_sent()
     );
     mixer.forget(link);
     assert_eq!(
-        mixer.mix([(link, frame.as_slice())]).unwrap(),
+        mixer.mix([(link, frame.as_slice())], None).unwrap(),
         Some(frame),
         "a link that left takes its volume with it"
     );

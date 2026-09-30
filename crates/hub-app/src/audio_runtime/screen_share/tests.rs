@@ -8,19 +8,22 @@
 //!
 //! The encoder is synthetic: a task that pushes frames at a frame rate, a
 //! keyframe first and then only when the share asks for one or dropped a
-//! frame, and logs what the share tells it.
+//! frame, and logs what the share tells it. So is the sound: a tone pushed
+//! every 20 ms, and a viewer's mix that takes the stream's sound every 20 ms
+//! as a voice session does.
 
 use std::{
     collections::{BTreeMap, BTreeSet},
     pin::Pin,
     sync::{
         Arc, Mutex, MutexGuard, PoisonError,
-        atomic::{AtomicBool, AtomicU64, Ordering},
+        atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering},
     },
     task::{Context, Poll},
     time::Duration,
 };
 
+use hub_audio::StreamAudioEncoder;
 use hub_core::{
     ids::{AccountId, AudioSessionId, RoomChannelId, RoomId},
     video_media::{
@@ -45,11 +48,12 @@ use tokio::{
 use super::{
     EncodedVideoFrame, EncoderTargets, LiveViewer, PushOutcome, RelaySettings, ScreenShareError,
     ScreenShareRuntime, ScreenShareState, ShareEnd, ShareFrameRate, ShareQuality, ShareResolution,
-    ShareScope, ShareScopeKey, ShareSettings, SharerEvent, SharerNotice, StreamSettings,
-    ViewerEvent, ViewerFrame, ViewerNotice, WatchEnd, WatchSession,
+    ShareScope, ShareScopeKey, ShareSettings, SharerEvent, SharerNotice, StreamAudioFrame,
+    StreamSettings, ViewerEvent, ViewerFrame, ViewerNotice, WatchEnd, WatchSession,
     carrier::{CarrierError, CarrierFuture, CarrierPeer, StreamCarrier, StreamInbox},
     frame::ShareFrame,
     keys::{LinkKeys, VideoSealer},
+    sender::LinkSender,
 };
 use crate::audio_runtime::runtime_time_ms;
 
@@ -1456,4 +1460,383 @@ async fn moving_to_another_call_ends_the_share_and_its_watch() {
     .await;
     assert_eq!(ended(&mut watch).await, WatchEnd::StreamEnded);
     assert_eq!(sharer.state(), ScreenShareState::default());
+}
+
+// -- The share's sound --
+
+/// Samples of one stereo 20 ms sound frame.
+const SOUND_SAMPLES: usize = 1_920;
+
+fn with_sound(codec: AudioCodecProfile) -> ShareSettings {
+    let mut settings = settings(codec);
+    settings.stream.audio = true;
+    settings
+}
+
+/// `node` goes live with sound, a 30 fps encoder of `bytes`-byte frames
+/// behind it.
+async fn go_live_with_sound(node: &Node, bytes: usize) -> (u64, Encoder) {
+    let share = node
+        .runtime
+        .start(with_sound(AudioCodecProfile::H264_ANNEXB))
+        .await
+        .expect("the share starts");
+    let encoder = Encoder::start(node, share.events, 30, bytes);
+    (share.generation, encoder)
+}
+
+/// Frame `index` of a 440 Hz tone, the same in both channels.
+fn tone_frame(index: u64) -> Vec<i16> {
+    let first = index * 960;
+    (0..960_u64)
+        .flat_map(|offset| {
+            let seconds = (first + offset) as f32 / 48_000.0;
+            let sample = (f32::sin(seconds * 440.0 * std::f32::consts::TAU) * 12_000.0) as i16;
+            [sample, sample]
+        })
+        .collect()
+}
+
+fn sound_frame(index: u64) -> StreamAudioFrame {
+    StreamAudioFrame::new(tone_frame(index), 1 + index * 20_000).expect("a sound frame")
+}
+
+/// What the system plays on a test device: a tone, or digital silence,
+/// pushed into its share every 20 ms on the capture's clock.
+struct SoundSource {
+    silent: Arc<AtomicBool>,
+    _task: JoinHandle<()>,
+}
+
+impl SoundSource {
+    fn start(node: &Node) -> Self {
+        let runtime = Arc::clone(&node.runtime);
+        let silent = Arc::new(AtomicBool::new(false));
+        let quiet = Arc::clone(&silent);
+        let task = tokio::spawn(async move {
+            let mut ticks = interval(Duration::from_millis(20));
+            let mut captured = 0_u64;
+            loop {
+                ticks.tick().await;
+                let frame = if quiet.load(Ordering::Acquire) {
+                    StreamAudioFrame::new(vec![0; SOUND_SAMPLES], 1 + captured * 20_000)
+                        .expect("a sound frame")
+                } else {
+                    sound_frame(captured)
+                };
+                let _ = runtime.push_audio(frame);
+                captured += 1;
+            }
+        });
+        Self {
+            silent,
+            _task: task,
+        }
+    }
+
+    fn set_silent(&self, silent: bool) {
+        self.silent.store(silent, Ordering::Release);
+    }
+}
+
+/// A voice session's mix on a test device: every 20 ms it takes the watched
+/// stream's sound, as the session does, and counts the frames it played and
+/// those it heard the tone in.
+struct Mix {
+    counts: watch::Receiver<(u64, u64)>,
+    _task: JoinHandle<()>,
+}
+
+impl Mix {
+    fn start(node: &Node) -> Self {
+        let output = node.runtime.stream_audio();
+        let (counts, seen) = watch::channel((0_u64, 0_u64));
+        let task = tokio::spawn(async move {
+            let mut ticks = interval(Duration::from_millis(20));
+            loop {
+                ticks.tick().await;
+                if let Some(pcm) = output.next_frame() {
+                    assert_eq!(pcm.len(), 960, "the mix takes one channel");
+                    let loud = pcm.iter().any(|sample| sample.unsigned_abs() > 1_000);
+                    counts.send_modify(|(played, heard)| {
+                        *played += 1;
+                        *heard += u64::from(loud);
+                    });
+                }
+            }
+        });
+        Self {
+            counts: seen,
+            _task: task,
+        }
+    }
+
+    /// Frames the mix played so far.
+    fn played(&self) -> u64 {
+        self.counts.borrow().0
+    }
+
+    /// Waits until the mix heard the tone in `frames` more frames.
+    async fn hears(&self, frames: u64) {
+        let mut counts = self.counts.clone();
+        let from = counts.borrow().1;
+        timeout(BOUND, counts.wait_for(|(_, heard)| *heard >= from + frames))
+            .await
+            .expect("the tone in time")
+            .expect("the mix runs");
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_shares_sound_plays_in_the_viewers_mix_while_its_stage_is_hidden() {
+    let sharer = Node::new(0, relay(WIDE_UPLOAD));
+    let viewer = Node::new(1, relay(WIDE_UPLOAD));
+    connect(&sharer, &viewer);
+    let (_, _encoder) = go_live_with_sound(&sharer, 1_000).await;
+    let _sound = SoundSource::start(&sharer);
+    let mix = Mix::start(&viewer);
+    let mut watch = keeping_up(viewer.watch(&sharer).await);
+    match next_event(&mut watch).await {
+        ViewerEvent::Info(info) => assert!(info.audio, "the stream says it has sound"),
+        other => panic!("the stream info comes first, not {other:?}"),
+    }
+    mix.hears(10).await;
+
+    // A hidden stage pauses the video, never the sound.
+    viewer
+        .runtime
+        .set_watch_video(false)
+        .await
+        .expect("the video pauses");
+    sleep(Duration::from_secs(1)).await;
+    mix.hears(25).await;
+
+    // The app lock stops the watch, and its sound at once.
+    let stopped = viewer.runtime.lock_stop().await;
+    assert!(stopped.watch);
+    assert!(!viewer.runtime.stream_audio.is_playing());
+}
+
+#[tokio::test(start_paused = true)]
+async fn sound_goes_out_only_while_the_share_carries_it_and_silence_is_not_sent() {
+    let sharer = Node::new(0, relay(WIDE_UPLOAD));
+    let viewer = Node::new(1, relay(WIDE_UPLOAD));
+    connect(&sharer, &viewer);
+    let (_, _encoder) = go_live(&sharer, 1_000).await;
+    let sound = SoundSource::start(&sharer);
+    let mix = Mix::start(&viewer);
+    let mut watch = keeping_up(viewer.watch(&sharer).await);
+    next_frame(&mut watch).await;
+    sleep(Duration::from_secs(1)).await;
+    assert_eq!(mix.played(), 0, "a share without sound sends none");
+
+    // Sound turned on while live: the viewer hears it.
+    sharer
+        .runtime
+        .update_share(with_sound(AudioCodecProfile::H264_ANNEXB))
+        .await
+        .expect("the share changes");
+    mix.hears(10).await;
+
+    // Digital silence is not sent: once what played fades, nothing plays.
+    sound.set_silent(true);
+    sleep(Duration::from_millis(500)).await;
+    let played = mix.played();
+    sleep(Duration::from_secs(1)).await;
+    assert_eq!(mix.played(), played, "silence costs nothing on the wire");
+
+    // The sound comes back at once after the pause.
+    sound.set_silent(false);
+    mix.hears(10).await;
+
+    // Turned off, nothing more goes out.
+    sharer
+        .runtime
+        .update_share(settings(AudioCodecProfile::H264_ANNEXB))
+        .await
+        .expect("the share changes");
+    sleep(Duration::from_millis(500)).await;
+    let played = mix.played();
+    sleep(Duration::from_secs(1)).await;
+    assert_eq!(mix.played(), played);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_relaying_viewer_passes_the_sound_on() {
+    let sharer = Node::new(0, relay(NARROW_UPLOAD));
+    let relayer = Node::new(1, relay(WIDE_UPLOAD));
+    let child = Node::new(2, relay(WIDE_UPLOAD));
+    mesh(&[&sharer, &relayer, &child]);
+    let (_, _encoder) = go_live_with_sound(&sharer, 1_000).await;
+    let _sound = SoundSource::start(&sharer);
+    let mut relayer_watch = keeping_up(relayer.watch(&sharer).await);
+    next_frame(&mut relayer_watch).await;
+    sleep(Duration::from_secs(3)).await;
+
+    let mix = Mix::start(&child);
+    let mut child_watch = keeping_up(child.watch(&sharer).await);
+    next_frame(&mut child_watch).await;
+    until_state(&sharer, |state| placed_in(state, &child, Some(&relayer), 2)).await;
+    mix.hears(25).await;
+    assert!(placed_in(&sharer.state(), &child, Some(&relayer), 2));
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_capture_that_outruns_the_share_is_dropped_not_queued() {
+    let sharer = Node::new(0, relay(WIDE_UPLOAD));
+    let (_, _encoder) = go_live_with_sound(&sharer, 1_000).await;
+    // Nothing yields between the pushes: the hub takes eight, 160 ms.
+    let accepted = (0..20)
+        .map(|index| sharer.runtime.push_audio(sound_frame(index)))
+        .filter(|outcome| *outcome == Ok(PushOutcome::Accepted))
+        .count();
+    assert_eq!(accepted, 8);
+
+    assert_eq!(
+        StreamAudioFrame::new(vec![0; 960], 1).err(),
+        Some(ScreenShareError::InvalidFrame),
+        "a mono frame is no stereo frame"
+    );
+    assert_eq!(
+        StreamAudioFrame::new(vec![0; SOUND_SAMPLES], 0).err(),
+        Some(ScreenShareError::InvalidFrame)
+    );
+    let outside = ScreenShareRuntime::default();
+    assert_eq!(
+        outside.push_audio(sound_frame(0)).err(),
+        Some(ScreenShareError::NotInCall)
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_links_sound_lane_keeps_the_newest_200_ms_even_while_paused() {
+    let sharer = Node::new(0, relay(WIDE_UPLOAD));
+    let viewer = Node::new(1, relay(WIDE_UPLOAD));
+    let (end, _viewer_end) = MemoryEnd::pair(sharer.carrier_peer(), viewer.carrier_peer());
+    end.set_flow(Flow::Blocked);
+    let keys = LinkKeys {
+        local_device: Arc::clone(&sharer.device),
+        local_account_id: sharer.peer.account_id,
+        peer: viewer.carrier_peer(),
+        session_id: end.session,
+        room_id: ROOM,
+        channel_id: CHANNEL,
+    };
+    let (sealer, _grant) =
+        VideoSealer::new(keys, 1, runtime_time_ms().expect("a clock")).expect("a video key");
+    let (controls, _controls) = mpsc::channel(8);
+    let carrier: Arc<dyn StreamCarrier> = end.clone();
+    let sender = LinkSender::spawn(carrier, sealer, Arc::new(AtomicU32::new(2)), controls);
+    let sound = |sequence: u64| {
+        let encoded = EncodedVideoFrame {
+            keyframe: false,
+            capture_timestamp_us: 1 + sequence * 20_000,
+            codec: AudioCodecProfile::OPUS_STEREO_48K_20MS,
+            payload: vec![0x11; 200],
+        };
+        Arc::new(
+            ShareFrame::sign(&sharer.device, (ROOM, CHANNEL), 7, sequence, encoded)
+                .expect("the sharer signs"),
+        )
+    };
+
+    for sequence in 0..30 {
+        sender.push_audio(&sound(sequence));
+    }
+    // Eight go into flight and stay there: the link takes nothing.
+    sleep(Duration::from_millis(100)).await;
+    for sequence in 30..60 {
+        sender.push_audio(&sound(sequence));
+    }
+    assert_eq!(sender.sound_waiting(), (50..60).collect::<Vec<u64>>());
+    // A hidden stage pauses the video only.
+    sender.set_paused(true);
+    assert_eq!(sender.sound_waiting(), (50..60).collect::<Vec<u64>>());
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_sound_frame_its_sharer_did_not_sign_is_never_played() {
+    let viewer = Node::new(1, relay(WIDE_UPLOAD));
+    let sharer = RawPeer::new(0);
+    let mut to_sharer = connect_raw(&viewer, &sharer);
+    let _watch = keeping_up(
+        viewer
+            .runtime
+            .watch(sharer.peer, both())
+            .await
+            .expect("the watch starts"),
+    );
+    assert!(matches!(
+        to_sharer.next_control().await,
+        StreamControl::Watch(_)
+    ));
+    let generation = 78;
+    to_sharer.inbox.deliver(StreamControl::Info(StreamInfo {
+        generation,
+        codec: AudioCodecProfile::H264_ANNEXB,
+        width: 1_280,
+        height: 720,
+        fps: 30,
+        audio: true,
+    }));
+    to_sharer.inbox.deliver(StreamControl::Parent(StreamParent {
+        generation,
+        parent: None,
+        depth: 1,
+    }));
+    let keys = LinkKeys {
+        local_device: Arc::clone(&sharer.device),
+        local_account_id: sharer.peer.account_id,
+        peer: viewer.carrier_peer(),
+        session_id: to_sharer.end.session,
+        room_id: ROOM,
+        channel_id: CHANNEL,
+    };
+    let (mut sealer, grant) =
+        VideoSealer::new(keys, 1, runtime_time_ms().expect("a clock")).expect("a video key");
+    to_sharer.inbox.deliver(StreamControl::KeyGrant(grant));
+    let tone = StreamAudioEncoder::new()
+        .expect("an encoder")
+        .encode(&tone_frame(0))
+        .expect("a packet");
+    let signed = |sequence: u64| {
+        let encoded = EncodedVideoFrame {
+            keyframe: false,
+            capture_timestamp_us: 1 + sequence * 20_000,
+            codec: AudioCodecProfile::OPUS_STEREO_48K_20MS,
+            payload: tone.clone(),
+        };
+        ShareFrame::sign(
+            &sharer.device,
+            (ROOM, CHANNEL),
+            generation,
+            sequence,
+            encoded,
+        )
+        .expect("the sharer signs")
+    };
+    let output = viewer.runtime.stream_audio();
+
+    // Frames whose signed origin was changed on the way never queue.
+    for sequence in 0..3 {
+        let mut changed = SignedVideoFrame::decode(&signed(sequence).plaintext).expect("signed");
+        changed.origin.capture_timestamp_us += 1;
+        let forged = ShareFrame::parse(changed.encode().expect("encoded")).expect("parsed");
+        to_sharer
+            .send_frame(&sealer.seal(&forged, Instant::now()).expect("sealed"))
+            .await;
+    }
+    sleep(Duration::from_millis(100)).await;
+    assert!(output.is_playing(), "the watch's sound is set to play");
+    for _ in 0..6 {
+        assert_eq!(output.next_frame(), None, "a forged frame was queued");
+    }
+
+    // A genuine one plays once the buffer has waited its turn.
+    to_sharer
+        .send_frame(&sealer.seal(&signed(3), Instant::now()).expect("sealed"))
+        .await;
+    sleep(Duration::from_millis(100)).await;
+    let played = (0..4).filter_map(|_| output.next_frame()).count();
+    assert_eq!(played, 1);
 }

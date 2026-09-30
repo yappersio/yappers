@@ -14,6 +14,11 @@
 //! and opened, as [`ViewerEvent::Frame`]; keys and plaintext never leave this
 //! crate otherwise.
 //!
+//! The share's sound comes from the platform's capture, one stereo 20 ms
+//! frame at a time ([`ScreenShareUseCases::push_audio`]), and a viewer plays
+//! it through its voice mix at the stream volume
+//! ([`ScreenShareUseCases::set_stream_volume`]); see [`audio`].
+//!
 //! ## One share, many viewers
 //!
 //! The sharer signs every frame once ([`hub_core::video_media`]) and seals
@@ -45,6 +50,7 @@
 //! either side of which blocked the other. Locking the app stops the share
 //! and every watch ([`ScreenShareUseCases::lock_stop`]).
 
+mod audio;
 mod carrier;
 mod frame;
 mod hub;
@@ -67,6 +73,7 @@ use std::{
     },
 };
 
+use hub_audio::PeerVolume;
 pub use hub_core::video_media::{StreamInfo, StreamPeer, VideoDecoders};
 use hub_core::{
     ids::{AccountId, AudioSessionId, RoomChannelId, RoomId},
@@ -77,6 +84,8 @@ use hub_core::{
 use hub_crypto::DeviceKeyBundle;
 use tokio::sync::{mpsc, oneshot, watch};
 
+pub use audio::StreamAudioFrame;
+pub(crate) use audio::StreamAudioOutput;
 pub(crate) use carrier::{
     CarrierPeer, DirectCarrier, StreamCarrier, StreamInbox, VoiceLinkCarrier,
 };
@@ -100,7 +109,8 @@ pub struct StreamSettings {
     pub width: u16,
     pub height: u16,
     pub fps: u8,
-    /// The stream carries sound (a later slice sends it).
+    /// The stream carries sound: the share sends what
+    /// [`ScreenShareUseCases::push_audio`] is handed.
     pub audio: bool,
 }
 
@@ -436,6 +446,9 @@ pub(crate) struct ScreenShareRuntime {
     /// The number of the hub that publishes `state`, 0 for none.
     publishing: Arc<AtomicU64>,
     next_link: Mutex<u64>,
+    /// Where the sound of the stream this device watches plays, for the
+    /// voice session's mix.
+    stream_audio: Arc<StreamAudioOutput>,
 }
 
 impl Default for ScreenShareRuntime {
@@ -446,6 +459,7 @@ impl Default for ScreenShareRuntime {
             state: watch::Sender::new(ScreenShareState::default()),
             publishing: Arc::new(AtomicU64::new(0)),
             next_link: Mutex::new(0),
+            stream_audio: Arc::new(StreamAudioOutput::default()),
         }
     }
 }
@@ -471,7 +485,14 @@ impl ScreenShareRuntime {
             relay,
             self.state.clone(),
             Arc::clone(&self.publishing),
+            Arc::clone(&self.stream_audio),
         ));
+    }
+
+    /// Where the sound of the stream this device watches plays: the voice
+    /// session takes a frame of it every 20 ms for its mix.
+    pub(crate) fn stream_audio(&self) -> Arc<StreamAudioOutput> {
+        Arc::clone(&self.stream_audio)
     }
 
     /// Stops serving `key`, ending its share and watch; nothing once another
@@ -582,6 +603,12 @@ impl ScreenShareRuntime {
         Ok(hub.push(frame))
     }
 
+    fn push_audio(&self, frame: StreamAudioFrame) -> Result<PushOutcome, ScreenShareError> {
+        let current = lock(&self.current);
+        let hub = current.as_ref().ok_or(ScreenShareError::NotInCall)?;
+        Ok(hub.push_audio(frame))
+    }
+
     async fn update_share(&self, settings: ShareSettings) -> Result<(), ScreenShareError> {
         settings.stream.validate()?;
         self.ask(|reply| HubCommand::UpdateStream { settings, reply })
@@ -674,9 +701,17 @@ impl ScreenShareUseCases {
         self.runtime().push_frame(frame)
     }
 
+    /// Hands one captured sound frame to the share, at once: taken while the
+    /// share carries sound, dropped otherwise or when the share cannot take
+    /// it now. The capture never waits for it.
+    pub fn push_audio(&self, frame: StreamAudioFrame) -> Result<PushOutcome, ScreenShareError> {
+        self.runtime().push_audio(frame)
+    }
+
     /// The sharer changed its quality, or what the encoder produces changed:
-    /// a new source, size or frame rate. The targets follow a new quality,
-    /// and every viewer gets the new stream info.
+    /// a new source, size or frame rate, or sound turned on or off. The
+    /// targets follow a new quality, and every viewer gets the new stream
+    /// info.
     pub async fn update_share(&self, settings: ShareSettings) -> Result<(), ScreenShareError> {
         self.runtime().update_share(settings).await
     }
@@ -727,6 +762,17 @@ impl ScreenShareUseCases {
     #[must_use]
     pub fn relay_settings(&self) -> RelaySettings {
         *lock(&self.runtime().relay)
+    }
+
+    /// Plays the sound of every stream this device watches at `volume`,
+    /// apart from every person's voice, from the next 20 ms on.
+    pub fn set_stream_volume(&self, volume: PeerVolume) {
+        self.runtime().stream_audio.set_volume(volume);
+    }
+
+    #[must_use]
+    pub fn stream_volume(&self) -> PeerVolume {
+        self.runtime().stream_audio.volume()
     }
 
     /// The app locks (T30): stops the share and the watch. Returns what it

@@ -455,6 +455,45 @@ fn a_video_frame_header_round_trips_and_keeps_its_bounds() {
 }
 
 #[test]
+fn a_sound_frame_rides_the_video_carrier() {
+    // A share's sound is a frame of the stereo codec: its origin signs, its
+    // header round-trips, and the stream's own info never names it.
+    let payload = [0x55; 240];
+    let sound = VideoFrameOrigin {
+        codec: AudioCodecProfile::OPUS_STEREO_48K_20MS,
+        flags: VideoFrameFlags::NONE,
+        ..origin(&payload)
+    };
+    let encoded = encode_canonical_body(&sound).unwrap();
+    assert!(encoded.len() <= VIDEO_FRAME_ORIGIN_BYTES);
+    assert_eq!(
+        decode_canonical_body::<VideoFrameOrigin>(&encoded).unwrap(),
+        sound
+    );
+    let header = VideoFrameHeader {
+        codec: AudioCodecProfile::OPUS_STEREO_48K_20MS,
+        flags: VideoFrameFlags::NONE,
+        ..header()
+    };
+    assert_eq!(
+        VideoFrameHeader::decode(&header.encode().unwrap()).unwrap(),
+        header
+    );
+    assert!(AudioCodecProfile::OPUS_STEREO_48K_20MS.is_stream_audio());
+    assert!(AudioCodecProfile::OPUS_STEREO_48K_20MS.is_share_media());
+    assert!(!AudioCodecProfile::OPUS_STEREO_48K_20MS.is_video());
+    assert!(!VideoDecoders::H264_ANNEXB.decodes(AudioCodecProfile::OPUS_STEREO_48K_20MS));
+    assert!(
+        StreamInfo {
+            codec: AudioCodecProfile::OPUS_STEREO_48K_20MS,
+            ..info()
+        }
+        .validate_shape()
+        .is_err()
+    );
+}
+
+#[test]
 fn a_call_video_session_is_its_own() {
     let call = AudioSessionId::from_bytes([0x71; 16]);
     let video = derive_call_video_session_id(call);
@@ -467,7 +506,7 @@ fn a_call_video_session_is_its_own() {
 }
 
 #[test]
-fn an_audio_datagram_never_carries_a_video_codec() {
+fn an_audio_datagram_never_carries_a_screen_share_codec() {
     let session_id = AudioSessionId::from_bytes([0x81; 16]);
     let datagram = EncryptedMediaDatagram {
         session_id,
@@ -478,7 +517,11 @@ fn an_audio_datagram_never_carries_a_video_codec() {
         ciphertext: vec![0x83; 40],
     };
     let mut encoded = encode_encrypted_media_datagram(&datagram).unwrap();
-    for codec in [AudioCodecProfile::H264_ANNEXB, AudioCodecProfile::VP8] {
+    for codec in [
+        AudioCodecProfile::H264_ANNEXB,
+        AudioCodecProfile::VP8,
+        AudioCodecProfile::OPUS_STEREO_48K_20MS,
+    ] {
         let video = EncryptedMediaDatagram {
             codec,
             ..datagram.clone()

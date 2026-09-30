@@ -19,6 +19,7 @@ mod playout;
 mod processing;
 mod recorded;
 mod session;
+mod stream_audio;
 mod tuning;
 
 pub use adaptation::{
@@ -61,5 +62,9 @@ pub use recorded::{
 pub use session::{
     DROPPED_LINK_RETRY_FRAMES, EncodedVoiceFrame, VoiceBitrate, VoiceLinkId, VoiceMediaError,
     VoiceReceiver, VoiceRecipient, VoiceSender,
+};
+pub use stream_audio::{
+    STREAM_AUDIO_BITRATE_BPS, STREAM_AUDIO_CHANNELS, STREAM_AUDIO_FRAME_SAMPLES,
+    StreamAudioEncoder, downmix_to_mono, is_digital_silence,
 };
 pub use tuning::{MAX_GATE_SENSITIVITY, SharedTuning, VoiceTuning};

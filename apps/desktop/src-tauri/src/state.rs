@@ -1087,6 +1087,8 @@ impl DesktopState {
         );
         let app_lock = DesktopAppLock::open(&app);
         let screen_share = Arc::new(DesktopScreenShare::open(app.store().data_dir()));
+        app.screen_share()
+            .set_stream_volume(screen_share.stream_volume());
         // No selection outlives a run, so the copies an earlier one staged for pasted files go.
         composer_attachments::sweep_staged_files(app.store().data_dir());
         let state = Self {

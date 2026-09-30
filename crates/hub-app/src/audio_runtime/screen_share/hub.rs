@@ -1,9 +1,10 @@
 //! One call's share hub: a task that owns every link of the call this device
 //! is in, its share if it is live, and the stream it watches, and handles
 //! them one step at a time -- a command, a link joining or leaving, a stream
-//! control or frame from a peer, a frame from the encoder, and the timers:
-//! the one keyframe a second, the reorder gap, and while it shares or
-//! watches, the one-second check.
+//! control or frame from a peer, a frame from the encoder or the sound
+//! capture, and the timers: the one keyframe a second, the reorder gap, and
+//! while it shares or watches, the one-second check. After each step the
+//! sound of the stream it watches follows ([`StreamAudioOutput`]).
 
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -28,6 +29,7 @@ use super::{
     AnnouncedStream, EncodedVideoFrame, LiveShare, LiveViewer, PushOutcome, RelaySettings,
     ScreenShareError, ScreenShareState, ShareEnd, ShareScope, ShareScopeKey, ShareSettings,
     SharerEvent, ViewerEvent, WatchEnd,
+    audio::{StreamAudioFrame, StreamAudioOutput},
     carrier::{CarrierPeer, StreamCarrier, StreamInbox},
     keys::{LinkKeys, VideoOpeners, VideoSealer},
     receiver::{InboundFrame, spawn_reader},
@@ -43,6 +45,9 @@ const CONTROL_QUEUE: usize = 256;
 const INBOUND_QUEUE: usize = 64;
 /// Encoded frames waiting for the hub, at most: a push beyond it is dropped.
 const PUSH_QUEUE: usize = 8;
+/// Captured sound frames waiting for the hub, at most, 160 ms: a push
+/// beyond it is dropped.
+const AUDIO_PUSH_QUEUE: usize = 8;
 /// Stream controls waiting for one link's control writer, at most.
 const LINK_CONTROL_QUEUE: usize = 64;
 /// The one-second check.
@@ -111,17 +116,19 @@ pub(super) struct HubHandle {
     inputs: mpsc::UnboundedSender<HubInput>,
     controls: mpsc::Sender<(u64, StreamControl)>,
     pushes: mpsc::Sender<EncodedVideoFrame>,
+    audio_pushes: mpsc::Sender<StreamAudioFrame>,
     _task: JoinHandle<()>,
 }
 
 impl HubHandle {
-    /// Starts `scope`'s hub, publishing to `state` while `current` names
-    /// it.
+    /// Starts `scope`'s hub, publishing to `state`, and playing the sound of
+    /// the stream it watches on `stream_audio`, while `current` names it.
     pub(super) fn spawn(
         scope: ShareScope,
         relay: RelaySettings,
         state: watch::Sender<ScreenShareState>,
         current: Arc<AtomicU64>,
+        stream_audio: Arc<StreamAudioOutput>,
     ) -> Self {
         let id = NEXT_HUB.fetch_add(1, Ordering::Relaxed);
         current.store(id, Ordering::Release);
@@ -130,14 +137,23 @@ impl HubHandle {
         let (controls, controls_rx) = mpsc::channel(CONTROL_QUEUE);
         let (inbound, inbound_rx) = mpsc::channel(INBOUND_QUEUE);
         let (pushes, pushes_rx) = mpsc::channel(PUSH_QUEUE);
+        let (audio_pushes, audio_pushes_rx) = mpsc::channel(AUDIO_PUSH_QUEUE);
         let key = scope.key;
-        let hub = ShareHub::new(scope, relay, inbound, Publisher { state, id, current });
-        let task = tokio::spawn(hub.run(inputs_rx, controls_rx, inbound_rx, pushes_rx));
+        let publisher = Publisher { state, id, current };
+        let hub = ShareHub::new(scope, relay, inbound, publisher, stream_audio);
+        let task = tokio::spawn(hub.run(
+            inputs_rx,
+            controls_rx,
+            inbound_rx,
+            pushes_rx,
+            audio_pushes_rx,
+        ));
         Self {
             key,
             inputs,
             controls,
             pushes,
+            audio_pushes,
             _task: task,
         }
     }
@@ -159,6 +175,14 @@ impl HubHandle {
         }
     }
 
+    /// Hands a captured sound frame to the hub at once, or drops it.
+    pub(super) fn push_audio(&self, frame: StreamAudioFrame) -> PushOutcome {
+        match self.audio_pushes.try_send(frame) {
+            Ok(()) => PushOutcome::Accepted,
+            Err(_) => PushOutcome::Dropped,
+        }
+    }
+
     /// Ends the call's share with `share` and its watch with `watch`; the
     /// hub stops.
     pub(super) fn end(self, share: ShareEnd, watch: WatchEnd) {
@@ -174,8 +198,13 @@ pub(super) struct Publisher {
 }
 
 impl Publisher {
+    /// Whether its hub is the newest.
+    fn is_current(&self) -> bool {
+        self.current.load(Ordering::Acquire) == self.id
+    }
+
     fn publish(&self, value: ScreenShareState) {
-        if self.current.load(Ordering::Acquire) != self.id {
+        if !self.is_current() {
             return;
         }
         self.state.send_if_modified(|held| {
@@ -244,6 +273,8 @@ pub(super) struct ShareHub {
     pub(super) decoder_queue: u16,
     pub(super) inbound: mpsc::Sender<InboundFrame>,
     publisher: Publisher,
+    /// Where the sound of the stream this device watches plays.
+    pub(super) stream_audio: Arc<StreamAudioOutput>,
 }
 
 impl ShareHub {
@@ -252,6 +283,7 @@ impl ShareHub {
         relay: RelaySettings,
         inbound: mpsc::Sender<InboundFrame>,
         publisher: Publisher,
+        stream_audio: Arc<StreamAudioOutput>,
     ) -> Self {
         Self {
             may_share: scope.may_share,
@@ -266,7 +298,13 @@ impl ShareHub {
             decoder_queue: 0,
             inbound,
             publisher,
+            stream_audio,
         }
+    }
+
+    /// This hub's number, which the sound output knows it by.
+    pub(super) const fn id(&self) -> u64 {
+        self.publisher.id
     }
 
     async fn run(
@@ -275,6 +313,7 @@ impl ShareHub {
         mut controls: mpsc::Receiver<(u64, StreamControl)>,
         mut inbound: mpsc::Receiver<InboundFrame>,
         mut pushes: mpsc::Receiver<EncodedVideoFrame>,
+        mut audio_pushes: mpsc::Receiver<StreamAudioFrame>,
     ) {
         let mut tick = interval_at(Instant::now() + TICK, TICK);
         tick.set_missed_tick_behavior(MissedTickBehavior::Skip);
@@ -303,12 +342,14 @@ impl ShareHub {
                 },
                 Some((serial, control)) = controls.recv() => self.handle_control(serial, control),
                 Some(frame) = pushes.recv() => self.push_local(frame),
+                Some(frame) = audio_pushes.recv() => self.push_local_audio(&frame),
                 Some(frame) = inbound.recv() => self.handle_inbound(frame),
                 () = until(keyframe_due) => self.fire_keyframe(),
                 () = until(gap_due) => self.expire_gap(),
                 _ = tick.tick(), if active => self.tick(),
             }
             self.publish();
+            self.follow_stream_audio();
         }
     }
 
@@ -605,6 +646,16 @@ impl ShareHub {
         self.links.clear();
         self.peers.clear();
         self.announced.clear();
+        self.follow_stream_audio();
+    }
+
+    /// The sound output follows the stream this hub watches now.
+    fn follow_stream_audio(&self) {
+        self.stream_audio.follow(
+            self.publisher.id,
+            self.publisher.is_current(),
+            self.watched_stream(),
+        );
     }
 
     fn publish(&self) {

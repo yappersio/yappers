@@ -147,7 +147,7 @@ fn heard(
         }
         if let Some(mix) = core
             .engine
-            .playout()
+            .playout(None)
             .unwrap()
             .filter(|_| tick >= measured_from)
         {

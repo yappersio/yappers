@@ -36,6 +36,7 @@ use super::{
     LiveAudioSessionReport, LiveAudioTransportError,
     media_settings::VoiceMediaSettings,
     runtime_time_ms,
+    screen_share::StreamAudioOutput,
     space_link::{SpaceLink, SpaceLinkSetup},
     transport::{DirectLink, LinkEvent, LinkEventKind, duration_ms},
     voice_activity::VoiceActivity,
@@ -194,6 +195,9 @@ pub struct VoiceSession {
     /// How the capture chain is tuned, how loud each person plays and the
     /// capture level, beside the media handle.
     settings: VoiceMediaSettings,
+    /// The sound of the screen share this device watches, mixed in at its
+    /// own volume.
+    stream_audio: Arc<StreamAudioOutput>,
     commands: Option<mpsc::Receiver<LinkCommand>>,
     events: mpsc::Receiver<LinkEvent>,
     _claim: VoiceDeviceClaim,
@@ -368,6 +372,7 @@ impl VoiceSession {
             },
             media,
             settings,
+            stream_audio: app.screen_share_runtime.stream_audio(),
             commands,
             events,
             _claim: claim,
@@ -487,7 +492,11 @@ impl VoiceSession {
                 }
                 _ = playout_tick.tick() => {
                     self.core.engine.set_deafened(self.media.is_deafened());
-                    match self.core.engine.playout() {
+                    self.core.engine.set_stream_volume(self.stream_audio.volume());
+                    // Taken every tick, deafened or not, so the stream's
+                    // sound keeps its place and never piles up.
+                    let stream = self.stream_audio.next_frame();
+                    match self.core.engine.playout(stream.as_deref()) {
                         Ok(Some(pcm)) => {
                             mix_sequence = mix_sequence.saturating_add(1);
                             let _ = self

@@ -697,6 +697,43 @@
   }
 }
 
+/* The stream volume (SS7): a mute button and a slider in the bar, while the stream has sound. The
+ * slider's own label and value stay for assistive technology only: the bar is one pill. */
+[data-scope="stream-volume"][data-part="root"] {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: var(--hub-space-1-5);
+}
+
+[data-scope="stream-volume"] [data-scope="slider"][data-part="root"] {
+  display: block;
+  inline-size: 7.5rem;
+}
+
+[data-scope="stream-volume"] [data-scope="slider"]:is([data-part="label"], [data-part="value"]) {
+  position: absolute;
+  inline-size: 1px;
+  block-size: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+
+[data-scope="stream-volume"][data-part="failed"] {
+  position: absolute;
+  inset-block-end: calc(100% + var(--hub-space-2));
+  inset-inline-start: 0;
+  inline-size: max-content;
+  max-inline-size: 16rem;
+  margin: 0;
+  padding: var(--hub-space-1) var(--hub-space-2);
+  border-radius: var(--hub-radius-md);
+  background: var(--hub-warning-soft);
+  color: var(--hub-warning-ink);
+  font: var(--hub-type-micro);
+}
+
 /* Full screen: the stage alone, above the shell, in a layer of its own. */
 [data-scope="stream-stage"][data-part="fullscreen-layer"] {
   position: absolute;

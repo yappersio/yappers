@@ -9,6 +9,7 @@ import {
 import { useI18n } from "../../i18n/I18nProvider";
 import { HubButton } from "../../shared/ui/primitive/HubButton";
 import { HubPopover } from "../../shared/ui/primitive/HubPopover";
+import { HubSwitch } from "../../shared/ui/primitive/HubSwitch";
 
 import { LiveBadge } from "./LiveBadge";
 import { QualityFields } from "./QualityFields";
@@ -16,7 +17,7 @@ import { ShareLocalPreview } from "./ShareLocalPreview";
 import { ShareViewers } from "./ShareViewers";
 import type { PresetCapability } from "./capabilityProbe";
 import { offeredPresets } from "./goLiveModel";
-import { changeShareQuality, changeShareSource, stopShare } from "./shareActions";
+import { changeShareQuality, changeShareSound, changeShareSource, stopShare } from "./shareActions";
 import type { ShareControllerState } from "./shareController";
 import { useScreenShareCapabilities, useShareState } from "./useScreenShare";
 
@@ -113,9 +114,10 @@ function QualityPopoverBody({
 /**
  * The live section of the panel while this device shares (T13, SS6; `docs/design/screen-share.md`,
  * "What the user gets"): "You're live" with the badge and what is shared, the local preview, how
- * many watch (opening who), and Stop, Change source and Quality. Change source opens the picker
- * again and the stream goes on; a cancelled picker changes nothing. While the source or the
- * quality is changing, and once the share is stopping, the buttons wait.
+ * many watch (opening who), and Stop, Change source and Quality, and the sound switch where the
+ * host captures the system's sound (SS7). Change source opens the picker again and the stream goes
+ * on; a cancelled picker changes nothing. While the source, the quality or the sound is changing,
+ * and once the share is stopping, the controls wait.
  */
 export function ShareLiveSection({ nameOf }: { nameOf(accountId: string): string }) {
   const { messages } = useI18n();
@@ -128,6 +130,7 @@ export function ShareLiveSection({ nameOf }: { nameOf(accountId: string): string
       onStop={() => void stopShare()}
       onChangeSource={() => void changeShareSource()}
       onQuality={(quality) => void changeShareQuality(quality)}
+      onSound={(on) => void changeShareSound(on)}
       previewLabel={text.previewLabel}
     />
   );
@@ -141,16 +144,26 @@ export function ShareLiveView({
   onStop,
   onChangeSource,
   onQuality,
+  onSound,
 }: {
   share: Pick<
     ShareControllerState,
-    "phase" | "surface" | "quality" | "encoding" | "viewers" | "changing" | "preview"
+    | "phase"
+    | "surface"
+    | "quality"
+    | "encoding"
+    | "viewers"
+    | "changing"
+    | "preview"
+    | "sound"
+    | "soundAvailable"
   >;
   nameOf(accountId: string): string;
   previewLabel: string;
   onStop(): void;
   onChangeSource(): void;
   onQuality(quality: ShareQuality): void;
+  onSound(on: boolean): void;
 }) {
   const { messages } = useI18n();
   const text = messages.screenShare;
@@ -211,6 +224,17 @@ export function ShareLiveView({
         </HubButton>
         <QualityPopover quality={share.quality} changing={held} onChange={onQuality} />
       </div>
+      {share.soundAvailable && (
+        <div data-scope="share-live" data-part="sound">
+          <HubSwitch
+            size="sm"
+            checked={share.sound}
+            disabled={held}
+            label={text.includeSound}
+            onCheckedChange={onSound}
+          />
+        </div>
+      )}
     </section>
   );
 }

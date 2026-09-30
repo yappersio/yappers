@@ -15,6 +15,12 @@
 //! stream once a newer keyframe goes out after it, or once it is older than
 //! a second. It rotates the link's key every 60 seconds, granting the new
 //! one on the control stream before sealing with it.
+//!
+//! The share's sound has a lane of its own in the same queue: at most 200 ms
+//! of it waits, the oldest giving way, and it goes out ahead of any video.
+//! Neither a pause nor a skip to a keyframe touches it -- a hidden stage
+//! still plays the sound -- and no keyframe resets a sound frame's stream;
+//! one still going after half a second is reset, its moment gone.
 
 use std::{
     collections::{BTreeMap, VecDeque},
@@ -41,11 +47,18 @@ use super::{
 };
 use crate::audio_runtime::runtime_time_ms;
 
-/// Frames of one link in flight at once, well inside the peer's stream
-/// limit.
+/// Video frames of one link in flight at once, well inside the peer's
+/// stream limit.
 const MAX_IN_FLIGHT: usize = 16;
+/// Sound frames of one link in flight at once; with the video's, still
+/// inside the peer's stream limit.
+const MAX_SOUND_IN_FLIGHT: usize = 8;
 /// A frame's stream still going after this long is reset.
 const FRAME_STREAM_MAX_AGE: Duration = Duration::from_secs(1);
+/// A sound frame's stream still going after this long is reset.
+const SOUND_STREAM_MAX_AGE: Duration = Duration::from_millis(500);
+/// Sound frames of one link waiting, at most: 200 ms.
+const SOUND_QUEUE_FRAMES: usize = 10;
 /// How often the link's video key rotates.
 const KEY_ROTATION: Duration = Duration::from_secs(60);
 
@@ -71,6 +84,8 @@ struct SendQueue {
 
 struct QueueState {
     frames: VecDeque<Arc<ShareFrame>>,
+    /// The share's sound, apart from the video.
+    sound: VecDeque<Arc<ShareFrame>>,
     bytes: usize,
     bound: usize,
     skipping: bool,
@@ -99,6 +114,7 @@ impl LinkSender {
         let queue = Arc::new(SendQueue {
             state: Mutex::new(QueueState {
                 frames: VecDeque::new(),
+                sound: VecDeque::with_capacity(SOUND_QUEUE_FRAMES),
                 bytes: 0,
                 bound: usize::MAX,
                 skipping: true,
@@ -153,6 +169,33 @@ impl LinkSender {
         pushed
     }
 
+    /// Hands a frame of the share's sound to the link; the oldest waiting
+    /// gives way when the lane is full.
+    pub(super) fn push_audio(&self, frame: &Arc<ShareFrame>) {
+        {
+            let mut state = self.queue.state();
+            if state.closed {
+                return;
+            }
+            if state.sound.len() == SOUND_QUEUE_FRAMES {
+                state.sound.pop_front();
+            }
+            state.sound.push_back(Arc::clone(frame));
+        }
+        self.queue.wake.notify_one();
+    }
+
+    /// The numbers of the sound frames waiting, oldest first.
+    #[cfg(test)]
+    pub(super) fn sound_waiting(&self) -> Vec<u64> {
+        self.queue
+            .state()
+            .sound
+            .iter()
+            .map(|frame| frame.sequence())
+            .collect()
+    }
+
     /// Pauses the link's video (its receiver's stage is hidden), or resumes
     /// it, from the next keyframe.
     pub(super) fn set_paused(&self, paused: bool) {
@@ -183,6 +226,7 @@ impl Drop for LinkSender {
             let mut state = self.queue.state();
             state.closed = true;
             state.frames.clear();
+            state.sound.clear();
             state.bytes = 0;
         }
         self.queue.wake.notify_one();
@@ -190,15 +234,19 @@ impl Drop for LinkSender {
     }
 }
 
-/// The next frame to send, or `None` once the link closed.
-async fn next_frame(queue: &SendQueue) -> Option<Arc<ShareFrame>> {
+/// The next frame to send -- sound first, while `sound` has room in flight,
+/// then video, while `video` has -- or `None` once the link closed.
+async fn next_frame(queue: &SendQueue, sound: bool, video: bool) -> Option<Arc<ShareFrame>> {
     loop {
         {
             let mut state = queue.state();
             if state.closed {
                 return None;
             }
-            if let Some(frame) = state.frames.pop_front() {
+            if sound && let Some(frame) = state.sound.pop_front() {
+                return Some(frame);
+            }
+            if video && let Some(frame) = state.frames.pop_front() {
                 state.bytes = state.bytes.saturating_sub(frame.len());
                 return Some(frame);
             }
@@ -210,7 +258,21 @@ async fn next_frame(queue: &SendQueue) -> Option<Arc<ShareFrame>> {
 /// One frame's stream in flight.
 struct Flight {
     started: Instant,
+    /// A frame of the share's sound: no keyframe supersedes it, and its
+    /// stream lives half as long.
+    sound: bool,
     cancel: CancellationToken,
+}
+
+impl Flight {
+    fn deadline(&self) -> Instant {
+        let age = if self.sound {
+            SOUND_STREAM_MAX_AGE
+        } else {
+            FRAME_STREAM_MAX_AGE
+        };
+        self.started + age
+    }
 }
 
 async fn run(
@@ -226,10 +288,11 @@ async fn run(
     let mut rotation = interval_at(Instant::now() + KEY_ROTATION, KEY_ROTATION);
     rotation.set_missed_tick_behavior(MissedTickBehavior::Skip);
     loop {
-        let oldest = flights
-            .values()
-            .map(|flight| flight.started + FRAME_STREAM_MAX_AGE)
-            .min();
+        let oldest = flights.values().map(Flight::deadline).min();
+        let sound_flying = flights.values().filter(|flight| flight.sound).count();
+        let open = writes.len() < MAX_IN_FLIGHT + MAX_SOUND_IN_FLIGHT;
+        let sound_room = open && sound_flying < MAX_SOUND_IN_FLIGHT;
+        let video_room = open && flights.len() - sound_flying < MAX_IN_FLIGHT;
         tokio::select! {
             biased;
             _ = rotation.tick() => {
@@ -256,22 +319,26 @@ async fn run(
             () = until(oldest) => {
                 let now = Instant::now();
                 flights.retain(|_, flight| {
-                    let expired = now >= flight.started + FRAME_STREAM_MAX_AGE;
+                    let expired = now >= flight.deadline();
                     if expired {
                         flight.cancel.cancel();
                     }
                     !expired
                 });
             }
-            frame = next_frame(&queue), if writes.len() < MAX_IN_FLIGHT => {
+            frame = next_frame(&queue, sound_room, video_room), if sound_room || video_room => {
                 let Some(frame) = frame else {
                     break;
                 };
-                if frame.is_keyframe() {
-                    // Everything older is superseded.
-                    for (_, flight) in std::mem::take(&mut flights) {
-                        flight.cancel.cancel();
-                    }
+                let sound = frame.origin.codec.is_stream_audio();
+                if !sound && frame.is_keyframe() {
+                    // Every older video frame is superseded.
+                    flights.retain(|_, flight| {
+                        if !flight.sound {
+                            flight.cancel.cancel();
+                        }
+                        flight.sound
+                    });
                 }
                 let sealed = match sealer.seal(&frame, Instant::now()) {
                     Ok(sealed) => sealed,
@@ -287,6 +354,7 @@ async fn run(
                     id,
                     Flight {
                         started: Instant::now(),
+                        sound,
                         cancel: cancel.clone(),
                     },
                 );

@@ -5,6 +5,7 @@ import { getScreenShareSettings, type ShareQuality } from "../../bridge/screenSh
 import { useI18n } from "../../i18n/I18nProvider";
 import { HubFormDialog, type FormSubmitResult } from "../../shared/ui/overlay/HubFormDialog";
 import { HubChoiceCards } from "../../shared/ui/primitive/HubChoiceCards";
+import { HubSwitch } from "../../shared/ui/primitive/HubSwitch";
 
 import type { PresetCapability, ScreenShareCapabilities } from "./capabilityProbe";
 import {
@@ -62,6 +63,8 @@ export interface GoLiveChoiceState {
   surface: ShareSurface;
   /** `null` when this device offers no quality at all. */
   quality: ShareQuality | null;
+  /** "Include sound": counts only where the host can capture the system's sound. */
+  sound: boolean;
 }
 
 export interface GoLiveDialogViewProps {
@@ -73,6 +76,8 @@ export interface GoLiveDialogViewProps {
   choice: GoLiveChoiceState;
   offered: readonly PresetCapability[];
   privacyMode: boolean;
+  /** The host captures the system's sound: "Include sound" is offered. */
+  soundAvailable: boolean;
   /** What this device can share is still being read. */
   loading: boolean;
   /** Going live is under way: the source picker is open. */
@@ -86,9 +91,9 @@ export interface GoLiveDialogViewProps {
  * The Go Live modal (T13, SS6; `docs/design/screen-share.md`, "What the user gets"),
  * presentational: what to share as two large cards, Screen or Window; the resolution and the
  * frame rate; how many viewers this device's upload feeds directly at that choice (and, in
- * privacy mode, that fewer are fed and why only 720p and 1080p are there); who can watch; and Go
- * live, which opens the platform's picker with the chosen kind preselected. There is no "Include
- * sound": stream audio is not built yet.
+ * privacy mode, that fewer are fed and why only 720p and 1080p are there); "Include sound" where
+ * the host captures the system's sound (Windows, SS7), everything but Hub's own; who can watch;
+ * and Go live, which opens the platform's picker with the chosen kind preselected.
  */
 export function GoLiveDialogView({
   open,
@@ -97,6 +102,7 @@ export function GoLiveDialogView({
   choice,
   offered,
   privacyMode,
+  soundAvailable,
   loading,
   working,
   onChange,
@@ -185,6 +191,17 @@ export function GoLiveDialogView({
             </div>
           </>
         )}
+        {soundAvailable && (
+          <div data-scope="go-live" data-part="sound">
+            <HubSwitch
+              checked={choice.sound}
+              disabled={working}
+              label={text.includeSound}
+              description={text.includeSoundHint}
+              onCheckedChange={(sound) => onChange({ ...choice, sound })}
+            />
+          </div>
+        )}
         <p data-scope="go-live" data-part="note">
           <Lock size={13} aria-hidden="true" />
           {text.onlyThisCall} {text.pickerNext(choice.surface)}
@@ -197,6 +214,8 @@ export function GoLiveDialogView({
 interface HostView {
   capabilities: ScreenShareCapabilities;
   privacyMode: boolean;
+  /** The host captures the system's sound. */
+  streamAudio: boolean;
 }
 
 /**
@@ -218,7 +237,11 @@ export function GoLiveDialog({
   const { messages } = useI18n();
   const text = messages.screenShare;
   const [host, setHost] = useState<HostView | null>(null);
-  const [choice, setChoice] = useState<GoLiveChoiceState>({ surface: "monitor", quality: null });
+  const [choice, setChoice] = useState<GoLiveChoiceState>({
+    surface: "monitor",
+    quality: null,
+    sound: true,
+  });
   const [working, setWorking] = useState(false);
 
   useEffect(() => {
@@ -236,8 +259,9 @@ export function GoLiveDialog({
         settle({
           capabilities: withHostEstimates(capabilities, settings),
           privacyMode: settings.privacyMode,
+          streamAudio: settings.streamAudio,
         }),
-      () => settle({ capabilities, privacyMode: false }),
+      () => settle({ capabilities, privacyMode: false, streamAudio: false }),
     );
     return () => {
       current = false;
@@ -254,13 +278,19 @@ export function GoLiveDialog({
       return { ok: false, message: text.noQualityOffered };
     }
     const quality = choice.quality;
-    writeGoLiveChoice(browserChoiceStorage(), { surface: choice.surface, quality });
+    writeGoLiveChoice(browserChoiceStorage(), {
+      surface: choice.surface,
+      quality,
+      sound: choice.sound,
+    });
     setWorking(true);
     try {
       const result = await shareController.start({
         surface: choice.surface,
         quality,
         capabilities: host.capabilities,
+        soundAvailable: host.streamAudio,
+        sound: host.streamAudio && choice.sound,
       });
       if (result.ok || result.reason === "busy") {
         onClose();
@@ -280,6 +310,7 @@ export function GoLiveDialog({
       choice={choice}
       offered={offered}
       privacyMode={host?.privacyMode ?? false}
+      soundAvailable={host?.streamAudio ?? false}
       loading={host === null}
       working={working}
       onChange={setChoice}

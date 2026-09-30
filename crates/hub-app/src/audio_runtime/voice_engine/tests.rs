@@ -264,7 +264,7 @@ fn link_removed_mid_session_stops_its_receiver_and_sending_without_disturbing_th
                 .ingest(*link, remote.frame(tick), timestamp(tick))
                 .unwrap();
         }
-        let mix = engine.playout().unwrap();
+        let mix = engine.playout(None).unwrap();
         assert_eq!(mix.is_some(), tick >= 2, "playback at tick {tick}");
         for (link, frame) in engine
             .encode_capture(&speech, timestamp(tick), false)
@@ -307,7 +307,7 @@ fn mute_sends_nothing_and_keeps_playing_then_marks_the_pause() {
         engine
             .ingest(link, remote.frame(tick), timestamp(tick))
             .unwrap();
-        let mix = engine.playout().unwrap();
+        let mix = engine.playout(None).unwrap();
         assert_eq!(mix.is_some(), tick >= 2, "playback at tick {tick}");
         let outgoing = engine
             .encode_capture(&speech, timestamp(tick), false)
@@ -340,7 +340,7 @@ fn deafen_plays_nothing_while_receivers_drain_and_sending_follows_mute() {
         engine
             .ingest(link, remote.frame(tick), timestamp(tick))
             .unwrap();
-        let mix = engine.playout().unwrap();
+        let mix = engine.playout(None).unwrap();
         assert_eq!(
             mix.is_some(),
             tick >= 2 && !deafened,
@@ -357,7 +357,7 @@ fn deafen_plays_nothing_while_receivers_drain_and_sending_follows_mute() {
     engine
         .ingest(link, remote.frame(30), timestamp(30))
         .unwrap();
-    assert!(engine.playout().unwrap().is_none());
+    assert!(engine.playout(None).unwrap().is_none());
     assert!(
         engine
             .encode_capture(&speech, timestamp(30), false)
@@ -505,7 +505,7 @@ fn heard_amplitudes(tune: impl FnOnce(&mut VoiceEngine, [VoiceLinkId; 2])) -> (f
                 .ingest(*link, remote.frame(tick), timestamp(tick))
                 .unwrap();
         }
-        let mix = engine.playout().unwrap();
+        let mix = engine.playout(None).unwrap();
         if let Some(mix) = mix.filter(|_| tick >= 20) {
             first += tone_amplitude(&mix, 350);
             second += tone_amplitude(&mix, 400);
@@ -578,7 +578,7 @@ fn a_volume_for_a_link_that_left_or_never_was_is_dropped() {
         engine
             .ingest(link, remote.frame(tick), timestamp(tick))
             .unwrap();
-        if let Some(mix) = engine.playout().unwrap().filter(|_| tick >= 10) {
+        if let Some(mix) = engine.playout(None).unwrap().filter(|_| tick >= 10) {
             heard += tone_amplitude(&mix, 350);
         }
     }
@@ -598,7 +598,7 @@ fn a_volume_for_a_link_that_left_or_never_was_is_dropped() {
         engine
             .ingest(link, remote.frame(tick), timestamp(tick))
             .unwrap();
-        if let Some(mix) = engine.playout().unwrap().filter(|_| tick >= 10) {
+        if let Some(mix) = engine.playout(None).unwrap().filter(|_| tick >= 10) {
             heard += tone_amplitude(&mix, 350);
         }
     }
@@ -705,4 +705,30 @@ fn fan_out_to_99_links_fits_the_frame_budget() {
         average < budget,
         "fan-out average {average:?} exceeds the {budget:?} frame budget"
     );
+}
+
+#[test]
+fn a_watched_streams_sound_plays_at_its_own_volume_and_deafen_silences_it() {
+    let mut engine = engine();
+    let sound = vec![3_000_i16; FRAME_SAMPLES_PER_CHANNEL];
+    // Alone in the call, the stream's sound is what plays.
+    assert_eq!(engine.playout(Some(&sound)).unwrap(), Some(sound.clone()));
+    // Muting the microphone never touches it.
+    engine.set_muted(true);
+    assert_eq!(engine.playout(Some(&sound)).unwrap(), Some(sound.clone()));
+
+    // The stream volume ramps over one frame, then holds.
+    engine.set_stream_volume(PeerVolume {
+        gain_percent: 50,
+        muted: false,
+    });
+    engine.playout(Some(&sound)).unwrap();
+    assert_eq!(
+        engine.playout(Some(&sound)).unwrap(),
+        Some(vec![1_500; FRAME_SAMPLES_PER_CHANNEL])
+    );
+
+    // Deafened, nothing plays, the stream's sound neither.
+    engine.set_deafened(true);
+    assert_eq!(engine.playout(Some(&sound)).unwrap(), None);
 }

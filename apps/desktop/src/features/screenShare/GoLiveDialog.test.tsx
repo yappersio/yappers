@@ -3,7 +3,14 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
 
 import { I18nProvider } from "../../i18n/I18nProvider";
-import { byRole, countRole, isChecked, parseMarkup, textContent } from "../../test/markup";
+import {
+  byRole,
+  countRole,
+  describedBy,
+  isChecked,
+  parseMarkup,
+  textContent,
+} from "../../test/markup";
 
 import type { PresetCapability, ScreenShareCapabilities } from "./capabilityProbe";
 import { GoLiveDialogView, type GoLiveChoiceState } from "./GoLiveDialog";
@@ -49,12 +56,14 @@ function capabilities(
 const CHOICE: GoLiveChoiceState = {
   surface: "monitor",
   quality: { resolution: "p1080", frameRate: 30 },
+  sound: true,
 };
 
 function render({
   caps = capabilities(),
   choice = CHOICE,
   privacyMode = false,
+  soundAvailable = false,
   loading = false,
   working = false,
   open = true,
@@ -63,6 +72,7 @@ function render({
   caps?: ScreenShareCapabilities;
   choice?: GoLiveChoiceState;
   privacyMode?: boolean;
+  soundAvailable?: boolean;
   loading?: boolean;
   working?: boolean;
   open?: boolean;
@@ -77,6 +87,7 @@ function render({
       choice={choice}
       offered={loading ? [] : offeredPresets(caps, privacyMode)}
       privacyMode={privacyMode}
+      soundAvailable={soundAvailable}
       loading={loading}
       working={working}
       onChange={() => {}}
@@ -153,13 +164,29 @@ describe("GoLiveDialogView", () => {
     );
   });
 
-  it("says who can watch, and has no Include sound", () => {
+  it("says who can watch, and has no Include sound where the host cannot capture it", () => {
     const html = render();
     expect(words(html)).toContain("Only people in this call can watch.");
     expect(html.toLowerCase()).not.toContain("sound");
     expect(html.toLowerCase()).not.toContain("audio");
     expect(countRole(html, "checkbox")).toBe(0);
     expect(countRole(html, "switch")).toBe(0);
+  });
+
+  it("offers Include sound where the host captures it, as the choice says", () => {
+    const on = render({ soundAvailable: true });
+    expect(byRole(on, "switch", "Include sound")).not.toBeNull();
+    expect(isChecked(on, "Include sound")).toBe(true);
+    expect(describedBy(on, "switch", "Include sound")).toBe(
+      "Everything your computer plays, except Hub's own sounds and voices",
+    );
+    const off = render({ soundAvailable: true, choice: { ...CHOICE, sound: false } });
+    expect(isChecked(off, "Include sound")).toBe(false);
+    // Held with the rest while the picker is open.
+    const held = byRole(render({ soundAvailable: true, working: true }), "switch", "Include sound");
+    expect("disabled" in (held?.attrs ?? {})).toBe(true);
+    expect(byRole(render({ soundAvailable: true, locale: "tr" }), "switch", "Sesi de payla\u015f"))
+      .not.toBeNull();
   });
 
   it("goes live with a button that is ready once the device has answered", () => {
@@ -199,7 +226,7 @@ describe("GoLiveDialogView", () => {
   it("in privacy mode offers 720p and 1080p at 30 fps at most, and says fewer viewers are fed directly", () => {
     const html = render({
       privacyMode: true,
-      choice: { surface: "monitor", quality: { resolution: "p720", frameRate: 30 } },
+      choice: { surface: "monitor", quality: { resolution: "p720", frameRate: 30 }, sound: true },
     });
     expect(byRole(html, "radio", "720p")).not.toBeNull();
     expect(byRole(html, "radio", "1080p")).not.toBeNull();

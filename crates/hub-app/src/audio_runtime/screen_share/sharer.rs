@@ -1,7 +1,7 @@
 //! The sharer's side of a hub (`docs/design/screen-share.md`): going live,
-//! signing and fanning out each frame, admitting and placing viewers,
-//! repairing the tree, and adapting to what the sharer's own children keep
-//! up with.
+//! signing and fanning out each frame of video and sound, admitting and
+//! placing viewers, repairing the tree, and adapting to what the sharer's own
+//! children keep up with.
 
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -24,6 +24,7 @@ use tokio::{sync::mpsc, time::Instant};
 use super::{
     EncodedVideoFrame, RelaySettings, ScreenShareError, ShareEnd, ShareSettings, SharerEvent,
     SharerNotice,
+    audio::{ShareAudio, StreamAudioFrame},
     frame::ShareFrame,
     hub::ShareHub,
     rate::{KeyframeLimiter, RateChange, RateControl, children_for, relayed_children_for},
@@ -54,6 +55,8 @@ pub(super) struct Sharer {
     /// The sharer's children that reported skipped frames since the last
     /// check.
     lagging: BTreeSet<StreamPeer>,
+    /// The share's sound, while it carries sound.
+    audio: Option<ShareAudio>,
 }
 
 impl Sharer {
@@ -133,6 +136,7 @@ impl ShareHub {
             decoders: BTreeMap::new(),
             paused: BTreeSet::new(),
             lagging: BTreeSet::new(),
+            audio: settings.stream.audio.then(ShareAudio::new).flatten(),
         };
         sharer.emit(SharerEvent::Targets(sharer.rate.targets()));
         let info = sharer.info();
@@ -144,15 +148,20 @@ impl ShareHub {
         Ok(generation)
     }
 
-    /// The sharer changed its quality or source: new targets, and the new
-    /// stream info to every peer. A viewer that cannot decode a new codec is
-    /// refused.
+    /// The sharer changed its quality or source, or turned its sound on or
+    /// off: new targets, and the new stream info to every peer. A viewer
+    /// that cannot decode a new codec is refused.
     pub(super) fn update_share(&mut self, settings: ShareSettings) -> Result<(), ScreenShareError> {
         let sharer = self.sharer.as_mut().ok_or(ScreenShareError::NotLive)?;
         let quality_changed = sharer.settings.quality != settings.quality;
         sharer.settings = settings;
         if quality_changed {
             sharer.rate.set_quality(settings.quality);
+        }
+        if !settings.stream.audio {
+            sharer.audio = None;
+        } else if sharer.audio.is_none() {
+            sharer.audio = ShareAudio::new();
         }
         let codec = settings.stream.codec;
         let unsupported: Vec<StreamPeer> = sharer
@@ -239,6 +248,37 @@ impl ShareHub {
         }
         if lagging {
             self.request_keyframe();
+        }
+    }
+
+    /// Encodes and signs one captured sound frame, while the share carries
+    /// sound, and hands it to each of the sharer's own children, paused ones
+    /// too: a hidden stage still plays the sound.
+    pub(super) fn push_local_audio(&mut self, frame: &StreamAudioFrame) {
+        let scope = (self.scope.room_id, self.scope.channel_id);
+        let Some(sharer) = self.sharer.as_mut() else {
+            return;
+        };
+        let generation = sharer.generation;
+        let Some((sequence, encoded)) = sharer.audio.as_mut().and_then(|audio| audio.encode(frame))
+        else {
+            return;
+        };
+        let device = &self.scope.device;
+        let signed = match ShareFrame::sign(device, scope, generation, sequence, encoded) {
+            Ok(signed) => Arc::new(signed),
+            Err(error) => {
+                tracing::debug!(?error, "screen share: a sound frame did not sign");
+                return;
+            }
+        };
+        for child in sharer.tree.root_children() {
+            if let Some(sender) = self
+                .link_of(child)
+                .and_then(|link| link.share_sender.as_ref())
+            {
+                sender.push_audio(&signed);
+            }
         }
     }
 

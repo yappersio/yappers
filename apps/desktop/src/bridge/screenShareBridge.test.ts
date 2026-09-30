@@ -16,6 +16,7 @@ import {
   SCREEN_SHARE_CHANGED_EVENT,
   SCREEN_SHARE_ERROR_CODES,
   setScreenShareHelpRelay,
+  setScreenShareStreamVolume,
   shareSettingsArgument,
   startScreenShare,
   stopOrphanedScreenShares,
@@ -97,6 +98,8 @@ const settingsResponse = {
   privacyMode: false,
   uploadEstimateBps: 10_000_000,
   webviewCapture: true,
+  streamAudio: true,
+  streamVolume: { gainPercent: 100, muted: false },
   presets: presetsFixture(),
 };
 
@@ -179,6 +182,15 @@ describe("settings and state", () => {
       "zero preset width",
       { ...settingsResponse, presets: [{ ...presetsFixture()[0], maxWidth: 0 }] },
     ],
+    ["no word on sound", { ...settingsResponse, streamAudio: undefined }],
+    ["a stream volume past 200", {
+      ...settingsResponse,
+      streamVolume: { gainPercent: 201, muted: false },
+    }],
+    ["a stream volume with an extra key", {
+      ...settingsResponse,
+      streamVolume: { gainPercent: 100, muted: false, extra: 1 },
+    }],
   ])("rejects settings with: %s", async (_label, response) => {
     vi.mocked(invoke).mockResolvedValue(response);
     await expect(getScreenShareSettings()).rejects.toThrow();
@@ -192,6 +204,28 @@ describe("settings and state", () => {
     await expect(setScreenShareHelpRelay("no" as unknown as boolean)).rejects.toThrow(
       "enabled is invalid",
     );
+  });
+
+  it("keeps the stream volume and returns the settings", async () => {
+    const quieter = { ...settingsResponse, streamVolume: { gainPercent: 40, muted: true } };
+    vi.mocked(invoke).mockResolvedValue(quieter);
+    await expect(setScreenShareStreamVolume({ gainPercent: 40, muted: true })).resolves.toEqual(
+      quieter,
+    );
+    expect(invoke).toHaveBeenCalledWith("screen_share_set_stream_volume", {
+      gainPercent: 40,
+      muted: true,
+    });
+    vi.mocked(invoke).mockClear();
+    for (const bad of [
+      { gainPercent: 201, muted: false },
+      { gainPercent: -1, muted: false },
+      { gainPercent: 1.5, muted: false },
+      { gainPercent: 100, muted: "no" as unknown as boolean },
+    ]) {
+      await expect(setScreenShareStreamVolume(bad)).rejects.toThrow();
+    }
+    expect(invoke).not.toHaveBeenCalled();
   });
 
   it("reads the state of the call", async () => {
