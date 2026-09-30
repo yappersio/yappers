@@ -58,7 +58,7 @@ export function triggersAvailable(status: DeadhandStatus | null): boolean {
 
 // -- The recovery words -------------------------------------------------------------------------
 
-/** The zero-based phrase positions a words proof may ask for: the first twelve, which every phrase has. */
+/** The zero-based phrase positions a words proof may ask for: the first twelve, in every phrase. */
 export const PROOF_POSITION_POOL = 12;
 
 /**
@@ -100,7 +100,7 @@ export function buildProof(input: ProofInput): DeadhandRecoveryProof | null {
 
 export type ShortcutCapture =
   | { ok: true; accelerator: string }
-  /** `not_a_key`: a modifier alone or a key with no usable code; `no_modifier`: nothing held with it. */
+  /** `not_a_key`: a modifier alone or no usable code; `no_modifier`: nothing held with the key. */
   | { ok: false; problem: "not_a_key" | "no_modifier" };
 
 /**

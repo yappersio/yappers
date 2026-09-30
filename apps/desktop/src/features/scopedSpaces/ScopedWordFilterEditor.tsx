@@ -306,7 +306,13 @@ export function ScopedWordFilterEditorView({
         >
           {text.save}
         </HubButton>
-        <HubButton type="button" variant="ghost" size="sm" disabled={!dirty || state.saving} onClick={onRevert}>
+        <HubButton
+          type="button"
+          variant="ghost"
+          size="sm"
+          disabled={!dirty || state.saving}
+          onClick={onRevert}
+        >
           {text.revert}
         </HubButton>
       </div>
@@ -332,7 +338,7 @@ export function ScopedWordFilterEditorView({
   );
 }
 
-/** The editor on a Space: reads its filter, follows its changes, and saves what the moderator drafts. */
+/** The editor on a Space: reads its filter, follows its changes, saves what the moderator drafts. */
 export function ScopedWordFilterEditor({ spaceId }: { spaceId: string }) {
   const { messages } = useI18n();
   const confirm = useConfirm();

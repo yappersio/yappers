@@ -51,12 +51,12 @@ export type SpaceSettingsSectionId =
  * `manage_channels` holder, Joining and History for a `manage_space` holder;
  * Join requests for an `invite` holder (the backend asks for `invite` to list,
  * approve or deny them); Roles for a `manage_roles` holder; Moderation (the
- * word filter and its review queue, test round 1, T34b) for a `moderate_messages`
- * holder; Members (who owns the Space, and the owner's transfer, S38) for
- * everyone, and the Space section
- * for everyone too -- the Space's name and avatar for a `manage_space` holder
- * inside it, the device-local backdrop for anyone. The owner and every Admin
- * hold all these permissions.
+ * word filter and its review queue, test round 1, T34b) for a
+ * `moderate_messages` holder; Members (who owns the Space, and the owner's
+ * transfer, S38) for everyone, and the Space section for everyone too -- the
+ * Space's name and avatar for a `manage_space` holder inside it, the
+ * device-local backdrop for anyone. The owner and every Admin hold all these
+ * permissions.
  */
 export function spaceSettingsSections(isOwner: boolean, permissions: readonly ScopedPermission[]): SpaceSettingsSectionId[] {
   const can = scopedSpaceCapabilities({ isOwner, permissions });
@@ -74,8 +74,9 @@ export function spaceSettingsSections(isOwner: boolean, permissions: readonly Sc
 /**
  * Whether Space settings has anything for the account beyond the backdrop and
  * Members everyone sees (pure): a holder of `manage_channels`, `manage_space`,
- * `invite`, `manage_roles` or `moderate_messages`, the owner among them. Derived from the sections
- * themselves, so the Space menu never offers less than the sections allow.
+ * `invite`, `manage_roles` or `moderate_messages`, the owner among them.
+ * Derived from the sections themselves, so the Space menu never offers less
+ * than the sections allow.
  */
 export function canOpenSpaceSettings(
   isOwner: boolean,

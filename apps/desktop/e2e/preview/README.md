@@ -29,6 +29,7 @@ its brief assigns, e.g. `-- --port 1421`.) Then open
 | `clock=live` | Keep the real clock; by default time starts at the fixtures' base time. |
 | `run=<name>` | Runs a named step list from the scenario's catalogue entry (`runs`) instead of its default `steps`; `run=none` runs no steps. |
 | `lock=set\|locked\|sealed` | Where the device's app password and lock start (`app-lock-backend.mjs`, test round 1, T30): `set` -- a password (`hub-preview`), unlocked; `locked` -- locked, the keys open; `sealed` -- a fresh start, the keys sealed (the startup prompt). Absent: no password, the app as it always was. `&failures=N` starts with N wrong entries behind it (the next wrong one waits 250 ms x 2^N). `__HUB_PREVIEW__.appLock.outside.lock()`, `.unlock()` and `.removePassword()` do to the device what a second window would. |
+| `deadhand=panic,duress,inactivity` | Which deadhand triggers start on (`deadhand-backend.mjs`, test round 1, T44; needs `lock=set`, a password stands under every trigger). `&words=none` starts a device that holds no recovery words (the proof can only be another device), `&otherDevice=none` an account with no other device, `&shortcut=busy` a system that refuses every shortcut. `__HUB_PREVIEW__.deadhand.press("Control+Alt+KeyP")` plays a press of the panic shortcut; the recovery phrase is the first twelve words of the usual test phrase (`abandon ability able ...`), the duress password `duress-preview`. A wipe hides the page and never answers, as the window hides and the app restarts. |
 | `freeze=1`, `p=<0..1>` | Reserved for the portal engine's frame freeze (P1D); not consumed by anything yet. |
 
 Routes: `/home`, `/people`, `/messages`, `/messages/classic/<accountId>`,
@@ -286,6 +287,26 @@ included -- until released, for loading, pending and late-arrival shots
   next dialog cancel; a failure comes from the harness's own `failNext(command)`. The same module
   answers the three diagnostics Settings > About reads (`get_desktop_build_provenance`,
   `get_network_diagnostic`, `get_account_sync_diagnostic`) with a quiet, healthy device.
+
+### Wave 5: the deadhand and the word filter (T44, T34b)
+
+- `deadhand-backend.mjs` answers `deadhand_status`, `deadhand_set_panic`, `deadhand_set_duress`,
+  `deadhand_set_inactivity` and `deadhand_panic`, the global-shortcut plugin's `register` and
+  `unregister` and the window's `summon_main_window`, on top of `app-lock-backend.mjs`, and
+  announces every change with `deadhand-changed` and a newer `seq`. It keeps the rules the
+  settings show: a trigger needs an app password, a change needs the app unlocked and the password
+  (a wrong one backs the next off), turning one on needs the recovery proof, the duress password
+  cannot be the app password, and at the unlock prompt it wipes instead of unlocking.
+- `scoped-word-filter.mjs` answers `scoped_word_filter`, `scoped_set_word_filter`,
+  `scoped_held_messages`, `scoped_approve_message` and `scoped_check_outgoing_text` over one rule per
+  Space that the commands really change, and changes what `scoped_send_message`,
+  `scoped_edit_message` and `scoped_channel_messages` mean: a send the rule blocks is refused with
+  `scoped_word_filter_blocked`, one it holds is sent with a `review` (seen by its author and by
+  holders of `moderate_messages`, gone after the hold days), a masked word shows `***`. Setting the
+  rule and the queue need `moderate_messages` (the local account has it in Tokyo Crew and Istanbul,
+  not in Hub Dev). The built-in lists hold a few mild stand-in words (`darn`, `heck`, `lanet`).
+  `__HUB_PREVIEW__.backend.invoke("preview_hold_message", { spaceId, channelId, authorAccountId,
+  text, entries, createdAtMs })` makes another member's message arrive held.
 
 ## Capture screenshots
 

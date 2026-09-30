@@ -84,7 +84,13 @@ export function PanicPromptView({
         }}
         actions={
           <>
-            <HubButton type="button" variant="secondary" size="lg" disabled={pending} onClick={onCancel}>
+            <HubButton
+              type="button"
+              variant="secondary"
+              size="lg"
+              disabled={pending}
+              onClick={onCancel}
+            >
               {text.cancel}
             </HubButton>
             <HubButton

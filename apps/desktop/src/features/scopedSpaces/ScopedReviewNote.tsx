@@ -18,7 +18,7 @@ import { HubButton } from "../../shared/ui/primitive/HubButton";
 import { scopedSpaceCapabilities } from "./scopedSpaceCapabilities";
 import { SCOPED_SPACE_LIST_KEY } from "./scopedSpaceQueryRuntime";
 import { scopedSpaceQueryStore, type ScopedSpaceQueryState } from "./scopedSpaceQueryStore";
-import { approveHeldMessageAction, HELD_GONE_CODE } from "./scopedWordFilterActions";
+import { approvalNotice, approveHeldMessageAction } from "./scopedWordFilterActions";
 import { entriesText, timeLeft } from "./wordFilterModel";
 
 /** How often the time left is recomputed. */
@@ -96,7 +96,13 @@ export function ScopedReviewNoteView({
             {text.approve}
           </HubButton>
           {canDelete && (
-            <HubButton type="button" variant="secondary" size="xs" disabled={approving} onClick={onDelete}>
+            <HubButton
+              type="button"
+              variant="secondary"
+              size="xs"
+              disabled={approving}
+              onClick={onDelete}
+            >
               {text.deleteHeld}
             </HubButton>
           )}
@@ -128,7 +134,6 @@ export function ScopedReviewNote({
   onDelete(): void;
 }) {
   const { messages } = useI18n();
-  const text = messages.wordFilter.note;
   const errors = messages.scopedSpaces;
   const canModerate = useStore(scopedSpaceQueryStore, (state) =>
     scopedCanModerate(state, localAccountId, spaceId),
@@ -153,18 +158,15 @@ export function ScopedReviewNote({
       review.revisionOperationId,
     );
     setApproving(false);
-    if (result.ok) return;
-    if (result.errorCode === HELD_GONE_CODE) {
-      toast.show({ tone: "info", title: text.approveGone });
-      return;
-    }
-    toast.show({
-      tone: "danger",
-      title: text.approveFailed,
-      description: errors.errorMessage(result.errorCode),
-      dedupeKey: `held-approve:${message.createOperationId}`,
-      action: { label: errors.retry, onAction: () => void approve() },
-    });
+    toast.show(
+      approvalNotice(
+        result,
+        message.createOperationId,
+        messages.wordFilter.section,
+        errors,
+        () => void approve(),
+      ),
+    );
   }
 
   return (

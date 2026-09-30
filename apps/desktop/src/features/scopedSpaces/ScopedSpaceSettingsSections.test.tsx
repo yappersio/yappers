@@ -38,7 +38,7 @@ describe("ScopedSpaceSettingsSections: the Space section", () => {
     expect(byRole(html, "button", "Save name")).not.toBeNull();
     expect(hasPart(html, "space-settings", "danger-zone")).toBe(true);
     expect(byRole(html, "button", "Delete Space")).not.toBeNull();
-    for (const title of ["Categories", "Joining", "Join requests", "History", "Roles", "Members"]) {
+    for (const title of ["Categories", "Joining", "Join requests", "History", "Roles", "Moderation", "Members"]) {
       expect(html).toContain(title);
     }
   });
@@ -49,9 +49,19 @@ describe("ScopedSpaceSettingsSections: the Space section", () => {
     expect(byRole(html, "button", "Save name")).not.toBeNull();
     expect(hasPart(html, "space-settings", "danger-zone")).toBe(false);
     expect(byRole(html, "button", "Delete Space")).toBeNull();
-    for (const title of ["Categories", "Joining", "History"]) {
+    for (const title of ["Categories", "Joining", "History", "Moderation"]) {
       expect(html).toContain(title);
     }
+  });
+
+  it("gives a member holding only moderate_messages the Moderation section and none of the other managers'", () => {
+    const html = render(false, [...MEMBER_DEFAULTS, "moderate_messages"]);
+    expect(html).toContain("Moderation");
+    expect(html).not.toContain("Categories");
+    expect(html).not.toContain("Joining");
+    expect(html).not.toContain("Roles");
+    expect(html).not.toContain('value="Tokyo Crew"');
+    expect(byRole(html, "button", "Save name")).toBeNull();
   });
 
   it("gives a member holding only manage_channels the Categories section and not the name field", () => {
@@ -77,6 +87,7 @@ describe("ScopedSpaceSettingsSections: the Space section", () => {
     expect(hasPart(html, "space-settings", "danger-zone")).toBe(false);
     expect(html).not.toContain("Categories");
     expect(html).not.toContain("Joining");
+    expect(html).not.toContain("Moderation");
     expect(html).toContain("Change backdrop");
     expect(html).toContain("Members");
   });
@@ -85,5 +96,7 @@ describe("ScopedSpaceSettingsSections: the Space section", () => {
     const html = render(true, SCOPED_PERMISSIONS, "tr");
     expect(byRole(html, "button", "Adı kaydet")).not.toBeNull();
     expect(byRole(html, "button", "Space'i sil")).not.toBeNull();
+    expect(html).toContain("Denetim");
+    expect(html).not.toContain("Moderation");
   });
 });

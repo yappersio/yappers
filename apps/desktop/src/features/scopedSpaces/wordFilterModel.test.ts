@@ -181,7 +181,8 @@ describe("what differs from the saved rule", () => {
     expect(sameRule(RULE, withPreset(RULE, "english", "hold"))).toBe(false);
     expect(sameRule(RULE, withPreset(RULE, "turkish", "mask"))).toBe(false);
     expect(sameRule(RULE, { ...RULE, entries: [...RULE.entries].reverse() })).toBe(false);
-    const changedAction = { ...RULE, entries: [{ ...RULE.entries[0]!, action: "mask" as const }, ...RULE.entries.slice(1)] };
+    const [first, ...others] = RULE.entries;
+    const changedAction = { ...RULE, entries: [{ ...first!, action: "mask" as const }, ...others] };
     expect(sameRule(RULE, changedAction)).toBe(false);
   });
 
@@ -192,7 +193,8 @@ describe("what differs from the saved rule", () => {
     expect(removedByRule(RULE, withPreset(RULE, "english", null))).toEqual({ words: 0, lists: 1 });
     expect(removedByRule(RULE, addEntries(RULE, ["new"], "block").rule)).toEqual({ words: 0, lists: 0 });
     // A word that only changes its action is still filtered.
-    const stricter = { ...RULE, entries: [{ ...RULE.entries[2]!, action: "block" as const }, ...RULE.entries.slice(0, 2)] };
+    const [head, second, mask] = RULE.entries;
+    const stricter = { ...RULE, entries: [{ ...mask!, action: "block" as const }, head!, second!] };
     expect(removedByRule(RULE, stricter)).toEqual({ words: 0, lists: 0 });
   });
 

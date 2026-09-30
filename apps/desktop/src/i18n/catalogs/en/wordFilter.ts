@@ -98,6 +98,8 @@ export const wordFilterMessages = {
       if (offLists > 0) parts.push(offLists === 1 ? "1 built-in list" : `${offLists} built-in lists`);
       return `${parts.join(" and ")} will stop being filtered for everyone in this Space.`;
     },
+    saveOverwriteDetail:
+      "Another moderator changed the word filter while you were editing. Saving replaces their changes with yours.",
     saveConfirmAction: "Save",
     saveChanged: "The word filter changed while you were deciding. Nothing was saved.",
 
@@ -112,7 +114,6 @@ export const wordFilterMessages = {
     queueTruncated: "Showing the newest 200.",
     queueChannel: (name: string): string => `#${name}`,
     queueUnknownChannel: "a channel you can't see",
-    queueAuthorUnknown: "A member",
     queueMatched: (entries: string): string => `Matched: ${entries}`,
     queueNotReadable: "This message can't be read on this device yet.",
     queueCount: (count: number): string => (count === 1 ? "1 message" : `${count} messages`),
@@ -155,8 +156,6 @@ export const wordFilterMessages = {
     matched: (entries: string): string => `Matched: ${entries}`,
     approve: "Approve",
     deleteHeld: "Delete",
-    approveFailed: "Hub could not approve the message.",
-    approveGone: "That message no longer waits for review.",
   },
 
   // The composer, before a send.

@@ -111,6 +111,11 @@ describe("the other edits", () => {
     expect(editorReducer(READY, { type: "holdDays", days: 3.6 }).draft?.holdDays).toBe(4);
   });
 
+  it("ignores a number of days that is not a number", () => {
+    expect(editorReducer(READY, { type: "holdDays", days: Number.NaN })).toBe(READY);
+    expect(editorReducer(READY, { type: "holdDays", days: Number.POSITIVE_INFINITY })).toBe(READY);
+  });
+
   it("is clean again when an edit is undone by hand", () => {
     const edited = run([{ type: "input", text: "casino" }, { type: "add" }], READY);
     expect(editorDirty(edited)).toBe(true);
@@ -118,7 +123,10 @@ describe("the other edits", () => {
   });
 
   it("undoes every edit on revert, and clears the field", () => {
-    const edited = run([{ type: "input", text: "casino, !!!" }, { type: "add" }, { type: "holdDays", days: 30 }], READY);
+    const edited = run(
+      [{ type: "input", text: "casino, !!!" }, { type: "add" }, { type: "holdDays", days: 30 }],
+      READY,
+    );
     const reverted = editorReducer(edited, { type: "revert" });
     expect(reverted.draft).toEqual(ruleOf(FILTER));
     expect(reverted).toMatchObject({ input: "", failures: [], lastAdded: 0, outcome: null });
@@ -195,7 +203,10 @@ describe("a change made elsewhere", () => {
   });
 
   it("is not a change made elsewhere when the event lands right after our own save", () => {
-    const mine = run([{ type: "input", text: "casino" }, { type: "add" }, { type: "saving" }, { type: "saved", changed: true }], READY);
+    const mine = run(
+      [{ type: "input", text: "casino" }, { type: "add" }, { type: "saving" }, { type: "saved", changed: true }],
+      READY,
+    );
     const ours: ScopedWordFilter = {
       ...FILTER,
       entries: [...FILTER.entries, { text: "casino", matchMode: "word", action: "hold" }],

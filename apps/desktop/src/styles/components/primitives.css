@@ -1103,8 +1103,10 @@
   color: var(--hub-text-tertiary);
   transition: transform var(--hub-motion-control) var(--hub-ease-standard);
 }
-[data-scope="disclosure"][data-part="root"][data-state="open"] [data-part="indicator"],
-[data-scope="accordion"][data-part="item"][data-state="open"] [data-part="indicator"] {
+/* Only the chevron of the open header turns: an indicator of anything inside the content (a segmented
+   control's, a check mark's) is not its business. */
+[data-scope="disclosure"][data-part="root"][data-state="open"] > [data-part="trigger"] > [data-part="indicator"],
+[data-scope="accordion"][data-part="item"][data-state="open"] > [data-part="item-heading"] > [data-part="header"] > [data-part="indicator"] {
   transform: rotate(180deg);
 }
 [data-scope="disclosure"][data-part="content"][hidden],

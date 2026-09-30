@@ -9,6 +9,8 @@ import { register, unregister, type ShortcutEvent } from "@tauri-apps/plugin-glo
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import { setPanicWindowForTest } from "../../bridge/panicWindowBridge";
+import { enCatalog } from "../../i18n/catalogs/en";
+import { toast } from "../../shared/ui/overlay/toast";
 import { deadhandStore } from "./deadhandStore";
 import { panicEntry, panicOpener, panicRegistrar, startDeadhand } from "./deadhandRuntime";
 import { panicStore } from "./panicStore";
@@ -112,6 +114,96 @@ describe("a press of the panic shortcut", () => {
     deadhandStore.getState().apply({ ...ARMED, available: false, seq: 6 });
     await panicOpener.request();
     expect(panicStore.getState().open).toBe(false);
+  });
+});
+
+describe("the trigger going off under an open prompt", () => {
+  /** Starts following the backend and returns the handler that delivers its status events. */
+  async function following() {
+    vi.mocked(invoke).mockResolvedValue(ARMED);
+    const stop = startDeadhand();
+    await settle();
+    const handler = vi.mocked(listen).mock.calls[0]?.[1] as (event: { payload: unknown }) => void;
+    return { stop, handler };
+  }
+
+  it("closes the prompt and says nothing was wiped, when another window turned the trigger off", async () => {
+    const show = vi.spyOn(toast, "show").mockReturnValue("toast-1");
+    const { stop, handler } = await following();
+    panicStore.getState().show();
+
+    handler({ payload: { ...ARMED, panicShortcut: null, seq: 5 } });
+
+    expect(panicStore.getState().open).toBe(false);
+    expect(show).toHaveBeenCalledTimes(1);
+    expect(show).toHaveBeenCalledWith({ tone: "info", title: enCatalog.deadhand.panic.turnedOff });
+    stop();
+    show.mockRestore();
+  });
+
+  it("closes it too when the app password that guards the trigger was removed", async () => {
+    const show = vi.spyOn(toast, "show").mockReturnValue("toast-1");
+    const { stop, handler } = await following();
+    panicStore.getState().show();
+
+    // Removing the app password turns every trigger off and makes the settings unavailable.
+    handler({ payload: { ...ARMED, available: false, panicShortcut: null, seq: 5 } });
+
+    expect(panicStore.getState().open).toBe(false);
+    expect(show).toHaveBeenCalledTimes(1);
+    stop();
+    show.mockRestore();
+  });
+
+  it("sends a window that sat in the tray back there when the prompt goes", async () => {
+    const show = vi.spyOn(toast, "show").mockReturnValue("toast-1");
+    const close = vi.fn(async () => undefined);
+    setPanicWindowForTest(() => ({ isVisible: async () => false, close }));
+    vi.mocked(invoke).mockImplementation(async (command: string) =>
+      command === "summon_main_window" ? null : ARMED,
+    );
+    const stop = startDeadhand();
+    await settle();
+    const handler = vi.mocked(listen).mock.calls[0]?.[1] as (event: { payload: unknown }) => void;
+    await panicOpener.request();
+    expect(panicStore.getState().open).toBe(true);
+
+    handler({ payload: { ...ARMED, panicShortcut: null, seq: 5 } });
+
+    expect(panicStore.getState().open).toBe(false);
+    expect(close).toHaveBeenCalledTimes(1);
+    stop();
+    show.mockRestore();
+  });
+
+  it("leaves the prompt alone for every other change while the trigger stays on", async () => {
+    const show = vi.spyOn(toast, "show").mockReturnValue("toast-1");
+    const { stop, handler } = await following();
+    panicStore.getState().show();
+
+    handler({ payload: { ...ARMED, duressSet: true, seq: 5 } });
+    handler({ payload: { ...ARMED, panicShortcut: "Control+Alt+KeyK", seq: 6 } });
+    deadhandStore.getState().setShortcut("registered");
+
+    expect(panicStore.getState().open).toBe(true);
+    expect(show).not.toHaveBeenCalled();
+    stop();
+    show.mockRestore();
+  });
+
+  it("says nothing when no prompt was open, and stops watching once stopped", async () => {
+    const show = vi.spyOn(toast, "show").mockReturnValue("toast-1");
+    const { stop, handler } = await following();
+
+    handler({ payload: { ...ARMED, panicShortcut: null, seq: 5 } });
+    expect(show).not.toHaveBeenCalled();
+
+    stop();
+    panicStore.getState().show();
+    deadhandStore.getState().apply({ ...ARMED, panicShortcut: null, seq: 6 });
+    expect(panicStore.getState().open).toBe(true);
+    expect(show).not.toHaveBeenCalled();
+    show.mockRestore();
   });
 });
 

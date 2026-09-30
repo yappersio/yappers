@@ -31,7 +31,10 @@ function deferred<T>() {
   return { promise, resolve, reject };
 }
 
-function setup(overrides: Partial<WordFilterEditorDeps> = {}, answer: ConfirmResult<unknown>["status"] = "confirmed") {
+function setup(
+  overrides: Partial<WordFilterEditorDeps> = {},
+  answer: ConfirmResult<unknown>["status"] = "confirmed",
+) {
   const questions: ConfirmRequest<unknown>[] = [];
   const deps: WordFilterEditorDeps = {
     load: vi.fn(async () => FILTER),
@@ -145,6 +148,107 @@ describe("saving", () => {
     expect(deps.save).not.toHaveBeenCalled();
     expect(editorDirty(editor.getState())).toBe(true);
     expect(editor.getState().saving).toBe(false);
+  });
+
+  it("saves nothing when another moderator changed the rule while the question was open", async () => {
+    const load = vi.fn().mockResolvedValueOnce(FILTER).mockResolvedValue({ ...FILTER, holdDays: 21 });
+    const gate = deferred<void>();
+    const answered: string[] = [];
+    const confirm = (async (request: ConfirmRequest<unknown>): Promise<ConfirmResult<unknown>> => {
+      await gate.promise;
+      const status = request.target?.isCurrent() === false ? "invalidated" : "confirmed";
+      answered.push(status);
+      return { status } as ConfirmResult<unknown>;
+    }) as WordFilterEditorDeps["confirm"];
+    const { editor, deps } = setup({ load, confirm });
+    await ready(editor);
+    editor.dispatch({ type: "remove", index: 0 });
+
+    const saving = editor.save();
+    editor.changed();
+    await vi.waitFor(() => expect(editor.getState().changedElsewhere).toBe(true));
+    gate.resolve();
+    await saving;
+
+    expect(answered).toEqual(["invalidated"]);
+    expect(deps.save).not.toHaveBeenCalled();
+    // The draft is kept for the person to look at, beside the note that the rule changed.
+    expect(editor.getState().draft?.entries).toHaveLength(1);
+    expect(editor.getState().saving).toBe(false);
+  });
+
+  it("asks before saving over what another moderator saved, and saves once it is accepted", async () => {
+    const load = vi.fn().mockResolvedValueOnce(FILTER).mockResolvedValue({ ...FILTER, holdDays: 21 });
+    const { editor, deps, questions } = setup({ load });
+    await ready(editor);
+    add(editor, "casino");
+    editor.changed();
+    await vi.waitFor(() => expect(editor.getState().changedElsewhere).toBe(true));
+
+    await editor.save();
+
+    expect(questions).toHaveLength(1);
+    expect(questions[0]).toMatchObject({
+      title: "Save the word filter?",
+      tone: "danger",
+      description:
+        "Another moderator changed the word filter while you were editing. Saving replaces their changes with yours.",
+    });
+    expect(deps.save).toHaveBeenCalledTimes(1);
+  });
+
+  it("saves nothing when the question about another moderator's change is declined", async () => {
+    const load = vi.fn().mockResolvedValueOnce(FILTER).mockResolvedValue({ ...FILTER, holdDays: 21 });
+    const { editor, deps } = setup({ load }, "cancelled");
+    await ready(editor);
+    add(editor, "casino");
+    editor.changed();
+    await vi.waitFor(() => expect(editor.getState().changedElsewhere).toBe(true));
+
+    await editor.save();
+
+    expect(deps.save).not.toHaveBeenCalled();
+    expect(editorDirty(editor.getState())).toBe(true);
+  });
+
+  it("asks once, with both sentences, when the save also stops filtering words", async () => {
+    const load = vi.fn().mockResolvedValueOnce(FILTER).mockResolvedValue({ ...FILTER, holdDays: 21 });
+    const { editor, questions } = setup({ load });
+    await ready(editor);
+    editor.dispatch({ type: "remove", index: 0 });
+    editor.changed();
+    await vi.waitFor(() => expect(editor.getState().changedElsewhere).toBe(true));
+
+    await editor.save();
+
+    expect(questions).toHaveLength(1);
+    expect(questions[0]?.description).toBe(
+      "Another moderator changed the word filter while you were editing. Saving replaces their changes with yours. 1 word will stop being filtered for everyone in this Space.",
+    );
+  });
+
+  it("keeps the question valid when a re-read finds the very rule that was described", async () => {
+    const load = vi.fn().mockResolvedValue(FILTER);
+    const gate = deferred<void>();
+    const answered: string[] = [];
+    const confirm = (async (request: ConfirmRequest<unknown>): Promise<ConfirmResult<unknown>> => {
+      await gate.promise;
+      const status = request.target?.isCurrent() === false ? "invalidated" : "confirmed";
+      answered.push(status);
+      return { status } as ConfirmResult<unknown>;
+    }) as WordFilterEditorDeps["confirm"];
+    const { editor, deps } = setup({ load, confirm });
+    await ready(editor);
+    editor.dispatch({ type: "remove", index: 0 });
+
+    const saving = editor.save();
+    // A change event whose answer is the rule already held: nothing changed under the question.
+    await editor.read(true);
+    gate.resolve();
+    await saving;
+
+    expect(answered).toEqual(["confirmed"]);
+    expect(deps.save).toHaveBeenCalledTimes(1);
   });
 
   it("keeps the draft and names the code when the backend refuses", async () => {

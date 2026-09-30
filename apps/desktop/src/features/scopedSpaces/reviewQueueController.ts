@@ -13,7 +13,7 @@ import type { ConfirmRequest, ConfirmResult } from "../../shared/ui/overlay/conf
 import type { ToastOptions } from "../../shared/ui/overlay/toastQueue";
 
 import type { ScopedActionResult } from "./scopedSpaceActions";
-import { HELD_GONE_CODE } from "./scopedWordFilterActions";
+import { approvalNotice } from "./scopedWordFilterActions";
 
 export interface QueueState {
   phase: "loading" | "ready" | "error";
@@ -89,7 +89,9 @@ export function createReviewQueue(deps: ReviewQueueDeps): ReviewQueue {
       set({ ...state, phase: "ready", errorCode: null, held });
     } catch (error) {
       // A queue already read stays on screen; only a first read that failed is an error.
-      if (state.phase !== "ready") set({ ...state, phase: "error", errorCode: commandErrorCode(error) });
+      if (state.phase !== "ready") {
+        set({ ...state, phase: "error", errorCode: commandErrorCode(error) });
+      }
     } finally {
       reading = false;
       if (readAgain && !disposed) {
@@ -107,19 +109,7 @@ export function createReviewQueue(deps: ReviewQueueDeps): ReviewQueue {
     const result = await deps.approve(held);
     if (disposed) return;
     setBusy(key, null);
-    if (result.ok) {
-      deps.notify({ tone: "positive", title: section.approved });
-    } else if (result.errorCode === HELD_GONE_CODE) {
-      deps.notify({ tone: "info", title: section.approveGone });
-    } else {
-      deps.notify({
-        tone: "danger",
-        title: section.approveFailed,
-        description: errors.errorMessage(result.errorCode),
-        dedupeKey: `held-approve:${key}`,
-        action: { label: errors.retry, onAction: () => void approve(key) },
-      });
-    }
+    deps.notify(approvalNotice(result, key, section, errors, () => void approve(key)));
     void read();
   }
 

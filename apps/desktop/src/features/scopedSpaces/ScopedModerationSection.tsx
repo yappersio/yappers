@@ -66,6 +66,9 @@ export function ScopedModerationSection({
         nameOf={nameOf}
         canDeleteOthers={canDeleteOthers}
       />
+      <h5 data-scope="word-filter" data-part="group-title" data-type="panel-title">
+        {messages.wordFilter.section.filterTitle}
+      </h5>
       <ScopedWordFilterEditor spaceId={spaceId} />
     </div>
   );

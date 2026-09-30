@@ -8,7 +8,12 @@ import {
   ScopedWordFilterEditorView,
   type WordFilterEditorViewProps,
 } from "./ScopedWordFilterEditor";
-import { editorReducer, INITIAL_EDITOR, type EditorAction, type EditorState } from "./wordFilterEditorModel";
+import {
+  editorReducer,
+  INITIAL_EDITOR,
+  type EditorAction,
+  type EditorState,
+} from "./wordFilterEditorModel";
 
 type Locale = "en" | "tr";
 
@@ -87,11 +92,12 @@ describe("the word filter editor with a filter", () => {
   });
 
   it("leaves out a group with no words, and says when there are none at all", () => {
-    const onlyMask = render(stateOf([{ type: "remove", index: 0 }, { type: "remove", index: 0 }, { type: "remove", index: 0 }]));
+    const removeFirst: EditorAction = { type: "remove", index: 0 };
+    const onlyMask = render(stateOf([removeFirst, removeFirst, removeFirst]));
     expect(onlyMask).toContain("Masked (1)");
     expect(onlyMask).not.toContain("Blocked");
     expect(onlyMask).not.toContain("Held for review (");
-    const none = render(stateOf([{ type: "remove", index: 3 }, { type: "remove", index: 2 }, { type: "remove", index: 1 }, { type: "remove", index: 0 }]));
+    const none = render(stateOf([removeFirst, removeFirst, removeFirst, removeFirst]));
     expect(none).toContain("No words yet. Add some above, or switch on a built-in list.");
   });
 
@@ -177,19 +183,17 @@ describe("saving from the editor", () => {
   });
 
   it("says how the last save ended", () => {
-    expect(render(stateOf([{ type: "holdDays", days: 9 }, { type: "saving" }, { type: "saved", changed: true }]))).toContain(
-      "Word filter saved.",
-    );
-    expect(render(stateOf([{ type: "holdDays", days: 9 }, { type: "saving" }, { type: "saved", changed: false }]))).toContain(
-      "Nothing changed.",
-    );
-    const failed = render(stateOf([{ type: "holdDays", days: 9 }, { type: "saving" }, { type: "saveFailed", errorCode: "scoped_rejected" }]));
+    const edit: EditorAction[] = [{ type: "holdDays", days: 9 }, { type: "saving" }];
+    expect(render(stateOf([...edit, { type: "saved", changed: true }]))).toContain("Word filter saved.");
+    expect(render(stateOf([...edit, { type: "saved", changed: false }]))).toContain("Nothing changed.");
+    const failed = render(stateOf([...edit, { type: "saveFailed", errorCode: "scoped_rejected" }]));
     expect(failed).toContain("Hub could not save the word filter.");
     expect(failed).toContain('role="alert"');
   });
 
   it("warns that another moderator saved meanwhile, with a reload", () => {
-    const state = stateOf([{ type: "holdDays", days: 9 }, { type: "refreshed", filter: { ...FILTER, holdDays: 30 } }]);
+    const elsewhere = { ...FILTER, holdDays: 30 };
+    const state = stateOf([{ type: "holdDays", days: 9 }, { type: "refreshed", filter: elsewhere }]);
     const html = render(state);
     expect(html).toContain("The word filter changed elsewhere");
     expect(html).toContain("your unsaved changes are lost");

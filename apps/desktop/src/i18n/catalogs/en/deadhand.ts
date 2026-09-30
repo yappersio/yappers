@@ -139,7 +139,6 @@ export const deadhandMessages = {
     shortcutNeedsModifier: "Add Ctrl, Alt or Win to that key.",
     shortcutRecord: "Choose a shortcut",
     shortcutRecording: "Press the keys… (Esc cancels)",
-    shortcutBusyWithVoice: "Push-to-talk already uses this key combination. Choose another.",
     proofTitle: "Show that you saved your recovery words",
     proofWordsLead:
       "After a wipe, your recovery words or another of your devices are the only way back into your account. Enter these words from your recovery phrase.",
@@ -181,7 +180,7 @@ export const deadhandMessages = {
   // The panic prompt, in the look's own card.
   panic: {
     title: "Wipe this device?",
-    lead: "This erases your account keys, messages, files and settings from this computer and restarts Hub as if it were just installed. It cannot be undone. Enter your app password to go on.",
+    lead: "This erases your account keys, messages, files and settings from this computer and restarts Hub as if it were just installed. A call or file transfer that is running ends. It cannot be undone. Enter your app password to go on.",
     passwordLabel: "App password",
     wipe: "Wipe this device",
     cancel: "Cancel",

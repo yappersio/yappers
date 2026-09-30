@@ -19,7 +19,7 @@ import {
   type EditorAction,
   type EditorState,
 } from "./wordFilterEditorModel";
-import { removedByRule } from "./wordFilterModel";
+import { removedByRule, sameRule } from "./wordFilterModel";
 
 export interface WordFilterEditorDeps {
   /** The Space's filter, as it stands. */
@@ -38,7 +38,7 @@ export interface WordFilterEditor {
   read(silent: boolean): Promise<void>;
   /** Back to reading, for the retry after a first read that failed. */
   restart(): Promise<void>;
-  /** The Space said something changed: read again, unless a save of ours is under way. */
+  /** The Space said something changed: read again, unless the write of a save of ours is out. */
   changed(): void;
   save(): Promise<void>;
   start(): Promise<void>;
@@ -50,7 +50,10 @@ export function createWordFilterEditor(deps: WordFilterEditorDeps): WordFilterEd
   let disposed = false;
   let reading = false;
   let readAgain = false;
+  // A save is under way (its question open, or its write out): no second save starts.
   let saving = false;
+  // The write of a save is out: what the Space says meanwhile is its own echo, not another moderator.
+  let writing = false;
   const listeners = new Set<() => void>();
 
   function dispatch(action: EditorAction) {
@@ -84,27 +87,40 @@ export function createWordFilterEditor(deps: WordFilterEditorDeps): WordFilterEd
     const current = state;
     if (saving || !editorCanSave(current) || current.draft === null || current.saved === null) return;
     const draft = current.draft;
+    const savedRule = ruleOf(current.saved);
     const text = deps.text();
     saving = true;
     let saved = false;
     try {
-      const removed = removedByRule(ruleOf(current.saved), draft);
-      if (removed.words > 0 || removed.lists > 0) {
+      const removed = removedByRule(savedRule, draft);
+      const stopsFiltering = removed.words > 0 || removed.lists > 0;
+      // The rule on screen is another moderator's, kept beside the draft: saving replaces it.
+      const overwrites = current.changedElsewhere;
+      if (stopsFiltering || overwrites) {
         const answer = await deps.confirm({
           title: text.saveConfirmTitle,
-          description: text.saveConfirmDetail(removed.words, removed.lists),
+          description: [
+            overwrites ? text.saveOverwriteDetail : null,
+            stopsFiltering ? text.saveConfirmDetail(removed.words, removed.lists) : null,
+          ]
+            .filter((line) => line !== null)
+            .join(" "),
           confirmLabel: text.saveConfirmAction,
           tone: "danger",
           target: {
             key: "word-filter",
-            isCurrent: () => !disposed,
+            // The rule the question described: another moderator saving meanwhile makes it stale.
+            isCurrent: () =>
+              !disposed && state.saved !== null && sameRule(ruleOf(state.saved), savedRule),
             invalidatedMessage: text.saveChanged,
           },
         });
         if (answer.status !== "confirmed") return;
       }
       dispatch({ type: "saving" });
+      writing = true;
       const result = await deps.save(draft);
+      writing = false;
       if (disposed) return;
       if (!result.ok) {
         dispatch({ type: "saveFailed", errorCode: result.errorCode });
@@ -114,6 +130,7 @@ export function createWordFilterEditor(deps: WordFilterEditorDeps): WordFilterEd
       saved = true;
     } finally {
       saving = false;
+      writing = false;
     }
     // The Space's own answer replaces what was saved; a change event that landed first found it clean.
     if (saved) void read(true);
@@ -132,7 +149,7 @@ export function createWordFilterEditor(deps: WordFilterEditorDeps): WordFilterEd
       return read(false);
     },
     changed() {
-      if (!saving) void read(true);
+      if (!writing) void read(true);
     },
     save,
     start() {

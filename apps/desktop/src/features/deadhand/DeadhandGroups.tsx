@@ -33,7 +33,7 @@ import {
 import { panicRegistrar, refreshDeadhandStatus } from "./deadhandRuntime";
 import { useDeadhandStore, type PanicShortcutState } from "./deadhandStore";
 
-/** How long a closed dialog stays mounted: its exit plays, and the words typed in it are then forgotten. */
+/** How long a closed dialog stays mounted: its exit plays, then the words typed in it are forgotten. */
 const DIALOG_EXIT_MS = 400;
 
 export interface DeadhandViewProps {
@@ -216,7 +216,9 @@ export function DeadhandGroups() {
   );
 
   function close(id: number) {
-    setDialog((current) => (current !== null && current.id === id ? { ...current, open: false } : current));
+    setDialog((current) =>
+      current !== null && current.id === id ? { ...current, open: false } : current,
+    );
     if (exit.current !== null) window.clearTimeout(exit.current);
     exit.current = window.setTimeout(() => {
       setDialog((current) => (current !== null && current.id === id ? null : current));

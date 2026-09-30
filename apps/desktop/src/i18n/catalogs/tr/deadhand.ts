@@ -127,7 +127,6 @@ export const deadhandMessages: MessageCatalog["deadhand"] = {
     shortcutNeedsModifier: "Bu tuşa Ctrl, Alt ya da Win ekle.",
     shortcutRecord: "Kısayol seç",
     shortcutRecording: "Tuşlara bas… (Esc iptal eder)",
-    shortcutBusyWithVoice: "Bas-konuş zaten bu tuş bileşimini kullanıyor. Başka bir tane seç.",
     proofTitle: "Kurtarma kelimelerini sakladığını göster",
     proofWordsLead:
       "Silmeden sonra hesabına dönmenin tek yolu kurtarma kelimelerin ya da başka bir cihazın. Kurtarma cümlenden şu kelimeleri gir.",
@@ -165,7 +164,7 @@ export const deadhandMessages: MessageCatalog["deadhand"] = {
 
   panic: {
     title: "Bu cihazdaki veriler silinsin mi?",
-    lead: "Bu bilgisayardaki hesap anahtarlarını, mesajları, dosyaları ve ayarları siler ve Hub'ı yeni kurulmuş gibi yeniden başlatır. Geri alınamaz. Devam etmek için uygulama parolanı gir.",
+    lead: "Bu bilgisayardaki hesap anahtarlarını, mesajları, dosyaları ve ayarları siler ve Hub'ı yeni kurulmuş gibi yeniden başlatır. Süren bir arama ya da dosya aktarımı sona erer. Geri alınamaz. Devam etmek için uygulama parolanı gir.",
     passwordLabel: "Uygulama parolası",
     wipe: "Bu cihazdaki verileri sil",
     cancel: "Vazgeç",

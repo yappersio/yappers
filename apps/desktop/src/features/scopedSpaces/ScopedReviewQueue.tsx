@@ -241,7 +241,7 @@ export interface ReviewQueueProps {
   canDeleteOthers: boolean;
 }
 
-/** The queue on a Space: reads it, follows its changes, and approves or deletes what a moderator picks. */
+/** The queue on a Space: reads it, follows its changes, approves or deletes what a moderator picks. */
 export function ScopedReviewQueue({
   spaceId,
   accountId,

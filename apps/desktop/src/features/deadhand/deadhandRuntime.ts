@@ -23,6 +23,7 @@ import {
 import { hideWindowToTray, summonWindow } from "../../bridge/panicWindowBridge";
 import { enCatalog } from "../../i18n/catalogs/en";
 import type { MessageCatalog } from "../../i18n/types";
+import { toast } from "../../shared/ui/overlay/toast";
 import { requestConfirm } from "../../shared/ui/overlay/useConfirm";
 import { createDeadhandFlow } from "./deadhandFlow";
 import { deadhandStore } from "./deadhandStore";
@@ -32,7 +33,7 @@ import { panicStore } from "./panicStore";
 
 let copy: MessageCatalog["deadhand"] = enCatalog.deadhand;
 
-/** The wording of the current language, for code that tells the person something but is no component. */
+/** The wording of the current language, for code that tells the person something without a component. */
 export function setDeadhandCopy(next: MessageCatalog["deadhand"]): void {
   copy = next;
 }
@@ -49,13 +50,6 @@ export function refreshDeadhandStatus(): Promise<void> {
     (status) => deadhandStore.getState().apply(status),
     () => deadhandStore.getState().markUnreadable(),
   );
-}
-
-/** Starts following the backend's deadhand into the store; returns the stop. */
-export function startDeadhand(): () => void {
-  const stop = followDeadhand((status) => deadhandStore.getState().apply(status));
-  void refreshDeadhandStatus();
-  return stop;
 }
 
 /** Turning a trigger on, changing it and turning it off, asking through the shared confirm. */
@@ -100,6 +94,28 @@ export const panicOpener = createPanicOpener({
   summon: summonWindow,
   hide: hideWindowToTray,
 });
+
+/**
+ * The trigger went off under an open prompt (another window turned it off, or the app password that
+ * guards it was removed): nothing is asked any more, the window goes back where it was, and the
+ * person is told nothing was wiped.
+ */
+function endPromptWhenDisarmed(): void {
+  if (!panicStore.getState().open || panicArmed()) return;
+  panicOpener.close();
+  toast.show({ tone: "info", title: deadhandCopy().panic.turnedOff });
+}
+
+/** Starts following the backend's deadhand into the store; returns the stop. */
+export function startDeadhand(): () => void {
+  const stopFollowing = followDeadhand((status) => deadhandStore.getState().apply(status));
+  const stopWatching = deadhandStore.subscribe(endPromptWhenDisarmed);
+  void refreshDeadhandStatus();
+  return () => {
+    stopFollowing();
+    stopWatching();
+  };
+}
 
 /** Holds the panic shortcut system-wide, whichever the status names. */
 export const panicRegistrar = createPanicRegistrar({

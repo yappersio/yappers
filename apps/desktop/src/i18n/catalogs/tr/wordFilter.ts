@@ -92,6 +92,8 @@ export const wordFilterMessages: MessageCatalog["wordFilter"] = {
       if (offLists > 0) parts.push(`${offLists} yerleşik liste`);
       return `${parts.join(" ve ")} bu Space'teki herkes için filtrelenmeyi bırakacak.`;
     },
+    saveOverwriteDetail:
+      "Sen düzenlerken başka bir denetçi kelime filtresini değiştirdi. Kaydedersen onun değişikliklerinin yerini seninkiler alır.",
     saveConfirmAction: "Kaydet",
     saveChanged: "Sen karar verirken kelime filtresi değişti. Hiçbir şey kaydedilmedi.",
 
@@ -105,7 +107,6 @@ export const wordFilterMessages: MessageCatalog["wordFilter"] = {
     queueTruncated: "En yeni 200 gösteriliyor.",
     queueChannel: (name: string): string => `#${name}`,
     queueUnknownChannel: "görmediğin bir kanal",
-    queueAuthorUnknown: "Bir üye",
     queueMatched: (entries: string): string => `Eşleşen: ${entries}`,
     queueNotReadable: "Bu mesaj bu cihazda henüz okunamıyor.",
     queueCount: (count: number): string => `${count} mesaj`,
@@ -146,8 +147,6 @@ export const wordFilterMessages: MessageCatalog["wordFilter"] = {
     matched: (entries: string): string => `Eşleşen: ${entries}`,
     approve: "Onayla",
     deleteHeld: "Sil",
-    approveFailed: "Hub mesajı onaylayamadı.",
-    approveGone: "Bu mesaj artık incelemede beklemiyor.",
   },
 
   composer: {

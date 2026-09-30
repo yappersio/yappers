@@ -48,6 +48,8 @@ describe("the panic prompt", () => {
     expect(html).toContain("Wipe this device?");
     expect(html).toContain("erases your account keys, messages, files and settings");
     expect(html).toContain("restarts Hub as if it were just installed");
+    // A call or transfer under way is one of the things a wipe ends.
+    expect(html).toContain("A call or file transfer that is running ends.");
     expect(html).toContain("cannot be undone");
     expect(html).toContain("Enter your app password to go on.");
     expect(html).toMatch(/type="password"/u);

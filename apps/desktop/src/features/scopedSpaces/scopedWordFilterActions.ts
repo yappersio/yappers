@@ -9,6 +9,8 @@ import {
   type ScopedWordFilterRule,
 } from "../../bridge/scopedWordFilterBridge";
 import { commandErrorCode } from "../../bridge/scopedValidation";
+import type { MessageCatalog } from "../../i18n/types";
+import type { ToastOptions } from "../../shared/ui/overlay/toastQueue";
 
 import { loadScopedChannelMessages } from "./scopedChannelMessagesQuery";
 import type { ScopedActionResult } from "./scopedSpaceActions";
@@ -56,4 +58,27 @@ export async function approveHeldMessageAction(
     if (errorCode === HELD_GONE_CODE) await loadScopedChannelMessages(store, spaceId, channelId);
     return { ok: false, errorCode };
   }
+}
+
+/**
+ * The notice an approval leaves, the same in the review queue and on the timeline's note: approved,
+ * "no longer waits" for a revision that is gone ({@link HELD_GONE_CODE}), or the refusal in words with
+ * a retry. `key` is the message's create operation id, so a repeated failure replaces its notice.
+ */
+export function approvalNotice(
+  result: ScopedActionResult,
+  key: string,
+  section: MessageCatalog["wordFilter"]["section"],
+  errors: MessageCatalog["scopedSpaces"],
+  retry: () => void,
+): ToastOptions {
+  if (result.ok) return { tone: "positive", title: section.approved };
+  if (result.errorCode === HELD_GONE_CODE) return { tone: "info", title: section.approveGone };
+  return {
+    tone: "danger",
+    title: section.approveFailed,
+    description: errors.errorMessage(result.errorCode),
+    dedupeKey: `held-approve:${key}`,
+    action: { label: errors.retry, onAction: retry },
+  };
 }

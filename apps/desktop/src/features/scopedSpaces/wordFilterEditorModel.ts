@@ -92,7 +92,8 @@ export function editorDirty(state: EditorState): boolean {
 
 /** Whether the draft can be saved now: it changes something, all of it valid, and no save is out. */
 export function editorCanSave(state: EditorState): boolean {
-  return editorDirty(state) && !state.saving && state.draft !== null && holdDaysValid(state.draft.holdDays);
+  const { draft } = state;
+  return editorDirty(state) && !state.saving && draft !== null && holdDaysValid(draft.holdDays);
 }
 
 function adopt(state: EditorState, filter: ScopedWordFilter): EditorState {
@@ -153,7 +154,7 @@ export function editorReducer(state: EditorState, action: EditorAction): EditorS
         ? state
         : { ...state, draft: withPreset(state.draft, action.list, action.action), outcome: null };
     case "holdDays": {
-      if (state.draft === null) return state;
+      if (state.draft === null || !Number.isFinite(action.days)) return state;
       const days = Math.min(Math.max(Math.round(action.days), 1), SCOPED_WORD_FILTER_MAX_HOLD_DAYS);
       return { ...state, draft: { ...state.draft, holdDays: days }, outcome: null };
     }

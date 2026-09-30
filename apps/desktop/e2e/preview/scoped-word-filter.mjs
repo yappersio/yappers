@@ -35,8 +35,8 @@ const UTF8 = new TextEncoder();
 function fold(text) {
   return text
     .normalize("NFD")
-    .replace(/[̀-ͯ]/gu, "")
-    .replace(/ı/gu, "i")
+    .replace(/[\u0300-\u036f]/gu, "")
+    .replace(/\u0131/gu, "i")
     .toLowerCase();
 }
 
@@ -192,7 +192,8 @@ export function wordFilterHandlers(context, messages) {
         (left, right) => LISTS.indexOf(left.list) - LISTS.indexOf(right.list),
       );
       const operationIds = [];
-      if (!sameParts({ presets: current.presets, holdDays: current.holdDays }, { presets: nextPresets, holdDays: args.holdDays })) {
+      const settingsNow = { presets: current.presets, holdDays: current.holdDays };
+      if (!sameParts(settingsNow, { presets: nextPresets, holdDays: args.holdDays })) {
         operationIds.push(context.nextId("word-filter-settings"));
       }
       if (!sameParts(current.entries, entries)) operationIds.push(context.nextId("word-filter-entries"));
