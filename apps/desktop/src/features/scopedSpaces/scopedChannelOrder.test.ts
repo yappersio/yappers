@@ -1,11 +1,59 @@
 import { describe, expect, it } from "vitest";
 
 import {
+  scopedChannelDragOrder,
   scopedChannelMoveDownNeighbors,
   scopedChannelMoveNeighbors,
   scopedChannelMoveToCategoryNeighbors,
   scopedChannelMoveUpNeighbors,
 } from "./scopedChannelOrder";
+
+describe("newly created channel dragging", () => {
+  it("keeps authoritative equal-key tie order without sorting channel ids", () => {
+    expect(scopedChannelDragOrder(["z", "a", "new"], null)).toEqual(["z", "a", "new"]);
+  });
+
+  it("adds a new channel to an active drag and removes a deleted channel", () => {
+    expect(scopedChannelDragOrder(["a", "b", "new"], ["b", "removed", "a"])).toEqual([
+      "b", "a", "new",
+    ]);
+    expect(scopedChannelDragOrder(["a", "new", "b"], ["a", "b"])).toEqual(["a", "new", "b"]);
+  });
+
+  it.each([
+    [0, null, "a"],
+    [1, "a", "b"],
+    [2, "b", "c"],
+    [3, "c", null],
+  ])("drags a newly created channel to index %s", (index, after, before) => {
+    const order = scopedChannelDragOrder(["a", "b", "c", "new"], ["a", "b", "c"]);
+    expect(scopedChannelMoveNeighbors(order, "new", index as number)).toEqual({
+      afterChannelId: after,
+      beforeChannelId: before,
+    });
+  });
+
+  it("moves a newly created channel up and down from its current position", () => {
+    expect(scopedChannelMoveUpNeighbors(["a", "new", "b"], "new")).toEqual({
+      afterChannelId: null, beforeChannelId: "a",
+    });
+    expect(scopedChannelMoveDownNeighbors(["a", "new", "b"], "new")).toEqual({
+      afterChannelId: "b", beforeChannelId: null,
+    });
+  });
+
+  it("drags a newly created channel into and out of a category", () => {
+    expect(scopedChannelMoveNeighbors(["other"], "new", 0)).toEqual({
+      afterChannelId: null, beforeChannelId: "other",
+    });
+    expect(scopedChannelMoveToCategoryNeighbors(["a", "b"], "new")).toEqual({
+      afterChannelId: "b", beforeChannelId: null,
+    });
+    expect(scopedChannelMoveToCategoryNeighbors([], "new")).toEqual({
+      afterChannelId: null, beforeChannelId: null,
+    });
+  });
+});
 
 describe("scopedChannelMoveNeighbors", () => {
   const order = ["a", "b", "c", "d"];

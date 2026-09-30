@@ -2055,6 +2055,9 @@ impl ScopedRoomUseCases {
     ///   other neighbour's bucket instead, ...); both are a precise refusal
     ///   naming exactly which neighbour was the problem.
     ///
+    /// Equal-key neighbours in the current `(key, id)` order are repaired
+    /// with an atomic batch of placements for just that tied group. Each
+    /// placement still requires the channel's ordinary management permission.
     /// **Order key exhaustion.** [`ScopedRoomError::OrderKeyBoundReached`]
     /// when the generator finds no room at the requested position -- either
     /// genuinely out of room, or the two neighbours are no longer in that
@@ -2087,27 +2090,44 @@ impl ScopedRoomUseCases {
         let local_authority = self.local_account_authority(room_id)?;
         let account_id = local_authority.account_id();
 
-        let channel = authoring::channel_scope(room_id, channel_id);
         let state = governance::state(&self.app, room_id)?;
         authoring::require_space_member(&state, room_id, account_id)?;
-        let order_key = authoring::resolve_move_order_key(&state, room_id, category_id, neighbors)?;
-
-        let action = RoomChannelPlacementSetAction {
-            version: WireVersion::new(),
+        let placements = authoring::resolve_move_placements(
+            &state,
+            room_id,
+            channel_id,
             category_id,
-            order_key,
-        };
-        let control = RoomScopedControlAction::channel_placement_set(&action)?;
-        let signed = governance::sign(
-            &self.app,
-            device,
-            channel,
-            &local_authority,
-            &control,
-            &[],
-            now_ms,
+            neighbors,
         )?;
-        let operation_id = signed.unsigned.operation_id;
+        let mut batch = Vec::with_capacity(placements.len());
+        let mut operation_id = None;
+        let mut scopes = vec![StateInvalidationScope::Space { room_id }];
+        for (placed_channel_id, order_key) in placements {
+            let action = RoomChannelPlacementSetAction {
+                version: WireVersion::new(),
+                category_id,
+                order_key,
+            };
+            let control = RoomScopedControlAction::channel_placement_set(&action)?;
+            let signed = governance::sign(
+                &self.app,
+                device,
+                authoring::channel_scope(room_id, placed_channel_id),
+                &local_authority,
+                &control,
+                &batch,
+                now_ms,
+            )?;
+            if placed_channel_id == channel_id {
+                operation_id = Some(signed.unsigned.operation_id);
+            }
+            batch.push(signed);
+            scopes.push(StateInvalidationScope::SpaceChannel {
+                room_id,
+                channel_id: placed_channel_id,
+            });
+        }
+        let operation_id = operation_id.expect("placements include the moved channel");
 
         let mut authorities = BTreeMap::new();
         authorities.insert((room_id, account_id), local_authority);
@@ -2117,19 +2137,7 @@ impl ScopedRoomUseCases {
         // `ScopedChannelSummary` -- the latter is exactly
         // `Self::grant_channel_access`'s own "a channel-specific attribute
         // changed" reasoning for also publishing `SpaceChannel`.
-        self.commit_one(
-            room_id,
-            signed,
-            Vec::new(),
-            &authorities,
-            vec![
-                StateInvalidationScope::Space { room_id },
-                StateInvalidationScope::SpaceChannel {
-                    room_id,
-                    channel_id,
-                },
-            ],
-        )?;
+        self.commit_operations(room_id, batch, Vec::new(), &authorities, scopes)?;
 
         Ok(operation_id)
     }

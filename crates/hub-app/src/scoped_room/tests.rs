@@ -4009,6 +4009,11 @@ fn move_channel_rejects_neighbors_that_are_no_longer_ordered() {
         )
         .unwrap();
 
+    let (low, high) = if channel_x < channel_y {
+        (channel_x, channel_y)
+    } else {
+        (channel_y, channel_x)
+    };
     let error = owner
         .app
         .scoped_rooms()
@@ -4018,8 +4023,8 @@ fn move_channel_rejects_neighbors_that_are_no_longer_ordered() {
             channel_z,
             None,
             ScopedChannelNeighbors {
-                after: Some(channel_x),
-                before: Some(channel_y),
+                after: Some(high),
+                before: Some(low),
             },
             1_060,
         )
@@ -4115,6 +4120,121 @@ fn new_channels_list_in_creation_order_and_move_past_a_voice_channel() {
         .create_channel(device, room_id, "later", 1_060)
         .unwrap();
     assert_eq!(order(&listed()), vec![voice, chat, news, later]);
+}
+
+#[test]
+fn move_channel_repairs_equal_keys_and_moves_in_every_direction() {
+    let owner = TestAccount::create("batch-d-equal-keys");
+    let rooms = owner.app.scoped_rooms();
+    let device = owner.device();
+    let room_id = rooms.create_space(device, "Space", 1_000).unwrap().room_id;
+    let a = rooms.create_channel(device, room_id, "a", 1_010).unwrap();
+    let b = rooms.create_channel(device, room_id, "b", 1_020).unwrap();
+    let fresh = rooms
+        .create_channel(device, room_id, "fresh", 1_030)
+        .unwrap();
+    for (index, channel_id) in [a, b].into_iter().enumerate() {
+        rooms
+            .move_channel(
+                device,
+                room_id,
+                channel_id,
+                None,
+                ScopedChannelNeighbors {
+                    after: None,
+                    before: None,
+                },
+                1_040 + index as u64,
+            )
+            .unwrap();
+    }
+    let (low, high) = if a < b { (a, b) } else { (b, a) };
+    let order = || {
+        rooms
+            .channels(room_id)
+            .unwrap()
+            .into_iter()
+            .map(|channel| channel.channel_id)
+            .collect::<Vec<_>>()
+    };
+    rooms
+        .move_channel(
+            device,
+            room_id,
+            fresh,
+            None,
+            ScopedChannelNeighbors {
+                after: Some(low),
+                before: Some(high),
+            },
+            1_050,
+        )
+        .expect("insert between equal-key siblings");
+    assert_eq!(order(), vec![low, fresh, high]);
+    let keys: Vec<_> = rooms
+        .channels(room_id)
+        .unwrap()
+        .into_iter()
+        .map(|channel| channel.order_key)
+        .collect();
+    assert!(keys.windows(2).all(|pair| pair[0] < pair[1]));
+    for (after, before, expected, now) in [
+        (None, Some(low), vec![fresh, low, high], 1_060),
+        (Some(high), None, vec![low, high, fresh], 1_070),
+        (Some(low), Some(high), vec![low, fresh, high], 1_080),
+    ] {
+        rooms
+            .move_channel(
+                device,
+                room_id,
+                fresh,
+                None,
+                ScopedChannelNeighbors { after, before },
+                now,
+            )
+            .unwrap();
+        assert_eq!(order(), expected);
+    }
+    let category = rooms
+        .create_category(device, room_id, "Category", 1_090)
+        .unwrap();
+    rooms
+        .move_channel(
+            device,
+            room_id,
+            fresh,
+            Some(category),
+            ScopedChannelNeighbors {
+                after: None,
+                before: None,
+            },
+            1_100,
+        )
+        .unwrap();
+    assert_eq!(
+        rooms
+            .channels(room_id)
+            .unwrap()
+            .iter()
+            .find(|c| c.channel_id == fresh)
+            .unwrap()
+            .category_id,
+        Some(category)
+    );
+    rooms
+        .move_channel(
+            device,
+            room_id,
+            fresh,
+            None,
+            ScopedChannelNeighbors {
+                after: Some(low),
+                before: Some(high),
+            },
+            1_110,
+        )
+        .unwrap();
+    assert_eq!(order(), vec![low, fresh, high]);
 }
 
 /// ADR 0055 plan slice S21/S18: `edit_text` and `delete_message` each

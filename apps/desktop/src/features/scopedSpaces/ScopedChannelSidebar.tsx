@@ -36,6 +36,7 @@ import { ScopedUnreadCount } from "./ScopedUnreadCount";
 import { ScopedVoiceChannelItem } from "./ScopedVoiceChannelItem";
 import { channelRowSign } from "./channelGlyphModel";
 import { isChannelListEmptySpace, scopedChannelMenuEntries } from "./scopedChannelMenu";
+import { scopedChannelDragOrder } from "./scopedChannelOrder";
 import { fetchScopedSpaceChannels } from "./scopedSpaceQueries";
 import { scopedSpaceQueryStore, type ScopedQueryEntry } from "./scopedSpaceQueryStore";
 import {
@@ -400,7 +401,7 @@ function ChannelCategoryRows({
 }) {
   const realOrder = useMemo(() => group.channels.map((channel) => channel.channelId), [group.channels]);
   const [dragOrder, setDragOrder] = useState<string[] | null>(null);
-  const displayOrder = dragOrder ?? realOrder;
+  const displayOrder = useMemo(() => scopedChannelDragOrder(realOrder, dragOrder), [realOrder, dragOrder]);
   const byId = useMemo(
     () => new Map(group.channels.map((channel) => [channel.channelId, channel])),
     [group.channels],

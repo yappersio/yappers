@@ -17,6 +17,28 @@ export interface ScopedChannelMoveNeighbors {
   beforeChannelId: string | null;
 }
 
+/** Keeps a drag preview in the authoritative bucket: removed rows disappear and new rows join
+ * at their returned position. The backend resolves equal placement keys by channel id; the UI
+ * keeps that returned order rather than sorting the ids independently of their keys. */
+export function scopedChannelDragOrder(
+  orderedChannelIds: readonly string[],
+  dragOrder: readonly string[] | null,
+): string[] {
+  if (dragOrder === null) return [...orderedChannelIds];
+  const live = new Set(orderedChannelIds);
+  const preview = dragOrder.filter((id) => live.has(id));
+  const existing = new Set(preview);
+  for (let index = 0; index < orderedChannelIds.length; index += 1) {
+    const id = orderedChannelIds[index];
+    if (existing.has(id)) continue;
+    const following = orderedChannelIds.slice(index + 1).find((next) => existing.has(next));
+    const target = following === undefined ? preview.length : preview.indexOf(following);
+    preview.splice(target, 0, id);
+    existing.add(id);
+  }
+  return preview;
+}
+
 /**
  * The after/before neighbour ids for placing `channelId` at `targetIndex` of
  * `orderedChannelIds` -- the destination bucket's current order, which may

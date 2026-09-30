@@ -398,6 +398,97 @@ pub(super) fn resolve_move_order_key(
     generated.map_err(|_| ScopedRoomError::OrderKeyBoundReached { room_id })
 }
 
+/// Repairs a crowded group with ordinary placement operations. Equal keys
+/// from older stores or concurrent moves still have the projection's `(key, id)`
+/// order; a valid gap in that order must remain draggable.
+pub(super) fn resolve_move_placements(
+    state: &GovernanceState,
+    room_id: RoomId,
+    channel_id: RoomChannelId,
+    target_category_id: Option<RoomCategoryId>,
+    neighbors: ScopedChannelNeighbors,
+) -> Result<Vec<(RoomChannelId, OrderKey)>, ScopedRoomError> {
+    if neighbors.after == Some(channel_id) || neighbors.before == Some(channel_id) {
+        return Err(ScopedRoomError::OrderKeyBoundReached { room_id });
+    }
+    match resolve_move_order_key(state, room_id, target_category_id, neighbors) {
+        Ok(key) => return Ok(vec![(channel_id, key)]),
+        Err(ScopedRoomError::OrderKeyBoundReached { .. }) => {}
+        Err(error) => return Err(error),
+    }
+    let mut siblings: Vec<_> = state
+        .channels()
+        .filter(|(id, channel)| *id != channel_id && channel.archived.is_none())
+        .map(|(id, _)| (id, resolved_channel_bucket(state, id)))
+        .filter(|(_, (bucket, _))| *bucket == target_category_id)
+        .map(|(id, (_, key))| (id, key))
+        .collect();
+    siblings.sort_by(|a, b| a.1.cmp(&b.1).then_with(|| a.0.cmp(&b.0)));
+    let after = neighbors
+        .after
+        .and_then(|id| siblings.iter().position(|(candidate, _)| *candidate == id));
+    let before = neighbors
+        .before
+        .and_then(|id| siblings.iter().position(|(candidate, _)| *candidate == id));
+    if after
+        .zip(before)
+        .is_some_and(|(after, before)| after + 1 != before)
+        || (neighbors.after.is_some() && after.is_none())
+        || (neighbors.before.is_some() && before.is_none())
+    {
+        return Err(ScopedRoomError::OrderKeyBoundReached { room_id });
+    }
+    let (Some(after), Some(before)) = (after, before) else {
+        return Err(ScopedRoomError::OrderKeyBoundReached { room_id });
+    };
+    let tied_key = &siblings[after].1;
+    if *tied_key != siblings[before].1 {
+        return Err(ScopedRoomError::OrderKeyBoundReached { room_id });
+    }
+    let start = siblings
+        .iter()
+        .position(|(_, key)| key == tied_key)
+        .unwrap();
+    let end = siblings
+        .iter()
+        .rposition(|(_, key)| key == tied_key)
+        .unwrap()
+        + 1;
+    let lower = start.checked_sub(1).map(|index| &siblings[index].1);
+    let upper = siblings.get(end).map(|(_, key)| key);
+    let above = upper.map_or_else(
+        || tied_key.after(),
+        |upper| OrderKey::between(tied_key, upper),
+    );
+    let below = lower.map_or_else(
+        || tied_key.before(),
+        |lower| OrderKey::between(lower, tied_key),
+    );
+    let mut group: Vec<_> = siblings[start..end].iter().map(|(id, _)| *id).collect();
+    group.insert(after - start + 1, channel_id);
+    for prefix in [above, below].into_iter().flatten() {
+        let placements: Option<Vec<_>> = group
+            .iter()
+            .enumerate()
+            .map(|(index, id)| {
+                let mut bytes = prefix.as_bytes().to_vec();
+                bytes.extend_from_slice(format!("!{:016x}", index + 1).as_bytes());
+                let key = OrderKey::from_bytes(bytes).ok()?;
+                if lower.is_some_and(|lower| key <= *lower)
+                    || upper.is_some_and(|upper| key >= *upper)
+                {
+                    return None;
+                }
+                Some((*id, key))
+            })
+            .collect();
+        if let Some(placements) = placements {
+            return Ok(placements);
+        }
+    }
+    Err(ScopedRoomError::OrderKeyBoundReached { room_id })
+}
+
 /// This device's next `author_seq`/`previous_operation_id` pair for `scope`:
 /// `(1, None)` if it has never authored anything admitted there, else
 /// `(highest + 1, Some(that operation's id))`. Scoped per (scope, account,
