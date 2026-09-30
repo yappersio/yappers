@@ -225,7 +225,10 @@ export function createEncodeRuntime(scope: EncodeScope): EncodeRuntime {
       next.choice.hardwareAcceleration !== choice.hardwareAcceleration;
     const sizeChanged = next.size.width !== size.width || next.size.height !== size.height;
     const restarts = sizeChanged || encoderChanged;
-    if (!restarts && next.bitrateBps === bitrateBps) return;
+    if (!restarts && next.bitrateBps === bitrateBps) {
+      clearPending();
+      return;
+    }
     if (!restarts) {
       const wait = lastConfigured + MIN_RECONFIGURE_MS - scope.now();
       if (wait > 0) {

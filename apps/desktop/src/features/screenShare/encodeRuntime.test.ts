@@ -407,6 +407,20 @@ describe("the targets", () => {
     expect(h.timers.size).toBe(0);
   });
 
+  it("cancels a pending lower bitrate and frame rate when the current targets return", async () => {
+    const h = harness();
+    const capture = h.start();
+    h.advance(1_000);
+    h.runtime.handle(targets({ bitrateBps: 1_000_000, fps: 15 }));
+    expect(h.timers.size).toBe(1);
+    h.runtime.handle(targets({}));
+    expect(h.timers.size).toBe(0);
+    h.advance(MIN_RECONFIGURE_MS * 2);
+    expect(h.encoder().configs).toHaveLength(1);
+    await capture.feed(...captured(0, 33_333, 30));
+    expect(h.encoder().encoded).toHaveLength(30);
+  });
+
   it("reconfigures at once for a new size, and the next frame is a keyframe", async () => {
     const h = harness();
     const capture = h.start();
