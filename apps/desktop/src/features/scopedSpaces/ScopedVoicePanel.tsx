@@ -9,7 +9,7 @@ import {
   TriangleAlert,
   Waypoints,
 } from "lucide-react";
-import { useEffect, useMemo } from "react";
+import { useEffect, useMemo, type ReactNode } from "react";
 import { useNavigate } from "react-router";
 
 import type { ScopedSpaceSummary } from "../../bridge/scopedSpacesBridge";
@@ -24,6 +24,7 @@ import { userTextLang } from "../../shared/theme/userTextLang";
 import { HubButton, HubIconButton } from "../../shared/ui/primitive/HubButton";
 import { HubKbd } from "../../shared/ui/primitive/HubKbd";
 import { HubTooltip } from "../../shared/ui/primitive/HubTooltip";
+import { ScreenSharePanelSection } from "../screenShare/ScreenSharePanelSection";
 
 import { ScopedVoiceSettingsPopover } from "./ScopedVoiceSettings";
 import { VoiceClock, useVoicePresence, voiceLinkSignature } from "./ScopedVoiceStage";
@@ -160,11 +161,17 @@ function ConnectedVoicePanel({
 
   const channels = channelsEntry?.kind === "channels" ? channelsEntry.channels : [];
   const self = participants.find((participant) => participant.isLocal);
+  const channelName = channels.find((item) => item.channelId === channel.channelId)?.name ?? null;
+  const openStage = () =>
+    void navigate(buildSpaceChannelRoute(channel.spaceId, channel.channelId), {
+      state: productLocationState(accountId),
+    });
+  const shareText = messages.screenShare;
   return (
     <ScopedVoicePanel
       voice={voice}
       channel={channel}
-      channelName={channels.find((item) => item.channelId === channel.channelId)?.name ?? null}
+      channelName={channelName}
       spaceName={spaces.find((space) => space.spaceId === channel.spaceId)?.name ?? null}
       pending={pending}
       errorCode={errorCode}
@@ -173,11 +180,18 @@ function ConnectedVoicePanel({
       links={links}
       speaking={speaking}
       selfSinceMs={self?.sinceMs ?? null}
-      onOpenStage={() =>
-        void navigate(buildSpaceChannelRoute(channel.spaceId, channel.channelId), {
-          state: productLocationState(accountId),
-        })
+      screenShare={
+        <ScreenSharePanelSection
+          description={
+            channelName === null ? shareText.goLiveHere : shareText.goLiveIn(channelName)
+          }
+          canShare={pending !== "join"}
+          nameOf={(member) => scopedAuthor(member, naming).name}
+          sharerName={(sharer) => scopedAuthor(sharer.accountId, naming).name}
+          onOpenStage={openStage}
+        />
       }
+      onOpenStage={openStage}
       onToggleMute={() =>
         void toggleScopedVoiceFlag(scopedVoiceStore, scopedSpaceQueryStore, "mute")
       }
@@ -215,7 +229,9 @@ async function leaveFromPanel(fromFocus: boolean): Promise<void> {
  * (`aria-pressed`), Voice settings and Leave. The channel line is the
  * reserved line: a notice (a media error with Try again, the global
  * shortcut's failure, a refused command) takes its place, in the panel's
- * one alert region, and the panel never grows.
+ * one alert region, and the panel never grows. Under the link line sits the
+ * screen sharing (`screenShare`, T13): Share screen, the live section, or the
+ * stream being watched.
  */
 export function ScopedVoicePanel({
   voice,
@@ -229,6 +245,7 @@ export function ScopedVoicePanel({
   links,
   speaking,
   selfSinceMs,
+  screenShare,
   onOpenStage,
   onToggleMute,
   onToggleDeafen,
@@ -249,6 +266,8 @@ export function ScopedVoicePanel({
   speaking: boolean;
   /** This device's own `sinceMs` in the channel, in Unix milliseconds, once the participants loaded. */
   selfSinceMs: number | null;
+  /** The screen sharing section (T13), under the link line. */
+  screenShare?: ReactNode;
   onOpenStage(): void;
   onToggleMute(): void;
   onToggleDeafen(): void;
@@ -446,6 +465,7 @@ export function ScopedVoicePanel({
           </span>
         )}
       </p>
+      {screenShare}
       <div data-scope="voice-panel" data-part="controls">
         <HubIconButton
           data-voice-part="panel-mute"

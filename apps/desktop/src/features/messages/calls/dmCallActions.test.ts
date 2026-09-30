@@ -226,6 +226,12 @@ describe("startDmCall", () => {
         subscribe: store.subscribe,
         hangUp: async () => {},
       },
+      share: {
+        sharing: () => false,
+        picking: () => false,
+        subscribe: () => () => {},
+        stop: async () => {},
+      },
       names: { peer: () => "Aiko", channel: () => "Lounge" },
       messages: () => enCatalog,
       notify: () => {},

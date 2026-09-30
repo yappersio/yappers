@@ -44,9 +44,13 @@ import { HubTooltip } from "../../shared/ui/primitive/HubTooltip";
 import { HubVisuallyHidden } from "../../shared/ui/primitive/HubVisuallyHidden";
 import { registerAmbientLoop } from "../../shared/ui/motion/ambientPolicy";
 import { useCanonicalStore } from "../../state/canonical/canonicalStore";
+import { StreamStage } from "../screenShare/StreamStage";
+import { streamers, useLiveKeys } from "../screenShare/streamersStore";
+import { useWatchState } from "../screenShare/useScreenShare";
 
 import { ScopedVoiceSettingsPopover } from "./ScopedVoiceSettings";
 import { ScopedVoiceStageBar } from "./ScopedVoiceStageBar";
+import { ScopedVoiceStrip } from "./ScopedVoiceStrip";
 import { ScopedVoiceListRow, ScopedVoiceTile } from "./ScopedVoiceTile";
 import {
   SCOPED_SPACE_LIST_KEY,
@@ -54,11 +58,12 @@ import {
   scopedVoiceParticipantsKey,
 } from "./scopedSpaceQueryRuntime";
 import { scopedSpaceQueryStore, useScopedSpaceQuery } from "./scopedSpaceQueryStore";
+import { watchVoiceTile } from "./scopedScreenShareActions";
 import { scopedAuthor } from "./scopedTimelineAdapter";
 import { useScopedNaming } from "./useScopedNaming";
 import { joinScopedVoiceChannel, retryScopedVoiceMedia } from "./scopedVoiceActions";
 import { scopedVoiceBindingLabel } from "./scopedVoiceKeyBinding";
-import { scopedVoiceDeviceKey } from "./scopedVoiceModel";
+import { scopedVoiceSpeaksIn } from "./scopedVoiceModel";
 import { fetchScopedVoiceParticipants } from "./scopedVoiceParticipantsQuery";
 import { scopedVoiceStore, useScopedVoiceStore, type ScopedVoiceCommand } from "./scopedVoiceStore";
 import {
@@ -203,21 +208,11 @@ export function useVoicePresence(spaceId: string, held: boolean, signature: stri
 // renders only the parts whose flag changed (the speaking set moves up to
 // ten times a second).
 
-function speaksIn(
-  speakers: ScopedVoiceSpeakers,
-  spaceId: string,
-  channelId: string,
-  key: string,
-): boolean {
-  if (speakers.spaceId !== spaceId || speakers.channelId !== channelId) return false;
-  return speakers.speakers.some(
-    (speaker) => scopedVoiceDeviceKey(speaker.accountId, speaker.deviceId) === key,
-  );
-}
-
 /** Whether the device `key` speaks in `channelId` of `spaceId` now. */
 export function useVoiceSpeaking(spaceId: string, channelId: string, key: string): boolean {
-  return useScopedVoiceStore((state) => speaksIn(state.speakers, spaceId, channelId, key));
+  return useScopedVoiceStore((state) =>
+    scopedVoiceSpeaksIn(state.speakers, spaceId, channelId, key),
+  );
 }
 
 // ---------------------------------------------------------------------------
@@ -282,6 +277,12 @@ export function useVoiceChannelView(
       : null,
   );
   const participantsMissing = participantsEntry === null;
+  const live = useLiveKeys(spaceId, channelId);
+
+  // Who is live in the channel (T13): the LIVE badges, asked again at the channel's invalidation.
+  useEffect(() => {
+    void streamers.fetch(spaceId, channelId);
+  }, [spaceId, channelId]);
 
   useEffect(() => {
     if (!participantsMissing) return;
@@ -313,8 +314,9 @@ export function useVoiceChannelView(
         (participant) =>
           voiceParticipantName(participant, naming),
         presence.links,
+        live,
       ),
-    [participants, speakingKnown, naming, presence.links],
+    [participants, speakingKnown, naming, presence.links, live],
   );
   const othersOnline = useMemo(
     () =>
@@ -430,7 +432,14 @@ const ConnectedVoiceTile = memo(function ConnectedVoiceTile({
   channelId: string;
 }) {
   const speaking = useVoiceSpeaking(spaceId, channelId, tile.key);
-  return <ScopedVoiceTile tile={tile} speaking={speaking} spaceId={spaceId} />;
+  return (
+    <ScopedVoiceTile
+      tile={tile}
+      speaking={speaking}
+      spaceId={spaceId}
+      onWatch={() => watchVoiceTile(spaceId, channelId, tile)}
+    />
+  );
 });
 
 const ConnectedVoiceListRow = memo(function ConnectedVoiceListRow({
@@ -443,7 +452,14 @@ const ConnectedVoiceListRow = memo(function ConnectedVoiceListRow({
   channelId: string;
 }) {
   const speaking = useVoiceSpeaking(spaceId, channelId, tile.key);
-  return <ScopedVoiceListRow tile={tile} speaking={speaking} spaceId={spaceId} />;
+  return (
+    <ScopedVoiceListRow
+      tile={tile}
+      speaking={speaking}
+      spaceId={spaceId}
+      onWatch={() => watchVoiceTile(spaceId, channelId, tile)}
+    />
+  );
 });
 
 /** The name the live sign shows: the first speaker who is not this device, else this device. */
@@ -456,9 +472,8 @@ function nowSpeakingName(
   if (speakers.spaceId !== spaceId || speakers.channelId !== channelId) return null;
   let local: string | null = null;
   for (const tile of tiles) {
-    if (!speaksIn(speakers, spaceId, channelId, tile.key) || tile.baseState !== "listening") {
-      continue;
-    }
+    const speaks = scopedVoiceSpeaksIn(speakers, spaceId, channelId, tile.key);
+    if (!speaks || tile.baseState !== "listening") continue;
     if (!tile.isLocal) return tile.name;
     local = tile.name;
   }
@@ -649,6 +664,17 @@ export function ScopedVoiceStageView({
           ? "empty"
           : "not-joined";
   const firstRelayed = view.tiles.find((tile) => tile.path === "relayed");
+  // A stream this device watches puts the stage in focus on it (T13, SS5); the sharer's tile is
+  // found by device, and a watch that ended shows its reason here while the sharer is in the call.
+  const watch = useWatchState();
+  const watched = watch.sharer ?? watch.ended?.sharer ?? null;
+  const watchedTile =
+    view.joined && watched !== null
+      ? view.tiles.find(
+          (tile) => tile.accountId === watched.accountId && tile.deviceId === watched.deviceId,
+        )
+      : undefined;
+  const watching = watchedTile !== undefined && (watch.phase !== "idle" || watch.ended !== null);
   const shownOnline = view.othersOnline.slice(0, 2);
   const joinDisabled = view.pending !== null && !view.joining;
   useAmbientPause(scrollRef, crowd === "few" || crowd === "grid");
@@ -823,6 +849,7 @@ export function ScopedVoiceStageView({
         data-part="root"
         data-state={state}
         data-crowd={crowd}
+        data-watching={watching ? "" : undefined}
         aria-labelledby={titleId}
         style={
           {
@@ -868,7 +895,13 @@ export function ScopedVoiceStageView({
           </HubCallout>
         )}
         <div ref={scrollRef} data-scope="voice-stage" data-part="scroll">
-          {(crowd === "few" || crowd === "grid") && (
+          {watching && watchedTile !== undefined && (
+            <div data-scope="stream-layout" data-part="root">
+              <StreamStage name={watchedTile.name} />
+              <ScopedVoiceStrip tiles={view.tiles} spaceId={spaceId} channelId={channelId} />
+            </div>
+          )}
+          {!watching && (crowd === "few" || crowd === "grid") && (
             <ul
               data-scope="voice-stage"
               data-part="tiles"
@@ -884,7 +917,7 @@ export function ScopedVoiceStageView({
               ))}
             </ul>
           )}
-          {crowd === "list" && (
+          {!watching && crowd === "list" && (
             <ul
               data-scope="voice-stage"
               data-part="list"
@@ -958,6 +991,7 @@ export function ScopedVoiceStageView({
             <ScopedVoiceStageBar
               voice={view.voice}
               channel={view.voice.channel}
+              channelName={view.channel?.name ?? null}
               pending={view.pending}
               counts={view.counts}
               pushToTalkKey={pushToTalkKey}

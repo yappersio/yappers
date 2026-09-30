@@ -7,6 +7,7 @@ import { userTextLang } from "../../../shared/theme/userTextLang";
 import { HubAvatar } from "../../../shared/ui/primitive/HubAvatar";
 import { HubButton } from "../../../shared/ui/primitive/HubButton";
 import { announceMessage } from "../../../shared/ui/primitive/liveAnnouncer";
+import { useSharing } from "../../screenShare/useScreenShare";
 import { scopedChannelsKey } from "../../scopedSpaces/scopedSpaceQueryRuntime";
 import { useScopedSpaceQuery } from "../../scopedSpaces/scopedSpaceQueryStore";
 import { useScopedVoiceStore } from "../../scopedSpaces/scopedVoiceStore";
@@ -19,7 +20,7 @@ import { dmCallStore, useDmCallStore, type DmCallCommand } from "./dmCallStore";
 /**
  * The incoming call card, on every route (mounted by the shell): shows while a ring rings here.
  * It reads the ring from the call store, and the voice channel this device is in, whose name the
- * card gives as what accepting leaves.
+ * card gives as what accepting leaves -- and that accepting stops the screen share going there.
  */
 export function DmCallIncomingHost({ accountId }: { accountId: string }) {
   const ring = useDmCallStore((state) => dmCallRing(state.state));
@@ -32,6 +33,7 @@ function ConnectedIncomingCard({ accountId, ring }: { accountId: string; ring: D
   const name = usePeerName(ring.peerAccountId);
   const pending = useDmCallStore((state) => state.pending);
   const voiceChannel = useScopedVoiceStore((state) => state.voice?.channel ?? null);
+  const sharing = useSharing();
   const channels = useScopedSpaceQuery(accountId, scopedChannelsKey(voiceChannel?.spaceId ?? ""));
   const channelName =
     voiceChannel !== null && channels?.kind === "channels"
@@ -49,7 +51,7 @@ function ConnectedIncomingCard({ accountId, ring }: { accountId: string; ring: D
     <DmCallIncomingCard
       peerAccountId={ring.peerAccountId}
       name={name}
-      leaves={voiceChannel === null ? null : { channelName }}
+      leaves={voiceChannel === null ? null : { channelName, stopsStream: sharing }}
       pending={pending}
       onAccept={() => void acceptDmCall(dmCallStore, ring.callId)}
       onDecline={() => void declineDmCall(dmCallStore, ring.callId)}
@@ -59,8 +61,9 @@ function ConnectedIncomingCard({ accountId, ring }: { accountId: string; ring: D
 
 /**
  * The card itself, presentational: the caller's avatar with the look's pulsing ring, their name
- * and "Incoming voice call", what accepting leaves when the device is in a voice channel, and
- * Decline and Accept. While a command runs both wait, and Accept shows it is the one running.
+ * and "Incoming voice call", what accepting leaves when the device is in a voice channel (and that
+ * it stops the stream shared there), and Decline and Accept. While a command runs both wait, and
+ * Accept shows it is the one running.
  */
 export function DmCallIncomingCard({
   peerAccountId,
@@ -72,8 +75,11 @@ export function DmCallIncomingCard({
 }: {
   peerAccountId: string;
   name: string;
-  /** The voice channel accepting leaves: `null` in none, else its name if this device knows it. */
-  leaves: { channelName: string | null } | null;
+  /**
+   * The voice channel accepting leaves: `null` in none, else its name if this device knows it, and
+   * whether a screen share in it stops with it.
+   */
+  leaves: { channelName: string | null; stopsStream: boolean } | null;
   pending: DmCallCommand | null;
   onAccept(): void;
   onDecline(): void;
@@ -102,8 +108,12 @@ export function DmCallIncomingCard({
         {leaves !== null && (
           <p data-scope="dm-call-card" data-part="leaves" data-type="caption">
             {leaves.channelName === null
-              ? text.acceptLeavesUnknown
-              : text.acceptLeaves(leaves.channelName)}
+              ? leaves.stopsStream
+                ? text.acceptLeavesUnknownStopsStream
+                : text.acceptLeavesUnknown
+              : leaves.stopsStream
+                ? text.acceptLeavesStopsStream(leaves.channelName)
+                : text.acceptLeaves(leaves.channelName)}
           </p>
         )}
       </div>

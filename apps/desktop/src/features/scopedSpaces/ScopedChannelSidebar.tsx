@@ -59,10 +59,15 @@ export interface ScopedSidebarVoice {
   speaking: ReadonlySet<string>;
   participantName(participant: ScopedVoiceParticipant): string;
   onJoin(channelId: string): void;
+  /** Device keys that share their screen in each voice channel (T13), by channel id. */
+  live: Readonly<Record<string, ReadonlySet<string>>>;
+  /** Watches `participant`'s stream in `channelId`, joining first; `openStage` shows the stage. */
+  onWatch(channelId: string, participant: ScopedVoiceParticipant, openStage: () => void): void;
 }
 
 const NOBODY: readonly ScopedVoiceParticipant[] = [];
 const NOBODY_SPEAKING: ReadonlySet<string> = new Set();
+const NOBODY_LIVE: ReadonlySet<string> = new Set();
 const SKELETON_ROWS = 7;
 
 /** Which categories the reader closed, per Space and category, for this session (design-system 10.2; bounded). */
@@ -718,6 +723,10 @@ function VoiceRow({
         participantName={voice.participantName}
         onJoin={() => voice.onJoin(channel.channelId)}
         onOpenStage={() => onOpenStage(channel.channelId)}
+        live={voice.live[channel.channelId] ?? NOBODY_LIVE}
+        onWatch={(participant) =>
+          voice.onWatch(channel.channelId, participant, () => onOpenStage(channel.channelId))
+        }
         spaceId={spaceId}
         active={active}
         unreadCount={active ? 0 : channel.unreadCount}

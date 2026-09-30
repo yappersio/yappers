@@ -22,6 +22,7 @@ import {
 import { CROWD_PEOPLE, CROWD_SPACES } from "./fixtures/crowd.mjs";
 import { dmCallWorldFor } from "./fixtures/dm-calls.mjs";
 import { FIFTY_CONTACTS, linkMapSpaces } from "./fixtures/link-maps.mjs";
+import { screenShareWorldFor } from "./fixtures/screen-share.mjs";
 import { MESSAGE_LAB_CHANNEL, withMessageLab, withMessageLabDm } from "./fixtures/message-body.mjs";
 import { MOCKUP_EXPERIENCES } from "./fixtures/mockups.mjs";
 import { BOOK_CLUB, DEFAULT_SPACES, SUNDAY_HIKES } from "./fixtures/spaces.mjs";
@@ -38,6 +39,7 @@ import { MESSAGES_SCENARIOS } from "./scenarios/messages.mjs";
 import { PEOPLE_HOME_SCENARIOS } from "./scenarios/people-home.mjs";
 import { DEVICES_ACTIVITY_SCENARIOS } from "./scenarios/devices-activity.mjs";
 import { DM_CALLS_SCENARIOS } from "./scenarios/dm-calls.mjs";
+import { SCREEN_SHARE_SCENARIOS } from "./scenarios/screen-share.mjs";
 import { SETTINGS_SCENARIOS } from "./scenarios/settings.mjs";
 import { ONBOARDING_SCENARIOS } from "./scenarios/onboarding.mjs";
 import { buildSpaceState, participantRecord } from "./scoped-state.mjs";
@@ -65,6 +67,11 @@ export const PREVIEW_SCENARIOS = {
   "dm-call-ringing-out": "Like default, with this device calling Aiko (calling, then ringing)",
   "dm-call-in-call": "Like default, with this device four minutes into a call with Aiko",
   "dm-call-log": "Like default, with the calls this device kept with Aiko in her conversation",
+  "screen-share-away": "Like default, with Aiko sharing her screen in Tokyo Crew's Lounge (the LIVE badge in the channel list)",
+  "screen-share-voice": "Like voice-connected, with Aiko sharing her screen in the Lounge: Watch, and this device's own share to try",
+  "screen-share-privacy": "Like voice-connected, in privacy mode: the Go Live modal offers 720p and 1080p at 30 fps at most",
+  "screen-share-unsupported": "Like voice-connected, on a device that cannot capture the screen: no Share screen anywhere",
+  "screen-share-dm": "Like dm-call-in-call, with Aiko sharing her screen in the call",
   "message-body": "Like default, with a message-lab channel in Tokyo Crew and Aiko's conversation full of formatted text, links, cards and replies",
 };
 
@@ -263,7 +270,10 @@ export function buildPreviewWorld(scenario, options = {}) {
     scenario === "voice-ptt-transmitting" ||
     scenario === "voice-storm" ||
     scenario === "link-map-voice" ||
-    scenario === "dm-call-incoming-in-voice"
+    scenario === "dm-call-incoming-in-voice" ||
+    scenario === "screen-share-voice" ||
+    scenario === "screen-share-privacy" ||
+    scenario === "screen-share-unsupported"
   ) {
     const tokyo = spaces.find((space) => space.spaceId === spaceId("tokyo"));
     const loungeId = channelId("tokyo", "lounge");
@@ -367,6 +377,10 @@ export function buildPreviewWorld(scenario, options = {}) {
     "voice-reconnecting": spacesRoute("tokyo", "general"),
     "voice-ptt-transmitting": spacesRoute("tokyo", "general"),
     "voice-storm": spacesRoute("tokyo", "general"),
+    "screen-share-away": spacesRoute("tokyo", "general"),
+    "screen-share-voice": spacesRoute("tokyo", "lounge"),
+    "screen-share-privacy": spacesRoute("tokyo", "lounge"),
+    "screen-share-unsupported": spacesRoute("tokyo", "lounge"),
     "link-map-mixed": spacesRoute("tokyo", "general"),
     "link-map-alone": spacesRoute("tokyo", "general"),
     "link-map-voice": spacesRoute("tokyo", "general"),
@@ -407,6 +421,7 @@ export function buildPreviewWorld(scenario, options = {}) {
     spaces,
     joinableSpace: BOOK_CLUB,
     dmCall: dmCallWorldFor(scenario),
+    screenShare: screenShareWorldFor(scenario),
     voice,
     syncingSpaces: scenario === "syncing-space" ? SYNCING_PLACEHOLDERS : [],
     mailbox: mailboxFor({ offline, onboarding }),
@@ -425,6 +440,7 @@ export const SCENARIO_MODULE_OWNERS = {
   voice: "P5",
   messages: "P6",
   "dm-calls": "P6",
+  "screen-share": "T13",
   "people-home": "P7",
   "devices-activity": "P8",
   settings: "P9",
@@ -441,6 +457,7 @@ const SCENARIO_MODULES = {
   voice: VOICE_SCENARIOS,
   messages: MESSAGES_SCENARIOS,
   "dm-calls": DM_CALLS_SCENARIOS,
+  "screen-share": SCREEN_SHARE_SCENARIOS,
   "people-home": PEOPLE_HOME_SCENARIOS,
   "devices-activity": DEVICES_ACTIVITY_SCENARIOS,
   settings: SETTINGS_SCENARIOS,

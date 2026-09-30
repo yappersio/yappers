@@ -8,6 +8,7 @@ import type { ExperienceId } from "../../shared/theme/experiences";
 import { userTextLang } from "../../shared/theme/userTextLang";
 import { HubAvatar } from "../../shared/ui/primitive/HubAvatar";
 import { HubTooltip } from "../../shared/ui/primitive/HubTooltip";
+import { ParticipantLiveBadge } from "../screenShare/ParticipantLiveBadge";
 
 import { ScopedVoiceBlockedTag } from "./ScopedBlockedNotice";
 import { useNameLook } from "./ScopedRoleName";
@@ -122,17 +123,23 @@ function Meter({ bars }: { bars: number }) {
  * removes nothing. A tile is read, never pressed; its one action is the menu
  * of the person (right-click, the Menu key or Shift+F10) on anyone but this
  * device: their volume here, Mute for me and the person actions of `spaceId`.
+ * A device that shares its screen wears the LIVE badge under its avatar, with
+ * one click to watch (`onWatch`); the tile says `data-live`, for a look whose
+ * name rides up over the avatar to step below the badge.
  */
 export const ScopedVoiceTile = memo(function ScopedVoiceTile({
   tile,
   speaking,
   spaceId,
+  onWatch,
 }: {
   tile: VoiceTileModel;
   /** Whether the speaking set holds this device now. */
   speaking: boolean;
   /** The Space of the channel: the person's menu offers their person actions in it. */
   spaceId?: string;
+  /** Watches this device's stream; a tile that is live offers it. */
+  onWatch?(): void;
 }) {
   const { messages } = useI18n();
   const text = messages.voice;
@@ -173,6 +180,7 @@ export const ScopedVoiceTile = memo(function ScopedVoiceTile({
       data-state={state}
       data-path={tile.path}
       data-local={tile.isLocal ? "" : undefined}
+      data-live={tile.live ? "" : undefined}
       data-speaking={shownSpeaking ? "" : undefined}
       {...menu.targetProps}
     >
@@ -229,6 +237,19 @@ export const ScopedVoiceTile = memo(function ScopedVoiceTile({
         {tile.path === "relayed" && (
           <span data-scope="voice-tile" data-part="relay-badge" aria-hidden="true">
             <TriangleAlert size={16} />
+          </span>
+        )}
+        {tile.live && (
+          <span data-scope="voice-tile" data-part="live">
+            <ParticipantLiveBadge
+              accountId={tile.accountId}
+              deviceId={tile.deviceId}
+              name={tile.name}
+              own={tile.isLocal}
+              blocked={tile.blocked}
+              size="md"
+              onWatch={onWatch}
+            />
           </span>
         )}
       </span>
@@ -302,17 +323,19 @@ export const ScopedVoiceTile = memo(function ScopedVoiceTile({
 /**
  * One participant in the stage's compact list, used past 25 participants
  * (design-system 10.3): the same facts as a tile in one row, and the same
- * menu of the person.
+ * menu of the person, and the LIVE badge of a device that shares its screen.
  */
 export const ScopedVoiceListRow = memo(function ScopedVoiceListRow({
   tile,
   speaking,
   spaceId,
+  onWatch,
 }: {
   tile: VoiceTileModel;
   speaking: boolean;
   /** The Space of the channel: the person's menu offers their person actions in it. */
   spaceId?: string;
+  onWatch?(): void;
 }) {
   const { messages } = useI18n();
   const text = messages.voice;
@@ -355,6 +378,17 @@ export const ScopedVoiceListRow = memo(function ScopedVoiceListRow({
         )}
         {tile.blocked && <ScopedVoiceBlockedTag />}
         <VoiceLocalMuteFlag accountId={tile.accountId} scope="voice-list-row" />
+        {tile.live && (
+          <ParticipantLiveBadge
+            accountId={tile.accountId}
+            deviceId={tile.deviceId}
+            name={tile.name}
+            own={tile.isLocal}
+            blocked={tile.blocked}
+            size="sm"
+            onWatch={onWatch}
+          />
+        )}
       </span>
       <span data-scope="voice-list-row" data-part="state" data-state={state}>
         {stateIcon(state)}

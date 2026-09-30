@@ -25,6 +25,9 @@ export const callsMessages = {
   declineCall: (name: string) => `Decline the call from ${name}`,
   acceptLeaves: (channel: string) => `Accepting leaves ${channel}`,
   acceptLeavesUnknown: "Accepting leaves your voice channel",
+  acceptLeavesStopsStream: (channel: string) =>
+    `Accepting leaves ${channel} and stops your stream`,
+  acceptLeavesUnknownStopsStream: "Accepting leaves your voice channel and stops your stream",
 
   // The calling and in-call view in the conversation.
   stageLabel: (name: string) => `Voice call with ${name}`,
@@ -101,6 +104,9 @@ export const callsMessages = {
     `Cancel the call to ${name} and join ${channel}?`,
   askHangUpAndJoin: (name: string, channel: string) =>
     `Hang up with ${name} and join ${channel}?`,
+  askStopStreamAndMove: (channel: string) => `Moving stops your stream. Move to ${channel}?`,
+  askDescriptionStopStream: "Your screen share ends when you leave this voice channel.",
+  askAlsoStopsStream: "Your screen share stops too.",
   askDescriptionLeave: (channel: string) =>
     `You can be in one call at a time. You leave ${channel} first.`,
   askDescriptionHangUp: (current: string) =>
@@ -118,6 +124,7 @@ export const callsMessages = {
   confirmLeaveDeclineAndCall: "Leave, decline and call",
   confirmCancelAndJoin: "Cancel and join",
   confirmHangUpAndJoin: "Hang up and join",
+  confirmStopStreamAndMove: "Stop stream and move",
   unknownChannel: "this voice channel",
   askChanged: "Your call changed while you were deciding. Try again.",
   endFailed: "The current call didn't end. Try again.",

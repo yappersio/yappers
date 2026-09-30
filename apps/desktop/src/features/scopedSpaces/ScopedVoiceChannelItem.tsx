@@ -15,6 +15,7 @@ import {
 import { HubTooltip } from "../../shared/ui/primitive/HubTooltip";
 import { HubVisuallyHidden } from "../../shared/ui/primitive/HubVisuallyHidden";
 import { useCanonicalStore } from "../../state/canonical/canonicalStore";
+import { ParticipantLiveBadge } from "../screenShare/ParticipantLiveBadge";
 
 import { ScopedVoiceBlockedTag } from "./ScopedBlockedNotice";
 import { isTouchContextMenu } from "./ScopedChannelMoveControls";
@@ -26,6 +27,8 @@ import { VoiceClock, useEarliestSeen } from "./ScopedVoiceStage";
 import { voiceChannelLiveSince, voiceFirstName, voiceJoinOrder } from "./voiceStageModel";
 
 type MenuState = { position: ContextMenuPosition; anchor: HTMLElement | null } | null;
+
+const NOBODY_LIVE: ReadonlySet<string> = new Set();
 
 /**
  * One voice channel in the channel list (design-system 10.3): a button that
@@ -45,6 +48,8 @@ type MenuState = { position: ContextMenuPosition; anchor: HTMLElement | null } |
  * anyone else. `unreadCount` draws the unread circle in the row's end when
  * it is above zero (test round 1, T40). Each participant under it has a menu
  * of its own (volume, Mute for me and the person actions in `spaceId`).
+ * `live` holds the device keys that share their screen there (T13): their rows wear the LIVE
+ * badge, and one click on it (`onWatch`) joins the channel and watches.
  */
 export function ScopedVoiceChannelItem({
   channel,
@@ -57,6 +62,8 @@ export function ScopedVoiceChannelItem({
   onJoin,
   onOpenStage,
   spaceId,
+  live = NOBODY_LIVE,
+  onWatch,
   active = false,
   unreadCount = 0,
   menuEntries = [],
@@ -75,6 +82,10 @@ export function ScopedVoiceChannelItem({
   onOpenStage?(): void;
   /** The Space of the channel: the participants' menus offer their person actions in it. */
   spaceId?: string;
+  /** Device keys (`scopedVoiceDeviceKey`) that share their screen in this channel now. */
+  live?: ReadonlySet<string>;
+  /** Watches the stream of a participant that is live: joins this channel first. */
+  onWatch?(participant: ScopedVoiceParticipant): void;
   /** Whether the route shows this channel now. */
   active?: boolean;
   /** The channel's unread messages the reader has not seen; a voice channel carries none today. */
@@ -194,6 +205,8 @@ export function ScopedVoiceChannelItem({
                 speaking={speaking.has(key)}
                 last={index === ordered.length - 1}
                 spaceId={spaceId}
+                live={live.has(key)}
+                onWatch={onWatch === undefined ? undefined : () => onWatch(participant)}
               />
             );
           })}
@@ -224,7 +237,7 @@ export function ScopedVoiceChannelItem({
  * Transit's branch ends there). Anyone but this device opens a menu of the
  * person (right-click, the Menu key or Shift+F10): their volume here, Mute
  * for me, and the person actions of `spaceId`; a person muted for me wears a
- * flag.
+ * flag. A device that shares its screen wears the LIVE badge (T13): a click on it watches.
  */
 export const ScopedVoiceParticipantRow = memo(function ScopedVoiceParticipantRow({
   participant,
@@ -232,12 +245,16 @@ export const ScopedVoiceParticipantRow = memo(function ScopedVoiceParticipantRow
   speaking,
   last = false,
   spaceId,
+  live = false,
+  onWatch,
 }: {
   participant: ScopedVoiceParticipant;
   name: string;
   speaking: boolean;
   last?: boolean;
   spaceId?: string;
+  live?: boolean;
+  onWatch?(): void;
 }) {
   const { messages } = useI18n();
   const text = messages.voice;
@@ -310,6 +327,17 @@ export const ScopedVoiceParticipantRow = memo(function ScopedVoiceParticipantRow
       </span>
       {speaking && <HubVisuallyHidden>{text.speaking}</HubVisuallyHidden>}
       <span data-scope="voice-participant" data-part="flags">
+        {live && (
+          <ParticipantLiveBadge
+            accountId={participant.accountId}
+            deviceId={participant.deviceId}
+            name={shown}
+            own={participant.isLocal}
+            blocked={participant.blocked}
+            size="sm"
+            onWatch={onWatch}
+          />
+        )}
         {speaking && (
           <span data-scope="voice-participant" data-part="speaking-icon" aria-hidden="true">
             <AudioLines size={14} />

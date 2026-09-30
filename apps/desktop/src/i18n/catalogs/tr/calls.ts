@@ -16,6 +16,9 @@ export const callsMessages: MessageCatalog["calls"] = {
   declineCall: (name: string) => `${name} kişisinden gelen aramayı reddet`,
   acceptLeaves: (channel: string) => `Kabul edersen ${channel} kanalından ayrılırsın`,
   acceptLeavesUnknown: "Kabul edersen ses kanalından ayrılırsın",
+  acceptLeavesStopsStream: (channel: string) =>
+    `Kabul edersen ${channel} kanalından ayrılırsın ve yayının durur`,
+  acceptLeavesUnknownStopsStream: "Kabul edersen ses kanalından ayrılırsın ve yayının durur",
 
   stageLabel: (name: string) => `${name} ile sesli görüşme`,
   calling: "Aranıyor…",
@@ -89,6 +92,10 @@ export const callsMessages: MessageCatalog["calls"] = {
     `${name} kişisine yaptığın aramayı iptal edip ${channel} kanalına katılmak ister misin?`,
   askHangUpAndJoin: (name: string, channel: string) =>
     `${name} ile görüşmeyi kapatıp ${channel} kanalına katılmak ister misin?`,
+  askStopStreamAndMove: (channel: string) =>
+    `Başka kanala geçmek yayınını durdurur. ${channel} kanalına geçmek ister misin?`,
+  askDescriptionStopStream: "Bu ses kanalından ayrıldığında ekran paylaşımın sona erer.",
+  askAlsoStopsStream: "Ekran paylaşımın da durur.",
   askDescriptionLeave: (channel: string) =>
     `Aynı anda tek bir görüşmede olabilirsin. Önce ${channel} kanalından ayrılırsın.`,
   askDescriptionHangUp: (current: string) =>
@@ -106,6 +113,7 @@ export const callsMessages: MessageCatalog["calls"] = {
   confirmLeaveDeclineAndCall: "Ayrıl, reddet ve ara",
   confirmCancelAndJoin: "İptal et ve katıl",
   confirmHangUpAndJoin: "Kapat ve katıl",
+  confirmStopStreamAndMove: "Yayını durdur ve geç",
   unknownChannel: "bu ses kanalı",
   askChanged: "Sen karar verirken görüşmen değişti. Yeniden dene.",
   endFailed: "Mevcut görüşme sona ermedi. Yeniden dene.",

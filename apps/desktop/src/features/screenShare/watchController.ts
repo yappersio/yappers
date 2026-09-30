@@ -1,0 +1,507 @@
+// The watch controller (T13, SS5; `docs/design/screen-share.md`, "Watching", "Decoding and
+// display" and "Notices"): the viewer's side of a screen share in the webview, for the stream
+// stage, the Watch buttons and the notices to drive and to show.
+//
+//   await watchController.watch(sharer);            // one click; a result, never a throw
+//   watchController.subscribe(listener); watchController.getState()  // `useSyncExternalStore`
+//   const release = watchController.holdStage();    // the stage shows; release when it goes
+//   watchController.attachCanvas(canvas, state.session);
+//   await watchController.stop();
+//
+// `watch` asks the sharer to send (`watchScreenShare`), and runs the chain: the stream's info
+// configures the decode worker (`streamDecoder.ts`), each frame goes to it, and what the share
+// tells its viewer is shown -- "Reconnecting" and "Catching up", and every reason a watch ended.
+//
+//   - Last click wins. A `watch` for another sharer stops the one before it, and one that is under
+//     way answers `cancelled`; a `watch` for the sharer already watched (or being reached) is
+//     nothing. `stop` cancels an attempt that is under way too.
+//   - A sharer this device has no link to yet (a join a moment ago) refuses with
+//     `screen_share_sharer_unreachable`; the attempt asks again for a few seconds before it gives
+//     that answer.
+//   - Every watch has a `session`: its decode worker draws to the canvas of that session, and a
+//     canvas element can be handed to a worker once, so the stage brings a new canvas element for
+//     each session and attaches it (`attachCanvas`). The controller gives the worker a canvas of
+//     its own first, so a frame that arrives before the stage mounts is not lost; the worker keeps
+//     that picture on the stage's canvas.
+//   - The video runs only while a stage shows and the window is visible. Ten seconds without,
+//     and the sharer is asked to stop sending video (`setVideo(false)`); it resumes at once, with
+//     a keyframe, when a stage shows again.
+//   - A watch that ends with `link_lost` while the sharer is still live is made again, once on
+//     its own (owner decision): the person sees "Reconnecting" meanwhile. A second loss before a
+//     picture was drawn again is not chased.
+//   - `state.ended` says why the last watch ended, until it is dismissed, the next watch starts or
+//     a few seconds pass; a stop by the person and a call that ended are no news and leave it
+//     `null`. `seq` grows with each, so a toast fires once.
+
+import { commandErrorCode } from "../../bridge/backend";
+import {
+  getScreenShareState,
+  getScreenShareStreamers,
+  watchScreenShare,
+  type ScreenShareCodec,
+  type StreamInfo,
+  type StreamPeer,
+  type ViewerFrame,
+  type ViewerNotice,
+  type WatchEndReason,
+  type WatchHandle,
+  type WatchHandlers,
+} from "../../bridge/screenShareBridge";
+
+import { screenShareCapabilities } from "./capabilityProbe";
+import type { DecodeFailure } from "./decodeRuntime";
+import { createStreamDecoder, type StreamDecoder, type StreamDecoderHooks } from "./streamDecoder";
+import { loadedStreamerChannels } from "./streamersStore";
+
+export type WatchPhase = "idle" | "starting" | "watching";
+
+/** Why a watch ended that the person is told; a stop by the person or a call that ended is not. */
+export type WatchEndedReason = Exclude<WatchEndReason, "stopped" | "call_left"> | "decode_failed";
+
+export interface WatchEnded {
+  sharer: StreamPeer;
+  reason: WatchEndedReason;
+  /** Grows with each ending, so a notice for it shows once. */
+  seq: number;
+}
+
+export interface WatchState {
+  phase: WatchPhase;
+  sharer: StreamPeer | null;
+  /** The watch's number: a new one needs a new canvas element. */
+  session: number;
+  info: StreamInfo | null;
+  /** A picture was drawn since this watch began: until then the stage shows a spinner. */
+  playing: boolean;
+  /** The picture's size, once one is drawn. */
+  size: { width: number; height: number } | null;
+  notice: ViewerNotice | null;
+  /** Whether the sharer sends video to this device now. */
+  video: boolean;
+  ended: WatchEnded | null;
+}
+
+/** Why a watch did not start. */
+export type WatchFailure =
+  /** Another watch or a stop took the place of this one, or this one was stopped. */
+  | { reason: "cancelled" }
+  | { reason: "backend"; code: string };
+
+export type WatchResult = { ok: true } | ({ ok: false } & WatchFailure);
+
+export interface WatchController {
+  getState(): WatchState;
+  subscribe(listener: () => void): () => void;
+  watch(sharer: StreamPeer): Promise<WatchResult>;
+  /** Stops watching, or takes back a watch that is under way. */
+  stop(): Promise<void>;
+  /** A stage shows: the video runs until the returned release runs and no other stage shows. */
+  holdStage(): () => void;
+  /** Whether a stage shows now, which tells a watch's ending itself. */
+  stageShown(): boolean;
+  /** Hands the worker of `session` the canvas the stage draws; an old session's is not used. */
+  attachCanvas(canvas: HTMLCanvasElement, session: number): void;
+  /** Forgets why the last watch ended. */
+  dismissEnded(): void;
+}
+
+/** What the controller needs of the webview and the bridge, so a test can stand in for them. */
+export interface WatchControllerDependencies {
+  /** The codecs this device decodes. */
+  decoders(): Promise<readonly ScreenShareCodec[]>;
+  /** Passed as it is: the bridge's handlers run only after the awaiting code had its turn. */
+  watch(
+    sharer: StreamPeer,
+    decoders: readonly ScreenShareCodec[],
+    handlers: WatchHandlers,
+  ): Promise<WatchHandle>;
+  createDecoder(hooks: StreamDecoderHooks): StreamDecoder;
+  createCanvas(): HTMLCanvasElement;
+  /** Whether `sharer` is live in the call now, asked after a lost link. */
+  isSharerLive(sharer: StreamPeer): Promise<boolean>;
+  windowVisible(): boolean;
+  onWindowVisibility(listener: () => void): () => void;
+  errorCode(error: unknown): string;
+  now(): number;
+  setTimeout(callback: () => void, ms: number): number;
+  clearTimeout(timer: number): void;
+}
+
+/** How long a hidden stage keeps the video going before the sharer is asked to stop sending it. */
+export const HIDDEN_PAUSE_MS = 10_000;
+/** How long a notice stays at least; it goes at the next keyframe after that. */
+export const NOTICE_MIN_MS = 1_500;
+/** How long a notice stays at most while frames arrive. */
+export const NOTICE_MAX_MS = 4_000;
+/** How long a reason a watch ended by stays in the state. */
+export const ENDED_LINGER_MS = 8_000;
+/** A sharer without a link yet is asked again this often, for this long. */
+export const UNREACHABLE_RETRY_MS = 750;
+export const UNREACHABLE_GIVE_UP_MS = 12_000;
+
+const UNREACHABLE = "screen_share_sharer_unreachable";
+
+const IDLE: WatchState = {
+  phase: "idle",
+  sharer: null,
+  session: 0,
+  info: null,
+  playing: false,
+  size: null,
+  notice: null,
+  video: true,
+  ended: null,
+};
+
+const CANCELLED: WatchResult = { ok: false, reason: "cancelled" };
+
+/** Whether two peers are the same device. */
+export function samePeer(left: StreamPeer, right: StreamPeer): boolean {
+  return left.accountId === right.accountId && left.deviceId === right.deviceId;
+}
+
+/** Everything one watch holds while it runs. */
+interface Session {
+  id: number;
+  sharer: StreamPeer;
+  /** Made again on its own after a lost link. */
+  auto: boolean;
+  /** A picture was drawn. */
+  healthy: boolean;
+  /** The watch is over: nothing of it is used any more. */
+  over: boolean;
+  decoder: StreamDecoder | null;
+  handle: WatchHandle | null;
+}
+
+type Opened = "cancelled" | { ok: true } | { ok: false; code: string };
+
+export function createWatchController(dependencies: WatchControllerDependencies): WatchController {
+  let state: WatchState = IDLE;
+  const listeners = new Set<() => void>();
+  let current: Session | null = null;
+  /** Grows with every `watch`, `stop` and automatic watch: an older attempt gives up at it. */
+  let attempts = 0;
+  let sessions = 0;
+  let endedSeq = 0;
+  let holds = 0;
+  let windowVisible = true;
+  let unwatchWindow: (() => void) | null = null;
+  let pauseTimer: number | null = null;
+  let endedTimer: number | null = null;
+  let noticeAt = 0;
+
+  const update = (change: Partial<WatchState>) => {
+    state = { ...state, ...change };
+    for (const listener of [...listeners]) listener();
+  };
+
+  const clearPauseTimer = () => {
+    if (pauseTimer !== null) dependencies.clearTimeout(pauseTimer);
+    pauseTimer = null;
+  };
+
+  const clearEndedTimer = () => {
+    if (endedTimer !== null) dependencies.clearTimeout(endedTimer);
+    endedTimer = null;
+  };
+
+  /** Video runs while a stage shows in a visible window; a hidden one pauses it after a while. */
+  const syncVideo = () => {
+    const session = current;
+    if (session === null || session.over || session.handle === null) return;
+    if (holds > 0 && windowVisible) {
+      clearPauseTimer();
+      if (!state.video) {
+        update({ video: true });
+        void session.handle.setVideo(true).catch(() => undefined);
+      }
+      return;
+    }
+    if (!state.video || pauseTimer !== null) return;
+    pauseTimer = dependencies.setTimeout(() => {
+      pauseTimer = null;
+      if (current !== session || session.over || (holds > 0 && windowVisible)) return;
+      update({ video: false });
+      void session.handle?.setVideo(false).catch(() => undefined);
+    }, HIDDEN_PAUSE_MS);
+  };
+
+  const watchWindow = () => {
+    if (unwatchWindow !== null) return;
+    unwatchWindow = dependencies.onWindowVisibility(() => {
+      windowVisible = dependencies.windowVisible();
+      syncVideo();
+    });
+    windowVisible = dependencies.windowVisible();
+  };
+
+  const unwatchWindowNow = () => {
+    unwatchWindow?.();
+    unwatchWindow = null;
+  };
+
+  /** The session is done with: its worker, its timers and its window watch go. */
+  const closeSession = (session: Session) => {
+    session.over = true;
+    session.decoder?.close();
+    if (current === session) {
+      current = null;
+      clearPauseTimer();
+      unwatchWindowNow();
+    }
+  };
+
+  /** Ends the running watch on this side, and tells the share so if asked. */
+  const endCurrent = async (): Promise<void> => {
+    const session = current;
+    if (session === null) return;
+    closeSession(session);
+    await session.handle?.stop().catch(() => undefined);
+  };
+
+  /** The watch ended; the person is told unless they ended it or the call went. */
+  const finish = (sharer: StreamPeer, reason: WatchEndReason | "decode_failed") => {
+    clearEndedTimer();
+    if (reason === "stopped" || reason === "call_left") {
+      update(IDLE);
+      return;
+    }
+    endedSeq += 1;
+    update({ ...IDLE, ended: { sharer, reason, seq: endedSeq } });
+    endedTimer = dependencies.setTimeout(() => {
+      endedTimer = null;
+      update({ ended: null });
+    }, ENDED_LINGER_MS);
+  };
+
+  const frameClearsNotice = (frame: ViewerFrame): boolean => {
+    if (state.notice === null) return false;
+    const shown = dependencies.now() - noticeAt;
+    return (frame.keyframe && shown >= NOTICE_MIN_MS) || shown >= NOTICE_MAX_MS;
+  };
+
+  const hooksOf = (session: Session): StreamDecoderHooks => ({
+    onKeyframeNeeded: () => void session.handle?.requestKeyframe().catch(() => undefined),
+    onQueue: (frames) => session.handle?.reportDecoderQueue(frames),
+    onSize: (size) => {
+      if (session.over) return;
+      session.healthy = true;
+      // The picture is back: the notice of a watch made again on its own has nothing to say.
+      update({ playing: true, size, ...(session.auto ? { notice: null } : {}) });
+    },
+    onFailed: (failure: DecodeFailure) => {
+      if (session.over) return;
+      const handle = session.handle;
+      closeSession(session);
+      void handle?.stop().catch(() => undefined);
+      finish(session.sharer, failure === "unsupported" ? "unsupported_codec" : "decode_failed");
+    },
+  });
+
+  const handlersOf = (session: Session): WatchHandlers => ({
+    onInfo: (info) => {
+      if (session.over) return;
+      session.decoder?.configure(info);
+      update({ info });
+    },
+    onFrame: (frame) => {
+      if (session.over) return;
+      if (frameClearsNotice(frame)) update({ notice: null });
+      session.decoder?.decode(frame);
+    },
+    onNotice: (notice) => {
+      if (session.over) return;
+      noticeAt = dependencies.now();
+      update({ notice });
+    },
+    onEnded: (reason) => {
+      if (session.over) return;
+      closeSession(session);
+      // A lost link may only be a passing one: made again once, unless the last try never drew.
+      if (reason === "link_lost" && (!session.auto || session.healthy)) {
+        void rewatch(session.sharer);
+        return;
+      }
+      finish(session.sharer, reason);
+    },
+  });
+
+  /** Asks the sharer to send once; a session comes of it or a refusal. */
+  const open = async (sharer: StreamPeer, attempt: number, auto: boolean): Promise<Opened> => {
+    let decoders: readonly ScreenShareCodec[];
+    try {
+      decoders = await dependencies.decoders();
+    } catch (error) {
+      return { ok: false, code: dependencies.errorCode(error) };
+    }
+    if (attempt !== attempts) return "cancelled";
+    sessions += 1;
+    const session: Session = {
+      id: sessions,
+      sharer,
+      auto,
+      healthy: false,
+      over: false,
+      decoder: null,
+      handle: null,
+    };
+    current = session;
+    update({
+      phase: "starting",
+      sharer,
+      session: session.id,
+      info: null,
+      playing: false,
+      size: null,
+      notice: auto ? "reconnecting" : null,
+      video: true,
+      ended: null,
+    });
+    noticeAt = dependencies.now();
+    let handle: WatchHandle;
+    try {
+      handle = await dependencies.watch(sharer, decoders, handlersOf(session));
+    } catch (error) {
+      if (current === session) current = null;
+      session.over = true;
+      if (attempt !== attempts) return "cancelled";
+      return { ok: false, code: dependencies.errorCode(error) };
+    }
+    if (attempt !== attempts || session.over) {
+      closeSession(session);
+      await handle.stop().catch(() => undefined);
+      return "cancelled";
+    }
+    // Same turn as the promise: the bridge's first handler call comes after it.
+    session.handle = handle;
+    session.decoder = dependencies.createDecoder(hooksOf(session));
+    session.decoder.attachCanvas(dependencies.createCanvas());
+    watchWindow();
+    update({ phase: "watching" });
+    syncVideo();
+    return { ok: true };
+  };
+
+  /** `open`, asking again while the sharer has no link to this device yet. */
+  const run = async (sharer: StreamPeer, attempt: number, auto: boolean): Promise<WatchResult> => {
+    const startedAt = dependencies.now();
+    for (;;) {
+      const opened = await open(sharer, attempt, auto);
+      if (opened === "cancelled" || attempt !== attempts) return CANCELLED;
+      if (opened.ok) return { ok: true };
+      if (opened.code === UNREACHABLE && dependencies.now() - startedAt < UNREACHABLE_GIVE_UP_MS) {
+        await new Promise<void>((resolve) =>
+          dependencies.setTimeout(resolve, UNREACHABLE_RETRY_MS),
+        );
+        if (attempt !== attempts) return CANCELLED;
+        continue;
+      }
+      if (auto) finish(sharer, "link_lost");
+      else update(IDLE);
+      return { ok: false, reason: "backend", code: opened.code };
+    }
+  };
+
+  /** The link to the sharer was lost: watch again once, if the sharer is still live. */
+  const rewatch = async (sharer: StreamPeer): Promise<void> => {
+    attempts += 1;
+    const attempt = attempts;
+    update({ ...IDLE, phase: "starting", sharer, notice: "reconnecting" });
+    const live = await dependencies.isSharerLive(sharer).catch(() => false);
+    if (attempt !== attempts) return;
+    if (!live) {
+      finish(sharer, "link_lost");
+      return;
+    }
+    await run(sharer, attempt, true);
+  };
+
+  return {
+    getState: () => state,
+    subscribe(listener) {
+      listeners.add(listener);
+      return () => void listeners.delete(listener);
+    },
+    async watch(sharer) {
+      if (state.sharer !== null && samePeer(state.sharer, sharer) && state.phase !== "idle") {
+        return { ok: true };
+      }
+      attempts += 1;
+      const attempt = attempts;
+      clearEndedTimer();
+      update({ ...IDLE, phase: "starting", sharer });
+      await endCurrent();
+      if (attempt !== attempts) return CANCELLED;
+      return run(sharer, attempt, false);
+    },
+    async stop() {
+      attempts += 1;
+      const attempt = attempts;
+      clearEndedTimer();
+      await endCurrent();
+      if (attempt === attempts) update(IDLE);
+    },
+    holdStage() {
+      holds += 1;
+      syncVideo();
+      let released = false;
+      return () => {
+        if (released) return;
+        released = true;
+        holds -= 1;
+        syncVideo();
+      };
+    },
+    stageShown: () => holds > 0,
+    attachCanvas(canvas, session) {
+      const running = current;
+      if (running === null || running.over || running.id !== session) return;
+      running.decoder?.attachCanvas(canvas);
+    },
+    dismissEnded() {
+      clearEndedTimer();
+      update({ ended: null });
+    },
+  };
+}
+
+/**
+ * Whether `sharer` is live in this device's call: the share's own state names the streams the
+ * call's peers announced (a DM call, or a link that is up), and a Space voice channel's presence
+ * names who is live there even before a link is.
+ */
+export async function isPeerLive(sharer: StreamPeer): Promise<boolean> {
+  const state = await getScreenShareState().catch(() => null);
+  if (state?.streams.some((stream) => samePeer(stream.sharer, sharer)) === true) return true;
+  for (const channel of loadedStreamerChannels(sharer)) {
+    const streamers = await getScreenShareStreamers(channel.spaceId, channel.channelId).catch(
+      () => [],
+    );
+    if (streamers.some((streamer) => samePeer(streamer, sharer))) return true;
+  }
+  return false;
+}
+
+/** The controller's view of the real webview and bridge. */
+function browserDependencies(): WatchControllerDependencies {
+  return {
+    decoders: async () => (await screenShareCapabilities.load()).decoders,
+    watch: watchScreenShare,
+    createDecoder: (hooks) => createStreamDecoder(hooks),
+    createCanvas: () => document.createElement("canvas"),
+    isSharerLive: isPeerLive,
+    windowVisible: () => document.visibilityState !== "hidden",
+    onWindowVisibility(listener) {
+      document.addEventListener("visibilitychange", listener);
+      return () => document.removeEventListener("visibilitychange", listener);
+    },
+    errorCode: commandErrorCode,
+    now: () => performance.now(),
+    setTimeout: (callback, ms) => window.setTimeout(callback, ms),
+    clearTimeout: (timer) => window.clearTimeout(timer),
+  };
+}
+
+/** The app's one watch controller. */
+export const watchController: WatchController = createWatchController(browserDependencies());

@@ -27,6 +27,7 @@ import { governanceHandlers } from "./scoped-governance.mjs";
 import { linkPreviewHandlers } from "./scoped-link-preview.mjs";
 import { messageHandlers } from "./scoped-messages.mjs";
 import { presenceHandlers, typingScript } from "./scoped-presence.mjs";
+import { screenShareBackend } from "./screen-share-backend.mjs";
 import { sharedContentHandlers } from "./scoped-shared-content.mjs";
 import { spaceHandlers } from "./scoped-spaces.mjs";
 import { wordFilterHandlers } from "./scoped-word-filter.mjs";
@@ -43,6 +44,7 @@ export function createScopedBackend(world, host) {
   const voice = voiceBackend(context);
   const typing = typingScript(context);
   const dmCalls = dmCallBackend(context);
+  const screenShare = screenShareBackend(context);
   const commands = {
     ...spaceHandlers(context),
     ...dmCalls.commands,
@@ -52,6 +54,7 @@ export function createScopedBackend(world, host) {
     ...linkPreviewHandlers(context),
     ...governanceHandlers(context),
     ...voice.commands,
+    ...screenShare.commands,
     ...presenceHandlers(context),
     ...mailboxHandlers(context),
     ...relayHandlers(context),
@@ -74,8 +77,11 @@ export function createScopedBackend(world, host) {
     tick() {
       voice.tick();
       typing.tick();
+      screenShare.tick();
     },
     /** From the console: `__HUB_PREVIEW__.backend.dmCall.ring("kenji")` rings this device. */
     dmCall: dmCalls.controls,
+    /** From the console: `__HUB_PREVIEW__.backend.screenShare.endStream("aiko")` ends a stream. */
+    screenShare: screenShare.controls,
   };
 }

@@ -1,4 +1,5 @@
 import { useI18n } from "../../i18n/I18nProvider";
+import { HelpRelaySwitch } from "../screenShare/HelpRelaySwitch";
 import { ScopedVoiceMicTestPanel } from "../scopedSpaces/ScopedVoiceMicTestPanel";
 import { ScopedVoiceNoiseSuppression } from "../scopedSpaces/ScopedVoiceNoiseSuppression";
 import { ScopedVoiceSettings } from "../scopedSpaces/ScopedVoiceSettings";
@@ -9,7 +10,8 @@ import { SettingsKeyboardGroup } from "./SettingsKeyboardGroup";
  * The settings page's own voice section (plan slice V9, design-system 10.12.5): the same device
  * and push-to-talk controls the voice panel's gear opens, the AI noise suppression switch, the
  * microphone test (test round 1, T27: its level meter, sensitivity and Hear myself, running while
- * the section is open) and the fixed mute/deafen keys. Kept on this device.
+ * the section is open), Help relay streams (T13: this device passes the streams it watches on) and
+ * the fixed mute/deafen keys. Kept on this device.
  */
 export function SettingsVoiceSection() {
   const { messages } = useI18n();
@@ -31,6 +33,9 @@ export function SettingsVoiceSection() {
       </SettingsGroup>
       <SettingsGroup title={voice.micTestTitle} description={voice.micTestDescription}>
         <ScopedVoiceMicTestPanel />
+      </SettingsGroup>
+      <SettingsGroup>
+        <HelpRelaySwitch />
       </SettingsGroup>
       <SettingsKeyboardGroup />
     </SettingsPage>

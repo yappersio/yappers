@@ -1,7 +1,7 @@
 // The product shell's root route (design-system 9): the account-bound
 // guard, the account's owners (conversations, the Dock document, Space voice
-// and the Space lists' refetches on every route, the notice of a Space its
-// owner deleted, notifications, open intents, managed backgrounds), the portal
+// and screen sharing, the Space lists' refetches on every route, the notice of a
+// Space its owner deleted, notifications, open intents, managed backgrounds), the portal
 // engine's host, the shell frame with its
 // regions, and the Utility Layer.
 
@@ -13,6 +13,8 @@ import { ManagedBackgroundLifecycleOwner } from "../../features/messages/appeara
 import { DmCallIncomingHost } from "../../features/messages/calls/DmCallIncomingCard";
 import { useDmCallOwner } from "../../features/messages/calls/useDmCallOwner";
 import { conversationStore } from "../../features/messages/conversationStore";
+import { ScreenShareNoticeHost } from "../../features/screenShare/ScreenShareNoticeHost";
+import { useScreenShareOwner } from "../../features/screenShare/screenShareOwner";
 import { SCOPED_SPACE_LIST_KEY } from "../../features/scopedSpaces/scopedSpaceQueryRuntime";
 import { useScopedSpaceQuery } from "../../features/scopedSpaces/scopedSpaceQueryStore";
 import { useScopedDeletedSpaces } from "../../features/scopedSpaces/useScopedDeletedSpaces";
@@ -76,6 +78,8 @@ function ReadyDesktopShell({ backend, account, revision }: ReadyDesktopShellProp
   useScopedVoiceOwner(account.accountId);
   // A DM call rings and is answered on every route too (test round 1, wave 3).
   useDmCallOwner(account.accountId);
+  // So does screen sharing (T13): a share and a watch go on when the stage is not open.
+  useScreenShareOwner(account.accountId);
   // So does every cached Space list's refetch on its invalidation (plan slice
   // T5): the switcher's unread counts, the badge on the app icon and the
   // notifications read them on every route, not only while a Space is open.
@@ -135,6 +139,7 @@ function ReadyDesktopShell({ backend, account, revision }: ReadyDesktopShellProp
       <NotificationOwner accountId={account.accountId} />
       <OpenIntentDispatcher accountId={account.accountId} revision={revision} />
       <DmCallIncomingHost accountId={account.accountId} />
+      <ScreenShareNoticeHost />
       <PortalHost />
       <ShellFrame
         accountId={account.accountId}

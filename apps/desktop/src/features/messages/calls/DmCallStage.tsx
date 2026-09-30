@@ -7,6 +7,7 @@ import {
   PhoneOff,
   TriangleAlert,
 } from "lucide-react";
+import type { ReactNode } from "react";
 
 import { StageNoticeSlot } from "../../../app/shell/RegionSlots";
 import { useStageNotices } from "../../../app/shell/StageFrame";
@@ -16,6 +17,10 @@ import { userTextLang } from "../../../shared/theme/userTextLang";
 import { HubAvatar } from "../../../shared/ui/primitive/HubAvatar";
 import { HubButton, HubIconButton } from "../../../shared/ui/primitive/HubButton";
 import { useCanonicalStore } from "../../../state/canonical/canonicalStore";
+import { PeerStream } from "../../screenShare/PeerStream";
+import { ShareScreenIconButton } from "../../screenShare/ScreenSharePanelSection";
+import { useAnnouncedSharer } from "../../screenShare/screenShareStore";
+import { useShareScreenAvailable } from "../../screenShare/useScreenShare";
 import { ScopedVoiceSettingsPopover } from "../../scopedSpaces/ScopedVoiceSettings";
 import { VoiceClock } from "../../scopedSpaces/ScopedVoiceStage";
 import { voiceShortcut } from "../../scopedSpaces/ScopedVoiceStageBar";
@@ -74,6 +79,7 @@ function ConnectedDmCallStage({
   );
   const { muted, deafened, mediaError } = useDmCallStore((state) => state.state);
   const pending = useDmCallStore((state) => state.pending);
+  const sharer = useAnnouncedSharer(call.peerAccountId);
   const own = selfName !== null && selfName.trim().length > 0 ? selfName : messages.voice.you;
   return (
     <DmCallStage
@@ -86,6 +92,7 @@ function ConnectedDmCallStage({
       deafened={deafened}
       mediaError={mediaError}
       pending={pending}
+      stream={<PeerStream name={peerName} sharer={sharer} />}
       onToggleMute={() => void toggleDmCallFlag(dmCallStore, "mute")}
       onToggleDeafen={() => void toggleDmCallFlag(dmCallStore, "deafen")}
       onHangUp={() => void hangUpDmCall(dmCallStore)}
@@ -103,8 +110,9 @@ interface Person {
  * The call's view in the conversation, presentational: the two people side by side -- this
  * device's account with its mute and deafen, the friend with the look's pulsing ring while their
  * devices ring -- what the call is doing ("Calling...", "Ringing...", "Connecting...", or how
- * long it has run), the media error with Try again, and Mute, Deafen, the voice settings and
- * Cancel or Hang up. While a command runs the controls wait.
+ * long it has run), the media error with Try again, and Mute, Deafen, Share screen (T13), the
+ * voice settings and Cancel or Hang up. While a command runs the controls wait. The friend's
+ * screen share (`stream`) takes the top of the view: a line with Watch, then the stream itself.
  */
 export function DmCallStage({
   stage,
@@ -116,6 +124,7 @@ export function DmCallStage({
   deafened,
   mediaError,
   pending,
+  stream,
   onToggleMute,
   onToggleDeafen,
   onHangUp,
@@ -130,6 +139,8 @@ export function DmCallStage({
   deafened: boolean;
   mediaError: DmCallMediaError | null;
   pending: DmCallCommand | null;
+  /** The friend's screen share and the stage to watch it on (T13). */
+  stream?: ReactNode;
   onToggleMute(): void;
   onToggleDeafen(): void;
   onHangUp(): void;
@@ -139,6 +150,7 @@ export function DmCallStage({
   const text = messages.calls;
   const voice = messages.voice;
   const busy = pending !== null;
+  const shareShown = useShareScreenAvailable();
   const ringingOut = stage === "calling" || stage === "ringing";
   const stateText =
     display === "calling"
@@ -158,6 +170,11 @@ export function DmCallStage({
       data-display={display}
       aria-label={text.stageLabel(peer.name)}
     >
+      {stream !== undefined && (
+        <div data-scope="dm-call" data-part="stream">
+          {stream}
+        </div>
+      )}
       <div data-scope="dm-call" data-part="people">
         <div data-scope="dm-call" data-part="person" data-side="self">
           <HubAvatar
@@ -240,6 +257,14 @@ export function DmCallStage({
           icon={deafened ? <HeadphoneOff size={18} /> : <Headphones size={18} />}
           onClick={onToggleDeafen}
         />
+        {shareShown && (
+          <ShareScreenIconButton
+            part="dm-share"
+            size="md"
+            canShare={stage === "in_call"}
+            description={messages.screenShare.goLiveWith(peer.name)}
+          />
+        )}
         <ScopedVoiceSettingsPopover part="dm-settings" />
         <HubButton
           variant="danger"

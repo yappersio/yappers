@@ -24,7 +24,8 @@ import {
   voicePresenceOf,
   type VoiceChannelView,
 } from "./ScopedVoiceStage";
-import { ScopedVoiceTile } from "./ScopedVoiceTile";
+import { ScopedVoiceListRow, ScopedVoiceTile } from "./ScopedVoiceTile";
+import { scopedVoiceDeviceKey } from "./scopedVoiceModel";
 import {
   voiceChannelLiveSince,
   voiceSlowestRoundTrip,
@@ -350,6 +351,78 @@ describe("ScopedVoiceTile", () => {
       expect(hasPart(html, "voice-tile", "ripples")).toBe(true);
       expect(hasPart(html, "voice-tile", "level")).toBe(true);
     }
+  });
+});
+
+// T13 (screen sharing): a device that shares wears the LIVE badge under its avatar.
+describe("a voice tile of a device that shares its screen", () => {
+  const liveKeys = (...people: ScopedVoiceParticipant[]) =>
+    new Set(people.map((item) => scopedVoiceDeviceKey(item.accountId, item.deviceId)));
+  const mert = participant(MERT, 1);
+  const own = participant(LOCAL, 2, { isLocal: true, link: null });
+  const blocked = participant(LENA, 3, { blocked: true });
+
+  function renderLive(
+    person: ScopedVoiceParticipant,
+    { live = true, locale = "en" }: { live?: boolean; locale?: "en" | "tr" } = {},
+    row = false,
+  ) {
+    const [tile] = voiceTiles(
+      [person],
+      true,
+      () => (person.isLocal ? "Deniz Aydin" : person.blocked ? "Lena Vogel" : "Mert Kaya"),
+      new Map(),
+      live ? liveKeys(person) : new Set(),
+    );
+    if (tile === undefined) throw new Error("no tile");
+    return renderToStaticMarkup(
+      <I18nProvider initialPreference={locale} systemLanguages={[locale]}>
+        {row ? (
+          <ScopedVoiceListRow tile={tile} speaking={false} onWatch={() => {}} />
+        ) : (
+          <ScopedVoiceTile tile={tile} speaking={false} onWatch={() => {}} />
+        )}
+      </I18nProvider>,
+    );
+  }
+
+  it("wears the LIVE badge under its avatar, one button to watch, and marks the tile live", () => {
+    const html = renderLive(mert);
+    expect(byRole(html, "button", "Watch Mert Kaya's screen")).not.toBeNull();
+    expect(hasPart(html, "voice-tile", "live")).toBe(true);
+    expect(html.match(/<li[^>]*data-scope="voice-tile"[^>]*>/)?.[0]).toContain("data-live");
+  });
+
+  it("has no badge while the device does not share", () => {
+    const html = renderLive(mert, { live: false });
+    expect(hasPart(html, "voice-tile", "live")).toBe(false);
+    expect(hasPart(html, "live-badge", "root")).toBe(false);
+    expect(html.match(/<li[^>]*data-scope="voice-tile"[^>]*>/)?.[0]).not.toContain("data-live");
+  });
+
+  it("shows this device's own share as a sign that says so, never a Watch", () => {
+    const html = renderLive(own);
+    expect(byRole(html, "img", "You're live")).not.toBeNull();
+    expect(byRole(html, "button", "Watch Deniz Aydin's screen")).toBeNull();
+  });
+
+  it("shows a blocked person's share as a sign with no Watch", () => {
+    const html = renderLive(blocked);
+    expect(byRole(html, "img", "Lena Vogel is live")).not.toBeNull();
+    expect(byRole(html, "button", "Watch Lena Vogel's screen")).toBeNull();
+  });
+
+  it("is a badge of the compact list's row too, in the small size", () => {
+    const html = renderLive(mert, {}, true);
+    const button = byRole(html, "button", "Watch Mert Kaya's screen");
+    expect(button?.attrs["data-size"]).toBe("sm");
+    expect(hasPart(renderLive(mert, { live: false }, true), "live-badge", "root")).toBe(false);
+  });
+
+  it("is written in Turkish when the app is", () => {
+    const turkish = renderLive(mert, { locale: "tr" });
+    const name = "Mert Kaya ki\u015fisinin ekran\u0131n\u0131 izle";
+    expect(byRole(turkish, "button", name)).not.toBeNull();
   });
 });
 

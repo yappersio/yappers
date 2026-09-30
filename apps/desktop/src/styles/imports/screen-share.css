@@ -1,0 +1,8 @@
+/*
+ * Screen sharing import manifest (design-system 2.5): the LIVE badge and Watch, the Go Live modal,
+ * the live section of the voice panel, the stream stage and its strip, a friend's stream in a DM
+ * call and Settings > Voice's Help relay streams (T13, SS5 and SS6). The package has no
+ * pre-existing stylesheets.
+ */
+@import url("../features/screen-share.css") layer(hub.features);
+@import url("../skins/screen-share.css") layer(hub.skins);

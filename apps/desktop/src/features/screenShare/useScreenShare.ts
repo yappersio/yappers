@@ -1,0 +1,111 @@
+// React's view of screen sharing (T13, SS5 and SS6): the share controller's and the watch
+// controller's states for `useSyncExternalStore`, what this device can share, and the one question
+// the calls ask of the share -- whether it is going, which the calls' words depend on.
+
+import { useSyncExternalStore } from "react";
+
+import type { StreamPeer } from "../../bridge/screenShareBridge";
+
+import { screenShareCapabilities, type ScreenShareCapabilities } from "./capabilityProbe";
+import { liveBadgeMode, type LiveBadgeMode } from "./liveBadgeModel";
+import { shareController, type ShareControllerState } from "./shareController";
+import { watchController, type WatchState } from "./watchController";
+
+// The controllers live in the page, so what a server render (the markup tests) sees is the same
+// state the client reads: each hook passes its snapshot as its server snapshot too.
+
+export function useShareState(): ShareControllerState {
+  return useSyncExternalStore(
+    shareController.subscribe,
+    shareController.getState,
+    shareController.getState,
+  );
+}
+
+/** One value of the share's state; keep it a primitive so an unrelated change does not render. */
+export function useShareSelector<Selected extends string | number | boolean | null>(
+  select: (state: ShareControllerState) => Selected,
+): Selected {
+  const snapshot = () => select(shareController.getState());
+  return useSyncExternalStore(shareController.subscribe, snapshot, snapshot);
+}
+
+export function useWatchState(): WatchState {
+  return useSyncExternalStore(
+    watchController.subscribe,
+    watchController.getState,
+    watchController.getState,
+  );
+}
+
+export function useWatchSelector<Selected extends string | number | boolean | null>(
+  select: (state: WatchState) => Selected,
+): Selected {
+  const snapshot = () => select(watchController.getState());
+  return useSyncExternalStore(watchController.subscribe, snapshot, snapshot);
+}
+
+/** What the LIVE badge of `peer` does now (`liveBadgeModel.ts`). */
+export function useLiveBadgeMode(
+  peer: StreamPeer,
+  facts: { own: boolean; blocked: boolean },
+): LiveBadgeMode {
+  return useWatchSelector((state) => liveBadgeMode(state, peer, facts));
+}
+
+/** Whether this device's share is live or starting (a picker that is open is not one yet). */
+export function useSharing(): boolean {
+  return useShareSelector((state) => state.phase === "live" || state.phase === "starting");
+}
+
+/**
+ * Whether the Share screen control shows: this device can capture, or it shares (a share that
+ * started stays stoppable however the capability moved).
+ */
+export function useShareScreenAvailable(): boolean {
+  const capabilities = useScreenShareCapabilities();
+  const sharing = useShareSelector((state) => state.phase === "live" || state.phase === "stopping");
+  return capabilities?.canCapture === true || sharing;
+}
+
+// -- What this device can share -----------------------------------------------------------------
+
+let known: ScreenShareCapabilities | null = null;
+let loading = false;
+const capabilityListeners = new Set<() => void>();
+
+function capabilitySnapshot(): ScreenShareCapabilities | null {
+  return known;
+}
+
+function loadCapabilities(): void {
+  if (loading) return;
+  loading = true;
+  screenShareCapabilities.load().then(
+    (capabilities) => {
+      loading = false;
+      known = capabilities;
+      for (const listener of [...capabilityListeners]) listener();
+    },
+    () => {
+      // A probe that failed leaves the device without sharing until something asks again.
+      loading = false;
+    },
+  );
+}
+
+function capabilitySubscribe(listener: () => void): () => void {
+  capabilityListeners.add(listener);
+  // The probe is asked again while the device could not share: the host may not have installed
+  // its capture guard when it was asked first (`capabilityProbe.ts`).
+  if (known === null || !known.canCapture) loadCapabilities();
+  return () => void capabilityListeners.delete(listener);
+}
+
+/**
+ * What this device can share and watch: `null` until the probe has answered. "Share screen" shows
+ * only where `canCapture` is true.
+ */
+export function useScreenShareCapabilities(): ScreenShareCapabilities | null {
+  return useSyncExternalStore(capabilitySubscribe, capabilitySnapshot, capabilitySnapshot);
+}

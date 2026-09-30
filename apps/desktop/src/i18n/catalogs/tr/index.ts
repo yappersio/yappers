@@ -35,6 +35,7 @@ import { profileMessages } from "./profile";
 import { recoveryMessages } from "./recovery";
 import { roleLooksMessages } from "./roleLooks";
 import { scopedSpacesMessages } from "./scopedSpaces";
+import { screenShareMessages } from "./screenShare";
 import { settingsMessages } from "./settings";
 import { sharedContentMessages } from "./sharedContent";
 import { shellMessages } from "./shell";
@@ -69,6 +70,7 @@ export const trCatalog: MessageCatalog = {
   createForms: createFormsMessages,
   voice: voiceMessages,
   calls: callsMessages,
+  screenShare: screenShareMessages,
   mailbox: mailboxMessages,
   network: networkMessages,
   activity: activityMessages,

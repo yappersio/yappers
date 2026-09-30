@@ -1,0 +1,853 @@
+/*
+ * Screen sharing (T13, SS5 and SS6): the LIVE badge, Watch, the Go Live modal, the live section of
+ * the voice panel, the stream stage with its participant strip, a friend's stream in a DM call, and
+ * Settings > Voice's Help relay streams. Imported into hub.features by
+ * styles/imports/screen-share.css; the per-look refinements are styles/skins/screen-share.css.
+ *
+ * Only transform and opacity ever animate. Every colour, radius and type role is a token; the one
+ * deliberate exception is the picture itself: its letterbox is black and the labels laid over it
+ * are white on a dark scrim in every look, as in any video player -- it is the sharer's pixels,
+ * not the look's.
+ */
+
+/* ------------------------------------------------------------------------
+ * The LIVE badge: a pill with a pulsing dot. In a row (sm) "Watch" replaces "Live" while the
+ * badge is hovered or focused; in a tile or a list (md) both are always there.
+ */
+[data-scope="live-badge"][data-part="root"] {
+  --_live-bg: var(--hub-danger-fill);
+  --_live-fg: var(--hub-danger-fill-fg);
+  position: relative;
+  display: inline-grid;
+  grid-auto-flow: column;
+  align-items: center;
+  flex: none;
+  gap: var(--hub-space-1);
+  margin: 0;
+  padding: 2px var(--hub-space-2) 2px var(--hub-space-1-5);
+  border: 0;
+  border-radius: var(--hub-radius-badge, var(--hub-radius-pill));
+  background: var(--_live-bg);
+  color: var(--_live-fg);
+  box-shadow: var(--hub-danger-fill-edge, none);
+  font: 700 10px/1 var(--hub-font-ui);
+  letter-spacing: 0.07em;
+  text-transform: uppercase;
+  white-space: nowrap;
+  cursor: default;
+}
+
+[data-scope="live-badge"][data-part="root"][data-size="md"] {
+  padding: 3px var(--hub-space-2-5) 3px var(--hub-space-2);
+  font-size: 11px;
+}
+
+[data-scope="live-badge"][data-part="dot"] {
+  inline-size: 6px;
+  block-size: 6px;
+  border-radius: 50%;
+  background: currentColor;
+  animation: hub-live-pulse 1.8s ease-in-out infinite;
+}
+
+/* sm: Live and Watch share one place; the other one shows. */
+[data-scope="live-badge"][data-part="label"] {
+  grid-area: 1 / 2;
+}
+
+[data-scope="live-badge"][data-part="action"] {
+  grid-area: 1 / 2;
+  opacity: 0;
+}
+
+[data-scope="live-badge"][data-mode="watch"] {
+  cursor: pointer;
+}
+
+[data-scope="live-badge"][data-mode="watch"][data-size="sm"]:is(:hover, :focus-visible)
+  [data-part="label"] {
+  opacity: 0;
+}
+
+[data-scope="live-badge"][data-mode="watch"][data-size="sm"]:is(:hover, :focus-visible)
+  [data-part="action"] {
+  opacity: 1;
+}
+
+/* md: "Live" and "Watch" side by side, the action set off by a hairline. */
+[data-scope="live-badge"][data-size="md"][data-mode="watch"] [data-part="action"],
+[data-scope="live-badge"][data-size="md"][data-mode="pending"] [data-part="action"] {
+  grid-area: 1 / 3;
+  padding-inline-start: var(--hub-space-2);
+  border-inline-start: 1px solid currentColor;
+  opacity: 1;
+}
+
+[data-scope="live-badge"][data-mode="watch"]:hover {
+  background: var(--hub-danger-fill-hover, var(--_live-bg));
+  color: var(--hub-danger-fill-hover-fg, var(--_live-fg));
+}
+
+[data-scope="live-badge"][data-mode="watch"]:active {
+  transform: scale(0.96);
+}
+
+[data-scope="live-badge"][data-mode="pending"] {
+  cursor: progress;
+}
+
+[data-scope="live-badge"][data-mode="pending"] [data-part="dot"] {
+  animation-duration: 0.7s;
+}
+
+/* Watching: the badge steps back to an outline, with the eye. */
+[data-scope="live-badge"][data-mode="watching"] {
+  background: transparent;
+  color: var(--hub-danger-ink);
+  box-shadow: inset 0 0 0 var(--hub-line-width, 1px) var(--hub-danger);
+}
+
+[data-scope="live-badge"][data-part="eye"] {
+  display: grid;
+  place-items: center;
+  grid-area: 1 / 3;
+}
+
+@keyframes hub-live-pulse {
+  0%,
+  100% {
+    opacity: 1;
+  }
+  50% {
+    opacity: 0.35;
+  }
+}
+
+/* ------------------------------------------------------------------------
+ * The badge where it sits: a tile puts it under the avatar, a list row and a session peer after the
+ * name, a channel row before the flags.
+ */
+[data-scope="voice-tile"][data-part="live"] {
+  position: absolute;
+  inset-inline: 0;
+  inset-block-end: -10px;
+  z-index: 1;
+  display: flex;
+  justify-content: center;
+  pointer-events: none;
+}
+
+[data-scope="voice-tile"][data-part="live"] > * {
+  pointer-events: auto;
+}
+
+[data-scope="voice-participant"][data-part="flags"] > [data-scope="live-badge"] {
+  margin-inline-end: var(--hub-space-1);
+}
+
+[data-scope="voice-list-row"][data-part="name"] > [data-scope="live-badge"],
+[data-scope="voice-session"][data-part="peer-name"] > [data-scope="live-badge"] {
+  margin-inline-start: var(--hub-space-1-5);
+}
+
+/* ------------------------------------------------------------------------
+ * The Go Live modal: two large cards, the two segmented fields, the estimate, the note.
+ */
+[data-scope="go-live"][data-part="body"] {
+  display: grid;
+  gap: var(--hub-space-4);
+  min-width: 0;
+}
+
+/* "What to share" is a field label like the two below it. */
+[data-scope="go-live"][data-part="body"] [data-scope="choice-cards"][data-part="label"] {
+  margin-block-end: var(--hub-space-2);
+  color: var(--hub-text-secondary);
+  font: var(--hub-type-section-label);
+  font-stretch: var(--hub-type-section-label-stretch);
+  letter-spacing: var(--hub-type-section-label-tracking);
+  text-transform: var(--hub-type-section-label-case);
+}
+
+[data-scope="go-live"][data-part="body"] [data-scope="choice-cards"][data-part="items"] {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: var(--hub-space-3);
+}
+
+[data-scope="go-live"][data-part="body"] [data-scope="choice-cards"][data-part="item"] {
+  justify-items: center;
+  gap: var(--hub-space-1);
+  padding: var(--hub-space-4) var(--hub-space-3) var(--hub-space-3);
+  text-align: center;
+}
+
+[data-scope="go-live"][data-part="body"] [data-scope="choice-cards"][data-part="item-preview"] {
+  inline-size: 100%;
+  aspect-ratio: 16 / 8;
+  display: grid;
+  place-items: center;
+  color: var(--hub-text-secondary);
+}
+
+[data-scope="go-live"][data-part="body"]
+  [data-scope="choice-cards"][data-part="item"][data-state="checked"]
+  [data-part="item-preview"] {
+  color: var(--hub-accent-ink);
+}
+
+/* The tag slot holds no tag here: the card is its picture, its name and one line. */
+[data-scope="go-live"][data-part="body"] [data-scope="choice-cards"][data-part="item-tag"] {
+  display: none;
+}
+
+[data-scope="go-live"][data-part="body"] [data-scope="choice-cards"][data-part="item-label"] {
+  font-weight: 600;
+}
+
+[data-scope="go-live"][data-part="art"] {
+  inline-size: 100%;
+  block-size: 100%;
+  max-block-size: 96px;
+  overflow: visible;
+}
+
+[data-scope="go-live"][data-part="art"] [data-part="frame"],
+[data-scope="go-live"][data-part="art"] [data-part="backdrop"] {
+  fill: var(--hub-surface-sunken);
+  stroke: currentColor;
+  stroke-width: 2.4;
+}
+
+[data-scope="go-live"][data-part="art"] [data-part="backdrop"] {
+  stroke-width: 0;
+  opacity: 0.55;
+}
+
+[data-scope="go-live"][data-part="art"] [data-part="display"] {
+  fill: var(--hub-surface-raised);
+  stroke: none;
+}
+
+[data-scope="go-live"][data-part="art"] [data-part="ink"] {
+  fill: currentColor;
+  opacity: 0.32;
+}
+
+[data-scope="go-live"][data-part="art"] [data-part="accent"] {
+  fill: currentColor;
+  opacity: 0.16;
+}
+
+[data-scope="go-live"][data-part="art"] :is([data-part="stand"], [data-part="bar"]) {
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 2.4;
+  stroke-linecap: round;
+}
+
+[data-scope="go-live"][data-part="art"] [data-part="dot"] {
+  fill: currentColor;
+  opacity: 0.55;
+}
+
+[data-scope="quality-fields"][data-part="root"] {
+  display: grid;
+  gap: var(--hub-space-3);
+  min-width: 0;
+}
+
+[data-scope="quality-fields"][data-part="field"] {
+  display: grid;
+  grid-template-columns: minmax(6.5rem, 0.28fr) minmax(0, 1fr);
+  align-items: center;
+  gap: var(--hub-space-3);
+  min-width: 0;
+}
+
+[data-scope="quality-fields"][data-part="label"] {
+  color: var(--hub-text-secondary);
+  font: var(--hub-type-section-label);
+  font-stretch: var(--hub-type-section-label-stretch);
+  letter-spacing: var(--hub-type-section-label-tracking);
+  text-transform: var(--hub-type-section-label-case);
+}
+
+[data-scope="go-live"][data-part="estimate"] {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  align-items: start;
+  gap: var(--hub-space-2-5);
+  padding: var(--hub-space-3);
+  border-radius: var(--hub-radius-md);
+  background: var(--hub-accent-soft);
+  color: var(--hub-text-body);
+}
+
+[data-scope="go-live"][data-part="estimate"] > svg {
+  margin-block-start: 2px;
+  color: var(--hub-accent-ink);
+}
+
+[data-scope="go-live"][data-part="estimate"][data-privacy] {
+  background: var(--hub-warning-soft);
+}
+
+[data-scope="go-live"][data-part="estimate"][data-privacy] > svg {
+  color: var(--hub-warning-ink);
+}
+
+[data-scope="go-live"][data-part="estimate-text"] {
+  display: grid;
+  gap: var(--hub-space-1);
+  min-width: 0;
+}
+
+[data-scope="go-live"]:is([data-part="direct"], [data-part="privacy"]) {
+  margin: 0;
+  font: var(--hub-type-caption);
+}
+
+[data-scope="go-live"][data-part="note"] {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--hub-space-1-5);
+  margin: 0;
+  color: var(--hub-text-tertiary);
+  font: var(--hub-type-caption);
+}
+
+[data-scope="go-live"][data-part="note"] > svg {
+  flex: none;
+  margin-block-start: 2px;
+}
+
+[data-scope="go-live"]:is([data-part="loading"], [data-part="empty"], [data-part="working"]) {
+  margin: 0;
+  color: var(--hub-text-secondary);
+  font: var(--hub-type-caption);
+}
+
+[data-scope="go-live"][data-part="empty"] {
+  color: var(--hub-danger-ink);
+}
+
+/* ------------------------------------------------------------------------
+ * The panel: Share screen, the live section, the stream being watched.
+ */
+[data-scope="share-panel"][data-part="root"] {
+  display: grid;
+  gap: var(--hub-space-2);
+  min-width: 0;
+  padding-block-end: var(--hub-space-2);
+}
+
+[data-scope="share-panel"][data-part="root"] > [data-share-part="share"] {
+  inline-size: 100%;
+  justify-content: center;
+}
+
+[data-scope="share-panel"] :is([data-scope="icon-button"], [data-variant="ghost"]) {
+  color: var(--_fg);
+}
+
+[data-scope="share-panel"] :is([data-scope="icon-button"], [data-variant="ghost"]):hover {
+  background: var(--_tint);
+}
+
+/* The panel's own palette: a panel may be dark in a light look (Pixel's deck). */
+[data-scope="share-panel"][data-part="root"] {
+  --_fg: var(--hub-voice-panel-fg, var(--hub-text-body));
+  --_muted: var(--hub-voice-panel-fg-muted, var(--hub-text-secondary));
+  --_tint: color-mix(in srgb, var(--_fg) 8%, transparent);
+  --_edge: color-mix(in srgb, var(--_fg) 16%, transparent);
+}
+
+[data-scope="share-live"][data-part="root"] {
+  display: grid;
+  gap: var(--hub-space-2);
+  min-width: 0;
+  padding: var(--hub-space-2);
+  border-radius: var(--hub-radius-md);
+  background: var(--_tint);
+  box-shadow: inset 0 0 0 var(--hub-line-width, 1px) var(--_edge);
+  color: var(--_fg);
+}
+
+[data-scope="share-live"][data-part="head"] {
+  display: flex;
+  align-items: center;
+  gap: var(--hub-space-2);
+  min-width: 0;
+}
+
+[data-scope="share-live"][data-part="title"] {
+  flex: 1 1 auto;
+  min-width: 0;
+  margin: 0;
+  overflow: hidden;
+  font: var(--hub-type-author);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+[data-scope="share-live"][data-part="head"] > [data-share-part="stop"] {
+  flex: none;
+}
+
+[data-scope="share-live"][data-part="body"] {
+  display: grid;
+  grid-template-columns: minmax(0, 6.5rem) minmax(0, 1fr);
+  align-items: center;
+  gap: var(--hub-space-2);
+}
+
+[data-scope="share-live"][data-part="preview"] {
+  overflow: hidden;
+  aspect-ratio: 16 / 9;
+  border-radius: var(--hub-radius-sm);
+  background: #000;
+  box-shadow: 0 0 0 var(--hub-line-width, 1px) var(--hub-line-default);
+}
+
+[data-scope="share-preview"][data-part="video"] {
+  display: block;
+  inline-size: 100%;
+  block-size: 100%;
+  object-fit: contain;
+}
+
+[data-scope="share-preview"][data-empty] {
+  visibility: hidden;
+}
+
+[data-scope="share-live"][data-part="facts"] {
+  display: grid;
+  justify-items: start;
+  gap: var(--hub-space-1);
+  min-width: 0;
+}
+
+[data-scope="share-live"][data-part="quality-line"] {
+  margin: 0;
+  color: var(--_muted);
+  font: var(--hub-type-micro);
+  white-space: nowrap;
+}
+
+[data-scope="share-live"][data-part="viewers"] {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--hub-space-1);
+  max-inline-size: 100%;
+  margin: 0;
+  padding: 2px var(--hub-space-1-5);
+  border: 0;
+  border-radius: var(--hub-radius-sm);
+  background: transparent;
+  color: var(--_muted);
+  font: var(--hub-type-meta);
+  cursor: pointer;
+}
+
+[data-scope="share-live"][data-part="viewers"]:hover {
+  background: var(--_tint);
+  color: var(--_fg);
+}
+
+[data-scope="share-live"][data-part="actions"] {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  gap: var(--hub-space-1);
+}
+
+[data-scope="share-live"][data-part="actions"] > [data-share-part="change-source"] {
+  min-width: 0;
+  justify-content: center;
+}
+
+[data-scope="share-viewers"][data-part="list"] {
+  display: grid;
+  gap: var(--hub-space-1);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+[data-scope="share-viewers"][data-part="item"] {
+  display: flex;
+  align-items: center;
+  gap: var(--hub-space-2);
+  min-width: 0;
+}
+
+[data-scope="share-viewers"][data-part="empty"] {
+  margin: 0;
+  color: var(--hub-text-secondary);
+  font: var(--hub-type-caption);
+}
+
+[data-scope="share-quality"][data-part="body"] {
+  display: grid;
+  gap: var(--hub-space-3);
+}
+
+[data-scope="share-quality"] [data-scope="quality-fields"][data-part="field"] {
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--hub-space-1-5);
+}
+
+[data-scope="share-watching"][data-part="root"] {
+  display: flex;
+  align-items: center;
+  gap: var(--hub-space-1-5);
+  min-width: 0;
+  padding: var(--hub-space-0-5) var(--hub-space-1) var(--hub-space-0-5) var(--hub-space-2);
+  border-radius: var(--hub-radius-sm);
+  background: var(--_tint);
+  color: var(--_muted);
+}
+
+[data-scope="share-watching"][data-part="root"] > svg {
+  flex: none;
+}
+
+[data-scope="share-watching"][data-part="name"] {
+  flex: 1 1 auto;
+  min-width: 0;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font: var(--hub-type-meta);
+  text-align: start;
+  cursor: pointer;
+}
+
+[data-scope="share-watching"][data-part="name"]:hover {
+  color: var(--_fg);
+}
+
+[data-scope="share-watching"][data-part="name"]:disabled {
+  cursor: default;
+}
+
+/* ------------------------------------------------------------------------
+ * The stream stage: the picture in focus, the sharer on top, the controls at the bottom.
+ */
+[data-scope="stream-layout"][data-part="root"] {
+  display: grid;
+  grid-template-rows: minmax(0, 1fr) auto;
+  gap: var(--hub-space-3);
+  flex: 1 1 auto;
+  min-block-size: 0;
+  inline-size: 100%;
+  max-inline-size: 78rem;
+  margin-inline: auto;
+}
+
+/* The frame gives the stage its room; the stage takes the largest size of the picture's shape. */
+[data-scope="stream-frame"][data-part="root"] {
+  container-type: size;
+  display: grid;
+  place-items: center;
+  min-block-size: 0;
+  min-inline-size: 0;
+}
+
+[data-scope="stream-layout"] > [data-scope="stream-frame"] {
+  block-size: 100%;
+}
+
+[data-scope="stream-stage"][data-part="root"] {
+  --_ratio: var(--stream-ratio, 1.7778);
+  position: relative;
+  display: grid;
+  inline-size: min(100cqw, calc(100cqh * var(--_ratio)));
+  block-size: min(100cqh, calc(100cqw / var(--_ratio)));
+  min-block-size: 0;
+  min-inline-size: 0;
+  overflow: hidden;
+  border-radius: var(--hub-radius-lg);
+  background: #000;
+  box-shadow: 0 0 0 var(--hub-line-width, 1px) var(--hub-line-default), var(--hub-shadow-panel);
+  color: #fff;
+}
+
+[data-scope="stream-stage"][data-part="viewport"] {
+  position: relative;
+  display: grid;
+  place-items: center;
+  min-block-size: 0;
+  min-inline-size: 0;
+  overflow: hidden;
+}
+
+[data-scope="stream-stage"][data-part="canvas-host"] {
+  position: absolute;
+  inset: 0;
+  display: grid;
+}
+
+[data-scope="stream-stage"][data-part="canvas"] {
+  inline-size: 100%;
+  block-size: 100%;
+  object-fit: contain;
+}
+
+[data-scope="stream-stage"][data-state="connecting"] [data-part="canvas-host"] {
+  opacity: 0;
+}
+
+[data-scope="stream-stage"]:is([data-part="connecting"], [data-part="ended"]) {
+  position: relative;
+  z-index: 1;
+  display: grid;
+  justify-items: center;
+  gap: var(--hub-space-3);
+  margin: 0;
+  padding: var(--hub-space-4);
+  text-align: center;
+  font: var(--hub-type-body);
+}
+
+[data-scope="stream-stage"][data-part="ended-text"] {
+  max-inline-size: 28rem;
+  margin: 0;
+}
+
+/* The sharer's name over the picture: white on a scrim that fades out, as in any video player. */
+[data-scope="stream-stage"][data-part="top"] {
+  position: absolute;
+  inset-block-start: 0;
+  inset-inline: 0;
+  z-index: 2;
+  display: flex;
+  align-items: center;
+  gap: var(--hub-space-2);
+  min-width: 0;
+  padding: var(--hub-space-3) var(--hub-space-3) var(--hub-space-6);
+  background: linear-gradient(rgba(0, 0, 0, 0.6), transparent);
+  pointer-events: none;
+  text-shadow: 0 1px 2px rgba(0, 0, 0, 0.8);
+}
+
+[data-scope="stream-stage"][data-part="name"] {
+  min-width: 0;
+  font: var(--hub-type-author);
+}
+
+[data-scope="stream-stage"][data-part="meta"] {
+  flex: none;
+  opacity: 0.8;
+  font: var(--hub-type-micro);
+}
+
+[data-scope="stream-stage"][data-part="notice"] {
+  position: absolute;
+  inset-block-start: var(--hub-space-12, 3rem);
+  inset-inline: 0;
+  z-index: 2;
+  inline-size: fit-content;
+  max-inline-size: calc(100% - var(--hub-space-6));
+  margin: 0 auto;
+  padding: var(--hub-space-1-5) var(--hub-space-3);
+  border-radius: var(--hub-radius-pill);
+  background: var(--hub-warning-soft);
+  box-shadow: inset 0 0 0 var(--hub-line-width, 1px) var(--hub-warning);
+  color: var(--hub-warning-ink);
+  font: var(--hub-type-meta);
+  backdrop-filter: blur(6px);
+}
+
+[data-scope="stream-stage"][data-part="bar"] {
+  position: absolute;
+  inset-block-end: var(--hub-space-3);
+  inset-inline: 0;
+  z-index: 2;
+  inline-size: fit-content;
+  margin: 0 auto;
+  display: flex;
+  align-items: center;
+  gap: var(--hub-space-2);
+  padding: var(--hub-space-1) var(--hub-space-1) var(--hub-space-1) var(--hub-space-2);
+  border-radius: var(--hub-radius-pill);
+  background: var(--hub-surface-overlay);
+  box-shadow: var(--hub-shadow-float);
+  color: var(--hub-text-primary);
+  opacity: 0;
+  transform: translateY(6px);
+  transition:
+    opacity var(--hub-motion-control) var(--hub-ease-standard),
+    transform var(--hub-motion-control) var(--hub-ease-standard);
+}
+
+/* The controls show under the pointer, on focus, while nothing plays, and where nothing hovers. */
+[data-scope="stream-stage"][data-part="root"]:is(:hover, :focus-within) > [data-part="bar"],
+[data-scope="stream-stage"][data-state="connecting"] > [data-part="bar"] {
+  opacity: 1;
+  transform: none;
+}
+
+@media (hover: none) {
+  [data-scope="stream-stage"][data-part="bar"] {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+/* Full screen: the stage alone, above the shell, in a layer of its own. */
+[data-scope="stream-stage"][data-part="fullscreen-layer"] {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  background: #000;
+  outline: none;
+}
+
+[data-scope="stream-stage"][data-part="fullscreen-layer"] > [data-scope="stream-frame"] {
+  block-size: 100%;
+  inline-size: 100%;
+}
+
+[data-scope="stream-stage"][data-fullscreen] {
+  border-radius: 0;
+  box-shadow: none;
+}
+
+/* The participants beside the stream. */
+[data-scope="voice-strip"][data-part="root"] {
+  display: flex;
+  flex-wrap: nowrap;
+  align-items: stretch;
+  gap: var(--hub-space-2);
+  margin: 0;
+  padding: 0;
+  overflow-x: auto;
+  list-style: none;
+}
+
+/* Centered while it fits; auto margins, unlike centering, never push an item out of reach. */
+[data-scope="voice-strip"][data-part="root"] > :first-child {
+  margin-inline-start: auto;
+}
+
+[data-scope="voice-strip"][data-part="root"] > :last-child {
+  margin-inline-end: auto;
+}
+
+[data-scope="voice-strip"][data-part="item"] {
+  position: relative;
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto auto;
+  align-items: center;
+  gap: var(--hub-space-2);
+  flex: 0 1 11rem;
+  min-inline-size: 8.5rem;
+  padding: var(--hub-space-1-5) var(--hub-space-2-5) var(--hub-space-1-5) var(--hub-space-1-5);
+  border-radius: var(--hub-radius-pill);
+  background: var(--hub-surface-raised);
+  box-shadow: inset 0 0 0 var(--hub-line-width, 1px) var(--hub-line-subtle);
+}
+
+/* The badge takes its room from the name, not the other way round. */
+[data-scope="voice-strip"][data-part="item"]:has([data-scope="live-badge"]) {
+  min-inline-size: 10.5rem;
+}
+
+[data-scope="voice-strip"][data-part="item"][data-speaking] {
+  box-shadow: inset 0 0 0 2px var(--hub-voice-speaking);
+}
+
+[data-scope="voice-strip"][data-part="name"] {
+  display: flex;
+  align-items: center;
+  gap: var(--hub-space-1);
+  min-width: 0;
+  color: var(--hub-text-primary);
+  font: var(--hub-type-author);
+}
+
+/* In the strip the watched sharer's badge is its dot and the eye: the stage above says the rest. */
+[data-scope="voice-strip"] [data-scope="live-badge"][data-mode="watching"] [data-part="label"] {
+  display: none;
+}
+
+[data-scope="voice-strip"][data-part="flag"] {
+  display: grid;
+  place-items: center;
+  color: var(--hub-danger);
+}
+
+
+/* A friend's stream in a DM call. */
+[data-scope="dm-call"][data-part="stream"] {
+  display: grid;
+  grid-column: 1 / -1;
+  min-width: 0;
+  inline-size: 100%;
+}
+
+/* No row gives the DM view's stream a height: the frame takes the picture's shape at full width. */
+[data-scope="dm-call"][data-part="stream"] [data-scope="stream-frame"][data-part="root"] {
+  inline-size: 100%;
+  aspect-ratio: var(--stream-ratio, 1.7778);
+  max-block-size: min(50vh, 28rem);
+}
+
+[data-scope="peer-stream"][data-part="root"] {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: center;
+  gap: var(--hub-space-3);
+  padding: var(--hub-space-2-5) var(--hub-space-3);
+  border-radius: var(--hub-radius-lg);
+  background: var(--hub-surface-raised);
+  box-shadow: inset 0 0 0 var(--hub-line-width, 1px) var(--hub-line-subtle);
+}
+
+[data-scope="peer-stream"][data-part="text"] {
+  margin: 0;
+  min-width: 0;
+  color: var(--hub-text-primary);
+  font: var(--hub-type-author);
+}
+
+/* Settings > Voice. */
+[data-scope="help-relay"][data-part="root"] {
+  display: grid;
+  gap: var(--hub-space-2);
+}
+
+[data-scope="help-relay"][data-part="failed"] {
+  margin: 0;
+  color: var(--hub-danger-ink);
+  font: var(--hub-type-caption);
+}
+
+/* ------------------------------------------------------------------------
+ * Reduced motion and forced colours.
+ */
+:root[data-hub-motion="reduced"] [data-scope="live-badge"][data-part="dot"] {
+  animation: none;
+}
+
+:root[data-hub-motion="reduced"] [data-scope="stream-stage"][data-part="bar"] {
+  transition: none;
+  transform: none;
+}
+
+@media (forced-colors: active) {
+  [data-scope="live-badge"][data-part="root"] {
+    border: 1px solid CanvasText;
+    background: Canvas;
+    color: CanvasText;
+    forced-color-adjust: none;
+  }
+
+  [data-scope="stream-stage"][data-part="root"] {
+    border: 1px solid CanvasText;
+  }
+}

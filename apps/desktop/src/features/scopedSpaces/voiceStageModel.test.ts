@@ -4,6 +4,7 @@ import type { ScopedChannelSummary } from "../../bridge/scopedSpacesBridge";
 import type { ScopedVoiceParticipant } from "../../bridge/scopedVoiceBridge";
 
 import { scopedMemberNames } from "./scopedTimelineAdapter";
+import { scopedVoiceDeviceKey } from "./scopedVoiceModel";
 import {
   NO_VOICE_PRESENCE,
   VOICE_SELF_NODE,
@@ -115,6 +116,14 @@ describe("voiceTiles", () => {
     expect(voiceJoinOrder([...tied].reverse()).map((item) => item.accountId)).toEqual(
       voiceJoinOrder(tied).map((item) => item.accountId),
     );
+  });
+
+  it("marks the devices that share their screen, and nobody by default", () => {
+    const tiles = voiceTiles(participants, true, nameOf, NO_LINKS);
+    expect(tiles.every((tile) => !tile.live)).toBe(true);
+    const sharing = new Set([scopedVoiceDeviceKey(AIKO, `${AIKO.slice(0, 1)}-device`)]);
+    const live = voiceTiles(participants, true, nameOf, NO_LINKS, sharing);
+    expect(live.filter((tile) => tile.live).map((tile) => tile.accountId)).toEqual([AIKO]);
   });
 
   it("carries the full name and its first word", () => {

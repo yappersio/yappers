@@ -11,12 +11,14 @@ import { userTextLang } from "../../shared/theme/userTextLang";
 import { HubAvatar } from "../../shared/ui/primitive/HubAvatar";
 import { HubCallout } from "../../shared/ui/primitive/HubCallout";
 import { useCanonicalStore } from "../../state/canonical/canonicalStore";
+import { ParticipantLiveBadge } from "../screenShare/ParticipantLiveBadge";
 
 import { ScopedVoiceBlockedTag } from "./ScopedBlockedNotice";
 import { VoiceLocalMuteFlag, useVoiceParticipantMenu } from "./ScopedVoiceParticipantMenu";
 import { ScopedVoiceSettings } from "./ScopedVoiceSettings";
 import { useVoiceChannelView, useVoiceSpeaking } from "./ScopedVoiceStage";
 import { useVoiceExperience, voicePathLabel } from "./ScopedVoiceTile";
+import { watchVoiceTile } from "./scopedScreenShareActions";
 import { useScopedVoiceStore } from "./scopedVoiceStore";
 import { voiceDeviceCode, voiceLinkMap, type VoiceTileModel } from "./voiceStageModel";
 
@@ -257,6 +259,17 @@ const VoiceSessionPeer = memo(function VoiceSessionPeer({
         </span>
         {tile.blocked && <ScopedVoiceBlockedTag />}
         <VoiceLocalMuteFlag accountId={tile.accountId} scope="voice-session" />
+        {tile.live && (
+          <ParticipantLiveBadge
+            accountId={tile.accountId}
+            deviceId={tile.deviceId}
+            name={tile.name}
+            own={tile.isLocal}
+            blocked={tile.blocked}
+            size="sm"
+            onWatch={() => watchVoiceTile(spaceId, channelId, tile)}
+          />
+        )}
       </span>
       <span data-scope="voice-session" data-part="peer-path" data-path={tile.path} data-numeric="">
         {tile.path === "relayed" && <TriangleAlert size={12} aria-hidden="true" />}

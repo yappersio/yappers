@@ -3,6 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { DmCall, DmCallState } from "../../bridge/dmCallsBridge";
 import type { ScopedVoiceState } from "../../bridge/scopedVoiceBridge";
 import { enCatalog } from "../../i18n/catalogs/en";
+import { trCatalog } from "../../i18n/catalogs/tr";
 import type { ConfirmRequest, ConfirmResult } from "../../shared/ui/overlay/confirmQueue";
 import { IDLE_DM_CALL_STATE } from "../messages/calls/dmCallModel";
 
@@ -10,10 +11,11 @@ import {
   CALL_END_TIMEOUT_MS,
   callQuestion,
   createCallArbiter,
-  planCall,
+  planCall as planWithShare,
   type CallIntent,
   type CallSlot,
   type DmSide,
+  type ShareSide,
   type VoiceSide,
 } from "./callArbiter";
 
@@ -60,6 +62,22 @@ const RINGING = { direction: "outgoing", phase: "ringing", peerRinging: true } a
 const CONNECTING = { direction: "incoming", phase: "connecting" } as const;
 const IN_CALL = { direction: "outgoing", phase: "in_call", connectedAtMs: 2_000 } as const;
 
+/** No screen share: nothing to stop, no picker open. */
+const NO_SHARE: ShareSide = {
+  sharing: () => false,
+  picking: () => false,
+  subscribe: () => () => {},
+  stop: async () => {},
+};
+
+/** `planWithShare` for a device that shares nothing. */
+const planCall = (
+  intent: CallIntent,
+  voice: ScopedVoiceState | null,
+  dm: DmCallState,
+  sharing = false,
+) => planWithShare(intent, voice, dm, sharing);
+
 /** What the person answers the shared confirm with. */
 type Answer = "confirm" | "cancel";
 
@@ -77,12 +95,17 @@ function harness(options: {
   endsAfterMs?: number;
   voicePending?: boolean;
   hangUpFails?: boolean;
+  /** This device shares its screen (`"live"`), or its source picker is open (`"picking"`). */
+  share?: "live" | "picking";
+  /** The share does not stop when asked to. */
+  shareStays?: boolean;
   /** Whether the host closes a question whose target went stale, as the confirm host does. */
   hostChecksTarget?: boolean;
 } = {}) {
   let voice = options.voice ?? voiceIn(null);
   let dm = options.dm ?? IDLE_DM_CALL_STATE;
   let voicePending = options.voicePending ?? false;
+  let share = options.share ?? null;
   const listeners = new Set<() => void>();
   const changed = () => [...listeners].forEach((listener) => listener());
   const order: string[] = [];
@@ -119,8 +142,20 @@ function harness(options: {
       else setTimeout(end, options.endsAfterMs);
     },
   };
+  const shareSide: ShareSide = {
+    sharing: () => share === "live",
+    picking: () => share === "picking",
+    subscribe,
+    async stop() {
+      order.push("stopShare");
+      if (options.shareStays === true) return;
+      share = null;
+      changed();
+    },
+  };
   const arbiter = createCallArbiter({
     dm: dmSide,
+    share: shareSide,
     names: { peer: (id) => NAMES[id] ?? id, channel: (_space, id) => CHANNELS[id] ?? null },
     messages: () => enCatalog,
     notify: (notice) => notices.push(notice),
@@ -159,6 +194,10 @@ function harness(options: {
     },
     setVoicePending(next: boolean) {
       voicePending = next;
+      changed();
+    },
+    setShare(next: "live" | "picking" | null) {
+      share = next;
       changed();
     },
     /** Runs `intent` with an action that records itself and answers `"acted"`. */
@@ -420,6 +459,7 @@ describe("the one-call table, row by row", () => {
     const pendingQuestion = new Promise<ConfirmResult<unknown>>((resolve) => (answer = resolve));
     const arbiter = createCallArbiter({
       dm: { read: () => callState(IN_CALL), subscribe: () => () => {}, hangUp: async () => {} },
+      share: NO_SHARE,
       names: { peer: (id) => NAMES[id] ?? id, channel: () => "Lounge" },
       messages: () => enCatalog,
       notify: () => {},
@@ -586,5 +626,210 @@ describe("a failure while acting", () => {
     expect(await h.run(CALL_KENJI)).toEqual({ status: "cancelled" });
     expect(h.order).toEqual(["hangUp"]);
     expect(h.dialogMessages).toEqual([enCatalog.calls.endFailed]);
+  });
+});
+
+describe("planCall: a screen share goes with the call it is in", () => {
+  const voice = voiceIn(LOUNGE);
+  const share: CallSlot = { kind: "share" };
+
+  it("asks before moving to another voice channel while sharing, and ends the share alone", () => {
+    expect(planCall(JOIN_STAGE, voice, IDLE_DM_CALL_STATE, true)).toEqual({
+      kind: "ask",
+      ends: [share],
+    });
+    // Moving is still direct when nothing is shared.
+    expect(planCall(JOIN_STAGE, voice, IDLE_DM_CALL_STATE, false)).toEqual({ kind: "go" });
+  });
+
+  it("takes the channel the share is in for already there", () => {
+    const join = { ...JOIN_STAGE, channelId: LOUNGE };
+    expect(planCall(join, voice, IDLE_DM_CALL_STATE, true)).toEqual({ kind: "same" });
+  });
+
+  it("stops the share before it ends the call it is in", () => {
+    const held = { kind: "dm", callId: CALL_ID, peerAccountId: AIKO, ringingOut: false };
+    expect(planCall(JOIN_STAGE, voiceIn(null), callState(IN_CALL), true)).toEqual({
+      kind: "ask",
+      ends: [share, held],
+    });
+    expect(planCall(CALL_KENJI, voiceIn(null), callState(IN_CALL), true)).toEqual({
+      kind: "ask",
+      ends: [share, held],
+    });
+    expect(planCall(CALL_KENJI, voice, IDLE_DM_CALL_STATE, true)).toEqual({
+      kind: "ask",
+      ends: [share, { kind: "voice", spaceId: SPACE, channelId: LOUNGE }],
+    });
+    expect(planCall(ACCEPT, voice, callState(RING), true)).toEqual({
+      kind: "end",
+      ends: [share, { kind: "voice", spaceId: SPACE, channelId: LOUNGE }],
+    });
+  });
+
+  it("does not ask about a share where there is no call for it to be in", () => {
+    expect(planCall(JOIN_STAGE, voiceIn(null), IDLE_DM_CALL_STATE, true)).toEqual({ kind: "go" });
+    expect(planCall(CALL_KENJI, voiceIn(null), IDLE_DM_CALL_STATE, true)).toEqual({ kind: "go" });
+    expect(planCall(CALL_KENJI, voiceIn(null), callState(RING), true)).toEqual({
+      kind: "ask",
+      ends: [{ kind: "ring", callId: CALL_ID, peerAccountId: AIKO }],
+    });
+    expect(planCall(ACCEPT, voiceIn(null), callState(RING), true)).toEqual({ kind: "go" });
+  });
+});
+
+describe("the question that stops a stream", () => {
+  const text = enCatalog.calls;
+  const names = {
+    peer: (id: string) => NAMES[id] ?? id,
+    channel: (_space: string, id: string) => CHANNELS[id] ?? null,
+  };
+  const share: CallSlot = { kind: "share" };
+
+  it("asks the move as the design words it", () => {
+    const question = callQuestion(text, JOIN_STAGE, [share], names);
+    expect(question.title).toBe("Moving stops your stream. Move to Stage?");
+    expect(question.description).toBe("Your screen share ends when you leave this voice channel.");
+    expect(question.confirmLabel).toBe("Stop stream and move");
+  });
+
+  it("says the stream stops too when the call it is in ends", () => {
+    const voice: CallSlot = { kind: "voice", spaceId: SPACE, channelId: LOUNGE };
+    const question = callQuestion(text, CALL_KENJI, [share, voice], names);
+    expect(question.title).toBe("Leave Lounge and call Kenji?");
+    expect(question.description).toBe(
+      "You can be in one call at a time. You leave Lounge first. Your screen share stops too.",
+    );
+    const dm: CallSlot = { kind: "dm", callId: CALL_ID, peerAccountId: AIKO, ringingOut: false };
+    expect(callQuestion(text, JOIN_STAGE, [share, dm], names).description).toContain(
+      "Your call with Aiko ends first. Your screen share stops too.",
+    );
+  });
+
+  it("falls back to a plain phrase for a channel it does not know", () => {
+    const unknown = { peer: (id: string) => id, channel: () => null };
+    expect(callQuestion(text, JOIN_STAGE, [share], unknown).title).toBe(
+      "Moving stops your stream. Move to this voice channel?",
+    );
+  });
+
+  it("is written in Turkish when the app is", () => {
+    const turkish = trCatalog.calls;
+    const question = callQuestion(turkish, JOIN_STAGE, [share], names);
+    expect(question.title).toContain("Stage");
+    expect(question.title).not.toBe("Moving stops your stream. Move to Stage?");
+    expect(question.confirmLabel).toBe(turkish.confirmStopStreamAndMove);
+  });
+});
+
+describe("the one-call table with a screen share", () => {
+  it("row S1: moving while sharing asks, stops the share, then moves", async () => {
+    const h = harness({ voice: voiceIn(LOUNGE), share: "live" });
+    const result = await h.run(JOIN_STAGE);
+    expect(result).toEqual({ status: "done", value: "acted" });
+    expect(h.questions.map((question) => question.title)).toEqual([
+      "Moving stops your stream. Move to Stage?",
+    ]);
+    expect(h.order).toEqual(["stopShare", "act"]);
+  });
+
+  it("row S1b: declining the move keeps the share and the channel", async () => {
+    const h = harness({ voice: voiceIn(LOUNGE), share: "live", answer: "cancel" });
+    expect(await h.run(JOIN_STAGE)).toEqual({ status: "cancelled" });
+    expect(h.order).toEqual([]);
+  });
+
+  it("row S1c: moving with nothing shared stays direct", async () => {
+    const h = harness({ voice: voiceIn(LOUNGE) });
+    expect(await h.run(JOIN_STAGE)).toEqual({ status: "done", value: "acted" });
+    expect(h.questions).toHaveLength(0);
+    expect(h.order).toEqual(["act"]);
+  });
+
+  it("row S2: calling a friend from a channel while sharing stops the share, leaves, then calls", async () => {
+    const h = harness({ voice: voiceIn(LOUNGE), share: "live" });
+    expect(await h.run(CALL_KENJI)).toEqual({ status: "done", value: "acted" });
+    expect(h.questions.map((question) => question.title)).toEqual(["Leave Lounge and call Kenji?"]);
+    expect(h.questions[0]?.description).toContain("Your screen share stops too.");
+    expect(h.order).toEqual(["stopShare", "leave", "act"]);
+  });
+
+  it("row S3: a ring accepted while sharing stops the share and leaves the channel, without a question", async () => {
+    const h = harness({ voice: voiceIn(LOUNGE), dm: callState(RING), share: "live" });
+    expect(await h.run(ACCEPT)).toEqual({ status: "done", value: "acted" });
+    expect(h.questions).toHaveLength(0);
+    expect(h.order).toEqual(["stopShare", "leave", "act"]);
+  });
+
+  it("row S4: joining a channel from a call that shares hangs up after stopping the share", async () => {
+    const h = harness({ dm: callState(IN_CALL), share: "live" });
+    expect(await h.run(JOIN_STAGE)).toEqual({ status: "done", value: "acted" });
+    expect(h.questions.map((question) => question.title)).toEqual([
+      "Hang up with Aiko and join Stage?",
+    ]);
+    expect(h.order).toEqual(["stopShare", "hangUp", "act"]);
+  });
+
+  it("row S5: a share that ended while the question was open is not stopped again", async () => {
+    const h = harness({
+      voice: voiceIn(LOUNGE),
+      share: "live",
+      whileAsking: () => h.setShare(null),
+    });
+    expect(await h.run(JOIN_STAGE)).toEqual({ status: "done", value: "acted" });
+    expect(h.order).toEqual(["act"]);
+  });
+
+  it("row S6: a share that goes live under a question that did not name it stops the action", async () => {
+    const h = harness({
+      voice: voiceIn(LOUNGE),
+      whileAsking: () => h.setShare("live"),
+    });
+    expect(await h.run(CALL_KENJI)).toEqual({ status: "cancelled" });
+    expect(h.order).toEqual([]);
+  });
+
+  it("row S6b: the same in the action, should the host not have closed the question", async () => {
+    const h = harness({
+      voice: voiceIn(LOUNGE),
+      hostChecksTarget: false,
+      whileAsking: () => h.setShare("live"),
+    });
+    expect(await h.run(CALL_KENJI)).toEqual({ status: "cancelled" });
+    expect(h.order).toEqual([]);
+    expect(h.dialogMessages).toEqual([enCatalog.calls.askChanged]);
+  });
+
+  it("row S7: an open source picker is taken back as the action runs", async () => {
+    const h = harness({ voice: voiceIn(LOUNGE), share: "picking" });
+    expect(await h.run(JOIN_STAGE)).toEqual({ status: "done", value: "acted" });
+    expect(h.questions).toHaveLength(0);
+    expect(h.order).toEqual(["stopShare", "act"]);
+  });
+
+  it("row S7b: joining the channel the device is in leaves the picker alone", async () => {
+    const h = harness({ voice: voiceIn(LOUNGE), share: "picking" });
+    expect(await h.run({ ...JOIN_STAGE, channelId: LOUNGE })).toEqual({ status: "noop" });
+    expect(h.order).toEqual([]);
+  });
+
+  it("row S8: a share that does not stop is told in the question, and nothing moves", async () => {
+    vi.useFakeTimers();
+    const h = harness({ voice: voiceIn(LOUNGE), share: "live", shareStays: true });
+    const running = h.run(JOIN_STAGE);
+    await vi.advanceTimersByTimeAsync(CALL_END_TIMEOUT_MS);
+    expect(await running).toEqual({ status: "cancelled" });
+    expect(h.order).toEqual(["stopShare"]);
+    expect(h.dialogMessages).toEqual([enCatalog.calls.endFailed]);
+  });
+
+  it("row S9: a share that stops on its own while the arbiter waits lets the move go on", async () => {
+    vi.useFakeTimers();
+    const h = harness({ voice: voiceIn(LOUNGE), share: "live", shareStays: true });
+    const running = h.run(JOIN_STAGE);
+    await vi.advanceTimersByTimeAsync(1_000);
+    h.setShare(null);
+    expect(await running).toEqual({ status: "done", value: "acted" });
+    expect(h.order).toEqual(["stopShare", "act"]);
   });
 });

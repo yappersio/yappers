@@ -8,7 +8,12 @@
 //   - a ring that shows holds nothing: a join goes on and the ring keeps ringing; accepting it
 //     while in a voice channel leaves the channel first, without asking (the card says so);
 //   - everything else that is in the way (a DM call in any phase, a voice channel when calling,
-//     a ring when calling someone else) is ended first, after the shared confirm names it.
+//     a ring when calling someone else) is ended first, after the shared confirm names it;
+//   - this device's own screen share (`docs/design/screen-share.md`, "Edge cases") goes with the
+//     call it is in, and it is asked about like the call: moving to another voice channel while
+//     sharing asks "Moving stops your stream. Move to <channel>?", and every question that ends
+//     the call the share is in says the stream stops too. The share is stopped before the call
+//     leaves, so it ends as the person's own stop.
 //
 // It waits for each ending to finish before it acts, and it plans again at confirm time, from the
 // state as it is then: a call that ended meanwhile is simply not ended, a different call that took
@@ -51,7 +56,12 @@ export interface RingSlot {
   peerAccountId: string;
 }
 
-export type CallSlot = VoiceSlot | DmSlot | RingSlot;
+/** This device's own screen share, live or starting: it goes with the call it is in. */
+export interface ShareSlot {
+  kind: "share";
+}
+
+export type CallSlot = VoiceSlot | DmSlot | RingSlot | ShareSlot;
 
 export type CallIntent =
   | { kind: "joinVoice"; spaceId: string; channelId: string }
@@ -92,48 +102,62 @@ function ringSlotOf(call: DmCall | null): RingSlot | null {
   return { kind: "ring", callId: call.callId, peerAccountId: call.peerAccountId };
 }
 
-/** What `intent` finds in the way, from the voice session and the DM call as they are now. */
+/**
+ * What `intent` finds in the way, from the voice session, the DM call and the screen share as they
+ * are now. `sharing`: this device's share is live or starting; it is stopped first wherever the
+ * call it is in is ended, and by itself when a voice join only moves to another channel.
+ */
 export function planCall(
   intent: CallIntent,
   voice: ScopedVoiceState | null,
   dm: DmCallState,
+  sharing: boolean,
 ): CallPlan {
   const inVoice = voiceSlotOf(voice);
   const held = dmSlotOf(dm.call);
   const ring = ringSlotOf(dm.call);
+  const stream: ShareSlot = { kind: "share" };
+  // The call the share is in ends: the share is stopped before it.
+  const stopping = (ends: CallSlot[]): CallSlot[] => (sharing ? [stream, ...ends] : ends);
   switch (intent.kind) {
     case "joinVoice":
-      if (held !== null) return { kind: "ask", ends: [held] };
+      if (held !== null) return { kind: "ask", ends: stopping([held]) };
       if (inVoice?.spaceId === intent.spaceId && inVoice.channelId === intent.channelId) {
         return { kind: "same" };
       }
-      // A move between channels, or a join while a ring goes on ringing.
-      return { kind: "go" };
+      // A move between channels stops the stream; a join while a ring goes on ringing does not.
+      return sharing && inVoice !== null ? { kind: "ask", ends: [stream] } : { kind: "go" };
     case "startDm": {
       if (held !== null) {
         return held.peerAccountId === intent.peerAccountId
           ? { kind: "same" }
-          : { kind: "ask", ends: [held] };
+          : { kind: "ask", ends: stopping([held]) };
       }
       if (ring?.peerAccountId === intent.peerAccountId) return { kind: "same" };
       const ends = [inVoice, ring].filter((slot): slot is VoiceSlot | RingSlot => slot !== null);
-      return ends.length === 0 ? { kind: "go" } : { kind: "ask", ends };
+      if (ends.length === 0) return { kind: "go" };
+      return { kind: "ask", ends: inVoice === null ? ends : stopping(ends) };
     }
     case "acceptDm":
       if (ring === null || ring.callId !== intent.callId) return { kind: "gone" };
-      return inVoice === null ? { kind: "go" } : { kind: "end", ends: [inVoice] };
+      return inVoice === null ? { kind: "go" } : { kind: "end", ends: stopping([inVoice]) };
   }
 }
 
 function sameSlot(left: CallSlot, right: CallSlot): boolean {
-  if (left.kind === "voice") {
-    return (
-      right.kind === "voice" &&
-      left.spaceId === right.spaceId &&
-      left.channelId === right.channelId
-    );
+  switch (left.kind) {
+    case "share":
+      return right.kind === "share";
+    case "voice":
+      return (
+        right.kind === "voice" &&
+        left.spaceId === right.spaceId &&
+        left.channelId === right.channelId
+      );
+    case "dm":
+    case "ring":
+      return (right.kind === "dm" || right.kind === "ring") && left.callId === right.callId;
   }
-  return right.kind !== "voice" && left.callId === right.callId;
 }
 
 /** Whether every slot `plan` would end is one the person was asked about. */
@@ -157,8 +181,31 @@ export interface CallQuestion {
   confirmLabel: string;
 }
 
-/** The question that names `ends` and what the person is about to do (pure). */
+/**
+ * The question that names `ends` and what the person is about to do (pure). A stream that stops
+ * with the call is said in the description; a move that only stops the stream is asked as that.
+ */
 export function callQuestion(
+  text: MessageCatalog["calls"],
+  intent: CallIntent,
+  ends: readonly CallSlot[],
+  names: CallNames,
+): CallQuestion {
+  const calls = ends.filter((slot) => slot.kind !== "share");
+  if (calls.length === ends.length) return callEndQuestion(text, intent, calls, names);
+  if (calls.length === 0 && intent.kind === "joinVoice") {
+    const target = names.channel(intent.spaceId, intent.channelId) ?? text.unknownChannel;
+    return {
+      title: text.askStopStreamAndMove(target),
+      description: text.askDescriptionStopStream,
+      confirmLabel: text.confirmStopStreamAndMove,
+    };
+  }
+  const question = callEndQuestion(text, intent, calls, names);
+  return { ...question, description: `${question.description} ${text.askAlsoStopsStream}` };
+}
+
+function callEndQuestion(
   text: MessageCatalog["calls"],
   intent: CallIntent,
   ends: readonly CallSlot[],
@@ -246,8 +293,20 @@ export interface VoiceSide {
   leave(): Promise<boolean>;
 }
 
+/** This device's screen share as one arbitration reaches it. */
+export interface ShareSide {
+  /** Whether the share is live or starting: a picker that is still open is not a share yet. */
+  sharing(): boolean;
+  /** Whether the source picker is open for a share that has not started. */
+  picking(): boolean;
+  subscribe(listener: () => void): () => void;
+  /** Stops the share, or takes back an open picker. */
+  stop(): Promise<void>;
+}
+
 export interface CallArbiterEnv {
   dm: DmSide;
+  share: ShareSide;
   names: CallNames;
   messages(): MessageCatalog;
   confirm<R>(request: ConfirmRequest<R>): Promise<ConfirmResult<R>>;
@@ -301,6 +360,10 @@ export function createCallArbiter(env: CallArbiterEnv): CallArbiter {
   let running = false;
 
   async function endSlot(slot: CallSlot, voice: VoiceSide): Promise<boolean> {
+    if (slot.kind === "share") {
+      if (env.share.sharing()) await env.share.stop();
+      return waitUntil(() => !env.share.sharing(), env.share.subscribe, CALL_END_TIMEOUT_MS);
+    }
     if (slot.kind === "voice") {
       // A command in flight (a mute, a move) finishes first: it would refuse the leave.
       if (!(await waitUntil(() => !voice.busy(), voice.subscribe, CALL_END_TIMEOUT_MS))) {
@@ -327,7 +390,7 @@ export function createCallArbiter(env: CallArbiterEnv): CallArbiter {
   }
 
   const plan = (intent: CallIntent, voice: VoiceSide) =>
-    planCall(intent, voice.read(), env.dm.read());
+    planCall(intent, voice.read(), env.dm.read(), env.share.sharing());
 
   async function ask<T>(
     intent: CallIntent,
@@ -410,7 +473,12 @@ export function createCallArbiter(env: CallArbiterEnv): CallArbiter {
       if (running) return { status: "ignored" };
       running = true;
       try {
-        return await arbitrate(intent, voice, act);
+        // A picker still open belongs to the call being left: it is taken back as the action runs.
+        const action = () => {
+          if (env.share.picking()) void env.share.stop();
+          return act();
+        };
+        return await arbitrate(intent, voice, action);
       } finally {
         running = false;
       }

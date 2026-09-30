@@ -16,6 +16,7 @@
 // for the legacy path.
 
 import type { InvalidationScope } from "../../bridge/stateEvents";
+import { streamers } from "../screenShare/streamersStore";
 
 import { loadScopedChannelMessages } from "./scopedChannelMessagesQuery";
 import {
@@ -95,6 +96,8 @@ function refetchCachedEntry(store: ScopedSpaceQueryStore, key: string): void {
  * access list -- a grant or revocation publishes the channel's own scope --
  * and (plan slice V9) a voice channel's participants: a device joining,
  * leaving or changing its mute or deafen publishes the channel's scope too.
+ * So does a device going live or ending its screen share (T13), so the same scope
+ * asks again who is live there (`screenShare/streamersStore.ts`, the LIVE badges).
  *
  * MC3 finding F1-d: a message commit or admission publishes only its
  * channel's scope, never the Space's, and a mark-read only the Space list's.
@@ -112,11 +115,13 @@ export function applyScopedInvalidation(
     for (const key of Object.keys(store.getState().entries)) {
       refetchCachedEntry(store, key);
     }
+    streamers.refreshAllCached();
     return;
   }
   const keys = new Set<string>();
   for (const scope of scopes) {
     if (scope.kind !== "spaceChannel") continue;
+    streamers.refreshCached(scope.spaceId, scope.channelId);
     keys.add(scopedChannelMessagesKey(scope.spaceId, scope.channelId));
     keys.add(scopedChannelAccessKey(scope.spaceId, scope.channelId));
     keys.add(scopedVoiceParticipantsKey(scope.spaceId, scope.channelId));

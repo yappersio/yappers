@@ -1,4 +1,5 @@
 import { AudioLines, HeadphoneOff, Headphones, Mic, MicOff, PhoneOff } from "lucide-react";
+import type { ReactNode } from "react";
 import { useNavigate } from "react-router";
 
 import {
@@ -10,6 +11,7 @@ import { useI18n } from "../../../i18n/I18nProvider";
 import { HubButton, HubIconButton } from "../../../shared/ui/primitive/HubButton";
 import { HubKbd } from "../../../shared/ui/primitive/HubKbd";
 import { HubTooltip } from "../../../shared/ui/primitive/HubTooltip";
+import { ScreenSharePanelSection } from "../../screenShare/ScreenSharePanelSection";
 import { ScopedVoiceSettingsPopover } from "../../scopedSpaces/ScopedVoiceSettings";
 import { VoiceClock } from "../../scopedSpaces/ScopedVoiceStage";
 import { voiceShortcut } from "../../scopedSpaces/ScopedVoiceStageBar";
@@ -57,6 +59,10 @@ function ConnectedDmCallPanel({
   const pushToTalk = useScopedVoiceStore((state) => state.voice?.pushToTalk ?? false);
   const transmitHeld = useScopedVoiceStore((state) => state.voice?.transmitHeld ?? false);
   const shortcut = useScopedVoiceStore((state) => state.shortcut);
+  const openConversation = () =>
+    void navigate(buildConversationRoute(call.peerAccountId), {
+      state: productLocationState(accountId),
+    });
   return (
     <DmCallPanel
       stage={stage}
@@ -70,11 +76,16 @@ function ConnectedDmCallPanel({
       pushToTalk={pushToTalk}
       transmitHeld={transmitHeld}
       pushToTalkKey={scopedVoiceBindingLabel(shortcut.binding, messages.voice)}
-      onOpenConversation={() =>
-        void navigate(buildConversationRoute(call.peerAccountId), {
-          state: productLocationState(accountId),
-        })
+      screenShare={
+        <ScreenSharePanelSection
+          description={messages.screenShare.goLiveWith(peerName)}
+          canShare={stage === "in_call"}
+          nameOf={() => peerName}
+          sharerName={() => peerName}
+          onOpenStage={openConversation}
+        />
       }
+      onOpenConversation={openConversation}
       onToggleMute={() => void toggleDmCallFlag(dmCallStore, "mute")}
       onToggleDeafen={() => void toggleDmCallFlag(dmCallStore, "deafen")}
       onHangUp={() => void hangUpDmCall(dmCallStore)}
@@ -89,7 +100,8 @@ function ConnectedDmCallPanel({
  * "Connecting to Aiko...", "In call with Aiko"), the place line that opens the conversation, how
  * long the call has run, push-to-talk's hint, the media error with Try again in the reserved
  * notice line, and Mute, Deafen (`aria-pressed`), Voice settings and Hang up (Cancel while the
- * call rings out).
+ * call rings out). Above them sits the screen sharing (`screenShare`, T13): Share screen once the
+ * call runs, the live section while this device shares, the stream being watched.
  */
 export function DmCallPanel({
   stage,
@@ -103,6 +115,7 @@ export function DmCallPanel({
   pushToTalk,
   transmitHeld,
   pushToTalkKey,
+  screenShare,
   onOpenConversation,
   onToggleMute,
   onToggleDeafen,
@@ -120,6 +133,8 @@ export function DmCallPanel({
   pushToTalk: boolean;
   transmitHeld: boolean;
   pushToTalkKey: string;
+  /** The screen sharing section (T13), above the controls. */
+  screenShare?: ReactNode;
   onOpenConversation(): void;
   onToggleMute(): void;
   onToggleDeafen(): void;
@@ -215,6 +230,7 @@ export function DmCallPanel({
           </span>
         )}
       </p>
+      {screenShare}
       <div data-scope="voice-panel" data-part="controls">
         <HubIconButton
           data-voice-part="panel-mute"

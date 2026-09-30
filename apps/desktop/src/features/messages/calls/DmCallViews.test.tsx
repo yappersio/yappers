@@ -78,9 +78,24 @@ describe("DmCallIncomingCard", () => {
   });
 
   it("says accepting leaves the voice channel the device is in", () => {
-    expect(card({ leaves: { channelName: "Lounge" } })).toContain("Accepting leaves Lounge");
-    expect(card({ leaves: { channelName: null } })).toContain(
+    expect(card({ leaves: { channelName: "Lounge", stopsStream: false } })).toContain(
+      "Accepting leaves Lounge",
+    );
+    expect(card({ leaves: { channelName: null, stopsStream: false } })).toContain(
       "Accepting leaves your voice channel",
+    );
+  });
+
+  it("says accepting stops the screen share going in that channel too", () => {
+    expect(card({ leaves: { channelName: "Lounge", stopsStream: true } })).toContain(
+      "Accepting leaves Lounge and stops your stream",
+    );
+    expect(card({ leaves: { channelName: null, stopsStream: true } })).toContain(
+      "Accepting leaves your voice channel and stops your stream",
+    );
+    const turkish = card({ leaves: { channelName: "Lounge", stopsStream: true } }, "tr");
+    expect(turkish).toContain(
+      "Kabul edersen Lounge kanal\u0131ndan ayr\u0131l\u0131rs\u0131n ve yay\u0131n\u0131n durur",
     );
   });
 
@@ -96,7 +111,7 @@ describe("DmCallIncomingCard", () => {
   });
 
   it("speaks Turkish", () => {
-    const html = card({ leaves: { channelName: "Lounge" } }, "tr");
+    const html = card({ leaves: { channelName: "Lounge", stopsStream: false } }, "tr");
     expect(html).toContain("Gelen sesli arama");
     expect(html).toContain("Kabul edersen Lounge kanalından ayrılırsın");
     expect(

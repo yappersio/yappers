@@ -1,0 +1,222 @@
+// What the Go Live modal offers and remembers (T13, SS6; `docs/design/screen-share.md`, "Presets"
+// and "Sharing"). Pure of React, the bridge and the webview: the capability probe's answer and the
+// host's settings come in as arguments, and the last choice is kept through a storage handed in.
+//
+//   - A preset with no encoder on this device is not offered (`capabilityProbe.ts`).
+//   - Privacy mode sends every path through relays: it offers 720p and 1080p, at 15 or 30 fps, and
+//     starts at 720p30. Nothing above that is offered, however good the encoder.
+//   - The choice a person made last is kept per device. It comes back only as far as it is still
+//     offered: a preset the device or privacy mode no longer allows becomes the nearest one that
+//     is, never a silent failure at "Go live".
+
+import {
+  SHARE_FRAME_RATES,
+  SHARE_RESOLUTIONS,
+  type ShareFrameRate,
+  type ShareQuality,
+  type ShareResolution,
+} from "../../bridge/screenShareBridge";
+
+import type { ScreenShareSettings } from "../../bridge/screenShareBridge";
+
+import type { PresetCapability, ScreenShareCapabilities } from "./capabilityProbe";
+import type { ShareSurface } from "./shareController";
+
+export const SHARE_SURFACES: readonly ShareSurface[] = ["monitor", "window"];
+
+export interface GoLiveChoice {
+  surface: ShareSurface;
+  quality: ShareQuality;
+}
+
+/** Discord's default, and the design's: 1080p at 30 fps. */
+export const DEFAULT_QUALITY: ShareQuality = { resolution: "p1080", frameRate: 30 };
+
+/** Privacy mode starts lower: every viewer is reached through a relay. */
+export const PRIVACY_DEFAULT_QUALITY: ShareQuality = { resolution: "p720", frameRate: 30 };
+
+const PRIVACY_RESOLUTIONS: readonly ShareResolution[] = ["p720", "p1080"];
+const PRIVACY_MAX_FRAME_RATE: ShareFrameRate = 30;
+
+/**
+ * `capabilities` with the host's fresh word on how many viewers each preset feeds directly: the
+ * probe keeps what it found once, while privacy mode (and so the estimate) can change any time.
+ */
+export function withHostEstimates(
+  capabilities: ScreenShareCapabilities,
+  settings: Pick<ScreenShareSettings, "presets">,
+): ScreenShareCapabilities {
+  return {
+    ...capabilities,
+    presets: capabilities.presets.map((preset) => {
+      const host = settings.presets.find(
+        (each) => each.resolution === preset.resolution && each.frameRate === preset.frameRate,
+      );
+      return host === undefined ? preset : { ...preset, directViewers: host.directViewers };
+    }),
+  };
+}
+
+/** The presets a person may pick: those an encoder takes here, within privacy mode's limits. */
+export function offeredPresets(
+  capabilities: ScreenShareCapabilities,
+  privacyMode: boolean,
+): PresetCapability[] {
+  return capabilities.presets.filter(
+    (preset) =>
+      preset.encoder !== null &&
+      (!privacyMode ||
+        (PRIVACY_RESOLUTIONS.includes(preset.resolution) &&
+          preset.frameRate <= PRIVACY_MAX_FRAME_RATE)),
+  );
+}
+
+/** The resolutions with at least one offered frame rate, smallest first. */
+export function offeredResolutions(offered: readonly PresetCapability[]): ShareResolution[] {
+  return SHARE_RESOLUTIONS.filter((resolution) =>
+    offered.some((preset) => preset.resolution === resolution),
+  );
+}
+
+/** The frame rates offered at `resolution`, lowest first. */
+export function offeredFrameRates(
+  offered: readonly PresetCapability[],
+  resolution: ShareResolution,
+): ShareFrameRate[] {
+  return SHARE_FRAME_RATES.filter((frameRate) =>
+    offered.some((preset) => preset.resolution === resolution && preset.frameRate === frameRate),
+  );
+}
+
+/** The offered preset of exactly `quality`, if any. */
+export function presetFor(
+  offered: readonly PresetCapability[],
+  quality: ShareQuality,
+): PresetCapability | undefined {
+  return offered.find(
+    (preset) => preset.resolution === quality.resolution && preset.frameRate === quality.frameRate,
+  );
+}
+
+function nearestFrameRate(
+  rates: readonly ShareFrameRate[],
+  wanted: ShareFrameRate,
+): ShareFrameRate {
+  // The closest rate; on a tie the lower one, which costs the viewers less.
+  return rates.reduce((best, rate) =>
+    Math.abs(rate - wanted) < Math.abs(best - wanted) ? rate : best,
+  );
+}
+
+/**
+ * The offered quality nearest to `wanted`: the very one if offered; else the same resolution at
+ * the nearest frame rate; else the nearest resolution (a smaller one first on a tie) at its
+ * nearest frame rate. `null` when nothing is offered.
+ */
+export function nearestQuality(
+  offered: readonly PresetCapability[],
+  wanted: ShareQuality,
+): ShareQuality | null {
+  const resolutions = offeredResolutions(offered);
+  if (resolutions.length === 0) return null;
+  const wantedIndex = SHARE_RESOLUTIONS.indexOf(wanted.resolution);
+  const resolution = resolutions.reduce((best, candidate) => {
+    const distance = Math.abs(SHARE_RESOLUTIONS.indexOf(candidate) - wantedIndex);
+    const bestDistance = Math.abs(SHARE_RESOLUTIONS.indexOf(best) - wantedIndex);
+    return distance < bestDistance ? candidate : best;
+  });
+  const frameRate = nearestFrameRate(offeredFrameRates(offered, resolution), wanted.frameRate);
+  return { resolution, frameRate };
+}
+
+/** A new resolution keeps the frame rate as far as the resolution offers it. */
+export function withResolution(
+  offered: readonly PresetCapability[],
+  quality: ShareQuality,
+  resolution: ShareResolution,
+): ShareQuality {
+  const rates = offeredFrameRates(offered, resolution);
+  return rates.length === 0
+    ? quality
+    : { resolution, frameRate: nearestFrameRate(rates, quality.frameRate) };
+}
+
+/**
+ * What the modal starts with: the last choice as far as it is still offered, else the default
+ * (720p30 in privacy mode). `quality` is `null` when nothing at all is offered.
+ */
+export function initialChoice(
+  saved: GoLiveChoice | null,
+  offered: readonly PresetCapability[],
+  privacyMode: boolean,
+): { surface: ShareSurface; quality: ShareQuality | null } {
+  const wanted = saved?.quality ?? (privacyMode ? PRIVACY_DEFAULT_QUALITY : DEFAULT_QUALITY);
+  return {
+    surface: saved?.surface ?? "monitor",
+    quality: nearestQuality(offered, wanted),
+  };
+}
+
+// -- The last choice, per device ----------------------------------------------------------------
+
+export const GO_LIVE_STORAGE_KEY = "hub.screenShare.goLive.v1";
+
+/** The subset of `Storage` the choice needs, so a test can hand in a fake. */
+export interface ChoiceStorage {
+  getItem(key: string): string | null;
+  setItem(key: string, value: string): void;
+}
+
+function isSurface(value: unknown): value is ShareSurface {
+  return SHARE_SURFACES.includes(value as ShareSurface);
+}
+
+function isResolution(value: unknown): value is ShareResolution {
+  return SHARE_RESOLUTIONS.includes(value as ShareResolution);
+}
+
+function isFrameRate(value: unknown): value is ShareFrameRate {
+  return SHARE_FRAME_RATES.includes(value as ShareFrameRate);
+}
+
+/** The choice kept on this device; `null` when none is kept or what is kept is not a choice. */
+export function readGoLiveChoice(storage: ChoiceStorage | null): GoLiveChoice | null {
+  if (storage === null) return null;
+  try {
+    const raw = storage.getItem(GO_LIVE_STORAGE_KEY);
+    if (raw === null) return null;
+    const value: unknown = JSON.parse(raw);
+    if (typeof value !== "object" || value === null) return null;
+    const { surface, resolution, frameRate } = value as Record<string, unknown>;
+    if (!isSurface(surface) || !isResolution(resolution) || !isFrameRate(frameRate)) return null;
+    return { surface, quality: { resolution, frameRate } };
+  } catch {
+    return null;
+  }
+}
+
+/** Keeps the choice on this device; a storage that refuses is no error (it is a comfort). */
+export function writeGoLiveChoice(storage: ChoiceStorage | null, choice: GoLiveChoice): void {
+  if (storage === null) return;
+  try {
+    storage.setItem(
+      GO_LIVE_STORAGE_KEY,
+      JSON.stringify({
+        surface: choice.surface,
+        resolution: choice.quality.resolution,
+        frameRate: choice.quality.frameRate,
+      }),
+    );
+  } catch {
+    // Private browsing, a full disk: the next open starts from the default.
+  }
+}
+
+/** The page's `localStorage`, or `null` where it cannot be reached. */
+export function browserChoiceStorage(): ChoiceStorage | null {
+  try {
+    return typeof localStorage === "undefined" ? null : localStorage;
+  } catch {
+    return null;
+  }
+}

@@ -59,6 +59,8 @@ export function dmCallBackend(context) {
     );
   }
   context.dmCallHoldsSlot = holdsSlot;
+  /** The friend this device is in a running call with (a share needs one), else `null`. */
+  context.dmCallInCall = () => (state.call?.phase === "in_call" ? state.call.peerAccountId : null);
 
   /** Runs `step` after `delayMs`, when call `id` is still the current one. */
   function during(id, delayMs, step) {

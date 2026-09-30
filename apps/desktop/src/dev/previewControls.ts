@@ -125,9 +125,16 @@ function accessibleName(element: Element): string {
 function findByRole(role: string, name: string): HTMLElement | null {
   const selector = `[role="${role}"]${IMPLICIT_ROLE_SELECTORS[role] ? `, ${IMPLICIT_ROLE_SELECTORS[role]}` : ""}`;
   const candidates = Array.from(document.querySelectorAll<HTMLElement>(selector));
-  return (
-    candidates.find((element) => !isHidden(element) && accessibleName(element).includes(name)) ?? null
-  );
+  const visible = candidates.filter((element) => !isHidden(element));
+  const exact = visible.find((element) => accessibleName(element).includes(name));
+  if (exact !== undefined) return exact;
+  // A word that a sentence lowercases (a catalog's Turkish "watch" opens with a dotted capital I,
+  // its button's label ends with it in lowercase): matched again ignoring case, by the locale's
+  // own rules.
+  const locale = activeLocale();
+  const lowered = name.toLocaleLowerCase(locale);
+  const nameOf = (element: HTMLElement) => accessibleName(element).toLocaleLowerCase(locale);
+  return visible.find((element) => nameOf(element).includes(lowered)) ?? null;
 }
 
 function isHidden(element: HTMLElement): boolean {

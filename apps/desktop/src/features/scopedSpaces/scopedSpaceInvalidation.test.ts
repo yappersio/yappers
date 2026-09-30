@@ -14,6 +14,7 @@ import {
 } from "./scopedSpaceQueries";
 import { applyScopedInvalidation } from "./scopedSpaceInvalidation";
 import { fetchScopedVoiceParticipants } from "./scopedVoiceParticipantsQuery";
+import { streamers } from "../screenShare/streamersStore";
 import {
   scopedChannelAccessKey,
   scopedChannelMessagesKey,
@@ -41,6 +42,9 @@ vi.mock("./scopedChannelMessagesQuery", () => ({
 }));
 vi.mock("./scopedVoiceParticipantsQuery", () => ({
   fetchScopedVoiceParticipants: vi.fn(),
+}));
+vi.mock("../screenShare/streamersStore", () => ({
+  streamers: { refreshCached: vi.fn(), refreshAllCached: vi.fn() },
 }));
 
 const SPACE_ID = "a".repeat(64);
@@ -134,6 +138,8 @@ beforeEach(() => {
   vi.mocked(fetchScopedChannelAccess).mockReset();
   vi.mocked(loadScopedChannelMessages).mockReset();
   vi.mocked(fetchScopedVoiceParticipants).mockReset();
+  vi.mocked(streamers.refreshCached).mockReset();
+  vi.mocked(streamers.refreshAllCached).mockReset();
 });
 
 describe("applyScopedInvalidation: per-scope refetch, cached entries only", () => {
@@ -250,6 +256,18 @@ describe("applyScopedInvalidation: per-scope refetch, cached entries only", () =
   });
 
   // MC3 finding F1-d: a message publishes its channel's scope only.
+  it("spaceChannel asks again who is live in that voice channel, where it was asked before", () => {
+    const store = createScopedSpaceQueryStore();
+    applyScopedInvalidation(store, [
+      { kind: "spaceChannel", spaceId: SPACE_ID, channelId: CHANNEL_ID },
+    ]);
+    // The store decides whether the channel was read; the dispatcher only names it.
+    expect(streamers.refreshCached).toHaveBeenCalledWith(SPACE_ID, CHANNEL_ID);
+    expect(streamers.refreshCached).toHaveBeenCalledTimes(1);
+    applyScopedInvalidation(store, [{ kind: "space", spaceId: SPACE_ID }]);
+    expect(streamers.refreshCached).toHaveBeenCalledTimes(1);
+  });
+
   it("spaceChannel refreshes the unread counts, and a message touches no members, roles or moderation", () => {
     const store = createScopedSpaceQueryStore();
     for (const [key, entry] of [
@@ -335,6 +353,13 @@ describe("applyScopedInvalidation: full refresh", () => {
     expect(fetchScopedChannelAccess).toHaveBeenCalledWith(store, SPACE_ID, CHANNEL_ID);
     expect(loadScopedChannelMessages).toHaveBeenCalledWith(store, SPACE_ID, CHANNEL_ID);
     expect(fetchScopedVoiceParticipants).toHaveBeenCalledWith(store, SPACE_ID, CHANNEL_ID);
+  });
+
+  it("asks again who is live in every voice channel that was asked about", () => {
+    const store = createScopedSpaceQueryStore();
+    applyScopedInvalidation(store, [], true);
+    expect(streamers.refreshAllCached).toHaveBeenCalledOnce();
+    expect(streamers.refreshCached).not.toHaveBeenCalled();
   });
 
   it("does nothing when nothing is cached", () => {

@@ -55,6 +55,8 @@ export interface VoicePresence {
 
 export const NO_VOICE_PRESENCE: VoicePresence = { links: new Map(), online: new Set() };
 
+const NOBODY_LIVE: ReadonlySet<string> = new Set();
+
 export interface VoiceTileModel {
   /** `scopedVoiceDeviceKey`: one tile per participant device. */
   key: string;
@@ -74,6 +76,8 @@ export interface VoiceTileModel {
   sinceMs: number;
   /** The local account blocked it (plan slice S40): shown with a notice, never played. */
   blocked: boolean;
+  /** It shares its screen (T13): the LIVE badge, and Watch. */
+  live: boolean;
 }
 
 /** Beyond this many participants the stage lists them compactly instead of drawing tiles (10.3). */
@@ -134,7 +138,8 @@ export function voiceJoinOrder(
  * or this device's own join never reorders anyone else. `speakingKnown` says
  * whether the speaking set covers this channel (this device is in it with
  * media); `nameOf` names an account; `links` is presence's per-account link
- * facts (empty when unknown). The speaking set itself is not part of the
+ * facts (empty when unknown). `live` holds the device keys that share their screen (T13,
+ * `screenShare/streamersStore.ts`; nobody by default). The speaking set itself is not part of the
  * model: each tile reads its own flag, so one speaker change renders one tile.
  */
 export function voiceTiles(
@@ -142,6 +147,7 @@ export function voiceTiles(
   speakingKnown: boolean,
   nameOf: (participant: ScopedVoiceParticipant) => string,
   links: ReadonlyMap<string, VoicePeerLink>,
+  live: ReadonlySet<string> = NOBODY_LIVE,
 ): VoiceTileModel[] {
   // Presence measures one session per account: with two of its devices in the call, which
   // device the number belongs to is unknown, so neither tile shows it.
@@ -160,8 +166,9 @@ export function voiceTiles(
         ? link.rttMs
         : null;
     const name = nameOf(participant);
+    const key = scopedVoiceDeviceKey(participant.accountId, participant.deviceId);
     return {
-      key: scopedVoiceDeviceKey(participant.accountId, participant.deviceId),
+      key,
       accountId: participant.accountId,
       deviceId: participant.deviceId,
       name,
@@ -174,6 +181,7 @@ export function voiceTiles(
       rttMs,
       sinceMs: participant.sinceMs,
       blocked: participant.blocked,
+      live: live.has(key),
     };
   });
 }

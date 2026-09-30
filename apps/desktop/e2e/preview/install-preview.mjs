@@ -14,6 +14,7 @@ import { BASE_TIME_MS } from "./ids.mjs";
 import { createPairingBackend } from "./pairing-backend.mjs";
 import { buildPreviewWorld } from "./scenarios.mjs";
 import { createScopedBackend } from "./scoped-backend.mjs";
+import { installScreenShareFakes } from "./screen-share-page.mjs";
 
 /** How often the speaking set moves on: well under the backend's ten times a second. */
 const SPEAKING_TICK_MS = 650;
@@ -108,12 +109,17 @@ export function installPreviewBackend({ scenario, delayMs, liveClock, crowd, voi
       document.documentElement.style.visibility = "hidden";
     },
   });
+  // The webview's screen capture and the frames of a stream someone else shares (T13).
+  installScreenShareFakes();
   const internals = window.__TAURI_INTERNALS__;
   const mockInvoke = internals.invoke;
   internals.invoke = async (command, args = {}) => {
     if (world.delayMs > 0 && !isInstant(command)) {
       await new Promise((resolve) => window.setTimeout(resolve, world.delayMs));
     }
+    // Screen sharing answers at once: a frame is pushed every few tens of milliseconds, and a
+    // read latency in front of each would be a stalled encoder, not a slow network.
+    if (command.startsWith("screen_share_")) return scoped.invoke(command, args);
     if (pairing.handles(command)) return pairing.invoke(command, args);
     if (deadhand.handles(command)) return deadhand.invoke(command, args);
     if (appLock.handles(command)) return appLock.invoke(command, args);

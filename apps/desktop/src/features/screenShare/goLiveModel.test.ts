@@ -1,0 +1,272 @@
+import { describe, expect, it } from "vitest";
+
+import type { PresetCapability, ScreenShareCapabilities } from "./capabilityProbe";
+import {
+  DEFAULT_QUALITY,
+  GO_LIVE_STORAGE_KEY,
+  PRIVACY_DEFAULT_QUALITY,
+  initialChoice,
+  nearestQuality,
+  offeredFrameRates,
+  offeredPresets,
+  offeredResolutions,
+  presetFor,
+  readGoLiveChoice,
+  withHostEstimates,
+  withResolution,
+  writeGoLiveChoice,
+  type ChoiceStorage,
+} from "./goLiveModel";
+import type { EncoderChoice } from "./screenSharePresets";
+
+const H264: EncoderChoice = {
+  codec: "h264_annexb",
+  codecString: "avc1.640028",
+  hardwareAcceleration: "prefer-hardware",
+};
+
+const SIZES = {
+  p720: [1_280, 720, 1_500_000],
+  p1080: [1_920, 1_080, 2_500_000],
+  p1440: [2_560, 1_440, 4_000_000],
+  source: [2_560, 1_440, 4_000_000],
+} as const;
+
+/** Every preset the host lists; `encoderOf` says which of them this device can encode. */
+function capabilities(
+  encoderOf: (preset: PresetCapability) => EncoderChoice | null = () => H264,
+): ScreenShareCapabilities {
+  const presets = (Object.keys(SIZES) as Array<keyof typeof SIZES>).flatMap((resolution) =>
+    ([15, 30, 60] as const).map((frameRate) => {
+      const [maxWidth, maxHeight, targetBps] = SIZES[resolution];
+      const preset: PresetCapability = {
+        resolution,
+        frameRate,
+        maxWidth,
+        maxHeight,
+        targetBps,
+        directViewers: 3,
+        encoder: null,
+      };
+      return { ...preset, encoder: encoderOf(preset) };
+    }),
+  );
+  return { canCapture: true, presets, decoders: ["h264_annexb", "vp8"] };
+}
+
+function memoryStorage(initial: Record<string, string> = {}): ChoiceStorage & {
+  values: Map<string, string>;
+} {
+  const values = new Map(Object.entries(initial));
+  return {
+    values,
+    getItem: (key) => values.get(key) ?? null,
+    setItem: (key, value) => void values.set(key, value),
+  };
+}
+
+describe("what the Go Live modal offers", () => {
+  it("offers every preset an encoder takes, and no other", () => {
+    const only1440At30OrLess = capabilities((preset) =>
+      preset.resolution === "p1440" && preset.frameRate === 60 ? null : H264,
+    );
+    const offered = offeredPresets(only1440At30OrLess, false);
+    expect(offered).toHaveLength(11);
+    expect(presetFor(offered, { resolution: "p1440", frameRate: 60 })).toBeUndefined();
+    expect(presetFor(offered, { resolution: "p1440", frameRate: 30 })).toBeDefined();
+    expect(offeredFrameRates(offered, "p1440")).toEqual([15, 30]);
+    expect(offeredFrameRates(offered, "p720")).toEqual([15, 30, 60]);
+  });
+
+  it("lists the resolutions that keep at least one frame rate, smallest first", () => {
+    const offered = offeredPresets(
+      capabilities((preset) => (preset.resolution === "p1080" ? null : H264)),
+      false,
+    );
+    expect(offeredResolutions(offered)).toEqual(["p720", "p1440", "source"]);
+    expect(offeredResolutions([])).toEqual([]);
+  });
+
+  it("limits privacy mode to 720p and 1080p at 30 fps at most", () => {
+    const offered = offeredPresets(capabilities(), true);
+    expect(offeredResolutions(offered)).toEqual(["p720", "p1080"]);
+    expect(offeredFrameRates(offered, "p720")).toEqual([15, 30]);
+    expect(offeredFrameRates(offered, "p1080")).toEqual([15, 30]);
+    expect(offered).toHaveLength(4);
+  });
+
+  it("offers nothing where no encoder takes any preset", () => {
+    expect(offeredPresets(capabilities(() => null), false)).toEqual([]);
+  });
+});
+
+describe("the host's estimate", () => {
+  it("replaces the probe's count of direct viewers with the host's fresh one", () => {
+    const merged = withHostEstimates(capabilities(), {
+      presets: [
+        {
+          resolution: "p1080",
+          frameRate: 30,
+          maxWidth: 1_920,
+          maxHeight: 1_080,
+          targetBps: 2_500_000,
+          directViewers: 1,
+        },
+      ],
+    });
+    expect(presetFor(merged.presets, DEFAULT_QUALITY)?.directViewers).toBe(1);
+    // A preset the host does not list keeps what the probe found.
+    expect(presetFor(merged.presets, { resolution: "p720", frameRate: 15 })?.directViewers).toBe(3);
+    expect(merged.presets).toHaveLength(12);
+  });
+});
+
+describe("the nearest quality", () => {
+  const all = offeredPresets(capabilities(), false);
+
+  it("is the quality itself where it is offered", () => {
+    expect(nearestQuality(all, { resolution: "p1440", frameRate: 60 })).toEqual({
+      resolution: "p1440",
+      frameRate: 60,
+    });
+  });
+
+  it("keeps the resolution and moves the frame rate when the frame rate is missing", () => {
+    const noSixty = offeredPresets(
+      capabilities((preset) => (preset.frameRate === 60 ? null : H264)),
+      false,
+    );
+    expect(nearestQuality(noSixty, { resolution: "p1440", frameRate: 60 })).toEqual({
+      resolution: "p1440",
+      frameRate: 30,
+    });
+  });
+
+  it("moves to the nearest resolution when the resolution is missing, the smaller on a tie", () => {
+    const noP1080 = offeredPresets(
+      capabilities((preset) => (preset.resolution === "p1080" ? null : H264)),
+      false,
+    );
+    // 1080p sits between 720p and 1440p: the smaller wins the tie.
+    expect(nearestQuality(noP1080, DEFAULT_QUALITY)).toEqual({ resolution: "p720", frameRate: 30 });
+    expect(nearestQuality(all, { resolution: "source", frameRate: 15 })).toEqual({
+      resolution: "source",
+      frameRate: 15,
+    });
+  });
+
+  it("has no answer where nothing is offered", () => {
+    expect(nearestQuality([], DEFAULT_QUALITY)).toBeNull();
+  });
+
+  it("keeps the frame rate on a new resolution as far as that resolution offers it", () => {
+    const offered = offeredPresets(
+      capabilities((preset) =>
+        preset.resolution === "p1440" && preset.frameRate === 60 ? null : H264,
+      ),
+      false,
+    );
+    expect(withResolution(offered, { resolution: "p720", frameRate: 60 }, "p1440")).toEqual({
+      resolution: "p1440",
+      frameRate: 30,
+    });
+    expect(withResolution(offered, { resolution: "p720", frameRate: 15 }, "p1080")).toEqual({
+      resolution: "p1080",
+      frameRate: 15,
+    });
+    // A resolution nothing offers changes nothing.
+    expect(withResolution([], { resolution: "p720", frameRate: 15 }, "p1080")).toEqual({
+      resolution: "p720",
+      frameRate: 15,
+    });
+  });
+});
+
+describe("what the modal starts with", () => {
+  it("starts at 1080p30 on a screen when nothing was chosen before", () => {
+    const offered = offeredPresets(capabilities(), false);
+    expect(initialChoice(null, offered, false)).toEqual({
+      surface: "monitor",
+      quality: DEFAULT_QUALITY,
+    });
+  });
+
+  it("starts at 720p30 in privacy mode", () => {
+    const offered = offeredPresets(capabilities(), true);
+    expect(initialChoice(null, offered, true).quality).toEqual(PRIVACY_DEFAULT_QUALITY);
+  });
+
+  it("starts from the last choice", () => {
+    const offered = offeredPresets(capabilities(), false);
+    const saved = {
+      surface: "window" as const,
+      quality: { resolution: "p1440", frameRate: 60 } as const,
+    };
+    expect(initialChoice(saved, offered, false)).toEqual(saved);
+  });
+
+  it("brings the last choice down to what is offered now", () => {
+    const privacy = offeredPresets(capabilities(), true);
+    const saved = {
+      surface: "window" as const,
+      quality: { resolution: "p1440", frameRate: 60 } as const,
+    };
+    // 1440p60 is not offered in privacy mode: 1080p30 is the nearest that is.
+    expect(initialChoice(saved, privacy, true)).toEqual({
+      surface: "window",
+      quality: { resolution: "p1080", frameRate: 30 },
+    });
+    expect(initialChoice(saved, [], false)).toEqual({ surface: "window", quality: null });
+  });
+});
+
+describe("the last choice, kept per device", () => {
+  it("writes the choice and reads it back", () => {
+    const storage = memoryStorage();
+    writeGoLiveChoice(storage, {
+      surface: "window",
+      quality: { resolution: "p720", frameRate: 15 },
+    });
+    expect(JSON.parse(storage.values.get(GO_LIVE_STORAGE_KEY) ?? "null")).toEqual({
+      surface: "window",
+      resolution: "p720",
+      frameRate: 15,
+    });
+    expect(readGoLiveChoice(storage)).toEqual({
+      surface: "window",
+      quality: { resolution: "p720", frameRate: 15 },
+    });
+  });
+
+  it("reads nothing where nothing is kept, or what is kept is not a choice", () => {
+    expect(readGoLiveChoice(null)).toBeNull();
+    expect(readGoLiveChoice(memoryStorage())).toBeNull();
+    const bad = (value: string) =>
+      readGoLiveChoice(memoryStorage({ [GO_LIVE_STORAGE_KEY]: value }));
+    expect(bad("not json")).toBeNull();
+    expect(bad("null")).toBeNull();
+    expect(bad(JSON.stringify({ surface: "tv", resolution: "p720", frameRate: 15 }))).toBeNull();
+    expect(bad(JSON.stringify({ surface: "window", resolution: "8k", frameRate: 15 }))).toBeNull();
+    const oddRate = JSON.stringify({ surface: "window", resolution: "p720", frameRate: 24 });
+    expect(bad(oddRate)).toBeNull();
+    expect(bad(JSON.stringify({ surface: "window", resolution: "p720" }))).toBeNull();
+  });
+
+  it("does not mind a storage that refuses", () => {
+    const refusing: ChoiceStorage = {
+      getItem: () => {
+        throw new Error("blocked");
+      },
+      setItem: () => {
+        throw new Error("blocked");
+      },
+    };
+    expect(readGoLiveChoice(refusing)).toBeNull();
+    expect(() =>
+      writeGoLiveChoice(refusing, { surface: "monitor", quality: DEFAULT_QUALITY }),
+    ).not.toThrow();
+    expect(() =>
+      writeGoLiveChoice(null, { surface: "monitor", quality: DEFAULT_QUALITY }),
+    ).not.toThrow();
+  });
+});

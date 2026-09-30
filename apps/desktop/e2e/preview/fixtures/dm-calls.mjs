@@ -60,6 +60,7 @@ export function dmCallWorldFor(scenario) {
     "dm-call-incoming-in-voice": "incoming",
     "dm-call-ringing-out": "ringing-out",
     "dm-call-in-call": "in-call",
+    "screen-share-dm": "in-call",
     "dm-call-log": null,
   };
   if (!Object.hasOwn(scripts, scenario)) return null;

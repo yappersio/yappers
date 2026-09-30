@@ -29,6 +29,19 @@ export function scopedVoiceSpeakingKeys(
   );
 }
 
+/** Whether the device `key` speaks in `channelId` of `spaceId` now (one device, without a set). */
+export function scopedVoiceSpeaksIn(
+  speakers: ScopedVoiceSpeakers,
+  spaceId: string,
+  channelId: string,
+  key: string,
+): boolean {
+  if (speakers.spaceId !== spaceId || speakers.channelId !== channelId) return false;
+  return speakers.speakers.some(
+    (speaker) => scopedVoiceDeviceKey(speaker.accountId, speaker.deviceId) === key,
+  );
+}
+
 /**
  * What a participant row says about this device's voice link to it:
  * `relayed` while it runs through a relay rather than directly -- the one

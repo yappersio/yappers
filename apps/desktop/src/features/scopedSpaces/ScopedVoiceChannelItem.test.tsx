@@ -67,6 +67,7 @@ function render({
   joining = false,
   busy = false,
   speaking = new Set<string>(),
+  live = new Set<string>(),
   active = false,
   unreadCount = 0,
   menuEntries = [],
@@ -78,6 +79,7 @@ function render({
   joining?: boolean;
   busy?: boolean;
   speaking?: ReadonlySet<string>;
+  live?: ReadonlySet<string>;
   active?: boolean;
   unreadCount?: number;
   menuEntries?: readonly HubMenuEntry[];
@@ -93,6 +95,8 @@ function render({
         joining={joining}
         busy={busy}
         speaking={speaking}
+        live={live}
+        onWatch={() => {}}
         participantName={(item) => NAMES[item.accountId] ?? item.accountId.slice(0, 12)}
         onJoin={() => {}}
         onOpenStage={() => {}}
@@ -215,6 +219,48 @@ describe("ScopedVoiceChannelItem", () => {
     const html = render({ unreadCount: 7 });
     expect(hasPart(html, "unread-count", "root")).toBe(true);
     expect(html).toContain("7 unread");
+  });
+
+  // T13 (screen sharing): a participant that shares wears the LIVE badge, one click to watch.
+  describe("a participant that shares their screen", () => {
+    const keyOf = (accountId: string) => scopedVoiceDeviceKey(accountId, `${accountId[0]}-device`);
+    const friendKey = keyOf(FRIEND_ACCOUNT_ID);
+    const localKey = keyOf(LOCAL_ACCOUNT_ID);
+    const plain = render({ participants: everyone, connected: true });
+
+    it("wears the LIVE badge, one button to watch named for the person", () => {
+      const html = render({ participants: everyone, connected: true, live: new Set([friendKey]) });
+      expect(byRole(html, "button", "Watch Mert's screen")).not.toBeNull();
+      expect(byRole(html, "button", "Watch Lena's screen")).toBeNull();
+      expect(countRole(html, "button")).toBe(countRole(plain, "button") + 1);
+    });
+
+    it("has no badge for the others, and none when nobody shares", () => {
+      expect(hasPart(plain, "live-badge", "root")).toBe(false);
+    });
+
+    it("shows this device's own share as a sign, never a button to watch it", () => {
+      const html = render({ participants: everyone, connected: true, live: new Set([localKey]) });
+      expect(byRole(html, "img", "You're live")).not.toBeNull();
+      expect(byRole(html, "button", "Watch You's screen")).toBeNull();
+    });
+
+    it("shows a blocked person's share as a sign with no Watch", () => {
+      const blocked = participant(FRIEND_ACCOUNT_ID, 20, { blocked: true });
+      const html = render({ participants: [blocked], connected: true, live: new Set([friendKey]) });
+      expect(byRole(html, "img", "Mert is live")).not.toBeNull();
+      expect(byRole(html, "button", "Watch Mert's screen")).toBeNull();
+    });
+
+    it("is written in Turkish when the app is", () => {
+      const html = render({
+        participants: everyone,
+        connected: true,
+        live: new Set([friendKey]),
+        locale: "tr",
+      });
+      expect(byRole(html, "button", "Mert ki\u015fisinin ekran\u0131n\u0131 izle")).not.toBeNull();
+    });
   });
 
   it("shows a lock on a private channel and localizes the row", () => {

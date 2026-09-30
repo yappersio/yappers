@@ -9,6 +9,7 @@ import type {
 } from "../../src/bridge/backend";
 import type { PreviewStep } from "../../src/dev/previewControls";
 import type { PlaceRef } from "../../src/state/appearance/spaceArtStore";
+import type { ScreenShareControls } from "./screen-share-backend.mjs";
 
 export type PreviewScenarioName =
   | "default"
@@ -27,6 +28,11 @@ export type PreviewScenarioName =
   | "link-map-alone"
   | "link-map-crowd"
   | "link-map-voice"
+  | "screen-share-away"
+  | "screen-share-voice"
+  | "screen-share-privacy"
+  | "screen-share-unsupported"
+  | "screen-share-dm"
   | "message-body"
   // The six concept-mockup worlds (docs/design/mockups, fixtures/mockups.mjs):
   // never a bare `?scenario=`, only ever reached through a mockup-<exp>-chat
@@ -87,6 +93,8 @@ export interface PreviewCommandBackend {
 export interface ScopedPreviewBackend extends PreviewCommandBackend {
   /** Moves the voice speaking set, and the Night mockup's scripted typist, on one frame. */
   tick(): void;
+  /** From the console: a scripted streamer stops or starts, a notice arrives, a watch ends. */
+  readonly screenShare: ScreenShareControls;
 }
 
 export function createScopedBackend(world: PreviewWorld, host: PreviewHost): ScopedPreviewBackend;

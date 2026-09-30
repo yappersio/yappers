@@ -223,8 +223,11 @@
   gap: var(--hub-space-2);
 }
 
-/* A narrow stage: the controls wrap under the people and what the call is doing. */
-@container hub-stage (width < 640px) {
+/*
+ * A narrow stage: the controls wrap under the people and what the call is doing. The people, the
+ * state and the five controls (Share screen is one of them) need about 780px side by side.
+ */
+@container hub-stage (width < 800px) {
   [data-scope="dm-call"][data-part="root"] {
     grid-template-columns: auto minmax(0, 1fr);
   }

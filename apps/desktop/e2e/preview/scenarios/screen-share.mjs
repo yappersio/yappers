@@ -1,0 +1,57 @@
+// The scenario catalogue of screen sharing (`features/screenShare/`, T13, SS5 and SS6): the LIVE
+// badge in the channel list, the stage with a sharer's Watch button and the stream itself, the Go
+// Live modal, this device's own live panel, privacy mode's limits, a device that cannot share, and
+// a friend's share in a DM call. Each id names the world (`fixtures/screen-share.mjs`) that starts
+// with the scripted streamers; the steps click through the same controls a person does, addressed
+// by catalog key so they run in either language.
+
+import { accountId, channelId, spaceId } from "../ids.mjs";
+
+const TOKYO_GENERAL_ROUTE = `/spaces/${spaceId("tokyo")}/channels/${channelId("tokyo", "general")}`;
+const TOKYO_LOUNGE_ROUTE = `/spaces/${spaceId("tokyo")}/channels/${channelId("tokyo", "lounge")}`;
+const AIKO_ROUTE = `/messages/classic/${accountId("aiko")}`;
+
+const click = (nameKey) => ({ kind: "click", role: "button", nameKey });
+/** The panel's Share screen button opens the Go Live modal. */
+const OPEN_GO_LIVE = [click("screenShare.shareScreen")];
+/** Go live once the modal has read the host; a moment for the fake picker, encoder and viewers. */
+const GO_LIVE = [
+  ...OPEN_GO_LIVE,
+  { kind: "wait", ms: 900 },
+  click("screenShare.goLive"),
+  { kind: "wait", ms: 4_000 },
+];
+/** Watch Aiko's stream from the stage, and a moment for the first picture. */
+const WATCH = [click("screenShare.watch"), { kind: "wait", ms: 2_500 }];
+
+export const SCREEN_SHARE_SCENARIOS = [
+  { id: "screen-share-channel-list", world: "screen-share-away", route: TOKYO_GENERAL_ROUTE },
+  { id: "screen-share-stage", world: "screen-share-voice", route: TOKYO_LOUNGE_ROUTE },
+  {
+    id: "screen-share-watching",
+    world: "screen-share-voice",
+    route: TOKYO_LOUNGE_ROUTE,
+    steps: WATCH,
+  },
+  {
+    id: "screen-share-go-live",
+    world: "screen-share-voice",
+    route: TOKYO_LOUNGE_ROUTE,
+    steps: OPEN_GO_LIVE,
+  },
+  {
+    id: "screen-share-live",
+    world: "screen-share-voice",
+    route: TOKYO_LOUNGE_ROUTE,
+    steps: GO_LIVE,
+  },
+  {
+    id: "screen-share-privacy",
+    world: "screen-share-privacy",
+    route: TOKYO_LOUNGE_ROUTE,
+    steps: OPEN_GO_LIVE,
+  },
+  { id: "screen-share-unsupported", world: "screen-share-unsupported", route: TOKYO_LOUNGE_ROUTE },
+  { id: "screen-share-dm", world: "screen-share-dm", route: AIKO_ROUTE },
+  { id: "screen-share-dm-watching", world: "screen-share-dm", route: AIKO_ROUTE, steps: WATCH },
+];

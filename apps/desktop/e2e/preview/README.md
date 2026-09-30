@@ -56,7 +56,9 @@ steps and capture.mjs wait on before touching the page;
 `__HUB_PREVIEW__.setLook(look)` runs a real, committed experience switch;
 `__HUB_PREVIEW__.run(steps)` and `.t(key)` are what a catalogue entry's
 `steps` execute with (role- and catalog-key-addressed, so they work in
-either locale).
+either locale; a name is found as a substring of the accessible name, and again ignoring case by
+the locale's rules, so a Turkish word that opens with a dotted capital still finds its lowercase
+place in a label).
 
 ## Scenarios
 
@@ -81,6 +83,11 @@ either locale).
 | `dm-call-ringing-out` | As `default`, with this device calling Aiko: her conversation shows the calling view, then "Ringing" once her device rings. |
 | `dm-call-in-call` | As `default`, four minutes into a call with Aiko: the in-call view in her conversation and "In call with Aiko" in the nav footer. |
 | `dm-call-log` | As `default`, with the calls this device kept with Aiko as lines in her conversation (missed, 12:04 long, declined, unanswered). |
+| `screen-share-away` | As `default`, with Aiko sharing her screen in Tokyo Crew's Lounge: the LIVE badge in the channel list's voice rows, one click to watch. Opens `#general`. |
+| `screen-share-voice` | As `voice-connected`, with Aiko sharing her screen in the Lounge: LIVE tiles with Watch, the stream stage, and this device's own share to try (Share screen, the Go Live modal). Opens the Lounge. |
+| `screen-share-privacy` | As `voice-connected`, in privacy mode: the Go Live modal offers 720p and 1080p at 30 fps at most and says fewer viewers are fed directly. Opens the Lounge. |
+| `screen-share-unsupported` | As `voice-connected`, on a device that cannot capture the screen (`webviewCapture` false): no Share screen button anywhere, Aiko's stream still watchable. Opens the Lounge. |
+| `screen-share-dm` | As `dm-call-in-call`, with Aiko sharing her screen in the call: the DM call view shows "Aiko is sharing their screen" with Watch. |
 | `message-body` | As `default`, with a `#message-lab` channel added to Tokyo Crew and Aiko's conversation replaced (`fixtures/message-body.mjs`): every kind of message text (markup, code blocks, spoilers, quotes, links, an IDN look-alike and a user name in an address, images, a YouTube card, a video card, Space invitation cards in every state, mentions) and replies in every state. Opens `#message-lab`. |
 
 ## Fixtures
@@ -129,6 +136,10 @@ readable label, so the same screen renders the same way on every run.
   Elif is busy, Mert has no device online, Sofia rings until the 45 seconds
   are over), the four calls this device kept with Aiko, and the five
   `dm-call-*` worlds that start in a call or a ring.
+- **Screen sharing** (`fixtures/screen-share.mjs`, driven by `screen-share-backend.mjs`; T13): who
+  is live in which voice channel (Aiko, in the Lounge), the people who join this device's own share
+  one after the other, privacy mode, a device that cannot capture, and the friend whose share a DM
+  call carries. Only the five `screen-share-*` worlds carry a script.
 - **Message lab** (`fixtures/message-body.mjs`; test round 1, wave 4): only the `message-body` world
   has it. Tokyo Crew's `#message-lab` holds a message of every kind of text the message body
   draws, and Aiko's conversation is replaced by one with the same kinds (formatting, code, a quote,
@@ -154,7 +165,8 @@ call state they really change (`dm-call-changed`, `dm-call-incoming` and
 moment later, as the real call task does), and applies the one-call rule against
 the voice channel (`scoped-voice.mjs` refuses a join while a call holds the
 slot); from the console, `__HUB_PREVIEW__.backend.dmCall.ring("kenji")` rings
-this device as that friend. `pairing-backend.mjs` mocks the joiner side of device pairing
+this device as that friend. `screen-share-backend.mjs` answers the sixteen `screen_share_*` commands
+and the `screen-share-changed` event over one state they really change (T13; see below). `pairing-backend.mjs` mocks the joiner side of device pairing
 (`start_device_pairing` and its two siblings) with a scripted session, since a
 real pairing needs a second device.
 
@@ -308,6 +320,32 @@ included -- until released, for loading, pending and late-arrival shots
   `__HUB_PREVIEW__.backend.invoke("preview_hold_message", { spaceId, channelId, authorAccountId,
   text, entries, createdAtMs })` makes another member's message arrive held.
 
+### Wave 5: screen sharing (T13, SS5 and SS6)
+
+- `screen-share-backend.mjs` answers `screen_share_settings`, `_set_help_relay`, `_state`,
+  `_streamers`, `_arm_capture`, `_disarm_capture`, `_start`, `_update`, `_stop`, `_push_frame`,
+  `_watch`, `_unwatch`, `_watch_video`, `_request_keyframe`, `_report_decoder` and `_ack_frames`,
+  and announces every change with `screen-share-changed` and, for the channel a device went live
+  or stopped in, an `app-state-changed` invalidation (so the LIVE badges follow). It keeps the
+  rules the UI shows: a watch or a share needs a call, a watch right after a join is refused with
+  `screen_share_sharer_unreachable` until the voice links are up, a device cannot watch itself or
+  watch the same sharer twice, one share at a time, a share and a watch end `call_left` once the
+  device leaves their call, and privacy mode feeds fewer viewers directly.
+- A share answers its number and the targets to encode at, then the scripted viewers join one after
+  the other (Aiko after 0.9 s, the next 1.4 s later each); pushed frames are accepted and dropped.
+  A watch answers the stream's info, then plays a looped clip of a made-up desktop as real VP8 frames
+  through the real decode worker.
+- The page half (`screen-share-page.mjs`, installed by `install-preview.mjs`) fakes what a browser
+  tab lacks: `getDisplayMedia` answers a canvas stream of the made-up desktop (a window of it for
+  the Window card), and `__HUB_SCREEN_SHARE_FEED__` encodes the clip with the page's own
+  `VideoEncoder`. `screen_share_*` commands answer at once, without the world's read delay.
+- From the console: `__HUB_PREVIEW__.backend.screenShare` has `endStream("aiko")` and
+  `startStream("aiko")` (her stream stops or comes back), `sharerNotice("slow_upload" |
+  "relay_budget")`, `viewerNotice("reconnecting" | "catching_up")` and `endWatch(reason)`.
+- Catalogue ids: `screen-share-channel-list`, `-stage`, `-watching`, `-go-live`, `-live`,
+  `-privacy`, `-unsupported`, `-dm` and `-dm-watching`; their steps click the same controls a person
+  does, addressed by catalog key, so `--locale tr` works.
+
 ## Capture screenshots
 
 ```powershell
@@ -457,3 +495,6 @@ voice tests already do), and the `syncing-space` scenario's placeholder rows.
 `src/dev/previewUrl.test.ts` covers the URL contract in isolation.
 `src/dev/previewLinkPreview.test.ts` runs the link preview answers through the real
 `linkPreviewBridge` parsers (and the opener plugin's own call) and checks the message lab's replies.
+`src/dev/previewScreenShare.test.ts` runs the screen share answers, events and frames through the
+real `screenShareBridge` parsers and `readFrameMessage`, and checks the rules above (a call and a
+link to the sharer, not oneself, not twice, `call_left`, the stream that ends, privacy mode).

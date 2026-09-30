@@ -11,9 +11,11 @@ import { useEffect, useMemo } from "react";
 import type { ScopedChannelSummary } from "../../bridge/scopedSpacesBridge";
 import type { ScopedVoiceParticipant } from "../../bridge/scopedVoiceBridge";
 import { useI18n } from "../../i18n/I18nProvider";
+import { streamers, useLiveKeysByChannel } from "../screenShare/streamersStore";
 
 import type { ScopedSidebarVoice } from "./ScopedChannelSidebar";
 import { scopedVoiceParticipantsKey } from "./scopedSpaceQueryRuntime";
+import { watchVoiceTile } from "./scopedScreenShareActions";
 import { scopedSpaceQueryStore, useScopedSpaceQueries } from "./scopedSpaceQueryStore";
 import { scopedAuthor } from "./scopedTimelineAdapter";
 import { useScopedNaming } from "./useScopedNaming";
@@ -46,8 +48,12 @@ export function useScopedSidebarVoice(
     if (spaceId === null) return;
     for (const channelId of voiceChannelIds) {
       void fetchScopedVoiceParticipants(scopedSpaceQueryStore, spaceId, channelId);
+      // Who is live there (T13): the LIVE badge shows in the list, in the channel or not.
+      void streamers.fetch(spaceId, channelId);
     }
   }, [spaceId, voiceChannelIds]);
+
+  const live = useLiveKeysByChannel(spaceId, voiceChannelIds);
 
   const keys = useMemo(
     () => voiceChannelIds.map((channelId) => scopedVoiceParticipantsKey(spaceId ?? "", channelId)),
@@ -98,7 +104,21 @@ export function useScopedSidebarVoice(
         if (spaceId === null) return;
         void joinScopedVoiceChannel(scopedVoiceStore, scopedSpaceQueryStore, spaceId, channelId);
       },
+      live,
+      onWatch: (channelId: string, participant: ScopedVoiceParticipant, openStage: () => void) => {
+        if (spaceId !== null) watchVoiceTile(spaceId, channelId, participant, openStage);
+      },
     }),
-    [participants, connectedChannelId, joiningChannelId, busy, speaking, naming, you, spaceId],
+    [
+      participants,
+      connectedChannelId,
+      joiningChannelId,
+      busy,
+      speaking,
+      naming,
+      you,
+      spaceId,
+      live,
+    ],
   );
 }

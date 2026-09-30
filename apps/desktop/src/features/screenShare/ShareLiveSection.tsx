@@ -1,0 +1,216 @@
+import { MonitorUp, SlidersHorizontal, Square } from "lucide-react";
+import { useEffect, useState } from "react";
+
+import {
+  getScreenShareSettings,
+  type ShareQuality,
+  type StreamPeer,
+} from "../../bridge/screenShareBridge";
+import { useI18n } from "../../i18n/I18nProvider";
+import { HubButton } from "../../shared/ui/primitive/HubButton";
+import { HubPopover } from "../../shared/ui/primitive/HubPopover";
+
+import { LiveBadge } from "./LiveBadge";
+import { QualityFields } from "./QualityFields";
+import { ShareLocalPreview } from "./ShareLocalPreview";
+import { ShareViewers } from "./ShareViewers";
+import type { PresetCapability } from "./capabilityProbe";
+import { offeredPresets } from "./goLiveModel";
+import { changeShareQuality, changeShareSource, stopShare } from "./shareActions";
+import type { ShareControllerState } from "./shareController";
+import { useScreenShareCapabilities, useShareState } from "./useScreenShare";
+
+/**
+ * The Quality popover of a live share (T13, SS6): the same two fields as the Go Live modal, applied
+ * as they are chosen -- the stream goes on, the encoder is reconfigured and viewers get a keyframe.
+ * The fields are held while a change is in flight. What is offered follows the host's word on
+ * privacy mode, asked when the popover opens.
+ */
+function QualityPopover({
+  quality,
+  changing,
+  onChange,
+}: {
+  quality: ShareQuality | null;
+  changing: boolean;
+  onChange(quality: ShareQuality): void;
+}) {
+  const { messages } = useI18n();
+  const text = messages.screenShare;
+  return (
+    <HubPopover
+      label={text.qualityLabel}
+      title={text.qualityLabel}
+      description={text.qualityHint}
+      closeLabel={text.viewersClose}
+      size="md"
+      trigger={{
+        // A popover's trigger is one plain button; this one wears an icon button's anatomy.
+        render: (props) => (
+          <button
+            {...props}
+            className="hub-icon-button"
+            data-scope="icon-button"
+            data-part="root"
+            data-size="md"
+            data-tone="neutral"
+            data-share-part="quality"
+            aria-label={text.qualityLabel}
+          >
+            <span data-scope="icon-button" data-part="icon" aria-hidden="true">
+              <SlidersHorizontal size={16} />
+            </span>
+          </button>
+        ),
+      }}
+      renderContent={() => (
+        <QualityPopoverBody quality={quality} changing={changing} onChange={onChange} />
+      )}
+    />
+  );
+}
+
+/**
+ * What the popover holds; it mounts when the popover opens, so it asks the host then. The fields
+ * are there from the first paint (the popover measures its content once), held until the host has
+ * said whether privacy mode limits them.
+ */
+function QualityPopoverBody({
+  quality,
+  changing,
+  onChange,
+}: {
+  quality: ShareQuality | null;
+  changing: boolean;
+  onChange(quality: ShareQuality): void;
+}) {
+  const capabilities = useScreenShareCapabilities();
+  const [privacyMode, setPrivacyMode] = useState<boolean | null>(null);
+  useEffect(() => {
+    let current = true;
+    getScreenShareSettings().then(
+      (settings) => current && setPrivacyMode(settings.privacyMode),
+      () => current && setPrivacyMode(false),
+    );
+    return () => {
+      current = false;
+    };
+  }, []);
+  if (capabilities === null || quality === null) return null;
+  const offered: PresetCapability[] = offeredPresets(capabilities, privacyMode === true);
+  return (
+    <div data-scope="share-quality" data-part="body">
+      <QualityFields
+        offered={offered}
+        quality={quality}
+        disabled={changing || privacyMode === null}
+        onChange={onChange}
+      />
+    </div>
+  );
+}
+
+/**
+ * The live section of the panel while this device shares (T13, SS6; `docs/design/screen-share.md`,
+ * "What the user gets"): "You're live" with the badge and what is shared, the local preview, how
+ * many watch (opening who), and Stop, Change source and Quality. Change source opens the picker
+ * again and the stream goes on; a cancelled picker changes nothing. While the source or the
+ * quality is changing, and once the share is stopping, the buttons wait.
+ */
+export function ShareLiveSection({ nameOf }: { nameOf(accountId: string): string }) {
+  const { messages } = useI18n();
+  const text = messages.screenShare;
+  const share = useShareState();
+  return (
+    <ShareLiveView
+      share={share}
+      nameOf={nameOf}
+      onStop={() => void stopShare()}
+      onChangeSource={() => void changeShareSource()}
+      onQuality={(quality) => void changeShareQuality(quality)}
+      previewLabel={text.previewLabel}
+    />
+  );
+}
+
+/** The live section itself, presentational so it renders without the controller. */
+export function ShareLiveView({
+  share,
+  nameOf,
+  previewLabel,
+  onStop,
+  onChangeSource,
+  onQuality,
+}: {
+  share: Pick<
+    ShareControllerState,
+    "phase" | "surface" | "quality" | "encoding" | "viewers" | "changing" | "preview"
+  >;
+  nameOf(accountId: string): string;
+  previewLabel: string;
+  onStop(): void;
+  onChangeSource(): void;
+  onQuality(quality: ShareQuality): void;
+}) {
+  const { messages } = useI18n();
+  const text = messages.screenShare;
+  const stopping = share.phase === "stopping";
+  const held = share.changing || stopping;
+  const viewers: readonly StreamPeer[] = share.viewers;
+  return (
+    <section
+      data-scope="share-live"
+      data-part="root"
+      data-state={share.phase}
+      aria-label={text.panelLabel}
+    >
+      <div data-scope="share-live" data-part="head">
+        <LiveBadge name="" label={text.youAreLive} mode="static" size="md" />
+        <p data-scope="share-live" data-part="title" role="status">
+          {share.surface === "window" ? text.window : text.screen}
+        </p>
+        <HubButton
+          variant="danger"
+          size="sm"
+          icon={<Square size={12} aria-hidden="true" />}
+          data-share-part="stop"
+          aria-label={text.stopLabel}
+          state={stopping ? "busy" : "idle"}
+          onClick={onStop}
+        >
+          {text.stop}
+        </HubButton>
+      </div>
+      <div data-scope="share-live" data-part="body">
+        <div data-scope="share-live" data-part="preview">
+          <ShareLocalPreview stream={share.preview} label={previewLabel} />
+        </div>
+        <div data-scope="share-live" data-part="facts">
+          {share.quality !== null && (
+            <p data-scope="share-live" data-part="quality-line" data-numeric="">
+              {text.qualitySummary(
+                text.resolutionName(share.quality.resolution),
+                share.quality.frameRate,
+              )}
+            </p>
+          )}
+          <ShareViewers viewers={viewers} nameOf={nameOf} />
+        </div>
+      </div>
+      <div data-scope="share-live" data-part="actions">
+        <HubButton
+          variant="ghost"
+          size="sm"
+          icon={<MonitorUp size={14} aria-hidden="true" />}
+          data-share-part="change-source"
+          aria-label={text.changeSourceLabel}
+          disabled={held}
+          onClick={onChangeSource}
+        >
+          {text.changeSource}
+        </HubButton>
+        <QualityPopover quality={share.quality} changing={held} onChange={onQuality} />
+      </div>
+    </section>
+  );
+}

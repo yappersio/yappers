@@ -26,6 +26,8 @@ export interface ChromeWindow {
   minimize(): Promise<void>;
   toggleMaximize(): Promise<void>;
   isMaximized(): Promise<boolean>;
+  setFullscreen(fullscreen: boolean): Promise<void>;
+  isFullscreen(): Promise<boolean>;
   close(): Promise<void>;
   onResized(handler: () => void): Promise<() => void>;
 }
@@ -158,6 +160,22 @@ export async function isWindowMaximized(): Promise<boolean> {
   if (window === null) return false;
   try {
     return await window.isMaximized();
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Makes the whole window full screen, or ends it (a watched screen share's stage, `Escape` or a
+ * double click leaves it). Answers whether the window is full screen afterwards: `false` where
+ * there is no native window (the preview, tests) or the call was refused.
+ */
+export async function setWindowFullscreen(fullscreen: boolean): Promise<boolean> {
+  const window = resolveWindow();
+  if (window === null) return false;
+  try {
+    await window.setFullscreen(fullscreen);
+    return await window.isFullscreen();
   } catch {
     return false;
   }

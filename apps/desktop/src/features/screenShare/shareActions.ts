@@ -1,0 +1,96 @@
+// What the person does to a share that is live, and to a stream they want to watch (T13, SS5 and
+// SS6): the answers of the controllers turned into words, in a toast. Going live has its own
+// dialog, which shows a refusal in its feedback slot (`GoLiveDialog.tsx`).
+//
+//   - Stopping, and changing the source or the quality, are one action at a time: the controller
+//     answers `busy` to a second one while the first runs, and that is no news.
+//   - A picker that is cancelled is nothing to tell.
+
+import type { ShareQuality, StreamPeer } from "../../bridge/screenShareBridge";
+import type { MessageCatalog } from "../../i18n/types";
+import { toast } from "../../shared/ui/overlay/toast";
+import { callMessages } from "../calls/callMessages";
+
+import { watchFailureText } from "./screenShareNotices";
+import { shareController, type ShareController, type ShareResult } from "./shareController";
+import { watchController, type WatchController } from "./watchController";
+
+type Text = MessageCatalog["screenShare"];
+
+/** What the actions reach beyond the controllers; the tests pass fakes. */
+export interface ShareActionDependencies {
+  share: ShareController;
+  watch: WatchController;
+  text(): Text;
+  notify(notice: { tone: "info" | "warning"; title: string }): void;
+}
+
+const productionDependencies: ShareActionDependencies = {
+  share: shareController,
+  watch: watchController,
+  text: () => callMessages().screenShare,
+  notify: (notice) => void toast.show(notice),
+};
+
+/** Opens the picker again; the stream goes on with the new source. */
+export async function changeShareSource(
+  dependencies: ShareActionDependencies = productionDependencies,
+): Promise<ShareResult> {
+  const result = await dependencies.share.changeSource();
+  if (result.ok) return result;
+  const text = dependencies.text();
+  switch (result.reason) {
+    case "busy":
+    case "cancelled":
+      break;
+    case "backend":
+      dependencies.notify({ tone: "warning", title: text.startFailure("backend", result.code) });
+      break;
+    case "capture_failed":
+    case "unsupported":
+      dependencies.notify({ tone: "warning", title: text.changeSourceFailed });
+      break;
+  }
+  return result;
+}
+
+/** Reconfigures the encoder; viewers get a keyframe and nobody rejoins. */
+export async function changeShareQuality(
+  quality: ShareQuality,
+  dependencies: ShareActionDependencies = productionDependencies,
+): Promise<ShareResult> {
+  const result = await dependencies.share.setQuality(quality);
+  if (!result.ok && (result.reason === "unsupported" || result.reason === "backend")) {
+    dependencies.notify({ tone: "warning", title: dependencies.text().qualityFailed });
+  }
+  return result;
+}
+
+/** Stops the share; nothing to tell, the person asked for it. */
+export function stopShare(
+  dependencies: ShareActionDependencies = productionDependencies,
+): Promise<void> {
+  return dependencies.share.stop();
+}
+
+/**
+ * Watches `sharer`, telling a refusal. `true` when the watch is going; `false` when it was refused
+ * or taken back (a later click on another stream, a stop).
+ */
+export async function startWatching(
+  sharer: StreamPeer,
+  dependencies: ShareActionDependencies = productionDependencies,
+): Promise<boolean> {
+  const result = await dependencies.watch.watch(sharer);
+  if (result.ok) return true;
+  const message = watchFailureText(dependencies.text(), result);
+  if (message !== null) dependencies.notify({ tone: "warning", title: message });
+  return false;
+}
+
+/** Stops watching; nothing to tell. */
+export function stopWatching(
+  dependencies: ShareActionDependencies = productionDependencies,
+): Promise<void> {
+  return dependencies.watch.stop();
+}
